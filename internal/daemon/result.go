@@ -1016,6 +1016,7 @@ type recoveredReservation struct {
 	finishing             bool
 	token                 bool
 	conditionFinalization bool
+	pendingCondition      *workflowConditionJournal
 }
 
 func (d *Daemon) reserveUnparsedExecutionLocked(path string) {
@@ -1095,9 +1096,13 @@ func (d *Daemon) retainUncertainExecution(ctx context.Context, t *ticket.Ticket,
 }
 
 func (d *Daemon) retainFinalizationReservation(ctx context.Context, t *ticket.Ticket) {
-	retainOrdinaryReservation(ctx)
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.retainFinalizationReservationLocked(ctx, t)
+}
+
+func (d *Daemon) retainFinalizationReservationLocked(ctx context.Context, t *ticket.Ticket) {
+	retainOrdinaryReservation(ctx)
 	delete(d.running, t.ID)
 	transferred := ctx.Value(dispatchPoolKey{}) != nil
 	d.reserveRecoveredExecutionLocked(t, transferred)

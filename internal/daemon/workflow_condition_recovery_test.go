@@ -429,47 +429,59 @@ func TestWorkflowConditionRecoveryShutdown(t *testing.T) {
 	}
 }
 
-func TestWorkflowConditionRecoveryRetriesFailedTicketWrite(t *testing.T) {
-	f, _ := newConditionRecoveryFixture(t)
-	wt, _, err := f.d.worktrees.Create(worktree.CreateOpts{RepoPath: f.tkt.Path, RepoName: f.h.repoName, TaskID: f.tkt.ID, Branch: f.tkt.Branch})
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	calls := 0
-	f.d.runner = func(_ context.Context, p RunnerParams) (process.Result, error) {
-		calls++
-		require.Equal(t, wt, p.Dir)
-		launched, err := loadWorkflowCondition(f.h.cfg, f.tkt.ID)
-		require.NoError(t, err)
-		require.Equal(t, "launched", launched.Phase)
-		require.Equal(t, p.LogFile, launched.LogPath)
-		// Fail the ticket write after the runner returns; the stopped result must survive.
-		require.NoError(t, os.Chmod(f.path, 0o444))
-		t.Cleanup(func() { require.NoError(t, os.Chmod(f.path, 0o644)) })
-		return process.Result{Termination: process.TerminationProcessGroupGone}, nil
-	}
-	node, ok := f.h.cfg.Pipelines[f.tkt.Pipeline].Graph.Node(f.tkt.Stage)
-	require.True(t, ok)
-	f.d.runGraphCondition(ctx, ctx, f.h.cfg, f.d.log, f.tkt, f.path, node)
-	cancel()
-	before := f.h.readTask(resultTicketID + ".md")
-	require.True(t, before.IsRunning())
-	stopped, err := loadWorkflowCondition(f.h.cfg, before.ID)
-	require.NoError(t, err)
-	require.Equal(t, "stopped", stopped.Phase)
-	require.NotNil(t, stopped.Result)
-	require.NoError(t, os.Chmod(f.path, 0o644))
+func TestWorkflowConditionRecoveryRetriesFailedWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, journalPhase string
+	}{
+		{name: "ticket", journalPhase: "stopped"},
+		{name: "journal", journalPhase: "launched"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newConditionRecoveryFixture(t)
+			wt, _, err := f.d.worktrees.Create(worktree.CreateOpts{RepoPath: f.tkt.Path, RepoName: f.h.repoName, TaskID: f.tkt.ID, Branch: f.tkt.Branch})
+			require.NoError(t, err)
+			writePath, readOnly, writable := f.path, os.FileMode(0o444), os.FileMode(0o644)
+			if tc.name == "journal" {
+				writePath, readOnly, writable = filepath.Dir(workflowConditionPath(f.h.cfg, f.tkt.ID)), 0o500, 0o700
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			calls := 0
+			f.d.runner = func(_ context.Context, p RunnerParams) (process.Result, error) {
+				calls++
+				require.Equal(t, wt, p.Dir)
+				launched, err := loadWorkflowCondition(f.h.cfg, f.tkt.ID)
+				require.NoError(t, err)
+				require.Equal(t, "launched", launched.Phase)
+				require.Equal(t, p.LogFile, launched.LogPath)
+				require.NoError(t, os.Chmod(writePath, readOnly))
+				t.Cleanup(func() { require.NoError(t, os.Chmod(writePath, writable)) })
+				return process.Result{Termination: process.TerminationProcessGroupGone}, nil
+			}
+			node, ok := f.h.cfg.Pipelines[f.tkt.Pipeline].Graph.Node(f.tkt.Stage)
+			require.True(t, ok)
+			f.d.runGraphCondition(ctx, ctx, f.h.cfg, f.d.log, f.tkt, f.path, node)
+			cancel()
+			before := f.h.readTask(resultTicketID + ".md")
+			require.True(t, before.IsRunning())
+			journal, err := loadWorkflowCondition(f.h.cfg, before.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.journalPhase, journal.Phase)
+			f.d.reconcileConditionFinalizations()
+			requireConditionRecoveryReservation(t, f)
+			require.NoError(t, os.Chmod(writePath, writable))
 
-	requireConditionRecoveryReservation(t, f)
-	f.d.reconcileConditionFinalizations()
-	got := f.h.readTask(resultTicketID + ".md")
-	require.Equal(t, 1, calls)
-	require.Equal(t, ticket.StatusHumanReview, got.Status)
-	require.Equal(t, "yes", got.Stage)
-	require.Equal(t, before.History, got.History)
-	require.Equal(t, before.GraphState.LastResult, got.GraphState.LastResult)
-	require.Len(t, got.GraphState.Transitions, len(before.GraphState.Transitions)+1)
-	require.Equal(t, stopped.EvaluationID, got.GraphState.Transitions[len(before.GraphState.Transitions)].EvaluationID)
-	require.NoFileExists(t, workflowConditionPath(f.h.cfg, got.ID))
-	require.Zero(t, f.d.sem.used)
+			f.d.reconcileConditionFinalizations()
+			got := f.h.readTask(resultTicketID + ".md")
+			require.Equal(t, 1, calls)
+			require.Equal(t, ticket.StatusHumanReview, got.Status)
+			require.Equal(t, "yes", got.Stage)
+			require.Equal(t, before.History, got.History)
+			require.Equal(t, before.GraphState.LastResult, got.GraphState.LastResult)
+			require.Len(t, got.GraphState.Transitions, len(before.GraphState.Transitions)+1)
+			require.Equal(t, journal.EvaluationID, got.GraphState.Transitions[len(before.GraphState.Transitions)].EvaluationID)
+			require.NoFileExists(t, workflowConditionPath(f.h.cfg, got.ID))
+			require.Zero(t, f.d.sem.used)
+		})
+	}
 }

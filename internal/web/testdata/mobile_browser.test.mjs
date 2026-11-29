@@ -1,5 +1,6 @@
 // Run through make test-browser against embedded assets, never a daemon.
-// Management cases: KONTORA_BROWSER_TEST_FILTER='management parity'.
+// Management: KONTORA_BROWSER_TEST_FILTER='management parity' make test-browser
+// Projects: KONTORA_BROWSER_TEST_FILTER='^Settings Projects' make test-browser
 import assert from 'node:assert/strict';
 import { after, before, describe, test as nodeTest } from 'node:test';
 import { createRequire } from 'node:module';
@@ -298,6 +299,359 @@ async function settingsKeyboardFocus(locator) {
   assert.ok(focus.ratio >= 3, `Settings focus indicator contrast must reach 3:1: ${JSON.stringify(focus)}`);
 }
 
+const projectCards = page => settingsView(page).locator('.settings-project');
+const projectCard = (page, name) => projectCards(page).filter({ has: page.locator('summary').getByText(name, { exact: true }) });
+const projectInput = (card, name) => card.getByRole('textbox', { name, exact: true });
+const originalProject = 'Fixture repository';
+const renamedProject = 'Platform Lab';
+const projectPath = '~/src/fixture-service';
+const resolvedProjectPath = '/fixtures/home/src/fixture-service';
+const projectSettingsRaw = settingsRaw
+  .replace('projects:\n  Fixture repository:', `  expedited:\n    - stage: code\n      on_success: done\n      on_failure: paused\nprojects:\n  ${originalProject}: # kept project comment`)
+  .replace('/fixtures/repository-with-a-long-name', projectPath)
+  .replace('    notify_channels: [hook]', `    notify: []\n    notify_channels: [hook]\n    hooks:\n      stage_start:\n        - run: echo never-search-project-hook # kept hook comment`);
+const projectSettingsOptions = {
+  rawConfig: projectSettingsRaw, projectAwareArchive: true,
+  config: { projects: [{ name: originalProject, path: projectPath, resolved_path: resolvedProjectPath,
+    pipeline: 'standard', agent: 'fixture-agent', branch_prefix: 'fixture', notify: [], notify_channels: ['hook'] }],
+    pipelines: ['expedited', 'standard'], pipeline_infos: [{ name: 'expedited', stages: ['code'] }, { name: 'standard', stages: ['plan', 'code'] }] },
+  records: [ticket('kon-draft', 'Primary draft', { path: resolvedProjectPath }),
+    ticket('kon-archived', 'Archived fixture', { path: resolvedProjectPath, status: 'done', archived_at: stamp })],
+};
+async function openProjectCard(card) {
+  const summary = card.locator('summary');
+  if (!(await projectInput(card, 'Repository path').isVisible())) await summary.click();
+  await expect(projectInput(card, 'Repository path')).toBeVisible();
+}
+async function saveProjects(page) {
+  await settingsButton(page, 'save & reload').click();
+  await page.waitForFunction(() => !Alpine.$data(document.body).settingsSaving);
+}
+async function confirmProjectDeletion(card, accept) {
+  const page = card.page();
+  const handled = page.waitForEvent('dialog').then(async dialog => {
+    await (accept ? dialog.accept() : dialog.dismiss());
+    assert.equal(dialog.type(), 'confirm');
+  });
+  await Promise.all([handled, card.getByRole('button', { name: 'Delete project', exact: true }).click()]);
+}
+
+for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
+  const options = { ...projectSettingsOptions, hasTouch: width < 768, sidebar: true };
+  test(`Settings Projects CRUD, nested search focus, review and discard / ${width}px`, { timeout: 45000 }, async t => {
+    const addedName = width < 768 ? '__v_isReactive' : 'Release Engineering';
+    await withPage(t, width, theme, async (page, fixture) => {
+      await routeTo(page, '#/settings/projects');
+      const original = projectCard(page, originalProject);
+      await openProjectCard(original);
+      const repository = await projectInput(original, 'Repository path').elementHandle();
+      const nameField = await projectInput(original, 'Project name').elementHandle();
+      await nameField.fill(renamedProject);
+      await nameField.press('Tab');
+      const renamed = projectCard(page, renamedProject);
+      await expect(projectInput(renamed, 'Repository path')).toHaveValue(projectPath);
+      assert.equal(await repository.evaluate(el => el.isConnected), true, 'Rename retains the existing card DOM');
+      await renamed.locator('summary').click();
+      const modePath = `projects.${renamedProject}.branch_naming.mode`;
+      await settingsReveal(page, modePath, /Platform Lab/);
+      const mode = renamed.getByRole('combobox', { name: 'Branch naming', exact: true });
+      await expect(mode).toBeFocused();
+      await mode.selectOption('off');
+      await projectInput(renamed, 'Repository path').fill('~/src/moved-fixture-service');
+      await settingsSearch(page).fill('never-search-project-hook');
+      const results = page.getByRole('region', { name: 'Settings search results' });
+      await expect(results.getByText('No settings match this search.', { exact: true })).toBeVisible();
+      await results.getByRole('button', { name: 'Clear search', exact: true }).click();
+
+      await settingsButton(page, 'Add project').click();
+      await expect(projectCards(page)).toHaveCount(2);
+      const added = projectCards(page).filter({ hasNot: page.locator('summary').getByText(renamedProject, { exact: true }) });
+      await openProjectCard(added);
+      await projectInput(added, 'Project name').fill(addedName);
+      await projectInput(added, 'Repository path').fill('/fixtures/release-tooling');
+      await added.getByRole('combobox', { name: 'Pipeline', exact: true }).selectOption('expedited');
+      await added.getByRole('combobox', { name: 'Epic child pipeline', exact: true }).selectOption('standard');
+      await added.getByRole('combobox', { name: 'Agent', exact: true }).selectOption('draft-only');
+      await projectInput(added, 'Ticket ID prefix').fill('rel');
+      await projectInput(added, 'Branch prefix').fill('release');
+      await added.getByRole('group', { name: 'Notification statuses', exact: true }).getByRole('button', { name: 'done', exact: true }).click();
+      await added.getByRole('group', { name: 'Notification destinations', exact: true }).getByRole('button', { name: 'Silence', exact: true }).click();
+      const diff = page.locator('#settings-review-diff');
+      if (!(await diff.isVisible())) await settingsButton(page, 'Review changes').click();
+      await expect(diff).toContainText(`projects[${JSON.stringify(addedName)}]`);
+      await expect(diff).toContainText('release');
+      assert.deepEqual(fixture.mutations, [], 'Review does not save the draft');
+      await saveProjects(page);
+      const [write] = settingsWrites(fixture);
+      assert.equal(settingsWrites(fixture).length, 1);
+      assert.equal(write.body.expected_content, projectSettingsRaw);
+      assert.equal(fixture.rawConfig, write.body.content);
+      const saved = yaml.parse(fixture.rawConfig);
+      assert.equal(saved.projects[originalProject], undefined);
+      assert.deepEqual(saved.projects[addedName], { path: '/fixtures/release-tooling', pipeline: 'expedited',
+        epic_child_pipeline: 'standard', agent: 'draft-only', prefix: 'rel', branch_prefix: 'release', notify: ['done'], notify_channels: ['none'] });
+      assert.equal(saved.projects[renamedProject].path, '~/src/moved-fixture-service');
+      assert.deepEqual(saved.projects[renamedProject].branch_naming, { mode: 'off' });
+      assert.deepEqual(saved.projects[renamedProject].notify, [], 'A rename preserves explicit Off');
+      assert.deepEqual(saved.projects[renamedProject].notify_channels, ['hook']);
+      assert.deepEqual(saved.projects[renamedProject].hooks, yaml.parse(projectSettingsRaw).projects[originalProject].hooks);
+      assert.match(fixture.rawConfig, /# kept project comment/);
+      assert.match(fixture.rawConfig, /# kept hook comment/);
+      assert.match(fixture.rawConfig, /environment: \*shared_environment/);
+
+      const release = projectCard(page, addedName);
+      await openProjectCard(release);
+      await confirmProjectDeletion(release, false);
+      await expect(release).toBeVisible();
+      await confirmProjectDeletion(release, true);
+      await expect(release).toHaveCount(0);
+      assert.equal(fixture.mutations.length, 1, 'Confirmed deletion is still only a draft');
+      await settingsButton(page, 'discard').click();
+      await openProjectCard(release);
+      await expect(projectInput(release, 'Repository path')).toHaveValue('/fixtures/release-tooling');
+      await confirmProjectDeletion(release, true);
+      await saveProjects(page);
+      assert.equal(settingsWrites(fixture).length, 2);
+      assert.equal(settingsWrites(fixture)[1].body.expected_content, write.body.content);
+      assert.deepEqual(Object.keys(yaml.parse(fixture.rawConfig).projects), [renamedProject]);
+      assert.deepEqual(fixture.config.projects.map(p => p.name), [renamedProject]);
+      await expect(projectCards(page)).toHaveCount(1);
+      await expect(projectCard(page, renamedProject)).toBeVisible();
+      await noPageOverflow(page);
+      assert.deepEqual(fixture.mutations, settingsWrites(fixture), 'Settings Projects must never write a ticket');
+    }, options);
+  });
+
+  test(`Settings Projects stale, rejected and partial saves / ${width}px`, { timeout: 30000 }, async t => {
+    await withPage(t, width, theme, async (page, fixture) => {
+      await routeTo(page, '#/settings/projects');
+      const original = projectCard(page, originalProject);
+      await openProjectCard(original);
+      const branch = projectInput(original, 'Branch prefix');
+      await branch.fill('local-draft');
+      const appliedBefore = structuredClone(fixture.config);
+      const external = projectSettingsRaw + '# external edit\n';
+      fixture.rawConfig = external;
+      await saveProjects(page);
+      const error = text => settingsView(page).getByRole('alert').filter({ hasText: text });
+      await expect(error(/changed on disk/)).toBeVisible();
+      await expect(branch).toHaveValue('local-draft');
+      assert.equal(fixture.rawConfig, external);
+      assert.deepEqual(fixture.mutations, [], 'Stale preflight must not send a PUT');
+      assert.deepEqual(fixture.config, appliedBefore);
+
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await ready(page);
+      await openProjectCard(original);
+      await branch.fill('local-draft');
+      fixture.behavior.saveResponse = { status: 400, body: { error: 'Fixture rejected project settings' } };
+      await saveProjects(page);
+      await expect(error('Fixture rejected project settings')).toBeVisible();
+      await expect(branch).toHaveValue('local-draft');
+      assert.equal(settingsWrites(fixture).length, 1);
+      assert.equal(fixture.rawConfig, external);
+      assert.deepEqual(fixture.config, appliedBefore);
+
+      fixture.behavior.saveResponse = { status: 500, body: { code: 'config_saved_reload_failed', error: 'Fixture saved project but reload failed' } };
+      await saveProjects(page);
+      const warning = error('Fixture saved project but reload failed');
+      await expect(warning).toBeVisible();
+      await openProjectCard(original);
+      await expect(branch).toHaveValue('local-draft');
+      assert.equal(settingsWrites(fixture).length, 2, 'A partial save is not retried automatically');
+      const persisted = fixture.rawConfig;
+      assert.equal(yaml.parse(persisted).projects[originalProject].branch_prefix, 'local-draft');
+      assert.match(persisted, /# external edit/);
+      assert.deepEqual(fixture.config, appliedBefore, 'A persisted file is not an applied snapshot');
+      assert.equal(await page.evaluate(() => Alpine.$data(document.body).configCache.projects[0].branch_prefix), 'fixture');
+
+      fixture.behavior.saveResponse = null;
+      await settingsButton(page, 'Retry apply').click();
+      await expect(warning).toBeHidden();
+      await page.waitForFunction(() => !Alpine.$data(document.body).settingsSaving);
+      assert.deepEqual(settingsWrites(fixture).map(m => m.body.expected_content), [external, external, persisted]);
+      assert.deepEqual(fixture.configWrites, [persisted, persisted]);
+      assert.equal(fixture.config.projects[0].branch_prefix, 'local-draft');
+      assert.equal(await page.evaluate(() => Alpine.$data(document.body).configCache.projects[0].branch_prefix), 'local-draft');
+      assert.equal(fixture.config.projects[0].resolved_path, resolvedProjectPath);
+      assert.deepEqual(fixture.config.projects[0].notify, []);
+      assert.equal(fixture.config.revision, appliedBefore.revision + 1);
+      assert.deepEqual(fixture.mutations, settingsWrites(fixture));
+    }, options);
+  });
+
+  for (const view of ['Board', 'Archive', 'Stats', 'New']) {
+    // Each observer lives for less than the 30s background polling period.
+    test(`Settings Projects cross-session reload with ${view} open / ${width}px`, { timeout: 25000 }, async t => {
+      await withPage(t, width, theme, async (writer, fixture) => {
+        await routeTo(writer, '#/settings/projects');
+        const card = projectCards(writer);
+        await openProjectCard(card);
+        await projectInput(card, 'Project name').fill(renamedProject);
+        await card.getByRole('combobox', { name: 'Pipeline', exact: true }).selectOption('expedited');
+        assert.deepEqual(fixture.mutations, [], 'Unsaved edits are local to the writer');
+
+        const mobile = width < 768;
+        const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme, hasTouch: mobile,
+          serviceWorkers: 'block', reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' });
+        const hash = view === 'Board' ? '#/' : `#/${view.toLowerCase()}`;
+        const observer = fixtureSession(context, fixtureEnvironment, { hash, sidebar: true }, fixture);
+        try {
+          const page = await observer.preparePage();
+          await observer.navigate(page);
+          const sidebarProject = name => page.locator('aside[data-assistant-sidebar]').getByTitle(name, { exact: true });
+          const boardProject = phoneFilters(page).getByRole('combobox', { name: 'Project', exact: true });
+          const boardSearch = page.getByRole('textbox', { name: 'Filter tickets', exact: true });
+          const typedProject = `project:=${JSON.stringify(originalProject)}`;
+          const boardRow = id => mobile ? phoneRow(page, id) : page.locator(`#board-cols [data-ticket-id=${JSON.stringify(id)}]`);
+          const archiveRow = page.getByRole('region', { name: 'Archived tickets', exact: true }).getByTitle('Archived fixture', { exact: true });
+          const archiveFilters = page.getByRole('group', { name: 'Archive filters', exact: true });
+          const archiveChip = name => archiveFilters.getByRole('button', { name, exact: true });
+          const archiveSelect = page.getByRole('combobox', { name: 'Filter by project', exact: true });
+          const archiveProject = name => mobile
+            ? page.getByRole('dialog', { name: 'Project', exact: true }).getByRole('button', { name, exact: true })
+            : sidebarProject(name);
+          const stats = page.locator('#stats-view');
+          const statsProject = stats.getByRole('combobox', { name: 'Project', exact: true });
+          const projectOption = (control, name) => control.locator(`option[value=${JSON.stringify(name)}]`);
+          const newPath = page.locator('#new-path');
+          const suggestion = page.locator('#new-project-paths option');
+          const pipelineLabel = page.locator('#new-pipeline option[value="inherit"]');
+          if (view === 'Board') {
+            await expect(boardRow('kon-draft')).toBeVisible();
+            await expect(boardRow(longID)).toBeVisible();
+            if (mobile) {
+              await phoneFilterButton(page).click();
+              await boardProject.selectOption(originalProject);
+            } else {
+              await expect(sidebarProject(originalProject)).toBeVisible();
+              await boardSearch.fill(typedProject);
+              await expect(boardRow(longID)).toBeHidden();
+            }
+          } else if (view === 'Archive') {
+            await expect(archiveRow).toBeVisible();
+            if (mobile) await archiveChip('Project').click();
+            await archiveProject(originalProject).click();
+            if (mobile) await expect(archiveChip('Project: ' + originalProject)).toBeVisible();
+            else await expect(archiveSelect).toHaveValue(originalProject);
+          } else if (view === 'Stats') {
+            await expect(stats).toHaveAttribute('data-stats-ready', 'true');
+            await Promise.all([
+              page.waitForResponse(r => new URL(r.url()).searchParams.get('project') === originalProject),
+              statsProject.selectOption(originalProject),
+            ]);
+          } else {
+            await model(page, 'createForm.title').fill('Unsubmitted cross-session draft');
+            await newPath.fill(resolvedProjectPath);
+            await expect(suggestion).toHaveText(originalProject);
+            await expect(page.getByText(`Project ${originalProject}.`, { exact: true })).toBeVisible();
+            await expect(pipelineLabel).toHaveText('Use project default (standard)');
+          }
+
+          const documentNavigations = [];
+          page.on('request', request => { if (request.isNavigationRequest()) documentNavigations.push(request.url()); });
+          await saveProjects(writer);
+          assert.equal(settingsWrites(fixture).length, 1);
+          assert.equal(fixture.config.projects[0].name, renamedProject);
+          const [response] = await Promise.all([
+            page.waitForResponse(r => r.url() === base + '/api/config' && r.request().method() === 'GET'),
+            view === 'Stats' ? page.waitForRequest(r => new URL(r.url()).pathname === '/api/stats') : null,
+            emitAutomationEvent(page, 'config_reloaded'),
+          ]);
+          assert.equal(response.status(), 200);
+
+          // Prove that the already-open UI consumed the reload before moving
+          // to another route, reopening a picker, or waiting for a poll.
+          if (view === 'Board') {
+            if (mobile) {
+              await expect(projectOption(boardProject, originalProject)).toHaveCount(0);
+              await expect(boardProject).toHaveValue('');
+              await expect(projectOption(boardProject, renamedProject)).toHaveText(renamedProject);
+              await boardProject.selectOption(renamedProject);
+              await phoneFilters(page).getByRole('button', { name: 'Close', exact: true }).click();
+            } else {
+              await expect(sidebarProject(originalProject)).toHaveCount(0);
+              await expect(boardSearch).toHaveValue(typedProject);
+              await expect(boardRow('kon-draft')).toBeHidden();
+              await boardSearch.fill('');
+              await sidebarProject(renamedProject).click();
+            }
+            await expect(boardRow('kon-draft')).toBeVisible();
+            await expect(boardRow(longID)).toBeHidden();
+          } else if (view === 'Archive') {
+            await expect(archiveRow).toBeVisible();
+            if (mobile) {
+              await expect(archiveChip('Project')).toBeVisible();
+              await archiveChip('Project').click();
+            } else await expect(archiveSelect).toHaveValue('');
+            await expect(archiveProject(originalProject)).toHaveCount(0);
+            await expect(archiveProject(renamedProject)).toBeVisible();
+            await archiveProject(renamedProject).click();
+            await expect(archiveRow).toBeVisible();
+            await expect(page.getByRole('region', { name: 'Archived tickets', exact: true }).getByText(renamedProject, { exact: true })).toBeVisible();
+            if (!mobile) {
+              await expect(archiveSelect).toHaveValue(renamedProject);
+              await archiveSelect.selectOption({ value: '' });
+              await expect(archiveProject(renamedProject)).toHaveAttribute('aria-pressed', 'false');
+            }
+          } else if (view === 'Stats') {
+            await expect(projectOption(statsProject, originalProject)).toHaveCount(0);
+            await expect(statsProject).toHaveValue('');
+            await expect(projectOption(statsProject, renamedProject)).toHaveText(renamedProject);
+            await Promise.all([
+              page.waitForRequest(r => {
+                const url = new URL(r.url());
+                return url.pathname === '/api/stats' && url.searchParams.get('project') === renamedProject;
+              }),
+              statsProject.selectOption(renamedProject),
+            ]);
+          } else {
+            await expect(suggestion).toHaveText(renamedProject);
+            await expect(suggestion).toHaveAttribute('value', projectPath);
+            await expect(page.getByText(`Project ${renamedProject}.`, { exact: true })).toBeVisible();
+            await expect(pipelineLabel).toHaveText('Use project default (expedited)');
+            await expect(newPath).toHaveValue(resolvedProjectPath);
+            await expect(model(page, 'createForm.title')).toHaveValue('Unsubmitted cross-session draft');
+          }
+          assert.equal(new URL(page.url()).hash, hash);
+          assert.deepEqual(documentNavigations, [], 'The observer did not reload the page');
+          assert.deepEqual(fixture.mutations, settingsWrites(fixture), 'The observer did not write any tickets');
+        } finally {
+          try { await observer.unload(); }
+          finally { await context.close(); }
+        }
+      }, options);
+    });
+  }
+}
+
+test('Settings Projects mobile Board keeps a basename found in the refreshed snapshot', async t => {
+  const name = 'fixture-service';
+  const matching = ticket('kon-basename', 'Newly listed ticket', { path: '/fixtures/other/' + name });
+  await withPage(t, 390, 'dark', async (page, fixture) => {
+    await expect(phoneRow(page, 'kon-draft')).toBeVisible();
+    await phoneFilterButton(page).click();
+    const project = phoneFilters(page).getByRole('combobox', { name: 'Project', exact: true });
+    await project.selectOption(name);
+    await expect(phoneRow(page, 'kon-draft')).toBeHidden();
+
+    const held = fixture.holdSnapshot();
+    try {
+      fixture.config.projects = [];
+      fixture.config.revision++;
+      await emitAutomationEvent(page, 'config_reloaded');
+      await held.started;
+      await expect(project).toHaveValue(name);
+      held.release({ value: { tickets: [fixture.records.get('primary/kon-draft'), matching], running_agents: 0 } });
+      await page.waitForFunction(() => !Alpine.$data(document.body).ticketsRefreshing);
+      await expect(project).toHaveValue(name);
+      await phoneFilters(page).getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(phoneRow(page, matching.id)).toBeVisible();
+      await expect(phoneRow(page, 'kon-draft')).toBeHidden();
+    } finally { held.release(); }
+  }, { config: { projects: [{ name, path: '/fixtures/previous-checkout' }] } });
+});
+
 // Runs only against the embedded asset server and the deny-by-default fixture.
 describe('Settings configuration workflows', { concurrency: 2 }, () => {
   for (const width of [1440, 390]) for (const theme of themes) {
@@ -322,7 +676,7 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
           ['agents', 'Agents', () => settingsView(page).locator('.settings-agent summary').first()],
           ['stages', 'Stages', () => settingsButton(page, 'add stage')],
           ['pipelines', 'Pipelines', () => settingsView(page).locator('.settings-pipeline-flow')],
-          ['projects', 'Projects', () => settingsView(page).locator('.settings-project summary')],
+          ['projects', 'Projects', () => settingsButton(page, 'Add project')],
           ['web', 'Server & access', () => page.locator('#web-host')],
           ['assistant', 'Assistant', () => page.locator('#settings-assistant-agent:visible, #settings-assistant-agent-fallback:visible')],
           ['plannotator', 'Review', () => page.locator('#pl-binary')],
@@ -337,24 +691,26 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
           await inViewport(control());
           await settingsReadable(page);
           await noPageOverflow(page);
-          if (key === 'pipelines' || key === 'projects') {
-            const pane = settingsView(page).locator(`[x-show="settingsSection === '${key}'"]`);
+          if (key === 'projects') {
+            const card = projectCards(page);
+            await openProjectCard(card);
+            await expect(projectInput(card, 'Repository path')).toHaveValue('/fixtures/repository-with-a-long-name');
+            await settingsReadable(page);
+            await noPageOverflow(page);
+          }
+          if (key === 'pipelines') {
+            const pane = settingsView(page).locator(`[x-show="settingsSection === 'pipelines'"]`);
             await visible(pane.getByText(/Read-only\. Edit/));
-            assert.equal(await pane.locator('input, textarea, select').count(), 0, `${key} remains read-only`);
-            if (key === 'projects') {
-              await pane.locator('summary').click();
-              await visible(pane.getByText('/fixtures/repository-with-a-long-name', { exact: true }).last());
-            } else {
-              const ending = pane.locator('.settings-pipeline-ending');
-              await ending.scrollIntoViewIfNeeded();
-              await inViewport(ending);
-              assert.match(await ending.innerText(), /done/);
-              if (width === 390) {
-                const flow = pane.locator('.settings-pipeline-flow');
-                assert.ok(await flow.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Phone pipeline ending must not require horizontal scrolling');
-                const cards = await pane.locator('.settings-pipeline-card').all();
-                assert.ok((await cards[1].boundingBox()).y > (await cards[0].boundingBox()).y, 'Phone pipeline steps are vertical');
-              }
+            assert.equal(await pane.locator('input, textarea, select').count(), 0, 'Pipelines remain read-only');
+            const ending = pane.locator('.settings-pipeline-ending');
+            await ending.scrollIntoViewIfNeeded();
+            await inViewport(ending);
+            assert.match(await ending.innerText(), /done/);
+            if (width === 390) {
+              const flow = pane.locator('.settings-pipeline-flow');
+              assert.ok(await flow.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Phone pipeline ending must not require horizontal scrolling');
+              const cards = await pane.locator('.settings-pipeline-card').all();
+              assert.ok((await cards[1].boundingBox()).y > (await cards[0].boundingBox()).y, 'Phone pipeline steps are vertical');
             }
           }
         }
@@ -655,7 +1011,7 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
         await settingsReveal(page, 'binary', /Agents.*draft-only/s);
         await expect(await settingsField(page, ['agents', 'draft-only', 'binary'])).toBeFocused();
         await settingsReveal(page, 'projects.Fixture repository.path', /Fixture repository/);
-        await expect(page.locator(':focus')).toHaveAttribute('aria-label', /read-only/);
+        await expect(projectInput(projectCards(page), 'Repository path')).toBeFocused();
         await settingsReveal(page, 'pipelines.standard.0.agent', /standard/);
         await expect(page.locator(':focus')).toHaveAttribute('aria-label', /read-only/);
         await settingsReveal(page, 'notifications.channels.hook.chat_id', /hook/);
@@ -10372,22 +10728,44 @@ test('Stats combines project and pipeline filters and clears only the selected f
     for (const { control, value, filters, count } of [
       { control: projectFilter, value: project, filters: { project }, count: 6 },
       { control: pipelineFilter, value: pipeline, filters: { project, pipeline }, count: 2 },
-      { control: projectFilter, value: 'all', filters: { pipeline }, count: 11 },
+      { control: projectFilter, value: '', filters: { pipeline }, count: 11 },
     ]) {
       const held = fixture.holdRead('/api/stats');
       try {
-        const nextRead = page.waitForRequest(request => new URL(request.url()).pathname === '/api/stats');
-        await control.selectOption(value);
-        const request = await nextRead;
+        const [request] = await Promise.all([
+          page.waitForRequest(request => new URL(request.url()).pathname === '/api/stats'),
+          control.selectOption({ value }),
+        ]);
         await held.started;
         assert.deepEqual(Object.fromEntries(new URL(request.url()).searchParams), { range: '90d', ...filters });
         held.release({ value: { ...initial, totals: { ...initial.totals, shipped: count } } });
         await expect(shipped.getByText(String(count), { exact: true })).toBeVisible();
       } finally { held.release(); }
     }
-    await expect(projectFilter).toHaveValue('all');
+    await expect(projectFilter).toHaveValue('');
     await expect(pipelineFilter).toHaveValue(pipeline);
   }, { populatedStats: true, config: { projects: [{ name: project, path: '/fixtures/research' }], pipelines: [pipeline] } });
+});
+
+test('Stats keeps a removed project basename when only a closed ticket matches', async t => {
+  const name = 'fixture-service';
+  const closed = ticket('kon-closed', 'Closed ticket', { status: 'closed', path: '/fixtures/' + name });
+  await withPage(t, 1280, 'light', async (page, fixture) => {
+    await routeTo(page, '#/stats');
+    const stats = page.locator('#stats-view');
+    const project = stats.getByRole('combobox', { name: 'Project', exact: true });
+    const statsResponse = r => new URL(r.url()).pathname === '/api/stats';
+    await expect(stats).toHaveAttribute('data-stats-ready', 'true');
+    await Promise.all([page.waitForResponse(r => statsResponse(r) && new URL(r.url()).searchParams.get('project') === name),
+      project.selectOption(name)]);
+
+    fixture.config.projects = [];
+    fixture.config.revision++;
+    const [res] = await Promise.all([page.waitForResponse(statsResponse), emitAutomationEvent(page, 'config_reloaded')]);
+    assert.equal(new URL(res.url()).searchParams.get('project'), name);
+    assert.equal((await res.json()).project_matched, true);
+    await expect(project).toHaveValue(name);
+  }, { onlyRecords: true, records: [closed], config: { projects: [{ name, path: closed.path }] } });
 });
 
 test('audit32-stats range changes leave no tooltip or tab stop on blank heatmap cells', async t => {

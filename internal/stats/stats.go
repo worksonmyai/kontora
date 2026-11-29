@@ -261,6 +261,9 @@ type Result struct {
 	Live     Live      `json:"live"`
 	Totals   Totals    `json:"totals"`
 	Window   Window    `json:"window"`
+	// ProjectMatched reports whether any ticket matches the requested project,
+	// regardless of the time window or pipeline. It is omitted without a project filter.
+	ProjectMatched *bool `json:"project_matched,omitempty"`
 }
 
 // Compute aggregates tickets over the last opts.Days days ending on the day of
@@ -270,7 +273,7 @@ func Compute(tickets []Ticket, opts Options) Result {
 	loc := opts.Now.Location()
 	w := windowOf(opts)
 
-	selected := selectTickets(tickets, opts)
+	selected, projectMatched := selectTickets(tickets, opts)
 	cur := aggregate(selected, w, bucketUnit(max(opts.Days, 1)), loc)
 	prevMedian, prevHasCycle, prevTokens := compare(selected, w.prevStart, w.prevEndExcl)
 
@@ -297,12 +300,13 @@ func Compute(tickets []Ticket, opts Options) Result {
 	}
 
 	return Result{
-		Days:     cur.days,
-		Buckets:  cur.buckets,
-		Stages:   cur.stages,
-		Agents:   cur.agents,
-		Projects: cur.projects,
-		Totals:   cur.totals,
+		Days:           cur.days,
+		Buckets:        cur.buckets,
+		Stages:         cur.stages,
+		Agents:         cur.agents,
+		Projects:       cur.projects,
+		ProjectMatched: projectMatched,
+		Totals:         cur.totals,
 		Window: Window{
 			Days:    max(opts.Days, 1),
 			Unit:    cur.unit,
@@ -361,16 +365,25 @@ func Selected(t Ticket, opts Options) bool {
 
 // selectTickets resolves each ticket's project and drops the ones the filters
 // exclude. An unknown project or pipeline matches nothing.
-func selectTickets(tickets []Ticket, opts Options) []Ticket {
+func selectTickets(tickets []Ticket, opts Options) ([]Ticket, *bool) {
 	out := make([]Ticket, 0, len(tickets))
-	for _, t := range tickets {
-		if !Selected(t, opts) {
-			continue
-		}
-		t.Project = projectName(t)
-		out = append(out, t)
+	var projectMatched *bool
+	if opts.Project != "" {
+		projectMatched = new(false)
 	}
-	return out
+	for _, t := range tickets {
+		t.Project = projectName(t)
+		if projectMatched != nil {
+			if t.Project != opts.Project {
+				continue
+			}
+			*projectMatched = true
+		}
+		if opts.Pipeline == "" || t.Pipeline == opts.Pipeline {
+			out = append(out, t)
+		}
+	}
+	return out, projectMatched
 }
 
 func projectName(t Ticket) string {

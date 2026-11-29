@@ -57,6 +57,14 @@ export function kontoraMobile() {
       return [...new Set([...configured, ...names, selected].filter(Boolean))].sort((a, b) => a.localeCompare(b));
     },
 
+    reconcileMobileProjectFilter() {
+      const name = this.mobileProjectFilter;
+      if (name && !(this.configCache?.projects || []).some(project => project.name === name) &&
+          !this.allBoardTickets().some(ticket => this.ticketProjectName(ticket) === name)) {
+        this.mobileProjectFilter = '';
+      }
+    },
+
     mobileTicketCountKnown() {
       return !this.loading && (this.ticketsLastLoaded !== null || (this.ticketSourcesLoaded &&
         (this.secondaryTickets.length > 0 || this.ticketSources.some(source => source.id !== 'primary' && source.available))));
@@ -76,13 +84,15 @@ export function kontoraMobile() {
     mobileMatchedRows(text, { column = '', ignoreProject = false } = {}) {
       const query = this.parseFilterQuery(text);
       const exact = value => value ? [{ value: value.toLowerCase(), exact: true }] : [];
-      const facets = { project: exact(ignoreProject ? '' : this.mobileProjectFilter), agent: exact(this.mobileAgentFilter), epic: [], text: '' };
+      const project = ignoreProject ? '' : this.mobileProjectFilter;
+      const facets = { project: [], agent: exact(this.mobileAgentFilter), epic: [], text: '' };
       const statuses = this.columns.find(col => col.key === column)?.statuses;
       const matched = new Map();
       for (const ticket of this.allBoardTickets()) {
         if (statuses && !statuses.includes(ticket.status)) continue;
         if (this.sourceFilter && (ticket.source || 'primary') !== this.sourceFilter) continue;
         if (this.needsInputOnly && !this.needsLiveInput(ticket)) continue;
+        if (project && this.ticketProjectName(ticket) !== project) continue;
         if (!this.ticketMatchesQuery(ticket, query) || !this.ticketMatchesQuery(ticket, facets)) continue;
         matched.set(this.ticketKey(ticket), ticket);
       }
@@ -104,7 +114,7 @@ export function kontoraMobile() {
     },
 
     mobileHomeFiltered() {
-      return !!this.searchQuery.trim() || this.mobileStatusFilter !== ':attention' || this.needsInputOnly;
+      return !!this.searchQuery.trim() || this.mobileStatusFilter !== ':attention' || this.needsInputOnly || !!this.mobileProjectFilter;
     },
 
     mobileClearFilters() {

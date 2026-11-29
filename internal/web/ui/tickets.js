@@ -1,3 +1,4 @@
+import { normalizeProjectPath } from './create.js';
 import { buildWorkflowGraph, conditionLabel } from './workflow_graph.js';
 
 // Ticket store and app lifecycle: the columns, the initial load, the SSE
@@ -11,6 +12,14 @@ const FOREGROUND_GAP_MS = 15000;
 
 function quoteShellArg(s) {
   return "'" + s.replaceAll("'", "'\\''") + "'";
+}
+
+function projectMembership(config) {
+  const home = config?.home_dir || '';
+  const entries = (config?.projects || []).map(project => [project.name,
+    normalizeProjectPath(project.path, home), home ? '' : normalizeProjectPath(project.resolved_path)]);
+  entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return JSON.stringify([home, entries]);
 }
 
 export function kontoraTickets() {
@@ -29,6 +38,7 @@ export function kontoraTickets() {
   const reads = new Set();
   const plannotatorStarts = new Map();
   let configGeneration = 0;
+  let projectMembershipRefresh = 0;
   let graphMemo;
   let workflowCopyTimer;
 
@@ -144,10 +154,19 @@ export function kontoraTickets() {
         }
         const config = await res.json();
         if (fresh()) {
+          const membershipChanged = projectMembership(previous) !== projectMembership(config);
+          // Branch naming mode isn't projected in /api/config. A new daemon
+          // revision can invalidate its automatic branch preview even when the
+          // effective project name and path stayed the same.
+          const invalidateBranch = !!previous && (membershipChanged || config.revision !== previous.revision ||
+            config.branch_prefix !== previous.branch_prefix ||
+            JSON.stringify(config.projects) !== JSON.stringify(previous.projects));
           this.configCache = config;
           this.ticketColumnConfigFailed = false;
           if (this.activeTab === 'workflow' && !this.showWorkflowGraph(this.selectedTicket)) this.switchTab('ticket');
           this.applyConfigTheme(config);
+          this.syncAppliedProjectDefaults(invalidateBranch);
+          if (membershipChanged && (previous || !this.loading)) void this.refreshAppliedProjectMembership();
         }
       } catch (e) {
         if (fresh()) throw e;
@@ -191,6 +210,18 @@ export function kontoraTickets() {
       } catch (e) {
         // A reload failure leaves the last usable configuration in the cache.
       }
+    },
+
+    async refreshAppliedProjectMembership() {
+      const seq = ++projectMembershipRefresh;
+      if (this.paletteOpen) this.recomputePalette();
+      const tickets = Promise.resolve(this.resyncTickets()).catch(() => null);
+      if (this.currentView === 'archive') void this.archiveLoad();
+      if (!this.needsAuth && this.currentView === 'stats') void this.fetchStats();
+      // The old lists can be missing a ticket whose basename keeps the filter valid.
+      const refreshed = await tickets;
+      if (seq === projectMembershipRefresh && !this._appDestroyed && !this.needsAuth &&
+          refreshed?.primary?.ok && refreshed.sources?.ok) this.reconcileMobileProjectFilter();
     },
 
     get columns() {
@@ -283,15 +314,7 @@ export function kontoraTickets() {
       this.$watch('activeTicketColumnRouteStatus()', () => this.reconcileMobileColumnRoute());
       // Custom statuses add columns; recompute so _board gains the new key,
       // then renderBoard (called by recomputeBoard) fills the new column DOM.
-      this.$watch('configCache', () => this.$nextTick(() => {
-        this.recomputeBoard();
-        if (this.currentView === 'new' || this.sheet?.type === 'new') this.syncCreatePipeline();
-        if (this.initModal) {
-          this.syncInitNotifyDefaults();
-          this._initInherited = this.projectDefaultsFor(this.initForm.path, this.initForm.epicChild);
-          this.onInitPipelineChange();
-        }
-      }));
+      this.$watch('configCache', () => this.$nextTick(() => this.recomputeBoard()));
       // Desktop and mobile are complementary x-if layers, so only one board
       // exists at a time and crossing the breakpoint rebuilds it.
       this.$watch('isMobile', () => this._onBreakpointChange());
@@ -807,7 +830,7 @@ export function kontoraTickets() {
           this.reconcileChanges(previousOwner, this.activeTab === 'summary' && ticket.summary !== prevSummary);
         }
       }
-      if (this.createForm.parent === ticket.id) this.syncCreatePipeline();
+      if (this.createForm.parent === ticket.id && !this.createSubmitting) this.syncCreateInheritedDefaults();
       if (previousOutput?.id === ticket.id) this.reconcileOutput(previousOutput, outputOptions);
     },
 
@@ -946,7 +969,7 @@ export function kontoraTickets() {
         this.archiveDropRow(ticket.id);
         if (this.initModal && this.initForm.ticketId === ticket.id) this.closeInitModal();
         else this.refreshInitContext(ticket.id);
-        if (this.createForm.parent === ticket.id) this.syncCreatePipeline();
+        if (this.createForm.parent === ticket.id && !this.createSubmitting) this.syncCreateInheritedDefaults();
         if (wasSelected) {
           this.closeDetail();
           this.error = 'Historical ticket ' + ticket.id + ' is missing. It may have been deleted.';

@@ -3750,11 +3750,12 @@
         </div>
         <label class="relative flex items-center gap-[7px] h-7 px-2.5 rounded-[7px] bg-surface-900 border border-edge-card text-[12px] text-tx-2">
           <span class="stats-filter-key font-mono text-[10px] uppercase tracking-[.1em] text-tx-4">project</span>
-          <span class="stats-filter-value" x-text="statsProject === 'all' ? (isMobile ? 'All projects' : 'All') : statsProject"></span>
+          <span class="stats-filter-value" x-text="statsProject || (isMobile ? 'All projects' : 'All')"></span>
           <svg xmlns="http://www.w3.org/2000/svg" width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" class="text-tx-4" aria-hidden="true"><path d="M3 4.5 6 8l3-3.5"/></svg>
-          <select aria-label="Project" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" @change="setStatsProject($event.target.value)">
+          <select aria-label="Project" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" @change="setStatsProject($event.target.value)"
+                  x-effect="const project = statsProject; statsProjectOptions(); $nextTick(() => { $el.value = project })">
             <template x-for="p in statsProjectOptions()" :key="p">
-              <option :value="p" :selected="p === statsProject" x-text="p === 'all' ? 'All projects' : p"></option>
+              <option value="" :value="p" :selected="p === statsProject" x-text="p || 'All projects'"></option>
             </template>
           </select>
         </label>
@@ -4045,8 +4046,8 @@
           </div>
           <div class="mobile-archive-chips" role="group" aria-label="Archive filters">
             <template x-for="field in Object.keys(archiveMobileFilters)" :key="field">
-              <button type="button" aria-haspopup="dialog" :class="archiveFilterValue(field) !== 'all' && 'is-active'"
-                      :aria-label="archiveFilterValue(field) === 'all' ? archiveMobileFilters[field] : archiveMobileFilters[field] + ': ' + archiveMobileChip(field)"
+              <button type="button" aria-haspopup="dialog" :class="!archiveFilterIsAny(field) && 'is-active'"
+                      :aria-label="archiveFilterIsAny(field) ? archiveMobileFilters[field] : archiveMobileFilters[field] + ': ' + archiveMobileChip(field)"
                       @click="archiveMobileOpenPicker(field, $event.currentTarget)">
                 <span x-text="archiveMobileChip(field)"></span>
                 <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
@@ -4144,14 +4145,15 @@
         <div class="archive-filters flex items-center gap-2 flex-wrap">
           <template x-for="f in ['status', 'project', 'pipeline', 'agent']" :key="f">
             <label class="relative flex items-center gap-[7px] h-7 px-2.5 rounded-[7px] border text-[12px] transition-colors"
-                   :class="archiveFilterValue(f) === 'all' ? 'bg-surface-900 border-edge-card text-tx-2' : 'bg-accent/[.12] border-accent/[.38] text-accent-bright'">
+                   :class="archiveFilterIsAny(f) ? 'bg-surface-900 border-edge-card text-tx-2' : 'bg-accent/[.12] border-accent/[.38] text-accent-bright'">
               <span class="font-mono text-[10px] uppercase tracking-[.1em] text-tx-4" x-text="f"></span>
-              <span x-text="archiveFilterValue(f) === 'all' ? 'Any' : archiveFilterValue(f)"></span>
+              <span x-text="archiveFilterIsAny(f) ? 'Any' : archiveFilterValue(f)"></span>
               <svg xmlns="http://www.w3.org/2000/svg" width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" class="text-tx-4"><path d="M3 4.5 6 8l3-3.5"/></svg>
               <select class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" :aria-label="'Filter by ' + f"
-                      @change="archiveSetFilter(f, $event.target.value)">
+                      @change="archiveSetFilter(f, $event.target.value)"
+                      x-effect="if (f === 'project') { const project = archiveProject; archiveOptions(f); $nextTick(() => { $el.value = project }); }">
                 <template x-for="o in archiveOptions(f)" :key="o">
-                  <option :value="o" :selected="o === archiveFilterValue(f)" x-text="o === 'all' ? 'Any' : o"></option>
+                  <option value="" :value="o" :selected="o === archiveFilterValue(f)" x-text="archiveFilterIsAny(f, o) ? 'Any' : o"></option>
                 </template>
               </select>
             </label>
@@ -5094,49 +5096,88 @@
 
                 </div>
 
-                <!-- ===== projects (read-only) ===== -->
-                <div id="settings-section-projects" tabindex="-1" aria-label="Projects, read-only" x-show="settingsSection === 'projects'" class="flex flex-col gap-3">
-                  <p class="settings-help">Read-only. Edit projects in <code>config.yaml</code>. Expand a project to see its paths and defaults.</p>
-                  <p x-show="!settingsProjectNames().length" class="settings-empty">No projects configured.</p>
-                  <template x-for="name in settingsProjectNames()" :key="name">
-                    <details class="settings-disclosure settings-project" :data-settings-project="name">
-                      <summary :id="settingsFieldID(['projects', name])" class="settings-entity-summary">
-                        <span class="settings-label font-bold shrink-0" x-text="name"></span>
-                        <span class="settings-technical text-tx-4 min-w-0 truncate" x-text="settingsConfig.projects[name].path"></span>
-                        <span class="ml-auto shrink-0 font-mono text-[10.5px] text-tx-faint"
-                              x-text="settingsProjectTickets(name).running ? settingsProjectTickets(name).running + ' running' : 'idle'"></span>
+                <!-- ===== projects ===== -->
+                <div id="settings-section-projects" tabindex="-1" aria-label="Project settings" x-show="settingsSection === 'projects'" class="flex flex-col gap-3">
+                  <p class="settings-help">Changing which project matches a ticket's path can change future notification destinations and lifecycle hooks.
+                    If the hooks change, the daemon can pause a waiting workflow.
+                    Project edits do not move repositories or change stored ticket paths, IDs, pipeline or agent assignments, or branches.</p>
+                  <button type="button" @click="settingsAddProject()" class="settings-button self-start">Add project</button>
+                  <p x-show="!settingsProjectIDs().length" class="settings-empty"
+                     x-text="Object.keys(settingsBaseline?.projects || {}).length
+                       ? 'No projects in this draft. The removal has not been saved.'
+                       : 'No project entries in the configuration file.'"></p>
+                  <template x-for="id in settingsProjectIDs()" :key="id">
+                    <details class="settings-disclosure settings-project" :data-settings-project="settingsConfig.projects[id]?.name"
+                             x-effect="if (settingsOpenProject === id) $el.open = true">
+                      <summary class="settings-entity-summary">
+                        <h2 class="settings-label m-0 font-bold min-w-0 truncate" x-text="settingsConfig.projects[id]?.name || 'New project'"></h2>
+                        <span x-show="settingsProjectDirty(id)" class="w-1.5 h-1.5 rounded-full bg-accent shrink-0" aria-label="Unsaved"></span>
+                        <span class="settings-technical text-tx-4 min-w-0 truncate" x-text="settingsConfig.projects[id]?.path"></span>
+                        <template x-if="!settingsReloadWarning && settingsBaseline?.projects[id]">
+                          <span class="ml-auto min-w-0 font-mono text-[10.5px] text-tx-faint"
+                                x-text="(settingsConfig.projects[id]?.name === settingsBaseline?.projects[id]?.name
+                                  ? 'Tickets' : `Tickets currently listed under “${settingsBaseline?.projects[id]?.name}”`)
+                                  + ': ' + settingsProjectTickets(settingsBaseline?.projects[id]?.name).total"></span>
+                        </template>
                       </summary>
-                      <div class="settings-project-details grid grid-cols-2 lg:grid-cols-3 gap-3.5 p-4 px-[18px]">
-                        <span class="flex flex-col gap-1 min-w-0">
-                          <span class="settings-label">Path</span>
-                          <span :id="settingsFieldID(['projects', name, 'path'])" tabindex="-1" :aria-label="name + ' path, read-only'" class="settings-technical" x-text="settingsConfig.projects[name].path"></span>
-                        </span>
-                        <span class="flex flex-col gap-1 min-w-0">
-                          <span class="settings-label">Pipeline</span>
-                          <span :id="settingsFieldID(['projects', name, 'pipeline'])" tabindex="-1" :aria-label="name + ' default pipeline'" class="settings-technical" x-text="settingsConfig.projects[name].pipeline || 'default'"></span>
-                        </span>
-                        <span class="flex flex-col gap-1 min-w-0">
-                          <span class="settings-label">Epic child pipeline</span><code class="settings-key">epic_child_pipeline</code>
-                          <span :id="settingsFieldID(['projects', name, 'epic_child_pipeline'])" tabindex="-1" :aria-label="name + ' epic child pipeline'" class="settings-technical" x-text="settingsConfig.projects[name].epic_child_pipeline || 'inherits pipeline default'"></span>
-                        </span>
-                        <span class="flex flex-col gap-1 min-w-0">
-                          <span class="settings-label">Agent</span>
-                          <span :id="settingsFieldID(['projects', name, 'agent'])" tabindex="-1" :aria-label="name + ' default agent'" class="settings-technical" x-text="settingsConfig.projects[name].agent || 'inherits default'"></span>
-                        </span>
-                        <span class="flex flex-col gap-1 min-w-0">
-                          <span class="settings-label">Branch prefix</span>
-                          <span :id="settingsFieldID(['projects', name, 'branch_prefix'])" tabindex="-1" :aria-label="name + ' branch prefix'" class="settings-technical"
-                                x-text="(settingsConfig.projects[name].branch_prefix || settingsConfig.general.branch_prefix || 'kontora') + '/…'"></span>
-                        </span>
-                        <span class="flex flex-col gap-1 min-w-0">
-                          <span class="settings-label">Tickets</span>
-                          <span class="font-mono text-[12.5px] text-tx-2 truncate" x-text="settingsProjectTickets(name).total + ' on the board'"></span>
-                        </span>
-                        <span class="flex flex-col gap-1 min-w-0">
-                          <span class="settings-label">Notification channels</span><code class="settings-key">notify_channels</code>
-                          <span :id="settingsFieldID(['projects', name, 'notify_channels'])" tabindex="-1" :aria-label="name + ' notification channels'" class="settings-technical"
-                                x-text="settingsConfig.projects[name].notify_channels.length ? settingsConfig.projects[name].notify_channels.join(', ') : 'inherits default'"></span>
-                        </span>
+                      <div class="settings-project-details grid grid-cols-1 lg:grid-cols-2 gap-3.5 p-4 px-[18px]">
+                        <template x-for="f in settingsProjectFields.filter(f => f.key !== 'notify' && f.key !== 'notify_channels')" :key="f.key">
+                          <div class="flex flex-col gap-1 min-w-0">
+                            <label class="settings-label" :for="settingsFieldID(settingsProjectKey(id, f.key))" x-text="f.label"></label>
+                            <code class="settings-key" x-text="f.key === 'name' ? '' : f.key"></code>
+                            <template x-if="!f.choices">
+                              <input type="text" class="settings-input" :id="settingsFieldID(settingsProjectKey(id, f.key))"
+                                     x-model="settingsProjectRow(id)[f.key]" :placeholder="f.placeholder || 'Inherit'"
+                                     :required="f.key === 'name' || f.key === 'path'" :aria-invalid="!!settingsFieldIssue(settingsFieldID(settingsProjectKey(id, f.key)))"
+                                     :aria-describedby="settingsFieldID(settingsProjectKey(id, f.key), 'issue')">
+                            </template>
+                            <template x-if="f.choices">
+                              <select class="settings-input" :id="settingsFieldID(settingsProjectKey(id, f.key))" x-model="settingsProjectRow(id)[f.key]"
+                                      :aria-invalid="!!settingsFieldIssue(settingsFieldID(settingsProjectKey(id, f.key)))"
+                                      :aria-describedby="settingsFieldID(settingsProjectKey(id, f.key), 'issue')">
+                                <option value="">Inherit</option>
+                                <template x-for="choice in settingsProjectChoices(id, f)" :key="choice">
+                                  <option :value="choice" x-text="choice"></option>
+                                </template>
+                              </select>
+                            </template>
+                            <p x-show="f.help" class="settings-help" x-text="f.help"></p>
+                            <p :id="settingsFieldID(settingsProjectKey(id, f.key), 'issue')" class="settings-field-issue"
+                               x-text="settingsFieldIssue(settingsFieldID(settingsProjectKey(id, f.key)))"></p>
+                          </div>
+                        </template>
+                        <template x-for="f in settingsProjectListFields" :key="f.key">
+                          <div class="settings-project-wide flex flex-col gap-1 min-w-0">
+                            <span class="settings-label" x-text="f.label"></span>
+                            <code class="settings-key" x-text="f.key"></code>
+                            <p class="settings-help" x-text="f.help"></p>
+                            <div class="flex flex-wrap items-center gap-2" role="group" tabindex="-1"
+                                 :id="settingsFieldID(settingsProjectKey(id, f.key))" :aria-label="f.label"
+                                 :aria-invalid="!!settingsFieldIssue(settingsFieldID(settingsProjectKey(id, f.key)))"
+                                 :aria-describedby="settingsFieldID(settingsProjectKey(id, f.key), 'issue')">
+                              <button type="button" class="notify-chip" :aria-pressed="settingsProjectListMode(id, f.key) === 'inherit'"
+                                      :data-on="settingsProjectListMode(id, f.key) === 'inherit' ? '1' : null"
+                                      @click="settingsProjectPickListMode(id, f.key, 'inherit')">Inherit</button>
+                              <button type="button" class="notify-chip" :aria-pressed="settingsProjectListMode(id, f.key) === 'disabled'"
+                                      :data-on="settingsProjectListMode(id, f.key) === 'disabled' ? '1' : null"
+                                      @click="settingsProjectPickListMode(id, f.key, 'disabled')" x-text="f.disabled"></button>
+                              <template x-for="choice in settingsProjectListChoices(id, f.key)" :key="choice">
+                                <button type="button" class="notify-chip" :data-status="f.key === 'notify' ? choice : null"
+                                        :data-kind="f.key === 'notify_channels' ? 'channel' : null"
+                                        :aria-pressed="settingsConfig.projects[id]?.[f.key]?.includes(choice) || false"
+                                        :data-on="settingsConfig.projects[id]?.[f.key]?.includes(choice) ? '1' : null"
+                                        @click="settingsProjectToggleList(id, f.key, choice)"
+                                        x-text="f.key === 'notify_channels' ? `Channel: ${choice}` : choice"></button>
+                              </template>
+                            </div>
+                            <p :id="settingsFieldID(settingsProjectKey(id, f.key), 'issue')" class="settings-field-issue"
+                               x-text="settingsFieldIssue(settingsFieldID(settingsProjectKey(id, f.key)))"></p>
+                          </div>
+                        </template>
+                        <div class="settings-project-wide flex flex-wrap items-center gap-3">
+                          <button type="button" @click="settingsRemoveProject(id)" class="settings-button text-err">Delete project</button>
+                          <p class="settings-help">Edit lifecycle hooks in <code>config.yaml</code>.</p>
+                        </div>
                       </div>
                     </details>
                   </template>
@@ -5735,7 +5776,7 @@
         <!-- Review bar -->
         <div x-show="settingsDirty() || _settingsHasDrafts() || settingsSaving" x-cloak class="settings-review-bar shrink-0 border-t border-surface-700/60 bg-surface-deep slide-up">
           <div id="settings-review-diff" x-show="settingsDiffOpen" x-cloak class="settings-review-diff max-h-64 overflow-auto py-2.5 border-b border-surface-700/40">
-            <template x-for="h in settingsDiffHunks()" :key="h.path">
+            <template x-for="h in settingsDiffHunks()" :key="h.id">
               <div>
                 <div class="settings-technical text-tx-faint pt-2 pb-1 px-6" x-text="'@@ ' + h.path + ' @@'"></div>
                 <template x-for="(l, i) in h.lines" :key="i">

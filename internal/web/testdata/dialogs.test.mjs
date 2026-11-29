@@ -325,7 +325,7 @@ test('token submission uses the actual deep-link hash without applying the route
 
 test('identical raw Archive chips deduplicate, while distinct same-key terms retain OR', () => {
   const rows = ['pi', 'codex', 'other'].map(agent => ({ id: agent, agent }));
-  const state = { query: 'agent:=pi agent:=pi Agent:=pi agent:code', range: 'all', status: 'all', project: 'all', pipeline: 'all', agent: 'all', sortKey: 'id', sortDir: 'asc' };
+  const state = { query: 'agent:=pi agent:=pi Agent:=pi agent:code', range: 'all', status: 'all', project: '', pipeline: 'all', agent: 'all', sortKey: 'id', sortDir: 'asc' };
   const result = archiveDerive(rows, state);
   assert.deepEqual(result.tokens.map(t => t.term), ['agent:=pi', 'Agent:=pi', 'agent:code']);
   assert.deepEqual(result.rows.map(r => r.id), ['codex', 'pi']);

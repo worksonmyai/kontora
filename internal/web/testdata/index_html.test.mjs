@@ -3076,6 +3076,31 @@ test("a sidebar row writes its token into the filter box and takes it back out",
   assert.equal(state.searchQuery, "");
 });
 
+test('project filters distinguish all, case variants, and quoted names', () => {
+  const state = loadKontoraState();
+  const projects = ['all', 'All', 'the "mobile" tools'].map((name, i) => ({ name, path: '/repo' + i }));
+  state.configCache = { projects };
+  state.tickets = projects.map(({ path }, i) => ({ id: 'kon-' + i, status: 'open', kontora: true, path }));
+  state.archiveRows = projects.map(({ name }, i) => ({ id: 'kon-' + i, project: name }));
+  assert.deepEqual([...state.statsProjectOptions()], ['', ...projects.map(project => project.name)]);
+  for (const [i, { name }] of projects.entries()) {
+    const id = 'kon-' + i;
+    state.toggleFilterToken('project', name);
+    assert.deepEqual([...state.tickets].filter(ticket => state.ticketMatchesQuery(ticket, state.searchQuery)).map(ticket => ticket.id), [id]);
+    assert.equal(state.filterTokenActive('project', name), true);
+    state.mobileProjectFilter = name;
+    assert.deepEqual(Array.from(state.mobileMatchedRows('').values(), ticket => ticket.id), [id]);
+    state.archiveSetFilter('project', name);
+    assert.deepEqual(Array.from(state.archiveView().rows, ticket => ticket.id), [id]);
+    state.statsProject = name;
+    assert.equal(new URLSearchParams(state.statsQuery()).get('project'), name);
+  }
+  state.archiveClearFilters();
+  assert.equal(state.archiveView().rows.length, projects.length);
+  state.statsProject = '';
+  assert.equal(new URLSearchParams(state.statsQuery()).has('project'), false);
+});
+
 test("no sidebar row is active once the query says more than the row does", () => {
   const state = loadKontoraState();
   const cases = [
@@ -6412,6 +6437,37 @@ test('initialization refuses unresolved subjects rather than authorizing a suppl
   assert.equal(state._lifecycleInitCommand, null);
 });
 
+for (const explicitAgent of [false, true]) {
+  test(`config reload refreshes project defaults and preserves Init errors (explicit agent: ${explicitAgent})`, async () => {
+    const path = '~/repos/widget';
+    const oldConfig = { revision: 1, home_dir: '/daemon/user', projects: [{ name: 'Widget', path, agent: 'before' }] };
+    const newConfig = { revision: 2, home_dir: '/daemon/user', projects: [{ name: 'Widget', path: '/daemon/user/repos/widget', agent: 'after', notify: ['waiting'] }] };
+    const state = loadKontoraState({ fetch: async (url) => {
+      assert.equal(url, '/api/config');
+      return { ok: true, json: async () => newConfig };
+    } });
+    state.configCache = oldConfig;
+    state.currentView = 'new';
+    state.createForm.path = path;
+    state.$nextTick = async () => {};
+    const ticket = { id: 'kon-1', path, status: 'open', auto_branch: 'old/preview', agent: 'saved', agent_override: explicitAgent };
+    state.tickets = [ticket];
+    await state.openInitModal(ticket);
+    assert.equal(state.initForm.agent, explicitAgent ? 'saved' : 'before');
+    if (explicitAgent) {
+      state.createForm.agent = 'chosen';
+      state.createTouched.agent = true;
+    }
+    state.initError = 'Keep this error';
+    await state.refreshConfigCache();
+    assert.equal(state.initForm.agent, explicitAgent ? 'saved' : 'after');
+    assert.equal(state.createForm.agent, explicitAgent ? 'chosen' : 'after');
+    assert.deepEqual([...state.initForm.notify], ['waiting']);
+    assert.equal(state.initForm.autoBranch, '');
+    assert.equal(state.initError, 'Keep this error');
+  });
+}
+
 test("the init form never fills or replaces the branch", async () => {
   for (const branch of ["", "my/custom-branch"]) {
     const state = loadKontoraState();
@@ -7312,7 +7368,7 @@ function archiveRow(over = {}) {
 }
 
 const ARCHIVE_DEFAULTS = {
-  query: "", status: "all", project: "all", pipeline: "all", agent: "all",
+  query: "", status: "all", project: "", pipeline: "all", agent: "all",
   range: "all", sortKey: "archived", sortDir: "desc",
 };
 
@@ -7604,7 +7660,7 @@ test("the archive's pill options are the values the rows actually carry", () => 
     archiveRow({ id: "kon-003", project: "web", status: "", agent: "codex" }),
   ];
 
-  assert.deepEqual([...state.archiveOptions("project")], ["all", "api", "web"]);
+  assert.deepEqual([...state.archiveOptions("project")], ["", "api", "web"]);
   assert.deepEqual([...state.archiveOptions("agent")], ["all", "claude", "codex"]);
   assert.deepEqual([...state.archiveOptions("status")], ["all", "done", "superseded", "unknown"]);
 });
@@ -7627,7 +7683,7 @@ test("the sidebar facets toggle the archive's own filters and count per name", (
 
   // Clicking the active row clears it rather than reselecting it.
   state.archiveToggleFacet("project", "web");
-  assert.equal(state.archiveProject, "all");
+  assert.equal(state.archiveProject, "");
   assert.equal(state.archiveView().shown, 3);
 });
 
@@ -8027,7 +8083,7 @@ test("client validation uses the daemon's exact wording", async () => {
 
   state.settingsConfig.agents.claude.binary = "";
   state.settingsConfig.general.default_agent = "codex";
-  state.settingsConfig.projects.kontora.path = "";
+  state.settingsProjectRow(state.settingsProjectIDs()[0]).path = "";
   state.settingsConfig.statuses = ["Needs-QA"];
 
   assert.deepEqual(vmValue(state.settingsClientErrors()), [
@@ -9219,11 +9275,11 @@ test("index.html renders every settings section the rail lists", () => {
     assert.ok(settingsSectionMarkup(html, key), key);
   }
 
-  // Read-only sections carry no editable control. Each runs to the next
-  // section's x-show, so the slice does not depend on how the markup indents.
-  for (const key of ["pipelines", "projects"]) {
-    assert.doesNotMatch(settingsSectionMarkup(html, key), /x-model/, key);
-  }
+  assert.doesNotMatch(settingsSectionMarkup(html, 'pipelines'), /x-model/);
+  const projects = settingsSectionMarkup(html, 'projects');
+  assert.match(projects, /x-model="settingsProjectRow\(id\)\[f\.key\]"/);
+  assert.match(projects, /settingsAddProject\(\)/);
+  assert.match(projects, /settingsRemoveProject\(id\)/);
 
   // A stage has no default timeout, so a placeholder naming one reads as a
   // fallback that does not exist. Blank means the stage runs unbounded.
@@ -9858,6 +9914,8 @@ test("the notifications search reaches a channel by name and by type", async () 
 });
 
 const SETTINGS_PROJECT_DEFAULTS_FIXTURE = `${SETTINGS_NOTIFY_FIXTURE}
+pipelines:
+  child-workflow: []
 projects:
   kontora:
     path: ~/projects/kontora
@@ -9866,27 +9924,27 @@ projects:
       - ops
 `;
 
-test("read-only project defaults are searchable by key and referenced pipeline name", async () => {
+test("editable project defaults are searchable by key and referenced pipeline name", async () => {
   const state = await settingsState(SETTINGS_PROJECT_DEFAULTS_FIXTURE);
   for (const query of ['epic_child_pipeline', 'child-workflow']) {
     state.settingsQuery = query;
     assert.ok(state.settingsSearchResults().some(field =>
-      field.section === 'projects' && field.entity === 'kontora' && field.key.at(-1) === 'epic_child_pipeline' && field.readonly), query);
+      field.section === 'projects' && field.entity === 'kontora' && field.key.at(-1) === 'epic_child_pipeline' && !field.readonly), query);
   }
 });
 
-test("read-only project defaults preserve YAML on unrelated saves", async () => {
+test("project defaults preserve YAML on unrelated saves", async () => {
   const daemon = settingsFetch({ raw: SETTINGS_PROJECT_DEFAULTS_FIXTURE });
   const state = await settingsState(SETTINGS_PROJECT_DEFAULTS_FIXTURE, { fetch: daemon.fetch });
-  assert.deepEqual([...state.settingsConfig.projects.kontora.notify_channels], ["ops"]);
-  assert.equal(state.settingsConfig.projects.kontora.epic_child_pipeline, "child-workflow");
+  const row = state.settingsProjectRow(state.settingsProjectIDs()[0]);
+  assert.deepEqual([...row.notify_channels], ["ops"]);
+  assert.equal(row.epic_child_pipeline, "child-workflow");
   state.settingsConfig.general.branch_prefix = 'agent';
   assert.deepEqual([...state.settingsChangedPaths()], ['branch_prefix']);
   assert.equal(await state.saveSettings(), true);
   const saved = JSON.parse(daemon.puts()[0].init.body).content;
   assert.ok(saved.includes('    epic_child_pipeline: "child-workflow" # keep this comment and quoting'));
   assert.match(saved, /notify_channels:\n      - ops/);
-  assert.match(fs.readFileSync(htmlPath, 'utf8'), /x-text="settingsConfig\.projects\[name\]\.epic_child_pipeline \|\| 'inherits pipeline default'"/);
 });
 
 test("escape clears the settings search without unwinding the global escape chain", () => {

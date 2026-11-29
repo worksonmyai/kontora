@@ -379,6 +379,7 @@ func (d *Daemon) configRevision(cfg *config.Config) int64 {
 // GetConfig returns available pipelines, agents and the daemon's runtime identity.
 func (d *Daemon) GetConfig() web.ConfigInfo {
 	cfg := d.config()
+	homeDir, _ := os.UserHomeDir()
 	var ticketsDir, socket string
 	if identity := d.storeIdentity.Load(); identity != nil {
 		ticketsDir = *identity
@@ -433,6 +434,7 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 	return web.ConfigInfo{
 		ConfigPath:      d.configPath,
 		LogsDir:         cfg.LogsDir,
+		HomeDir:         homeDir,
 		TicketsDir:      ticketsDir,
 		TmuxSession:     d.tmuxSession,
 		TmuxSocket:      socket,

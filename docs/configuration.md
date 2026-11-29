@@ -1173,6 +1173,19 @@ Map of project name to a repository and the defaults tickets for it should get.
 Without a matching project, an ordinary ticket uses `default_pipeline` when set.
 Project agent defaults do not apply; standalone execution uses `default_agent`.
 
+In **Settings**, open **Projects** to add, rename, or remove a project entry.
+You can also change the repository path the entry matches or edit its defaults.
+**Save & Reload** writes `config.yaml`, then tries to reload the daemon.
+If the file saves but reload fails, choose **Retry apply** once you have no
+unsaved edits.
+
+Project edits do not move repositories or change stored ticket paths, IDs,
+pipeline or agent assignments, or branches. Changing which project matches a
+ticket's path can change future notification destinations and lifecycle hooks.
+If the hooks change, the daemon can [pause a waiting workflow](#durable-waits).
+Edit hook definitions in `config.yaml`. Renaming a project or changing its path
+keeps its hooks. Removing the project entry removes its hooks.
+
 Upgrade all clients and daemon binaries that read the config before adding
 `epic_child_pipeline`. Older binaries reject the new key because YAML loading is strict.
 

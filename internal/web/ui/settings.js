@@ -238,6 +238,18 @@ const SETTINGS_ASSISTANT_FIELDS = [
 
 // config.builtinStatuses minus archived, which never reaches the board.
 const SETTINGS_BUILTIN_STATUSES = ['open', 'todo', 'in_progress', 'paused', 'human_review', 'done', 'cancelled'];
+const SETTINGS_PROJECT_FIELDS = [
+  { key: 'name', label: 'Project name', placeholder: 'e.g. Mobile tools' },
+  { key: 'path', label: 'Repository path', placeholder: '~/projects/repo' },
+  { key: 'pipeline', label: 'Pipeline', choices: 'pipelines' },
+  { key: 'epic_child_pipeline', label: 'Epic child pipeline', choices: 'pipelines', help: 'Inherit uses this project’s Pipeline first, then the global default pipeline. If neither is set, the epic child runs standalone.' },
+  { key: 'agent', label: 'Agent', choices: 'agents' },
+  { key: 'prefix', label: 'Ticket ID prefix', help: 'Inherit derives a prefix from the repository name.' },
+  { key: 'branch_prefix', label: 'Branch prefix', help: 'Inherit uses the global branch prefix.' },
+  { key: 'branch_naming.mode', label: 'Branch naming', choices: 'branch', help: 'Inherit uses the global mode. For tickets without a branch, Off uses the branch prefix and ticket ID, without a title slug.' },
+  { key: 'notify', label: 'Notification statuses' },
+  { key: 'notify_channels', label: 'Notification destinations' },
+];
 
 const SETTINGS_TOKENS = [
   { token: '{{ .Ticket.ID }}', help: 'Short ticket id, e.g. kon-f7ha' },
@@ -272,6 +284,13 @@ export function kontoraSettings() {
     // field URLs still point straight to the editor, on all layout tiers.
     settingsMobileListOpen: false,
     settingsOpenAgent: null,
+    settingsOpenProject: null,
+    _settingsNextProject: 0,
+    settingsProjectFields: SETTINGS_PROJECT_FIELDS,
+    settingsProjectListFields: [
+      { key: 'notify', label: 'Notification statuses', disabled: 'Off', help: 'Default subscriptions for New, Init, and explicit starts when no choice is supplied or saved. Inherit uses the global defaults. Off selects no statuses.' },
+      { key: 'notify_channels', label: 'Notification destinations', disabled: 'Silence', help: 'Ticket-specific destinations take precedence. Removing the last selected channel restores the global destinations. Choose Silence to disable delivery for tickets that use project defaults.' },
+    ],
     settingsReloadWarning: '',
     settingsRevealMessage: '',
     _settingsRevealSeq: 0,
@@ -446,17 +465,17 @@ export function kontoraSettings() {
     async _settingsParse(text, canApply = () => true) {
       const yaml = await this._settingsLoadYAML();
       if (!canApply()) return;
-      // Resolve merges for the form model. Saves still edit only changed YAML nodes.
-      const doc = yaml.parseDocument(text, { intAsBigInt: true, merge: true });
+      const doc = settingsParseYAML(yaml, text);
       if (doc.errors && doc.errors.length) throw new Error(doc.errors[0].message);
       this._settingsDoc = doc;
       this._settingsRawText = text;
-      this.settingsConfig = settingsModel(doc.toJS({ maxAliasCount: -1 }) || {});
+      this.settingsConfig = settingsDocumentModel(yaml, doc);
       this.settingsBaseline = settingsClone(this.settingsConfig);
       this.settingsState = 'ok';
       this.settingsErrors = [];
       this.settingsSavedAt = '';
       this.settingsOpenStage = null;
+      this.settingsOpenProject = null;
       this.settingsClearPerAgentDrafts('');
       this.settingsClearNotifDrafts();
     },
@@ -476,7 +495,8 @@ export function kontoraSettings() {
 
     settingsChangedPaths() {
       if (!this.settingsConfig || !this.settingsBaseline) return [];
-      return settingsChangedPaths(this.settingsConfig, this.settingsBaseline);
+      return settingsChangedPaths(this.settingsConfig, this.settingsBaseline).concat(
+        settingsProjectChanges(this.settingsConfig, this.settingsBaseline).map(settingsProjectChangePath)).sort();
     },
 
     settingsDirty() {
@@ -491,10 +511,17 @@ export function kontoraSettings() {
     settingsDiffHunks() {
       const now = settingsFlatten(this.settingsConfig);
       const was = settingsFlatten(this.settingsBaseline);
-      return this.settingsChangedPaths().map(path => ({
-        path,
-        lines: settingsDiffLines(was[path] === undefined ? '' : was[path], now[path] === undefined ? '' : now[path]),
+      const fields = settingsChangedPaths(this.settingsConfig, this.settingsBaseline).map(path => ({
+        path, id: path,
+        lines: settingsDiffLines(was[path] ?? '', now[path] ?? ''),
       }));
+      return fields.concat(settingsProjectChanges(this.settingsConfig, this.settingsBaseline).map(({ id, before, after, key }) => {
+        return {
+          path: settingsProjectChangePath({ before, after, key }),
+          id: this.settingsFieldIdentity(this.settingsProjectKey(id, key)),
+          lines: settingsDiffLines(settingsProjectDiffValue(before, key), settingsProjectDiffValue(after, key)),
+        };
+      })).sort((a, b) => a.path.localeCompare(b.path));
     },
 
     // ---- validation --------------------------------------------------------
@@ -516,8 +543,36 @@ export function kontoraSettings() {
       }
       const wanted = cfg.general.default_agent;
       if (wanted && !Object.hasOwn(cfg.agents, wanted)) add(['default_agent'], `default_agent "${wanted}": not found in agents`);
-      for (const name of Object.keys(cfg.projects)) {
-        if (!cfg.projects[name].path.trim()) add(['projects', name, 'path'], `project "${name}": path is required`);
+      const projectNames = new Set();
+      const duplicateNames = new Set();
+      for (const { name } of Object.values(cfg.projects)) {
+        if (projectNames.has(name)) duplicateNames.add(name);
+        projectNames.add(name);
+      }
+      const statuses = this.settingsProjectKnownStatuses();
+      for (const [id, project] of Object.entries(cfg.projects)) {
+        const name = project.name;
+        const at = name.trim() ? `project ${JSON.stringify(name)}` : 'New project';
+        const issue = (key, message) => add(this.settingsProjectKey(id, key), `${at}: ${message}`);
+        if (!name.trim()) issue('name', 'name is required');
+        else if (duplicateNames.has(name)) issue('name', 'name is already in use');
+        if (!project.path.trim()) issue('path', 'path is required');
+        if (project.prefix && !/^[a-z0-9]+$/.test(project.prefix)) issue('prefix', 'ticket ID prefix must contain only lowercase letters and digits');
+        for (const [key, group] of [['pipeline', 'pipelines'], ['epic_child_pipeline', 'pipelines'], ['agent', 'agents']]) {
+          const value = project[key];
+          if (value && (!Object.hasOwn(cfg[group], value) || (key === 'epic_child_pipeline' && value === 'none'))) {
+            issue(key, `unknown ${group.slice(0, -1)} ${JSON.stringify(value)}`);
+          }
+        }
+        if (project['branch_naming.mode'] && !['slug', 'off'].includes(project['branch_naming.mode'])) {
+          issue('branch_naming.mode', 'choose Inherit, slug, or off');
+        }
+        for (const status of project.notify || []) {
+          if (!statuses.includes(status)) issue('notify', `unknown notification status ${JSON.stringify(status)}`);
+        }
+        for (const message of this._settingsNotifListErrors(at + ' notification destinations', project.notify_channels || [])) {
+          add(this.settingsProjectKey(id, 'notify_channels'), message);
+        }
       }
       for (const s of cfg.statuses) {
         if (!SETTINGS_STATUS_RE.test(s)) add(['statuses', s], `custom status "${s}": must match [a-z][a-z0-9_]*`);
@@ -616,8 +671,7 @@ export function kontoraSettings() {
       return errs;
     },
 
-    // config.checkNotifyChannelList. Only notifications.default is editable
-    // here; a project's own list is read-only on its card.
+    // config.checkNotifyChannelList.
     _settingsNotifListErrors(scope, names) {
       const errs = [];
       for (const name of names) {
@@ -805,16 +859,32 @@ export function kontoraSettings() {
     // non-configurable, so the Proxy may not answer with a wrapped value.
     async _settingsWrite(submission = { raw: this._settingsRawText, config: settingsClone(this.settingsConfig), baseline: settingsClone(this.settingsBaseline) }) {
       const yaml = await this._settingsLoadYAML();
-      const doc = yaml.parseDocument(submission.raw, { intAsBigInt: true });
+      const doc = settingsParseYAML(yaml, submission.raw);
       settingsAssertNumericCompatibility(yaml, doc);
-      settingsApply(yaml, doc, submission.config, submission.baseline);
-      this._settingsDoc = doc;
+      const plans = settingsProjectPlans(submission.config, submission.baseline);
+      if (!plans.length && !settingsChangedPaths(submission.config, submission.baseline).length) return submission.raw;
       try {
-        return String(doc);
+        const spellings = settingsYAMLSpellings(yaml, doc);
+        const raw = settingsYAMLStringView(yaml, doc, true);
+        const expected = settingsExpectedProjects(raw?.get('projects'), plans);
+        const used = plans.length ? settingsUsedAnchors(yaml, doc) : new Set();
+        const anchors = settingsAnchorShapes(yaml, doc, used);
+        settingsApplyProjects(yaml, doc, plans);
+        settingsApply(yaml, doc, submission.config, submission.baseline);
+        settingsCheckAnchorShapes(doc, anchors, settingsAnchorShapes(yaml, doc, used));
+        const content = String(doc);
+        const saved = settingsParseYAML(yaml, content);
+        if (saved.errors.length) {
+          const { line, col } = saved.options.lineCounter.linePos(saved.errors[0].pos[0]);
+          throw new Error(`The draft produces invalid YAML at line ${line}, column ${col}`);
+        }
+        settingsCheckYAMLSpellings(yaml, doc, saved, spellings);
+        const resolved = settingsYAMLStringView(yaml, saved, true);
+        settingsCheckProjects(expected, resolved?.get('projects') ?? new Map());
+        if (plans.length) settingsAssertProjectReferences(submission.config, resolved);
+        this._settingsDoc = doc;
+        return content;
       } catch (e) {
-        // A structure the writer cannot express — an anchor whose alias it
-        // would strand — leaves the library's own message, which names nothing
-        // the user can act on.
         throw new Error(`this edit cannot be written back into config.yaml (${e.message || e}). Edit the file directly and reload this page.`);
       }
     },
@@ -824,12 +894,14 @@ export function kontoraSettings() {
     // write — a per-agent row whose value was cleared — and the form would
     // otherwise go on showing a row config.yaml no longer has, and report clean.
     async _settingsRebase(content) {
+      const projectName = this.settingsOpenProject == null ? null : this.settingsConfig?.projects[this.settingsOpenProject]?.name;
       const yaml = await this._settingsLoadYAML();
-      const doc = yaml.parseDocument(content, { intAsBigInt: true, merge: true });
+      const doc = settingsParseYAML(yaml, content);
       this._settingsRawText = content;
       this._settingsDoc = doc;
-      this.settingsConfig = settingsModel(doc.toJS({ maxAliasCount: -1 }) || {});
+      this.settingsConfig = settingsDocumentModel(yaml, doc);
       this.settingsBaseline = settingsClone(this.settingsConfig);
+      this.settingsOpenProject = Object.keys(this.settingsConfig.projects).find(id => this.settingsConfig.projects[id].name === projectName) ?? null;
     },
 
     discardSettings() {
@@ -841,6 +913,7 @@ export function kontoraSettings() {
       this.settingsNewEnvOpen = false;
       this.settingsNewStatus = '';
       this.settingsNewStatusOpen = false;
+      this.settingsOpenProject = null;
       this.settingsConfig = settingsClone(this.settingsBaseline);
       this.settingsErrors = [];
       this.settingsDiffOpen = false;
@@ -874,8 +947,82 @@ export function kontoraSettings() {
       return Object.keys(this.settingsConfig?.agents || {}).sort();
     },
 
-    settingsProjectNames() {
-      return Object.keys(this.settingsConfig?.projects || {}).sort();
+    settingsProjectIDs() {
+      const projects = this.settingsConfig?.projects || {};
+      return Object.keys(projects);
+    },
+
+    settingsProjectKey(id, key) {
+      return ['projects', id, ...key.split('.')];
+    },
+
+    settingsProjectRow(id) {
+      return this.settingsConfig?.projects[id] || {};
+    },
+
+    settingsAddProject() {
+      if (this.settingsEditsLocked()) return;
+      let id;
+      do { id = `new-project-${++this._settingsNextProject}`; }
+      while (Object.hasOwn(this.settingsConfig.projects, id) || Object.hasOwn(this.settingsBaseline.projects, id));
+      this.settingsConfig.projects[id] = settingsProjectModel('');
+      this.settingsOpenProject = id;
+      this.$nextTick?.(() => globalThis.document?.getElementById(this.settingsFieldID(this.settingsProjectKey(id, 'name')))?.focus());
+    },
+
+    settingsRemoveProject(id) {
+      if (this.settingsEditsLocked()) return false;
+      const project = this.settingsConfig.projects[id];
+      if (!project) return false;
+      const target = project.name.trim() ? `project ${JSON.stringify(project.name)}` : 'this new project';
+      const hooks = project.hasHooks ? ' Applying the removal also removes this project’s lifecycle hooks.' : '';
+      if (!window.confirm(`Remove ${target} from the draft? Nothing is saved yet.${hooks}`)) return false;
+      delete this.settingsConfig.projects[id];
+      if (this.settingsOpenProject === id) this.settingsOpenProject = null;
+      return true;
+    },
+
+    settingsProjectChoices(id, field) {
+      const options = field.choices === 'branch' ? ['slug', 'off'] : Object.keys(this.settingsConfig[field.choices]).sort();
+      const selected = this.settingsProjectRow(id)[field.key];
+      return selected && !options.includes(selected) ? [...options, selected] : options;
+    },
+
+    settingsProjectKnownStatuses() {
+      return [...new Set([...SETTINGS_BUILTIN_STATUSES, 'archived', 'waiting', ...this.settingsConfig.statuses])]
+        .filter(status => status !== SETTINGS_NOTIFY_NONE);
+    },
+
+    settingsProjectListChoices(id, key) {
+      const selected = this.settingsProjectRow(id)[key] || [];
+      const available = key === 'notify' ? this.settingsProjectKnownStatuses() : this.settingsNotifChannelNames();
+      return [...new Set([...available, ...selected])].filter(name => name !== SETTINGS_NOTIFY_NONE);
+    },
+
+    settingsProjectListMode(id, key) {
+      const list = this.settingsProjectRow(id)[key];
+      if (list == null || (key === 'notify_channels' && !list.length)) return 'inherit';
+      if (key === 'notify' ? !list.length : list.length === 1 && list[0] === SETTINGS_NOTIFY_NONE) return 'disabled';
+      return 'list';
+    },
+
+    settingsProjectPickListMode(id, key, mode) {
+      if (this.settingsEditsLocked() || this.settingsProjectListMode(id, key) === mode) return;
+      const row = this.settingsProjectRow(id);
+      if (mode === 'inherit') row[key] = null;
+      if (mode === 'disabled') row[key] = key === 'notify' ? [] : [SETTINGS_NOTIFY_NONE];
+    },
+
+    settingsProjectToggleList(id, key, value) {
+      if (this.settingsEditsLocked()) return;
+      const row = this.settingsProjectRow(id);
+      const list = (row[key] || []).filter(name => name !== SETTINGS_NOTIFY_NONE);
+      const next = list.includes(value) ? list.filter(name => name !== value) : [...list, value];
+      row[key] = key === 'notify_channels' && !next.length ? null : next;
+    },
+
+    settingsProjectDirty(id) {
+      return settingsProjectPlans(this.settingsConfig, this.settingsBaseline).some(plan => plan.id === id);
     },
 
     settingsPipelineNames() {
@@ -1318,7 +1465,7 @@ export function kontoraSettings() {
         const graphs = names.filter(p => !Array.isArray(cfg.pipelines[p])).length;
         return `${names.length} · ${plural(steps, 'step', 'steps')}` + (graphs ? ' · ' + plural(graphs, 'graph', 'graphs') : '');
       }
-      if (key === 'projects') return this.settingsProjectNames().join(', ');
+      if (key === 'projects') return this.settingsProjectIDs().map(id => cfg.projects[id].name).filter(Boolean).join(', ');
       if (key === 'assistant') {
         const agent = cfg.assistant.agent;
         const inbox = cfg.assistant.companion.enabled ? (cfg.assistant.companion.name.trim() || 'Kotik') + ' inbox' : '';
@@ -1400,10 +1547,14 @@ export function kontoraSettings() {
           if (key === 'model' || key === 'effort') for (const agent of Object.keys(cfg.stages[name][key].by)) add('stages', ['stages', name, key, agent], { entity: name + ' / ' + agent, label: this.settingsFieldLabel(key), reveal: { stage: name, perAgent: 'stages.' + name + '.' + key }, target: this.settingsFieldID(['stages', name, key]) });
         }
       }
-      for (const name of this.settingsProjectNames()) for (const key of Object.keys(cfg.projects[name])) add('projects', ['projects', name, key], {
-        entity: name, readonly: true,
-        aliases: ['pipeline', 'epic_child_pipeline', 'agent'].includes(key) ? [cfg.projects[name][key]] : [],
-      });
+      for (const id of this.settingsProjectIDs()) for (const field of SETTINGS_PROJECT_FIELDS) {
+        const { key, label, help } = field;
+        const row = cfg.projects[id];
+        add('projects', this.settingsProjectKey(id, key), {
+          label, help: help || '', entity: row.name || 'New project', configKey: `projects.${row.name}.${key}`,
+          aliases: field.choices ? [row[key]] : [], reveal: { project: id },
+        });
+      }
       for (const name of this.settingsPipelineNames()) (Array.isArray(cfg.pipelines[name]) ? cfg.pipelines[name] : []).forEach((step, index) => {
         for (const key of Object.keys(step)) add('pipelines', ['pipelines', name, String(index), key], { entity: name + ' / step ' + (index + 1), readonly: true, aliases: ['stage', 'agent'].includes(key) ? [step[key]] : [] });
       });
@@ -1524,6 +1675,7 @@ export function kontoraSettings() {
       const sequence = ++this._settingsRevealSeq;
       if (field.reveal?.stage) this.settingsOpenStage = field.reveal.stage;
       if (field.reveal?.agent) this.settingsOpenAgent = field.reveal.agent;
+      if (field.reveal?.project) this.settingsOpenProject = field.reveal.project;
       await new Promise(resolve => this.$nextTick(resolve));
       if (sequence !== this._settingsRevealSeq || navigation !== this._navigationSeq || this.settingsGuard || this._appDestroyed ||
           this.currentView !== 'settings' || this.settingsSection !== field.section) return;
@@ -1598,7 +1750,7 @@ export function kontoraSettings() {
     },
 
     settingsProjectTickets(name) {
-      const rows = (this.tickets || []).filter(t => t.project === name);
+      const rows = name ? (this.tickets || []).filter(t => t.project === name) : [];
       return { total: rows.length, running: rows.filter(t => this.executionActive(t)).length };
     },
 
@@ -1748,6 +1900,46 @@ export function kontoraSettings() {
   };
 }
 
+function settingsParseYAML(yaml, text) {
+  const doc = yaml.parseDocument(text, {
+    intAsBigInt: true,
+    merge: true,
+    lineCounter: new yaml.LineCounter(),
+    uniqueKeys: (a, b) => a === b || (yaml.isScalar(a) && yaml.isScalar(b) && a.source === b.source),
+  });
+  // The YAML serializer treats a Scalar with the string value "<<" as a merge key.
+  doc.schema.tags = doc.schema.tags.map(tag => tag.tag === 'tag:yaml.org,2002:merge'
+    ? { ...tag, identify: value => typeof value === 'symbol' && value.description === '<<' }
+    : tag);
+  return doc;
+}
+
+// Go decodes YAML scalars in string fields from their spelling, not their JS type.
+function settingsYAMLScalarText(node) {
+  if (typeof node.value === 'symbol' || node.value == null) return node.value;
+  if (typeof node.value === 'string') return node.value;
+  if (node.tag === 'tag:yaml.org,2002:binary') return new TextDecoder().decode(node.value);
+  return node.source;
+}
+
+function settingsYAMLStringView(yaml, doc, mapAsMap = false) {
+  const strings = doc.clone();
+  yaml.visit(strings, { Scalar(_key, node) { node.value = settingsYAMLScalarText(node); } });
+  return strings.toJS({ mapAsMap });
+}
+
+function settingsDocumentModel(yaml, doc) {
+  const raw = doc.toJS() || {};
+  const strings = settingsYAMLStringView(yaml, doc) || {};
+  return settingsModel(raw, strings);
+}
+
+function settingsYAMLLocation(doc, node) {
+  if (!node?.range) return '';
+  const { line, col } = doc.options.lineCounter.linePos(node.range[0]);
+  return ` at line ${line}, column ${col}`;
+}
+
 function settingsIntegerValue(raw) {
   if (raw === '') return null;
   if (/^[-+]?0\d+$/.test(raw)) throw new Error('Edit legacy numeric spellings in the file directly, then reload Settings.');
@@ -1763,6 +1955,73 @@ function settingsAssertNumericCompatibility(yaml, doc) {
       throw new Error('This numeric spelling cannot be safely saved in the browser. Edit the file directly, then reload Settings.');
     }
   } });
+}
+
+function settingsYAMLSpellings(yaml, doc) {
+  const spellings = new Map();
+  yaml.visit(doc, { Scalar(_key, node) { spellings.set(node, { value: node.value, source: node.source, tag: node.tag }); } });
+  return spellings;
+}
+
+function settingsCheckYAMLSpellings(yaml, doc, saved, spellings) {
+  const check = (prior, node) => {
+    if (yaml.isCollection(prior)) {
+      if (!yaml.isCollection(node) || prior.items.length !== node.items.length) throw new Error('Saving would change the YAML structure');
+      prior.items.forEach((item, i) => check(item, node.items[i]));
+    } else if (yaml.isPair(prior)) {
+      check(prior.key, node?.key);
+      check(prior.value, node?.value);
+    } else {
+      const original = spellings.get(prior);
+      // Go can decode a plain YAML number as its source text in a string field.
+      if (original && Object.is(original.value, prior.value) &&
+          (!yaml.isScalar(node) || original.source !== node.source || original.tag !== node.tag)) {
+        throw new Error(`Saving would change the spelling of an untouched YAML value${settingsYAMLLocation(doc, prior)}`);
+      }
+    }
+  };
+  check(doc.contents, saved.contents);
+}
+
+function settingsUsedAnchors(yaml, doc) {
+  const used = new Set();
+  yaml.visit(doc, { Alias(_key, node) { used.add(node.source); } });
+  return used;
+}
+
+function settingsAnchorShapes(yaml, doc, used) {
+  if (!used.size) return [];
+  const shape = node => {
+    if (yaml.isScalar(node)) return [node.tag, node.anchor, node.value];
+    if (yaml.isPair(node)) return [shape(node.key), shape(node.value)];
+    if (yaml.isCollection(node)) return [node.tag, node.anchor, node.items.map(shape)];
+    if (yaml.isAlias(node)) return [node.source];
+    return node;
+  };
+  const anchors = [];
+  yaml.visit(doc, { Value(_key, node) {
+    if (node.anchor && used.has(node.anchor)) anchors.push({ node, shape: shape(node) });
+  } });
+  return anchors;
+}
+
+function settingsCheckAnchorShapes(doc, before, after) {
+  const changed = before.find(({ shape }, i) => !settingsEqualYAML(shape, after[i]?.shape));
+  if (changed) {
+    const { node } = changed;
+    throw new Error(`The draft changes shared YAML anchor &${node.anchor}${settingsYAMLLocation(doc, node)}`);
+  }
+}
+
+function settingsEqualYAML(a, b) {
+  if (Object.is(a, b)) return true;
+  const type = Object.prototype.toString.call(a);
+  if (type === '[object Map]' && Object.prototype.toString.call(b) === type) {
+    return a.size === b.size && [...a].every(([key, value]) => b.has(key) && settingsEqualYAML(value, b.get(key)));
+  }
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((value, i) => settingsEqualYAML(value, b[i]));
+  if (type === '[object Date]' && Object.prototype.toString.call(b) === type) return a.getTime() === b.getTime();
+  return false;
 }
 
 // Deep copy of the form model. Not structuredClone: settingsConfig and
@@ -1860,7 +2119,7 @@ function settingsPerAgentValue(v) {
 // Build the form model from the parsed document's plain-JS view. Values are
 // strings so an input can round-trip them without a type coercion step;
 // failure_patterns keeps its three-valued nil / [] / list shape.
-function settingsModel(raw) {
+function settingsModel(raw, strings) {
   const str = v => (v === undefined || v === null ? '' : String(v));
   const model = {
     general: {},
@@ -1869,7 +2128,7 @@ function settingsModel(raw) {
     stages: Object.create(null),
     pipelines: Object.create(null),
     projects: Object.create(null),
-    statuses: (raw.statuses || []).map(String).filter(status => status !== 'human_review'),
+    statuses: (strings.statuses || []).filter(status => status != null && status !== 'human_review'),
     web: { host: str(raw.web?.host), port: str(raw.web?.port), token: str(raw.web?.token) },
     plannotator: {
       binary: str(raw.plannotator?.binary),
@@ -1877,7 +2136,7 @@ function settingsModel(raw) {
       reviews_dir: str(raw.plannotator?.reviews_dir),
     },
     assistant: {
-      agent: str(raw.assistant?.agent),
+      agent: str(strings.assistant?.agent),
       model: str(raw.assistant?.model),
       effort: str(raw.assistant?.effort),
       workdir: str(raw.assistant?.workdir),
@@ -1890,8 +2149,8 @@ function settingsModel(raw) {
       },
     },
     auto_pick_up: raw.auto_pick_up === undefined || raw.auto_pick_up === null ? true : !!raw.auto_pick_up,
-    summary_model: settingsPerAgentModel(raw.summary_model),
-    summary_effort: settingsPerAgentModel(raw.summary_effort),
+    summary_model: settingsPerAgentModel(strings.summary_model),
+    summary_effort: settingsPerAgentModel(strings.summary_effort),
     notifications: {
       // config.applyDefaults: an absent enabled is true.
       enabled: raw.notifications?.enabled === undefined || raw.notifications?.enabled === null
@@ -1899,21 +2158,24 @@ function settingsModel(raw) {
       timeout: str(raw.notifications?.timeout),
       attempts: str(raw.notifications?.attempts),
       backoff: str(raw.notifications?.backoff),
-      default: (raw.notifications?.default || []).map(String),
-      default_statuses: raw.notifications?.default_statuses == null
-        ? null : raw.notifications.default_statuses.map(String),
+      default: (strings.notifications?.default || []).filter(name => name != null),
+      default_statuses: strings.notifications?.default_statuses == null
+        ? null : strings.notifications.default_statuses.filter(name => name != null),
       // Object.create(null) here and on headers below: a channel named after an
       // Object.prototype member is a key like any other, and settingsClone
       // keeps the null prototype.
       channels: Object.create(null),
     },
   };
-  for (const [name, ch] of Object.entries(raw.notifications?.channels || {})) {
+  for (const [name, ch] of Object.entries(strings.notifications?.channels || {})) {
     model.notifications.channels[name] = settingsNotifChannelModel(ch);
   }
-  for (const f of SETTINGS_GENERAL_FIELDS) model.general[f.key] = f.key === 'secondary_tickets_dirs' ? (raw[f.key] || []).join('\n') : str(raw[f.key]);
+  for (const { key } of SETTINGS_GENERAL_FIELDS) {
+    if (key === 'secondary_tickets_dirs') model.general[key] = (raw[key] || []).join('\n');
+    else model.general[key] = str(key === 'default_agent' ? strings[key] : raw[key]);
+  }
   for (const [k, v] of Object.entries(raw.environment || {})) model.environment[k] = str(v);
-  for (const [name, agent] of Object.entries(raw.agents || {})) {
+  for (const [name, agent] of Object.entries(strings.agents || {})) {
     model.agents[name] = {
       binary: str(agent?.binary),
       effort: str(agent?.effort),
@@ -1927,8 +2189,8 @@ function settingsModel(raw) {
     model.stages[name] = {
       prompt: str(stage?.prompt),
       timeout: str(stage?.timeout),
-      model: settingsPerAgentModel(stage?.model),
-      effort: settingsPerAgentModel(stage?.effort),
+      model: settingsPerAgentModel(strings.stages?.[name]?.model ?? stage?.model),
+      effort: settingsPerAgentModel(strings.stages?.[name]?.effort ?? stage?.effort),
       builtin: false,
     };
   }
@@ -1943,7 +2205,7 @@ function settingsModel(raw) {
       builtin: true,
     };
   }
-  for (const [name, steps] of Object.entries(raw.pipelines || {})) {
+  for (const [name, steps] of Object.entries(strings.pipelines || {})) {
     if (steps && !Array.isArray(steps)) {
       model.pipelines[name] = settingsClone(steps);
       continue;
@@ -1957,20 +2219,198 @@ function settingsModel(raw) {
       max_retries: str(s?.max_retries) || '0',
     }));
   }
-  for (const [name, project] of Object.entries(raw.projects || {})) {
-    model.projects[name] = {
-      path: str(project?.path),
-      pipeline: str(project?.pipeline),
-      // Read-only: exclude this field from settingsFlatten to preserve its YAML node.
-      epic_child_pipeline: str(project?.epic_child_pipeline),
-      agent: str(project?.agent),
-      branch_prefix: str(project?.branch_prefix),
-      // Read-only: shown on the project card, absent from settingsFlatten, so
-      // no save ever writes it.
-      notify_channels: (project?.notify_channels || []).map(String),
-    };
+  const projects = Object.entries(strings.projects || {}).sort(([a], [b]) => a.localeCompare(b));
+  for (const [name, project] of projects) {
+    model.projects[`project:${name}`] = settingsProjectModel(name, project);
   }
   return model;
+}
+
+function settingsProjectModel(name, raw) {
+  const row = { name, hasHooks: !!raw?.hooks && Object.keys(raw.hooks).length > 0 };
+  for (const { key } of SETTINGS_PROJECT_FIELDS) {
+    if (key === 'name') continue;
+    if (key === 'notify' || key === 'notify_channels') row[key] = raw?.[key] == null ? null : raw[key].filter(value => value != null);
+    else row[key] = String((key === 'branch_naming.mode' ? raw?.branch_naming?.mode : raw?.[key]) ?? '');
+  }
+  return row;
+}
+
+function settingsProjectPlans(cfg, baseline) {
+  if (!cfg || !baseline) return [];
+  const ids = new Set([...Object.keys(baseline.projects), ...Object.keys(cfg.projects)]);
+  const plans = [];
+  for (const id of ids) {
+    const before = baseline.projects[id];
+    const after = cfg.projects[id];
+    const keys = before && after
+      ? SETTINGS_PROJECT_FIELDS.map(({ key }) => key).filter(key => !settingsEqualYAML(before[key], after[key]))
+      : [''];
+    if (keys.length) plans.push({ id, before, after, keys });
+  }
+  return plans;
+}
+
+function settingsProjectChanges(cfg, baseline) {
+  return settingsProjectPlans(cfg, baseline).flatMap(({ id, before, after, keys }) => keys.map(key => ({ id, before, after, key })));
+}
+
+function settingsProjectChangePath({ before, after, key }) {
+  return `projects[${JSON.stringify((after || before).name)}]${key ? '.' + key : ''}`;
+}
+
+function settingsProjectDiffValue(row, key) {
+  if (!row) return '';
+  const value = field => Array.isArray(row[field]) ? JSON.stringify(row[field]) : row[field] ?? '';
+  if (key) return key === 'name' ? JSON.stringify(row[key]) : value(key);
+  return [JSON.stringify(row.name) + ':', ...SETTINGS_PROJECT_FIELDS.filter(({ key }) => key !== 'name' && value(key) !== '')
+    .map(({ key }) => `  ${key}: ${value(key)}`), ...(row.hasHooks ? ['  hooks: (lifecycle hooks)'] : [])].join('\n');
+}
+
+function settingsProjectValue(row, key) {
+  const v = row[key];
+  return v === '' || (key === 'notify_channels' && !v?.length) ? null : v;
+}
+
+function settingsProjectEntry(row) {
+  const entry = new Map();
+  for (const { key } of SETTINGS_PROJECT_FIELDS) {
+    const v = settingsProjectValue(row, key);
+    if (key === 'name' || v == null) continue;
+    if (key === 'branch_naming.mode') entry.set('branch_naming', new Map([['mode', v]]));
+    else entry.set(key, v);
+  }
+  return entry;
+}
+
+function settingsExpectedProjects(raw, plans) {
+  const projects = new Map(raw ?? []);
+  for (const { before } of plans) if (before) projects.delete(before.name);
+  for (const { before, after, keys } of plans) {
+    if (!after) continue;
+    const entry = before ? new Map(raw.get(before.name)) : settingsProjectEntry(after);
+    for (const key of keys) {
+      if (!key || key === 'name') continue;
+      const value = settingsProjectValue(after, key);
+      if (key === 'branch_naming.mode') {
+        const naming = new Map(entry.get('branch_naming') ?? []);
+        if (value == null) naming.delete('mode');
+        else naming.set('mode', value);
+        entry.set('branch_naming', naming);
+      } else if (value == null) entry.delete(key);
+      else entry.set(key, value);
+    }
+    projects.set(after.name, entry);
+  }
+  return projects;
+}
+
+function settingsCheckProjects(expected, actual) {
+  for (const name of new Set([...expected.keys(), ...actual.keys()])) {
+    const before = expected.get(name), after = actual.get(name);
+    if (settingsEqualYAML(before, after)) continue;
+    const at = `project ${JSON.stringify(name)}`;
+    if (Object.prototype.toString.call(before) === '[object Map]' && Object.prototype.toString.call(after) === '[object Map]') {
+      const field = [...new Set([...before.keys(), ...after.keys()])].find(key => !settingsEqualYAML(before.get(key), after.get(key)));
+      throw new Error(`The draft changes ${at} field ${field} through a YAML merge or alias`);
+    }
+    throw new Error(`The draft changes ${at} through a YAML merge or alias`);
+  }
+}
+
+function settingsAssertProjectReferences(cfg, saved) {
+  for (const project of Object.values(cfg.projects)) {
+    const row = saved.get('projects')?.get(project.name);
+    const at = `project ${JSON.stringify(project.name)}`;
+    for (const [key, group] of [['pipeline', 'pipelines'], ['epic_child_pipeline', 'pipelines'], ['agent', 'agents'], ['notify_channels', 'notifications']]) {
+      const wanted = key === 'notify_channels' ? (project[key] || []) : [project[key]].filter(Boolean);
+      if (!wanted.length) continue;
+      const actual = key === 'notify_channels' ? (row?.get(key) || []).filter(name => name != null) : [row?.get(key)];
+      if (!settingsEqualYAML(wanted, actual)) throw new Error(`The ${key} reference shown for ${at} does not match its literal YAML value`);
+      const targets = key === 'notify_channels' ? saved.get(group)?.get('channels') : saved.get(group);
+      if (wanted.some(name => (key !== 'notify_channels' || name !== SETTINGS_NOTIFY_NONE) && !targets?.has(name))) {
+        throw new Error(`The ${key} reference for ${at} has no matching literal key in ${group}`);
+      }
+    }
+  }
+}
+
+function settingsCheckProjectReplacement(yaml, doc, node, at) {
+  if (node) yaml.visit(node, { Value(_key, value) {
+    if (value.anchor) throw new Error(`${at}: edit would remove YAML anchor &${value.anchor}${settingsYAMLLocation(doc, value)}`);
+  } });
+}
+
+function settingsYAMLString(yaml, doc, node) {
+  if (yaml.isAlias(node)) node = node.resolve(doc);
+  return yaml.isScalar(node) ? settingsYAMLScalarText(node) : undefined;
+}
+
+function settingsApplyProjects(yaml, doc, plans) {
+  if (!plans.length) return;
+  const original = doc.get('projects', true);
+  if (yaml.isAlias(original)) throw new Error(`The projects mapping is a YAML alias${settingsYAMLLocation(doc, original)}`);
+  if (original && !yaml.isMap(original) && (!yaml.isScalar(original) || original.value !== null)) {
+    throw new Error('Projects must be a YAML mapping');
+  }
+  const projects = yaml.isMap(original) ? original : doc.createNode({});
+  if (projects !== original) {
+    settingsCheckProjectReplacement(yaml, doc, original, 'projects');
+    settingsCopyYAMLComments(original, projects);
+    doc.set('projects', projects);
+  }
+  const pairs = new Map(projects.items.map(pair => [settingsYAMLString(yaml, doc, pair.key), pair]));
+  for (const { before, after, keys } of plans) {
+    if (!before) continue;
+    const at = `project ${JSON.stringify(before.name)}`;
+    const pair = pairs.get(before.name);
+    if (!pair) throw new Error(`${at} is inherited through a YAML merge, with no matching literal key in projects`);
+    if (yaml.isAlias(pair.value)) throw new Error(`${at} is declared with a YAML alias${settingsYAMLLocation(doc, pair.value)}`);
+    if (!yaml.isMap(pair.value)) throw new Error(`${at} must be a YAML mapping`);
+    if (!after) {
+      settingsCheckProjectReplacement(yaml, doc, pair, at);
+      projects.items.splice(projects.items.indexOf(pair), 1);
+      continue;
+    }
+    for (const key of keys) {
+      if (key === 'name') {
+        if (!yaml.isScalar(pair.key)) throw new Error(`Cannot rename ${at}: its literal YAML key is an alias${settingsYAMLLocation(doc, pair.key)}`);
+        pair.key.value = after.name;
+        if (after.name === '<<') pair.key.type = 'QUOTE_DOUBLE';
+        delete pair.key.tag;
+        continue;
+      }
+      const path = key.split('.');
+      const parent = path.length > 1 ? pair.value.get(path[0], true) : null;
+      if (yaml.isAlias(parent)) throw new Error(`${at} field ${path[0]} is a YAML alias${settingsYAMLLocation(doc, parent)}`);
+      const node = pair.value.getIn(path, true);
+      const value = settingsProjectValue(after, key);
+      if (yaml.isSeq(node) && Array.isArray(value)) {
+        const items = node.items.map(item => ({ item, text: settingsYAMLString(yaml, doc, item) }));
+        node.items = value.map(text => {
+          const i = items.findIndex(x => x.text === text);
+          return i < 0 ? doc.createNode(text) : items.splice(i, 1)[0].item;
+        });
+        for (const { item } of items) settingsCheckProjectReplacement(yaml, doc, item, `${at} field ${key}`);
+      } else {
+        if (value == null) settingsCheckProjectReplacement(yaml, doc, node, `${at} field ${key}`);
+        settingsWriteValue(yaml, doc, pair.value, path, value, settingsCopyYAMLComments);
+      }
+    }
+  }
+  for (const { before, after } of plans) {
+    if (!before) {
+      const entry = Object.fromEntries(settingsProjectEntry(after));
+      if (entry.branch_naming) entry.branch_naming = Object.fromEntries(entry.branch_naming);
+      projects.set(after.name, doc.createNode(entry));
+    }
+  }
+}
+
+function settingsCopyYAMLComments(from, to) {
+  if (!from) return;
+  for (const key of ['comment', 'commentBefore', 'spaceBefore']) if (from[key] !== undefined) to[key] = from[key];
+  if (from.flow !== undefined) to.flow = from.flow;
 }
 
 // One notifications.channels entry as the form holds it. Every field is a
@@ -2055,12 +2495,6 @@ function settingsFlatten(cfg) {
     out[`stages.${name}.model`] = settingsPerAgentFlat(stage.model);
     out[`stages.${name}.effort`] = settingsPerAgentFlat(stage.effort);
   }
-  for (const [name, project] of Object.entries(cfg.projects)) {
-    out[`projects.${name}.path`] = project.path;
-    out[`projects.${name}.pipeline`] = project.pipeline;
-    out[`projects.${name}.agent`] = project.agent;
-    out[`projects.${name}.branch_prefix`] = project.branch_prefix;
-  }
   out['web.host'] = cfg.web.host;
   out['web.port'] = cfg.web.port;
   out['web.token'] = cfg.web.token;
@@ -2129,22 +2563,36 @@ function settingsDiffLines(before, after) {
 function settingsApply(yaml, doc, cfg, baseline) {
   for (const path of settingsWritePaths(doc, cfg, baseline)) {
     const { keys, value } = settingsNodeFor(path, cfg);
-    // deleteIn throws rather than no-ops when it cannot descend: a key the file
-    // leaves empty parses as a null scalar, not a collection. That is the shape
-    // of a new stage whose timeout is left blank under a bare `stages:` key.
-    if (value === null) { if (doc.hasIn(keys)) doc.deleteIn(keys); continue; }
-    settingsOpenPath(yaml, doc, keys);
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-      settingsApplyMap(yaml, doc, keys, value);
-      continue;
+    const namedGroup = keys[0] === 'agents' ? ['agents']
+      : (keys[0] === 'notifications' && keys[1] === 'channels' ? ['notifications', 'channels'] : null);
+    if (namedGroup) {
+      const parent = doc.getIn(namedGroup, true);
+      const name = keys[namedGroup.length];
+      const pair = yaml.isMap(parent) && parent.items.find(pair => settingsYAMLString(yaml, doc, pair.key) === name);
+      if (pair && (!yaml.isScalar(pair.key) || pair.key.value !== name)) {
+        throw new Error(`The displayed name ${JSON.stringify(name)} cannot be edited through its literal YAML key${settingsYAMLLocation(doc, pair.key)}`);
+      }
     }
-    const node = doc.getIn(keys, true);
-    // A list (statuses, args) cannot be assigned into a Scalar: the node's tag
-    // never resolves and stringify throws instead of writing the file. A key
-    // whose entries are all commented out parses as exactly that null Scalar.
-    if (node && yaml.isScalar(node) && typeof value !== 'object') node.value = value;
-    else doc.setIn(keys, value);
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      settingsOpenPath(yaml, doc, doc, keys);
+      settingsApplyMap(yaml, doc, keys, value);
+    } else settingsWriteValue(yaml, doc, doc, keys, value);
   }
+}
+
+function settingsWriteValue(yaml, doc, root, keys, value, copyComments) {
+  // deleteIn throws when an intermediate key is a null scalar, not a collection.
+  if (value === null) { if (root.hasIn(keys)) root.deleteIn(keys); return; }
+  settingsOpenPath(yaml, doc, root, keys);
+  const node = root.getIn(keys, true);
+  if (yaml.isScalar(node) && typeof value !== 'object') {
+    node.value = value;
+    if (copyComments && node.tag !== 'tag:yaml.org,2002:str') delete node.tag;
+  } else if (copyComments) {
+    const replacement = doc.createNode(value);
+    copyComments(node, replacement);
+    root.setIn(keys, replacement);
+  } else root.setIn(keys, value);
 }
 
 // Write a map (a per-agent model or effort) entry by entry rather than through
@@ -2188,11 +2636,15 @@ function settingsWritePaths(doc, cfg, baseline) {
 // setIn cannot descend through a key whose value is null, and `environment:`
 // with every entry commented out parses as exactly that. Replace those with an
 // empty map, which leaves the key and its comment where they already are.
-function settingsOpenPath(yaml, doc, keys) {
+function settingsOpenPath(yaml, doc, root, keys) {
   for (let i = 1; i < keys.length; i++) {
     const parent = keys.slice(0, i);
-    const node = doc.getIn(parent, true);
-    if (node && yaml.isScalar(node) && node.value === null) doc.setIn(parent, doc.createNode({}));
+    const node = root.getIn(parent, true);
+    if (yaml.isScalar(node) && node.value === null) {
+      const map = doc.createNode({});
+      settingsCopyYAMLComments(node, map);
+      root.setIn(parent, map);
+    }
   }
 }
 
@@ -2272,8 +2724,7 @@ function settingsNodeFor(path, cfg) {
     const v = field === 'timeout' ? cfg.stages[name].timeout.trim() : cfg.stages[name].prompt;
     return { keys: ['stages', name, field], value: v === '' ? null : v };
   }
-  const v = cfg.projects[name][field].trim();
-  return { keys: ['projects', name, field], value: v === '' ? null : v };
+  throw new Error(`Unknown Settings field: ${path}`);
 }
 
 // The document path and value for one notifications path. A channel is written

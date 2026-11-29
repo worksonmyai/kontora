@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { posix } from 'node:path';
 import * as yaml from '../static/vendor/yaml@2.8.1/yaml.mjs';
 
 export const source = 'secondary';
@@ -14,6 +15,23 @@ export const liveBranch = 'fixture/mobile-terminal-keyboard-layout-and-input-lif
 export const liveAgent = 'fixture-agent-with-a-long-descriptive-name';
 export const supervisorID = 'abcdef-abcd';
 const themeModes = new Set(['system', 'light', 'dark']);
+
+function resolvedProjectPath(path, home) {
+  if (!path) return '';
+  return posix.normalize(path.startsWith('~/') ? home + path.slice(1) : path).replace(/(.+)\/$/, '$1');
+}
+
+function appliedProjects(raw, home) {
+  const projects = raw.projects || {};
+  return Object.keys(projects).sort().map(name => {
+    const project = projects[name];
+    return { name, path: project.path, resolved_path: resolvedProjectPath(project.path, home),
+      pipeline: project.pipeline ?? '', epic_child_pipeline: project.epic_child_pipeline ?? '', agent: project.agent ?? '',
+      ...(project.branch_prefix ? { branch_prefix: project.branch_prefix } : {}),
+      ...(project.notify != null ? { notify: project.notify } : {}),
+      ...(project.notify_channels?.length ? { notify_channels: project.notify_channels } : {}) };
+  });
+}
 
 export const withInsets = ({ top = 0, right = 0, bottom = 0, left = 0 }) => page =>
   page.route(/\/app\.css\?v=[0-9a-f]+$/, async route => {
@@ -216,7 +234,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
   if (options.onlyRecords) records.clear();
   for (const record of options.records || []) put(record);
   if (options.empty) records.clear();
-  const config = { config_path: '/fixtures/config.yaml', theme: options.themePreference ?? 'system', revision: 1, pipelines: ['standard'], default_pipeline: 'standard',
+  const config = { config_path: '/fixtures/config.yaml', home_dir: '/fixtures/home', theme: options.themePreference ?? 'system', revision: 1, pipelines: ['standard'], default_pipeline: 'standard',
     pipeline_infos: [{ name: 'standard', stages: ['plan', 'code'] }],
     agents: ['fixture-agent'], agent_infos: [{ name: 'fixture-agent', binary: 'pi' }],
     projects: [{ name: 'Fixture repository', path: '/fixtures/repository-with-a-long-name', agent: 'fixture-agent', pipeline: 'standard' }],
@@ -274,8 +292,10 @@ export function fixtures({ base, assets, engine }, options = {}) {
   const spec = value => assert.deepEqual(Object.keys(value).sort(), specFields);
   const configWrites = [];
   let rawConfig = options.rawConfig ?? 'tickets_dir: /fixtures/primary\nauto_pick_up: false\nmax_concurrent_agents: 3\nagents:\n  fixture-agent:\n    binary: pi\n';
-  const list = folder => [...records.values()].filter(t => t.source === folder && !t.archived_at)
+  const list = folder => [...records.values()].filter(t => t.source === folder && !t.archived_at && t.status !== 'closed')
     .map(t => options.thinLists ? listProjection(t) : t);
+  const configuredProject = path => config.projects.find(project =>
+    resolvedProjectPath(project.path, config.home_dir) === resolvedProjectPath(path, config.home_dir));
   const active = record => record.execution_active ?? (record.status === 'in_progress');
   const json = (route, value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
   const heldReads = [], readQueues = new Map();
@@ -490,9 +510,20 @@ export function fixtures({ base, assets, engine }, options = {}) {
             return json(route, { error: 'No config file' }, 501);
           }
           return json(route, { content: rawConfig });
-        case '/api/stats': return readResponse(route, path, options.populatedStats ? populatedStats(url.searchParams.get('range') || '90d')
-          : { totals: { done: 1, runs: 2, first_pass_pct: 50 }, live: {}, days: [], buckets: [], stages: [], agents: [], projects: [] });
-        case '/api/tickets/archived': return json(route, { tickets: [records.get('primary/kon-archived')] });
+        case '/api/stats': {
+          const stats = options.populatedStats ? populatedStats(url.searchParams.get('range') || '90d')
+            : { totals: { done: 1, runs: 2, first_pass_pct: 50 }, live: {}, days: [], buckets: [], stages: [], agents: [], projects: [] };
+          const project = url.searchParams.get('project');
+          if (project) stats.project_matched = [...records.values()].some(t => t.source === 'primary' && t.path &&
+            (configuredProject(t.path)?.name || posix.basename(t.path)) === project);
+          return readResponse(route, path, stats);
+        }
+        case '/api/tickets/archived': {
+          const archived = records.get('primary/kon-archived');
+          if (!archived) return json(route, { tickets: [] });
+          if (!options.projectAwareArchive) return json(route, { tickets: [archived] });
+          return json(route, { tickets: [{ ...archived, project: configuredProject(archived.path)?.name }] });
+        }
       }
     }
     if (method === 'PUT' && path === '/api/config/theme') {
@@ -535,12 +566,20 @@ export function fixtures({ base, assets, engine }, options = {}) {
         return json(route, { error: behavior.saveFailure }, 503);
       }
       const response = behavior.saveResponse;
-      if (!response || response.status === 204 || response.body?.code === 'config_saved_reload_failed') {
+      const reloaded = !response || response.status === 204;
+      const persisted = reloaded || (response.status === 500 && response.body?.code === 'config_saved_reload_failed');
+      if (persisted) {
         rawConfig = body.content;
         configWrites.push(rawConfig);
-        if (options.settingsNotificationReload) config.default_notify = yaml.parse(rawConfig).notifications?.default_statuses;
       }
-      if (response && response.status !== 204) {
+      // A partial save changes the file, not the running daemon's snapshot.
+      if (reloaded) {
+        const raw = yaml.parse(rawConfig, { merge: true });
+        config.projects = appliedProjects(raw, config.home_dir);
+        if (options.settingsNotificationReload) config.default_notify = raw.notifications?.default_statuses;
+        config.revision++;
+      }
+      if (!reloaded) {
         expectedHTTPFailures.push(base + path);
         return json(route, response.body, response.status);
       }
@@ -1134,8 +1173,8 @@ export async function unloadFixtureDocuments(context) {
   if (errors.length) throw new AggregateError(errors, 'Could not unload fixture documents');
 }
 
-export function fixtureSession(context, environment, options = {}) {
-  const fixture = fixtures(environment, options), errors = [];
+export function fixtureSession(context, environment, options = {}, fixture = fixtures(environment, options)) {
+  const errors = [];
   const { base } = environment;
 
   async function preparePage() {

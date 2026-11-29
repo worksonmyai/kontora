@@ -1,7 +1,229 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as yaml from '../static/vendor/yaml@2.8.1/yaml.mjs';
-import { deferred, settingsFixture, settingsNotificationMergeCases, settingsState } from './settings_fixtures.mjs';
+import { deferred, settingsFixture, settingsNotificationMergeCases, settingsProjectsFixture, settingsState } from './settings_fixtures.mjs';
+
+const projectID = (state, name) => state.settingsProjectIDs().find(id => state.settingsProjectRow(id).name === name);
+const projectRow = (state, name) => state.settingsProjectRow(projectID(state, name));
+
+test('projects keep stable draft identities across rename and other edits', async () => {
+  let raw = settingsProjectsFixture;
+  const confirms = [];
+  let confirm = false;
+  const state = await settingsState(raw, { window: { confirm(message) { confirms.push(message); return confirm; } }, fetch: async (_url, options) => {
+    if (!options) return { ok: true, json: async () => ({ content: raw }) };
+    const body = JSON.parse(options.body);
+    assert.equal(body.expected_content, raw);
+    raw = body.content;
+    return { status: 204 };
+  } });
+  const id = projectID(state, 'tools.mobile');
+  const row = state.settingsProjectRow(id);
+  row.name = 'tools."desktop"';
+  row.path = '/new-tools';
+  row['branch_naming.mode'] = 'off';
+  assert.deepEqual(Array.from(state.settingsChangedPaths()), ['branch_naming.mode', 'name', 'path'].map(key => `projects[${JSON.stringify(row.name)}].${key}`));
+  const nameDiff = state.settingsDiffHunks().find(hunk => hunk.path.endsWith('.name'));
+  assert.deepEqual(Array.from(nameDiff.lines, line => JSON.parse(line.text)), ['tools.mobile', 'tools."desktop"']);
+  assert.equal(state.settingsRemoveProject(id), false);
+  assert.match(confirms[0], /from the draft\? Nothing is saved yet\. Applying the removal also removes this project’s lifecycle hooks/);
+  state.settingsAddProject();
+  const added = state.settingsOpenProject;
+  Object.assign(state.settingsConfig.projects[added], { name: '<<', path: '/other', pipeline: ' build ', agent: ' worker ' });
+  confirm = true;
+  assert.equal(state.settingsRemoveProject(projectID(state, 'auxiliary')), true);
+  assert.ok(state.settingsDiffHunks().find(h => h.path === 'projects["auxiliary"]').lines.some(line => line.kind === 'del' && line.text.includes('/auxiliary')));
+  assert.equal(await state.saveSettings(), true);
+  const applied = yaml.parse(raw, { merge: true }).projects;
+  const original = yaml.parse(settingsProjectsFixture).projects['tools.mobile'];
+  assert.deepEqual(applied, {
+    'tools."desktop"': { ...original, path: '/new-tools', branch_naming: { mode: 'off' } },
+    '<<': { path: '/other', pipeline: ' build ', agent: ' worker ' },
+  });
+  for (const comment of ['config', 'project', 'path', 'hook']) assert.match(raw, new RegExp(`# keep ${comment} comment`));
+  assert.equal(state.settingsDirty(), false);
+  const reopened = await settingsState(raw);
+  assert.equal(projectRow(reopened, 'tools."desktop"').hasHooks, true);
+  assert.equal(projectRow(reopened, '<<').agent, ' worker ');
+});
+
+test('project overrides round-trip separately from inheritance', async () => {
+  const state = await settingsState(settingsProjectsFixture);
+  let id = projectID(state, 'tools.mobile');
+  const row = state.settingsProjectRow(id);
+  const refs = ['pipeline', 'epic_child_pipeline', 'agent'];
+  for (const key of refs) row[key] = '';
+  Object.assign(row, { prefix: 'api', branch_prefix: 'feature', 'branch_naming.mode': '' });
+  state.settingsProjectPickListMode(id, 'notify', 'disabled');
+  state.settingsProjectPickListMode(id, 'notify_channels', 'disabled');
+  const content = await state._settingsWrite();
+  const saved = yaml.parse(content).projects['tools.mobile'];
+  for (const key of refs) assert.equal(Object.hasOwn(saved, key), false, key);
+  assert.equal(saved.prefix, 'api');
+  assert.equal(saved.branch_prefix, 'feature');
+  assert.equal(Object.hasOwn(saved.branch_naming, 'mode'), false);
+  assert.deepEqual(saved.notify, []);
+  assert.deepEqual(saved.notify_channels, ['none']);
+  await state._settingsRebase(content);
+  id = projectID(state, 'tools.mobile');
+  for (const key of ['notify', 'notify_channels']) {
+    assert.equal(state.settingsProjectListMode(id, key), 'disabled');
+    state.settingsProjectPickListMode(id, key, 'inherit');
+  }
+  const cleared = yaml.parse(await state._settingsWrite()).projects['tools.mobile'];
+  for (const key of ['notify', 'notify_channels']) assert.equal(Object.hasOwn(cleared, key), false, key);
+});
+
+test('project edits retain list comments and can clear a direct alias without changing its anchor', async () => {
+  const raw = `agents: { ' worker ': { binary: pi } }
+assistant: { agent: &worker ' worker ' }
+projects:
+  repo:
+    path: /repo
+    agent: *worker
+    notify:
+      - done # keep when adding a status
+`;
+  const state = await settingsState(raw);
+  projectRow(state, 'repo').agent = '';
+  state.settingsProjectToggleList(projectID(state, 'repo'), 'notify', 'waiting');
+  const saved = await state._settingsWrite();
+  assert.match(saved, /agent: &worker ' worker '/);
+  assert.match(saved, /done # keep when adding a status/);
+  assert.deepEqual(yaml.parse(saved).projects.repo, { path: '/repo', notify: ['done', 'waiting'] });
+});
+
+for (const [literal, lookalike] of [['True', 'true'], ['1.0', '1']]) {
+  test(`project edits use the exact key ${literal}`, async () => {
+    const raw = `projects:\n  ${JSON.stringify(lookalike)}: { path: /first }\n  ${literal}: { path: /second }\n`;
+    const state = await settingsState(raw);
+    assert.equal(projectRow(state, lookalike).path, '/first');
+    assert.equal(projectRow(state, literal).path, '/second');
+    projectRow(state, literal).path = '/changed';
+    const saved = await state._settingsWrite();
+    assert.ok(saved.includes(`${literal}: { path: /changed }`));
+    assert.ok(saved.includes(`${JSON.stringify(lookalike)}: { path: /first }`));
+    projectRow(state, literal).name = '<<';
+    const renamed = await state._settingsWrite();
+    assert.deepEqual(yaml.parse(renamed, { merge: true }).projects, { [lookalike]: { path: '/first' }, '<<': { path: '/changed' } });
+    await state._settingsRebase(renamed);
+    projectRow(state, '<<').path = '/again';
+    assert.deepEqual(yaml.parse(await state._settingsWrite(), { merge: true }).projects['<<'], { path: '/again' });
+  });
+}
+
+test('project destinations retain exact scalars, aliases and comments when adding a channel', async () => {
+  const raw = `agents: { True: { binary: pi } }
+default_agent: True
+notifications:
+  channels:
+    1.0: { type: webhook, url: 'https://example.test/decimal' }
+    '1': { type: webhook, url: 'https://example.test/integer' }
+    True: { type: webhook, url: 'https://example.test/true' }
+  default: [&integer '1']
+projects:
+  repo:
+    path: /repo
+    agent: True
+    notify_channels:
+      - 1.0 # decimal
+      - *integer # alias
+`;
+  const state = await settingsState(raw);
+  const id = projectID(state, 'repo');
+  assert.deepEqual([...state.settingsProjectListChoices(id, 'notify_channels')], ['1', '1.0', 'True']);
+  state.settingsProjectToggleList(id, 'notify_channels', 'True');
+  assert.deepEqual([...state.settingsClientErrors()], []);
+  const saved = await state._settingsWrite();
+  assert.match(saved, /- 1\.0 # decimal\n\s+- \*integer # alias/);
+  const reopened = await settingsState(saved);
+  assert.deepEqual([...projectRow(reopened, 'repo').notify_channels], ['1.0', '1', 'True']);
+});
+
+test('project draft IDs stay independent of row names after rebase', async () => {
+  const state = await settingsState('projects: {}\n');
+  state.settingsAddProject();
+  const row = state.settingsProjectRow(state.settingsOpenProject);
+  Object.assign(row, { name: '__v_isReactive', path: '/repo' });
+  await state._settingsRebase(await state._settingsWrite());
+  assert.notEqual(state.settingsOpenProject, row.name);
+  assert.equal(state.settingsProjectRow(state.settingsOpenProject).name, row.name);
+  assert.deepEqual([...state.settingsClientIssues()], []);
+});
+
+test('valid null list items and empty destination overrides survive unrelated edits', async () => {
+  const text = 'projects:\n  repo:\n    path: /repo\n    notify: [done, null]\n    notify_channels: [] # inherit\n';
+  const state = await settingsState(text);
+  const id = projectID(state, 'repo');
+  assert.deepEqual([...state.settingsProjectRow(id).notify], ['done']);
+  state.settingsProjectPickListMode(id, 'notify_channels', 'inherit');
+  assert.equal(state.settingsDirty(), false);
+  state.settingsConfig.general.branch_prefix = 'test';
+  assert.deepEqual([...state.settingsClientErrors()], []);
+  assert.match(await state._settingsWrite(), /notify: \[ done, null \]\n\s+notify_channels: \[\] # inherit/);
+});
+
+test('project review distinguishes deleting a dotted name from changing a field', async () => {
+  const state = await settingsState('projects: { api: {path: /api}, api.path: {path: /other} }');
+  delete state.settingsConfig.projects[projectID(state, 'api.path')];
+  projectRow(state, 'api').path = '/changed';
+  assert.deepEqual([...state.settingsDiffHunks()].map(hunk => hunk.path), ['projects["api"]' + '.path', 'projects["api.path"]'].sort((a, b) => a.localeCompare(b)));
+});
+
+test('project issues link to exact draft fields and block writes', async () => {
+  let requests = 0;
+  const state = await settingsState(settingsProjectsFixture, { fetch: async () => { requests++; } });
+  const id = projectID(state, 'tools.mobile');
+  const row = state.settingsProjectRow(id);
+  state.settingsConfig.statuses = ['none'];
+  delete state.settingsConfig.notifications.channels.ops;
+  row.agent = 'worker';
+  row.path = '   ';
+  row.prefix = 'not-valid';
+  row.name = 'auxiliary';
+  state.settingsAddProject();
+  const added = state.settingsOpenProject;
+  const issues = state.settingsClientIssues();
+  for (const field of ['name', 'path', 'prefix', 'notify', 'notify_channels', 'agent', 'new-name']) {
+    const key = state.settingsProjectKey(field === 'new-name' ? added : id, field === 'new-name' ? 'name' : field);
+    assert.ok(issues.some(issue => issue.id === state.settingsFieldIdentity(key) && issue.blocking), field);
+    assert.ok(state.settingsFieldCatalogue().some(entry => entry.id === state.settingsFieldIdentity(key)), field);
+  }
+  assert.ok(!state.settingsProjectListChoices(id, 'notify').includes('none'));
+  assert.ok(state.settingsProjectChoices(id, { key: 'agent', choices: 'agents' }).includes('worker'));
+  assert.equal(await state.saveSettings(), false);
+  assert.equal(requests, 0);
+  state.discardSettings();
+  assert.equal(state.settingsDirty(), false);
+});
+
+for (const [label, raw, edit, reason] of [
+  ['an inherited project', 'projects: { <<: { repo: { path: /repo } } }\n', (state, row) => { row.path = '/changed'; }, /project "repo" is inherited through a YAML merge/],
+  ['an entry declared with an alias', 'projects: { original: &entry { path: /repo }, repo: *entry }\n', (state, row) => { row.path = '/changed'; }, /project "repo" is declared with a YAML alias at line 1, column \d+/],
+  ['deletion exposing a merged project', 'projects: { <<: { repo: { path: /other } }, repo: { path: /repo } }\n', state => { delete state.settingsConfig.projects[projectID(state, 'repo')]; }, /changes project "repo" through a YAML merge or alias/],
+  ['clearing a merged field', 'projects: { repo: { path: /repo, <<: { notify: [waiting] }, notify: [done] } }\n', (state, row) => { row.notify = null; }, /project "repo" field notify through a YAML merge or alias/],
+  ['an anchor inside a replaced list', 'projects: { repo: { path: /repo, notify: [&status done] } }\n', (state, row) => { row.notify = []; }, /project "repo" field notify: edit would remove YAML anchor &status at line 1, column \d+/],
+  ['a mixed draft changing a shared anchor', 'environment: { ROOT: &path /repo }\nprojects: { repo: { path: *path } }\n', (state, row) => {
+    state.settingsConfig.environment.ROOT = '/changed';
+    row.prefix = 'work';
+  }, /changes shared YAML anchor &path at line 1, column \d+/],
+  ['an untouched hook command spelling', 'projects: { repo: { path: /repo, hooks: { stage_start: [{ run: 0xAB }] } } }\n', (state, row) => { row.path = '/changed'; }, /spelling of an untouched YAML value at line 1, column \d+/],
+  ['a branch naming alias', 'branch_naming: &naming { mode: slug }\nprojects: { repo: { path: /repo, branch_naming: *naming } }\n', (state, row) => { row['branch_naming.mode'] = 'off'; }, /project "repo" field branch_naming is a YAML alias/],
+]) {
+  test(`project saves refuse ${label}`, async () => {
+    let puts = 0;
+    const state = await settingsState(raw, { fetch: async (_url, options) => {
+      if (options?.method === 'PUT') puts++;
+      return { ok: true, json: async () => ({ content: raw }) };
+    } });
+    edit(state, projectRow(state, 'repo'));
+    assert.equal(await state.saveSettings(), false);
+    assert.equal(puts, 0);
+    assert.match(state.settingsErrors[0], /Edit the file directly/);
+    assert.match(state.settingsErrors[0], reason);
+    assert.equal(state.settingsDirty(), true);
+  });
+}
 
 for (const value of ['""', 'null', 'kept']) {
   test(`removing baseline environment value ${value} survives save and reopen`, async () => {

@@ -429,7 +429,7 @@ export function kontoraStats() {
     statsPageContext() {
       if (this.currentView !== 'stats') return null;
       const lines = ['Stats window: ' + this.statsRangeLabel(this.statsRange)];
-      if (this.statsProject !== 'all') lines.push('Stats project: ' + this.statsProject);
+      if (this.statsProject) lines.push('Stats project: ' + this.statsProject);
       if (this.statsPipeline !== 'all') lines.push('Stats pipeline: ' + this.statsPipeline);
       return lines;
     },
@@ -446,7 +446,7 @@ export function kontoraStats() {
         return STATS_STAGE_MODES.indexOf(saved) >= 0 ? saved : 'time';
       } catch (e) { return 'time'; }
     })(),
-    statsProject: 'all',
+    statsProject: '',
     statsPipeline: 'all',
     statsRanges: STATS_RANGES,
     statsStageModes: STATS_STAGE_MODES,
@@ -490,7 +490,7 @@ export function kontoraStats() {
 
     statsQuery() {
       let q = 'range=' + encodeURIComponent(this.statsRange);
-      if (this.statsProject !== 'all') q += '&project=' + encodeURIComponent(this.statsProject);
+      if (this.statsProject) q += '&project=' + encodeURIComponent(this.statsProject);
       if (this.statsPipeline !== 'all') q += '&pipeline=' + encodeURIComponent(this.statsPipeline);
       return q;
     },
@@ -501,6 +501,7 @@ export function kontoraStats() {
       // Two filter changes in a row leave two requests in flight, and the
       // first can answer last. Only the newest one is allowed to land.
       const seq = ++this._statsSeq;
+      const project = this.statsProject;
       try {
         const res = await fetch('/api/stats?' + this.statsQuery());
         // A session that expires while Stats is open shows the login prompt,
@@ -516,6 +517,13 @@ export function kontoraStats() {
         if (!res.ok) throw new Error('stats request failed (' + res.status + ')');
         const payload = await res.json();
         if (seq !== this._statsSeq) return;
+        // Stats can match tickets hidden from both Board and Archive. An empty
+        // result for the current window or pipeline does not prove a project is gone.
+        if (this.currentView === 'stats' && project && payload.project_matched === false && this.configCache &&
+            !(this.configCache.projects || []).some(entry => entry.name === project)) {
+          this.statsProject = '';
+          return this.fetchStats();
+        }
         this.stats = payload;
         this.statsDerived = statsDerive(payload);
         this.statsUpdated = clockHM(new Date());
@@ -609,7 +617,11 @@ export function kontoraStats() {
     },
 
     statsProjectOptions() {
-      return ['all'].concat(((this.configCache && this.configCache.projects) || []).map(function(p) { return p.name; }));
+      const options = (this.configCache?.projects || []).map(project => project.name);
+      // A selected configured name can still match a repository basename
+      // after the project is removed. Keep that exact value selectable.
+      if (this.statsProject && !options.includes(this.statsProject)) options.push(this.statsProject);
+      return ['', ...options];
     },
 
     statsPipelineOptions() {

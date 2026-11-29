@@ -94,6 +94,109 @@ func TestReload_SaveRawConfig(t *testing.T) {
 	}
 }
 
+func TestReload_SaveRawConfig_ProjectDefaults(t *testing.T) {
+	h := newReloadHarness(t)
+	projectConfig := func(name, pipeline, agent string) string {
+		extra := fmt.Sprintf("default_pipeline: one-stage\nprojects:\n  %s:\n    path: %q\n", name, h.repoDir)
+		if pipeline != "" {
+			extra += "    pipeline: " + pipeline + "\n"
+		}
+		if agent != "" {
+			extra += "    agent: " + agent + "\n"
+		}
+		return h.yaml(configOpts{extra: extra})
+	}
+	original := projectConfig("old-project", "one-stage", "agent1")
+	d := h.newDaemonWithConfig(t, original)
+	create := func(title string) web.TicketInfo {
+		t.Helper()
+		info, err := d.CreateTicket(web.CreateTicketRequest{Title: title, Path: h.repoDir, Status: "open"})
+		require.NoError(t, err)
+		return info
+	}
+	old := create("Before project edit")
+	const assignedBranch = "work/keep-branch"
+	require.NoError(t, d.UpdateTicket(old.ID, web.UpdateTicketRequest{Branch: new(assignedBranch)}))
+	oldPath := filepath.Join(h.tasksDir, old.ID+".md")
+	oldBytes, err := os.ReadFile(oldPath)
+	require.NoError(t, err)
+	oldTicket := h.readTask(old.ID + ".md")
+	require.Equal(t, "one-stage", oldTicket.Pipeline)
+	require.Equal(t, "agent1", oldTicket.Agent)
+	require.Equal(t, assignedBranch, oldTicket.Branch)
+
+	events, unsubscribe := d.broker.Subscribe()
+	defer unsubscribe()
+	before := d.GetConfig()
+	updated := projectConfig("new-project", "two-stage", "agent2")
+	require.NoError(t, d.PutRawConfigIf(updated, original))
+	after := d.GetConfig()
+	require.Greater(t, after.Revision, before.Revision)
+	require.Equal(t, []web.ProjectInfo{{
+		Name: "new-project", Path: h.repoDir, ResolvedPath: h.repoDir, Pipeline: "two-stage", Agent: "agent2",
+	}}, after.Projects)
+	var reloaded bool
+	for len(events) > 0 {
+		reloaded = (<-events).Type == "config_reloaded" || reloaded
+	}
+	assert.True(t, reloaded)
+
+	assertFiles := func(t *testing.T) {
+		t.Helper()
+		raw, err := d.GetRawConfig()
+		require.NoError(t, err)
+		assert.Equal(t, updated, raw)
+		current, err := os.ReadFile(oldPath)
+		require.NoError(t, err)
+		assert.Equal(t, oldBytes, current)
+	}
+	assertFiles(t)
+
+	for _, tc := range []struct {
+		name, draft, expected string
+		want                  error
+	}{
+		{"invalid default", projectConfig("new-project", "missing", "agent2"), updated, web.ErrInvalidConfig},
+		{"duplicate path", updated + fmt.Sprintf("  duplicate:\n    path: %q\n", h.repoDir+"/."), updated, web.ErrInvalidConfig},
+		{"stale draft", projectConfig("stale-project", "one-stage", "agent1"), original, automation.ErrConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.ErrorIs(t, d.PutRawConfigIf(tc.draft, tc.expected), tc.want)
+			assert.Equal(t, after, d.GetConfig())
+			assert.Empty(t, events)
+			assertFiles(t)
+		})
+	}
+
+	listed, err := d.GetTicket(old.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "new-project", listed.Project)
+	assert.Equal(t, "one-stage", listed.Pipeline)
+	assert.Equal(t, "agent1", listed.Agent)
+	assert.Equal(t, assignedBranch, listed.Branch)
+	created := create("After project edit")
+	assert.Equal(t, "new-project", created.Project)
+	newTicket := h.readTask(created.ID + ".md")
+	assert.Equal(t, "two-stage", newTicket.Pipeline)
+	assert.Equal(t, "agent2", newTicket.Agent)
+
+	cleared := projectConfig("new-project", "", "")
+	require.NoError(t, d.PutRawConfigIf(cleared, updated))
+	inherited := create("After clearing overrides")
+	inheritedTicket := h.readTask(inherited.ID + ".md")
+	assert.Equal(t, "one-stage", inheritedTicket.Pipeline)
+	assert.Empty(t, inheritedTicket.Agent)
+
+	require.NoError(t, d.PutRawConfigIf(h.yaml(configOpts{}), cleared))
+	listed, err = d.GetTicket(old.ID)
+	require.NoError(t, err)
+	assert.Empty(t, listed.Project)
+	assert.Equal(t, h.repoDir, listed.Path)
+	current, err := os.ReadFile(oldPath)
+	require.NoError(t, err)
+	assert.Equal(t, oldBytes, current)
+}
+
 func TestReload_SaveRawConfig_ReloadFailure(t *testing.T) {
 	for _, mode := range []string{"ordinary", "conditional", "deleted ordinary", "symlink"} {
 		t.Run(mode, func(t *testing.T) {

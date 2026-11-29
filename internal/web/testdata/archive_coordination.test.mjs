@@ -179,6 +179,36 @@ test('optimistic restore IDs survive refreshes; a refusal rolls back once', asyn
   assert.equal(state._archiveRestores.size, 0);
 });
 
+for (const { name, oldProject, newProject, selected, label } of [
+  { name: 'removing a project keeps a matching basename', oldProject: 'service', selected: 'service', label: 'service' },
+  { name: 'renaming a project updates the rollback label', oldProject: 'Old', newProject: 'New', selected: '', label: 'New' },
+]) {
+  test(`archive reload during restore: ${name}`, async () => {
+    const { state, requests } = harness(true);
+    const path = '/repo/service';
+    const original = { ...row('restore'), path, project: oldProject };
+    state.configCache = { projects: [{ name: oldProject, path }] };
+    state.archiveRows = [original];
+    state.archiveSetFilter('project', oldProject);
+    const restoring = state.archiveRestore('restore');
+
+    state.configCache = { projects: newProject ? [{ name: newProject, path }] : [] };
+    const reloading = state.archiveLoad();
+    requests[1].resolve(response([{ ...original, project: newProject }]));
+    await reloading;
+    assert.deepEqual(ids(state), [], 'The list must not show a row while the restore is pending');
+    assert.equal(state.archiveProject, selected);
+    assert.deepEqual([...state.archiveOptions('project')], selected ? ['', selected] : ['']);
+
+    requests[0].resolve({ ok: false, status: 409, json: async () => ({ error: 'refused' }) });
+    await restoring;
+    assert.deepEqual(ids(state), ['restore']);
+    assert.equal(state.archiveRows[0].project, label);
+    assert.equal(state.archiveProject, selected);
+    assert.equal(state.archiveView().shown, 1);
+  });
+}
+
 test('successful restore cannot be resurrected by a list already in flight', async () => {
   const { state, requests, applied } = harness();
   state.archiveRows = [row('restore')];

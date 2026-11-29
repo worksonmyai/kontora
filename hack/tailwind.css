@@ -901,10 +901,11 @@
 #settings-view .settings-entity-summary > :where(h2,span:first-of-type) { margin:0; }
 #settings-view .settings-entity-summary :where(.truncate,h2) { overflow-wrap:anywhere; }
 #settings-view .settings-agent > summary > h2 { max-width:100%; }
-#settings-view .settings-project-details .truncate { overflow:visible; white-space:normal; text-overflow:clip; overflow-wrap:anywhere; }
-#settings-view .settings-project-details [tabindex] { scroll-margin:24px; }
-#settings-view .settings-project > summary > span:first-of-type { color:rgb(var(--tx-hi)); }
-#settings-view .settings-project > summary > .truncate { flex:1 1 220px; white-space:normal; overflow-wrap:anywhere; }
+#settings-view .settings-project-details :where(input,select,[tabindex]) { scroll-margin:24px; }
+#settings-view .settings-project > summary > h2 { max-width:100%; }
+#settings-view .settings-project > summary > .settings-technical { flex:1 1 220px; white-space:normal; overflow-wrap:anywhere; }
+#settings-view .settings-project .settings-button.text-err { color:rgb(var(--settings-error)); }
+#settings-view .settings-project-details > .settings-project-wide { grid-column:1 / -1; }
 #settings-view .settings-agent-picker { width:100%; max-width:34rem; }
 #settings-view [data-agent-picker-control] > button { min-height:40px; border-color:rgb(var(--settings-edge)); padding:8px 12px; }
 #settings-view [data-agent-picker-panel] { color:rgb(var(--tx)); font:400 14px/1.5 var(--font-body); }
@@ -964,7 +965,6 @@
 @media (max-width:767px) {
   #settings-view .settings-content { gap:20px; }
   #settings-view .settings-row { grid-template-columns:minmax(0,1fr); gap:10px; padding:14px; }
-  #settings-view .settings-project-details { grid-template-columns:minmax(0,1fr); }
   #settings-view :where(input,select,textarea) { font-size:16px; }
   #settings-view .settings-pipeline-flow { flex-direction:column; overflow:visible; align-items:stretch; padding:14px; }
   #settings-view .settings-pipeline-step { flex-direction:column; width:100%; }

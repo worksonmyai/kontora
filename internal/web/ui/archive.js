@@ -54,16 +54,18 @@ export function archiveParseQuery(raw) {
   const free = [];
   const seen = new Set();
   for (const term of filterSplitTerms(raw)) {
-    const m = /^([a-zA-Z]+):(=?)(.*)$/.exec(term);
+    const m = /^([a-z]+):(=?)(.*)$/is.exec(term);
     const key = m ? m[1].toLowerCase() : '';
     if (!m || ARCHIVE_TOKEN_KEYS.indexOf(key) < 0) {
       free.push(archiveText(filterUnquote(term)));
       continue;
     }
-    const value = archiveText(filterUnquote(m[3]));
+    const exact = m[2] === '=';
+    const raw = filterUnquote(m[3]);
+    const value = key === 'project' && exact ? raw : archiveText(raw);
     if (!value || seen.has(term)) continue;
     seen.add(term);
-    tokens.push({ key: key, value: value, exact: m[2] === '=', term: term });
+    tokens.push({ key, value, exact, term });
   }
   return { tokens: tokens, text: free.join(' ') };
 }
@@ -71,11 +73,11 @@ export function archiveParseQuery(raw) {
 // Tokens of different keys narrow together; repeats of one key widen it. A
 // typed value matches as a substring; the `=` form matches the whole field.
 // Same rule as the board box, so the syntax carries over.
-// `text` is already lowercased: every caller reads it off archiveKeys.
-function archiveTokenMatch(tokens, key, text) {
+// `text` is already lowercased; exact project tokens use the original name.
+function archiveTokenMatch(tokens, key, text, exactText = text) {
   const want = tokens.filter(t => t.key === key);
   if (!want.length) return true;
-  return want.some(t => (t.exact ? text === t.value : text.indexOf(t.value) >= 0));
+  return want.some(t => (t.exact ? exactText === t.value : text.includes(t.value)));
 }
 
 function archiveCutoff(range, nowMs) {
@@ -127,11 +129,11 @@ function archiveKeys(row) {
 
 function archiveRowMatches(row, keys, parsed, state, cutoff) {
   if (state.status !== 'all' && keys.status !== state.status) return false;
-  if (state.project !== 'all' && keys.project !== state.project) return false;
+  if (state.project && keys.project !== state.project) return false;
   if (state.pipeline !== 'all' && keys.pipeline !== state.pipeline) return false;
   if (state.agent !== 'all' && keys.agent !== state.agent) return false;
   if (cutoff && (isNaN(keys.archivedAt) || keys.archivedAt < cutoff)) return false;
-  if (!archiveTokenMatch(parsed.tokens, 'project', keys.projectText)) return false;
+  if (!archiveTokenMatch(parsed.tokens, 'project', keys.projectText, keys.project)) return false;
   if (!archiveTokenMatch(parsed.tokens, 'agent', keys.agentText)) return false;
   if (!archiveTokenMatch(parsed.tokens, 'pipeline', keys.pipelineText)) return false;
   if (!archiveTokenMatch(parsed.tokens, 'branch', keys.branchText)) return false;
@@ -186,7 +188,7 @@ export function kontoraArchive() {
     archiveError: null,
     archiveQuery: '',
     archiveStatus: 'all',
-    archiveProject: 'all',
+    archiveProject: '',
     archivePipeline: 'all',
     archiveAgent: 'all',
     archiveRange: 'all',
@@ -282,9 +284,15 @@ export function kontoraArchive() {
         // SSE patches/deletes and optimistic restores win over the snapshot
         // this request started reading. Preserve touched rows by identity.
         const rows = (payload.tickets || []).filter(r =>
-          !flight.touched.has(r.id) && !this._archiveRestores.has(r.id));
+          !flight.touched.has(r.id) && !this._archiveRestores.has(r.id)).map(row => {
+          const project = row.project || this.pathBasename(row.path);
+          return project === (row.project || '') ? row : { ...row, project };
+        });
         this.archiveRows = rows.concat(this.archiveRows.filter(r =>
           flight.touched.has(r.id) && !this._archiveRestores.has(r.id)));
+        // A queued reload (including a config change) can make this snapshot
+        // obsolete. Only the trailing read can decide a selection vanished.
+        if (!flight.again) this.archiveReconcileProjectFilter();
         this.archiveError = null;
       } catch (e) {
         if (mine()) this.archiveError = String((e && e.message) || e);
@@ -352,15 +360,40 @@ export function kontoraArchive() {
       return hidden ? line + ' · ' + (v.shown - hidden) + ' drawn' : line;
     },
 
-    // Pill options are the values actually present, so a configured custom
-    // status appears without being named here.
+    // Options come from archived rows. Keep the selected project if it is
+    // still configured or a matching row is hidden during a restore.
+    // A configured custom status appears without being named here.
     archiveOptions(field) {
-      const seen = Object.create(null);
+      const seen = new Set();
       this.archiveRows.forEach(r => {
-        const v = field === 'status' ? archiveRowStatus(r) : (r[field] || '');
-        if (v) seen[v] = true;
+        const v = field === 'status' ? archiveRowStatus(r) : r[field];
+        if (v) seen.add(v);
       });
-      return ['all'].concat(Object.keys(seen).sort());
+      if (field === 'project' && this.archiveProject && this.archiveKeepProject(this.archiveProject)) seen.add(this.archiveProject);
+      return [this.archiveAnyFilterValue(field), ...[...seen].sort()];
+    },
+
+    archiveKeepProject(name) {
+      if ((this.configCache?.projects || []).some(project => project.name === name)) return true;
+      for (const pending of this._archiveRestores.values()) {
+        if (!pending.superseded && this.archiveRestoringProject(pending.row) === name) return true;
+      }
+      return false;
+    },
+
+    archiveReconcileProjectFilter() {
+      const name = this.archiveProject;
+      if (name && !this.archiveKeepProject(name) && !this.archiveRows.some(row => row.project === name)) {
+        this.archiveSetFilter('project', '');
+      }
+    },
+
+    archiveAnyFilterValue(field) {
+      return field === 'project' ? '' : 'all';
+    },
+
+    archiveFilterIsAny(field, value = this.archiveFilterValue(field)) {
+      return value === this.archiveAnyFilterValue(field);
     },
 
     archiveRangeLabel(range) {
@@ -383,14 +416,14 @@ export function kontoraArchive() {
     },
 
     archiveFiltersActive() {
-      return !!this.archiveQuery || this.archiveStatus !== 'all' || this.archiveProject !== 'all'
+      return !!this.archiveQuery || this.archiveStatus !== 'all' || !!this.archiveProject
         || this.archivePipeline !== 'all' || this.archiveAgent !== 'all' || this.archiveRange !== 'all';
     },
 
     archiveClearFilters() {
       this.archiveQuery = '';
       this.archiveStatus = 'all';
-      this.archiveProject = 'all';
+      this.archiveProject = '';
       this.archivePipeline = 'all';
       this.archiveAgent = 'all';
       this.archiveRange = 'all';
@@ -465,13 +498,13 @@ export function kontoraArchive() {
 
     archiveMobileOption(field, value) {
       if (field === 'range') return value === 'all' ? 'Any time' : this.archiveRangeLabel(value);
-      if (value === 'all') return 'Any ' + field;
+      if (this.archiveFilterIsAny(field, value)) return 'Any ' + field;
       return field === 'status' ? this.archiveMobileStatus(value) : value;
     },
 
     archiveMobileChip(field) {
       const value = this.archiveFilterValue(field);
-      return value === 'all' ? ARCHIVE_MOBILE_FILTERS[field] : this.archiveMobileOption(field, value);
+      return this.archiveFilterIsAny(field, value) ? ARCHIVE_MOBILE_FILTERS[field] : this.archiveMobileOption(field, value);
     },
 
     archiveMobileOpenPicker(field, trigger, id = null) {
@@ -545,7 +578,7 @@ export function kontoraArchive() {
     // While the archive is open the sidebar's project and agent rows drive the
     // archive's own filters rather than writing a board filter token.
     archiveToggleFacet(field, value) {
-      this.archiveSetFilter(field, this.archiveFilterValue(field) === value ? 'all' : value);
+      this.archiveSetFilter(field, this.archiveFilterValue(field) === value ? this.archiveAnyFilterValue(field) : value);
     },
 
     archiveFacetActive(field, value) {
@@ -794,12 +827,16 @@ export function kontoraArchive() {
       }
     },
 
+    archiveRestoringProject(row) {
+      // The configuration may change while the restore hides this row.
+      return this.configCache && row.path ? this.ticketProjectName(row) : row.project;
+    },
+
     // Old restore callbacks must refresh the current epoch, not reinsert captured rows.
     async archiveRestore(id) {
       const idx = this.archiveRows.findIndex(r => r.id === id);
       if (idx < 0 || this._archiveRestores.has(id)) return;
-      const row = this.archiveRows[idx];
-      const pending = { epoch: this._archiveEpoch, superseded: false };
+      const pending = { row: this.archiveRows[idx], epoch: this._archiveEpoch, superseded: false };
       this._archiveRestores.set(id, pending);
       const mine = () => pending.epoch === this._archiveEpoch && this.currentView === 'archive';
       this._archiveTouchRow(id);
@@ -825,7 +862,9 @@ export function kontoraArchive() {
         if (mine() && !pending.superseded) {
           this._archiveTouchRow(id);
           const back = this.archiveRows.filter(r => r.id !== id);
-          back.splice(Math.min(idx, back.length), 0, row);
+          const row = pending.row;
+          const project = this.archiveRestoringProject(row);
+          back.splice(Math.min(idx, back.length), 0, project === row.project ? row : { ...row, project });
           this.archiveRows = back;
           this.error = String((e && e.message) || e);
         } else {
@@ -834,6 +873,7 @@ export function kontoraArchive() {
       } finally {
         this._archiveRestores.delete(id);
         if (refresh && this.currentView === 'archive') this.archiveLoad();
+        else if (mine() && !this._archiveFlight) this.archiveReconcileProjectFilter();
       }
     },
 
@@ -866,6 +906,7 @@ export function kontoraArchive() {
       const next = this.archiveRows.slice();
       next[idx] = Object.assign({}, next[idx], {
         title: ticket.title,
+        ...('path' in ticket ? { path: ticket.path, project: this.ticketProjectName(ticket) } : {}),
         status: ticket.archived_from || '',
         archived_at: ticket.archived_at,
         archived_by: ticket.archived_by,

@@ -9,31 +9,29 @@ export function newCreateForm() {
 // branch and the daemon names one at pickup.
 const BRANCH_PLACEHOLDER = 'daemon assigns branch when run starts';
 
-// Project lookup has to clean paths the way filepath.Clean does in the daemon;
-// otherwise a valid dot segment changes notification routing and defaults.
-function cleanProjectPath(raw) {
-  var path = (raw || '').trim();
-  if (!path) return '';
-  var rooted = path.startsWith('/');
-  var home = path.startsWith('~/');
-  var rest = rooted ? path.slice(1) : home ? path.slice(2) : path;
-  var parts = [];
-  rest.split('/').forEach(part => {
-    if (!part || part === '.') return;
+// Match Go's NormalizeRepoPath: expand a leading ~/ with the daemon's home,
+// then clean the path lexically. Don't trim, fold case, or follow symlinks.
+export function normalizeProjectPath(raw, home) {
+  if (!raw) return '';
+  const path = home && raw.startsWith('~/') ? home + raw.slice(1) : raw;
+  const rooted = path.startsWith('/');
+  const parts = [];
+  for (const part of path.split('/')) {
+    if (!part || part === '.') continue;
     if (part === '..') {
-      if (parts.length && parts[parts.length - 1] !== '..') parts.pop();
-      else if (!rooted && !home) parts.push(part);
-      return;
+      if (parts.length && parts.at(-1) !== '..') parts.pop();
+      else if (!rooted) parts.push(part);
+    } else {
+      parts.push(part);
     }
-    parts.push(part);
-  });
-  if (rooted) return '/' + parts.join('/');
-  if (home) return parts.length ? '~/' + parts.join('/') : '~';
-  return parts.join('/') || '.';
+  }
+  return rooted ? '/' + parts.join('/') : parts.join('/') || '.';
 }
 
 // The full New page and the init-from-an-existing-file modal.
 export function kontoraCreate() {
+  let projectIndexHome;
+  let branchConfigGeneration = 0;
   return {
     createError: null,
     createUploadReceipt: '',
@@ -99,22 +97,20 @@ export function kontoraCreate() {
       this.writeHash();
     },
 
-    // Repository path -> project, under both the configured form (which may
-    // start with ~) and the resolved absolute form, since the browser cannot
-    // expand ~ itself. Keyed on the projects array it was built from: a config
-    // reload replaces the array, and a miss only costs the linear scan over
-    // the same list that this replaces.
+    // Repository path -> project. Older config payloads without home_dir
+    // still supply resolved_path for configured tilde paths.
     _projectIndex() {
-      var projects = this.configCache?.projects || [];
-      if (this._projectIndexSrc === projects) return this._projectByPath;
-      var index = Object.create(null);
-      projects.forEach(p => {
-        [p.path, p.resolved_path].forEach(raw => {
-          var norm = cleanProjectPath(raw);
-          // First project wins, matching the find() this replaces.
+      const projects = this.configCache?.projects;
+      const home = this.configCache?.home_dir;
+      if (this._projectIndexSrc === projects && projectIndexHome === home) return this._projectByPath;
+      const index = Object.create(null);
+      for (const p of projects || []) {
+        for (const raw of home && p.path ? [p.path] : [p.path, p.resolved_path]) {
+          const norm = normalizeProjectPath(raw, home);
           if (norm && index[norm] === undefined) index[norm] = p;
-        });
-      });
+        }
+      }
+      projectIndexHome = home;
       this._projectIndexSrc = projects;
       this._projectByPath = index;
       return index;
@@ -122,8 +118,8 @@ export function kontoraCreate() {
 
     // The project configured for a repository path.
     projectForPath(path) {
-      var typed = cleanProjectPath(path);
-      if (!typed) return null;
+      const typed = normalizeProjectPath(path, this.configCache?.home_dir);
+      if (!typed || !this.configCache?.projects?.length) return null;
       return this._projectIndex()[typed] || null;
     },
 
@@ -172,6 +168,21 @@ export function kontoraCreate() {
     onCreatePathChange() {
       this.syncCreatePipeline();
       this.syncCreateAgent();
+    },
+
+    syncCreateInheritedDefaults() {
+      if (this.pipelineOverride(this.createForm.pipelineChoice) === undefined) this.syncCreatePipeline();
+      this.syncCreateAgent();
+    },
+
+    syncAppliedProjectDefaults(invalidateBranch) {
+      if (invalidateBranch) ++branchConfigGeneration;
+      if ((this._createDraftActive || this.currentView === 'new' || this.sheet?.type === 'new') &&
+          !this._createRequest && !this.createSubmitting) this.syncCreateInheritedDefaults();
+      if (this.initModal && !this.initSubmitting) {
+        this.syncInitInheritedDefaults();
+        if (invalidateBranch) this.initForm.autoBranch = '';
+      }
     },
 
     // The agent an untouched select shows: the one the project names, and
@@ -357,6 +368,7 @@ export function kontoraCreate() {
       }
       this.closeAgentPicker(false);
       var current = this._createContext();
+      const config = this.configCache;
       var request = this._createRequest = ++this._createRequestSeq;
       var created = false;
       this._createDraftActive = true;
@@ -395,6 +407,8 @@ export function kontoraCreate() {
             this.resetCreateForm();
             this._createDraftActive = false;
             if (this.currentView === 'new') this.closeCreateModal();
+          } else if (current() && this.configCache !== config) {
+            this.syncCreateInheritedDefaults();
           }
         }
       }
@@ -494,6 +508,7 @@ export function kontoraCreate() {
       var seq = ++this._initContextSeq;
       var navigation = this._navigationSeq;
       var current = () => seq === this._initContextSeq && navigation === this._navigationSeq;
+      const branchGeneration = branchConfigGeneration;
       this.initModal = false;
       this._initOpening = true;
       this.initSubmitting = false;
@@ -530,10 +545,11 @@ export function kontoraCreate() {
         canInheritPipeline: !ticket.pipeline,
         epicChild: !!ticket.epic_child,
         parentID: ticket.parent?.id || '',
-        agent: '',
+        // Only a stored override is explicit; ticket.agent can be a stage value.
+        agent: ticket.agent_override ? (ticket.agent || '') : '',
         path: ticket.path || '',
         branch: ticket.branch || '',
-        autoBranch: ticket.auto_branch || '',
+        autoBranch: branchGeneration === branchConfigGeneration ? (ticket.auto_branch || '') : '',
         ticketPath: ticket.path || '',
         notify: (ticket.notify || []).slice(),
         notifyFollowsDefaults: ticket.notify == null,
@@ -541,6 +557,7 @@ export function kontoraCreate() {
       };
       var form = this.initForm;
       var currentForm = () => this.initModal && form === this.initForm && navigation === this._navigationSeq;
+      this._initAgentFollowsProject = !ticket.agent_override;
       this.initNotifyOpen = false;
       this.initError = null;
       this.rememberDialogTrigger?.('init', origin);
@@ -553,21 +570,17 @@ export function kontoraCreate() {
         }
       }
       if (!currentForm()) return;
-      this.syncInitNotifyDefaults();
-      // ticket.agent can be a resolved stage value. Use it only for a stored
-      // override; otherwise show the project agent Init will apply.
-      this._initInherited = this.projectDefaultsFor(this.initForm.path, this.initForm.epicChild);
-      this._initAgentFollowsProject = !ticket.agent_override;
-      var agent = ticket.agent_override ? ticket.agent : this._initInherited.agent;
       await this.$nextTick();
-      if (!currentForm()) return;
+      if (!currentForm() || this.initSubmitting) return;
       // Creation stamps inherited names but stores a standalone run with no
       // pipeline. Preserve that for managed drafts; unmanaged blanks can inherit.
-      this.initForm.pipelineChoice = ticket.pipeline === 'none' ? 'none'
-        : ticket.pipeline ? 'pipeline:' + ticket.pipeline
-        : ticket.kontora && ticket.status === 'open' ? 'none' : 'inherit';
-      this.onInitPipelineChange();
-      this.initForm.agent = agent;
+      if (!this.initForm.pipelineChoice) {
+        this.initForm.pipelineChoice = ticket.pipeline === 'none' ? 'none'
+          : ticket.pipeline ? 'pipeline:' + ticket.pipeline
+          : ticket.kontora && ticket.status === 'open' ? 'none' : 'inherit';
+      }
+      this.syncInitInheritedDefaults();
+      if (this.pipelineOverride(this.initForm.pipelineChoice) !== undefined) this.onInitPipelineChange();
       if (!this.dialogFocusManaged?.()) document.getElementById(ticket.kind === 'epic' ? 'init-agent' : 'init-pipeline')?.focus();
     },
 
@@ -589,11 +602,15 @@ export function kontoraCreate() {
         : this.pipelinePreview(this.initForm.pipelineChoice, this._initInherited);
     },
 
-    onInitPathChange() {
+    syncInitInheritedDefaults() {
       this.syncInitNotifyDefaults();
       this._initInherited = this.projectDefaultsFor(this.initForm.path, this.initForm.epicChild);
-      this.onInitPipelineChange();
+      if (this.pipelineOverride(this.initForm.pipelineChoice) === undefined) this.onInitPipelineChange();
       if (this._initAgentFollowsProject) this.initForm.agent = this._initInherited.agent;
+    },
+
+    onInitPathChange() {
+      this.syncInitInheritedDefaults();
       this.initError = null;
     },
 
@@ -604,18 +621,17 @@ export function kontoraCreate() {
       var seq = ++this._initContextSeq;
       try {
         var res = await fetch('/api/tickets/' + id);
-        if (!this.initModal || seq !== this._initContextSeq || this.initForm.ticketId !== id) return;
+        if (!this.initModal || this.initSubmitting || seq !== this._initContextSeq || this.initForm.ticketId !== id) return;
         if (res.status === 404) {
           this.closeInitModal();
           return;
         }
         if (!res.ok) return;
         var ticket = await res.json();
-        if (!this.initModal || seq !== this._initContextSeq || ticket.id !== id) return;
+        if (!this.initModal || this.initSubmitting || seq !== this._initContextSeq || ticket.id !== id) return;
         this.initForm.epicChild = !!ticket.epic_child;
         this.initForm.parentID = ticket.parent?.id || '';
-        this._initInherited = this.projectDefaultsFor(this.initForm.path, this.initForm.epicChild);
-        this.onInitPipelineChange();
+        this.syncInitInheritedDefaults();
       } catch (e) {
         // Keep the snapshot on network failure; submission still resolves inheritance on the server.
       }
@@ -646,8 +662,8 @@ export function kontoraCreate() {
     // with another branch prefix or another naming mode. Rather than show a name
     // that would then be wrong, a diverged path falls back to the generic line.
     initBranchPlaceholder() {
-      var trim = function(p) { return (p || '').trim().replace(/\/+$/, ''); };
-      if (trim(this.initForm.path) !== trim(this.initForm.ticketPath)) return BRANCH_PLACEHOLDER;
+      const home = this.configCache?.home_dir;
+      if (normalizeProjectPath(this.initForm.path, home) !== normalizeProjectPath(this.initForm.ticketPath, home)) return BRANCH_PLACEHOLDER;
       return this.branchPlaceholder(this.initForm.autoBranch);
     },
 
@@ -683,6 +699,8 @@ export function kontoraCreate() {
         return;
       }
       const form = this.initForm;
+      const config = this.configCache;
+      const branchGeneration = branchConfigGeneration;
       const command = this._lifecycleInitCommand;
       if (!command || command.ticketKey !== form.ticketId) return { outcome: 'refused' };
       this.initSubmitting = true;
@@ -702,7 +720,11 @@ export function kontoraCreate() {
         }
         return result;
       } finally {
-        if (form === this.initForm) this.initSubmitting = false;
+        if (form === this.initForm) {
+          this.initSubmitting = false;
+          if (this.initModal && this.configCache !== config) this.syncInitInheritedDefaults();
+          if (this.initModal && branchConfigGeneration !== branchGeneration) form.autoBranch = '';
+        }
       }
     },
   };

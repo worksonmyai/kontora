@@ -51,6 +51,34 @@ projects:
 `, ['done']],
 ];
 
+export const settingsProjectsFixture = `# keep config comment
+agents:
+  ' worker ': { binary: pi }
+pipelines:
+  ' build ': []
+  child: { nodes: [] }
+statuses: [qa, none]
+notifications:
+  channels:
+    ops: { type: webhook, url: 'https://example.invalid' }
+projects:
+  tools.mobile: # keep project comment
+    path: /tools # keep path comment
+    pipeline: ' build '
+    epic_child_pipeline: child
+    agent: ' worker '
+    prefix: tools
+    branch_prefix: work
+    branch_naming: { mode: slug }
+    notify: [qa, waiting]
+    notify_channels: [ops]
+    hooks:
+      stage_start:
+        - run: touch marker # keep hook comment
+  auxiliary:
+    path: /auxiliary
+`;
+
 export function deferred() {
   let resolve;
   const promise = new Promise(r => { resolve = r; });

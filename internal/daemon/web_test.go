@@ -1932,6 +1932,46 @@ func TestDaemon_GetConfig_ReturnsProjectsSortedByName(t *testing.T) {
 	}, got[1])
 }
 
+func TestDaemon_GetConfig_HomeDir(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		home string
+	}{
+		{name: "available", home: t.TempDir()},
+		{name: "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			t.Setenv("HOME", tc.home)
+			h.cfg.Projects = map[string]config.Project{
+				"bare":  {Path: "~"},
+				"named": {Path: "~someone/repo"},
+				"repo":  {Path: "~/src/../repo//"},
+			}
+			info := h.newDaemon(h.cfg).GetConfig()
+			assert.Equal(t, tc.home, info.HomeDir)
+			require.Len(t, info.Projects, 3)
+			assert.Equal(t, "~", info.Projects[0].ResolvedPath)
+			assert.Equal(t, "~someone/repo", info.Projects[1].ResolvedPath)
+			assert.Equal(t, "~/src/../repo//", info.Projects[2].Path)
+
+			data, err := json.Marshal(info)
+			require.NoError(t, err)
+			var payload map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(data, &payload))
+			if tc.home == "" {
+				assert.NotContains(t, payload, "home_dir")
+				assert.Equal(t, "~/repo", info.Projects[2].ResolvedPath)
+			} else {
+				var homeDir string
+				require.NoError(t, json.Unmarshal(payload["home_dir"], &homeDir))
+				assert.Equal(t, tc.home, homeDir)
+				assert.Equal(t, filepath.Join(homeDir, "repo"), info.Projects[2].ResolvedPath)
+			}
+		})
+	}
+}
+
 func TestDaemon_CreateTicket_ProjectDefaults(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -3148,6 +3188,7 @@ created: 2026-01-01T00:00:00Z
 		require.NoError(t, err)
 		assert.Equal(t, 0, res.Totals.Shipped)
 		assert.Empty(t, res.Projects)
+		assert.Equal(t, new(false), res.ProjectMatched)
 		assert.Equal(t, 1, res.Live.Running, "live capacity is not window-filtered")
 	})
 
@@ -3161,6 +3202,64 @@ created: 2026-01-01T00:00:00Z
 		require.NoError(t, err)
 		assert.Equal(t, []string{"agent1"}, res.Live.Busy)
 	})
+}
+
+func TestDaemon_GetStats_ProjectMembershipAfterSave(t *testing.T) {
+	h := newReloadHarness(t)
+	projectConfig := func(name string) string {
+		return h.yaml(configOpts{extra: fmt.Sprintf("projects:\n  %s:\n    path: %q\n", name, h.repoDir)})
+	}
+	const oldProject, newProject = "old-project", "new-project"
+	original := projectConfig(oldProject)
+	d := h.newDaemonWithConfig(t, original)
+	h.writeTicket("kon-shipped.md", statsTicketMD("kon-shipped", "done", "one-stage", h.repoDir, "agent1", 3,
+		statsRunYAML("step1", "agent1", 0, 4, time.Minute)))
+	require.NoError(t, d.initialScan(h.tasksDir))
+
+	shipped := func(project string) int {
+		t.Helper()
+		result, err := d.GetStats(web.StatsQuery{Days: 7, Project: project})
+		require.NoError(t, err)
+		return result.Totals.Shipped
+	}
+	require.Equal(t, 1, shipped(oldProject))
+	require.Zero(t, shipped(newProject))
+	require.NoError(t, d.PutRawConfigIf(projectConfig(newProject), original))
+	assert.Zero(t, shipped(oldProject))
+	assert.Equal(t, 1, shipped(newProject))
+}
+
+func TestDaemon_GetStats_ClosedTicketKeepsBasenameAfterProjectRemoval(t *testing.T) {
+	h := newReloadHarness(t)
+	name := filepath.Base(h.repoDir)
+	original := h.yaml(configOpts{extra: fmt.Sprintf("projects:\n  %q:\n    path: %q\n", name, h.repoDir)})
+	d := h.newDaemonWithConfig(t, original)
+	h.writeTicket("kon-closed.md", statsTicketMD("kon-closed", "closed", "one-stage", h.repoDir, "agent1", 3,
+		statsRunYAML("step1", "agent1", 0, 4, time.Minute)))
+	require.NoError(t, d.initialScan(h.tasksDir))
+	assert.Empty(t, d.ListTickets(web.ListTicketsOptions{}))
+	assert.Empty(t, d.ListArchivedTickets())
+
+	query := web.StatsQuery{Days: 7, Project: name, Pipeline: "one-stage"}
+	before, err := d.GetStats(query)
+	require.NoError(t, err)
+	require.Equal(t, 1, before.Totals.Runs)
+	require.NoError(t, d.PutRawConfigIf(h.yaml(configOpts{}), original))
+
+	after, err := d.GetStats(query)
+	require.NoError(t, err)
+	assert.Equal(t, new(true), after.ProjectMatched)
+	assert.Equal(t, 1, after.Totals.Runs)
+
+	for _, q := range []web.StatsQuery{
+		{Days: 1, Project: name, Pipeline: "one-stage"},
+		{Days: 7, Project: name, Pipeline: "other-pipeline"},
+	} {
+		empty, err := d.GetStats(q)
+		require.NoError(t, err)
+		assert.Equal(t, new(true), empty.ProjectMatched)
+		assert.Zero(t, empty.Totals.Runs)
+	}
 }
 
 // TestDaemon_GetStatsRunIndex covers the history shapes the run index cannot be

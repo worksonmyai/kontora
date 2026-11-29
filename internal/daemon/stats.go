@@ -77,12 +77,12 @@ func newStatsCache() *statsCache {
 // requested window.
 func (d *Daemon) GetStats(q web.StatsQuery) (web.StatsInfo, error) {
 	now := time.Now()
-	key := fmt.Sprintf("%d\x00%s\x00%s", q.Days, q.Project, q.Pipeline)
+	cfg := d.config()
+	key := fmt.Sprintf("%d\x00%d\x00%s\x00%s", d.configRevision(cfg), q.Days, q.Project, q.Pipeline)
 	if cached, ok := d.stats.result(key, now); ok {
 		return cached, nil
 	}
 
-	cfg := d.config()
 	opts := stats.Options{
 		Now:      now,
 		Days:     q.Days,

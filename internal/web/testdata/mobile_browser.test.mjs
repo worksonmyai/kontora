@@ -1134,11 +1134,15 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
       await withPage(t, width, theme, async (page, fixture) => {
         await routeTo(page, '#/settings/agents');
         await visible(settingsView(page).getByText('No agents configured. Add an agent definition in config.yaml.', { exact: true }));
-        for (const key of ['pipelines', 'projects']) {
+        for (const [key, message] of [
+          ['pipelines', 'No pipelines configured.'],
+          ['projects', 'No project entries in the configuration file.'],
+        ]) {
           await settingsSection(page, key);
-          await visible(settingsView(page).getByText('No ' + key + ' configured.', { exact: true }));
+          await visible(settingsView(page).getByText(message, { exact: true }));
           await noPageOverflow(page);
         }
+        await expect(settingsButton(page, 'Add project')).toBeEnabled();
         await settingsSection(page, 'display');
         await expect(settingsView(page).getByRole('switch', { name: 'Pipeline badges', exact: true })).toBeEnabled();
         assert.equal(settingsWrites(fixture).length, 0);
@@ -10317,7 +10321,7 @@ test('Archive compact rows sort and open without panning', async t => {
     const archived = { ...fixture.records.get('primary/kon-archived'), status: 'done' };
     await page.route('**/api/tickets/archived', route => route.fulfill({ json: { tickets: [
       { ...archived, id: 'kon-zulu', title: 'Zulu ticket', status: 'cancelled', archived_at: '2026-11-01T00:00:00Z' },
-      { ...archived, archived_at: '2026-10-01T00:00:00Z' },
+      { ...archived, path: '/fixtures/unconfigured-repo', archived_at: '2026-10-01T00:00:00Z' },
       { ...archived, id: 'kon-bravo', title: 'Bravo ticket', archived_at: '2026-09-01T00:00:00Z' },
     ] } }));
     await routeTo(page, '#/archive');
@@ -10326,6 +10330,7 @@ test('Archive compact rows sort and open without panning', async t => {
     const order = () => titles.evaluateAll(nodes => nodes.map(node => node.title));
     await expect.poll(order).toEqual(['Zulu ticket', 'Archived fixture', 'Bravo ticket']);
     await expect(track.getByRole('heading')).toHaveText(['November 2026', 'October 2026', 'September 2026']);
+    await expect(track.getByTitle('Archived fixture', { exact: true }).getByText('unconfigured-repo', { exact: true })).toBeVisible();
     await expect(page.getByText('3 tickets · Newest first', { exact: true })).toBeVisible();
     const filters = page.getByRole('group', { name: 'Archive filters', exact: true });
     assert.ok(await filters.evaluate(el => el.scrollWidth > el.clientWidth), 'Only the filter chips scroll sideways');

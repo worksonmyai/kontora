@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
 import { expect, test } from 'playwright/test';
-import { fixtureSession, openTicket, populatedStats, ready, routeTo, settingsRaw, stamp } from './browser_fixture.mjs';
+import { fixtureSession, openTicket, populatedStats, ready, routeTo, settingsRaw, stamp, ticket } from './browser_fixture.mjs';
 import {
   assistantSurface, automationDetailReady, detailPanel, inViewport, openAssistantControl,
   iosPwa, iosPwaOptions, parityAssistantOptions, parityChild, parityEpicRecords, phoneOutputView, polishRecords, terminalGrid,
@@ -509,7 +509,8 @@ const scenes = [
   { name: 'assistant-recorded-mobile-dark', width: 390, theme: 'dark', options: parityAssistantOptions, run: recordedAssistant },
   { name: 'assistant-approval-mobile-short-dark', width: 390, height: 360, theme: 'dark', options: parityAssistantOptions, run: assistantApprovalWithDraft },
   { name: 'activity-mobile-dark', width: 390, height: 844, theme: 'dark', run: phoneActivity },
-  { name: 'archive-list-mobile-light', width: 390, height: 844, theme: 'light', run: phoneArchive },
+  { name: 'archive-list-mobile-light', width: 390, height: 844, theme: 'light', run: phoneArchive,
+    options: () => ({ records: [ticket('kon-archived', 'Archived fixture', { status: 'done', archived_at: stamp, path: '' })] }) },
   { name: 'stats-mobile-light', width: 390, height: 844, theme: 'light', options: () => ({ populatedStats: true }), run: statsView },
   { name: 'stats-desktop-light', width: 1280, theme: 'light', options: () => ({ populatedStats: true }), run: statsView },
   { name: 'settings-general-mobile-light', width: 390, theme: 'light', options: () => ({ rawConfig: settingsRaw }), run: settingsGeneral },

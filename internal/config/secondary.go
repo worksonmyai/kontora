@@ -6,10 +6,71 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
+type SecondaryTicketsDir struct {
+	Path string `yaml:"path"`
+	Name string `yaml:"name"`
+}
+
+func (d *SecondaryTicketsDir) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.ScalarNode && value.ShortTag() == "!!str" {
+		*d = SecondaryTicketsDir{Path: value.Value}
+		return nil
+	}
+	if value.Kind != yaml.MappingNode || value.ShortTag() != "!!map" {
+		return fmt.Errorf("line %d: expected a secondary ticket folder path or mapping", value.Line)
+	}
+	var fields map[string]yaml.Node
+	if err := value.Decode(&fields); err != nil {
+		return err
+	}
+	for key, field := range fields {
+		if key != "path" && key != "name" {
+			return fmt.Errorf("line %d: field %s not found in secondary_tickets_dirs entry", field.Line, key)
+		}
+	}
+	path, ok := secondaryYAMLString(fields["path"])
+	if !ok {
+		return fmt.Errorf("line %d: secondary ticket folder path must be a string", value.Line)
+	}
+	var name string
+	if field, present := fields["name"]; present {
+		name, ok = secondaryYAMLString(field)
+		if !ok {
+			return fmt.Errorf("line %d: secondary ticket folder name must be a string", field.Line)
+		}
+		if !validSecondaryName(name) {
+			return fmt.Errorf("line %d: secondary_tickets_dirs name must not be blank or contain a newline", field.Line)
+		}
+	}
+	*d = SecondaryTicketsDir{Path: path, Name: name}
+	return nil
+}
+
+func secondaryYAMLString(field yaml.Node) (string, bool) {
+	if field.Kind == yaml.AliasNode {
+		field = *field.Alias
+	}
+	return field.Value, field.Kind == yaml.ScalarNode && field.ShortTag() == "!!str"
+}
+
+func validSecondaryName(name string) bool {
+	return strings.TrimSpace(name) != "" && !strings.ContainsAny(name, "\r\n\v\f\u0085\u2028\u2029")
+}
+
+func (d SecondaryTicketsDir) MarshalYAML() (any, error) {
+	if d.Name == "" {
+		return d.Path, nil
+	}
+	type plain SecondaryTicketsDir
+	return plain(d), nil
+}
+
 type TicketSource struct {
-	ID, Path string
+	ID, Path, Name string
 }
 
 // SecondarySources resolves and validates sources after environment and command-line overrides.
@@ -27,8 +88,11 @@ func (c *Config) SecondarySources() ([]TicketSource, error) {
 	var identities []string
 	var indices []int
 	var sources []TicketSource
-	for i, path := range c.SecondaryTicketsDirs {
-		identity, err := sourceDirectoryIdentity(path)
+	for i, entry := range c.SecondaryTicketsDirs {
+		if entry.Name != "" && !validSecondaryName(entry.Name) {
+			return nil, fmt.Errorf("secondary_tickets_dirs[%d]: name must not be blank or contain a newline", i)
+		}
+		identity, err := sourceDirectoryIdentity(entry.Path)
 		if err != nil {
 			return nil, fmt.Errorf("secondary_tickets_dirs[%d]: %w", i, err)
 		}
@@ -41,12 +105,12 @@ func (c *Config) SecondarySources() ([]TicketSource, error) {
 			if identity != previous && (info == nil || previousInfo == nil || !os.SameFile(info, previousInfo)) {
 				continue
 			}
-			return nil, fmt.Errorf("secondary_tickets_dirs[%d]: %q aliases secondary_tickets_dirs[%d]", i, path, indices[j])
+			return nil, fmt.Errorf("secondary_tickets_dirs[%d]: %q aliases secondary_tickets_dirs[%d]", i, entry.Path, indices[j])
 		}
 		identities = append(identities, identity)
 		indices = append(indices, i)
 		hash := sha256.Sum256([]byte(identity))
-		sources = append(sources, TicketSource{ID: fmt.Sprintf("secondary-%x", hash), Path: identity})
+		sources = append(sources, TicketSource{ID: fmt.Sprintf("secondary-%x", hash), Path: identity, Name: strings.TrimSpace(entry.Name)})
 	}
 	return sources, nil
 }

@@ -32,7 +32,7 @@ Read `kontora config` for what a particular board actually runs.
 | `tmux_session` | `kontora` | The tmux session agent windows go in. |
 | `statuses` | — | Extra statuses for parking or a step's `running_status`. |
 | `environment` | — | Environment variables set for every agent process. |
-| `secondary_tickets_dirs` | none | Extra ticket folders the dashboard shows beside the primary board. See Secondary ticket folders. |
+| `secondary_tickets_dirs` | none | Extra ticket folders. Each entry is a path string or a mapping with required string `path` and optional string `name`. No other keys are accepted. |
 | `author` | the OS user | Name a person's notes are signed with. An agent's notes use `$KONTORA_AGENT`. |
 | `editor` | `$EDITOR`, then `vi` | Editor for `kontora edit` and `kontora config edit`. |
 | `pager` | none | Pager for `view`, `logs` and `activity` on a terminal. `$KONTORA_PAGER`, `$TICKET_PAGER` and `$PAGER` win over it. |
@@ -543,13 +543,22 @@ collector that is down never blocks ticket work.
 ```yaml
 tickets_dir: ~/.kontora/tickets
 secondary_tickets_dirs:
-  - ~/shared/team-tickets
+  - path: ~/shared/team-tickets
+    name: studio
+  - ~/shared/backlog
 ```
 
-`tickets_dir` is the primary board. The dashboard shows the tickets of each
-secondary folder beside it, labelled with their folder. The daemon never runs,
-recovers, schedules or derives epic statuses in a secondary folder. Agent
-counts use only `tickets_dir`. A primary dependency whose ID is not in the
+`tickets_dir` is the primary board. The dashboard tags secondary tickets with a
+machine name. It uses `name`, the most common non-empty remote `claimed_by`,
+or the basename of the resolved folder path, in that order. Claims from this
+daemon are ignored. The lexicographically first name wins a tie. While a folder
+is unavailable, the running daemon keeps its last resolved name. If the daemon
+has never read the folder, it uses the configured name or the resolved basename.
+Explicit names must be non-blank and have no newline. Edit names in YAML and
+restart the daemon to apply changes.
+
+The daemon never runs, recovers, schedules or derives epic statuses in a secondary
+folder. Agent counts use only `tickets_dir`. A primary dependency whose ID is not in the
 primary folder can resolve to a unique ticket in a secondary folder. Discovery
 is not recursive. A missing folder shows as unavailable and does not stop the
 primary board.

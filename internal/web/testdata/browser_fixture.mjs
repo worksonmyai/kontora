@@ -4,6 +4,7 @@ import * as yaml from '../static/vendor/yaml@2.8.1/yaml.mjs';
 
 export const source = 'secondary';
 export const sourcePath = '/fixtures/team-tickets';
+export const sourceName = 'studio';
 export const secondSource = 'secondary-two';
 export const secondSourcePath = '/fixtures/other-team-tickets';
 export const unavailablePath = '/fixtures/' + 'unavailable-folder-'.repeat(12);
@@ -234,7 +235,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
   if (options.onlyRecords) records.clear();
   for (const record of options.records || []) put(record);
   if (options.empty) records.clear();
-  const config = { config_path: '/fixtures/config.yaml', home_dir: '/fixtures/home', theme: options.themePreference ?? 'system', revision: 1, pipelines: ['standard'], default_pipeline: 'standard',
+  const config = { config_path: '/fixtures/config.yaml', home_dir: '/fixtures/home', instance_name: 'mbp', tickets_dir: '/fixtures/primary', theme: options.themePreference ?? 'system', revision: 1, pipelines: ['standard'], default_pipeline: 'standard',
     pipeline_infos: [{ name: 'standard', stages: ['plan', 'code'] }],
     agents: ['fixture-agent'], agent_infos: [{ name: 'fixture-agent', binary: 'pi' }],
     projects: [{ name: 'Fixture repository', path: '/fixtures/repository-with-a-long-name', agent: 'fixture-agent', pipeline: 'standard' }],
@@ -482,11 +483,10 @@ export function fixtures({ base, assets, engine }, options = {}) {
             expectedHTTPFailures.push(base + path);
             return json(route, { error: 'Sources offline' }, 503);
           }
-          return json(route, [
-            { id: 'primary', path: '/fixtures/primary', available: true },
-            { id: source, path: sourcePath, available: true },
-            ...(options.secondSecondary ? [{ id: secondSource, path: secondSourcePath, available: true }] : []),
-            ...(behavior.unavailableFolder ? [{ id: 'unavailable', path: unavailablePath, available: false, error: 'Fixture folder unavailable' }] : []),
+          return json(route, options.ticketSources ?? [
+            { id: source, path: sourcePath, name: sourceName, available: true },
+            ...(options.secondSecondary ? [{ id: secondSource, path: secondSourcePath, name: 'build-box', available: true }] : []),
+            ...(behavior.unavailableFolder ? [{ id: 'unavailable', path: unavailablePath, name: 'frost', available: false, error: 'Fixture folder unavailable' }] : []),
           ]);
         case '/api/tickets': return readResponse(route, path, { tickets: list('primary'), running_agents: list('primary').filter(active).length });
         case `/api/sources/${source}/tickets`: return readResponse(route, path, list(source));

@@ -2945,11 +2945,13 @@ test("parseFilterQuery splits the box into tokens and free text", () => {
     { name: "a bare prefix and free text", q: "project: fonts", want: { text: "fonts", project: [], agent: [], epic: [] } },
     { name: "an unknown prefix", q: "foo:bar", want: { text: "foo:bar", project: [], agent: [], epic: [] } },
     { name: "an epic token", q: "epic:kon-e7c1", want: { text: "", project: [], agent: [], epic: [tok("kon-e7c1")] } },
+    { name: "a machine token", q: "machine:Stu", want: { text: "", project: [], agent: [], epic: [], machine: [tok("stu")] } },
+    { name: "an exact machine token", q: 'machine:="Studio Box"', want: { text: "", project: [], agent: [], epic: [], machine: [tok("studio box", true)] } },
     { name: "an empty box", q: "  ", want: { text: "", project: [], agent: [], epic: [] } },
   ];
 
   for (const c of cases) {
-    assert.deepEqual(vmValue(state.parseFilterQuery(c.q)), c.want, c.name);
+    assert.deepEqual(vmValue(state.parseFilterQuery(c.q)), { machine: [], ...c.want }, c.name);
   }
 
   // An unknown prefix is matched as the literal it looks like.
@@ -3002,7 +3004,7 @@ const FILTER_TICKETS = [
 ];
 const FILTER_ALL = ["kon-1", "kon-2", "kon-3", "kon-4", "kon-5"];
 
-test("recomputeBoard narrows the board by the project and agent tokens", () => {
+test("recomputeBoard narrows the board by project, agent and machine tokens", () => {
   const cases = [
     { name: "a configured project by its path", q: "project:=kontora", want: ["kon-1"] },
     { name: "a configured project by its resolved path", q: "project:=agento11y", want: ["kon-2"] },
@@ -3014,6 +3016,10 @@ test("recomputeBoard narrows the board by the project and agent tokens", () => {
     { name: "a name that contains another name", q: "project:kontora", want: ["kon-1", "kon-4"] },
     { name: "an agent, exactly", q: "agent:=claude", want: ["kon-1"] },
     { name: "an agent, as a substring", q: "agent:claude", want: ["kon-1", "kon-4"] },
+    { name: "a machine, exactly", q: "machine:=STUDIO", want: ["kon-1", "kon-2"] },
+    { name: "a machine, as a substring", q: "machine:stu", want: ["kon-1", "kon-2", "kon-4"] },
+    { name: "the local machine", q: "machine:=mbp", want: ["kon-3", "kon-5"] },
+    { name: "machine and agent", q: "machine:=studio agent:codex", want: ["kon-2"] },
     { name: "both keys at once", q: "project:kontora agent:codex", want: [] },
     { name: "a token and free text", q: "project:kontora fonts", want: ["kon-1"] },
     { name: "free text alone", q: "fonts", want: ["kon-1", "kon-2"] },
@@ -3027,14 +3033,41 @@ test("recomputeBoard narrows the board by the project and agent tokens", () => {
 
   for (const c of cases) {
     const state = loadKontoraState();
-    state.configCache = { projects: FILTER_PROJECTS, pipelines: [], agents: [] };
-    state.tickets = FILTER_TICKETS;
+    state.configCache = { projects: FILTER_PROJECTS, pipelines: [], agents: [], instance_name: 'MBP', tickets_dir: '/local' };
+    state.ticketSources = [
+      { id: 'primary', name: 'ignored', available: true },
+      { id: 'team', name: 'Studio', path: '/team', available: true },
+      { id: 'mirror', name: 'studio', path: '/mirror', available: false },
+      { id: 'side', path: '/other/studio-lab', available: true },
+      { id: 'missing', name: 'frost', path: '/missing', available: false },
+      { id: 'synced', name: 'mbp', path: '/synced', available: true },
+    ];
+    state.tickets = [FILTER_TICKETS[2]];
+    state.secondaryTickets = [
+      { ...FILTER_TICKETS[0], source: 'team' },
+      { ...FILTER_TICKETS[1], source: 'mirror' },
+      { ...FILTER_TICKETS[3], source: 'side' },
+      { ...FILTER_TICKETS[4], source: 'synced' },
+    ];
     state.searchQuery = c.q;
 
     state.recomputeBoard();
 
     assert.deepEqual(bt(state, "in_progress").map(t => t.id).sort(), c.want, c.name);
     assert.equal(state.filteredTicketCount(), c.want.length, c.name);
+    assert.deepEqual(Array.from(state.mobileMatchedRows(c.q), t => t.id).sort(), c.want, c.name);
+    const machines = state.machineRows();
+    assert.deepEqual(vmValue(machines).map(({ name, local, paths, available, count }) => ({ name, local, paths, available, count })), [
+      { name: 'MBP', local: true, paths: ['/local', '/synced'], available: true, count: 2 },
+      { name: 'Studio', local: false, paths: ['/team', '/mirror'], available: true, count: 2 },
+      { name: 'studio-lab', local: false, paths: ['/other/studio-lab'], available: true, count: 1 },
+      { name: 'frost', local: false, paths: ['/missing'], available: false, count: 0 },
+    ], c.name);
+    const pressed = machines.filter(row => state.filterTokenActive('machine', row.name));
+    assert.deepEqual(Array.from(pressed, row => row.name),
+      c.q === 'machine:=STUDIO' ? ['Studio'] : c.q === 'machine:=mbp' ? ['MBP'] : [], c.name);
+    state.ticketSources = [];
+    assert.equal(state.machineRows().length, 0);
   }
 });
 
@@ -3105,6 +3138,9 @@ test("no sidebar row is active once the query says more than the row does", () =
   const state = loadKontoraState();
   const cases = [
     { name: "the token alone", q: "project:=agento11y", want: true },
+    { name: "exact machine ignores case", q: "machine:=STUDIO", key: "machine", value: "Studio", want: true },
+    { name: "partial machine is not active", q: "machine:studio", key: "machine", value: "Studio", want: false },
+    { name: "a machine plus a project", q: "machine:=studio project:=agento11y", key: "machine", value: "Studio", want: false },
     { name: "the token with free text", q: "project:=agento11y fonts", want: false },
     { name: "the token with another key", q: "project:=agento11y agent:=claude", want: false },
     { name: "the token repeated", q: "project:=agento11y project:=kontora", want: false },
@@ -3116,11 +3152,11 @@ test("no sidebar row is active once the query says more than the row does", () =
 
   for (const c of cases) {
     state.searchQuery = c.q;
-    assert.equal(state.filterTokenActive("project", "agento11y"), c.want, c.name);
+    assert.equal(state.filterTokenActive(c.key || "project", c.value || "agento11y"), c.want, c.name);
   }
 });
 
-test("the sidebar project and agent rows are buttons wired to the filter tokens", () => {
+test("sidebar machine, project and agent rows are wired to the filter tokens", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
 
   // A row is a button, so it takes focus and a keypress, not only a click. The
@@ -3129,6 +3165,10 @@ test("the sidebar project and agent rows are buttons wired to the filter tokens"
   assert.match(html, /<button[^>]*@click="currentView === 'archive' \? archiveToggleFacet\('project', p\.name\) : toggleFilterToken\('project', p\.name\)"/, "the project row is a button");
   assert.match(html, /<button[^>]*@click="currentView === 'archive' \? archiveToggleFacet\('agent', a\) : toggleFilterToken\('agent', a\)"/, "the agent row is a button");
 
+  const machines = html.indexOf('data-machine-filters');
+  assert.ok(machines >= 0 && machines < html.indexOf('<!-- Projects. Clicking'));
+  assert.match(html, /<button[^>]*@click="toggleFilterToken\('machine', machine\.name\)"[^>]*:disabled="!machine\.available"/);
+  assert.match(html, /data-tip="[^"]*machine:name[^"]*machine:=name/);
   assert.ok(html.includes(`x-show="(configCache?.projects || []).length > 0"`), "no projects, no section");
   for (const wired of [
     `archiveFacetActive('project', p.name) : filterTokenActive('project', p.name)) ? 'bg-surface-850`,
@@ -3463,31 +3503,36 @@ test("a card's id carries a hover card only when the frontmatter names a relatio
   assert.match(html, /data-tip-e-body="under sta-epic · waits on sta-blk, sta-blk2 · related to sta-rel2"/);
 });
 
-test("_cardHTML separates project, title, pipeline and source folder",  () => {
+test("_cardHTML separates machine, project, title and pipeline", () => {
   const cases = [
     { name: 'explicit project', title: '[api] Check it', project: 'api', pipeline: 'default' },
     { name: 'repo fallback', title: 'Check it', project: 'repo', pipeline: 'default' },
     { name: 'pipeline labels off', title: '[api] Check it', project: 'api', hidePipeline: true },
     { name: 'supervisor label', title: 'Check it', project: 'repo', pipeline: 'supervisor', fields: { kind: 'epic', epic_execution: 'agent' } },
-    { name: 'secondary folder', title: 'Check it', project: 'repo', pipeline: 'default', fields: { source: 'team', source_path: '/mnt/team' } },
+    { name: 'secondary folder', title: 'Check it', project: 'repo', pipeline: 'default', fields: { source: 'team' } },
+    { name: 'secondary without other badges', title: 'Check it', hidePipeline: true, fields: { source: 'team', path: '' } },
   ];
   for (const c of cases) {
     const state = loadKontoraState();
     state.showPipelineBadges = !c.hidePipeline;
+    state.ticketSources = [{ id: 'team', path: '/mnt/team', name: 'studio' }];
     const ticket = { id: 'sta-card', title: c.title, status: 'open', path: '/work/repo', pipeline: 'default', kontora: true, ...c.fields };
     const html = state._cardHTML(ticket, { key: 'open' });
     const row = html.match(/<div class="card-row1\b[^>]*>(.*?)<\/div>/)?.[1];
     assert.ok(row, c.name);
-    assert.ok(row.includes(`data-pipe-color="${state.pipelineColorByName(c.project)}"`), c.name);
-    assert.ok(row.includes(`>${c.project}</span>`), c.name);
+    if (c.project) {
+      assert.ok(row.includes(`data-pipe-color="${state.pipelineColorByName(c.project)}"`), c.name);
+      assert.ok(row.includes(`>${c.project}</span>`), c.name);
+    }
     assert.match(html, /<p class="card-title\b[^>]*>Check it<\/p>/, c.name);
     if (c.pipeline) assert.ok(row.includes(`class="card-pipe" title="Pipeline">${c.pipeline}</span>`), c.name);
     else assert.doesNotMatch(row, /class="card-pipe"/, c.name);
     const idClasses = html.match(/<span class="([^"]+)"[^>]*>sta-card<\/span>/)?.[1].split(/\s+/);
     assert.ok(idClasses?.includes('shrink-0'), c.name);
     assert.ok(!idClasses.includes('truncate'), c.name);
-    if (ticket.source) assert.match(html, new RegExp(`class="card-source [^"]+"[\\s\\S]*>${state.sourceLabel(ticket)}</span>`), c.name);
-    else assert.doesNotMatch(html, /class="card-source /, c.name);
+    if (ticket.source) assert.match(row, /^<span[^>]*><button[^>]*class="machine-tag"[^>]*title="From \/mnt\/team\.[^"]*"[^>]*>.*>studio<\/span>/, c.name);
+    else assert.doesNotMatch(row, /class="machine-tag"/, c.name);
+    assert.doesNotMatch(html, /card-source/, c.name);
   }
 });
 
@@ -3827,9 +3872,11 @@ test("_cardSig changes for every field _cardHTML renders", () => {
     started_at: "2026-05-19T10:00:00Z", created_at: "2026-05-19T08:00:00Z", stages: ["plan", "code"],
   };
   const col = { key: "in_progress" };
-  const sig = state._cardSig(base, col);
+  state.ticketSources = [{ id: 'team', name: 'studio', path: '/mnt/team' }];
 
   const cases = [
+    { name: "source name", source: { name: 'box' } },
+    { name: "source tooltip", source: { path: '/mnt/other' } },
     { name: "col.key", col: { key: "done" } },
     { name: "id", ticket: { id: "sig-2" } },
     { name: "title", ticket: { title: "Changed" } },
@@ -3850,9 +3897,14 @@ test("_cardSig changes for every field _cardHTML renders", () => {
   ];
 
   for (const c of cases) {
+    const ticket = c.source ? { ...base, source: 'team' } : base;
+    const source = state.ticketSources[0];
+    const sig = state._cardSig(ticket, col);
+    if (c.source) state.ticketSources[0] = { ...source, ...c.source };
     if (c.toggle) state[c.toggle] = !state[c.toggle];
-    const got = state._cardSig({ ...base, ...(c.ticket || {}) }, c.col || col);
+    const got = state._cardSig({ ...ticket, ...(c.ticket || {}) }, c.col || col);
     if (c.toggle) state[c.toggle] = !state[c.toggle];
+    state.ticketSources[0] = source;
     assert.notEqual(got, sig, `${c.name} must change the card signature`);
   }
 });
@@ -3953,7 +4005,7 @@ test("boardEntry drops no field the cards render", () => {
   assert.deepEqual(names.filter((n) => fields.has(n)), [], `boardEntry drops rendered fields: ${names.join(", ")}`);
 });
 
-test("_cardHTML reads no board state beyond the two the signature tracks", () => {
+test("_cardHTML board state is tracked by the signature or patched in place", () => {
   const { stateReads, source } = cardRenderReads();
   const sig = methodBody(source, "_cardSig");
 
@@ -4417,7 +4469,7 @@ test('mobile rows keep their identity, content, and action hooks', () => {
   assert.doesNotMatch(title, /x-html=|x-text="ticket\.title"/);
   assert.match(row, /class="mobile-card-id"[^>]*x-text="ticket\.id"/);
   assert.match(row, /x-text="ticketProjectName\(ticket\)"/);
-  assert.match(row, /class="mobile-ios-folder" role="img" :aria-label="sourceLabel\(ticket\)"/);
+  assert.match(row, /class="mobile-ios-machine"[^>]*:title="sourceLabel\(ticket\)"[^>]*>\s*<span[^>]*x-html="mobileListIcon\('monitor'\)"[^>]*><\/span>\s*<span[^>]*x-text="sourceName\(ticket\)"/);
   assert.match(row, /class="mobile-ios-selection-reason"[^>]*x-text="mobileSelecting \? mobileSelectionReason\(ticket\)/);
   assert.doesNotMatch(row, /pulse-dot|waiting-dot/);
 });
@@ -22805,6 +22857,61 @@ for (const secondary of [false, true]) {
   });
 }
 
+test('source refresh renders new names and matches their filters before ticket reads finish', async () => {
+  const slowList = deferred();
+  const ticket = { id: 'stays', source: 'team', title: 'Last known ticket', status: 'open' };
+  const state = loadKontoraState({ fetch: async url => {
+    if (url === '/api/ticket-sources') return { ok: true, json: async () => [
+      { id: 'team', name: 'Studio', path: '/team', available: true },
+      { id: 'slow', name: 'Slow', path: '/slow', available: true },
+    ] };
+    return { ok: true, json: () => url === '/api/sources/slow/tickets' ? slowList.promise : [ticket] };
+  } });
+  state.updateFavicon = () => {};
+  state.ticketSourcesLoaded = true;
+  state.ticketSources = [{ id: 'team', name: 'Old name', path: '/team', available: true }];
+  state.secondaryTickets = [ticket];
+  state.searchQuery = 'machine:=studio';
+  state.recomputeBoard();
+  assert.deepEqual(bt(state, 'open'), []);
+
+  const reading = state.fetchTicketSources();
+  await flushMicrotasks();
+  state.flushTicketUpdates();
+  assert.equal(state.sourceName(ticket), 'Studio');
+  assert.deepEqual(Array.from(state.machineRows(), row => row.name), ['this machine', 'Studio', 'Slow']);
+  assert.deepEqual(bt(state, 'open').map(row => row.id), ['stays']);
+  assert.deepEqual(Array.from(state.mobileMatchedRows(state.searchQuery), row => row.id), ['stays']);
+  assert.equal(state.secondaryTickets[0], ticket, 'catalog publish leaves the last ticket list alone');
+  slowList.resolve([]);
+  assert.equal((await reading).ok, true);
+});
+
+for (const status of [200, 401, 503]) {
+  test(`superseded folder reads cannot replace the new catalog or tickets: HTTP ${status}`, async () => {
+    const oldList = deferred();
+    let catalogs = 0;
+    const state = loadKontoraState({ fetch: async url => {
+      if (url === '/api/ticket-sources') {
+        const name = ++catalogs === 1 ? 'Old' : 'New';
+        return { ok: true, json: async () => [{ id: 'team', name, available: true }] };
+      }
+      if (catalogs === 1) return oldList.promise;
+      return { ok: true, json: async () => [{ id: 'new-ticket', status: 'open' }] };
+    } });
+    const older = state.fetchTicketSources();
+    await flushMicrotasks();
+    assert.equal(state.ticketSources[0].name, 'Old');
+    await state.fetchTicketSources();
+    oldList.resolve({ ok: status === 200, status, json: async () => [{ id: 'old-ticket', status: 'open' }] });
+    await older;
+    assert.equal(state.ticketSources[0].name, 'New');
+    assert.equal(state.ticketSources[0].available, true);
+    assert.equal(state.needsAuth, false);
+    assert.deepEqual(Array.from(state.secondaryTickets, row => row.id), ['new-ticket']);
+  });
+}
+
 for (const secondary of [false, true]) {
   test(`snapshot refreshes coalesce one trailing read: ${secondary ? 'secondary' : 'primary'}`, async () => {
     const first = deferred();
@@ -23447,6 +23554,43 @@ for (const { name, beforeMove, event, absent, newerRead, detail, expected } of [
     reply.resolve({ ...starting, title: 'Move acknowledgement', status: 'paused', execution_active: false });
     assert.equal((await moving).outcome, 'success');
     assertResult('Move acknowledgement');
+  });
+}
+
+test('Settings keeps a named secondary folder when its path is unchanged', async () => {
+  const yaml = 'secondary_tickets_dirs:\n  - path: ~/remote\n    name: studio # keep this label\n';
+  const state = await settingsState(yaml);
+  const key = 'secondary_tickets_dirs';
+  assert.equal(state.settingsConfig.general[key], '~/remote');
+  assert.equal(await state._settingsWrite(), yaml);
+
+  state.settingsConfig.general[key] = '~/remote\n~/another';
+  const changed = await state._settingsWrite();
+  assert.equal(changed, yaml + '  - ~/another\n');
+  await state._settingsRebase(changed);
+  assert.equal(state.settingsConfig.general[key], '~/remote\n~/another');
+
+  state.settingsConfig.general[key] = '~/remapped\n~/another';
+  assert.equal(await state._settingsWrite(), 'secondary_tickets_dirs:\n  - ~/remapped\n  - ~/another\n');
+});
+
+for (const [name, input, unchanged] of [
+  ['inherited list', `<<:\n  secondary_tickets_dirs:\n    - path: ~/remote\n      name: studio # inherited\n`, /name: studio # inherited/],
+  ['aliased list', `<<:\n  secondary_tickets_dirs: &folders\n    - path: ~/remote\n      name: studio\nsecondary_tickets_dirs: *folders # override here\n`, /secondary_tickets_dirs: &folders/],
+  ['aliased item', `<<:\n  secondary_tickets_dirs:\n    - &team { path: ~/remote, name: studio }\nsecondary_tickets_dirs:\n  - *team # keep this alias\n`, /- \*team # keep this alias/],
+  ['aliased path', `worktrees_dir: &folder ~/remote\nsecondary_tickets_dirs:\n  - path: *folder\n    name: studio\n`, /- path: \*folder/],
+  ['quoted path', `secondary_tickets_dirs:\n  - path: ' ~/remote '\n    name: studio\n`, /path: ' ~\/remote '/],
+]) {
+  test(`Settings retains the name and exact path when adding to a ${name}`, async () => {
+    const state = await settingsState(input);
+    const key = 'secondary_tickets_dirs';
+    const path = name === 'quoted path' ? ' ~/remote ' : '~/remote';
+    assert.equal(state.settingsConfig.general[key], path);
+    state.settingsConfig.general[key] += '\n  ~/another  ';
+    const output = await state._settingsWrite();
+    assert.match(output, unchanged);
+    const yaml = await import(yamlPath);
+    assert.deepEqual(yaml.parse(output, { merge: true })[key], [{ path, name: 'studio' }, '~/another']);
   });
 }
 

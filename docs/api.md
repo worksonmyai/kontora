@@ -109,6 +109,7 @@ Status defaults do not change channel routing, delivery enablement, or `all_chan
 
 | Field | Meaning |
 |-------|---------|
+| `instance_name` | The running daemon’s instance name. It labels the Machines row marked “this machine” and matches primary tickets in machine filters. Primary cards have no machine tag. |
 | `tickets_dir` | Absolute directory for the running ticket store, with symlinks resolved. Omitted if unavailable. |
 | `tmux_session` | The running daemon's tmux session name. |
 | `tmux_socket` | The existing server's absolute socket path, discovered in the background. Omitted until discovery succeeds or if the session disappears. Discovery does not start a server. |
@@ -355,7 +356,7 @@ configured source ID, never a client-supplied filesystem path.
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /api/ticket-sources` | Configured source IDs, paths, availability, and diagnostics. |
+| `GET /api/ticket-sources` | Secondary sources with `id`, `path`, resolved `name`, `available`, and `error`. The primary source is not listed. |
 | `GET /api/sources/{source}/tickets` | Secondary tickets across all statuses. |
 | `GET /api/sources/{source}/tickets/{id}` | Source-local detail, relations, revision, and capabilities. |
 | `PUT /api/sources/{source}/tickets/{id}` | Existing editable fields, regardless of status. Rejects unknown or lifecycle fields. |
@@ -377,7 +378,12 @@ See [Claim rules and coordination limits](tickets.md#claim-from-a-secondary-fold
 Imported history rows expose `imported: true`; activity lookup refuses those runs,
 and cost/statistics enrichment excludes them without reusing their run indexes.
 
-Secondary updates use `secondary_ticket_updated` and `secondary_ticket_deleted`
+See [secondary ticket folders](configuration.md#secondary-ticket-folders) for
+how Kontora resolves `name`. On `ticket_sources_changed`, refetch
+`GET /api/ticket-sources`. The daemon emits this event when a source’s `name`,
+`available`, or `error` changes.
+
+Secondary ticket updates use `secondary_ticket_updated` and `secondary_ticket_deleted`
 SSE events. Their ticket payload includes both `source` and `id`. Clients must not
 replace a primary namesake on receipt of a secondary event.
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -22,7 +23,7 @@ func secondaryRefreshFixture(t *testing.T, documents map[string]string) (*Daemon
 	t.Helper()
 	h := newHarness(t)
 	dir := t.TempDir()
-	h.cfg.SecondaryTicketsDirs = []string{dir}
+	h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: dir}}
 	for id, document := range documents {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, id+".md"), []byte(document), 0o644))
 	}

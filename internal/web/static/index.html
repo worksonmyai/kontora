@@ -361,6 +361,25 @@
       line-height: 1.4;
     }
 
+    .machine-tag {
+      display: inline-flex;
+      flex-shrink: 0;
+      align-items: center;
+      gap: 4px;
+      height: 17px;
+      max-width: min(100%, 18ch);
+      padding: 0 6px 0 5px;
+      border-radius: 4px;
+      box-sizing: border-box;
+      font: 10.5px 'JetBrains Mono', monospace;
+      color: hsl(var(--pipe-h));
+      background: hsl(var(--pipe-h) / 0.10);
+      border: 1px solid hsl(var(--pipe-h) / 0.28);
+    }
+    button.machine-tag:hover { background: hsl(var(--pipe-h) / 0.18); }
+    .machine-tag svg { width: 10px; height: 10px; flex-shrink: 0; stroke-width: 2.2; }
+    .machine-row-icon { color: hsl(var(--pipe-h, 240 10% 55%)); }
+
     /* Colored mono [tag] prefix in card/detail titles. Colored via its own
        data-pipe-color attribute so it is independent of the pipeline badge. */
     .title-tag {
@@ -1196,6 +1215,7 @@
                     <span class="text-[12.5px] truncate" :class="row.danger ? 'text-err' : 'text-tx-hi'" x-text="row.title"></span>
                   </div>
                   <div x-show="row.sub" class="font-mono text-[10.5px] text-surface-600 truncate" x-text="row.sub"></div>
+                  <div x-show="row.sourcePath" class="font-mono text-[10.5px] text-tx-3 whitespace-pre-wrap [overflow-wrap:anywhere]" x-text="row.sourcePath"></div>
                 </div>
                 <span x-show="row.status" class="status-chip status-chip-sm shrink-0" :data-status="row.status" x-text="row.statusText"></span>
                 <span class="shrink-0 font-mono text-[10.5px] min-w-[34px] text-right" :class="row.metaClass" x-text="row.meta"></span>
@@ -1619,7 +1639,7 @@
             <input id="board-filter" type="text" x-model="searchQuery" @keydown.escape="$el.blur()"
                    placeholder="Filter tickets" aria-label="Filter tickets"
                    class="w-full h-[30px] pl-[32px] pr-[32px] text-[13px] font-sans rounded-[7px] bg-surface-900 border border-edge-input text-tx placeholder:text-tx-4 focus:outline-none focus:border-accent transition-colors"
-                   data-tip="Filter by title, ticket ID, repository folder name, or pipeline. Use project:name or agent:name for partial matches. Use project:=name or agent:=name for exact matches.">
+                   data-tip="Filter by title, ticket ID, repository folder name, or pipeline. Use project:name, agent:name, or machine:name for partial matches. Use project:=name, agent:=name, or machine:=name for exact matches.">
             <button type="button" x-show="searchQuery" @click="clearSearch()" aria-label="Clear search" class="absolute right-2 text-tx-4 hover:text-tx-2">
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
@@ -1668,7 +1688,10 @@
           </span>
         </template>
         <span class="font-mono text-[12px] text-tx-2 truncate" x-text="selectedTicket?.id"></span>
-        <span x-show="isSecondary(selectedTicket)" class="font-mono text-[11px] text-tx-3 truncate" :title="sourceLabel(selectedTicket)" x-text="sourceLabel(selectedTicket)"></span>
+        <span x-show="isSecondary(selectedTicket)" class="machine-tag" :data-pipe-color="machineHue(selectedTicket)" :title="sourceLabel(selectedTicket)">
+          <span class="contents" x-html="machineIcon()"></span>
+          <span class="truncate" x-text="sourceName(selectedTicket)"></span>
+        </span>
         <span x-show="detailLoading" class="font-mono text-[11px] text-tx-log">loading…</span>
       </nav>
     </template>
@@ -1918,7 +1941,7 @@
        class="ticket-refresh-banner shrink-0 px-4 py-2 font-mono text-[12px] text-warn border-b border-surface-700" data-mobile-sheet-background>
     <div role="status" aria-label="Ticket refresh status" :tabindex="isMobile && (ticketsLoadError || ticketSourcesFailed()) ? 0 : null">
       <p x-show="ticketsRefreshing">Refreshing tickets…</p>
-      <p x-show="ticketsLoadError" x-text="(path => path ? 'Could not load tickets from the primary folder (' + path + ').' : 'Could not load tickets from the primary folder.')(ticketSources.find(s => s.id === 'primary')?.path)"></p>
+      <p x-show="ticketsLoadError" x-text="(path => path ? 'Could not load tickets from the primary folder (' + path + ').' : 'Could not load tickets from the primary folder.')(configCache?.tickets_dir)"></p>
       <p x-show="ticketsLoadError && ticketsLastLoaded !== null" x-text="'Last successful primary refresh: ' + new Date(ticketsLastLoaded).toLocaleString()"></p>
       <p x-show="sourcesError" x-text="sourcesError"></p>
       <template x-for="source in ticketSources.filter(s => s.id !== 'primary' && s.available === false)" :key="source.id">
@@ -2024,6 +2047,24 @@
               </span>
               <span x-show="epicNote(e.id)" class="pl-[11px] font-mono text-[10px] leading-[14px] truncate max-w-full"
                     :class="epicNoteClass(e.id)" x-text="epicNote(e.id)"></span>
+            </button>
+          </template>
+        </div>
+      </div>
+
+      <div class="p-2.5 pt-2" x-show="currentView !== 'archive' && ticketSources.some(source => source.id !== 'primary')" data-machine-filters>
+        <div class="font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">machines</div>
+        <div class="flex flex-col">
+          <template x-for="machine in machineRows()" :key="machine.name">
+            <button type="button" @click="toggleFilterToken('machine', machine.name)"
+                    class="flex items-center gap-2 h-[26px] px-2 w-full text-left text-[11.5px] rounded-[6px] min-w-0 transition-colors"
+                    :class="filterTokenActive('machine', machine.name) ? 'bg-surface-850 text-tx' : (machine.available ? 'text-tx-2 hover:bg-surface-900' : 'text-tx-2')"
+                    :aria-pressed="filterTokenActive('machine', machine.name)" :disabled="!machine.available" :title="machine.paths.join('\n')">
+              <span class="machine-row-icon shrink-0" :data-pipe-color="machine.hue" x-html="machineIcon()"></span>
+              <span class="font-mono truncate" x-text="machine.name"></span>
+              <span x-show="machine.local && machine.name !== 'this machine'" class="font-mono text-[10px] text-tx-4 shrink-0">this machine</span>
+              <span x-show="machine.available" class="ml-auto font-mono num text-[10.5px] text-tx-log shrink-0" x-text="machine.count"></span>
+              <span x-show="!machine.available" class="ml-auto font-mono text-[10.5px] text-warn shrink-0">offline</span>
             </button>
           </template>
         </div>
@@ -4904,6 +4945,7 @@
                         <label for="gen-secondary_tickets_dirs" class="settings-label">Secondary ticket directories</label>
                         <code class="settings-key">secondary_tickets_dirs</code>
                         <p class="settings-help">One folder per line. Use Move here before running a ticket from another folder. A primary ticket can depend on a unique match in a secondary folder.</p>
+                        <p class="settings-help">To name a folder, edit the daemon’s YAML config. Under <code>secondary_tickets_dirs</code>, replace the path-only entry with <code>- {path: ~/org/team-tickets, name: studio}</code>.</p>
                         <p class="settings-warning">Restart the daemon to apply.</p>
                       </div>
                       <textarea id="gen-secondary_tickets_dirs" x-model="settingsConfig.general.secondary_tickets_dirs" rows="4" placeholder="~/org/team-tickets" class="settings-input"></textarea>
@@ -6051,11 +6093,15 @@
                       <span x-show="ticketProjectName(ticket)" class="mobile-ios-dot" aria-hidden="true"></span>
                       <span x-show="ticketProjectName(ticket)" x-text="ticketProjectName(ticket)"></span>
                       <span class="mobile-card-id" :title="ticket.id" x-text="ticket.id"></span>
-                      <span x-show="isSecondary(ticket)" class="mobile-ios-folder" role="img" :aria-label="sourceLabel(ticket)" :title="sourceLabel(ticket)" x-html="mobileListIcon('folder')"></span>
+                      <span x-show="isSecondary(ticket)" class="mobile-ios-machine" :data-pipe-color="machineHue(ticket)" :title="sourceLabel(ticket)">
+                        <span class="contents" aria-hidden="true" x-html="mobileListIcon('monitor')"></span>
+                        <span class="truncate" x-text="sourceName(ticket)"></span>
+                      </span>
                       <span class="mobile-card-state" x-show="!['open', 'in_progress'].includes(ticket.status) || (ticket.status === 'in_progress' && !executionActive(ticket))" x-text="mobileTicketStatus(ticket)"></span>
                       <span x-show="epicIsAgent(ticket)">Supervisor</span>
                       <span x-show="needsLiveInput(ticket) && ticket.waiting_since" x-text="noteAgo(ticket.waiting_since)"></span>
                     </span>
+                    <span x-show="isSecondary(ticket)" class="sr-only" x-text="'From ' + sourceLabel(ticket)"></span>
                     <span x-show="mobileSelecting && mobileSelectionReason(ticket)" class="mobile-ios-selection-reason" aria-hidden="true" x-text="mobileSelecting ? mobileSelectionReason(ticket) : ''"></span>
                     <template x-if="executionActive(ticket)">
                       <span class="mobile-ios-stage">
@@ -6695,7 +6741,11 @@
                 <span x-show="selectedTicket?.pipeline" class="mobile-ticket-pipeline" :data-pipe-color="selectedTicket ? ticketPipeColor(selectedTicket) : null" x-text="selectedTicket?.pipeline"></span>
                 <span x-show="selectedTicket?.agent" class="mobile-ticket-agent" x-text="selectedTicket?.agent"></span>
               </div>
-              <span x-show="isSecondary(selectedTicket)" class="text-sm text-tx-3" x-text="sourceLabel(selectedTicket)"></span>
+              <span x-show="isSecondary(selectedTicket)" class="machine-tag" :data-pipe-color="machineHue(selectedTicket)" :title="sourceLabel(selectedTicket)">
+                <span class="contents" x-html="machineIcon()"></span>
+                <span class="truncate" x-text="sourceName(selectedTicket)"></span>
+              </span>
+              <p x-show="isSecondary(selectedTicket)" class="text-xs text-tx-3">Source folder: <span class="font-mono whitespace-pre-wrap [overflow-wrap:anywhere]" x-text="sourceLabel(selectedTicket)"></span></p>
               <p x-show="isSecondary(selectedTicket) && !ticketCanClaim(selectedTicket)" class="text-sm text-warn" x-text="selectedTicket?.refusal_reason || 'This ticket can\'t be moved here.'"></p>
               <button type="button" x-show="scheduleLabel(selectedTicket)" @click="openScheduleSheet(selectedTicket)" class="mobile-ticket-text-button self-start" :disabled="!canSchedule(selectedTicket)" x-text="'Starts ' + scheduleLabel(selectedTicket)"></button>
             </div>

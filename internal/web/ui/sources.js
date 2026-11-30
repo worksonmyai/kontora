@@ -1,14 +1,17 @@
+const MONITOR_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>';
+
 export function kontoraSources() {
   let indexed = null;
   let indexedLength = -1;
   const slots = new Map();
   const sourceSlots = new Map();
   const snapshots = new Set();
-  let sourceSnapshotActive = false;
+  let sourceSnapshot = null;
 
   return {
     ticketSources: [],
     ticketSourcesLoaded: false,
+    _machineCounts: Object.create(null),
     secondaryTickets: [],
     sourceFilter: '',
     sourcesError: null,
@@ -48,9 +51,49 @@ export function kontoraSources() {
         + '/tickets/' + encodeURIComponent(t.id) + suffix;
     },
 
-    sourceLabel(ticket) {
+    sourceLabel(ticket, source) {
       if (!this.isSecondary(ticket)) return 'primary';
-      return this.ticketSources.find(s => s.id === ticket.source)?.path || ticket.source;
+      if (source === undefined) source = this.ticketSources.find(s => s.id === ticket.source);
+      return source?.path || ticket.source;
+    },
+
+    localMachineName() {
+      return this.configCache?.instance_name || 'this machine';
+    },
+
+    sourceName(ticket, source) {
+      if (!this.isSecondary(ticket)) return this.localMachineName();
+      if (source === undefined) source = this.ticketSources.find(s => s.id === ticket.source);
+      return source?.name || this.pathBasename(source?.path) || ticket.source;
+    },
+
+    machineHue(ticket) {
+      return this.isSecondary(ticket) ? this.pipelineColorByName(this.sourceName(ticket)) : 'none';
+    },
+
+    machineIcon() { return MONITOR_SVG; },
+
+    machineRows() {
+      const sources = this.ticketSources.filter(source => source.id !== 'primary');
+      if (!sources.length) return [];
+      const local = this.localMachineName();
+      const primaryPath = this.configCache?.tickets_dir;
+      const rows = new Map([[local.toLowerCase(), {
+        name: local, local: true, hue: 'none', paths: primaryPath ? [primaryPath] : [],
+        available: true, count: this._machineCounts.primary || 0,
+      }]]);
+      for (const source of sources) {
+        const name = this.sourceName({ source: source.id }, source);
+        const key = name.toLowerCase();
+        if (!rows.has(key)) rows.set(key, {
+          name, local: false, hue: this.pipelineColorByName(name), paths: [], available: false, count: 0,
+        });
+        const row = rows.get(key);
+        if (source.path) row.paths.push(source.path);
+        if (source.available) row.available = true;
+        row.count += this._machineCounts[source.id] || 0;
+      }
+      return [...rows.values()];
     },
 
     sourceInCatalog(ticket) {
@@ -58,7 +101,7 @@ export function kontoraSources() {
     },
 
     acceptSecondaryEvent(ticket) {
-      return sourceSnapshotActive || this.sourceInCatalog(ticket);
+      return sourceSnapshot !== null || this.sourceInCatalog(ticket);
     },
 
     sourceAvailable(ticket) {
@@ -142,34 +185,34 @@ export function kontoraSources() {
     },
 
     async fetchTicketSources() {
-      sourceSnapshotActive = true;
       const touched = this._beginSnapshot();
-      const unavailable = source => {
-        if (!this._appDestroyed && !this.needsAuth) {
-          const known = this.ticketSources.some(item => item.id === source.id);
-          this.ticketSources = known ? this.ticketSources.map(item => item.id === source.id ? source : item)
-            : [...this.ticketSources, source];
-          this.scheduleBoardFlush();
-        }
-        return { source, rows: null };
-      };
+      sourceSnapshot = touched;
+      const current = () => sourceSnapshot === touched && !this._appDestroyed && !this.needsAuth;
       try {
-        const catalog = await this.ticketRead(signal => this.readTicketJSON('/api/ticket-sources', signal, 'Failed to load ticket folders'));
-        if (this._appDestroyed || this.needsAuth) return;
-        const folders = await Promise.all(catalog.filter(source => source.id !== 'primary').map(async source => {
-          if (!source.available) return unavailable(source);
+        const catalog = await this.ticketRead(signal => this.readTicketJSON('/api/ticket-sources', signal, 'Failed to load ticket folders', current));
+        if (!current()) return;
+        const secondary = catalog.filter(source => source.id !== 'primary');
+        this.ticketSources = catalog;
+        this.sourcesError = null;
+        // Names can update while a folder read is pending. Keep the last ticket
+        // list visible until the new list snapshot is ready to reconcile.
+        this.scheduleBoardFlush();
+        const folders = await Promise.all(secondary.map(async source => {
+          if (!source.available) return { source, rows: null };
           try {
             const rows = await this.ticketRead(signal => this.readTicketJSON('/api/sources/' + encodeURIComponent(source.id) + '/tickets',
-              signal, 'Failed to load folder tickets'));
+              signal, 'Failed to load folder tickets', current));
             return { source, rows: rows.map(t => this.boardEntry({ ...t, source: source.id })) };
           } catch (e) {
-            return unavailable({ ...source, available: false, error: e.message });
+            if (current()) {
+              this.ticketSources = this.ticketSources.map(item => item.id === source.id ? { ...item, available: false, error: e.message } : item);
+              this.scheduleBoardFlush();
+            }
+            return { source, rows: null };
           }
         }));
-        if (this._appDestroyed || this.needsAuth) return;
-        this.ticketSources = catalog.filter(source => source.id === 'primary').concat(folders.map(folder => folder.source));
+        if (!current()) return;
         this.ticketSourcesLoaded = true;
-        this.sourcesError = null;
         const selected = this.selectedTicket;
         const retained = this.secondaryTickets.filter(t => this.sourceInCatalog(t));
         const failed = new Set(folders.filter(folder => folder.rows === null).map(folder => folder.source.id));
@@ -181,12 +224,14 @@ export function kontoraSources() {
         else this._reconcileSnapshotSelection(this.secondaryTickets, true, touched);
         return { ok: failed.size === 0, unavailable: [...failed] };
       } catch (e) {
-        if (!this._appDestroyed && !this.needsAuth) this.sourcesError = e.message;
+        if (current()) this.sourcesError = e.message;
         return { ok: false, error: e.message };
       } finally {
-        sourceSnapshotActive = false;
         this._endSnapshot(touched);
-        if (!this._appDestroyed && !this.needsAuth) this.scheduleBoardFlush();
+        if (sourceSnapshot === touched) {
+          if (current()) this.scheduleBoardFlush();
+          sourceSnapshot = null;
+        }
       }
     },
 

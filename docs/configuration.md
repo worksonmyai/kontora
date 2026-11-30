@@ -142,12 +142,29 @@ pipelines:
 ```yaml
 tickets_dir: ~/org/tickets
 secondary_tickets_dirs:
-  - ~/org/team-tickets
+  - path: ~/org/team-tickets
+    name: studio
   - ~/org/shared-backlog
 ```
 
-The dashboard combines secondary tickets with the primary board and labels their
-source folder. Primary execution and agent counts still use only `tickets_dir`.
+Each entry is a path string or a mapping with required string `path` and optional
+string `name`. No other keys are accepted. If set, `name` must be non-blank and
+cannot contain a newline.
+
+The dashboard shows a machine tag on secondary tickets. It uses the configured
+name, the most common `claimed_by` in the folder, or the basename of the resolved
+folder path, in that order. The vote ignores empty claims and claims from this
+daemon. The first name in lexicographic order wins a tie. While a folder is
+unavailable, the running daemon keeps its last resolved name. If the daemon has
+never read the folder, it uses the configured name or the resolved basename.
+
+On desktop, hover over a tag to see the folder path. On phone, open the ticket to
+see the folder path. On desktop, click a board-card tag or an available Machines
+sidebar row to toggle an exact match. On desktop or phone, type `machine:stu` for
+a partial match or `machine:=studio` for an exact match. The local sidebar row uses
+`instance_name`. The same name can represent more than one folder.
+
+Primary execution and agent counts still use only `tickets_dir`.
 Links, parents, and children resolve within each folder. Primary dependencies also
 look in configured secondary folders when their ID is absent from primary. A unique
 match supplies its status; duplicate secondary IDs remain unresolved. The daemon never
@@ -163,8 +180,9 @@ Discovery is nonrecursive. Missing or unreadable secondary folders appear as una
 without stopping primary execution; Kontora does not create them.
 
 Secondary folders need filesystem write access for edits and Claim. Existing managed
-board protections still apply. Settings exposes the list, but changing it requires a
-restart. See [Claim](tickets.md#claim-from-a-secondary-folder) for transfer rules.
+board protections still apply. Edit names in YAML; Settings only edits paths and
+keeps names for unchanged paths. Changes require a restart. See
+[Claim](tickets.md#claim-from-a-secondary-folder) for transfer rules.
 
 ## Automations
 
@@ -354,7 +372,7 @@ pipelines:
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
 | `tickets_dir` | no | `~/.kontora/tickets` | Directory containing ticket markdown files. Overridden by `$TICKETS_DIR`, then `$KONTORA_TICKETS_DIR`, then `--tickets-dir`: for this one field the environment beats the file (see [environment variables](cli.md#environment-variables)). |
-| `secondary_tickets_dirs` | no | `[]` | Additional folders for browsing and non-lifecycle editing. Entries matching the selected primary folder are ignored. Requires restart. See [secondary folders](#secondary-ticket-folders). |
+| `secondary_tickets_dirs` | no | `[]` | Additional folders for browsing and non-lifecycle editing. Each entry is a path string or a mapping with required string `path` and optional string `name`. No other keys are accepted. Entries matching the selected primary folder are ignored. Requires restart. See [secondary folders](#secondary-ticket-folders). |
 | `branch_prefix` | no | `kontora` | Git branch prefix. A project can override it (see [projects](#projects)). |
 | `branch_naming` | no | `mode: slug` | How the daemon names a ticket with an empty `branch` field (see [branch naming](#branch-naming)). |
 | `worktrees_dir` | no | `~/.kontora/worktrees` | Where git worktrees are created. |

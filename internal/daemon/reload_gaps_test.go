@@ -248,11 +248,16 @@ func TestReload_SaveRawConfig_PreWriteFailure(t *testing.T) {
 		conditional bool
 		deleted     bool
 		stale       bool
+		extra       string
 		want        error
 	}{
 		{name: "invalid ordinary", want: web.ErrInvalidConfig},
 		{name: "invalid conditional", conditional: true, want: web.ErrInvalidConfig},
 		{name: "invalid deleted ordinary", deleted: true, want: web.ErrInvalidConfig},
+		{name: "blank source name", extra: `secondary_tickets_dirs: [{path: /tmp/remote, name: "  "}]`, want: web.ErrInvalidConfig},
+		{name: "multiline source name", conditional: true, extra: `secondary_tickets_dirs: [{path: /tmp/remote, name: "studio\Pfrost"}]`, want: web.ErrInvalidConfig},
+		{name: "tagged source path collection", extra: `secondary_tickets_dirs: [{path: !!str [remote]}]`, want: web.ErrInvalidConfig},
+		{name: "tagged source name collection", deleted: true, extra: `secondary_tickets_dirs: [{path: /tmp/remote, name: !!str [studio]}]`, want: web.ErrInvalidConfig},
 		{name: "stale conditional", conditional: true, stale: true, want: automation.ErrConflict},
 		{name: "deleted conditional", conditional: true, deleted: true, want: os.ErrNotExist},
 	} {
@@ -265,6 +270,9 @@ func TestReload_SaveRawConfig_PreWriteFailure(t *testing.T) {
 				require.NoError(t, os.Remove(h.configPath))
 			}
 			content, expected := "unknown_field: true\n", original
+			if tc.extra != "" {
+				content = h.yaml(configOpts{extra: tc.extra + "\n"})
+			}
 			if tc.stale {
 				content = h.yaml(configOpts{branchPrefix: "updated"})
 				expected = "stale"

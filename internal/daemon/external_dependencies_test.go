@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -33,7 +34,7 @@ func TestSecondaryDependencyResolution(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			dir := t.TempDir()
-			h.cfg.SecondaryTicketsDirs = []string{h.tasksDir, dir, h.tasksDir}
+			h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: h.tasksDir}, {Path: dir}, {Path: h.tasksDir}}
 			h.writeTicket("dep-a.md", h.depTaskMD("dep-a", "todo", "2026-01-02T00:00:00Z", "dep-b"))
 			if tc.primaryStatus != "" {
 				h.writeTicket("dep-b.md", h.depTaskMD("dep-b", tc.primaryStatus, "2026-01-01T00:00:00Z"))
@@ -42,7 +43,7 @@ func TestSecondaryDependencyResolution(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "dep-b.md"), []byte(data), 0o644))
 			if tc.duplicate {
 				other := t.TempDir()
-				h.cfg.SecondaryTicketsDirs = append(h.cfg.SecondaryTicketsDirs, other)
+				h.cfg.SecondaryTicketsDirs = append(h.cfg.SecondaryTicketsDirs, config.SecondaryTicketsDir{Path: other})
 				require.NoError(t, os.WriteFile(filepath.Join(other, "dep-b.md"), []byte(data), 0o644))
 			}
 			d := h.newDaemon(h.cfg)
@@ -102,7 +103,7 @@ func TestSecondaryDependencyRefresh(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			dir := t.TempDir()
-			h.cfg.SecondaryTicketsDirs = []string{h.tasksDir, dir, h.tasksDir}
+			h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: h.tasksDir}, {Path: dir}, {Path: h.tasksDir}}
 			h.writeTicket("dep-a.md", h.depTaskMD("dep-a", "todo", "2026-01-02T00:00:00Z", "dep-b"))
 			path := filepath.Join(dir, "dep-b.md")
 			write := func(status string) {
@@ -145,7 +146,7 @@ func TestSecondaryDependencyRefresh(t *testing.T) {
 func TestSecondaryDependencyWatcherStartsPrimaryOnly(t *testing.T) {
 	h := newHarness(t)
 	dir := t.TempDir()
-	h.cfg.SecondaryTicketsDirs = []string{h.tasksDir, dir, h.tasksDir}
+	h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: h.tasksDir}, {Path: dir}, {Path: h.tasksDir}}
 	h.writeTicket("dep-a.md", h.depTaskMD("dep-a", "todo", "2026-01-02T00:00:00Z", "dep-b"))
 	path := filepath.Join(dir, "dep-b.md")
 	require.NoError(t, os.WriteFile(path, []byte(h.depTaskMD("dep-b", "open", "2026-01-01T00:00:00Z")), 0o644))
@@ -192,7 +193,7 @@ func TestExecutionClaimRechecksSecondaryDependency(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			dir := t.TempDir()
-			h.cfg.SecondaryTicketsDirs = []string{h.tasksDir, dir, h.tasksDir}
+			h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: h.tasksDir}, {Path: dir}, {Path: h.tasksDir}}
 			h.writeTicket("dep-a.md", h.depTaskMD("dep-a", "todo", "2026-01-02T00:00:00Z", "dep-b"))
 			path := filepath.Join(dir, "dep-b.md")
 			require.NoError(t, os.WriteFile(path, []byte(h.depTaskMD("dep-b", "done", "2026-01-01T00:00:00Z")), 0o644))

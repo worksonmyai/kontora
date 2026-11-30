@@ -121,7 +121,7 @@ export function parityAssistantOptions() {
       messages: [{ n: 1, text: 'Inspect the release safely.', at: stamp, error: 'Recorded turn failed: fixture quota.' }],
       events: [
         { kind: 'model', model: 'fixture-reasoning-model', time: stamp },
-        { kind: 'tool', id: 'inspect-result', tool: 'read_ticket', arg: 'kon-draft', time: stamp, result: 'Recorded tool result: primary draft remains open.' },
+        { kind: 'tool', id: 'inspect-result', tool: 'read_ticket', arg: 'kon-draft', time: stamp, result_state: 'ok', result: 'Recorded tool result: primary draft remains open.' },
         { kind: 'tool', id: 'inspect-error', tool: 'inspect_missing', arg: 'kon-missing', time: stamp,
           is_error: true, result: 'Recorded tool error: ticket does not exist.' },
         { kind: 'text', text: 'Recorded explanation, not a live daemon response.', time: stamp },

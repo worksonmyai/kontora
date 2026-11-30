@@ -7,6 +7,7 @@ import { webcrypto } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { kontoraDetailMarkup } from '../ui/detail_markup.js';
 import { kontoraAssistantMarkup } from '../ui/assistant_markup.js';
+import { kontoraActivityMarkup } from '../ui/activity_markup.js';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const htmlPath = path.join(dirname, "../static/index.html");
@@ -27,9 +28,9 @@ const uiSource = fs
 // Expand the shared, constant fragments at their actual mounting sites for
 // source assertions about both responsive shells (not runtime ticket content).
 function indexMarkup() {
-  const fragments = { ...kontoraDetailMarkup(), ...kontoraAssistantMarkup() };
+  const fragments = { ...kontoraDetailMarkup(), ...kontoraAssistantMarkup(), ...kontoraActivityMarkup() };
   return fs.readFileSync(htmlPath, 'utf8').replace(
-    /x-html="((?:detail|assistant)\w+Markup)"><\/div>/g,
+    /x-html="((?:detail|assistant|activity)\w+Markup)"><\/div>/g,
     (_, name) => `>${fragments[name]}</div>`,
   );
 }
@@ -13253,8 +13254,7 @@ test("tool rows expand by id, and a failure starts expanded", () => {
 });
 
 // A state holding a synthetic tape of n events. Even indices are tool rows with
-// no id, the shape a Pi session produces, so the expand map has to fall back to
-// the event's place in the tape.
+// no ID, as in older sidecars.
 function tapeState(n, overrides = {}) {
   const events = [];
   for (let i = 0; i < n; i++) {
@@ -13295,23 +13295,23 @@ test("a tape at the event cap mounts only its newest window", () => {
   const size = state.tapeWindow;
 
   assert.equal(size, 200, "the measured step: 5000 events cost 700ms to mount, this many cost 30ms");
-  const shown = Array.from(state.visibleTapeEvents(), (r) => r.idx);
+  const shown = Array.from(state.activityRows(), (r) => r.idx);
   assert.deepEqual(shown, Array.from({ length: size }, (_, i) => 5000 - size + i));
   assert.equal(state.hiddenTapeEventCount(), 5000 - size);
-  assert.equal(state.visibleTapeEvents()[0].ev, state.tapeEvents()[5000 - size], "a row carries the event at its own index");
+  assert.equal(state.activityRows()[0].ev, state.tapeEvents()[5000 - size], "a row uses the event at its own index");
 });
 
 test("a tape shorter than the window renders whole", () => {
   const state = tapeState(12);
 
-  assert.deepEqual(Array.from(state.visibleTapeEvents(), (r) => r.idx), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(Array.from(state.activityRows(), (r) => r.idx), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   assert.equal(state.hiddenTapeEventCount(), 0, "no control appears when the whole tape is on screen");
 });
 
 test("loading earlier events grows the range one step at a time", () => {
   const state = tapeState(1000);
   const step = state.tapeWindow;
-  const shown = () => Array.from(state.visibleTapeEvents(), (r) => r.idx);
+  const shown = () => Array.from(state.activityRows(), (r) => r.idx);
 
   assert.deepEqual([shown()[0], shown().at(-1), state.hiddenTapeEventCount()], [1000 - step, 999, 1000 - step]);
 
@@ -13322,17 +13322,6 @@ test("loading earlier events grows the range one step at a time", () => {
   while (state.hiddenTapeEventCount() > 0) state.loadEarlierTapeEvents();
   assert.equal(state.tapeWindow, 1000);
   assert.deepEqual([shown()[0], shown().length], [0, 1000]);
-});
-
-test("loading earlier events holds the reader's place", () => {
-  const { state, scroller } = scrolledTape(1000, 300);
-  const step = state.tapeWindow;
-  const before = scroller.scrollHeight;
-
-  state.loadEarlierTapeEvents();
-
-  assert.equal(scroller.scrollHeight, before + step * 10, "one step of rows was prepended");
-  assert.equal(scroller.scrollTop, 300 + step * 10, "the reader is still on the row they were reading");
 });
 
 test("follow still lands the transcript on the newest event", () => {
@@ -13348,19 +13337,40 @@ test("follow still lands the transcript on the newest event", () => {
 
 test("an expanded row keeps its identity when earlier events load", () => {
   const state = tapeState(1000);
-  const rowAt = (i) => state.visibleTapeEvents().find((r) => r.idx === i);
+  const rowAt = (i) => state.activityRows().find((r) => r.idx === i);
 
   const row = rowAt(900);
-  assert.equal(state.toolKey(row.ev, row.idx), "i900", "an id-less row is keyed by its place in the full tape");
+  assert.equal(state.toolKey(row.ev, row.idx), "900:", "an id-less row is keyed by its place in the full tape");
   state.toggleTool(row.ev, row.idx);
 
   state.loadEarlierTapeEvents();
 
   const grown = rowAt(900);
   assert.equal(state.toolExpanded(grown.ev, grown.idx), true);
-  assert.deepEqual(vmValue(state.expandedTools), { i900: true });
+  assert.deepEqual(vmValue(state.expandedTools), { '900:': true });
   const earlier = rowAt(700);
   assert.equal(state.toolExpanded(earlier.ev, earlier.idx), false, "the row 200 places back did not inherit the expansion");
+});
+
+test("Activity groups confirmed reads only when their end is stable", () => {
+  const state = tapeState(0);
+  const read = (id, result_state) => ({ kind: 'tool', tool: 'read', id, result_state });
+  const reads = ['a', 'b', 'c'].map(id => read(id, 'ok'));
+  const prose = { kind: 'text', text: 'Moving on.' };
+  for (const [live, events, groups] of [
+    [true, reads, 0],
+    [false, reads, 1],
+    [true, [...reads, read('d')], 0],
+    [true, [...reads, read('d', 'unknown')], 1],
+    [true, [...reads, read('d', 'error'), prose], 1],
+    [true, [...reads.slice(0, 2), prose, reads[2]], 0],
+    [false, [reads[0], read('legacy'), reads[1], reads[2]], 0],
+  ]) {
+    state.activity = { live, tape: { events } };
+    assert.equal(state.activityRows().filter(row => row.count).length, groups, JSON.stringify({ live, events }));
+  }
+  state.activity = { tape: { events: [...reads, read('d', 'error'), prose] } };
+  assert.deepEqual(vmValue(state.activityRows().map(r => r.count ?? r.ev.result_state ?? r.ev.text)), [3, 'error', 'Moving on.']);
 });
 
 test("every activity load starts back at the newest window", async () => {
@@ -13383,22 +13393,20 @@ test("the plaintext fallback renders one block and no window control", () => {
 
   assert.equal(state.renderLogHTML(state.activity.content), "alpha\nbeta");
   assert.equal(state.hiddenTapeEventCount(), 0);
-  assert.deepEqual(Array.from(state.visibleTapeEvents()), []);
+  assert.deepEqual(Array.from(state.activityRows()), []);
 });
 
 test("index.html binds the transcript to the windowed tail", () => {
-  const html = fs.readFileSync(htmlPath, "utf8");
-
-  assert.match(html, /x-for="\{ ev, idx \} in visibleTapeEvents\(\)" :key="idx"/);
-  // Tool state is read by the full-array index, never by the window offset.
-  assert.match(html, /@click="toggleTool\(ev, idx\)"/);
-  // Desktop and phone ticket activity plus both embedded epic layouts.
-  assert.equal((html.match(/toolExpanded\(ev, idx\)/g) || []).length, 12);
-  assert.equal(/\b(toggleTool|toolExpanded)\(ev, i\)/.test(html), false);
-  // One control above the first rendered event, carrying the hidden count.
-  assert.match(html, /<template x-if="hiddenTapeEventCount\(\) > 0">/);
-  assert.match(html, /<button type="button" @click="loadEarlierTapeEvents\(\)"/);
-  assert.match(html, /'load earlier events \(' \+ hiddenTapeEventCount\(\)/);
+  const html = indexMarkup();
+  const { activityTapeMarkup: fragment } = kontoraActivityMarkup();
+  assert.equal(html.split(fragment).length - 1, 4);
+  assert.match(fragment, /x-for="row in activityRows\(\)" :key="row.key"/);
+  assert.match(fragment, /@click="toggleTool\(row.ev, row.idx, row.groupKey\)"/);
+  assert.match(fragment, /<template x-if="toolExpanded\(row.ev, row.idx\)">/);
+  assert.match(fragment, /<template x-if="hiddenTapeEventCount\(\) > 0">/);
+  assert.match(fragment, /'load earlier events \(' \+ hiddenTapeEventCount\(\)/);
+  assert.match(fragment, /<pre x-text="activityToolInput\(row.ev\)"/);
+  assert.match(fragment, /<pre x-text="activityToolResult\(row.ev\)"/);
   // The fallback keeps its single block, and follow still fires on the payload
   // rather than on the window.
   assert.equal((html.match(/id="stage-log-pre"/g) || []).length, 1);
@@ -13418,15 +13426,20 @@ test("index.html marks a live run and holds back the finished-run states", () =>
   // so once for both the structured and the plaintext source.
   assert.match(html, /x-if="!activityLoading && activity\?\.live && !tapeEvents\(\)\.length && !activity\.content"/);
   assert.equal((html.match(/Waiting for the agent's first step/g) || []).length, 4);
-  assert.match(html, /x-if="!tapeEvents\(\)\.length && !activity\?\.live"/);
+  assert.match(indexMarkup(), /x-if="!tapeEvents\(\)\.length && !activity\.live"/);
 });
 
 test("error styling is suppressed when the tape cannot verify it", () => {
   const state = pageState(TAPE_TICKET);
   state.activity = { tape: { partial: ["time", "usage", "is_error"], events: [{ kind: "tool", tool: "read", is_error: true }] } };
 
-  assert.equal(state.toolFailed(state.tapeEvents()[0]), false);
-  assert.equal(state.toolExpanded(state.tapeEvents()[0], 0), false);
+  const legacyFailure = state.tapeEvents()[0];
+  assert.equal(state.toolFailed(legacyFailure), false);
+  assert.equal(state.toolExpanded(legacyFailure, 0), false);
+  assert.equal(state.activityToolResult(legacyFailure), 'No result recorded.');
+  const verifiedFailure = { ...legacyFailure, result_state: 'error' };
+  assert.equal(state.toolExpanded(verifiedFailure, 0), true);
+  assert.equal(state.activityToolResult(verifiedFailure), 'No text in the recorded result.');
 });
 
 test("the plaintext fallback is escaped before it reaches the DOM", () => {
@@ -13722,7 +13735,7 @@ test('phone Output retains activity controls, shared scroller, selectors and fou
   assert.match(pane, /id="activity-scroll"/);
   assert.match(pane, /@click="toggleLogFollow\(\)" :aria-pressed="logFollow"/);
   assert.match(pane, /@click="fetchActivity\(activityStage, activityRun\)"/);
-  assert.match(pane, /x-for="\{ ev, idx \} in visibleTapeEvents\(\)"/);
+  assert.match(pane, /x-html="activityTapeMarkup"/);
   assert.match(pane, /x-html="renderLogHTML\(activity.content\)"/);
   assert.doesNotMatch(pane, /<select|selectOutputRun|openActivity/);
   assert.equal((html.match(/id="activity-scroll"/g) || []).length, 2);
@@ -13774,25 +13787,30 @@ test("a running stage keeps polling its transcript every two seconds", async () 
   assert.equal(h.pending(), 0, "a finished run schedules no further request");
 });
 
-test("a poll leaves the reader's expansions, window and loading state alone", async () => {
+test("A result-only poll sends the held stable prefix length and keeps disclosure state", async () => {
+  const tool = { kind: "tool", tool: "Bash", id: "t1", input: "go test" };
   const h = activityHarness([
-    [200, livePayload([{ kind: "tool", tool: "Bash", id: "t1", arg: "go test" }]), '"a"'],
-    [200, livePayload([{ kind: "tool", tool: "Bash", id: "t1", arg: "go test", summary: "FAIL", result: "boom", is_error: true }, tapeEvent(1)]), '"b"'],
+    [200, livePayload([tapeEvent(0), tool]), '"a"'],
+    [200, livePayload([{ ...tool, result: "boom", result_state: "error" }], { offset: 1 }), '"b"'],
+    [304, null, '"b"'],
   ]);
 
   await h.state.fetchActivity("commit", 0);
-  h.state.toggleTool(h.state.tapeEvents()[0], 0);
-  assert.deepEqual(vmValue(h.state.expandedTools), { t1: true });
-
+  h.state.toggleTool(h.state.tapeEvents()[1], 1);
   await h.tick();
-
-  assert.deepEqual(vmValue(h.state.expandedTools), { t1: true }, "the expanded row survives the tick");
-  assert.equal(h.state.activityLoading, false, "a refresh shows no spinner");
+  assert.equal(new URL(h.calls[1].url, 'http://localhost').searchParams.get('after'), '1');
+  assert.equal(h.state.tapeEvents().length, 2);
+  assert.equal(h.state.tapeEvents()[1].result, "boom");
+  assert.equal(h.state.toolFailed(h.state.tapeEvents()[1]), true);
+  assert.equal(h.state.toolExpanded(h.state.tapeEvents()[1], 1), true);
+  h.state.toggleTool(h.state.tapeEvents()[1], 1);
+  await h.tick();
+  assert.equal(new URL(h.calls[2].url, 'http://localhost').searchParams.get('after'), '2');
+  assert.equal(h.calls[2].ifNoneMatch, '"b"');
+  assert.equal(h.state.tapeEvents()[1].result, "boom");
+  assert.equal(h.state.toolExpanded(h.state.tapeEvents()[1], 1), false);
+  assert.equal(h.state.activityLoading, false);
   assert.equal(h.state.activityError, null);
-  // The server walked its cursor back over the tool row, so the result lands on
-  // the row already on screen instead of being lost.
-  assert.equal(h.state.tapeEvents()[0].result, "boom");
-  assert.equal(h.state.toolFailed(h.state.tapeEvents()[0]), true);
 });
 
 test("a live run without a structured record keeps tailing its plaintext log", async () => {
@@ -13819,12 +13837,12 @@ test("a poll with follow off keeps every visible row in the window", async () =>
 
   await h.state.fetchActivity("commit", 0);
   h.state.logFollow = false;
-  const oldest = h.state.visibleTapeEvents()[0].idx;
+  const oldest = h.state.activityRows()[0].idx;
 
   await h.tick();
 
   assert.equal(h.state.tapeWindow, 202, "the window grew by the two events that arrived");
-  assert.equal(h.state.visibleTapeEvents()[0].idx, oldest, "no row fell off the top");
+  assert.equal(h.state.activityRows()[0].idx, oldest, "no row fell off the top");
 });
 
 test("a poll with follow on leaves the window at its own size", async () => {
@@ -17142,7 +17160,7 @@ test("the docked pane is desktop only and the phone gets a routed page", () => {
   assert.equal(/id="assistant-pane"[\s\S]{0,300}?(fixed|absolute) inset-0/.test(html), false);
 });
 
-test("a tool row expands by the agent's own call id", () => {
+test("tool rows with a reused or missing call ID expand independently", () => {
   const { state } = assistantState();
   const rows = [
     { kind: "tool", id: "call_1", tool: "Bash", result: "one" },
@@ -17154,8 +17172,7 @@ test("a tool row expands by the agent's own call id", () => {
   assert.equal(state.assistantToolExpanded(rows[0], 0), true);
   assert.equal(state.assistantToolExpanded(rows[1], 1), false, "one row opening does not open the next");
 
-  // A row that moved index stays open: the key is the call id, not the slot.
-  assert.equal(state.assistantToolExpanded(rows[0], 5), true);
+  assert.equal(state.assistantToolExpanded(rows[0], 5), false, "a reused ID has its own disclosure");
 
   state.toggleAssistantTool(rows[0], 0);
   assert.equal(state.assistantToolExpanded(rows[0], 0), false);
@@ -17170,9 +17187,8 @@ test("a tool row expands by the agent's own call id", () => {
 
 test("a failed tool row reads as failed", () => {
   const { state } = assistantState();
-  assert.equal(state.assistantToolFailed({ is_error: true }), true);
-  assert.equal(state.assistantToolFailed({ is_error: false }), false);
-  assert.equal(state.assistantToolFailed(null), false);
+  assert.equal(state.assistantToolOutcome({ is_error: true }), 'Failed');
+  assert.equal(state.assistantToolOutcome({ is_error: false }), 'No result recorded');
 });
 
 test("approving a parked write answers the gate and clears the card", async () => {

@@ -80,10 +80,16 @@ const assistantTranscript = (mobile = false) => `
         <template x-if="row.event.kind === 'tool'">
           <div class="assistant-tool-row rounded-[7px] border border-edge-input bg-surface-900">
             <button type="button" @click="toggleAssistantTool(row.event, row.index)" class="w-full flex items-center gap-2 px-2 py-1 text-left min-w-0" :aria-expanded="assistantToolExpanded(row.event, row.index) ? 'true' : 'false'">
-              <span class="font-mono text-[10.5px] shrink-0" :class="assistantToolFailed(row.event) ? 'text-err' : 'text-ok'" x-text="assistantToolFailed(row.event) ? '✗' : '${mobile ? '✓' : '▸'}'"></span>
+              <span class="font-mono text-[10.5px] shrink-0" aria-hidden="true"
+                    :class="{ Failed: 'text-err', Succeeded: 'text-ok' }[assistantToolOutcome(row.event)] || 'text-tx-3'"
+                    x-text="{ Failed: '✗', Succeeded: '${mobile ? '✓' : '▸'}', 'Outcome unknown': '?' }[assistantToolOutcome(row.event)] || '-'"></span>
+              <span class="sr-only" x-text="assistantToolOutcome(row.event)"></span>
               <span class="font-mono text-[11px] text-tx-3 shrink-0" x-text="row.event.tool"></span>
               <span class="font-mono text-[11px] text-surface-600 truncate min-w-0" x-text="row.event.arg"></span>
               <span class="font-mono text-[10px] text-tx-faint shrink-0 ml-auto" x-text="assistantEventTime(row.event)"></span>
+              <template x-if="assistantToolOutcome(row.event) === 'No result recorded'">
+                <span class="assistant-tool-status" aria-hidden="true">No result recorded</span>
+              </template>
             </button>
             <template x-if="assistantToolExpanded(row.event, row.index)">
               <div class="px-2 pb-1.5">

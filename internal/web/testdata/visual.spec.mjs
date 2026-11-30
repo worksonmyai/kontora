@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
 import { expect, test } from 'playwright/test';
-import { fixtureSession, openTicket, populatedStats, ready, routeTo, settingsRaw, stamp, ticket } from './browser_fixture.mjs';
+import { fixtureSession, mixedActivityEvents, openTicket, populatedStats, ready, routeTo, settingsRaw, stamp, ticket } from './browser_fixture.mjs';
 import {
   assistantSurface, automationDetailReady, detailPanel, inViewport, openAssistantControl,
   iosPwa, iosPwaOptions, parityAssistantOptions, parityChild, parityEpicRecords, phoneOutputView, polishRecords, terminalGrid,
@@ -381,12 +381,17 @@ async function settingsGeneral(page) {
   await expect(general.locator('#gen-max_concurrent_agents')).toHaveValue('3');
 }
 
-async function phoneActivity(page) {
+const activityOptions = () => ({ artifacts: { 'kon-live/code/0': mixedActivityEvents() } });
+
+async function activityScene(page) {
   await openTicket(page, 'kon-live');
-  await phoneOutputView(page, 'Activity');
-  const transcript = page.locator('.mobile-detail [data-detail-scroll="activity"]');
-  await expect(transcript.getByText('Fixture activity revision 0', { exact: true })).toBeVisible();
-  assert.ok((await transcript.boundingBox()).height >= page.viewportSize().height / 2);
+  const phone = page.viewportSize().width < 768;
+  if (phone) await phoneOutputView(page, 'Activity');
+  else await page.getByRole('button', { name: 'Activity', exact: true }).click();
+  const transcript = page.locator('#activity-scroll:visible');
+  await expect(transcript.getByRole('button', { name: '3 reads', exact: true })).toBeVisible();
+  await expect(transcript.getByText('File does not exist.', { exact: true })).toBeVisible();
+  if (phone) assert.ok((await transcript.boundingBox()).height >= page.viewportSize().height / 2);
 }
 
 async function phoneArchive(page) {
@@ -508,7 +513,8 @@ const scenes = [
   { name: 'assistant-recorded-desktop-light', width: 1280, theme: 'light', options: parityAssistantOptions, run: recordedAssistant },
   { name: 'assistant-recorded-mobile-dark', width: 390, theme: 'dark', options: parityAssistantOptions, run: recordedAssistant },
   { name: 'assistant-approval-mobile-short-dark', width: 390, height: 360, theme: 'dark', options: parityAssistantOptions, run: assistantApprovalWithDraft },
-  { name: 'activity-mobile-dark', width: 390, height: 844, theme: 'dark', run: phoneActivity },
+  { name: 'activity-mobile-dark', width: 390, height: 844, theme: 'dark', options: activityOptions, run: activityScene },
+  { name: 'activity-desktop-light', width: 1280, theme: 'light', options: activityOptions, run: activityScene },
   { name: 'archive-list-mobile-light', width: 390, height: 844, theme: 'light', run: phoneArchive,
     options: () => ({ records: [ticket('kon-archived', 'Archived fixture', { status: 'done', archived_at: stamp, path: '' })] }) },
   { name: 'stats-mobile-light', width: 390, height: 844, theme: 'light', options: () => ({ populatedStats: true }), run: statsView },

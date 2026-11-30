@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -16,6 +17,7 @@ const TapeVersion = 1
 const (
 	// MaxResultBytes bounds one stored tool result.
 	MaxResultBytes = 16 << 10
+	MaxInputBytes  = 4 << 10
 	// MaxTapeEvents bounds a whole tape.
 	MaxTapeEvents = 5000
 )
@@ -54,23 +56,33 @@ func (u *Usage) add(o Usage) {
 	u.CacheRead += o.CacheRead
 }
 
+// Result states describe recorded outcomes; the empty string means no explicit
+// state, unlike ResultUnknown, which means a result was recorded.
+const (
+	ResultOK      = "ok"
+	ResultError   = "error"
+	ResultUnknown = "unknown"
+)
+
 // Event is one row of a transcript. Kind is "model", "text", or "tool".
 type Event struct {
 	Time  *time.Time `json:"time,omitempty"`
 	Kind  string     `json:"kind"`
 	Model string     `json:"model,omitempty"`
 	Text  string     `json:"text,omitempty"`
-	// ID is the agent's tool-use id. It keys expansion in the UI.
+	// ID is the agent's tool-use ID. Pi can reuse it across replies.
 	ID   string `json:"id,omitempty"`
 	Tool string `json:"tool,omitempty"`
-	// Arg and Summary hold the same bytes Fmt writes on the "> Tool arg" and
-	// "  ⎿  summary" lines.
-	Arg       string `json:"arg,omitempty"`
-	Summary   string `json:"summary,omitempty"`
-	Result    string `json:"result,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
-	IsError   bool   `json:"is_error,omitempty"`
-	Usage     *Usage `json:"usage,omitempty"`
+	// Arg and Summary use the legacy formatters. Pi tape summaries use the originating call's tool name.
+	Arg            string `json:"arg,omitempty"`
+	Summary        string `json:"summary,omitempty"`
+	Input          string `json:"input,omitempty"`
+	InputTruncated bool   `json:"input_truncated,omitempty"`
+	Result         string `json:"result,omitempty"`
+	ResultState    string `json:"result_state,omitempty"`
+	Truncated      bool   `json:"truncated,omitempty"`
+	IsError        bool   `json:"is_error,omitempty"`
+	Usage          *Usage `json:"usage,omitempty"`
 }
 
 // Tape is the structured form of one agent run.
@@ -96,7 +108,7 @@ type Tape struct {
 // the ones already there.
 func (t Tape) StableCount() int {
 	for i, e := range t.Events {
-		if e.Kind == "tool" && e.Summary == "" && e.Result == "" {
+		if e.Kind == "tool" && e.ResultState == "" && e.Summary == "" && e.Result == "" {
 			return i
 		}
 	}
@@ -161,14 +173,7 @@ func Events(r io.Reader) (Tape, error) {
 						continue
 					}
 					lastToolID = block.ID
-					idx := b.append(Event{
-						Kind:  "tool",
-						Time:  ev.Timestamp,
-						ID:    block.ID,
-						Tool:  block.Name,
-						Arg:   formatToolArg(block.Name, block.Input),
-						Usage: takeUsage(&pending),
-					})
+					idx := b.tool(block.ID, block.Name, block.Input, ev.Timestamp, takeUsage(&pending))
 					if idx >= 0 && block.ID != "" {
 						byToolID[block.ID] = idx
 					}
@@ -212,6 +217,7 @@ func EventsPi(r io.Reader) (Tape, error) {
 	b := tapeBuilder{tape: &tape}
 	var noUsage, noIsError bool
 	var lines, decoded int
+	tools := piTools{builder: &b, pendingByID: make(map[string]int), pending: make(map[int]bool)}
 
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, maxScanBuf), maxScanBuf)
@@ -263,21 +269,13 @@ func EventsPi(r io.Reader) (Tape, error) {
 						}
 						b.append(Event{Kind: "text", Time: ts, Text: block.Text, Usage: takeUsage(&pending)})
 					case "toolCall":
-						b.append(Event{
-							Kind:  "tool",
-							Time:  ts,
-							Tool:  block.Name,
-							Arg:   formatToolArg(block.Name, block.Arguments),
-							Usage: takeUsage(&pending),
-						})
+						tools.call(block, ts, &pending)
 					}
 				}
 			case "toolResult":
 				isError := piBool(ev.Message.IsError)
-				if isError == nil {
-					noIsError = true
-				}
-				b.result(b.lastUnanswered(), ev.Message.ToolName, piTextBlocks(ev.Message.Content), isError != nil && *isError)
+				noIsError = noIsError || isError == nil
+				tools.result(ev.Message.ToolCallID, ev.Message.ToolName, ev.Message.Content, isError)
 			}
 		}
 	}
@@ -304,8 +302,79 @@ func EventsPi(r io.Reader) (Tape, error) {
 	return tape, scanner.Err()
 }
 
+type piTools struct {
+	builder     *tapeBuilder
+	pendingByID map[string]int // IDs can be reused after a result settles a call
+	pending     map[int]bool   // true if the call omitted its ID
+	dropped     bool
+}
+
+func (p *piTools) call(block piContentBlock, ts *time.Time, usage **Usage) {
+	id := piToolID(block.ID)
+	if _, duplicate := p.pendingByID[id]; duplicate {
+		return
+	}
+	idx := p.builder.tool(id, block.Name, block.Arguments, ts, takeUsage(usage))
+	if idx < 0 {
+		p.dropped = true
+		return
+	}
+	p.pending[idx] = len(block.ID) == 0
+	if id != "" {
+		p.pendingByID[id] = idx
+	}
+}
+
+func (p *piTools) result(id json.RawMessage, name string, content []piContentBlock, isError *bool) {
+	events := p.builder.tape.Events
+	callID := piToolID(id)
+	idx, matched := p.pendingByID[callID]
+	if len(id) == 0 && !p.dropped && len(p.pending) == 1 {
+		for call, legacy := range p.pending {
+			idx = call
+			matched = legacy && strings.EqualFold(events[call].Tool, name)
+		}
+	}
+	if !matched {
+		return
+	}
+	delete(p.pendingByID, callID)
+	delete(p.pending, idx)
+	failed := isError != nil && *isError
+	p.builder.result(idx, events[idx].Tool, piTextBlocks(content), failed)
+	switch {
+	case isError == nil:
+		events[idx].ResultState = ResultUnknown
+	case failed:
+		events[idx].ResultState = ResultError
+	default:
+		events[idx].ResultState = ResultOK
+	}
+}
+
 // tapeBuilder appends events under the whole-tape cap.
 type tapeBuilder struct{ tape *Tape }
+
+func (b *tapeBuilder) tool(id, name string, args map[string]any, ts *time.Time, usage *Usage) int {
+	var input string
+	switch strings.ToLower(name) {
+	case "read", "write", "edit":
+		input, _ = args["path"].(string)
+		if input == "" {
+			input, _ = args["file_path"].(string)
+		}
+	case "bash":
+		input, _ = args["command"].(string)
+	}
+	input, truncated := truncateUTF8(input, MaxInputBytes)
+	if truncated {
+		input = strings.Clone(input) // Don't retain the full decoded input through the prefix.
+	}
+	return b.append(Event{
+		Kind: "tool", Time: ts, ID: id, Tool: name, Usage: usage,
+		Arg: formatToolArg(name, args), Input: input, InputTruncated: truncated,
+	})
+}
 
 // append adds e and returns its index, or -1 when the tape is already full.
 func (b *tapeBuilder) append(e Event) int {

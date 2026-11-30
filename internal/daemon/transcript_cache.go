@@ -18,7 +18,26 @@ import (
 const (
 	transcriptCacheEntries = 32
 	transcriptCacheBytes   = 32 << 20
+	// Bump when parsing changes could invalidate a prefix held by a client.
+	transcriptRevision = 2
 )
+
+var transcriptETagSuffix = fmt.Sprintf("-tape-v%d-r%d", logfmt.TapeVersion, transcriptRevision)
+
+// A supplied validator must identify the current parser revision before we
+// reuse its tape prefix. The hash can change when a file grows or response
+// metadata changes. With no validator, retain the legacy cursor behavior.
+func transcriptAfter(after int, ifNoneMatch string) int {
+	if after == 0 || ifNoneMatch == "" {
+		return after
+	}
+	tag, quoted := strings.CutPrefix(ifNoneMatch, `"`)
+	hash, current := strings.CutSuffix(tag, transcriptETagSuffix+`"`)
+	if !quoted || !current || strings.ContainsRune(hash, '"') {
+		return 0
+	}
+	return after
+}
 
 type cachedTranscript struct {
 	tape  logfmt.Tape
@@ -70,7 +89,7 @@ func (c *transcriptCache) readConditional(path string, isPi bool, unchanged func
 	if err != nil {
 		return logfmt.Tape{}, "", err
 	}
-	key := fmt.Sprintf("%s|pi=%t|schema=%d", session.FileVersion(path, st), isPi, logfmt.TapeVersion)
+	key := fmt.Sprintf("%s|pi=%t|schema=%d|revision=%d", session.FileVersion(path, st), isPi, logfmt.TapeVersion, transcriptRevision)
 	validator := web.ContentETag([]byte(key), "")
 	if unchanged != nil && unchanged(validator) && transcriptStable(path, f, st) {
 		return logfmt.Tape{}, validator, nil
@@ -190,7 +209,9 @@ func cloneTape(t logfmt.Tape, copyStrings bool) logfmt.Tape {
 		e.Tool = copyString(e.Tool)
 		e.Arg = copyString(e.Arg)
 		e.Summary = copyString(e.Summary)
+		e.Input = copyString(e.Input)
 		e.Result = copyString(e.Result)
+		e.ResultState = copyString(e.ResultState)
 	}
 	return t
 }
@@ -201,7 +222,7 @@ func tapeBytes(t logfmt.Tape) int {
 		n += len(s)
 	}
 	for _, e := range t.Events {
-		n += len(e.Kind) + len(e.Model) + len(e.Text) + len(e.ID) + len(e.Tool) + len(e.Arg) + len(e.Summary) + len(e.Result)
+		n += len(e.Kind) + len(e.Model) + len(e.Text) + len(e.ID) + len(e.Tool) + len(e.Arg) + len(e.Summary) + len(e.Input) + len(e.Result) + len(e.ResultState)
 		if e.Time != nil {
 			n += int(unsafe.Sizeof(*e.Time))
 		}

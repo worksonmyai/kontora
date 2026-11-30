@@ -1475,7 +1475,7 @@ func (d *Daemon) recordedActivity(q web.ActivityQuery, live, fallbackStale bool,
 			}
 		}
 		info := web.ActivityInfo{Source: "log", Run: q.Run, Content: content[start:], ContentStart: int64(start), ContentSize: int64(size), ContentTruncated: start > 0}
-		info.ETag = activityETag(web.ContentETag(buf.Bytes(), ""), q, info)
+		info.ETag = activityETag(web.ContentETag(buf.Bytes(), ""), q, info, "")
 		if info.ETag == q.IfNoneMatch {
 			return web.ActivityInfo{NotModified: true, ETag: info.ETag}, nil
 		}
@@ -1501,7 +1501,7 @@ func (d *Daemon) recordedActivity(q web.ActivityQuery, live, fallbackStale bool,
 	if a.Source == "log" && q.Stage != "" {
 		info.Stale = fallbackStale
 	}
-	info.ETag = activityETag(session.FileVersion(a.Path, a.Info), q, info)
+	info.ETag = activityETag(session.FileVersion(a.Path, a.Info), q, info, "")
 	if (a.Source != "log" || q.LogTailBytes > 0) && info.ETag == q.IfNoneMatch && a.Stable() {
 		return web.ActivityInfo{NotModified: true, ETag: info.ETag}, nil
 	}
@@ -1517,7 +1517,7 @@ func (d *Daemon) recordedActivity(q web.ActivityQuery, live, fallbackStale bool,
 	// Full reads also serve evidence capture, which must detect equal-size
 	// rewrites even when a writer preserves the modification time.
 	if a.Source == "log" && q.LogTailBytes == 0 {
-		info.ETag = activityETag(session.FileVersion(a.Path, a.Info)+web.ContentETag([]byte(info.Content), ""), q, info)
+		info.ETag = activityETag(session.FileVersion(a.Path, a.Info)+web.ContentETag([]byte(info.Content), ""), q, info, "")
 	}
 	if !a.Stable() {
 		info.ETag = ""
@@ -1548,17 +1548,17 @@ func (d *Daemon) liveActivity(q web.ActivityQuery, lr liveRun) (web.ActivityInfo
 	}
 
 	tape, version, err := d.transcripts.readConditional(path, isPi, func(version string) bool {
-		return q.IfNoneMatch != "" && activityETag(version, q, info) == q.IfNoneMatch
+		return q.IfNoneMatch != "" && activityETag(version, q, info, transcriptETagSuffix) == q.IfNoneMatch
 	})
 	if err != nil {
 		return web.ActivityInfo{}, false
 	}
-	info.ETag = activityETag(version, q, info)
+	info.ETag = activityETag(version, q, info, transcriptETagSuffix)
 	if info.ETag != "" && info.ETag == q.IfNoneMatch {
 		return web.ActivityInfo{NotModified: true, ETag: info.ETag}, true
 	}
 	info.Tape = &tape
-	info.Offset = tape.SliceAt(q.After)
+	info.Offset = tape.SliceAt(transcriptAfter(q.After, q.IfNoneMatch))
 	return info, true
 }
 
@@ -1574,11 +1574,11 @@ func emptyTape(isPi bool) logfmt.Tape {
 	return tape
 }
 
-func activityETag(version string, q web.ActivityQuery, info web.ActivityInfo) string {
+func activityETag(version string, q web.ActivityQuery, info web.ActivityInfo, suffix string) string {
 	if version == "" {
 		return ""
 	}
-	return web.ContentETag(fmt.Appendf(nil, "%s|id=%s|stage=%s|run=%d|source=%s|live=%t|stale=%t|tail=%d|schema=%d", version, q.ID, q.Stage, q.Run, info.Source, info.Live, info.Stale, q.LogTailBytes, logfmt.TapeVersion), "")
+	return web.ContentETag(fmt.Appendf(nil, "%s|id=%s|stage=%s|run=%d|source=%s|live=%t|stale=%t|tail=%d|schema=%d", version, q.ID, q.Stage, q.Run, info.Source, info.Live, info.Stale, q.LogTailBytes, logfmt.TapeVersion), suffix)
 }
 
 // chainNodeCap bounds the ladder the ticket page draws. The critical path is

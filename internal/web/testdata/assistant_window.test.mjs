@@ -4,13 +4,14 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { stableTapeCount, toolResultRecorded } from '../ui/tape.js';
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const script = fs.readFileSync(path.join(web, 'ui/assistant.js'), 'utf8').replace(/^import .*$/gm, '').replaceAll('export ', '');
 function fixture() {
   const ticks = [];
   const scroll = { scrollHeight: 1000, clientHeight: 100, scrollTop: 100 };
-  const context = vm.createContext({ localStorage: { getItem: () => null, setItem() {} },
+  const context = vm.createContext({ stableTapeCount, toolResultRecorded, localStorage: { getItem: () => null, setItem() {} },
     document: { getElementById: () => scroll }, clearTimeout() {}, clearInterval() {} });
   vm.runInContext(script + '\nthis.state = kontoraAssistant();', context);
   const state = context.state;

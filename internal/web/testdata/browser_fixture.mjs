@@ -14,6 +14,26 @@ export const liveTitle = 'Running fixture with a long title explaining terminal 
 export const liveBranch = 'fixture/mobile-terminal-keyboard-layout-and-input-lifecycle-with-long-metadata';
 export const liveAgent = 'fixture-agent-with-a-long-descriptive-name';
 export const supervisorID = 'abcdef-abcd';
+
+export const activityRead = (name, state = 'ok') => ({
+  kind: 'tool', id: name, tool: 'read', input: `/fixtures/src/${name}.go`, time: stamp, result_state: state,
+});
+
+export function mixedActivityEvents() {
+  return [
+    { kind: 'model', model: 'fixture-model', time: stamp },
+    { kind: 'text', text: 'Checking files before running the tests.', time: stamp },
+    ...['main', 'config', 'server'].map(name => activityRead(name)),
+    { ...activityRead('missing', 'error'), result: 'File does not exist.' },
+    { kind: 'text', text: 'The missing file is optional.', time: stamp },
+    { kind: 'tool', id: 'shell', tool: 'bash', time: stamp, input: 'go test ./...\n# ' + 'x'.repeat(4080),
+      input_truncated: true, result_state: 'ok', result: 'PASS\n', truncated: true, summary: '300 lines of output' },
+    { kind: 'tool', id: 'legacy', tool: 'write', arg: ' /fixtures/old.txt', result: 'Recorded by an older parser.' },
+    activityRead('image', 'unknown'),
+    { kind: 'tool', id: 'edit', tool: 'edit', input: '/fixtures/src/optional.go' },
+  ];
+}
+
 const themeModes = new Set(['system', 'light', 'dark']);
 
 function resolvedProjectPath(path, home) {

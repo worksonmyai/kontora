@@ -2048,32 +2048,39 @@ func TestDaemon_GetConfig_ExposesMaxRetries(t *testing.T) {
 	assert.Equal(t, []int{1}, retry.MaxRetries)
 }
 
+// newPiActivityPoller exposes the same tape and cursor fields for a live ticket
+// run and an idle Assistant thread backed by a Pi session.
+func newPiActivityPoller(t *testing.T, kind string) (*Daemon, string, func(int, string) (web.ActivityInfo, error)) {
+	t.Helper()
+	h := newHarness(t)
+	d := h.newDaemon(h.assistantConfig("pi"))
+	if kind == "assistant" {
+		thread, err := d.CreateAssistantThread(web.CreateAssistantThreadRequest{})
+		require.NoError(t, err)
+		dir, err := d.assistantThreadStore(d.config(), thread.ID).PiSessionDir(thread.ID)
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		return d, filepath.Join(dir, "s.jsonl"), func(after int, etag string) (web.ActivityInfo, error) {
+			info, err := d.AssistantActivity(web.AssistantActivityQuery{ID: thread.ID, After: after, IfNoneMatch: etag})
+			return web.ActivityInfo{Tape: info.Tape, Offset: info.Offset, ETag: info.ETag, NotModified: info.NotModified}, err
+		}
+	}
+	const id, stage = "tst-poll", "step1"
+	dir := t.TempDir()
+	path := h.writeTicket(id+".md", h.taskMD(id, "in_progress", "one-stage"))
+	tk, err := ticket.ParseFile(path)
+	require.NoError(t, err)
+	d.tickets[id] = newTicketState(tk, path)
+	d.setLiveRun(id, liveRun{stage: stage, params: RunnerParams{SessionDir: dir}})
+	return d, filepath.Join(dir, "s.jsonl"), func(after int, etag string) (web.ActivityInfo, error) {
+		return d.GetActivity(web.ActivityQuery{ID: id, Stage: stage, After: after, IfNoneMatch: etag})
+	}
+}
+
 func TestDaemon_ActivityConcurrentAppend(t *testing.T) {
 	for _, kind := range []string{"ticket", "assistant"} {
 		t.Run(kind, func(t *testing.T) {
-			h := newHarness(t)
-			d := h.newDaemon(h.assistantConfig("pi"))
-			dir := t.TempDir()
-			q := web.ActivityQuery{ID: "tst-append", Stage: "step1"}
-			read := func() (web.ActivityInfo, error) { return d.GetActivity(q) }
-			if kind == "assistant" {
-				thread, err := d.CreateAssistantThread(web.CreateAssistantThreadRequest{})
-				require.NoError(t, err)
-				dir, err = d.assistantThreadStore(d.config(), thread.ID).PiSessionDir(thread.ID)
-				require.NoError(t, err)
-				require.NoError(t, os.MkdirAll(dir, 0o755))
-				read = func() (web.ActivityInfo, error) {
-					info, err := d.AssistantActivity(web.AssistantActivityQuery{ID: thread.ID, After: q.After, IfNoneMatch: q.IfNoneMatch})
-					return web.ActivityInfo{Tape: info.Tape, Offset: info.Offset, ETag: info.ETag, NotModified: info.NotModified}, err
-				}
-			} else {
-				path := h.writeTicket(q.ID+".md", h.taskMD(q.ID, "in_progress", "one-stage"))
-				tk, err := ticket.ParseFile(path)
-				require.NoError(t, err)
-				d.tickets[tk.ID] = newTicketState(tk, path)
-				d.liveRuns[tk.ID] = liveRun{stage: q.Stage, params: RunnerParams{SessionDir: dir}}
-			}
-			path := filepath.Join(dir, "s.jsonl")
+			d, path, read := newPiActivityPoller(t, kind)
 			require.NoError(t, os.WriteFile(path, []byte(piSessionJSONL), 0o644))
 			appendText := func(text string) {
 				f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
@@ -2082,13 +2089,13 @@ func TestDaemon_ActivityConcurrentAppend(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, f.Close())
 			}
-			first, err := read()
+			first, err := read(0, "")
 			require.NoError(t, err)
 			require.NotNil(t, first.Tape)
 			require.NotEmpty(t, first.ETag)
 			held := slices.Clone(first.Tape.Events)
 			original := len(held)
-			q.IfNoneMatch = first.ETag
+			etag := first.ETag
 			appendText("before parsing")
 			calls := 0
 			d.transcripts.parse = func(r io.Reader, pi bool) (logfmt.Tape, error) {
@@ -2098,8 +2105,7 @@ func TestDaemon_ActivityConcurrentAppend(t *testing.T) {
 				return tape, err
 			}
 			for i := range 3 {
-				q.After = len(held)
-				got, err := read()
+				got, err := read(len(held), etag)
 				require.NoError(t, err)
 				require.False(t, got.NotModified)
 				require.NotNil(t, got.Tape)
@@ -2107,22 +2113,82 @@ func TestDaemon_ActivityConcurrentAppend(t *testing.T) {
 				held = append(held[:got.Offset], got.Tape.Events...)
 				require.Len(t, held, original+i+1, "overlapping writes must not erase displayed history")
 				assert.Len(t, d.transcripts.entries, 1, "only the initial stable version may be cached")
-				q.IfNoneMatch = got.ETag
+				etag = got.ETag
 			}
 			assert.Equal(t, 3, calls)
 			d.transcripts.parse = nil
-			q.After = len(held)
-			got, err := read()
+			got, err := read(len(held), etag)
 			require.NoError(t, err)
 			require.NotNil(t, got.Tape)
 			assert.False(t, got.NotModified)
 			assert.NotEmpty(t, got.ETag)
 			held = append(held[:got.Offset], got.Tape.Events...)
 			assert.Len(t, held, original+4)
-			q.IfNoneMatch = got.ETag
-			unchanged, err := read()
+			unchanged, err := read(len(held), got.ETag)
 			require.NoError(t, err)
 			assert.True(t, unchanged.NotModified)
+		})
+	}
+}
+
+func TestDaemon_ActivityLateToolResultAndRevision(t *testing.T) {
+	for _, kind := range []string{"ticket", "assistant"} {
+		t.Run(kind, func(t *testing.T) {
+			_, path, read := newPiActivityPoller(t, kind)
+			require.NoError(t, os.WriteFile(path, []byte(piPendingTool), 0o644))
+			first, err := read(0, "")
+			require.NoError(t, err)
+			require.NotEmpty(t, first.ETag)
+			require.NotNil(t, first.Tape)
+			require.Len(t, first.Tape.Events, 2)
+			after := first.Tape.StableCount()
+			require.Equal(t, 1, after)
+
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+			require.NoError(t, err)
+			_, err = f.WriteString(piTextlessResult)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+			delta, err := read(after, first.ETag)
+			require.NoError(t, err)
+			require.False(t, delta.NotModified)
+			require.NotEmpty(t, delta.ETag)
+			assert.NotEqual(t, first.ETag, delta.ETag)
+			assert.Equal(t, 1, delta.Offset)
+			require.NotNil(t, delta.Tape)
+			require.Len(t, delta.Tape.Events, 1)
+			assert.Equal(t, "ok", delta.Tape.Events[0].ResultState)
+			assert.Empty(t, delta.Tape.Events[0].Result)
+
+			withoutValidator, err := read(after, "")
+			require.NoError(t, err)
+			assert.Equal(t, delta, withoutValidator, "older clients still get the suffix")
+			after = delta.Offset + delta.Tape.StableCount()
+			require.Equal(t, 2, after)
+			unchanged, err := read(after, delta.ETag)
+			require.NoError(t, err)
+			assert.True(t, unchanged.NotModified)
+
+			for _, tc := range []struct{ name, etag string }{
+				{"unversioned validator", web.ContentETag([]byte("old tape"), "")},
+				{"different parser revision", web.ContentETag([]byte("old tape"), "-tape-v1-r1")},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					// The file has not changed. This cursor skips all current events
+					// unless the server notices it came from a different parser.
+					refreshed, err := read(after, tc.etag)
+					require.NoError(t, err)
+					assert.False(t, refreshed.NotModified)
+					assert.Zero(t, refreshed.Offset)
+					assert.Equal(t, delta.ETag, refreshed.ETag)
+					require.NotNil(t, refreshed.Tape)
+					assert.Equal(t, []logfmt.Event{first.Tape.Events[0], delta.Tape.Events[0]}, refreshed.Tape.Events)
+
+					unchanged, err := read(refreshed.Tape.StableCount(), refreshed.ETag)
+					require.NoError(t, err)
+					assert.True(t, unchanged.NotModified)
+				})
+			}
 		})
 	}
 }
@@ -2959,6 +3025,35 @@ stage: step1
 		require.NoError(t, err)
 		assert.Equal(t, 1, got.Offset)
 		assert.Len(t, got.Tape.Events, 3)
+	})
+
+	t.Run("a completed run returns the full sidecar regardless of the live cursor", func(t *testing.T) {
+		h := newHarness(t)
+		id := "tst-late"
+		d := liveTicket(t, h, id)
+		dir := t.TempDir()
+		path := filepath.Join(dir, "s.jsonl")
+		require.NoError(t, os.WriteFile(path, []byte(piPendingTool+piTextlessResult), 0o644))
+		d.setLiveRun(id, liveRun{stage: "step1", params: RunnerParams{SessionDir: dir}})
+		q := web.ActivityQuery{ID: id, Stage: "step1"}
+		live, err := d.GetActivity(q)
+		require.NoError(t, err)
+		require.NotNil(t, live.Tape)
+		q.After, q.IfNoneMatch = live.Tape.StableCount(), live.ETag
+		require.Equal(t, 2, q.After)
+		require.NotEmpty(t, q.IfNoneMatch)
+
+		out := filepath.Join(h.logsDir, id, "step1.0.events.json")
+		_, err = materializeSessionEvents(path, true, out, logfmt.Usage{})
+		require.NoError(t, err)
+		d.tickets[id].ticket.Status = ticket.StatusDone
+		delete(d.liveRuns, id)
+		finished, err := d.GetActivity(q)
+		require.NoError(t, err)
+		assert.False(t, finished.Live)
+		assert.Zero(t, finished.Offset)
+		require.NotNil(t, finished.Tape)
+		assert.Equal(t, live.Tape.Events, finished.Tape.Events)
 	})
 
 	t.Run("the validator changes only when the session file does", func(t *testing.T) {

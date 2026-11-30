@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { kontoraAssistantMarkup } from '../ui/assistant_markup.js';
+import { stableTapeCount, toolResultRecorded } from '../ui/tape.js';
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = name => fs.readFileSync(path.join(web, name), 'utf8');
@@ -62,6 +63,7 @@ function harness(fetcher = async () => response()) {
   let serial = 0;
   const scroll = { scrollHeight: 1000, scrollTop: 940, clientHeight: 60, focus() {} };
   const context = vm.createContext({
+    stableTapeCount, toolResultRecorded,
     AbortController, TextEncoder, Date, console,
     localStorage: { getItem: () => null, setItem() {} },
     document: { getElementById: () => scroll },
@@ -217,6 +219,28 @@ test('notifications coalesce behind one GET and follow up with accepted cursor a
   await pending;
   assert.equal(h.state._assistantETag, 'one');
   assert.equal(h.timers.size, 1);
+  h.state.closeAssistant();
+});
+
+test('Assistant requests the unstable suffix and advances its cursor after a textless result', async () => {
+  const tool = { kind: 'tool', id: 'r1', tool: 'read', input: 'src/main.go' };
+  const settled = { ...tool, result_state: 'unknown' };
+  const replies = [
+    response({ running: true, tape: { events: [{ kind: 'model', model: 'sonnet' }, tool] } }, 'pending'),
+    response({ running: true, offset: 1, tape: { events: [settled] } }, 'settled'),
+    response({}, '', 304),
+  ];
+  const h = harness(() => replies.shift());
+  await h.state._loadAssistantActivity();
+  await h.state._loadAssistantActivity();
+  assert.match(h.requests[1].url, /after=1$/);
+  assert.equal(h.requests[1].options.headers['If-None-Match'], 'pending');
+  assert.equal(h.state.assistantEvents.length, 2);
+  assert.equal(h.state.assistantEvents[1].result_state, 'unknown');
+  await h.state._loadAssistantActivity();
+  assert.match(h.requests[2].url, /after=2$/);
+  assert.equal(h.requests[2].options.headers['If-None-Match'], 'settled');
+  assert.equal(h.state.assistantEvents[1].result_state, 'unknown');
   h.state.closeAssistant();
 });
 
@@ -605,7 +629,7 @@ test('companion followup shares a pending GET and preserves loaded history, curs
   });
   h.state.companionSnapshot = { enabled: true, ai_available: true };
   h.state.assistantThread.purpose = 'companion';
-  h.state.assistantEvents = [{ kind: 'tool', id: 'keep' }];
+  h.state.assistantEvents = [{ kind: 'tool', id: 'keep', result_state: 'ok' }];
   h.state._assistantCursor = 1;
   h.state._assistantETag = 'before-write';
   h.state.assistantWindow = 600;

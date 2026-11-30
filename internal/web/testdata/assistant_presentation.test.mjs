@@ -278,7 +278,12 @@ test('recorded tool expansion survives late results and streamed text updates', 
   state.assistantPartial = 'Still explaining';
   assert.deepEqual(state.assistantThreadRows().map(row => row.key), keys);
   assert.equal(state.assistantToolExpanded(state.assistantEvents[0], 0), true);
-  assert.equal(state.assistantToolFailed(state.assistantEvents[0]), true);
+  assert.equal(state.assistantToolOutcome(state.assistantEvents[0]), 'Failed');
+  assert.equal(state.assistantToolOutcome({ ...event, result_state: 'ok' }), 'Succeeded');
+  assert.equal(state.assistantToolOutcome({ ...event, result_state: 'unknown' }), 'Outcome unknown');
+  assert.equal(state.assistantToolOutcome({ ...event, result: 'legacy output' }), 'Outcome unknown');
+  assert.equal(state.assistantToolOutcome(event), 'No result recorded');
+  assert.equal(state.assistantToolExpanded(event, 1), false, 'a reused ID has its own disclosure');
   assert.match(state.assistantEventTime(event), /^\d{2}:\d{2}:\d{2}$/);
   state.toggleAssistantTool(event, 0);
   assert.equal(state.assistantToolExpanded(event, 0), false);

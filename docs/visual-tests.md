@@ -139,6 +139,9 @@ Duo redesign, including six refreshed desktop baselines. The mobile epic
 screenshot did not change. All 320 repeat comparisons passed in 19 minutes
 26 seconds on an Arm Mac using Docker's amd64 emulation.
 
+On November 30, 2026, Alexander Akhmetov approved the machine tag changes to
+`board-desktop-dark` and `automation-desktop-sidebar-dark`.
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

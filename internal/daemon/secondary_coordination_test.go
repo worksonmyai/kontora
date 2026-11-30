@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -35,7 +36,7 @@ func newSecondaryCoordination(t *testing.T) *secondaryCoordination {
 		h.cfg.InstanceName = "coordination-" + name
 		h.writeTicket("coord-ready.md", h.taskMD("coord-ready", "open", "one-stage"))
 	}
-	p.destination.cfg.SecondaryTicketsDirs = []string{p.source.tasksDir}
+	p.destination.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: p.source.tasksDir}}
 	p.sourceDaemon = p.source.newDaemon(p.source.cfg, WithRunner(func(ctx context.Context, params RunnerParams) (process.Result, error) {
 		p.sourceStarts <- params.TicketID
 		if params.OnReady != nil {
@@ -361,7 +362,7 @@ func TestSecondaryCoordinationControlledSource(t *testing.T) {
 	relatedPath := filepath.Join(f.dir, "related.md")
 	require.NoError(t, os.WriteFile(relatedPath, []byte("---\nid: related\nstatus: open\n---\n# Related\n"), 0o644))
 	h := newHarness(t)
-	h.cfg.SecondaryTicketsDirs = []string{f.dir}
+	h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: f.dir}}
 	d := h.newDaemon(h.cfg)
 	runSecondaryCoordinationDaemon(t, d)
 	require.Eventually(t, func() bool {

@@ -24,21 +24,70 @@ func TestSecondarySourcesDefaultsAndYAML(t *testing.T) {
 
 	primary := t.TempDir()
 	secondary := filepath.Join(t.TempDir(), "unavailable")
-	input := fmt.Sprintf("agents:\n  claude:\n    binary: claude\ntickets_dir: %q\nsecondary_tickets_dirs: [%q]\n", primary, secondary)
-	cfg, err := LoadReader(strings.NewReader(input))
-	require.NoError(t, err)
-	assert.Equal(t, []string{secondary}, cfg.SecondaryTicketsDirs)
-	encoded, err := yaml.Marshal(cfg)
-	require.NoError(t, err)
-	again, err := LoadReader(strings.NewReader(string(encoded)))
-	require.NoError(t, err)
-	assert.Equal(t, cfg.SecondaryTicketsDirs, again.SecondaryTicketsDirs)
-	sources, err := cfg.SecondarySources()
-	require.NoError(t, err)
-	require.Len(t, sources, 1)
-	assert.True(t, filepath.IsAbs(sources[0].Path))
-	_, err = os.Stat(secondary)
-	assert.ErrorIs(t, err, os.ErrNotExist)
+	other := filepath.Join(t.TempDir(), "other")
+	for _, tc := range []struct {
+		name, list, loadErr string
+		entries             []SecondaryTicketsDir
+		names               []string
+		encoded             []any
+	}{
+		{name: "string", list: fmt.Sprintf("[%q]", secondary), entries: secondaryDirs(secondary), names: []string{""}, encoded: []any{secondary}},
+		{name: "named mapping", list: fmt.Sprintf(`[{path: %q, name: " studio "}]`, secondary), entries: []SecondaryTicketsDir{{Path: secondary, Name: " studio "}}, names: []string{"studio"}, encoded: []any{map[string]any{"path": secondary, "name": " studio "}}},
+		{name: "unnamed mapping", list: fmt.Sprintf("[{path: %q}]", secondary), entries: secondaryDirs(secondary), names: []string{""}, encoded: []any{secondary}},
+		{name: "mixed", list: fmt.Sprintf("[%q, {path: %q, name: studio}]", secondary, other), entries: []SecondaryTicketsDir{{Path: secondary}, {Path: other, Name: "studio"}}, names: []string{"", "studio"}, encoded: []any{secondary, map[string]any{"path": other, "name": "studio"}}},
+		{name: "alias into mapping", list: fmt.Sprintf("[{path: &folder %q}, {path: *folder, name: studio}]", primary), entries: []SecondaryTicketsDir{{Path: primary}, {Path: primary, Name: "studio"}}, names: []string{}, encoded: []any{primary, map[string]any{"path": primary, "name": "studio"}}},
+		{name: "merge into mapping", list: fmt.Sprintf("[&entry {path: %q, name: studio}, {<<: *entry, path: %q}]", primary, other), entries: []SecondaryTicketsDir{{Path: primary, Name: "studio"}, {Path: other, Name: "studio"}}, names: []string{"studio"}, encoded: []any{map[string]any{"path": primary, "name": "studio"}, map[string]any{"path": other, "name": "studio"}}},
+		{name: "unknown key", list: fmt.Sprintf("\n  - path: %q\n    label: studio", secondary), loadErr: "line 7: field label not found"},
+		{name: "duplicate key", list: fmt.Sprintf("\n  - path: %q\n    name: studio\n    name: frost", secondary), loadErr: `line 8: mapping key "name" already defined at line 7`},
+		{name: "missing path", list: "[{name: studio}]", loadErr: "path must be a string"},
+		{name: "tagged collection path", list: "[{path: !!str [folder]}]", loadErr: "path must be a string"},
+		{name: "tagged collection name", list: fmt.Sprintf("[{path: %q, name: !!str [studio]}]", secondary), loadErr: "name must be a string"},
+		{name: "null name", list: fmt.Sprintf("[{path: %q, name: null}]", secondary), loadErr: "name must be a string"},
+		{name: "empty name", list: fmt.Sprintf(`[{path: %q, name: ""}]`, secondary), loadErr: "name must not be blank or contain a newline"},
+		{name: "blank name", list: fmt.Sprintf(`[{path: %q, name: "  "}]`, secondary), loadErr: "name must not be blank or contain a newline"},
+		{name: "newline in name", list: fmt.Sprintf(`[{path: %q, name: "studio\n"}]`, secondary), loadErr: "name must not be blank or contain a newline"},
+		{name: "NEL in name", list: fmt.Sprintf(`[{path: %q, name: "studio\Nfrost"}]`, secondary), loadErr: "name must not be blank or contain a newline"},
+		{name: "line separator in name", list: fmt.Sprintf(`[{path: %q, name: "studio\Lfrost"}]`, secondary), loadErr: "name must not be blank or contain a newline"},
+		{name: "paragraph separator in name", list: fmt.Sprintf(`[{path: %q, name: "studio\Pfrost"}]`, secondary), loadErr: "name must not be blank or contain a newline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := fmt.Sprintf("agents:\n  claude:\n    binary: claude\ntickets_dir: %q\nsecondary_tickets_dirs: %s\n", primary, tc.list)
+			cfg, err := LoadReader(strings.NewReader(input))
+			if tc.loadErr != "" {
+				require.ErrorContains(t, err, tc.loadErr)
+				return
+			}
+			require.NoError(t, err)
+			sources, err := cfg.SecondarySources()
+			require.NoError(t, err)
+			assert.Equal(t, tc.entries, cfg.SecondaryTicketsDirs)
+			require.Len(t, sources, len(tc.names))
+			for i, name := range tc.names {
+				assert.Equal(t, name, sources[i].Name)
+				assert.True(t, filepath.IsAbs(sources[i].Path))
+				_, err := os.Stat(sources[i].Path)
+				assert.ErrorIs(t, err, os.ErrNotExist)
+			}
+			encoded, err := yaml.Marshal(cfg)
+			require.NoError(t, err)
+			var raw struct {
+				Entries []any `yaml:"secondary_tickets_dirs"`
+			}
+			require.NoError(t, yaml.Unmarshal(encoded, &raw))
+			assert.Equal(t, tc.encoded, raw.Entries)
+			again, err := LoadReader(strings.NewReader(string(encoded)))
+			require.NoError(t, err)
+			assert.Equal(t, cfg.SecondaryTicketsDirs, again.SecondaryTicketsDirs)
+		})
+	}
+}
+
+func secondaryDirs(paths ...string) []SecondaryTicketsDir {
+	entries := make([]SecondaryTicketsDir, len(paths))
+	for i, path := range paths {
+		entries[i].Path = path
+	}
+	return entries
 }
 
 func TestSecondarySourcesAliases(t *testing.T) {
@@ -81,7 +130,7 @@ func TestSecondarySourcesAliases(t *testing.T) {
 		{"empty after primary", primary, []string{primary, secondary, ""}, "secondary_tickets_dirs[2]: directory path is empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := &Config{TicketsDir: tc.primary, SecondaryTicketsDirs: tc.secondary}
+			cfg := &Config{TicketsDir: tc.primary, SecondaryTicketsDirs: secondaryDirs(tc.secondary...)}
 			sources, err := cfg.SecondarySources()
 			if tc.want == "" {
 				require.NoError(t, err)
@@ -113,12 +162,12 @@ func TestSecondarySourcesStableIdentities(t *testing.T) {
 	var first TicketSource
 	for _, path := range []string{secondary, "secondary", "~/secondary", link, link + "/../secondary"} {
 		paths := []string{primary, path, primary}
-		cfg := &Config{TicketsDir: primary, SecondaryTicketsDirs: append([]string(nil), paths...)}
+		cfg := &Config{TicketsDir: primary, SecondaryTicketsDirs: secondaryDirs(paths...)}
 		sources, err := cfg.SecondarySources()
 		require.NoError(t, err)
 		require.Len(t, sources, 1)
 		assert.Equal(t, physical, sources[0].Path)
-		assert.Equal(t, paths, cfg.SecondaryTicketsDirs, "resolution must not rewrite YAML paths")
+		assert.Equal(t, secondaryDirs(paths...), cfg.SecondaryTicketsDirs, "resolution must not rewrite YAML paths")
 		if first.ID == "" {
 			first = sources[0]
 		} else {
@@ -127,20 +176,20 @@ func TestSecondarySourcesStableIdentities(t *testing.T) {
 	}
 
 	other := t.TempDir()
-	cfg := &Config{TicketsDir: primary, SecondaryTicketsDirs: []string{secondary, other}}
+	cfg := &Config{TicketsDir: primary, SecondaryTicketsDirs: secondaryDirs(secondary, other)}
 	sources, err := cfg.SecondarySources()
 	require.NoError(t, err)
 	require.Len(t, sources, 2)
 	assert.NotEqual(t, sources[0].ID, sources[1].ID)
 	assert.Equal(t, first, sources[0], "filtering must not change retained source IDs")
 	paths := []string{primary, other, primary, secondary, primary}
-	cfg.SecondaryTicketsDirs = append([]string(nil), paths...)
+	cfg.SecondaryTicketsDirs = secondaryDirs(paths...)
 	reordered, err := cfg.SecondarySources()
 	require.NoError(t, err)
 	require.Len(t, reordered, 2)
 	assert.Equal(t, sources[0], reordered[1])
 	assert.Equal(t, sources[1], reordered[0])
-	assert.Equal(t, paths, cfg.SecondaryTicketsDirs)
+	assert.Equal(t, secondaryDirs(paths...), cfg.SecondaryTicketsDirs)
 	assert.Equal(t, primary, cfg.TicketsDir)
 }
 
@@ -153,7 +202,7 @@ func TestSecondarySourcesUnavailable(t *testing.T) {
 	missing := filepath.Join(link, "missing", "nested")
 	file := filepath.Join(root, "regular-file")
 	require.NoError(t, os.WriteFile(file, []byte("unchanged"), 0o644))
-	cfg := &Config{TicketsDir: filepath.Join(root, "missing-primary"), SecondaryTicketsDirs: []string{filepath.Join(root, "missing-primary"), missing, file}}
+	cfg := &Config{TicketsDir: filepath.Join(root, "missing-primary"), SecondaryTicketsDirs: secondaryDirs(filepath.Join(root, "missing-primary"), missing, file)}
 	sources, err := cfg.SecondarySources()
 	require.NoError(t, err)
 	require.Len(t, sources, 2)
@@ -180,7 +229,7 @@ func TestSecondarySourcesUnreadable(t *testing.T) {
 	if _, err := os.ReadDir(unreadable); err == nil {
 		t.Skip("the current user can read directories without permission bits")
 	}
-	cfg := &Config{TicketsDir: t.TempDir(), SecondaryTicketsDirs: []string{unreadable}}
+	cfg := &Config{TicketsDir: t.TempDir(), SecondaryTicketsDirs: secondaryDirs(unreadable)}
 	sources, err := cfg.SecondarySources()
 	require.NoError(t, err)
 	require.Len(t, sources, 1)
@@ -235,7 +284,7 @@ func TestSecondarySourcesAfterPrimaryOverrides(t *testing.T) {
 
 func TestSecondarySourcesPrimaryEnvironmentPrecedence(t *testing.T) {
 	primary, secondary := t.TempDir(), t.TempDir()
-	cfg := &Config{TicketsDir: secondary, SecondaryTicketsDirs: []string{secondary}}
+	cfg := &Config{TicketsDir: secondary, SecondaryTicketsDirs: secondaryDirs(secondary)}
 	t.Setenv(LegacyTicketsDirEnvVar, secondary)
 	t.Setenv(TicketsDirEnvVar, primary)
 	assert.Equal(t, TicketsDirEnvVar, cfg.ApplyEnvOverrides())
@@ -258,12 +307,12 @@ func TestSecondarySourcesSymlinkParentTraversal(t *testing.T) {
 	link := filepath.Join(root, "link")
 	require.NoError(t, os.Symlink(child, link))
 	primary := filepath.Join(root, "real")
-	cfg := &Config{TicketsDir: primary, SecondaryTicketsDirs: []string{link + "/.."}}
+	cfg := &Config{TicketsDir: primary, SecondaryTicketsDirs: secondaryDirs(link + "/..")}
 	sources, err := cfg.SecondarySources()
 	require.NoError(t, err)
 	assert.Empty(t, sources)
 
-	cfg.SecondaryTicketsDirs = []string{link + "/../missing", filepath.Join(primary, "missing")}
+	cfg.SecondaryTicketsDirs = secondaryDirs(link+"/../missing", filepath.Join(primary, "missing"))
 	_, err = cfg.SecondarySources()
 	require.ErrorContains(t, err, "aliases secondary_tickets_dirs[0]")
 }

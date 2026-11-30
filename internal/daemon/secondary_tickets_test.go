@@ -32,10 +32,10 @@ func TestSecondaryObservation(t *testing.T) {
 			cfg := h.cfg
 			primaryLink := filepath.Join(t.TempDir(), "primary-link")
 			require.NoError(t, os.Symlink(h.tasksDir, primaryLink))
-			cfg.SecondaryTicketsDirs = []string{h.tasksDir, primaryLink}
+			cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: h.tasksDir}, {Path: primaryLink}}
 			wantSources := 0
 			if tc.secondary {
-				cfg.SecondaryTicketsDirs = append(cfg.SecondaryTicketsDirs, dir, missing)
+				cfg.SecondaryTicketsDirs = append(cfg.SecondaryTicketsDirs, config.SecondaryTicketsDir{Path: dir}, config.SecondaryTicketsDir{Path: missing})
 				wantSources = 2
 			}
 			h.writeTicket("primary.md", h.taskMD("primary", "open", "one-stage"))
@@ -93,6 +93,7 @@ func TestSecondaryObservation(t *testing.T) {
 				} else {
 					assert.False(t, s.Available)
 					assert.NotEmpty(t, s.Error)
+					assert.Equal(t, "missing", s.Name)
 				}
 			}
 			if tc.secondary {
@@ -131,6 +132,56 @@ func TestSecondaryObservation(t *testing.T) {
 			assert.Empty(t, entries)
 		})
 	}
+	for _, tc := range []struct {
+		label, explicit, want string
+		claims                []string
+		changes               bool
+	}{
+		{label: "config wins", explicit: "box", want: "box", claims: []string{"studio", "studio"}},
+		{label: "most claims wins", want: "studio", claims: []string{"frost", "studio", "studio"}, changes: true},
+		{label: "ignore local claims", want: "studio", claims: []string{"test-instance", "test-instance", "studio"}},
+		{label: "tie breaks by name", want: "frost", claims: []string{"studio", "frost"}},
+		{label: "no remote claims", want: "tickets", claims: []string{"test-instance", ""}},
+		{label: "empty folder", want: "tickets"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			h := newHarness(t)
+			dir := filepath.Join(t.TempDir(), "tickets")
+			require.NoError(t, os.Mkdir(dir, 0o755))
+			h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: dir, Name: tc.explicit}}
+			write := func(i int, claim string) {
+				id := fmt.Sprintf("test-%d", i)
+				body := fmt.Sprintf("---\nid: %s\nstatus: open\nclaimed_by: %q\n---\n# Ticket\n", id, claim)
+				require.NoError(t, os.WriteFile(filepath.Join(dir, id+".md"), []byte(body), 0o644))
+			}
+			for i, claim := range tc.claims {
+				write(i, claim)
+			}
+			d := h.newDaemon(h.cfg)
+			stop, err := d.startSecondary(context.Background())
+			require.NoError(t, err)
+			stop()
+			sources := d.ListTicketSources()
+			require.Len(t, sources, 1)
+			assert.Equal(t, tc.want, sources[0].Name)
+			if !tc.changes {
+				return
+			}
+			events, unsubscribe := d.Subscribe()
+			defer unsubscribe()
+			write(1, "frost")
+			d.refreshSecondary(sources[0].ID)
+			assert.Equal(t, "frost", d.ListTicketSources()[0].Name)
+			select {
+			case event := <-events:
+				assert.Equal(t, "ticket_sources_changed", event.Type)
+			default:
+				t.Fatal("missing ticket_sources_changed event after rename")
+			}
+			d.setSecondaryUnavailable(sources[0].ID, os.ErrNotExist)
+			assert.Equal(t, "frost", d.ListTicketSources()[0].Name)
+		})
+	}
 }
 
 func TestSecondaryEditingIsSourceLocal(t *testing.T) {
@@ -138,7 +189,7 @@ func TestSecondaryEditingIsSourceLocal(t *testing.T) {
 		t.Run(status, func(t *testing.T) {
 			h := newHarness(t)
 			dir := t.TempDir()
-			h.cfg.SecondaryTicketsDirs = []string{dir}
+			h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: dir}}
 			primary := h.writeTicket("same.md", "---\nid: same\nstatus: open\n---\n# Primary\n")
 			primaryBefore, err := os.ReadFile(primary)
 			require.NoError(t, err)
@@ -195,7 +246,7 @@ func TestSecondaryClaim(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			dir := t.TempDir()
-			h.cfg.SecondaryTicketsDirs = []string{dir}
+			h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: dir}}
 			status := "status: open\n"
 			if tc.name == "running" {
 				status = ""

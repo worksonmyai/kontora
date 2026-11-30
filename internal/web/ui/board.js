@@ -5,8 +5,6 @@ const KEY_SEQ_MS = 800;
 // lucide glyph the create form and the phone sheet draw at their own sizes.
 const SCHED_CLOCK_SVG = '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>';
 
-const FOLDER_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
-
 // Resource handles deliberately stay in closures, outside Alpine's reactive
 // graph. Alpine registers x-data init/destroy, not an x-init return value.
 export function resourceOwner(setup) {
@@ -310,7 +308,17 @@ export function kontoraBoard() {
         : '';
       var pipeName = supervisor ? 'supervisor' : ticket.pipeline;
       var pipe = this.showPipelineBadges && pipeName ? '<span class="card-pipe" title="Pipeline">' + esc(pipeName) + '</span>' : '';
-      var row1 = project || pipe || canControl ? '<div class="card-row1 flex items-center justify-between gap-2 min-w-0 font-mono text-[11px] leading-4">' + (project || '<span></span>') + pipe + '</div>' : '';
+      var sourceRestriction = '';
+      var left = project || '<span></span>';
+      if (secondary) {
+        var machine = esc(this.sourceName(ticket));
+        sourceRestriction = esc('From ' + this.sourceLabel(ticket) + '. This daemon can’t run it or change its status.');
+        left = '<span class="flex items-center gap-2 min-w-0">'
+          + '<button type="button" class="machine-tag" data-pipe-color="' + esc(this.machineHue(ticket)) + '"'
+          + ' data-machine="' + machine + '" title="' + sourceRestriction + '" aria-label="Filter by machine ' + machine + '">'
+          + this.machineIcon() + '<span class="truncate">' + machine + '</span></button>' + project + '</span>';
+      }
+      var row1 = secondary || project || pipe || canControl ? '<div class="card-row1 flex items-center justify-between gap-2 min-w-0 font-mono text-[11px] leading-4">' + left + pipe + '</div>' : '';
 
       var status = '';
       if (running) {
@@ -363,13 +371,6 @@ export function kontoraBoard() {
       var agent = this.showAgentMeta && ticket.agent
         ? '<span class="text-edge-faint shrink-0" aria-hidden="true">·</span><span class="truncate min-w-0">' + esc(ticket.agent) + '</span>'
         : '';
-      var source = secondary ? this.sourceLabel(ticket) : '';
-      var sourceRestriction = secondary ? esc('From ' + source + '. This daemon can’t run it or change its status.') : '';
-      var folder = secondary
-        ? '<div class="card-source flex items-start gap-1.5 min-w-0 font-mono text-[11px] leading-4 text-tx-3" title="' + sourceRestriction + '">'
-          + '<span class="shrink-0 mt-0.5 text-tx-4">' + FOLDER_SVG + '</span><span class="break-all">' + esc(source) + '</span></div>'
-        : '';
-
       var retry = (ticket.attempt > 0 && ticket.status !== 'done' && ticket.status !== 'cancelled')
         ? '<span class="px-1.5 py-px rounded text-[10px] bg-err/15 text-err">' + esc('retry ' + ticket.attempt) + '</span>'
         : '';
@@ -434,7 +435,6 @@ export function kontoraBoard() {
         +   '</div>'
         +   '<div class="flex items-center gap-2 shrink-0 num">' + retry + timeSpan + '</div>'
         + '</div>'
-        + folder
         + '</div>';
     },
 
@@ -457,9 +457,11 @@ export function kontoraBoard() {
       var secondary = this.isSecondary(ticket);
       var epic = secondary ? null : this._epicRollup[(ticket.parent && ticket.parent.id) || ''];
       var epicSig = epic ? [epic.id, epic.title, epic.done, epic.total].join(':') : '';
-      var sourceName = secondary ? (this.ticketSources.find(s => s.id === ticket.source)?.path || ticket.source) : '';
+      var source = secondary ? this.ticketSources.find(s => s.id === ticket.source) ?? null : null;
+      var sourcePath = secondary ? this.sourceLabel(ticket, source) : '';
+      var machine = secondary ? this.sourceName(ticket, source) : '';
       var reviewAt = this.reviewFinishedAt(ticket);
-      return [col.key, ticket.id, ticket.source, sourceName, ticket.can_control, ticket.title, ticket.status, ticket.execution_active, ticket.stage,
+      return [col.key, ticket.id, ticket.source, sourcePath, machine, ticket.can_control, ticket.title, ticket.status, ticket.execution_active, ticket.stage,
               ticket.pipeline, ticket.path, ticket.agent, ticket.attempt,
               ticket.kontora ? 1 : 0, ticket.started_at, ticket.created_at,
               ticket.waiting_for_input ? 1 : 0, ticket.waiting_since,
@@ -762,6 +764,13 @@ export function kontoraBoard() {
             menuCard._lifecycleCommands['archive:'] = self.lifecycleCommand(menuKey, 'archive');
           }
           self._toggleCardMenu(menuCard);
+          return;
+        }
+        var machine = e.target.closest('.machine-tag');
+        if (machine) {
+          e.stopPropagation();
+          self._closeCardMenu();
+          self.toggleFilterToken('machine', machine.dataset.machine);
           return;
         }
         var card = e.target.closest('.kt-card');
@@ -1141,6 +1150,7 @@ export function kontoraBoard() {
       // Per-agent running tally for the sidebar, filled in this same pass so
       // agentRunningCount doesn't filter the whole ticket array per agent row.
       var running = Object.create(null);
+      var machineCounts = Object.create(null);
       // Passive status rollups are not processes and stay sidebar-only.
       // Agent-backed epics join the board and process tallies once, just like
       // workers; collecting them for the rail must not count them again.
@@ -1166,7 +1176,9 @@ export function kontoraBoard() {
         if (needsInput) globalNeedsInputCount++;
         var key = colOf[t.status];
         if (key === undefined) continue;            // no column -> not rendered
-        if (this.sourceFilter && (this.isSecondary(t) ? t.source : 'primary') !== this.sourceFilter) continue;
+        var source = this.isSecondary(t) ? t.source : 'primary';
+        machineCounts[source] = (machineCounts[source] || 0) + 1;
+        if (this.sourceFilter && source !== this.sourceFilter) continue;
         if (filtering && !this.ticketMatchesQuery(t, query)) continue;
         if (needsInput) needsInputCount++;
         if (this.needsInputOnly && !needsInput) continue;
@@ -1184,6 +1196,7 @@ export function kontoraBoard() {
       this.globalNeedsInputCount = globalNeedsInputCount;
       this._statusCounts = counts;
       this._agentRunning = running;
+      this._machineCounts = machineCounts;
       this.runningAgents = counts.in_progress;
       // Before renderBoard: _cardHTML reads the roll-up for a child's spine.
       this._epicRecompute(epics);

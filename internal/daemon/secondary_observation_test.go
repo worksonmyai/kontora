@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -19,7 +20,7 @@ import (
 func TestSecondaryDetailWaitsForCompleteRevision(t *testing.T) {
 	h := newHarness(t)
 	dir := t.TempDir()
-	h.cfg.SecondaryTicketsDirs = []string{dir}
+	h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: dir}}
 	path := filepath.Join(dir, "review.md")
 	require.NoError(t, os.WriteFile(path, []byte("---\nid: review\nstatus: open\n---\n# Before\n"), 0o644))
 	d := h.newDaemon(h.cfg)
@@ -136,12 +137,44 @@ func TestSecondarySnapshotHashesObservedBytes(t *testing.T) {
 	}
 }
 
+func TestSecondarySnapshotRejectsInterruptedDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replace bool
+	}{
+		{name: "disappears"},
+		{name: "replaced", replace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "secondary")
+			require.NoError(t, os.Mkdir(dir, 0o755))
+			path := filepath.Join(dir, "review.md")
+			require.NoError(t, os.WriteFile(path, []byte("---\nid: review\nstatus: open\nclaimed_by: studio\n---\n# Review\n"), 0o644))
+			snapshot, err := observeSecondary(dir, func(p string) ([]byte, os.FileInfo, error) {
+				require.Equal(t, path, p)
+				require.NoError(t, os.Rename(dir, filepath.Join(root, "old")))
+				if tc.replace {
+					require.NoError(t, os.Mkdir(dir, 0o755))
+				}
+				return readSecondaryFile(p)
+			}, nil)
+			if tc.replace {
+				require.ErrorContains(t, err, "source directory changed while reading")
+			} else {
+				require.ErrorIs(t, err, os.ErrNotExist)
+			}
+			assert.Nil(t, snapshot)
+		})
+	}
+}
+
 func TestSecondaryNonregularEntriesDoNotBlockStartup(t *testing.T) {
 	for _, entry := range []string{"fifo.md", "safe.notes.json", "symlink.md"} {
 		t.Run(entry, func(t *testing.T) {
 			h := newHarness(t)
 			dir := t.TempDir()
-			h.cfg.SecondaryTicketsDirs = []string{dir}
+			h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: dir}}
 			h.writeTicket("primary.md", "---\nid: primary\nstatus: open\n---\n# Primary\n")
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "safe.md"), []byte("---\nid: safe\nstatus: open\n---\n# Safe\n"), 0o644))
 			unsafe := filepath.Join(dir, entry)
@@ -193,7 +226,7 @@ func TestSecondaryWatcherReattachesAfterReplacement(t *testing.T) {
 	h := newHarness(t)
 	dir := filepath.Join(t.TempDir(), "source")
 	require.NoError(t, os.Mkdir(dir, 0o755))
-	h.cfg.SecondaryTicketsDirs = []string{dir}
+	h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: dir}}
 	write := func(id, title string) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, id+".md"), []byte(fmt.Sprintf("---\nid: %s\nstatus: archived\n---\n# %s\n", id, title)), 0o644))

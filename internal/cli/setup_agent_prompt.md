@@ -105,6 +105,11 @@ Top-level keys: `tickets_dir`, `secondary_tickets_dirs`, `logs_dir`, `worktrees_
 `web`, `agents`, `stages`, `pipelines`, `projects`, `automations`, `plannotator`,
 `assistant`, `metrics`, `notifications`.
 
+Each `secondary_tickets_dirs` entry is a path string or a mapping with required
+string `path` and optional string `name`. No other keys are accepted. Set `name`
+to label the folder's tickets on the board. A name must be non-blank and contain
+no newline.
+
 ```yaml
 tickets_dir: ~/.kontora/tickets
 logs_dir: ~/.kontora/logs

@@ -19,7 +19,7 @@ export function filterUnquote(s) {
 export function kontoraFilter() {
   return {
     // Filter-box terms that address one field instead of the free-text fields.
-    _filterTokenKeys: ['project', 'agent', 'epic'],
+    _filterTokenKeys: ['project', 'agent', 'epic', 'machine'],
 
     _filterTerms(q) {
       return filterSplitTerms(q);
@@ -89,6 +89,7 @@ export function kontoraFilter() {
       var parsed = typeof q === 'object' && q !== null ? q : this.parseFilterQuery(q);
       if (parsed.project.length && !this._tokenMatches(parsed.project, this.ticketProjectName(ticket), true)) return false;
       if (parsed.agent.length && !this._tokenMatches(parsed.agent, ticket.agent)) return false;
+      if (parsed.machine.length && !this._tokenMatches(parsed.machine, this.sourceName(ticket))) return false;
       // epic:<id> includes the supervisor as well as its children. Passive
       // epics still stay off the board; exact and substring tokens work alike.
       var epicID = ticket.kind === 'epic' ? ticket.id : ticket.parent && ticket.parent.id;
@@ -100,9 +101,8 @@ export function kontoraFilter() {
     },
 
     // Put a single token in the filter box, or empty the box when that token is
-    // already the whole query. Drives the sidebar project and agent rows. The
-    // token is written in the `=` form: a row selects the name it shows, not
-    // every name that contains it.
+    // already the whole query. The `=` form selects the name shown, not every
+    // name that contains it.
     toggleFilterToken(key, value) {
       this.searchQuery = this.filterTokenActive(key, value) ? '' : key + ':=' + this._quoteFilterValue(value);
     },

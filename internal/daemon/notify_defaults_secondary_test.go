@@ -26,7 +26,7 @@ func TestSecondaryNotifyIntentSurvivesEditingAndClaim(t *testing.T) {
 		t.Run(choice.name, func(t *testing.T) {
 			h := newHarness(t)
 			dir := t.TempDir()
-			h.cfg.SecondaryTicketsDirs = []string{dir}
+			h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: dir}}
 			h.cfg.Notifications.DefaultStatuses = []string{"paused"}
 			h.cfg.Notifications.Channels = map[string]config.NotifyChannel{"ops": {Type: config.NotifyWebhook, URL: "https://example.invalid"}}
 			path := filepath.Join(dir, "tst-notify.md")

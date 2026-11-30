@@ -209,7 +209,7 @@ const SETTINGS_FIELD_HELP = {
 // would supply when the key is absent (internal/config/config.go).
 const SETTINGS_GENERAL_FIELDS = [
   { key: 'tickets_dir', placeholder: '~/.kontora/tickets', help: 'Markdown tickets are read from and written to this directory.' },
-  { key: 'secondary_tickets_dirs', placeholder: '~/org/team-tickets', help: 'One folder per line. Browse and edit these tickets without running them. Restart the daemon to apply changes.' },
+  { key: 'secondary_tickets_dirs', placeholder: '~/org/team-tickets', help: 'To name a folder, edit the daemon’s YAML config. Under `secondary_tickets_dirs`, replace the path-only entry with `- {path: ~/org/team-tickets, name: studio}`. Restart the daemon to apply.' },
   { key: 'worktrees_dir', placeholder: '~/.kontora/worktrees', help: 'One git worktree per ticket lives here.' },
   { key: 'logs_dir', placeholder: '~/.kontora/logs', help: 'Per-stage agent output. The LOGS pane reads from here.' },
   { key: 'branch_prefix', placeholder: 'kontora', help: "Fallback when the ticket's project sets none." },
@@ -870,7 +870,7 @@ export function kontoraSettings() {
         const used = plans.length ? settingsUsedAnchors(yaml, doc) : new Set();
         const anchors = settingsAnchorShapes(yaml, doc, used);
         settingsApplyProjects(yaml, doc, plans);
-        settingsApply(yaml, doc, submission.config, submission.baseline);
+        settingsApply(yaml, doc, submission.config, submission.baseline, raw);
         settingsCheckAnchorShapes(doc, anchors, settingsAnchorShapes(yaml, doc, used));
         const content = String(doc);
         const saved = settingsParseYAML(yaml, content);
@@ -2171,7 +2171,7 @@ function settingsModel(raw, strings) {
     model.notifications.channels[name] = settingsNotifChannelModel(ch);
   }
   for (const { key } of SETTINGS_GENERAL_FIELDS) {
-    if (key === 'secondary_tickets_dirs') model.general[key] = (raw[key] || []).join('\n');
+    if (key === 'secondary_tickets_dirs') model.general[key] = (raw[key] || []).map(entry => typeof entry === 'string' ? entry : entry?.path).join('\n');
     else model.general[key] = str(key === 'default_agent' ? strings[key] : raw[key]);
   }
   for (const [k, v] of Object.entries(raw.environment || {})) model.environment[k] = str(v);
@@ -2558,10 +2558,13 @@ function settingsDiffLines(before, after) {
 
 // Write the changed paths back into the parsed document. An existing scalar is
 // mutated in place so its parsed style survives — a | block prompt stays a |
-// block and keeps its trailing comment. Everything else goes through setIn,
-// which appends a new key or replaces the node in place.
-function settingsApply(yaml, doc, cfg, baseline) {
+// block and keeps its trailing comment.
+function settingsApply(yaml, doc, cfg, baseline, resolved) {
   for (const path of settingsWritePaths(doc, cfg, baseline)) {
+    if (path === 'secondary_tickets_dirs') {
+      settingsApplySecondaryFolders(yaml, doc, path, cfg.general[path], resolved?.get(path));
+      continue;
+    }
     const { keys, value } = settingsNodeFor(path, cfg);
     const namedGroup = keys[0] === 'agents' ? ['agents']
       : (keys[0] === 'notifications' && keys[1] === 'channels' ? ['notifications', 'channels'] : null);
@@ -2577,6 +2580,35 @@ function settingsApply(yaml, doc, cfg, baseline) {
       settingsOpenPath(yaml, doc, doc, keys);
       settingsApplyMap(yaml, doc, keys, value);
     } else settingsWriteValue(yaml, doc, doc, keys, value);
+  }
+}
+
+function settingsApplySecondaryFolders(yaml, doc, key, draft, entries) {
+  const list = doc.get(key, true);
+  const direct = yaml.isSeq(list);
+  const original = new Map();
+  (entries ?? []).forEach((entry, i) => {
+    const path = typeof entry === 'string' ? entry : entry?.get('path');
+    if (path == null) return;
+    if (!original.has(path)) original.set(path, []);
+    original.get(path).push(direct ? list.items[i] : entry);
+  });
+  const items = draft.split('\n').flatMap(line => {
+    // Match the displayed path first: a quoted path can intentionally have
+    // surrounding whitespace. Trim only when looking for a new path.
+    const path = original.has(line) ? line : line.trim();
+    if (!path) return [];
+    const entry = original.get(path)?.shift();
+    if (entry === undefined) return [doc.createNode(path)];
+    // An inherited or aliased list gets a literal override, not a change to
+    // the shared list that supplied its values.
+    return [direct ? entry : doc.createNode(entry)];
+  });
+  if (direct) list.items = items;
+  else {
+    const replacement = doc.createNode(items);
+    settingsCopyYAMLComments(list, replacement);
+    doc.set(key, replacement);
   }
 }
 
@@ -2658,7 +2690,6 @@ function settingsOpenPath(yaml, doc, root, keys) {
 function settingsNodeFor(path, cfg) {
   const parts = path.split('.');
   if (path === 'statuses') return { keys: ['statuses'], value: cfg.statuses.slice() };
-  if (path === 'secondary_tickets_dirs') return { keys: [path], value: cfg.general[path].split('\n').map(p => p.trim()).filter(Boolean) };
   if (path === 'auto_pick_up') return { keys: ['auto_pick_up'], value: cfg.auto_pick_up };
   if (path === 'max_concurrent_agents' || path === 'max_concurrent_epic_supervisors') {
     const raw = cfg.general[path].trim();

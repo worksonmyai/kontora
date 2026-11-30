@@ -85,7 +85,9 @@ export function kontoraMobile() {
       const query = this.parseFilterQuery(text);
       const exact = value => value ? [{ value: value.toLowerCase(), exact: true }] : [];
       const project = ignoreProject ? '' : this.mobileProjectFilter;
-      const facets = { project: [], agent: exact(this.mobileAgentFilter), epic: [], text: '' };
+      const facets = Object.fromEntries(this._filterTokenKeys.map(key => [key, []]));
+      facets.agent = exact(this.mobileAgentFilter);
+      facets.text = '';
       const statuses = this.columns.find(col => col.key === column)?.statuses;
       const matched = new Map();
       for (const ticket of this.allBoardTickets()) {
@@ -326,7 +328,7 @@ export function kontoraMobile() {
         back: '<path d="m15 18-6-6 6-6"/>',
         pause: '<path d="M9 5v14m6-14v14"/>',
         live: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>',
-        folder: '<path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+        monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8m-4-4v4"/>',
         search: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
         board: '<rect x="3" y="4" width="7" height="16" rx="2"/><rect x="14" y="4" width="7" height="10" rx="2"/>',
         settings: '<path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',

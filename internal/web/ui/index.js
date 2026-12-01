@@ -7,6 +7,7 @@
 // method may call across module lines freely. No two mixins may define the
 // same key; merge() throws if they do.
 import { kontoraActivity } from './activity.js';
+import { kontoraActivityMarkup } from './activity_markup.js';
 import { kontoraAgentPicker } from './agent_picker.js';
 import { kontoraApp } from './app.js';
 import { kontoraAutomations } from './automations.js';
@@ -79,6 +80,7 @@ function kontora() {
     kontoraRelations(),
     kontoraRunConfirm(),
     kontoraActivity(),
+    kontoraActivityMarkup(),
     kontoraMobile(),
     kontoraSettings(),
     kontoraStats(),

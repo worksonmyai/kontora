@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,6 +89,7 @@ func TestEvents(t *testing.T) {
 				require.Len(t, tape.Events, 1)
 				assert.True(t, tape.Events[0].IsError)
 				assert.Equal(t, "File does not exist.", tape.Events[0].Result)
+				assert.Equal(t, "/x.go", tape.Events[0].Input)
 			},
 		},
 		{
@@ -236,6 +238,98 @@ func TestEventsPi(t *testing.T) {
 				require.NotNil(t, e.Time)
 				assert.Equal(t, wantTime, e.Time.UTC())
 				assert.Equal(t, &Usage{Input: 1, Output: 2, CacheCreate: 3, CacheRead: 4}, e.Usage)
+			},
+		},
+		{
+			name: "Parallel results match by ID; the first result wins and uses the call's tool name",
+			input: strings.Join([]string{
+				`{"type":"message",` + ts + `,"message":{"role":"assistant",` + usageJSON(1, 2, 3, 4) + `,"content":[{"type":"toolCall","id":"r1","name":"read","arguments":{"path":"/foo/a.go"}},{"type":"toolCall","id":"r2","name":"read","arguments":{"file_path":"/foo/b.go"}},{"type":"toolCall","id":"b","name":"bash","arguments":{"command":"ls\n# ` + strings.Repeat("€", MaxInputBytes) + `"}}]}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"r2","toolName":"bash","isError":true,"content":[{"type":"text","text":"missing"}]}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"orphan","toolName":"bash","isError":false,"content":[{"type":"text","text":"wrong"}]}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"r2","toolName":"read","isError":false}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"b","toolName":"bash","isError":"false","content":[{"type":"image"}]}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"r1","toolName":"read","isError":false,"content":[{"type":"text","text":"one\ntwo\n"}]}}`,
+			}, "\n"),
+			wantPartial: []string{PartialIsError},
+			assert: func(t *testing.T, tape Tape) {
+				require.Len(t, tape.Events, 3)
+				a, b, cmd := tape.Events[0], tape.Events[1], tape.Events[2]
+				assert.Equal(t, Event{Kind: "tool", Time: &wantTime, ID: "r1", Tool: "read", Input: "/foo/a.go", ResultState: ResultOK,
+					Summary: "Read 2 lines", Result: "one\ntwo\n", Usage: &Usage{Input: 1, Output: 2, CacheCreate: 3, CacheRead: 4}}, a)
+				assert.Equal(t, Event{Kind: "tool", Time: &wantTime, ID: "r2", Tool: "read", Input: "/foo/b.go", ResultState: ResultError,
+					Arg: " /foo/b.go", Summary: "Read 1 lines", Result: "missing", IsError: true}, b)
+				assert.Equal(t, ResultUnknown, cmd.ResultState)
+				assert.Empty(t, cmd.Result)
+				assert.Empty(t, cmd.Summary)
+				assert.True(t, cmd.InputTruncated)
+				assert.Equal(t, "ls\n# "+strings.Repeat("€", (MaxInputBytes-5)/3), cmd.Input)
+			},
+		},
+		{
+			name: "a settled ID can be reused without duplicating a pending call",
+			input: strings.Join([]string{
+				`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"reused","name":"bash","arguments":{"command":"first"}},{"type":"toolCall","id":"reused","name":"bash","arguments":{"command":"duplicate"}}]}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"reused","toolName":"bash","isError":false}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"reused","toolName":"bash","isError":true}}`,
+				`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"reused","name":"bash","arguments":{"command":"second"}}]}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"reused","toolName":"bash","isError":true,"content":[{"type":"text","text":"failed"}]}}`,
+			}, "\n"),
+			wantPartial: []string{PartialTime, PartialUsage},
+			assert: func(t *testing.T, tape Tape) {
+				assert.Equal(t, []Event{
+					{Kind: "tool", ID: "reused", Tool: "bash", Input: "first", Arg: " first", ResultState: ResultOK},
+					{Kind: "tool", ID: "reused", Tool: "bash", Input: "second", Arg: " second", ResultState: ResultError, Result: "failed", Summary: "failed", IsError: true},
+				}, tape.Events)
+				assert.Equal(t, 2, tape.StableCount())
+			},
+		},
+		{
+			name: "a malformed call ID is not treated as absent",
+			input: strings.Join([]string{
+				`{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"still here"},{"type":"toolCall","id":17,"name":"read","arguments":{"path":"a.go"}}]}}`,
+				`{"type":"message","message":{"role":"toolResult","toolName":"read","isError":false}}`,
+			}, "\n"),
+			wantPartial: []string{PartialTime, PartialUsage},
+			assert: func(t *testing.T, tape Tape) {
+				assert.Equal(t, []Event{{Kind: "text", Text: "still here"}, {Kind: "tool", Tool: "read", Input: "a.go"}}, tape.Events)
+			},
+		},
+		{
+			name: "a malformed result ID does not settle a sole legacy call",
+			input: strings.Join([]string{
+				`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"read"}]}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":17,"toolName":"read","isError":true}}`,
+			}, "\n"),
+			wantPartial: []string{PartialTime, PartialUsage},
+			assert: func(t *testing.T, tape Tape) {
+				assert.Equal(t, []Event{{Kind: "tool", Tool: "read"}}, tape.Events)
+			},
+		},
+		{
+			name: "legacy fallback does not guess among pending calls",
+			input: strings.Join([]string{
+				`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"read"},{"type":"toolCall","id":"b","name":"bash"}]}}`,
+				`{"type":"message","message":{"role":"toolResult","toolName":"read","isError":true}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"b","toolName":"bash","isError":false}}`,
+			}, "\n"),
+			wantPartial: []string{PartialTime, PartialUsage},
+			assert: func(t *testing.T, tape Tape) {
+				assert.Equal(t, []Event{{Kind: "tool", Tool: "read"}, {Kind: "tool", ID: "b", Tool: "bash", ResultState: ResultOK}}, tape.Events)
+			},
+		},
+		{
+			name: "tool cap disables legacy matching without losing late ID results",
+			input: `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"read"},{"type":"toolCall","id":"keep","name":"bash"}]}}` + "\n" +
+				repeatLines(`{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"x"}]}}`, MaxTapeEvents-2) + "\n" +
+				`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"read"}]}}` + "\n" +
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"keep","toolName":"bash","isError":false}}` + "\n" +
+				`{"type":"message","message":{"role":"toolResult","toolName":"read","isError":true}}`,
+			wantPartial: []string{PartialTime, PartialUsage},
+			assert: func(t *testing.T, tape Tape) {
+				require.Len(t, tape.Events, MaxTapeEvents)
+				assert.True(t, tape.Truncated)
+				assert.Empty(t, tape.Events[0].ResultState)
+				assert.Equal(t, "ok", tape.Events[1].ResultState)
 			},
 		},
 		{
@@ -439,6 +533,20 @@ func TestEventsPi(t *testing.T) {
 	}
 }
 
+func TestCapturedInputDoesNotRetainClippedCommand(t *testing.T) {
+	// Use a rune that straddles the capture boundary.
+	command := "xx" + strings.Repeat("€", 64<<10)
+	var tape Tape
+	b := tapeBuilder{tape: &tape}
+	b.tool("id", "bash", map[string]any{"command": command}, nil, nil)
+	require.Len(t, tape.Events, 1)
+	e := tape.Events[0]
+	assert.True(t, e.InputTruncated)
+	assert.Equal(t, command[:MaxInputBytes-2], e.Input)
+	assert.True(t, utf8.ValidString(e.Input))
+	assert.False(t, unsafe.StringData(command) == unsafe.StringData(e.Input), "clipped input shares the full command's backing allocation")
+}
+
 // TestEventsPiGolden reads a trimmed real pi 0.84.1 session so the verified
 // field names stay in the repo: a renamed key would fail here rather than
 // silently reporting null timestamps and zero tokens.
@@ -475,8 +583,8 @@ func TestEventsPiGolden(t *testing.T) {
 	assert.Equal(t, "read", read.Tool)
 	assert.True(t, read.IsError)
 	assert.Equal(t, "File does not exist.", read.Result)
-	// Summarised through the tool's own name, so a renamed toolName key would
-	// fall to the default branch and write "1 lines" instead.
+	assert.Equal(t, "/repo/kontora.yaml", read.Input)
+	assert.Equal(t, "error", read.ResultState)
 	assert.Equal(t, "Read 1 lines", read.Summary)
 	assert.Equal(t, &Usage{Input: 2, Output: 521, CacheCreate: 3568, CacheRead: 47944}, read.Usage)
 }

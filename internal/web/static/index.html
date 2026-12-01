@@ -2520,58 +2520,7 @@
 
                 <!-- Structured tape -->
                 <template x-if="!activityLoading && activity?.tape">
-                  <div class="flex flex-col gap-px">
-                    <template x-if="!tapeEvents().length && !activity?.live">
-                      <p class="font-mono text-[12px] text-surface-600">This run produced no recorded activity.</p>
-                    </template>
-                    <template x-if="hiddenTapeEventCount() > 0">
-                      <button type="button" @click="loadEarlierTapeEvents()"
-                              class="self-start my-2 font-mono text-[11px] text-tx-3 border border-surface-700 rounded-md px-3 py-1 hover:text-tx hover:border-surface-600 transition-colors"
-                              x-text="'load earlier events (' + hiddenTapeEventCount() + ' hidden)'"></button>
-                    </template>
-                    <template x-for="{ ev, idx } in visibleTapeEvents()" :key="idx">
-                      <div>
-                        <!-- Model banner -->
-                        <template x-if="ev.kind === 'model'">
-                          <div class="flex items-center gap-3 py-2">
-                            <span class="font-mono text-[10.5px] px-2 py-[2px] rounded-full border border-surface-700 text-tx-faint" x-text="ev.model"></span>
-                            <span class="flex-1 h-px bg-surface-700/70"></span>
-                            <span class="font-mono text-[10.5px] text-tx-faint" x-text="eventTime(ev)"></span>
-                          </div>
-                        </template>
-
-                        <!-- Assistant prose -->
-                        <template x-if="ev.kind === 'text'">
-                          <div class="flex gap-3 py-1">
-                            <span x-show="!tapePartial('time')" class="shrink-0 w-[46px] font-mono text-[10.5px] text-tx-faint" x-text="eventTime(ev)"></span>
-                            <div class="flex-1 min-w-0 border-l-2 border-accent/45 pl-3">
-                              <p class="m-0 text-[14.5px] leading-[1.6] text-tx [text-wrap:pretty] whitespace-pre-wrap break-words" x-text="ev.text"></p>
-                            </div>
-                          </div>
-                        </template>
-
-                        <!-- Tool call, collapsed to one row; a failure is promoted -->
-                        <template x-if="ev.kind === 'tool'">
-                          <div class="flex gap-3 py-[2px]">
-                            <span x-show="!tapePartial('time')" class="shrink-0 w-[46px] font-mono text-[10.5px] text-tx-faint pt-1" x-text="eventTime(ev)"></span>
-                            <div class="flex-1 min-w-0 rounded-md transition-colors"
-                                 :class="toolFailed(ev) ? 'border-l-2 border-st-cancel/60 bg-st-cancel/[0.06] rounded-r-md px-3 py-[7px]' : 'px-[9px] py-1 hover:bg-surface-900'">
-                              <button type="button" class="flex items-baseline gap-[9px] w-full min-w-0 text-left" :aria-expanded="toolExpanded(ev, idx)" @click="toggleTool(ev, idx)">
-                                <span class="shrink-0 min-w-[42px] font-mono text-[11.5px] font-bold"
-                                      :class="toolFailed(ev) ? 'text-st-cancel' : 'text-accent-bright'" x-text="ev.tool"></span>
-                                <span class="flex-1 min-w-0 font-mono text-[11.5px] text-tx-3 truncate" x-text="(ev.arg || '').trim()"></span>
-                                <span class="shrink-0 font-mono text-[11px] text-surface-600" x-show="ev.summary" x-text="'⎿ ' + ev.summary"></span>
-                                <span x-show="toolFailed(ev)" class="shrink-0 font-mono text-[11px] text-st-cancel">failed</span>
-                              </button>
-                              <pre x-show="toolExpanded(ev, idx) && ev.result"
-                                   class="mt-2 mb-0 max-h-[320px] overflow-auto font-mono text-[11px] leading-[1.7] text-tx-log whitespace-pre-wrap break-words" x-text="ev.result"></pre>
-                              <p x-show="toolExpanded(ev, idx) && ev.truncated" class="mt-1 mb-0 font-mono text-[10.5px] text-surface-600">result truncated</p>
-                            </div>
-                          </div>
-                        </template>
-                      </div>
-                    </template>
-                  </div>
+                  <div x-html="activityTapeMarkup"></div>
                 </template>
 
                 <!-- Plaintext fallback: no structured record exists for this run -->
@@ -3172,53 +3121,7 @@
                     <p class="font-mono text-[12px] text-surface-600">Waiting for the agent's first step...</p>
                   </template>
                   <template x-if="!activityLoading && activity?.tape">
-                    <div class="flex flex-col gap-px">
-                      <template x-if="!tapeEvents().length && !activity?.live">
-                        <p class="font-mono text-[12px] text-surface-600">This run produced no recorded activity.</p>
-                      </template>
-                      <template x-if="hiddenTapeEventCount() > 0">
-                        <button type="button" @click="loadEarlierTapeEvents()"
-                                class="self-start my-2 font-mono text-[11px] text-tx-3 border border-surface-700 rounded-md px-3 py-1 hover:text-tx hover:border-surface-600 transition-colors"
-                                x-text="'load earlier events (' + hiddenTapeEventCount() + ' hidden)'"></button>
-                      </template>
-                      <template x-for="{ ev, idx } in visibleTapeEvents()" :key="idx">
-                        <div>
-                          <template x-if="ev.kind === 'model'">
-                            <div class="flex items-center gap-3 py-2">
-                              <span class="font-mono text-[10.5px] px-2 py-[2px] rounded-full border border-surface-700 text-tx-faint" x-text="ev.model"></span>
-                              <span class="flex-1 h-px bg-surface-700/70"></span>
-                              <span class="font-mono text-[10.5px] text-tx-faint" x-text="eventTime(ev)"></span>
-                            </div>
-                          </template>
-                          <template x-if="ev.kind === 'text'">
-                            <div class="flex gap-3 py-1">
-                              <span x-show="!tapePartial('time')" class="shrink-0 w-[46px] font-mono text-[10.5px] text-tx-faint" x-text="eventTime(ev)"></span>
-                              <div class="flex-1 min-w-0 border-l-2 border-accent/45 pl-3">
-                                <p class="m-0 text-[14.5px] leading-[1.6] text-tx [text-wrap:pretty] whitespace-pre-wrap break-words" x-text="ev.text"></p>
-                              </div>
-                            </div>
-                          </template>
-                          <template x-if="ev.kind === 'tool'">
-                            <div class="flex gap-3 py-[2px]">
-                              <span x-show="!tapePartial('time')" class="shrink-0 w-[46px] font-mono text-[10.5px] text-tx-faint pt-1" x-text="eventTime(ev)"></span>
-                              <div class="flex-1 min-w-0 rounded-md transition-colors"
-                                   :class="toolFailed(ev) ? 'border-l-2 border-st-cancel/60 bg-st-cancel/[0.06] rounded-r-md px-3 py-[7px]' : 'px-[9px] py-1 hover:bg-surface-900'">
-                                <button type="button" class="flex items-baseline gap-[9px] w-full min-w-0 text-left" :aria-expanded="toolExpanded(ev, idx)" @click="toggleTool(ev, idx)">
-                                  <span class="shrink-0 min-w-[42px] font-mono text-[11.5px] font-bold"
-                                        :class="toolFailed(ev) ? 'text-st-cancel' : 'text-accent-bright'" x-text="ev.tool"></span>
-                                  <span class="flex-1 min-w-0 font-mono text-[11.5px] text-tx-3 truncate" x-text="(ev.arg || '').trim()"></span>
-                                  <span class="shrink-0 font-mono text-[11px] text-surface-600" x-show="ev.summary" x-text="'⎿ ' + ev.summary"></span>
-                                  <span x-show="toolFailed(ev)" class="shrink-0 font-mono text-[11px] text-st-cancel">failed</span>
-                                </button>
-                                <pre x-show="toolExpanded(ev, idx) && ev.result"
-                                     class="mt-2 mb-0 max-h-[320px] overflow-auto font-mono text-[11px] leading-[1.7] text-tx-log whitespace-pre-wrap break-words" x-text="ev.result"></pre>
-                                <p x-show="toolExpanded(ev, idx) && ev.truncated" class="mt-1 mb-0 font-mono text-[10.5px] text-surface-600">result truncated</p>
-                              </div>
-                            </div>
-                          </template>
-                        </div>
-                      </template>
-                    </div>
+                    <div x-html="activityTapeMarkup"></div>
                   </template>
                   <p x-show="activity?.content_truncated" class="text-xs text-tx-faint">Showing the end of the log. Open raw log for the full output.</p>
                   <template x-if="!activityLoading && activity && !activity.tape && activity.content">
@@ -6412,53 +6315,7 @@
                   <p class="font-mono text-xs text-surface-600">Waiting for the agent's first step...</p>
                 </template>
                 <template x-if="!activityLoading && activity?.tape">
-                  <div class="flex flex-col gap-px">
-                    <template x-if="!tapeEvents().length && !activity?.live">
-                      <p class="font-mono text-xs text-surface-600">This run produced no recorded activity.</p>
-                    </template>
-                    <template x-if="hiddenTapeEventCount() > 0">
-                      <button type="button" @click="loadEarlierTapeEvents()"
-                              class="self-start my-2 font-mono text-[11px] text-tx-3 border border-surface-700 rounded-md px-3 py-1 hover:text-tx hover:border-surface-600 transition-colors"
-                              x-text="'load earlier events (' + hiddenTapeEventCount() + ' hidden)'"></button>
-                    </template>
-                    <template x-for="{ ev, idx } in visibleTapeEvents()" :key="idx">
-                      <div>
-                        <template x-if="ev.kind === 'model'">
-                          <div class="flex items-center gap-3 py-2">
-                            <span class="font-mono text-[10.5px] px-2 py-[2px] rounded-full border border-surface-700 text-tx-faint" x-text="ev.model"></span>
-                            <span class="flex-1 h-px bg-surface-700/70"></span>
-                            <span class="font-mono text-[10.5px] text-tx-faint" x-text="eventTime(ev)"></span>
-                          </div>
-                        </template>
-                        <template x-if="ev.kind === 'text'">
-                          <div class="flex gap-3 py-1">
-                            <span x-show="!tapePartial('time')" class="shrink-0 w-[46px] font-mono text-[10.5px] text-tx-faint" x-text="eventTime(ev)"></span>
-                            <div class="flex-1 min-w-0 border-l-2 border-accent/45 pl-3">
-                              <p class="m-0 text-[14.5px] leading-[1.6] text-tx [text-wrap:pretty] whitespace-pre-wrap break-words" x-text="ev.text"></p>
-                            </div>
-                          </div>
-                        </template>
-                        <template x-if="ev.kind === 'tool'">
-                          <div class="flex gap-3 py-[2px]">
-                            <span x-show="!tapePartial('time')" class="shrink-0 w-[46px] font-mono text-[10.5px] text-tx-faint pt-1" x-text="eventTime(ev)"></span>
-                            <div class="flex-1 min-w-0 rounded-md transition-colors"
-                                 :class="toolFailed(ev) ? 'border-l-2 border-st-cancel/60 bg-st-cancel/[0.06] rounded-r-md px-3 py-[7px]' : 'px-[9px] py-1 hover:bg-surface-900'">
-                              <button type="button" class="flex items-baseline gap-[9px] w-full min-w-0 text-left" :aria-expanded="toolExpanded(ev, idx)" @click="toggleTool(ev, idx)">
-                                <span class="shrink-0 min-w-[42px] font-mono text-[11.5px] font-bold"
-                                      :class="toolFailed(ev) ? 'text-st-cancel' : 'text-accent-bright'" x-text="ev.tool"></span>
-                                <span class="flex-1 min-w-0 font-mono text-[11.5px] text-tx-3 truncate" x-text="(ev.arg || '').trim()"></span>
-                                <span class="shrink-0 font-mono text-[11px] text-surface-600" x-show="ev.summary" x-text="'⎿ ' + ev.summary"></span>
-                                <span x-show="toolFailed(ev)" class="shrink-0 font-mono text-[11px] text-st-cancel">failed</span>
-                              </button>
-                              <pre x-show="toolExpanded(ev, idx) && ev.result"
-                                   class="mt-2 mb-0 max-h-[320px] overflow-auto font-mono text-[11px] leading-[1.7] text-tx-log whitespace-pre-wrap break-words" x-text="ev.result"></pre>
-                              <p x-show="toolExpanded(ev, idx) && ev.truncated" class="mt-1 mb-0 font-mono text-[10.5px] text-surface-600">result truncated</p>
-                            </div>
-                          </div>
-                        </template>
-                      </div>
-                    </template>
-                  </div>
+                  <div x-html="activityTapeMarkup"></div>
                 </template>
                 <p x-show="activity?.content_truncated" class="text-xs text-tx-faint">Showing the end of the log. Open raw log for the full output.</p>
                 <template x-if="!activityLoading && activity && !activity.tape && activity.content">
@@ -6640,53 +6497,7 @@
               <p class="font-mono text-xs text-surface-600">Waiting for the agent's first step...</p>
             </template>
             <template x-if="!activityLoading && activity?.tape">
-              <div class="flex flex-col gap-px">
-                <template x-if="!tapeEvents().length && !activity?.live">
-                  <p class="font-mono text-xs text-surface-600">This run produced no recorded activity.</p>
-                </template>
-                <template x-if="hiddenTapeEventCount() > 0">
-                  <button type="button" @click="loadEarlierTapeEvents()"
-                          class="self-start my-2 font-mono text-[11px] text-tx-3 border border-surface-700 rounded-md px-3 py-1 hover:text-tx hover:border-surface-600 transition-colors"
-                          x-text="'load earlier events (' + hiddenTapeEventCount() + ' hidden)'"></button>
-                </template>
-                <template x-for="{ ev, idx } in visibleTapeEvents()" :key="idx">
-                  <div>
-                    <template x-if="ev.kind === 'model'">
-                      <div class="flex items-center gap-3 py-2">
-                        <span class="font-mono text-[10.5px] px-2 py-[2px] rounded-full border border-surface-700 text-tx-faint" x-text="ev.model"></span>
-                        <span class="flex-1 h-px bg-surface-700/70"></span>
-                        <span class="font-mono text-[10.5px] text-tx-faint" x-text="eventTime(ev)"></span>
-                      </div>
-                    </template>
-                    <template x-if="ev.kind === 'text'">
-                      <div class="flex gap-3 py-1">
-                        <span x-show="!tapePartial('time')" class="shrink-0 w-[46px] font-mono text-[10.5px] text-tx-faint" x-text="eventTime(ev)"></span>
-                        <div class="flex-1 min-w-0 border-l-2 border-accent/45 pl-3">
-                          <p class="m-0 text-[14.5px] leading-[1.6] text-tx [text-wrap:pretty] whitespace-pre-wrap break-words" x-text="ev.text"></p>
-                        </div>
-                      </div>
-                    </template>
-                    <template x-if="ev.kind === 'tool'">
-                      <div class="flex gap-3 py-[2px]">
-                        <span x-show="!tapePartial('time')" class="shrink-0 w-[46px] font-mono text-[10.5px] text-tx-faint pt-1" x-text="eventTime(ev)"></span>
-                        <div class="flex-1 min-w-0 rounded-md transition-colors"
-                             :class="toolFailed(ev) ? 'border-l-2 border-st-cancel/60 bg-st-cancel/[0.06] rounded-r-md px-3 py-[7px]' : 'px-[9px] py-1 hover:bg-surface-900'">
-                          <button type="button" class="flex items-baseline gap-[9px] w-full min-w-0 text-left" :aria-expanded="toolExpanded(ev, idx)" @click="toggleTool(ev, idx)">
-                            <span class="shrink-0 min-w-[42px] font-mono text-[11.5px] font-bold"
-                                  :class="toolFailed(ev) ? 'text-st-cancel' : 'text-accent-bright'" x-text="ev.tool"></span>
-                            <span class="flex-1 min-w-0 font-mono text-[11.5px] text-tx-3 truncate" x-text="(ev.arg || '').trim()"></span>
-                            <span class="shrink-0 font-mono text-[11px] text-surface-600" x-show="ev.summary" x-text="'⎿ ' + ev.summary"></span>
-                            <span x-show="toolFailed(ev)" class="shrink-0 font-mono text-[11px] text-st-cancel">failed</span>
-                          </button>
-                          <pre x-show="toolExpanded(ev, idx) && ev.result"
-                               class="mt-2 mb-0 max-h-[320px] overflow-auto font-mono text-[11px] leading-[1.7] text-tx-log whitespace-pre-wrap break-words" x-text="ev.result"></pre>
-                          <p x-show="toolExpanded(ev, idx) && ev.truncated" class="mt-1 mb-0 font-mono text-[10.5px] text-surface-600">result truncated</p>
-                        </div>
-                      </div>
-                    </template>
-                  </div>
-                </template>
-              </div>
+              <div x-html="activityTapeMarkup"></div>
             </template>
             <template x-if="!activityLoading && activity && !activity.tape && activity.content">
               <pre class="m-0 font-mono text-xs leading-[1.85] text-tx-log whitespace-pre-wrap break-words" x-html="renderLogHTML(activity.content)"></pre>

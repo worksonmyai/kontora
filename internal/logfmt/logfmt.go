@@ -314,11 +314,12 @@ type piEntry struct {
 	// own under message.usage.
 	Usage   json.RawMessage `json:"usage,omitempty"`
 	Message struct {
-		Role     string           `json:"role"`
-		ToolName string           `json:"toolName,omitempty"` // toolResult messages
-		IsError  json.RawMessage  `json:"isError,omitempty"`
-		Usage    json.RawMessage  `json:"usage,omitempty"`
-		Content  []piContentBlock `json:"content"`
+		Role       string           `json:"role"`
+		ToolName   string           `json:"toolName,omitempty"`
+		ToolCallID json.RawMessage  `json:"toolCallId,omitempty"`
+		IsError    json.RawMessage  `json:"isError,omitempty"`
+		Usage      json.RawMessage  `json:"usage,omitempty"`
+		Content    []piContentBlock `json:"content"`
 	} `json:"message"`
 }
 
@@ -397,11 +398,20 @@ func (u *piUsage) total() Usage {
 	}
 }
 
+func piToolID(raw json.RawMessage) string {
+	var id string
+	if len(raw) != 0 && json.Unmarshal(raw, &id) == nil {
+		return id
+	}
+	return ""
+}
+
 type piContentBlock struct {
-	Type      string         `json:"type"`
-	Text      string         `json:"text,omitempty"`
-	Name      string         `json:"name,omitempty"`
-	Arguments map[string]any `json:"arguments,omitempty"` // toolCall arguments
+	Type      string          `json:"type"`
+	Text      string          `json:"text,omitempty"`
+	ID        json.RawMessage `json:"id,omitempty"`
+	Name      string          `json:"name,omitempty"`
+	Arguments map[string]any  `json:"arguments,omitempty"`
 }
 
 // piTextBlocks joins the text blocks of a pi message's content. Pi stores

@@ -245,8 +245,9 @@ type AssistantMessageRequest struct {
 	Context  string `json:"context,omitempty"`
 }
 
-// AssistantActivityQuery is one poll of a thread. After is the number of events
-// the caller already holds.
+// AssistantActivityQuery is one poll of a thread, running or idle. After is the
+// stable prefix length of the tape the caller holds. IfNoneMatch is the last
+// validator; a supplied validator from another tape revision resets After.
 type AssistantActivityQuery struct {
 	ID          string
 	After       int
@@ -449,10 +450,10 @@ type LogQuery struct {
 
 const MaxLogTailBytes = 1 << 20
 
-// ActivityQuery addresses one stage run. After is the number of events the
-// caller already holds, and only a live response honours it. IfNoneMatch is the
-// validator the caller last saw. LogTailBytes limits plaintext suffixes;
-// zero returns the full content.
+// ActivityQuery addresses one stage run. After is the stable prefix length of
+// the live session tape the caller holds. IfNoneMatch is the last validator;
+// a supplied validator from another tape revision resets After. LogTailBytes
+// limits plaintext suffixes; zero returns the full content.
 type ActivityQuery struct {
 	LogTailBytes int
 	ID           string

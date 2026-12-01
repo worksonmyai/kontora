@@ -1,11 +1,13 @@
 import { runSeconds } from './format.js';
 import { statsCompact } from './stats.js';
 import { resourceOwner } from './board.js';
+import { stableTapeCount, toolResultRecorded } from './tape.js';
 
-// Tape events the activity transcript renders at once, counted back from the
-// newest. A whole 5000-event tape is 60,000 elements: 660ms to mount and 135ms
-// to tear down, both on the main thread. 200 events cost 27ms and 9ms. The
-// reader starts at the bottom, so the rest of the tape can wait for a click.
+const confirmedRead = event => event?.kind === 'tool' && event.tool?.toLowerCase() === 'read' && event.result_state === 'ok';
+
+// In the ungrouped renderer benchmark, 5,000 events mounted 60,000 elements
+// in 660 ms and tore down in 135 ms on the main thread. A 200-event window
+// took 27 ms to mount and 9 ms to tear down. Readers start at the newest event.
 export const TAPE_WINDOW_SIZE = 200;
 
 // How often the activity tab re-reads a running stage's transcript. Fast enough
@@ -83,9 +85,6 @@ export function kontoraActivity() {
       await this._loadActivity(stage, run, { merge: false });
     },
 
-    // Fetch one activity payload. merge=true is the polling path: only the
-    // payload is replaced, so the expand map, the grown window and the scroll
-    // offset all survive the tick.
     async _loadActivity(stage, run, { merge = false } = {}) {
       if (!this.outputSubject() || this.importedRun(stage, run)) return;
       var id = this.outputSubject().id;
@@ -94,7 +93,7 @@ export function kontoraActivity() {
         + '?stage=' + encodeURIComponent(stage || '') + '&run=' + (run || 0) + '&log_tail_bytes=262144';
       var headers = {};
       if (merge) {
-        url += '&after=' + this.tapeEvents().length;
+        url += '&after=' + stableTapeCount(this.tapeEvents());
         if (this._activityETag) headers['If-None-Match'] = this._activityETag;
       }
       var data = null;
@@ -179,13 +178,14 @@ export function kontoraActivity() {
       var offset = data.offset || 0;
       var events = existing.slice(0, offset).concat((data.tape && data.tape.events) || []);
       var added = events.length - existing.length;
+      const position = this._activityPosition();
       // A new object rather than a field write: the autoscroll effect watches
       // the activity property itself.
       this.activity = Object.assign({}, data, { tape: Object.assign({}, data.tape, { events: events }) });
-      // With follow off the reader is holding a position, so the window grows by
-      // what arrived and no row slides off the top. With follow on the window
-      // stays put and the effect pins the view to the newest event.
+      // With follow off, grow the window so its first event stays the same.
+      // With follow on, keep the window size and pin the view to the newest event.
       if (!this.logFollow && added > 0) this.tapeWindow += added;
+      this._restoreActivityPosition(position, !this.logFollow);
     },
 
     // Re-arm the two-second poll while the run is live and its pane is visible.
@@ -357,54 +357,136 @@ export function kontoraActivity() {
       return (this.activity && this.activity.tape && this.activity.tape.events) || [];
     },
 
-    // The rendered tail of the tape: the newest tapeWindow events, each paired
-    // with its position in the full events array. Row identity (toolKey) and the
-    // x-for key both read that position, so loading earlier events prepends rows
-    // without renaming the ones already on screen.
-    visibleTapeEvents() {
-      var events = this.tapeEvents();
-      var start = Math.max(0, events.length - this.tapeWindow);
-      var out = [];
-      for (var i = start; i < events.length; i++) out.push({ ev: events[i], idx: i });
-      return out;
+    activityRows() {
+      const events = this.tapeEvents();
+      const start = this.hiddenTapeEventCount();
+      const live = !!this.activity?.live;
+      const stable = live ? stableTapeCount(events) : events.length;
+      const rows = [];
+      const addEvent = (idx, groupKey) => rows.push({
+        ev: events[idx], idx, end: idx, key: this.toolKey(events[idx], idx), groupKey,
+      });
+      // Key each group by the streak's first read, even outside the window,
+      // so loading earlier events preserves disclosure state.
+      let i = start;
+      if (confirmedRead(events[i])) {
+        while (i > 0 && confirmedRead(events[i - 1])) i--;
+      }
+      while (i < events.length) {
+        if (!confirmedRead(events[i])) {
+          addEvent(i++);
+          continue;
+        }
+        let end = i + 1;
+        while (end < events.length && confirmedRead(events[end])) end++;
+        const visibleStart = Math.max(i, start);
+        // On a live tape, group only if the event immediately after the streak
+        // is inside the stable prefix.
+        if (end - i >= 3 && (!live || end < stable)) {
+          const key = 'group:' + this.toolKey(events[i], i);
+          let expanded = this.expandedTools[key];
+          if (expanded === undefined) {
+            expanded = false;
+            for (let j = i; j < end && !expanded; j++) expanded = this.toolExpanded(events[j], j);
+          }
+          rows.push({ key, idx: i, end: end - 1, count: end - i, earlier: visibleStart - i, expanded });
+          if (expanded) for (let j = visibleStart; j < end; j++) addEvent(j, key);
+        } else {
+          for (let j = visibleStart; j < end; j++) addEvent(j);
+        }
+        i = end;
+      }
+      return rows;
     },
 
     hiddenTapeEventCount() {
       return Math.max(0, this.tapeEvents().length - this.tapeWindow);
     },
 
-    // Grow the window by one step. The rows appear above the viewport, so the
-    // scroll offset moves down by the height they add; without that the reader
-    // is thrown back to older events.
     loadEarlierTapeEvents() {
-      var el = document.getElementById(this.outputContainerID('activity'));
-      var height = el ? el.scrollHeight : 0;
-      var top = el ? el.scrollTop : 0;
+      const position = this._activityPosition();
       this.tapeWindow = Math.min(this.tapeEvents().length, this.tapeWindow + TAPE_WINDOW_SIZE);
-      this.$nextTick(function () {
-        if (el) el.scrollTop = top + (el.scrollHeight - height);
+      this._restoreActivityPosition(position, true);
+    },
+
+    _activityPosition() {
+      const el = document.getElementById(this.outputContainerID('activity'));
+      if (!el?.querySelectorAll) return null;
+      const rows = el.querySelectorAll('[data-activity-row]');
+      const { top, bottom } = el.getBoundingClientRect();
+      const anchor = Array.from(rows).find(row => {
+        const rect = row.getBoundingClientRect();
+        return rect.bottom > top && rect.top < bottom;
+      });
+      const active = document.activeElement;
+      const focused = el.contains(active) && active.matches('[data-activity-disclosure], [data-activity-earlier]');
+      return { el, anchor, y: anchor?.getBoundingClientRect().top - top, focused,
+        focusRow: focused ? active.closest('[data-activity-row]') : null, seq: this._activityLoadSeq };
+    },
+
+    _restoreActivityPosition(position, scroll) {
+      if (!position || (!scroll && !position.focused)) return;
+      this.$nextTick(() => {
+        const { el, anchor, y, focused, focusRow, seq } = position;
+        if (seq !== this._activityLoadSeq || this.outputTab() !== 'activity' ||
+            el !== document.getElementById(this.outputContainerID('activity'))) return;
+        const rows = Array.from(el.querySelectorAll('[data-activity-row]'));
+        const replacement = row => {
+          if (!row) return null;
+          const index = Number(row.dataset.activityStart);
+          return rows.find(current => current.dataset.activityRow === row.dataset.activityRow) ||
+            rows.find(current => Number(current.dataset.activityStart) <= index && index <= Number(current.dataset.activityEnd));
+        };
+        if (scroll && anchor) {
+          const next = replacement(anchor);
+          if (next) {
+            const offset = next.dataset.activityRow === anchor.dataset.activityRow ? y : Math.max(0, y);
+            el.scrollTop += next.getBoundingClientRect().top - el.getBoundingClientRect().top - offset;
+          }
+        }
+        if (focused && document.activeElement === document.body) {
+          const target = replacement(focusRow) || replacement(anchor);
+          (target?.querySelector('[data-activity-disclosure]') || target)?.focus({ preventScroll: true });
+        }
       });
     },
 
-    // Row identity for the expand map. Pi tool calls carry no id, so the index
-    // stands in.
     toolKey(ev, i) {
-      return ev.id || ('i' + i);
+      return i + ':' + (ev.id || '');
     },
 
-    // A failure is expanded on first render: it is why the reader opened the
-    // tape. Everything else starts collapsed.
     toolExpanded(ev, i) {
       return this.expandedTools[this.toolKey(ev, i)] ?? this.toolFailed(ev);
     },
 
     toolFailed(ev) {
-      return !!ev.is_error && !this.tapePartial('is_error');
+      return ev.result_state === 'error' || (!ev.result_state && !!ev.is_error && !this.tapePartial('is_error'));
     },
 
-    toggleTool(ev, i) {
-      var k = this.toolKey(ev, i);
-      this.expandedTools[k] = !this.toolExpanded(ev, i);
+    toggleTool(ev, i, groupKey) {
+      if (groupKey) this.expandedTools[groupKey] = true;
+      this.expandedTools[this.toolKey(ev, i)] = !this.toolExpanded(ev, i);
+    },
+
+    activityToolTarget(ev) {
+      const input = this.activityToolInput(ev);
+      if (['read', 'write', 'edit'].includes(ev.tool?.toLowerCase())) return input.split(/[/\\]/).pop() || input;
+      return input.trim().split('\n', 1)[0];
+    },
+
+    activityToolInput(ev) {
+      return ev.input || (ev.arg || '').trimStart();
+    },
+
+    activityToolOutcome(ev) {
+      if (this.toolFailed(ev)) return 'Failed';
+      if (ev.result_state === 'ok') return 'Succeeded';
+      return toolResultRecorded(ev) ? 'Outcome unknown' : 'No result recorded';
+    },
+
+    activityToolResult(ev) {
+      if (ev.result || ev.summary) return ev.result || ev.summary;
+      return toolResultRecorded(ev) || this.toolFailed(ev) ? 'No text in the recorded result.' : 'No result recorded.';
     },
 
     eventTime(ev) {

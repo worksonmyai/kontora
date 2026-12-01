@@ -1403,8 +1403,8 @@ func TestPiSessionLogMaterialization(t *testing.T) {
 			jsonl := strings.Join([]string{
 				`{"type":"model_change","modelId":"opus-4"}`,
 				`{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"I will check the tests."}]}}`,
-				`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","arguments":{"command":"go test ./..."}}]}}`,
-				`{"type":"message","message":{"role":"toolResult","toolName":"bash","content":[{"type":"text","text":"PASS\n"}]}}`,
+				`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"cmd","name":"bash","arguments":{"command":"go test ./..."}}]}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"cmd","toolName":"bash","isError":false,"content":[{"type":"text","text":"PASS\n"}]}}`,
 				`{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"finished ` + stage + `."}]}}`,
 			}, "\n")
 			require.NoError(t, os.WriteFile(sessionFile, []byte(jsonl), 0o644))
@@ -1453,6 +1453,14 @@ func TestPiSessionLogMaterialization(t *testing.T) {
 		assert.Contains(t, content, "finished "+stage+".")
 		assert.NotContains(t, content, `"type":"message"`, "log should be formatted, not raw JSONL")
 		assert.NotContains(t, content, "raw PTY output", "JSONL materialization should overwrite pipe-pane output")
+
+		data, err := os.ReadFile(filepath.Join(h.logsDir, "tst-pisl", stage+".0.events.json"))
+		require.NoError(t, err)
+		var tape logfmt.Tape
+		require.NoError(t, json.Unmarshal(data, &tape))
+		require.Len(t, tape.Events, 4)
+		tool := tape.Events[2]
+		assert.Equal(t, []string{"cmd", "go test ./...", "ok", "PASS\n"}, []string{tool.ID, tool.Input, tool.ResultState, tool.Result})
 	}
 
 	cancel()

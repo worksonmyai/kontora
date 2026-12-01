@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/logfmt"
+	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -99,6 +100,11 @@ func TestTranscriptCacheDetachedResponses(t *testing.T) {
 	full, _, err := c.read(path, true)
 	require.NoError(t, err)
 	expected := cloneTape(full, true)
+	assert.Equal(t, "kontora ls", full.Events[1].Input)
+	withoutInput := cloneTape(full, false)
+	withoutInput.Events[1].Input = ""
+	assert.Equal(t, len("kontora ls"), tapeBytes(full)-tapeBytes(withoutInput))
+	full.Events[1].Input = "changed"
 	full.SliceAt(2)
 	full.Events[0].Text = "changed"
 	*full.Events[0].Time = time.Time{}
@@ -204,7 +210,7 @@ func TestTranscriptCacheUnstableSnapshotsAndFailedReads(t *testing.T) {
 }
 
 func TestTranscriptCacheConditionalChange(t *testing.T) {
-	for _, change := range []string{"unchanged", "append", "replace", "truncate", "remove"} {
+	for _, change := range []string{"unchanged", "prior parser revision", "append", "replace", "truncate", "remove"} {
 		t.Run(change, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "s.jsonl")
 			require.NoError(t, os.WriteFile(path, []byte(piSessionJSONL), 0o600))
@@ -215,6 +221,18 @@ func TestTranscriptCacheConditionalChange(t *testing.T) {
 			}}
 			first, version, err := c.read(path, true)
 			require.NoError(t, err)
+			if change == "prior parser revision" {
+				st, err := os.Stat(path)
+				require.NoError(t, err)
+				oldKey := session.FileVersion(path, st) + "|pi=true|schema=1"
+				oldValidator := web.ContentETag([]byte(oldKey), "")
+				got, accepted, err := c.readConditional(path, true, func(candidate string) bool { return candidate == oldValidator })
+				require.NoError(t, err)
+				assert.NotEqual(t, oldValidator, accepted)
+				assert.Equal(t, version, accepted)
+				assert.Equal(t, first, got)
+				return
+			}
 			got, accepted, err := c.readConditional(path, true, func(candidate string) bool {
 				require.Equal(t, version, candidate)
 				switch change {

@@ -7,6 +7,7 @@
 // sharing state with the ticket detail view.
 
 import { resourceOwner } from './board.js';
+import { stableTapeCount, toolResultRecorded } from './tape.js';
 
 const ASSISTANT_POLL_MS = 1500;
 const ASSISTANT_WINDOW = 200;
@@ -1141,7 +1142,7 @@ export function kontoraAssistant() {
       const unchanged = offset + events.length === this.assistantEvents.length &&
         events.every((event, i) => assistantEqual(event, this.assistantEvents[offset + i]));
       if (!unchanged) this.assistantEvents = this.assistantEvents.slice(0, offset).concat(events);
-      this._assistantCursor = offset + events.length;
+      this._assistantCursor = stableTapeCount(this.assistantEvents);
       // After the splice, so the swap is one paint. Before the setter, which
       // stops the caret once the turn is over.
       this._assistantAdoptPartial(data);
@@ -1473,10 +1474,9 @@ export function kontoraAssistant() {
 
     // --- tool rows -------------------------------------------------------
 
-    // A tool row is keyed by the agent's own call id so it stays open as the
-    // tape grows. The index is the fallback for a tape that carries none.
+    // Pi can reuse call IDs, so include the tape index in the disclosure key.
     assistantToolKey(event, index) {
-      return event && event.id ? event.id : 'i' + index;
+      return index + ':' + (event?.id || '');
     },
 
     assistantToolExpanded(event, index) {
@@ -1489,8 +1489,10 @@ export function kontoraAssistant() {
       else this.assistantExpanded[key] = true;
     },
 
-    assistantToolFailed(event) {
-      return !!(event && event.is_error);
+    assistantToolOutcome(event) {
+      if (event.result_state === 'error' || event.is_error) return 'Failed';
+      if (event.result_state === 'ok') return 'Succeeded';
+      return toolResultRecorded(event) ? 'Outcome unknown' : 'No result recorded';
     },
 
     assistantEventTime(event) {

@@ -27,9 +27,15 @@ import (
 // piSessionJSONL is one canned pi session file: a model banner, a tool call
 // with its result, and a closing line of prose.
 const piSessionJSONL = `{"type":"model_change","modelId":"sonnet","timestamp":"2026-08-22T10:00:00.000Z"}
-{"type":"message","timestamp":"2026-08-22T10:00:01.000Z","message":{"role":"assistant","usage":{"input":1,"output":2,"cacheWrite":0,"cacheRead":0},"content":[{"type":"toolCall","toolCallId":"c1","name":"bash","arguments":{"command":"kontora ls"}}]}}
-{"type":"message","timestamp":"2026-08-22T10:00:02.000Z","message":{"role":"toolResult","toolName":"bash","isError":false,"content":[{"type":"text","text":"kon-7d21 running\nkon-9a02 todo\n"}]}}
+{"type":"message","timestamp":"2026-08-22T10:00:01.000Z","message":{"role":"assistant","usage":{"input":1,"output":2,"cacheWrite":0,"cacheRead":0},"content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"kontora ls"}}]}}
+{"type":"message","timestamp":"2026-08-22T10:00:02.000Z","message":{"role":"toolResult","toolCallId":"c1","toolName":"bash","isError":false,"content":[{"type":"text","text":"kon-7d21 running\nkon-9a02 todo\n"}]}}
 {"type":"message","timestamp":"2026-08-22T10:00:03.000Z","message":{"role":"assistant","usage":{"input":1,"output":2,"cacheWrite":0,"cacheRead":0},"content":[{"type":"text","text":"Two tickets are running."}]}}
+`
+
+const piPendingTool = `{"type":"model_change","modelId":"sonnet"}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"r1","name":"read","arguments":{"path":"src/main.go"}}]}}
+`
+const piTextlessResult = `{"type":"message","message":{"role":"toolResult","toolCallId":"r1","toolName":"read","isError":false,"content":[{"type":"image"}]}}
 `
 
 // spawnedTurn is one call the stub spawner saw.

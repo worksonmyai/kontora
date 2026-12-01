@@ -116,7 +116,7 @@ func (d *Daemon) completeAutomationRun(ctx context.Context, run automation.Run, 
 	}
 	materialized := params
 	materialized.LogFile = launch.Paths.Agent
-	d.materializeAgentLogs(d.log, materialized, launch.Paths.Events, runScope{startedAt: run.StartedAt})
+	d.materializeAutomationAgentLogs(materialized, launch.Paths.Events, run.StartedAt)
 	outcome, summary := automationResult(ctx, run, result, runnerErr)
 	reason, _, detected := d.detectAgentError(launch.Agent.config(), materialized, 0, run.StartedAt, result)
 	if !detected {

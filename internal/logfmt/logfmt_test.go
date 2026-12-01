@@ -47,6 +47,11 @@ func TestFmt(t *testing.T) {
 			want: "> Bash echo hello\n  ⎿  hello\n",
 		},
 		{
+			name:  "Stage log still omits Read's path argument and clips Bash commands",
+			input: `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"r","name":"Read","input":{"path":"a.go"}},{"type":"tool_use","id":"b","name":"Bash","input":{"command":"ls\n` + strings.Repeat("x", 100) + `"}}]}}`,
+			want:  "> Read\n> Bash ls\n" + strings.Repeat("x", 77) + "...\n",
+		},
+		{
 			name:  "session JSONL unknown tool_use_id falls back to default summary",
 			input: `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_unknown","content":"some result"}]}}`,
 			want:  "  ⎿  some result\n",
@@ -95,6 +100,15 @@ func TestFmtPi(t *testing.T) {
 				`{"type":"message","message":{"role":"toolResult","toolName":"read","content":[{"type":"text","text":"line1\nline2\nline3\n"}]}}`,
 			}, "\n"),
 			want: "> read /foo/bar.go\n  ⎿  Read 3 lines\n",
+		},
+		{
+			name: "Pi plaintext keeps result order, ignores IDs, and omits the path argument",
+			input: strings.Join([]string{
+				`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":17,"name":"read","arguments":{"path":"a.go"}},{"type":"toolCall","id":"b","name":"bash","arguments":{"command":"ls"}}]}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"b","toolName":"bash","isError":true,"content":[{"type":"text","text":"failed"}]}}`,
+				`{"type":"message","message":{"role":"toolResult","toolCallId":{"unexpected":true},"toolName":"read","content":[{"type":"text","text":"one\ntwo\n"}]}}`,
+			}, "\n"),
+			want: "> read\n> bash ls\n  ⎿  failed\n  ⎿  Read 2 lines\n",
 		},
 		{
 			name:  "user message is skipped",

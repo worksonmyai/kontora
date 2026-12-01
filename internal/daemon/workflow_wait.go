@@ -323,13 +323,23 @@ func (d *Daemon) workflowProbeQueuedLocked(id string) bool {
 	}
 	return false
 }
+
+// A live probe still needs the deadline timer so it can be cancelled. A
+// recovered probe cannot be cancelled; wait for its recovery handoff instead.
+func (d *Daemon) workflowWaitRecoveryPendingLocked(id string) bool {
+	if p := d.workflowProbes[id]; p != nil {
+		return p.retained
+	}
+	return d.workflowProbeRecoveryPendingLocked(id)
+}
+
 func (d *Daemon) nextWorkflowWait(now time.Time) time.Duration {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delay := time.Minute
 	for id, ts := range d.tickets {
 		w := workflowWait(ts.ticket)
-		if w == nil || w.Disarmed || ts.ticket.IsRunning() || w.Phase == "ready" || w.Phase == "recovery_required" {
+		if w == nil || w.Disarmed || ts.ticket.IsRunning() || w.Phase == "ready" || w.Phase == "recovery_required" || d.workflowWaitRecoveryPendingLocked(id) {
 			continue
 		}
 		times := []time.Time{w.Deadline, w.Until}
@@ -347,22 +357,7 @@ func (d *Daemon) nextWorkflowWait(now time.Time) time.Duration {
 func (d *Daemon) reconcileWorkflowWaits(ctx context.Context) {
 	workflowEventsMu.Lock()
 	defer workflowEventsMu.Unlock()
-	d.mu.Lock()
-	for id, p := range d.workflowProbes {
-		ts := d.tickets[id]
-		if ts == nil || workflowWait(ts.ticket) == nil || workflowWait(ts.ticket).Disarmed {
-			if p.cancel != nil {
-				p.cancel()
-			}
-		}
-	}
-	var snapshots []*ticketState
-	for _, ts := range d.tickets {
-		if w := workflowReservation(ts.ticket); w != nil && !ts.ticket.IsRunning() && ts.ticket.InvocationID == "" {
-			snapshots = append(snapshots, &ticketState{ticket: ts.ticket.Clone(), filePath: ts.filePath})
-		}
-	}
-	d.mu.Unlock()
+	snapshots := d.snapshotWorkflowWaits()
 	slices.SortFunc(snapshots, func(a, b *ticketState) int {
 		if a.ticket.ID < b.ticket.ID {
 			return -1
@@ -405,7 +400,14 @@ func (d *Daemon) reconcileWorkflowWaits(ctx context.Context) {
 			continue
 		}
 		if reason != "" && d.canExpireWorkflowWait(t) {
-			saved, err := d.patchWorkflowWait(t, ts.filePath, func(current *ticket.Ticket) error { return d.applyWaitReason(current, reason) })
+			saved, err := d.patchWorkflowWait(t, ts.filePath, func(current *ticket.Ticket) error {
+				// Recheck under the mutation lock: the wait scan may have
+				// taken its snapshot before a probe reserved the ticket.
+				if d.workflowProbeActiveLocked(current.ID) || d.workflowProbeRecoveryPendingLocked(current.ID) {
+					return errExecutionChanged
+				}
+				return d.applyWaitReason(current, reason)
+			})
 			if err == nil {
 				d.enqueueWorkflowContinuation(saved)
 			}
@@ -415,6 +417,28 @@ func (d *Daemon) reconcileWorkflowWaits(ctx context.Context) {
 			d.queueWorkflowProbe(t, ts.filePath)
 		}
 	}
+}
+
+// snapshotWorkflowWaits cancels probes whose waits are gone or disarmed before
+// collecting the waits eligible for reconciliation.
+func (d *Daemon) snapshotWorkflowWaits() []*ticketState {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for id, p := range d.workflowProbes {
+		ts := d.tickets[id]
+		if ts == nil || workflowWait(ts.ticket) == nil || workflowWait(ts.ticket).Disarmed {
+			if p.cancel != nil {
+				p.cancel()
+			}
+		}
+	}
+	var snapshots []*ticketState
+	for id, ts := range d.tickets {
+		if w := workflowReservation(ts.ticket); w != nil && !ts.ticket.IsRunning() && ts.ticket.InvocationID == "" && !d.workflowWaitRecoveryPendingLocked(id) {
+			snapshots = append(snapshots, &ticketState{ticket: ts.ticket.Clone(), filePath: ts.filePath})
+		}
+	}
+	return snapshots
 }
 
 // Accepted releases retain authority past the deadline while event recovery

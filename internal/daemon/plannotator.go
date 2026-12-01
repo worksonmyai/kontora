@@ -19,7 +19,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
-	"github.com/worksonmyai/kontora/internal/tmux"
 	"github.com/worksonmyai/kontora/internal/web"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
@@ -350,6 +349,10 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 	}
 
 	branch := ticketBranch(cfg, t)
+	if err := d.GuardTicketLaunch(ticketID, "", "", launchWorktreePath(d.worktrees.Path(repoName, ticketID))); err != nil {
+		d.pauseExecution(taskCtx, t, filePath, "rework cannot prepare worktree: "+err.Error())
+		return
+	}
 	wtPath, created, err := d.worktrees.Create(worktree.CreateOpts{
 		RepoPath: repoPath, RepoName: repoName, TaskID: ticketID,
 		Branch: branch, Base: ticketBase(t),
@@ -406,7 +409,8 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 	model := stageCfg.Model.For(agentName, agentCfg)
 	effort := stageCfg.Effort.For(agentName, agentCfg)
 	effModel, effEffort := agentCfg.Effective(model, effort)
-	args, settingsFile, sessionID, err := buildAgentArgs(agentCfg, rendered, stageBrief(cfg.SystemPrompt, ticketID, config.ReworkStageName), tmux.ChannelName(d.tmuxSession, ticketID), "", model, effort, "", nil, false)
+	channels := newClaudeHookChannels(agentCfg, false)
+	args, settingsFile, sessionID, err := buildAgentArgs(agentCfg, rendered, stageBrief(cfg.SystemPrompt, ticketID, config.ReworkStageName), channels.idle, channels.compact, model, effort, "", nil, false)
 	if err != nil {
 		log.Error("rework: build agent args failed", "err", err)
 		d.pauseExecution(taskCtx, t, filePath, "rework: build agent args failed: "+err.Error())
@@ -428,7 +432,7 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 	}
 
 	params := d.buildRunnerParams(cfg, agentCfg, stageCfg, binaryPath, args, wtPath, ticketID,
-		agentName, config.ReworkStageName, config.ReworkStageName, sessionID, checkpointSetup{})
+		agentName, config.ReworkStageName, config.ReworkStageName, sessionID, channels, checkpointSetup{})
 	execution, bindErr := d.bindExecution(t, p, &params, epicID)
 	if bindErr != nil {
 		d.pauseExecution(taskCtx, t, filePath, "persist rework invocation: "+bindErr.Error())
@@ -446,9 +450,9 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 	// built-in rework run would be invisible.
 	started := time.Now()
 	logStart := fileSize(capture.LogFile)
-	result, runnerErr := d.runner(taskCtx, capture)
+	result, runnerErr := d.runTicketLaunch(taskCtx, t, filePath, capture, ticketLaunchBinding{})
 	if errors.Is(runnerErr, process.ErrTerminationUncertain) {
-		retainOrdinaryReservation(taskCtx)
+		d.retainUncertainExecution(taskCtx, t, execution)
 		log.Error("rework termination unconfirmed; execution state retained", "err", runnerErr)
 		return
 	}
@@ -480,7 +484,6 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 
 	if execution == nil && runnerErr != nil && taskCtx.Err() == nil {
 		log.Error("rework: runner failed", "err", runnerErr)
-		d.killTaskWindow(ticketID)
 		// The stage_start hooks have run, so their counterpart runs on this path
 		// too. The pause belongs to the runner: a hook failure here only reaches
 		// the log.

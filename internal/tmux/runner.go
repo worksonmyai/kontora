@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -28,8 +30,8 @@ type RunParams struct {
 	Dir      string
 	Timeout  time.Duration
 	TicketID string
-	// AttemptID scopes the window and default hook channels to one execution.
-	// Empty preserves the ticket's existing window and channel names.
+	// AttemptID scopes the window name to one execution.
+	// Empty preserves the ticket's existing window name.
 	AttemptID       string
 	SessionName     string // tmux session name; defaults to DefaultSessionName if empty
 	LogFile         string
@@ -40,14 +42,18 @@ type RunParams struct {
 	// gone. It also disables the noninteractive failure debug shell. Window
 	// absence does not prove that detached descendants stopped.
 	RequireTermination bool
-	// StableWindowIdentity gates launch until identity has been captured. Either
-	// callback/expectation also enables it. Ordinary tickets keep name targets.
+	// StableWindowIdentity gates launch until identity has been captured.
+	// Interactive runs, pane logging or scanning, either launch callback,
+	// and an expected identity always enable it.
 	StableWindowIdentity bool
 	OnWindowCreated      func(WindowIdentity) error
 	ExpectedIdentity     *WindowIdentity
-	Interactive          bool              // when true, use tmux wait-for + /exit flow for hook-based completion
-	SessionID            string            // Claude session ID; daemon uses this for session JSONL materialization
-	Env                  map[string]string // environment variables to export in the wrapper script
+	// BeforeRelease runs after log setup, while the wrapper still waits. An
+	// error aborts launch and the runner attempts to stop the exact window.
+	BeforeRelease func() error
+	Interactive   bool              // when true, use tmux wait-for + /exit flow for hook-based completion
+	SessionID     string            // Claude session ID; daemon uses this for session JSONL materialization
+	Env           map[string]string // environment variables to export in the wrapper script
 	// PathDirs are appended to $PATH in the wrapper script. tmux starts the
 	// wrapper through default-shell, so the script runs after that shell built
 	// its own PATH: these are added to it, never substituted for it.
@@ -66,15 +72,15 @@ type RunParams struct {
 	// CompactTimeout bounds the wait for a compaction OnIdle asked for.
 	// 0 = DefaultCompactTimeout.
 	CompactTimeout time.Duration
-	// CompactChannel is the tmux wait-for channel the agent's PostCompact hook
-	// signals. The caller sets the same name it wrote into the hook, and scopes
-	// it to this run so a signal latched by an earlier one is not read as this
-	// compaction landing. Empty = the ticket's default channel.
+	// IdleChannel and CompactChannel are the per-launch tmux wait-for channels
+	// supplied to the agent hooks. Interactive runs require IdleChannel; an
+	// empty CompactChannel means there is no PostCompact hook.
+	IdleChannel    string
 	CompactChannel string
 }
 
-// WindowName returns the execution's window name. Callers must use the same
-// name in hook channels and when attaching to or inspecting an attempt.
+// WindowName returns the name used at creation. Hook channels are
+// independent of this name.
 func (p RunParams) WindowName() string {
 	if p.AttemptID == "" {
 		return p.TicketID
@@ -93,7 +99,8 @@ func (p RunParams) WindowName() string {
 }
 
 func (p RunParams) stableIdentity() bool {
-	return p.StableWindowIdentity || p.OnWindowCreated != nil || p.ExpectedIdentity != nil || p.logScan != nil
+	return p.Interactive || p.StableWindowIdentity || p.OnWindowCreated != nil || p.ExpectedIdentity != nil ||
+		p.BeforeRelease != nil || p.LogFile != "" || p.logScan != nil
 }
 
 func createRunWindow(p RunParams, script string) (idleTmux, error) {
@@ -128,6 +135,65 @@ func pipeRunPane(tm idleTmux, p RunParams) error {
 	return PipePaneTo(p.session(), p.WindowName(), p.LogFile)
 }
 
+func launchRunWindow(ctx context.Context, p RunParams, script, gate string) (idleTmux, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	tm, err := createRunWindow(p, script)
+	if err != nil || gate == "" {
+		return tm, err
+	}
+	if err := ctx.Err(); err != nil {
+		return tm, err
+	}
+	if p.LogFile != "" || p.logScan != nil {
+		if err := pipeRunPane(tm, p); err != nil {
+			return tm, fmt.Errorf("setting up pane logging: %w", err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return tm, err
+	}
+	if p.BeforeRelease != nil {
+		if err := p.BeforeRelease(); err != nil {
+			return tm, fmt.Errorf("authorizing tmux launch: %w", err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return tm, err
+	}
+	// Creating the empty file is the release. Do not write to it afterwards:
+	// a write error would be too late to report that the launch was gated.
+	f, err := os.OpenFile(gate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return tm, fmt.Errorf("creating gate signal: %w", err)
+	}
+	_ = f.Close()
+	return tm, nil
+}
+
+func failedRunLaunch(tm idleTmux, startedAt time.Time, err error) (process.Result, error) {
+	if tm == nil && !errors.Is(err, process.ErrTerminationUncertain) {
+		return notStartedResult(), err
+	}
+	if _, exact := tm.(identityTmux); !exact {
+		// A create with no captured identity cannot safely be cleaned up.
+		return process.Result{ExitCode: -1}, err
+	}
+	result := process.Result{ExitCode: -1, StartedAt: startedAt}
+	stopErr := stopWindow(tm)
+	result.ExitedAt = time.Now()
+	if !errors.Is(stopErr, process.ErrTerminationUncertain) {
+		result.Termination = process.TerminationWindowGone
+		if errors.Is(err, process.ErrTerminationUncertain) {
+			// Setup may have lost a command reply, but the payload was still
+			// gated and the exact window is now verified gone.
+			err = errors.New(err.Error())
+		}
+	}
+	return result, errors.Join(err, stopErr)
+}
+
 func (p RunParams) terminalReported() bool {
 	return p.TerminalReported != nil && p.TerminalReported()
 }
@@ -137,13 +203,6 @@ func (p RunParams) compactTimeout() time.Duration {
 		return p.CompactTimeout
 	}
 	return DefaultCompactTimeout
-}
-
-func (p RunParams) compactChannel() string {
-	if p.CompactChannel != "" {
-		return p.CompactChannel
-	}
-	return CompactChannelName(p.session(), p.WindowName(), "")
 }
 
 func notStartedResult() process.Result {
@@ -158,12 +217,25 @@ func (p RunParams) session() string {
 }
 
 // Run executes a command inside a tmux window and waits for it to complete.
-// Interactive mode blocks on tmux wait-for (signaled by a Notification hook)
-// then sends /exit. Standard mode polls an exit file. On timeout or context
-// cancellation the window is killed.
+// Standard mode polls an exit file. Interactive mode waits for a hook signal.
+// On the finish decision, the runner requests /exit and requires verified
+// window closure. Timeout or cancellation attempts a verified stop. A forced
+// stop after /exit is a runner failure even if the window closes.
 func Run(ctx context.Context, p RunParams) (process.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return notStartedResult(), err
+	}
+	if p.Interactive {
+		if p.IdleChannel == "" {
+			return notStartedResult(), errors.New("interactive run requires a launch idle channel")
+		}
+		p.RequireTermination = true
+		// The hook must inherit TMUX from its own pane, not a configured
+		// override that could route its signal to a different server.
+		if _, overridden := p.Env["TMUX"]; overridden {
+			p.Env = maps.Clone(p.Env)
+			delete(p.Env, "TMUX")
+		}
 	}
 	if p.WaitForLog || len(p.FailurePatterns) > 0 {
 		scan, err := newPaneLogScan(p.FailurePatterns)
@@ -173,12 +245,22 @@ func Run(ctx context.Context, p RunParams) (process.Result, error) {
 		p.logScan = scan
 		defer scan.close()
 	}
+	var gate string
+	if p.stableIdentity() {
+		gateDir, err := os.MkdirTemp("", "kontora-gate-*")
+		if err != nil {
+			return notStartedResult(), fmt.Errorf("preparing launch gate: %w", err)
+		}
+		defer os.RemoveAll(gateDir)
+		// Start with an absent signal, without relying on an initial unlink.
+		gate = filepath.Join(gateDir, "release")
+	}
 	var result process.Result
 	var err error
 	if p.Interactive {
-		result, err = runInteractive(ctx, p)
+		result, err = runInteractive(ctx, p, gate)
 	} else {
-		result, err = runStandard(ctx, p)
+		result, err = runStandard(ctx, p, gate)
 	}
 	if p.WaitForLog && err == nil {
 		// The pane can disappear before its separate sink finishes writing the capture.
@@ -199,61 +281,23 @@ func Run(ctx context.Context, p RunParams) (process.Result, error) {
 // idle over a tmux wait-for channel. Once the window is up, idleLoop decides
 // what each signal means: without an OnIdle callback the first one ends the run
 // with /exit.
-func runInteractive(ctx context.Context, p RunParams) (process.Result, error) {
+func runInteractive(ctx context.Context, p RunParams, gate string) (process.Result, error) {
 	cmd := append([]string{p.Binary}, p.Args...)
-	usePipePaneLogging := p.LogFile != "" || p.logScan != nil
-
-	var gateFile string
-	if usePipePaneLogging || p.stableIdentity() {
-		g, err := os.CreateTemp("", "kontora-gate-*")
-		if err != nil {
-			return process.Result{}, fmt.Errorf("creating gate file: %w", err)
-		}
-		gateFile = g.Name()
-		g.Close()
-		os.Remove(gateFile) // Script waits for this file to appear.
-	}
-
-	scriptPath, err := writeInteractiveWrapper(cmd, gateFile, p.Env, p.PathDirs)
+	scriptPath, err := writeInteractiveWrapper(cmd, gate, p.Env, p.PathDirs)
 	if err != nil {
-		return process.Result{}, fmt.Errorf("writing wrapper: %w", err)
+		return notStartedResult(), fmt.Errorf("writing wrapper: %w", err)
 	}
+	defer os.Remove(scriptPath)
 
 	startedAt := time.Now()
-
-	tm, err := createRunWindow(p, scriptPath)
+	tm, err := launchRunWindow(ctx, p, scriptPath, gate)
 	if err != nil {
-		os.Remove(scriptPath)
-		if tm != nil && p.stableIdentity() {
-			return windowResult(tm, -1, startedAt, errors.Join(err, stopWindow(tm)), p.RequireTermination)
-		}
-		return process.Result{ExitCode: -1}, err
+		return failedRunLaunch(tm, startedAt, err)
 	}
+
 	if p.OnReady != nil {
 		p.OnReady()
 	}
-
-	defer func() {
-		os.Remove(scriptPath)
-		if gateFile != "" {
-			os.Remove(gateFile)
-		}
-	}()
-
-	if p.stableIdentity() && ctx.Err() != nil {
-		return windowResult(tm, -1, startedAt, errors.Join(ctx.Err(), stopWindow(tm)), p.RequireTermination)
-	}
-	if usePipePaneLogging {
-		if err := pipeRunPane(tm, p); err != nil {
-			return windowResult(tm, -1, startedAt, errors.Join(err, stopWindow(tm)), p.RequireTermination)
-		}
-	}
-	if gateFile != "" {
-		if err := os.WriteFile(gateFile, []byte("go"), 0o644); err != nil {
-			return windowResult(tm, -1, startedAt, errors.Join(fmt.Errorf("writing gate file: %w", err), stopWindow(tm)), p.RequireTermination)
-		}
-	}
-
 	if p.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, p.Timeout)
@@ -261,12 +305,21 @@ func runInteractive(ctx context.Context, p RunParams) (process.Result, error) {
 	}
 
 	code, err := idleLoop(ctx, tm, p, startedAt)
-	return windowResult(tm, code, startedAt, err, p.RequireTermination)
+	result, err := windowResult(tm, code, startedAt, err, p.RequireTermination)
+	if errors.Is(err, context.DeadlineExceeded) {
+		result.Interruption = context.DeadlineExceeded
+	} else if errors.Is(err, context.Canceled) {
+		result.Interruption = context.Canceled
+	}
+	if err != nil && result.ExitCode == 0 {
+		result.ExitCode = -1
+	}
+	return result, err
 }
 
 // runStandard executes a non-interactive command in tmux, polling an exit
 // file for the process exit code.
-func runStandard(ctx context.Context, p RunParams) (process.Result, error) {
+func runStandard(ctx context.Context, p RunParams, gate string) (process.Result, error) {
 	exitFile, err := os.CreateTemp("", "kontora-exit-*")
 	if err != nil {
 		return notStartedResult(), fmt.Errorf("creating exit file: %w", err)
@@ -274,60 +327,24 @@ func runStandard(ctx context.Context, p RunParams) (process.Result, error) {
 	exitPath := exitFile.Name()
 	exitFile.Close()
 	os.Remove(exitPath) // Remove so we can detect when the script writes it.
+	defer os.Remove(exitPath)
 
 	cmd := append([]string{p.Binary}, p.Args...)
-	var gateFile string
-	if p.LogFile != "" || p.stableIdentity() {
-		g, err := os.CreateTemp("", "kontora-gate-*")
-		if err != nil {
-			return notStartedResult(), fmt.Errorf("creating gate file: %w", err)
-		}
-		gateFile = g.Name()
-		g.Close()
-		os.Remove(gateFile) // Script waits for this file to appear.
-	}
-
-	scriptPath, err := writeStandardWrapper(cmd, exitPath, gateFile, p.Env, p.PathDirs, p.RequireTermination)
+	scriptPath, err := writeStandardWrapper(cmd, exitPath, gate, p.Env, p.PathDirs, p.RequireTermination)
 	if err != nil {
 		return notStartedResult(), fmt.Errorf("writing wrapper: %w", err)
 	}
+	defer os.Remove(scriptPath)
 
 	startedAt := time.Now()
-
-	tm, err := createRunWindow(p, scriptPath)
+	tm, err := launchRunWindow(ctx, p, scriptPath, gate)
 	if err != nil {
-		os.Remove(scriptPath)
-		if tm != nil && p.stableIdentity() {
-			return windowResult(tm, -1, startedAt, errors.Join(err, stopWindow(tm)), p.RequireTermination)
-		}
-		return process.Result{ExitCode: -1}, err
+		return failedRunLaunch(tm, startedAt, err)
 	}
+
 	if p.OnReady != nil {
 		p.OnReady()
 	}
-
-	defer func() {
-		os.Remove(exitPath)
-		os.Remove(scriptPath)
-		if gateFile != "" {
-			os.Remove(gateFile)
-		}
-	}()
-
-	if p.stableIdentity() && ctx.Err() != nil {
-		return windowResult(tm, -1, startedAt, errors.Join(ctx.Err(), stopWindow(tm)), p.RequireTermination)
-	}
-	if p.LogFile != "" || p.logScan != nil {
-		if err := pipeRunPane(tm, p); err != nil {
-			return windowResult(tm, -1, startedAt, errors.Join(err, stopWindow(tm)), p.RequireTermination)
-		}
-	}
-	if gateFile != "" {
-		if err := os.WriteFile(gateFile, []byte("go"), 0o644); err != nil {
-			return windowResult(tm, -1, startedAt, errors.Join(fmt.Errorf("writing gate file: %w", err), stopWindow(tm)), p.RequireTermination)
-		}
-	}
-
 	if p.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, p.Timeout)
@@ -339,7 +356,7 @@ func runStandard(ctx context.Context, p RunParams) (process.Result, error) {
 		if p.RequireTermination {
 			// The wrapper writes its exit file before it exits. Seeing that file
 			// alone is not termination evidence, even for a successful command.
-			if waitErr := tm.WaitWindowExit(5 * time.Second); waitErr != nil {
+			if waitErr := tm.WaitWindowExit(context.Background(), 5*time.Second); waitErr != nil {
 				err = errors.Join(process.ErrTerminationUncertain, waitErr)
 			}
 			if ctx.Err() != nil {
@@ -381,30 +398,41 @@ func runStandard(ctx context.Context, p RunParams) (process.Result, error) {
 var errWindowExitTimeout = errors.New("tmux window exit wait timed out")
 
 // waitForWindowExit only succeeds after an exact query confirms absence.
-func waitForWindowExit(sessionName, windowName string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
+func waitForWindowExit(ctx context.Context, inspect func() (bool, error), timeout time.Duration) error {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
 	for {
-		present, err := InspectWindow(sessionName, windowName)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !present {
-			return nil
+		present, err := inspect()
+		if err != nil || !present {
+			return err
 		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: window %q still exists after %s", errWindowExitTimeout, windowName, timeout)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("%w: window still exists after %s", errWindowExitTimeout, timeout)
+		case <-ticker.C:
 		}
-		time.Sleep(pollInterval)
 	}
 }
 
 func stopWindow(tm idleTmux) error {
 	killErr := tm.KillWindow()
-	waitErr := tm.WaitWindowExit(5 * time.Second)
+	waitErr := tm.WaitWindowExit(context.Background(), 5*time.Second)
 	if waitErr != nil {
-		waitErr = errors.Join(process.ErrTerminationUncertain, waitErr)
+		return errors.Join(killErr, process.ErrTerminationUncertain, waitErr)
 	}
-	return errors.Join(killErr, waitErr)
+	if errors.Is(killErr, process.ErrTerminationUncertain) {
+		// The kill command could not determine its effect, but the subsequent
+		// inspection confirmed that the window is gone.
+		return errors.New(killErr.Error())
+	}
+	return killErr
 }
 
 func windowResult(tm idleTmux, code int, startedAt time.Time, err error, requireTermination bool) (process.Result, error) {

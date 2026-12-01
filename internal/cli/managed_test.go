@@ -88,7 +88,7 @@ func TestManagedOfflineWritersRefusePersistedReservation(t *testing.T) {
 		"init":    func() error { return Enable(cfg, "tst-001", EnableOpts{}, io.Discard) },
 		"note":    func() error { return Note(dir, "tst-001", "note", NoteOptions{}) },
 		"summary": func() error { return Summary(dir, "tst-001", "summary") },
-		"delete":  func() error { return Delete(dir, "tst-001") },
+		"delete":  func() error { return Delete(cfg, "tst-001") },
 		"editor":  func() error { return Edit(dir, "false", "tst-001") },
 		"update":  func() error { return Update(cfg, "tst-001", web.UpdateTicketRequest{Body: &body}) },
 		"status":  func() error { return SetStatus(cfg, "tst-001", "done") },

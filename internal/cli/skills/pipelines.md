@@ -224,7 +224,8 @@ Timeout, interruption, provider or infrastructure errors, and uncertain terminat
 pause rather than taking ordinary failure edges.
 
 Graph controls are listed below. Restart and recovery require a daemon.
-For an executable visit, local CLI retry only updates the ticket file.
+For an executable visit, local CLI retry only updates the ticket file. It
+refuses if the running daemon may still own the execution.
 
 - `kontora retry ID` repeats the same executable visit with a fresh invocation;
   execution identity, visit identity and loop counts stay unchanged. Refused at
@@ -490,7 +491,9 @@ Use `kontora run TICKET_ID` afterward when automatic pickup is off.
 `skip` and `set-stage` require a pipeline and stopped execution. Pause first,
 wait for termination, and close any active Plannotator review. A persisted
 `paused` status does not prove teardown finished. The daemon refuses stage
-changes until execution stops; a disk-only CLI cannot observe daemon teardown.
+changes until execution stops. Local skip does not use the daemon API, and
+refuses if the daemon may still own the execution. Local set-stage can use the
+verified daemon API to check whether a stage change is safe without queueing.
 
 ## Where the files are
 

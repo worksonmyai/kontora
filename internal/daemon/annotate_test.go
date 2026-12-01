@@ -1531,5 +1531,5 @@ func TestAnnotate_ClaudeCheckpointDisabled(t *testing.T) {
 	assert.NotContains(t, renderedPrompt(spawns[0]), "## Phase checkpoints")
 	assert.Nil(t, spawns[0].OnIdle)
 	assert.NotContains(t, spawns[0].Env, cli.CheckpointFileEnvVar)
-	assert.NotContains(t, settings, "PostCompact")
+	requireClaudeHookChannels(t, []byte(settings), spawns[0], false)
 }

@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
-	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -13,24 +14,33 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/creack/pty/v2"
 
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/cli/remote"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
+	"github.com/worksonmyai/kontora/internal/ticket/store"
 	"github.com/worksonmyai/kontora/internal/tmux"
 )
 
 // ErrCancelled is returned when the user cancels an interactive picker.
 var ErrCancelled = errors.New("cancelled")
 
-// Attach connects to the tmux window of a running ticket. When ticketID is empty,
-// an interactive Bubble Tea picker is shown. Attachments are read-only unless
-// readWrite is true.
+// Attach connects to a verified ticket terminal. An empty ID opens a picker.
+// Attachments are read-only unless readWrite is true.
 func Attach(cfg *config.Config, taskID string, readWrite bool) error {
 	if taskID == "" {
-		return attachInteractive(cfg, readWrite)
+		selected, rw, err := pickSession(cfg, readWrite)
+		if err != nil {
+			return err
+		}
+		if err := recheckAttachTarget(cfg, selected.target); err != nil {
+			return err
+		}
+		return attachRecordedWindow(cfg, selected.target, rw)
 	}
 	if automation.IsID(taskID) {
 		client, err := LocalClient(cfg)
@@ -39,65 +49,155 @@ func Attach(cfg *config.Config, taskID string, readWrite bool) error {
 		}
 		return remote.Attach(context.Background(), client, taskID, readWrite)
 	}
-	target, err := resolveAttach(cfg.TmuxSessionName(), cfg.TicketsDir, taskID)
+	target, err := resolveAttach(cfg, taskID)
 	if err != nil {
 		return err
 	}
-	return execAttach(target, readWrite)
+	return attachRecordedWindow(cfg, target, readWrite)
 }
 
-func attachInteractive(cfg *config.Config, readWrite bool) error {
-	target, rw, err := pickSession(cfg, readWrite)
+// AttachTicket connects to a verified local terminal by exact ticket ID.
+func AttachTicket(cfg *config.Config, id string, readWrite bool) error {
+	target, err := resolveAttachID(cfg, id)
 	if err != nil {
 		return err
 	}
-	return execAttach(target, rw)
+	return attachRecordedWindow(cfg, target, readWrite)
 }
 
-// execAttach replaces the current process with tmux attach-session.
-// It passes -r (read-only) unless readWrite is true.
-func execAttach(target string, readWrite bool) error {
-	tmuxBin, err := exec.LookPath("tmux")
-	if err != nil {
-		return fmt.Errorf("tmux not found: %w", err)
-	}
-
-	args := []string{"tmux", "attach-session", "-t", target}
-	if !readWrite {
-		args = append(args, "-r")
-	}
-	return syscall.Exec(tmuxBin, args, os.Environ())
+type attachTarget struct {
+	record                        launchjournal.Record
+	started, invocation, claimant string
 }
 
-// resolveAttach validates that the ticket exists, is running, and has a tmux
-// window. Returns the window target to attach to.
-func resolveAttach(sessionName, tasksDir, taskID string) (string, error) {
-	tasksDir = config.ExpandTilde(tasksDir)
-	resolvedID, err := resolveTaskID(tasksDir, taskID)
+func attachRecordedWindow(cfg *config.Config, target attachTarget, rw bool) error {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	cols, rows := uint16(80), uint16(24)
+	if size, err := pty.GetsizeFull(os.Stdin); err == nil && size.Cols > 0 && size.Rows > 0 {
+		cols, rows = size.Cols, size.Rows
+	}
+	viewer, err := tmux.OpenViewer(ctx, target.record.Window, fmt.Sprintf("kontora-native-view-%x", rand.Uint64()), cols, rows)
 	if err != nil {
-		return "", err
+		return err
 	}
-
-	t, err := ticket.ParseFile(filepath.Join(tasksDir, resolvedID+".md"))
-	if err != nil {
-		return "", fmt.Errorf("reading ticket: %w", err)
+	defer viewer.Close()
+	// Viewer setup does tmux I/O; the ticket or its launch can change meanwhile.
+	if err := recheckAttachTarget(cfg, target); err != nil {
+		return err
 	}
-
-	if !t.IsRunning() || t.IsPassiveEpic() {
-		return "", fmt.Errorf("ticket %s has status %q, must be running to attach", resolvedID, t.Status)
-	}
-
-	if !tmux.HasWindow(sessionName, resolvedID) {
-		return "", fmt.Errorf("tmux window %q not found for ticket %s", tmux.WindowTarget(sessionName, resolvedID), resolvedID)
-	}
-
-	return tmux.WindowTarget(sessionName, resolvedID), nil
+	cmd := viewer.AttachCommand(ctx, rw, true)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
 }
 
-// attachItem represents a running kontora tmux window with optional ticket metadata.
+func recheckAttachTarget(cfg *config.Config, expected attachTarget) error {
+	id := expected.record.TicketID
+	current, err := resolveAttachID(cfg, id)
+	if err != nil || current != expected {
+		return fmt.Errorf("terminal for ticket %s changed: %w", id, errors.Join(launchjournal.ErrChanged, err))
+	}
+	return nil
+}
+
+func resolveAttach(cfg *config.Config, taskID string) (attachTarget, error) {
+	id, err := resolveTaskID(config.ExpandTilde(cfg.TicketsDir), taskID)
+	if err != nil {
+		return attachTarget{}, err
+	}
+	return resolveAttachID(cfg, id)
+}
+
+func resolveAttachID(cfg *config.Config, id string) (attachTarget, error) {
+	if !ticket.IsSafeID(id) {
+		return attachTarget{}, fmt.Errorf("invalid ticket ID %q", id)
+	}
+	j, err := ticketLaunchJournal(cfg)
+	if err != nil {
+		return attachTarget{}, fmt.Errorf("cannot open launch journal for ticket %s: %w", id, err)
+	}
+	target, _, err := resolveLocalTerminal(cfg, j, id)
+	return target, err
+}
+
+func resolveLocalTerminal(cfg *config.Config, j *launchjournal.Journal, id string) (attachTarget, *ticket.Ticket, error) {
+	dir := config.ExpandTilde(cfg.TicketsDir)
+	path := filepath.Join(dir, id+".md")
+	checkTicket := func() (*ticket.Ticket, error) {
+		if err := ticket.CheckBoardControl(dir); err != nil {
+			return nil, err
+		}
+		if pending, err := store.HasPendingTransfer(dir, id); err != nil {
+			return nil, err
+		} else if pending {
+			return nil, launchjournal.ErrChanged
+		}
+		t, err := ticket.ParseFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if t.IsPassiveEpic() {
+			return nil, fmt.Errorf("passive epic %s has no ticket terminal", id)
+		}
+		if t.ID != id || t.HasOwnershipMetadata() || t.ClaimedBy != "" && t.ClaimedBy != cfg.InstanceName {
+			return nil, launchjournal.ErrChanged
+		}
+		return t, nil
+	}
+	cannotVerify := func(err error) error {
+		return fmt.Errorf("cannot verify terminal for ticket %s: %w", id, err)
+	}
+	before, err := checkTicket()
+	if errors.Is(err, os.ErrNotExist) {
+		return attachTarget{}, nil, fmt.Errorf("ticket %s is gone: %w", id, errors.Join(launchjournal.ErrNoTerminal, err))
+	}
+	if err != nil {
+		return attachTarget{}, nil, cannotVerify(err)
+	}
+	r, err := j.Load(id)
+	if errors.Is(err, os.ErrNotExist) || err == nil && r.State != launchjournal.Ready && r.State != launchjournal.DebugShell {
+		return attachTarget{}, nil, fmt.Errorf("no recorded terminal for ticket %s: %w", id, errors.Join(launchjournal.ErrNoTerminal, err))
+	}
+	if err != nil {
+		return attachTarget{}, nil, cannotVerify(err)
+	}
+	target := localAttachTarget(r, before)
+	if r.Started != "" && r.Started != target.started || r.State == launchjournal.Ready && r.Invocation != target.invocation {
+		return attachTarget{}, nil, cannotVerify(launchjournal.ErrChanged)
+	}
+	present, err := tmux.InspectWindowIdentity(r.Window)
+	if err != nil {
+		return attachTarget{}, nil, cannotVerify(err)
+	}
+	if !present {
+		return attachTarget{}, nil, fmt.Errorf("recorded terminal for ticket %s is gone: %w", id, launchjournal.ErrNoTerminal)
+	}
+	t, err := checkTicket()
+	if err != nil {
+		return attachTarget{}, nil, cannotVerify(err)
+	}
+	after, err := j.Load(id)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return attachTarget{}, nil, cannotVerify(err)
+	}
+	if err != nil || localAttachTarget(after, t) != target {
+		return attachTarget{}, nil, cannotVerify(errors.Join(launchjournal.ErrChanged, err))
+	}
+	return target, t, nil
+}
+
+func localAttachTarget(r launchjournal.Record, t *ticket.Ticket) attachTarget {
+	var started time.Time
+	if t.StartedAt != nil {
+		started = *t.StartedAt
+	}
+	return attachTarget{r, started.UTC().Format(time.RFC3339Nano), t.InvocationID, t.ClaimedBy}
+}
+
+// attachItem combines a verified terminal with ticket metadata for the picker.
 type attachItem struct {
 	id     string
-	target string
+	target attachTarget
 	title  string
 	stage  string
 	agent  string
@@ -154,7 +254,7 @@ func truncate(s string, n int) string {
 
 func (m attachModel) View() string {
 	var b strings.Builder
-	b.WriteString("Select session to attach:\n\n")
+	b.WriteString("Select a ticket terminal to attach:\n\n")
 
 	for i, item := range m.items {
 		line := fmt.Sprintf("%-10s %-42s %-10s %-16s %s",
@@ -178,15 +278,13 @@ func (m attachModel) View() string {
 	return b.String()
 }
 
-// pickSession shows a TUI picker of running kontora tmux windows.
-// Returns the selected window target and readWrite preference.
-func pickSession(cfg *config.Config, readWrite bool) (string, bool, error) {
+func pickSession(cfg *config.Config, readWrite bool) (attachItem, bool, error) {
 	items, err := buildAttachItems(cfg)
 	if err != nil {
-		return "", false, err
+		return attachItem{}, false, err
 	}
 	if len(items) == 0 {
-		return "", false, fmt.Errorf("no running kontora windows in tmux session %q", cfg.TmuxSessionName())
+		return attachItem{}, false, fmt.Errorf("no attachable ticket terminals for board %q", cfg.TicketsDir)
 	}
 
 	m := attachModel{
@@ -196,75 +294,67 @@ func pickSession(cfg *config.Config, readWrite bool) (string, bool, error) {
 	p := tea.NewProgram(m)
 	result, err := p.Run()
 	if err != nil {
-		return "", false, fmt.Errorf("picker: %w", err)
+		return attachItem{}, false, fmt.Errorf("picker: %w", err)
 	}
 	final := result.(attachModel)
 	if final.cancelled {
-		return "", false, ErrCancelled
+		return attachItem{}, false, ErrCancelled
 	}
-	selected := final.items[final.cursor]
-	return selected.target, final.readWrite, nil
+	return final.items[final.cursor], final.readWrite, nil
 }
 
-// buildAttachItems cross-references tmux windows with ticket files.
 func buildAttachItems(cfg *config.Config) ([]attachItem, error) {
-	sessionName := cfg.TmuxSessionName()
-	windows, err := tmux.ListWindows(sessionName)
+	j, err := ticketLaunchJournal(cfg)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cannot open launch journal for board %q: %w", cfg.TicketsDir, err)
 	}
-
-	tasksDir := config.ExpandTilde(cfg.TicketsDir)
-	tasksByID := make(map[string]*ticket.Ticket)
-	entries, err := os.ReadDir(tasksDir)
+	records, err := j.List()
 	if err != nil {
-		return nil, fmt.Errorf("reading tickets dir: %w", err)
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			continue
-		}
-		t, err := ticket.ParseFile(filepath.Join(tasksDir, entry.Name()))
-		if err != nil {
-			continue
-		}
-		if !ticket.IsCanonicalPath(entry.Name(), t.ID) {
-			continue
-		}
-		if t.IsRunning() && !t.IsPassiveEpic() {
-			tasksByID[t.ID] = t
-		}
+		return nil, fmt.Errorf("cannot read launch journal for board %q: %w", cfg.TicketsDir, err)
 	}
 
 	var items []attachItem
-	for _, windowName := range windows {
+	var verificationErrors []error
+	for _, record := range records {
+		if record.State != launchjournal.Ready && record.State != launchjournal.DebugShell {
+			continue
+		}
+		target, t, err := resolveLocalTerminal(cfg, j, record.TicketID)
+		if err != nil {
+			if !errors.Is(err, launchjournal.ErrNoTerminal) && !errors.Is(err, launchjournal.ErrChanged) {
+				verificationErrors = append(verificationErrors, err)
+			}
+			continue
+		}
+		if target.record != record {
+			continue
+		}
 		item := attachItem{
-			target: tmux.WindowTarget(sessionName, windowName),
-			id:     windowName,
+			target: target,
+			id:     record.TicketID,
 			title:  "—",
 			stage:  "—",
 			agent:  "—",
 			dur:    "—",
 		}
 
-		if t, ok := tasksByID[windowName]; ok {
-			item.title = t.Title()
-			if item.title == "" {
-				item.title = "—"
-			}
-			if t.Stage != "" {
-				item.stage = t.Stage
-			}
-			agent := app.ResolveViewAgent(cfg, t)
-			if agent != "" {
-				item.agent = agent
-			}
-			if t.StartedAt != nil {
-				item.dur = FormatDuration(time.Since(*t.StartedAt))
-			}
+		if title := t.Title(); title != "" {
+			item.title = title
+		}
+		if t.Stage != "" {
+			item.stage = t.Stage
+		}
+		if agent := app.ResolveViewAgent(cfg, t); agent != "" {
+			item.agent = agent
+		}
+		if t.StartedAt != nil {
+			item.dur = FormatDuration(time.Since(*t.StartedAt))
 		}
 
 		items = append(items, item)
+	}
+	if len(items) == 0 {
+		return nil, errors.Join(verificationErrors...)
 	}
 	return items, nil
 }

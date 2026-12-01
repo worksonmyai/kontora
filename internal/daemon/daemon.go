@@ -31,6 +31,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/hook"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/metrics"
 	"github.com/worksonmyai/kontora/internal/notify"
@@ -170,13 +171,15 @@ type RunnerParams struct {
 	OnReady              func()            // called after the agent process is running (e.g. tmux window created)
 	StableWindowIdentity bool
 	OnWindowCreated      func(tmux.WindowIdentity) error
+	BeforeRelease        func() error
 	// OnIdle is asked what to do each time an interactive agent signals it is
 	// idle. Nil, which is every run but a checkpointing Claude one, finishes the
 	// run on the first signal. DirectRunner ignores it: without a terminal there
 	// is nothing to type into.
 	OnIdle func(context.Context, tmux.IdleEvent) tmux.IdleDecision
-	// CompactChannel is the tmux wait-for channel this run's PostCompact hook
-	// signals. Empty for every run that does not checkpoint.
+	// IdleChannel and CompactChannel match this launch's Claude settings.
+	// CompactChannel is empty for runs without a PostCompact hook.
+	IdleChannel      string
 	CompactChannel   string
 	TerminalReported func() bool
 }
@@ -263,11 +266,13 @@ func tmuxRunner(ctx context.Context, p RunnerParams) (process.Result, error) {
 		PathDirs:             process.CommonBinDirs(),
 		OnReady:              p.OnReady,
 		OnIdle:               p.OnIdle,
+		IdleChannel:          p.IdleChannel,
 		CompactChannel:       p.CompactChannel,
 		RequireTermination:   p.RequireTermination,
 		TerminalReported:     p.TerminalReported,
 		StableWindowIdentity: p.StableWindowIdentity,
 		OnWindowCreated:      p.OnWindowCreated,
+		BeforeRelease:        p.BeforeRelease,
 	})
 }
 
@@ -317,16 +322,14 @@ func WithConfigOverride(fn func(*config.Config)) Option {
 func WithRunner(fn RunnerFunc) Option {
 	return func(d *Daemon) {
 		d.runner = fn
+		d.journalRunner = fn != nil && reflect.ValueOf(fn).Pointer() == reflect.ValueOf(tmuxRunner).Pointer()
 		if !d.executionPreparerExplicit {
 			d.executionPreparer = nil
 		}
 	}
 }
 
-// WithSkipOrphanCleanup disables the startup cleanup of tmux windows left
-// behind by a previous run. Tests use it to avoid forking `tmux list-windows`
-// on every daemon start; windows they don't own are already safe, because
-// cleanup only kills windows named after a ticket in this daemon's tickets_dir.
+// WithSkipOrphanCleanup verifies recorded windows at startup but does not stop them.
 func WithSkipOrphanCleanup() Option {
 	return func(d *Daemon) { d.skipOrphanCleanup = true }
 }
@@ -402,8 +405,8 @@ func defaultAgentLookup(binary string) (string, error) {
 	return process.LookupBinary(binary)
 }
 
-// windowOps is the tmux surface startup cleanup needs. Tests substitute it to
-// run cleanup without a tmux server.
+// windowOps is the tmux identity surface used during recovery. The legacy
+// list/kill hooks are only installed by tests for injected non-tmux runners.
 type windowOps struct {
 	list            func(session string) ([]string, error)
 	kill            func(session, window string) error
@@ -412,7 +415,6 @@ type windowOps struct {
 }
 
 var defaultWindowOps = windowOps{
-	list: tmux.ListWindows, kill: tmux.KillWindow,
 	inspectIdentity: tmux.InspectWindowIdentity, killIdentity: tmux.KillWindowIdentity,
 }
 
@@ -490,6 +492,9 @@ type Daemon struct {
 	queued                map[string]bool    // dedupe: prevents same ticket being enqueued twice
 	runningBranches       map[string]string  // commonDir\x00branch → ticketID holding the branch
 	recoveredReservations map[string]recoveredReservation
+	journalRunner         bool
+	launches              atomic.Pointer[launchjournal.Journal]
+	launchHeld            map[string]*slotPool // unresolved startup records, including deleted tickets
 	pendingFinalizations  map[string]func(*ticket.Ticket)
 	sem                   *slotPool
 	epicSem               *slotPool
@@ -627,7 +632,8 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 	d := &Daemon{
 		worktrees:           worktree.New(expandTilde(cfg.WorktreesDir)),
 		runner:              tmuxRunner,
-		executionPreparer:   tmux.EnsureWindowAbsent,
+		journalRunner:       true,
+		launchHeld:          make(map[string]*slotPool),
 		plannotatorSpawner:  defaultPlannotatorSpawner,
 		plannotatorLookup:   defaultPlannotatorLookup,
 		finalSummarySpawner: defaultFinalSummarySpawner,
@@ -809,6 +815,15 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}
 		d.log.Error("recovering ticket transfers", "err", recoveryErr)
 	}
+	launches, err := launchjournal.Open(cfg.LogsDir, tasksDir, d.lockPath, d.instanceName)
+	if err != nil {
+		return fmt.Errorf("open ticket launch journal: %w", err)
+	}
+	d.launches.Store(launches)
+	if err := d.reconcileTicketLaunchesContext(ctx, true); err != nil {
+		return fmt.Errorf("reconcile ticket launches: %w", err)
+	}
+
 	stopSecondary, err := d.startSecondary(ctx)
 	if err != nil {
 		return err
@@ -820,13 +835,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 
 	d.recoverWorkflowProbes()
-
-	// Cleanup sits between the scan and the scheduler: it needs the ticket set
-	// the scan populates to tell its own windows from another daemon's, and it
-	// must finish before the scheduler starts creating windows of its own.
-	if !d.skipOrphanCleanup {
-		d.cleanOrphanedWindows()
-	}
 
 	stopAutomations := d.startAutomations(expandTilde(d.configuredTicketsDir))
 	defer stopAutomations()
@@ -908,6 +916,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	wg.Go(func() { d.automationLoop(ctx) })
 	wg.Go(func() { d.workflowWaitLoop(ctx) })
+	wg.Go(func() { d.reconcileTicketLaunchLoop(ctx) })
 
 	// Scheduler goroutine.
 	wg.Go(func() {
@@ -1039,9 +1048,9 @@ func (d *Daemon) acquireLock() (*os.File, error) {
 }
 
 func (d *Daemon) releaseLock(f *os.File) {
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	// Keep the inode stable for offline commands sharing this lock. Unlinking
+	// it would permit a second process to lock a different inode at this path.
 	f.Close()
-	os.Remove(expandTilde(d.lockPath))
 }
 
 // initialScan registers every canonical ticket in the directory and queues the
@@ -1094,32 +1103,7 @@ func (d *Daemon) initialScan(dir string) error {
 	// Recovery needs the complete ticket set before deciding supervision scope.
 	d.mu.Lock()
 	for _, t := range scanned {
-		if d.reconcileClaimedExecutionLocked(cfg, t) {
-			continue
-		}
-		_, journalErr := os.Stat(executionPath(cfg, t.ID))
-		if journalErr != nil && !workflowConditionJournalExists(cfg, t.ID) {
-			if t.IsPassiveEpic() {
-				continue
-			}
-			if !t.IsRunning() || !t.Kontora {
-				epicID, scopeErr := d.supervision(t, t.AnnotationReturnStatus != "")
-				if epicID == "" && scopeErr == nil {
-					continue
-				}
-			}
-		}
-		path := d.tickets[t.ID].filePath
-		if !d.reconcileExecutionLocked(t, path) {
-			before := t.Clone()
-			_ = t.SetField("status", string(ticket.StatusTodo))
-			if err := d.writeTicketLocked(t, path, notify.OriginObserved); err != nil {
-				d.ticketLog(t.ID).Error("crash recovery: write failed", "err", err)
-				*t = *before
-				d.reserveRecoveredExecutionLocked(t)
-			}
-		}
-		d.tickets[t.ID] = newTicketState(t, path)
+		d.recoverInitialTicketLocked(cfg, t)
 	}
 	d.rederiveAllEpicsLocked()
 	d.mu.Unlock()
@@ -1142,6 +1126,67 @@ func (d *Daemon) initialScan(dir string) error {
 		d.enqueueAutomatic(t)
 	}
 	return nil
+}
+
+func (d *Daemon) recoverInitialTicketLocked(cfg *config.Config, t *ticket.Ticket) {
+	if d.launchBlocksRecovery(t.ID) || d.reconcileClaimedExecutionLocked(cfg, t) {
+		return
+	}
+	_, journalErr := os.Stat(executionPath(cfg, t.ID))
+	if errors.Is(journalErr, os.ErrNotExist) && !workflowConditionJournalExists(cfg, t.ID) {
+		started := t.StartedAt != nil && !t.StartedAt.IsZero()
+		if t.IsPassiveEpic() || (!t.IsRunning() && !started && t.InvocationID == "") {
+			return
+		}
+		if !t.IsRunning() || !t.Kontora {
+			if d.journalRunner && inactiveLegacyRunCommitted(t) {
+				return
+			}
+			epicID, scopeErr := d.supervision(t, t.AnnotationReturnStatus != "")
+			if epicID == "" && scopeErr == nil {
+				// A legacy status override can be saved before the worker stops.
+				if d.journalRunner && (t.Kontora || t.ClaimedBy == d.instanceName) &&
+					(t.Status == ticket.StatusPaused || t.Status == ticket.StatusTodo) {
+					d.confirmRecoveryTerminationLocked(t)
+				}
+				return
+			}
+		}
+	}
+	path := d.tickets[t.ID].filePath
+	if !d.reconcileExecutionLocked(t, path) {
+		before := t.Clone()
+		_ = t.SetField("status", string(ticket.StatusTodo))
+		if err := d.writeTicketLocked(t, path, notify.OriginObserved); err != nil {
+			d.ticketLog(t.ID).Error("crash recovery: write failed", "err", err)
+			*t = *before
+			d.reserveRecoveredExecutionLocked(t)
+		}
+	}
+	d.tickets[t.ID] = newTicketState(t, path)
+}
+
+// An inactive legacy ticket may be the committed result of its last run. Use
+// its local history, not the status or completed_at (which an override can set).
+func inactiveLegacyRunCommitted(t *ticket.Ticket) bool {
+	if t.IsRunning() || t.InvocationID != "" || t.StartedAt == nil || t.StartedAt.IsZero() {
+		return false
+	}
+	for i, h := range t.History {
+		if i < t.ImportedHistoryCount || h.StartedAt == nil || h.CompletedAt == nil || h.CompletedAt.Before(*h.StartedAt) {
+			continue
+		}
+		// A bound invocation required verified termination and can record the
+		// process start instead of the claim start. For an ordinary run, a
+		// successful noninteractive Pi launch did not keep a shell. Legacy
+		// failures could leave one, and Claude could report success after an
+		// unconfirmed /exit, so their history alone is not stop evidence.
+		if h.InvocationID != "" && !h.StartedAt.Before(*t.StartedAt) ||
+			h.SessionKind == agentKindPi && h.ExitCode == 0 && h.StartedAt.Equal(*t.StartedAt) {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *Daemon) handleEvent(ev watcher.Event) {
@@ -1281,7 +1326,7 @@ func (d *Daemon) adoptObservedTicket(t *ticket.Ticket, path string, observed os.
 		// Claimed by us but no local agent is running it: a stale self-claim that
 		// came back through sync, or the both-sides-yielded state. Reset it to
 		// todo and re-enqueue, matching live crash recovery.
-		if _, running := d.running[t.ID]; !running && t.ClaimedBy == d.instanceName && !t.IsPassiveEpic() {
+		if _, running := d.running[t.ID]; !running && !d.launchBlocksRecovery(t.ID) && t.ClaimedBy == d.instanceName && !t.IsPassiveEpic() {
 			log.Info("recovering stale self-claim", "claimed_by", t.ClaimedBy)
 			if !d.reconcileExecutionLocked(t, path) {
 				before := t.Clone()
@@ -1345,6 +1390,7 @@ func (d *Daemon) handleFileRemoved(path string) {
 				d.ticketLog(id).Info("killing agent", "reason", "file removed")
 				cancel()
 			}
+			d.cancelWorkflowProbeLocked(id)
 			parent := ts.ticket.Parent
 			d.removeQueuedLocked(id)
 			d.broadcastTicketDeleted(ts)
@@ -1412,14 +1458,13 @@ func (d *Daemon) removeWorktreeAt(log *slog.Logger, repoPath, wtPath string) {
 		log.Warn("worktree cleanup refused while a workflow wait reserves it")
 		return
 	}
+	if wtPath != "" {
+		if err := d.GuardTicketLaunch("", "", "", launchWorktreePath(wtPath)); err != nil {
+			log.Warn("worktree cleanup refused by ticket launch journal", "err", err)
+			return
+		}
+	}
 	d.logRemoveResult(log, d.worktrees.RemoveAt(repoPath, wtPath))
-}
-
-// removeWorktreeByBranch discovers the worktree via git and removes it. Used
-// when the caller doesn't have the worktree path in hand (e.g. status-change
-// goroutine). Logs but does not propagate errors.
-func (d *Daemon) removeWorktreeByBranch(log *slog.Logger, repoPath, branch string) {
-	d.logRemoveResult(log, d.worktrees.Remove(repoPath, branch))
 }
 
 func (d *Daemon) logRemoveResult(log *slog.Logger, err error) {
@@ -1482,7 +1527,14 @@ func (d *Daemon) cleanupWorktree(log *slog.Logger, t *ticket.Ticket) {
 		log.Warn("worktree cleanup deferred while execution remains reserved")
 		return
 	}
-	d.removeWorktreeByBranch(log, repoPath, branch)
+	wtPath, err := worktree.FindWorktreeForBranch(repoPath, branch)
+	if err != nil {
+		log.Warn("worktree cleanup: find checkout failed", "err", err)
+		return
+	}
+	if wtPath != "" {
+		d.removeWorktreeAt(log, repoPath, wtPath)
+	}
 }
 
 // blockersLocked returns the dependency ids that hold a ticket back: the ones
@@ -1615,6 +1667,9 @@ func (d *Daemon) claimableLocked(ticketID string, log *slog.Logger) (*ticketStat
 }
 
 func (d *Daemon) claimablePickupLocked(ticketID string, log *slog.Logger, explicit bool) (*ticketState, bool) {
+	if d.launchBlocksPickup(ticketID) {
+		return nil, false
+	}
 	if !explicit && !*d.config().AutoPickUp {
 		return nil, false
 	}
@@ -1970,7 +2025,6 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 	finish := func(current *ticket.Ticket) {
 		d.recordValidatedRun(ctx, simpleStageName, agentName, current.Pipeline, run)
 		if current.Status == ticket.StatusDone {
-			d.killTaskWindow(ticketID)
 			if !current.IsAgentEpic() {
 				d.removeWorktreeAt(log, repoPath, wtPath)
 			}
@@ -2006,7 +2060,6 @@ func (d *Daemon) simpleInterrupted(root, task context.Context, p exitGuardParams
 	if current, err := ticket.ParseFile(p.filePath); err == nil {
 		if isTerminalOverride(current.Status) && !d.claimedElsewhere(current) && (p.execution == nil || current.InvocationID == p.execution.Invocation.ID) {
 			d.removeWorktreeAt(p.log, p.repoPath, p.wtPath)
-			d.killTaskWindow(p.ticketID)
 		}
 	}
 	p.log.Info("interrupted by user")
@@ -2047,7 +2100,6 @@ func (d *Daemon) readTicketForExit(p exitGuardParams) (*ticket.Ticket, bool) {
 		p.log.Info("user override during execution", "status", t2.Status)
 		if isTerminalOverride(t2.Status) && !d.claimedElsewhere(t2) {
 			d.removeWorktreeAt(p.log, p.repoPath, p.wtPath)
-			d.killTaskWindow(p.ticketID)
 		}
 		d.mu.Lock()
 		d.tickets[p.ticketID] = newTicketState(t2, p.filePath)
@@ -2060,7 +2112,6 @@ func (d *Daemon) readTicketForExit(p exitGuardParams) (*ticket.Ticket, bool) {
 	// which may hold unpushed commits.
 	if d.claimedElsewhere(t2) {
 		p.log.Info("discarding exit result: claimed by another instance", "claimed_by", t2.ClaimedBy)
-		d.killTaskWindow(p.ticketID)
 		d.mu.Lock()
 		d.tickets[p.ticketID] = newTicketState(t2, p.filePath)
 		d.mu.Unlock()
@@ -2124,7 +2175,6 @@ func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParam
 		if t2, err := ticket.ParseFile(p.filePath); err == nil {
 			if isTerminalOverride(t2.Status) && !d.claimedElsewhere(t2) && (p.runData.Execution == nil || t2.InvocationID == p.runData.Execution.Invocation.ID) {
 				d.removeWorktreeAt(p.log, p.repoPath, p.wtPath)
-				d.killTaskWindow(p.ticketID)
 			}
 		}
 		p.log.Info("interrupted by user", "stage", p.stageName)
@@ -2267,7 +2317,7 @@ func recordStageEndHookFailure(t *ticket.Ticket, hookErr error) {
 }
 
 // finishAgentExit runs everything that follows the exit write: worktree
-// cleanup, the tmux window, the cached state, re-queueing, and the final
+// cleanup, the cached state, re-queueing, and the final
 // summary pass. hookPaused suppresses the steps that would carry onwards a
 // ticket a stage_end hook stopped — a re-enqueued advance would undo the pause
 // on the next tick.
@@ -2275,15 +2325,6 @@ func (d *Daemon) finishAgentExit(ctx context.Context, t *ticket.Ticket, p handle
 	// Clean up worktree on terminal states.
 	if kind == pipeline.ActionComplete && !hookPaused {
 		d.removeWorktreeAt(p.log, p.repoPath, p.wtPath)
-	}
-
-	// Kill tmux window unless paused or parked-with-failure — keep it alive
-	// so the user can attach and inspect/fix the failure in the worktree.
-	keepWindow := hookPaused ||
-		kind == pipeline.ActionPause ||
-		(kind == pipeline.ActionPark && p.result.ExitCode != 0)
-	if !keepWindow {
-		d.killTaskWindow(p.ticketID)
 	}
 
 	d.mu.Lock()
@@ -2385,6 +2426,10 @@ func (d *Daemon) prepareWorktreeForAgent(taskCtx context.Context, p prepareWorkt
 		return "", "", false
 	}
 
+	if err := d.GuardTicketLaunch(p.ticketID, "", "", launchWorktreePath(d.worktrees.Path(repoName, p.ticketID))); err != nil {
+		d.pauseExecution(taskCtx, p.t, p.filePath, "cannot prepare worktree: "+err.Error())
+		return "", "", false
+	}
 	wtPath, created, err := d.worktrees.Create(worktree.CreateOpts{
 		RepoPath: repoPath, RepoName: repoName, TaskID: p.ticketID,
 		Branch: p.branch, Base: ticketBase(p.t),
@@ -2534,9 +2579,8 @@ type agentAttempt struct {
 	run agentRun
 	// ok reports that the run produced a result the caller can act on.
 	ok bool
-	// started reports that the agent ran. False means the invocation was
-	// refused, or the agent died in its first seconds, while the ticket was
-	// still live: nothing was done, so a fresh run repeats no work.
+	// started reports that the agent may have done work. False alone is not
+	// evidence that the runner never started or has stopped the process.
 	started bool
 	// pauseReason, when set, is why the ticket must be paused. The caller
 	// pauses, so a refused resume can fall back before the ticket is touched.
@@ -2544,9 +2588,9 @@ type agentAttempt struct {
 }
 
 // spawnAgentRun runs the stage's agent and returns its outcome. When a record
-// names a session the run may continue, it continues in that session; if that
-// invocation dies before the agent does anything, the run happens once more in a
-// new session rather than pausing the ticket. On a spawn or runner failure the
+// names a session the run may continue, it continues in that session. A resume
+// refusal or startup failure with a confirmed stop can try once in a new
+// session rather than pausing the ticket. On a spawn or runner failure the
 // ticket is paused and ok=false is returned so the caller can return
 // immediately.
 func (d *Daemon) spawnAgentRun(taskCtx context.Context, t *ticket.Ticket, p spawnAgentParams) (agentRun, bool) {
@@ -2560,8 +2604,8 @@ func (d *Daemon) spawnAgentRun(taskCtx context.Context, t *ticket.Ticket, p spaw
 	}
 	p.supervisionID, p.supervisionResolved = epicID, true
 	// One measurement per stage run, taken here rather than inside
-	// runAgentOnce: a resumed run that did no work calls runAgentOnce a second
-	// time, and a hook there would report two runs for one.
+	// runAgentOnce: a resume that fails during startup can invoke it twice,
+	// and a hook there would report two runs for one.
 	started := time.Now()
 	var attempt agentAttempt
 	defer func() {
@@ -2605,15 +2649,15 @@ func (d *Daemon) spawnAgentRun(taskCtx context.Context, t *ticket.Ticket, p spaw
 
 	if rec := d.resumableRecord(p); rec != nil {
 		attempt = d.runAgentOnce(taskCtx, t, p, binaryPath, rec)
-		if attempt.started || attempt.run.Reported || ordinaryReservationRetained(taskCtx) {
+		if taskCtx.Err() != nil || attempt.started || attempt.run.Reported || ordinaryReservationRetained(taskCtx) ||
+			attempt.run.Result.Interruption != nil || !launchStopConfirmed(attempt.run.Result.Termination) {
 			return d.finishAttempt(taskCtx, t, p, attempt)
 		}
-		// An agent that already finished its work can exit inside the tmux
-		// startup guard, which reads as a refused invocation. Give the stage its
-		// normal run rather than pausing on that.
-		p.log.Warn("resumed agent did no work; running fresh", "stage", p.stageName)
-		// An annotation run borrows the stage's record and must not retire it: the
-		// stage may still need it to recover from a daemon death.
+		// A confirmed startup refusal can fall back to a fresh launch. Being
+		// quick does not by itself establish that the previous launch stopped.
+		p.log.Warn("resume failed during startup; retrying with a fresh conversation", "stage", p.stageName)
+		// An annotation run borrows the stage's completed record and must not
+		// retire it.
 		if !p.annotation {
 			d.removeResumeRecord(p.cfg, p.ticketID, p.stageName)
 		}
@@ -2681,7 +2725,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 			resumePrompt, err := d.buildResumePrompt(t, p)
 			if err != nil {
 				p.log.Error("render resume prompt failed", "stage", p.stageName, "err", err)
-				return agentAttempt{}
+				return agentAttempt{run: agentRun{Result: process.Result{Termination: process.TerminationNotStarted}}}
 			}
 			rendered = resumePrompt
 		}
@@ -2715,20 +2759,15 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 			threshold: p.agentCfg.CheckpointCompactionTokens,
 			log:       p.log,
 		}
-		if ckpt.enabled() {
-			// The stage and the run index scope the channel to this run, so a
-			// compaction a previous one left latched is not read as this one's.
-			ckpt.compactChannel = tmux.CompactChannelName(d.tmuxSession, p.ticketID,
-				fmt.Sprintf("%s-%d", p.stageName, p.run))
-		}
 	}
+	channels := newClaudeHookChannels(p.agentCfg, ckpt.enabled())
 	// Only a pi run publishes the marker, and only into the path this run's
 	// poller watches. Every other agent passes an empty one and behaves as before.
 	var waitFile string
 	if p.agentCfg.IsPi() {
 		waitFile = stageWaitPath(p.cfg, p.ticketID, p.stageName)
 	}
-	args, settingsFile, sessionID, err := buildAgentArgs(p.agentCfg, rendered, stageBrief(p.cfg.SystemPrompt, p.ticketID, p.stageName), tmux.ChannelName(d.tmuxSession, p.ticketID), ckpt.compactChannel, model, effort, waitFile, rec, !p.annotation)
+	args, settingsFile, sessionID, err := buildAgentArgs(p.agentCfg, rendered, stageBrief(p.cfg.SystemPrompt, p.ticketID, p.stageName), channels.idle, channels.compact, model, effort, waitFile, rec, !p.annotation)
 	if err != nil {
 		p.log.Error("build agent args failed", "err", err)
 		return agentAttempt{pauseReason: "build agent args failed: " + err.Error()}
@@ -2752,15 +2791,20 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 		}()
 	}
 
-	// An annotation run runs under the stage's name, so a record of its own here
-	// would take the stage's path: it would retire a record that still marks an
-	// interrupted stage, or leave one behind that a later stage run would resume
-	// into a conversation about rewriting the ticket.
+	params := d.buildRunnerParams(p.cfg, p.agentCfg, p.stageCfg, binaryPath, args, p.wtPath, p.ticketID, p.agentName, p.stageName, p.sessionStage(rec), sessionID, channels, ckpt)
+	// An annotation borrows the stage's completed record without overwriting
+	// the conversation that an interrupted stage might still need to resume.
+	wroteResume := false
 	if kind := resumeAgentKind(p.agentCfg); kind != "" && !p.annotation {
-		d.writeResumeRecord(p, kind, sessionID)
+		if d.journalRunner {
+			params.OnWindowCreated = func(id tmux.WindowIdentity) error {
+				wroteResume = d.recordLaunchedResume(p, kind, sessionID, id)
+				return nil
+			}
+		} else {
+			wroteResume = d.writeResumeRecord(p, kind, sessionID, "")
+		}
 	}
-
-	params := d.buildRunnerParams(p.cfg, p.agentCfg, p.stageCfg, binaryPath, args, p.wtPath, p.ticketID, p.agentName, p.stageName, p.sessionStage(rec), sessionID, ckpt)
 	execution, bindErr := d.bindAgentExecution(t, p, &params, epicID)
 	if bindErr != nil {
 		return agentAttempt{run: agentRun{Execution: execution}, pauseReason: "persist invocation: " + bindErr.Error()}
@@ -2791,7 +2835,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	}()
 	logStart := fileSize(capture.LogFile)
 	eventsFile := stageEventsPath(p.cfg, p.ticketID, p.stageName, p.run)
-	result, runnerErr := d.runner(taskCtx, capture)
+	result, runnerErr := d.runTicketLaunch(taskCtx, t, p.filePath, capture, ticketLaunchBinding{annotation: p.annotation})
 	recordRunnerResult(execution, &result, runnerErr)
 	if workflowTerminationUncertain(p, result, runnerErr) {
 		d.retainUncertainExecution(taskCtx, t, execution)
@@ -2800,14 +2844,11 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	}
 	// Read here, not where the pause reason is built: the agent's session
 	// shutdown removes the marker on its way out, and the poller then clears the
-	// state, while log materialization and the tmux kill below can take seconds.
+	// state while log materialization can take seconds.
 	openQuestion, hadOpenQuestion := d.pendingWait(p.ticketID)
-	// The record exists to mark a run the daemon never saw end. Once the runner
-	// returns with the daemon still up, the run has ended for a reason of its
-	// own — clean exit, failure, pause, or user cancellation — and starting it
-	// over later must start it fresh. Only a shutdown, or a kill that runs no
-	// code at all, leaves the record behind.
-	if p.ctx.Err() == nil && !p.annotation {
+	// Retire the resume record after the agent ends while the daemon stays up.
+	// Shutdown or uncertain termination can leave the record on disk.
+	if p.ctx.Err() == nil && wroteResume {
 		// Promoted on any exit code: a stage that failed still holds the
 		// conversation about this ticket.
 		d.promoteResumeRecord(p)
@@ -2820,7 +2861,6 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 			errAttrs = append(errAttrs, "output", tail)
 		}
 		p.log.Error("runner failed", errAttrs...)
-		d.killTaskWindow(p.ticketID)
 		// A runner can fail after a complete turn, and that turn wrote a
 		// session, so the reference is recorded on this path too.
 		failKind, failRef := runSessionRef(p.cfg, p.ticketID, params, scope.startedAt)
@@ -2829,11 +2869,11 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 		classifyExecution(execution, &failedRun, runnerFailureReason(runnerErr, openQuestion, hadOpenQuestion))
 		if execution != nil {
 			failedRun.ForcePause = true
-			return agentAttempt{run: failedRun, ok: true, started: agentDidWork(result)}
+			return agentAttempt{run: failedRun, ok: true, started: pastResumeStartup(result)}
 		}
 		return agentAttempt{
 			run:     failedRun,
-			started: agentDidWork(result),
+			started: pastResumeStartup(result),
 			// Built here rather than by the caller, which runs after the
 			// deferred cleanup has dropped the question.
 			pauseReason: runnerFailureReason(runnerErr, openQuestion, hadOpenQuestion),
@@ -2878,7 +2918,6 @@ func (d *Daemon) validateAgentAttempt(taskCtx context.Context, p spawnAgentParam
 		if reason, kind, detected := d.detectAgentError(p.agentCfg, params, logStart, startedAt, run.Result); detected {
 			p.log.Warn("agent error detected despite clean exit", "stage", p.stageName, "reason", reason, "kind", kind)
 			d.metrics.AgentError(taskCtx, p.stageName, p.agentName, kind)
-			d.killTaskWindow(p.ticketID)
 			if run.Execution != nil {
 				failure := "agent error: " + reason
 				if run.Outcome == "blocked" && run.OutcomeReason != "" {
@@ -2893,13 +2932,13 @@ func (d *Daemon) validateAgentAttempt(taskCtx context.Context, p spawnAgentParam
 	return agentAttempt{run: run, ok: true, started: true}
 }
 
-// agentDidWork reports whether a failed invocation lasted long enough for the
-// agent to have done something. The runner can fail after a complete turn: a
-// tmux wait-for that breaks, or a /exit keystroke it cannot send once the Stop
-// hook has already fired. Running the stage again after that repeats work the
-// worktree already holds, so only a failure inside the startup window is
-// eligible for a fresh run.
-func agentDidWork(result process.Result) bool {
+func launchStopConfirmed(evidence process.TerminationEvidence) bool {
+	return evidence == process.TerminationNotStarted || evidence == process.TerminationProcessGroupGone || evidence == process.TerminationWindowGone
+}
+
+// pastResumeStartup applies the time cutoff for a fresh conversation after a
+// resume failure. The cutoff does not tell us whether the agent did any work.
+func pastResumeStartup(result process.Result) bool {
 	if result.StartedAt.IsZero() {
 		return false
 	}
@@ -3015,10 +3054,9 @@ func buildOperationalAppendix(taskID, filePath, wtPath string, isPipeline bool, 
 }
 
 // buildAgentArgs constructs the argument list for an agent invocation.
-// For Claude agents it injects --settings with a Notification hook that
-// signals tmux wait-for on idle_prompt, and --session-id for session JSONL
-// logging. A non-empty compactChannel adds the PostCompact hook a checkpointing
-// run needs.
+// For Claude agents, --settings configures Stop and Notification (idle_prompt)
+// to signal this launch's idle channel. PostCompact uses the separate optional
+// compactChannel. --session-id names the session JSONL log.
 // For pi agents it injects -e with the Kontora extension that handles clean
 // shutdown on agent_settled and, when checkpointEligible is true and the agent
 // carries a positive CheckpointCompactionTokens, registers the
@@ -3035,7 +3073,7 @@ func buildOperationalAppendix(taskID, filePath, wtPath string, isPipeline bool, 
 // and pi take a flag for it, so every other agent is given nothing.
 // Returns the args, the path to the temporary settings/extension file (empty
 // for other agents), the session ID (empty for non-Claude agents), and any error.
-func buildAgentArgs(agentCfg config.Agent, rendered, brief, channelName, compactChannel, model, effort, waitFile string, rec *resumeRecord, checkpointEligible bool) ([]string, string, string, error) {
+func buildAgentArgs(agentCfg config.Agent, rendered, brief, idleChannel, compactChannel, model, effort, waitFile string, rec *resumeRecord, checkpointEligible bool) ([]string, string, string, error) {
 	if err := agentCfg.CheckEffort(model, effort); err != nil {
 		return nil, "", "", err
 	}
@@ -3045,7 +3083,7 @@ func buildAgentArgs(agentCfg config.Agent, rendered, brief, channelName, compact
 	switch {
 	case agentCfg.IsClaude():
 		var err error
-		settingsFile, err = writeHooksSettings(channelName, compactChannel)
+		settingsFile, err = writeHooksSettings(idleChannel, compactChannel)
 		if err != nil {
 			return nil, "", "", fmt.Errorf("writing hooks settings: %w", err)
 		}
@@ -3090,37 +3128,6 @@ func buildAgentArgs(agentCfg config.Agent, rendered, brief, channelName, compact
 	return args, settingsFile, sessionID, nil
 }
 
-// writeHooksSettings creates a temporary JSON settings file with hooks that
-// signal the given tmux wait-for channel when Claude finishes. Stop fires
-// immediately when Claude finishes responding; Notification+idle_prompt is
-// a fallback for when Claude goes idle without a clean Stop.
-//
-// A non-empty compactChannel adds a PostCompact hook on its own channel, which
-// is how the runner learns that a /compact it typed has landed. It is set only
-// for a checkpointing run, so every other run's settings file is unchanged.
-func writeHooksSettings(channelName, compactChannel string) (string, error) {
-	waitCmd := fmt.Sprintf("tmux wait-for -S %s", channelName)
-	hooks := fmt.Sprintf(`"Stop":[{"matcher":"","hooks":[{"type":"command","command":"%s"}]}],"Notification":[{"matcher":"idle_prompt","hooks":[{"type":"command","command":"%s"}]}]`, waitCmd, waitCmd)
-	if compactChannel != "" {
-		hooks += fmt.Sprintf(`,"PostCompact":[{"matcher":"","hooks":[{"type":"command","command":"tmux wait-for -S %s"}]}]`, compactChannel)
-	}
-	settings := `{"hooks":{` + hooks + `}}`
-	f, err := os.CreateTemp("", "kontora-settings-*.json")
-	if err != nil {
-		return "", err
-	}
-	if _, err := f.WriteString(settings); err != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return "", err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(f.Name())
-		return "", err
-	}
-	return f.Name(), nil
-}
-
 // resumeCheckpointKind is checkpointKind for a resumed run: an annotation run
 // rewrites the ticket rather than working through its phases, so it gets no
 // checkpoint protocol even when its agent carries a threshold.
@@ -3144,7 +3151,7 @@ func checkpointKind(agentCfg config.Agent) string {
 
 // sessionStage keys the agent's own session storage, which is the stage name for
 // every run but a fresh annotation one (see spawnAgentParams.sessionStage).
-func (d *Daemon) buildRunnerParams(cfg *config.Config, agentCfg config.Agent, stageCfg config.Stage, binaryPath string, args []string, dir, ticketID, agentName, stageName, sessionStage, sessionID string, ckpt checkpointSetup) RunnerParams {
+func (d *Daemon) buildRunnerParams(cfg *config.Config, agentCfg config.Agent, stageCfg config.Stage, binaryPath string, args []string, dir, ticketID, agentName, stageName, sessionStage, sessionID string, channels claudeHookChannels, ckpt checkpointSetup) RunnerParams {
 	var sessionDir string
 	if agentCfg.IsPi() {
 		sessionDir = piSessionDir(cfg, ticketID, sessionStage)
@@ -3172,7 +3179,8 @@ func (d *Daemon) buildRunnerParams(cfg *config.Config, agentCfg config.Agent, st
 		SessionDir:      sessionDir,
 		Env:             env,
 		OnIdle:          onIdle,
-		CompactChannel:  ckpt.compactChannel,
+		IdleChannel:     channels.idle,
+		CompactChannel:  channels.compact,
 		OnReady: func() {
 			d.broadcastTerminalReady(ticketID)
 		},
@@ -3557,57 +3565,6 @@ func (d *Daemon) killAll() {
 		d.ticketLog(id).Info("killing plannotator", "reason", "shutdown")
 		cancel()
 	}
-}
-
-func (d *Daemon) killTaskWindow(ticketID string) {
-	if tmux.HasWindow(d.tmuxSession, ticketID) {
-		_ = tmux.KillWindow(d.tmuxSession, ticketID)
-	}
-}
-
-// partitionWindows sorts tmux window names by ownership. A window is this
-// daemon's when it is named after a ticket in its own tickets_dir that no other
-// instance has claimed — the same boundary crash recovery uses.
-func (d *Daemon) partitionWindows(windows []string) (mine, foreign []string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, name := range windows {
-		ts, known := d.tickets[name]
-		_, reserved := d.running[name]
-		if known && !reserved && !d.claimedElsewhere(ts.ticket) && !ts.ticket.HasOwnershipMetadata() {
-			mine = append(mine, name)
-		} else {
-			foreign = append(foreign, name)
-		}
-	}
-	return mine, foreign
-}
-
-// cleanOrphanedWindows kills the tmux windows a previous run of this daemon
-// left behind. Windows belonging to another daemon sharing the session survive:
-// killing them would strand its agents mid-stage.
-//
-// A window named after no ticket in this tickets_dir looks the same as another
-// daemon's, so it survives too. Deleting a ticket while the daemon is down
-// therefore leaks its window; telling the two apart needs a per-window owner
-// tag, which giving each daemon its own session makes unnecessary.
-func (d *Daemon) cleanOrphanedWindows() {
-	windows, err := d.windows.list(d.tmuxSession)
-	if err != nil {
-		d.log.Error("listing orphaned tmux windows", "err", err)
-		return
-	}
-	mine, foreign := d.partitionWindows(windows)
-	for _, name := range foreign {
-		d.log.Debug("keeping tmux window this daemon does not own", "window", name, "tmux_session", d.tmuxSession)
-	}
-	for _, name := range mine {
-		d.log.Warn("killing orphaned tmux window", "ticket", name, "tmux_session", d.tmuxSession)
-		if err := d.windows.kill(d.tmuxSession, name); err != nil {
-			d.log.Error("killing tmux window", "window", name, "err", err)
-		}
-	}
-	d.log.Info("tmux window cleanup done", "killed", len(mine), "kept", len(foreign), "tmux_session", d.tmuxSession)
 }
 
 // Ticket queue implementation (FIFO by creation time).

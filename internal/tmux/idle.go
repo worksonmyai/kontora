@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/process"
@@ -62,10 +62,7 @@ type idleTmux interface {
 	InspectWindow() (bool, error)
 	KillWindow() error
 	WaitFor(ctx context.Context, channel string) error
-	// Signal unblocks anyone waiting on channel, including this loop's own
-	// wait-for goroutine on a path that is already returning.
-	Signal(channel string)
-	WaitWindowExit(timeout time.Duration) error
+	WaitWindowExit(ctx context.Context, timeout time.Duration) error
 }
 
 // windowTmux drives a real ticket window.
@@ -81,16 +78,26 @@ func (w windowTmux) SendLiteral(text string) error {
 func (w windowTmux) InspectWindow() (bool, error) { return InspectWindow(w.session, w.ticketID) }
 func (w windowTmux) KillWindow() error            { return KillWindow(w.session, w.ticketID) }
 
-func (w windowTmux) WaitFor(ctx context.Context, channel string) error {
-	return exec.CommandContext(ctx, "tmux", "wait-for", channel).Run()
+func (w windowTmux) WaitFor(context.Context, string) error {
+	return errors.New("interactive wait requires a recorded tmux server")
 }
 
-func (w windowTmux) WaitWindowExit(timeout time.Duration) error {
-	return waitForWindowExit(w.session, w.ticketID, timeout)
+func (w windowTmux) WaitWindowExit(ctx context.Context, timeout time.Duration) error {
+	return waitForWindowExit(ctx, w.InspectWindow, timeout)
 }
 
-func (w windowTmux) Signal(channel string) {
-	_ = exec.Command("tmux", "wait-for", "-S", channel).Run()
+func (w identityTmux) WaitFor(ctx context.Context, channel string) error {
+	// Address the launch's socket and check its server ID inside tmux before
+	// arming the wait. The socket alone can point at a replacement server.
+	guard := fmt.Sprintf("#{&&:#{==:#{pid},%d},#{==:#{start_time},%d}}", w.id.ServerPID, w.id.ServerStartedAt)
+	out, err := w.id.command(ctx, "if-shell", "-F", guard, "wait-for "+shellQuote(channel), "display-message -p kontora-server-identity-changed").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %w", strings.TrimSpace(string(out)), err)
+	}
+	if len(out) != 0 {
+		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // idleLoop is the wake/decide/act cycle of an interactive run. It blocks until
@@ -98,10 +105,9 @@ func (w windowTmux) Signal(channel string) {
 // the decision asks for and waits again, or sends /exit and returns.
 func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time) (int, error) {
 	ctx, cancel := context.WithCancel(ctx)
+	// Cancelling the wait-for client is enough; signalling here would leave a
+	// synthetic idle latched on the server if the client had already exited.
 	defer cancel()
-	sess := p.session()
-	channel := ChannelName(sess, p.WindowName())
-	compactChannel := p.compactChannel()
 
 	windowGone := make(chan error, 1)
 	go func() {
@@ -123,7 +129,7 @@ func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time
 
 	hookFired := make(chan error, 1)
 	arm := func() {
-		go func() { hookFired <- tm.WaitFor(ctx, channel) }()
+		go func() { hookFired <- tm.WaitFor(ctx, p.IdleChannel) }()
 	}
 	arm()
 
@@ -139,17 +145,7 @@ func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time
 				return -1, errors.Join(ctx.Err(), stopWindow(tm))
 			}
 			if err != nil {
-				return -1, fmt.Errorf("tmux wait-for: %w", err)
-			}
-
-			// A first signal that arrives almost immediately means the agent
-			// crashed on startup before doing any real work. Later signals are
-			// turns ending, however fast they came.
-			if first {
-				first = false
-				if err := checkMinDuration(p, startedAt); err != nil {
-					return 1, errors.Join(err, stopWindow(tm))
-				}
+				return -1, interactiveStop(tm, fmt.Errorf("tmux wait-for: %w", err))
 			}
 
 			// The window is gone while the run is still ours to end: the agent
@@ -162,7 +158,15 @@ func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time
 				return -1, errors.Join(process.ErrTerminationUncertain, err)
 			}
 			if !present {
-				return 1, nil
+				return 1, unexpectedWindowExit(p, startedAt, first)
+			}
+
+			// Later signals are turns ending, however fast they came.
+			if first {
+				first = false
+				if err := checkMinDuration(p, startedAt); err != nil {
+					return 1, interactiveStop(tm, err)
+				}
 			}
 
 			decision := IdleDecision{Action: IdleFinish}
@@ -177,7 +181,7 @@ func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time
 				decision.Action = IdleFinish
 			}
 			if decision.Action == IdleCompact {
-				compactErr = compact(ctx, tm, compactChannel, decision.CompactInstructions, p.compactTimeout())
+				compactErr = compact(ctx, tm, p.CompactChannel, decision.CompactInstructions, p.compactTimeout())
 			}
 			if ctx.Err() != nil {
 				return -1, errors.Join(ctx.Err(), stopWindow(tm))
@@ -189,11 +193,11 @@ func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time
 				decision.Action = IdleFinish
 			}
 			if decision.Action == IdleFinish {
-				return finishIdle(ctx, tm, p.RequireTermination)
+				return finishIdle(ctx, tm)
 			}
 
 			if err := tm.SendLiteral(decision.Continuation); err != nil {
-				return -1, fmt.Errorf("sending continuation prompt: %w", err)
+				return -1, errors.Join(ctx.Err(), interactiveStop(tm, fmt.Errorf("sending continuation prompt: %w", err)))
 			}
 			arm()
 
@@ -204,44 +208,60 @@ func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time
 			if inspectErr != nil {
 				return -1, errors.Join(process.ErrTerminationUncertain, inspectErr)
 			}
-			// The agent was exited by hand: the window is gone but wait-for was
-			// never signaled. Signal it ourselves to unblock the goroutine, then
-			// report the run as failed.
-			tm.Signal(channel)
-			return 1, nil
+			return 1, unexpectedWindowExit(p, startedAt, first)
 
 		case <-ctx.Done():
-			err := stopWindow(tm)
-			tm.Signal(channel)
-			return -1, errors.Join(ctx.Err(), err)
+			return -1, interactiveStop(tm, ctx.Err())
 		}
 	}
 }
 
-func finishIdle(ctx context.Context, tm idleTmux, requireTermination bool) (int, error) {
+func finishIdle(ctx context.Context, tm idleTmux) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return -1, interactiveStop(tm, err)
+	}
 	if err := tm.SendKeys("/exit"); err != nil {
-		if ctx.Err() != nil {
-			return -1, errors.Join(ctx.Err(), err, stopWindow(tm))
-		}
-		return -1, fmt.Errorf("sending /exit after hook: %w", err)
+		return -1, errors.Join(ctx.Err(), interactiveStop(tm, fmt.Errorf("sending /exit after hook: %w", err)))
 	}
-	// Allow five seconds after /exit. Only unrelated runs may count a
-	// timeout as success without termination evidence.
-	waitErr := tm.WaitWindowExit(5 * time.Second)
-	if ctx.Err() != nil {
-		return -1, errors.Join(ctx.Err(), stopWindow(tm))
+	waitErr := tm.WaitWindowExit(ctx, 5*time.Second)
+	if err := ctx.Err(); err != nil {
+		return -1, interactiveStop(tm, err)
 	}
-	if waitErr != nil && (requireTermination || !errors.Is(waitErr, errWindowExitTimeout)) {
-		return -1, errors.Join(process.ErrTerminationUncertain, waitErr)
+	if waitErr != nil {
+		// A forced stop is still a failure, even when it verifies absence.
+		return -1, interactiveStop(tm, fmt.Errorf("waiting for tmux window to close after /exit: %w", waitErr))
 	}
 	return 0, nil
+}
+
+func interactiveStop(tm idleTmux, cause error) error {
+	stopErr := stopWindow(tm)
+	if !errors.Is(stopErr, process.ErrTerminationUncertain) && errors.Is(cause, process.ErrTerminationUncertain) {
+		// A prior command or query may have failed, but the verified stop now
+		// supplies termination evidence. Keep the error, not the uncertainty.
+		cause = errors.New(cause.Error())
+	}
+	return errors.Join(cause, stopErr)
+}
+
+func unexpectedWindowExit(p RunParams, startedAt time.Time, first bool) error {
+	if first {
+		return checkMinDuration(p, startedAt)
+	}
+	return nil
 }
 
 // compact types /compact and waits for the agent's PostCompact hook to signal.
 // A compaction that errors or never lands is reported, not fatal: the caller
 // continues the run on the uncompacted conversation.
 func compact(ctx context.Context, tm idleTmux, channel, instructions string, timeout time.Duration) error {
+	if channel == "" {
+		return errors.New("no PostCompact hook channel for this launch")
+	}
 	drainCompact(ctx, tm, channel)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	text := "/compact"
 	if instructions != "" {

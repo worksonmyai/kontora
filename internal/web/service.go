@@ -11,6 +11,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/stats"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
+	"github.com/worksonmyai/kontora/internal/tmux"
 )
 
 var (
@@ -117,7 +118,7 @@ type TicketService interface {
 	PutRawConfig(content string) error
 	PutThemePreference(theme string) (ThemeSnapshot, error)
 	Subscribe() (ch <-chan TicketEvent, unsubscribe func())
-	HasTerminalSession(id string) bool
+	ResolveTicketTerminal(id string) (tmux.WindowIdentity, error)
 	StartPlannotatorReview(id string) error
 	StartPlannotatorAnnotate(id string) error
 	AssistantConfig() AssistantConfigInfo

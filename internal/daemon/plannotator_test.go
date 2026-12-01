@@ -728,6 +728,46 @@ func TestPlannotatorReworkDisablesCheckpointCompaction(t *testing.T) {
 	require.NoError(t, <-errCh)
 }
 
+func TestPlannotatorReworkClaudeHookWiring(t *testing.T) {
+	const id = "tst-prc03"
+	h := newPlannotatorHarness(t)
+	h.cfg.Agents["agent2"] = config.Agent{Binary: "claude", CheckpointCompactionTokens: 150000}
+	type launch struct {
+		params   RunnerParams
+		settings []byte
+	}
+	launched := make(chan launch, 1)
+	d := h.newAnnotationDaemon(func(_ context.Context, p RunnerParams) (process.Result, error) {
+		settings, err := readClaudeSettings(p)
+		launched <- launch{p, settings}
+		return process.Result{ExitCode: 0, StartedAt: time.Now(), ExitedAt: time.Now(), Termination: process.TerminationWindowGone}, err
+	})
+
+	filePath := h.seedReviewTicket(id)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	errCh := make(chan error, 1)
+	go func() { errCh <- d.Run(ctx) }()
+	t.Cleanup(func() { cancel(); require.NoError(t, <-errCh) })
+	require.Eventually(t, func() bool {
+		_, err := d.GetTicket(id)
+		return err == nil
+	}, 3*time.Second, 20*time.Millisecond)
+	require.NoError(t, d.StartPlannotatorReview(id))
+	require.Eventually(t, func() bool { return h.callCount.Load() == 1 }, 3*time.Second, 20*time.Millisecond)
+	h.stdoutCh <- "please tweak"
+	select {
+	case run := <-launched:
+		requireClaudeHookChannels(t, run.settings, run.params, false)
+		assert.Nil(t, run.params.OnIdle)
+	case <-ctx.Done():
+		t.Fatal("rework never launched its Claude agent")
+	}
+	require.Eventually(t, func() bool {
+		tk, err := ticket.ParseFile(filePath)
+		return err == nil && tk.Status == ticket.StatusHumanReview && len(tk.History) != 0
+	}, 5*time.Second, 50*time.Millisecond)
+}
+
 // TestPlannotator_ReworkFinalSummary covers the ticket-level summary across a
 // review round: the stale text is dropped before the rework agent starts, the
 // rework run records its own summary, and the ticket-level one is regenerated

@@ -122,9 +122,14 @@ when empty. Listings from ticket files do not have waiting fields.
 
 The local TUI uses the daemon API only after verifying that its advertised `tickets_dir` identifies the requested local directory. Requested paths can be relative, contain `~`, or use symlinks. Automatic discovery accepts only loopback addresses, `localhost`, or wildcard addresses normalized to loopback. It does not use proxies or follow redirects.
 
-If verification fails, the TUI displays the requested files with a diagnostic. Ticket actions and terminal attachment are disabled. Older daemons without directory identity also use file mode. With a verified daemon, attachment additionally requires its advertised tmux session and socket. The TUI passes that socket with `tmux -S`, rather than inheriting the client's server selection. Socket discovery never starts a tmux server. The TUI refreshes attachment identity every two seconds, so sessions created after startup become attachable without restarting the TUI.
+If verification fails, the TUI opens the requested files in read-only file mode.
+File mode disables ticket actions and terminal attachment. Older daemons without
+`tickets_dir` identity also trigger file mode. To attach, connect to the daemon
+serving this board, or use `kontora attach TICKET_ID` with the daemon's local
+config. When connected with that config, the TUI reads the socket and window
+from the same local launch journal as `kontora attach`.
 
-Verification applies to the initial connection. It does not bind a long-lived TUI to one daemon across server replacement at the same address.
+Initial verification does not bind a long-lived TUI to one daemon. If a config refresh detects a different board, the TUI disables attachment until you restart it.
 
 Explicit remote mode (`--url` or `KONTORA_URL`) does not require local directory identity. Remote mode asks the daemon for every ticket, including the hidden statuses, and applies the same filters locally, so a flag means the same thing on both sides.
 
@@ -253,7 +258,7 @@ A passive epic's brief is editable in every status. An activated agent epic uses
 
 Deletes the ticket's markdown file. `-f` or `--yes` is required. The worktree is not cleaned up; cancel the ticket first if you want the normal cleanup path.
 
-Deleting an epic locally leaves its children's `parent` references unchanged. Use remote mode, the dashboard, or the API to clear those references during deletion. No child ticket is deleted.
+Local delete refuses if a launch is still reserved or the running daemon may still own the execution. Deleting an epic locally leaves its children's `parent` references unchanged. Use remote mode, the dashboard, or the API to clear those references during deletion. No child ticket is deleted.
 
 ### `kontora init TICKET_ID [flags]`
 
@@ -340,10 +345,14 @@ while a condition journal exists. Inspect the pause reason and the log at
 only if the ticket asks you to acknowledge termination.
 
 In local mode, retry only updates the ticket file. With `auto_pick_up: false`,
-follow retry with `kontora run TICKET_ID`. Remote mode and dashboard/API retry
-queue dependency-ready work even with automatic pickup off.
+follow retry with `kontora run TICKET_ID`. Local retry refuses if a launch is
+still reserved or the running daemon may still own the execution. Remote mode
+and dashboard/API retry queue dependency-ready work even with automatic pickup off.
 
-Queueing does not mean the run has started. Before preparing a replacement workspace, the daemon checks for leftover tmux windows. Duplicate windows or uncertain cleanup prevent replacement and preserve execution reservations. Inspect `last_error` and the prior window before retrying again.
+Queueing does not mean the run has started. Before preparing a replacement
+worktree, the daemon closes any recorded failure shell and verifies that the
+window is gone. If verification fails, the worktree stays reserved. See
+[ticket terminal recovery](configuration.md#upgrading-ticket-terminal-recovery).
 
 ### `kontora workflow-restart TICKET_ID`
 
@@ -449,9 +458,9 @@ The general form of the three above: moves a ticket to any status the config all
 
 ### `kontora skip TICKET_ID`
 
-Legacy list pipelines only; graph skip is refused. Intermediate skip sets the next stage to `todo`. Daemon/API skip queues dependency-ready work even with `auto_pick_up: false`. Disk-only skip does not enqueue; use `kontora run TICKET_ID` afterward when automatic pickup is off. Final skip marks the ticket done without recording a successful run.
+Legacy list pipelines only; graph skip is refused. Intermediate skip sets the next stage to `todo`. Remote mode and dashboard/API skip queue dependency-ready work even with `auto_pick_up: false`. Local skip does not enqueue; use `kontora run TICKET_ID` afterward when automatic pickup is off. Final skip marks the ticket done without recording a successful run.
 
-If an agent is running, use `kontora pause TICKET_ID` first. Wait for the agent to stop before using `skip`. An active Plannotator review also blocks stage changes; close the review first.
+If an agent is running, use `kontora pause TICKET_ID` first. Wait for the agent to stop before using `skip`. Close any active Plannotator review first. Local skip refuses if a launch is still reserved or the running daemon may still own the execution.
 
 ### `kontora set-stage TICKET_ID STAGE`
 
@@ -459,7 +468,9 @@ Legacy list pipelines only; graph set-stage is refused. Moves the ticket to a na
 
 If an agent is running, pause the ticket first and wait for the agent to stop. Close any active Plannotator review before changing the stage. Use `kontora retry TICKET_ID` separately when you want to restart a paused ticket.
 
-The daemon can reject a stage change while teardown continues, even after status becomes `paused`. Disk-only CLI commands cannot observe daemon teardown; wait for termination before using them.
+The daemon can reject a stage change while teardown continues, even after the
+status becomes `paused`. Local set-stage can use the verified daemon API to
+check whether a stage change is safe without queueing work.
 
 ### `kontora note TICKET_ID [TEXT]` / `kontora summary TICKET_ID [TEXT]`
 
@@ -808,7 +819,15 @@ See [Automations](automations.md) for results, overlap, and recovery.
 
 ### `kontora attach [--rw] TICKET_ID`
 
-Attaches to the running ticket's terminal: the tmux window locally, a WebSocket to the daemon in remote mode. Read-only unless `--rw` is given. Locally, omitting the ticket ID opens a picker of running sessions.
+Local attach accepts verified running terminals and retained failure shells. It
+does not require the web API. Remote CLI attach requires a running ticket and
+streams the terminal through the daemon. Both modes are read-only unless you pass
+`--rw`.
+
+In local mode, omit the ticket ID to open a picker. The picker may list a retained
+failure shell after the agent has released its slot. Kontora refuses to attach
+if it cannot verify the recorded window, even if a window with the same name
+exists.
 
 `kontora attach [--rw] AUTOMATION_ID` attaches to the automation's current run using its full ID (`aut-` followed by 32 lowercase hexadecimal characters).
 The daemon resolves and verifies the saved terminal target. Arbitrary session names are not accepted.

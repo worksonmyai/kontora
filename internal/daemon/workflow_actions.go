@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -25,7 +26,7 @@ func (d *Daemon) workflowActionTicket(repo app.MutationRepository, id string, re
 		return nil, err
 	}
 	t := st.Ticket
-	if !t.Kontora || !d.config().Pipelines[t.Pipeline].IsGraph() || t.IsRunning() || t.Status == ticket.StatusArchived {
+	if !t.Kontora || !d.config().Pipelines[t.Pipeline].IsGraph() || t.IsRunning() || t.Status == ticket.StatusArchived || d.launchBlocksRecovery(id) {
 		return nil, fmt.Errorf("%w: workflow controls require an initialized, stopped graph ticket", web.ErrInvalidState)
 	}
 	reservation, retained := d.recoveredReservations[id]
@@ -65,6 +66,9 @@ func (d *Daemon) workflowRetryService(id string, rearmWait bool) *app.Service {
 				st, err := scoped.Get(id)
 				if err != nil {
 					return err
+				}
+				if d.launchBlocksPickup(id) {
+					return fmt.Errorf("%w: ticket launch termination is unconfirmed; inspect its launch journal", app.ErrInvalidState)
 				}
 				if d.workflowProbeActiveLocked(id) {
 					return fmt.Errorf("%w: wait for the workflow probe to stop before retry", app.ErrInvalidState)
@@ -158,6 +162,9 @@ func (d *Daemon) WorkflowRecover(id, executionID string, revision uint64) error 
 	}
 	defer release()
 	err = d.withTicketMutation(func(repo app.MutationRepository) error {
+		if d.launchBlocksRecovery(id) {
+			return fmt.Errorf("%w: ticket launch termination is unconfirmed; inspect its launch journal", web.ErrInvalidState)
+		}
 		cfg := d.config()
 		if workflowConditionJournalExists(cfg, id) {
 			return d.recoverWorkflowConditionLocked(repo, id, executionID, revision)
@@ -187,38 +194,43 @@ func (d *Daemon) WorkflowRecover(id, executionID string, revision uint64) error 
 			rec.Invocation.DefinitionFingerprint != fingerprint || !executionLifecycleMatches(t, rec) || rec.Phase == "transition" {
 			return fmt.Errorf("%w: workflow recovery journal does not match the current execution", web.ErrInvalidState)
 		}
-		after := state.Clone()
-		after.Revision++
-		after.LastResult = nil
-		if after.Wait != nil && after.Wait.Phase == "ready" {
-			// Binding consumed pending continuation intent. Restore admission for
-			// the retained wait so Retry resumes the same visit, rather than parking it.
-			// Failed recovery history distinguishes that retry from an intentional wake.
-			after.Continuation = true
-		}
-		rec.RecoveryState = after
-		rec.Phase = "acknowledged"
-		if err := saveExecution(cfg, rec); err != nil {
-			return err
-		}
-		if err := installRecoveryAcknowledgement(t, rec); err != nil {
-			return err
-		}
-		if err := repo.Save(st); err != nil {
-			return err
-		}
-		if err := os.Remove(executionPath(cfg, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		delete(d.pendingFinalizations, rec.Invocation.ID)
-		d.releaseRecoveredExecutionLocked(id)
-		return nil
+		return d.acknowledgeWorkflowExecutionLocked(cfg, repo, id, st, rec)
 	})
 	if err == nil {
 		d.signalWorkflowWait()
 		d.broadcastTicketUpdateLocking(id)
 	}
 	return mapAppError(err)
+}
+
+func (d *Daemon) acknowledgeWorkflowExecutionLocked(cfg *config.Config, repo app.MutationRepository, id string, st *app.StoredTicket, rec *executionRecord) error {
+	t := st.Ticket
+	after := t.GraphState.Clone()
+	after.Revision++
+	after.LastResult = nil
+	if after.Wait != nil && after.Wait.Phase == "ready" {
+		// Binding consumed pending continuation intent. Restore admission for
+		// the retained wait so Retry resumes the same visit, rather than parking it.
+		// Failed recovery history distinguishes that retry from an intentional wake.
+		after.Continuation = true
+	}
+	rec.RecoveryState = after
+	rec.Phase = "acknowledged"
+	if err := saveExecution(cfg, rec); err != nil {
+		return err
+	}
+	if err := installRecoveryAcknowledgement(t, rec); err != nil {
+		return err
+	}
+	if err := repo.Save(st); err != nil {
+		return err
+	}
+	if err := os.Remove(executionPath(cfg, id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	delete(d.pendingFinalizations, rec.Invocation.ID)
+	d.releaseRecoveredExecutionLocked(id)
+	return nil
 }
 
 func (d *Daemon) recoverWorkflowConditionLocked(repo app.MutationRepository, id, executionID string, revision uint64) error {
@@ -241,6 +253,11 @@ func (d *Daemon) recoverWorkflowConditionLocked(repo app.MutationRepository, id,
 	}
 	if (j.Phase != "recovery_required" && j.Phase != "acknowledged") || j.Instance != d.instanceName || !sameJournalTicketPath(j.Path, st.FilePath) {
 		return fmt.Errorf("%w: workflow condition journal is not awaiting acknowledgement on this instance", web.ErrInvalidState)
+	}
+	if d.journalRunner {
+		if err := d.confirmConditionWindow(cfg, j, false); err != nil {
+			return fmt.Errorf("%w: workflow condition window is not confirmed gone: %v", web.ErrInvalidState, err)
+		}
 	}
 	if j.Phase != "acknowledged" {
 		j.Phase = "acknowledged"

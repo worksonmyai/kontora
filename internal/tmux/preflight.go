@@ -85,8 +85,7 @@ func inspectWindowIDs(ctx context.Context) ([]inspectedWindow, error) {
 	}
 	if err != nil {
 		message := strings.TrimSpace(string(out))
-		if strings.HasPrefix(message, "no server running on ") || message == "no sessions" ||
-			(strings.HasPrefix(message, "error connecting to ") && strings.HasSuffix(message, " (No such file or directory)")) {
+		if tmuxRejected(ctx, err) && isServerMissing(message) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("inspecting tmux window IDs: %s: %w", message, err)

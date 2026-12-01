@@ -602,7 +602,7 @@ func (d *Daemon) reconcileExecutionLocked(t *ticket.Ticket, path string) bool {
 		return true
 	}
 	*t = *fresh
-	if d.recoveredReservations[t.ID].finishing {
+	if d.launchBlocksRecovery(t.ID) || d.recoveredReservations[t.ID].finishing {
 		return true
 	}
 	if d.reconcileClaimedExecutionLocked(cfg, t) {
@@ -612,6 +612,10 @@ func (d *Daemon) reconcileExecutionLocked(t *ticket.Ticket, path string) bool {
 	if d.reconcileGraphExecutionLocked(cfg, t, path, rec, err) {
 		return true
 	}
+	return d.reconcileOrdinaryExecutionLocked(t, path, rec, err)
+}
+
+func (d *Daemon) reconcileOrdinaryExecutionLocked(t *ticket.Ticket, path string, rec *executionRecord, err error) bool {
 	if (!t.IsRunning() || !t.Kontora) && errors.Is(err, os.ErrNotExist) {
 		d.reconcileLegacyOverrideLocked(t)
 		return true
@@ -619,7 +623,7 @@ func (d *Daemon) reconcileExecutionLocked(t *ticket.Ticket, path string) bool {
 	if errors.Is(err, os.ErrNotExist) && t.InvocationID == "" {
 		epicID, scopeErr := d.supervision(t, t.AnnotationReturnStatus != "")
 		if scopeErr == nil && epicID == "" {
-			return false
+			return d.journalRunner && !d.confirmRecoveryTerminationLocked(t)
 		}
 		if scopeErr != nil {
 			if d.confirmRecoveryTerminationLocked(t) {
@@ -995,6 +999,19 @@ func (d *Daemon) pauseRecoveryLocked(t *ticket.Ticket, path, reason string, reta
 }
 
 func (d *Daemon) confirmRecoveryTerminationLocked(t *ticket.Ticket) bool {
+	if d.journalRunner {
+		if d.ticketLaunchStopped(t) {
+			return true
+		}
+		d.ticketLog(t.ID).Error("invocation recovery: no verified stop for this execution; inspect launch and workflow journals")
+		d.reserveRecoveredExecutionLocked(t)
+		return false
+	}
+	// Non-tmux runners do not require a tmux probe. Explicit test seams can
+	// model termination for older injected runners.
+	if d.windows.list == nil {
+		return true
+	}
 	windows, err := d.windows.list(d.tmuxSession)
 	if err == nil && slices.Contains(windows, t.ID) {
 		err = d.windows.kill(d.tmuxSession, t.ID)
@@ -1021,7 +1038,7 @@ type recoveredReservation struct {
 
 func (d *Daemon) reserveUnparsedExecutionLocked(path string) {
 	id := strings.TrimSuffix(filepath.Base(path), ".md")
-	if !ticket.IsSafeID(id) || !ticket.IsCanonicalPath(path, id) {
+	if !ticket.IsSafeID(id) || !ticket.IsCanonicalPath(path, id) || d.launchBlocksRecovery(id) {
 		return
 	}
 	cfg := d.config()
@@ -1090,7 +1107,7 @@ func (d *Daemon) reserveRecoveredExecutionLocked(t *ticket.Ticket, transferredTo
 
 func (d *Daemon) retainUncertainExecution(ctx context.Context, t *ticket.Ticket, rec *executionRecord) {
 	retainOrdinaryReservation(ctx)
-	if rec != nil {
+	if rec != nil || d.journalRunner {
 		d.retainFinalizationReservation(ctx, t)
 	}
 }
@@ -1127,7 +1144,7 @@ func (d *Daemon) branchHolderLocked(key string) (string, bool) {
 			return id, true
 		}
 	}
-	return "", false
+	return d.launchBranchHolder(key)
 }
 
 func (d *Daemon) releaseRecoveredExecutionLocked(id string) {

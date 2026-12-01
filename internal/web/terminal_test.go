@@ -7,8 +7,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +86,183 @@ func TestHandleTerminalWS_SessionExists_UpgradesWebSocket(t *testing.T) {
 
 	assert.Contains(t, received.String(), "hello-from-tmux")
 	conn.Close(websocket.StatusNormalClosure, "")
+}
+
+func TestHandleTerminalWS_ViewerWindowIsolationAndCleanup(t *testing.T) {
+	if testing.Short() {
+		t.Skip("tmux integration")
+	}
+	requireTmux(t)
+	isolateTmux(t)
+	session, ticket := uniqueSession(t), "ticket"
+	startTmuxWindow(t, session, ticket)
+	startTmuxWindow(t, session+"-other", ticket)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	target, err := tmux.ResolveExactWindowIdentity(ctx, session, ticket)
+	require.NoError(t, err)
+	run := func(args ...string) string {
+		return viewerTmux(t, AutomationTerminalTarget{Identity: target}, args...)
+	}
+	run("set-option", "-g", "base-index", "7")
+	run("new-window", "-d", "-t", target.SessionID, "-n", "sibling", "--", "/bin/sleep", "30")
+	original := run("list-windows", "-t", target.SessionID, "-F", "#{window_id}")
+	require.Len(t, strings.Fields(original), 2)
+
+	srv := startTerminalTestServer(t, &mockTerminalService{hasSession: true}, session)
+	//nolint:bodyclose // websocket.Dial manages the handshake response body.
+	conn, _, err := websocket.Dial(ctx, fmt.Sprintf("ws://%s/ws/terminal/%s?session=ignored&window=sibling", srv.Addr(), ticket), nil)
+	require.NoError(t, err)
+	defer func() { _ = conn.CloseNow() }()
+	clientArgs := []string{"list-clients", "-f", "#{m:kontora-view-*,#{client_session}}", "-F", "#{session_id}"}
+	var viewerID string
+	require.Eventually(t, func() bool {
+		viewerID = run(clientArgs...)
+		return strings.HasPrefix(viewerID, "$")
+	}, 3*time.Second, 20*time.Millisecond)
+	assert.Equal(t, "7 "+target.WindowID, run("list-windows", "-t", viewerID, "-F", "#{window_index} #{window_id}"))
+	assert.Equal(t, "0", run("display-message", "-p", "-t", viewerID+":", "#{session_grouped}"))
+
+	require.NoError(t, conn.CloseNow())
+	requireTmuxOutput(t, "", "list-sessions", "-f", "#{m:kontora-view-*,#{session_name}}", "-F", "#{session_id}")
+	assert.Equal(t, original, run("list-windows", "-t", target.SessionID, "-F", "#{window_id}"))
+}
+
+func TestTicketTerminalUsesRecordedWindowInBothStreams(t *testing.T) {
+	requireTmux(t)
+	for _, stream := range []string{"attach", "pane"} {
+		t.Run(stream, func(t *testing.T) {
+			isolateTmux(t)
+			const session, ticket, viewer = "agent", "ticket", "retained-link"
+			startTmuxWindow(t, session, ticket)
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			target, err := tmux.ResolveExactWindowIdentity(ctx, session, ticket)
+			require.NoError(t, err)
+			run := func(args ...string) string { return viewerTmux(t, AutomationTerminalTarget{Identity: target}, args...) }
+			run("new-session", "-d", "-s", viewer, "--", "/bin/sleep", "60")
+			run("link-window", "-s", target.WindowID, "-t", "="+viewer+":")
+			run("rename-window", "-t", target.WindowID, "renamed")
+			run("kill-session", "-t", target.SessionID)
+			startTmuxWindow(t, session, ticket)
+
+			srv := startTerminalTestServer(t, &mockTerminalService{hasSession: true, target: target}, session)
+			url := fmt.Sprintf("ws://%s/ws/terminal/%s?stream=%s", srv.Addr(), ticket, stream)
+			//nolint:bodyclose // websocket.Dial manages the handshake response body.
+			conn, _, err := websocket.Dial(ctx, url, nil)
+			require.NoError(t, err)
+			defer func() { _ = conn.CloseNow() }()
+			run("send-keys", "-c", "/dev/null", "-t", target.WindowID, "echo recorded-window-output", "Enter")
+			var received strings.Builder
+			for !strings.Contains(received.String(), "recorded-window-output") {
+				_, msg, err := conn.Read(ctx)
+				require.NoError(t, err)
+				received.Write(msg)
+			}
+			require.NoError(t, tmux.KillWindowIdentity(target))
+			//nolint:bodyclose // websocket.Dial manages the handshake response body.
+			unexpectedConn, resp, err := websocket.Dial(ctx, url, nil)
+			if unexpectedConn != nil {
+				_ = unexpectedConn.CloseNow()
+			}
+			require.Error(t, err)
+			require.NotNil(t, resp)
+			assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+			assert.True(t, tmux.HasWindow(session, ticket))
+		})
+	}
+}
+
+func TestRenderedViewerUnreportedIDSkipsCleanup(t *testing.T) {
+	for _, tc := range []struct{ name, filter, wantCount string }{
+		{"missing ID", `/usr/bin/sed 's/^.*$/invalid/'`, "2"},
+		{"valid ID with bad index", `/usr/bin/cut -f 1`, "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := viewerTarget(t, 7)
+			realTmux, err := exec.LookPath("tmux")
+			require.NoError(t, err)
+			dir := t.TempDir()
+			quotedTmuxPath := tmuxCommandQuote(realTmux)
+			script := "#!/bin/sh\ncase \"$*\" in *new-session*) " + quotedTmuxPath + " \"$@\" | " + tc.filter + "; exit;; esac\nexec " + quotedTmuxPath + " \"$@\"\n"
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755))
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			_, err = createRenderedViewer(context.Background(), target.Identity, "kontora-view-", 80, 24)
+			require.Error(t, err)
+			assert.Equal(t, tc.wantCount, viewerTmux(t, target, "display-message", "-p", "#{server_sessions}"))
+		})
+	}
+}
+
+func tmuxCommandQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+
+func TestStreamRenderedPTY(t *testing.T) {
+	for _, disconnect := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disconnect=%t", disconnect), func(t *testing.T) {
+			payload := strings.Repeat("x", 2*ptyReadBufSize) + "final-pty-output"
+			if disconnect {
+				payload = "ready"
+			}
+			type result struct {
+				state *os.ProcessState
+				err   error
+			}
+			done := make(chan result, 1)
+			s := &Server{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					done <- result{err: err}
+					return
+				}
+				defer conn.Close(websocket.StatusNormalClosure, "")
+				ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+				defer cancel()
+				script := `printf '%s' "$1"`
+				if disconnect {
+					script += `; exec /bin/sleep 30`
+				}
+				cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script, "sh", payload)
+				err = s.streamRenderedPTY(ctx, cancel, conn, cmd, pty.Winsize{Rows: 24, Cols: 80}, "test", false, nil)
+				done <- result{cmd.ProcessState, err}
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			//nolint:bodyclose // websocket.Dial manages the handshake response body.
+			conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+			require.NoError(t, err)
+			defer func() { _ = conn.CloseNow() }()
+
+			var received strings.Builder
+			for {
+				kind, data, err := conn.Read(ctx)
+				if err != nil {
+					require.False(t, disconnect, "reader closed before client disconnected: %v", err)
+					require.Equal(t, websocket.StatusNormalClosure, websocket.CloseStatus(err))
+					break
+				}
+				require.Equal(t, websocket.MessageBinary, kind)
+				received.Write(data)
+				if disconnect && received.String() == payload {
+					require.NoError(t, conn.CloseNow())
+					break
+				}
+			}
+			require.NoError(t, ctx.Err())
+			require.Equal(t, payload, received.String())
+			select {
+			case got := <-done:
+				require.NoError(t, got.err)
+				require.NotNil(t, got.state, "attach child must be reaped")
+				assert.Equal(t, !disconnect, got.state.Success())
+			case <-ctx.Done():
+				t.Fatal("terminal did not reap child after stream ended")
+			}
+		})
+	}
 }
 
 func TestHandleTerminalWS_ViewerSizing(t *testing.T) {
@@ -248,6 +427,8 @@ func TestPipeOutput(t *testing.T) {
 // mockTerminalService is a minimal TicketService mock for terminal tests.
 type mockTerminalService struct {
 	hasSession bool
+	session    string
+	target     tmux.WindowIdentity
 }
 
 func (m *mockTerminalService) ListTickets(ListTicketsOptions) []TicketInfo { return nil }
@@ -308,7 +489,19 @@ func (m *mockTerminalService) PutRawConfig(_ string) error   { return nil }
 func (m *mockTerminalService) Subscribe() (<-chan TicketEvent, func()) {
 	return nil, func() {}
 }
-func (m *mockTerminalService) HasTerminalSession(_ string) bool { return m.hasSession }
+func (m *mockTerminalService) ResolveTicketTerminal(id string) (tmux.WindowIdentity, error) {
+	if !m.hasSession {
+		return tmux.WindowIdentity{}, ErrTicketNotFound
+	}
+	if m.target != (tmux.WindowIdentity{}) {
+		present, err := tmux.InspectWindowIdentity(m.target)
+		if err != nil || !present {
+			return tmux.WindowIdentity{}, ErrTicketNotFound
+		}
+		return m.target, nil
+	}
+	return tmux.ResolveExactWindowIdentity(context.Background(), m.session, id)
+}
 func (m *mockTerminalService) StartPlannotatorReview(_ string) error {
 	return nil
 }
@@ -348,8 +541,9 @@ func uniqueSession(t *testing.T) string {
 	return fmt.Sprintf("kontora-webtest-%d-%s", os.Getpid(), strings.ToLower(t.Name()))
 }
 
-func startTerminalTestServer(t *testing.T, svc TicketService, tmuxSession string) *Server {
+func startTerminalTestServer(t *testing.T, svc *mockTerminalService, tmuxSession string) *Server {
 	t.Helper()
+	svc.session = tmuxSession
 	return startTestServer(t, svc, NewSSEBroker(), "", tmuxSession)
 }
 

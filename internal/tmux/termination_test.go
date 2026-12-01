@@ -17,42 +17,42 @@ func TestIdleLoopTermination(t *testing.T) {
 	killFailure := errors.New("kill rejected")
 	queryFailure := errors.New("query rejected")
 	for _, tt := range []struct {
-		name               string
-		killErr            error
-		waitErr            error
-		inspectErr         error
-		cancel             bool
-		hook               bool
-		cancelInDecision   bool
-		requireTermination bool
-		wantErr            error
-		wantUncertain      bool
-		wantCode           int
+		name             string
+		killErr          error
+		waitErr          error
+		stopErr          error
+		inspectErr       error
+		cancel           bool
+		hook             bool
+		cancelInDecision bool
+		wantErr          error
+		wantUncertain    bool
+		wantCode         int
 	}{
 		{name: "cancel confirms absence", cancel: true, wantErr: context.Canceled, wantCode: -1},
 		{name: "cancel preserves kill failure even if window gone", cancel: true, killErr: killFailure, wantErr: killFailure, wantCode: -1},
-		{name: "cancel cannot verify absence", cancel: true, waitErr: queryFailure, wantErr: queryFailure, wantUncertain: true, wantCode: -1},
-		{name: "cancel window remains", cancel: true, waitErr: errWindowExitTimeout, wantErr: errWindowExitTimeout, wantUncertain: true, wantCode: -1},
+		{name: "cancel cannot verify absence", cancel: true, stopErr: queryFailure, wantErr: queryFailure, wantUncertain: true, wantCode: -1},
+		{name: "cancel window remains", cancel: true, stopErr: errWindowExitTimeout, wantErr: errWindowExitTimeout, wantUncertain: true, wantCode: -1},
 		{name: "poll query failure is not window gone", inspectErr: queryFailure, wantErr: queryFailure, wantUncertain: true, wantCode: -1},
 		{name: "hook query failure is not window gone", hook: true, inspectErr: queryFailure, wantErr: queryFailure, wantUncertain: true, wantCode: -1},
 		{name: "cancel during decision", hook: true, cancelInDecision: true, wantErr: context.Canceled, wantCode: -1},
-		{name: "finish query failure", hook: true, waitErr: queryFailure, wantErr: queryFailure, wantUncertain: true, wantCode: -1},
-		{name: "finish keeps existing grace timeout behavior", hook: true, waitErr: errWindowExitTimeout, wantCode: 0},
-		{name: "required finish confirms absence", hook: true, requireTermination: true, wantCode: 0},
-		{name: "required finish rejects live window", hook: true, requireTermination: true, waitErr: errWindowExitTimeout, wantErr: errWindowExitTimeout, wantUncertain: true, wantCode: -1},
-		{name: "required finish rejects query failure", hook: true, requireTermination: true, waitErr: queryFailure, wantErr: queryFailure, wantUncertain: true, wantCode: -1},
+		{name: "finish query failure still fails after verified stop", hook: true, waitErr: queryFailure, wantErr: queryFailure, wantCode: -1},
+		{name: "ignored exit fails after verified stop", hook: true, waitErr: errWindowExitTimeout, wantErr: errWindowExitTimeout, wantCode: -1},
+		{name: "finish succeeds with verified absence", hook: true, wantCode: 0},
+		{name: "ignored exit with unconfirmed stop", hook: true, waitErr: errWindowExitTimeout, stopErr: errWindowExitTimeout, wantErr: errWindowExitTimeout, wantUncertain: true, wantCode: -1},
+		{name: "ignored exit with failed stop query", hook: true, waitErr: errWindowExitTimeout, stopErr: queryFailure, wantErr: queryFailure, wantUncertain: true, wantCode: -1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			p := RunParams{TicketID: "idle-termination", MinDuration: -1, RequireTermination: tt.requireTermination}
+			p := RunParams{IdleChannel: "idle-termination", MinDuration: -1}
 			tm := newStubTmux()
-			tm.killErr, tm.waitErr, tm.inspectErr = tt.killErr, tt.waitErr, tt.inspectErr
+			tm.killErr, tm.waitErr, tm.stopErr, tm.inspectErr = tt.killErr, tt.waitErr, tt.stopErr, tt.inspectErr
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			if tt.cancel {
 				cancel()
 			}
 			if tt.hook {
-				tm.latch(ChannelName(p.session(), p.WindowName()))
+				tm.latch(p.IdleChannel)
 			}
 			if tt.cancelInDecision {
 				p.OnIdle = func(context.Context, IdleEvent) IdleDecision {
@@ -73,6 +73,11 @@ func TestIdleLoopTermination(t *testing.T) {
 				assert.True(t, tm.killed)
 				assert.True(t, tm.exited, "absence must be checked even if kill failed")
 				assert.Empty(t, tm.sent())
+			}
+			if tt.waitErr != nil {
+				assert.Equal(t, []string{"keys:/exit"}, tm.sent())
+				assert.True(t, tm.killed)
+				assert.Equal(t, tt.stopErr == nil, tm.noWindow)
 			}
 		})
 	}

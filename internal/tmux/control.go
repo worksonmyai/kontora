@@ -37,6 +37,7 @@ type Control struct {
 
 	viewer   string
 	session  string
+	link     *Viewer
 	cmd      *exec.Cmd
 	stdin    io.WriteCloser
 	stdout   io.ReadCloser
@@ -135,6 +136,42 @@ func StartControl(ctx context.Context, mainSession, windowName, viewer string, r
 	}
 	c.cmd = exec.CommandContext(ctx, "tmux", args...)
 	c.cmd.Env = append(os.Environ(), "LANG=en_US.UTF-8")
+	return c.start(ctx)
+}
+
+// StartControlIdentity starts a pane stream on the verified window, even if
+// only an existing viewer still links the window.
+func StartControlIdentity(ctx context.Context, id WindowIdentity, name string, rw bool) (*Control, error) {
+	v, err := OpenViewer(ctx, id, name, 80, 24)
+	if err != nil {
+		return nil, err
+	}
+	target := v.WindowTarget()
+	out, err := v.run(ctx, target, "list-panes", "-t", target, "-F", "#{pane_id} #{window_id}")
+	pane, window, _ := strings.Cut(out, " ")
+	if err != nil || !numericID(pane, "%") || window != id.WindowID {
+		v.Close()
+		return nil, fmt.Errorf("tmux control: expected one pane for %s: %q: %v", id.WindowID, out, err)
+	}
+	for _, hook := range []string{"after-display-message", "after-capture-pane"} {
+		out, err := v.run(ctx, target, "set-hook", "-t", target, hook, "")
+		if err != nil || out != "" {
+			v.Close()
+			return nil, fmt.Errorf("tmux control: cannot mask %s: %s: %v", hook, out, err)
+		}
+	}
+	args := []string{"attach-session", "-t", target}
+	if !rw {
+		args = append(args, "-f", "read-only")
+	}
+	cmd := id.command(ctx, append([]string{"-C"}, v.guardedArgs(target, args...)...)...)
+	cmd.Env = append(os.Environ(), "TMUX=", "LANG=en_US.UTF-8")
+	c := &Control{PaneID: pane, WindowID: window, viewer: name, link: v, cmd: cmd}
+	return c.start(ctx)
+}
+
+func (c *Control) start(ctx context.Context) (*Control, error) {
+	var err error
 	if c.stdin, err = c.cmd.StdinPipe(); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
@@ -169,6 +206,10 @@ func StartControl(ctx context.Context, mainSession, windowName, viewer string, r
 }
 
 func (c *Control) killSession() error {
+	if c.link != nil {
+		c.link.Close()
+		return nil
+	}
 	if c.session == "" {
 		return nil
 	}
@@ -185,7 +226,8 @@ func (c *Control) killSession() error {
 	return err
 }
 
-// Close is idempotent and destroys only the viewer, never the shared window.
+// Close is idempotent. An identity viewer session is left in place if it
+// holds the last link to the shared window.
 func (c *Control) Close() error {
 	c.once.Do(func() {
 		if c.stdin != nil {

@@ -27,6 +27,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/process"
@@ -1758,96 +1759,125 @@ func TestCrashRecoveryClaims(t *testing.T) {
 	}
 }
 
-// TestPartitionWindows checks the ownership predicate startup cleanup runs on:
-// a window is this daemon's only when it is named after a ticket in its own
-// tickets_dir that no other instance has claimed.
-func TestPartitionWindows(t *testing.T) {
-	cases := []struct {
-		name        string
-		windows     []string
-		wantMine    []string
-		wantForeign []string
-	}{
-		{name: "unclaimed is mine", windows: []string{"tst-free"}, wantMine: []string{"tst-free"}},
-		{name: "own claim is mine", windows: []string{"tst-mine"}, wantMine: []string{"tst-mine"}},
-		{name: "foreign claim is not mine", windows: []string{"tst-them"}, wantForeign: []string{"tst-them"}},
-		{
-			name:        "unknown ticket is not mine",
-			windows:     []string{"kon-4y7b"},
-			wantForeign: []string{"kon-4y7b"},
-		},
-		{
-			name:        "mixed set",
-			windows:     []string{"tst-free", "kon-4y7b", "tst-mine", "tst-them"},
-			wantMine:    []string{"tst-free", "tst-mine"},
-			wantForeign: []string{"kon-4y7b", "tst-them"},
-		},
-		{name: "empty input"},
+func TestStartupCleanupStopsRecordedViewerOnlyWindow(t *testing.T) {
+	setupExecutionTmux(t)
+	h := newHarness(t)
+	h.cfg.AutoPickUp = new(false)
+	const id = "tst-orphan"
+	h.writeTicket(id+".md", h.taskMD(id, "paused", "one-stage"))
+	d := New(h.cfg, WithLockPath(h.lockPath), WithLogger(testLogger(t)))
+	j, err := d.ticketLaunchJournal()
+	require.NoError(t, err)
+	runTmux := func(args ...string) {
+		t.Helper()
+		out, err := exec.Command("tmux", args...).CombinedOutput()
+		require.NoError(t, err, "%s", out)
 	}
+	runTmux("new-window", "-d", "-t", "unrelated:", "-n", id, "sleep 60")
+	original, err := tmux.ResolveExactWindowIdentity(context.Background(), "unrelated", id)
+	require.NoError(t, err)
+	runTmux("new-session", "-d", "-s", "viewer", "sleep 60")
+	runTmux("link-window", "-d", "-s", original.WindowID, "-t", "viewer:")
+	runTmux("unlink-window", "-t", "unrelated:"+id)
+	runTmux("new-window", "-d", "-t", "unrelated:", "-n", id, "sleep 60")
+	replacement, err := tmux.ResolveExactWindowIdentity(context.Background(), "unrelated", id)
+	require.NoError(t, err)
+	require.NotEqual(t, original, replacement)
+	require.NoError(t, j.Replace(nil, launchjournal.Record{
+		TicketID: id, Generation: "orphan-generation", State: launchjournal.Ready, Window: original,
+	}))
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			d := h.newDaemon(h.cfg)
-			for id, claimedBy := range map[string]string{
-				"tst-free": "",
-				"tst-mine": "test-instance",
-				"tst-them": "other-host",
-			} {
-				md := h.taskMD(id, "in_progress", "one-stage")
-				if claimedBy != "" {
-					md = strings.Replace(md, "status: in_progress\n",
-						"status: in_progress\nclaimed_by: "+claimedBy+"\n", 1)
-				}
-				path := h.writeTicket(id+".md", md)
-				tk, err := ticket.ParseFile(path)
-				require.NoError(t, err)
-				d.tickets[id] = newTicketState(tk, path)
-			}
-
-			mine, foreign := d.partitionWindows(tc.windows)
-			assert.Equal(t, tc.wantMine, mine)
-			assert.Equal(t, tc.wantForeign, foreign)
-		})
-	}
+	stop := startDaemon(t, d)
+	defer stop()
+	require.Eventually(t, func() bool {
+		_, err := d.GetTicket(id)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond, "wait for startup ticket scan")
+	present, err := tmux.InspectWindowIdentity(original)
+	require.NoError(t, err)
+	assert.False(t, present, "startup stops the recorded viewer-only window")
+	present, err = tmux.InspectWindowIdentity(replacement)
+	require.NoError(t, err)
+	assert.True(t, present, "startup leaves the unrecorded window with the same name")
+	r, err := j.Load(id)
+	require.NoError(t, err)
+	assert.Equal(t, launchjournal.Stopped, r.State)
 }
 
-// A daemon started against its own tickets_dir must leave the windows of every
-// agent another daemon is running alone. The ordering is pinned here too: with
-// cleanup back before initialScan the ticket set is empty, nothing counts as
-// owned, and tst-own survives.
-func TestStartupCleanupKillsOnlyOwnWindows(t *testing.T) {
+func TestStartupSkipsNeverStartedSupervisedTickets(t *testing.T) {
 	h := newHarness(t)
-	h.writeTicket("tst-own.md", h.taskMD("tst-own", "paused", "one-stage"))
+	h.cfg.AutoPickUp = new(false)
+	h.cfg.MaxConcurrentEpicSupervisors = 1
+	h.cfg.MaxConcurrentAgents = 1
+	h.writeTicket("epc-new.md", strings.Replace(simpleTaskMD("epc-new", "todo", h.repoDir),
+		"status: todo\n", "status: todo\nkind: epic\nepic_execution: agent\n", 1))
+	h.writeTicket("tst-child.md", strings.Replace(h.taskMD("tst-child", "todo", "one-stage"),
+		"status: todo\n", "status: todo\nparent: epc-new\n", 1))
 
-	var killed []string
-	d := New(h.cfg,
-		WithLogger(testLogger(t)),
-		WithDebounce(50*time.Millisecond),
-		WithLockPath(h.lockPath),
-		WithRunner(DirectRunner),
-		WithAgentLookup(passthroughAgentLookup),
-	)
-	d.windows = windowOps{
-		list: func(string) ([]string, error) {
-			return []string{"tst-own", "tst-other", "kon-4y7b"}, nil
-		},
-		kill: func(_, window string) error {
-			killed = append(killed, window)
-			return nil
-		},
+	d := New(h.cfg, WithLockPath(h.lockPath), WithLogger(testLogger(t)))
+	require.NoError(t, d.initialScan(h.tasksDir))
+	assert.Zero(t, d.epicSem.used)
+	assert.Zero(t, d.sem.used)
+	assert.Empty(t, d.recoveredReservations)
+}
+
+func TestStartupReservesUnconfirmedLegacyOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name, status    string
+		historyStarted  int64
+		sessionKind     string
+		exitCode        int
+		boundInvocation bool
+		direct          bool
+		wantReserved    bool
+	}{
+		{name: "paused", status: "paused", wantReserved: true},
+		{name: "queued", status: "todo", wantReserved: true},
+		{name: "earlier history is not proof", status: "todo", historyStarted: 1, sessionKind: agentKindPi, wantReserved: true},
+		{name: "committed supervised failure", status: "paused", historyStarted: 3, boundInvocation: true, exitCode: 1},
+		{name: "committed Pi stage advance", status: "todo", historyStarted: 2, sessionKind: agentKindPi},
+		{name: "failed ordinary run may have kept a shell", status: "paused", historyStarted: 2, sessionKind: agentKindPi, exitCode: 1, wantReserved: true},
+		{name: "Claude success could precede verified stop", status: "todo", historyStarted: 2, sessionKind: agentKindClaude, wantReserved: true},
+		{name: "direct runner keeps fixture contract", status: "todo", direct: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.cfg.AutoPickUp = new(false)
+			const id = "tst-legacy"
+			tk, err := ticket.ParseBytes([]byte(h.taskMD(id, tc.status, "one-stage")))
+			require.NoError(t, err)
+			require.NoError(t, tk.SetField("started_at", time.Unix(2, 0).UTC()))
+			if tc.historyStarted != 0 {
+				history := ticket.HistoryEntry{
+					Stage: "step1", StartedAt: new(time.Unix(tc.historyStarted, 0).UTC()), CompletedAt: new(time.Unix(4, 0).UTC()),
+					SessionKind: tc.sessionKind, ExitCode: tc.exitCode,
+				}
+				if tc.boundInvocation {
+					history.InvocationID = "committed"
+				}
+				require.NoError(t, tk.SetField("history", []ticket.HistoryEntry{history}))
+			}
+			data, err := tk.Marshal()
+			require.NoError(t, err)
+			h.writeTicket(id+".md", string(data))
+			d := New(h.cfg, WithLockPath(h.lockPath), WithLogger(testLogger(t)))
+			if tc.direct {
+				WithRunner(DirectRunner)(d)
+			}
+			require.NoError(t, d.initialScan(h.tasksDir))
+			_, reserved := d.recoveredReservations[id]
+			assert.Equal(t, tc.wantReserved, reserved)
+			assert.Equal(t, tc.wantReserved, d.sem.used == 1)
+			assert.Equal(t, ticket.Status(tc.status), h.readTask(id+".md").Status)
+			if tc.wantReserved {
+				common, err := worktree.CommonDir(h.repoDir)
+				require.NoError(t, err)
+				holder, ok := d.branchHolderLocked(common + "\x00" + ticketBranch(h.cfg, tk))
+				assert.True(t, ok)
+				assert.Equal(t, id, holder)
+			}
+		})
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(300 * time.Millisecond)
-	cancel()
-	require.NoError(t, <-errCh)
-
-	assert.Equal(t, []string{"tst-own"}, killed)
 }
 
 // Sync tools (iCloud, Syncthing) leave stale conflict copies like "<id> 2.md"
@@ -2409,6 +2439,38 @@ path: %s
 	assert.Empty(t, d.executions)
 	assert.Empty(t, tkt.Branch)
 	assert.False(t, gitBranchExists(h.repoDir, "kontora/fix-retry-persistence-tst-write"))
+}
+
+func TestWorktreeCleanupPreservesCheckoutAfterReservedBranchRenamed(t *testing.T) {
+	h := newHarness(t)
+	d := New(h.cfg, WithLockPath(h.lockPath), WithLogger(testLogger(t)))
+	const id, oldBranch, newBranch = "tst-shell", "kontora/old", "kontora/renamed"
+	path, _, err := d.worktrees.Create(worktree.CreateOpts{
+		RepoPath: h.repoDir, RepoName: h.repoName, TaskID: id, Branch: oldBranch,
+	})
+	require.NoError(t, err)
+	common, err := worktree.CommonDir(h.repoDir)
+	require.NoError(t, err)
+	j, err := d.ticketLaunchJournal()
+	require.NoError(t, err)
+	shell := launchjournal.Record{
+		TicketID: id, Generation: "shell", State: launchjournal.DebugShell,
+		Repository: common, Branch: oldBranch, Worktree: launchWorktreePath(path),
+		Window: tmux.WindowIdentity{SocketPath: "/tmp/socket", ServerPID: 1, ServerStartedAt: 1, SessionID: "$1", WindowID: "@1"},
+	}
+	require.NoError(t, j.Replace(nil, shell))
+	out, err := exec.Command("git", "-C", path, "branch", "-m", newBranch).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	closed := &ticket.Ticket{ID: id, Status: ticket.StatusDone, Path: h.repoDir, Branch: newBranch}
+	d.cleanupWorktree(testLogger(t), closed)
+	require.DirExists(t, path, "the failure shell reserves the checkout even after its branch changes")
+
+	stopped := shell
+	stopped.State = launchjournal.Stopped
+	require.NoError(t, j.Replace(&shell, stopped))
+	d.cleanupWorktree(testLogger(t), closed)
+	require.NoDirExists(t, path, "the stopped record no longer reserves the checkout")
 }
 
 func TestWorktreeCleanupOnComplete(t *testing.T) {
@@ -4930,7 +4992,7 @@ func TestHistoryRecordsTheSession(t *testing.T) {
 
 // TestClaudeCheckpointWiring covers what a threshold on a Claude agent turns on:
 // the PostCompact hook, the sidecar in the environment, the idle callback and
-// the prompt block. A run without one must be byte-for-byte what it was.
+// the prompt block.
 func TestClaudeCheckpointWiring(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -4977,12 +5039,8 @@ func TestClaudeCheckpointWiring(t *testing.T) {
 			h.writeTicket("tst-ccw.md", h.taskMD("tst-ccw", "todo", "one-stage"))
 			h.waitForStatus("tst-ccw.md", ticket.StatusDone, 10*time.Second)
 
-			assert.Contains(t, settings, `"Stop"`, "the exit hook is always there")
+			requireClaudeHookChannels(t, []byte(settings), capturedParams, tc.want)
 			if tc.want {
-				assert.Contains(t, settings, `"PostCompact"`)
-				assert.Contains(t, settings, h.tmuxSession+"-tst-ccw-compact-step1-0",
-					"the compact channel is scoped to this run")
-				assert.Equal(t, h.tmuxSession+"-tst-ccw-compact-step1-0", capturedParams.CompactChannel)
 				assert.Equal(t, filepath.Join(h.logsDir, "tst-ccw", "step1.0.checkpoints.jsonl"),
 					capturedParams.Env[cli.CheckpointFileEnvVar])
 				assert.NotNil(t, capturedParams.OnIdle)

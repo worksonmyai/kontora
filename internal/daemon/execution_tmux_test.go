@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -47,7 +48,7 @@ func TestExecutionRealTmuxAPIRetryReleasesCapacity(t *testing.T) {
 	agentCfg := h.cfg.Agents["agent1"]
 	agentCfg.Binary = agent
 	h.cfg.Agents["agent1"] = agentCfg
-	d := h.newDaemon(h.cfg, WithRunner(tmuxRunner), WithExecutionPreparer(tmux.EnsureWindowAbsent))
+	d := h.newDaemon(h.cfg, WithRunner(tmuxRunner))
 	h.writeTicket("tst-retry.md", h.taskMD("tst-retry", "todo", "one-stage"))
 	h.writeTicket("tst-queued.md", h.taskMD("tst-queued", "open", "one-stage"))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -60,6 +61,15 @@ func TestExecutionRealTmuxAPIRetryReleasesCapacity(t *testing.T) {
 	windows, err := tmux.ListWindows(h.tmuxSession)
 	require.NoError(t, err)
 	assert.Contains(t, windows, "tst-retry")
+	j, err := d.ticketLaunchJournal()
+	require.NoError(t, err)
+	shell, err := j.Load("tst-retry")
+	require.NoError(t, err)
+	require.Equal(t, launchjournal.DebugShell, shell.State)
+	require.ErrorIs(t, d.GuardTicketLaunch("unrelated", shell.Repository, shell.Branch, ""), launchjournal.ErrReserved)
+	identity, err := d.ResolveTicketTerminal("tst-retry")
+	require.NoError(t, err)
+	require.Equal(t, shell.Window, identity)
 	srv, err := web.New(d, d.broker, "127.0.0.1", 0, "", nil, h.tmuxSession, testLogger(t))
 	require.NoError(t, err)
 	require.NoError(t, srv.Start())
@@ -79,6 +89,13 @@ func TestExecutionRealTmuxAPIRetryReleasesCapacity(t *testing.T) {
 	require.Len(t, got.History, 2)
 	assert.Equal(t, 1, got.History[0].ExitCode)
 	assert.Zero(t, got.History[1].ExitCode)
+	stopped, err := j.Load("tst-retry")
+	require.NoError(t, err)
+	require.Equal(t, launchjournal.Stopped, stopped.State)
+	require.NotEqual(t, shell.Generation, stopped.Generation)
+	present, err := tmux.InspectWindowIdentity(shell.Window)
+	require.NoError(t, err)
+	require.False(t, present, "retry stops the recorded debug window before reusing its worktree")
 	for _, id := range []string{"tst-retry", "tst-queued"} {
 		require.Eventually(t, func() bool {
 			data, err := os.ReadFile(stageLogPath(h.cfg, id, "step1"))

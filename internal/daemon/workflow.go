@@ -352,7 +352,7 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 		return
 	}
 	if node.Type == "check" {
-		run = d.runCheckNode(task, cfg, t, node, rec, wtPath)
+		run = d.runCheckNode(task, cfg, t, node, rec, path, wtPath)
 	} else {
 		binary, lookupErr := d.agentLookup(p.agentCfg.Binary)
 		if lookupErr != nil {

@@ -51,7 +51,7 @@ func TestResultMalformedStartupProtectsJournalResources(t *testing.T) {
 			}
 			for range 2 {
 				require.NoError(t, d.initialScan(f.h.tasksDir))
-				d.cleanOrphanedWindows()
+				require.NoError(t, d.reconcileTicketLaunches(true))
 			}
 			assert.Zero(t, kills, "an unreadable ticket cannot authorize killing a shared-session window")
 			assert.Contains(t, d.running, f.tkt.ID)
@@ -116,7 +116,7 @@ func TestResultMalformedStartupRejectsUntrustedJournals(t *testing.T) {
 				kill: func(string, string) error { t.Error("foreign or unverified execution must survive"); return nil },
 			}
 			require.NoError(t, d.initialScan(f.h.tasksDir))
-			d.cleanOrphanedWindows()
+			require.NoError(t, d.reconcileTicketLaunches(true))
 			assert.Empty(t, d.running)
 			assert.Zero(t, d.sem.used)
 			assert.Zero(t, d.epicSem.used)

@@ -141,6 +141,10 @@ func (d *Daemon) prepareExecution(ctx context.Context, snapshot *ticket.Ticket, 
 	if !d.executionCurrent(ctx, snapshot, filePath) {
 		return false
 	}
+	if err := d.prepareTicketLaunch(snapshot); err != nil {
+		d.pauseExecution(ctx, snapshot, filePath, "cannot replace the previous ticket terminal: "+err.Error())
+		return false
+	}
 	if d.executionPreparer != nil {
 		if err := d.executionPreparer(ctx, d.tmuxSession, snapshot.ID); err != nil {
 			d.pauseExecution(ctx, snapshot, filePath, "replacement cleanup failed; inspect the prior tmux window: "+err.Error())
@@ -276,7 +280,7 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 		if t.Path != before.Path || t.Branch != before.Branch || t.AnnotationReturnStatus != before.AnnotationReturnStatus {
 			return errExecutionChanged
 		}
-		if _, running := d.running[id]; running {
+		if _, running := d.running[id]; running || d.launchBlocksPickup(id) {
 			return errExecutionChanged
 		}
 		if _, reviewing := d.plannotator[id]; reviewing {
@@ -288,17 +292,8 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 			d.enqueueLocked(t, explicit)
 			return errExecutionChanged
 		}
-		for _, dep := range t.Deps {
-			if dep == "" {
-				continue
-			}
-			other, err := repo.Get(dep)
-			if errors.Is(err, app.ErrNotFound) && secondaryDependencyResolved(cfg, dep) {
-				continue
-			}
-			if err != nil || !ticket.IsDependencyResolved(other.Ticket.Status) {
-				return errExecutionChanged
-			}
+		if !pickupDependenciesResolved(cfg, repo, t.Deps) {
+			return errExecutionChanged
 		}
 		if err := d.initializeClaim(cfg, st, repo); err != nil {
 			return err
@@ -308,6 +303,9 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 			if holder, exists := d.branchHolderLocked(branchKey); exists && holder != id {
 				return fmt.Errorf("branch %s in use by ticket %s", t.Branch, holder)
 			}
+		}
+		if err := d.recordUnlaunchedClaimLocked(t); err != nil {
+			return fmt.Errorf("persist ticket non-start evidence: %w", err)
 		}
 		claim = &executionClaim{expected: executionOf(t)}
 		d.running[id] = cancel
@@ -336,4 +334,20 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 	taskCtx = context.WithValue(taskCtx, executionContextKey{}, claim)
 	d.broadcastTicketUpdateLocking(id)
 	return taskCtx, cancel, snapshot, filePath, branchKey, nil
+}
+
+func pickupDependenciesResolved(cfg *config.Config, repo app.MutationRepository, deps []string) bool {
+	for _, dep := range deps {
+		if dep == "" {
+			continue
+		}
+		other, err := repo.Get(dep)
+		if errors.Is(err, app.ErrNotFound) && secondaryDependencyResolved(cfg, dep) {
+			continue
+		}
+		if err != nil || !ticket.IsDependencyResolved(other.Ticket.Status) {
+			return false
+		}
+	}
+	return true
 }

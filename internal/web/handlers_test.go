@@ -372,7 +372,9 @@ func (m *mockService) PutRawConfig(content string) error {
 	return nil
 }
 func (m *mockService) Subscribe() (<-chan TicketEvent, func()) { return nil, func() {} }
-func (m *mockService) HasTerminalSession(_ string) bool        { return false }
+func (m *mockService) ResolveTicketTerminal(_ string) (tmux.WindowIdentity, error) {
+	return tmux.WindowIdentity{}, ErrTicketNotFound
+}
 
 // The two plannotator passes have separate hooks, and an unwired one fails
 // rather than passing: a route pointing at the wrong pass has to be visible.

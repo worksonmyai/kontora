@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,8 +19,11 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/process"
+	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/tmux"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
@@ -122,7 +127,7 @@ func TestResumeRecordReadWriteRemove(t *testing.T) {
 
 	assert.Nil(t, f.readRecord(), "no record yet")
 
-	f.d.writeResumeRecord(f.p, agentKindClaude, resumeTestSessionID)
+	require.True(t, f.d.writeResumeRecord(f.p, agentKindClaude, resumeTestSessionID, ""))
 
 	got := f.readRecord()
 	require.NotNil(t, got)
@@ -289,6 +294,49 @@ func TestResumableRecordSkipsWhenWindowsCannotBeListed(t *testing.T) {
 	plantClaudeSession(t, f.claudeDir, resumeTestSessionID)
 
 	assert.Nil(t, f.d.resumableRecord(f.p), "an unreadable window list must not resume")
+}
+
+func TestResumableRecordRequiresMatchingLaunchStop(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		mutate     func(*launchjournal.Record, *resumeRecord)
+		wantResume bool
+	}{
+		{name: "verified prior launch survived a new claim", wantResume: true},
+		{name: "unresolved previous launch", mutate: func(r *launchjournal.Record, _ *resumeRecord) { r.State = launchjournal.Ready }},
+		{name: "claim without a previous launch", mutate: func(r *launchjournal.Record, _ *resumeRecord) { r.Window = tmux.WindowIdentity{} }},
+		{name: "different launch", mutate: func(r *launchjournal.Record, _ *resumeRecord) { r.Generation = "unrelated" }},
+		{name: "resume record has no launch generation", mutate: func(_ *launchjournal.Record, rec *resumeRecord) { rec.AttemptID = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResumeFixture(t, "pi")
+			f.d.journalRunner = true
+			f.d.windows = defaultWindowOps // No name-based window lister in production.
+			rec := f.validRecord(agentKindPi)
+			rec.AttemptID = "previous-generation"
+			r := launchjournal.Record{
+				TicketID: f.p.ticketID, State: launchjournal.Stopped, Generation: rec.AttemptID,
+				Worktree: launchWorktreePath(rec.Worktree), ClaimStarted: time.Now().UTC().Format(time.RFC3339Nano),
+				Window: tmux.WindowIdentity{SocketPath: "/tmp/socket", ServerPID: 1, ServerStartedAt: 1, SessionID: "$1", WindowID: "@1"},
+			}
+			if tc.mutate != nil {
+				tc.mutate(&r, &rec)
+			}
+			j, err := f.d.ticketLaunchJournal()
+			require.NoError(t, err)
+			require.NoError(t, j.Replace(nil, r))
+			writeRecordFile(t, f.p.cfg, f.p.ticketID, f.p.stageName, rec)
+			path := plantPiSession(t, f.p.cfg, f.p.ticketID, f.p.stageName, "interrupted.jsonl", time.Now())
+
+			got := f.d.resumableRecord(f.p)
+			if tc.wantResume {
+				require.NotNil(t, got)
+				assert.Equal(t, path, got.SessionPath)
+			} else {
+				assert.Nil(t, got)
+			}
+		})
+	}
 }
 
 // Pi keeps every attempt's session file in the stage directory, so the file the
@@ -501,6 +549,55 @@ func TestResumePiContinuesStageSessionFile(t *testing.T) {
 	assert.Contains(t, prompt, "Only after the note succeeds")
 	assert.Contains(t, extensionContent, "const THRESHOLD = 150000;")
 	assert.Contains(t, extensionContent, "const ENABLED = true;")
+}
+
+func TestStartupResumesPiAfterStoppingRecordedWindow(t *testing.T) {
+	setupExecutionTmux(t)
+	h := newHarness(t)
+	argsPath := filepath.Join(t.TempDir(), "args")
+	binary := filepath.Join(t.TempDir(), "pi")
+	require.NoError(t, os.WriteFile(binary, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %q\n", argsPath)), 0o755))
+	h.cfg.Agents["agent1"] = config.Agent{Binary: binary}
+	h.cfg.BranchNaming.Mode = config.BranchNamingModeOff
+	d := New(h.cfg, WithLockPath(h.lockPath), WithLogger(testLogger(t)))
+
+	const id, stage, branch = "tst-resume", "step1", "kontora/tst-resume"
+	started := time.Now().Add(-time.Minute).UTC()
+	md := strings.Replace(h.taskMD(id, "in_progress", "one-stage"), "status: in_progress\n", fmt.Sprintf(
+		"status: in_progress\nstage: %s\nbranch: %s\nstarted_at: %s\nclaimed_by: %s\n",
+		stage, branch, started.Format(time.RFC3339Nano), d.instanceName), 1)
+	h.writeTicket(id+".md", md)
+	wtPath, _, err := d.worktrees.Create(worktree.CreateOpts{RepoPath: h.repoDir, RepoName: h.repoName, TaskID: id, Branch: branch})
+	require.NoError(t, err)
+	out, err := exec.Command("tmux", "new-window", "-d", "-t", "unrelated:", "-n", id, "sleep 60").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	previous, err := tmux.ResolveExactWindowIdentity(context.Background(), "unrelated", id)
+	require.NoError(t, err)
+	j, err := d.ticketLaunchJournal()
+	require.NoError(t, err)
+	oldLaunch := launchjournal.Record{TicketID: id, Generation: "interrupted", State: launchjournal.Ready,
+		Window: previous, Worktree: launchWorktreePath(wtPath), Started: started.Format(time.RFC3339Nano)}
+	require.NoError(t, j.Replace(nil, oldLaunch))
+	writeRecordFile(t, h.cfg, id, stage, resumeRecord{Agent: agentKindPi, Stage: stage, Instance: d.instanceName,
+		Worktree: wtPath, StartedAt: started.Add(time.Second), AttemptID: oldLaunch.Generation})
+	sessionPath := plantPiSession(t, h.cfg, id, stage, "interrupted.jsonl", time.Now())
+
+	stop := startDaemon(t, d)
+	defer stop()
+	h.waitForStatus(id+".md", ticket.StatusDone, 10*time.Second)
+	args, err := os.ReadFile(argsPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(args), "--session\n"+sessionPath+"\n")
+	present, err := tmux.InspectWindowIdentity(previous)
+	require.NoError(t, err)
+	assert.False(t, present)
+	last, err := j.Load(id)
+	require.NoError(t, err)
+	assert.Equal(t, launchjournal.Stopped, last.State)
+	assert.NotEqual(t, oldLaunch.Generation, last.Generation)
+	completed, err := session.ReadRecord(completedRecordPath(h.cfg, id, stage))
+	require.NoError(t, err)
+	assert.Equal(t, last.Generation, completed.AttemptID)
 }
 
 // TestResumeClaudeKeepsCheckpointing covers a stage the daemon picks back up
@@ -769,21 +866,41 @@ func TestResumeRecordSurvivesDaemonShutdown(t *testing.T) {
 // that would make resume worse than not resuming at all.
 func TestResumeThatDoesNotStartFallsBackToFreshRun(t *testing.T) {
 	cases := []struct {
-		name string
-		err  string
+		name, err string
+		evidence  process.TerminationEvidence
+		interrupt error
+		fallback  bool
 	}{
-		{name: "runner rejects the invocation", err: "spawn refused"},
-		{name: "agent exits inside the startup guard", err: "interactive agent exited too quickly (300ms < 2s)"},
+		{name: "runner rejects the invocation", err: "spawn refused", evidence: process.TerminationNotStarted, fallback: true},
+		{name: "agent exits inside the startup guard", err: "interactive agent exited too quickly (300ms < 2s)", evidence: process.TerminationWindowGone, fallback: true},
+		{name: "no evidence of stop", err: "spawn refused", evidence: process.TerminationUnknown},
+		{name: "run timed out despite verified stop", err: "deadline exceeded", evidence: process.TerminationWindowGone, interrupt: context.DeadlineExceeded},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rd := newResumeDaemon(t, "claude", func(_ context.Context, n int, _ RunnerParams) (process.Result, error) {
+			var settings [][]byte
+			rd := newResumeDaemon(t, "claude", func(_ context.Context, n int, p RunnerParams) (process.Result, error) {
+				data, err := readClaudeSettings(p)
+				assert.NoError(t, err)
+				settings = append(settings, data)
 				if n == 1 {
-					return process.Result{ExitCode: 1, StartedAt: time.Now(), ExitedAt: time.Now()}, errors.New(tc.err)
+					return process.Result{ExitCode: 1, StartedAt: time.Now(), ExitedAt: time.Now(), Termination: tc.evidence, Interruption: tc.interrupt}, errors.New(tc.err)
 				}
-				return process.Result{ExitCode: 0, StartedAt: time.Now(), ExitedAt: time.Now()}, nil
+				return process.Result{ExitCode: 0, StartedAt: time.Now(), ExitedAt: time.Now(), Termination: process.TerminationWindowGone}, nil
 			})
+			agentCfg := rd.cfg.Agents["agent1"]
+			agentCfg.CheckpointCompactionTokens = 100000
+			rd.cfg.Agents["agent1"] = agentCfg
 			rd.plantRecord(t, agentKindClaude, nil)
+
+			if !tc.fallback {
+				rd.run(t, ticket.StatusPaused)
+				spawns := rd.invocations(t)
+				require.Len(t, spawns, 1, "no second launch without safe fallback evidence")
+				assert.Contains(t, spawns[0].Args, "--resume")
+				requireClaudeHookChannels(t, settings[0], spawns[0], true)
+				return
+			}
 
 			rd.run(t, ticket.StatusDone)
 
@@ -793,10 +910,41 @@ func TestResumeThatDoesNotStartFallsBackToFreshRun(t *testing.T) {
 			assert.Contains(t, spawns[1].Args, "--session-id")
 			assert.NotContains(t, spawns[1].Args, "--resume")
 			assert.NotEqual(t, resumeTestSessionID, spawns[1].SessionID)
+			requireClaudeHookChannels(t, settings[0], spawns[0], true)
+			requireClaudeHookChannels(t, settings[1], spawns[1], true)
+			assert.NotEqual(t, spawns[0].IdleChannel, spawns[1].IdleChannel)
+			assert.NotEqual(t, spawns[0].CompactChannel, spawns[1].CompactChannel)
 			assert.Contains(t, renderedPrompt(spawns[1]), resumeStagePrompt)
 			assert.NoFileExists(t, rd.recordPath())
 		})
 	}
+}
+
+func TestResumeWithUncertainStopRetainsReservation(t *testing.T) {
+	rd := newResumeDaemon(t, "claude", func(_ context.Context, _ int, _ RunnerParams) (process.Result, error) {
+		now := time.Now()
+		return process.Result{ExitCode: -1, StartedAt: now, ExitedAt: now}, process.ErrTerminationUncertain
+	})
+	rd.cfg.MaxConcurrentAgents = 1
+	rd.d.sem.limit = 1
+	rd.plantRecord(t, agentKindClaude, nil)
+	rd.h.writeTicket(resumeTicketID+".md", rd.h.taskMD(resumeTicketID, "todo", "one-stage"))
+	ctx, cancel := context.WithCancel(t.Context())
+	errCh := make(chan error, 1)
+	go func() { errCh <- rd.d.Run(ctx) }()
+	t.Cleanup(func() { cancel(); require.NoError(t, <-errCh) })
+	require.Eventually(t, func() bool { return len(rd.invocations(t)) == 1 }, 5*time.Second, 10*time.Millisecond)
+	next := rd.h.writeTicket("kon-next.md", rd.h.taskMD("kon-next", "todo", "one-stage"))
+	rd.d.handleFileChanged(next)
+	require.Eventually(t, func() bool {
+		rd.d.mu.Lock()
+		defer rd.d.mu.Unlock()
+		return rd.d.queued["kon-next"] && rd.d.sem.used == 1 && len(rd.d.liveRuns) == 1 && len(rd.d.runningBranches) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	spawns := rd.invocations(t)
+	require.Len(t, spawns, 1)
+	assert.Contains(t, spawns[0].Args, "--resume")
+	assert.FileExists(t, rd.recordPath())
 }
 
 // Pausing is a deliberate restart. The daemon is still up when the agent dies,
@@ -854,7 +1002,7 @@ func TestResumeFailureAfterAgentWorkedPausesWithoutRerunning(t *testing.T) {
 
 func TestResumeFallbackFailurePausesWithoutRetrying(t *testing.T) {
 	rd := newResumeDaemon(t, "claude", func(_ context.Context, _ int, _ RunnerParams) (process.Result, error) {
-		return process.Result{ExitCode: 1, StartedAt: time.Now(), ExitedAt: time.Now()}, assert.AnError
+		return process.Result{ExitCode: 1, StartedAt: time.Now(), ExitedAt: time.Now(), Termination: process.TerminationWindowGone}, assert.AnError
 	})
 	rd.plantRecord(t, agentKindClaude, nil)
 

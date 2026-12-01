@@ -605,7 +605,6 @@ func (d *Daemon) finishAnnotationRun(ctx context.Context, log *slog.Logger, p an
 		if rmErr := os.Remove(p.annotationsFile); rmErr != nil && !os.IsNotExist(rmErr) {
 			log.Warn("annotation: removing the annotations file failed", "path", p.annotationsFile, "err", rmErr)
 		}
-		d.killTaskWindow(p.ticketID)
 	}
 
 	d.mu.Lock()

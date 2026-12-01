@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/automation"
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/tmux"
 )
@@ -49,6 +50,24 @@ func TestAutomationExecutionRejectsStaleResultAndLateCallbacks(t *testing.T) {
 			require.ErrorIs(t, err, os.ErrNotExist)
 		})
 	}
+}
+
+func TestAutomationClaudeUsesLaunchHookChannels(t *testing.T) {
+	_, d, definition, cfg := frozenAutomationFixture(t, "repo")
+	cfg.Agents[definition.Agent] = config.Agent{Binary: "claude", CheckpointCompactionTokens: 100000}
+	d.agentLookup = func(string) (string, error) { return "/bin/true", nil }
+	run := freezeTestAutomation(t, d, definition, cfg, "claude-run")
+	d.runner = func(_ context.Context, p RunnerParams) (process.Result, error) {
+		data, err := readClaudeSettings(p)
+		require.NoError(t, err)
+		requireClaudeHookChannels(t, data, p, false)
+		err = os.WriteFile(run.ResultPath, []byte(`{"outcome":"complete","summary":"finished"}`), 0o600)
+		return process.Result{Termination: process.TerminationWindowGone}, err
+	}
+	require.True(t, executeFrozenAutomation(d, run))
+	saved, err := d.automationStore.GetRun(run.AutomationID, run.N)
+	require.NoError(t, err)
+	require.Equal(t, "complete", saved.Outcome)
 }
 
 func TestAutomationExecutionUsesFrozenFailurePatternsOnRawCapture(t *testing.T) {

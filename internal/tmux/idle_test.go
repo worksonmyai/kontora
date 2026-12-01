@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/process"
 )
 
 // stubTmux records what the loop typed and lets the test release each wait, so
@@ -30,6 +31,7 @@ type stubTmux struct {
 	inspectErr error
 	killErr    error
 	waitErr    error
+	stopErr    error
 }
 
 func newStubTmux(channels ...string) *stubTmux {
@@ -54,10 +56,18 @@ func (s *stubTmux) latch(channel string) {
 func (s *stubTmux) SendKeys(keys string) error    { return s.record("keys:" + keys) }
 func (s *stubTmux) SendLiteral(text string) error { return s.record("literal:" + text) }
 func (s *stubTmux) KillWindow() error             { s.set(&s.killed); return s.killErr }
-func (s *stubTmux) Signal(string)                 {}
-func (s *stubTmux) WaitWindowExit(time.Duration) error {
-	s.set(&s.exited)
-	return s.waitErr
+func (s *stubTmux) WaitWindowExit(context.Context, time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.exited = true
+	err := s.waitErr
+	if s.killed {
+		err = s.stopErr
+	}
+	if err == nil {
+		s.noWindow = true
+	}
+	return err
 }
 
 func (s *stubTmux) InspectWindow() (bool, error) {
@@ -142,8 +152,7 @@ func TestIdleLoop(t *testing.T) {
 		ticketID = "tst-idle"
 		session  = "kontora-idletest"
 	)
-	channel := ChannelName(session, ticketID)
-	compactChannel := CompactChannelName(session, ticketID, "")
+	const channel, compactChannel = "this-launch-idle", "this-launch-compact"
 
 	tests := []struct {
 		name string
@@ -231,6 +240,10 @@ func TestIdleLoop(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tm := newStubTmux(channel, compactChannel)
+			tm.latch("previous-launch-idle")
+			tm.latch("previous-launch-compact")
+			tm.latch(ChannelName(session, ticketID))
+			tm.latch(CompactChannelName(session, ticketID, ""))
 
 			var mu sync.Mutex
 			var onIdle func(context.Context, IdleEvent) IdleDecision
@@ -259,6 +272,8 @@ func TestIdleLoop(t *testing.T) {
 				code, err := idleLoop(ctx, tm, RunParams{
 					TicketID:       ticketID,
 					SessionName:    session,
+					IdleChannel:    channel,
+					CompactChannel: compactChannel,
 					MinDuration:    -1,
 					OnIdle:         onIdle,
 					CompactTimeout: 200 * time.Millisecond,
@@ -272,6 +287,10 @@ func TestIdleLoop(t *testing.T) {
 			case got := <-done:
 				require.NoError(t, got.err)
 				assert.Equal(t, 0, got.code)
+				assert.Equal(t, 1, tm.latched["previous-launch-idle"])
+				assert.Equal(t, 1, tm.latched["previous-launch-compact"])
+				assert.Equal(t, 1, tm.latched[ChannelName(session, ticketID)])
+				assert.Equal(t, 1, tm.latched[CompactChannelName(session, ticketID, "")])
 			case <-time.After(10 * time.Second):
 				t.Fatal("idleLoop did not return")
 			}
@@ -297,9 +316,8 @@ func TestIdleLoopTerminalReported(t *testing.T) {
 		{name: "during timed out compaction suppresses continuation", action: IdleCompact, compactTimeout: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			p := RunParams{TicketID: "terminal-report", MinDuration: -1, CompactTimeout: 200 * time.Millisecond}
-			channel := ChannelName(p.session(), p.WindowName())
-			compactChannel := p.compactChannel()
+			const channel, compactChannel = "this-launch-idle", "this-launch-compact"
+			p := RunParams{IdleChannel: channel, CompactChannel: compactChannel, MinDuration: -1, CompactTimeout: 200 * time.Millisecond}
 			tm := newStubTmux(channel, compactChannel)
 			var reported atomic.Bool
 			var calls atomic.Int32
@@ -348,13 +366,26 @@ func TestIdleLoopTerminalReported(t *testing.T) {
 	}
 }
 
+func TestCompactWithoutHookDoesNotSendCommand(t *testing.T) {
+	tm := newStubTmux()
+	require.ErrorContains(t, compact(t.Context(), tm, "", "", time.Second), "no PostCompact hook channel")
+	require.Empty(t, tm.sent())
+}
+
+func TestRunRequiresLaunchIdleChannel(t *testing.T) {
+	result, err := Run(t.Context(), RunParams{Interactive: true})
+	require.ErrorContains(t, err, "requires a launch idle channel")
+	require.Equal(t, process.TerminationNotStarted, result.Termination)
+}
+
 func TestIdleLoopCompactErrorReachesNextDecision(t *testing.T) {
 	const (
 		ticketID = "tst-idle-err"
 		session  = "kontora-idletest"
 	)
 	channel := ChannelName(session, ticketID)
-	tm := newStubTmux(channel, CompactChannelName(session, ticketID, ""))
+	compactChannel := CompactChannelName(session, ticketID, "")
+	tm := newStubTmux(channel, compactChannel)
 
 	var mu sync.Mutex
 	var events []IdleEvent
@@ -376,8 +407,8 @@ func TestIdleLoopCompactErrorReachesNextDecision(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		_, err := idleLoop(ctx, tm, RunParams{
-			TicketID:       ticketID,
-			SessionName:    session,
+			IdleChannel:    channel,
+			CompactChannel: compactChannel,
 			MinDuration:    -1,
 			OnIdle:         onIdle,
 			CompactTimeout: 200 * time.Millisecond,
@@ -433,8 +464,7 @@ func TestIdleLoopMinDuration(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		_, err := idleLoop(ctx, tm, RunParams{
-			TicketID:    ticketID,
-			SessionName: session,
+			IdleChannel: channel,
 			OnIdle:      func(context.Context, IdleEvent) IdleDecision { return IdleDecision{Action: IdlePrompt} },
 		}, time.Now())
 		done <- err
@@ -448,39 +478,42 @@ func TestIdleLoopMinDuration(t *testing.T) {
 }
 
 // TestRunInteractiveIdleLoopAgainstTmux drives the loop through a real tmux
-// window. The stand-in agent is `cat`, so everything the loop types lands in a
-// file and the keystrokes can be checked as the agent would receive them.
+// window. The stand-in agent logs keystrokes, signals each hook from inside
+// the pane and exits only after it reads /exit.
 func TestRunInteractiveIdleLoopAgainstTmux(t *testing.T) {
 	skipIfNoTmux(t)
 
 	ticketID := "test-loop-" + randomSuffix()
 	dir := t.TempDir()
 	typed := filepath.Join(dir, "typed.txt")
-	channel := ChannelName(testSession, ticketID)
-	compact := CompactChannelName(testSession, ticketID, "step1-0")
+	channel, compact := "idle-"+randomSuffix(), "compact-"+randomSuffix()
 	t.Cleanup(func() { _ = KillWindow(testSession, ticketID) })
-
-	signalAfter := func(d time.Duration, ch string) {
-		go func() {
-			time.Sleep(d)
-			_ = exec.Command("tmux", "wait-for", "-S", ch).Run()
-		}()
-	}
-
-	// The agent's first turn ends once the window is up.
-	signalAfter(1500*time.Millisecond, channel)
+	agent := `
+log=$1 idle=$2 compact=$3
+signal() { tmux wait-for -S "$1"; }
+signal "$idle"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
+  case "$line" in
+    /exit) exit 0 ;;
+    /compact*) signal "$compact" ;;
+    *) signal "$idle" ;;
+  esac
+done`
 
 	var calls int
 	result, err := Run(context.Background(), RunParams{
 		SessionName:    testSession,
 		Binary:         "sh",
-		Args:           []string{"-c", "cat > " + typed},
+		Args:           []string{"-c", agent, "stand-in", typed, channel, compact},
+		Env:            map[string]string{"TMUX": "/invalid/socket,1,1"},
 		Dir:            dir,
 		TicketID:       ticketID,
 		Timeout:        60 * time.Second,
 		Interactive:    true,
 		MinDuration:    -1,
 		CompactTimeout: 10 * time.Second,
+		IdleChannel:    channel,
 		CompactChannel: compact,
 		OnIdle: func(_ context.Context, e IdleEvent) IdleDecision {
 			calls++
@@ -488,9 +521,6 @@ func TestRunInteractiveIdleLoopAgainstTmux(t *testing.T) {
 				assert.NoError(t, e.CompactErr)
 				return IdleDecision{Action: IdleFinish}
 			}
-			// The PostCompact hook fires, then the agent's next turn ends.
-			signalAfter(500*time.Millisecond, compact)
-			signalAfter(2*time.Second, channel)
 			return IdleDecision{
 				Action:              IdleCompact,
 				CompactInstructions: "Preserve the goal.",
@@ -500,12 +530,74 @@ func TestRunInteractiveIdleLoopAgainstTmux(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 0, result.ExitCode)
+	assert.Equal(t, process.TerminationWindowGone, result.Termination)
 	assert.Equal(t, 2, calls)
 
 	data, err := os.ReadFile(typed)
 	require.NoError(t, err)
 	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
 	assert.Equal(t, []string{"/compact Preserve the goal.", "Continue with Phase 2: b.", "/exit"}, lines)
+}
+
+func TestRunInteractiveIgnoredExitKillsRecordedWindowOnly(t *testing.T) {
+	skipIfNoTmux(t)
+	name := "ignored-exit-" + randomSuffix()
+	channel := "idle-" + randomSuffix()
+	t.Cleanup(func() { _ = KillWindow(testSession, name) })
+	dir := t.TempDir()
+	var id WindowIdentity
+	result, err := Run(t.Context(), RunParams{
+		SessionName: testSession, TicketID: name, Dir: dir,
+		Binary: "/bin/sh", Args: []string{"-c", `
+             tmux wait-for -S "$1"
+             IFS= read -r line
+             printf '%s' "$line" > typed
+             exec sleep 999`, "agent", channel},
+		Interactive: true, IdleChannel: channel, MinDuration: -1, Timeout: 2 * time.Second,
+		OnWindowCreated: func(created WindowIdentity) error {
+			id = created
+			t.Cleanup(func() { _ = KillWindowIdentity(id) })
+			return nil
+		},
+		OnIdle: func(ctx context.Context, _ IdleEvent) IdleDecision {
+			out, err := id.command(ctx, "rename-window", "-t", id.WindowID, name+"-renamed").CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			startTestWindow(t, name, dir, "sleep", "999")
+			return IdleDecision{Action: IdleFinish}
+		},
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.NotErrorIs(t, err, process.ErrTerminationUncertain)
+	assert.Equal(t, -1, result.ExitCode)
+	assert.Equal(t, process.TerminationWindowGone, result.Termination)
+	assert.ErrorIs(t, result.Interruption, context.DeadlineExceeded)
+	typed, err := os.ReadFile(filepath.Join(dir, "typed"))
+	require.NoError(t, err)
+	assert.Equal(t, "/exit", string(typed))
+	present, err := InspectWindowIdentity(id)
+	require.NoError(t, err)
+	assert.False(t, present, "the rotated window still belongs to the launch")
+	assert.True(t, HasWindow(testSession, name), "the replacement must survive")
+}
+
+func TestWaitForChecksRecordedServer(t *testing.T) {
+	skipIfNoTmux(t)
+	name := "wait-server-" + randomSuffix()
+	dir := t.TempDir()
+	startTestWindow(t, name, dir, "sleep", "999")
+	t.Cleanup(func() { _ = KillWindow(testSession, name) })
+	out, err := exec.Command("tmux", "display-message", "-p", "-t", testSession+":"+name, identityFormat).Output()
+	require.NoError(t, err)
+	id, err := parseWindowIdentity(string(out))
+	require.NoError(t, err)
+	channel := "idle-" + randomSuffix()
+	require.NoError(t, id.command(t.Context(), "wait-for", "-S", channel).Run())
+	other := id
+	other.ServerStartedAt++
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	require.ErrorContains(t, (identityTmux{id: other}).WaitFor(ctx, channel), "server-identity-changed")
+	require.NoError(t, (identityTmux{id: id}).WaitFor(ctx, channel), "the wrong server did not consume the hook")
 }
 
 // TestIdleLoopDrainsALatchedCompactSignal covers the signal tmux holds when a
@@ -540,8 +632,8 @@ func TestIdleLoopDrainsALatchedCompactSignal(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		_, err := idleLoop(ctx, tm, RunParams{
-			TicketID:       ticketID,
-			SessionName:    session,
+			IdleChannel:    channel,
+			CompactChannel: compactChannel,
 			MinDuration:    -1,
 			OnIdle:         onIdle,
 			CompactTimeout: 200 * time.Millisecond,
@@ -577,8 +669,7 @@ func TestIdleLoopWindowGoneAfterHook(t *testing.T) {
 	defer cancel()
 
 	code, err := idleLoop(ctx, tm, RunParams{
-		TicketID:    ticketID,
-		SessionName: session,
+		IdleChannel: channel,
 		MinDuration: -1,
 		OnIdle: func(context.Context, IdleEvent) IdleDecision {
 			t.Error("no decision is asked for once the window is gone")

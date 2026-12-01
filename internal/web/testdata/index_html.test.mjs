@@ -15895,6 +15895,28 @@ for (const attr of ['data-tip', 'data-tip-t', 'data-tip-e']) {
   });
 }
 
+test('leaving a nested heatmap mark does not dismiss the next tooltip', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const tips = fakeTips();
+  const card = tips.cards['global-tip-t'];
+  const first = tips.chip({ 'data-tip-t': '8 runs · May 26' });
+  const mark = { closest: first.closest };
+  const next = tips.chip({ 'data-tip-t': '12 runs · Jun 1' });
+
+  tips.fire('mouseenter', first);
+  tips.fire('mouseenter', mark);
+  tips.fire('mouseleave', mark);
+  tips.fire('mouseleave', first);
+  tips.fire('mouseenter', next);
+  t.mock.timers.tick(80);
+
+  assert.equal(card.textContent, '12 runs · Jun 1');
+  assert.equal(card.attrs['aria-hidden'], 'false');
+  tips.fire('mouseleave', next);
+  t.mock.timers.tick(80);
+  assert.equal(card.attrs['aria-hidden'], 'true');
+});
+
 test("the hover card's title splits into a coloured tag and the name", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
   const tips = fs.readFileSync(tipsPath, "utf8");

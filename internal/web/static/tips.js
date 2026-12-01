@@ -77,7 +77,7 @@
     window.addEventListener('resize', hide);
 
     document.addEventListener('mouseleave', function(e) {
-      if (!e.target.closest || !e.target.closest(selector) || pinned || open === document.activeElement) return;
+      if (!open || e.target !== open || pinned || open === document.activeElement) return;
       timer = setTimeout(hide, 80);
     }, true);
 

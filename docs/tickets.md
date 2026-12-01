@@ -34,12 +34,13 @@ The whole body, including notes and later sections, remains available to stage p
 ## Claim from a secondary folder
 
 Configured [secondary folders](configuration.md#secondary-ticket-folders) appear on
-the web board beside primary tickets. Source labels distinguish tickets with the
-same ID. Secondary tickets support description, execution settings, notes, reactions,
-summary, and folder-local relationship edits in every status. They cannot run,
-change status or stage, schedule, initialize, archive, restore, delete, or open an
-agent-backed review through this daemon. Another daemon that owns the source as
-primary can still react to edits.
+the web board beside primary tickets. Machine tags show where tickets came from.
+Find the folder path in desktop tag tooltips, command palette results, or the
+phone ticket detail. Secondary tickets support description, execution settings,
+notes, reactions, summary, and folder-local relationship edits in every status.
+They cannot run, change status or stage, schedule, initialize, archive, restore,
+delete, or open an agent-backed review through this daemon. Another daemon that
+owns the source as primary can still react to edits.
 
 Open a secondary ticket and select **Move here** to move it and its reaction sidecar
 into this daemon’s tickets folder under the same ID. The browser saves the editor

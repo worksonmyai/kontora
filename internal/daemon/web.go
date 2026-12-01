@@ -434,6 +434,7 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 	return web.ConfigInfo{
 		ConfigPath:      d.configPath,
 		LogsDir:         cfg.LogsDir,
+		InstanceName:    d.instanceName,
 		HomeDir:         homeDir,
 		TicketsDir:      ticketsDir,
 		TmuxSession:     d.tmuxSession,

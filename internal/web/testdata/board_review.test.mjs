@@ -92,16 +92,17 @@ test('column reveal respects reduced motion and abandons a stale navigation', as
   assert.deepEqual(actions, [['scroll', 'auto']]);
 });
 
-test('secondary cards render the escaped folder as text and describe only control limits', () => {
+test('secondary cards escape the machine name and keep the folder in the tooltip', () => {
   const app = globalThis.kontora();
-  app.ticketSources = [{ id: 'team', path: '/mnt/teams/<infra>' }];
+  app.ticketSources = [{ id: 'team', path: '/mnt/teams/<infra>', name: 'Studio "A" <remote>' }];
   const primary = { id: 'same-id', status: 'open', kontora: true, title: 'Same title' };
   const col = { key: 'open' };
   const html = app._cardHTML({ ...primary, source: 'team', can_edit: true }, col);
-  assert.match(html, /class="card-source [^"]+"[^>]*>.*<span class="break-all">\/mnt\/teams\/&lt;infra&gt;<\/span>/);
+  assert.match(html, /class="machine-tag"[^>]*data-machine="Studio &quot;A&quot; &lt;remote&gt;" title="From \/mnt\/teams\/&lt;infra&gt;\.[^"]*"[^>]*>.*<span class="truncate">Studio &quot;A&quot; &lt;remote&gt;<\/span>/);
+  assert.doesNotMatch(html, /card-source/);
   assert.match(html, /aria-description="From \/mnt\/teams\/&lt;infra&gt;\. This daemon can’t run it or change its status\."/);
   assert.doesNotMatch(html, /Read-only/i);
-  assert.doesNotMatch(app._cardHTML(primary, col), /card-source|aria-description/);
+  assert.doesNotMatch(app._cardHTML(primary, col), /machine-tag|aria-description/);
 });
 
 test('the review-age tooltip and render signature distinguish equal timestamps from different fields', () => {

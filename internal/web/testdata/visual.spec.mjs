@@ -132,6 +132,7 @@ async function withCapturePage(context, testInfo, name, theme, options, run) {
 async function populatedBoard(page) {
   await expect(page.getByRole('listitem', { name: /^Ticket kon-scheduled:/ })).toBeInViewport();
   await expect(page.getByRole('listitem', { name: /^Ticket kon-done:/ })).toBeInViewport();
+  await expect(page.getByRole('button', { name: 'Filter by machine studio', exact: true }).first()).toBeInViewport();
 }
 
 const iosTicket = (fixture, id) => fixture.records.get(`primary/${id}`);

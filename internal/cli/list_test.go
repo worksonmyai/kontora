@@ -305,7 +305,7 @@ func TestListSecondaryDependencyStatus(t *testing.T) {
 			cfg := listFixture(t, specs...)
 			for _, status := range tc.secondary {
 				secondary := listFixture(t, "tst-dep "+status)
-				cfg.SecondaryTicketsDirs = append(cfg.SecondaryTicketsDirs, secondary.TicketsDir)
+				cfg.SecondaryTicketsDirs = append(cfg.SecondaryTicketsDirs, config.SecondaryTicketsDir{Path: secondary.TicketsDir})
 			}
 			items, err := LocalItems(cfg)
 			require.NoError(t, err)
@@ -334,9 +334,9 @@ func TestListSecondaryDependencyStatus(t *testing.T) {
 func TestListSecondaryDependenciesUseCanonicalFiles(t *testing.T) {
 	cfg := listFixture(t, "tst-work todo dep=tst-dep")
 	secondary := listFixture(t, "tst-dep done", "tst-secondary todo")
-	cfg.SecondaryTicketsDirs = []string{secondary.TicketsDir, t.TempDir()}
+	cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: secondary.TicketsDir}, {Path: t.TempDir()}}
 	writeTicket(t, secondary.TicketsDir, "tst-dep 2.md", "---\nid: tst-dep\nstatus: open\n---\n# Conflict\n")
-	writeTicket(t, cfg.SecondaryTicketsDirs[1], "wrong-name.md", "---\nid: tst-dep\nstatus: open\n---\n# Wrong name\n")
+	writeTicket(t, cfg.SecondaryTicketsDirs[1].Path, "wrong-name.md", "---\nid: tst-dep\nstatus: open\n---\n# Wrong name\n")
 	assert.Equal(t, []string{"tst-work"}, listIDs(t, cfg, ListOpts{Ready: true}))
 	assert.Equal(t, []string{"tst-work"}, listIDs(t, cfg, ListOpts{ShowClosed: true, ShowArchived: true}))
 
@@ -362,7 +362,7 @@ func TestListSecondaryFolderUnavailable(t *testing.T) {
 					t.Skip("the current user can read directories without permission bits")
 				}
 			}
-			cfg.SecondaryTicketsDirs = []string{path}
+			cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: path}}
 			assert.Equal(t, []string{"tst-work"}, listIDs(t, cfg, ListOpts{Blocked: true}))
 			assert.Empty(t, listIDs(t, cfg, ListOpts{Ready: true}))
 			if mode == "missing" {
@@ -384,12 +384,12 @@ func TestListSecondaryAliases(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := listFixture(t, "tst-work todo")
-			cfg.SecondaryTicketsDirs = []string{cfg.TicketsDir, cfg.TicketsDir}
+			cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: cfg.TicketsDir}, {Path: cfg.TicketsDir}}
 			if tc.secondary {
-				secondary := listFixture(t, "tst-secondary todo")
-				cfg.SecondaryTicketsDirs = append(cfg.SecondaryTicketsDirs, secondary.TicketsDir)
+				secondary := config.SecondaryTicketsDir{Path: listFixture(t, "tst-secondary todo").TicketsDir}
+				cfg.SecondaryTicketsDirs = append(cfg.SecondaryTicketsDirs, secondary)
 				if tc.duplicate {
-					cfg.SecondaryTicketsDirs = append(cfg.SecondaryTicketsDirs, secondary.TicketsDir)
+					cfg.SecondaryTicketsDirs = append(cfg.SecondaryTicketsDirs, secondary)
 				}
 			}
 			items, err := LocalItems(cfg)

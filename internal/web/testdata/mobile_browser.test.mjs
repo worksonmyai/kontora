@@ -15,7 +15,7 @@ import { registerIOSPwaTests } from './ios_pwa_browser.mjs';
 import { registerDuoTests } from './mobile_duo_browser.mjs';
 import {
   fixtureSession, fixtures as createFixtures, unloadFixtureDocuments,
-  source, sourcePath, secondSource, unavailablePath, longID, tail, stamp, liveTitle, liveBranch, liveAgent,
+  source, sourcePath, sourceName, secondSource, unavailablePath, longID, tail, stamp, liveTitle, liveBranch, liveAgent,
   supervisorID, ticket, settingsRaw, deferred, detailPath, ready, routeTo, openTicket, populatedStats, activityRead, mixedActivityEvents,
 } from './browser_fixture.mjs';
 import {
@@ -3214,6 +3214,53 @@ describe('mobile desktop parity', () => {
   }
 });
 
+test('phone machine metadata keeps Cancelled visible and reveals the source folder on touch', async t => {
+  const name = 'studio-' + 'long-machine-name-'.repeat(6);
+  const path = '/fixtures/' + 'long-source-directory-'.repeat(8);
+  await withPage(t, 320, 'dark', async page => {
+    await selectPhoneStatus(page, ':all');
+    const row = phoneRow(page, `${source}/${longID}`);
+    await expect(row).toHaveAccessibleName(new RegExp(`From ${path}`));
+    await expect(row.locator('.mobile-ios-machine')).toHaveText(name);
+    const status = row.getByText('Cancelled', { exact: true });
+    await expect(status).toBeVisible();
+    const fits = await status.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+      el.getBoundingClientRect().right <= el.parentElement.getBoundingClientRect().right + 1);
+    assert.ok(fits, 'The entire status fits inside the metadata row');
+
+    await row.tap();
+    const hero = page.locator('.mobile-ticket-hero');
+    await expect(hero.locator('.machine-tag')).toHaveText(name);
+    await expect(hero.getByText(`Source folder: ${path}`, { exact: true })).toBeVisible();
+    await noPageOverflow(page);
+  }, { hasTouch: true, onlyRecords: true, ticketSources: [{ id: source, path, name, available: true }],
+    records: [ticket(longID, 'Cancelled remote fixture', { source, status: 'cancelled', can_control: false })] });
+});
+
+test('palette machine namesakes show complete source paths before selection', async t => {
+  const id = 'kon-palette-shared';
+  const paths = ['one', 'two'].map(suffix => '/fixtures/' + 'long-source-directory-'.repeat(8) + suffix);
+  await withPage(t, 768, 'dark', async page => {
+    await page.getByRole('button', { name: 'Open command palette', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Command palette input' }).fill(id);
+    const rows = page.getByRole('listbox', { name: 'Palette results' }).getByRole('option');
+    await expect(rows).toHaveCount(2);
+    for (const path of paths) {
+      const row = rows.filter({ hasText: path });
+      await expect(row).toContainText(sourceName);
+      await expect(row).toHaveAccessibleName(new RegExp(path));
+      const location = row.getByText(path, { exact: true });
+      await expect(location).toBeVisible();
+      assert.ok(await location.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1),
+        'The full source path wraps instead of clipping its distinguishing suffix');
+    }
+    await rows.filter({ hasText: paths[1] }).click();
+    await expect(page).toHaveURL(new RegExp(`#/s/${secondSource}/t/${id}$`));
+  }, { onlyRecords: true, secondSecondary: true,
+    ticketSources: [source, secondSource].map((id, i) => ({ id, path: paths[i], name: sourceName, available: true })),
+    records: [source, secondSource].map(source => ticket(id, 'Indistinguishable ticket', { source, can_control: false })) });
+});
+
 describe('mobile polish presentation', { concurrency: 2 }, () => {
   for (const width of [320, 390]) for (const theme of themes) for (const reducedMotion of ['no-preference', 'reduce']) {
     test(`polish board semantics and geometry / ${width}px / ${theme} / ${reducedMotion}`, { timeout: 45000 }, async t => {
@@ -3244,7 +3291,10 @@ describe('mobile polish presentation', { concurrency: 2 }, () => {
         const key = `${source}/${longID}`;
         const secondary = card(key);
         await secondary.scrollIntoViewIfNeeded();
-        await expect(secondary.getByRole('img', { name: sourcePath, exact: true })).toBeVisible();
+        const machine = secondary.locator('.mobile-ios-machine');
+        await expect(machine).toBeVisible();
+        await expect(machine).toHaveText(sourceName);
+        await expect(machine).toHaveAttribute('title', sourcePath);
         await expect(secondary.locator('.mobile-card-id')).toHaveText(longID);
         await expect(secondary.locator('.mobile-card-id')).toHaveAttribute('title', longID);
         await expect(listItem(key)).toHaveAttribute('data-pipe-color', /.+/);
@@ -5704,6 +5754,34 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           await expect(phoneFilterSummary(page)).toContainText('Open');
           await expect(titles).toHaveCount(3);
           await expect(titles.filter({ hasText: 'Completed fixture' })).toHaveCount(0);
+          await search.fill('machine:' + sourceName);
+          await expect(titles).toHaveText(['Secondary namesake']);
+          await search.fill('');
+          await page.setViewportSize({ width: 1280, height: 900 });
+          await page.getByRole('button', { name: 'Show sidebar', exact: true }).click();
+          const filters = page.locator('[data-machine-filters]');
+          const machines = filters.getByRole('button');
+          await expect(machines).toHaveText([/^mbp\s+this machine\s+\d+$/, /^studio\s+1$/, /^frost\s+offline$/], { useInnerText: true });
+          await expect(machines.last()).toBeDisabled();
+          const card = page.locator(`[data-ticket-id="${source}/kon-draft"]`);
+          const chip = card.getByRole('button', { name: `Filter by machine ${sourceName}`, exact: true });
+          await expect(chip).toHaveText(sourceName);
+          await expect(chip).toHaveAttribute('title', new RegExp(sourcePath));
+          await expect(page.locator('[data-ticket-id="kon-draft"] .machine-tag')).toHaveCount(0);
+          await chip.click();
+          await expect(page.getByRole('textbox', { name: 'Filter tickets', exact: true })).toHaveValue('machine:=' + sourceName);
+          await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toHaveCount(0);
+          await expect(page.locator('#board-cols .kt-card')).toHaveCount(1);
+          await expect(machines.nth(1)).toHaveAttribute('aria-pressed', 'true');
+          await card.locator('.card-title').click();
+          const breadcrumb = page.getByRole('navigation', { name: 'Breadcrumb' }).locator('.machine-tag');
+          await expect(breadcrumb).toHaveText(sourceName);
+          await expect(breadcrumb).toHaveAttribute('title', sourcePath);
+          await page.setViewportSize({ width, height: 900 });
+          const detailMachine = page.locator('.mobile-ticket-hero .machine-tag');
+          await expect(detailMachine).toHaveText(sourceName);
+          await expect(detailMachine).toHaveAttribute('title', sourcePath);
+          await routeTo(page, '#/');
           fixture.behavior.sourcesFailure = true;
           await page.reload({ waitUntil: 'domcontentloaded' });
           await ready(page);

@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/config"
@@ -271,6 +272,7 @@ printf 'kontora-test:%s\n' "$TEST_TMUX_SOCKET"
 		assert.True(t, filepath.IsAbs(got.TicketsDir))
 		assert.Equal(t, "kontora-test", got.TmuxSession)
 		assert.Equal(t, socket, got.TmuxSocket)
+		assert.Equal(t, "test-instance", got.InstanceName)
 		data, err := json.Marshal(got)
 		require.NoError(t, err)
 		var fields map[string]any
@@ -278,11 +280,13 @@ printf 'kontora-test:%s\n' "$TEST_TMUX_SOCKET"
 		assert.Equal(t, got.TicketsDir, fields["tickets_dir"])
 		assert.Equal(t, got.TmuxSession, fields["tmux_session"])
 		assert.Equal(t, socket, fields["tmux_socket"])
+		assert.Equal(t, "test-instance", fields["instance_name"])
 	}
 	assertIdentity()
 
 	changed := strings.Replace(h.yaml(configOpts{branchPrefix: "reloaded"}), "tickets_dir: "+h.tasksDir, "tickets_dir: "+t.TempDir(), 1)
 	changed = strings.Replace(changed, "tmux_session: kontora-test", "tmux_session: edited-session", 1)
+	changed = strings.Replace(changed, "instance_name: test-instance", "instance_name: edited-instance", 1)
 	h.writeConfig(t, changed)
 	require.NoError(t, d.reloadConfig())
 	assert.Equal(t, "reloaded", d.config().BranchPrefix, "live fields still reload")
@@ -542,27 +546,29 @@ notifications:
 }
 
 func TestReload_PinsSecondaryTicketsDirs(t *testing.T) {
-	first, second := t.TempDir(), filepath.Join(t.TempDir(), "unavailable")
+	first := config.SecondaryTicketsDir{Path: t.TempDir(), Name: "studio"}
+	second := config.SecondaryTicketsDir{Path: filepath.Join(t.TempDir(), "unavailable")}
 	for _, tc := range []struct {
 		name    string
-		before  []string
-		after   []string
+		before  []config.SecondaryTicketsDir
+		after   []config.SecondaryTicketsDir
 		warning bool
 	}{
 		{"defaults", nil, nil, false},
-		{"empty equals default", nil, []string{}, false},
-		{"add", nil, []string{first}, true},
-		{"remove", []string{first}, nil, true},
-		{"replace with unavailable", []string{first}, []string{second}, true},
-		{"reorder", []string{first, second}, []string{second, first}, true},
-		{"unchanged", []string{first, second}, []string{first, second}, false},
+		{"empty equals default", nil, []config.SecondaryTicketsDir{}, false},
+		{"add", nil, []config.SecondaryTicketsDir{first}, true},
+		{"remove", []config.SecondaryTicketsDir{first}, nil, true},
+		{"replace with unavailable", []config.SecondaryTicketsDir{first}, []config.SecondaryTicketsDir{second}, true},
+		{"rename", []config.SecondaryTicketsDir{first}, []config.SecondaryTicketsDir{{Path: first.Path, Name: "box"}}, true},
+		{"reorder", []config.SecondaryTicketsDir{first, second}, []config.SecondaryTicketsDir{second, first}, true},
+		{"unchanged", []config.SecondaryTicketsDir{first, second}, []config.SecondaryTicketsDir{first, second}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newReloadHarness(t)
-			listYAML := func(dirs []string) string {
-				encoded, err := json.Marshal(dirs)
+			listYAML := func(dirs []config.SecondaryTicketsDir) string {
+				encoded, err := yaml.Marshal(map[string][]config.SecondaryTicketsDir{"secondary_tickets_dirs": dirs})
 				require.NoError(t, err)
-				return "secondary_tickets_dirs: " + string(encoded) + "\n"
+				return string(encoded)
 			}
 			d := h.newDaemonWithConfig(t, h.yaml(configOpts{extra: listYAML(tc.before)}))
 			before := d.config()
@@ -577,10 +583,10 @@ func TestReload_PinsSecondaryTicketsDirs(t *testing.T) {
 				assert.NotContains(t, h.logBuf.String(), "field=secondary_tickets_dirs")
 			}
 			if len(got.SecondaryTicketsDirs) > 0 {
-				got.SecondaryTicketsDirs[0] = "changed snapshot"
+				got.SecondaryTicketsDirs[0].Name = "changed snapshot"
 				assert.Equal(t, tc.before, before.SecondaryTicketsDirs, "reload must not share the source slice with the previous snapshot")
 			}
-			_, err := os.Stat(second)
+			_, err := os.Stat(second.Path)
 			assert.ErrorIs(t, err, os.ErrNotExist)
 		})
 	}

@@ -30,9 +30,9 @@ func newSecondaryMock() *secondaryMockService {
 	return &secondaryMockService{
 		mockService: mockService{getTicket: &TicketInfo{ID: "same", Title: "primary"}, tickets: []TicketInfo{{ID: "same", Title: "primary"}}},
 		sources: []TicketSourceInfo{
-			{ID: "team", Path: "/team", Available: true},
-			{ID: "other", Path: "/other", Available: true},
-			{ID: "offline", Path: "/offline", Error: "directory missing"},
+			{ID: "team", Path: "/team", Name: "studio", Available: true},
+			{ID: "other", Path: "/other", Name: "other", Available: true},
+			{ID: "offline", Path: "/offline", Name: "frost", Error: "directory missing"},
 		},
 		tickets: map[string]TicketInfo{
 			"team/same":  {ID: "same", Title: "team namesake", Status: "in_progress"},

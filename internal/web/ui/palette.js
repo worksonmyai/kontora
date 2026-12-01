@@ -100,15 +100,16 @@ export function kontoraPalette() {
         // would carry two hues across the two places it appears.
         tag: pt.tag ? '[' + pt.tag + ']' : '', pipeColor: this.pipelineColorByName(pt.tag),
         title: pt.rest, sub: this._paletteTicketSub(t),
+        sourcePath: this.isSecondary(t) ? this.sourceLabel(t) : '',
         status: t.status, statusText: this.paletteStatusLabel(t.status),
         meta: '→', metaClass: 'text-surface-600', danger: false,
       };
     },
 
-    // Row line 2: id, stage position, agent, and whether kontora manages it.
+    // Row line 2: id, machine, stage position, agent, and whether kontora manages it.
     _paletteTicketSub(t) {
       var bits = [t.id];
-      if (this.isSecondary(t)) bits.push(this.sourceLabel(t));
+      if (this.isSecondary(t)) bits.push(this.sourceName(t));
       var graph = !!(t.graph_definition || t.graph_execution);
       var stages = graph ? [] : t.stages || [];
       if (graph) bits.push('node ' + (t.graph_execution?.current_node || t.stage || t.graph_definition?.entry || '—'));
@@ -129,7 +130,7 @@ export function kontoraPalette() {
         fromStatus: o.fromStatus || '',
         glyph: o.glyph, glyphClass: o.danger ? 'text-err' : 'text-accent',
         tag: '', pipeColor: 'none',
-        title: o.title, sub: '',
+        title: o.title, sub: '', sourcePath: '',
         status: '', statusText: '',
         meta: o.meta || '', metaClass: 'text-tx-faint', danger: !!o.danger,
       };
@@ -264,7 +265,8 @@ export function kontoraPalette() {
     // highlight cannot loop inside a getter.
     recomputePalette() {
       if (!this.paletteOpen) { this.paletteGroups = []; this._paletteRows = []; return; }
-      var q = (this.paletteQuery || '').trim().toLowerCase();
+      var query = (this.paletteQuery || '').trim();
+      var q = query.toLowerCase();
       var groups = [];
       var entries = this.allBoardTickets();
       var scoped = this.paletteScope ? entries.find(t => this.ticketKey(t) === this.paletteScope) : null;
@@ -354,7 +356,7 @@ export function kontoraPalette() {
         }
         // RECENT lists only ids still on the board, so a deleted ticket drops out.
         var ranked = q
-          ? this._paletteRank(entries.filter(t => this._paletteMatches(t, q)))
+          ? this._paletteRank(entries.filter(t => this._paletteMatches(t, query)))
           : this.recentTickets.map(id => entries.find(t => this.ticketKey(t) === id)).filter(Boolean);
         if (ranked.length) {
           var shown = ranked.slice(0, PALETTE_MAX_TICKETS);

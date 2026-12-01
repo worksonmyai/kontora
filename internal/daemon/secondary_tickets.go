@@ -26,6 +26,7 @@ import (
 
 type secondaryCatalog struct {
 	source      web.TicketSourceInfo
+	configName  string
 	tickets     map[string]*ticketState
 	projections map[string][sha256.Size]byte
 	files       secondaryFileCache
@@ -130,15 +131,19 @@ type secondarySnapshot struct {
 // digest and parse come from the earlier read of the same bytes. A nil cache
 // reads everything.
 func observeSecondary(dir string, read func(string) ([]byte, os.FileInfo, error), cache secondaryFileCache) (*secondarySnapshot, error) {
-	if _, err := os.ReadDir(dir); err != nil {
+	identity, err := os.Stat(dir)
+	if err != nil {
 		return nil, err
+	}
+	if !identity.IsDir() {
+		return nil, &os.PathError{Op: "readdir", Path: dir, Err: syscall.ENOTDIR}
 	}
 	snapshot := &secondarySnapshot{
 		tickets: make(map[string]*secondaryObservation), blocks: make(map[string][]string),
 		children: make(map[string][]string), related: make(map[string][]string),
 		files: make(secondaryFileCache, len(cache)),
 	}
-	err := ticket.WithBoardMutation(dir, func() error {
+	err = ticket.WithBoardMutation(dir, func() error {
 		readStart := time.Now()
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -199,9 +204,20 @@ func observeSecondary(dir string, read func(string) ([]byte, os.FileInfo, error)
 				snapshot.related[t.Parent] = append(snapshot.related[t.Parent], t.ID)
 			}
 		}
+		// A missing ticket is normal, but a missing or replaced directory invalidates the scan.
+		current, err := os.Stat(dir)
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(identity, current) {
+			return fmt.Errorf("source directory changed while reading %s", dir)
+		}
 		return nil
 	})
-	return snapshot, err
+	if err != nil {
+		return nil, err
+	}
+	return snapshot, nil
 }
 
 // document returns the parsed ticket at path and the digest of its bytes,
@@ -297,7 +313,15 @@ func (d *Daemon) startSecondary(ctx context.Context) (func(), error) {
 	d.secondaryMu.Lock()
 	d.secondary = make(map[string]*secondaryCatalog, len(sources))
 	for _, source := range sources {
-		catalog := &secondaryCatalog{source: web.TicketSourceInfo{ID: source.ID, Path: source.Path}, tickets: make(map[string]*ticketState)}
+		name := source.Name
+		if name == "" {
+			name = filepath.Base(source.Path)
+		}
+		catalog := &secondaryCatalog{
+			source:     web.TicketSourceInfo{ID: source.ID, Path: source.Path, Name: name},
+			configName: source.Name,
+			tickets:    make(map[string]*ticketState),
+		}
 		catalog.observer.observe = func() (map[string]web.TicketInfo, error) {
 			return d.observeAndPublishSecondary(source.ID, source.Path)
 		}
@@ -428,8 +452,9 @@ func (d *Daemon) observeAndPublishSecondary(id, dir string) (map[string]web.Tick
 	// replaces files between this read and the write below.
 	d.secondaryMu.Lock()
 	var files secondaryFileCache
+	var configName string
 	if catalog := d.secondary[id]; catalog != nil {
-		files = catalog.files
+		files, configName = catalog.files, catalog.configName
 	}
 	d.secondaryMu.Unlock()
 	snapshot, err := observeSecondary(dir, readSecondaryFile, files)
@@ -442,7 +467,15 @@ func (d *Daemon) observeAndPublishSecondary(id, dir string) (map[string]web.Tick
 	next := make(map[string]*ticketState, len(snapshot.tickets))
 	infos := make(map[string]web.TicketInfo, len(snapshot.tickets))
 	projections := make(map[string][sha256.Size]byte, len(snapshot.tickets))
+	name := configName
+	votes := make(map[string]int)
 	for ticketID, observed := range snapshot.tickets {
+		if claim := observed.stored.Ticket.ClaimedBy; configName == "" && claim != "" && claim != d.instanceName {
+			votes[claim]++
+			if votes[claim] > votes[name] || (votes[claim] == votes[name] && claim < name) {
+				name = claim
+			}
+		}
 		next[ticketID] = &ticketState{ticket: observed.stored.Ticket, filePath: observed.stored.FilePath, modTime: observed.modTime}
 		info := d.secondaryTicketInfo(&cfg, id, observed, snapshot)
 		projection, err := secondaryProjection(info, observed.digest)
@@ -451,6 +484,9 @@ func (d *Daemon) observeAndPublishSecondary(id, dir string) (map[string]web.Tick
 		}
 		infos[ticketID], projections[ticketID] = info, projection
 	}
+	if name == "" {
+		name = filepath.Base(dir)
+	}
 	d.secondaryMu.Lock()
 	catalog := d.secondary[id]
 	if catalog == nil {
@@ -458,12 +494,12 @@ func (d *Daemon) observeAndPublishSecondary(id, dir string) (map[string]web.Tick
 		return nil, web.ErrTicketNotFound
 	}
 	old := catalog.projections
-	wasAvailable := catalog.source.Available
+	sourceChanged := !catalog.source.Available || catalog.source.Name != name
 	catalog.tickets, catalog.projections, catalog.files = next, projections, snapshot.files
-	catalog.source.Available, catalog.source.Error = true, ""
+	catalog.source.Available, catalog.source.Error, catalog.source.Name = true, "", name
 	d.secondaryMu.Unlock()
 	d.reconcileSecondaryDependencies()
-	if !wasAvailable {
+	if sourceChanged {
 		d.broker.Broadcast(web.TicketEvent{Type: "ticket_sources_changed"})
 	}
 	for ticketID, info := range infos {

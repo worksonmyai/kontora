@@ -7133,6 +7133,92 @@ async function terminalTouch(page) {
 }
 
 describe('mobile terminal reading and history', { concurrency: 2 }, () => {
+  const history = Array.from({ length: 4000 }, (_, i) => `\x1b[3${i % 7 + 1}mhistory line ${i}\x1b[0m`).join('\r\n');
+  const waitForLiveLine = async (page, line) => {
+    await page.waitForFunction(line => {
+      const { term, ws, historyReady, resetScrollTerm } = termState;
+      if (!historyReady || resetScrollTerm || ws?.readyState !== WebSocket.OPEN) return false;
+      const buffer = term.buffer.active;
+      return buffer.getLine(buffer.baseY + term.rows - 1)?.translateToString(true) === line;
+    }, line);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  const clampScrollArea = viewport => viewport.evaluate(el => new Promise(resolve => {
+    el.addEventListener('scroll', () => resolve(), { once: true });
+    el.querySelector('.xterm-scroll-area').style.height = `${Math.floor(el.scrollHeight / 2)}px`;
+  }));
+  for (const [width, name, reviewing, scroll] of [
+    [390, 'clamped scroll area', false, clampScrollArea],
+    [1280, 'clamped scroll area', false, clampScrollArea],
+    [390, 'simulated pi full redraws', false, async (_viewport, page, fixture) => {
+      const ws = fixture.socketRoutes.at(-1);
+      const chunkSize = 32 * 1024;
+      for (let i = 0; i < 6; i++) {
+        const extra = Array.from({ length: i * 5 }, (_, j) => `tool ${i}.${j}\r\n`).join('');
+        const redraw = Buffer.from(`\x1b[?2026h\x1b[2J\x1b[H\x1b[3J${history}\r\n${extra}redraw ${i}\x1b[?2026l`);
+        for (let offset = 0; offset < redraw.length; offset += chunkSize) ws.send(redraw.subarray(offset, offset + chunkSize));
+        if (i < 5) await page.waitForTimeout(80);
+      }
+      await waitForLiveLine(page, 'redraw 5');
+    }],
+    [390, 'user scrolls up', true, viewport => viewport.evaluate(el => new Promise(resolve => {
+      el.addEventListener('scroll', () => resolve(), { once: true });
+      el.scrollTop /= 2;
+    }))],
+    [390, 'wheel scroll coalesces with clamp correction', true, async (viewport, page) => {
+      await page.locator(terminalSelector).locator('.xterm-screen').hover();
+      await viewport.evaluate(el => {
+        const term = termState.term;
+        term.element.addEventListener('wheel', () => {
+          // Correct the clamp before xterm handles the wheel in the same event.
+          const area = el.querySelector('.xterm-scroll-area');
+          const height = area.style.height;
+          area.style.height = `${Math.floor(el.scrollHeight / 2)}px`;
+          const clampedTop = el.scrollTop;
+          el.dispatchEvent(new Event('scroll'));
+          area.style.height = height;
+          term._core.viewport.syncScrollArea(true);
+          window.__fixtureClampCorrected = el.scrollTop > clampedTop;
+        }, { capture: true, once: true });
+      });
+      await page.mouse.wheel(0, -180);
+      await page.waitForFunction(() => window.__fixtureClampCorrected);
+    }],
+  ]) {
+    const mobile = width < 768;
+    test(`${mobile ? 'mobile' : 'desktop'} terminal native scroll / ${name}`, { timeout: 15000 }, async t => {
+      await withPage(t, width, 'dark', async (page, fixture) => {
+        await openTerminalSubject(page, 'kon-live');
+        await waitForLiveLine(page, 'snapshot end');
+        fixture.socketRoutes.at(-1).send(Buffer.from('\r\nlive output'));
+        await waitForLiveLine(page, 'live output');
+        const viewport = page.locator(terminalSelector).locator('.xterm-viewport');
+        await expect.poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+        const initial = await terminalBuffer(page);
+        assert.ok(initial.baseY > 0);
+        assert.equal(initial.viewportY, initial.baseY);
+
+        await scroll(viewport, page, fixture);
+
+        if (reviewing) {
+          await expect.poll(async () => {
+            const { baseY, viewportY } = await terminalBuffer(page);
+            return baseY - viewportY;
+          }).toBeGreaterThan(0);
+        } else {
+          const state = await terminalBuffer(page);
+          assert.equal(state.viewportY, state.baseY);
+        }
+        assert.equal(await page.evaluate(() => Alpine.$data(document.body).terminalHistoryReviewing), reviewing);
+        if (mobile) {
+          const jump = mobileTerminalSurface(page).getByRole('button', { name: 'Jump to live', exact: true });
+          if (reviewing) await expect(jump).toBeVisible();
+          else await expect(jump).toBeHidden();
+        }
+      }, { hasTouch: mobile, terminalSnapshots: { 'kon-live': `${history}\r\nsnapshot end` } });
+    });
+  }
+
   test('phone live epic terminal shows a failed Refresh ticket after Actions closes', async t => {
     await withPage(t, 390, 'dark', async (page, fixture) => {
       await openTerminalSubject(page, supervisorID);

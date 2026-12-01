@@ -12000,6 +12000,10 @@ test('Assistant Activity polls a pending tool row and keeps its disclosure on a 
     const initial = fixture.holdRead(endpoint);
     const changed = fixture.holdRead(endpoint);
     const unchanged = fixture.holdRead(endpoint);
+    const reads = [];
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === endpoint) reads.push(request);
+    });
     await openAssistantControl(page);
     await initial.started;
     initial.release({ headers: { ETag: '"pending"' } });
@@ -12008,14 +12012,15 @@ test('Assistant Activity polls a pending tool row and keeps its disclosure on a 
     await expect(pending).toBeVisible();
     await pending.click();
     await expect(pending).toHaveAttribute('aria-expanded', 'true');
-    const poll = await page.waitForRequest(request => new URL(request.url()).pathname === endpoint);
-    assert.equal(new URL(poll.url()).searchParams.get('after'), '1');
+    await expect.poll(() => reads.length).toBe(2);
+    assert.equal(new URL(reads[1].url()).searchParams.get('after'), '1');
     changed.release({ headers: { ETag: '"settled"' }, value: { offset: 1, running: true,
       tape: { events: [{ ...tool, result: 'Unconfirmed output.', result_state: 'unknown' }] } } });
     const settled = pane.getByRole('button', { name: /Outcome unknown.*read.*main.go/ });
     await expect(settled).toHaveAttribute('aria-expanded', 'true');
     await expect(pane.getByText('Unconfirmed output.', { exact: true })).toBeVisible();
-    const revalidation = await page.waitForRequest(request => new URL(request.url()).pathname === endpoint);
+    await expect.poll(() => reads.length).toBe(3);
+    const revalidation = reads[2];
     assert.equal(new URL(revalidation.url()).searchParams.get('after'), '2');
     assert.equal(await revalidation.headerValue('If-None-Match'), '"settled"');
     unchanged.release({ status: 304 });

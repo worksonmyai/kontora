@@ -208,12 +208,43 @@ export function kontoraTerminal() {
     _bindTerminalHistory(term, container) {
       var sync = () => this._syncTerminalHistory(term);
       termState.historyDisposables = [term.onScroll(sync), term.onWriteParsed(sync), term.buffer.onBufferChange(sync)];
-      // xterm 5.5 resets its row height to zero until rendering; queued scroll events would divide by zero.
-      var resetScroll = e => {
-        if (termState.term === term && termState.resetScrollTerm === term) e.stopImmediatePropagation();
+      const viewport = term.element.querySelector('.xterm-viewport');
+      const atEnd = () => viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1;
+      let clamped = false;
+      let recoveringClamp = false;
+      const beforeScroll = e => {
+        if (termState.term !== term) return;
+        // xterm 5.5 resets its row height to zero until rendering; queued scroll events would divide by zero.
+        if (termState.resetScrollTerm === term) {
+          recoveringClamp = false;
+          e.stopImmediatePropagation();
+          return;
+        }
+        if (e.target !== viewport) return;
+        // If output refills the buffer before xterm 5.5 handles the queued clamp event,
+        // xterm can mistake the clamped scrollTop for a user scroll up.
+        const buffer = term.buffer.active;
+        clamped = buffer.viewportY === buffer.baseY && atEnd();
       };
-      container.addEventListener('scroll', resetScroll, { capture: true, passive: false });
-      termState.historyDisposables.push({ dispose() { container.removeEventListener('scroll', resetScroll, true); } });
+      const afterScroll = () => {
+        const buffer = term.buffer.active;
+        const retry = recoveringClamp && buffer.viewportY === buffer.baseY && !atEnd();
+        recoveringClamp = clamped && buffer.viewportY < buffer.baseY;
+        if (recoveringClamp) term.scrollToBottom();
+        if (retry) {
+          // xterm ignores the next scroll event after setting scrollTop,
+          // even if user input changes scrollTop before the event arrives.
+          viewport.dispatchEvent(new Event('scroll'));
+          return;
+        }
+        sync();
+      };
+      container.addEventListener('scroll', beforeScroll, { capture: true, passive: false });
+      termState.historyDisposables.push({ dispose() { container.removeEventListener('scroll', beforeScroll, true); } });
+      if (viewport) {
+        viewport.addEventListener('scroll', afterScroll);
+        termState.historyDisposables.push({ dispose() { viewport.removeEventListener('scroll', afterScroll); } });
+      }
       termState.historyReady = true;
       sync();
       if (!this.isMobile) return;

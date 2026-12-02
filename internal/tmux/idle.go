@@ -49,8 +49,8 @@ type IdleDecision struct {
 // this the run continues uncompacted rather than stalling.
 const DefaultCompactTimeout = 5 * time.Minute
 
-// compactDrainTimeout is how long a drain of the compact channel waits before
-// deciding the channel held no latched signal. tmux answers a latched channel
+// compactDrainTimeout is how long a compact wait must stay blocked before it
+// counts as holding no latched signal. tmux answers a latched channel
 // at once, so this only has to cover the round trip to the server.
 const compactDrainTimeout = 250 * time.Millisecond
 
@@ -258,9 +258,14 @@ func compact(ctx context.Context, tm idleTmux, channel, instructions string, tim
 	if channel == "" {
 		return errors.New("no PostCompact hook channel for this launch")
 	}
-	drainCompact(ctx, tm, channel)
-	if err := ctx.Err(); err != nil {
-		return err
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	landed, err := armCompactWait(waitCtx, tm, channel)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("waiting for compaction: %w", err)
 	}
 
 	text := "/compact"
@@ -271,15 +276,19 @@ func compact(ctx context.Context, tm idleTmux, channel, instructions string, tim
 		return fmt.Errorf("sending /compact: %w", err)
 	}
 
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if err := tm.WaitFor(waitCtx, channel); err != nil {
-		if ctx.Err() == nil && waitCtx.Err() != nil {
-			return fmt.Errorf("compaction did not finish within %s", timeout)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-landed:
+		if err != nil {
+			return fmt.Errorf("waiting for compaction: %w", err)
 		}
-		return fmt.Errorf("waiting for compaction: %w", err)
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("compaction did not finish within %s", timeout)
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for compaction: %w", ctx.Err())
 	}
-	return nil
 }
 
 // checkMinDuration reports an agent that signaled before it could have done any
@@ -298,14 +307,30 @@ func checkMinDuration(p RunParams, startedAt time.Time) error {
 	return nil
 }
 
-// drainCompact clears a signal left latched on the compact channel. tmux holds
-// a wait-for -S sent while nobody waits and hands it to the next waiter, so a
-// compaction that landed after its wait timed out, an auto-compaction, or a
-// hand-typed /compact would otherwise make this compaction's wait return at
-// once. Anything latched now is by definition older than the /compact about to
-// be typed, so consuming it loses nothing.
-func drainCompact(ctx context.Context, tm idleTmux, channel string) {
-	drainCtx, cancel := context.WithTimeout(ctx, compactDrainTimeout)
-	defer cancel()
-	_ = tm.WaitFor(drainCtx, channel)
+// armCompactWait starts the wait for this compaction's PostCompact signal and
+// clears any signal still latched on the channel. tmux holds a wait-for -S sent
+// while nobody waits and hands it to the next waiter, so a compaction that
+// landed after its wait timed out, an auto-compaction, or a hand-typed /compact
+// would otherwise read as this one landing. Anything latched now is older than
+// the /compact about to be typed, so a wait that returns within
+// compactDrainTimeout is discarded and armed again.
+//
+// The wait that outlives the drain window is the one returned. Killing it and
+// arming a fresh one would leave the killed client registered in tmux, where it
+// takes the next signal and a fast PostCompact hook is lost.
+func armCompactWait(ctx context.Context, tm idleTmux, channel string) (<-chan error, error) {
+	for {
+		landed := make(chan error, 1)
+		go func() { landed <- tm.WaitFor(ctx, channel) }()
+		select {
+		case err := <-landed:
+			if err != nil {
+				return nil, err
+			}
+		case <-time.After(compactDrainTimeout):
+			return landed, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }

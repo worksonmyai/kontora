@@ -142,6 +142,10 @@ screenshot did not change. All 320 repeat comparisons passed in 19 minutes
 On November 30, 2026, Alexander Akhmetov approved the machine tag changes to
 `board-desktop-dark` and `automation-desktop-sidebar-dark`.
 
+On December 2, 2026, Alexander Akhmetov approved the mobile dark and desktop
+light Activity baselines for the [tool result changes in
+#131](https://github.com/worksonmyai/kontora/pull/131).
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

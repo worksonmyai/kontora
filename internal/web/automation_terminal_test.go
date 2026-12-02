@@ -75,16 +75,15 @@ func TestAutomationViewerUsesActualBaseIndex(t *testing.T) {
 	for _, base := range []int{0, 1, 7} {
 		t.Run(fmt.Sprint(base), func(t *testing.T) {
 			target := viewerTarget(t, base)
-			view, err := createAutomationViewer(context.Background(), target, 80, 24)
+			view, err := createRenderedViewer(context.Background(), target.Identity, "kontora-auto-view-", 80, 24)
 			require.NoError(t, err)
-			defer view.close()
-			assert.Equal(t, strconv.Itoa(base), view.index)
-			assert.Equal(t, fmt.Sprintf("%d\t%s", base, target.Identity.WindowID), viewerTmux(t, target, "list-windows", "-t", view.session, "-F", "#{window_index}\t#{window_id}"))
+			defer view.Close()
+			assert.Equal(t, fmt.Sprintf("%d\t%s", base, target.Identity.WindowID), viewerTmux(t, target, "list-windows", "-t", view.SessionID(), "-F", "#{window_index}\t#{window_id}"))
 			// Both sessions must link the agent pane, not a placeholder shell.
 			panes := strings.Fields(viewerTmux(t, target, "list-panes", "-a", "-F", "#{pane_id}"))
 			require.Len(t, panes, 2)
 			assert.Equal(t, panes[0], panes[1])
-			view.close()
+			view.Close()
 			assert.Equal(t, "origin", viewerTmux(t, target, "list-sessions", "-F", "#{session_name}"))
 			present, err := tmux.InspectWindowIdentity(target.Identity)
 			require.NoError(t, err)
@@ -98,10 +97,10 @@ func TestAutomationViewerPreparationFailureCleansUp(t *testing.T) {
 	realTmux, err := exec.LookPath("tmux")
 	require.NoError(t, err)
 	dir := t.TempDir()
-	script := "#!/bin/sh\ncase \"$*\" in *link-window*) echo 'link refused' >&2; exit 19;; esac\nexec " + automationTmuxQuote(realTmux) + " \"$@\"\n"
+	script := "#!/bin/sh\ncase \"$*\" in *link-window*) echo 'link refused' >&2; exit 19;; esac\nexec " + tmuxCommandQuote(realTmux) + " \"$@\"\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	_, err = createAutomationViewer(context.Background(), target, 80, 24)
+	_, err = createRenderedViewer(context.Background(), target.Identity, "kontora-auto-view-", 80, 24)
 	require.Error(t, err)
 	assert.Equal(t, "origin", viewerTmux(t, target, "list-sessions", "-F", "#{session_name}"))
 	assert.NotContains(t, viewerTmux(t, target, "list-panes", "-a", "-F", "#{pane_current_command}"), "sleep")
@@ -270,7 +269,7 @@ func TestAutomationViewerInputAndDisconnect(t *testing.T) {
 				return strings.Contains(viewerTmux(t, target, "list-clients", "-F", "#{session_name}"), "kontora-auto-view-")
 			}, time.Second, 20*time.Millisecond)
 			marker := filepath.Join(t.TempDir(), "input-was-delivered")
-			payload := fmt.Sprintf(`{"type":"input","data":%s}`, strconv.Quote("printf ok > "+automationTmuxQuote(marker)+"\n"))
+			payload := fmt.Sprintf(`{"type":"input","data":%s}`, strconv.Quote("printf ok > "+tmuxCommandQuote(marker)+"\n"))
 			require.NoError(t, conn.Write(ctx, websocket.MessageText, []byte(payload)))
 			if writable {
 				require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, time.Second, 20*time.Millisecond)

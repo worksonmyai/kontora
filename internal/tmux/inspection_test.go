@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,9 +79,6 @@ func TestAttemptWindowName(t *testing.T) {
 				other.AttemptID += "-next"
 				assert.NotEqual(t, name, other.WindowName())
 			}
-			assert.Equal(t, CompactChannelName("session", name, ""), p.compactChannel())
-			p.CompactChannel = "explicit-hook"
-			assert.Equal(t, "explicit-hook", p.compactChannel())
 		})
 	}
 	assert.NotEqual(t,
@@ -101,7 +99,7 @@ func TestRunAttemptCancellation(t *testing.T) {
 			p := RunParams{
 				SessionName: testSession, TicketID: ticket, AttemptID: "cancel:me",
 				Binary: "sleep", Args: []string{"999"}, Dir: t.TempDir(),
-				Interactive: interactive, MinDuration: -1, OnReady: cancel,
+				Interactive: interactive, IdleChannel: "idle-" + randomSuffix(), MinDuration: -1, OnReady: cancel,
 			}
 			t.Cleanup(func() { _ = KillWindow(testSession, p.WindowName()) })
 			result, err := Run(ctx, p)
@@ -123,21 +121,31 @@ func TestRunCancellationKillFailure(t *testing.T) {
 		t.Run(map[bool]string{false: "standard", true: "interactive"}[interactive], func(t *testing.T) {
 			dir := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(`#!/bin/sh
-if [ "$1" = -u ]; then shift; fi
+while :; do
+  case "$1" in -N|-u) shift ;; -S) shift 2 ;; *) break ;; esac
+done
 case "$1" in
-new-window) exit 0 ;;
+new-window)
+  case " $* " in *" -P "*) printf '/fake/socket\t%s\t1\t$0\t@0\n' "$TEST_SERVER_PID" ;; esac
+  ;;
+if-shell) /usr/bin/touch "$TEST_KILL_STATE"; echo 'kill failed' >&2; exit 1 ;;
+display-message)
+  if [ -e "$TEST_KILL_STATE" ]; then echo 'query failed' >&2; exit 1; fi
+  printf '%s\t1\n@0\n' "$TEST_SERVER_PID"
+  ;;
 kill-window) echo 'kill failed' >&2; exit 1 ;;
 list-windows) echo 'query failed' >&2; exit 1 ;;
-wait-for) exit 0 ;;
 *) exit 99 ;;
 esac
 `), 0o755))
 			t.Setenv("PATH", dir)
+			t.Setenv("TEST_KILL_STATE", filepath.Join(dir, "kill-queried"))
+			t.Setenv("TEST_SERVER_PID", fmt.Sprint(os.Getpid()))
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			result, err := Run(ctx, RunParams{
 				SessionName: "fake-session", TicketID: "fake-ticket", Binary: "/bin/true",
-				Interactive: interactive, MinDuration: -1, OnReady: cancel,
+				Interactive: interactive, IdleChannel: "test-idle-channel", MinDuration: -1, OnReady: cancel,
 			})
 			require.ErrorIs(t, err, context.Canceled)
 			require.ErrorIs(t, err, process.ErrTerminationUncertain)

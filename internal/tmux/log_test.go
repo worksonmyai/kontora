@@ -67,10 +67,11 @@ func TestLivePaneLogCap(t *testing.T) {
 				script, err := writeInteractiveWrapper([]string{"sh", "-c", command}, start, nil, nil)
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = os.Remove(script) })
-				p := RunParams{SessionName: testSession, TicketID: "logcap-" + randomSuffix(), Dir: dir, LogFile: path, StableWindowIdentity: stable}
+				p := RunParams{SessionName: testSession, TicketID: "logcap-" + randomSuffix(), Dir: dir, StableWindowIdentity: stable}
 				tm, err := createRunWindow(p, script)
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = tm.KillWindow() })
+				p.LogFile = path
 				require.NoError(t, pipeRunPane(tm, p))
 				require.NoError(t, os.WriteFile(start, []byte("go"), 0o644))
 

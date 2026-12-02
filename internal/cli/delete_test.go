@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/config"
 )
 
 func TestDelete_RemovesFile(t *testing.T) {
@@ -18,7 +19,7 @@ status: open
 # Ticket
 `)
 
-	require.NoError(t, Delete(dir, "tst-001"))
+	require.NoError(t, Delete(&config.Config{TicketsDir: dir}, "tst-001"))
 
 	_, err := os.Stat(filepath.Join(dir, "tst-001.md"))
 	assert.ErrorIs(t, err, os.ErrNotExist)
@@ -33,7 +34,7 @@ status: open
 # Ticket
 `)
 
-	require.NoError(t, Delete(dir, "tst"))
+	require.NoError(t, Delete(&config.Config{TicketsDir: dir}, "tst"))
 
 	_, err := os.Stat(filepath.Join(dir, "tst-001.md"))
 	assert.ErrorIs(t, err, os.ErrNotExist)
@@ -41,5 +42,5 @@ status: open
 
 func TestDelete_NotFound(t *testing.T) {
 	dir := t.TempDir()
-	require.Error(t, Delete(dir, "nonexistent"))
+	require.Error(t, Delete(&config.Config{TicketsDir: dir}, "nonexistent"))
 }

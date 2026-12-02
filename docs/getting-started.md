@@ -13,6 +13,9 @@ git --version
 tmux -V
 ```
 
+Ticket window creation and identity checks were tested with tmux 3.4 on Ubuntu 24.04 and tmux 3.8 on macOS.
+If you are upgrading an existing daemon, [drain the board before upgrading](configuration.md#upgrading-ticket-terminal-recovery).
+
 Install with Homebrew:
 
 ```sh

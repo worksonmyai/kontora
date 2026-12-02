@@ -28,7 +28,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
-	"github.com/worksonmyai/kontora/internal/tmux"
 	"github.com/worksonmyai/kontora/internal/web"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
@@ -795,6 +794,9 @@ func (d *Daemon) stageChangeService(id string) *app.Service {
 				_, annotating := d.plannotator[id]
 				if running || live || annotating {
 					return fmt.Errorf("%w: cannot change the stage of ticket %s while execution or review is active; pause first and wait for the agent and review to stop", app.ErrInvalidState, id)
+				}
+				if err := d.GuardTicketLaunch(id, "", "", ""); err != nil {
+					return fmt.Errorf("%w: %w", app.ErrInvalidState, err)
 				}
 				return fn(scoped)
 			})
@@ -1890,11 +1892,6 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 // Subscribe returns a channel that receives ticket events and an unsubscribe function.
 func (d *Daemon) Subscribe() (<-chan web.TicketEvent, func()) {
 	return d.broker.Subscribe()
-}
-
-// HasTerminalSession returns true if a tmux session exists for the given ticket.
-func (d *Daemon) HasTerminalSession(id string) bool {
-	return tmux.HasWindow(d.tmuxSession, id)
 }
 
 // broadcastTicketUpdate sends a ticket_updated event for the given ticket ID.

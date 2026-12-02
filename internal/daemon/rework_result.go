@@ -39,7 +39,6 @@ func (d *Daemon) finalizeRework(ctx, taskCtx context.Context, p spawnAgentParams
 		d.recordValidatedRun(ctx, config.ReworkStageName, p.agentName, current.Pipeline, run)
 		// Summary generation must not retain the execution's worker slot.
 		if current.Status == ticket.StatusHumanReview {
-			d.killTaskWindow(p.ticketID)
 			params := finalSummaryParams{log: p.log, cfg: p.cfg, ticketID: p.ticketID, filePath: p.filePath, agentName: p.agentName,
 				dir: p.repoPath, tkt: finalSummaryTicket{Title: current.Title(), Body: current.Body}, runs: eligibleFinalSummaryRuns(current), status: current.Status, expected: current.Clone()}
 			d.background.Go(func() { d.runFinalSummary(ctx, params) })

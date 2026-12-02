@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -54,39 +53,23 @@ func parseWindowIdentity(out string) (WindowIdentity, error) {
 // newWindowIdentity captures identity in the creation command itself. Looking up
 // a name afterwards could capture a replacement window instead of our launch.
 func newWindowIdentity(session, window, dir, script string) (WindowIdentity, error) {
-	create := func(newSession bool) (WindowIdentity, string, error) {
-		args := make([]string, 0, 13)
-		if newSession {
-			args = append(args, "new-session", "-d", "-s", session)
-		} else {
-			args = append(args, "new-window", "-t", "="+session+":")
-		}
-		args = append(args, "-P", "-F", identityFormat, "-n", window, "-c", dir, "--", script)
-		cmd := exec.Command("tmux", args...)
-		if newSession {
-			cmd.Env = append(os.Environ(), "LANG=en_US.UTF-8")
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			// The server may have created the gated window before disconnecting.
-			return WindowIdentity{}, string(out), errors.Join(process.ErrTerminationUncertain, fmt.Errorf("creating tmux window: %s: %w", strings.TrimSpace(string(out)), err))
-		}
-		id, err := parseWindowIdentity(string(out))
-		if err != nil {
-			// Creation may have succeeded. Never kill a name to repair this.
-			err = errors.Join(process.ErrTerminationUncertain, err)
-		}
-		return id, string(out), err
+	out, started, err := createWindow(session, window, dir, script, []string{"-P", "-F", identityFormat})
+	if !started {
+		return WindowIdentity{}, err
 	}
-	id, output, err := create(false)
-	if err == nil || !isSessionMissing(output) {
-		return id, err
+	if err == nil {
+		id, parseErr := parseWindowIdentity(string(out))
+		if parseErr == nil {
+			return id, nil
+		}
+		err = parseErr
 	}
-	id, output, err = create(true)
-	if err != nil && strings.Contains(output, "duplicate session") {
-		id, _, err = create(false)
-	}
-	return id, err
+	// Creation may have succeeded. Never kill a name to repair this.
+	return WindowIdentity{}, errors.Join(process.ErrTerminationUncertain, err)
+}
+
+func (id WindowIdentity) serverGuard() string {
+	return fmt.Sprintf("#{&&:#{==:#{pid},%d},#{==:#{start_time},%d}}", id.ServerPID, id.ServerStartedAt)
 }
 
 func (id WindowIdentity) command(ctx context.Context, args ...string) *exec.Cmd {
@@ -96,10 +79,14 @@ func (id WindowIdentity) command(ctx context.Context, args ...string) *exec.Cmd 
 // InspectWindowIdentity finds all links by global window ID. A removed original
 // session or renamed window is not absence while a viewer still links the window.
 func InspectWindowIdentity(id WindowIdentity) (bool, error) {
+	return InspectWindowIdentityContext(context.Background(), id)
+}
+
+func InspectWindowIdentityContext(ctx context.Context, id WindowIdentity) (bool, error) {
 	if err := id.validate(); err != nil {
 		return false, errors.Join(process.ErrTerminationUncertain, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	out, err := id.command(ctx, "display-message", "-p", "#{pid}\t#{start_time}", ";", "list-windows", "-a", "-F", "#{window_id}").CombinedOutput()
 	if err != nil {
@@ -136,8 +123,7 @@ func KillWindowIdentity(id WindowIdentity) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	guard := fmt.Sprintf("#{&&:#{==:#{pid},%d},#{==:#{start_time},%d}}", id.ServerPID, id.ServerStartedAt)
-	out, err := id.command(ctx, "if-shell", "-F", guard, "kill-window -t "+id.WindowID, "display-message -p kontora-server-identity-changed").CombinedOutput()
+	out, err := id.command(ctx, "if-shell", "-F", id.serverGuard(), "kill-window -t "+id.WindowID, "display-message -p kontora-server-identity-changed").CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "" {
 		return errors.Join(process.ErrTerminationUncertain, fmt.Errorf("killing tmux identity: %s: %v", strings.TrimSpace(string(out)), err))
 	}
@@ -149,18 +135,8 @@ type identityTmux struct{ id WindowIdentity }
 
 func (w identityTmux) InspectWindow() (bool, error) { return InspectWindowIdentity(w.id) }
 func (w identityTmux) KillWindow() error            { return KillWindowIdentity(w.id) }
-func (w identityTmux) WaitWindowExit(timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for {
-		present, err := w.InspectWindow()
-		if err != nil || !present {
-			return err
-		}
-		if !time.Now().Before(deadline) {
-			return errWindowExitTimeout
-		}
-		time.Sleep(pollInterval)
-	}
+func (w identityTmux) WaitWindowExit(ctx context.Context, timeout time.Duration) error {
+	return waitForWindowExit(ctx, w.InspectWindow, timeout)
 }
 func (w identityTmux) run(args ...string) error {
 	present, err := w.InspectWindow()
@@ -172,12 +148,11 @@ func (w identityTmux) run(args ...string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	guard := fmt.Sprintf("#{&&:#{==:#{pid},%d},#{==:#{start_time},%d}}", w.id.ServerPID, w.id.ServerStartedAt)
 	quoted := make([]string, len(args))
 	for i, arg := range args {
 		quoted[i] = shellQuote(arg)
 	}
-	out, err := w.id.command(ctx, "if-shell", "-F", guard, strings.Join(quoted, " "), "display-message -p kontora-server-identity-changed").CombinedOutput()
+	out, err := w.id.command(ctx, "if-shell", "-F", w.id.serverGuard(), strings.Join(quoted, " "), "display-message -p kontora-server-identity-changed").CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "" {
 		return errors.Join(process.ErrTerminationUncertain, fmt.Errorf("tmux identity command: %s: %v", strings.TrimSpace(string(out)), err))
 	}
@@ -192,14 +167,6 @@ func (w identityTmux) SendLiteral(text string) error {
 	}
 	time.Sleep(sendKeysEnterDelay)
 	return w.run("send-keys", "-c", "/dev/null", "-t", w.id.WindowID, "Enter")
-}
-func (w identityTmux) WaitFor(ctx context.Context, channel string) error {
-	return w.id.command(ctx, "wait-for", channel).Run()
-}
-func (w identityTmux) Signal(channel string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = w.id.command(ctx, "wait-for", "-S", channel).Run()
 }
 func (w identityTmux) pipePane(logPath string, scanPaths ...string) error {
 	pipeCmd, err := paneLogCommand(logPath, scanPaths...)

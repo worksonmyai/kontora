@@ -3,13 +3,12 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,7 +56,7 @@ func TestNewSourceBoardIdentity(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/config" && r.Method == http.MethodGet {
 					assert.Equal(t, "Bearer test-token", r.Header.Get("Authorization"))
-					_ = json.NewEncoder(w).Encode(web.ConfigInfo{TicketsDir: tc.advertised, TmuxSession: "daemon-session", TmuxSocket: "/tmp/daemon.sock"})
+					_ = json.NewEncoder(w).Encode(web.ConfigInfo{TicketsDir: tc.advertised})
 					return
 				}
 				unexpected.Add(1)
@@ -68,13 +67,12 @@ func TestNewSourceBoardIdentity(t *testing.T) {
 			if tc.requested != "" {
 				board = tc.requested
 			}
-			cfg := &config.Config{TicketsDir: board, Web: config.Web{Host: "127.0.0.1", Port: srv.Listener.Addr().(*net.TCPAddr).Port, Token: "test-token"}}
+			cfg := loadTUIConfig(t, board)
+			cfg.Web.Host, cfg.Web.Port, cfg.Web.Token = "127.0.0.1", srv.Listener.Addr().(*net.TCPAddr).Port, "test-token"
 			src := newSource(cfg)
 			assert.Equal(t, tc.connected, src.Connected())
 			if tc.connected {
-				session, socket := src.Attachment()
-				assert.Equal(t, "daemon-session", session)
-				assert.Equal(t, "/tmp/daemon.sock", socket)
+				assert.True(t, src.AttachmentAvailable(), "journal attachment needs no advertised socket or session")
 				assert.Empty(t, src.Diagnostic())
 			} else {
 				tickets, _, err := src.FetchTickets()
@@ -93,9 +91,7 @@ func TestNewSourceBoardIdentity(t *testing.T) {
 				_, err = src.CreateTicket(web.CreateTicketRequest{})
 				assert.Error(t, err)
 				assert.Nil(t, src.Subscribe(context.Background()))
-				session, socket := src.Attachment()
-				assert.Empty(t, session)
-				assert.Empty(t, socket)
+				assert.False(t, src.AttachmentAvailable())
 			}
 			assert.Zero(t, unexpected.Load(), "no ticket request, mutation or subscription may reach the other board")
 		})
@@ -160,20 +156,18 @@ func TestNewSourceRejectsRedirect(t *testing.T) {
 
 func TestModelIdentityActions(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		connected bool
-		session   string
-		socket    string
+		name       string
+		connected  bool
+		attachable bool
 	}{
-		{"file mode", false, "", ""},
-		{"missing socket", true, "daemon", ""},
-		{"missing session", true, "", "/tmp/daemon.sock"},
-		{"verified attachment", true, "daemon", "/tmp/daemon.sock"},
+		{"file mode", false, false},
+		{"attachment unavailable", true, false},
+		{"verified attachment", true, true},
 	} {
 		for _, view := range []viewState{viewList, viewDetail} {
 			for _, key := range []string{"a", "p", "r", "s", "n", "g"} {
 				t.Run(tc.name+"/"+string(rune('0'+view))+"/"+key, func(t *testing.T) {
-					src := &mockSource{connected: tc.connected, session: tc.session, socket: tc.socket, diagnostic: "identity diagnostic"}
+					src := &mockSource{connected: tc.connected, attachable: tc.attachable, diagnostic: "identity diagnostic"}
 					m := newModel(src)
 					m.width, m.height = 160, 40
 					m.list.width, m.list.height = 160, 40
@@ -187,7 +181,7 @@ func TestModelIdentityActions(t *testing.T) {
 					}
 					result, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
 					got := result.(model)
-					if key == "a" && tc.session != "" && tc.socket != "" {
+					if key == "a" && tc.attachable {
 						assert.NotEmpty(t, got.attachTarget)
 						require.NotNil(t, cmd)
 					} else if key == "g" && view == viewList {
@@ -231,7 +225,7 @@ func TestModelIdentityActions(t *testing.T) {
 					rendered := got.View()
 					assert.Contains(t, rendered, "identity diagnostic")
 					if !tc.connected {
-						for _, hint := range []string{"p pause", "r retry", "s skip", "n new", "g agent", "a attach"} {
+						for _, hint := range []string{"p pause", "r retry", "s skip", "n new", "g agent", "· a attach"} {
 							assert.NotContains(t, rendered, hint)
 						}
 					}
@@ -241,45 +235,54 @@ func TestModelIdentityActions(t *testing.T) {
 	}
 }
 
-func TestDoAttachVerifiedSocket(t *testing.T) {
-	if os.Getenv("KONTORA_TEST_ATTACH_HELPER") == "1" {
-		require.NoError(t, doAttach("daemon-session", "/tmp/daemon.sock", "tst-001"))
-		t.Fatal("attachment did not replace the process")
-	}
-	binDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(binDir, "tmux"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0o755))
-	t.Setenv("PATH", binDir)
-	t.Setenv("TMUX", "/tmp/conflicting.sock,123,0")
-	executable, err := os.Executable()
+func loadTUIConfig(t *testing.T, board string) *config.Config {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := fmt.Sprintf("tickets_dir: %q\nlogs_dir: %q\nagents:\n  claude:\n    binary: claude\n", board, filepath.Join(filepath.Dir(path), "logs"))
+	require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+	cfg, err := config.Load(path)
 	require.NoError(t, err)
-	cmd := exec.Command(executable, "-test.run=^TestDoAttachVerifiedSocket$")
-	cmd.Env = append(os.Environ(), "KONTORA_TEST_ATTACH_HELPER=1")
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	assert.Equal(t, []string{"-S", "/tmp/daemon.sock", "attach-session", "-t", "=daemon-session:=tst-001", "-r"}, strings.Split(strings.TrimSpace(string(out)), "\n"))
+	return cfg
 }
 
-func TestAttachArgsIdentity(t *testing.T) {
-	t.Setenv("TMUX", "/tmp/conflicting.sock,123,0")
-	for _, tc := range []struct {
-		name    string
-		session string
-		socket  string
-		fail    bool
-	}{
-		{"verified daemon", "daemon-session", "/tmp/daemon.sock", false},
-		{"no socket", "daemon-session", "", true},
-		{"relative socket", "daemon-session", "relative", true},
-		{"no session", "", "/tmp/daemon.sock", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			args, err := attachArgs(tc.session, tc.socket, "tst-001")
-			if tc.fail {
-				require.ErrorIs(t, err, errAttachmentUnavailable)
-				return
+func TestAttachFromTUIRequiresVerifiedBoard(t *testing.T) {
+	board, other := t.TempDir(), t.TempDir()
+	writeTicket(t, board, "tst-001", "in_progress", "Local ticket")
+	writeTicket(t, other, "tst-001", "in_progress", "Other ticket")
+	cfg := loadTUIConfig(t, board)
+	require.ErrorIs(t, attachFromTUI(&fileSource{cfg: cfg}, "tst-001"), errAttachmentFileMode)
+	require.ErrorContains(t, errAttachmentFileMode, "Connect to the daemon serving this board")
+
+	var switched atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dir := board
+		if switched.Load() {
+			dir = other
+		}
+		_ = json.NewEncoder(w).Encode(web.ConfigInfo{TicketsDir: dir})
+	}))
+	defer srv.Close()
+	cfg.Web.Host, cfg.Web.Port = "127.0.0.1", srv.Listener.Addr().(*net.TCPAddr).Port
+
+	for _, refresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refreshed=%t", refresh), func(t *testing.T) {
+			switched.Store(false)
+			src := newSource(cfg)
+			require.True(t, src.AttachmentAvailable())
+			require.ErrorContains(t, attachFromTUI(src, "tst-001"), "no recorded terminal")
+			switched.Store(true)
+			if refresh {
+				_, err := src.FetchConfig()
+				require.ErrorContains(t, err, "daemon board identity changed")
+				require.ErrorIs(t, attachFromTUI(src, "tst-001"), errAttachmentUnavailable)
+			} else {
+				require.ErrorContains(t, attachFromTUI(src, "tst-001"), "daemon board identity changed")
 			}
+			require.False(t, src.AttachmentAvailable())
+			switched.Store(false)
+			_, err := src.FetchConfig()
 			require.NoError(t, err)
-			assert.Equal(t, []string{"tmux", "-S", "/tmp/daemon.sock", "attach-session", "-t", "=daemon-session:=tst-001", "-r"}, args)
+			require.False(t, src.AttachmentAvailable(), "the displayed ticket may be from the other board")
 		})
 	}
 }

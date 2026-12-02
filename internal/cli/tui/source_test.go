@@ -194,7 +194,7 @@ func TestAPISource_FetchConfig(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	src := &apiSource{client: remote.NewWithClient(srv.URL, "", srv.Client()), identity: want}
+	src := &apiSource{client: remote.NewWithClient(srv.URL, "", srv.Client()), localConfig: loadTUIConfig(t, want.TicketsDir)}
 	cfg, err := src.FetchConfig()
 	require.NoError(t, err)
 	assert.Equal(t, []string{"default", "review"}, cfg.Pipelines)
@@ -209,12 +209,11 @@ func TestAPISource_FetchConfig(t *testing.T) {
 		fail      bool
 		available bool
 	}{
-		{name: "first session starts", dir: board, session: "daemon", socket: "/tmp/daemon.sock", available: true},
-		{name: "socket unavailable again", dir: board, session: "daemon"},
-		{name: "socket returns", dir: board, session: "daemon", socket: "/tmp/daemon.sock", available: true},
+		{name: "no socket or session needed", dir: board, available: true},
+		{name: "missing board identity", session: "daemon", socket: "/tmp/daemon.sock", fail: true},
+		{name: "board identity returns", dir: board, available: true},
 		{name: "different board", dir: t.TempDir(), session: "other", socket: "/tmp/other.sock", fail: true},
-		{name: "missing identity", session: "other", socket: "/tmp/other.sock", fail: true},
-		{name: "relative socket", dir: board, session: "daemon", socket: "relative.sock"},
+		{name: "matching board after a switch", dir: board},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want.TicketsDir, want.TmuxSession, want.TmuxSocket = tc.dir, tc.session, tc.socket
@@ -228,14 +227,10 @@ func TestAPISource_FetchConfig(t *testing.T) {
 			mdl = updated.(model)
 			assert.Equal(t, tc.available, mdl.list.attachable)
 			assert.Equal(t, tc.available, mdl.detail.attachable)
-			session, socket := src.Attachment()
+			assert.Equal(t, tc.available, src.AttachmentAvailable())
 			if tc.available {
-				assert.Equal(t, tc.session, session)
-				assert.Equal(t, tc.socket, socket)
 				assert.Empty(t, src.Diagnostic())
 			} else {
-				assert.Empty(t, session)
-				assert.Empty(t, socket)
 				assert.Contains(t, src.Diagnostic(), "attachment disabled")
 			}
 			assert.True(t, src.Connected())
@@ -245,26 +240,31 @@ func TestAPISource_FetchConfig(t *testing.T) {
 
 func TestAPISource_ConfigRefreshOrdering(t *testing.T) {
 	for _, tc := range []struct {
-		name, older, newer string
+		name          string
+		newerVerified bool
 	}{
-		{"revoked socket", "/tmp/old.sock", ""},
-		{"new socket", "", "/tmp/new.sock"},
+		{"identity lost", false},
+		{"identity restored", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			board := t.TempDir()
 			started, release := make(chan struct{}), make(chan struct{})
 			var requests atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				socket := tc.newer
+				verified := tc.newerVerified
 				if requests.Add(1) == 1 {
-					socket = tc.older
+					verified = !verified
 					close(started)
 					<-release
 				}
-				_ = json.NewEncoder(w).Encode(web.ConfigInfo{TicketsDir: board, TmuxSession: "daemon", TmuxSocket: socket})
+				info := web.ConfigInfo{}
+				if verified {
+					info.TicketsDir = board
+				}
+				_ = json.NewEncoder(w).Encode(info)
 			}))
 			defer srv.Close()
-			src := &apiSource{client: remote.NewWithClient(srv.URL, "", srv.Client()), identity: web.ConfigInfo{TicketsDir: board}}
+			src := &apiSource{client: remote.NewWithClient(srv.URL, "", srv.Client()), localConfig: loadTUIConfig(t, board)}
 			finished := make(chan error, 1)
 			go func() {
 				_, err := src.FetchConfig()
@@ -273,10 +273,9 @@ func TestAPISource_ConfigRefreshOrdering(t *testing.T) {
 			<-started
 			_, err := src.FetchConfig()
 			close(release)
-			require.NoError(t, err)
-			require.NoError(t, <-finished)
-			_, socket := src.Attachment()
-			assert.Equal(t, tc.newer, socket)
+			assert.Equal(t, tc.newerVerified, err == nil)
+			assert.Equal(t, !tc.newerVerified, <-finished == nil)
+			assert.Equal(t, tc.newerVerified, src.AttachmentAvailable())
 		})
 	}
 }

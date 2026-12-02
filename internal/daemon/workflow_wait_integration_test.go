@@ -515,6 +515,7 @@ func TestWorkflowWaitLateProbeCannotResurrectCancellation(t *testing.T) {
 	require.False(t, got.GraphState.Continuation)
 	require.Empty(t, d.queuedIDs())
 	require.Empty(t, d.workflowProbeJobs)
+	require.NoFileExists(t, workflowProbePath(h.cfg, got.ID), "a confirmed stop must not block a later wait")
 }
 
 func TestWorkflowWaitDeadlineCancelsProbeBeforeContinuation(t *testing.T) {

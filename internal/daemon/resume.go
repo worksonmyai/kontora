@@ -2,13 +2,16 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/session"
+	"github.com/worksonmyai/kontora/internal/tmux"
 )
 
 // Agent kinds Kontora knows how to resume. Any other agent always starts a new
@@ -21,9 +24,9 @@ const (
 )
 
 // resumeRecord names the agent session a stage is running. The daemon writes it
-// before the stage's agent starts and retires it as soon as that agent returns,
-// so a record left on disk means the daemon itself died mid-stage and the session
-// can be continued.
+// before the stage's agent starts and retires it after a confirmed stop while
+// the daemon is staying up. Shutdown or uncertain termination can leave it on
+// disk; resume needs separate evidence that the earlier launch stopped.
 //
 // It stays in logs_dir rather than in ticket frontmatter because everything it
 // points at is machine-local: Claude keys its session files by working
@@ -49,11 +52,9 @@ func resumeRecordPath(cfg *config.Config, ticketID, stageName string) string {
 
 // completedRecordPath names the session a stage left behind when its agent
 // returned. It is a different file from resumeRecordPath on purpose: a
-// surviving crash-recovery record means the daemon died mid-stage and the stage
-// must continue that conversation, while this record exists only so an
-// annotation run can keep talking to the agent that did the work. Sharing one
-// file would make every ordinary retry resume, which the crash-recovery contract
-// forbids.
+// surviving resume record is a candidate for recovery, while this record
+// exists only so an annotation run can keep talking to the agent that did the
+// work. Sharing one file would make ordinary retries resume completed runs.
 func completedRecordPath(cfg *config.Config, ticketID, stageName string) string {
 	return session.CompletedRecordPath(expandTilde(cfg.LogsDir), ticketID, stageName)
 }
@@ -103,8 +104,9 @@ func runSessionRef(cfg *config.Config, ticketID string, params RunnerParams, sin
 // writeResumeRecord plants the crash-recovery record for a run about to start. A
 // failure is logged and otherwise ignored: a run with no record simply cannot be
 // continued.
-func (d *Daemon) writeResumeRecord(p spawnAgentParams, kind, sessionID string) {
+func (d *Daemon) writeResumeRecord(p spawnAgentParams, kind, sessionID, generation string) bool {
 	rec := resumeRecord{
+		AttemptID: generation,
 		SessionID: sessionID,
 		Stage:     p.stageName,
 		Agent:     kind,
@@ -121,22 +123,38 @@ func (d *Daemon) writeResumeRecord(p spawnAgentParams, kind, sessionID string) {
 	data, err := json.Marshal(rec)
 	if err != nil {
 		p.log.Info("resume record not written", "stage", p.stageName, "err", err)
-		return
+		return false
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		p.log.Info("resume record not written", "stage", p.stageName, "err", err)
-		return
+		return false
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		p.log.Info("resume record not written", "stage", p.stageName, "err", err)
+		return false
 	}
+	return true
 }
 
-// promoteResumeRecord renames the crash-recovery record of a run that returned
-// to the completed-session record. Renaming rather than rewriting keeps the two
-// exclusive: a record is either an unseen death or a finished conversation, never
-// both. It also carries over the start time, which is how a pi session file is
-// identified and which the moment of exit is too late to find.
+// recordLaunchedResume binds the .session record to the detached window's
+// generation, after the identity is journaled but before the payload starts.
+func (d *Daemon) recordLaunchedResume(p spawnAgentParams, kind, sessionID string, identity tmux.WindowIdentity) bool {
+	j, err := d.ticketLaunchJournal()
+	if err != nil {
+		p.log.Info("resume record not written", "stage", p.stageName, "err", err)
+		return false
+	}
+	r, err := j.Load(p.ticketID)
+	if err != nil || r.State != launchjournal.Created || r.Window != identity {
+		p.log.Info("resume record not written: no matching launch", "stage", p.stageName, "err", err)
+		return false
+	}
+	return d.writeResumeRecord(p, kind, sessionID, r.Generation)
+}
+
+// promoteResumeRecord retires a resume record and preserves it for annotation.
+// Renaming keeps the two records exclusive and preserves the start time used to
+// identify the pi session file.
 func (d *Daemon) promoteResumeRecord(p spawnAgentParams) {
 	from := resumeRecordPath(p.cfg, p.ticketID, p.stageName)
 	err := os.Rename(from, completedRecordPath(p.cfg, p.ticketID, p.stageName))
@@ -148,10 +166,9 @@ func (d *Daemon) promoteResumeRecord(p spawnAgentParams) {
 	// costs a session reuse and nothing else.
 	p.log.Warn("completed session not recorded", "stage", p.stageName, "err", err)
 	if rmErr := os.Remove(from); rmErr != nil && !os.IsNotExist(rmErr) {
-		// This one does matter: a crash-recovery record that outlives a run the
-		// daemon saw end makes the next ordinary retry resume, and a resumed run is
-		// told to finish work that is already finished.
-		p.log.Error("resume record left behind, the next retry of this stage will resume it",
+		// A matching record left behind can make a later retry resume work the
+		// daemon already saw finish.
+		p.log.Error("resume record left behind after the run ended",
 			"stage", p.stageName, "path", from, "err", rmErr)
 	}
 }
@@ -199,7 +216,7 @@ func (d *Daemon) resumableRecord(p spawnAgentParams) *resumeRecord {
 		// directory, which is how piResumeSessionFile tells the interrupted run's
 		// file from the rest; the stage would then recover into the wrong
 		// conversation.
-		if _, err := os.Stat(path); err == nil {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			p.log.Info("resume skipped: the stage has an interrupted run to recover",
 				"stage", p.stageName, "path", path)
 			return nil
@@ -263,17 +280,43 @@ func (d *Daemon) resumableRecord(p spawnAgentParams) *resumeRecord {
 		rec.SessionPath = path
 	}
 
-	// A live window means a process may still own the session. Attaching a
-	// second one to it would corrupt the conversation.
-	windows, err := d.windows.list(d.tmuxSession)
-	if err != nil {
-		return reject("tmux windows could not be listed", "err", err)
-	}
-	if slices.Contains(windows, p.ticketID) {
-		return reject("a tmux window for this ticket is still live")
+	if d.journalRunner {
+		if p.annotation {
+			// The promoted record already proves the stage ended. A later
+			// unresolved launch for the ticket can still own the conversation.
+			if d.launchBlocksRecovery(p.ticketID) {
+				return reject("a ticket launch is unresolved")
+			}
+		} else if !d.previousResumeLaunchStopped(p, rec) {
+			return reject("the previous launch has no matching verified stop")
+		}
+	} else if d.windows.list != nil {
+		// Preserve the injected window seam for legacy non-journal runners.
+		windows, err := d.windows.list(d.tmuxSession)
+		if err != nil {
+			return reject("tmux windows could not be listed", "err", err)
+		}
+		if slices.Contains(windows, p.ticketID) {
+			return reject("a tmux window for this ticket is still live")
+		}
 	}
 
 	return rec
+}
+
+func (d *Daemon) previousResumeLaunchStopped(p spawnAgentParams, rec *resumeRecord) bool {
+	if rec.AttemptID == "" {
+		return false
+	}
+	j, err := d.ticketLaunchJournal()
+	if err != nil {
+		return false
+	}
+	r, err := j.Load(p.ticketID)
+	// Claim-without-launch evidence can coexist with the prior window tombstone.
+	// The claim marker by itself cannot authorize resuming a conversation.
+	return err == nil && r.State == launchjournal.Stopped && r.HasWindow() && r.Generation == rec.AttemptID &&
+		r.Poll == "" && r.Evaluation == "" && r.Worktree == launchWorktreePath(p.wtPath)
 }
 
 // piResumeSessionFile picks the JSONL of the interrupted run from the stage's

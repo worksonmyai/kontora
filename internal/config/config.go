@@ -94,6 +94,8 @@ func (m PerAgent) For(agentName string, a Agent) string {
 }
 
 type Config struct {
+	lockPath string
+
 	TicketsDir                   string                        `yaml:"tickets_dir"`
 	SecondaryTicketsDirs         []SecondaryTicketsDir         `yaml:"secondary_tickets_dirs"`
 	BranchPrefix                 string                        `yaml:"branch_prefix"`
@@ -759,8 +761,17 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return LoadReader(f)
+	cfg, err := LoadReader(f)
+	if err != nil {
+		return nil, err
+	}
+	cfg.lockPath = filepath.Join(filepath.Dir(path), "lock")
+	return cfg, nil
 }
+
+// DaemonLockPath returns the path to `lock` beside the loaded config file,
+// or an empty string if no file was loaded.
+func (c *Config) DaemonLockPath() string { return c.lockPath }
 
 func LoadReader(r io.Reader) (*Config, error) {
 	data, err := io.ReadAll(r)

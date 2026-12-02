@@ -50,6 +50,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Install tmux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux
+          tmux -V
+
       - name: Run tests
         run: go test -race -timeout 10m ./...
 

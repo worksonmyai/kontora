@@ -37,7 +37,7 @@ type Source interface {
 	Subscribe(ctx context.Context) <-chan web.TicketEvent
 	Connected() bool
 	Diagnostic() string
-	Attachment() (session, socket string)
+	AttachmentAvailable() bool
 }
 
 func newSource(cfg *config.Config) Source {
@@ -61,40 +61,44 @@ func newSource(cfg *config.Config) Source {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	identity, err := remote.VerifyBoard(ctx, client, cfg.TicketsDir)
-	if err != nil {
+	if _, err := remote.VerifyBoard(ctx, client, cfg.TicketsDir); err != nil {
 		fallback.diagnostic = err.Error() + "; actions and attachment disabled"
 		return fallback
 	}
-	return &apiSource{client: client, identity: identity}
+	return &apiSource{client: client, localConfig: cfg, boardVerified: true}
 }
 
 // --- apiSource ---
 
 // apiSource adapts a remote.Client to the TUI Source interface.
 type apiSource struct {
-	client    *remote.Client
-	mu        sync.RWMutex
-	configSeq uint64
-	identity  web.ConfigInfo
+	client        *remote.Client
+	localConfig   *config.Config
+	mu            sync.RWMutex
+	configSeq     uint64
+	boardVerified bool
+	boardChanged  bool
 }
 
 func (s *apiSource) Connected() bool { return true }
 
-func (s *apiSource) Attachment() (string, string) {
+func (s *apiSource) AttachmentAvailable() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.identity.TmuxSession == "" || !filepath.IsAbs(s.identity.TmuxSocket) {
-		return "", ""
-	}
-	return s.identity.TmuxSession, s.identity.TmuxSocket
+	return s.boardVerified && !s.boardChanged && s.localConfig != nil && s.localConfig.DaemonLockPath() != ""
 }
 
 func (s *apiSource) Diagnostic() string {
-	if session, _ := s.Attachment(); session == "" {
-		return "daemon socket identity unavailable; attachment disabled"
+	s.mu.RLock()
+	changed := s.boardChanged
+	s.mu.RUnlock()
+	if changed {
+		return "daemon board identity changed; attachment disabled until the TUI restarts"
 	}
-	return ""
+	if s.AttachmentAvailable() {
+		return ""
+	}
+	return "attachment disabled: a verified board and its local launch journal are required"
 }
 
 func (s *apiSource) FetchTickets() ([]web.TicketInfo, int, error) {
@@ -128,32 +132,33 @@ func (s *apiSource) RestartWorkflow(id string) error {
 }
 
 func (s *apiSource) FetchConfig() (web.ConfigInfo, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
 	s.mu.Lock()
 	s.configSeq++
 	seq := s.configSeq
 	s.mu.Unlock()
-	cfg, err := s.client.Config()
+	cfg, err := s.client.ConfigContext(ctx)
+	changed := false
+	if err == nil {
+		if s.localConfig == nil || !filepath.IsAbs(cfg.TicketsDir) {
+			err = fmt.Errorf("daemon directory identity missing")
+		} else if matches, compareErr := config.SameDirectory(s.localConfig.TicketsDir, cfg.TicketsDir); compareErr != nil {
+			err = fmt.Errorf("cannot compare daemon board identity: %w", compareErr)
+		} else if !matches {
+			changed = true
+			err = fmt.Errorf("daemon board identity changed; restart the TUI to attach")
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if seq != s.configSeq {
-		return cfg, err
+	if seq == s.configSeq {
+		s.boardVerified = err == nil
 	}
-	s.identity.TmuxSession, s.identity.TmuxSocket = "", ""
-	if err != nil {
-		return cfg, err
-	}
-	if !filepath.IsAbs(cfg.TicketsDir) {
-		return cfg, fmt.Errorf("daemon directory identity missing")
-	}
-	matches, err := config.SameDirectory(s.identity.TicketsDir, cfg.TicketsDir)
-	if err != nil {
-		return cfg, fmt.Errorf("cannot compare daemon board identity: %w", err)
-	}
-	if !matches {
-		return cfg, fmt.Errorf("daemon board identity changed")
-	}
-	s.identity.TmuxSession, s.identity.TmuxSocket = cfg.TmuxSession, cfg.TmuxSocket
-	return cfg, nil
+	// The displayed tickets may already be from the other board. A later
+	// matching config does not prove which board supplied those rows.
+	s.boardChanged = s.boardChanged || changed
+	return cfg, err
 }
 
 func (s *apiSource) CreateTicket(req web.CreateTicketRequest) (web.TicketInfo, error) {
@@ -183,9 +188,9 @@ type fileSource struct {
 	diagnostic string
 }
 
-func (s *fileSource) Connected() bool              { return false }
-func (s *fileSource) Diagnostic() string           { return s.diagnostic }
-func (s *fileSource) Attachment() (string, string) { return "", "" }
+func (s *fileSource) Connected() bool           { return false }
+func (s *fileSource) Diagnostic() string        { return s.diagnostic }
+func (s *fileSource) AttachmentAvailable() bool { return false }
 
 func (s *fileSource) FetchTickets() ([]web.TicketInfo, int, error) {
 	svc := s.newService()
@@ -268,7 +273,15 @@ func renderRunTape(tape *logfmt.Tape) string {
 }
 
 var errDaemonNotRunning = fmt.Errorf("daemon not verified; actions and attachment unavailable in file mode")
-var errAttachmentUnavailable = fmt.Errorf("verified daemon socket and session required for attachment")
+var errAttachmentFileMode = fmt.Errorf("attachment is disabled in file mode. Connect to the daemon serving this board, or use `kontora attach TICKET_ID` with the daemon's local config")
+var errAttachmentUnavailable = fmt.Errorf("attachment requires a verified board and its local launch journal")
+
+func attachmentError(s Source) error {
+	if !s.Connected() {
+		return errAttachmentFileMode
+	}
+	return errAttachmentUnavailable
+}
 
 func (s *fileSource) FetchConfig() (web.ConfigInfo, error) {
 	return web.ConfigInfo{}, errDaemonNotRunning

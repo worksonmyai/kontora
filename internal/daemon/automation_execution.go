@@ -111,7 +111,7 @@ func (d *Daemon) executeAutomation(execution *automationExecution) (stopped bool
 }
 
 func (d *Daemon) completeAutomationRun(ctx context.Context, run automation.Run, launch automationLaunch, params RunnerParams, result process.Result, runnerErr error) bool {
-	if errors.Is(runnerErr, process.ErrTerminationUncertain) || !automationTerminationConfirmed(result.Termination) {
+	if errors.Is(runnerErr, process.ErrTerminationUncertain) || !launchStopConfirmed(result.Termination) {
 		return d.failAutomationRun(run, errors.Join(runnerErr, process.ErrTerminationUncertain), true)
 	}
 	materialized := params
@@ -169,10 +169,6 @@ func (d *Daemon) completeAutomationRun(ctx context.Context, run automation.Run, 
 	return true
 }
 
-func automationTerminationConfirmed(evidence process.TerminationEvidence) bool {
-	return evidence == process.TerminationNotStarted || evidence == process.TerminationProcessGroupGone || evidence == process.TerminationWindowGone
-}
-
 func automationContextError(ctx context.Context, run automation.Run, cause error) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(cause, context.DeadlineExceeded) {
 		return fmt.Errorf("timeout after %s: %w", run.Spec.Timeout, cause)
@@ -202,7 +198,8 @@ func (d *Daemon) automationRunnerParams(ctx context.Context, run automation.Run,
 	if agent.Kind() == "" {
 		model, effort = "", ""
 	}
-	args, settings, sessionID, err := buildAgentArgs(agent, rendered+"\n\n"+brief, "", tmux.ChannelName(run.Session, run.Window), "", model, effort, "", nil, false)
+	channels := newClaudeHookChannels(agent, false)
+	args, settings, sessionID, err := buildAgentArgs(agent, rendered+"\n\n"+brief, "", channels.idle, channels.compact, model, effort, "", nil, false)
 	if err != nil {
 		return RunnerParams{}, err
 	}
@@ -247,7 +244,15 @@ func (d *Daemon) automationRunnerParams(ctx context.Context, run automation.Run,
 	if err != nil {
 		return RunnerParams{}, err
 	}
-	return RunnerParams{Binary: launch.Executable, Args: args, Dir: run.Worktree, Timeout: launch.Timeout, TicketID: run.Window, SessionName: run.Session, LogFile: launch.Paths.Capture, FailurePatterns: append([]string(nil), agent.FailurePatterns...), Interactive: agent.IsClaude(), SessionID: sessionID, SessionDir: sessionDir, Env: env, RequireTermination: true, StableWindowIdentity: true, TerminalReported: func() bool { return terminalReported(inv.ResultPath) }}, nil
+	return RunnerParams{
+		Binary: launch.Executable, Args: args, Dir: run.Worktree, Timeout: launch.Timeout,
+		TicketID: run.Window, SessionName: run.Session, LogFile: launch.Paths.Capture,
+		FailurePatterns: append([]string(nil), agent.FailurePatterns...), Interactive: agent.IsClaude(),
+		IdleChannel: channels.idle, CompactChannel: channels.compact,
+		SessionID: sessionID, SessionDir: sessionDir, Env: env,
+		RequireTermination: true, StableWindowIdentity: true,
+		TerminalReported: func() bool { return terminalReported(inv.ResultPath) },
+	}, nil
 }
 
 func (d *Daemon) automationRunnerCallbacks(ctx context.Context, cancel context.CancelFunc, run automation.Run, launch automationLaunch, params *RunnerParams) func() {

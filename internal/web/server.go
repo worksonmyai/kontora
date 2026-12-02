@@ -28,7 +28,6 @@ type Server struct {
 	log          *slog.Logger
 	listener     net.Listener
 	token        string
-	tmuxSession  string
 	assets       map[string]*staticAsset
 	orchestrator OrchestratorService
 	authority    *AuthorityConfig
@@ -54,20 +53,19 @@ func WithAuthority(authority AuthorityConfig) ServerOption {
 	return func(s *Server) error { s.authority = &authority; return nil }
 }
 
-func New(svc TicketService, broker *SSEBroker, host string, port int, token string, allowedHosts []string, tmuxSession string, log *slog.Logger, options ...ServerOption) (*Server, error) {
+func New(svc TicketService, broker *SSEBroker, host string, port int, token string, allowedHosts []string, _ string, log *slog.Logger, options ...ServerOption) (*Server, error) {
 	assets, err := loadAssets()
 	if err != nil {
 		return nil, err
 	}
 	resolved := resolveAllowedHosts(host, allowedHosts)
 	s := &Server{
-		svc:         svc,
-		broker:      broker,
-		log:         log,
-		token:       token,
-		tmuxSession: tmuxSession,
-		assets:      assets,
-		wsPatterns:  wsOriginPatterns(resolved),
+		svc:        svc,
+		broker:     broker,
+		log:        log,
+		token:      token,
+		assets:     assets,
+		wsPatterns: wsOriginPatterns(resolved),
 	}
 
 	for _, option := range options {

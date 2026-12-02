@@ -54,10 +54,6 @@ type checkpointSetup struct {
 	sidecar   string
 	threshold int
 	log       *slog.Logger
-	// compactChannel is the tmux wait-for channel this run's PostCompact hook
-	// signals, scoped to the run so an older signal cannot be read as this
-	// run's compaction landing.
-	compactChannel string
 }
 
 func (c checkpointSetup) enabled() bool { return c.threshold > 0 && c.sidecar != "" }

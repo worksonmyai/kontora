@@ -927,7 +927,7 @@ web:
 				send(key + "\x00/\x00" + marker)
 				wants := []string{"/" + marker + "▌"}
 				if key == "a" {
-					wants = append(wants, "verified daemon socket and session required")
+					wants = append(wants, "attachment is disabled in file mode")
 				}
 				waitFor(wants...)
 				send("\x1b")

@@ -100,10 +100,13 @@ func TestWorkflowExecution(t *testing.T) {
 			var spawns summarySpawns
 			var mu sync.Mutex
 			var launches []RunnerParams
+			var settings [][]byte
 			reviews := 0
 			runner := func(_ context.Context, p RunnerParams) (process.Result, error) {
 				mu.Lock()
 				launches = append(launches, p)
+				data, settingsErr := readClaudeSettings(p)
+				settings = append(settings, data)
 				verdict := ""
 				if p.Env[session.ResultStageEnvVar] == "review" {
 					reviews++
@@ -116,6 +119,9 @@ func TestWorkflowExecution(t *testing.T) {
 					}
 				}
 				mu.Unlock()
+				if settingsErr != nil {
+					return process.Result{Termination: process.TerminationNotStarted}, settingsErr
+				}
 				inv, err := session.InvocationFromEnv(func(key string) string { return p.Env[key] })
 				if err != nil {
 					return process.Result{}, err
@@ -179,8 +185,11 @@ func TestWorkflowExecution(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			require.Len(t, launches, tc.runs)
-			logs := make(map[string]bool)
+			logs, idleChannels := make(map[string]bool), make(map[string]bool)
 			for i, launch := range launches {
+				requireClaudeHookChannels(t, settings[i], launch, false)
+				require.False(t, idleChannels[launch.IdleChannel], "revisiting a workflow node must use a new channel")
+				idleChannels[launch.IdleChannel] = true
 				args := strings.Join(launch.Args, "\n")
 				if tc.handoff && i > 0 && i%2 == 0 {
 					producer := got.History[i-1]

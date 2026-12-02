@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/process"
@@ -98,6 +99,107 @@ func startTestWindow(t *testing.T, ticketID, dir string, cmd ...string) {
 		args = append(args, cmd...)
 		out, err := exec.Command("tmux", args...).CombinedOutput()
 		require.NoError(t, err, "tmux new-window: %s", strings.TrimSpace(string(out)))
+	}
+}
+
+func TestDetachedWindowCreation(t *testing.T) {
+	skipIfNoTmux(t)
+	t.Setenv("LC_ALL", "C")
+	session := "detached-" + randomSuffix()
+	out, err := exec.Command("tmux", "new-session", "-d", "-s", session, "-n", "selected", "--", "sleep", "60").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	t.Cleanup(func() { _ = exec.Command("tmux", "kill-session", "-t", "="+session).Run() })
+	cmd := exec.Command("tmux", "attach-session", "-t", "="+session)
+	cmd.Env = append(os.Environ(), "TERM=xterm")
+	ptmx, err := pty.Start(cmd)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ptmx.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	require.Eventually(t, func() bool {
+		out, _ := exec.Command("tmux", "display-message", "-p", "-t", "="+session+":", "#{session_attached}").Output()
+		return strings.TrimSpace(string(out)) == "1"
+	}, 5*time.Second, 20*time.Millisecond)
+
+	dir := t.TempDir()
+	require.NoError(t, newWindow(session, "ordinary", dir, "sleep 60"))
+	id, err := newWindowIdentity(session, "stable", dir, "sleep 60")
+	require.NoError(t, err)
+	present, err := InspectWindowIdentity(id)
+	require.NoError(t, err)
+	require.True(t, present)
+	out, err = exec.Command("tmux", "display-message", "-p", "-t", "="+session+":", "#{window_name}").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.Equal(t, "selected\n", string(out))
+	fresh := session + "-fresh"
+	id, err = newWindowIdentity(fresh, "first", dir, "sleep 60")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = KillWindowIdentity(id) })
+}
+
+func TestDetachedWindowCreationRetriesOnlyConfirmedRejections(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply, wantCalls string
+		wantErr                bool
+	}{
+		{"session race", "can't find session: jobs", "new-window\nnew-session\nnew-window\n", false},
+		{"ambiguous reply", "server disconnected", "new-window\n", true},
+		{"permission error", "error connecting to /tmp/jobs (Permission denied)", "new-window\n", true},
+		{"contradictory reply", "can't find session: jobs\ncreated a window", "new-window\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(`#!/bin/sh
+[ "$1" = -u ] && [ "$3" = -d ] || exit 99
+printf '%s\n' "$2" >> "$TMUX_TEST_CALLS"
+case "$2" in
+new-session) printf '%s\n' 'duplicate session: jobs' >&2; exit 1 ;;
+new-window)
+    if grep -q '^new-session$' "$TMUX_TEST_CALLS"; then exit 0; fi
+    printf '%s\n' "$TMUX_TEST_REPLY" >&2; exit 1 ;;
+*) exit 99 ;;
+esac
+`), 0o755))
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("TMUX_TEST_CALLS", calls)
+			t.Setenv("TMUX_TEST_REPLY", tc.reply)
+			err := newWindow("jobs", "test", dir, "true")
+			if tc.wantErr {
+				require.ErrorContains(t, err, tc.reply)
+			} else {
+				require.NoError(t, err)
+			}
+			out, err := os.ReadFile(calls)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantCalls, string(out))
+		})
+	}
+}
+
+func TestUnreleasedWrapperExitsWithoutStartingPayload(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Symlink("/usr/bin/true", filepath.Join(dir, "sleep")))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, interactive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("interactive=%v", interactive), func(t *testing.T) {
+			marker := filepath.Join(dir, "started")
+			cmd := []string{"/usr/bin/touch", marker}
+			ready, exit := filepath.Join(dir, "ready"), filepath.Join(dir, "exit")
+			var path string
+			var err error
+			if interactive {
+				path, err = writeInteractiveWrapper(cmd, ready, nil, nil)
+			} else {
+				path, err = writeStandardWrapper(cmd, exit, ready, nil, nil, false)
+			}
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = os.Remove(path) })
+			var status *exec.ExitError
+			require.ErrorAs(t, exec.Command(path).Run(), &status)
+			assert.Equal(t, 125, status.ExitCode())
+			assert.NoFileExists(t, marker)
+			assert.NoFileExists(t, exit)
+			assert.NoFileExists(t, path)
+		})
 	}
 }
 
@@ -683,6 +785,7 @@ func TestRunInteractiveWindowVanished(t *testing.T) {
 		Dir:         t.TempDir(),
 		TicketID:    ticketID,
 		Interactive: true,
+		IdleChannel: "idle-" + randomSuffix(),
 		MinDuration: -1,
 		OnReady:     func() { require.NoError(t, KillWindow(testSession, ticketID)) },
 	})
@@ -694,6 +797,7 @@ func TestRunInteractiveTimeout(t *testing.T) {
 	skipIfNoTmux(t)
 
 	ticketID := "test-rito-" + randomSuffix()
+	channel := "idle-" + randomSuffix()
 	result, err := Run(context.Background(), RunParams{
 		SessionName: testSession,
 		Binary:      "sleep",
@@ -702,18 +806,24 @@ func TestRunInteractiveTimeout(t *testing.T) {
 		Timeout:     500 * time.Millisecond,
 		TicketID:    ticketID,
 		Interactive: true,
+		IdleChannel: channel,
 	})
-	require.Error(t, err)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Equal(t, -1, result.ExitCode)
+	assert.Equal(t, process.TerminationWindowGone, result.Termination)
 
 	waitForWindow(t, ticketID, false, 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	require.Error(t, exec.CommandContext(ctx, "tmux", "wait-for", channel).Run())
+	require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "teardown must not latch a synthetic hook")
 }
 
 func TestRunInteractiveMinDuration(t *testing.T) {
 	skipIfNoTmux(t)
 
 	ticketID := "test-rimd-" + randomSuffix()
-	channel := ChannelName(testSession, ticketID)
+	channel := "idle-" + randomSuffix()
 
 	// Signal quickly — simulates agent crash on startup.
 	go func() {
@@ -731,6 +841,7 @@ func TestRunInteractiveMinDuration(t *testing.T) {
 		Timeout:     10 * time.Second,
 		TicketID:    ticketID,
 		Interactive: true,
+		IdleChannel: channel,
 	})
 	require.ErrorContains(t, err, "exited too quickly")
 	assert.Equal(t, 1, result.ExitCode)
@@ -740,26 +851,22 @@ func TestRunInteractiveWaitFor(t *testing.T) {
 	skipIfNoTmux(t)
 
 	ticketID := "test-riwf-" + randomSuffix()
-	channel := ChannelName(testSession, ticketID)
-
-	// Signal the wait-for channel after a short delay (simulating the hook).
-	go func() {
-		time.Sleep(500 * time.Millisecond)
-		_ = exec.Command("tmux", "wait-for", "-S", channel).Run()
-	}()
+	channel := "idle-" + randomSuffix()
 
 	t.Cleanup(func() { _ = KillWindow(testSession, ticketID) })
 
 	result, err := Run(context.Background(), RunParams{
 		SessionName: testSession,
-		Binary:      "sleep",
-		Args:        []string{"999"},
+		Binary:      "/bin/sh",
+		Args:        []string{"-c", `tmux wait-for -S "$1" && IFS= read -r line && [ "$line" = /exit ]`, "agent", channel},
 		Dir:         t.TempDir(),
 		Timeout:     10 * time.Second,
 		TicketID:    ticketID,
 		Interactive: true,
+		IdleChannel: channel,
 		MinDuration: -1,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 0, result.ExitCode)
+	assert.Equal(t, process.TerminationWindowGone, result.Termination)
 }

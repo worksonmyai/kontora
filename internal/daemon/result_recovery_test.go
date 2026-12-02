@@ -95,7 +95,7 @@ func TestResultRecoveryOriginalResourcesAndStartupOverrides(t *testing.T) {
 					kill: func(string, string) error { return errors.New("termination unconfirmed") },
 				}
 				require.NoError(t, f.d.initialScan(f.h.tasksDir))
-				f.d.cleanOrphanedWindows()
+				require.NoError(t, f.d.reconcileTicketLaunches(true))
 				after, err := os.ReadFile(f.path)
 				require.NoError(t, err)
 				assert.Equal(t, string(before), string(after), "unknown termination must preserve operator state")

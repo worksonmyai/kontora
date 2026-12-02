@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -247,14 +246,12 @@ func runDaemon(cfg *config.Config, configPath string, override func(*config.Conf
 		stop()
 	}()
 
-	lockPath := filepath.Join(filepath.Dir(configPath), "lock")
-
 	logger := slog.New(charmlog.NewWithOptions(os.Stderr, charmlog.Options{
 		ReportTimestamp: true,
 	}))
 	d := daemon.New(cfg,
 		daemon.WithLogger(logger),
-		daemon.WithLockPath(lockPath),
+		daemon.WithLockPath(cfg.DaemonLockPath()),
 		daemon.WithConfigPath(configPath),
 		daemon.WithConfigOverride(override),
 		daemon.WithVersion(version),
@@ -837,7 +834,7 @@ func cmdDelete() {
 	cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
 	id := mustResolveLocal(cfg, taskID)
 
-	if err := cli.Delete(cfg.TicketsDir, id); err != nil {
+	if err := cli.Delete(cfg, id); err != nil {
 		log.Fatal(err)
 	}
 	confirm(id, "deleted")

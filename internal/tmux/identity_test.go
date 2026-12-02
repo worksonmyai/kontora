@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,7 +62,7 @@ func TestRunStableWindowIdentity(t *testing.T) {
 				result, err := Run(ctx, RunParams{
 					SessionName: testSession, TicketID: "stable-" + randomSuffix(),
 					Binary: "/bin/sh", Args: []string{"-c", "touch " + shellQuote(marker) + "; sleep 999"},
-					Dir: dir, Interactive: interactive, RequireTermination: true,
+					Dir: dir, Interactive: interactive, RequireTermination: true, IdleChannel: "idle-" + randomSuffix(),
 					OnWindowCreated: func(created WindowIdentity) error {
 						id = created
 						assert.NoFileExists(t, marker, "agent must wait for durable identity")
@@ -138,13 +139,15 @@ exit "$TEST_TMUX_CODE"
 func TestRunIdentityCreationUncertain(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(`#!/bin/sh
-if [ "$1" != new-window ]; then exit 99; fi
+[ "$1" = -u ] && [ "$2" = new-window ] && [ "$3" = -d ] || exit 99
 printf '%s' "$TEST_TMUX_OUTPUT"
 exit "$TEST_TMUX_CODE"
 `), 0o755))
 	t.Setenv("PATH", dir)
 	for _, tt := range []struct{ name, output, code string }{
 		{"disconnected after creation", "server disconnected", "1"},
+		{"permission denied", "error connecting to /tmp/test (Permission denied)", "1"},
+		{"connection refused", "error connecting to /tmp/test (Connection refused)", "1"},
 		{"missing identity", "", "0"},
 		{"malformed identity", "/tmp/socket\t1\t1\t$1\t@1\nextra", "0"},
 	} {
@@ -153,8 +156,69 @@ exit "$TEST_TMUX_CODE"
 			t.Setenv("TEST_TMUX_CODE", tt.code)
 			_, err := Run(context.Background(), RunParams{Binary: "/bin/true", TicketID: "run", StableWindowIdentity: true, RequireTermination: true})
 			require.ErrorIs(t, err, process.ErrTerminationUncertain)
+			assert.NotContains(t, err.Error(), "exit status 99")
+			if tt.output != "" && tt.code != "0" {
+				assert.ErrorContains(t, err, tt.output)
+			}
 		})
 	}
+}
+
+func TestRunIdentityCreationClientDidNotStart(t *testing.T) {
+	for _, brokenExecutable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("broken executable=%v", brokenExecutable), func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			if brokenExecutable {
+				// LookPath can find it, but exec cannot start it.
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/no-such-tmux-interpreter\n"), 0o755))
+			}
+			result, err := Run(t.Context(), RunParams{
+				Binary: "/bin/true", TicketID: "run", StableWindowIdentity: true,
+				OnWindowCreated: func(WindowIdentity) error { t.Error("unexpected window identity"); return nil },
+			})
+			require.ErrorContains(t, err, "tmux new-window")
+			require.NotErrorIs(t, err, process.ErrTerminationUncertain)
+			assert.Equal(t, process.TerminationNotStarted, result.Termination)
+			assert.True(t, result.StartedAt.IsZero())
+		})
+	}
+}
+
+func TestRunLostReplyDoesNotLaunchRealWindow(t *testing.T) {
+	skipIfNoTmux(t)
+	dir := t.TempDir()
+	marker, reply := filepath.Join(dir, "started"), filepath.Join(dir, "reply")
+	name := "lost-" + randomSuffix()
+	anchor, err := newWindowIdentity(testSession, name+"-anchor", dir, "sleep 60")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = KillWindowIdentity(anchor) })
+	realTmux, err := exec.LookPath("tmux")
+	require.NoError(t, err)
+	calls := filepath.Join(dir, "calls")
+	shim := "#!/bin/sh\nprintf '%s\\n' \"$2\" >>" + shellQuote(calls) + "\nexec " + shellQuote(realTmux) + " \"$@\" >" + shellQuote(reply) + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(shim), 0o755))
+	originalPath := os.Getenv("PATH")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+originalPath)
+	_, err = Run(context.Background(), RunParams{
+		SessionName: testSession, TicketID: name, Dir: dir,
+		StableWindowIdentity: true, Binary: "/usr/bin/touch", Args: []string{marker},
+		OnWindowCreated: func(WindowIdentity) error { t.Error("creation identity was lost"); return nil },
+		OnReady:         func() { t.Error("launch continued without a creation reply") },
+	})
+	require.ErrorIs(t, err, process.ErrTerminationUncertain)
+	require.NoError(t, os.Setenv("PATH", originalPath))
+	out, err := os.ReadFile(reply)
+	require.NoError(t, err)
+	id, err := parseWindowIdentity(string(out))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = KillWindowIdentity(id) })
+	// The placeholder can disappear on its own if it has not opened the
+	// wrapper before the runner removes it. Check commands, not its lifetime.
+	commands, err := os.ReadFile(calls)
+	require.NoError(t, err)
+	assert.Equal(t, "new-window", strings.TrimSpace(string(commands)), "no cleanup without a creation identity")
+	assert.NoFileExists(t, marker)
 }
 
 func TestRunExpectedIdentityMismatch(t *testing.T) {

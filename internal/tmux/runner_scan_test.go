@@ -150,7 +150,8 @@ func TestRunInteractiveFailurePatternCompletion(t *testing.T) {
 	for _, ignoresExit := range []bool{false, true} {
 		t.Run(fmt.Sprintf("ignoresExit=%v", ignoresExit), func(t *testing.T) {
 			name := "scan-interactive-" + randomSuffix()
-			command := "tmux wait-for -S " + shellQuote(ChannelName(testSession, name)) + "; "
+			channel := "idle-" + randomSuffix()
+			command := "tmux wait-for -S " + shellQuote(channel) + "; "
 			if ignoresExit {
 				command += "sleep 999"
 			} else {
@@ -158,7 +159,7 @@ func TestRunInteractiveFailurePatternCompletion(t *testing.T) {
 			}
 			result, err := Run(t.Context(), RunParams{
 				Binary: "sh", Args: []string{"-c", command}, Dir: t.TempDir(),
-				TicketID: name, SessionName: testSession, Interactive: true, MinDuration: -1,
+				TicketID: name, SessionName: testSession, Interactive: true, IdleChannel: channel, MinDuration: -1,
 				FailurePatterns: []string{`(?m)^provider error\r?$`}, Timeout: 7 * time.Second,
 				OnWindowCreated: func(id WindowIdentity) error {
 					t.Cleanup(func() { _ = KillWindowIdentity(id) })
@@ -166,13 +167,16 @@ func TestRunInteractiveFailurePatternCompletion(t *testing.T) {
 				},
 			})
 			if ignoresExit {
-				require.ErrorContains(t, err, "waiting for PTY failure scan completion")
+				require.ErrorIs(t, err, errWindowExitTimeout)
+				require.NotErrorIs(t, err, process.ErrTerminationUncertain)
+				assert.Equal(t, -1, result.ExitCode)
 				assert.Nil(t, result.FailurePattern)
 			} else {
 				require.NoError(t, err)
+				assert.Zero(t, result.ExitCode)
 				assert.Equal(t, new(`(?m)^provider error\r?$`), result.FailurePattern)
 			}
-			assert.Zero(t, result.ExitCode)
+			assert.Equal(t, process.TerminationWindowGone, result.Termination)
 		})
 	}
 }

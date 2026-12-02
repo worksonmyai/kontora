@@ -54,7 +54,8 @@ func clampDim(v int) uint16 {
 
 func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.svc.HasTerminalSession(id) {
+	target, err := s.svc.ResolveTicketTerminal(id)
+	if err != nil {
 		http.Error(w, "no terminal session", http.StatusNotFound)
 		return
 	}
@@ -80,64 +81,81 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		rows = clampDim(ro)
 	}
 
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-
+	ctx := r.Context()
 	rw := r.URL.Query().Get("rw") == "1"
 	if r.URL.Query().Get("stream") == "pane" {
-		s.handlePaneTerminal(ctx, conn, id, int(cols), int(rows), rw)
+		s.handlePaneTerminal(ctx, conn, id, target, int(cols), int(rows), rw)
 		return
 	}
+	s.handleRenderedTerminal(ctx, conn, id, target, cols, rows, rw)
+}
 
-	// A linked session gives the viewer its own window selection and cleanup.
-	// The agent window is shared, so viewer sizing affects every client.
-	viewSession := fmt.Sprintf("kontora-view-%s-%x", id, rand.Uint32())
-	mainSession := "=" + s.tmuxSession
-	newCmd := exec.Command("tmux", "new-session", "-d", "-t", mainSession, "-s", viewSession,
-		"-x", strconv.Itoa(int(cols)), "-y", strconv.Itoa(int(rows)))
-	newCmd.Env = append(os.Environ(), "LANG=en_US.UTF-8")
-	out, err := newCmd.CombinedOutput()
+func (s *Server) handleRenderedTerminal(ctx context.Context, conn *websocket.Conn, id string, target tmux.WindowIdentity, cols, rows uint16, rw bool) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	view, err := createRenderedViewer(ctx, target, "kontora-view-", cols, rows)
 	if err != nil {
-		s.log.Error("linked session create failed", "err", err, "output", string(out), "ticket", id)
+		s.log.Error("linked session create failed", "err", err, "ticket", id)
 		conn.Close(websocket.StatusInternalError, "failed to create viewer session")
 		return
 	}
-	defer func() { _ = exec.Command("tmux", "kill-session", "-t", "="+viewSession).Run() }()
-
-	// tmux resolves a window-qualified attach target and makes that window
-	// current, so the ticket's window needs no separate select-window spawn.
-	args := []string{"attach-session", "-t", tmux.WindowTarget(viewSession, id)}
-	if !rw {
-		args = append(args, "-f", "read-only")
-	}
-	cmd := exec.CommandContext(ctx, "tmux", args...)
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "LANG=en_US.UTF-8")
-
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{
-		Rows: rows,
-		Cols: cols,
-	})
-	if err != nil {
-		s.log.Error("pty start failed", "err", err, "ticket", id)
-		conn.Close(websocket.StatusInternalError, "failed to start terminal")
+	defer view.Close()
+	if !s.ticketTerminalMatches(id, target) {
+		conn.Close(websocket.StatusNormalClosure, "ticket terminal changed")
 		return
 	}
-	defer ptmx.Close()
 
-	go func() {
-		defer cancel()
-		s.readClientMessages(ctx, conn, ptmx, viewSession, "", rw)
-	}()
-
-	s.log.Info("terminal session connected", "ticket", id, "view_session", viewSession, "rw", rw, "stream", "attach")
-	s.pipeOutput(ctx, conn, ptmx, id, wsWriteTimeout)
-	s.log.Info("terminal session disconnected", "ticket", id, "view_session", viewSession, "rw", rw, "stream", "attach")
+	s.log.Info("terminal session connected", "ticket", id, "view_session", view.SessionID(), "rw", rw, "stream", "attach")
+	defer s.log.Info("terminal session disconnected", "ticket", id, "view_session", view.SessionID(), "rw", rw, "stream", "attach")
+	cmd := renderedAttachCommand(ctx, view, rw, false)
+	if err := s.streamRenderedPTY(ctx, cancel, conn, cmd, pty.Winsize{Rows: rows, Cols: cols}, id, rw, view.Refresh); err != nil {
+		s.log.Error("pty start failed", "err", err, "ticket", id)
+		conn.Close(websocket.StatusInternalError, "failed to start terminal")
+	}
 }
 
-func (s *Server) readClientMessages(ctx context.Context, conn *websocket.Conn, ptmx *os.File, viewSession, socket string, rw bool) {
+func (s *Server) ticketTerminalMatches(id string, want tmux.WindowIdentity) bool {
+	current, err := s.svc.ResolveTicketTerminal(id)
+	return err == nil && current == want
+}
+
+func createRenderedViewer(ctx context.Context, id tmux.WindowIdentity, namePrefix string, cols, rows uint16) (*tmux.Viewer, error) {
+	return tmux.OpenViewer(ctx, id, fmt.Sprintf("%s%x", namePrefix, rand.Uint64()), cols, rows)
+}
+
+func renderedAttachCommand(ctx context.Context, view *tmux.Viewer, rw, ignoreSize bool) *exec.Cmd {
+	cmd := view.AttachCommand(ctx, rw, ignoreSize)
+	cmd.Env = append(cmd.Env, "TERM=xterm-256color")
+	return cmd
+}
+
+// cmd uses ctx so disconnect kills the attach client and releases the PTY
+// slave. On natural exit, read through EOF before closing the master or
+// canceling the websocket writes. This function is the sole owner of Wait.
+func (s *Server) streamRenderedPTY(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, cmd *exec.Cmd, size pty.Winsize, id string, rw bool, refresh func(context.Context, string)) error {
+	ptmx, err := pty.StartWithSize(cmd, &size)
+	if err != nil {
+		return err
+	}
+	tty := cmd.Stdin.(*os.File).Name() // pty.StartWithSize installs the slave.
+	go func() {
+		defer cancel()
+		readRenderedClientMessages(ctx, conn, ptmx, tty, rw, refresh)
+	}()
+	s.pipeOutput(ctx, conn, ptmx, id, wsWriteTimeout)
+	cancel()
+	_ = ptmx.Close()
+	_ = cmd.Wait()
+	return nil
+}
+
+func readRenderedClientMessages(ctx context.Context, conn *websocket.Conn, ptmx *os.File, tty string, rw bool, refresh func(context.Context, string)) {
+	// Let the handler's Close finish the websocket handshake after draining.
+	// Canceling an in-flight websocket Read would force the connection shut.
+	readCtx := context.WithoutCancel(ctx)
 	for {
-		_, data, err := conn.Read(ctx)
-		if err != nil {
+		_, data, err := conn.Read(readCtx)
+		if err != nil || ctx.Err() != nil {
 			return
 		}
 		var msg clientMsg
@@ -151,13 +169,10 @@ func (s *Server) readClientMessages(ctx context.Context, conn *websocket.Conn, p
 					Rows: clampDim(msg.Rows),
 					Cols: clampDim(msg.Cols),
 				})
-				// Force tmux to redraw after PTY resize to prevent
-				// rendering artifacts from stale cursor positions.
-				args := []string{"refresh-client", "-t", "=" + viewSession}
-				if socket != "" {
-					args = append([]string{"-S", socket}, args...)
+				// Redraw after resizing to avoid stale cursor positions.
+				if refresh != nil {
+					refresh(ctx, tty)
 				}
-				_ = exec.Command("tmux", args...).Run()
 			}
 		case "input":
 			if rw && msg.Data != "" {

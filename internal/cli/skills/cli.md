@@ -635,7 +635,9 @@ you want the normal cleanup path.
 
 For an epic, use remote mode (`--url` or `KONTORA_URL`) so the daemon clears
 its children's parent references before deletion. The children are kept. Local
-mode only deletes the epic file and leaves those references unchanged.
+mode only deletes the epic file and leaves those references unchanged. Local
+delete refuses if a launch is still reserved or the running daemon may still
+own the ticket's execution.
 
 ## kontora init
 
@@ -738,7 +740,9 @@ while a condition journal exists. Inspect the pause reason and the log at
 `<logs_dir>/<id>/conditions/<node>.<evaluation_id>.log`. Use `workflow-recover`
 only if the ticket asks you to acknowledge termination.
 In local mode, retry only updates the ticket file. With `auto_pick_up: false`, follow retry
-with `kontora run TICKET_ID`. Remote mode and dashboard/API retry queue dependency-ready work.
+with `kontora run TICKET_ID`. Local retry refuses if the launch is still reserved
+or the running daemon may still own the execution. Remote mode and dashboard/API
+retry queue dependency-ready work.
 
 ## kontora workflow-restart
 
@@ -828,9 +832,10 @@ kontora move TICKET_ID human_review
 Legacy lists only; graph skip is refused.
 `kontora skip TICKET_ID` — intermediate skip sets the next stage to `todo`.
 Daemon/API skip queues dependency-ready work even with `auto_pick_up: false`.
-Disk-only skip does not enqueue; use `kontora run TICKET_ID` afterward when
-automatic pickup is off. Final skip marks the ticket done without recording a
-successful run.
+Local skip does not enqueue; use `kontora run TICKET_ID` afterward when
+automatic pickup is off. Local skip refuses if a launch is still reserved or
+the running daemon may still own the execution. Final skip marks the ticket
+done without recording a successful run.
 
 Refused on your own ticket. Pause a running ticket first and wait for
 termination. Close any active Plannotator review before changing stages.

@@ -11,7 +11,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
 
-func (d *Daemon) runCheckNode(ctx context.Context, cfg *config.Config, t *ticket.Ticket, node config.WorkflowNode, rec *executionRecord, worktree string) agentRun {
+func (d *Daemon) runCheckNode(ctx context.Context, cfg *config.Config, t *ticket.Ticket, node config.WorkflowNode, rec *executionRecord, path, worktree string) agentRun {
 	run := agentRun{Execution: rec, Outcome: "failed", ForcePause: true,
 		Result: process.Result{ExitCode: -1, ExitedAt: time.Now(), Termination: process.TerminationNotStarted}}
 	params := RunnerParams{Binary: "/bin/sh", Args: []string{"-c", node.Command}, Dir: worktree,
@@ -25,7 +25,7 @@ func (d *Daemon) runCheckNode(ctx context.Context, cfg *config.Config, t *ticket
 		run.OutcomeReason = "persist check launch: " + err.Error()
 		return run
 	}
-	result, err := d.runner(ctx, params)
+	result, err := d.runTicketLaunch(ctx, t, path, params, ticketLaunchBinding{})
 	preserveWorkflowInterruption(&result, err)
 	run.Result = result
 	rec.RunnerTermination = result.Termination

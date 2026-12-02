@@ -3,15 +3,11 @@ package tui
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"syscall"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
-	"github.com/worksonmyai/kontora/internal/tmux"
 )
 
 // Run starts the interactive TUI. It auto-detects the data source
@@ -42,28 +38,21 @@ func Run(cfg *config.Config) error {
 	}
 
 	if final, ok := result.(model); ok && final.attachTarget != "" {
-		session, socket := src.Attachment()
-		return doAttach(session, socket, final.attachTarget)
+		return attachFromTUI(src, final.attachTarget)
 	}
 	return nil
 }
 
-func doAttach(sessionName, socket, taskID string) error {
-	args, err := attachArgs(sessionName, socket, taskID)
-	if err != nil {
-		return err
+func attachFromTUI(src Source, id string) error {
+	s, ok := src.(*apiSource)
+	if !ok || !s.AttachmentAvailable() {
+		return attachmentError(src)
 	}
-	tmuxBin, err := exec.LookPath("tmux")
-	if err != nil {
-		return fmt.Errorf("tmux not found: %w", err)
+	if _, err := s.FetchConfig(); err != nil {
+		return fmt.Errorf("cannot verify board for attachment: %w", err)
 	}
-	return syscall.Exec(tmuxBin, args, os.Environ())
-}
-
-func attachArgs(sessionName, socket, taskID string) ([]string, error) {
-	if sessionName == "" || !filepath.IsAbs(socket) || taskID == "" {
-		return nil, errAttachmentUnavailable
+	if !s.AttachmentAvailable() {
+		return errAttachmentUnavailable
 	}
-	target := tmux.WindowTarget(sessionName, taskID)
-	return []string{"tmux", "-S", socket, "attach-session", "-t", target, "-r"}, nil
+	return cli.AttachTicket(s.localConfig, id, false)
 }

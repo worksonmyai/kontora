@@ -76,6 +76,17 @@ func saveWorkflowProbe(cfg *config.Config, j *workflowProbeJournal) error {
 	return atomicWriteFile(path, data, 0600)
 }
 func (d *Daemon) workflowProbeActiveLocked(id string) bool { _, ok := d.workflowProbes[id]; return ok }
+
+// The launch record blocks progress until stop is confirmed. Then the probe
+// journal still blocks progress until recovery has handled the poll's outcome.
+func (d *Daemon) workflowProbeRecoveryPendingLocked(id string) bool {
+	if d.launchHeld[id] != nil || d.launchBlocksRecovery(id) {
+		return true
+	}
+	_, err := os.Lstat(workflowProbePath(d.config(), id))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 func (d *Daemon) cancelWorkflowProbeLocked(id string) {
 	if p := d.workflowProbes[id]; p != nil && p.cancel != nil {
 		p.cancel()
@@ -87,7 +98,7 @@ func (d *Daemon) queueWorkflowProbe(t *ticket.Ticket, path string) {
 	if d.workflowProbes == nil {
 		d.workflowProbes = make(map[string]*workflowProbe)
 	}
-	if d.workflowProbeActiveLocked(t.ID) {
+	if d.workflowProbeActiveLocked(t.ID) || d.workflowProbeRecoveryPendingLocked(t.ID) {
 		return
 	}
 	for _, job := range d.workflowProbeJobs {
@@ -112,7 +123,7 @@ func (d *Daemon) runWorkflowProbe(ctx context.Context, job *workflowProbeJob) bo
 	if d.workflowProbes == nil {
 		d.workflowProbes = make(map[string]*workflowProbe)
 	}
-	if d.workflowProbeActiveLocked(snapshot.ID) {
+	if d.workflowProbeActiveLocked(snapshot.ID) || d.workflowProbeRecoveryPendingLocked(snapshot.ID) {
 		d.mu.Unlock()
 		return true
 	}
@@ -138,6 +149,9 @@ func (d *Daemon) runWorkflowProbe(ctx context.Context, job *workflowProbeJob) bo
 		if err := validateWaitWorkspace(t, current); err != nil {
 			return err
 		}
+		if err := d.GuardTicketLaunch(t.ID, current.Repository, current.Branch, launchWorktreePath(current.Worktree)); err != nil {
+			return err
+		}
 		current.Phase, current.PollID = "probing", pollID
 		journal.Revision = t.GraphState.Revision
 		journal.Active = t.GraphState.Clone()
@@ -149,9 +163,9 @@ func (d *Daemon) runWorkflowProbe(ctx context.Context, job *workflowProbeJob) bo
 	snapshot, w = launched, launched.GraphState.Wait
 	timeout := workflowProbeTimeout(cfg, snapshot)
 	logPath := filepath.Join(expandTilde(cfg.LogsDir), snapshot.ID, "waits", w.ID, pollID+".log")
-	result, runErr := d.runner(probeCtx, RunnerParams{Binary: "/bin/sh", Args: []string{"-c", w.Command}, Dir: w.Worktree, Timeout: timeout,
+	result, runErr := d.runTicketLaunch(probeCtx, snapshot, job.path, RunnerParams{Binary: "/bin/sh", Args: []string{"-c", w.Command}, Dir: w.Worktree, Timeout: timeout,
 		TicketID: snapshot.ID, AttemptID: pollID, SessionName: d.tmuxSession, RequireTermination: true, LogFile: logPath,
-		Env: agentEnv(cfg, config.Agent{}, d.configPath, "", snapshot.Stage, snapshot.ID)})
+		Env: agentEnv(cfg, config.Agent{}, d.configPath, "", snapshot.Stage, snapshot.ID)}, ticketLaunchBinding{poll: pollID})
 	uncertain := errors.Is(runErr, process.ErrTerminationUncertain) || result.Termination == process.TerminationUnknown
 	output, truncated := workflowProbeOutput(logPath)
 	if output == "" && runErr != nil {
@@ -182,7 +196,8 @@ func (d *Daemon) runWorkflowProbe(ctx context.Context, job *workflowProbeJob) bo
 		d.mu.Unlock()
 		return false
 	}
-	if err == nil {
+	if errors.Is(err, errExecutionChanged) {
+		// A stopped probe that lost its wait has nothing to replay.
 		_ = os.Remove(workflowProbePath(cfg, snapshot.ID))
 	}
 	return true
@@ -205,6 +220,9 @@ func (d *Daemon) commitWorkflowProbeResult(snapshot *ticket.Ticket, path string,
 			return saveWorkflowProbe(d.config(), journal)
 		})
 		if !errors.Is(err, errExecutionChanged) {
+			if err == nil && journal.Result.Stopped {
+				_ = os.Remove(workflowProbePath(d.config(), journal.TicketID))
+			}
 			return err
 		}
 		// Pause can change the revision after the final read without changing the poll that owns this result.
@@ -314,43 +332,76 @@ func workflowProbeOutput(path string) (string, bool) {
 func (d *Daemon) recoverWorkflowProbes() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.recoverWorkflowProbesLocked("")
+}
+
+func (d *Daemon) recoverWorkflowProbesLocked(onlyID string) {
+	defer d.signalWorkflowWait()
 	for id, ts := range d.tickets {
+		// Until the launch reconciler confirms stop, its reservation owns
+		// capacity; don't take a second slot or rewrite a replayable result.
+		if p := d.workflowProbes[id]; onlyID != "" && onlyID != id || p != nil && !p.retained || d.launchBlocksRecovery(id) {
+			continue
+		}
 		data, err := os.ReadFile(workflowProbePath(d.config(), id))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		t := ts.ticket
-		w := workflowWait(t)
-		var j workflowProbeJournal
-		decoded := err == nil && json.Unmarshal(data, &j) == nil && j.TicketID == id && j.Active != nil && j.Active.Wait != nil
-		valid := decoded && t.GraphState != nil && j.ExecutionID == t.GraphState.ExecutionID && sameJournalTicketPath(j.Path, ts.filePath) && j.RepoPath == t.Path && j.Branch == t.Branch && j.Fingerprint == t.GraphState.DefinitionFingerprint
-		if w == nil {
-			if decoded && j.Result != nil && j.Result.Stopped {
-				_ = os.Remove(workflowProbePath(d.config(), id))
+		if onlyID != "" {
+			// The ticket may have changed on disk while the exact launch was
+			// being inspected. Do not replay from the pre-inspection cache.
+			fresh, err := ticket.ParseFile(ts.filePath)
+			if err != nil || fresh.ID != id || d.claimedElsewhere(fresh) || fresh.HasOwnershipMetadata() {
 				continue
 			}
-			if decoded {
-				d.retainRecoveredProbeLocked(id, j.Active.Wait, j.PollID)
-			}
-			continue
+			t = fresh
+			d.setTicketState(id, fresh, ts.filePath)
 		}
-		valid = valid && j.WaitID == w.ID && j.Repository == w.Repository
-		if valid && d.replayWorkflowProbeLocked(t, ts.filePath, &j) {
-			continue
-		}
-		state := t.GraphState.Clone()
-		if valid && j.Active != nil && state.Revision+1 == j.Revision {
-			state = j.Active.Clone()
-		}
-		state.Wait.Phase, state.Wait.Disarmed = "recovery_required", true
-		state.Revision++
-		_ = t.SetField("graph_state", state)
-		_ = t.SetField("status", string(ticket.StatusPaused))
-		_ = t.SetField("last_error", "workflow probe journal requires process inspection and workflow-recover")
-		_ = d.writeTicketLocked(t, ts.filePath, notify.OriginDaemon)
-		d.retainRecoveredProbeLocked(id, w, j.PollID)
+		var j workflowProbeJournal
+		decoded := err == nil && json.Unmarshal(data, &j) == nil && j.TicketID == id && j.Active != nil && j.Active.Wait != nil
+		d.reconcileRecoveredWorkflowProbeLocked(id, t, ts.filePath, &j, decoded)
 	}
 }
+
+func (d *Daemon) reconcileRecoveredWorkflowProbeLocked(id string, t *ticket.Ticket, path string, j *workflowProbeJournal, decoded bool) {
+	w := workflowWait(t)
+	valid := decoded && t.GraphState != nil && j.ExecutionID == t.GraphState.ExecutionID &&
+		sameJournalTicketPath(j.Path, path) && j.RepoPath == t.Path && j.Branch == t.Branch &&
+		j.Fingerprint == t.GraphState.DefinitionFingerprint
+	if w == nil {
+		if decoded && j.Result != nil && j.Result.Stopped {
+			_ = os.Remove(workflowProbePath(d.config(), id))
+			d.releaseRecoveredProbeLocked(id, j.PollID)
+		} else if decoded {
+			d.retainRecoveredProbeLocked(id, j.Active.Wait, j.PollID)
+		}
+		return
+	}
+	valid = valid && j.WaitID == w.ID && j.Repository == w.Repository
+	if valid && d.replayWorkflowProbeLocked(t, path, j) {
+		d.releaseRecoveredProbeLocked(id, j.PollID)
+		return
+	}
+	d.retainRecoveredProbeLocked(id, w, j.PollID)
+	if w.Phase == "recovery_required" && w.Disarmed {
+		return
+	}
+	state := t.GraphState.Clone()
+	if valid && j.Active != nil && state.Revision+1 == j.Revision {
+		state = j.Active.Clone()
+	}
+	state.Wait.Phase, state.Wait.Disarmed = "recovery_required", true
+	state.Revision++
+	next := t.Clone()
+	_ = next.SetField("graph_state", state)
+	_ = next.SetField("status", string(ticket.StatusPaused))
+	_ = next.SetField("last_error", "workflow probe journal requires process inspection and workflow-recover")
+	if d.writeTicketLocked(next, path, notify.OriginDaemon) == nil {
+		*t = *next
+	}
+}
+
 func (d *Daemon) replayWorkflowProbeLocked(t *ticket.Ticket, path string, j *workflowProbeJournal) bool {
 	w := t.GraphState.Wait
 	if j.Result != nil && j.Result.Stopped && j.After == nil && w.PollID == j.PollID && w.Phase == "probing" && d.validateWaitProgress(t, w) == nil {
@@ -397,6 +448,14 @@ func (d *Daemon) retainRecoveredProbeLocked(id string, w *ticket.WorkflowWait, p
 		d.sem.used++
 	}
 }
+func (d *Daemon) releaseRecoveredProbeLocked(id, pollID string) {
+	if p := d.workflowProbes[id]; p != nil && p.retained && p.pollID == pollID {
+		delete(d.workflowProbes, id)
+		d.sem.used--
+		d.queueCond.Broadcast()
+	}
+}
+
 func (d *Daemon) recoverWorkflowProbeLocked(t *ticket.Ticket, path, executionID string, revision uint64) (bool, error) {
 	w := workflowWait(t)
 	p := d.workflowProbes[t.ID]
@@ -424,10 +483,8 @@ func (d *Daemon) recoverWorkflowProbeLocked(t *ticket.Ticket, path, executionID 
 	if err := os.Remove(workflowProbePath(d.config(), t.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return true, err
 	}
-	if p := d.workflowProbes[t.ID]; p != nil && p.retained {
-		d.sem.used--
-		delete(d.workflowProbes, t.ID)
-		d.queueCond.Broadcast()
+	if p != nil {
+		d.releaseRecoveredProbeLocked(t.ID, p.pollID)
 	}
 	d.signalWorkflowWait()
 	return true, nil

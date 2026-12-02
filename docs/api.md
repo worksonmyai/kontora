@@ -90,7 +90,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/automations/{id}/runs/{n}/terminal` | Resolve the run's terminal identity on the server. |
 | `GET /ws/automations/{id}/{n}` | WebSocket terminal for a server-resolved automation run. |
 | `GET /api/events` | Server-Sent Events stream of ticket updates, companion invalidations, and automation invalidations. |
-| `GET /ws/terminal/{id}` | WebSocket terminal for a running agent. Read-only by default; `rw=1` enables input. See [Terminal streams](#terminal-streams). |
+| `GET /ws/terminal/{id}` | WebSocket terminal for a verified running window or retained failure shell. Read-only by default; `rw=1` enables input. See [Terminal streams](#terminal-streams). |
 | `GET /health` | Health check (returns 200). |
 
 Each `agent_infos` entry in `GET /api/config` reports the model and effort that Kontora detects. Kontora reads the agent's `effort` field and supported CLI flags. Pipeline and stage overrides are not applied. Both response fields are always present. An empty value means Kontora detected no setting.
@@ -114,7 +114,16 @@ Status defaults do not change channel routing, delivery enablement, or `all_chan
 | `tmux_session` | The running daemon's tmux session name. |
 | `tmux_socket` | The existing server's absolute socket path, discovered in the background. Omitted until discovery succeeds or if the session disappears. Discovery does not start a server. |
 
-The daemon captures directory identity when it opens the store. Retargeting a store symlink or editing restart-only settings does not change that identity. Socket discovery does not delay config responses. Automatic local TUI connections require matching filesystem directory identity. Missing identity, including responses from older daemons, selects read-only file mode. A missing socket disables attachment without disabling ticket actions on a verified board. Explicit remote clients do not require these fields. Initial verification does not protect a long-lived client against server replacement at the same address.
+The daemon captures directory identity when it opens the store. Retargeting a
+store symlink or editing restart-only settings does not change that identity.
+Socket discovery does not delay config responses.
+
+The local TUI verifies the board through `/api/config`. With the daemon's local
+config, it reads the socket and window from the local launch journal. It does not
+need the advertised `tmux_session` or `tmux_socket`. If the initial connection
+does not report a matching `tickets_dir`, the TUI opens read-only file mode. If
+a refresh detects a different board later, the TUI disables attachment until
+you restart it. Explicit remote clients do not require these identity fields.
 
 ### Raw configuration
 

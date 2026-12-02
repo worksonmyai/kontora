@@ -95,8 +95,7 @@ func newModel(src Source) model {
 	list := newListModel()
 	list.connected = src.Connected()
 	list.diagnostic = src.Diagnostic()
-	session, socket := src.Attachment()
-	list.attachable = session != "" && socket != ""
+	list.attachable = src.AttachmentAvailable()
 	return model{view: viewList, list: list, source: src}
 }
 
@@ -107,8 +106,7 @@ func (m model) Init() tea.Cmd {
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.list.diagnostic = m.source.Diagnostic()
 	m.detail.diagnostic = m.list.diagnostic
-	session, socket := m.source.Attachment()
-	m.list.attachable = session != "" && socket != ""
+	m.list.attachable = m.source.AttachmentAvailable()
 	m.detail.attachable = m.list.attachable
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -257,10 +255,8 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if (isKey(msg, "p", "r", "s", "n") || (m.view == viewDetail && isKey(msg, "g"))) && !m.source.Connected() {
 			err = errDaemonNotRunning
 		}
-		if isKey(msg, "a") {
-			if session, socket := m.source.Attachment(); session == "" || socket == "" {
-				err = errAttachmentUnavailable
-			}
+		if isKey(msg, "a") && !m.source.AttachmentAvailable() {
+			err = attachmentError(m.source)
 		}
 		if err != nil {
 			if m.view == viewList {
@@ -634,8 +630,7 @@ func (m model) openDetail(info web.TicketInfo) (model, tea.Cmd) {
 	m.detail = newDetailModel(info, m.width, m.height)
 	m.detail.readOnly = !m.source.Connected()
 	m.detail.diagnostic = m.source.Diagnostic()
-	session, socket := m.source.Attachment()
-	m.detail.attachable = session != "" && socket != ""
+	m.detail.attachable = m.source.AttachmentAvailable()
 	m.view = viewDetail
 	m.detailRetry = false
 	// This body is newer than anything a refresh in flight can carry.

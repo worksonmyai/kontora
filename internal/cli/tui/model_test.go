@@ -26,8 +26,7 @@ type mockSource struct {
 	createdTask web.TicketInfo
 	createErr   error
 	updateErr   error
-	session     string
-	socket      string
+	attachable  bool
 	diagnostic  string
 }
 
@@ -76,7 +75,7 @@ func (s *mockSource) CreateTicket(req web.CreateTicketRequest) (web.TicketInfo, 
 func (s *mockSource) Subscribe(context.Context) <-chan web.TicketEvent { return nil }
 func (s *mockSource) Connected() bool                                  { return s.connected }
 func (s *mockSource) Diagnostic() string                               { return s.diagnostic }
-func (s *mockSource) Attachment() (string, string)                     { return s.session, s.socket }
+func (s *mockSource) AttachmentAvailable() bool                        { return s.attachable }
 
 func TestModel_WindowSize(t *testing.T) {
 	src := &mockSource{tickets: testTickets(), running: 1}
@@ -91,9 +90,8 @@ func TestModel_WindowSize(t *testing.T) {
 }
 
 func TestModel_TasksRefreshed(t *testing.T) {
-	src := &mockSource{}
+	src := &mockSource{connected: true}
 	m := newModel(src)
-	m.list.connected = true
 
 	tickets := testTickets()
 	result, _ := m.Update(ticketsRefreshedMsg{tickets: tickets, running: 1})
@@ -101,11 +99,7 @@ func TestModel_TasksRefreshed(t *testing.T) {
 	assert.Len(t, mdl.list.filtered, 3)
 	assert.Equal(t, 1, mdl.list.running)
 	for _, available := range []bool{true, false} {
-		if available {
-			src.session, src.socket = "daemon", "/tmp/daemon.sock"
-		} else {
-			src.session, src.socket = "", ""
-		}
+		src.attachable = available
 		result, _ = mdl.Update(customStatusesMsg{})
 		mdl = result.(model)
 		assert.Equal(t, available, mdl.list.attachable)
@@ -298,7 +292,7 @@ func TestModel_QuitFromList(t *testing.T) {
 }
 
 func TestModel_AttachFromList(t *testing.T) {
-	src := &mockSource{tickets: testTickets(), running: 1, connected: true, session: "daemon", socket: "/tmp/daemon.sock"}
+	src := &mockSource{tickets: testTickets(), running: 1, connected: true, attachable: true}
 	m := newModel(src)
 	m.list.setTickets(testTickets(), 1)
 

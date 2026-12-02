@@ -386,7 +386,7 @@ pipelines:
 | `auto_pick_up` | no | `true` | Automatically claim eligible `todo` tickets. Set `false` to require explicit starts for new work. Explicit runs, pipeline continuations, and recovery remain possible. Reloads live; see [pickup behavior](#what-reloads-live). |
 | `instance_name` | no | `os.Hostname()` | Identifies this daemon when several run against one synced `tickets_dir`. Written to a ticket's `claimed_by` on pickup so daemons don't steal or kill each other's work (see [multi-machine tickets](tickets.md#running-on-multiple-machines)). Falls back to `default` if the hostname can't be read. Two machines that share a hostname must set this explicitly, or the protection can't tell them apart. |
 | `author` | no | the OS user | The name a note written by a person is signed with: the web composer's, and a bare `kontora note`. An agent's own note is signed with `$KONTORA_AGENT` instead, and Kontora's own with `kontora` (see [notes](tickets.md#notes)). Cannot contain `·`, a newline or `**`. |
-| `tmux_session` | no | `kontora` | The tmux session the daemon puts agent windows in. Allowed characters are `A-Z a-z 0-9 _ -`, 1 to 64 of them, and the name cannot start with `-`. Set a distinct value per daemon when you run more than one on a machine: startup cleanup, `kontora attach`, the TUI, and the web terminal are all scoped to this session, and two daemons sharing it can also signal each other's agents through the tmux `wait-for` channel when their ticket IDs collide. |
+| `tmux_session` | no | `kontora` | The tmux session where the daemon creates agent windows. Use 1 to 64 characters from `A-Z a-z 0-9 _ -`. The name cannot start with `-`. Use a distinct session for each daemon to keep the launch windows separate. Recovery and attachment use the saved window identity. |
 | `statuses` | no | — | Extra statuses beyond the built-ins. Steps can park tickets via `on_success`/`on_failure`, or run agents there via `running_status`. |
 | `projects` | no | — | Per-repository pipeline, agent, and branch naming defaults (see [projects](#projects)). |
 | `environment` | no | — | Map of environment variables to set for all agent processes. |
@@ -598,9 +598,12 @@ It uses the process exit code and the configured output patterns instead.
 
 ### Resuming after a restart
 
-For ordinary, unsupervised execution, when the daemon stops while an agent is mid-stage, the ticket goes back to `todo` and the stage is scheduled again. Supervised executions first follow the [reconciliation rules](#supervised-recovery) below. The worktree and branch survive, so without resume the agent starts a new conversation on top of its own half-finished work, with no memory of why it made those changes. Resume reattaches the stage to the conversation it was in, and sends `resume_prompt` instead of the stage prompt so the agent continues rather than starts over.
+After a daemon restart, an ordinary stage returns to `todo` only after Kontora verifies that its previous launch stopped or never started. Supervised executions first follow the [reconciliation rules](#supervised-recovery) below. The worktree and branch survive, so without resume the agent starts a new conversation on top of its own half-finished work, with no memory of why it made those changes. Resume reattaches the stage to the conversation it was in, and sends `resume_prompt` instead of the stage prompt so the agent continues rather than starts over.
 
-The daemon writes `<logs_dir>/<ticket-id>/<stage>.session` while a stage's agent runs and deletes it as soon as the agent returns. A record left on disk therefore means the daemon itself went away. It is not part of the ticket file: everything it points at, including the Claude session files under `~/.claude/projects/`, is local to one machine.
+The daemon writes `<logs_dir>/<ticket-id>/<stage>.session` before launching a
+resumable agent. The record can remain after daemon shutdown or when termination
+is unconfirmed. The record and the session files it points to, including Claude
+session files under `~/.claude/projects/`, are local to one machine.
 
 The record is keyed by stage and holds one session, so the next run of the same stage overwrites it. Which session each individual run wrote is kept in the ticket's history instead, as [`session_kind` and `session_ref`](tickets.md#history), which are identifiers rather than paths for the same machine-local reason.
 
@@ -609,11 +612,46 @@ Conversation reuse requires every condition below. Otherwise the stage runs fres
 - The agent is `claude` or `pi` and its `resume` is not `false`.
 - The record names this same stage, this same agent, this daemon's `instance_name`, and this worktree.
 - The agent's session file still exists.
-- No tmux window for the ticket is live, which would mean a process may still hold the session.
+- Kontora verified that the previous launch stopped.
 
-Pausing a ticket and running `kontora retry` are deliberate restarts: the daemon is still up when the agent dies, so the record is already gone and the stage starts over.
+After a pause with confirmed termination, `kontora retry` normally starts a fresh
+conversation. The daemon retires the `.session` record when it sees the agent stop.
 
-An agent that had in fact finished its work can exit within a second of resuming, which the tmux startup guard reads as a crash. Rather than pause the ticket, the daemon runs the stage once more from its normal prompt in a new session. That fallback happens at most once per scheduled stage and does not consume a pipeline retry. It only covers a resumed run that failed inside its first two seconds: a run that failed later did work that is now in the worktree, so the ticket pauses instead of repeating it. A submitted supervised result, including an early blocked result, prevents this resume-to-fresh fallback.
+Kontora can try one fresh conversation if the resumed launch is refused before
+it starts or fails in its first two seconds. The fallback does not consume a
+pipeline retry. Kontora must verify that the resumed launch stopped or never
+started. The fallback does not run after interruption, cancellation, or
+submission of a supervised result.
+
+### Upgrading ticket terminal recovery
+
+1. Stop submitting work and set `auto_pick_up: false` on the old daemon.
+2. Finish or cancel queued work, continuations, active stages, reviews, and
+   workflow probes before stopping the old daemon.
+3. Close any remaining failure shells after you confirm which runs own them.
+   Verify that agents, hooks, and detached processes no longer use the worktrees.
+4. Stop the old daemon and upgrade.
+
+The new daemon saves ticket launch records under `<logs_dir>/ticket-launches-v1/`. The directory scope uses the board path, daemon lock path, and `instance_name`. Keep these settings and the logs directory unchanged during recovery.
+
+On restart, Kontora checks the recorded window on the recorded tmux server, even if a viewer holds its last link. Kontora closes any retained failure shells it can verify. It does not adopt or kill a window by name, or release a worktree when it cannot verify that the previous launch stopped.
+
+If startup reports an unresolved launch, check the ticket and daemon logs. If
+there is a launch generation, use it to find the record in `ticket-launches-v1`.
+
+- If the record identifies a window on the original tmux server, restore access
+  to the recorded socket and restart the daemon. If the server behind the socket
+  changed, inspect the original server and its processes before proceeding.
+- If a legacy run has no launch record, inspect the old agent, worktree, and
+  related processes directly. A matching window name does not establish which run
+  owns it. Do not retry or remove the worktree until you know that the agent,
+  hooks, and any detached processes stopped.
+- If a launch intent has no window ID, keep the record and the worktree intact.
+  The launch stays reserved after inspection. Neither `retry` nor
+  [`workflow-recover`](cli.md#kontora-workflow-recover-ticket_id) clears the reservation.
+
+For graph recovery, use `workflow-recover` only when the ticket asks you to
+acknowledge termination.
 
 ### Supervised recovery
 
@@ -638,8 +676,8 @@ Startup and stale-self-claim recovery reconcile owned supervised work before
 enqueueing replacement work. They load the complete ticket set and recorded scope,
 confirm termination, and reconcile reports and pending finalization. Foreign
 claims and explicit operator lifecycle changes win.
-Owned supervised windows without journals are also checked, including paused or todo tickets.
-Recovery preserves their operator-selected status while retaining resources until termination is confirmed.
+Owned legacy supervised runs without trustworthy stop evidence keep their
+reservations for operator inspection, even if the ticket is paused or queued.
 Failed cleanup or persistence must not enqueue replacement work. Unknown termination retains the reservation
 and prevents branch reuse; disappearance of a tmux window does not prove arbitrary
 detached descendants stopped. Logs are retained rather than a supervised debug
@@ -2115,11 +2153,7 @@ way startup does. So a daemon started with `$KONTORA_TICKETS_DIR` or
 the file changes nothing and warns about nothing: the environment already
 outranked the file on both sides of the comparison.
 
-To rename `tmux_session`, stop the daemon, run `tmux kill-session -t =<old-name>`,
-then start it with the new name. The old session is not renamed for you, and it
-must not be left running: its windows are invisible to the new daemon, so crash
-recovery re-queues a ticket whose first agent is still alive and starts a second
-agent on the same worktree and branch.
+To change `tmux_session`, drain the board and stop the daemon. The new name applies to future windows only. Kontora does not rename the old session.
 
 `editor` is read by the CLI, not the daemon, so it takes effect on the next
 command either way.

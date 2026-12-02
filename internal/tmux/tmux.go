@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -110,18 +111,22 @@ func InspectWindow(sessionName, windowName string) (bool, error) {
 	out, err := exec.CommandContext(ctx, "tmux", "-u", "list-windows", "-a", "-F", "#{session_name}\t#{window_name}").CombinedOutput()
 	if err != nil {
 		message := strings.TrimSpace(string(out))
-		if strings.HasPrefix(message, "no server running on ") || message == "no sessions" ||
-			(strings.HasPrefix(message, "error connecting to ") && strings.HasSuffix(message, " (No such file or directory)")) {
+		if tmuxRejected(ctx, err) && isServerMissing(message) {
 			return false, nil
 		}
 		return false, fmt.Errorf("inspecting tmux window: %s: %w", message, err)
 	}
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if line == sessionName+"\t"+windowName {
-			return true, nil
-		}
+	if len(out) == 0 {
+		return false, nil
 	}
-	return false, nil
+	found := false
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(out), "\n"), "\n") {
+		if session, _, ok := strings.Cut(line, "\t"); !ok || session == "" || strings.Count(line, "\t") != 1 {
+			return false, fmt.Errorf("inspecting tmux window: malformed record %q", line)
+		}
+		found = found || line == sessionName+"\t"+windowName
+	}
+	return found, nil
 }
 
 // SocketPath discovers the socket of an existing session without ever starting
@@ -155,9 +160,11 @@ func SocketPath(ctx context.Context, sessionName string) (string, error) {
 
 // ListWindows returns names of all windows in the given tmux session.
 func ListWindows(sessionName string) ([]string, error) {
-	out, err := exec.Command("tmux", "list-windows", "-t", "="+sessionName, "-F", "#{window_name}").CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "tmux", "-u", "list-windows", "-t", "="+sessionName, "-F", "#{window_name}").CombinedOutput()
 	if err != nil {
-		if isSessionMissing(string(out)) {
+		if tmuxRejected(ctx, err) && isSessionMissing(string(out), sessionName) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("tmux list-windows: %s: %w", strings.TrimSpace(string(out)), err)
@@ -188,48 +195,57 @@ func PipePaneTo(sessionName, ticketID, logPath string) error {
 // newWindow creates a tmux window for a ticket, lazily creating the session
 // if it doesn't exist yet.
 func newWindow(sessionName, ticketID, dir, script string) error {
-	target := "=" + sessionName + ":"
-
-	// Common path: add a window to the existing session.
-	out, err := exec.Command("tmux", "new-window", "-t", target, "-n", ticketID, "-c", dir, "--", script).CombinedOutput()
-	if err == nil {
-		return nil
-	}
-
-	// Fall through only if the session doesn't exist.
-	if !isSessionMissing(string(out)) {
-		return fmt.Errorf("tmux new-window: %s: %w", strings.TrimSpace(string(out)), err)
-	}
-
-	// Session doesn't exist — create it with this as the first window.
-	// Ensure LANG is set so the tmux server starts with UTF-8 support.
-	createCmd := exec.Command("tmux", "new-session", "-d", "-s", sessionName, "-n", ticketID, "-c", dir, "--", script)
-	createCmd.Env = append(os.Environ(), "LANG=en_US.UTF-8")
-	out, err = createCmd.CombinedOutput()
-	if err == nil {
-		return nil
-	}
-
-	// Race: another goroutine created the session between our attempts.
-	if !strings.Contains(string(out), "duplicate session") {
-		return fmt.Errorf("tmux new-session: %s: %w", strings.TrimSpace(string(out)), err)
-	}
-
-	out, err = exec.Command("tmux", "new-window", "-t", target, "-n", ticketID, "-c", dir, "--", script).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("tmux new-window: %s: %w", strings.TrimSpace(string(out)), err)
-	}
-	return nil
+	_, _, err := createWindow(sessionName, ticketID, dir, script, nil)
+	return err
 }
 
-// isSessionMissing returns true if the tmux error output indicates the
-// session doesn't exist or the server isn't running.
-func isSessionMissing(output string) bool {
-	return strings.Contains(output, "session not found") ||
-		strings.Contains(output, "can't find session") ||
-		strings.Contains(output, "no server running") ||
-		strings.Contains(output, "no current target") ||
-		strings.Contains(output, "error connecting")
+// The fallback attempts run only after a confirmed rejection. started reports
+// whether the last tmux client actually started, not whether it created a window.
+func createWindow(session, window, dir, script string, printArgs []string) (out []byte, started bool, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	create := func(args ...string) ([]byte, bool, error) {
+		cmdArgs := append([]string{"-u"}, args...)
+		cmdArgs = append(cmdArgs, printArgs...)
+		cmdArgs = append(cmdArgs, "-n", window, "-c", dir, "--", script)
+		cmd := exec.CommandContext(ctx, "tmux", cmdArgs...)
+		if args[0] == "new-session" {
+			cmd.Env = append(os.Environ(), "LANG=en_US.UTF-8")
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			err = fmt.Errorf("tmux %s: %s: %w", args[0], strings.TrimSpace(string(out)), errors.Join(err, ctx.Err()))
+		}
+		return out, cmd.Process != nil, err
+	}
+	windowArgs := []string{"new-window", "-d", "-t", "=" + session + ":"}
+	out, started, err = create(windowArgs...)
+	if !tmuxRejected(ctx, err) || !isSessionMissing(string(out), session) {
+		return out, started, err
+	}
+	out, started, err = create("new-session", "-d", "-s", session)
+	if tmuxRejected(ctx, err) && strings.TrimSpace(string(out)) == "duplicate session: "+session {
+		return create(windowArgs...)
+	}
+	return out, started, err
+}
+
+func tmuxRejected(ctx context.Context, err error) bool {
+	var status *exec.ExitError
+	return ctx.Err() == nil && errors.As(err, &status) && status.ExitCode() == 1
+}
+
+func isSessionMissing(output, session string) bool {
+	message := strings.TrimSpace(output)
+	return message == "can't find session: "+session || isServerMissing(message)
+}
+
+func isServerMissing(message string) bool {
+	if strings.ContainsAny(message, "\r\n") {
+		return false
+	}
+	return message == "no sessions" || strings.HasPrefix(message, "no server running on ") ||
+		(strings.HasPrefix(message, "error connecting to ") && strings.HasSuffix(message, " (No such file or directory)"))
 }
 
 // writeInteractiveWrapper creates a temporary executable script that gates
@@ -247,10 +263,7 @@ func writeInteractiveWrapper(cmd []string, gateFile string, env map[string]strin
 	b.WriteString("unset CLAUDECODE\n")
 	writeEnvExports(&b, env)
 	writePathAppend(&b, pathDirs)
-	if gateFile != "" {
-		fmt.Fprintf(&b, "while [ ! -f %s ]; do sleep 0.05; done\n", shellQuote(gateFile))
-		fmt.Fprintf(&b, "rm -f %s\n", shellQuote(gateFile))
-	}
+	writeLaunchWait(&b, gateFile)
 	b.WriteString("exec ")
 	for _, arg := range cmd {
 		b.WriteString(shellQuote(arg))
@@ -288,10 +301,7 @@ func writeStandardWrapper(cmd []string, exitFile, gateFile string, env map[strin
 	b.WriteString("unset CLAUDECODE\n")
 	writeEnvExports(&b, env)
 	writePathAppend(&b, pathDirs)
-	if gateFile != "" {
-		fmt.Fprintf(&b, "while [ ! -f %s ]; do sleep 0.05; done\n", shellQuote(gateFile))
-		fmt.Fprintf(&b, "rm -f %s\n", shellQuote(gateFile))
-	}
+	writeLaunchWait(&b, gateFile)
 	for _, arg := range cmd {
 		b.WriteString(shellQuote(arg))
 		b.WriteByte(' ')
@@ -318,6 +328,18 @@ func writeStandardWrapper(cmd []string, exitFile, gateFile string, env map[strin
 		return "", err
 	}
 	return f.Name(), nil
+}
+
+func writeLaunchWait(b *strings.Builder, readyFile string) {
+	if readyFile == "" {
+		return
+	}
+	// If the daemon stops before releasing the wrapper, never start the payload.
+	b.WriteString("_WAIT=0\n")
+	fmt.Fprintf(b, "while [ ! -f %s ]; do\n", shellQuote(readyFile))
+	b.WriteString("  if [ \"$_WAIT\" -ge 600 ]; then rm -f -- \"$0\"; exit 125; fi\n")
+	b.WriteString("  _WAIT=$((_WAIT + 1))\n  sleep 0.05\ndone\n")
+	fmt.Fprintf(b, "rm -f -- %s\n", shellQuote(readyFile))
 }
 
 var validEnvKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

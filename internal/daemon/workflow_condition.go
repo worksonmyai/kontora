@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"time"
@@ -115,12 +116,12 @@ func (d *Daemon) runGraphCondition(root, task context.Context, cfg *config.Confi
 		}
 		return
 	}
-	result, runErr := d.runner(task, RunnerParams{Binary: "/bin/sh", Args: []string{"-c", node.Command}, Dir: wtPath,
+	result, runErr := d.runTicketLaunch(task, t, path, RunnerParams{Binary: "/bin/sh", Args: []string{"-c", node.Command}, Dir: wtPath,
 		Timeout: node.Timeout.Duration, TicketID: t.ID, SessionName: d.tmuxSession, RequireTermination: true,
 		LogFile: logPath, WaitForLog: true, Env: env, OnWindowCreated: func(window tmux.WindowIdentity) error {
 			j.Window = &window
 			return saveWorkflowCondition(cfg, j)
-		}})
+		}}, ticketLaunchBinding{evaluation: id})
 
 	if result.LogCaptureError != nil {
 		log.Warn("workflow condition log capture incomplete", "node", node.ID, "log", logPath, "err", result.LogCaptureError)
@@ -370,19 +371,14 @@ func (d *Daemon) recoverStoppedConditionLocked(cfg *config.Config, t *ticket.Tic
 }
 
 func (d *Daemon) recoverLaunchedConditionLocked(cfg *config.Config, t *ticket.Ticket, path string, j *workflowConditionJournal, graph *config.WorkflowGraph, commandCursor bool) {
-	if j.Window != nil {
-		present, err := d.windows.inspectIdentity(*j.Window)
-		if err == nil && present {
-			err = d.windows.killIdentity(*j.Window)
-			if err == nil {
-				present, err = d.windows.inspectIdentity(*j.Window)
-			}
-		}
-		if err != nil || present {
-			d.ticketLog(t.ID).Error("confirm workflow condition termination", "node", j.NodeID, "err", err)
+	if err := d.confirmConditionWindow(cfg, j, true); err != nil {
+		d.ticketLog(t.ID).Error("confirm workflow condition termination", "node", j.NodeID, "err", err)
+		if errors.Is(err, errExecutionChanged) {
+			d.reserveRecoveredExecutionLocked(t)
+		} else {
 			d.requireConditionRecoveryLocked(cfg, t, path, j)
-			return
 		}
+		return
 	}
 	// Tmux does not start the command until the journal has its physical window ID.
 	// Disk edits can arrive while tmux confirms termination.
@@ -415,6 +411,52 @@ func (d *Daemon) recoverLaunchedConditionLocked(cfg *config.Config, t *ticket.Ti
 	if d.finishRecoveredConditionLocked(cfg, t) == nil && matches && t.Status == ticket.StatusTodo {
 		d.enqueue(t)
 	}
+}
+
+// Pre-upgrade command conditions already persisted the exact window. Keep that
+// evidence usable without inferring identity from the ticket/session name.
+func (d *Daemon) confirmConditionWindow(cfg *config.Config, j *workflowConditionJournal, kill bool) error {
+	if stopped, err := d.conditionLaunchStopped(j); stopped || err != nil {
+		return err
+	}
+	if j.Window == nil {
+		if d.journalRunner && kill {
+			return process.ErrTerminationUncertain
+		}
+		return nil
+	}
+	before, err := d.readLaunchAuthority(j.TicketID)
+	if err != nil || before.missing {
+		return errors.Join(errExecutionChanged, err)
+	}
+	check := func() error {
+		latest, err := loadWorkflowCondition(cfg, j.TicketID)
+		if err != nil || !reflect.DeepEqual(latest, j) {
+			return errors.Join(errExecutionChanged, err)
+		}
+		after, err := d.readLaunchAuthority(j.TicketID)
+		if err != nil || after != before {
+			return errors.Join(errExecutionChanged, err)
+		}
+		return nil
+	}
+	present, err := d.windows.inspectIdentity(*j.Window)
+	if err = errors.Join(err, check()); err != nil {
+		return err
+	}
+	if present && kill {
+		if err := errors.Join(d.windows.killIdentity(*j.Window), check()); err != nil {
+			return err
+		}
+		present, err = d.windows.inspectIdentity(*j.Window)
+		if err = errors.Join(err, check()); err != nil {
+			return err
+		}
+	}
+	if present {
+		return process.ErrTerminationUncertain
+	}
+	return nil
 }
 
 func (d *Daemon) resumeRecoveredConditionLocked(cfg *config.Config, t *ticket.Ticket, path string) {

@@ -17,7 +17,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/testutil"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
-	"github.com/worksonmyai/kontora/internal/tmux"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -1190,7 +1189,6 @@ func TestShowConfig_IncludesDefaults(t *testing.T) {
 func TestResolveAttach(t *testing.T) {
 	cases := []struct {
 		name       string
-		session    string
 		ticketFile string
 		ticketID   string
 		wantErrMsg string
@@ -1201,38 +1199,31 @@ func TestResolveAttach(t *testing.T) {
 			wantErrMsg: "not found",
 		},
 		{
-			name: "not running",
-			ticketFile: `---
-id: tst-001
-status: todo
-pipeline: default
-path: /tmp/testrepo
----
-# Ticket
-`,
+			name:       "parked has no journal",
+			ticketFile: "---\nid: tst-001\nstatus: todo\n---\n# Ticket\n",
 			ticketID:   "tst-001",
-			wantErrMsg: "must be running",
+			wantErrMsg: "no recorded terminal for ticket tst-001",
 		},
 		{
-			name:       "custom active reaches session lookup",
+			name:       "custom active reaches journal lookup",
 			ticketFile: "---\nid: tst-001\nstatus: awaiting_data\nrunning_status: awaiting_data\n---\n# Ticket\n",
 			ticketID:   "tst-001",
-			wantErrMsg: "not found",
+			wantErrMsg: "no recorded terminal for ticket tst-001",
 		},
 		{
-			name:       "custom parked cannot attach",
+			name:       "custom parked has no journal",
 			ticketFile: "---\nid: tst-001\nstatus: awaiting_data\n---\n# Ticket\n",
 			ticketID:   "tst-001",
-			wantErrMsg: "must be running",
+			wantErrMsg: "no recorded terminal for ticket tst-001",
 		},
 		{
 			name:       "passive epic cannot attach",
 			ticketFile: "---\nid: tst-001\nkind: epic\nstatus: in_progress\n---\n# Epic\n",
 			ticketID:   "tst-001",
-			wantErrMsg: "must be running",
+			wantErrMsg: "passive epic",
 		},
 		{
-			name: "no tmux session",
+			name: "running without a journal",
 			ticketFile: `---
 id: tst-001
 status: in_progress
@@ -1242,22 +1233,7 @@ path: /tmp/testrepo
 # Ticket
 `,
 			ticketID:   "tst-001",
-			wantErrMsg: "not found",
-		},
-		{
-			// The window is looked up in the configured session, not "kontora".
-			name:    "no tmux session, non-default session name",
-			session: "kontora-scratch",
-			ticketFile: `---
-id: tst-001
-status: in_progress
-pipeline: default
-path: /tmp/testrepo
----
-# Ticket
-`,
-			ticketID:   "tst-001",
-			wantErrMsg: `"=kontora-scratch:=tst-001" not found`,
+			wantErrMsg: "no recorded terminal for ticket tst-001",
 		},
 	}
 
@@ -1267,23 +1243,17 @@ path: /tmp/testrepo
 			if tc.ticketFile != "" {
 				writeTicket(t, dir, tc.ticketID+".md", tc.ticketFile)
 			}
-			session := tc.session
-			if session == "" {
-				session = tmux.DefaultSessionName
-			}
-			_, err := resolveAttach(session, dir, tc.ticketID)
+			_, err := resolveAttach(loadAttachTestConfig(t, dir), tc.ticketID)
 			require.ErrorContains(t, err, tc.wantErrMsg)
 		})
 	}
 }
 
-// The picker error is what a user sees when their CLI loaded a different config
-// than the daemon, so it has to name the session that was searched instead of
-// implying no agent is running anywhere.
-func TestPickSessionNamesSearchedSession(t *testing.T) {
-	cfg := &config.Config{TicketsDir: t.TempDir(), TmuxSession: "kontora-other"}
+func TestPickSessionNamesSearchedBoard(t *testing.T) {
+	cfg := loadAttachTestConfig(t, t.TempDir())
+	cfg.TmuxSession = "kontora-other"
 	_, _, err := pickSession(cfg, false)
-	require.ErrorContains(t, err, "kontora-other")
+	require.EqualError(t, err, fmt.Sprintf("no attachable ticket terminals for board %q", cfg.TicketsDir))
 }
 
 func TestInit(t *testing.T) {
@@ -1613,9 +1583,9 @@ func updateAttach(m attachModel, key string) attachModel {
 
 func TestAttachModel(t *testing.T) {
 	items := []attachItem{
-		{id: "tst-001", target: "=kontora:tst-001", title: "First ticket", stage: "code", agent: "claude", dur: "5m"},
-		{id: "tst-002", target: "=kontora:tst-002", title: "Second ticket", stage: "review", agent: "claude", dur: "2m"},
-		{id: "tst-003", target: "=kontora:tst-003", title: "Third ticket", stage: "code", agent: "claude", dur: "1m"},
+		{id: "tst-001", title: "First ticket", stage: "code", agent: "claude", dur: "5m"},
+		{id: "tst-002", title: "Second ticket", stage: "review", agent: "claude", dur: "2m"},
+		{id: "tst-003", title: "Third ticket", stage: "code", agent: "claude", dur: "1m"},
 	}
 	m := attachModel{items: items}
 
@@ -1644,8 +1614,8 @@ func TestAttachModel(t *testing.T) {
 
 func TestAttachModel_View(t *testing.T) {
 	items := []attachItem{
-		{id: "tst-001", target: "=kontora:tst-001", title: "My ticket title", stage: "code", agent: "claude-sonnet", dur: "5m12s"},
-		{id: "tst-002", target: "=kontora:tst-002", title: "—", stage: "—", agent: "—", dur: "—"},
+		{id: "tst-001", title: "My ticket title", stage: "code", agent: "claude-sonnet", dur: "5m12s"},
+		{id: "tst-002", title: "—", stage: "—", agent: "—", dur: "—"},
 	}
 	m := attachModel{items: items}
 
@@ -1659,7 +1629,7 @@ func TestAttachModel_View(t *testing.T) {
 
 func TestAttachModel_ToggleRW(t *testing.T) {
 	m := attachModel{
-		items: []attachItem{{id: "tst-001", target: "=kontora:tst-001"}},
+		items: []attachItem{{id: "tst-001"}},
 	}
 
 	assert.False(t, m.readWrite, "starts read-only")

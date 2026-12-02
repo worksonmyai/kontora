@@ -185,7 +185,7 @@ func TestManagedReservationBeforeProjectionAndOfflineWriters(t *testing.T) {
 	for name, mutate := range map[string]func() error{
 		"note":    func() error { return cli.Note(f.dir, "tst-001", "bypass", cli.NoteOptions{}) },
 		"summary": func() error { return cli.Summary(f.dir, "tst-001", "bypass") },
-		"delete":  func() error { return cli.Delete(f.dir, "tst-001") },
+		"delete":  func() error { return cli.Delete(cfg, "tst-001") },
 		"editor":  func() error { return cli.Edit(f.dir, "false", "tst-001") },
 		"status":  func() error { return cli.SetStatus(cfg, "tst-001", "done") },
 		"creation": func() error {

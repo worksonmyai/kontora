@@ -250,7 +250,7 @@ func TestResultLegacyStartupOverridesRetainResources(t *testing.T) {
 						kill: func(string, string) error { return errors.New("old runner remains alive") },
 					}
 					require.NoError(t, d.initialScan(f.h.tasksDir))
-					d.cleanOrphanedWindows()
+					require.NoError(t, d.reconcileTicketLaunches(true))
 					after, err := os.ReadFile(f.path)
 					require.NoError(t, err)
 					assert.Equal(t, before, after, "recovery must preserve explicit operator state")
@@ -371,7 +371,7 @@ func TestResultLegacyStartupProtectsForeignAuthority(t *testing.T) {
 					kill: func(string, string) error { t.Error("foreign authority must survive orphan cleanup"); return nil },
 				}
 				require.NoError(t, d.initialScan(f.h.tasksDir))
-				d.cleanOrphanedWindows()
+				require.NoError(t, d.reconcileTicketLaunches(true))
 				after, err := os.ReadFile(f.path)
 				require.NoError(t, err)
 				assert.Equal(t, before, after)

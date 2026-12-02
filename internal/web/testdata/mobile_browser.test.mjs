@@ -5953,8 +5953,9 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           await detail.getByRole('button', { name: 'Ticket', exact: true }).click();
           await phoneOutputView(page, 'Activity');
           await visible(scroller);
-          await page.evaluate(() => Alpine.nextTick());
-          assert.equal(await scroller.evaluate(el => el.scrollTop), top, 'Follow off preserves the reading position');
+          // restoreDetailScroll writes the offset on an animation frame. WebKit
+          // resets a hidden scroller to 0 until then; Chromium keeps it.
+          await expect.poll(() => scroller.evaluate(el => el.scrollTop), { message: 'Follow off preserves the reading position' }).toBe(top);
           assert.equal(fixture.requests.filter(request => request === 'GET /api/tickets/kon-done/activity').length, reads, 'Reveal reuses the completed transcript');
           await detail.getByRole('button', { name: /follow/i }).click();
           await expect.poll(() => scroller.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);

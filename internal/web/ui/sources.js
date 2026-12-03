@@ -72,8 +72,22 @@ export function kontoraSources() {
       return source?.path || ticket.source;
     },
 
-    localMachineName() {
-      return this.configCache?.instance_name || 'this machine';
+    localMachineName(fallback = 'this machine') {
+      return this.configCache?.instance_name || fallback;
+    },
+
+    remoteRunOwner(ticket) {
+      if (this._runOwnerIdentityStale || !this.executionActive(ticket)) return '';
+      const local = this.localMachineName('');
+      const owner = ticket.claimed_by;
+      return local.trim() && owner?.trim() && owner !== local ? owner : '';
+    },
+
+    mobileMachineTooltip(ticket) {
+      const owner = this.remoteRunOwner(ticket);
+      if (!this.isSecondary(ticket)) return owner;
+      const source = this.sourceLabel(ticket);
+      return owner ? `Last reported run owner: ${owner} · Source folder: ${source}` : source;
     },
 
     sourceName(ticket, source) {

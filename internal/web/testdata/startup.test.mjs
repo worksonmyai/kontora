@@ -214,6 +214,43 @@ for (const recovery of ['online during a stalled folder read', 'foreground durin
   });
 }
 
+for (const failure of ['HTTP 503', 'network error']) {
+  test(`reconnect hides remote markers after a config ${failure} and ticket refresh recovers them`, async () => {
+    let configUnavailable = false;
+    const h = harness({ async readConfig(config) {
+      if (!configUnavailable) return { ok: true, json: async () => structuredClone(config) };
+      if (failure === 'network error') throw new Error('Offline');
+      return { ok: false, status: 503 };
+    } });
+    h.config.instance_name = 'studio';
+    h.bodies['/api/tickets'].tickets = [
+      { id: 'old-local', status: 'in_progress', claimed_by: 'studio' },
+      { id: 'new-local', status: 'in_progress', claimed_by: 'laptop' },
+    ];
+    const owners = () => Array.from(h.state.tickets, t => h.state.remoteRunOwner(t));
+    const init = h.state.init();
+    h.streams[0].emit('open');
+    await init;
+    assert.deepEqual(owners(), ['', 'laptop']);
+
+    h.config.instance_name = 'laptop';
+    configUnavailable = true;
+    h.streams[0].fail();
+    h.timers.find(t => t.ms === 3000 && !t.cleared).fn();
+    h.streams[1].emit('open');
+    await settle();
+    assert.equal(h.count('/api/config'), 2);
+    assert.equal(h.state.ticketsLoadError, null);
+    assert.equal(h.state.configCache.instance_name, 'studio', 'keep the prior config for other controls');
+    assert.deepEqual(owners(), ['', '']);
+
+    configUnavailable = false;
+    await h.state.refreshTickets();
+    assert.equal(h.count('/api/config'), 3);
+    assert.deepEqual(owners(), ['studio', '']);
+  });
+}
+
 test('a foreground gap refreshes tickets even when no stream error arrives', async () => {
   const h = harness();
   const init = h.state.init();

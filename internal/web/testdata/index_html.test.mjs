@@ -5254,7 +5254,6 @@ test('combined secondary statuses never count as primary execution', () => {
 test('secondary Claim retains a rejected draft and submits nothing', async () => {
   const ui = descriptionEditorUI('', 'same', 'team');
   await ui.open();
-  ui.ctx.window.confirm = () => true;
   ui.intercept(async () => false);
   ui.state.editForm.body = '# Keep failed draft';
   assert.equal(await ui.state.claimTicket(), false);
@@ -5267,7 +5266,6 @@ test('secondary Claim retains a rejected draft and submits nothing', async () =>
 test('secondary Claim survives a deletion event before its response and opens primary', async () => {
   const ui = descriptionEditorUI('', 'claim', 'team');
   await ui.open();
-  ui.ctx.window.confirm = () => true;
   const primary = { ...ui.stored(), source: undefined, can_control: true, status: 'open' };
   ui.respond(async (url, opts, full) => {
     if (url.endsWith('/claim')) {
@@ -5396,7 +5394,6 @@ for (const editing of [false, true]) {
     assert.equal(state.selectedTicket.title, 'New title');
     assert.equal(state.selectedTicket.description, description);
     assert.equal(state.selectedTicket.revision, 'reviewed');
-    ui.ctx.window.confirm = () => true;
     ui.respond(async (url, opts, full) => {
       if (url.endsWith('/claim')) {
         assert.equal(JSON.parse(opts.body).revision, 'reviewed');
@@ -5414,7 +5411,6 @@ test('Claim refuses an unseen description fetched after SSE overtakes its editor
   const ui = descriptionEditorUI('', 'same', 'team');
   await ui.open();
   const { state } = ui;
-  ui.ctx.window.confirm = () => true;
   ui.intercept(async () => {
     state.applySecondaryUpdate({ ...ui.stored(), revision: 'unseen', title: 'Concurrent update' });
     return true;
@@ -5434,9 +5430,9 @@ for (const mobile of [false, true]) {
     const ui = descriptionEditorUI('', 'same', 'team');
     const { state } = ui;
     state.isMobile = mobile;
-    ui.ctx.window.confirm = () => false;
     const loading = deferred();
-    ui.respond(async (_url, _opts, full) => {
+    ui.respond(async (url, _opts, full) => {
+      if (url.endsWith('/claim')) return { ok: false, json: async () => ({ error: 'Ticket changed' }) };
       await loading.promise;
       return { ok: true, json: async () => full };
     });
@@ -5457,7 +5453,6 @@ for (const mobile of [false, true]) {
     await ui.open();
     const { state } = ui;
     state.isMobile = mobile;
-    ui.ctx.window.confirm = () => true;
     const save = deferred(), response = deferred(), json = deferred();
     const primary = { ...ui.stored(), source: undefined, can_control: true };
     ui.intercept(async () => { await save.promise; return true; });
@@ -5499,7 +5494,6 @@ for (const mobile of [false, true]) {
     await ui.open();
     const { state } = ui;
     state.isMobile = mobile;
-    ui.ctx.window.confirm = () => true;
     const save = deferred();
     ui.intercept(async () => { await save.promise; return true; });
     state.editForm.body = 'Submitted draft';
@@ -5520,7 +5514,6 @@ for (const mobile of [false, true]) {
       await ui.open();
       const { state } = ui;
       state.isMobile = mobile;
-      ui.ctx.window.confirm = () => true;
       const claimed = deferred();
       const primary = { ...ui.stored(), source: undefined, can_control: true };
       const other = { ...ui.stored(), id: 'other-ticket', source: source || undefined, description: 'Other body' };
@@ -5556,8 +5549,7 @@ test('desktop and mobile native fieldsets disable every description and settings
   assert.equal(fieldsets.filter(([, , content]) => /x-model="editForm.body"/.test(content)).length, 2);
   assert.equal(fieldsets.filter(([, , content]) => /x-model="editForm.pipeline"/.test(content)).length, 2);
   for (const [, disabled] of fieldsets) assert.match(disabled, /lifecycleBusy\(selectedTicket\)/);
-  const tooltip = String.raw`Moves the ticket file into this daemon\'s tickets folder. Doesn\'t start work.`;
-  assert.equal(html.split(`selectedTicket?.refusal_reason || '${tooltip}'`).length - 1, 2);
+  assert.equal(html.split('openMoveRun(selectedTicket, { origin: $el })').length - 1, 2);
 });
 
 test('secondary __proto__ status survives recomputation, rendering and later primary refresh', () => {

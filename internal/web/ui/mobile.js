@@ -990,6 +990,7 @@ export function kontoraMobile() {
 
     mobileBreakpointChanged() {
       if (this.runConfirmOpen) this.closeRunConfirm(false);
+      if (this.moveRunTicket) this.closeMoveRun(false);
       listProjection = null;
       columnProjection = null;
       this.mobileResetListInteraction();
@@ -1004,6 +1005,7 @@ export function kontoraMobile() {
     // Navigation guards must run before this cleanup.
     mobileBeforeNavigate(view) {
       if (view === this.currentView) return;
+      if (this.moveRunTicket) this.closeMoveRun(false);
       if (this.currentView === 'assistant') this.mobileAssistantLeave();
       if (this.currentView === 'more') moreRequest?.abort();
       this.rememberDetailView();
@@ -1784,7 +1786,13 @@ export function kontoraMobile() {
           add(t.scheduled_at ? 'Reschedule…' : 'Schedule…', 'default', () => this.openScheduleSheet(t));
           if (t.scheduled_at) add('Clear schedule', 'default', () => this.clearScheduleMobile(t));
         }
-      } else if (this.ticketCanClaim(t)) add('Move here', 'primary', () => this.claimTicket(t));
+      } else if (this.ticketCanClaim(t)) rows.push({
+        label: t.kind === 'epic' ? 'Move here…' : 'Run here…', kind: 'primary', run: () => {
+          const origin = sheetFocus?.returnFocus;
+          this.closeSheet(false);
+          return this.openMoveRun(t, { origin });
+        },
+      });
       if (t.branch) add('Copy branch', 'default', () => this.copyBranch(t.branch));
       addCommand(this.lifecycleCommand(key, 'copy-id'));
       addCommand(this.lifecycleCommand(key, 'copy-link'));

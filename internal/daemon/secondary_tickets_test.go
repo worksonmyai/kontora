@@ -252,7 +252,7 @@ func TestSecondaryClaim(t *testing.T) {
 				status = ""
 			}
 			path := filepath.Join(dir, "claim.md")
-			data := []byte("---\nid: claim\n" + status + tc.extra + "stage: step1\nattempt: 4\nscheduled_at: 2020-01-01T00:00:00Z\nstarted_at: 2020-01-01T00:00:00Z\nhistory:\n - {stage: step1, summary: imported}\ncustom: kept\n---\n# Claim me\n")
+			data := []byte("---\nid: claim\nkontora: true\npipeline: two-stage\npath: " + h.repoDir + "\ndeps: [missing-dep]\n" + status + tc.extra + "stage: step2\nattempt: 4\nscheduled_at: 2020-01-01T00:00:00Z\nstarted_at: 2020-01-01T00:00:00Z\nhistory:\n - {stage: step1, summary: imported}\ncustom: kept\n---\n# Claim me\n")
 			require.NoError(t, os.WriteFile(path, data, 0o644))
 			d := h.newDaemon(h.cfg)
 			stop, err := d.startSecondary(context.Background())
@@ -264,12 +264,21 @@ func TestSecondaryClaim(t *testing.T) {
 			got, err := d.ClaimSecondaryTicket(source, "claim", info.Revision)
 			if tc.conflict {
 				require.Error(t, err)
+				assert.Nil(t, info.RunPreview)
 				actual, err := os.ReadFile(path)
 				require.NoError(t, err)
 				assert.Equal(t, data, actual)
 				return
 			}
 			require.NoError(t, err)
+			require.NotNil(t, info.RunPreview)
+			assert.Equal(t, "step2", info.Stage)
+			assert.Equal(t, []string{"step1", "step2"}, info.RunPreview.Stages)
+			assert.Equal(t, []string{"missing-dep"}, info.Blockers)
+			local, err := d.GetTicket("claim")
+			require.NoError(t, err)
+			assert.Equal(t, local.RunPreview, info.RunPreview)
+			assert.Equal(t, local.Blockers, info.Blockers)
 			assert.Empty(t, got.Source)
 			assert.Equal(t, "open", got.Status)
 			assert.Empty(t, got.Stage)

@@ -834,7 +834,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       }
       return json(route, snapshot);
     }
-    const match = path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|move|pause|retry|init|run|schedule|set-stage))?$/);
+    const match = path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|claim|move|pause|retry|init|run|schedule|set-stage))?$/);
     if (match) {
       const folder = match[1] ? decodeURIComponent(match[1]) : 'primary';
       const id = decodeURIComponent(match[2]), action = match[3];
@@ -846,8 +846,9 @@ export function fixtures({ base, assets, engine }, options = {}) {
       assert.ok(record, `Unknown source-qualified ticket: ${folder}/${id}`);
       if (method === 'GET' && !action) {
         const detail = record.archived_at ? { ...record, status: 'archived', archived_from: record.status } : { ...record };
-        if (record.source === 'primary' && record.status === 'open' && record.kontora && !record.scheduled_at) {
-          detail.run_preview ??= { stages: (record.stages || []).slice(Math.max(0, record.stages?.indexOf(record.stage) ?? 0)),
+        const moving = folder !== 'primary' && record.can_claim;
+        if (record.kontora && (moving || (folder === 'primary' && record.status === 'open' && !record.scheduled_at))) {
+          detail.run_preview ??= { stages: (record.stages || []).slice(moving ? 0 : Math.max(0, record.stages?.indexOf(record.stage) ?? 0)),
             agent: record.agent, branch: record.branch || record.auto_branch, repo: record.path };
         }
         return readResponse(route, path, detail);
@@ -873,6 +874,22 @@ export function fixtures({ base, assets, engine }, options = {}) {
         record.body = record.description + record.description_tail;
         mutations.push({ method, path, body, ticket: structuredClone(record) });
         return json(route, record);
+      }
+      if (method === 'POST' && action === 'claim') {
+        assert.notEqual(folder, 'primary');
+        const body = request.postDataJSON();
+        assert.deepEqual(Object.keys(body), ['revision']);
+        if (!record.can_claim || body.revision !== record.revision || records.has(key('primary', id))) {
+          expectedHTTPFailures.push(base + path);
+          return json(route, { error: 'The source ticket changed or cannot be moved' }, 409);
+        }
+        const moved = { ...record, source: 'primary', status: 'open', stage: '', can_claim: false, can_control: true, execution_active: false,
+          ...options.claimOverrides };
+        for (const field of ['scheduled_at', 'revision', 'claim_warnings']) delete moved[field];
+        records.delete(key(folder, id));
+        put(moved);
+        mutations.push({ method, path, body, ticket: structuredClone(moved) });
+        return json(route, moved);
       }
       assert.equal(folder, 'primary', 'Secondary tickets cannot use control/output endpoints');
       if (method === 'GET') {

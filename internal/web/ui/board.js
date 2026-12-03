@@ -312,7 +312,9 @@ export function kontoraBoard() {
       var left = project || '<span></span>';
       if (secondary) {
         var machine = esc(this.sourceName(ticket));
-        sourceRestriction = esc('From ' + this.sourceLabel(ticket) + '. This daemon can’t run it or change its status.');
+        sourceRestriction = esc('From ' + this.sourceLabel(ticket) + (ticket.can_claim
+          ? '. Open the ticket or drag it to Open or In progress to review a move here.'
+          : '. This daemon can’t run it or change its status.'));
         left = '<span class="flex items-center gap-2 min-w-0">'
           + '<button type="button" class="machine-tag" data-pipe-color="' + esc(this.machineHue(ticket)) + '"'
           + ' data-machine="' + machine + '" title="' + sourceRestriction + '" aria-label="Filter by machine ' + machine + '">'
@@ -418,7 +420,7 @@ export function kontoraBoard() {
 
       return '<div class="' + cls.join(' ') + '"'
         + ' data-ticket-id="' + esc(this.ticketKey(ticket)) + '"'
-        + (canControl ? '' : ' data-no-drag="true"')
+        + (secondary && ticket.can_claim ? ' data-handoff-drag="true"' : canControl ? '' : ' data-no-drag="true"')
         + ' data-pipe-color="' + esc(this.ticketPipeColor(ticket)) + '"'
         + ' role="listitem" tabindex="0"'
         + ' aria-label="' + esc((supervisor ? 'Supervisor ' : 'Ticket ') + ticket.id + ': ' + (ticket.title || '')) + '"'
@@ -461,7 +463,7 @@ export function kontoraBoard() {
       var sourcePath = secondary ? this.sourceLabel(ticket, source) : '';
       var machine = secondary ? this.sourceName(ticket, source) : '';
       var reviewAt = this.reviewFinishedAt(ticket);
-      return [col.key, ticket.id, ticket.source, sourcePath, machine, ticket.can_control, ticket.title, ticket.status, ticket.execution_active, ticket.stage,
+      return [col.key, ticket.id, ticket.source, sourcePath, machine, ticket.can_control, ticket.can_claim, ticket.title, ticket.status, ticket.execution_active, ticket.stage,
               ticket.pipeline, ticket.path, ticket.agent, ticket.attempt,
               ticket.kontora ? 1 : 0, ticket.started_at, ticket.created_at,
               ticket.waiting_for_input ? 1 : 0, ticket.waiting_since,
@@ -1061,7 +1063,10 @@ export function kontoraBoard() {
         });
       }
       return mountSortableResource(el, {
-        group: { name: 'kanban', put: to => !!to.el.dataset.dropStatus },
+        group: { name: 'kanban', put: (to, _from, card) => {
+          const status = to.el.dataset.dropStatus;
+          return card?.dataset.handoffDrag ? status === 'open' || status === 'todo' : !!status;
+        } },
         animation: 150,
         ghostClass: 'sortable-ghost',
         dragClass: 'sortable-drag',
@@ -1087,6 +1092,24 @@ export function kontoraBoard() {
           var ticketId = evt.item.dataset.ticketId;
           var fromDrop = evt.from.dataset.dropStatus;
           var toDrop = evt.to.dataset.dropStatus;
+          if (evt.item.dataset.handoffDrag) {
+            // Native drop can arrive before Sortable moves the ghost to the last column.
+            const event = evt.originalEvent;
+            const point = event?.changedTouches?.[0] || event;
+            const target = event?.type === 'drop' ? event.target : event?.type?.endsWith('up') || event?.type === 'touchend'
+              ? document.elementFromPoint(point.clientX, point.clientY) : null;
+            const drop = target?.closest('.kanban-col')?.querySelector('[data-drop-status]')?.dataset.dropStatus;
+            const sourceCol = self.columns.find(c => 'col-' + c.key === evt.from.id);
+            self.invalidateColumnFor(sourceCol?.statuses[0] || fromDrop);
+            self.invalidateColumnFor(toDrop);
+            self.renderBoard();
+            if (fromDrop !== drop && (drop === 'open' || drop === 'todo')) {
+              const ticket = self.lifecycleResolve(ticketId);
+              const origin = [...evt.from.children].find(card => card.dataset.ticketId === ticketId);
+              return self.openMoveRun(ticket, { origin, drop });
+            }
+            return;
+          }
           if (!toDrop || fromDrop === toDrop || !ticketId) {
             // No move to make, but a held render still has to land, and the
             // column the card was dropped back into needs the patch that puts

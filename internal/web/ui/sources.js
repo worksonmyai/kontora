@@ -1,4 +1,11 @@
+import { runPreviewKind, runReviewKey } from './run_confirm.js';
+
 const MONITOR_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>';
+
+function moveRunReviewKey(ticket) {
+  // Transfer clears the stage. The preview already includes the resolved agent.
+  return runReviewKey({ ...ticket, stage: '', agent_override: false });
+}
 
 export function kontoraSources() {
   let indexed = null;
@@ -7,6 +14,8 @@ export function kontoraSources() {
   const sourceSlots = new Map();
   const snapshots = new Set();
   let sourceSnapshot = null;
+  let moveRunSequence = 0;
+  let moveRunOrigin = null;
 
   return {
     ticketSources: [],
@@ -16,7 +25,14 @@ export function kontoraSources() {
     sourceFilter: '',
     sourcesError: null,
     claimSubmitting: false,
+    claimRun: false,
     _claimKey: null,
+    moveRunTicket: null,
+    moveRunModal: false,
+    moveRunLoading: false,
+    moveRunError: '',
+    moveRunReviewed: null,
+    moveRunDrop: '',
     _sourceRelationDrafts: {},
     sourceRelationSubmitting: false,
     sourceRelationOptions: [
@@ -318,32 +334,129 @@ export function kontoraSources() {
       finally { this.sourceRelationSubmitting = false; }
     },
 
-    async claimTicket(ticket = this.selectedTicket) {
+    async openMoveRun(ticket, { origin = globalThis.document?.activeElement, drop = '' } = {}) {
+      if (!this.ticketCanClaim(ticket) || this.claimSubmitting || this.detailLoading || this.interactionOwner()) return;
+      const seq = ++moveRunSequence;
+      const navigation = this._navigationSeq;
+      const focusBefore = globalThis.document?.activeElement;
+      const current = () => seq === moveRunSequence && navigation === this._navigationSeq && !this._appDestroyed;
+      this.detailMenuOpen = false;
+      this.closeRunConfirm(false);
+      this.closeAgentPicker(false);
+      moveRunOrigin = origin;
+      this.moveRunDrop = drop;
+      this.moveRunLoading = true;
+      this.moveRunError = '';
+      this.moveRunReviewed = null;
+      this.moveRunTicket = ticket;
+      if (this.isMobile || drop) {
+        this.rememberDialogTrigger('move-run', origin);
+        this.moveRunModal = true;
+      }
+      try {
+        const key = this.ticketKey(ticket);
+        if (!await this.lifecycleDraftBarrier(key)) throw new Error('Save the latest ticket changes before moving it.');
+        if (!current()) return;
+        const fresh = await this._readRunPreview(ticket);
+        if (!current()) return;
+        if (!this.sameTicket(fresh, ticket) || !fresh.revision) throw new Error('Could not verify the source ticket.');
+        if (!this.ticketCanClaim(fresh)) throw new Error(fresh.refusal_reason || 'This ticket can’t be moved here.');
+        if (this.sameTicket(this.selectedTicket, ticket) && fresh.revision !== this.selectedTicket.revision) {
+          throw new Error('The source ticket changed. Refresh it before moving it here.');
+        }
+        this.moveRunReviewed = fresh;
+      } catch (e) {
+        if (current()) this.moveRunError = e.message;
+      } finally {
+        if (current()) {
+          this.moveRunLoading = false;
+          await this.$nextTick();
+          const active = globalThis.document?.activeElement;
+          if (current() && (active === focusBefore || active === this.$refs.moveRunCancel)) {
+            const view = this.moveRunView();
+            const target = this.moveRunError || view.error ? this.$refs.moveRunCancel
+              : view.canRun && drop !== 'open' ? this.$refs.moveRunPrimary : this.$refs.moveRunOnly;
+            target?.focus({ preventScroll: true });
+          }
+        }
+      }
+    },
+
+    closeMoveRun(restoreFocus = false) {
+      if (!this.moveRunTicket) return;
+      ++moveRunSequence;
+      const origin = moveRunOrigin;
+      const modal = this.moveRunModal;
+      this.moveRunModal = false;
+      this.moveRunTicket = null;
+      this.moveRunReviewed = null;
+      this.moveRunLoading = false;
+      this.moveRunError = '';
+      moveRunOrigin = null;
+      if (restoreFocus && !modal) this.restoreUiFocus(origin);
+    },
+
+    moveRunView() {
+      const reviewed = this.moveRunReviewed;
+      const preview = reviewed?.run_preview;
+      const epic = reviewed?.kind === 'epic';
+      const setup = !!reviewed && !epic && !reviewed.kontora;
+      const error = preview?.error || (reviewed && !epic && !setup && !preview ? 'Could not read the saved run settings.' : '');
+      return { ...preview, stages: preview?.stages || [], kind: runPreviewKind(preview), error, setup, epic,
+        canMove: !!reviewed && !this.moveRunError && this.ticketCanClaim(reviewed),
+        canRun: !!reviewed && !error && !epic && (setup || !!preview),
+        warnings: reviewed?.claim_warnings || [], blockers: reviewed?.blockers || [] };
+    },
+
+    async confirmMoveRun(run) {
+      const view = this.moveRunView();
+      if (!view.canMove || (run && !view.canRun) || this.moveRunLoading || this.claimSubmitting) return;
+      const seq = moveRunSequence;
+      const ok = await this.claimTicket(this.moveRunReviewed, { run, confirmCurrent: () => seq === moveRunSequence });
+      if (!ok && seq === moveRunSequence) {
+        this.moveRunError = this.error || 'The ticket was not moved. Close this dialog and try again.';
+        this.error = null;
+        await this.$nextTick();
+        if (seq === moveRunSequence) this.$refs.moveRunCancel?.focus({ preventScroll: true });
+      }
+      return ok;
+    },
+
+    async claimTicket(ticket = this.selectedTicket, { run = false, confirmCurrent } = {}) {
       if (!this.ticketCanClaim(ticket) || this.claimSubmitting) return false;
       var key = this.ticketKey(ticket);
+      const navigation = this._navigationSeq;
+      this.error = null;
       this.claimSubmitting = true;
+      this.claimRun = run;
       this._claimKey = key;
       try {
         this.closeAgentPickerHost('edit');
-        if (!this.sameTicket(this.selectedTicket, ticket)) {
+        if (!confirmCurrent && !this.sameTicket(this.selectedTicket, ticket)) {
           if (this.isMobile) await this.openMobileTicket(ticket);
           else await this.selectTicket(ticket);
         }
-        if (!this.sameTicket(this.selectedTicket, ticket)) return false;
-        if (!await this.flushEditSave()) return false;
+        const selected = this.sameTicket(this.selectedTicket, ticket);
+        if (!confirmCurrent && !selected) return false;
+        if (selected && !await this.flushEditSave()) return false;
         await this._waitEditorSaves(key);
         var state = this._editorSaves[key];
         if (state && (state.pending || state.failed || !this._sameEditorDraft(state.draft, state.ack))) return false;
-        if (this.sameTicket(this.selectedTicket, ticket) && this.editing && state &&
-            !this._sameEditorDraft(this._ordinaryEditorDraft(), state.ack)) return false;
-        if (!this.sameTicket(this.selectedTicket, ticket) || !this.ticketCanClaim(this.selectedTicket)) return false;
-        var current = this.selectedTicket;
-        if (this.editing && state && this.descriptionText(current) !== state.ack.description) {
-          this.error = 'The source description changed. Reopen the ticket before moving it here.';
+        if ((selected && !this.sameTicket(this.selectedTicket, ticket)) ||
+            (confirmCurrent && (!confirmCurrent() || navigation !== this._navigationSeq))) return false;
+        var current = selected ? this.selectedTicket : ticket;
+        if (!this.ticketCanClaim(current)) return false;
+        if (selected && this.editing && state) {
+          if (!this._sameEditorDraft(this._ordinaryEditorDraft(), state.ack)) return false;
+          if (this.descriptionText(current) !== state.ack.description) {
+            this.error = 'The source description changed. Reopen the ticket before moving it here.';
+            return false;
+          }
+        }
+        if (confirmCurrent && current.revision !== ticket.revision) {
+          this.error = 'The source ticket changed. Review it again before moving it here.';
           return false;
         }
-        var warnings = (current.claim_warnings || []).map(w => typeof w === 'string' ? w : JSON.stringify(w));
-        if (!window.confirm('Move ' + current.id + ' here? This moves the ticket file into this daemon’s tickets folder without starting work. Related tickets stay where they are; references are looked up from this folder.' + (warnings.length ? '\n\n' + warnings.join('\n') : ''))) return false;
         var res = await fetch(this.ticketURL(current, '/claim'), {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision: current.revision }),
         });
@@ -354,11 +467,32 @@ export function kontoraSources() {
         delete this._editorSaves[key];
         this.applyTicketUpdate(full);
         this.recomputeBoard();
-        if (this.sameTicket(this.selectedTicket, ticket)) {
-          this.editing = false;
-          this.closeDetail(false);
+        const openPrimary = this.sameTicket(this.selectedTicket, ticket) ||
+          (confirmCurrent && navigation === this._navigationSeq && !this.selectedTicket && !this.selectedEpic);
+        if (this.sameTicket(this.moveRunTicket, ticket)) this.closeMoveRun(false);
+        if (openPrimary) {
+          if (this.selectedTicket) {
+            this.editing = false;
+            this.closeDetail(false);
+          }
           if (this.isMobile) await this.openMobileTicket(full);
           else await this.selectTicket(full);
+        }
+        if (run && full.kontora) {
+          const reviewKey = moveRunReviewKey(ticket);
+          const result = await this.dispatchLifecycle(full, 'queue-saved', { suppressToast: true,
+            validateBeforeWrite: async current => {
+              const fresh = await this._readRunPreview(current);
+              return this.sameTicket(fresh, full) && this._lifecycleCanQueueSaved(fresh) &&
+                !!fresh.run_preview && moveRunReviewKey(fresh) === reviewKey;
+            },
+          });
+          if (result.outcome === 'success') this.showToast(ticket.id + ': Moved here. ' + (full.blockers?.length ? 'Queued.' : 'Run requested.'));
+          else this.error = 'Ticket moved here. ' + (result.outcome === 'obsolete'
+            ? 'Run settings changed. Review them before starting the ticket.' : result.error || 'Could not request the run.');
+        } else {
+          this.showToast(ticket.id + ': Moved here');
+          if (run && this.sameTicket(this.selectedTicket, full) && this.needsInitModal(full)) await this.openInitModal(full);
         }
         return true;
       } catch (e) {
@@ -366,6 +500,7 @@ export function kontoraSources() {
         return false;
       } finally {
         this.claimSubmitting = false;
+        this.claimRun = false;
         this._claimKey = null;
       }
     },

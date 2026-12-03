@@ -912,6 +912,13 @@
     .run-confirm-head { padding:14px 16px 12px; border-bottom:1px solid rgba(var(--surface-700),.6); display:flex; flex-direction:column; gap:3px; }
     .run-confirm-foot { padding:11px 16px; border-top:1px solid rgba(var(--surface-700),.6); background:rgba(var(--surface-rail),.6); display:flex; align-items:center; gap:8px; }
     .run-confirm-foot .run-confirm-blocker { min-width:0; height:auto; min-height:30px; padding-block:5px; white-space:normal; line-height:1.3; text-align:left; }
+    .move-run-layer { position:relative; z-index:40; }
+    .move-run-layer[data-dialog-layer] { position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center; background:rgb(0 0 0 / .6); }
+    .move-run-layer[data-dialog-layer] .run-confirm { position:relative; inset:auto; }
+    #move-run .run-confirm-foot { flex-wrap:wrap; }
+    .move-run-layer.is-phone { align-items:end; }
+    .move-run-layer.is-phone .run-confirm { width:100%; max-height:calc(100dvh - 24px); border-radius:16px 16px 0 0; padding-bottom:env(safe-area-inset-bottom); }
+    .move-run-layer.is-phone button { min-height:44px; }
 
     /* ─── Notes tab ─── */
     /* The hue-driven pieces. Each element carries [data-pipe-color], which sets
@@ -1127,7 +1134,7 @@
 <body class="app-shell bg-surface-950 text-tx font-sans overflow-hidden" x-data="kontora()" x-cloak
       :data-mobile-layout="mobileLayout" :data-mobile-rail="mobileRailSide || null"
       :data-mobile-ticket="currentView === 'board' && selectedTicket ? '' : null"
-      @keydown.escape.window="if (_agentPickerOpenHost) closeAgentPicker(true); else if (paletteOpen) palettePop(); else if (deleteModal) closeDeleteModal(); else if (noteDeleteTarget) noteCloseDelete(); else if (initModal || _initOpening) closeInitModal(); else if (settingsGuard) { if (!settingsSaving) settingsGuardKeepEditing(); } else if (automationsDeleteOpen) automationsCloseDelete(); else if (automationsMenu) automationsMenu = false; else if (currentView === 'automations' && (automationsDetail || automationsEditing)) { if (terminalRW && terminalWanted()) toggleTerminalRW(); else automationsBack(); } else if (sheet) closeSheet(); else if (currentView === 'new') closeCreateModal(); else if (runConfirmOpen) closeRunConfirm(true); else if (detailMenuOpen) detailMenuOpen = false; else if (colMenuOpen) colMenuOpen = null; else if (archivePromptId) closeArchivePrompt(); else if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (archiveDetailOpen()) archiveCloseDetail(); else if (isMobile && currentView === 'assistant') assistantEscape(); else if (selectedTicket) { if (dismissStageTooltip($event.repeat)) $event.preventDefault(); else if (isMobile) mobileDetailBack(); else closeDetail(); } else if (selectedEpic) { if (isMobile) mobileDetailBack(); else closeEpic(); } else if (isMobile && currentView === 'board' && mobileColumnKey) mobileColumnBack(); else if (assistantEscape()) {}"
+      @keydown.escape.window="if (_agentPickerOpenHost) closeAgentPicker(true); else if (paletteOpen) palettePop(); else if (deleteModal) closeDeleteModal(); else if (noteDeleteTarget) noteCloseDelete(); else if (initModal || _initOpening) closeInitModal(); else if (settingsGuard) { if (!settingsSaving) settingsGuardKeepEditing(); } else if (automationsDeleteOpen) automationsCloseDelete(); else if (automationsMenu) automationsMenu = false; else if (currentView === 'automations' && (automationsDetail || automationsEditing)) { if (terminalRW && terminalWanted()) toggleTerminalRW(); else automationsBack(); } else if (sheet) closeSheet(); else if (currentView === 'new') closeCreateModal(); else if (moveRunTicket) { if (!claimSubmitting) closeMoveRun(true); } else if (runConfirmOpen) closeRunConfirm(true); else if (detailMenuOpen) detailMenuOpen = false; else if (colMenuOpen) colMenuOpen = null; else if (archivePromptId) closeArchivePrompt(); else if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (archiveDetailOpen()) archiveCloseDetail(); else if (isMobile && currentView === 'assistant') assistantEscape(); else if (selectedTicket) { if (dismissStageTooltip($event.repeat)) $event.preventDefault(); else if (isMobile) mobileDetailBack(); else closeDetail(); } else if (selectedEpic) { if (isMobile) mobileDetailBack(); else closeEpic(); } else if (isMobile && currentView === 'board' && mobileColumnKey) mobileColumnBack(); else if (assistantEscape()) {}"
       @keyup.escape.window.capture="_stageTooltipEscapeHeld = false"
       @blur.window="_stageTooltipEscapeHeld = false"
       @dragenter="onUploadDragEnter($event)"
@@ -1792,10 +1799,13 @@
       <template x-if="boardDetailOpen()">
         <div class="flex items-center gap-2">
           <span class="w-px h-[18px] bg-surface-700 mx-0.5 shrink-0" aria-hidden="true"></span>
-          <button type="button" x-show="isSecondary(selectedTicket)" @click="claimTicket()" class="btn-accent"
-                  :disabled="!ticketCanClaim(selectedTicket) || claimSubmitting"
-                  :data-tip-t="selectedTicket?.refusal_reason || 'Moves the ticket file into this daemon\'s tickets folder. Doesn\'t start work.'"
-                  x-text="claimSubmitting ? 'Moving…' : 'Move here'"></button>
+          <button type="button" x-show="isSecondary(selectedTicket)" data-handoff-trigger class="btn-accent"
+                  @click="moveRunTicket ? closeMoveRun(true) : openMoveRun(selectedTicket, { origin: $el })"
+                  aria-haspopup="dialog" :aria-expanded="sameTicket(moveRunTicket, selectedTicket)" :aria-controls="moveRunTicket ? 'move-run' : null"
+                  :disabled="!ticketCanClaim(selectedTicket) || detailLoading || claimSubmitting">
+            <svg x-show="selectedTicket?.kind !== 'epic'" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20"/></svg>
+            <span x-text="editorClaimLocked() ? 'Moving…' : selectedTicket?.kind === 'epic' ? 'Move here…' : 'Run here…'"></span>
+          </button>
           <span x-show="isSecondary(selectedTicket) && !ticketCanClaim(selectedTicket)" class="max-w-[240px] font-sans text-[11px] text-warn" x-text="selectedTicket?.refusal_reason || 'This ticket can\'t be moved here.'"></span>
           <button type="button" x-show="!isSecondary(selectedTicket) && selectedTicket?.kind === 'epic'" @click="openEpic(selectedTicket.id)"
                   class="font-sans text-[13px] text-accent hover:underline">Epic overview</button>
@@ -1917,6 +1927,62 @@
       </template>
     </div>
   </header>
+
+  <template x-if="moveRunTicket">
+    <div class="move-run-layer" :class="isMobile ? 'is-phone' : ''" :data-dialog-layer="moveRunModal ? 'move-run' : null"
+         @click.self="if (moveRunModal && !claimSubmitting) closeMoveRun(true)">
+      <section id="move-run" role="dialog" :aria-modal="moveRunModal ? 'true' : null" aria-labelledby="move-run-title"
+               data-dialog-panel tabindex="-1" class="run-confirm font-sans"
+               @click.outside="if (!moveRunModal && !claimSubmitting && !$event.target.closest('[data-handoff-trigger]')) closeMoveRun(false)"
+               @keydown.enter="if ($event.repeat) $event.preventDefault()">
+        <div class="run-confirm-head">
+          <h2 id="move-run-title" class="text-[14px] font-semibold text-tx-hi"
+              x-text="(moveRunDrop === 'open' || moveRunTicket.kind === 'epic' ? 'Move ' : 'Run ') + moveRunTicket.id + ' here'"></h2>
+          <p class="text-[12.5px] leading-[1.45] text-tx-3" x-text="moveRunView().canRun && !moveRunView().setup ? 'Move the ticket file here. Move &amp; run uses the saved settings below.' : 'Move the ticket file into this daemon’s tickets folder.'"></p>
+        </div>
+        <div class="px-4 py-3 flex flex-col gap-2.5">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="machine-tag" :data-pipe-color="machineHue(moveRunTicket)"><span x-html="machineIcon()"></span><span x-text="sourceName(moveRunTicket)"></span></span>
+            <span class="text-[10px] text-edge-faint" aria-hidden="true">→</span>
+            <span class="machine-tag" data-pipe-color="none"><span x-html="machineIcon()"></span><span x-text="localMachineName()"></span></span>
+            <span x-show="localMachineName() !== 'this machine'" class="font-mono text-[10px] text-tx-4">this machine</span>
+          </div>
+          <p x-show="moveRunLoading" role="status" class="text-sm text-tx-3">Reading saved run settings…</p>
+          <p x-show="moveRunError || moveRunView().error" role="alert" class="text-sm text-err" x-text="moveRunError || moveRunView().error"></p>
+          <p x-show="moveRunView().setup" class="text-[12.5px] leading-[1.45] text-tx-3">Set up the run after moving this ticket.</p>
+          <span x-show="moveRunView().kind" class="font-mono text-[10.5px] text-tx-log" x-text="moveRunView().kind"></span>
+          <div x-show="moveRunView().stages.length" class="flex flex-wrap items-center gap-[5px]">
+            <template x-for="(stage, i) in moveRunView().stages" :key="stage">
+              <span class="contents">
+                <span x-show="i > 0" class="text-[10px] text-edge-faint" aria-hidden="true">→</span>
+                <span class="font-mono text-[10.5px] px-[7px] py-[2px] rounded-[4px] border"
+                      :class="i === 0 ? 'text-accent-bright bg-accent/[.14] border-accent/[.42]' : 'text-tx-3 bg-surface-800 border-surface-700'" x-text="stage"></span>
+              </span>
+            </template>
+          </div>
+          <dl x-show="moveRunView().canRun && !moveRunView().setup" class="grid grid-cols-[54px_minmax(0,1fr)] gap-x-2.5 gap-y-[5px] font-mono text-[11px] leading-[1.5]">
+            <template x-for="label in ['agent', 'branch', 'repo'].filter(label => moveRunView()[label])" :key="label">
+              <div class="contents"><dt class="text-tx-log" x-text="label"></dt><dd class="text-tx-2" x-text="moveRunView()[label]"></dd></div>
+            </template>
+          </dl>
+          <div x-show="moveRunView().warnings.length" class="flex flex-col gap-[3px] px-[11px] py-[9px] rounded-[7px] bg-warn/[.08] border border-warn/[.28] text-[12.5px] leading-[1.45] text-tx-2">
+            <span class="text-warn font-semibold">Related tickets aren’t moved</span>
+            <template x-for="warning in moveRunView().warnings" :key="warning"><span x-text="warning"></span></template>
+          </div>
+          <p x-show="moveRunView().blockers.length" class="text-[12.5px] leading-[1.45] text-warn" x-text="'The run waits for: ' + moveRunView().blockers.join(', ')"></p>
+          <p class="text-[12.5px] leading-[1.45] text-tx-3" x-text="'Worktrees, logs and sessions stay on ' + sourceName(moveRunTicket) + '.'"></p>
+        </div>
+        <div class="run-confirm-foot">
+          <button type="button" x-ref="moveRunCancel" :data-dialog-initial="moveRunLoading || moveRunError || moveRunView().error ? '' : null" @click="closeMoveRun(true)" :disabled="claimSubmitting" class="h-[30px] px-3 rounded-[7px] font-sans text-[13px] text-tx-3 hover:text-tx-hi disabled:opacity-50">Cancel</button>
+          <span class="flex-1"></span>
+          <button type="button" x-ref="moveRunOnly" :data-dialog-initial="moveRunDrop === 'open' || moveRunView().epic ? '' : null" @click="confirmMoveRun(false)" :class="moveRunDrop === 'open' || moveRunTicket.kind === 'epic' ? 'btn-accent' : 'btn-outline !bg-surface-850'"
+                  :disabled="!moveRunView().canMove || claimSubmitting" x-text="claimSubmitting && !claimRun ? 'Moving…' : moveRunTicket.kind === 'epic' ? 'Move here' : 'Move only'"></button>
+          <button type="button" x-ref="moveRunPrimary" :data-dialog-initial="moveRunDrop !== 'open' && moveRunView().canRun ? '' : null" x-show="moveRunTicket.kind !== 'epic'" @click="confirmMoveRun(true)" :class="moveRunDrop === 'open' ? 'btn-outline !bg-surface-850' : 'btn-accent'"
+                  :disabled="!moveRunView().canMove || !moveRunView().canRun || claimSubmitting" x-text="claimSubmitting && claimRun ? 'Moving…' : moveRunView().setup ? 'Move &amp; set up' : 'Move &amp; run'"></button>
+        </div>
+      </section>
+    </div>
+  </template>
 
   <!-- Phone chrome precedes the shared host so header height is intrinsic. -->
   <template x-if="isMobile">
@@ -2641,7 +2707,7 @@
                   <template x-if="selectedTicket && !selectedTicket.kontora">
                     <div class="border-l-[3px] border-warn pl-3 text-xs">
                       <span class="text-warn text-xs font-mono font-semibold">not a kontora ticket</span>
-                      <p class="text-tx-log text-xs font-mono mt-1" x-text="isSecondary(selectedTicket) ? (ticketCanClaim(selectedTicket) ? 'Select Move here before setting up a run.' : 'This daemon cannot run this ticket from its current folder.') : 'Select Run… to set up the ticket and request pickup.'"></p>
+                      <p class="text-tx-log text-xs font-mono mt-1" x-text="isSecondary(selectedTicket) ? (ticketCanClaim(selectedTicket) ? 'Select Run here… to review the move and run settings.' : 'This daemon cannot run this ticket from its current folder.') : 'Select Run… to set up the ticket and request pickup.'"></p>
                     </div>
                   </template>
                   <template x-if="selectedTicket?.last_error">
@@ -4847,7 +4913,7 @@
                       <div>
                         <label for="gen-secondary_tickets_dirs" class="settings-label">Secondary ticket directories</label>
                         <code class="settings-key">secondary_tickets_dirs</code>
-                        <p class="settings-help">One folder per line. Use Move here before running a ticket from another folder. A primary ticket can depend on a unique match in a secondary folder.</p>
+                        <p class="settings-help">One folder per line. Use Run here to move a ticket from another folder. A primary ticket can depend on a unique match in a secondary folder.</p>
                         <p class="settings-help">To name a folder, edit the daemon’s YAML config. Under <code>secondary_tickets_dirs</code>, replace the path-only entry with <code>- {path: ~/org/team-tickets, name: studio}</code>.</p>
                         <p class="settings-warning">Restart the daemon to apply.</p>
                       </div>
@@ -6699,8 +6765,9 @@
         <button type="button" x-show="selectedTicket?.status === 'human_review'" @click="dispatchLifecycle(selectedTicket, 'retry')" :disabled="mobilePrimaryAction(selectedTicket).disabled" class="mobile-ticket-outline">Send back</button>
       </div>
       <div x-show="!detailLoading && detailTab === 'ticket' && isSecondary(selectedTicket)" class="mobile-detail-actions">
-        <button type="button" @click="claimTicket()" :disabled="!ticketCanClaim(selectedTicket) || claimSubmitting" class="mobile-ticket-accent"
-                :data-tip-t="selectedTicket?.refusal_reason || 'Moves the ticket file into this daemon\'s tickets folder. Doesn\'t start work.'" x-text="claimSubmitting ? 'Moving…' : 'Move here'"></button>
+        <button type="button" @click="openMoveRun(selectedTicket, { origin: $el })" :disabled="!ticketCanClaim(selectedTicket) || claimSubmitting"
+                aria-haspopup="dialog" :aria-expanded="sameTicket(moveRunTicket, selectedTicket)" class="mobile-ticket-accent"
+                x-text="editorClaimLocked() ? 'Moving…' : selectedTicket?.kind === 'epic' ? 'Move here…' : 'Run here…'"></button>
       </div>
     </div>
 

@@ -28,6 +28,7 @@ type secondaryCatalog struct {
 	source      web.TicketSourceInfo
 	configName  string
 	tickets     map[string]*ticketState
+	revisions   map[string]string
 	projections map[string][sha256.Size]byte
 	files       secondaryFileCache
 	observer    secondaryObserver
@@ -466,6 +467,7 @@ func (d *Daemon) observeAndPublishSecondary(id, dir string) (map[string]web.Tick
 	cfg.TicketsDir = dir
 	next := make(map[string]*ticketState, len(snapshot.tickets))
 	infos := make(map[string]web.TicketInfo, len(snapshot.tickets))
+	revisions := make(map[string]string, len(snapshot.tickets))
 	projections := make(map[string][sha256.Size]byte, len(snapshot.tickets))
 	name := configName
 	votes := make(map[string]int)
@@ -482,7 +484,7 @@ func (d *Daemon) observeAndPublishSecondary(id, dir string) (map[string]web.Tick
 		if err != nil {
 			return nil, err
 		}
-		infos[ticketID], projections[ticketID] = info, projection
+		infos[ticketID], revisions[ticketID], projections[ticketID] = info, info.Revision, projection
 	}
 	if name == "" {
 		name = filepath.Base(dir)
@@ -495,7 +497,7 @@ func (d *Daemon) observeAndPublishSecondary(id, dir string) (map[string]web.Tick
 	}
 	old := catalog.projections
 	sourceChanged := !catalog.source.Available || catalog.source.Name != name
-	catalog.tickets, catalog.projections, catalog.files = next, projections, snapshot.files
+	catalog.tickets, catalog.revisions, catalog.projections, catalog.files = next, revisions, projections, snapshot.files
 	catalog.source.Available, catalog.source.Error, catalog.source.Name = true, "", name
 	d.secondaryMu.Unlock()
 	d.reconcileSecondaryDependencies()
@@ -588,7 +590,30 @@ func (d *Daemon) GetSecondaryTicket(source, id string) (web.TicketInfo, error) {
 	if !ticket.IsSafeID(id) {
 		return web.TicketInfo{}, web.ErrTicketNotFound
 	}
-	return d.secondaryMutationResult(source, id)
+	info, err := d.secondaryMutationResult(source, id)
+	if err != nil || !info.CanClaim || !info.Kontora || info.Kind == string(ticket.KindEpic) {
+		return info, err
+	}
+
+	// The observer may have published another scan since this read completed.
+	// Use its parsed ticket only if it represents the same reviewed revision.
+	d.secondaryMu.Lock()
+	var snapshot *ticket.Ticket
+	if catalog := d.secondary[source]; catalog != nil && catalog.revisions[id] == info.Revision {
+		snapshot = catalog.tickets[id].ticket
+	}
+	d.secondaryMu.Unlock()
+	if snapshot != nil {
+		local := *snapshot
+		// Transfer clears the execution cursor and opens a new local draft.
+		local.Status, local.Stage, local.GraphState = ticket.StatusOpen, "", nil
+		cfg := d.config()
+		info.RunPreview = d.buildRunPreview(cfg, &local, filepath.Join(expandTilde(cfg.TicketsDir), id+".md"))
+		d.mu.Lock()
+		info.Blockers = d.blockersLocked(&local)
+		d.mu.Unlock()
+	}
+	return info, nil
 }
 
 func (d *Daemon) secondaryMutationResult(source, id string) (web.TicketInfo, error) {

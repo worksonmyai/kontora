@@ -8,7 +8,11 @@ const runKinds = {
   end: 'Workflow graph · finish without an agent',
 };
 
-function runReviewKey(ticket) {
+export function runPreviewKind(preview) {
+  return preview && !preview.error ? runKinds[preview.kind] || (preview.stages?.length ? '' : 'Single run, no stages') : '';
+}
+
+export function runReviewKey(ticket) {
   return JSON.stringify([ticket.run_preview, ticket.pipeline || '', ticket.stage || '',
     ticket.path || '', ticket.branch || '', ticket.base_branch || '',
     ticket.agent_override ? ticket.agent : '', [...(ticket.blockers || [])].sort()]);
@@ -113,7 +117,7 @@ export function kontoraRunConfirm() {
         agent: preview?.agent || '',
         branch: preview?.branch || '',
         repo: preview?.repo || '',
-        kind: preview && !error ? runKinds[preview.kind] || (preview.stages?.length ? '' : 'Single run, no stages') : '',
+        kind: error ? '' : runPreviewKind(preview),
         error,
         blocker: blocker ? {
           id: blocker.id,

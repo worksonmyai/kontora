@@ -42,10 +42,19 @@ They cannot run, change status or stage, schedule, initialize, archive, restore,
 delete, or open an agent-backed review through this daemon. Another daemon that
 owns the source as primary can still react to edits.
 
-Open a secondary ticket and select **Move here** to move it and its reaction sidecar
-into this daemon’s tickets folder under the same ID. The browser saves the editor
-first. If saving fails, the move stops and the draft is kept. The move requires the
-revision the browser reviewed and refuses:
+Open a secondary ticket and select **Run here…** to review the move and the local
+run settings. On the desktop board, you can also drag a secondary ticket to a
+different column, either **Open** or **In progress**, to open the confirmation.
+Nothing moves until you confirm.
+
+**Move only** moves the ticket and its reaction sidecar into this daemon’s tickets
+folder under the same ID. **Move & run** also requests a run with the settings you
+reviewed. If the run request fails, the ticket stays in the destination folder.
+For tickets that are not enrolled in Kontora, **Move & set up** opens the setup
+form after the move. For epics, the confirmation offers **Move here** only.
+
+The browser saves the editor first. If saving fails, the move stops and the draft
+is kept. The move requires the revision the browser reviewed and refuses:
 
 - Active execution, including custom running statuses, stale `in_progress`, invocation markers, or pending annotations.
 - Managed tickets or controlled source boards.
@@ -56,8 +65,8 @@ revision the browser reviewed and refuses:
 A stale `claimed_by` alone does not prevent the move. The destination is set to
 `open`, and runtime, scheduling, archive, and current error/log fields are cleared.
 Enrollment, custom fields, relationships, summaries, notes, and history are kept.
-**Move here** never starts an agent. A passive epic resumes normal derived-status
-handling in primary storage.
+A move on its own never starts an agent. A passive epic resumes normal
+derived-status handling in primary storage.
 
 The move does not transfer dependencies, links, parents, or children. Links, parents, and
 children remain folder-local. Primary dependencies can resolve a unique match in a

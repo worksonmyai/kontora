@@ -98,6 +98,7 @@ export function kontoraDetail() {
       this.resetChanges();
       this.detailMenuOpen = false;
       if (this.runConfirmOpen) this.closeRunConfirm(false);
+      if (this.moveRunTicket) this.closeMoveRun(false);
       this.collapsedStages = {};
       this.chain = null;
       this.chainError = null;
@@ -621,6 +622,7 @@ export function kontoraDetail() {
       this.terminalRW = false;
       this.detailMenuOpen = false;
       if (this.runConfirmOpen) this.closeRunConfirm(false);
+      if (this.moveRunTicket) this.closeMoveRun(false);
       this.deleteModal = false;
       this.editing = false;
       this.editingBody = false;

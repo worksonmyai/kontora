@@ -9,6 +9,7 @@ const dialogStates = [
   ['note-delete', 'noteDeleteTarget'],
   ['delete', 'deleteModal'],
   ['init', 'initModal'],
+  ['move-run', 'moveRunModal'],
   ['archive-mobile', 'archiveMobilePicker'],
 ];
 const tabbable = 'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]';
@@ -243,6 +244,7 @@ export function kontoraDialogs() {
               case 'note-delete': this.noteCloseDelete(); break;
               case 'delete': this.closeDeleteModal(); break;
               case 'init': this.closeInitModal(); break;
+              case 'move-run': if (!this.claimSubmitting) this.closeMoveRun(true); break;
               // Sign-in has no cancel action.
             }
           }

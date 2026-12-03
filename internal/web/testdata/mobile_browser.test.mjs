@@ -12163,6 +12163,104 @@ test('review Assistant Tab follows inline Details, Skip, and Approve order', asy
   }, reviewAssistantOptions());
 });
 
+describe('secondary handoff', () => {
+  const id = 'kon-handoff';
+  const claimPath = `/api/sources/${source}/tickets/${id}/claim`;
+  const runPath = `/api/tickets/${id}/run`;
+  const record = (extra = {}) => ticket(id, 'Ticket to hand off', { source, can_claim: true, can_control: false,
+    revision: 'reviewed', status: 'human_review', stage: 'code', branch: 'reviewed-branch', ...extra });
+
+  for (const [mode, width, theme] of [
+    ['run', 1280, 'dark'], ['queue', 1280, 'light'], ['move', 390, 'light'], ['setup', 320, 'dark'],
+    ['changed settings', 1280, 'light'], ['run refused', 1280, 'dark'], ['changed source', 1280, 'dark'],
+  ]) test(`secondary handoff: ${mode}`, async t => {
+    const queues = ['run', 'queue'].includes(mode);
+    const starting = record({ kontora: mode !== 'setup', claim_warnings: ['kon-related is missing in primary.'],
+      blockers: mode === 'queue' ? ['kon-related'] : [] });
+    await withPage(t, width, theme, async (page, fixture) => {
+      await openTicket(page, id, source);
+      const trigger = page.getByRole('button', { name: 'Run here…', exact: true });
+      const dialog = page.getByRole('dialog', { name: `Run ${id} here`, exact: true });
+      const run = dialog.getByRole('button', { name: mode === 'setup' ? 'Move & set up' : 'Move & run', exact: true });
+      await trigger.click();
+      await expect(run).toBeEnabled();
+      await expect(dialog.getByText('studio', { exact: true })).toBeVisible();
+      await expect(dialog.getByText('mbp', { exact: true })).toBeVisible();
+      await expect(dialog.getByText(starting.claim_warnings[0], { exact: true })).toBeVisible();
+      if (mode !== 'setup') {
+        await expect(dialog.getByText('plan', { exact: true })).toBeVisible();
+        await expect(dialog.getByText(starting.branch, { exact: true })).toBeVisible();
+      }
+      await expect(run).toBeFocused();
+      if (captureDirectory) await mobileCapture(page, width, theme, `handoff-${mode.replaceAll(' ', '-')}`);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await expect(trigger).toBeFocused();
+      assert.deepEqual(fixture.mutations, []);
+      await trigger.click();
+      await expect(run).toBeEnabled();
+      if (mode === 'run refused') fixture.behavior.lifecycleRefusals.set(runPath, 'The daemon refused the run.');
+      if (mode === 'changed source') fixture.records.get(`${source}/${id}`).revision = 'changed';
+      await (mode === 'move' ? dialog.getByRole('button', { name: 'Move only' }) : run).click();
+      if (mode === 'changed source') {
+        await expect(dialog.getByRole('alert')).toContainText('The source ticket changed');
+        assert.deepEqual(fixture.mutations, []);
+        return;
+      }
+      await expect.poll(() => new URL(page.url()).hash).toBe(`#/t/${id}`);
+      await expect(dialog).toBeHidden();
+      if (mode === 'setup') await expect(page.getByRole('button', { name: 'Set up and run', exact: true })).toBeVisible();
+      if (queues) await expect(page.getByRole('button', { name: 'Unqueue', exact: true })).toBeVisible();
+      if (mode === 'queue') await expect(page.getByText(`${id}: Moved here. Queued.`, { exact: true })).toBeVisible();
+      if (mode === 'changed settings') await expect(page.getByText('Ticket moved here. Run settings changed.', { exact: false })).toBeVisible();
+      if (mode === 'run refused') await expect(page.getByText('Ticket moved here. The daemon refused the run.', { exact: true })).toBeVisible();
+      assert.deepEqual(fixture.mutations.map(m => m.path), queues ? [claimPath, runPath] : [claimPath]);
+      assert.equal(fixture.records.get(`primary/${id}`).status, queues ? 'todo' : 'open');
+      assert.equal(fixture.requests.filter(r => r === 'POST ' + runPath).length, queues || mode === 'run refused' ? 1 : 0);
+    }, { records: [starting], claimOverrides: mode === 'changed settings' ? { branch: 'different-branch' } : {} });
+  });
+
+  for (const column of ['open', 'in_progress', 'done']) test(`secondary handoff: drop on ${column}`, async t => {
+    await withPage(t, 1920, 'dark', async (page, fixture) => {
+      const card = page.locator(`#col-human_review [data-ticket-id="${source}/${id}"]`);
+      const target = page.locator(`#col-${column}`);
+      const dialog = page.locator('#move-run');
+      const drag = async () => {
+        await expect(card).toBeVisible();
+        const start = await card.boundingBox(), end = await target.boundingBox();
+        assert.ok(start && end);
+        await page.mouse.move(start.x + start.width / 2, start.y + 35);
+        await page.mouse.down();
+        await page.mouse.move(start.x + start.width / 2 + 12, start.y + 20, { steps: 5 });
+        await page.waitForFunction(() => Alpine.$data(document.body)._dragging);
+        const x = end.x + end.width / 2, y = end.y + end.height - 64;
+        await page.mouse.move(x, y, { steps: 30 });
+        await page.mouse.move(x + 1, y);
+        await page.mouse.up();
+        await page.waitForFunction(() => !Alpine.$data(document.body)._dragging);
+        if (column !== 'done') await expect(dialog.getByRole('heading', { name: `${column === 'open' ? 'Move' : 'Run'} ${id} here` })).toBeVisible();
+      };
+      await drag();
+      if (column === 'done') {
+        await expect(dialog).toBeHidden();
+        await expect(card).toBeVisible();
+        assert.deepEqual(fixture.mutations, []);
+        return;
+      }
+      await expect(dialog).toHaveAttribute('aria-modal', 'true');
+      if (captureDirectory) await mobileCapture(page, 1920, 'dark', `handoff-drop-${column}`);
+      assert.deepEqual(fixture.mutations, []);
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toBeHidden();
+      await expect(card).toBeFocused();
+      assert.deepEqual(fixture.mutations, []);
+      await drag();
+      await dialog.getByRole('button', { name: column === 'open' ? 'Move only' : 'Move & run', exact: true }).click();
+      await expect.poll(() => fixture.records.get(`primary/${id}`)?.status).toBe(column === 'open' ? 'open' : 'todo');
+    }, { records: [record()] });
+  });
+});
+
 for (const outcome of ['run', 'queue', 'blocker']) test(`desktop Run confirmation: ${outcome}`, async t => {
   const id = 'kon-draft';
   const blocker = ticket('kon-blocker', 'Open dependency');

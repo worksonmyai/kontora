@@ -12170,6 +12170,35 @@ describe('secondary handoff', () => {
   const record = (extra = {}) => ticket(id, 'Ticket to hand off', { source, can_claim: true, can_control: false,
     revision: 'reviewed', status: 'human_review', stage: 'code', branch: 'reviewed-branch', ...extra });
 
+  for (const [width, localName, wraps] of [
+    [1280, 'build-studio.local', false],
+    [320, `${'workstation'.repeat(5)}.local`, true],
+  ]) test(`secondary handoff: machine names fit at ${width}px`, async t => {
+    const remoteName = 'build-laptop.local';
+    await withPage(t, width, 'dark', async page => {
+      await openTicket(page, id, source);
+      await page.getByRole('button', { name: 'Run here…', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: `Run ${id} here`, exact: true });
+      for (const [name, shouldWrap] of [[remoteName, false], [localName, wraps]]) {
+        const label = dialog.locator('.machine-tag').getByText(name, { exact: true });
+        await expect(label).toBeVisible();
+        const { badge, lines } = await label.evaluate(async el => {
+          await document.fonts.ready;
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return { badge: el.closest('.machine-tag').getBoundingClientRect().toJSON(),
+            lines: Array.from(range.getClientRects(), line => line.toJSON()) };
+        });
+        for (const line of lines) {
+          assert.ok(line.left >= badge.left && line.right <= badge.right && line.top >= badge.top && line.bottom <= badge.bottom,
+            `Text for ${name} overflows its badge`);
+        }
+        assert.equal(lines.length > 1, shouldWrap, `Unexpected wrapping for ${name}`);
+      }
+    }, { records: [record()], config: { instance_name: localName },
+      ticketSources: [{ id: source, path: sourcePath, name: remoteName, available: true }] });
+  });
+
   for (const [mode, width, theme] of [
     ['run', 1280, 'dark'], ['queue', 1280, 'light'], ['move', 390, 'light'], ['setup', 320, 'dark'],
     ['changed settings', 1280, 'light'], ['run refused', 1280, 'dark'], ['changed source', 1280, 'dark'],

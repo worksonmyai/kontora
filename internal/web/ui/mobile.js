@@ -45,7 +45,7 @@ export function kontoraMobile() {
 
     mobileFilterSummary() {
       return [this.mobileFilterLabel(), this.mobileProjectFilter && 'Project: ' + this.mobileProjectFilter,
-        this.mobileAgentFilter && 'Agent: ' + this.mobileAgentFilter, this.needsInputOnly && 'Needs input']
+        this.mobileAgentFilter && 'Agent: ' + this.mobileAgentFilter, this.needsInputOnly && 'Needs input', this.todayOnly && 'Today']
         .filter(Boolean).join(' · ');
     },
 
@@ -78,7 +78,7 @@ export function kontoraMobile() {
 
     mobileWindowKey() {
       return JSON.stringify([this.mobileStatusFilter, this.mobileProjectFilter, this.mobileAgentFilter,
-        this.searchQuery, this.sourceFilter, this.needsInputOnly]);
+        this.searchQuery, this.sourceFilter, this.needsInputOnly, this.todayOnly]);
     },
 
     mobileMatchedRows(text, { column = '', ignoreProject = false } = {}) {
@@ -89,11 +89,13 @@ export function kontoraMobile() {
       facets.agent = exact(this.mobileAgentFilter);
       facets.text = '';
       const statuses = this.columns.find(col => col.key === column)?.statuses;
+      const since = this.todayStart();
       const matched = new Map();
       for (const ticket of this.allBoardTickets()) {
         if (statuses && !statuses.includes(ticket.status)) continue;
         if (this.sourceFilter && (ticket.source || 'primary') !== this.sourceFilter) continue;
         if (this.needsInputOnly && !this.needsLiveInput(ticket)) continue;
+        if (this.todayOnly && !this.ticketTouchedToday(ticket, since)) continue;
         if (project && this.ticketProjectName(ticket) !== project) continue;
         if (!this.ticketMatchesQuery(ticket, query) || !this.ticketMatchesQuery(ticket, facets)) continue;
         matched.set(this.ticketKey(ticket), ticket);
@@ -116,7 +118,7 @@ export function kontoraMobile() {
     },
 
     mobileHomeFiltered() {
-      return !!this.searchQuery.trim() || this.mobileStatusFilter !== ':attention' || this.needsInputOnly || !!this.mobileProjectFilter;
+      return !!this.searchQuery.trim() || this.mobileStatusFilter !== ':attention' || this.needsInputOnly || this.todayOnly || !!this.mobileProjectFilter;
     },
 
     mobileClearFilters() {
@@ -125,7 +127,13 @@ export function kontoraMobile() {
       this.mobileProjectFilter = '';
       this.mobileAgentFilter = '';
       this.sourceFilter = '';
-      if (this.needsInputOnly) this.toggleNeedsInput();
+      this.mobileResetToggles();
+    },
+
+    // Clear Needs input and Today together, then recompute once.
+    mobileResetToggles() {
+      this.needsInputOnly = false;
+      if (this.todayOnly) this.setTodayOnly(false);
       else this.recomputeBoard();
     },
 
@@ -208,8 +216,7 @@ export function kontoraMobile() {
       this.mobileProjectFilter = '';
       this.mobileAgentFilter = '';
       this.sourceFilter = '';
-      if (this.needsInputOnly) this.toggleNeedsInput();
-      else this.recomputeBoard();
+      this.mobileResetToggles();
     },
 
     mobileColumnRows() {
@@ -404,7 +411,7 @@ export function kontoraMobile() {
 
     mobileListSignature() {
       return this.mobileColumnKey ? JSON.stringify([this.mobileColumnKey, this.mobileColumnPreference()?.query || '',
-        this.mobileColumnMode(), this.mobileProjectFilter, this.mobileAgentFilter, this.sourceFilter, this.needsInputOnly]) : this.mobileWindowKey();
+        this.mobileColumnMode(), this.mobileProjectFilter, this.mobileAgentFilter, this.sourceFilter, this.needsInputOnly, this.todayOnly]) : this.mobileWindowKey();
     },
 
     mobileAcceptDetail(ticket, kind = 'ticket') {
@@ -873,7 +880,7 @@ export function kontoraMobile() {
           }
         });
         if (typeof unwatch === 'function') owner.watches.push(unwatch);
-        for (const key of ['searchQuery', 'mobileStatusFilter', 'mobileProjectFilter', 'mobileAgentFilter', 'needsInputOnly', 'sourceFilter']) {
+        for (const key of ['searchQuery', 'mobileStatusFilter', 'mobileProjectFilter', 'mobileAgentFilter', 'needsInputOnly', 'todayOnly', 'sourceFilter']) {
           const stop = this.$watch(key, () => this.mobileListFilterChanged());
           if (typeof stop === 'function') owner.watches.push(stop);
         }

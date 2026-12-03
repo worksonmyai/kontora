@@ -3953,15 +3953,13 @@ function methodBody(source, name) {
   return source.slice(start, end);
 }
 
-// Everything _cardHTML reads, following the helpers that take the whole ticket.
-// Returns ticket fields and plain state reads (this.foo, not this.foo(...) —
-// those are followed instead).
-function cardRenderReads() {
+// Follow helpers that take the whole ticket, collecting ticket fields and plain state reads.
+function cardRenderReads(root = "_cardHTML") {
   const source = uiSource;
   const fields = new Set();
   const stateReads = new Set();
   const seen = new Set();
-  const queue = ["_cardHTML"];
+  const queue = [root];
   while (queue.length) {
     const name = queue.shift();
     if (seen.has(name)) continue;
@@ -4007,13 +4005,13 @@ test("boardEntry drops no field the cards render", () => {
 });
 
 test("_cardHTML board state is tracked by the signature or patched in place", () => {
-  const { stateReads, source } = cardRenderReads();
-  const sig = methodBody(source, "_cardSig");
+  const { stateReads } = cardRenderReads();
+  const { stateReads: signatureReads } = cardRenderReads("_cardSig");
 
   // now: the 30s clock, patched in place by _updateCardTimers.
   // selectedTicket: a class toggle applied by _markSelectedCard.
   const patchedInPlace = new Set(["now", "selectedTicket"]);
-  const untracked = [...stateReads].filter((s) => !patchedInPlace.has(s) && !sig.includes(`this.${s}`));
+  const untracked = [...stateReads].filter((s) => !patchedInPlace.has(s) && !signatureReads.has(s));
   assert.deepEqual(untracked, [], `_cardSig must track, or _updateCardTimers must patch: ${untracked.join(", ")}`);
 
   // Sanity: the scan sees the display toggles, so an empty result means covered.

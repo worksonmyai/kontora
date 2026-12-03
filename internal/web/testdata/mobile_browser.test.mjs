@@ -12249,7 +12249,7 @@ describe('secondary handoff', () => {
     }, { records: [starting], claimOverrides: mode === 'changed settings' ? { branch: 'different-branch' } : {} });
   });
 
-  for (const column of ['open', 'in_progress', 'done']) test(`secondary handoff: drop on ${column}`, async t => {
+  for (const column of ['open', 'in_progress', 'done', 'cancelled']) test(`secondary handoff: drop on ${column}`, async t => {
     await withPage(t, 1920, 'dark', async (page, fixture) => {
       const card = page.locator(`#col-human_review [data-ticket-id="${source}/${id}"]`);
       const target = page.locator(`#col-${column}`);
@@ -12267,13 +12267,17 @@ describe('secondary handoff', () => {
         await page.mouse.move(x + 1, y);
         await page.mouse.up();
         await page.waitForFunction(() => !Alpine.$data(document.body)._dragging);
-        if (column !== 'done') await expect(dialog.getByRole('heading', { name: `${column === 'open' ? 'Move' : 'Run'} ${id} here` })).toBeVisible();
+        if (column === 'in_progress') await expect(dialog.getByRole('heading', { name: `Run ${id} here` })).toBeVisible();
       };
       await drag();
-      if (column === 'done') {
+      if (column !== 'in_progress') {
         await expect(dialog).toBeHidden();
-        await expect(card).toBeVisible();
-        assert.deepEqual(fixture.mutations, []);
+        if (column === 'cancelled') await page.getByRole('button', { name: 'Expand Cancelled column' }).click();
+        await expect(target.locator(`[data-ticket-id="${source}/${id}"]`)).toBeVisible();
+        assert.deepEqual(fixture.mutations.map(({ path, body }) => [path, body]), [
+          [`/api/sources/${source}/tickets/${id}/move`, { status: column }],
+        ]);
+        assert.ok(!fixture.records.has(`primary/${id}`));
         return;
       }
       await expect(dialog).toHaveAttribute('aria-modal', 'true');
@@ -12284,9 +12288,30 @@ describe('secondary handoff', () => {
       await expect(card).toBeFocused();
       assert.deepEqual(fixture.mutations, []);
       await drag();
-      await dialog.getByRole('button', { name: column === 'open' ? 'Move only' : 'Move & run', exact: true }).click();
-      await expect.poll(() => fixture.records.get(`primary/${id}`)?.status).toBe(column === 'open' ? 'open' : 'todo');
-    }, { records: [record()] });
+      await dialog.getByRole('button', { name: 'Move & run', exact: true }).click();
+      await expect.poll(() => fixture.records.get(`primary/${id}`)?.status).toBe('todo');
+    }, { records: [record({ move_statuses: ['open', 'done', 'cancelled'] })] });
+  });
+
+  for (const width of [390, 1280]) test(`secondary status picker at ${width}px`, async t => {
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      await openTicket(page, id, source);
+      if (width < 700) {
+        await page.locator('.mobile-ticket-status-line').getByRole('button', { name: /Set status$/ }).click();
+        const picker = page.getByRole('dialog', { name: 'Set status', exact: true });
+        await expect(picker.getByRole('button', { name: 'Queued', exact: true })).toHaveCount(0);
+        await picker.getByRole('button', { name: 'Done', exact: true }).click();
+      } else {
+        const picker = page.getByRole('combobox', { name: 'Set status', exact: true });
+        await expect(picker.getByRole('option', { name: 'Queued', exact: true })).toHaveCount(0);
+        await picker.selectOption('done');
+      }
+      await expect.poll(() => fixture.records.get(`${source}/${id}`).status).toBe('done');
+      await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).selectedTicket?.status)).toBe('done');
+      assert.equal(new URL(page.url()).hash, `#/s/${source}/t/${id}`);
+      assert.equal(fixture.records.get(`primary/${id}`).status, 'open');
+      assert.deepEqual(fixture.mutations.map(m => m.path), [`/api/sources/${source}/tickets/${id}/move`]);
+    }, { records: [ticket(id, 'Local namesake'), record({ can_claim: false, move_statuses: ['open', 'done'] })] });
   });
 });
 

@@ -629,25 +629,30 @@ func (d *Daemon) secondaryMutationResult(source, id string) (web.TicketInfo, err
 }
 
 func secondaryStored(dir, id string) (*app.StoredTicket, error) {
+	st, _, err := secondaryStoredFile(dir, id)
+	return st, err
+}
+
+func secondaryStoredFile(dir, id string) (*app.StoredTicket, os.FileInfo, error) {
 	if !ticket.IsSafeID(id) {
-		return nil, web.ErrTicketNotFound
+		return nil, nil, web.ErrTicketNotFound
 	}
 	path := filepath.Join(dir, id+".md")
-	data, _, err := readSecondaryFile(path)
+	data, stat, err := readSecondaryFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, web.ErrTicketNotFound
+		return nil, nil, web.ErrTicketNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	t, err := ticket.ParseBytes(data)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !ticket.IsCanonicalPath(path, t.ID) {
-		return nil, web.ErrTicketNotFound
+		return nil, nil, web.ErrTicketNotFound
 	}
-	return &app.StoredTicket{Ticket: t, FilePath: path}, nil
+	return &app.StoredTicket{Ticket: t, FilePath: path}, stat, nil
 }
 
 func (d *Daemon) secondaryTicketInfo(cfg *config.Config, source string, observed *secondaryObservation, snapshot *secondarySnapshot) web.TicketInfo {
@@ -670,6 +675,7 @@ func (d *Daemon) secondaryTicketInfo(cfg *config.Config, source string, observed
 		}
 	}
 	if info.RefusalReason == "" {
+		info.MoveStatuses = secondaryMoveStatuses(cfg, t)
 		if err := d.claimDestinationAllowed(t.ID); err != nil {
 			info.RefusalReason = err.Error()
 		}
@@ -726,6 +732,53 @@ func secondaryClaimRefusal(t *ticket.Ticket) error {
 	default:
 		return nil
 	}
+}
+
+func secondaryMoveStatuses(cfg *config.Config, t *ticket.Ticket) []string {
+	if t.IsPassiveEpic() || t.Status == ticket.StatusArchived || secondaryClaimRefusal(t) != nil {
+		return nil
+	}
+	statuses := []string{"open", "human_review", "done", "cancelled"}
+	return slices.DeleteFunc(slices.Concat(statuses, cfg.Statuses), func(status string) bool { return status == string(t.Status) })
+}
+
+func moveSecondaryStatus(cfg *config.Config, id, status string) error {
+	return ticket.WithBoardMutation(cfg.TicketsDir, func() error {
+		// Use exclusive routing admission so the source daemon cannot claim the ticket during the move.
+		release, err := ticket.LockTransferSource(cfg.TicketsDir)
+		if err != nil {
+			return err
+		}
+		defer release()
+		st, before, err := secondaryStoredFile(cfg.TicketsDir, id)
+		if err != nil {
+			return err
+		}
+		if reason := secondaryClaimRefusal(st.Ticket); reason != nil {
+			return fmt.Errorf("%w: %w", web.ErrInvalidState, reason)
+		}
+		if !slices.Contains(secondaryMoveStatuses(cfg, st.Ticket), status) {
+			return fmt.Errorf("%w: cannot move a secondary ticket from %s to %q", web.ErrInvalidState, st.Ticket.Status, status)
+		}
+		data, err := store.MarshalSecondaryStatusMove(st.Ticket, ticket.Status(status))
+		if err != nil {
+			return fmt.Errorf("%w: %w", web.ErrInvalidState, err)
+		}
+		// A rename alone would replace a read-only ticket in a writable folder.
+		f, err := os.OpenFile(st.FilePath, os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return err
+		}
+		current, statErr := f.Stat()
+		closeErr := f.Close()
+		if err := errors.Join(statErr, closeErr); err != nil {
+			return err
+		}
+		if !os.SameFile(before, current) || before.ModTime() != current.ModTime() || before.Size() != current.Size() {
+			return fmt.Errorf("%w: source ticket changed during the move", web.ErrInvalidState)
+		}
+		return atomicWriteFile(st.FilePath, data, before.Mode().Perm())
+	})
 }
 
 func (d *Daemon) claimDestinationAllowed(id string) error {
@@ -820,6 +873,12 @@ func (d *Daemon) MutateSecondaryTicket(source, id string, op web.SecondaryMutati
 	cfg, err := d.secondaryConfig(source)
 	if err != nil {
 		return web.TicketInfo{}, err
+	}
+	if op.Action == web.SecondaryMove {
+		if err := moveSecondaryStatus(cfg, id, op.Status); err != nil {
+			return web.TicketInfo{}, err
+		}
+		return d.secondaryMutationResult(source, id)
 	}
 	if _, err := secondaryStored(cfg.TicketsDir, id); err != nil {
 		return web.TicketInfo{}, err

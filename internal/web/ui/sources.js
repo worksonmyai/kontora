@@ -32,7 +32,6 @@ export function kontoraSources() {
     moveRunLoading: false,
     moveRunError: '',
     moveRunReviewed: null,
-    moveRunDrop: '',
     _sourceRelationDrafts: {},
     sourceRelationSubmitting: false,
     sourceRelationOptions: [
@@ -133,8 +132,13 @@ export function kontoraSources() {
       return !!ticket && !this.isSecondary(ticket) && ticket.can_control !== false;
     },
 
+    secondaryMoveStatuses(ticket) {
+      return this.sourceAvailable(ticket) ? (ticket.move_statuses || []) : [];
+    },
+
     ticketCanClaim(ticket) {
-      return this.isSecondary(ticket) && this.sourceAvailable(ticket) && !this.sourceRelationSubmitting && ticket.can_claim === true;
+      return this.isSecondary(ticket) && this.sourceAvailable(ticket) && !this.sourceRelationSubmitting &&
+        !this.lifecycleBusy(ticket) && !this.lifecycleNeedsReconciliation(ticket) && ticket.can_claim === true;
     },
 
     editorClaimLocked(ticket = this.selectedTicket) {
@@ -334,7 +338,7 @@ export function kontoraSources() {
       finally { this.sourceRelationSubmitting = false; }
     },
 
-    async openMoveRun(ticket, { origin = globalThis.document?.activeElement, drop = '' } = {}) {
+    async openMoveRun(ticket, { origin = globalThis.document?.activeElement, fromBoard = false } = {}) {
       if (!this.ticketCanClaim(ticket) || this.claimSubmitting || this.detailLoading || this.interactionOwner()) return;
       const seq = ++moveRunSequence;
       const navigation = this._navigationSeq;
@@ -344,12 +348,11 @@ export function kontoraSources() {
       this.closeRunConfirm(false);
       this.closeAgentPicker(false);
       moveRunOrigin = origin;
-      this.moveRunDrop = drop;
       this.moveRunLoading = true;
       this.moveRunError = '';
       this.moveRunReviewed = null;
       this.moveRunTicket = ticket;
-      if (this.isMobile || drop) {
+      if (this.isMobile || fromBoard) {
         this.rememberDialogTrigger('move-run', origin);
         this.moveRunModal = true;
       }
@@ -375,7 +378,7 @@ export function kontoraSources() {
           if (current() && (active === focusBefore || active === this.$refs.moveRunCancel)) {
             const view = this.moveRunView();
             const target = this.moveRunError || view.error ? this.$refs.moveRunCancel
-              : view.canRun && drop !== 'open' ? this.$refs.moveRunPrimary : this.$refs.moveRunOnly;
+              : view.canRun ? this.$refs.moveRunPrimary : this.$refs.moveRunOnly;
             target?.focus({ preventScroll: true });
           }
         }

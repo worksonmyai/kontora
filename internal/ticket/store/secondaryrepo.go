@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/worksonmyai/kontora/internal/frontmatter"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -65,21 +66,55 @@ func (r secondaryMutationRepository) Save(st *app.StoredTicket) error {
 	if err := ticket.RejectImportedOwnership(current.Ticket); err != nil {
 		return err
 	}
-	before, err := secondaryProtectedFields(current.Ticket)
+	if err := validateSecondaryChanges(current.Ticket, st.Ticket,
+		"summary", "final_summary", "pipeline", "path", "agent", "branch", "base_branch",
+		"notify", "notify_channels", "deps", "links", "parent", "children"); err != nil {
+		return err
+	}
+	return r.MutationRepository.Save(st)
+}
+
+func MarshalSecondaryStatusMove(t *ticket.Ticket, status ticket.Status) ([]byte, error) {
+	moved := t.Clone()
+	if err := moved.SetField("status", string(status)); err != nil {
+		return nil, err
+	}
+	if err := moved.ClearSchedule(); err != nil {
+		return nil, err
+	}
+	if moved.ScheduledAt != "" {
+		// Removing a direct key can expose a schedule inherited through a YAML merge.
+		if err := moved.SetField(ticket.FieldScheduledAt, ""); err != nil {
+			return nil, err
+		}
+	}
+	if status == ticket.StatusDone {
+		if err := moved.SetField("completed_at", time.Now().UTC()); err != nil {
+			return nil, err
+		}
+	}
+	if err := validateSecondaryChanges(t, moved, "status", "running_status", ticket.FieldScheduledAt, "completed_at"); err != nil {
+		return nil, err
+	}
+	return moved.Marshal()
+}
+
+func validateSecondaryChanges(current, updated *ticket.Ticket, editable ...string) error {
+	before, err := secondaryProtectedFields(current, editable)
 	if err != nil {
 		return err
 	}
-	after, err := secondaryProtectedFields(st.Ticket)
+	after, err := secondaryProtectedFields(updated, editable)
 	if err != nil {
 		return err
 	}
 	if !bytes.Equal(before, after) {
 		return ErrSecondaryLifecycle
 	}
-	return r.MutationRepository.Save(st)
+	return nil
 }
 
-func secondaryProtectedFields(t *ticket.Ticket) ([]byte, error) {
+func secondaryProtectedFields(t *ticket.Ticket, editable []string) ([]byte, error) {
 	out, err := t.Marshal()
 	if err != nil {
 		return nil, err
@@ -98,10 +133,7 @@ func secondaryProtectedFields(t *ticket.Ticket) ([]byte, error) {
 	if err := yaml.Unmarshal([]byte(fm), &rawFields); err != nil {
 		return nil, err
 	}
-	for _, key := range []string{
-		"summary", "final_summary", "pipeline", "path", "agent", "branch", "base_branch",
-		"notify", "notify_channels", "deps", "links", "parent", "children",
-	} {
+	for _, key := range editable {
 		delete(fields, key)
 		delete(rawFields, key)
 	}

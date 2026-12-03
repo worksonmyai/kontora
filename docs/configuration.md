@@ -372,7 +372,7 @@ pipelines:
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
 | `tickets_dir` | no | `~/.kontora/tickets` | Directory containing ticket markdown files. Overridden by `$TICKETS_DIR`, then `$KONTORA_TICKETS_DIR`, then `--tickets-dir`: for this one field the environment beats the file (see [environment variables](cli.md#environment-variables)). |
-| `secondary_tickets_dirs` | no | `[]` | Additional folders for browsing and non-lifecycle editing. Each entry is a path string or a mapping with required string `path` and optional string `name`. No other keys are accepted. Entries matching the selected primary folder are ignored. Requires restart. See [secondary folders](#secondary-ticket-folders). |
+| `secondary_tickets_dirs` | no | `[]` | Additional folders for browsing, editing, and changing idle tickets to non-running statuses. Each entry is a path string or a mapping with required string `path` and optional string `name`. No other keys are accepted. Entries matching the selected primary folder are ignored. Requires restart. See [secondary folders](#secondary-ticket-folders). |
 | `branch_prefix` | no | `kontora` | Git branch prefix. A project can override it (see [projects](#projects)). |
 | `branch_naming` | no | `mode: slug` | How the daemon names a ticket with an empty `branch` field (see [branch naming](#branch-naming)). |
 | `worktrees_dir` | no | `~/.kontora/worktrees` | Where git worktrees are created. |

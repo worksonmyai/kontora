@@ -1411,7 +1411,7 @@ export function kontoraMobile() {
     },
 
     openMoveSheet(t) {
-      if (!this.lifecycleDestinations(t).length || this.lifecycleBusy(t)) return;
+      if (!this.lifecycleDestinations(t).length || this.lifecycleBusy(t) || this.editorClaimLocked(t) || this.lifecycleNeedsReconciliation(t)) return;
       this.closeAgentPicker(false);
       this.sheet = { type: 'move', ticket: t, destinations: this.lifecycleDestinations(t) };
       this._syncMobileSheet();
@@ -1770,6 +1770,9 @@ export function kontoraMobile() {
       if (!this.sheet?.ticketMenu && this.sameTicket(t, this.selectedTicket || this.selectedEpic)) add('Assistant', 'default', () => this.mobileOpenAssistant(t));
       if (t.kind === 'epic' && !this.sameTicket(t, this.selectedEpic) && !this.isSecondary(t)) add('Epic overview', 'default', () => this.openEpic(t.id));
       const current = this.lifecycleResolve(key) || t;
+      if (this.isSecondary(current) && !refreshRequired && this.lifecycleDestinations(key).length) {
+        add('Set status', 'default', () => this.openMoveSheet(t));
+      }
       if (this.ticketCanControl(current) && !refreshRequired) {
         this.lifecycleActions(key).forEach(command => {
           if (command.id === 'start' && this.sheet?.ticketMenu && this.lifecycleCanQueueSaved(key)) {

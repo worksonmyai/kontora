@@ -891,6 +891,16 @@ export function fixtures({ base, assets, engine }, options = {}) {
         mutations.push({ method, path, body, ticket: structuredClone(moved) });
         return json(route, moved);
       }
+      if (method === 'POST' && action === 'move' && folder !== 'primary') {
+        const body = request.postDataJSON();
+        assert.deepEqual(Object.keys(body), ['status']);
+        assert.ok(record.move_statuses?.includes(body.status), 'Status must be allowed for this secondary ticket');
+        record.move_statuses = record.move_statuses.filter(status => status !== body.status).concat(record.status);
+        record.status = body.status;
+        delete record.scheduled_at;
+        mutations.push({ method, path, body, ticket: structuredClone(record) });
+        return json(route, record);
+      }
       assert.equal(folder, 'primary', 'Secondary tickets cannot use control/output endpoints');
       if (method === 'GET') {
         switch (action) {

@@ -37,6 +37,7 @@ type SecondaryMutation struct {
 	Action     string
 	NoteID     string
 	Text       string
+	Status     string
 	Author     string
 	Parent     string
 	Emoji      string
@@ -52,6 +53,7 @@ const (
 	SecondaryDeleteNote       = "delete_note"
 	SecondarySetReaction      = "set_reaction"
 	SecondarySetSummary       = "set_summary"
+	SecondaryMove             = "move"
 	SecondaryAddDependency    = "add_dependency"
 	SecondaryRemoveDependency = "remove_dependency"
 	SecondaryLink             = "link"
@@ -80,6 +82,7 @@ func (s *Server) registerSecondaryRoutes(mux *http.ServeMux) {
 		"POST /api/sources/{source}/tickets/{id}/notes/{noteID}/reactions":           SecondarySetReaction,
 		"DELETE /api/sources/{source}/tickets/{id}/notes/{noteID}/reactions/{emoji}": SecondarySetReaction,
 		"POST /api/sources/{source}/tickets/{id}/summary":                            SecondarySetSummary,
+		"POST /api/sources/{source}/tickets/{id}/move":                               SecondaryMove,
 		"POST /api/sources/{source}/tickets/{id}/dep":                                SecondaryAddDependency,
 		"POST /api/sources/{source}/tickets/{id}/undep":                              SecondaryRemoveDependency,
 		"POST /api/sources/{source}/tickets/{id}/link":                               SecondaryLink,
@@ -286,6 +289,8 @@ func decodeSecondaryMutation(r *http.Request, action string) (SecondaryMutation,
 			return op, err
 		}
 		op.Text = req.Text
+	case SecondaryMove:
+		return decodeSecondaryMove(r, op)
 	case SecondarySetReaction:
 		if r.Method == http.MethodDelete {
 			if err := decodeSecondaryJSON(r, &struct{}{}, true); err != nil {
@@ -345,6 +350,20 @@ func decodeSecondaryMutation(r *http.Request, action string) (SecondaryMutation,
 	if (action == SecondaryAddNote || action == SecondaryEditNote || action == SecondarySetSummary) && op.Text == "" {
 		return op, errors.New("text is required")
 	}
+	return op, nil
+}
+
+func decodeSecondaryMove(r *http.Request, op SecondaryMutation) (SecondaryMutation, error) {
+	var req struct {
+		Status string `json:"status"`
+	}
+	if err := decodeSecondaryJSON(r, &req, false); err != nil {
+		return op, err
+	}
+	if req.Status == "" {
+		return op, errors.New("status is required")
+	}
+	op.Status = req.Status
 	return op, nil
 }
 

@@ -277,6 +277,10 @@ export function kontoraBoard() {
       var canControl = this.ticketCanControl(ticket);
       var running = this.executionActive(ticket);
       var secondary = this.isSecondary(ticket);
+      var moveStatuses = secondary ? this.secondaryMoveStatuses(ticket) : [];
+      var hasMenu = canControl || moveStatuses.length > 0;
+      var canHandoff = secondary && this.sourceAvailable(ticket) && ticket.can_claim;
+      var sourceDrops = canHandoff ? moveStatuses.concat('todo') : moveStatuses;
 
       // shrink-0: the column list is a flex column, and overflow-hidden (which
       // clips the epic spine to the rounded corners) drops the card's automatic
@@ -298,7 +302,7 @@ export function kontoraBoard() {
       else if (col.key === 'open' && ticket.scheduled_at) cls.push('kt-card-scheduled');
       if (running) cls.push('card-state-running');
       if (ticket.status === 'paused') cls.push('card-state-paused');
-      if (canControl) cls.push('has-menu');
+      if (hasMenu) cls.push('has-menu');
 
       var pt = this.parseTitleTag(ticket);
       var project = pt.tag
@@ -312,9 +316,10 @@ export function kontoraBoard() {
       var left = project || '<span></span>';
       if (secondary) {
         var machine = esc(this.sourceName(ticket));
-        sourceRestriction = esc('From ' + this.sourceLabel(ticket) + (ticket.can_claim
-          ? '. Open the ticket or drag it to Open or In progress to review a move here.'
-          : '. This daemon can’t run it or change its status.'));
+        sourceRestriction = esc('From ' + this.sourceLabel(ticket)
+          + (moveStatuses.length ? '. Set status to keep the ticket in this folder.' : '')
+          + (canHandoff ? '. Drag to In progress to review running it here.' : '')
+          + (!moveStatuses.length && !canHandoff ? '. This daemon can’t run it or change its status.' : ''));
         left = '<span class="flex items-center gap-2 min-w-0">'
           + '<button type="button" class="machine-tag" data-pipe-color="' + esc(this.machineHue(ticket)) + '"'
           + ' data-machine="' + machine + '" title="' + sourceRestriction + '" aria-label="Filter by machine ' + machine + '">'
@@ -394,7 +399,7 @@ export function kontoraBoard() {
       // Only the kebab button ships with the card. The menu itself is built on
       // demand by _toggleCardMenu, which keeps ~9 nodes per card out of a board
       // that only ever shows one open menu.
-      var menu = canControl ? '<div class="absolute top-1.5 right-1.5 z-[2] flex items-center">'
+      var menu = hasMenu ? '<div class="absolute top-1.5 right-1.5 z-[2] flex items-center">'
         + '<button type="button" class="card-menu-btn w-6 h-6 rounded-md border border-surface-700/40 bg-surface-900/70 text-tx-4 hover:bg-surface-850 hover:text-tx-2 hover:border-edge-hover transition-colors flex items-center justify-center text-[13px] leading-none opacity-0" aria-haspopup="menu" aria-expanded="false" aria-label="More actions">⋯</button>'
         + '</div>' : '';
       var titleCls = 'card-title text-[13.5px] text-tx-hi leading-[1.42]' + (ticket.status === 'cancelled' ? ' line-through decoration-surface-600/60' : '');
@@ -420,7 +425,8 @@ export function kontoraBoard() {
 
       return '<div class="' + cls.join(' ') + '"'
         + ' data-ticket-id="' + esc(this.ticketKey(ticket)) + '"'
-        + (secondary && ticket.can_claim ? ' data-handoff-drag="true"' : canControl ? '' : ' data-no-drag="true"')
+        + (secondary ? ' data-source-drops="' + esc(sourceDrops.join(' ')) + '"' : '')
+        + (canControl || sourceDrops.length ? '' : ' data-no-drag="true"')
         + ' data-pipe-color="' + esc(this.ticketPipeColor(ticket)) + '"'
         + ' role="listitem" tabindex="0"'
         + ' aria-label="' + esc((supervisor ? 'Supervisor ' : 'Ticket ') + ticket.id + ': ' + (ticket.title || '')) + '"'
@@ -463,7 +469,8 @@ export function kontoraBoard() {
       var sourcePath = secondary ? this.sourceLabel(ticket, source) : '';
       var machine = secondary ? this.sourceName(ticket, source) : '';
       var reviewAt = this.reviewFinishedAt(ticket);
-      return [col.key, ticket.id, ticket.source, sourcePath, machine, ticket.can_control, ticket.can_claim, ticket.title, ticket.status, ticket.execution_active, ticket.stage,
+      return [col.key, ticket.id, ticket.source, sourcePath, machine, ticket.can_control, ticket.can_claim,
+              secondary && this.sourceAvailable(ticket), ticket.move_statuses?.join(','), ticket.title, ticket.status, ticket.execution_active, ticket.stage,
               ticket.pipeline, ticket.path, ticket.agent, ticket.attempt,
               ticket.kontora ? 1 : 0, ticket.started_at, ticket.created_at,
               ticket.waiting_for_input ? 1 : 0, ticket.waiting_since,
@@ -494,7 +501,7 @@ export function kontoraBoard() {
     // status for move actions. The delegated handler matches .card-menu-item at
     // click time, so it needs no rebinding.
     _cardMenuHTML(ticket) {
-      if (!this.ticketCanControl(ticket)) return '<div class="card-menu px-3 py-2 text-sm text-tx-3">Move this ticket here to control it.</div>';
+      var canControl = this.ticketCanControl(ticket);
       var esc = (s) => this._escapeHtml(s);
       var item = (endpoint, label, status, warn = false) =>
         '<button type="button" class="card-menu-item w-full px-3 py-2 text-left text-[13px] font-sans hover:bg-surface-850 transition-colors '
@@ -502,8 +509,8 @@ export function kontoraBoard() {
         + esc(endpoint) + '"' + (status ? ' data-status="' + esc(status) + '"' : '') + '>' + esc(label) + '</button>';
       var items = '';
       var supervisor = this.epicIsAgent(ticket);
-      if (supervisor) items += item('epic-overview', 'Epic overview');
-      if (!ticket.kontora) items += item('init', 'Set up and run…', '', true);
+      if (canControl && supervisor) items += item('epic-overview', 'Epic overview');
+      if (canControl && !ticket.kontora) items += item('init', 'Set up and run…', '', true);
       var moves = this.ticketMoves(ticket);
       moves.filter(mv => mv.kind !== 'move').forEach((mv) => {
         var label = mv.label;
@@ -515,7 +522,7 @@ export function kontoraBoard() {
         items += item(mv.endpoint, label, mv.status);
       });
       // Archive uses its own endpoint and isn't a status override.
-      if (ticket.status === 'done' || ticket.status === 'cancelled') items += item('archive', 'Archive…');
+      if (canControl && ['done', 'cancelled'].includes(ticket.status)) items += item('archive', 'Archive…');
       var dests = moves.filter(mv => mv.kind === 'move');
       if (dests.length) {
         items += '<div role="presentation" class="px-3 pt-2 pb-1 font-mono text-[10px] font-semibold uppercase tracking-[.1em] text-tx-log">Set status</div>';
@@ -1065,7 +1072,8 @@ export function kontoraBoard() {
       return mountSortableResource(el, {
         group: { name: 'kanban', put: (to, _from, card) => {
           const status = to.el.dataset.dropStatus;
-          return card?.dataset.handoffDrag ? status === 'open' || status === 'todo' : !!status;
+          const allowed = card?.dataset.sourceDrops;
+          return !!status && (allowed === undefined || allowed.split(' ').includes(status));
         } },
         animation: 150,
         ghostClass: 'sortable-ghost',
@@ -1092,23 +1100,24 @@ export function kontoraBoard() {
           var ticketId = evt.item.dataset.ticketId;
           var fromDrop = evt.from.dataset.dropStatus;
           var toDrop = evt.to.dataset.dropStatus;
-          if (evt.item.dataset.handoffDrag) {
+          if (evt.item.dataset.sourceDrops !== undefined) {
             // Native drop can arrive before Sortable moves the ghost to the last column.
             const event = evt.originalEvent;
             const point = event?.changedTouches?.[0] || event;
             const target = event?.type === 'drop' ? event.target : event?.type?.endsWith('up') || event?.type === 'touchend'
               ? document.elementFromPoint(point.clientX, point.clientY) : null;
-            const drop = target?.closest('.kanban-col')?.querySelector('[data-drop-status]')?.dataset.dropStatus;
+            const drop = target?.closest('.kanban-col')?.querySelector('[data-drop-status]')?.dataset.dropStatus ?? toDrop;
             const sourceCol = self.columns.find(c => 'col-' + c.key === evt.from.id);
             self.invalidateColumnFor(sourceCol?.statuses[0] || fromDrop);
             self.invalidateColumnFor(toDrop);
             self.renderBoard();
-            if (fromDrop !== drop && (drop === 'open' || drop === 'todo')) {
+            if (!drop || fromDrop === drop) return;
+            if (drop === 'todo') {
               const ticket = self.lifecycleResolve(ticketId);
               const origin = [...evt.from.children].find(card => card.dataset.ticketId === ticketId);
-              return self.openMoveRun(ticket, { origin, drop });
+              return self.openMoveRun(ticket, { origin, fromBoard: true });
             }
-            return;
+            return self.moveTask(ticketId, drop, evt.item._lifecycleDragState);
           }
           if (!toDrop || fromDrop === toDrop || !ticketId) {
             // No move to make, but a held render still has to land, and the

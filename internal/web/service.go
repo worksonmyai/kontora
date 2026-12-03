@@ -615,6 +615,7 @@ type TicketInfo struct {
 	CanEdit       bool     `json:"can_edit"`
 	CanControl    bool     `json:"can_control"`
 	CanClaim      bool     `json:"can_claim"`
+	MoveStatuses  []string `json:"move_statuses,omitempty"`
 	RefusalReason string   `json:"refusal_reason,omitempty"`
 	ClaimWarnings []string `json:"claim_warnings,omitempty"`
 	ID            string   `json:"id"`

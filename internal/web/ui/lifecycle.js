@@ -267,7 +267,7 @@ export function kontoraLifecycle() {
         !!ticket.kontora, ticket.kind || '', ticket.stage || '', ticket.attempt || 0, ticket.pipeline || '',
         ticket.can_control !== false, ticket.can_annotate === true,
         ticket.epic_execution || '', ticket.scheduled_at || '', ticket.invocation_id || '',
-        ticket.claimed_by || '', ticket.running_status || '', ticket.graph_execution || null]);
+        ticket.claimed_by || '', ticket.running_status || '', ticket.graph_execution || null, ticket.move_statuses || null]);
     },
 
     lifecycleCommand(subject, command) {
@@ -301,6 +301,7 @@ export function kontoraLifecycle() {
     },
 
     _lifecycleMoveStatuses(ticket) {
+      if (this.isSecondary(ticket)) return this.secondaryMoveStatuses(ticket);
       if (!this.ticketCanControl(ticket) || ticket.status === 'archived') return [];
       if (ticket.kind === 'epic' && !this.epicIsAgent(ticket)) return [];
       const statuses = [...new Set(MOVE_STATUSES.concat(this.configCache?.custom_statuses || []))];
@@ -344,7 +345,9 @@ export function kontoraLifecycle() {
 
     _lifecycleAllowed(ticket, command) {
       if (command.kind.startsWith('copy-')) return !!ticket;
-      if (this.lifecycleNeedsReconciliation(ticket) || !this.ticketCanControl(ticket) || ticket.status === 'archived') return false;
+      if (this.lifecycleNeedsReconciliation(ticket)) return false;
+      if (this.isSecondary(ticket)) return command.kind === 'move' && !this.editorClaimLocked(ticket) && this._lifecycleMoveStatuses(ticket).includes(command.status);
+      if (!this.ticketCanControl(ticket) || ticket.status === 'archived') return false;
       if (ticket.id in (this.plannotatorInFlight || {}) && Object.hasOwn(this.plannotatorInFlight, ticket.id)) return false;
       switch (command.kind) {
         case 'move': return this._lifecycleMoveStatuses(ticket).includes(command.status);
@@ -403,8 +406,9 @@ export function kontoraLifecycle() {
       const key = this.ticketKey(subject);
       const command = this.lifecycleCommand(subject, request);
       const batch = !!isOwner;
+      const secondary = this.isSecondary(this.ticketIdentity(key));
       const owned = () => !batch || (!this._appDestroyed && isOwner());
-      const reconcileAfterPost = batch || ['queue-saved', 'schedule'].includes(command?.kind);
+      const reconcileAfterPost = batch || secondary || ['queue-saved', 'schedule'].includes(command?.kind);
       let transportStarted = false;
       const result = (outcome, error = lifecycleReasons[outcome]) => ({ outcome, ticketKey: key,
         command: command?.id, transportStarted, ...(error ? { error } : {}) });
@@ -490,7 +494,7 @@ export function kontoraLifecycle() {
         transportStarted = true;
         let outcome;
         const moves = command.kind === 'move' || command.kind === 'cancel';
-        if (moves && !batch) {
+        if (moves && !batch && !secondary) {
           outcome = await this._moveTaskTransport(key, command.status);
         } else if (['annotate', 'review'].includes(command.kind)) {
           outcome = await this._startPlannotatorTransport(ticket, command.endpoint, command.label);
@@ -593,7 +597,7 @@ export function kontoraLifecycle() {
     },
 
     _lifecycleAcknowledges(key, updated, requireStatus = false) {
-      return !!updated?.id && updated.id === this.ticketIdentity(key).id && !this.isSecondary(updated) &&
+      return !!updated?.id && this.ticketKey(updated) === key &&
         (!requireStatus || (typeof updated.status === 'string' && !!updated.status));
     },
 

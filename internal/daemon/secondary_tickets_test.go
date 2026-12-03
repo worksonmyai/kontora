@@ -232,6 +232,85 @@ func TestSecondaryEditingIsSourceLocal(t *testing.T) {
 	}
 }
 
+func TestSecondaryStatusMove(t *testing.T) {
+	for _, tc := range []struct {
+		name, from, to, fields string
+		wantErr                error
+	}{
+		{name: "finish a scheduled draft", from: "open", to: "done"},
+		{name: "reopen without bringing back a schedule", from: "paused", to: "open"},
+		{name: "request human review", from: "open", to: "human_review"},
+		{name: "cancel queued work", from: "todo", to: "cancelled"},
+		{name: "park in a custom status", from: "open", to: "research", fields: "running_status: research\n"},
+		{name: "queue", from: "open", to: "todo", wantErr: web.ErrInvalidState},
+		{name: "run", from: "open", to: "in_progress", wantErr: web.ErrInvalidState},
+		{name: "pause", from: "open", to: "paused", wantErr: web.ErrInvalidState},
+		{name: "archive", from: "done", to: "archived", wantErr: web.ErrInvalidState},
+		{name: "unknown", from: "open", to: "unknown", wantErr: web.ErrInvalidState},
+		{name: "same status", from: "open", to: "open", wantErr: web.ErrInvalidState},
+		{name: "running", from: "in_progress", to: "done", wantErr: web.ErrInvalidState},
+		{name: "custom running", from: "research", to: "done", fields: "running_status: research\n", wantErr: web.ErrInvalidState},
+		{name: "archived", from: "archived", to: "done", wantErr: web.ErrInvalidState},
+		{name: "passive epic", from: "open", to: "done", fields: "kind: epic\n", wantErr: web.ErrInvalidState},
+		{name: "invocation", from: "paused", to: "done", fields: "invocation_id: live\n", wantErr: web.ErrInvalidState},
+		{name: "annotations", from: "human_review", to: "done", fields: "annotation_return_status: open\n", wantErr: web.ErrInvalidState},
+		{name: "workflow wait", from: "human_review", to: "done", fields: "graph_state: {wait: {id: wait}}\n", wantErr: web.ErrInvalidState},
+		{name: "managed", from: "open", to: "done", fields: "managed: {}\n", wantErr: ticket.ErrManaged},
+		{name: "protected alias", from: "&state open", to: "done", fields: "external_state: *state\n", wantErr: web.ErrInvalidState},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			dir := t.TempDir()
+			h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: dir}}
+			h.cfg.Statuses = []string{"research"}
+			primary := h.writeTicket("same.md", "---\nid: same\nstatus: open\n---\n# Primary\n")
+			path := filepath.Join(dir, "same.md")
+			before := fmt.Sprintf("---\nid: same\nstatus: %s\n%sstage: step1\nattempt: 3\nclaimed_by: other-machine\nscheduled_at: 2099-01-01T00:00:00Z\nhistory:\n - {stage: step1, summary: preserved}\n---\n# Secondary\n", tc.from, tc.fields)
+			require.NoError(t, os.WriteFile(path, []byte(before), 0o644))
+			d := h.newDaemon(h.cfg)
+			stop, err := d.startSecondary(context.Background())
+			require.NoError(t, err)
+			defer stop()
+			source := d.ListTicketSources()[0].ID
+			info, err := d.GetSecondaryTicket(source, "same")
+			require.NoError(t, err)
+			assert.False(t, info.CanClaim, "a primary namesake or protected state blocks transfer")
+			updated, err := d.MutateSecondaryTicket(source, "same", web.SecondaryMutation{Action: web.SecondaryMove, Status: tc.to})
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, before, string(data))
+				return
+			}
+			require.NoError(t, err)
+			assert.Contains(t, info.MoveStatuses, tc.to)
+			assert.NotContains(t, updated.MoveStatuses, tc.to)
+			assert.Equal(t, source, updated.Source)
+			assert.Equal(t, tc.to, updated.Status)
+			assert.False(t, updated.ExecutionActive)
+			assert.False(t, updated.CanControl)
+			st, err := ticket.ParseFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, ticket.Status(tc.to), st.Status)
+			assert.False(t, st.Kontora, "moving a ticket must not enroll it")
+			assert.Empty(t, st.ScheduledAt)
+			assert.Empty(t, st.RunningStatus)
+			assert.Equal(t, tc.to == "done", st.CompletedAt != nil)
+			assert.Equal(t, "other-machine", st.ClaimedBy)
+			assert.Equal(t, "step1", st.Stage)
+			assert.Equal(t, 3, st.Attempt)
+			require.Len(t, st.History, 1)
+			assert.Equal(t, "preserved", st.History[0].Summary)
+			assert.Equal(t, "# Secondary\n", st.Body)
+			local, err := ticket.ParseFile(primary)
+			require.NoError(t, err)
+			assert.Equal(t, ticket.StatusOpen, local.Status)
+			assert.Empty(t, d.ListTickets(web.ListTicketsOptions{}))
+		})
+	}
+}
+
 func TestSecondaryClaim(t *testing.T) {
 	for _, tc := range []struct {
 		name, extra string

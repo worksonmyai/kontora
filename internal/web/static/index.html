@@ -1807,10 +1807,10 @@
             <svg x-show="selectedTicket?.kind !== 'epic'" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20"/></svg>
             <span x-text="editorClaimLocked() ? 'Moving…' : selectedTicket?.kind === 'epic' ? 'Move here…' : 'Run here…'"></span>
           </button>
-          <span x-show="isSecondary(selectedTicket) && !ticketCanClaim(selectedTicket)" class="max-w-[240px] font-sans text-[11px] text-warn" x-text="selectedTicket?.refusal_reason || 'This ticket can\'t be moved here.'"></span>
+          <span x-show="isSecondary(selectedTicket) && (!sourceAvailable(selectedTicket) || !selectedTicket.can_claim)" class="max-w-[240px] font-sans text-[11px] text-warn" x-text="selectedTicket?.refusal_reason || 'This ticket can\'t be moved here.'"></span>
           <button type="button" x-show="!isSecondary(selectedTicket) && selectedTicket?.kind === 'epic'" @click="openEpic(selectedTicket.id)"
                   class="font-sans text-[13px] text-accent hover:underline">Epic overview</button>
-          <select x-show="lifecycleDestinations(selectedTicket).length" aria-label="Set status" :disabled="lifecycleBusy(selectedTicket)"
+          <select x-show="lifecycleDestinations(selectedTicket).length" aria-label="Set status" :disabled="lifecycleBusy(selectedTicket) || editorClaimLocked() || lifecycleNeedsReconciliation(selectedTicket)"
                   @change="const command = lifecycleDestinations(selectedTicket).find(d => d.status === $event.target.value); if (command) dispatchLifecycle(selectedTicket, command); $event.target.value = ''"
                   class="h-[30px] bg-surface-900 border border-edge-input rounded-[7px] px-2 font-sans text-[13px] text-tx-2">
             <option value="">Set status…</option>
@@ -1938,7 +1938,7 @@
                @keydown.enter="if ($event.repeat) $event.preventDefault()">
         <div class="run-confirm-head">
           <h2 id="move-run-title" class="text-[14px] font-semibold text-tx-hi"
-              x-text="(moveRunDrop === 'open' || moveRunTicket.kind === 'epic' ? 'Move ' : 'Run ') + moveRunTicket.id + ' here'"></h2>
+              x-text="(moveRunTicket.kind === 'epic' ? 'Move ' : 'Run ') + moveRunTicket.id + ' here'"></h2>
           <p class="text-[12.5px] leading-[1.45] text-tx-3" x-text="moveRunView().canRun && !moveRunView().setup ? 'Move the ticket file here. Move &amp; run uses the saved settings below.' : 'Move the ticket file into this daemon’s tickets folder.'"></p>
         </div>
         <div class="px-4 py-3 flex flex-col gap-2.5">
@@ -1976,9 +1976,9 @@
         <div class="run-confirm-foot">
           <button type="button" x-ref="moveRunCancel" :data-dialog-initial="moveRunLoading || moveRunError || moveRunView().error ? '' : null" @click="closeMoveRun(true)" :disabled="claimSubmitting" class="h-[30px] px-3 rounded-[7px] font-sans text-[13px] text-tx-3 hover:text-tx-hi disabled:opacity-50">Cancel</button>
           <span class="flex-1"></span>
-          <button type="button" x-ref="moveRunOnly" :data-dialog-initial="moveRunDrop === 'open' || moveRunView().epic ? '' : null" @click="confirmMoveRun(false)" :class="moveRunDrop === 'open' || moveRunTicket.kind === 'epic' ? 'btn-accent' : 'btn-outline !bg-surface-850'"
+          <button type="button" x-ref="moveRunOnly" :data-dialog-initial="moveRunView().epic ? '' : null" @click="confirmMoveRun(false)" :class="moveRunTicket.kind === 'epic' ? 'btn-accent' : 'btn-outline !bg-surface-850'"
                   :disabled="!moveRunView().canMove || claimSubmitting" x-text="claimSubmitting && !claimRun ? 'Moving…' : moveRunTicket.kind === 'epic' ? 'Move here' : 'Move only'"></button>
-          <button type="button" x-ref="moveRunPrimary" :data-dialog-initial="moveRunDrop !== 'open' && moveRunView().canRun ? '' : null" x-show="moveRunTicket.kind !== 'epic'" @click="confirmMoveRun(true)" :class="moveRunDrop === 'open' ? 'btn-outline !bg-surface-850' : 'btn-accent'"
+          <button type="button" x-ref="moveRunPrimary" :data-dialog-initial="moveRunView().canRun ? '' : null" x-show="moveRunTicket.kind !== 'epic'" @click="confirmMoveRun(true)" class="btn-accent"
                   :disabled="!moveRunView().canMove || !moveRunView().canRun || claimSubmitting" x-text="claimSubmitting && claimRun ? 'Moving…' : moveRunView().setup ? 'Move &amp; set up' : 'Move &amp; run'"></button>
         </div>
       </section>
@@ -6987,9 +6987,9 @@
             </div>
           </template>
 
-          <template x-if="sheet.type === 'move' && ticketCanControl(sheet.ticket)">
+          <template x-if="sheet.type === 'move'">
             <div class="mobile-move-destinations overflow-y-auto">
-              <p class="px-5 pb-3 text-sm text-tx-3">Choose a status. Selecting Queued can start an agent without a separate Run command.</p>
+              <p class="px-5 pb-3 text-sm text-tx-3" x-text="isSecondary(sheet.ticket) ? 'The ticket stays in its current folder.' : 'Choose a status. Selecting Queued can start an agent without a separate Run command.'"></p>
               <template x-for="destination in mobileMoveDestinations()" :key="destination.id"><button type="button" class="mobile-action-row" :disabled="lifecycleBusy(sheet.ticket)" @click="mobileMoveTo(destination.status)" x-text="destination.statusLabel"></button></template>
             </div>
           </template>

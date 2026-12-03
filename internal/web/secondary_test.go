@@ -181,6 +181,7 @@ func TestSecondaryMutationRoutes(t *testing.T) {
 		{"POST", "/notes/n001/reactions", `{"emoji":"👍","actor":"actor"}`, SecondaryMutation{Action: SecondarySetReaction, NoteID: "n001", Emoji: "👍", Actor: "actor", On: true}},
 		{"DELETE", "/notes/n001/reactions/%F0%9F%91%8D?actor=actor", "", SecondaryMutation{Action: SecondarySetReaction, NoteID: "n001", Emoji: "👍", Actor: "actor"}},
 		{"POST", "/summary", `{"text":"summary"}`, SecondaryMutation{Action: SecondarySetSummary, Text: "summary"}},
+		{"POST", "/move", `{"status":"done"}`, SecondaryMutation{Action: SecondaryMove, Status: "done"}},
 		{"POST", "/dep", `{"related":["same"]}`, SecondaryMutation{Action: SecondaryAddDependency, RelatedIDs: []string{"same"}}},
 		{"POST", "/undep", `{"related":["same"]}`, SecondaryMutation{Action: SecondaryRemoveDependency, RelatedIDs: []string{"same"}}},
 		{"POST", "/link", `{"related":["same","local"]}`, SecondaryMutation{Action: SecondaryLink, RelatedIDs: []string{"same", "local"}}},
@@ -206,7 +207,7 @@ func TestSecondaryRefusesLifecycleAndArtifacts(t *testing.T) {
 	handler := secondaryTestHandler(t, m)
 	for _, tc := range []struct{ method, suffix string }{
 		{"DELETE", ""}, {"POST", "/pause"}, {"POST", "/retry"}, {"POST", "/run"},
-		{"POST", "/skip"}, {"POST", "/set-stage"}, {"POST", "/schedule"}, {"POST", "/move"},
+		{"POST", "/skip"}, {"POST", "/set-stage"}, {"POST", "/schedule"},
 		{"POST", "/archive"}, {"POST", "/restore"}, {"POST", "/init"},
 		{"POST", "/plannotator-review"}, {"POST", "/plannotator-annotate"},
 		{"GET", "/logs"}, {"GET", "/logs?stage=plan&run=0"}, {"GET", "/activity"}, {"GET", "/changes"}, {"GET", "/chain"}, {"GET", "/cost"},
@@ -232,6 +233,7 @@ func TestSecondaryStrictJSON(t *testing.T) {
 	routes := []struct{ method, suffix, body string }{
 		{"PUT", "", `{"description":"edit"}`},
 		{"POST", "/claim", `{"revision":"r1"}`},
+		{"POST", "/move", `{"status":"done"}`},
 		{"POST", "/note", `{"text":"edit"}`},
 		{"PATCH", "/notes/n001", `{"text":"edit"}`},
 		{"DELETE", "/notes/n001", `{}`},
@@ -248,6 +250,9 @@ func TestSecondaryStrictJSON(t *testing.T) {
 	}
 	for _, route := range routes {
 		for _, field := range []string{"status", "scheduled_at", "kontora", "stage", "attempt", "history", "managed", "invocation_id", "claimed_by", "kind", "archived_at", "annotation_return_status"} {
+			if route.suffix == "/move" && field == "status" {
+				continue
+			}
 			t.Run(route.method+route.suffix+"/"+field, func(t *testing.T) {
 				body := strings.TrimSuffix(route.body, "}")
 				if body != "{" {
@@ -279,6 +284,7 @@ func TestSecondaryValidation(t *testing.T) {
 		{"PUT", "", `{"branch":"bad branch"}`},
 		{"PUT", "", `{"base_branch":"bad branch"}`},
 		{"POST", "/claim", `{}`}, {"POST", "/claim", `{"revision":" "}`},
+		{"POST", "/move", `{}`}, {"POST", "/move", `{"status":null}`}, {"POST", "/move", `{"status":1}`},
 		{"POST", "/note", `{}`}, {"PATCH", "/notes/n001", `{}`}, {"POST", "/summary", `{}`},
 		{"POST", "/notes/n001/reactions", `{}`},
 		{"POST", "/dep", `{"related":[]}`}, {"POST", "/undep", `{"related":["a","b"]}`},

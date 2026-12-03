@@ -38,14 +38,19 @@ the web board beside primary tickets. Machine tags show where tickets came from.
 Find the folder path in desktop tag tooltips, command palette results, or the
 phone ticket detail. Secondary tickets support description, execution settings,
 notes, reactions, summary, and folder-local relationship edits in every status.
-They cannot run, change status or stage, schedule, initialize, archive, restore,
-delete, or open an agent-backed review through this daemon. Another daemon that
-owns the source as primary can still react to edits.
+They cannot run, change stage, schedule, initialize, archive, restore, delete, or
+open an agent-backed review through this daemon.
 
-Open a secondary ticket and select **Run here…** to review the move and the local
-run settings. On the desktop board, you can also drag a secondary ticket to a
-different column, either **Open** or **In progress**, to open the confirmation.
-Nothing moves until you confirm.
+Use **Set status** or drag an idle secondary ticket to **Open**, **Human review**,
+**Done**, **Cancelled**, or a configured custom column. The ticket stays in its
+source folder. Changing status clears any scheduled pickup. The source daemon
+can still react to the change, for example by unblocking a dependent ticket.
+Active runs, workflow waits, managed tickets, and passive epics cannot change
+status from a secondary folder.
+
+Open a secondary ticket and select **Run here…** to review the transfer and the
+local run settings. On the desktop board, dragging to **In progress** opens the
+same confirmation. The ticket stays in its source folder until you confirm.
 
 **Move only** moves the ticket and its reaction sidecar into this daemon’s tickets
 folder under the same ID. **Move & run** also requests a run with the settings you

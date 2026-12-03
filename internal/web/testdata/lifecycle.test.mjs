@@ -41,6 +41,29 @@ test('destinations are configured, not inferred from observed board columns', ()
   assert.equal(a.lifecycleDestinations({ source: 'secondary', id: 'a' }).length, 0);
 });
 
+test('secondary status moves update only the source-qualified ticket', async () => {
+  const a = app();
+  const remote = { id: 'a', source: 'other', status: 'human_review', can_control: false, move_statuses: ['open', 'done', 'cancelled'] };
+  a.secondaryTickets = [remote];
+  a.applyTicketUpdate = t => a.applySecondaryUpdate(t);
+  const calls = [];
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    calls.push([url, JSON.parse(options.body)]);
+    return { ok: true, json: async () => ({ ...remote, status: 'done' }) };
+  };
+  try {
+    assert.deepEqual(a.lifecycleDestinations(remote).map(d => d.status), remote.move_statuses);
+    for (const command of ['move:todo', 'move:paused', 'run', 'retry', 'cancel', 'archive']) {
+      assert.equal((await a.dispatchLifecycle(remote, command)).outcome, 'refused', command);
+    }
+    assert.equal((await a.moveTask('other/a', 'done')).outcome, 'success');
+    assert.deepEqual(calls, [['/api/sources/other/tickets/a/move', { status: 'done' }]]);
+    assert.equal(a.secondaryTickets[0].status, 'done');
+    assert.equal(a.tickets[0].status, 'paused');
+  } finally { globalThis.fetch = oldFetch; }
+});
+
 test('lifecycle labels distinguish immediate runs, setup, and the retry stage', () => {
   for (const [fields, needsSetup, id, label] of [
     [{ status: 'todo' }, false, 'start', 'Run'],

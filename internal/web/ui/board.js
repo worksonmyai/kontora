@@ -276,6 +276,7 @@ export function kontoraBoard() {
       var selected = this.sameTicket(this.selectedTicket, ticket);
       var canControl = this.ticketCanControl(ticket);
       var running = this.executionActive(ticket);
+      var remoteOwner = this.remoteRunOwner(ticket);
       var secondary = this.isSecondary(ticket);
       var moveStatuses = secondary ? this.secondaryMoveStatuses(ticket) : [];
       var hasMenu = canControl || moveStatuses.length > 0;
@@ -313,19 +314,27 @@ export function kontoraBoard() {
       var pipeName = supervisor ? 'supervisor' : ticket.pipeline;
       var pipe = this.showPipelineBadges && pipeName ? '<span class="card-pipe" title="Pipeline">' + esc(pipeName) + '</span>' : '';
       var sourceRestriction = '';
-      var left = project || '<span></span>';
+      var sourceChip = '', ownerChip = '';
+      var machine = secondary ? this.sourceName(ticket) : '';
       if (secondary) {
-        var machine = esc(this.sourceName(ticket));
+        var machineLabel = esc(machine);
         sourceRestriction = esc('From ' + this.sourceLabel(ticket)
           + (moveStatuses.length ? '. Set status to keep the ticket in this folder.' : '')
           + (canHandoff ? '. Drag to In progress to review running it here.' : '')
           + (!moveStatuses.length && !canHandoff ? '. This daemon can’t run it or change its status.' : ''));
-        left = '<span class="flex items-center gap-2 min-w-0">'
-          + '<button type="button" class="machine-tag" data-pipe-color="' + esc(this.machineHue(ticket)) + '"'
-          + ' data-machine="' + machine + '" title="' + sourceRestriction + '" aria-label="Filter by machine ' + machine + '">'
-          + this.machineIcon() + '<span class="truncate">' + machine + '</span></button>' + project + '</span>';
+        sourceChip = '<button type="button" class="machine-tag' + (remoteOwner && remoteOwner === machine ? ' remote-owner-tag' : '')
+          + '" data-pipe-color="' + esc(this.machineHue(ticket)) + '"'
+          + ' data-machine="' + machineLabel + '" title="' + sourceRestriction + '" aria-label="Filter by machine ' + machineLabel + '">'
+          + this.machineIcon() + '<span class="truncate">' + machineLabel + '</span></button>';
       }
-      var row1 = secondary || project || pipe || canControl ? '<div class="card-row1 flex items-center justify-between gap-2 min-w-0 font-mono text-[11px] leading-4">' + left + pipe + '</div>' : '';
+      if (remoteOwner && remoteOwner !== machine) {
+        var ownerLabel = esc(remoteOwner);
+        ownerChip = '<span class="remote-owner-tag" title="' + ownerLabel + '">'
+          + this.machineIcon() + '<span class="truncate">' + ownerLabel + '</span></span>';
+      }
+      var left = sourceChip || ownerChip ? '<span class="flex items-center gap-2 min-w-0">'
+        + sourceChip + ownerChip + project + '</span>' : project || '<span></span>';
+      var row1 = secondary || remoteOwner || project || pipe || canControl ? '<div class="card-row1 flex items-center justify-between gap-2 min-w-0 font-mono text-[11px] leading-4">' + left + pipe + '</div>' : '';
 
       var status = '';
       if (running) {
@@ -425,6 +434,7 @@ export function kontoraBoard() {
 
       return '<div class="' + cls.join(' ') + '"'
         + ' data-ticket-id="' + esc(this.ticketKey(ticket)) + '"'
+        + (remoteOwner ? ' data-remote' : '')
         + (secondary ? ' data-source-drops="' + esc(sourceDrops.join(' ')) + '"' : '')
         + (canControl || sourceDrops.length ? '' : ' data-no-drag="true"')
         + ' data-pipe-color="' + esc(this.ticketPipeColor(ticket)) + '"'
@@ -469,7 +479,7 @@ export function kontoraBoard() {
       var sourcePath = secondary ? this.sourceLabel(ticket, source) : '';
       var machine = secondary ? this.sourceName(ticket, source) : '';
       var reviewAt = this.reviewFinishedAt(ticket);
-      return [col.key, ticket.id, ticket.source, sourcePath, machine, ticket.can_control, ticket.can_claim,
+      return [col.key, ticket.id, ticket.source, sourcePath, machine, this.remoteRunOwner(ticket), ticket.can_control, ticket.can_claim,
               secondary && this.sourceAvailable(ticket), ticket.move_statuses?.join(','), ticket.title, ticket.status, ticket.execution_active, ticket.stage,
               ticket.pipeline, ticket.path, ticket.agent, ticket.attempt,
               ticket.kontora ? 1 : 0, ticket.started_at, ticket.created_at,

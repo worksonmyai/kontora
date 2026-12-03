@@ -2220,6 +2220,164 @@ async function mobileCapture(page, width, theme, state) {
   assert.equal(png.subarray(1, 4).toString(), 'PNG');
   assert.ok(png.length > 1000, `Empty capture: ${state}`);
 }
+const remoteBoardRunning = { status: 'in_progress', execution_active: true, stage: 'code', started_at: '2026-10-01T09:30:00Z' };
+const remoteBoardLocal = ticket('kon-local', 'Index recent activity', { ...remoteBoardRunning, claimed_by: 'mac-studio' });
+const remoteBoardSecondary = ticket('kon-remote', 'Check the release build', {
+  ...remoteBoardRunning, source, claimed_by: 'macbook-pro', can_control: false,
+});
+const remoteBoardOptions = {
+  sidebar: false, onlyRecords: true, config: { instance_name: remoteBoardLocal.claimed_by },
+  beforeNavigation: page => page.clock.setFixedTime(new Date(stamp)),
+  records: [remoteBoardLocal, remoteBoardSecondary,
+    ticket('kon-shared', 'Rebuild the activity index', { ...remoteBoardRunning, source, claimed_by: sourceName, can_control: false }),
+    ticket('kon-parked', 'Write the release notes', { source, claimed_by: 'macbook-pro', execution_active: false, can_control: false })],
+};
+const remoteBoardCard = (page, key, phone = page.viewportSize().width < 768) => phone ? phoneRow(page, key)
+  : page.locator(`#board-cols .kt-card[data-ticket-id=${JSON.stringify(key)}]`);
+const remoteBoardKey = `${source}/${remoteBoardSecondary.id}`;
+const longRemoteStatus = 'awaiting_final_release_authorization';
+const longRemotePipeline = 'verify-deployment-artifacts';
+const customRemote = ticket('kon-custom', 'Authorize the final release', {
+  ...remoteBoardRunning, status: longRemoteStatus, claimed_by: 'macbook-pro', can_control: false,
+});
+for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'desktop']]) for (const theme of themes) {
+  const phone = layout !== 'desktop';
+  const options = {
+    ...remoteBoardOptions,
+    hasTouch: layout === 'duo-split',
+    config: { ...remoteBoardOptions.config, custom_statuses: [longRemoteStatus] },
+    records: [...remoteBoardOptions.records.map(row => row === remoteBoardSecondary ? { ...row, pipeline: longRemotePipeline } : row),
+      ...(phone ? [customRemote] : [])],
+  };
+  test(`remote board cards / ${width}px / ${theme}`, async t => {
+    await withPage(t, width, theme, async (page, fixture) => {
+      await expectTheme(page, theme);
+      await expect(page.locator('body')).toHaveAttribute('data-mobile-layout', layout);
+      const card = key => remoteBoardCard(page, key, phone);
+      const title = phone ? '.mobile-card-title' : '.card-title';
+      const stage = phone ? '.mobile-ios-stage-name' : '.card-stage';
+      const currentSegment = phone ? '.mobile-ios-segments .is-current' : '.card-seg[data-state="current"]';
+      const local = card(remoteBoardLocal.id);
+      const remote = card(remoteBoardKey);
+      const sameSource = card(`${source}/kon-shared`);
+      const parked = card(`${source}/kon-parked`);
+      const chipSelector = phone ? '.mobile-ios-machine' : '.remote-owner-tag';
+      const chip = remote.locator(chipSelector);
+      const expectUnmarked = async card => {
+        await expect(card).toBeVisible();
+        await expect(card).not.toHaveAttribute('data-remote', /.*/);
+        await expect(card).toHaveCSS('background-image', 'none');
+      };
+      await expectUnmarked(local);
+      await expectUnmarked(parked);
+      await expect(local.locator(chipSelector)).toBeHidden();
+      await expect(remote).toHaveAttribute('data-remote', '');
+      await expect(sameSource).toHaveAttribute('data-remote', '');
+      await expect(sameSource.locator(chipSelector)).toHaveText(sourceName);
+      await expect(chip).toHaveText(remoteBoardSecondary.claimed_by);
+      const fits = label => label.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth);
+      assert.ok(await fits(chip.locator('.truncate')), 'A short run owner must fit in the card');
+      if (phone) {
+        const custom = card(customRemote.id);
+        const customChip = custom.locator(chipSelector);
+        await expect(custom).toHaveAttribute('data-remote', '');
+        await expect(custom.locator('.mobile-card-state')).toBeVisible();
+        await expect(customChip).toHaveText(customRemote.claimed_by);
+        await expect(customChip).toHaveAttribute('title', customRemote.claimed_by);
+        assert.ok(await fits(customChip.locator('.truncate')), 'A short run owner must fit beside a long custom status');
+      } else {
+        await expect(remote.locator('.card-pipe')).toHaveText(longRemotePipeline);
+        assert.ok(await fits(remote.locator('.machine-tag .truncate')), 'A short source name must fit beside a long pipeline');
+      }
+      const hatch = await remote.evaluate(el => getComputedStyle(el).backgroundImage);
+      assert.match(hatch, /^repeating-linear-gradient\(135deg,.*0\.04.*6px\)$/);
+      const tokenColor = token => page.evaluate(token => {
+        const channels = getComputedStyle(document.documentElement).getPropertyValue(token).trim().split(/,\s*/);
+        return `rgb(${channels.join(', ')})`;
+      }, token);
+      await expect(chip).toHaveCSS('color', await tokenColor('--tx-3'));
+      await expect(chip).toHaveCSS('background-color', await tokenColor('--surface-850'));
+      await expect(chip).toHaveCSS('border-top-color', await tokenColor('--edge-card'));
+      const colors = await Promise.all([[title, 'color'], [stage, 'color'], [currentSegment, 'background-color']]
+        .map(async ([selector, prop]) => [remote.locator(selector), prop,
+          await local.locator(selector).evaluate((el, prop) => getComputedStyle(el).getPropertyValue(prop), prop)]));
+      const expectRemoteStyles = async () => {
+        await expect(remote).toHaveCSS('opacity', '1');
+        await expect(remote).toHaveCSS('background-image', hatch);
+        for (const [locator, prop, value] of colors) await expect(locator).toHaveCSS(prop, value);
+      };
+      await expectRemoteStyles();
+      await remote.locator(title).hover();
+      await expectRemoteStyles();
+      const record = fixture.records.get(remoteBoardKey);
+      const updateOwner = claimed_by => page.evaluate(ticket => {
+        const stream = window.__fixtureSSE.findLast(s => !s.closed && s.url === '/api/events');
+        stream.emit('secondary_ticket_updated', { ticket });
+      }, { ...record, claimed_by });
+      const longOwner = 'macbook-pro-' + 'release-builder-'.repeat(12);
+      await updateOwner(longOwner);
+      await expect(chip).toHaveText(longOwner);
+      if (phone) await expect(chip).toHaveAttribute('title', `Last reported run owner: ${longOwner} · Source folder: ${sourcePath}`);
+      await expect(remote).toHaveAttribute('data-remote', '');
+      assert.ok(await chip.locator('.truncate').evaluate(label => {
+        const chip = label.parentElement.getBoundingClientRect();
+        const card = label.closest('[data-remote]').getBoundingClientRect();
+        return label.clientWidth > 0 && label.scrollWidth > label.clientWidth && chip.right <= card.right;
+      }), 'Long owner labels must truncate inside the card');
+      if (!phone) assert.ok(await fits(remote.locator('.machine-tag .truncate')), 'A long owner must leave room for a short source name');
+      await noPageOverflow(page);
+      for (const owner of [remoteBoardLocal.claimed_by, undefined]) {
+        await updateOwner(owner);
+        await expectUnmarked(remote);
+        if (phone) {
+          await expect(chip).toHaveText(sourceName);
+          await expect(chip).toHaveAttribute('title', sourcePath);
+        } else await expect(chip).toHaveCount(0);
+        await updateOwner(remoteBoardSecondary.claimed_by);
+        await expect(chip).toHaveText(remoteBoardSecondary.claimed_by);
+        await expect(remote).toHaveAttribute('data-remote', '');
+      }
+
+      if (phone) {
+        await expect(chip).toHaveAttribute('title', `Last reported run owner: ${remoteBoardSecondary.claimed_by} · Source folder: ${sourcePath}`);
+        await remote.click();
+        await page.waitForURL(`**/#/s/${source}/t/${remoteBoardSecondary.id}`);
+        await detailPanel(page, 'Ticket');
+        await expect(page.locator('.mobile-ticket-hero').getByText(sourcePath, { exact: true })).toBeVisible();
+        if (layout === 'duo-split') {
+          await expect(remote).toHaveAttribute('aria-current', 'true');
+          await expectRemoteStyles();
+        }
+      } else {
+        const recoloredButton = sameSource.getByRole('button', { name: `Filter by machine ${sourceName}`, exact: true });
+        await recoloredButton.hover();
+        await expect(recoloredButton).toHaveCSS('background-color', await tokenColor('--surface-800'));
+        const sourceChip = remote.getByRole('button', { name: `Filter by machine ${sourceName}`, exact: true });
+        await expect(sourceChip).toHaveAttribute('title', new RegExp(sourcePath));
+        await sourceChip.click();
+        await expect(page.locator('#board-filter')).toHaveValue(`machine:=${sourceName}`);
+        await expect(local).toHaveCount(0);
+        await remote.locator(title).click();
+        await page.waitForURL(`**/#/s/${source}/t/${remoteBoardSecondary.id}`);
+        await expect(remote).toHaveClass(/\bis-selected\b/);
+        await expectRemoteStyles();
+      }
+    }, options);
+  });
+}
+
+for (const width of [390, 1280]) for (const theme of themes) {
+  test(`remote board capture / ${width}px / ${theme}`, { skip: !captureDirectory }, async t => {
+    await withPage(t, width, theme, async page => {
+      await expectTheme(page, theme);
+      await expect(remoteBoardCard(page, remoteBoardLocal.id)).toBeVisible();
+      await expect(remoteBoardCard(page, remoteBoardKey)).toBeVisible();
+      await expect(remoteBoardCard(page, `${source}/kon-shared`)).toBeVisible();
+      await mobileCapture(page, width, theme, 'remote-board-cards');
+    }, remoteBoardOptions);
+  });
+}
+
 async function closeCaptureSheet(page) {
   const dialog = page.getByRole('dialog').filter({ visible: true });
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();

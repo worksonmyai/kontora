@@ -48,6 +48,7 @@ export function kontoraTickets() {
     ticketsLoadError: null,
     ticketDetailRefreshError: null,
     ticketColumnConfigFailed: false,
+    _runOwnerIdentityStale: false,
     workflowSelectedNode: Object.create(null),
     workflowEvidenceKey: '',
     workflowCopiedCommand: '',
@@ -162,6 +163,7 @@ export function kontoraTickets() {
             config.branch_prefix !== previous.branch_prefix ||
             JSON.stringify(config.projects) !== JSON.stringify(previous.projects));
           this.configCache = config;
+          this._runOwnerIdentityStale = false;
           this.ticketColumnConfigFailed = false;
           if (this.activeTab === 'workflow' && !this.showWorkflowGraph(this.selectedTicket)) this.switchTab('ticket');
           this.applyConfigTheme(config);
@@ -423,7 +425,8 @@ export function kontoraTickets() {
       if (secondary && !this.sourceAvailable(selected)) return;
       var current = tickets.find(t => this.sameTicket(t, selected));
       if (current) {
-        const projection = { ...selected, ...current };
+        // An omitted claim in the list clears the previous owner.
+        const projection = { ...selected, ...current, claimed_by: current.claimed_by };
         if (!secondary) {
           // The list omits empty refs; a missing field clears the stored value.
           Object.assign(projection, this.liveWaitFields(current), this.changesRefs(current));
@@ -478,7 +481,8 @@ export function kontoraTickets() {
         let outcome;
         do {
           refreshAgain = false;
-          const [primary, sources] = await Promise.allSettled([this.fetchTasks(), this.fetchTicketSources()]);
+          const config = this._runOwnerIdentityStale ? this.readTicketColumnConfig() : null;
+          const [primary, sources] = await Promise.allSettled([this.fetchTasks(), this.fetchTicketSources(), config]);
           if (this._appDestroyed || this.needsAuth) return;
           if (refreshAgain) continue;
           this.ticketsLoadError = primary.status === 'rejected' ? primary.reason.message : null;
@@ -786,6 +790,7 @@ export function kontoraTickets() {
             Object.assign(this.selectedTicket, this.liveWaitFields(ticket), this.changesRefs(ticket));
             this.selectedTicket.status = ticket.status;
             this.selectedTicket.execution_active = ticket.execution_active;
+            this.selectedTicket.claimed_by = ticket.claimed_by;
             this.selectedTicket.blockers = ticket.blockers;
             this.selectedTicket.ready = ticket.ready;
             this.selectedTicket.deps = ticket.deps;
@@ -938,8 +943,11 @@ export function kontoraTickets() {
         }
         if (initialSnapshot) this._releaseInitialSnapshot();
         else {
+          // A reconnect may reach a daemon with a different instance name.
+          this.invalidateConfigReads();
+          this._runOwnerIdentityStale = true;
+          this.scheduleBoardFlush();
           void this.resyncTickets();
-          this.refreshConfigCache();
           this._settingsRefreshForm();
         }
       });

@@ -361,7 +361,7 @@
       line-height: 1.4;
     }
 
-    .machine-tag {
+    .machine-tag, .remote-owner-tag {
       display: inline-flex;
       flex-shrink: 0;
       align-items: center;
@@ -377,7 +377,7 @@
       border: 1px solid hsl(var(--pipe-h) / 0.28);
     }
     button.machine-tag:hover { background: hsl(var(--pipe-h) / 0.18); }
-    .machine-tag svg { width: 10px; height: 10px; flex-shrink: 0; stroke-width: 2.2; }
+    :is(.machine-tag, .remote-owner-tag) svg { width: 10px; height: 10px; flex-shrink: 0; stroke-width: 2.2; }
     .machine-row-icon { color: hsl(var(--pipe-h, 240 10% 55%)); }
 
     /* Colored mono [tag] prefix in card/detail titles. Colored via its own
@@ -437,7 +437,7 @@
        Specificity + later source order (this inline <style> follows app.css)
        beat the bg-surface-900/hover utilities. */
     .kt-card.is-selected, .kt-card.is-selected:hover {
-      background: rgba(var(--surface-850), 1);
+      background-color: rgba(var(--surface-850), 1);
       border-color: rgba(var(--accent), 0.45);
     }
     /* Per-card action menu. _toggleCardMenu builds it only while it is open, so
@@ -6053,6 +6053,7 @@
                   @pointercancel="mobileClearGesture()" @click.capture="mobileSuppressRowClick($event, ticket)">
                 <div class="mobile-ios-row-line">
                   <button type="button" @click="mobileSelecting ? mobileToggleSelected(ticket) : openMobileTicket(ticket)" :data-mobile-ticket-key="ticketKey(ticket)" class="mobile-card mobile-ios-row-open"
+                          :data-remote="remoteRunOwner(ticket) ? '' : null"
                           :aria-pressed="mobileSelecting ? mobileSelection.includes(ticketKey(ticket)) : null" :disabled="mobileSelecting && !mobileSelectionAllowed(ticket)"
                           :aria-description="mobileSelecting && mobileSelectionReason(ticket) || null"
                           :aria-current="mobileLayout === 'duo-split' && sameTicket(ticket, selectedTicket) ? 'true' : null">
@@ -6063,9 +6064,9 @@
                       <span x-show="ticketProjectName(ticket)" class="mobile-ios-dot" aria-hidden="true"></span>
                       <span x-show="ticketProjectName(ticket)" x-text="ticketProjectName(ticket)"></span>
                       <span class="mobile-card-id" :title="ticket.id" x-text="ticket.id"></span>
-                      <span x-show="isSecondary(ticket)" class="mobile-ios-machine" :data-pipe-color="machineHue(ticket)" :title="sourceLabel(ticket)">
+                      <span x-show="isSecondary(ticket) || remoteRunOwner(ticket)" class="mobile-ios-machine" :data-pipe-color="machineHue(ticket)" :title="mobileMachineTooltip(ticket)">
                         <span class="contents" aria-hidden="true" x-html="mobileListIcon('monitor')"></span>
-                        <span class="truncate" x-text="sourceName(ticket)"></span>
+                        <span class="truncate" x-text="remoteRunOwner(ticket) || sourceName(ticket)"></span>
                       </span>
                       <span class="mobile-card-state" x-show="!['open', 'in_progress'].includes(ticket.status) || (ticket.status === 'in_progress' && !executionActive(ticket))" x-text="mobileTicketStatus(ticket)"></span>
                       <span x-show="epicIsAgent(ticket)">Supervisor</span>

@@ -3871,13 +3871,21 @@ test("_cardSig changes for every field _cardHTML renders", () => {
     id: "sig-1", title: "Base", status: "in_progress", stage: "code", pipeline: "kontora",
     path: "/x/proj", agent: "claude", attempt: 0, kontora: true,
     started_at: "2026-05-19T10:00:00Z", created_at: "2026-05-19T08:00:00Z", stages: ["plan", "code"],
+    claimed_by: 'box',
   };
   const col = { key: "in_progress" };
   state.ticketSources = [{ id: 'team', name: 'studio', path: '/mnt/team' }];
+  const config = { instance_name: 'laptop' };
+  state.configCache = config;
 
   const cases = [
     { name: "source name", source: { name: 'box' } },
     { name: "source tooltip", source: { path: '/mnt/other' } },
+    { name: "another remote owner", ticket: { claimed_by: 'builder' } },
+    { name: "owner becomes local", ticket: { claimed_by: 'laptop' } },
+    { name: "owner becomes unknown", ticket: { claimed_by: undefined } },
+    { name: "serving machine becomes the owner", config: { instance_name: 'box' } },
+    { name: "serving machine becomes unknown", config: {} },
     { name: "col.key", col: { key: "done" } },
     { name: "id", ticket: { id: "sig-2" } },
     { name: "title", ticket: { title: "Changed" } },
@@ -3902,9 +3910,11 @@ test("_cardSig changes for every field _cardHTML renders", () => {
     const source = state.ticketSources[0];
     const sig = state._cardSig(ticket, col);
     if (c.source) state.ticketSources[0] = { ...source, ...c.source };
+    if (c.config) state.configCache = c.config;
     if (c.toggle) state[c.toggle] = !state[c.toggle];
     const got = state._cardSig({ ...ticket, ...(c.ticket || {}) }, c.col || col);
     if (c.toggle) state[c.toggle] = !state[c.toggle];
+    state.configCache = config;
     state.ticketSources[0] = source;
     assert.notEqual(got, sig, `${c.name} must change the card signature`);
   }
@@ -3969,7 +3979,7 @@ function cardRenderReads(root = "_cardHTML") {
     for (const m of body.matchAll(/this\.([A-Za-z_$][\w$]*)\(ticket\)/g)) queue.push(m[1]);
     for (const m of body.matchAll(/this\.([A-Za-z_$][\w$]*)\b(?!\s*\()/g)) stateReads.add(m[1]);
   }
-  return { fields, stateReads, source };
+  return { fields, stateReads };
 }
 
 // The forward test above proves each signature field matters. This is the other
@@ -3978,15 +3988,16 @@ function cardRenderReads(root = "_cardHTML") {
 // column changes. Deriving the read set from the source keeps the check honest
 // when the markup grows.
 test("_cardSig covers every ticket field _cardHTML reads", () => {
-  const { fields, source } = cardRenderReads();
-  const sig = methodBody(source, "_cardSig");
+  const { fields } = cardRenderReads();
+  const { fields: signatureFields } = cardRenderReads("_cardSig");
 
   // Sanity: the scan found the helpers, not just _cardHTML's own reads.
   assert.ok(fields.has("pipeline"), "expected ticketTagLabel/ticketPipeColor to be followed");
   assert.ok(fields.has("path"), "expected parseTitleTag to be followed");
+  assert.ok(fields.has("claimed_by"), "expected remoteRunOwner to be followed");
   assert.ok(fields.size >= 10, `expected a full field set, got ${[...fields].join(", ")}`);
 
-  const missing = [...fields].filter((f) => !sig.includes(`ticket.${f}`));
+  const missing = [...fields].filter((f) => !signatureFields.has(f));
   assert.deepEqual(missing, [], `_cardSig must include: ${missing.join(", ")}`);
 });
 
@@ -3994,8 +4005,8 @@ test("_cardSig covers every ticket field _cardHTML reads", () => {
 // stripped. A field added to boardEntry that a card renders would blank that
 // part of every card at runtime, and _cardSig's static scan would not see it.
 test("boardEntry drops no field the cards render", () => {
-  const { fields, source } = cardRenderReads();
-  const dropped = methodBody(source, "boardEntry").match(/var \{([^}]*?),\s*\.\.\.rest \}/);
+  const { fields } = cardRenderReads();
+  const dropped = methodBody(uiSource, "boardEntry").match(/var \{([^}]*?),\s*\.\.\.rest \}/);
   assert.ok(dropped, "boardEntry must destructure the dropped fields into rest");
 
   const names = dropped[1].split(",").map((s) => s.trim());
@@ -4459,6 +4470,7 @@ test('mobile rows keep their identity, content, and action hooks', () => {
   assert.ok(opener);
   assert.match(row, /<li class="mobile-ios-row" :data-pipe-color="pipelineColorByName\(ticketProjectName\(ticket\)\)"/);
   assert.match(opener, /:data-mobile-ticket-key="ticketKey\(ticket\)"/);
+  assert.match(opener, /:data-remote="[^"]+"/);
   assert.match(opener, /:aria-pressed="mobileSelecting \? mobileSelection.includes\(ticketKey\(ticket\)\) : null"/);
   assert.match(opener, /:disabled="mobileSelecting && !mobileSelectionAllowed\(ticket\)"/);
   assert.match(row, /class="mobile-card-row mobile-ios-meta"/);
@@ -4468,7 +4480,7 @@ test('mobile rows keep their identity, content, and action hooks', () => {
   assert.doesNotMatch(title, /x-html=|x-text="ticket\.title"/);
   assert.match(row, /class="mobile-card-id"[^>]*x-text="ticket\.id"/);
   assert.match(row, /x-text="ticketProjectName\(ticket\)"/);
-  assert.match(row, /class="mobile-ios-machine"[^>]*:title="sourceLabel\(ticket\)"[^>]*>\s*<span[^>]*x-html="mobileListIcon\('monitor'\)"[^>]*><\/span>\s*<span[^>]*x-text="sourceName\(ticket\)"/);
+  assert.match(row, /class="mobile-ios-machine"[^>]*>\s*<span[^>]*x-html="mobileListIcon\('monitor'\)"[^>]*><\/span>\s*<span[^>]*x-text="[^"]+"/);
   assert.match(row, /class="mobile-ios-selection-reason"[^>]*x-text="mobileSelecting \? mobileSelectionReason\(ticket\)/);
   assert.doesNotMatch(row, /pulse-dot|waiting-dot/);
 });
@@ -22989,6 +23001,36 @@ for (const secondary of [false, true]) for (const editing of [false, true]) {
     assert.equal(state.selectedTicket.body, editing ? 'Reviewed body' : 'Current body');
     assert.equal(state.editForm.body, 'Unsaved draft');
     assert.equal(state.selectedTicket.revision, secondary || editing ? 'reviewed' : 'new');
+  });
+}
+
+for (const secondary of [false, true]) for (const editing of [false, true]) {
+  test(`snapshot clears an omitted claim even if detail fails: secondary=${secondary}, editing=${editing}`, async () => {
+    const ticket = { id: 'active', source: secondary ? 'team' : 'primary', status: 'in_progress', title: 'Active', can_edit: true };
+    const original = { ...ticket, claimed_by: 'laptop' };
+    const state = loadKontoraState({ fetch: async url => {
+      if (url === '/api/ticket-sources') return { ok: true, json: async () => [{ id: 'team', available: true }] };
+      if (url === '/api/tickets') return { ok: true, json: async () => ({ tickets: secondary ? [] : [ticket] }) };
+      if (url === '/api/sources/team/tickets') return { ok: true, json: async () => secondary ? [ticket] : [] };
+      return { ok: false, status: 503 };
+    } });
+    state._boardRaf = 1;
+    state.updateFavicon = () => {};
+    state.configCache = { instance_name: 'studio' };
+    state.selectedTicket = { ...original, body: 'Reviewed body' };
+    state.editForm.body = 'Unsaved draft';
+    state.editing = editing;
+    if (secondary) state.secondaryTickets = [original];
+    else state.tickets = [original];
+    const board = () => (secondary ? state.secondaryTickets : state.tickets)[0];
+    assert.equal(state.remoteRunOwner(board()), 'laptop');
+
+    const result = await state.resyncTickets();
+    assert.equal(result.detail.ok, false);
+    assert.equal(state.remoteRunOwner(board()), '');
+    assert.equal(state.selectedTicket.claimed_by, undefined);
+    assert.equal(state.selectedTicket.body, 'Reviewed body');
+    assert.equal(state.editForm.body, 'Unsaved draft');
   });
 }
 

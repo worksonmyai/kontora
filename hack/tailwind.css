@@ -40,6 +40,22 @@
 .stage-ribbon-totals > div { flex:none; }
 .stage-ribbon-empty { padding-top:5px; }
 
+.kt-card[data-remote], .mobile-ios-row-open[data-remote] {
+  background-image: repeating-linear-gradient(135deg, rgba(var(--tx), 0.04) 0 1px, transparent 1px 6px);
+}
+.kt-card[data-remote] .card-row1:has(.machine-tag + .remote-owner-tag) { flex-wrap:wrap; row-gap:4px; }
+.kt-card[data-remote] .card-row1:has(.machine-tag + .remote-owner-tag) > span { max-width:100%; }
+.kt-card[data-remote] .card-row1:has(.machine-tag + .remote-owner-tag) > .card-pipe { margin-inline-start:auto; }
+.kt-card[data-remote] .machine-tag:has(+ .remote-owner-tag),
+.kt-card[data-remote] .machine-tag + .remote-owner-tag { flex-shrink:1; }
+.kt-card[data-remote] .remote-owner-tag, .mobile-ios-row-open[data-remote] .mobile-ios-machine {
+  border:1px solid rgb(var(--edge-card));
+  background-color:rgb(var(--surface-850));
+  color:rgb(var(--tx-3));
+}
+.kt-card[data-remote] button.remote-owner-tag:hover { background-color:rgb(var(--surface-800)); }
+.mobile-ios-row-open[data-remote] .mobile-ios-machine { border-radius:4px; padding:0 4px; line-height:1; }
+
 /* Theme palettes. They live here rather than in an inline <style> the theme
    script rewrites, because app.css is render-blocking, so the right palette is
    in place at first paint and no inline style is needed under the CSP. */
@@ -382,7 +398,7 @@
   .mobile-ios-inset > li + li { position:relative; }
   .mobile-ios-inset > li + li::before { content:""; position:absolute; top:0; inset-inline:13px 0; border-top:1px solid rgb(var(--edge-card)); pointer-events:none; }
   .mobile-ios-row-line { display:flex; align-items:center; min-width:0; gap:2px; padding-right:8px; }
-  .mobile-board-layer .mobile-ios-row-open.mobile-card { display:flex; flex-direction:column; min-width:0; flex:1; gap:4px; min-height:56px; justify-content:center; padding:8px 10px 8px 13px; border:0; border-radius:13px; background:transparent; text-align:left; }
+  .mobile-board-layer .mobile-ios-row-open.mobile-card { display:flex; flex-direction:column; min-width:0; flex:1; gap:4px; min-height:56px; justify-content:center; padding:8px 10px 8px 13px; border:0; border-radius:13px; background-color:transparent; text-align:left; }
   .mobile-ios-row-open .mobile-card-title { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; width:100%; overflow:hidden; overflow-wrap:anywhere; font:500 16px/1.3 var(--font-body); color:rgb(var(--tx-hi)); }
   .mobile-ios-row-open .mobile-ios-meta { display:flex; align-items:center; justify-content:flex-start; flex-wrap:nowrap; white-space:nowrap; overflow:hidden; gap:6px; font:13px/1.35 var(--font-body); color:rgb(var(--tx-3)); }
   .mobile-ios-row-question { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; border-inline-start:2px solid rgba(var(--err),.65); padding-inline-start:8px; color:rgb(var(--tx-2)); font:14px/1.35 var(--font-body); }
@@ -395,6 +411,8 @@
   .mobile-ios-stage { display:flex; align-items:center; gap:8px; width:100%; color:rgb(var(--tx-3)); font:12px/1.3 var(--font-body); }
   .mobile-ios-stage-name { color:hsl(var(--st-progress)); font-family:var(--font-technical); }
   .mobile-ios-list .mobile-card-state { font:inherit; flex:none; }
+  .mobile-ios-row-open[data-remote] .mobile-ios-meta > .mobile-ios-machine { flex:none; max-width:50%; }
+  .mobile-ios-row-open[data-remote] .mobile-ios-meta > .mobile-card-state { min-width:0; flex-shrink:1; }
   .mobile-ios-segments { flex:1; display:flex; gap:3px; }
   .mobile-ios-segments > span { flex:1; height:4px; border-radius:2px; background:rgb(var(--surface-700)); }
   .mobile-ios-segments > .is-complete { background:hsl(var(--st-progress) / .5); }
@@ -768,7 +786,7 @@
   .mobile-chrome .mobile-running-pill { font-family:var(--font-body); font-size:var(--mobile-text-meta); }
   .mobile-sheet-panel :is(input,select,textarea) { font-weight:400; }
   .mobile-sheet-panel label:has(> [x-model="createForm.kind"]) { display:flex; flex-direction:column; gap:var(--mobile-space-xs); }
-  .mobile-board-layer .mobile-card { display:flex; flex-direction:column; gap:4px; width:100%; padding:8px 12px; text-align:left; border:1px solid rgb(var(--edge-card)); border-radius:var(--mobile-radius-card); background:rgb(var(--surface-900)); min-width:0; cursor:pointer; }
+  .mobile-board-layer .mobile-card { display:flex; flex-direction:column; gap:4px; width:100%; padding:8px 12px; text-align:left; border:1px solid rgb(var(--edge-card)); border-radius:var(--mobile-radius-card); background-color:rgb(var(--surface-900)); min-width:0; cursor:pointer; }
   .mobile-card-row { display:flex; align-items:center; justify-content:space-between; gap:var(--mobile-space-sm); flex-wrap:wrap; min-width:0; }
   .mobile-card-context { display:flex; align-items:center; gap:var(--mobile-space-sm); flex-wrap:wrap; min-width:0; max-width:100%; }
   .mobile-card-id { font-family:var(--font-technical); display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
@@ -817,7 +835,8 @@
   .mobile-chrome .pulse-dot, .mobile-board-layer .pulse-dot, .mobile-sheet-panel .pulse-dot, .mobile-sheet-panel .kblink { animation:none; }
 }
 @media (max-width:767px) and (hover:hover) {
-  .mobile-control:hover:not(:disabled), .mobile-sheet-panel .mobile-sheet-close:hover:not(:disabled), .mobile-board-layer .mobile-card:hover, .mobile-sheet-panel .mobile-action-row:hover { background:rgb(var(--surface-850)); }
+  .mobile-control:hover:not(:disabled), .mobile-sheet-panel .mobile-sheet-close:hover:not(:disabled), .mobile-sheet-panel .mobile-action-row:hover { background:rgb(var(--surface-850)); }
+  .mobile-board-layer .mobile-card:hover { background-color:rgb(var(--surface-850)); }
   .mobile-primary:hover:not(:disabled), .mobile-sheet-panel .mobile-sheet-primary:hover:not(:disabled) { background:rgb(var(--accent-bright)); }
 }
 @media (max-width:767px) and (prefers-reduced-motion:reduce) {

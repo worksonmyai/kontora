@@ -1,12 +1,36 @@
 package config
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
+
+func TestPluginIntegerSettings(t *testing.T) {
+	const rangeError = "with.attempts must be an integer in [-9007199254740991, 9007199254740991]"
+	for _, tc := range []struct{ value, wantErr string }{
+		{"-9007199254740991", ""},
+		{"9007199254740991", ""},
+		{"-9007199254740992", rangeError},
+		{"9007199254740992", rangeError},
+		{"9223372036854775808", rangeError},
+		{"2.0", "with.attempts must have type int"},
+		{`"2"`, "with.attempts must have type int"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			fields := []PluginField{{Name: "attempts", Type: "int", Sensitive: true}}
+			err := validateSettings(json.RawMessage(`{"attempts":`+tc.value+`}`), fields)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, tc.wantErr)
+			}
+		})
+	}
+}
 
 func TestPluginConfigYAML(t *testing.T) {
 	for _, tc := range []struct {

@@ -111,6 +111,9 @@ type Recorder struct {
 	agentTokens      metric.Int64Counter
 	queueWait        metric.Float64Histogram
 	notifications    metric.Int64Counter
+	pluginCalls      metric.Int64Counter
+	pluginDuration   metric.Float64Histogram
+	pluginReloads    metric.Int64Counter
 
 	schedulerActive   metric.Int64ObservableGauge
 	schedulerCapacity metric.Int64ObservableGauge
@@ -198,6 +201,19 @@ func NewWithProvider(mp metric.MeterProvider) (*Recorder, error) {
 	r.notifications, e = m.Int64Counter("kontora.notifications.sent",
 		metric.WithDescription("Ticket status notifications, by channel and outcome"),
 		metric.WithUnit("{notification}"))
+	join(e)
+
+	r.pluginCalls, e = m.Int64Counter("kontora.plugin.calls",
+		metric.WithDescription("Plugin calls by method and result"), metric.WithUnit("{call}"))
+	join(e)
+
+	r.pluginDuration, e = m.Float64Histogram("kontora.plugin.call.duration",
+		metric.WithDescription("Elapsed time per plugin call attempt, including queueing, execution, or rejection before execution."), metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(0.001, 0.01, 0.1, 0.5, 1, 5, 10, 30, 60))
+	join(e)
+
+	r.pluginReloads, e = m.Int64Counter("kontora.plugin.reloads",
+		metric.WithDescription("Plugin runtime installs and reload failures counted per plugin."), metric.WithUnit("{reload}"))
 	join(e)
 
 	r.queueWait, e = m.Float64Histogram("kontora.queue.wait",
@@ -318,6 +334,22 @@ func (r *Recorder) Notification(ctx context.Context, channel, result string) {
 		attribute.String("channel", channel),
 		attribute.String("result", result),
 	))
+}
+
+func (r *Recorder) PluginCall(ctx context.Context, plugin, method, result string, duration time.Duration) {
+	if r == nil {
+		return
+	}
+	attrs := metric.WithAttributes(attribute.String("plugin", plugin), attribute.String("method", method), attribute.String("result", result))
+	r.pluginCalls.Add(ctx, 1, attrs)
+	r.pluginDuration.Record(ctx, duration.Seconds(), attrs)
+}
+
+func (r *Recorder) PluginReload(ctx context.Context, plugin, result string) {
+	if r == nil {
+		return
+	}
+	r.pluginReloads.Add(ctx, 1, metric.WithAttributes(attribute.String("plugin", plugin), attribute.String("result", result)))
 }
 
 // ObserveScheduler registers the three scheduler gauges against one callback.

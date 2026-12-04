@@ -14,55 +14,13 @@ import (
 	glua "github.com/yuin/gopher-lua"
 )
 
-type PluginContext struct {
-	Name           string          `json:"name"`
-	Instance       string          `json:"instance"`
-	KontoraVersion string          `json:"kontora_version"`
-	Settings       json.RawMessage `json:"settings"`
-}
-
-type ProbeInput struct {
-	Plugin      PluginContext   `json:"plugin"`
-	Mode        string          `json:"mode"`
-	Settings    json.RawMessage `json:"settings"`
-	WaitID      string          `json:"wait_id"`
-	TicketID    string          `json:"ticket_id"`
-	NodeID      string          `json:"node_id"`
-	ExecutionID string          `json:"execution_id"`
-	PollCount   int             `json:"poll_count"`
-	EnteredAt   time.Time       `json:"entered_at"`
-	Deadline    time.Time       `json:"deadline"`
-	Worktree    string          `json:"worktree,omitempty"`
-	RepoPath    string          `json:"repo_path,omitempty"`
-	Repository  string          `json:"repository,omitempty"`
-	Branch      string          `json:"branch,omitempty"`
-	BaseBranch  string          `json:"base_branch,omitempty"`
-	Commit      string          `json:"commit,omitempty"`
-}
-
-type ProbeResult struct {
-	Port       string
-	Summary    string
-	Output     string
-	RetryAfter time.Duration
-}
-
-type Channel struct {
-	Plugin   PluginContext   `json:"plugin"`
-	Name     string          `json:"name"`
-	Type     string          `json:"type"`
-	Settings json.RawMessage `json:"settings"`
-	Secret   string          `json:"secret,omitempty"`
-}
-
-type CallError struct {
-	Permanent  bool
-	RetryAfter time.Duration
-	Err        error
-}
-
-func (e *CallError) Error() string { return e.Err.Error() }
-func (e *CallError) Unwrap() error { return e.Err }
+type (
+	PluginContext = pluginwire.PluginContext
+	ProbeInput    = pluginwire.ProbeInput
+	ProbeResult   = pluginwire.ProbeResult
+	Channel       = pluginwire.Channel
+	CallError     = pluginwire.CallError
+)
 
 type raisedError struct {
 	message    string
@@ -199,7 +157,7 @@ func (p *Plugin) call(ctx context.Context, method string, fallback time.Duration
 	defer func() { <-p.lock }()
 	defer func() {
 		if failure := recover(); failure != nil {
-			p.discard()
+			p.reset()
 			err = fmt.Errorf("recovered Go panic: %v", failure)
 		}
 		if err != nil {
@@ -232,19 +190,19 @@ func (p *Plugin) run(ctx context.Context, invoke func(*vm) error) error {
 	err := invoke(v)
 	if api, ok := errors.AsType[*glua.ApiError](err); ok {
 		if api.Type == glua.ApiErrorPanic {
-			p.discard()
+			p.reset()
 		}
 		err = v.scriptError(api)
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		p.discard()
+		p.reset()
 		if err != nil {
 			return fmt.Errorf("%w: %v", ctxErr, err)
 		}
 		return ctxErr
 	}
 	if v.panicked != nil {
-		p.discard()
+		p.reset()
 		return v.panicked
 	}
 	return err

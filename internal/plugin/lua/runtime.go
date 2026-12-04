@@ -3,6 +3,7 @@ package lua
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,14 +22,18 @@ const loadTimeout = time.Second
 
 type Options struct {
 	Name            string
+	SourcePath      string
+	StateDir        string
 	Logger          *slog.Logger
 	CallStackSize   int
 	RegistryMaxSize int
 }
 
 type Plugin struct {
-	path string
-	opts Options
+	path    string
+	opts    Options
+	hash    [sha256.Size]byte
+	onReset func()
 	// VM resets reuse this compiled chunk. Only a new Load rereads the script.
 	chunk      *glua.FunctionProto
 	descriptor []byte
@@ -57,13 +62,16 @@ type waitHandler struct {
 func Load(ctx context.Context, fsys fs.FS, path string, opts Options) (*Plugin, pluginwire.Descriptor, error) {
 	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
 	defer cancel()
+	if opts.SourcePath == "" {
+		opts.SourcePath = path
+	}
 	type outcome struct {
 		plugin *Plugin
 		desc   pluginwire.Descriptor
 		err    error
 	}
 	timedOut := func() (*Plugin, pluginwire.Descriptor, error) {
-		return nil, pluginwire.Descriptor{}, fmt.Errorf("load %s: %s:1: %w", pluginSource(opts.Name, path), path, ctx.Err())
+		return nil, pluginwire.Descriptor{}, fmt.Errorf("load %s: %s:1: %w", pluginSource(opts.Name, opts.SourcePath), opts.SourcePath, ctx.Err())
 	}
 	if ctx.Err() != nil {
 		return timedOut()
@@ -95,7 +103,8 @@ func Load(ctx context.Context, fsys fs.FS, path string, opts Options) (*Plugin, 
 }
 
 func load(ctx context.Context, fsys fs.FS, path string, opts Options) (plugin *Plugin, desc pluginwire.Descriptor, err error) {
-	sourceName := pluginSource(opts.Name, path)
+	sourcePath := opts.SourcePath
+	sourceName := pluginSource(opts.Name, sourcePath)
 	defer func() {
 		if failure := recover(); failure != nil {
 			plugin, desc, err = nil, pluginwire.Descriptor{}, fmt.Errorf("load %s: Go panic: %v", sourceName, failure)
@@ -108,18 +117,28 @@ func load(ctx context.Context, fsys fs.FS, path string, opts Options) (plugin *P
 	if err != nil {
 		return nil, desc, fmt.Errorf("load %s: %w", sourceName, err)
 	}
-	stmts, err := parse.Parse(contextReader{ctx, bytes.NewReader(source)}, path)
+	stmts, err := parse.Parse(contextReader{ctx, bytes.NewReader(source)}, sourcePath)
 	if ctx.Err() != nil {
-		return nil, desc, fmt.Errorf("load %s: %s:1: %w", sourceName, path, ctx.Err())
+		return nil, desc, fmt.Errorf("load %s: %s:1: %w", sourceName, sourcePath, ctx.Err())
 	}
 	if err != nil {
+		if syntax, ok := errors.AsType[*parse.Error](err); ok {
+			line := syntax.Pos.Line
+			if line < 1 {
+				line = bytes.Count(source, []byte{'\n'}) + 1
+			}
+			return nil, desc, &sourceError{name: opts.Name, path: sourcePath, line: line, message: strings.TrimSpace(syntax.Message), err: err}
+		}
 		return nil, desc, fmt.Errorf("load %s: %w", sourceName, err)
 	}
-	chunk, err := glua.Compile(stmts, path)
+	chunk, err := glua.Compile(stmts, sourcePath)
 	if err != nil {
+		if compile, ok := errors.AsType[*glua.CompileError](err); ok {
+			return nil, desc, &sourceError{name: opts.Name, path: sourcePath, line: compile.Line, message: compile.Message, err: err}
+		}
 		return nil, desc, fmt.Errorf("load %s: %w", sourceName, err)
 	}
-	p := &Plugin{path: path, opts: opts, chunk: chunk, logSlot: make(chan struct{}, 1), lock: make(chan struct{}, 1)}
+	p := &Plugin{path: sourcePath, opts: opts, hash: sha256.Sum256(source), chunk: chunk, logSlot: make(chan struct{}, 1), lock: make(chan struct{}, 1)}
 	state, desc, err := p.start(ctx)
 	if err != nil {
 		return nil, pluginwire.Descriptor{}, err
@@ -135,6 +154,26 @@ func load(ctx context.Context, fsys fs.FS, path string, opts Options) (plugin *P
 	}
 	return p, desc, nil
 }
+
+type sourceError struct {
+	name, path string
+	line       int
+	message    string
+	err        error
+}
+
+func (e *sourceError) SourceDiagnostic() string {
+	return fmt.Sprintf("%s:%d: %s", e.path, e.line, e.message)
+}
+
+func (e *sourceError) Error() string {
+	if e.name == "" {
+		return e.SourceDiagnostic()
+	}
+	return fmt.Sprintf("loading plugin %q: %s", e.name, e.SourceDiagnostic())
+}
+
+func (e *sourceError) Unwrap() error { return e.err }
 
 type contextReader struct {
 	ctx context.Context
@@ -345,6 +384,22 @@ func (p *Plugin) acquire(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func (p *Plugin) ContentHash() [sha256.Size]byte { return p.hash }
+
+// Attach must run before the first call.
+func (p *Plugin) Attach(logger *slog.Logger, onReset func()) {
+	p.opts.Logger = logger
+	p.vm.logger = logger
+	p.onReset = onReset
+}
+
+func (p *Plugin) reset() {
+	if p.vm != nil && p.onReset != nil {
+		p.onReset()
+	}
+	p.discard()
 }
 
 func (p *Plugin) Close(ctx context.Context) error {

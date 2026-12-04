@@ -557,6 +557,11 @@ agents:
 
 Beside those, the daemon exports five variables of its own to every agent it spawns. They describe the run, which the config file alone cannot: `KONTORA_CONFIG` and `KONTORA_TICKETS_DIR` name the config and the store the daemon actually settled on, and `KONTORA_AGENT`, `KONTORA_STAGE` and `KONTORA_TICKET_ID` name this run's agent, stage and ticket. Without the first two, a `kontora note` inside a worktree re-derives a config path from the working directory and writes to the wrong store; without `KONTORA_AGENT`, it has no way to sign the note with the name it runs as (see [notes](tickets.md#notes)). `KONTORA_TICKET_ID` is what makes the CLI refuse a lifecycle command aimed at the ticket the calling process is a stage of (see [the stage brief](#the-stage-brief)). A value set in either `environment:` map wins over all five.
 
+Kontora sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` for Claude sessions it
+runs in tmux. Claude can signal the end of a turn while background tasks are
+still running. Running tasks in the foreground lets Claude finish before Kontora
+asks it to exit.
+
 When checkpoint compaction is enabled, the prompt requires a durable `phase-N:` ticket note before each phase-boundary signal. The note records changed files, decisions, test results, unresolved issues, and the next phase. A compaction failure never fails the stage: the agent continues the next phase from the uncompacted session.
 
 The two agents signal the boundary differently, because they expose different triggers:

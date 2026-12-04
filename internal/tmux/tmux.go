@@ -199,9 +199,8 @@ func newWindow(sessionName, ticketID, dir, script string) error {
 	return err
 }
 
-// The fallback attempts run only after a confirmed rejection. started reports
-// whether the last tmux client actually started, not whether it created a window.
-func createWindow(session, window, dir, script string, printArgs []string) (out []byte, started bool, err error) {
+// mayHaveCreated is false only if no command could have created the window.
+func createWindow(session, window, dir, script string, printArgs []string) (out []byte, mayHaveCreated bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	create := func(args ...string) ([]byte, bool, error) {
@@ -218,14 +217,24 @@ func createWindow(session, window, dir, script string, printArgs []string) (out 
 		}
 		return out, cmd.Process != nil, err
 	}
-	windowArgs := []string{"new-window", "-d", "-t", "=" + session + ":"}
-	out, started, err = create(windowArgs...)
-	if !tmuxRejected(ctx, err) || !isSessionMissing(string(out), session) {
-		return out, started, err
+	newWindow := func() ([]byte, bool, error) {
+		out, started, err := create("new-window", "-d", "-t", "="+session+":")
+		missing := tmuxRejected(ctx, err) && isSessionMissing(string(out), session)
+		return out, started && !missing, err
 	}
-	out, started, err = create("new-session", "-d", "-s", session)
-	if tmuxRejected(ctx, err) && strings.TrimSpace(string(out)) == "duplicate session: "+session {
-		return create(windowArgs...)
+	out, mayHaveCreated, err = newWindow()
+	if mayHaveCreated || !tmuxRejected(ctx, err) {
+		return out, mayHaveCreated, err
+	}
+	out, started, err := create("new-session", "-d", "-s", session)
+	message := strings.TrimSpace(string(out))
+	if tmuxRejected(ctx, err) {
+		if message == "duplicate session: "+session {
+			return newWindow()
+		}
+		if isServerMissing(message) {
+			return out, false, err
+		}
 	}
 	return out, started, err
 }
@@ -262,6 +271,8 @@ func writeInteractiveWrapper(cmd []string, gateFile string, env map[string]strin
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString("unset CLAUDECODE\n")
 	writeEnvExports(&b, env)
+	// Claude can signal idle while background work is still running.
+	b.WriteString("export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1\n")
 	writePathAppend(&b, pathDirs)
 	writeLaunchWait(&b, gateFile)
 	b.WriteString("exec ")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -137,15 +138,18 @@ func TestDetachedWindowCreation(t *testing.T) {
 
 func TestDetachedWindowCreationRetriesOnlyConfirmedRejections(t *testing.T) {
 	for _, tc := range []struct {
-		name, reply, wantCalls string
-		duplicateSession       bool
-		wantErr                bool
+		name, windowReply, sessionReply, retryReply, wantCalls string
+		wantErr                                                string
+		uncertain                                              bool
 	}{
-		{"session race", "can't find session: jobs", "new-window\nnew-session\nnew-window\n", true, false},
-		{"server with no sessions", "no current target", "new-window\nnew-session\n", false, false},
-		{"ambiguous reply", "server disconnected", "new-window\n", false, true},
-		{"permission error", "error connecting to /tmp/jobs (Permission denied)", "new-window\n", false, true},
-		{"contradictory reply", "can't find session: jobs\ncreated a window", "new-window\n", false, true},
+		{name: "session race", windowReply: "can't find session: jobs", sessionReply: "duplicate session: jobs", wantCalls: "new-window\nnew-session\nnew-window\n"},
+		{name: "server with no sessions", windowReply: "no current target", wantCalls: "new-window\nnew-session\n"},
+		{name: "rejected fallback", windowReply: "no current target", sessionReply: "no server running on /tmp/jobs", wantCalls: "new-window\nnew-session\n", wantErr: "no server running"},
+		{name: "rejected final retry", windowReply: "no current target", sessionReply: "duplicate session: jobs", retryReply: "no current target", wantCalls: "new-window\nnew-session\nnew-window\n", wantErr: "no current target"},
+		{name: "ambiguous fallback", windowReply: "no current target", sessionReply: "server disconnected", wantCalls: "new-window\nnew-session\n", wantErr: "server disconnected", uncertain: true},
+		{name: "ambiguous reply", windowReply: "server disconnected", wantCalls: "new-window\n", wantErr: "server disconnected", uncertain: true},
+		{name: "permission error", windowReply: "error connecting to /tmp/jobs (Permission denied)", wantCalls: "new-window\n", wantErr: "Permission denied", uncertain: true},
+		{name: "contradictory reply", windowReply: "can't find session: jobs\ncreated a window", wantCalls: "new-window\n", wantErr: "created a window", uncertain: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -154,26 +158,31 @@ func TestDetachedWindowCreationRetriesOnlyConfirmedRejections(t *testing.T) {
 [ "$1" = -u ] && [ "$3" = -d ] || exit 99
 printf '%s\n' "$2" >> "$TMUX_TEST_CALLS"
 case "$2" in
-new-session)
-    if [ "$TMUX_TEST_DUPLICATE_SESSION" = true ]; then
-        printf '%s\n' 'duplicate session: jobs' >&2; exit 1
-    fi
-    exit 0 ;;
+new-session) reply="$TMUX_TEST_SESSION_REPLY" ;;
 new-window)
-    if grep -q '^new-session$' "$TMUX_TEST_CALLS"; then exit 0; fi
-    printf '%s\n' "$TMUX_TEST_REPLY" >&2; exit 1 ;;
+    if grep -q '^new-session$' "$TMUX_TEST_CALLS"; then
+        reply="$TMUX_TEST_RETRY_REPLY"
+    else
+        reply="$TMUX_TEST_WINDOW_REPLY"
+    fi ;;
 *) exit 99 ;;
 esac
+if [ -n "$reply" ]; then printf '%s\n' "$reply" >&2; exit 1; fi
+printf '/tmp/jobs\t10\t20\t$1\t@2\n'
 `), 0o755))
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("TMUX_TEST_CALLS", calls)
-			t.Setenv("TMUX_TEST_REPLY", tc.reply)
-			t.Setenv("TMUX_TEST_DUPLICATE_SESSION", fmt.Sprint(tc.duplicateSession))
-			err := newWindow("jobs", "test", dir, "true")
-			if tc.wantErr {
-				require.ErrorContains(t, err, tc.reply)
+			t.Setenv("TMUX_TEST_WINDOW_REPLY", tc.windowReply)
+			t.Setenv("TMUX_TEST_SESSION_REPLY", tc.sessionReply)
+			t.Setenv("TMUX_TEST_RETRY_REPLY", tc.retryReply)
+			id, err := newWindowIdentity("jobs", "test", dir, "true")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Equal(t, tc.uncertain, errors.Is(err, process.ErrTerminationUncertain))
+				assert.Empty(t, id)
 			} else {
 				require.NoError(t, err)
+				assert.Equal(t, "@2", id.WindowID)
 			}
 			out, err := os.ReadFile(calls)
 			require.NoError(t, err)
@@ -479,7 +488,7 @@ func TestWriteInteractiveWrapper(t *testing.T) {
 		{
 			name:     "with env",
 			cmd:      []string{"claude", "prompt"},
-			env:      map[string]string{"FOO": "bar", "BAZ": "qux"},
+			env:      map[string]string{"FOO": "bar", "BAZ": "qux", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "0"},
 			wantExec: true,
 		},
 		{
@@ -511,6 +520,8 @@ func TestWriteInteractiveWrapper(t *testing.T) {
 			for k, v := range tc.env {
 				assert.Contains(t, script, fmt.Sprintf("export %s='%s'", k, v))
 			}
+			assert.Less(t, strings.LastIndex(script, "export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS='0'"), strings.Index(script, "export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"))
+			assert.Less(t, strings.Index(script, "export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"), strings.Index(script, "exec "))
 			if tc.wantPath != "" {
 				assert.Contains(t, script, tc.wantPath)
 			} else {

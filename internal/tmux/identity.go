@@ -53,8 +53,8 @@ func parseWindowIdentity(out string) (WindowIdentity, error) {
 // newWindowIdentity captures identity in the creation command itself. Looking up
 // a name afterwards could capture a replacement window instead of our launch.
 func newWindowIdentity(session, window, dir, script string) (WindowIdentity, error) {
-	out, started, err := createWindow(session, window, dir, script, []string{"-P", "-F", identityFormat})
-	if !started {
+	out, mayHaveCreated, err := createWindow(session, window, dir, script, []string{"-P", "-F", identityFormat})
+	if !mayHaveCreated {
 		return WindowIdentity{}, err
 	}
 	if err == nil {

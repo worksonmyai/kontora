@@ -59,6 +59,37 @@ func TestTicketLaunchLostIdentityRetainsReservation(t *testing.T) {
 	require.True(t, restarted.launchBlocksRecovery(intent.TicketID))
 }
 
+func TestTicketLaunchRejectionReleasesReservation(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.AutoPickUp = new(false)
+	const id = "tst-rejected"
+	h.writeTicket(id+".md", h.taskMD(id, "todo", "one-stage"))
+	d := h.newDaemon(h.cfg, WithRunner(tmuxRunner))
+	d.journalRunner = true
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(`#!/bin/sh
+case "$2" in
+new-window) echo 'no current target' >&2 ;;
+new-session) echo 'no server running on /tmp/jobs' >&2 ;;
+*) exit 99 ;;
+esac
+exit 1
+`), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	require.NoError(t, d.initialScan(h.tasksDir))
+	d.runTicket(context.Background(), id)
+
+	j, err := d.ticketLaunchJournal()
+	require.NoError(t, err)
+	r, err := j.Load(id)
+	require.NoError(t, err)
+	require.Equal(t, launchjournal.Stopped, r.State)
+	require.False(t, r.HasWindow())
+	require.Zero(t, d.sem.used)
+	require.NoError(t, d.GuardTicketLaunch(id, r.Repository, r.Branch, r.Worktree))
+}
+
 func TestTicketLaunchCallbackFailureStopsExactWindowBeforePayload(t *testing.T) {
 	for _, failIdentity := range []bool{false, true} {
 		name := "existing callback"

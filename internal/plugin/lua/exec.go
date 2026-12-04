@@ -1,0 +1,297 @@
+package lua
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/worksonmyai/kontora/internal/process"
+	glua "github.com/yuin/gopher-lua"
+)
+
+const maxExecStream = 1 << 20
+
+type execRequest struct {
+	args               []string
+	dir, stdin         string
+	baseEnv, overrides []string
+	pwdOverride        bool
+}
+
+type execResult struct {
+	code           int
+	stdout, stderr string
+}
+
+func execCommand(baseEnv []string) glua.LGFunction {
+	return func(L *glua.LState) int {
+		options := checkHostOptions(L, "cmd", "dir", "env", "stdin", "timeout")
+		cmdList := hostOption[*glua.LTable](L, options, "cmd")
+		if cmdList == nil {
+			L.RaiseError("cmd must be a nonempty list of strings")
+		}
+		items, err := tableArray[glua.LString](L.Context(), cmdList, "cmd")
+		if err != nil {
+			L.RaiseError("%s", err)
+		}
+		if len(items) == 0 || items[0] == "" {
+			L.RaiseError("cmd[1] must be a nonempty executable name or path")
+		}
+		args := make([]string, len(items))
+		for i, item := range items {
+			args[i] = string(item)
+		}
+		dir := hostOption[glua.LString](L, options, "dir")
+		if strings.ContainsRune(string(dir), '\x00') {
+			L.RaiseError("dir must not contain NUL bytes")
+		}
+		stdin := hostOption[glua.LString](L, options, "stdin")
+		vars := hostStringMap(L, options, "env")
+		overrides := make([]string, 0, len(vars))
+		for key, value := range vars {
+			if key == "" || strings.ContainsRune(key, '=') {
+				L.RaiseError("env keys must be nonempty and must not contain '='")
+			}
+			if strings.ContainsRune(key, '\x00') || strings.ContainsRune(value, '\x00') {
+				L.RaiseError("env keys and values must not contain NUL bytes")
+			}
+			overrides = append(overrides, key+"="+value)
+		}
+		_, pwdOverride := vars["PWD"]
+		request := execRequest{args: args, dir: string(dir), stdin: string(stdin), baseEnv: baseEnv, overrides: overrides, pwdOverride: pwdOverride}
+		ctx, cancel := hostTimeout(L, options, 0)
+		defer cancel()
+		got, err := awaitExec(ctx, request.run)
+		if err != nil {
+			L.RaiseError("k.exec: %s", err)
+		}
+		result := L.CreateTable(0, 3)
+		result.RawSetString("code", glua.LNumber(got.code))
+		result.RawSetString("stdout", glua.LString(got.stdout))
+		result.RawSetString("stderr", glua.LString(got.stderr))
+		L.Push(result)
+		return 1
+	}
+}
+
+func awaitExec(ctx context.Context, run func(context.Context) (execResult, error)) (execResult, error) {
+	type outcome struct {
+		result  execResult
+		err     error
+		failure any
+	}
+	done := make(chan outcome, 1)
+	// Lookup and Start can block in the kernel. The worker still owns cleanup after cancellation.
+	go func() {
+		var out outcome
+		defer func() {
+			out.failure = recover()
+			done <- out
+		}()
+		out.result, out.err = run(ctx)
+	}()
+	select {
+	case out := <-done:
+		if out.failure != nil {
+			panic(out.failure)
+		}
+		return out.result, out.err
+	case <-ctx.Done():
+		return execResult{}, ctx.Err()
+	}
+}
+
+func (r execRequest) run(ctx context.Context) (execResult, error) {
+	if err := ctx.Err(); err != nil {
+		return execResult{}, err
+	}
+	inherited := r.baseEnv
+	if inherited == nil {
+		inherited = os.Environ()
+	}
+	if r.dir != "" && !r.pwdOverride {
+		pwd := r.dir
+		if !filepath.IsAbs(pwd) {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return execResult{}, err
+			}
+			pwd = cwd + string(filepath.Separator) + pwd
+		}
+		r.overrides = append(r.overrides, "PWD="+pwd)
+	}
+	env, err := process.SanitizeEnvironment(inherited, r.overrides, nil)
+	if err != nil {
+		return execResult{}, errors.New("base environment entries must be NAME=value, with a nonempty name and no NUL bytes")
+	}
+	path, err := execPath(ctx, r.args[0], env)
+	if err != nil {
+		return execResult{}, err
+	}
+	cmd := exec.Command(path, r.args[1:]...)
+	cmd.Args[0] = r.args[0]
+	cmd.Dir, cmd.Env = r.dir, env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return runExec(ctx, cmd, r.stdin)
+}
+
+func execPath(ctx context.Context, name string, env []string) (string, error) {
+	if strings.ContainsRune(name, filepath.Separator) {
+		return name, nil
+	}
+	for _, entry := range env {
+		if path, ok := strings.CutPrefix(entry, "PATH="); ok {
+			for _, dir := range filepath.SplitList(path) {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+				if !filepath.IsAbs(dir) {
+					continue
+				}
+				if found, err := exec.LookPath(dir + string(filepath.Separator) + name); err == nil {
+					return found, nil
+				}
+			}
+			break
+		}
+	}
+	return "", fmt.Errorf("executable %q not found in absolute PATH directories; relative entries are ignored", name)
+}
+
+func runExec(ctx context.Context, cmd *exec.Cmd, stdin string) (execResult, error) {
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		return execResult{}, err
+	}
+	defer outR.Close()
+	defer outW.Close()
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		return execResult{}, err
+	}
+	defer errR.Close()
+	defer errW.Close()
+	cmd.Stdout, cmd.Stderr = outW, errW
+
+	var inR *os.File
+	if stdin != "" {
+		var inW *os.File
+		inR, inW, err = os.Pipe()
+		if err != nil {
+			return execResult{}, err
+		}
+		defer inR.Close()
+		defer inW.Close()
+		cmd.Stdin = inR
+		go func() {
+			defer inW.Close()
+			// Commands may exit without reading all of stdin.
+			_, _ = io.WriteString(inW, stdin)
+		}()
+	}
+	if err := ctx.Err(); err != nil {
+		return execResult{}, err
+	}
+	if err := cmd.Start(); err != nil {
+		return execResult{}, err
+	}
+	_ = outW.Close()
+	_ = errW.Close()
+	if inR != nil {
+		_ = inR.Close()
+	}
+
+	exited := make(chan error, 1)
+	go func() {
+		exited <- awaitExecExit(cmd.Process.Pid)
+		close(exited)
+	}()
+	result, drainErr := collectExec(ctx, exited, outR, errR)
+	// Reap only after signaling so the operating system cannot reuse the group ID.
+	killErr := stopExecGroup(cmd.Process.Pid)
+	if killErr != nil {
+		_ = cmd.Process.Kill()
+	}
+	observerErr := <-exited
+	waitErr := cmd.Wait()
+	if err := errors.Join(drainErr, killErr, observerErr); err != nil {
+		return execResult{}, err
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](waitErr); ok {
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			result.code = 128 + int(status.Signal())
+		} else {
+			result.code = exit.ExitCode()
+		}
+		return result, nil
+	}
+	return result, waitErr
+}
+
+func collectExec(ctx context.Context, exited <-chan error, stdout, stderr *os.File) (execResult, error) {
+	out, errOut := drainExecStream(stdout), drainExecStream(stderr)
+	var result execResult
+	for exited != nil || out != nil || errOut != nil {
+		select {
+		case err := <-exited:
+			if err != nil {
+				return execResult{}, fmt.Errorf("observe command exit: %w", err)
+			}
+			exited = nil
+		case stream := <-out:
+			if stream.err != nil {
+				return execResult{}, fmt.Errorf("read stdout: %w", stream.err)
+			}
+			result.stdout, out = stream.data, nil
+		case stream := <-errOut:
+			if stream.err != nil {
+				return execResult{}, fmt.Errorf("read stderr: %w", stream.err)
+			}
+			result.stderr, errOut = stream.data, nil
+		case <-ctx.Done():
+			return execResult{}, ctx.Err()
+		}
+	}
+	return result, ctx.Err()
+}
+
+func stopExecGroup(pid int) error {
+	err := syscall.Kill(-pid, syscall.SIGKILL)
+	if err == nil || errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	// Darwin can report EPERM for a group with no live members.
+	if errors.Is(err, syscall.EPERM) && execGroupEmpty(pid) {
+		return nil
+	}
+	return fmt.Errorf("kill command process group: %w", err)
+}
+
+type execOutput struct {
+	data string
+	err  error
+}
+
+func drainExecStream(file *os.File) <-chan execOutput {
+	done := make(chan execOutput, 1)
+	go func() {
+		var stream execStream
+		_, err := io.Copy(&stream, file)
+		done <- execOutput{stream.buf.String(), err}
+	}()
+	return done
+}
+
+type execStream struct{ buf bytes.Buffer }
+
+func (s *execStream) Write(p []byte) (int, error) {
+	_, _ = s.buf.Write(p[:min(len(p), maxExecStream-s.buf.Len())])
+	return len(p), nil
+}

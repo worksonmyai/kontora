@@ -2,11 +2,13 @@ package configload
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/worksonmyai/kontora/internal/config"
@@ -120,12 +122,34 @@ func loadScript(ctx context.Context, name, path, pluginsDir string) (LoadedPlugi
 		files, file = scriptFile(path), filepath.Base(path)
 	}
 	runtime, desc, err := lua.Load(ctx, files, file, lua.Options{
-		Name: name, SourcePath: path, StateDir: filepath.Join(config.ExpandTilde(pluginsDir), name),
+		Name: name, SourcePath: path, StateDir: pluginStateDir(pluginsDir, name),
 	})
 	if err != nil {
 		return LoadedPlugin{}, err
 	}
 	return LoadedPlugin{Path: path, Descriptor: desc, Runtime: runtime}, nil
+}
+
+func pluginStateDir(pluginsDir, name string) string {
+	sep := string(filepath.Separator)
+	if strings.ContainsFunc(name, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && !strings.ContainsRune("._-", r)
+	}) {
+		// Leading whitespace is invalid in plugin keys. Hex avoids case and Unicode normalization collisions.
+		encoded := hex.EncodeToString([]byte(name))
+		name = " state"
+		for len(encoded) > 240 {
+			name += sep + encoded[:240]
+			encoded = encoded[240:]
+		}
+		name += sep + encoded
+	}
+	dir := config.ExpandTilde(pluginsDir)
+	// Let the OS resolve symlink/.. just as it does for scripts.
+	if dir != "" && !os.IsPathSeparator(dir[len(dir)-1]) {
+		dir += sep
+	}
+	return dir + name
 }
 
 type scriptFile string

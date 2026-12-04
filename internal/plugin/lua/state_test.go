@@ -1,0 +1,173 @@
+package lua
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestStateModulePersistsAcrossLoads(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "plugin")
+	opts := Options{StateDir: dir}
+	p := loadHostProbe(t, opts, `
+		assert(k.state.get("thread") == nil)
+		k.state.delete("missing")
+		k.state.set("explicit_nil", nil)
+		k.state.set("thread", {ts = "1.2", tags = k.json.array({}), deleted = k.json.null})
+	`)
+	_, err := hostProbe(t.Context(), t, p, map[string]string{})
+	require.NoError(t, err)
+	path := filepath.Join(dir, "state.json")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"explicit_nil":null,"thread":{"ts":"1.2","tags":[],"deleted":null}}`, string(data))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Zero(t, info.Mode().Perm()&0o077)
+
+	reloaded := loadHostProbe(t, opts, `
+		local thread = k.state.get("thread")
+		assert(k.state.get("explicit_nil") == k.json.null)
+		k.state.delete("explicit_nil")
+		assert(thread.deleted == k.json.null)
+		assert(k.json.encode(thread.tags) == "[]")
+		k.state.delete("thread")
+		assert(k.state.get("thread") == nil)
+		return {summary = thread.ts}
+	`)
+	got, err := hostProbe(t.Context(), t, reloaded, map[string]string{})
+	require.NoError(t, err)
+	assert.Equal(t, "1.2", got.Summary)
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{}`, string(data))
+}
+
+func TestStateModuleErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, body, wantErr string
+		wantPath                  bool
+	}{
+		{"missing value", `{"thread":"stored"}`, `k.state.set("thread")`, "state value is required", false},
+		{"function", `{"thread":"stored"}`, `k.state.set("thread", function() end)`, "cannot encode Lua function", false},
+		{"cycle", `{"thread":"stored"}`, `local x = {}; x.ref = x; k.state.set("thread", x)`, "cyclic table", false},
+		{"integer out of range", `{"thread":"stored"}`, `k.state.set("thread", 9007199254740992)`, "JSON integers must be in", false},
+		{"invalid stored number", `{"thread":9007199254740992}`, `k.state.get("thread")`, "JSON integers must be in", true},
+		{"corrupt read", `{"thread":`, `k.state.get("thread")`, "read state file", true},
+		{"corrupt set", `{"thread":`, `k.state.set("thread", "new")`, "read state file", true},
+		{"corrupt delete", `{"thread":`, `k.state.delete("thread")`, "read state file", true},
+		{"non-object file", `null`, `k.state.get("thread")`, "must contain a JSON object", true},
+		{"duplicate key", `{"thread":1,"thread":2}`, `k.state.set("thread", 3)`, "duplicate", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "state.json")
+			require.NoError(t, os.WriteFile(path, []byte(tc.file), 0o600))
+			p := loadHostProbe(t, Options{StateDir: dir}, tc.body)
+			_, err := hostProbe(t.Context(), t, p, map[string]string{})
+			requireTemporaryHostError(t, err, tc.wantErr)
+			if tc.wantPath {
+				assert.ErrorContains(t, err, path)
+			}
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.file, string(data))
+		})
+	}
+}
+
+func TestStateModuleWriteErrorIncludesPath(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "broken")
+	require.NoError(t, os.Symlink("missing/deeper", dir))
+	p := loadHostProbe(t, Options{StateDir: dir}, `k.state.set("thread", "new")`)
+	_, err := hostProbe(t.Context(), t, p, map[string]string{})
+	requireTemporaryHostError(t, err, fmt.Sprintf("write state file %q", filepath.Join(dir, "state.json")))
+}
+
+func TestStateModuleConcurrentRuntimes(t *testing.T) {
+	root := t.TempDir()
+	base, alias := filepath.Join(root, "base"), filepath.Join(root, "alias")
+	require.NoError(t, os.Mkdir(base, 0o700))
+	require.NoError(t, os.Symlink("base", alias))
+	dir := filepath.Join(base, "plugin")
+	const body = `k.state.set(input.ticket_id, true)`
+	first := loadHostProbe(t, Options{StateDir: dir}, body)
+	second := loadHostProbe(t, Options{StateDir: filepath.Join(alias, "plugin")}, body)
+	for i, p := range []*Plugin{first, second} {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+			for j := range 12 {
+				key := fmt.Sprintf("%d/%d", i, j)
+				_, err := p.Probe(t.Context(), ProbeInput{Mode: "test", TicketID: key})
+				require.NoError(t, err)
+			}
+		})
+	}
+	t.Cleanup(func() {
+		values, err := readState(context.Background(), filepath.Join(dir, "state.json"))
+		require.NoError(t, err)
+		assert.Len(t, values, 24)
+	})
+}
+
+func TestStateModuleFollowsFileSymlink(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	require.NoError(t, os.Mkdir("plugin", 0o700))
+	path := filepath.Join("plugin", "state.json")
+	target := filepath.Join("..", "other", "state.json")
+	require.NoError(t, os.Symlink(target, path))
+	opts := Options{StateDir: "plugin"}
+	reader := loadHostProbe(t, opts, `
+		assert(k.state.get("thread") == nil)
+		k.state.delete("thread")
+	`)
+	_, err := hostProbe(t.Context(), t, reader, map[string]string{})
+	require.NoError(t, err)
+	assert.NoDirExists(t, "other")
+
+	writer := loadHostProbe(t, opts, `k.state.set("thread", "new")`)
+	_, err = hostProbe(t.Context(), t, writer, map[string]string{})
+	require.NoError(t, err)
+	link, err := os.Readlink(path)
+	require.NoError(t, err)
+	assert.Equal(t, target, link)
+	data, err := os.ReadFile(filepath.Join("other", "state.json"))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"thread":"new"}`, string(data))
+}
+
+func TestStateModuleDeadlineWaitingForFile(t *testing.T) {
+	root := t.TempDir()
+	dir, dirLink, fileLink := filepath.Join(root, "state"), filepath.Join(root, "dirlink"), filepath.Join(root, "filelink")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.Symlink("state", dirLink))
+	require.NoError(t, os.Mkdir(fileLink, 0o700))
+	require.NoError(t, os.Symlink("../state/state.json", filepath.Join(fileLink, "state.json")))
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	release, err := lockStateDir(t.Context(), info)
+	require.NoError(t, err)
+	defer release()
+
+	for _, alias := range []string{dirLink, fileLink, filepath.Join(root, "STATE")} {
+		t.Run(filepath.Base(alias), func(t *testing.T) {
+			if _, err := os.Stat(alias); os.IsNotExist(err) {
+				t.Skip("filesystem is case-sensitive")
+			}
+			p := loadHostProbe(t, Options{StateDir: alias}, `k.state.set("thread", "new")`)
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			_, err := hostProbe(ctx, t, p, map[string]string{})
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.NoFileExists(t, filepath.Join(dir, "state.json"))
+		})
+	}
+}

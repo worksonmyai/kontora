@@ -10,6 +10,8 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +26,8 @@ type Options struct {
 	Name            string
 	SourcePath      string
 	StateDir        string
+	HTTPClient      *http.Client
+	Env             []string // nil uses os.Environ()
 	Logger          *slog.Logger
 	CallStackSize   int
 	RegistryMaxSize int
@@ -65,6 +69,7 @@ func Load(ctx context.Context, fsys fs.FS, path string, opts Options) (*Plugin, 
 	if opts.SourcePath == "" {
 		opts.SourcePath = path
 	}
+	opts.Env = slices.Clone(opts.Env)
 	type outcome struct {
 		plugin *Plugin
 		desc   pluginwire.Descriptor
@@ -212,7 +217,7 @@ func (p *Plugin) start(ctx context.Context) (_ *vm, desc pluginwire.Descriptor, 
 	if err := ctx.Err(); err != nil {
 		return nil, desc, fmt.Errorf("%s %w", location, err)
 	}
-	k := v.openLibraries()
+	k := v.openLibraries(p.opts)
 	k.RawSetString("plugin", L.NewFunction(func(L *glua.LState) int {
 		if v.inCall {
 			L.RaiseError("k.plugin is only available during load")
@@ -294,7 +299,7 @@ func newVM(opts Options) *vm {
 	return v
 }
 
-func (v *vm) openLibraries() *glua.LTable {
+func (v *vm) openLibraries(opts Options) *glua.LTable {
 	L := v.L
 	for _, open := range []glua.LGFunction{glua.OpenBase, glua.OpenString, glua.OpenTable, glua.OpenMath, glua.OpenCoroutine, glua.OpenOs} {
 		L.Push(L.NewFunction(open))
@@ -321,7 +326,7 @@ func (v *vm) openLibraries() *glua.LTable {
 		return 1
 	}))
 	v.registerBaseModules(k)
-	v.registerHostModules(k)
+	v.registerHostModules(k, opts)
 	return k
 }
 
@@ -337,21 +342,10 @@ func (v *vm) callOnly(name string, fn glua.LGFunction) *glua.LFunction {
 	})
 }
 
-func (v *vm) registerHostModules(k *glua.LTable) {
-	unavailable := func(name string) *glua.LFunction {
-		return v.callOnly(name, func(L *glua.LState) int {
-			L.RaiseError("%s is not implemented in this runtime", name)
-			return 0
-		})
-	}
-	httpMod, state := v.L.NewTable(), v.L.NewTable()
-	httpMod.RawSetString("request", unavailable("k.http.request"))
-	for _, name := range []string{"get", "set", "delete"} {
-		state.RawSetString(name, unavailable("k.state."+name))
-	}
-	k.RawSetString("http", httpMod)
-	k.RawSetString("state", state)
-	k.RawSetString("exec", unavailable("k.exec"))
+func (v *vm) registerHostModules(k *glua.LTable, opts Options) {
+	k.RawSetString("http", v.httpModule(opts.HTTPClient))
+	k.RawSetString("exec", v.callOnly("k.exec", execCommand(opts.Env)))
+	k.RawSetString("state", v.stateModule(opts.StateDir))
 }
 
 func pluginSource(name, path string) string {

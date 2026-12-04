@@ -13,6 +13,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
+	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
@@ -101,6 +102,82 @@ func TestLoadScripts(t *testing.T) {
 			require.NotNil(t, plugins["ci"].Runtime)
 		})
 	}
+}
+
+const stateScript = `local k = require('kontora')
+return k.plugin {name = 'ci', waits = {{
+	mode = 'test', ports = {'pass'}, default_poll = '1s', min_poll = '1s',
+	probe = function(input)
+		if input.ticket_id ~= '' then k.state.set('value', input.ticket_id) end
+		return {summary = k.state.get('value')}
+	end,
+}}}`
+
+func TestLoadPluginStateCaseDistinctAcrossReloads(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "probe.lua"), []byte(stateScript), 0o600))
+	path := filepath.Join(dir, "config.yaml")
+	load := func(t *testing.T, entries string) Plugins {
+		t.Helper()
+		input := fmt.Sprintf("agents: {claude: {binary: claude}}\nplugins_dir: %q\nplugins: {%s}\n", dir, entries)
+		require.NoError(t, os.WriteFile(path, []byte(input), 0o600))
+		_, plugins, err := (Loader{}).LoadPlugins(t.Context(), path)
+		require.NoError(t, err)
+		t.Cleanup(plugins.Close)
+		return plugins
+	}
+	keys := []string{"ci", "CI", "Ci", "café", "cafe\u0301"}
+	folded := make(map[string]bool)
+	for _, key := range keys {
+		stateDir := strings.ToLower(pluginStateDir(dir, key))
+		require.NotContains(t, folded, stateDir)
+		folded[stateDir] = true
+	}
+	require.True(t, t.Run("save", func(t *testing.T) {
+		var entries []string
+		for _, key := range keys {
+			entries = append(entries, key+": {path: probe.lua}")
+		}
+		plugins := load(t, strings.Join(entries, ", "))
+		for _, key := range keys {
+			_, err := plugins[key].Runtime.Probe(t.Context(), lua.ProbeInput{Mode: "test", TicketID: key})
+			require.NoError(t, err)
+		}
+	}))
+	data, err := os.ReadFile(filepath.Join(dir, "ci", "state.json"))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"value":"ci"}`, string(data))
+
+	for _, key := range keys {
+		t.Run("reload/"+key, func(t *testing.T) {
+			plugins := load(t, key+": {path: probe.lua}")
+			got, err := plugins[key].Runtime.Probe(t.Context(), lua.ProbeInput{Mode: "test"})
+			require.NoError(t, err)
+			require.Equal(t, key, got.Summary)
+		})
+	}
+}
+
+func TestLoadPluginStatePreservesSymlinkParent(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "actual")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "nested"), 0o700))
+	require.NoError(t, os.Symlink("actual/nested", filepath.Join(root, "link")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "probe.lua"), []byte(stateScript), 0o600))
+	path := filepath.Join(root, "config.yaml")
+	pluginsDir := root + "/link/.."
+	input := fmt.Sprintf("agents: {claude: {binary: claude}}\nplugins_dir: %q\nplugins: {ci: {path: probe.lua}}\n", pluginsDir)
+	require.NoError(t, os.WriteFile(path, []byte(input), 0o600))
+	_, plugins, err := (Loader{}).LoadPlugins(t.Context(), path)
+	require.NoError(t, err)
+	defer plugins.Close()
+	require.Equal(t, pluginsDir+"/probe.lua", plugins["ci"].Path)
+	_, err = plugins["ci"].Runtime.Probe(t.Context(), lua.ProbeInput{Mode: "test", TicketID: "actual"})
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(dir, "ci", "state.json"))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"value":"actual"}`, string(data))
+	require.NoDirExists(t, filepath.Join(root, "ci"))
 }
 
 func TestWatchScriptPaths(t *testing.T) {

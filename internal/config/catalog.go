@@ -14,6 +14,7 @@ import (
 type Catalog interface {
 	PluginSettings(key string) (*PluginSettings, error)
 	ChannelType(name string) (*PluginChannelType, error)
+	ChannelTypes() []PluginChannelTypeInfo
 	WaitMode(name string) (*PluginWaitMode, error)
 }
 
@@ -26,6 +27,13 @@ type PluginChannelType struct {
 	Secret bool
 }
 
+type PluginChannelTypeInfo struct {
+	Type   string        `json:"type"`
+	Plugin string        `json:"plugin"`
+	Secret bool          `json:"secret"`
+	Fields []PluginField `json:"fields"`
+}
+
 type PluginWaitMode struct {
 	Fields      []PluginField
 	Ports       []string
@@ -34,11 +42,11 @@ type PluginWaitMode struct {
 }
 
 type PluginField struct {
-	Name      string
-	Type      string
-	Required  bool
-	Enum      []string
-	Sensitive bool
+	Name      string   `json:"name"`
+	Type      string   `json:"type"`
+	Required  bool     `json:"required,omitempty"`
+	Enum      []string `json:"enum,omitempty"`
+	Sensitive bool     `json:"sensitive,omitempty"`
 }
 
 type CatalogResolver func(*Config) (Catalog, error)

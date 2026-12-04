@@ -430,6 +430,10 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 			Notify:            p.Notify,
 		}
 	}
+	var channelTypes []config.PluginChannelTypeInfo
+	if catalog := cfg.PluginCatalog(); catalog != nil {
+		channelTypes = catalog.ChannelTypes()
+	}
 	return web.ConfigInfo{
 		ConfigPath:      d.configPath,
 		LogsDir:         cfg.LogsDir,
@@ -450,11 +454,10 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		Author:          cfg.Author,
 		BranchPrefix:    cfg.BranchPrefix,
 		CustomStatuses:  cfg.Statuses,
-		// Names alone. A channel's own struct holds a chat id or a webhook URL,
-		// and the browser only ever needs to say where a notification lands.
 		Channels:        slices.Sorted(maps.Keys(cfg.Notifications.Channels)),
 		DefaultChannels: cfg.Notifications.Default,
 		DefaultNotify:   cfg.Notifications.DefaultStatuses,
+		ChannelTypes:    channelTypes,
 	}
 }
 

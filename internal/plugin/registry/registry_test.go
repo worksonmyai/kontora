@@ -231,7 +231,7 @@ func startProbe(invoke func() (pluginwire.ProbeResult, error)) <-chan probeOutco
 
 func holdProbe(ctx context.Context, r *Registry, finish <-chan struct{}) <-chan probeOutcome {
 	return startProbe(func() (pluginwire.ProbeResult, error) {
-		return call(ctx, r, "ci", "probe", func(ctx context.Context, e *entry, p pluginwire.PluginContext) (pluginwire.ProbeResult, error) {
+		return call(ctx, r, "ci", "probe", nil, func(ctx context.Context, e *entry, p pluginwire.PluginContext) (pluginwire.ProbeResult, error) {
 			select {
 			case <-finish:
 				return e.Runtime.Probe(ctx, pluginwire.ProbeInput{Mode: "ci/build", Plugin: p, Settings: json.RawMessage(`{"suffix":"!"}`)})
@@ -293,6 +293,33 @@ func TestDispatchAcrossGenerations(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestWaitingNotificationUsesReloadedChannelAndRuntime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRegistry(t, "", nil)
+		channel := pluginwire.Channel{Name: "team", Type: "ci/post", Secret: "old-token"}
+		r.ReplaceWithNotifications(map[string]Spec{"ci": loadSpec(t, testScript, "ci.lua", "")}, map[string]pluginwire.Channel{"team": channel})
+		finish := make(chan struct{})
+		active := holdProbe(t.Context(), r, finish)
+		synctest.Wait()
+
+		queued := make(chan error, 1)
+		go func() { queued <- r.DeliverNotification(t.Context(), "team", pluginwire.Event{}) }()
+		synctest.Wait()
+		select {
+		case err := <-queued:
+			t.Fatalf("delivery did not wait for the probe: %v", err)
+		default:
+		}
+
+		channel.Secret = "new-token"
+		updated := strings.Replace(testScript, "assert(channel.plugin.name == 'ci')", "assert(channel.secret == 'new-token')", 1)
+		r.ReplaceWithNotifications(map[string]Spec{"ci": loadSpec(t, updated, "ci.lua", "")}, map[string]pluginwire.Channel{"team": channel})
+		close(finish)
+		require.NoError(t, (<-active).err)
+		require.NoError(t, <-queued)
+	})
 }
 
 func assertQueued(t *testing.T, ch <-chan probeOutcome) {

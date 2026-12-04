@@ -7,8 +7,10 @@ import "strings"
 // emoji is two. A run summary has no length limit of its own.
 const maxMessage = 3500
 
-// render is the shared plain-text body every channel sends. Telegram escapes
-// the result for HTML; the other two send it as it is.
+func (e Event) Text() string { return render(e) }
+
+// render builds the shared plain-text message. Telegram escapes it for HTML.
+// Mattermost and webhook include it unchanged. Plugins receive it as event.text.
 func render(e Event) string {
 	f := e.Fields
 	head := e.TicketID + ": " + e.To

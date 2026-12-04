@@ -58,7 +58,7 @@ const ChannelUnknown = "unknown"
 type Fields struct {
 	Title, Stage, Branch, RepoPath, Project string
 	Summary, LastError                      string
-	Question                                string // StatusWaiting only
+	Question                                string
 }
 
 // Observation is one look at a ticket after a write or a file event.
@@ -72,8 +72,14 @@ type Observation struct {
 	Fields     Fields
 }
 
+const (
+	EventStatus  = "status"
+	EventWaiting = "waiting"
+)
+
 // Event is one notification worth sending.
 type Event struct {
+	Kind     string
 	TicketID string
 	From     string // "" when the previous status was never seen
 	To       string
@@ -81,11 +87,18 @@ type Event struct {
 	Fields   Fields
 }
 
-// Channel turns an Event into one HTTP request. Building the request per
-// attempt rather than once keeps a retry from re-reading a consumed body.
+// Channel builds one HTTP request per attempt unless it implements Deliverer.
+// A new request keeps retries from re-reading a consumed body.
 type Channel interface {
 	Name() string
 	Request(ctx context.Context, e Event) (*http.Request, error)
+}
+
+// The dispatcher calls Deliver instead of Request. A nil error means success.
+// On failure, retry permits another attempt within dispatcher limits. after
+// can extend only the next wait.
+type Deliverer interface {
+	Deliver(ctx context.Context, e Event) (retry bool, after time.Duration, err error)
 }
 
 // Options configures a Dispatcher. Every duration and count is expected to
@@ -306,6 +319,7 @@ func (d *Dispatcher) Observe(obs Observation) {
 		return
 	}
 	d.enqueue(Event{
+		Kind:     EventStatus,
 		TicketID: obs.ID,
 		// From is advisory. Concurrent unlocked writes to one ticket can
 		// reorder it, so nothing may decide anything on it.
@@ -327,7 +341,7 @@ func (d *Dispatcher) Waiting(id string, want, channels []string, f Fields) {
 	if !Wants(want, StatusWaiting) || len(channels) == 0 {
 		return
 	}
-	d.enqueue(Event{TicketID: id, To: StatusWaiting, At: time.Now(), Fields: f}, channels)
+	d.enqueue(Event{Kind: EventWaiting, TicketID: id, To: StatusWaiting, At: time.Now(), Fields: f}, channels)
 }
 
 // Forget drops a deleted ticket's remembered status.

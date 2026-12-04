@@ -195,6 +195,18 @@ func (c catalog) ChannelType(name string) (*config.PluginChannelType, error) {
 	return nil, unknownType(name, key, "channel type", slices.Sorted(maps.Keys(p.channels)))
 }
 
+func (c catalog) ChannelTypes() []config.PluginChannelTypeInfo {
+	out := []config.PluginChannelTypeInfo{}
+	for _, key := range slices.Sorted(maps.Keys(c)) {
+		channels := c[key].channels
+		for _, kind := range slices.Sorted(maps.Keys(channels)) {
+			ch := channels[kind]
+			out = append(out, config.PluginChannelTypeInfo{Type: key + "/" + kind, Plugin: key, Secret: ch.Secret, Fields: ch.Fields})
+		}
+	}
+	return out
+}
+
 func (c catalog) WaitMode(name string) (*config.PluginWaitMode, error) {
 	key, kind, _ := strings.Cut(name, "/")
 	p, ok := c[key]

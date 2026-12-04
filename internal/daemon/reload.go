@@ -18,6 +18,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
+	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/watcher"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -89,13 +90,16 @@ func (d *Daemon) reloadConfigSnapshot() (_ *config.Config, err error) {
 	if err := d.publishAutomationConfig(next); err != nil {
 		return nil, err
 	}
-	d.applyNotifications(next)
+	var specs map[string]registry.Spec
+	if d.pluginRuntime.Load() != nil {
+		specs = pluginSpecs(next, plugins)
+	}
+	d.applyNotifications(next, specs)
 	d.mu.Lock()
 	d.resizePoolsLocked(next.MaxConcurrentAgents, next.MaxConcurrentEpicSupervisors)
 	d.cfg.Store(next)
 	d.scriptPaths = scriptPaths(plugins)
-	if r := d.pluginRuntime.Load(); r != nil {
-		r.Replace(pluginSpecs(next, plugins))
+	if specs != nil {
 		plugins = nil
 	}
 	if !*cur.AutoPickUp && *next.AutoPickUp {

@@ -196,4 +196,5 @@ type remoteCatalog struct{}
 
 func (remoteCatalog) PluginSettings(string) (*config.PluginSettings, error) { return nil, nil }
 func (remoteCatalog) ChannelType(string) (*config.PluginChannelType, error) { return nil, nil }
+func (remoteCatalog) ChannelTypes() []config.PluginChannelTypeInfo          { return nil }
 func (remoteCatalog) WaitMode(string) (*config.PluginWaitMode, error)       { return nil, nil }

@@ -70,9 +70,11 @@ type Registry struct {
 	log      *slog.Logger
 	metrics  *metrics.Recorder
 
-	mu       sync.Mutex
-	entries  map[string]*entry
-	failures map[string]Status
+	mu                   sync.Mutex
+	entries              map[string]*entry
+	notifications        map[string]pluginwire.Channel
+	notificationsChanged chan struct{}
+	failures             map[string]Status
 	// Key running calls by plugin name so removal cannot release the next generation early.
 	running  map[string]chan struct{}
 	logFiles map[string]*logFile
@@ -86,18 +88,34 @@ func New(ctx context.Context, instance, version, logsDir string, log *slog.Logge
 	ctx, cancel := context.WithCancel(ctx)
 	return &Registry{
 		ctx: ctx, cancel: cancel, instance: instance, version: version, logsDir: logsDir, log: log, metrics: recorder,
-		entries: make(map[string]*entry), running: make(map[string]chan struct{}), done: make(chan struct{}),
+		entries: make(map[string]*entry), notificationsChanged: make(chan struct{}),
+		running: make(map[string]chan struct{}), done: make(chan struct{}),
 	}
 }
 
 // Replace takes ownership of all candidates, including runtimes it does not install.
 func (r *Registry) Replace(next map[string]Spec) {
+	if next == nil {
+		next = map[string]Spec{}
+	}
+	r.ReplaceWithNotifications(next, nil)
+}
+
+// ReplaceWithNotifications takes ownership of runtimes and channel definitions.
+// A nil next map updates only the channels.
+func (r *Registry) ReplaceWithNotifications(next map[string]Spec, channels map[string]pluginwire.Channel) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
 		for _, spec := range next {
 			_ = spec.Runtime.Close(context.Background())
 		}
+		return
+	}
+	r.notifications = channels
+	close(r.notificationsChanged)
+	r.notificationsChanged = make(chan struct{})
+	if next == nil {
 		return
 	}
 	for name, old := range r.entries {
@@ -190,6 +208,7 @@ func (r *Registry) Close(ctx context.Context) error {
 			r.retire(e)
 		}
 		clear(r.entries)
+		r.notifications = nil
 		clear(r.failures)
 		go func() {
 			r.drain.Wait()

@@ -13,6 +13,8 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/notify"
+	"github.com/worksonmyai/kontora/internal/plugin/registry"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -237,14 +239,18 @@ func (d *Daemon) startNotifications(cfg *config.Config) func(context.Context) {
 	if d.notifierPinned {
 		return nil
 	}
-	d.applyNotifications(cfg)
+	d.applyNotifications(cfg, nil)
 	return d.notifier.(liveNotifier).Run
 }
 
 // applyNotifications runs before publishing cfg. Failed secrets remove only
 // their channel; unchanged definitions keep their resolved credentials.
-func (d *Daemon) applyNotifications(cfg *config.Config) {
+func (d *Daemon) applyNotifications(cfg *config.Config, plugins map[string]registry.Spec) {
+	r := d.pluginRuntime.Load()
 	if d.notifierPinned {
+		if r != nil && plugins != nil {
+			r.Replace(plugins)
+		}
 		return
 	}
 	n := d.notifier.(liveNotifier)
@@ -252,13 +258,15 @@ func (d *Daemon) applyNotifications(cfg *config.Config) {
 	defer n.state.mu.Unlock()
 
 	var channels []notify.Channel
+	pluginChannels := make(map[string]pluginwire.Channel)
 	next := make(map[string]builtNotifyChannel)
 	if cfg.Notifications.Enabled == nil || *cfg.Notifications.Enabled {
 		for _, name := range slices.Sorted(maps.Keys(cfg.Notifications.Channels)) {
 			definition := cfg.Notifications.Channels[name]
 			built, ok := n.state.channels[name]
 			if !ok || !reflect.DeepEqual(built.definition, definition) {
-				ch, err := buildNotifyChannel(name, definition)
+				definition.With = slices.Clone(definition.With)
+				ch, err := buildNotifyChannel(name, definition, d.plugins())
 				definition.Headers = maps.Clone(definition.Headers)
 				built = builtNotifyChannel{definition: definition, channel: ch}
 				if err != nil {
@@ -272,6 +280,9 @@ func (d *Daemon) applyNotifications(cfg *config.Config) {
 			if built.channel != nil {
 				channels = append(channels, built.channel)
 			}
+			if ch, ok := built.channel.(*pluginChannel); ok {
+				pluginChannels[name] = ch.channel
+			}
 		}
 	} else {
 		for name, definition := range cfg.Notifications.Channels {
@@ -284,6 +295,9 @@ func (d *Daemon) applyNotifications(cfg *config.Config) {
 	if a := cfg.Notifications.Attempts; a != nil {
 		attempts = *a
 	}
+	if r != nil {
+		r.ReplaceWithNotifications(plugins, pluginChannels)
+	}
 	n.Apply(notify.Options{
 		Channels: channels,
 		Attempts: attempts,
@@ -293,10 +307,16 @@ func (d *Daemon) applyNotifications(cfg *config.Config) {
 	n.state.channels = next
 }
 
-func buildNotifyChannel(name string, c config.NotifyChannel) (notify.Channel, error) {
+func buildNotifyChannel(name string, c config.NotifyChannel, plugins registry.Caller) (notify.Channel, error) {
 	secret, err := c.ResolveSecret()
 	if err != nil {
 		return nil, err
+	}
+	if config.IsPluginType(c.Type) {
+		return &pluginChannel{
+			channel: pluginwire.Channel{Name: name, Type: c.Type, Settings: c.With, Secret: secret},
+			plugins: plugins,
+		}, nil
 	}
 	switch c.Type {
 	case config.NotifyTelegram:

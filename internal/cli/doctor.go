@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/process"
 )
 
@@ -40,7 +41,7 @@ func Doctor(configPath string, w io.Writer) error {
 	fmt.Fprintln(w)
 
 	// The config has to parse before any check that reads it.
-	cfg, err := config.Load(configPath)
+	cfg, err := configload.Load(configPath)
 	var ticketsDirEnv, ticketsDirFile string
 	if err != nil {
 		check("FAIL", "Config", err.Error())

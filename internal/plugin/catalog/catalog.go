@@ -1,0 +1,175 @@
+package catalog
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+)
+
+type DescribeFunc func(ctx context.Context, name, path string) (pluginwire.Descriptor, error)
+
+type entry struct {
+	settings config.PluginSettings
+	channels map[string]config.PluginChannelType
+	waits    map[string]config.PluginWaitMode
+}
+
+type catalog map[string]entry
+
+func Resolver(ctx context.Context, describe DescribeFunc) config.CatalogResolver {
+	return func(cfg *config.Config) (config.Catalog, error) {
+		result := make(catalog, len(cfg.Plugins))
+		for _, key := range slices.Sorted(maps.Keys(cfg.Plugins)) {
+			path, err := configuredScriptPath(cfg, key)
+			if err != nil {
+				return nil, err
+			}
+			source := path
+			if source == "" {
+				source = "bundled"
+			}
+			descriptor, err := describe(ctx, key, path)
+			if err != nil {
+				return nil, fmt.Errorf("plugin %q (%s): %w", key, source, err)
+			}
+			plugin, err := describeEntry(descriptor)
+			if err != nil {
+				return nil, fmt.Errorf("plugin %q (%s): %w", key, source, err)
+			}
+			result[key] = plugin
+		}
+		return result, nil
+	}
+}
+
+// ValidatePaths checks that configured paths resolve without consulting the filesystem.
+func ValidatePaths(cfg *config.Config) error {
+	for _, key := range slices.Sorted(maps.Keys(cfg.Plugins)) {
+		if _, err := configuredScriptPath(cfg, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func configuredScriptPath(cfg *config.Config, key string) (string, error) {
+	dir, path := cfg.PluginsDir, cfg.Plugins[key].Path
+	if dir == "" {
+		dir = config.DefaultPluginsDir
+	}
+	resolved, err := scriptPath(dir, path)
+	if err != nil {
+		return "", fmt.Errorf("plugin %q (%s): %w", key, path, err)
+	}
+	return resolved, nil
+}
+
+func scriptPath(dir, path string) (string, error) {
+	resolved := config.ExpandTilde(path)
+	if resolved == "" || filepath.IsAbs(resolved) {
+		return resolved, nil
+	}
+	if strings.HasPrefix(path, "~/") {
+		return "", fmt.Errorf("cannot expand ~/ in path: home directory is not set to an absolute path")
+	}
+	resolved = config.ExpandTilde(dir)
+	if !filepath.IsAbs(resolved) {
+		if strings.HasPrefix(dir, "~/") {
+			return "", fmt.Errorf("cannot expand ~/ in plugins_dir: home directory is not set to an absolute path")
+		}
+		return "", fmt.Errorf("plugins_dir must be absolute for relative script paths")
+	}
+	dir = resolved
+	// Cleaning '..' before the OS follows symlinks can select a different script.
+	if !strings.HasSuffix(dir, string(filepath.Separator)) {
+		dir += string(filepath.Separator)
+	}
+	return dir + path, nil
+}
+
+func describeEntry(d pluginwire.Descriptor) (entry, error) {
+	p := entry{
+		settings: config.PluginSettings{Fields: fields(d.Settings)},
+		channels: make(map[string]config.PluginChannelType, len(d.ChannelTypes)),
+		waits:    make(map[string]config.PluginWaitMode, len(d.WaitModes)),
+	}
+	for _, ch := range d.ChannelTypes {
+		p.channels[ch.Type] = config.PluginChannelType{Fields: fields(ch.Fields), Secret: ch.Secret}
+	}
+	for _, mode := range d.WaitModes {
+		minPoll, err := time.ParseDuration(mode.MinPoll)
+		if err != nil || minPoll < 0 {
+			return entry{}, fmt.Errorf("wait mode %q: min_poll must be a nonnegative duration", mode.Mode)
+		}
+		defaultPoll, err := time.ParseDuration(mode.DefaultPoll)
+		if err != nil || defaultPoll <= 0 {
+			return entry{}, fmt.Errorf("wait mode %q: default_poll must be a positive duration", mode.Mode)
+		}
+		if defaultPoll < minPoll {
+			return entry{}, fmt.Errorf("wait mode %q: default_poll must be at least min_poll", mode.Mode)
+		}
+		p.waits[mode.Mode] = config.PluginWaitMode{
+			Fields: fields(mode.Fields), Ports: slices.Clone(mode.Ports), DefaultPoll: defaultPoll, MinPoll: minPoll,
+		}
+	}
+	return p, nil
+}
+
+func fields(in []pluginwire.Field) []config.PluginField {
+	out := make([]config.PluginField, 0, len(in))
+	for _, f := range in {
+		out = append(out, config.PluginField{
+			Name: f.Name, Type: f.Type, Required: f.Required, Enum: slices.Clone(f.Enum), Sensitive: f.Sensitive,
+		})
+	}
+	return out
+}
+
+func (c catalog) PluginSettings(key string) (*config.PluginSettings, error) {
+	p, ok := c[key]
+	if !ok {
+		return nil, fmt.Errorf("plugin %q is not configured", key)
+	}
+	return &p.settings, nil
+}
+
+func (c catalog) ChannelType(name string) (*config.PluginChannelType, error) {
+	key, kind, _ := strings.Cut(name, "/")
+	p, ok := c[key]
+	if !ok {
+		return nil, fmt.Errorf("%q: plugin %q is not configured", name, key)
+	}
+	if ch, ok := p.channels[kind]; ok {
+		return &ch, nil
+	}
+	return nil, unknownType(name, key, "channel type", slices.Sorted(maps.Keys(p.channels)))
+}
+
+func (c catalog) WaitMode(name string) (*config.PluginWaitMode, error) {
+	key, kind, _ := strings.Cut(name, "/")
+	p, ok := c[key]
+	if !ok {
+		return nil, fmt.Errorf("%q: plugin %q is not configured", name, key)
+	}
+	if mode, ok := p.waits[kind]; ok {
+		return &mode, nil
+	}
+	return nil, unknownType(name, key, "wait mode", slices.Sorted(maps.Keys(p.waits)))
+}
+
+func unknownType(name, key, kind string, available []string) error {
+	if len(available) == 0 {
+		return fmt.Errorf("unknown %s %q: plugin %q declares none", kind, name, key)
+	}
+	for i := range available {
+		available[i] = key + "/" + available[i]
+	}
+	return fmt.Errorf("unknown %s %q (available: %s)", kind, name, strings.Join(available, ", "))
+}

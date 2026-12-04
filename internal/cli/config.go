@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
 	"io"
+	"maps"
 	"net/url"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 
@@ -12,16 +15,18 @@ import (
 // RedactedToken is what ShowConfig prints in place of a credential.
 const RedactedToken = "<redacted>"
 
-// ShowConfig writes the effective configuration (with defaults applied) as
-// YAML, with every value that can be a credential replaced by a placeholder:
-// this output is what people paste into issues and chat threads. `kontora
-// config edit` shows the real file when a value itself needs checking.
+// ShowConfig writes the effective configuration as YAML, redacting web and
+// channel credentials and plugin settings marked sensitive. Without a
+// descriptor, ShowConfig masks every with value at that scope.
+// `kontora config edit` shows the original file.
 func ShowConfig(cfg *config.Config, w io.Writer) error {
 	redacted := *cfg
 	if redacted.Web.Token != "" {
 		redacted.Web.Token = RedactedToken
 	}
-	redacted.Notifications.Channels = redactNotifyChannels(cfg.Notifications.Channels)
+	redacted.Notifications.Channels = redactNotifyChannels(cfg.Notifications.Channels, cfg.PluginCatalog())
+	redacted.Plugins = redactPlugins(cfg.Plugins, cfg.PluginCatalog())
+	redacted.Pipelines = redactPluginWaits(cfg.Pipelines, cfg.PluginCatalog())
 	cfg = &redacted
 
 	enc := yaml.NewEncoder(w)
@@ -32,12 +37,8 @@ func ShowConfig(cfg *config.Config, w io.Writer) error {
 	return enc.Close()
 }
 
-// redactNotifyChannels hides the two parts of a channel that can hold a secret
-// even though the channel's own credential is only ever named, not written: a
-// header, where a bearer token or an API key goes, and the path of a webhook
-// URL, which for a Slack-style incoming webhook is the whole credential. The
-// scheme and the host survive, so the row still says where it posts.
-func redactNotifyChannels(channels map[string]config.NotifyChannel) map[string]config.NotifyChannel {
+// A webhook credential can be part of the URL.
+func redactNotifyChannels(channels map[string]config.NotifyChannel, catalog config.Catalog) map[string]config.NotifyChannel {
 	if len(channels) == 0 {
 		return channels
 	}
@@ -51,9 +52,96 @@ func redactNotifyChannels(channels map[string]config.NotifyChannel) map[string]c
 			ch.Headers = hdr
 		}
 		ch.URL = redactURLPath(ch.URL)
+		if config.IsPluginType(ch.Type) && len(ch.With) > 0 {
+			var typ *config.PluginChannelType
+			if catalog != nil {
+				typ, _ = catalog.ChannelType(ch.Type)
+			}
+			if typ == nil {
+				ch.With = redactSettings(ch.With, nil, true)
+			} else {
+				ch.With = redactSettings(ch.With, typ.Fields, false)
+			}
+		}
 		out[name] = ch
 	}
 	return out
+}
+
+func redactPlugins(plugins map[string]config.Plugin, catalog config.Catalog) map[string]config.Plugin {
+	out := maps.Clone(plugins)
+	for name, plugin := range out {
+		if len(plugin.With) == 0 {
+			continue
+		}
+		var settings *config.PluginSettings
+		if catalog != nil {
+			settings, _ = catalog.PluginSettings(name)
+		}
+		if settings == nil {
+			plugin.With = redactSettings(plugin.With, nil, true)
+		} else {
+			plugin.With = redactSettings(plugin.With, settings.Fields, false)
+		}
+		out[name] = plugin
+	}
+	return out
+}
+
+func redactPluginWaits(pipelines map[string]config.PipelineDefinition, catalog config.Catalog) map[string]config.PipelineDefinition {
+	out := maps.Clone(pipelines)
+	for name, pipeline := range out {
+		if !pipeline.IsGraph() {
+			continue
+		}
+		var nodes []config.WorkflowNode
+		for i, node := range pipeline.Graph.Nodes {
+			if node.Type != "wait" || !config.IsPluginType(node.Mode) || len(node.With) == 0 {
+				continue
+			}
+			if nodes == nil {
+				nodes = slices.Clone(pipeline.Graph.Nodes)
+			}
+			var mode *config.PluginWaitMode
+			if catalog != nil {
+				mode, _ = catalog.WaitMode(node.Mode)
+			}
+			if mode == nil {
+				node.With = redactSettings(node.With, nil, true)
+			} else {
+				node.With = redactSettings(node.With, mode.Fields, false)
+			}
+			nodes[i] = node
+		}
+		if nodes != nil {
+			graph := *pipeline.Graph
+			graph.Nodes = nodes
+			pipeline.Graph = &graph
+			out[name] = pipeline
+		}
+	}
+	return out
+}
+
+func redactSettings(raw json.RawMessage, fields []config.PluginField, all bool) json.RawMessage {
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return nil
+	}
+	marker, _ := json.Marshal(RedactedToken)
+	if all {
+		for name := range values {
+			values[name] = marker
+		}
+	} else {
+		for _, field := range fields {
+			if _, ok := values[field.Name]; ok && field.Sensitive {
+				values[field.Name] = marker
+			}
+		}
+	}
+	redacted, _ := json.Marshal(values)
+	return redacted
 }
 
 // redactURLPath keeps the scheme and the host of raw and replaces the rest.

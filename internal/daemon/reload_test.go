@@ -507,6 +507,7 @@ notifications:
 	changed = strings.Replace(changed, "tickets_dir: "+h.tasksDir, "tickets_dir: "+otherDir, 1)
 	changed = strings.Replace(changed, "worktrees_dir: "+h.wtDir, "worktrees_dir: "+otherDir, 1)
 	changed = strings.Replace(changed, "logs_dir: "+h.logsDir, "logs_dir: "+otherDir, 1)
+	changed += "plugins_dir: " + otherDir + "\n"
 	changed = strings.Replace(changed, "max_concurrent_agents: 4", "max_concurrent_agents: 8", 1)
 	changed = strings.Replace(changed, "instance_name: test-instance", "instance_name: other-instance", 1)
 	changed = strings.Replace(changed, "tmux_session: kontora-test", "tmux_session: kontora-other", 1)
@@ -520,6 +521,7 @@ notifications:
 	assert.Equal(t, h.tasksDir, got.TicketsDir)
 	assert.Equal(t, h.wtDir, got.WorktreesDir)
 	assert.Equal(t, h.logsDir, got.LogsDir)
+	assert.Equal(t, config.DefaultPluginsDir, got.PluginsDir)
 	assert.Equal(t, "test-instance", got.InstanceName)
 	assert.Equal(t, "kontora-test", got.TmuxSession)
 	assert.Equal(t, 8, got.MaxConcurrentAgents)
@@ -533,7 +535,7 @@ notifications:
 
 	logs := h.logBuf.String()
 	for _, field := range []string{
-		"tickets_dir", "worktrees_dir", "logs_dir", "instance_name", "tmux_session",
+		"tickets_dir", "worktrees_dir", "logs_dir", "plugins_dir", "instance_name", "tmux_session",
 		"plannotator.reviews_dir", "web.host", "web.port", "web.token", "web.allowed_hosts",
 		"metrics.enabled", "metrics.endpoint", "metrics.headers", "metrics.interval", "metrics.insecure",
 	} {

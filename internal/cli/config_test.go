@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -8,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/plugin/catalog"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 func TestShowConfigNotificationStatusIntent(t *testing.T) {
@@ -43,6 +46,52 @@ func TestShowConfigNotificationStatusIntent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestShowConfigPluginSettings(t *testing.T) {
+	const input = `
+agents: {claude: {binary: claude}}
+plugins:
+  probe: {with: {private: plugin-secret, public: "plugin\Nlabel\x7f"}}
+notifications:
+  channels:
+    ci: {type: probe/notify, with: {private: channel-secret, public: "channel\Nlabel\x7f"}}
+pipelines:
+  work:
+    version: 2
+    entry: check
+    nodes:
+      - {id: check, type: wait, mode: probe/status, timeout: 1h, with: {private: wait-secret, public: "wait\Nlabel\x7f"}}
+      - {id: end, type: end, status: done}
+    edges:
+      - {from: {node: check, port: timeout}, to: end}
+`
+	fields := []pluginwire.Field{{Name: "private", Type: "string", Sensitive: true}, {Name: "public", Type: "string"}}
+	describe := func(context.Context, string, string) (pluginwire.Descriptor, error) {
+		return pluginwire.Descriptor{
+			Settings:     fields,
+			ChannelTypes: []pluginwire.ChannelTypeDescriptor{{Type: "notify", Fields: fields}},
+			WaitModes:    []pluginwire.WaitModeDescriptor{{Mode: "status", DefaultPoll: "1m", MinPoll: "30s", Fields: fields}},
+		}, nil
+	}
+	resolver := config.WithCatalogResolver(catalog.Resolver(t.Context(), describe))
+	cfg, err := config.LoadReader(strings.NewReader(input), resolver)
+	require.NoError(t, err)
+	var out strings.Builder
+	require.NoError(t, ShowConfig(cfg, &out))
+	reloaded, err := config.LoadReader(strings.NewReader(out.String()), resolver)
+	require.NoError(t, err)
+	for scope, raw := range map[string][]byte{
+		"plugin": reloaded.Plugins["probe"].With, "channel": reloaded.Notifications.Channels["ci"].With,
+		"wait": reloaded.Pipelines["work"].Graph.Nodes[0].With,
+	} {
+		require.NotContains(t, out.String(), scope+"-secret")
+		require.Contains(t, string(raw), scope+"\u0085label\u007f")
+	}
+	require.Equal(t, 3, strings.Count(out.String(), RedactedToken))
+	require.Contains(t, string(cfg.Plugins["probe"].With), "plugin-secret")
+	require.Contains(t, string(cfg.Notifications.Channels["ci"].With), "channel-secret")
+	require.Contains(t, string(cfg.Pipelines["work"].Graph.Nodes[0].With), "wait-secret")
 }
 
 func TestShowConfig(t *testing.T) {

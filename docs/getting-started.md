@@ -149,6 +149,8 @@ kontora done TICKET_ID
 
 Completion removes a clean worktree but keeps the branch. Kontora preserves a worktree with uncommitted changes. `done` does not commit or merge for you.
 
+On the desktop board, the Done column marks branches that local Git checks report as unmerged. An edited squash merge can still show this mark.
+
 For another edit pass, add requirements to the ticket's notes and retry the appropriate stage. If you use Plannotator, the [review integration](configuration.md#reviewing-the-code) can send feedback to a rework stage.
 
 ## Set defaults for your repositories

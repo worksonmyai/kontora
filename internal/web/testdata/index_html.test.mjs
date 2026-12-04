@@ -65,16 +65,21 @@ function fakeBoard(colKeys) {
     n.parent = null;
   }
 
-  function node(id) {
+  function node(id, textContent = '') {
     return {
-      dataset: { ticketId: id },
+      dataset: id ? { ticketId: id } : {},
+      textContent,
       uid: ++seq,
       parent: null,
       remove() {
-        ops.push(`remove:${id}`);
+        ops.push(`remove:${id || 'divider'}`);
         detach(this);
       },
     };
+  }
+
+  function nodesFromHTML(html) {
+    return [...html.matchAll(/data-ticket-id="([^"]+)"|class="col-divider"[^>]*>([^<]*)/g)].map(([, id, text]) => node(id, text));
   }
 
   function element(key) {
@@ -87,17 +92,12 @@ function fakeBoard(colKeys) {
       get innerHTML() {
         return this._html;
       },
-      // The real innerHTML parses the card markup into nodes; the stub picks the
-      // card roots out by their data-ticket-id so both render paths agree.
       set innerHTML(v) {
         ops.push(`innerHTML:${key}`);
         this._html = v;
         this.children.forEach((c) => { c.parent = null; });
-        this.children = [...v.matchAll(/data-ticket-id="([^"]+)"/g)].map((m) => {
-          const n = node(m[1]);
-          n.parent = el;
-          return n;
-        });
+        this.children = nodesFromHTML(v);
+        this.children.forEach((n) => { n.parent = el; });
       },
       insertBefore(n, ref) {
         ops.push(`insert:${n.dataset.ticketId}`);
@@ -143,6 +143,7 @@ function fakeBoard(colKeys) {
     ops,
     els,
     node,
+    nodesFromHTML,
     documentEvents,
     // Alpine rebuilds the whole layer when the breakpoint flips: fresh, empty
     // column elements and a fresh delegation root.
@@ -161,7 +162,7 @@ function fakeBoard(colKeys) {
       documentElement: { style: {} },
     },
     // Card ids currently in a column, in DOM order.
-    ids(key) { return els[`col-${key}`].children.map((c) => c.dataset.ticketId); },
+    ids(key) { return els[`col-${key}`].children.map((c) => c.dataset.ticketId).filter(Boolean); },
     uids(key) { return els[`col-${key}`].children.map((c) => c.uid); },
   };
 }
@@ -172,6 +173,7 @@ function renderedBoard(tickets, overrides = {}) {
   const board = fakeBoard(["open", "in_progress", "human_review", "done", "cancelled"]);
   const state = loadKontoraState({ document: board.document, ...overrides });
   const built = [];
+  state._nodeFromHTML = html => board.nodesFromHTML(html)[0];
   state.tickets = tickets;
   state._boardInit = true;
   state.recomputeBoard();
@@ -3704,6 +3706,14 @@ test("_emptyStateHTML keeps the .empty-state class for Sortable's filter", () =>
   assert.match(html, /∅ nothing here/);
 });
 
+test("Sortable excludes the Done divider from drag starts", () => {
+  let opts;
+  const board = fakeBoard(['done']);
+  const state = loadKontoraState({ document: board.document, Sortable: class { constructor(_el, options) { opts = options; } } });
+  state.initSortable(board.els['col-done']);
+  assert.ok(opts.filter.split(', ').includes('.col-divider'));
+});
+
 test("index.html error banner uses the --err token, not raw red palette classes", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
 
@@ -3836,6 +3846,47 @@ test("the review column note uses the oldest visible finish and hides fresh or m
   }
 });
 
+test("Done groups merge states without changing the phone order", () => {
+  const state = loadKontoraState();
+  state.tickets = [
+    ['m1', 'merged'], ['u1', 'unmerged'], ['p1', ''], ['m2', 'merged'],
+    ['u2', 'unmerged'], ['u3', 'unmerged'],
+  ].map(([id, merge_state], i) => ({
+    id, title: id, status: 'done', merge_state, created_at: `2026-05-19T0${i}:00:00Z`,
+  }));
+  state.recomputeBoard();
+  assert.deepEqual(bt(state, 'done').map(t => t.id), ['u3', 'u2', 'u1', 'p1', 'm2', 'm1']);
+  state.mobileColumnKey = 'done';
+  assert.deepEqual(Array.from(state.mobileColumnRows(), t => t.id), ['u3', 'u2', 'm2', 'p1', 'u1', 'm1']);
+  for (const [query, want] of [['', '3 unmerged'], ['u1', '1 unmerged'], ['m1', ''], ['missing', '']]) {
+    state.searchQuery = query;
+    state.recomputeBoard();
+    assert.equal(state.colNote('done'), want, query);
+  }
+});
+
+test("Done divider follows merge state changes without rebuilding unchanged cards", () => {
+  const { board, state } = renderedBoard([
+    ['u1', 'unmerged'], ['p1', ''], ['m1', 'merged'], ['m2', 'merged'],
+  ].map(([id, merge_state], i) => ({
+    id, title: id, status: 'done', branch: 'kontora/' + id, merge_target: 'main', merge_state,
+    created_at: `2026-05-19T0${4 - i}:00:00Z`,
+  })));
+  const rows = () => board.els['col-done'].children.map(n => n.dataset.ticketId || n.textContent);
+  assert.deepEqual(rows(), ['u1', 'p1', 'merged · 2', 'm1', 'm2']);
+  assert.deepEqual(board.ids('done'), ['u1', 'p1', 'm1', 'm2']);
+  const nodeBefore = board.els['col-done'].children.at(-1);
+  state.tickets[0].merge_state = 'merged';
+  state.recomputeBoard();
+  assert.deepEqual(rows(), ['p1', 'merged · 3', 'u1', 'm1', 'm2']);
+  assert.strictEqual(board.els['col-done'].children.at(-1), nodeBefore);
+  for (const merge_state of ['merged', '']) {
+    state.tickets = state.tickets.map(t => ({ ...t, merge_state }));
+    state.recomputeBoard();
+    assert.deepEqual(rows(), ['u1', 'p1', 'm1', 'm2']);
+  }
+});
+
 test("renderColumn fills expanded columns but clears collapsed rails", () => {
   const board = fakeBoard(["open", "cancelled"]);
   const state = loadKontoraState({ document: board.document });
@@ -3936,6 +3987,38 @@ test("_cardSig follows the review finish time", () => {
   // A plain edit to the markdown bumps the mtime but no card text, so the
   // signature must not change and the card must not be rebuilt.
   assert.equal(state._cardSig({ ...base, updated_at: "2026-05-19T20:00:00Z" }, col), sig);
+});
+
+test("_cardHTML shows merge state only on Done cards with branch and target", () => {
+  const state = loadKontoraState();
+  const base = { id: 'm', title: 'Merge state', status: 'done', kontora: true, branch: 'kontora/work', merge_target: 'main', merge_state: 'unmerged' };
+  for (const [key, patch, marker, label] of [
+    ['done', {}, /class="merge-chip" data-state="open"[^>]*>.*→ main/, ', not merged into main'],
+    ['done', { merge_state: 'merged' }, /class="merged-mark">.*merged → main/, ', merged into main'],
+    ['done', { branch: '' }],
+    ['done', { merge_state: '' }],
+    ['done', { merge_target: '' }],
+    ['done', { branch: 'a"<b>', merge_target: '<main>' }, /title="Branch a&quot;&lt;b&gt; is not in &lt;main&gt; yet"/, ', not merged into &lt;main&gt;'],
+    ...['open', 'in_progress', 'human_review', 'cancelled'].map(key => [key, {}]),
+  ]) {
+    const t = { ...base, status: key, ...patch };
+    const html = state._cardHTML(t, { key });
+    if (marker) {
+      assert.match(html, marker);
+      assert.ok(html.includes('aria-label="Ticket m: Merge state' + label + '"'));
+    } else {
+      assert.doesNotMatch(html, /merge-chip|merged-mark|merged into/);
+    }
+    assert.equal(/\bis-merged\b/.test(html), key === 'done' && t.merge_state === 'merged');
+  }
+});
+
+test("_cardSig follows Done merge state and its branch inputs", () => {
+  const state = loadKontoraState();
+  const base = { id: 'm', status: 'done', branch: 'kontora/work', base_branch: 'main', merge_state: 'unmerged', merge_target: 'main' };
+  for (const [field, value] of Object.entries({ merge_state: 'merged', merge_target: 'develop', branch: 'other', base_branch: 'develop' })) {
+    assert.notEqual(state._cardSig(base, { key: 'done' }), state._cardSig({ ...base, [field]: value }, { key: 'done' }), field);
+  }
 });
 
 test("_cardSig ignores the reactive clock and the selection highlight", () => {
@@ -4352,11 +4435,13 @@ test("opening a ticket recomputes the board only when the card would change", as
     { name: "status moved on", patch: { status: "done" }, recomputes: 1 },
     { name: "agent reassigned", patch: { agent: "codex" }, recomputes: 1 },
     { name: "waiting for input", patch: { waiting_for_input: true }, recomputes: 1 },
+    { name: "merge state changed", before: { status: "done", branch: "kontora/work", merge_target: "main", merge_state: "unmerged" }, patch: { merge_state: "merged" }, recomputes: 1 },
   ];
 
   for (const c of cases) {
     const base = {
       id: "kon-a", title: "A", status: "in_progress", stage: "code", kontora: true,
+      ...c.before,
       agent: "claude", pipeline: "kontora", created_at: "2026-05-19T08:00:00Z",
       started_at: "2026-05-19T09:00:00Z",
     };

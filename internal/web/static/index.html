@@ -547,6 +547,53 @@
       background: hsl(var(--st-review));
     }
 
+    .merge-chip, .merged-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .merge-chip {
+      max-width: 100%;
+      padding: 1px 7px;
+      border: 1px solid hsl(var(--st-review) / .28);
+      border-radius: 9999px;
+      background: hsl(var(--st-review) / .12);
+      color: hsl(var(--st-review));
+    }
+    .merge-chip svg, .merged-mark svg { flex-shrink: 0; }
+    .merge-chip .base { color: rgb(var(--tx-3)); }
+    .merged-mark, .kt-card.is-merged .text-tx-log { color: rgb(var(--tx-3)); }
+    .kt-card.is-merged:not(:hover, :focus-within, .is-selected, .menu-open) {
+      background-color: rgba(var(--surface-900), .62);
+      border-color: rgba(var(--edge-card), .62);
+    }
+    .kt-card.is-merged:not(:hover, :focus-within, .is-selected, .menu-open) .card-title { color: rgb(var(--tx-2)); }
+    #board-cols .col-divider {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 14px;
+      flex-shrink: 0;
+      font: 10px 'JetBrains Mono', monospace;
+      color: rgb(var(--tx-3));
+      user-select: none;
+    }
+    .col-divider::before, .col-divider::after {
+      content: '';
+      flex: 1;
+      border-top: 1px solid rgb(var(--edge-card));
+    }
+    .col-head-note[data-kind="unmerged"] {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: hsl(var(--st-review));
+    }
+
     .workflow-release, .workflow-pane { --workflow-hue: var(--st-review); }
     .workflow-release[data-state="accepted"], .workflow-pane [data-state="done"] { --workflow-hue: var(--st-done); }
     .workflow-release[data-state="conflict"], .workflow-pane [data-state="failed"] { --workflow-hue: var(--st-cancel); }
@@ -2260,7 +2307,10 @@
                       @click.stop="openCreateModal()"
                       class="text-[10px] font-mono leading-none h-[18px] px-1.5 rounded bg-surface-800 border border-surface-700/50 text-surface-600 hover:text-accent hover:border-accent/30 inline-flex items-center gap-1">+ new</button>
               <div class="ml-auto flex items-center gap-2">
-                <span x-show="colNote(col.key)" class="col-head-note" x-text="colNote(col.key)"></span>
+                <span x-show="colNote(col.key)" class="col-head-note" :data-kind="col.key === 'done' ? 'unmerged' : null">
+                  <svg x-show="col.key === 'done'" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+                  <span x-text="colNote(col.key)"></span>
+                </span>
                 <div class="relative" @click.outside="if (colMenuOpen === col.key) colMenuOpen = null">
                   <button type="button"
                           @click.stop="colMenuOpen = colMenuOpen === col.key ? null : col.key"

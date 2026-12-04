@@ -1899,6 +1899,7 @@ func (d *Daemon) Subscribe() (<-chan web.TicketEvent, func()) {
 func (d *Daemon) broadcastTicketUpdate(id string) {
 	d.signalAutomations()
 	d.wakeCompanion()
+	d.wakeMergeStates()
 	if d.broker == nil {
 		return
 	}
@@ -1966,6 +1967,9 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 	info.CanControl = !ts.ticket.HasOwnershipMetadata()
 	if strings.TrimSpace(info.Branch) == "" {
 		info.AutoBranch = autoTicketBranch(cfg, ts.ticket)
+	}
+	if inputs, ok := mergeInputs(ts.ticket); ok {
+		info.MergeState, info.MergeTarget = d.mergeStates[ts.ticket.ID].result(inputs)
 	}
 	info.CanAnnotate = d.annotateRefusal(ts.ticket) == nil
 	info.Project, _, _ = cfg.ProjectFor(ts.ticket.Path)

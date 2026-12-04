@@ -1097,6 +1097,22 @@ Detail responses include `description` and `description_tail`, even when empty. 
 
 Browser editors change only `description` and show the protected tail read-only. Saves for one ticket remain ordered across closing and reopening its editor. Failed description drafts remain recoverable in the current page, but do not survive a page reload. Independent browser sessions still use last-write-wins for description edits.
 
+## Ticket branch fields
+
+When `branch` is empty, `GET /api/tickets` and `GET /api/tickets/{id}` include `auto_branch`. It shows the branch the daemon would assign at pickup for the ticket's path and current [branch naming](configuration.md#branch-naming) mode. The daemon does not store `auto_branch`.
+
+Ticket lists, detail responses, and `ticket_updated` events include `merge_state` and `merge_target` only for primary Done tickets with a branch and a known state. `merge_target` names the resolved base.
+
+An explicit `base_branch` must resolve to a local branch or a tracking ref such as `origin/main`. If the base resolves to a local branch, the daemon also checks `origin/<base>` when present. Without an explicit base, the daemon uses `origin/HEAD` or falls back to the checked-out branch. It does not use this fallback if the checked-out branch is the ticket branch. If the inferred default has no local branch, the daemon can use its tracking ref alone. The daemon does not fetch.
+
+The state is `merged` if any checked base meets one of these conditions:
+
+- The base contains the ticket branch tip. This includes branches with no commits ahead of the base.
+- The base matches every ahead commit's patch, ignoring empty commits. The daemon skips this check if the ticket branch has a merge commit ahead of the base.
+- One non-merge commit on the base matches the ticket branch's combined patch since the common ancestor.
+
+If the branch and base share history and no check finds a match, the state is `unmerged`. Edited squash merges and merges not yet visible in local refs can still show `unmerged`. Uncommitted changes do not affect the result. Unknown states omit both fields.
+
 ## Archive
 
 `POST /api/tickets/{id}/archive` sets `status: archived` and writes four frontmatter fields: `archived_from`, the closed status the ticket held; `archived_at`; `archived_by`, which is `web` here and `sweep` for [`kontora archive`](cli.md); and `archive_note` when the body carried one. It answers 409 unless the ticket is `done`, `cancelled` or the legacy `closed`, and writes no file when it refuses. An archived ticket keeps its file, its branch and its logs, and leaves `GET /api/tickets` — `?all=true` still lists it, and `GET /api/tickets/{id}` still answers it, with the four fields on the payload.
@@ -1104,8 +1120,6 @@ Browser editors change only `description` and show the protected tail read-only.
 `POST /api/tickets/{id}/restore` writes `archived_from` back into `status` and removes all four fields. A ticket archived before those fields existed, or one whose `archived_from` names a status that is no longer a board column, restores to `done` rather than staying stranded in `archived`. It answers 409 for a ticket that is not archived.
 
 `GET /api/tickets/archived` answers `{"tickets": [...]}`. Each row carries `id`, `title`, `project`, `pipeline`, `agent`, `branch`, `path`, `archived_at`, `archived_by`, a `status` holding the ticket's `archived_from`, and `wall_seconds`: the interval from the first history entry's `started_at` to the last `completed_at`, so it spans every run rather than the newest one. A ticket with no `archived_at` reports its file mtime instead, which is the date the sweep's own cutoff uses. The row's `agent` uses the same resolution as ticket views. An explicit override wins, followed by a matching pipeline stage's agent. If built-in `rework` is absent from an existing pipeline, resolution uses the latest nonempty history agent, then the configured default. Managed tickets without a pipeline use the configured default, except passive epics. Unknown pipelines and other unmatched stages have no default fallback. The path is more specific than `GET /api/tickets/{id}`, so a ticket whose id is literally `archived` is unreachable by that one path; every other route still reaches it.
-
-A ticket whose `branch` is empty carries `auto_branch` in `GET /api/tickets` and `GET /api/tickets/{id}`: the branch the daemon would assign at pickup, resolved for the path the ticket names and the current [branch naming](configuration.md#branch-naming) mode. It is a read-only projection, not a stored field, and it is absent once `branch` is set.
 
 Assistant model-turn endpoints answer 501 when no `assistant.agent` is configured.
 The companion snapshot and inbox updates do not require one.

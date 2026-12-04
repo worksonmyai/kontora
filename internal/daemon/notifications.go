@@ -260,13 +260,10 @@ func (d *Daemon) startNotifications(cfg *config.Config) func(context.Context) {
 
 // applyNotifications runs before publishing cfg. Failed secrets remove only
 // their channel; unchanged definitions keep their resolved credentials.
-func (d *Daemon) applyNotifications(cfg *config.Config, plugins map[string]registry.Spec) {
+func (d *Daemon) applyNotifications(cfg *config.Config, plugins map[string]registry.Spec) bool {
 	r := d.pluginRuntime.Load()
 	if d.notifierPinned {
-		if r != nil && plugins != nil {
-			r.Replace(plugins)
-		}
-		return
+		return r != nil && plugins != nil && r.Replace(plugins)
 	}
 	n := d.notifier.(liveNotifier)
 	n.state.mu.Lock()
@@ -310,9 +307,7 @@ func (d *Daemon) applyNotifications(cfg *config.Config, plugins map[string]regis
 	if a := cfg.Notifications.Attempts; a != nil {
 		attempts = *a
 	}
-	if r != nil {
-		r.ReplaceWithNotifications(plugins, pluginChannels)
-	}
+	changed := r != nil && r.ReplaceWithNotifications(plugins, pluginChannels)
 	n.Apply(notify.Options{
 		Channels: channels,
 		Attempts: attempts,
@@ -320,6 +315,7 @@ func (d *Daemon) applyNotifications(cfg *config.Config, plugins map[string]regis
 		Timeout:  cfg.Notifications.Timeout.Duration,
 	})
 	n.state.channels = next
+	return changed
 }
 
 func buildNotifyChannel(name string, c config.NotifyChannel, plugins registry.Caller) (notify.Channel, error) {

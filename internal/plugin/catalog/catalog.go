@@ -64,7 +64,7 @@ func DiscoverScripts(cfg *config.Config) (Scripts, error) {
 	scripts := make(Scripts, 0, len(cfg.Plugins))
 	var firstErr error
 	for _, key := range slices.Sorted(maps.Keys(cfg.Plugins)) {
-		path, err := configuredScriptPath(cfg, key)
+		path, err := ConfiguredScriptPath(cfg, key)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -102,7 +102,7 @@ func (s Scripts) Describe(ctx context.Context, describe DescribeFunc) (config.Ca
 	return result, nil
 }
 
-func configuredScriptPath(cfg *config.Config, key string) (string, error) {
+func ConfiguredScriptPath(cfg *config.Config, key string) (string, error) {
 	dir, path := cfg.PluginsDir, cfg.Plugins[key].Path
 	if dir == "" {
 		dir = config.DefaultPluginsDir
@@ -206,6 +206,21 @@ func (c catalog) ChannelTypes() []config.PluginChannelTypeInfo {
 		}
 	}
 	return out
+}
+
+func (c catalog) WaitModes() []config.PluginWaitModeInfo {
+	var result []config.PluginWaitModeInfo
+	for _, key := range slices.Sorted(maps.Keys(c)) {
+		waits := c[key].waits
+		for _, name := range slices.Sorted(maps.Keys(waits)) {
+			mode := waits[name]
+			result = append(result, config.PluginWaitModeInfo{
+				Mode: key + "/" + name, Plugin: key, Fields: mode.Fields, Ports: mode.Ports, Needs: mode.Needs,
+				DefaultPoll: mode.DefaultPoll.String(), MinPoll: mode.MinPoll.String(),
+			})
+		}
+	}
+	return result
 }
 
 func (c catalog) WaitMode(name string) (*config.PluginWaitMode, error) {

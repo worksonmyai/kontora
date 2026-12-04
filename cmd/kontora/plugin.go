@@ -1,0 +1,101 @@
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+
+	"github.com/worksonmyai/kontora/internal/cli"
+	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
+)
+
+func cmdPlugin() {
+	if len(os.Args) < 3 || os.Args[2] == "-h" || os.Args[2] == "--help" {
+		fs := newFlagSet("plugin")
+		fs.SetOutput(os.Stdout)
+		fs.Usage()
+		return
+	}
+	sub := os.Args[2]
+	command, ok := cli.LookupCommand("plugin " + sub)
+	if !ok {
+		log.Fatalf("unknown plugin command %q; use kontora plugin -h", sub)
+	}
+	fs := newFlagSet("plugin " + sub)
+	configPath := ""
+	if command.Config {
+		fs.StringVar(&configPath, "config", defaultConfigPath(), "path to config file")
+	}
+	var url, token *string
+	if command.Remote {
+		url, token = addRemoteFlags(fs)
+	}
+	opts := cli.PluginCallOptions{Version: version}
+	var wait, channel bool
+	arity := 1
+	switch sub {
+	case "list":
+		arity = 0
+	case "call":
+		arity = 2
+		fs.Func("with", "wait or channel settings (`JSON` object); alias for --plugin-with with doctor", func(value string) error {
+			opts.With = new(value)
+			return nil
+		})
+		fs.Func("plugin-with", "plugin-level settings as a `JSON` object", func(value string) error {
+			opts.PluginWith = new(value)
+			return nil
+		})
+		fs.StringVar(&opts.Input, "input", "", "probe input or delivery input (channel and event) as a JSON object")
+		fs.StringVar(&opts.StateDir, "state-dir", "", "directory for plugin state (default: a temporary directory)")
+	case "new":
+		fs.BoolVar(&wait, "wait", false, "write a wait plugin (default)")
+		fs.BoolVar(&channel, "channel", false, "write a notification channel plugin")
+	}
+	args := parseArgs(fs, os.Args[3:], arity)
+	if len(args) != arity {
+		fs.Usage()
+		os.Exit(1)
+	}
+	ctx := context.Background()
+	var err error
+	switch sub {
+	case "list", "reload":
+		client := daemonClientWithConfig(*url, *token, func() *config.Config {
+			cfg, err := configload.LoadDaemonConnection(configPath)
+			if err != nil {
+				log.Fatalf("loading config: %v", err)
+			}
+			cfg.ApplyEnvOverrides()
+			return cfg
+		})
+		if sub == "list" {
+			rows, listErr := client.ListPlugins()
+			err = listErr
+			if err == nil {
+				err = cli.WritePluginList(ctx, os.Stdout, rows)
+			}
+		} else {
+			err = client.ReloadPlugin(args[0])
+		}
+	case "describe":
+		err = cli.DescribePlugin(ctx, os.Stdout, configPath, args[0])
+	case "check":
+		err = cli.CheckPlugin(ctx, os.Stdout, args[0])
+	case "call":
+		var failed bool
+		failed, err = cli.CallPlugin(ctx, os.Stdout, os.Stderr, configPath, args[0], args[1], opts)
+		if err == nil && failed {
+			os.Exit(1)
+		}
+	case "new":
+		if wait && channel {
+			log.Fatal("use either --wait or --channel")
+		}
+		err = cli.NewPlugin(args[0], channel)
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+}

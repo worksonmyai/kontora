@@ -22,6 +22,8 @@ import (
 
 const loadTimeout = time.Second
 
+var ErrInvalidDescriptor = errors.New("invalid descriptor")
+
 type Options struct {
 	Name            string
 	SourcePath      string
@@ -247,12 +249,12 @@ func (p *Plugin) start(ctx context.Context) (_ *vm, desc pluginwire.Descriptor, 
 	result := L.Get(-1)
 	L.Pop(1)
 	if declaration == nil || result != declaration {
-		return nil, desc, fmt.Errorf("%s return the table from k.plugin", location)
+		return nil, desc, fmt.Errorf("%s %w: return the table from k.plugin", location, ErrInvalidDescriptor)
 	}
 	desc, err = v.describe(declaration)
 	declaration = nil
 	if err != nil {
-		return nil, desc, fmt.Errorf("%s invalid descriptor passed to k.plugin here: %w", location, err)
+		return nil, desc, fmt.Errorf("%s %w passed to k.plugin here: %w", location, ErrInvalidDescriptor, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, desc, fmt.Errorf("%s %w", location, err)

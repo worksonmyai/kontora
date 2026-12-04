@@ -24,6 +24,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/frontmatter"
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/notify"
+	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -432,8 +433,10 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		}
 	}
 	var channelTypes []config.PluginChannelTypeInfo
+	var waitModes []config.PluginWaitModeInfo
 	if catalog != nil {
 		channelTypes = catalog.ChannelTypes()
+		waitModes = catalog.WaitModes()
 	}
 	return web.ConfigInfo{
 		ConfigPath:      d.configPath,
@@ -459,7 +462,34 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		DefaultChannels: cfg.Notifications.Default,
 		DefaultNotify:   cfg.Notifications.DefaultStatuses,
 		ChannelTypes:    channelTypes,
+		WaitModes:       waitModes,
 	}
+}
+
+func (d *Daemon) ListPlugins() []registry.Status {
+	if r := d.plugins(); r != nil {
+		return r.List()
+	}
+	return nil
+}
+
+func (d *Daemon) ReloadPlugin(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
+
+	if !slices.ContainsFunc(d.ListPlugins(), func(status registry.Status) bool { return status.Name == name }) {
+		return fmt.Errorf("%w: %q", web.ErrPluginNotFound, name)
+	}
+	// Skip work if the caller disconnected while waiting for another reload.
+	// Once started, reload uses the daemon's lifetime, not the HTTP request's.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := d.reloadConfigLocked()
+	return err
 }
 
 func (d *Daemon) ordinaryMutationAdmission(id string) (func(), error) {

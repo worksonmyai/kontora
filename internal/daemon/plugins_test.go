@@ -43,6 +43,8 @@ return require('kontora').plugin {
 
 	// The startup load already owns a working runtime even if the script changes before Run.
 	bad := []byte(strings.Repeat("\n", 11) + "local = 1")
+	events, unsubscribe := d.Subscribe()
+	defer unsubscribe()
 	require.NoError(t, os.WriteFile(path, bad, 0o600))
 	ctx, cancel := context.WithCancel(t.Context())
 	errCh := make(chan error, 1)
@@ -56,9 +58,26 @@ return require('kontora').plugin {
 		if r == nil {
 			return false
 		}
-		statuses := r.List()
+		statuses := d.ListPlugins()
 		return len(statuses) == 2 && statuses[0].State == "error" && strings.Contains(statuses[0].LastError, "my-ci.lua:12")
 	}, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, []string{"my-ci/build"}, d.ListPlugins()[0].WaitModes)
+	require.Equal(t, "my-ci/build", d.GetConfig().WaitModes[0].Mode)
+	nextPluginEvent := func() {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case event := <-events:
+				if event.Type == "plugins_updated" {
+					return
+				}
+			case <-deadline:
+				t.Fatal("missing plugins_updated event")
+			}
+		}
+	}
+	nextPluginEvent()
 	r := d.plugins()
 	probe := func(name string) (pluginwire.ProbeResult, error) {
 		return r.Probe(t.Context(), pluginwire.ProbeInput{Mode: name + "/build"})
@@ -78,6 +97,7 @@ return require('kontora').plugin {
 		out, err := probe("my-ci")
 		return err == nil && strings.HasPrefix(out.Summary, "after-")
 	}, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, "loaded", d.ListPlugins()[0].State)
 	out, err = probe("other")
 	require.NoError(t, err)
 	require.Equal(t, "other-2", out.Summary)
@@ -118,6 +138,77 @@ return require('kontora').plugin {
 		out, err := probe("my-ci")
 		return err == nil && strings.HasPrefix(out.Summary, "replacement-")
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestManualPluginReloadPublishesEventsWithoutWatcher(t *testing.T) {
+	h := newReloadHarness(t)
+	path := filepath.Join(t.TempDir(), "ci.lua")
+	require.NoError(t, os.WriteFile(path, versionedPluginScript("1"), 0o600))
+	var cancelActive context.CancelFunc
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{extra: fmt.Sprintf("plugins: {ci: {path: %q}}\n", path)}), WithConfigOverride(func(*config.Config) {
+		if cancelActive != nil {
+			cancelActive()
+		}
+	}))
+	// Start only the registry. Running the daemon would let a watcher reload
+	// the script first, so the event might not come from the manual request.
+	stop, err := d.startPlugins(t.Context(), d.config(), d.startupPlugins)
+	require.NoError(t, err)
+	d.startupPlugins = nil
+	t.Cleanup(stop)
+	events, unsubscribe := d.Subscribe()
+	defer unsubscribe()
+
+	require.NoError(t, atomicWriteFile(path, versionedPluginScript("2"), 0o600))
+	before := d.config()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	checked := make(chan struct{})
+	request := &reloadRequestContext{Context: ctx, checked: sync.OnceFunc(func() { close(checked) })}
+	result := make(chan error, 1)
+	d.reloadMu.Lock()
+	go func() { result <- d.ReloadPlugin(request, "ci") }()
+	select {
+	case <-checked:
+	case <-time.After(5 * time.Second):
+		d.reloadMu.Unlock()
+		t.Fatal("reload did not start waiting")
+	}
+	cancel()
+	d.reloadMu.Unlock()
+	require.ErrorIs(t, <-result, context.Canceled)
+	require.Same(t, before, d.config())
+	require.Empty(t, events)
+
+	// Disconnect after the reload starts. It still publishes the new plugin.
+	active, cancelActive := context.WithCancel(t.Context())
+	t.Cleanup(cancelActive)
+	require.NoError(t, d.ReloadPlugin(active, "ci"))
+	require.ErrorIs(t, active.Err(), context.Canceled)
+	waitForPluginSummary(t, d, "2")
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event := <-events:
+			if event.Type == "plugins_updated" {
+				return
+			}
+		case <-deadline:
+			t.Fatal("manual reload did not publish plugins_updated")
+		}
+	}
+}
+
+// Record that ReloadPlugin has checked the request before waiting for reloadMu.
+type reloadRequestContext struct {
+	context.Context
+	checked func()
+}
+
+func (c *reloadRequestContext) Err() error {
+	err := c.Context.Err()
+	c.checked()
+	return err
 }
 
 func TestPluginReloadWatchesLatestDraft(t *testing.T) {

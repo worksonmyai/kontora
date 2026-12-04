@@ -48,7 +48,7 @@ func TestProductionConfigLoadsUseConfigload(t *testing.T) {
 			}
 			ast.Inspect(file, func(node ast.Node) bool {
 				sel, ok := node.(*ast.SelectorExpr)
-				if !ok || (sel.Sel.Name != "Load" && sel.Sel.Name != "LoadReader") {
+				if !ok || (sel.Sel.Name != "Load" && sel.Sel.Name != "LoadReader" && sel.Sel.Name != "ReadDaemonConnection") {
 					return true
 				}
 				if id, ok := sel.X.(*ast.Ident); ok && id.Name == alias {

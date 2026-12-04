@@ -121,6 +121,7 @@ var handlers = map[string]func(){
 	"annotate":            func() { cmdPlannotator("annotate") },
 	"attach":              cmdAttach,
 	"automation":          cmdAutomation,
+	"plugin":              cmdPlugin,
 	"start":               cmdStart,
 	"setup":               cmdSetup,
 	"doctor":              cmdDoctor,
@@ -1193,10 +1194,14 @@ func cmdRelation(verb string) {
 // used by the verbs that only the daemon can answer — it owns the queue, the
 // worktrees, and the run records. It exits if the local board check fails.
 func daemonClient(configPath, urlFlag, tokenFlag string) *remote.Client {
+	return daemonClientWithConfig(urlFlag, tokenFlag, func() *config.Config { return mustLoadConfig(configPath) })
+}
+
+func daemonClientWithConfig(urlFlag, tokenFlag string, load func() *config.Config) *remote.Client {
 	if rc := remoteClient(urlFlag, tokenFlag); rc != nil {
 		return rc
 	}
-	return mustLocalClient(mustLoadConfig(configPath))
+	return mustLocalClient(load())
 }
 
 func mustLocalClient(cfg *config.Config) *remote.Client {
@@ -1856,10 +1861,10 @@ func cmdDoctor() {
 
 	fs := newFlagSet("doctor")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
-	if err := fs.Parse(os.Args[2:]); err != nil {
-		log.Fatalf("parsing flags: %v", err)
-	}
-	if err := cli.Doctor(*configPath, os.Stdout); err != nil {
+	var opts cli.DoctorOptions
+	fs.BoolVar(&opts.RunPluginDoctor, "run-plugin-doctor", false, "run trusted plugin doctor callbacks with host access")
+	parseArgs(fs, os.Args[2:], 0)
+	if err := cli.DoctorWithOptions(*configPath, os.Stdout, opts); err != nil {
 		os.Exit(1)
 	}
 }

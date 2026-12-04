@@ -907,18 +907,21 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var data []byte
-			if ev.Type == "config_reloaded" || ev.Type == "companion_updated" || ev.Type == "automations_updated" {
+			switch ev.Type {
+			case "config_reloaded", "companion_updated", "automations_updated", "plugins_updated":
 				// Carries no ticket. Without this the zero TicketInfo would go
 				// out and read as an event about a ticket with an empty id.
 				data = []byte("{}")
-			} else if strings.HasPrefix(ev.Type, "plannotator_") {
-				data, _ = json.Marshal(map[string]string{
-					"ticket_id": ev.Ticket.ID,
-					"outcome":   ev.Outcome,
-					"message":   ev.Message,
-				})
-			} else {
-				data, _ = json.Marshal(ev.Ticket)
+			default:
+				if strings.HasPrefix(ev.Type, "plannotator_") {
+					data, _ = json.Marshal(map[string]string{
+						"ticket_id": ev.Ticket.ID,
+						"outcome":   ev.Outcome,
+						"message":   ev.Message,
+					})
+				} else {
+					data, _ = json.Marshal(ev.Ticket)
+				}
 			}
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data)
 			flusher.Flush()

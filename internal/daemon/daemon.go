@@ -486,8 +486,8 @@ type Daemon struct {
 	pluginRuntime  atomic.Pointer[registry.Registry]
 	pluginOverride registry.Caller
 
-	// reloadMu serializes config reloads from the different triggers (SIGHUP,
-	// the config file watcher, and the config mutation endpoints).
+	// reloadMu serializes reloads from SIGHUP, the watcher, config saves, and
+	// manual plugin requests. It also protects config watch state and script paths.
 	reloadMu    sync.Mutex
 	reloadCtx   context.Context
 	configWatch *configWatcher

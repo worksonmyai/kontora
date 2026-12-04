@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -27,10 +28,13 @@ func LoadReader(r io.Reader) (*config.Config, error) {
 }
 
 type Loader struct {
-	// WatchScripts receives resolved disk paths before any script is opened, even if the draft fails validation.
+	// WatchScripts receives the discovered disk paths before any script is opened.
+	// It can receive partial results on discovery failure and is not called if the
+	// config cannot be decoded or has no plugins.
 	WatchScripts func(paths []string)
 	Describe     catalog.DescribeFunc
-	// On daemon saves and reloads, resolve relative script paths against the running plugins_dir until restart.
+	// PluginsDir pins relative script resolution and plugin state to the running
+	// daemon's directory. Draft paths must still be resolvable on restart.
 	PluginsDir string
 }
 
@@ -93,7 +97,7 @@ func (l Loader) resolver(ctx context.Context, plugins Plugins) config.CatalogRes
 		describe := l.Describe
 		if describe == nil {
 			describe = func(ctx context.Context, name, path string) (pluginwire.Descriptor, error) {
-				plugin, err := loadScript(ctx, name, path, snapshot.PluginsDir)
+				plugin, err := LoadScript(ctx, name, path, pluginStateDir(snapshot.PluginsDir, name))
 				if err != nil {
 					return pluginwire.Descriptor{}, err
 				}
@@ -109,7 +113,10 @@ func (l Loader) resolver(ctx context.Context, plugins Plugins) config.CatalogRes
 	}
 }
 
-func loadScript(ctx context.Context, name, path, pluginsDir string) (LoadedPlugin, error) {
+// LoadScript loads a disk script, or the bundled script named by name if path
+// is empty. The caller chooses stateDir and owns the returned runtime on
+// success, including closing it when done.
+func LoadScript(ctx context.Context, name, path, stateDir string) (LoadedPlugin, error) {
 	var files fs.FS
 	var file string
 	if path == "" {
@@ -122,7 +129,7 @@ func loadScript(ctx context.Context, name, path, pluginsDir string) (LoadedPlugi
 		files, file = scriptFile(path), filepath.Base(path)
 	}
 	runtime, desc, err := lua.Load(ctx, files, file, lua.Options{
-		Name: name, SourcePath: path, StateDir: pluginStateDir(pluginsDir, name),
+		Name: name, SourcePath: path, StateDir: stateDir,
 	})
 	if err != nil {
 		return LoadedPlugin{}, err
@@ -190,6 +197,29 @@ func LoadRemoteDraft(r io.Reader) (*config.Config, error) {
 	return config.LoadReader(r, config.WithCatalogResolver(deferDescriptors))
 }
 
+// LoadPluginConfig loads and validates the config without opening scripts or
+// checking their descriptors. It is for callers that inspect plugin entries
+// individually and still need to report on broken scripts.
+func LoadPluginConfig(path string) (*config.Config, error) {
+	return config.Load(path, config.WithCatalogResolver(deferDescriptors))
+}
+
+// LoadDaemonConnection reads only the settings needed to connect to the local
+// daemon, so commands can inspect running state while the draft is invalid.
+// Apply process-wide board overrides with Config.ApplyEnvOverrides before
+// verifying the board; daemon-only token overrides are not client credentials.
+func LoadDaemonConnection(path string) (*config.Config, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", config.ErrNotFound, path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return config.ReadDaemonConnection(f)
+}
+
 func deferDescriptors(*config.Config) (config.Catalog, error) { return remoteCatalog{}, nil }
 
 type remoteCatalog struct{}
@@ -198,3 +228,4 @@ func (remoteCatalog) PluginSettings(string) (*config.PluginSettings, error) { re
 func (remoteCatalog) ChannelType(string) (*config.PluginChannelType, error) { return nil, nil }
 func (remoteCatalog) ChannelTypes() []config.PluginChannelTypeInfo          { return nil }
 func (remoteCatalog) WaitMode(string) (*config.PluginWaitMode, error)       { return nil, nil }
+func (remoteCatalog) WaitModes() []config.PluginWaitModeInfo                { return nil }

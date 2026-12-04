@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -79,6 +81,107 @@ func TestDoctor_ValidConfig(t *testing.T) {
 	assert.Contains(t, out, "All checks passed")
 }
 
+func TestDoctor_Plugins(t *testing.T) {
+	noTicketsDirEnv(t)
+	for _, tc := range []struct {
+		name      string
+		script    string
+		want      []string
+		fail      bool
+		runDoctor bool
+	}{
+		{"missing", "", []string{`✗ Plugin "my-ci" script`, "my-ci.lua"}, true, false},
+		{"syntax error", "\nlocal = 1", []string{`✓ Plugin "my-ci" script`, `✗ Plugin "my-ci" load`, "my-ci.lua:2:"}, true, false},
+		{"descriptor error", `return require('kontora').plugin {version='1'}`, []string{`✓ Plugin "my-ci" load`, `✗ Plugin "my-ci" descriptor`, "name is required"}, true, false},
+		{"plugin row", `return require('kontora').plugin {
+  name='ci', version='1', settings={{name='repo', type='string', default='example/repo'}},
+  doctor=function(plugin) return {{level='ok', name='Repository', detail=plugin.settings.repo}} end,
+}`, []string{`✓ Plugin "my-ci" descriptor`, `✓ Plugin "my-ci": Repository`, "example/repo"}, false, true},
+		{"plugin failure", `return require('kontora').plugin {
+  name='ci', version='1', doctor=function() return {{level='fail', name='Health', detail='not ready'}} end,
+}`, []string{`✗ Plugin "my-ci": Health`, "not ready"}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "my-ci.lua")
+			if tc.script != "" {
+				require.NoError(t, os.WriteFile(path, []byte(tc.script), 0o600))
+			}
+			cfgPath := writeValidConfig(t, dir)
+			cfg, err := os.ReadFile(cfgPath)
+			require.NoError(t, err)
+			cfg = fmt.Appendf(cfg, "\nweb: {enabled: false}\nplugins_dir: %q\nplugins: {my-ci: {path: my-ci.lua}}\n", dir)
+			require.NoError(t, os.WriteFile(cfgPath, cfg, 0o600))
+			var out bytes.Buffer
+			err = DoctorWithOptions(cfgPath, &out, DoctorOptions{RunPluginDoctor: tc.runDoctor})
+			if tc.fail {
+				require.Error(t, err, out.String())
+			} else {
+				require.NoError(t, err, out.String())
+			}
+			for _, want := range tc.want {
+				require.Contains(t, out.String(), want)
+			}
+		})
+	}
+}
+
+func TestDoctor_PluginFailuresAreIndependent(t *testing.T) {
+	noTicketsDirEnv(t)
+	dir := t.TempDir()
+	cfgPath := writeValidConfig(t, dir)
+	cfg, err := os.ReadFile(cfgPath)
+	require.NoError(t, err)
+	cfg = fmt.Appendf(cfg, `
+web: {enabled: false}
+plugins_dir: %q
+plugins:
+  broken: {path: broken.lua}
+  missing-setting: {path: required.lua}
+  wrong-setting: {path: required.lua, with: {repo: true}}
+  healthy: {path: healthy.lua}
+notifications:
+  channels:
+    deferred: {type: broken/missing}
+    invalid: {type: healthy/missing}
+`, dir)
+	require.NoError(t, os.WriteFile(cfgPath, cfg, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.lua"), []byte(`return require('kontora').plugin {version='1'}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "required.lua"), []byte(`return require('kontora').plugin {
+  name='ci', version='1', settings={{name='repo', type='string', required=true}},
+  doctor=function() error('INVALID_SETTINGS_CALLBACK_RAN') end,
+}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "healthy.lua"), []byte(`return require('kontora').plugin {
+  name='ci', version='1', doctor=function() return {{level='ok', name='Health', detail='healthy callback ran'}} end,
+}`), 0o600))
+
+	for _, tc := range []struct {
+		name string
+		run  bool
+	}{
+		{"without opt-in", false},
+		{"with opt-in", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			require.Error(t, DoctorWithOptions(cfgPath, &out, DoctorOptions{RunPluginDoctor: tc.run}))
+			text := out.String()
+			assert.Contains(t, text, `✗ Plugin "broken" descriptor`)
+			assert.Regexp(t, `✗ Plugin "missing-setting" settings\s+with\.repo is required`, text)
+			assert.Regexp(t, `✗ Plugin "wrong-setting" settings\s+with\.repo must have type string`, text)
+			assert.Contains(t, text, `unknown channel type "healthy/missing"`)
+			assert.NotContains(t, text, "INVALID_SETTINGS_CALLBACK_RAN")
+			if tc.run {
+				assert.Contains(t, text, `✓ Plugin "healthy": Health`)
+				assert.Contains(t, text, "healthy callback ran")
+			} else {
+				assert.Regexp(t, `✓ Plugin "healthy" doctor\s+skipped`, text)
+				assert.NotContains(t, text, "healthy callback ran")
+			}
+		})
+	}
+}
+
 func TestDoctor_Daemon(t *testing.T) {
 	cases := []struct {
 		name string
@@ -121,6 +224,86 @@ func TestDoctor_Daemon(t *testing.T) {
 			}
 			if tc.lock == "stale" || tc.lock == "held" {
 				assert.FileExists(t, lockPath, "the probe must not remove the lock file")
+			}
+		})
+	}
+}
+
+func TestDoctor_LivePluginErrors(t *testing.T) {
+	noTicketsDirEnv(t)
+	for _, tc := range []struct {
+		name         string
+		lockHeld     bool
+		invalidDraft bool
+		missingAPI   bool
+		wrongBoard   bool
+	}{
+		{name: "last reload error from matching daemon even without a lock beside the draft"},
+		{name: "last reload error despite invalid draft", invalidDraft: true},
+		{name: "plugin API unavailable is warn-only", missingAPI: true},
+		{name: "do not use another board's registry", lockHeld: true, wrongBoard: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			liveBoard := dir
+			if tc.wrongBoard {
+				liveBoard = t.TempDir()
+			}
+			var listCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method, "doctor must never mutate the daemon")
+				switch r.URL.Path {
+				case "/health":
+					w.WriteHeader(http.StatusOK)
+				case "/api/config":
+					assert.Equal(t, "Bearer local-test-token", r.Header.Get("Authorization"))
+					fmt.Fprintf(w, `{"tickets_dir":%q}`, liveBoard)
+				case "/api/plugins":
+					listCalls.Add(1)
+					assert.Equal(t, "Bearer local-test-token", r.Header.Get("Authorization"))
+					if tc.missingAPI {
+						http.NotFound(w, r)
+						return
+					}
+					fmt.Fprint(w, `[{"name":"ci","status":"error","last_error":"previous reload failed"},{"name":"loaded","status":"loaded"}]`)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			addr := srv.Listener.Addr().(*net.TCPAddr)
+			cfgPath := writeValidConfig(t, dir)
+			cfg, err := os.ReadFile(cfgPath)
+			require.NoError(t, err)
+			cfg = fmt.Appendf(cfg, "\ntickets_dir: %q\nweb: {host: %q, port: %d, token: local-test-token}\n", dir, addr.IP.String(), addr.Port)
+			if tc.invalidDraft {
+				cfg = append(cfg, "default_agent: missing\n"...)
+			}
+			require.NoError(t, os.WriteFile(cfgPath, cfg, 0o600))
+			if tc.lockHeld {
+				holdDaemonLock(t, cfgPath)
+			}
+
+			var out bytes.Buffer
+			err = Doctor(cfgPath, &out)
+			if tc.invalidDraft {
+				require.Error(t, err, out.String())
+				assert.Contains(t, out.String(), `default_agent "missing": not found`)
+			} else {
+				require.NoError(t, err, out.String())
+			}
+			switch {
+			case tc.wrongBoard:
+				assert.Zero(t, listCalls.Load())
+				assert.Contains(t, out.String(), "does not match requested board")
+			case tc.missingAPI:
+				assert.EqualValues(t, 1, listCalls.Load())
+				assert.Contains(t, out.String(), "live status unavailable")
+			default:
+				assert.EqualValues(t, 1, listCalls.Load())
+				assert.Regexp(t, `! Plugin "ci" daemon\s+last_error: previous reload failed`, out.String())
+				assert.NotContains(t, out.String(), `Plugin "loaded"`)
 			}
 		})
 	}

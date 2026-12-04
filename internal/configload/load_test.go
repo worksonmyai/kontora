@@ -60,6 +60,81 @@ func TestLoadRemoteDraft(t *testing.T) {
 	}
 }
 
+func TestLoadDaemonConnection(t *testing.T) {
+	t.Setenv(config.TicketsDirEnvVar, "")
+	t.Setenv(config.LegacyTicketsDirEnvVar, "/legacy-board")
+	t.Setenv(config.ServerTokenEnvVar, "server-only")
+	t.Setenv("KONTORA_TOKEN", "remote-only")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	_, err := LoadDaemonConnection(path)
+	require.ErrorIs(t, err, config.ErrNotFound)
+
+	// The daemon must not accept this draft, but the client can use its
+	// connection details without decoding pipelines or opening plugin scripts.
+	input := `
+connection: &connection {host: localhost, token: on-disk, port: 4321}
+web:
+  <<: *connection
+  allowed_hosts: broken
+  theme: [invalid]
+tickets_dir: /file-board
+default_agent: missing
+pipelines: [wrong shape]
+plugins: {ci: {path: missing.lua}}
+`
+	require.NoError(t, os.WriteFile(path, []byte(input), 0o600))
+	cfg, err := LoadDaemonConnection(path)
+	require.NoError(t, err)
+	require.Equal(t, "/file-board", cfg.TicketsDir)
+	require.Equal(t, config.Web{Enabled: new(true), Host: "localhost", Port: 4321, Token: "on-disk"}, cfg.Web)
+	require.Empty(t, cfg.Plugins)
+	_, err = Load(path)
+	require.Error(t, err)
+	_, err = LoadPluginConfig(path)
+	require.Error(t, err)
+
+	require.Equal(t, config.LegacyTicketsDirEnvVar, cfg.ApplyEnvOverrides())
+	require.Equal(t, "/legacy-board", cfg.TicketsDir)
+	t.Setenv(config.TicketsDirEnvVar, " /preferred-board ")
+	require.Equal(t, config.TicketsDirEnvVar, cfg.ApplyEnvOverrides())
+	require.Equal(t, "/preferred-board", cfg.TicketsDir)
+	require.Equal(t, "on-disk", cfg.Web.Token)
+}
+
+func TestLoadDaemonConnectionDefaultsAndValidation(t *testing.T) {
+	for _, tc := range []struct{ name, input, wantErr string }{
+		{"defaults", "{}", ""},
+		{"explicitly disabled", "web: {enabled: false, port: 0}", ""},
+		{"malformed YAML", "web: {port: 23", "parsing daemon connection settings"},
+		{"invalid web block", "web: [off]", "parsing daemon connection settings"},
+		{"invalid enabled", "web: {enabled: [false]}", "parsing daemon connection settings"},
+		{"invalid host", "web: {host: [localhost]}", "parsing daemon connection settings"},
+		{"invalid board", "tickets_dir: [board]", "parsing daemon connection settings"},
+		{"invalid port type", "web: {port: abc}", "parsing daemon connection settings"},
+		{"negative port", "web: {port: -1}", "web.port must be between"},
+		{"oversized port", "web: {port: 65536}", "web.port must be between"},
+		{"invalid token", `web: {token: "secret\nvalue"}`, "web.token contains an invalid HTTP header character"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.input), 0o600))
+			cfg, err := LoadDaemonConnection(path)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.NotContains(t, err.Error(), "secret")
+				return
+			}
+			require.NoError(t, err)
+			strict, err := LoadReader(strings.NewReader("agents: {claude: {binary: claude}}\n" + strings.TrimSuffix(tc.input, "{}")))
+			require.NoError(t, err)
+			require.Equal(t, strict.TicketsDir, cfg.TicketsDir)
+			require.Equal(t, strict.Web.Enabled, cfg.Web.Enabled)
+			require.Equal(t, strict.Web.Host, cfg.Web.Host)
+			require.Equal(t, strict.Web.Port, cfg.Web.Port)
+		})
+	}
+}
+
 const validScript = `return require("kontora").plugin {name = "ci", version = "1"}`
 
 func TestLoadScripts(t *testing.T) {

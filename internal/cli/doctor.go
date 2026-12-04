@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net"
 	"net/http"
@@ -12,18 +14,33 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
+	"github.com/worksonmyai/kontora/internal/plugin/bundled"
+	"github.com/worksonmyai/kontora/internal/plugin/catalog"
+	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/plugin/registry"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
 )
 
+type DoctorOptions struct {
+	// RunPluginDoctor opts in to running trusted callbacks with host access.
+	RunPluginDoctor bool
+}
+
 // Doctor runs a series of checks against the kontora setup and prints
-// results as colored status indicators. Returns an error if any hard
-// prerequisite fails.
+// results as colored status indicators, without running plugin callbacks.
 func Doctor(configPath string, w io.Writer) error {
+	return DoctorWithOptions(configPath, w, DoctorOptions{})
+}
+
+// DoctorWithOptions returns an error if any hard prerequisite fails.
+func DoctorWithOptions(configPath string, w io.Writer, opts DoctorOptions) error {
 	var hasFail bool
 	var warnings int
 
@@ -41,7 +58,7 @@ func Doctor(configPath string, w io.Writer) error {
 	fmt.Fprintln(w)
 
 	// The config has to parse before any check that reads it.
-	cfg, err := configload.Load(configPath)
+	cfg, err := configload.LoadPluginConfig(configPath)
 	var ticketsDirEnv, ticketsDirFile string
 	if err != nil {
 		check("FAIL", "Config", err.Error())
@@ -63,6 +80,8 @@ func Doctor(configPath string, w io.Writer) error {
 	checkProjects(cfg, check)
 	checkPlannotator(cfg, check)
 	checkNotifications(cfg, check)
+	checkPlugins(cfg, opts.RunPluginDoctor, check)
+	checkLivePluginErrors(configPath, cfg, daemonRunning, check)
 	checkWebPort(cfg, daemonRunning, check)
 
 	fmt.Fprintln(w)
@@ -277,6 +296,198 @@ func checkNotifications(cfg *config.Config, check checkFunc) {
 			}
 		}
 		check("OK", label, ch.SecretSource())
+	}
+}
+
+func checkPlugins(cfg *config.Config, runDoctor bool, check checkFunc) {
+	if cfg == nil || len(cfg.Plugins) == 0 {
+		return
+	}
+	var stateDir string
+	if runDoctor {
+		var err error
+		stateDir, err = os.MkdirTemp("", "kontora-doctor-")
+		if err != nil {
+			check("FAIL", "Plugin state", err.Error())
+		} else {
+			defer func() { _ = os.RemoveAll(stateDir) }()
+		}
+	}
+
+	ctx := context.Background()
+	specs := make(map[string]registry.Spec, len(cfg.Plugins))
+	defer func() {
+		for _, spec := range specs {
+			_ = spec.Runtime.Close(ctx)
+		}
+	}()
+	loaded := *cfg
+	loaded.Plugins = make(map[string]config.Plugin, len(cfg.Plugins))
+	for i, name := range slices.Sorted(maps.Keys(cfg.Plugins)) {
+		dir := ""
+		if stateDir != "" {
+			dir = filepath.Join(stateDir, strconv.Itoa(i))
+		}
+		if spec, ok := checkPluginScript(ctx, cfg, name, dir, check); ok {
+			specs[name] = spec
+			loaded.Plugins[name] = cfg.Plugins[name]
+		}
+	}
+	resolve := catalog.Resolver(ctx, func(_ context.Context, name, _ string) (pluginwire.Descriptor, error) {
+		return specs[name].Descriptor, nil
+	})
+	descriptors, err := resolve(&loaded)
+	if err != nil {
+		check("FAIL", "Plugin config", err.Error())
+		return
+	}
+
+	// Validate references to available descriptors without repeating settings
+	// checks or reporting missing descriptors as unknown plugin keys.
+	snapshot := *cfg
+	if err := snapshot.ValidateWithResolver(func(*config.Config) (config.Catalog, error) {
+		return doctorCatalog{Catalog: descriptors, loaded: loaded.Plugins}, nil
+	}); err != nil {
+		check("FAIL", "Plugin config", err.Error())
+	}
+
+	callbacks := make(map[string]registry.Spec)
+	for _, name := range slices.Sorted(maps.Keys(specs)) {
+		spec := specs[name]
+		settings, err := descriptors.PluginSettings(name)
+		if err == nil {
+			err = settings.Validate(spec.With)
+		}
+		if err != nil {
+			check("FAIL", fmt.Sprintf("Plugin %q settings", name), err.Error())
+			continue
+		}
+		check("OK", fmt.Sprintf("Plugin %q settings", name), "valid")
+		if !slices.Contains(spec.Descriptor.Capabilities, "doctor") {
+			continue
+		}
+		if !runDoctor {
+			check("OK", fmt.Sprintf("Plugin %q doctor", name), "skipped (use --run-plugin-doctor for trusted scripts)")
+			continue
+		}
+		if stateDir != "" {
+			callbacks[name] = spec
+			delete(specs, name) // The registry owns this runtime from here on.
+		}
+	}
+	if len(callbacks) == 0 {
+		return
+	}
+	r := registry.New(ctx, cfg.InstanceName, "", "", nil, nil)
+	r.Replace(callbacks)
+	defer func() { _ = r.Close(ctx) }()
+	for _, name := range slices.Sorted(maps.Keys(callbacks)) {
+		rows, err := r.Doctor(ctx, name)
+		label := fmt.Sprintf("Plugin %q doctor", name)
+		if err != nil {
+			check("FAIL", label, err.Error())
+			continue
+		}
+		for _, row := range rows {
+			level := strings.ToUpper(row.Level)
+			switch level {
+			case "OK", "WARN", "FAIL":
+				check(level, fmt.Sprintf("Plugin %q: %s", name, row.Name), row.Detail)
+			default:
+				check("FAIL", label, fmt.Sprintf("row %q uses unknown level %q", row.Name, row.Level))
+			}
+		}
+	}
+}
+
+func checkPluginScript(ctx context.Context, cfg *config.Config, name, stateDir string, check checkFunc) (registry.Spec, bool) {
+	label := fmt.Sprintf("Plugin %q", name)
+	path, err := catalog.ConfiguredScriptPath(cfg, name)
+	if err == nil && path == "" {
+		_, _, err = bundled.Lookup(name)
+	}
+	if err != nil {
+		check("FAIL", label+" script", err.Error())
+		return registry.Spec{}, false
+	}
+	plugin, err := configload.LoadScript(ctx, name, path, stateDir)
+	if _, ok := errors.AsType[*fs.PathError](err); ok {
+		check("FAIL", label+" script", err.Error())
+		return registry.Spec{}, false
+	}
+	if path == "" {
+		check("OK", label+" script", "bundled")
+	} else {
+		check("OK", label+" script", path)
+	}
+	if err != nil && !errors.Is(err, lua.ErrInvalidDescriptor) {
+		check("FAIL", label+" load", err.Error())
+		return registry.Spec{}, false
+	}
+	check("OK", label+" load", "loaded")
+	if err != nil {
+		check("FAIL", label+" descriptor", err.Error())
+		return registry.Spec{}, false
+	}
+	check("OK", label+" descriptor", "valid")
+	return registry.Spec{Path: path, Descriptor: plugin.Descriptor, Runtime: plugin.Runtime, With: cfg.Plugins[name].With}, true
+}
+
+// doctorCatalog defers descriptor checks only where doctor has already
+// diagnosed the missing descriptor or will check the settings independently.
+type doctorCatalog struct {
+	config.Catalog
+	loaded map[string]config.Plugin
+}
+
+func (c doctorCatalog) PluginSettings(string) (*config.PluginSettings, error) { return nil, nil }
+
+func (c doctorCatalog) ChannelType(name string) (*config.PluginChannelType, error) {
+	key, _, _ := strings.Cut(name, "/")
+	if _, ok := c.loaded[key]; !ok {
+		return nil, nil
+	}
+	return c.Catalog.ChannelType(name)
+}
+
+func (c doctorCatalog) WaitMode(name string) (*config.PluginWaitMode, error) {
+	key, _, _ := strings.Cut(name, "/")
+	if _, ok := c.loaded[key]; !ok {
+		return nil, nil
+	}
+	return c.Catalog.WaitMode(name)
+}
+
+func checkLivePluginErrors(configPath string, cfg *config.Config, daemonRunning bool, check checkFunc) {
+	if cfg == nil {
+		// An invalid draft can be why the live registry has a reload error.
+		var err error
+		cfg, err = configload.LoadDaemonConnection(configPath)
+		if err != nil {
+			return
+		}
+		cfg.ApplyEnvOverrides()
+	}
+	if cfg.Web.Enabled != nil && !*cfg.Web.Enabled {
+		return
+	}
+	client, err := LocalClient(cfg)
+	if err != nil {
+		if daemonRunning {
+			check("WARN", "Daemon plugins", fmt.Sprintf("live status unavailable: %v", err))
+		}
+		return
+	}
+	statuses, err := client.ListPlugins()
+	if err != nil {
+		check("WARN", "Daemon plugins", fmt.Sprintf("live status unavailable: %v", err))
+		return
+	}
+	for _, status := range statuses {
+		if status.LastError != "" {
+			// The daemon may still be serving its last good runtime.
+			check("WARN", fmt.Sprintf("Plugin %q daemon", status.Name), "last_error: "+status.LastError)
+		}
 	}
 }
 

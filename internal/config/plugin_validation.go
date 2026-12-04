@@ -25,12 +25,17 @@ func (c *Config) validatePluginSettings() error {
 			return err
 		}
 		if settings != nil {
-			if err := validateSettings(c.Plugins[key].With, settings.Fields); err != nil {
+			if err := settings.Validate(c.Plugins[key].With); err != nil {
 				return fmt.Errorf("plugin %q: %w", key, err)
 			}
 		}
 	}
 	return nil
+}
+
+// Validate checks a plugin's top-level with settings against its descriptor.
+func (s PluginSettings) Validate(with json.RawMessage) error {
+	return validateSettings(with, s.Fields)
 }
 
 func (c *Config) validatePluginChannel(ch NotifyChannel, hasSecret bool) error {

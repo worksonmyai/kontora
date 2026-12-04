@@ -914,9 +914,7 @@ func (c *Config) applyDefaults() {
 // applyCoreDefaults fills the paths, the scheduler and the identity of this
 // daemon.
 func (c *Config) applyCoreDefaults() {
-	if c.TicketsDir == "" {
-		c.TicketsDir = "~/.kontora/tickets"
-	}
+	c.applyDaemonConnectionDefaults()
 	if c.WorktreesDir == "" {
 		c.WorktreesDir = "~/.kontora/worktrees"
 	}
@@ -972,16 +970,6 @@ func (c *Config) applyCoreDefaults() {
 		if name, err := osUsername(); err == nil {
 			c.Author = name
 		}
-	}
-	if c.Web.Enabled == nil {
-		enabled := true
-		c.Web.Enabled = &enabled
-	}
-	if c.Web.Host == "" {
-		c.Web.Host = "127.0.0.1"
-	}
-	if c.Web.Port == 0 {
-		c.Web.Port = 8080
 	}
 	if c.Web.Theme == "" {
 		c.Web.Theme = WebThemeSystem

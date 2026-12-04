@@ -10,12 +10,13 @@ import (
 	"time"
 )
 
-// Catalog reports unknown names as errors. Only remote preflight returns a nil descriptor without an error.
+// Catalog reports unknown names as errors. Loads that defer descriptor checks can return a nil descriptor without an error.
 type Catalog interface {
 	PluginSettings(key string) (*PluginSettings, error)
 	ChannelType(name string) (*PluginChannelType, error)
 	ChannelTypes() []PluginChannelTypeInfo
 	WaitMode(name string) (*PluginWaitMode, error)
+	WaitModes() []PluginWaitModeInfo
 }
 
 type PluginSettings struct {
@@ -40,6 +41,16 @@ type PluginWaitMode struct {
 	Needs       []string
 	DefaultPoll time.Duration
 	MinPoll     time.Duration
+}
+
+type PluginWaitModeInfo struct {
+	Mode        string        `json:"mode"`
+	Plugin      string        `json:"plugin"`
+	Fields      []PluginField `json:"fields"`
+	Ports       []string      `json:"ports"`
+	Needs       []string      `json:"needs,omitempty"`
+	DefaultPoll string        `json:"default_poll"`
+	MinPoll     string        `json:"min_poll"`
 }
 
 type PluginField struct {

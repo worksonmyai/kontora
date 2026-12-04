@@ -27,9 +27,15 @@ func (e *unavailableError) Error() string {
 
 func (e *unavailableError) Unwrap() error { return ErrUnavailable }
 
+// A standalone script can have a slash in its descriptor name. Only the type suffix cannot.
+func splitPluginType(qualified string) (name, kind string) {
+	name, kind, _ = strings.CutLast(qualified, "/")
+	return name, kind
+}
+
 // PrepareProbe prevents queued input from reaching a replacement plugin after reload.
 func (r *Registry) PrepareProbe(input pluginwire.ProbeInput) func(context.Context) (pluginwire.ProbeResult, error) {
-	name, _, _ := strings.Cut(input.Mode, "/")
+	name, _ := splitPluginType(input.Mode)
 	r.mu.Lock()
 	expected := r.entries[name]
 	r.mu.Unlock()
@@ -48,7 +54,7 @@ func (r *Registry) Probe(ctx context.Context, input pluginwire.ProbeInput) (plug
 func (r *Registry) probe(ctx context.Context, input pluginwire.ProbeInput, expected *entry) (pluginwire.ProbeResult, error) {
 	ctx, cancel := withFallbackTimeout(ctx, 60*time.Second)
 	defer cancel()
-	name, mode, _ := strings.Cut(input.Mode, "/")
+	name, mode := splitPluginType(input.Mode)
 	return call(ctx, r, name, "probe", nil, expected, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (result pluginwire.ProbeResult, err error) {
 		input.Plugin = info
 		for _, wait := range e.Descriptor.WaitModes {
@@ -77,13 +83,13 @@ func (r *Registry) DeliverNotification(ctx context.Context, name string, event p
 func (r *Registry) deliver(ctx context.Context, channel pluginwire.Channel, event pluginwire.Event, configured bool) error {
 	ctx, cancel := withFallbackTimeout(ctx, 10*time.Second)
 	defer cancel()
-	name, _, _ := strings.Cut(channel.Type, "/")
+	name, _ := splitPluginType(channel.Type)
 	var notification *pluginwire.Channel
 	if configured {
 		notification = &channel
 	}
 	_, err := call(ctx, r, name, "deliver", notification, nil, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (struct{}, error) {
-		_, kind, _ := strings.Cut(channel.Type, "/")
+		_, kind := splitPluginType(channel.Type)
 		channel.Plugin = info
 		for _, desc := range e.Descriptor.ChannelTypes {
 			if desc.Type == kind {
@@ -162,7 +168,7 @@ func (r *Registry) dispatch(ctx context.Context, name string, notification *plug
 				return name, nil, counts, fmt.Errorf("notification channel %q is no longer a plugin channel: %w", notification.Name, ErrUnavailable)
 			}
 			*notification = ch
-			name, _, _ = strings.Cut(ch.Type, "/")
+			name, _ = splitPluginType(ch.Type)
 			changed = r.notificationsChanged
 		}
 		e := r.entries[name]

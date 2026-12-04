@@ -2705,6 +2705,11 @@ func TestHandleSSE_EventPayloads(t *testing.T) {
 			want:  `{}`,
 		},
 		{
+			name:  "plugin invalidation has no ticket payload",
+			event: TicketEvent{Type: "plugins_updated"},
+			want:  `{}`,
+		},
+		{
 			name:  "companion invalidation has no ticket or inbox payload",
 			event: TicketEvent{Type: "companion_updated", Ticket: TicketInfo{ID: "not-in-payload"}},
 			want:  `{}`,

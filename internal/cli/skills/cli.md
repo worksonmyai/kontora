@@ -1302,10 +1302,61 @@ starter scenario.
 
 ## kontora doctor
 
-`kontora doctor` — check the config, `git`, `tmux`, each agent binary, each
-project's repository, Plannotator and the web port. Exits non-zero when a hard
-prerequisite fails; missing directories and an occupied port are warnings.
-Local only.
+`kontora doctor` checks the config, `git`, `tmux`, agent binaries, project
+repositories, Plannotator, plugin descriptors, and the web port. It also reports
+plugin reload errors if the local daemon's web API is available. Exits non-zero
+when a hard prerequisite fails. Missing directories and an occupied port are
+warnings. Local only.
+
+Pass `--run-plugin-doctor` only if you trust the config and its scripts. The flag
+lets plugin callbacks run local commands and make HTTP requests. Temporary
+`k.state` keeps plugin state separate from the daemon's state. It does not
+isolate other effects.
+
+## kontora plugin
+
+`kontora plugin list` prints live plugin status, errors, and counters as JSON.
+It includes unconfigured bundled plugins. If `status` is `error`, read
+`last_error`. The daemon can still be serving the previous runtime.
+
+`kontora plugin reload NAME` asks the daemon to reload its config and all
+configured scripts. Both commands require a running daemon. `NAME` must be known
+to the daemon. If reload times out, check `plugin list` before retrying. The
+daemon may have applied the change.
+
+The other subcommands run locally:
+
+| Command | What it does |
+|---------|--------------|
+| `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
+| `kontora plugin check PATH` | Check the script and descriptor. Warn if `min_poll` is below 10 seconds. |
+| `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `deliver`, or `doctor`. |
+| `kontora plugin new [--wait\|--channel] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
+
+For `describe` and `call`, use a configured name, a bundled name, or a script
+path. A configured name takes priority over a file with the same name. Use
+`./ci.lua` to select the file directly, including when the config is invalid.
+
+Only call scripts you trust. Callbacks can use host modules, including commands
+and HTTP. State is temporary unless you pass `--state-dir PATH`.
+
+For `call`, `--plugin-with JSON` replaces the configured plugin-level settings.
+Descriptor defaults still apply. Use `--with JSON` for wait or channel settings.
+With `doctor`, use either `--plugin-with` or its alias `--with`.
+
+`--input JSON` takes probe fields or a delivery object with
+`channel` and `event`. If the script provides more than one type for the method,
+set `mode` or `channel.type` in `--input`.
+
+A callback error prints a JSON error and exits 1. Argument and script-load
+errors go to stderr without a JSON result. A `fail` row from `plugin call ... doctor`
+is a result, not a call error. Lua `print` and `k.log` output go to stderr.
+
+```sh
+kontora plugin new --wait ./example.lua
+kontora plugin check ./example.lua
+kontora plugin call ./example.lua probe
+```
 
 ## kontora config
 

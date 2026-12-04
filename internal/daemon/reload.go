@@ -44,12 +44,15 @@ func (d *Daemon) configLoader() configload.Loader {
 	return configload.Loader{PluginsDir: d.config().PluginsDir}
 }
 
-func (d *Daemon) reloadConfigSnapshot() (_ *config.Config, err error) {
-	// Serializes reloads from the different triggers: SIGHUP, the config file
-	// watcher, and the config mutation endpoints.
+func (d *Daemon) reloadConfigSnapshot() (*config.Config, error) {
+	// SIGHUP, the watcher, and config saves enter here. Manual plugin reloads
+	// take the same lock before checking the plugin name.
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
+	return d.reloadConfigLocked()
+}
 
+func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	if d.configPath == "" {
 		return nil, errNoConfigPath
 	}
@@ -97,7 +100,7 @@ func (d *Daemon) reloadConfigSnapshot() (_ *config.Config, err error) {
 	if d.pluginRuntime.Load() != nil {
 		specs = pluginSpecs(next, plugins)
 	}
-	d.applyNotifications(next, specs)
+	pluginsChanged := d.applyNotifications(next, specs)
 	d.mu.Lock()
 	d.resizePoolsLocked(next.MaxConcurrentAgents, next.MaxConcurrentEpicSupervisors)
 	d.cfg.Store(next)
@@ -133,6 +136,9 @@ func (d *Daemon) reloadConfigSnapshot() (_ *config.Config, err error) {
 	// — and nothing else would tell it either one went stale.
 	if d.broker != nil {
 		d.broker.Broadcast(web.TicketEvent{Type: "config_reloaded"})
+		if pluginsChanged {
+			d.broker.Broadcast(web.TicketEvent{Type: "plugins_updated"})
+		}
 	}
 	return next, nil
 }
@@ -142,8 +148,8 @@ func (d *Daemon) pluginReloadFailed(err error) {
 	if failure, ok := errors.AsType[*catalog.ScriptError](err); ok {
 		name, path = failure.Name, failure.Path
 	}
-	if r := d.pluginRuntime.Load(); r != nil {
-		r.ReloadFailed(name, path, err)
+	if r := d.pluginRuntime.Load(); r != nil && r.ReloadFailed(name, path, err) && d.broker != nil {
+		d.broker.Broadcast(web.TicketEvent{Type: "plugins_updated"})
 	}
 }
 

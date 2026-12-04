@@ -15,12 +15,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -203,11 +206,79 @@ func (c *Client) doJSONContext(ctx context.Context, method, path string, reqBody
 }
 
 func decodeError(resp *http.Response) error {
+	status, _ := readHTTPError(resp)
+	return status
+}
+
+func readHTTPError(resp *http.Response) (*httpError, error) {
+	status := &httpError{status: resp.StatusCode}
 	var r struct {
 		Error string `json:"error"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&r)
-	return &httpError{status: resp.StatusCode, message: r.Error}
+	err := json.NewDecoder(resp.Body).Decode(&r)
+	if err == nil {
+		status.message = r.Error
+	}
+	return status, err
+}
+
+func (c *Client) ListPlugins() ([]registry.Status, error) {
+	var plugins []registry.Status
+	err := c.doJSON(http.MethodGet, "/api/plugins", nil, &plugins)
+	return plugins, err
+}
+
+func (c *Client) ReloadPlugin(name string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), unaryRequestTimeout)
+	defer cancel()
+	var gotConn atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
+	})
+	req, err := c.newRequest(ctx, http.MethodPost, "/api/plugins/"+url.PathEscape(name)+"/reload", nil)
+	if err != nil {
+		return fmt.Errorf("building plugin reload request: %w", err)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		transport := c.hc.Transport
+		if transport == nil {
+			transport = http.DefaultTransport
+		}
+		// With the standard transport, not having a connection on any attempt
+		// rules out dispatch. Once assigned, even a failed write or a later
+		// redirect's dial failure cannot prove the daemon did not start work.
+		if _, ok := transport.(*http.Transport); ok && !gotConn.Load() {
+			if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "dial" {
+				return &transportError{base: c.base, err: err}
+			}
+			return fmt.Errorf("could not send plugin reload request to %s: %w", c.base, err)
+		}
+		return unknownPluginReloadOutcome(err)
+	}
+	defer resp.Body.Close()
+	redirected := resp.Request != nil && resp.Request.Response != nil
+	if resp.StatusCode == http.StatusNoContent && (resp.Request == nil || resp.Request.Method == http.MethodPost) {
+		return nil
+	}
+	if resp.StatusCode >= 400 {
+		status, readErr := readHTTPError(resp)
+		var cause error = status
+		if readErr != nil {
+			cause = fmt.Errorf("%w (reading error response: %w)", status, readErr)
+		}
+		if !redirected && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout {
+			return cause
+		}
+		// A rejection after a redirect, proxy timeout, or server error does
+		// not establish what happened to the original request.
+		return unknownPluginReloadOutcome(cause)
+	}
+	return unknownPluginReloadOutcome(fmt.Errorf("unexpected HTTP %d response", resp.StatusCode))
+}
+
+func unknownPluginReloadOutcome(err error) error {
+	return fmt.Errorf("plugin reload outcome unknown; check the daemon with kontora plugin list before retrying: %w", err)
 }
 
 type listResponse struct {

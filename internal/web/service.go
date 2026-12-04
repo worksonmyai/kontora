@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/assistant"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/logfmt"
+	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/stats"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -137,6 +139,13 @@ type TicketService interface {
 	ReadCompanionItem(id string, revision uint64, read bool) (CompanionInfo, error)
 	CatchUpCompanion(revision uint64) (CompanionInfo, error)
 	PostCompanionMessage(req CompanionMessageRequest) (AssistantThreadInfo, error)
+}
+
+var ErrPluginNotFound = errors.New("plugin not found")
+
+type PluginService interface {
+	ListPlugins() []registry.Status
+	ReloadPlugin(ctx context.Context, name string) error
 }
 
 // WorkflowReleaseService is the daemon-only durable release API. A successful
@@ -607,6 +616,7 @@ type ConfigInfo struct {
 	DefaultChannels []string                       `json:"default_channels,omitempty"`
 	DefaultNotify   []string                       `json:"default_notify,omitzero"`
 	ChannelTypes    []config.PluginChannelTypeInfo `json:"channel_types,omitempty"`
+	WaitModes       []config.PluginWaitModeInfo    `json:"wait_modes,omitempty"`
 }
 
 type TicketInfo struct {

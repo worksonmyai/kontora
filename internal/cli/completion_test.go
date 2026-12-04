@@ -571,6 +571,9 @@ func TestAutomationCompletionRuntime(t *testing.T) {
 				{"prompt path", []string{"automation", "new", "--prompt-file", strings.TrimSuffix(prompt, ".md")}, []string{prompt}, nil},
 				{"reference", []string{"automation", "view", ""}, nil, []string{"NETWORK_LOOKUP", "kon-1234"}},
 				{"config edit", []string{"config", "edit", "--"}, []string{"--config", "--url", "--token"}, []string{"--tickets-dir"}},
+				{"plugin children", []string{"plugin", ""}, []string{"list", "describe", "check", "call", "reload", "new"}, nil},
+				{"plugin call flags", []string{"plugin", "call", "ci.lua", "probe", "--"}, []string{"--with", "--plugin-with", "--input", "--state-dir", "--config"}, []string{"--url", "--wait"}},
+				{"plugin reload flags", []string{"plugin", "reload", "ci", "--"}, []string{"--config", "--url", "--token"}, []string{"--input"}},
 				{"skills children", []string{"skills", ""}, []string{"list", "show"}, nil},
 				{"completion children", []string{"completion", ""}, []string{"bash", "fish", "zsh"}, nil},
 			}

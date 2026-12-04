@@ -25,15 +25,29 @@ type Caller interface {
 }
 
 type Status struct {
-	Name        string `json:"name"`
-	Path        string `json:"path,omitempty"`
-	State       string `json:"state"`
-	LastError   string `json:"last_error,omitempty"`
-	FailedPath  string `json:"failed_path,omitempty"`
-	Calls       int64  `json:"calls"`
-	Errors      int64  `json:"errors"`
-	Timeouts    int64  `json:"timeouts"`
-	StateResets int64  `json:"state_resets"`
+	Name         string   `json:"name"`
+	Path         string   `json:"path,omitempty"`
+	Bundled      bool     `json:"bundled"`
+	State        string   `json:"status"`
+	LastError    string   `json:"last_error,omitempty"`
+	FailedPath   string   `json:"failed_path,omitempty"`
+	Calls        int64    `json:"calls"`
+	Errors       int64    `json:"errors"`
+	Timeouts     int64    `json:"timeouts"`
+	StateResets  int64    `json:"state_resets"`
+	ChannelTypes []string `json:"channel_types,omitempty"`
+	WaitModes    []string `json:"wait_modes,omitempty"`
+}
+
+// SetTypes qualifies the descriptor's types with the registry key, not its declared name.
+func (s *Status) SetTypes(d pluginwire.Descriptor) {
+	s.ChannelTypes, s.WaitModes = nil, nil
+	for _, ch := range d.ChannelTypes {
+		s.ChannelTypes = append(s.ChannelTypes, s.Name+"/"+ch.Type)
+	}
+	for _, mode := range d.WaitModes {
+		s.WaitModes = append(s.WaitModes, s.Name+"/"+mode.Mode)
+	}
 }
 
 type Spec struct {
@@ -94,34 +108,36 @@ func New(ctx context.Context, instance, version, logsDir string, log *slog.Logge
 }
 
 // Replace takes ownership of all candidates, including runtimes it does not install.
-func (r *Registry) Replace(next map[string]Spec) {
+func (r *Registry) Replace(next map[string]Spec) bool {
 	if next == nil {
 		next = map[string]Spec{}
 	}
-	r.ReplaceWithNotifications(next, nil)
+	return r.ReplaceWithNotifications(next, nil)
 }
 
 // ReplaceWithNotifications takes ownership of runtimes and channel definitions.
 // A nil next map updates only the channels.
-func (r *Registry) ReplaceWithNotifications(next map[string]Spec, channels map[string]pluginwire.Channel) {
+func (r *Registry) ReplaceWithNotifications(next map[string]Spec, channels map[string]pluginwire.Channel) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
 		for _, spec := range next {
 			_ = spec.Runtime.Close(context.Background())
 		}
-		return
+		return false
 	}
 	r.notifications = channels
 	close(r.notificationsChanged)
 	r.notificationsChanged = make(chan struct{})
 	if next == nil {
-		return
+		return false
 	}
+	changed := len(r.failures) > 0
 	for name, old := range r.entries {
 		if _, ok := next[name]; !ok {
 			delete(r.entries, name)
 			r.retire(old)
+			changed = true
 		}
 	}
 	for name, spec := range next {
@@ -140,35 +156,43 @@ func (r *Registry) ReplaceWithNotifications(next map[string]Spec, channels map[s
 		r.drain.Add(1)
 		r.entries[name] = &entry{Spec: spec, counts: counts}
 		r.metrics.PluginReload(r.ctx, name, "ok")
+		changed = true
 	}
 	clear(r.failures)
+	return changed
 }
 
-func (r *Registry) ReloadFailed(name, path string, err error) {
+func (r *Registry) ReloadFailed(name, path string, err error) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
-		return
+		return false
 	}
+	changed := false
 	if r.failures == nil {
 		r.failures = make(map[string]Status)
 	}
 	for failed := range r.failures {
-		if r.entries[failed] == nil {
+		if failed != name && r.entries[failed] == nil {
 			delete(r.failures, failed)
+			changed = true
 		}
 	}
 	fail := func(name, path string) {
-		r.failures[name] = Status{Name: name, Path: path, State: "error", LastError: err.Error()}
+		last := r.failures[name]
+		message := err.Error()
+		changed = changed || last.Path != path || last.LastError != message || last.State != "error"
+		r.failures[name] = Status{Name: name, Path: path, Bundled: path == "", State: "error", LastError: message}
 		r.metrics.PluginReload(r.ctx, name, "error")
 	}
 	if name != "" {
 		fail(name, path)
-		return
+	} else {
+		for name, e := range r.entries {
+			fail(name, e.Path)
+		}
 	}
-	for name, e := range r.entries {
-		fail(name, e.Path)
-	}
+	return changed
 }
 
 func (r *Registry) List() []Status {
@@ -186,6 +210,8 @@ func (r *Registry) List() []Status {
 			status.FailedPath = status.Path
 		}
 		status.Path = e.Path
+		status.Bundled = e.Path == ""
+		status.SetTypes(e.Descriptor)
 		status.Calls = e.counts.calls.Load()
 		status.Errors = e.counts.errors.Load()
 		status.Timeouts = e.counts.timeouts.Load()

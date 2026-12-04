@@ -186,8 +186,26 @@ var Commands = []Command{
 		{Name: "scenario", Desc: WorkflowScenarioHelp, Value: "path"},
 		{Name: "preflight", Desc: WorkflowPreflightHelp},
 	}},
-	{Name: "doctor", Group: "Getting started", Desc: "Validate prerequisites and configuration", Config: true},
+	{Name: "doctor", Group: "Getting started", Desc: "Validate prerequisites and configuration", Config: true, Flags: []Flag{
+		{Name: "run-plugin-doctor", Desc: "Run trusted plugin doctor callbacks with host access"},
+	}},
 	{Name: "config", Group: "Other", Desc: "Show effective configuration", Config: true, Remote: true, Subcommands: []Command{{Name: "edit", Desc: "Edit configuration", Config: true, Remote: true}}},
+	{Name: "plugin", Group: "Other", Desc: "Inspect and test plugins", Subcommands: []Command{
+		{Name: "list", Desc: "Show live plugin status and unconfigured bundled plugins", Config: true, Remote: true},
+		{Name: "describe", Desc: "Print a plugin descriptor", Args: "NAME|PATH", Config: true},
+		{Name: "check", Desc: "Check a Lua script and its descriptor", Args: "PATH"},
+		{Name: "call", Desc: "Run one probe, deliver, or doctor call locally", Args: "NAME|PATH METHOD", Config: true, Flags: []Flag{
+			{Name: "with", Desc: "Settings for the wait mode, channel, or doctor call", Value: "json"},
+			{Name: "plugin-with", Desc: "Override plugin-level settings", Value: "json"},
+			{Name: "input", Desc: "Probe input or delivery input (channel and event)", Value: "json"},
+			{Name: "state-dir", Desc: "Directory for state (default: a temporary directory)", Value: "path"},
+		}},
+		{Name: "reload", Desc: "Ask the daemon to reload its config and all configured scripts", Args: "NAME", Config: true, Remote: true},
+		{Name: "new", Desc: "Write a starter Lua plugin", Args: "PATH", Flags: []Flag{
+			{Name: "wait", Desc: "Write a wait plugin (default)"},
+			{Name: "channel", Desc: "Write a notification channel plugin"},
+		}},
+	}},
 	{Name: "fmt", Group: "Other", Desc: "Format stream-json from stdin"},
 	{Name: "skills", Group: "Other", Desc: "Show the built-in reference docs", Subcommands: []Command{{Name: "list", Desc: "List topics or sections", Args: "[TOPIC]"}, {Name: "show", Desc: "Show a topic or section", Args: "TOPIC [SECTION]"}}},
 	{Name: "version", Group: "Getting started", Desc: "Print version"},

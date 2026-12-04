@@ -94,7 +94,7 @@ func TestCallsAndStatus(t *testing.T) {
 	require.EqualError(t, err, `plugin "missing" is not loaded`)
 
 	r.ReloadFailed("ci", "ci.lua", errors.New("ci.lua:12: syntax error"))
-	require.Equal(t, []Status{{Name: "ci", Path: "ci.lua", State: "error", Calls: 4, Errors: 1, LastError: "ci.lua:12: syntax error"}}, r.List())
+	require.Equal(t, []Status{{Name: "ci", Path: "ci.lua", State: "error", Calls: 4, Errors: 1, LastError: "ci.lua:12: syntax error", ChannelTypes: []string{"ci/post"}, WaitModes: []string{"ci/build"}}}, r.List())
 	out, err = r.Probe(t.Context(), input)
 	require.NoError(t, err)
 	require.Equal(t, "test2!", out.Summary)
@@ -164,7 +164,7 @@ func TestReplaceIdentity(t *testing.T) {
 			out, err := r.Probe(t.Context(), input)
 			require.NoError(t, err)
 			require.Equal(t, tc.summary, out.Summary)
-			require.Equal(t, []Status{{Name: "ci", Path: tc.path, State: "loaded", Calls: 2}}, r.List())
+			require.Equal(t, []Status{{Name: "ci", Path: tc.path, State: "loaded", Calls: 2, ChannelTypes: []string{"ci/post"}, WaitModes: []string{"ci/build"}}}, r.List())
 		})
 	}
 }
@@ -198,7 +198,7 @@ func TestReloadFailurePathsAndStaleRows(t *testing.T) {
 	_, err := r.Probe(t.Context(), input)
 	require.NoError(t, err)
 	r.ReloadFailed("ci", "draft.lua", errors.New("syntax error"))
-	want := Status{Name: "ci", Path: "active.lua", FailedPath: "draft.lua", State: "error", Calls: 1, LastError: "syntax error"}
+	want := Status{Name: "ci", Path: "active.lua", FailedPath: "draft.lua", State: "error", Calls: 1, LastError: "syntax error", ChannelTypes: []string{"ci/post"}, WaitModes: []string{"ci/build"}}
 	require.Equal(t, []Status{want}, r.List())
 	out, err := r.Probe(t.Context(), input)
 	require.NoError(t, err)
@@ -352,7 +352,7 @@ func TestQueuedCallDeadlineAndShutdown(t *testing.T) {
 		input := pluginwire.ProbeInput{Mode: "ci/build"}
 		_, err := r.Probe(deadline, input)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.Equal(t, []Status{{Name: "ci", Path: "ci.lua", State: "loaded", Calls: 1, Errors: 1, Timeouts: 1}}, r.List())
+		require.Equal(t, []Status{{Name: "ci", Path: "ci.lua", State: "loaded", Calls: 1, Errors: 1, Timeouts: 1, ChannelTypes: []string{"ci/post"}, WaitModes: []string{"ci/build"}}}, r.List())
 
 		queued := startProbe(func() (pluginwire.ProbeResult, error) { return r.Probe(t.Context(), input) })
 		synctest.Wait()

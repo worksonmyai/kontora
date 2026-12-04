@@ -238,14 +238,18 @@ export function kontoraMobile() {
         (Date.parse(ticket.finished_at) || Date.parse(ticket.updated_at) || Date.parse(ticket.created_at) || 0);
     },
 
+    mobileColumnIncomplete() {
+      return !!this.ticketsLoadError || this.ticketSourcesFailed() ||
+        (this.mobileColumnKey === 'archived' && this.secondaryArchivedCount(this.sourceFilter) > 0);
+    },
+
     mobileColumnCount() {
       const rows = this.mobileColumnRows();
-      const incomplete = this.ticketsLoadError || this.ticketSourcesFailed();
       const oldest = this.mobileColumnKey === 'human_review' && rows.reduce((min, ticket) => {
         const time = this.mobileColumnTime(ticket);
         return time > 0 ? Math.min(time, min) : min;
       }, Infinity);
-      return `${rows.length} ${rows.length === 1 ? 'ticket' : 'tickets'}${incomplete ? ' in loaded tickets' : ''}` +
+      return `${rows.length} ${rows.length === 1 ? 'ticket' : 'tickets'}${this.mobileColumnIncomplete() ? ' in loaded tickets' : ''}` +
         (oldest && Number.isFinite(oldest) ? ' · Oldest ' + this.noteAgo(new Date(oldest).toISOString()) : '');
     },
 
@@ -1187,13 +1191,13 @@ export function kontoraMobile() {
       return t?.pipeline || this.pathBasename(t?.path) || '—';
     },
 
-    async openMobileTicket(t, navigation = ++this._navigationSeq) {
+    async openMobileTicket(t, navigation = ++this._navigationSeq, lookupCurrent) {
       if (this.currentView === 'board' && this.mobileBoardListVisible()) duoListPosition = this.mobileCaptureList();
       if (this.currentView !== 'board') {
         if (await this.gotoView('board', navigation, { view: 'board', ticketId: t.id, source: t.source }) === false) return;
         if (navigation !== this._navigationSeq) return;
       }
-      await this.selectTicket(t, navigation);
+      await this.selectTicket(t, navigation, lookupCurrent);
       if (navigation !== this._navigationSeq || !this.sameTicket(this.selectedTicket, t)) return;
       // The board card lacks detail fields, so the summary check runs on the
       // full ticket selectTicket fetched.

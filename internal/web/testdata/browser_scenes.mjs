@@ -23,6 +23,19 @@ export const polishRecords = () => [
       pipeline: 'pipeline-' + 'long-metadata-'.repeat(8) }),
 ];
 
+export function mergeStateRecords() {
+  return [
+    ['kon-merged-new', '[Docs] Fix links in the setup guide', 'merged', 'main'],
+    ['kon-unmerged-new', '[API] Add a retry limit to imports', 'unmerged', 'main'],
+    ['kon-merge-plain', '[Docs] Review the release checklist', '', ''],
+    ['kon-unmerged-old', '[Web] Add keyboard shortcuts to search', 'unmerged', 'develop'],
+    ['kon-merged-old', '[API] Drop unused export options', 'merged', 'main'],
+  ].map(([id, title, merge_state, merge_target], i) => ticket(id, title, {
+    status: 'done', created_at: new Date(Date.parse(stamp) - i * 86_400_000).toISOString(),
+    ...(merge_state ? { branch: `fixture/${id}`, merge_state, merge_target } : {}),
+  }));
+}
+
 export const iosPwa = {
   running: 'ios-104',
   progress: ['ios-104', 'ios-105', 'ios-103', 'ios-102'],

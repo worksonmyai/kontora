@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -105,6 +106,8 @@ type WorkflowNode struct {
 	Handoff     string             `yaml:"handoff,omitempty" json:"handoff,omitempty"`
 	Mode        string             `yaml:"mode,omitempty" json:"mode,omitempty"`
 	Environment string             `yaml:"environment,omitempty" json:"environment,omitempty"`
+	Poll        *Duration          `yaml:"poll,omitempty" json:"poll,omitempty"`
+	With        json.RawMessage    `yaml:"-" json:"with,omitempty"`
 }
 
 func (n WorkflowNode) CommandCondition() bool {
@@ -167,18 +170,36 @@ func (g *WorkflowGraph) UnmarshalYAML(value *yaml.Node) error {
 	return strictWorkflowDecode(value, (*plain)(g))
 }
 
+type workflowNodeYAML struct {
+	workflowNodePlain `yaml:",inline"`
+	With              yaml.Node `yaml:"with,omitempty"`
+}
+
+type workflowNodePlain WorkflowNode
+
+func (n WorkflowNode) MarshalYAML() (any, error) {
+	with, err := settingsYAML(n.With)
+	return workflowNodeYAML{workflowNodePlain: workflowNodePlain(n), With: with}, err
+}
+
 func (n *WorkflowNode) UnmarshalYAML(value *yaml.Node) error {
-	type plain WorkflowNode
-	if err := strictWorkflowDecode(value, (*plain)(n)); err != nil {
+	var input workflowNodeYAML
+	if err := strictWorkflowDecode(value, &input); err != nil {
 		return err
 	}
+	*n = WorkflowNode(input.workflowNodePlain)
 	allowed := map[string]bool{"id": true, "type": true}
 	var fields []string
 	switch n.Type {
 	case "agent":
 		fields = []string{"stage", "agent", "verdicts", "wake", "handoff"}
 	case "wait":
-		fields = []string{"mode", "environment", "timeout"}
+		fields = []string{"mode", "timeout"}
+		if IsPluginType(n.Mode) {
+			fields = append(fields, "poll", "with")
+		} else {
+			fields = append(fields, "environment")
+		}
 	case "check":
 		fields = []string{"command", "timeout"}
 	case "condition":
@@ -196,22 +217,50 @@ func (n *WorkflowNode) UnmarshalYAML(value *yaml.Node) error {
 	for i := 0; i < len(value.Content); i += 2 {
 		key := value.Content[i].Value
 		if !allowed[key] {
+			if n.Type == "wait" {
+				return fmt.Errorf("node %q: field %q is not supported for wait mode %q", n.ID, key, n.Mode)
+			}
 			return fmt.Errorf("node %q: field %q is not supported for type %q", n.ID, key, n.Type)
+		}
+		if key == "poll" && n.Poll == nil {
+			return fmt.Errorf("node %q: poll must be a duration", n.ID)
+		}
+		if key == "timeout" && n.Type == "wait" && IsPluginType(n.Mode) && n.Timeout.Duration == 0 {
+			return fmt.Errorf("node %q: timeout must be positive for plugin wait modes", n.ID)
 		}
 		if key == "handoff" && n.Handoff != WorkflowHandoffPrevious {
 			return fmt.Errorf("node %q: handoff must be previous when configured", n.ID)
 		}
 		if n.Type == "condition" {
-			switch {
-			case key == "when" && n.When == nil && n.CommandCondition():
-				return fmt.Errorf("node %q: condition requires exactly one of when or command", n.ID)
-			case key == "command" && strings.TrimSpace(n.Command) == "":
-				return fmt.Errorf("node %q: command must not be blank", n.ID)
-			case key == "timeout" && !n.CommandCondition():
-				return fmt.Errorf("node %q: timeout requires command", n.ID)
-			case key == "timeout" && n.Timeout.Duration <= 0:
-				return fmt.Errorf("node %q: timeout must be positive", n.ID)
+			if err := n.validateConditionYAMLField(key); err != nil {
+				return fmt.Errorf("node %q: %w", n.ID, err)
 			}
+		}
+	}
+	with, err := decodeSettings(input.With)
+	if err != nil {
+		return fmt.Errorf("node %q: %w", n.ID, err)
+	}
+	n.With = with
+	return nil
+}
+
+func (n WorkflowNode) validateConditionYAMLField(key string) error {
+	switch key {
+	case "when":
+		if n.When == nil && n.CommandCondition() {
+			return fmt.Errorf("condition requires exactly one of when or command")
+		}
+	case "command":
+		if strings.TrimSpace(n.Command) == "" {
+			return fmt.Errorf("command must not be blank")
+		}
+	case "timeout":
+		if !n.CommandCondition() {
+			return fmt.Errorf("timeout requires command")
+		}
+		if n.Timeout.Duration <= 0 {
+			return fmt.Errorf("timeout must be positive")
 		}
 	}
 	return nil
@@ -235,7 +284,7 @@ func validateGraphYAML(node *yaml.Node) error {
 		seen := make(map[string]bool)
 		for i := 0; i < len(node.Content); i += 2 {
 			key := node.Content[i]
-			if key.Tag == "!!merge" || key.Value == "<<" {
+			if key.Tag == "!!merge" {
 				return fmt.Errorf("workflow graph on line %d: merge keys are not supported", key.Line)
 			}
 			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
@@ -403,14 +452,15 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 			g.Nodes[i].Timeout.Duration = time.Minute
 		}
 	}
-	nodes, err := c.validateWorkflowNodes(g)
+	ports := make(map[string]workflowPortPolicy, len(g.Nodes))
+	nodes, err := c.validateWorkflowNodes(g, ports)
 	if err != nil {
 		return err
 	}
 	if _, ok := nodes[g.Entry]; !ok {
 		return fmt.Errorf("entry %q: unknown node", g.Entry)
 	}
-	adjacent, err := validateWorkflowEdges(g, nodes)
+	adjacent, err := validateWorkflowEdges(g, nodes, ports)
 	if err != nil {
 		return err
 	}
@@ -448,7 +498,7 @@ func validateWorkflowConditionEntry(entry string, nodes map[string]WorkflowNode,
 	return visit(entry)
 }
 
-func (c *Config) validateWorkflowNodes(g *WorkflowGraph) (map[string]WorkflowNode, error) {
+func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workflowPortPolicy) (map[string]WorkflowNode, error) {
 	nodes := make(map[string]WorkflowNode, len(g.Nodes))
 	for _, node := range g.Nodes {
 		if !workflowIDPattern.MatchString(node.ID) || slices.Contains([]string{"default", "annotation", "rework"}, node.ID) || strings.HasSuffix(node.ID, "-annotation") {
@@ -461,11 +511,32 @@ func (c *Config) validateWorkflowNodes(g *WorkflowGraph) (map[string]WorkflowNod
 		if err := c.validateWorkflowNode(node); err != nil {
 			return nil, fmt.Errorf("node %q: %w", node.ID, err)
 		}
+		if node.Type == "wait" && IsPluginType(node.Mode) {
+			policy, err := c.pluginWaitPorts(node)
+			if err != nil {
+				return nil, fmt.Errorf("node %q: %w", node.ID, err)
+			}
+			ports[node.ID] = policy
+		} else {
+			ports[node.ID] = workflowPortPolicy{required: workflowNodePorts(node)}
+		}
 	}
 	return nodes, nil
 }
 
-func validateWorkflowEdges(g *WorkflowGraph, nodes map[string]WorkflowNode) (map[string][]WorkflowEdge, error) {
+type workflowPortPolicy struct {
+	required           []string
+	descriptorDeferred bool
+}
+
+func (p workflowPortPolicy) allows(port string) bool {
+	if p.descriptorDeferred {
+		return port != "" && port != "released"
+	}
+	return slices.Contains(p.required, port)
+}
+
+func validateWorkflowEdges(g *WorkflowGraph, nodes map[string]WorkflowNode, ports map[string]workflowPortPolicy) (map[string][]WorkflowEdge, error) {
 	edges := make(map[WorkflowPort]string, len(g.Edges))
 	adjacent := make(map[string][]WorkflowEdge)
 	for _, edge := range g.Edges {
@@ -473,7 +544,7 @@ func validateWorkflowEdges(g *WorkflowGraph, nodes map[string]WorkflowNode) (map
 		if !ok {
 			return nil, fmt.Errorf("edge source %q: unknown node", edge.From.Node)
 		}
-		if !slices.Contains(workflowNodePorts(from), edge.From.Port) {
+		if !ports[from.ID].allows(edge.From.Port) {
 			return nil, fmt.Errorf("node %q: unknown port %q", from.ID, edge.From.Port)
 		}
 		if _, ok := nodes[edge.To]; !ok {
@@ -486,7 +557,7 @@ func validateWorkflowEdges(g *WorkflowGraph, nodes map[string]WorkflowNode) (map
 		adjacent[from.ID] = append(adjacent[from.ID], edge)
 	}
 	for _, node := range g.Nodes {
-		for _, port := range workflowNodePorts(node) {
+		for _, port := range ports[node.ID].required {
 			if _, ok := edges[WorkflowPort{Node: node.ID, Port: port}]; !ok {
 				return nil, fmt.Errorf("node %q port %q: missing destination", node.ID, port)
 			}
@@ -571,7 +642,7 @@ func validateWorkflowNodeFields(node WorkflowNode) error {
 	if node.Type != "agent" && (node.Stage != "" || node.Agent != "" || len(node.Verdicts) != 0 || node.Wake != nil || node.Handoff != "") ||
 		node.Type != "check" && node.Type != "condition" && node.Command != "" ||
 		node.Type != "check" && node.Type != "wait" && node.Type != "condition" && node.Timeout.Duration != 0 ||
-		node.Type != "wait" && (node.Mode != "" || node.Environment != "") ||
+		node.Type != "wait" && (node.Mode != "" || node.Environment != "" || node.Poll != nil || len(node.With) != 0) ||
 		node.Type != "condition" && node.When != nil || node.Type != "loop" && node.Max != 0 ||
 		node.Type != "end" && node.Status != "" {
 		return fmt.Errorf("fields are not supported for type %q", node.Type)
@@ -598,21 +669,7 @@ func (c *Config) validateWorkflowNode(node WorkflowNode) error {
 		}
 		return c.validateWorkflowAgent(node)
 	case "wait":
-		if node.Mode != "human" && node.Mode != "deployment" {
-			return fmt.Errorf("wait mode must be human or deployment")
-		}
-		if node.Mode == "deployment" && strings.TrimSpace(node.Environment) == "" {
-			return fmt.Errorf("deployment wait requires environment")
-		}
-		if node.Mode == "human" && node.Environment != "" {
-			return fmt.Errorf("human wait cannot specify environment")
-		}
-		if strings.ContainsRune(node.Environment, '\x00') {
-			return fmt.Errorf("environment contains NUL")
-		}
-		if node.Timeout.Duration < 0 {
-			return fmt.Errorf("wait timeout must be positive when configured")
-		}
+		return c.validateWorkflowWait(node)
 	case "check":
 		if strings.TrimSpace(node.Command) == "" {
 			return fmt.Errorf("command is required")
@@ -630,6 +687,41 @@ func (c *Config) validateWorkflowNode(node WorkflowNode) error {
 		return c.validateWorkflowEndStatus(node.Status)
 	default:
 		return fmt.Errorf("unknown type %q", node.Type)
+	}
+	return nil
+}
+
+func (c *Config) validateWorkflowWait(node WorkflowNode) error {
+	if IsPluginType(node.Mode) {
+		switch {
+		case node.Environment != "":
+			return fmt.Errorf("environment is not supported for wait mode %q", node.Mode)
+		case node.Timeout.Duration == 0:
+			return fmt.Errorf("timeout is required for plugin wait modes")
+		case node.Timeout.Duration < 0:
+			return fmt.Errorf("timeout must be positive for plugin wait modes")
+		case node.Poll != nil && node.Poll.Duration < 0:
+			return fmt.Errorf("poll must be nonnegative")
+		}
+		return c.checkPluginType(node.Mode)
+	}
+	if node.Poll != nil || len(node.With) != 0 {
+		return fmt.Errorf("poll and with require a plugin wait mode")
+	}
+	if node.Mode != "human" && node.Mode != "deployment" {
+		return fmt.Errorf("wait mode must be human, deployment or <plugin-key>/<mode>")
+	}
+	if node.Mode == "deployment" && strings.TrimSpace(node.Environment) == "" {
+		return fmt.Errorf("deployment wait requires environment")
+	}
+	if node.Mode == "human" && node.Environment != "" {
+		return fmt.Errorf("human wait cannot specify environment")
+	}
+	if strings.ContainsRune(node.Environment, '\x00') {
+		return fmt.Errorf("environment contains NUL")
+	}
+	if node.Timeout.Duration < 0 {
+		return fmt.Errorf("wait timeout must be positive when configured")
 	}
 	return nil
 }

@@ -20,7 +20,7 @@ import {
 } from './browser_fixture.mjs';
 import {
   assistantSurface, automationDetailReady, detailPanel, inViewport, iosPwa, iosPwaOptions, openAssistantControl, ordinaryThreadID,
-  parityAssistantOptions, parityChild, parityEpicRecords, phoneOutputView, polishRecords, terminalGrid, visible,
+  mergeStateRecords, parityAssistantOptions, parityChild, parityEpicRecords, phoneOutputView, polishRecords, terminalGrid, visible,
 } from './browser_scenes.mjs';
 
 const require = createRequire(import.meta.url);
@@ -2220,6 +2220,164 @@ async function mobileCapture(page, width, theme, state) {
   assert.equal(png.subarray(1, 4).toString(), 'PNG');
   assert.ok(png.length > 1000, `Empty capture: ${state}`);
 }
+const remoteBoardRunning = { status: 'in_progress', execution_active: true, stage: 'code', started_at: '2026-10-01T09:30:00Z' };
+const remoteBoardLocal = ticket('kon-local', 'Index recent activity', { ...remoteBoardRunning, claimed_by: 'mac-studio' });
+const remoteBoardSecondary = ticket('kon-remote', 'Check the release build', {
+  ...remoteBoardRunning, source, claimed_by: 'macbook-pro', can_control: false,
+});
+const remoteBoardOptions = {
+  sidebar: false, onlyRecords: true, config: { instance_name: remoteBoardLocal.claimed_by },
+  beforeNavigation: page => page.clock.setFixedTime(new Date(stamp)),
+  records: [remoteBoardLocal, remoteBoardSecondary,
+    ticket('kon-shared', 'Rebuild the activity index', { ...remoteBoardRunning, source, claimed_by: sourceName, can_control: false }),
+    ticket('kon-parked', 'Write the release notes', { source, claimed_by: 'macbook-pro', execution_active: false, can_control: false })],
+};
+const remoteBoardCard = (page, key, phone = page.viewportSize().width < 768) => phone ? phoneRow(page, key)
+  : page.locator(`#board-cols .kt-card[data-ticket-id=${JSON.stringify(key)}]`);
+const remoteBoardKey = `${source}/${remoteBoardSecondary.id}`;
+const longRemoteStatus = 'awaiting_final_release_authorization';
+const longRemotePipeline = 'verify-deployment-artifacts';
+const customRemote = ticket('kon-custom', 'Authorize the final release', {
+  ...remoteBoardRunning, status: longRemoteStatus, claimed_by: 'macbook-pro', can_control: false,
+});
+for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'desktop']]) for (const theme of themes) {
+  const phone = layout !== 'desktop';
+  const options = {
+    ...remoteBoardOptions,
+    hasTouch: layout === 'duo-split',
+    config: { ...remoteBoardOptions.config, custom_statuses: [longRemoteStatus] },
+    records: [...remoteBoardOptions.records.map(row => row === remoteBoardSecondary ? { ...row, pipeline: longRemotePipeline } : row),
+      ...(phone ? [customRemote] : [])],
+  };
+  test(`remote board cards / ${width}px / ${theme}`, async t => {
+    await withPage(t, width, theme, async (page, fixture) => {
+      await expectTheme(page, theme);
+      await expect(page.locator('body')).toHaveAttribute('data-mobile-layout', layout);
+      const card = key => remoteBoardCard(page, key, phone);
+      const title = phone ? '.mobile-card-title' : '.card-title';
+      const stage = phone ? '.mobile-ios-stage-name' : '.card-stage';
+      const currentSegment = phone ? '.mobile-ios-segments .is-current' : '.card-seg[data-state="current"]';
+      const local = card(remoteBoardLocal.id);
+      const remote = card(remoteBoardKey);
+      const sameSource = card(`${source}/kon-shared`);
+      const parked = card(`${source}/kon-parked`);
+      const chipSelector = phone ? '.mobile-ios-machine' : '.remote-owner-tag';
+      const chip = remote.locator(chipSelector);
+      const expectUnmarked = async card => {
+        await expect(card).toBeVisible();
+        await expect(card).not.toHaveAttribute('data-remote', /.*/);
+        await expect(card).toHaveCSS('background-image', 'none');
+      };
+      await expectUnmarked(local);
+      await expectUnmarked(parked);
+      await expect(local.locator(chipSelector)).toBeHidden();
+      await expect(remote).toHaveAttribute('data-remote', '');
+      await expect(sameSource).toHaveAttribute('data-remote', '');
+      await expect(sameSource.locator(chipSelector)).toHaveText(sourceName);
+      await expect(chip).toHaveText(remoteBoardSecondary.claimed_by);
+      const fits = label => label.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth);
+      assert.ok(await fits(chip.locator('.truncate')), 'A short run owner must fit in the card');
+      if (phone) {
+        const custom = card(customRemote.id);
+        const customChip = custom.locator(chipSelector);
+        await expect(custom).toHaveAttribute('data-remote', '');
+        await expect(custom.locator('.mobile-card-state')).toBeVisible();
+        await expect(customChip).toHaveText(customRemote.claimed_by);
+        await expect(customChip).toHaveAttribute('title', customRemote.claimed_by);
+        assert.ok(await fits(customChip.locator('.truncate')), 'A short run owner must fit beside a long custom status');
+      } else {
+        await expect(remote.locator('.card-pipe')).toHaveText(longRemotePipeline);
+        assert.ok(await fits(remote.locator('.machine-tag .truncate')), 'A short source name must fit beside a long pipeline');
+      }
+      const hatch = await remote.evaluate(el => getComputedStyle(el).backgroundImage);
+      assert.match(hatch, /^repeating-linear-gradient\(135deg,.*0\.04.*6px\)$/);
+      const tokenColor = token => page.evaluate(token => {
+        const channels = getComputedStyle(document.documentElement).getPropertyValue(token).trim().split(/,\s*/);
+        return `rgb(${channels.join(', ')})`;
+      }, token);
+      await expect(chip).toHaveCSS('color', await tokenColor('--tx-3'));
+      await expect(chip).toHaveCSS('background-color', await tokenColor('--surface-850'));
+      await expect(chip).toHaveCSS('border-top-color', await tokenColor('--edge-card'));
+      const colors = await Promise.all([[title, 'color'], [stage, 'color'], [currentSegment, 'background-color']]
+        .map(async ([selector, prop]) => [remote.locator(selector), prop,
+          await local.locator(selector).evaluate((el, prop) => getComputedStyle(el).getPropertyValue(prop), prop)]));
+      const expectRemoteStyles = async () => {
+        await expect(remote).toHaveCSS('opacity', '1');
+        await expect(remote).toHaveCSS('background-image', hatch);
+        for (const [locator, prop, value] of colors) await expect(locator).toHaveCSS(prop, value);
+      };
+      await expectRemoteStyles();
+      await remote.locator(title).hover();
+      await expectRemoteStyles();
+      const record = fixture.records.get(remoteBoardKey);
+      const updateOwner = claimed_by => page.evaluate(ticket => {
+        const stream = window.__fixtureSSE.findLast(s => !s.closed && s.url === '/api/events');
+        stream.emit('secondary_ticket_updated', { ticket });
+      }, { ...record, claimed_by });
+      const longOwner = 'macbook-pro-' + 'release-builder-'.repeat(12);
+      await updateOwner(longOwner);
+      await expect(chip).toHaveText(longOwner);
+      if (phone) await expect(chip).toHaveAttribute('title', `Last reported run owner: ${longOwner} · Source folder: ${sourcePath}`);
+      await expect(remote).toHaveAttribute('data-remote', '');
+      assert.ok(await chip.locator('.truncate').evaluate(label => {
+        const chip = label.parentElement.getBoundingClientRect();
+        const card = label.closest('[data-remote]').getBoundingClientRect();
+        return label.clientWidth > 0 && label.scrollWidth > label.clientWidth && chip.right <= card.right;
+      }), 'Long owner labels must truncate inside the card');
+      if (!phone) assert.ok(await fits(remote.locator('.machine-tag .truncate')), 'A long owner must leave room for a short source name');
+      await noPageOverflow(page);
+      for (const owner of [remoteBoardLocal.claimed_by, undefined]) {
+        await updateOwner(owner);
+        await expectUnmarked(remote);
+        if (phone) {
+          await expect(chip).toHaveText(sourceName);
+          await expect(chip).toHaveAttribute('title', sourcePath);
+        } else await expect(chip).toHaveCount(0);
+        await updateOwner(remoteBoardSecondary.claimed_by);
+        await expect(chip).toHaveText(remoteBoardSecondary.claimed_by);
+        await expect(remote).toHaveAttribute('data-remote', '');
+      }
+
+      if (phone) {
+        await expect(chip).toHaveAttribute('title', `Last reported run owner: ${remoteBoardSecondary.claimed_by} · Source folder: ${sourcePath}`);
+        await remote.click();
+        await page.waitForURL(`**/#/s/${source}/t/${remoteBoardSecondary.id}`);
+        await detailPanel(page, 'Ticket');
+        await expect(page.locator('.mobile-ticket-hero').getByText(sourcePath, { exact: true })).toBeVisible();
+        if (layout === 'duo-split') {
+          await expect(remote).toHaveAttribute('aria-current', 'true');
+          await expectRemoteStyles();
+        }
+      } else {
+        const recoloredButton = sameSource.getByRole('button', { name: `Filter by machine ${sourceName}`, exact: true });
+        await recoloredButton.hover();
+        await expect(recoloredButton).toHaveCSS('background-color', await tokenColor('--surface-800'));
+        const sourceChip = remote.getByRole('button', { name: `Filter by machine ${sourceName}`, exact: true });
+        await expect(sourceChip).toHaveAttribute('title', new RegExp(sourcePath));
+        await sourceChip.click();
+        await expect(page.locator('#board-filter')).toHaveValue(`machine:=${sourceName}`);
+        await expect(local).toHaveCount(0);
+        await remote.locator(title).click();
+        await page.waitForURL(`**/#/s/${source}/t/${remoteBoardSecondary.id}`);
+        await expect(remote).toHaveClass(/\bis-selected\b/);
+        await expectRemoteStyles();
+      }
+    }, options);
+  });
+}
+
+for (const width of [390, 1280]) for (const theme of themes) {
+  test(`remote board capture / ${width}px / ${theme}`, { skip: !captureDirectory }, async t => {
+    await withPage(t, width, theme, async page => {
+      await expectTheme(page, theme);
+      await expect(remoteBoardCard(page, remoteBoardLocal.id)).toBeVisible();
+      await expect(remoteBoardCard(page, remoteBoardKey)).toBeVisible();
+      await expect(remoteBoardCard(page, `${source}/kon-shared`)).toBeVisible();
+      await mobileCapture(page, width, theme, 'remote-board-cards');
+    }, remoteBoardOptions);
+  });
+}
+
 async function closeCaptureSheet(page) {
   const dialog = page.getByRole('dialog').filter({ visible: true });
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
@@ -2825,6 +2983,132 @@ describe('graph execution evidence', () => {
       }, { records: [record] });
     });
   }
+});
+
+test('Done merge updates keep focus on the same ticket', async t => {
+  await withPage(t, 1920, 'dark', async (page, fixture) => {
+    const done = page.locator('#col-done');
+    const id = 'kon-unmerged-old';
+    const card = done.locator(`[data-ticket-id="${id}"]`);
+    const menu = card.getByRole('button', { name: 'More actions' });
+    const update = async (id, patch) => {
+      const record = fixture.records.get(`primary/${id}`);
+      Object.assign(record, patch);
+      await page.evaluate(record => window.__fixtureSSE.filter(s => !s.closed && s.url === '/api/events')
+        .forEach(s => s.emit('ticket_updated', record)), record);
+      await expect(done.locator(`[data-ticket-id="${id}"] .merged-mark`)).toHaveText(`merged → ${record.merge_target}`);
+    };
+
+    await card.focus();
+    await update('kon-unmerged-new', { merge_state: 'merged' });
+    await expect(done.locator(':scope > :first-child')).toHaveAttribute('data-ticket-id', id);
+    await expect(card).toBeFocused();
+
+    await update(id, { merge_state: 'merged' });
+    await expect(done.locator('.col-divider')).toHaveText('merged · 4');
+    await expect(card).toBeFocused();
+
+    await menu.focus();
+    await update(id, { merge_target: 'main' });
+    await expect(menu).toBeFocused();
+  }, { records: mergeStateRecords(), onlyRecords: true });
+});
+
+for (const theme of themes) test(`Done merged text meets 4.5:1 contrast in ${theme}`, async t => {
+  await withPage(t, 1920, theme, async page => {
+    const card = page.locator('#col-done [data-ticket-id="kon-merged-new"]');
+    await expect(card.locator('.merged-mark')).toBeVisible();
+    await expect(card).toHaveCSS('opacity', '1');
+    const ratios = await card.evaluate(card => {
+      const rgba = text => [...text.matchAll(/[\d.]+/g)].map(m => Number(m[0]));
+      const over = (top, bottom) => bottom.map((value, i) => top[i] * (top[3] ?? 1) + value * (1 - (top[3] ?? 1)));
+      const lum = color => color.map(c => c / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+        .reduce((n, c, i) => n + c * [0.2126, 0.7152, 0.0722][i], 0);
+      const labels = card.querySelectorAll('.merged-mark, .card-title, .card-pipe, .card-row1 .truncate, .break-all, [data-finished], [data-ago]');
+      return [...labels].map(label => {
+        const stack = [];
+        for (let node = label; node; node = node.parentElement) stack.unshift(rgba(getComputedStyle(node).backgroundColor));
+        const bg = stack.reduce((under, top) => over(top, under), [255, 255, 255]);
+        const fg = over(rgba(getComputedStyle(label).color), bg);
+        const a = lum(bg), b = lum(fg);
+        return { label: label.textContent, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+      });
+    });
+    assert.deepEqual(ratios.filter(({ ratio }) => !(ratio >= 4.5)), []);
+  }, { records: mergeStateRecords(), onlyRecords: true });
+});
+
+test('Done merge state groups cards and restores their order after drag', async t => {
+  await withPage(t, 1920, 'dark', async (page, fixture) => {
+    const done = page.locator('#col-done');
+    const divider = done.locator('.col-divider');
+    const open = page.locator('#col-open');
+    const openCard = open.locator('[data-ticket-id="kon-existing-open"]');
+    const merged = done.locator('[data-ticket-id="kon-merged-new"]');
+    const first = done.locator('[data-ticket-id="kon-unmerged-new"]');
+    const order = ['kon-unmerged-new', 'kon-unmerged-old', 'kon-merge-plain', 'merged · 2', 'kon-merged-new', 'kon-merged-old'];
+    const rows = () => done.locator(':scope > *').evaluateAll(nodes => nodes.map(n => n.dataset.ticketId || n.textContent));
+    await expect(divider).toHaveText('merged · 2');
+    await expect(page.locator('.col-head-note[data-kind="unmerged"]')).toHaveText('2 unmerged');
+    assert.deepEqual(await rows(), order);
+
+    const bounds = async locator => {
+      await locator.scrollIntoViewIfNeeded();
+      const box = await locator.boundingBox();
+      assert.ok(box);
+      return { x: box.x + box.width / 2, y: box.y + Math.min(box.height / 2, 45) };
+    };
+    const begin = async locator => {
+      const at = await bounds(locator);
+      await page.mouse.move(at.x, at.y);
+      await page.mouse.down();
+      await page.mouse.move(at.x + 12, at.y - 10, { steps: 5 });
+    };
+    const moveTo = async (target, dy = 0) => {
+      const at = await bounds(target);
+      await page.mouse.move(at.x, at.y + dy, { steps: 30 });
+      await page.mouse.move(at.x + 1, at.y + dy);
+    };
+    const dragging = want => page.waitForFunction(value => Alpine.$data(document.body)._dragging === value, want);
+
+    await begin(divider);
+    await moveTo(openCard);
+    assert.equal(await page.evaluate(() => Alpine.$data(document.body)._dragging), false);
+    await page.mouse.up();
+    assert.deepEqual(await rows(), order);
+
+    await begin(merged);
+    await dragging(true);
+    await expect(done.locator('[data-ticket-id="kon-merged-new"].sortable-ghost')).toHaveCSS('opacity', '0.3');
+    await moveTo(first, -30);
+    await expect.poll(async () => {
+      const current = await rows();
+      return current.indexOf('merged · 2') - current.indexOf('kon-merged-new');
+    }).toBeGreaterThan(0);
+    await page.mouse.up();
+    await dragging(false);
+    assert.deepEqual(await rows(), order);
+    assert.deepEqual(fixture.mutations, []);
+
+    await begin(merged);
+    await dragging(true);
+    await moveTo(openCard);
+    const moved = open.locator('[data-ticket-id="kon-merged-new"]');
+    const at = await bounds(open);
+    await expect.poll(async () => {
+      await page.mouse.move(at.x, at.y + 180);
+      await page.mouse.move(at.x + 2, at.y + 181);
+      return moved.count();
+    }).toBe(1);
+    await page.mouse.up();
+    await dragging(false);
+    await expect(moved).toBeVisible();
+    await expect(divider).toHaveText('merged · 1');
+    await expect(open.locator('.merged-mark, .merge-chip')).toHaveCount(0);
+    await expect.poll(() => fixture.mutations.map(({ path, body }) => [path, body])).toEqual([
+      ['/api/tickets/kon-merged-new/move', { status: 'open' }],
+    ]);
+  }, { records: [...mergeStateRecords(), ticket('kon-existing-open', 'Existing Open card')], onlyRecords: true });
 });
 
 describe('custom execution activity', () => {
@@ -3802,9 +4086,13 @@ async function clickDraft(page, folder) {
 }
 
 async function settleRead(page, held, result = {}) {
+  const matches = request => {
+    const url = new URL(request.url());
+    return request.method() === 'GET' && url.origin === base && url.pathname === held.path;
+  };
   const delivered = result.failure === 'network'
-    ? page.waitForEvent('requestfailed', request => request.method() === 'GET' && request.url() === base + held.path)
-    : page.waitForResponse(response => response.request().method() === 'GET' && response.url() === base + held.path);
+    ? page.waitForEvent('requestfailed', matches)
+    : page.waitForResponse(response => matches(response.request()));
   held.release(result);
   const response = await delivered;
   if (result.failure !== 'network') await response.finished();
@@ -3822,6 +4110,28 @@ async function closePendingDetail(page) {
   });
   await expect(page.locator('.mobile-board-layer')).toBeVisible();
 }
+
+test('Archived rail shows the count before secondary rows load', async t => {
+  const old = ticket('kon-old', 'Archived secondary fixture', { source, status: 'archived' });
+  const listPath = `/api/sources/${source}/tickets`;
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    const rail = page.getByRole('button', { name: 'Expand Archived column' });
+    await expect(rail.locator('.num')).toHaveText('1');
+    assert.equal(await page.evaluate(() => Alpine.$data(document.body).secondaryTickets.some(row => row.status === 'archived')), false);
+    const held = fixture.holdSnapshot(source);
+    const request = page.waitForRequest(req => new URL(req.url()).pathname === listPath && new URL(req.url()).searchParams.get('archived') === 'include');
+    await rail.click();
+    await request;
+    await held.started;
+    await expect(page.locator('#col-archived')).toContainText('Loading archived tickets');
+    held.release();
+    await held.done;
+    await expect(page.locator('#col-archived [data-ticket-id]')).toHaveCount(1);
+    await expect(page.locator('#col-archived')).toContainText(old.title);
+  }, { records: [old], beforeNavigation: page => page.addInitScript(origin => {
+    if (location.origin === origin) localStorage.setItem('kontora-collapsed-cols', '["archived", "cancelled"]');
+  }, base) });
+});
 
 describe('initial board and mobile detail loading', { timeout: 120000 }, () => {
   for (const width of [390, 1280]) for (const folder of ['primary', source]) {
@@ -5987,6 +6297,8 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
         const stats = window.__paneStats = { received: 0, submitted: 0, parsed: 0, pending: 0, peakPending: 0 };
         const write = term.write.bind(term);
         term.write = (data, callback) => {
+          // Count transport payloads, not the CAN byte xterm parses at a reset.
+          if (data.length === 1 && data[0] === 0x18) return write(data, callback);
           stats.submitted++;
           stats.peakPending = Math.max(stats.peakPending, ++stats.pending);
           write(data, () => { stats.parsed++; stats.pending--; callback?.(); });
@@ -6074,6 +6386,59 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       assert.equal(fixture.messages.length, before, 'scrolling is local, with no input or resize message');
       assert.equal(await page.evaluate(() => Alpine.$data(document.body).terminalRW), false);
     });
+  });
+  test("Desktop reuses the terminal after dismissing one running ticket's detail and opening another", async t => {
+    const next = 'kon-live-next', oldLine = 'first pane only', newLine = 'next pane only';
+    await withPage(t, 1280, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page, fixture);
+      const xterm = page.locator('#terminal-session .xterm');
+      const palette = () => {
+        const term = window.termState.term;
+        return [term._core._themeService.colors.ansi[1].css,
+          getComputedStyle(term.element.querySelector('.xterm-viewport')).backgroundColor];
+      };
+      const originalPalette = await page.evaluate(palette);
+      await xterm.evaluate((el, oldLine) => {
+        el.__keptByTest = true;
+        el.parentElement.__firstHost = true;
+        const term = termState.term;
+        const write = term.write.bind(term);
+        term.write = (data, done) => {
+          if (typeof data === 'string' || !new TextDecoder().decode(data).includes(oldLine)) return write(data, done);
+          // Hold the write callback after parsing to keep the reset behind an in-flight write.
+          write(data, () => { window.__releaseOldTerminalWrite = done; });
+        };
+      }, oldLine);
+      const oldSocket = fixture.socketRoutes.at(-1);
+      oldSocket.send(Buffer.from(`\x1b[H\x1b[2J${oldLine}\x1b]4;1;#123456\x07\x1b]11;#abcdef\x07\x1b]0;unfinished`));
+      await page.waitForFunction(() => window.__releaseOldTerminalWrite);
+      assert.deepEqual(await page.evaluate(palette), ['#123456', 'rgb(171, 205, 239)']);
+
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#terminal-session')).toHaveCount(0);
+      await expect(page.locator('.xterm')).toHaveCount(0);
+      await openTerminalSubject(page, next);
+      await expect(page.locator('.xterm')).toHaveCount(1);
+      assert.equal(await xterm.evaluate(el => el.__keptByTest && !el.parentElement.__firstHost), true);
+      const pending = await xterm.evaluate(el => new Promise(resolve => requestAnimationFrame(() => {
+        const buffer = termState.term.buffer.active;
+        resolve({ visible: getComputedStyle(el).visibility, first: buffer.getLine(buffer.baseY)?.translateToString(true) });
+      })));
+      assert.deepEqual(pending, { visible: 'hidden', first: oldLine }, 'The next detail must not paint the retained output');
+      await page.evaluate(() => window.__releaseOldTerminalWrite());
+      await expect(xterm).toBeVisible();
+      await page.waitForFunction(line => termState.term.buffer.active.getLine(0)?.translateToString(true) === line, newLine);
+      assert.deepEqual(await page.evaluate(palette), originalPalette, 'The next stream starts with the app palette');
+      await terminalGridFits(page, fixture);
+
+      await page.getByRole('button', { name: 'Watching · take over', exact: true }).click();
+      await page.waitForFunction(() => Alpine.$data(document.body).terminalRW && Alpine.$data(document.body).terminalConnected);
+      await xterm.locator('.xterm-helper-textarea').press('q');
+      await expect.poll(() => fixture.messages.some(m => m.type === 'input' && m.data === 'q' &&
+        m.url.pathname === `/ws/terminal/${next}` && m.url.searchParams.get('rw') === '1')).toBe(true);
+    }, { records: [ticket(next, 'Next running fixture', { status: 'in_progress', started_at: stamp, stage: 'code' })],
+      terminalSnapshots: { [next]: newLine } });
   });
   for (const width of [390, 1280]) {
     test(`pane resets, reply suppression and focus reports / ${width}px`, async t => {
@@ -7106,12 +7471,12 @@ async function seedTerminalHistory(page, fixture, { alternate = false, mouse = f
   return ws;
 }
 
-async function terminalTouch(page) {
+async function terminalTouch(page, { synthetic = false } = {}) {
   const screen = page.locator(terminalSelector).locator('.xterm-screen');
   const box = await screen.boundingBox();
   assert.ok(box && box.height > 120);
   const origin = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + 25) };
-  const session = engine === 'chromium' ? await page.context().newCDPSession(page) : null;
+  const session = engine === 'chromium' && !synthetic ? await page.context().newCDPSession(page) : null;
   const element = await screen.elementHandle();
   async function send(type, dx = 0, dy = 0, multiple = false) {
     const points = type === 'touchEnd' || type === 'touchCancel' ? [] :
@@ -7119,12 +7484,12 @@ async function terminalTouch(page) {
     if (session) {
       await session.send('Input.dispatchTouchEvent', { type, touchPoints: points });
     } else {
-      await element.evaluate((el, { type, points }) => {
+      return await element.evaluate((el, { type, points }) => {
         const touches = points.map(point => ({ identifier: point.id, clientX: point.x, clientY: point.y,
           pageX: point.x + scrollX, pageY: point.y + scrollY, screenX: point.x, screenY: point.y, target: el }));
         const event = new Event(type.toLowerCase(), { bubbles: true, cancelable: true });
         for (const name of ['touches', 'targetTouches', 'changedTouches']) Object.defineProperty(event, name, { value: touches });
-        el.dispatchEvent(event);
+        return !el.dispatchEvent(event);
       }, { type, points });
     }
   }
@@ -7413,9 +7778,9 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
               assert.equal(fixture.sockets.at(-1).searchParams.get('rw'), null, 'Retry is read-only');
               assert.equal(await page.evaluate(() => termState.term === window.__fixtureHistoryTerm), true, 'Stream retry reuses the terminal');
             } else {
-              const oldScreen = boundary === 'subject' ? await page.locator(terminalSelector).locator('.xterm-screen').elementHandle() : null;
               const oldHost = boundary === 'subject' ? await page.locator(terminalSelector).elementHandle() : null;
-              const gesture = await terminalTouch(page);
+              // Dispatch to the retained screen even if the browser cancels a real touch on removal.
+              const gesture = await terminalTouch(page, { synthetic: !!oldHost });
               try {
                 await gesture.start(); await gesture.move();
                 await page.waitForFunction(() => termState.term.buffer.active.viewportY < termState.term.buffer.active.baseY);
@@ -7451,15 +7816,17 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
                   await openTerminalSubject(page, id === supervisorID ? 'kon-live' : supervisorID);
                   await terminalGridFits(page, fixture, 8);
                   await seedTerminalHistory(page, fixture, { mouse });
-                  assert.equal(await page.evaluate(() => termState.term === window.__fixtureHistoryTerm), false, 'Different hosts replace the terminal');
+                  assert.equal(await page.evaluate(() => termState.term === window.__fixtureHistoryTerm), true, 'Same-layout hosts reuse the terminal');
                   assert.equal(await oldHost.evaluate(el => window.__fixtureTerminalListeners.filter(entry => entry.target === el).length), 0,
                     'Retired terminal host listeners are removed');
                 }
                 const state = await terminalBuffer(page);
-                await gesture.move(0, 180); await gesture.end();
+                const suppressed = await gesture.move(0, 180);
+                await gesture.end();
+                if (oldHost) assert.equal(suppressed, true, 'The reparented screen suppresses the continued touch');
                 assert.equal((await terminalBuffer(page)).viewportY, state.viewportY, `${boundary} cancels the original read-only drag`);
-                if (oldScreen) {
-                  await oldScreen.evaluate(el => {
+                if (oldHost) {
+                  await oldHost.evaluate(el => {
                     for (const [type, y] of [['touchstart', 10], ['touchmove', 150], ['touchend', 150]]) {
                       const event = new Event(type, { bubbles: true, cancelable: true });
                       Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] :
@@ -7467,11 +7834,11 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
                       el.dispatchEvent(event);
                     }
                   });
-                  assert.deepEqual(await terminalBuffer(page), state, 'Disposed host listeners cannot move a replacement subject');
+                  assert.deepEqual(await terminalBuffer(page), state, 'The old host cannot scroll the new subject');
                 }
-              } finally { await gesture.dispose(); await oldScreen?.dispose(); await oldHost?.dispose(); }
+              } finally { await gesture.dispose(); await oldHost?.dispose(); }
             }
-            assert.equal(await page.evaluate(() => window.__fixtureTerminalListeners.length), 4, 'Streams reuse instance listeners without duplication');
+            assert.equal(await page.evaluate(() => window.__fixtureTerminalListeners.length), 4, 'Exactly four capture-phase touch listeners remain.');
             if (boundary !== 'permission') assert.equal(fixture.messages.filter(message => message.type === 'input').length, inputCount);
             assert.equal(fixture.messages.filter(message => message.type === 'input').every(message => message.url.searchParams.get('rw') === '1'), true);
             await backToBoard(page);

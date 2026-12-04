@@ -1,0 +1,68 @@
+package catalog
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+)
+
+func TestResolve(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	for _, tc := range []struct {
+		name, dir, path, wantPath, wantErr string
+		fail, noHome                       bool
+	}{
+		{name: "bundled"},
+		{name: "relative", dir: "/p", path: "my-ci.lua", wantPath: "/p/my-ci.lua"},
+		{name: "absolute", dir: "/p", path: "/scripts/test.lua", wantPath: "/scripts/test.lua"},
+		{name: "tilde", path: "~/test.lua", wantPath: config.ExpandTilde("~/test.lua")},
+		{name: "default directory", path: "test.lua", wantPath: config.ExpandTilde("~/.kontora/plugins/test.lua")},
+		{name: "symlink and parent traversal", dir: "/p", path: "link/../test.lua", wantPath: "/p/link/../test.lua"},
+		{name: "relative directory", dir: "plugins", path: "test.lua", wantErr: "plugins_dir must be absolute"},
+		{name: "tilde script without HOME", dir: "/p", path: "~/test.lua", noHome: true, wantErr: "cannot expand ~/ in path: home directory is not set"},
+		{name: "default directory without HOME", path: "test.lua", noHome: true, wantErr: "cannot expand ~/ in plugins_dir: home directory is not set"},
+		{name: "describe error", dir: "/p", path: "test.lua", wantPath: "/p/test.lua", fail: true, wantErr: `plugin "my-ci" (/p/test.lua): script failed`},
+		{name: "bundled error", fail: true, wantErr: `plugin "my-ci" (bundled): script failed`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.noHome {
+				t.Setenv("HOME", "")
+			}
+			called := false
+			resolve := Resolver(t.Context(), func(ctx context.Context, name, path string) (pluginwire.Descriptor, error) {
+				called = true
+				require.Equal(t, t.Context(), ctx)
+				require.Equal(t, "my-ci", name)
+				require.Equal(t, tc.wantPath, path)
+				if tc.fail {
+					return pluginwire.Descriptor{}, errors.New("script failed")
+				}
+				return pluginwire.Descriptor{
+					Name: "descriptor-name",
+					ChannelTypes: []pluginwire.ChannelTypeDescriptor{{Type: "message", Fields: []pluginwire.Field{
+						{Name: "token", Type: "string", Sensitive: true},
+					}}},
+				}, nil
+			})
+			catalog, err := resolve(&config.Config{PluginsDir: tc.dir, Plugins: map[string]config.Plugin{"my-ci": {Path: tc.path}}})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Equal(t, tc.fail, called)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, called)
+			channel, err := catalog.ChannelType("my-ci/message")
+			require.NoError(t, err)
+			require.True(t, channel.Fields[0].Sensitive)
+			_, err = catalog.ChannelType("my-ci/thread")
+			require.ErrorContains(t, err, `unknown channel type "my-ci/thread" (available: my-ci/message)`)
+		})
+	}
+}

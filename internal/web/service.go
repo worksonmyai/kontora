@@ -641,12 +641,14 @@ type TicketInfo struct {
 	// FinishedAt is when the last stage run completed. It is in the board
 	// payload as well as the detail one, because the review column orders by
 	// it. UpdatedAt is the file mtime and moves on every write to the markdown.
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	UpdatedAt  *time.Time `json:"updated_at,omitempty"`
-	Branch     string     `json:"branch,omitempty"`
-	BaseBranch string     `json:"base_branch,omitempty"`
-	AutoBranch string     `json:"auto_branch,omitempty"` // what the daemon would name the branch, set only while Branch is empty
-	ClaimedBy  string     `json:"claimed_by,omitempty"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+	UpdatedAt   *time.Time `json:"updated_at,omitempty"`
+	Branch      string     `json:"branch,omitempty"`
+	BaseBranch  string     `json:"base_branch,omitempty"`
+	AutoBranch  string     `json:"auto_branch,omitempty"` // what the daemon would name the branch, set only while Branch is empty
+	MergeState  string     `json:"merge_state,omitempty"`
+	MergeTarget string     `json:"merge_target,omitempty"`
+	ClaimedBy   string     `json:"claimed_by,omitempty"`
 	// ScheduledAt is the RFC 3339 instant the daemon moves the ticket from open
 	// to todo at. It is in the board payload as well as the detail one, because
 	// an Open card shows the time it will start.

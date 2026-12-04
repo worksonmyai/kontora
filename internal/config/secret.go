@@ -14,9 +14,8 @@ import (
 // Nothing stores the result: no token enters Config, which is what `kontora
 // config` prints and what a reload re-decodes.
 //
-// An empty result is not an error here. Only telegram and mattermost cannot
-// work without a credential, and validateNotifications has already refused one
-// of those that named no source.
+// An empty result is not an error here. Config validation requires a source
+// for Telegram, Mattermost, and plugin channel types that require a credential.
 func (c NotifyChannel) ResolveSecret() (string, error) {
 	switch {
 	case c.SecretEnv != "":

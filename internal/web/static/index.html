@@ -361,7 +361,7 @@
       line-height: 1.4;
     }
 
-    .machine-tag {
+    .machine-tag, .remote-owner-tag {
       display: inline-flex;
       flex-shrink: 0;
       align-items: center;
@@ -377,7 +377,7 @@
       border: 1px solid hsl(var(--pipe-h) / 0.28);
     }
     button.machine-tag:hover { background: hsl(var(--pipe-h) / 0.18); }
-    .machine-tag svg { width: 10px; height: 10px; flex-shrink: 0; stroke-width: 2.2; }
+    :is(.machine-tag, .remote-owner-tag) svg { width: 10px; height: 10px; flex-shrink: 0; stroke-width: 2.2; }
     .machine-row-icon { color: hsl(var(--pipe-h, 240 10% 55%)); }
 
     /* Colored mono [tag] prefix in card/detail titles. Colored via its own
@@ -437,7 +437,7 @@
        Specificity + later source order (this inline <style> follows app.css)
        beat the bg-surface-900/hover utilities. */
     .kt-card.is-selected, .kt-card.is-selected:hover {
-      background: rgba(var(--surface-850), 1);
+      background-color: rgba(var(--surface-850), 1);
       border-color: rgba(var(--accent), 0.45);
     }
     /* Per-card action menu. _toggleCardMenu builds it only while it is open, so
@@ -545,6 +545,53 @@
     .waiting-dot {
       width: 5px; height: 5px; border-radius: 9999px; flex-shrink: 0;
       background: hsl(var(--st-review));
+    }
+
+    .merge-chip, .merged-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .merge-chip {
+      max-width: 100%;
+      padding: 1px 7px;
+      border: 1px solid hsl(var(--st-review) / .28);
+      border-radius: 9999px;
+      background: hsl(var(--st-review) / .12);
+      color: hsl(var(--st-review));
+    }
+    .merge-chip svg, .merged-mark svg { flex-shrink: 0; }
+    .merge-chip .base { color: rgb(var(--tx-3)); }
+    .merged-mark, .kt-card.is-merged .text-tx-log { color: rgb(var(--tx-3)); }
+    .kt-card.is-merged:not(:hover, :focus-within, .is-selected, .menu-open) {
+      background-color: rgba(var(--surface-900), .62);
+      border-color: rgba(var(--edge-card), .62);
+    }
+    .kt-card.is-merged:not(:hover, :focus-within, .is-selected, .menu-open) .card-title { color: rgb(var(--tx-2)); }
+    #board-cols .col-divider {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 14px;
+      flex-shrink: 0;
+      font: 10px 'JetBrains Mono', monospace;
+      color: rgb(var(--tx-3));
+      user-select: none;
+    }
+    .col-divider::before, .col-divider::after {
+      content: '';
+      flex: 1;
+      border-top: 1px solid rgb(var(--edge-card));
+    }
+    .col-head-note[data-kind="unmerged"] {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: hsl(var(--st-review));
     }
 
     .workflow-release, .workflow-pane { --workflow-hue: var(--st-review); }
@@ -2267,7 +2314,7 @@
                x-data="{ colHover: false }" @mouseenter="colHover = true" @mouseleave="colHover = false">
             <div class="col-head" tabindex="-1" role="group" :aria-label="col.label + ' column'" :data-status="col.key">
               <span class="col-head-label" :data-tip="col.tip" x-text="col.label"></span>
-              <span class="col-head-count num" x-text="boardTickets(col.key).length"></span>
+              <span class="col-head-count num" x-text="colCount(col.key)"></span>
               <span x-show="boardTodayHidden(col.key)" class="col-head-count num" x-text="'of ' + (boardTickets(col.key).length + boardTodayHidden(col.key))"></span>
               <button x-show="col.key === 'open' && colHover"
                       x-transition:enter="transition-opacity duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100"
@@ -2275,7 +2322,10 @@
                       @click.stop="openCreateModal()"
                       class="text-[10px] font-mono leading-none h-[18px] px-1.5 rounded bg-surface-800 border border-surface-700/50 text-surface-600 hover:text-accent hover:border-accent/30 inline-flex items-center gap-1">+ new</button>
               <div class="ml-auto flex items-center gap-2">
-                <span x-show="colNote(col.key)" class="col-head-note" x-text="colNote(col.key)"></span>
+                <span x-show="colNote(col.key)" class="col-head-note" :data-kind="col.key === 'done' ? 'unmerged' : null">
+                  <svg x-show="col.key === 'done'" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+                  <span x-text="colNote(col.key)"></span>
+                </span>
                 <div class="relative" @click.outside="if (colMenuOpen === col.key) colMenuOpen = null">
                   <button type="button"
                           @click.stop="colMenuOpen = colMenuOpen === col.key ? null : col.key"
@@ -2328,7 +2378,7 @@
                  @keydown.enter.prevent="expandBoardColumn(col.key, { focus: true })" @keydown.space.prevent="expandBoardColumn(col.key, { focus: true })"
                  :aria-label="'Expand ' + col.label + ' column'">
               <span class="w-[7px] h-[7px] rounded-[2px] shrink-0 relative z-[1] pointer-events-none" :style="'background: ' + railSwatch(col)" aria-hidden="true"></span>
-              <span class="font-mono text-[10px] font-bold tracking-[.12em] text-tx-3 uppercase [writing-mode:vertical-rl] relative z-[1] pointer-events-none"><span x-text="col.label"></span> <span class="font-normal text-tx-4 num" x-text="boardTickets(col.key).length"></span></span>
+              <span class="font-mono text-[10px] font-bold tracking-[.12em] text-tx-3 uppercase [writing-mode:vertical-rl] relative z-[1] pointer-events-none"><span x-text="col.label"></span> <span class="font-normal text-tx-4 num" x-text="colCount(col.key)"></span></span>
               <!-- The rail item can still receive a Sortable drop. -->
               <div class="absolute inset-0" :id="'col-' + col.key" :data-drop-status="col.dropStatus" x-data="boardSortableOwner(col.key)"></div>
             </div>
@@ -2338,11 +2388,9 @@
     </div>
     </div>
 
-    <!-- Ticket page (desktop). Opaque, and above the card menus (z-20) the
-         board can leave open behind it. x-if for the reason the three views
-         are: closing a ticket gives its nodes and bindings back. closeDetail
-         disposes the terminal before it clears selectedTicket, so the session
-         is already gone by the time this subtree is. -->
+    <!-- The opaque desktop detail covers open card menus (z-20). x-if releases
+         its nodes and bindings on close. closeDetail disconnects the stream
+         before removing the pane and keeps the renderer for reuse. -->
     <template x-if="selectedTicket">
     <div data-ticket-detail tabindex="-1" class="ticket-detail-shell absolute inset-0 z-30 flex flex-col bg-surface-950">
 
@@ -6035,7 +6083,7 @@
                 <button type="button" :aria-pressed="mobileColumnMode() === 'day'" @click="mobileColumnModeChange('day')">By day</button>
                 <button type="button" :aria-pressed="mobileColumnMode() === 'project'" @click="mobileColumnModeChange('project')">By project</button>
               </div>
-              <p x-show="!mobileColumnRows().length" class="mobile-list-empty" role="status" x-text="mobileIncompleteCount() ? 'No matches in loaded tickets.' : 'No tickets match this list.'"></p>
+              <p x-show="!mobileColumnRows().length" class="mobile-list-empty" role="status" x-text="mobileColumnIncomplete() ? 'No matches in loaded tickets.' : 'No tickets match this list.'"></p>
             </div>
           </template>
         </div>
@@ -6075,6 +6123,7 @@
                   @pointercancel="mobileClearGesture()" @click.capture="mobileSuppressRowClick($event, ticket)">
                 <div class="mobile-ios-row-line">
                   <button type="button" @click="mobileSelecting ? mobileToggleSelected(ticket) : openMobileTicket(ticket)" :data-mobile-ticket-key="ticketKey(ticket)" class="mobile-card mobile-ios-row-open"
+                          :data-remote="remoteRunOwner(ticket) ? '' : null"
                           :aria-pressed="mobileSelecting ? mobileSelection.includes(ticketKey(ticket)) : null" :disabled="mobileSelecting && !mobileSelectionAllowed(ticket)"
                           :aria-description="mobileSelecting && mobileSelectionReason(ticket) || null"
                           :aria-current="mobileLayout === 'duo-split' && sameTicket(ticket, selectedTicket) ? 'true' : null">
@@ -6085,9 +6134,9 @@
                       <span x-show="ticketProjectName(ticket)" class="mobile-ios-dot" aria-hidden="true"></span>
                       <span x-show="ticketProjectName(ticket)" x-text="ticketProjectName(ticket)"></span>
                       <span class="mobile-card-id" :title="ticket.id" x-text="ticket.id"></span>
-                      <span x-show="isSecondary(ticket)" class="mobile-ios-machine" :data-pipe-color="machineHue(ticket)" :title="sourceLabel(ticket)">
+                      <span x-show="isSecondary(ticket) || remoteRunOwner(ticket)" class="mobile-ios-machine" :data-pipe-color="machineHue(ticket)" :title="mobileMachineTooltip(ticket)">
                         <span class="contents" aria-hidden="true" x-html="mobileListIcon('monitor')"></span>
-                        <span class="truncate" x-text="sourceName(ticket)"></span>
+                        <span class="truncate" x-text="remoteRunOwner(ticket) || sourceName(ticket)"></span>
                       </span>
                       <span class="mobile-card-state" x-show="!['open', 'in_progress'].includes(ticket.status) || (ticket.status === 'in_progress' && !executionActive(ticket))" x-text="mobileTicketStatus(ticket)"></span>
                       <span x-show="epicIsAgent(ticket)">Supervisor</span>

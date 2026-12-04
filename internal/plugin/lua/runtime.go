@@ -1,0 +1,367 @@
+package lua
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+	glua "github.com/yuin/gopher-lua"
+	"github.com/yuin/gopher-lua/parse"
+)
+
+const loadTimeout = time.Second
+
+type Options struct {
+	Name            string
+	Logger          *slog.Logger
+	CallStackSize   int
+	RegistryMaxSize int
+}
+
+type Plugin struct {
+	path string
+	opts Options
+	// VM resets reuse this compiled chunk. Only a new Load rereads the script.
+	chunk      *glua.FunctionProto
+	descriptor []byte
+	logSlot    chan struct{}
+	lock       chan struct{}
+	vm         *vm
+}
+
+type vm struct {
+	L        *glua.LState
+	logger   *slog.Logger
+	logSlot  chan struct{}
+	inCall   bool
+	panicked error
+	waits    map[string]waitHandler
+	channels map[string]*glua.LFunction
+	doctor   *glua.LFunction
+	json     jsonValues
+}
+
+type waitHandler struct {
+	fn    *glua.LFunction
+	ports []string
+}
+
+func Load(ctx context.Context, fsys fs.FS, path string, opts Options) (*Plugin, pluginwire.Descriptor, error) {
+	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
+	defer cancel()
+	type outcome struct {
+		plugin *Plugin
+		desc   pluginwire.Descriptor
+		err    error
+	}
+	timedOut := func() (*Plugin, pluginwire.Descriptor, error) {
+		return nil, pluginwire.Descriptor{}, fmt.Errorf("load %s: %s:1: %w", pluginSource(opts.Name, path), path, ctx.Err())
+	}
+	if ctx.Err() != nil {
+		return timedOut()
+	}
+	// fs.FS does not accept a context. The worker owns the VM until the caller receives it.
+	done := make(chan outcome)
+	go func() {
+		p, desc, err := load(ctx, fsys, path, opts)
+		select {
+		case done <- outcome{p, desc, err}:
+		case <-ctx.Done():
+			if p != nil {
+				p.discard()
+			}
+		}
+	}()
+	select {
+	case result := <-done:
+		if ctx.Err() != nil && !errors.Is(result.err, ctx.Err()) {
+			if result.plugin != nil {
+				result.plugin.discard()
+			}
+			return timedOut()
+		}
+		return result.plugin, result.desc, result.err
+	case <-ctx.Done():
+		return timedOut()
+	}
+}
+
+func load(ctx context.Context, fsys fs.FS, path string, opts Options) (plugin *Plugin, desc pluginwire.Descriptor, err error) {
+	sourceName := pluginSource(opts.Name, path)
+	defer func() {
+		if failure := recover(); failure != nil {
+			plugin, desc, err = nil, pluginwire.Descriptor{}, fmt.Errorf("load %s: Go panic: %v", sourceName, failure)
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, desc, fmt.Errorf("load %s: %w", sourceName, err)
+	}
+	source, err := fs.ReadFile(fsys, path)
+	if err != nil {
+		return nil, desc, fmt.Errorf("load %s: %w", sourceName, err)
+	}
+	stmts, err := parse.Parse(contextReader{ctx, bytes.NewReader(source)}, path)
+	if ctx.Err() != nil {
+		return nil, desc, fmt.Errorf("load %s: %s:1: %w", sourceName, path, ctx.Err())
+	}
+	if err != nil {
+		return nil, desc, fmt.Errorf("load %s: %w", sourceName, err)
+	}
+	chunk, err := glua.Compile(stmts, path)
+	if err != nil {
+		return nil, desc, fmt.Errorf("load %s: %w", sourceName, err)
+	}
+	p := &Plugin{path: path, opts: opts, chunk: chunk, logSlot: make(chan struct{}, 1), lock: make(chan struct{}, 1)}
+	state, desc, err := p.start(ctx)
+	if err != nil {
+		return nil, pluginwire.Descriptor{}, err
+	}
+	p.vm = state
+	p.descriptor, err = json.Marshal(desc)
+	if err != nil {
+		p.discard()
+		return nil, pluginwire.Descriptor{}, fmt.Errorf("load %s: encode descriptor: %w", sourceName, err)
+	}
+	if p.opts.Name == "" {
+		p.opts.Name = desc.Name
+	}
+	return p, desc, nil
+}
+
+type contextReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r contextReader) Read(b []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(b)
+}
+
+func (p *Plugin) start(ctx context.Context) (_ *vm, desc pluginwire.Descriptor, err error) {
+	v := newVM(p.opts)
+	v.logSlot = p.logSlot
+	defer func() {
+		if failure := recover(); failure != nil {
+			err = fmt.Errorf("recovered Go panic: %v", failure)
+		}
+		if err != nil {
+			v.L.Close()
+			name := p.opts.Name
+			if name == "" {
+				name = desc.Name
+			}
+			err = fmt.Errorf("load %s: %w", pluginSource(name, p.path), err)
+		}
+	}()
+
+	L := v.L
+	L.SetContext(ctx)
+	defer L.RemoveContext()
+	var declaration *glua.LTable
+	location := p.path + ":1:"
+	if err := ctx.Err(); err != nil {
+		return nil, desc, fmt.Errorf("%s %w", location, err)
+	}
+	k := v.openLibraries()
+	k.RawSetString("plugin", L.NewFunction(func(L *glua.LState) int {
+		if v.inCall {
+			L.RaiseError("k.plugin is only available during load")
+		}
+		if declaration != nil {
+			L.RaiseError("k.plugin must be called once")
+		}
+		declaration = L.CheckTable(1)
+		location = luaLocation(L, location)
+		L.Push(declaration)
+		return 1
+	}))
+	L.Push(L.NewFunctionFromProto(p.chunk))
+	err = L.PCall(0, 1, nil)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if err != nil {
+			return nil, desc, fmt.Errorf("%w: %v", ctxErr, v.scriptError(err).Err)
+		}
+		return nil, desc, fmt.Errorf("%s %w", location, ctxErr)
+	}
+	if v.panicked != nil {
+		return nil, desc, v.panicked
+	}
+	if err != nil {
+		return nil, desc, v.scriptError(err).Err
+	}
+	result := L.Get(-1)
+	L.Pop(1)
+	if declaration == nil || result != declaration {
+		return nil, desc, fmt.Errorf("%s return the table from k.plugin", location)
+	}
+	desc, err = v.describe(declaration)
+	declaration = nil
+	if err != nil {
+		return nil, desc, fmt.Errorf("%s invalid descriptor passed to k.plugin here: %w", location, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, desc, fmt.Errorf("%s %w", location, err)
+	}
+	if p.descriptor != nil {
+		current, err := json.Marshal(desc)
+		if err != nil {
+			return nil, desc, err
+		}
+		if !bytes.Equal(current, p.descriptor) {
+			return nil, desc, fmt.Errorf("%s descriptor changed during VM reset; reload the plugin", location)
+		}
+	}
+	return v, desc, nil
+}
+
+func newVM(opts Options) *vm {
+	stackSize := opts.CallStackSize
+	if stackSize <= 0 {
+		stackSize = 128
+	}
+	registryMax := opts.RegistryMaxSize
+	if registryMax <= 0 {
+		registryMax = 32768
+	}
+	L := glua.NewState(glua.Options{
+		SkipOpenLibs: true, CallStackSize: stackSize, RegistrySize: min(1024, max(128, registryMax)),
+		RegistryMaxSize: registryMax, RegistryGrowStep: 256,
+	})
+	v := &vm{L: L, logger: opts.Logger, waits: make(map[string]waitHandler), channels: make(map[string]*glua.LFunction)}
+	L.SetCoroutineContextInheritance(true)
+	L.SetPanicHandler(func(active *glua.LState, err error) {
+		if v.panicked != nil {
+			return
+		}
+		v.panicked = v.scriptError(err).Err
+		for thread := active; thread != nil; thread = thread.Parent {
+			if location := luaLocation(thread, ""); location != "" {
+				v.panicked = fmt.Errorf("%s %w", location, v.panicked)
+				break
+			}
+		}
+	})
+	return v
+}
+
+func (v *vm) openLibraries() *glua.LTable {
+	L := v.L
+	for _, open := range []glua.LGFunction{glua.OpenBase, glua.OpenString, glua.OpenTable, glua.OpenMath, glua.OpenCoroutine, glua.OpenOs} {
+		L.Push(L.NewFunction(open))
+		L.Call(0, 0)
+	}
+	// collectgarbage runs the collector for the whole daemon.
+	for _, name := range []string{"dofile", "loadfile", "module", "_printregs", "collectgarbage"} {
+		L.SetGlobal(name, glua.LNil)
+	}
+	os := L.GetGlobal("os").(*glua.LTable)
+	allowed := L.NewTable()
+	for _, name := range []string{"time", "date", "clock", "difftime", "getenv"} {
+		allowed.RawSetString(name, os.RawGetString(name))
+	}
+	L.SetGlobal("os", allowed)
+
+	k := L.NewTable()
+	L.SetGlobal("require", L.NewFunction(func(L *glua.LState) int {
+		name := L.CheckString(1)
+		if name != "kontora" {
+			L.RaiseError("require supports only %q; got %q", "kontora", name)
+		}
+		L.Push(k)
+		return 1
+	}))
+	v.registerBaseModules(k)
+	v.registerHostModules(k)
+	return k
+}
+
+func (v *vm) callOnly(name string, fn glua.LGFunction) *glua.LFunction {
+	return v.L.NewFunction(func(L *glua.LState) int {
+		if !v.inCall {
+			L.RaiseError("%s is only available during a call to probe, deliver, or doctor, not during plugin load", name)
+		}
+		if err := L.Context().Err(); err != nil {
+			L.RaiseError("%s", err)
+		}
+		return fn(L)
+	})
+}
+
+func (v *vm) registerHostModules(k *glua.LTable) {
+	unavailable := func(name string) *glua.LFunction {
+		return v.callOnly(name, func(L *glua.LState) int {
+			L.RaiseError("%s is not implemented in this runtime", name)
+			return 0
+		})
+	}
+	httpMod, state := v.L.NewTable(), v.L.NewTable()
+	httpMod.RawSetString("request", unavailable("k.http.request"))
+	for _, name := range []string{"get", "set", "delete"} {
+		state.RawSetString(name, unavailable("k.state."+name))
+	}
+	k.RawSetString("http", httpMod)
+	k.RawSetString("state", state)
+	k.RawSetString("exec", unavailable("k.exec"))
+}
+
+func pluginSource(name, path string) string {
+	if name == "" {
+		return fmt.Sprintf("%q", path)
+	}
+	return fmt.Sprintf("plugin %q (%s)", name, path)
+}
+
+func luaLocation(state *glua.LState, fallback string) string {
+	for level := 0; ; level++ {
+		where := state.Where(level)
+		if where == "" {
+			return fallback
+		}
+		if !strings.HasPrefix(where, "[G]:") {
+			return where
+		}
+	}
+}
+
+func (p *Plugin) acquire(ctx context.Context) error {
+	select {
+	case p.lock <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-p.lock
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *Plugin) Close(ctx context.Context) error {
+	if err := p.acquire(ctx); err != nil {
+		return err
+	}
+	defer func() { <-p.lock }()
+	p.discard()
+	p.chunk = nil
+	return nil
+}
+
+func (p *Plugin) discard() {
+	if v := p.vm; v != nil {
+		p.vm = nil
+		v.L.Close()
+	}
+}
+
+var errClosed = errors.New("plugin is closed")

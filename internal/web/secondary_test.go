@@ -149,13 +149,43 @@ func TestSecondarySourcesAndLists(t *testing.T) {
 	require.Equal(t, m.sources, sources)
 	require.Contains(t, w.Body.String(), `"available":false`)
 	require.Contains(t, w.Body.String(), `"error":"directory missing"`)
-	for _, tc := range []struct{ source, status string }{{"team", "in_progress"}, {"other", "archived"}} {
-		w := secondaryRequest(handler, http.MethodGet, "/api/sources/"+tc.source+"/tickets", "")
-		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var list []TicketInfo
-		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list))
-		require.Len(t, list, 1)
-		require.Equal(t, tc.status, list[0].Status)
+	m.tickets["team/old"] = TicketInfo{ID: "old", Status: "archived"}
+	for _, tc := range []struct {
+		source, query string
+		code, count   int
+		statuses      []string
+	}{
+		{"team", "", 200, 0, []string{"in_progress", "archived"}},
+		{"team", "?archived=exclude", 200, 1, []string{"in_progress"}},
+		{"team", "?archived=include", 200, 1, []string{"in_progress", "archived"}},
+		{"other", "?archived=exclude", 200, 1, []string{}},
+		{"team", "?archived=only", 400, 0, nil},
+		{"team", "?archived=", 400, 0, nil},
+		{"team", "?archived=include&archived=exclude", 400, 0, nil},
+	} {
+		t.Run(tc.source+tc.query, func(t *testing.T) {
+			w := secondaryRequest(handler, http.MethodGet, "/api/sources/"+tc.source+"/tickets"+tc.query, "")
+			require.Equal(t, tc.code, w.Code, w.Body.String())
+			if tc.code != http.StatusOK {
+				require.JSONEq(t, `{"error":"Specify archived once, with value include or exclude."}`, w.Body.String())
+				return
+			}
+			var list []TicketInfo
+			if tc.query == "" {
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list))
+			} else {
+				var result secondaryTicketList
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+				require.Equal(t, tc.count, result.ArchivedCount)
+				list = result.Tickets
+			}
+			require.NotNil(t, list)
+			statuses := make([]string, 0, len(list))
+			for _, row := range list {
+				statuses = append(statuses, row.Status)
+			}
+			require.ElementsMatch(t, tc.statuses, statuses)
+		})
 	}
 	m.tickets = nil
 	w = secondaryRequest(handler, http.MethodGet, "/api/sources/team/tickets", "")

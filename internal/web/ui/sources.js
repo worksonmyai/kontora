@@ -14,6 +14,7 @@ export function kontoraSources() {
   const sourceSlots = new Map();
   const snapshots = new Set();
   let sourceSnapshot = null;
+  let includedSources = new Set();
   let moveRunSequence = 0;
   let moveRunOrigin = null;
 
@@ -22,6 +23,8 @@ export function kontoraSources() {
     ticketSourcesLoaded: false,
     _machineCounts: Object.create(null),
     secondaryTickets: [],
+    // A source key means its cached list excludes archived tickets, even when the count is zero.
+    secondaryArchivedCounts: Object.create(null),
     sourceFilter: '',
     sourcesError: null,
     claimSubmitting: false,
@@ -72,8 +75,22 @@ export function kontoraSources() {
       return source?.path || ticket.source;
     },
 
-    localMachineName() {
-      return this.configCache?.instance_name || 'this machine';
+    localMachineName(fallback = 'this machine') {
+      return this.configCache?.instance_name || fallback;
+    },
+
+    remoteRunOwner(ticket) {
+      if (this._runOwnerIdentityStale || !this.executionActive(ticket)) return '';
+      const local = this.localMachineName('');
+      const owner = ticket.claimed_by;
+      return local.trim() && owner?.trim() && owner !== local ? owner : '';
+    },
+
+    mobileMachineTooltip(ticket) {
+      const owner = this.remoteRunOwner(ticket);
+      if (!this.isSecondary(ticket)) return owner;
+      const source = this.sourceLabel(ticket);
+      return owner ? `Last reported run owner: ${owner} · Source folder: ${source}` : source;
     },
 
     sourceName(ticket, source) {
@@ -204,10 +221,30 @@ export function kontoraSources() {
         .concat(current.filter(t => touched.has(this.ticketKey(t))));
     },
 
+    get secondaryArchivedLoaded() {
+      return Object.keys(this.secondaryArchivedCounts).length === 0;
+    },
+
+    secondaryArchivedNeedsLoad() {
+      return sourceSnapshot ? sourceSnapshot.exclude : !this.secondaryArchivedLoaded;
+    },
+
+    secondaryArchivedCount(source = '') {
+      if (source) return this.secondaryArchivedCounts[source] || 0;
+      return Object.values(this.secondaryArchivedCounts).reduce((sum, count) => sum + count, 0);
+    },
+
+    secondaryArchivedOmitted(source) {
+      return Object.hasOwn(this.secondaryArchivedCounts, source);
+    },
+
     async fetchTicketSources() {
       const touched = this._beginSnapshot();
-      sourceSnapshot = touched;
-      const current = () => sourceSnapshot === touched && !this._appDestroyed && !this.needsAuth;
+      const exclude = this.isCollapsed('archived');
+      const snapshot = { exclude, archivedUpdates: new Map(), archivedMoves: new Map(), replies: new Set(), nonArchivedAfterReply: new Set() };
+      const archived = exclude ? 'exclude' : 'include';
+      sourceSnapshot = snapshot;
+      const current = () => sourceSnapshot === snapshot && !this._appDestroyed && !this.needsAuth;
       try {
         const catalog = await this.ticketRead(signal => this.readTicketJSON('/api/ticket-sources', signal, 'Failed to load ticket folders', current));
         if (!current()) return;
@@ -220,9 +257,10 @@ export function kontoraSources() {
         const folders = await Promise.all(secondary.map(async source => {
           if (!source.available) return { source, rows: null };
           try {
-            const rows = await this.ticketRead(signal => this.readTicketJSON('/api/sources/' + encodeURIComponent(source.id) + '/tickets',
+            const list = await this.ticketRead(signal => this.readTicketJSON('/api/sources/' + encodeURIComponent(source.id) + '/tickets?archived=' + archived,
               signal, 'Failed to load folder tickets', current));
-            return { source, rows: rows.map(t => this.boardEntry({ ...t, source: source.id })) };
+            snapshot.replies.add(source.id);
+            return { source, count: list.archived_count, rows: list.tickets.map(t => this.boardEntry({ ...t, source: source.id })) };
           } catch (e) {
             if (current()) {
               this.ticketSources = this.ticketSources.map(item => item.id === source.id ? { ...item, available: false, error: e.message } : item);
@@ -234,8 +272,33 @@ export function kontoraSources() {
         if (!current()) return;
         this.ticketSourcesLoaded = true;
         const selected = this.selectedTicket;
-        const retained = this.secondaryTickets.filter(t => this.sourceInCatalog(t));
         const failed = new Set(folders.filter(folder => folder.rows === null).map(folder => folder.source.id));
+        const retained = this.secondaryTickets.filter(t => this.sourceInCatalog(t) &&
+          (!exclude || t.status !== 'archived' || failed.has(t.source)));
+        const counts = Object.create(null);
+        const included = new Set();
+        for (const { source, rows, count } of folders) {
+          if (rows && exclude) {
+            // The count misses archive moves from rows the response still lists.
+            // It also misses moves from rows reported as non-archived after the response.
+            counts[source.id] = count;
+            if (snapshot.archivedMoves.size) {
+              const listed = new Set(rows.map(row => this.ticketKey(row)));
+              for (const [key, movedSource] of snapshot.archivedMoves) {
+                if (movedSource === source.id && (listed.has(key) || snapshot.nonArchivedAfterReply.has(key))) counts[source.id]++;
+              }
+            }
+          } else if (rows || includedSources.has(source.id)) {
+            included.add(source.id);
+          } else if (this.secondaryArchivedOmitted(source.id)) {
+            counts[source.id] = this.secondaryArchivedCount(source.id);
+          }
+        }
+        includedSources = included;
+        this.secondaryArchivedCounts = counts;
+        for (const ticket of snapshot.archivedUpdates.values()) {
+          if (this.sourceInCatalog(ticket) && !failed.has(ticket.source)) retained.push(ticket);
+        }
         this.secondaryTickets = this._mergeSnapshot(folders.flatMap(folder => folder.rows || [])
           .concat(retained.filter(t => failed.has(t.source))), retained, touched);
         if (this.sourceFilter && this.sourceFilter !== 'primary' && !this.ticketSources.some(source => source.id === this.sourceFilter)) this.sourceFilter = '';
@@ -248,7 +311,7 @@ export function kontoraSources() {
         return { ok: false, error: e.message };
       } finally {
         this._endSnapshot(touched);
-        if (sourceSnapshot === touched) {
+        if (sourceSnapshot === snapshot) {
           if (current()) this.scheduleBoardFlush();
           sourceSnapshot = null;
         }
@@ -259,15 +322,33 @@ export function kontoraSources() {
       if (!this.isSecondary(ticket)) return;
       this._noteReconcileTicket?.(ticket);
       this._touchTicket(ticket);
-      var idx = this.secondarySlot(ticket);
-      if (idx < 0) {
-        idx = this.secondaryTickets.length;
-        this.secondaryTickets.push(this.boardEntry(ticket));
-        slots.set(this.ticketKey(ticket), idx);
-        if (!sourceSlots.has(ticket.source)) sourceSlots.set(ticket.source, new Map());
-        sourceSlots.get(ticket.source).set(ticket.id, idx);
-        indexedLength++;
-      } else this.secondaryTickets[idx] = this.boardEntry(ticket);
+      const key = this.ticketKey(ticket);
+      const idx = this.secondarySlot(ticket);
+      const archived = ticket.status === 'archived';
+      const wasNonArchived = idx >= 0 && this.secondaryTickets[idx].status !== 'archived';
+      if (sourceSnapshot?.exclude) {
+        if (!archived) {
+          sourceSnapshot.archivedMoves.delete(key);
+          if (sourceSnapshot.replies.has(ticket.source)) sourceSnapshot.nonArchivedAfterReply.add(key);
+        } else if (wasNonArchived) sourceSnapshot.archivedMoves.set(key, ticket.source);
+      }
+      if (archived && (this.secondaryArchivedOmitted(ticket.source) ||
+          (!includedSources.has(ticket.source) && (this.isCollapsed('archived') || sourceSnapshot?.exclude)))) {
+        // Save updates for the include merge: touched response rows are dropped, and the cache has no replacements.
+        if (sourceSnapshot && !sourceSnapshot.exclude) sourceSnapshot.archivedUpdates.set(key, this.boardEntry(ticket));
+        if (idx >= 0) this._removeSecondaryRow(ticket, key, idx);
+        if (wasNonArchived) this.secondaryArchivedCounts[ticket.source] = this.secondaryArchivedCount(ticket.source) + 1;
+      } else {
+        sourceSnapshot?.archivedUpdates.delete(key);
+        if (idx < 0) {
+          const slot = this.secondaryTickets.length;
+          this.secondaryTickets.push(this.boardEntry(ticket));
+          slots.set(key, slot);
+          if (!sourceSlots.has(ticket.source)) sourceSlots.set(ticket.source, new Map());
+          sourceSlots.get(ticket.source).set(ticket.id, slot);
+          indexedLength++;
+        } else this.secondaryTickets[idx] = this.boardEntry(ticket);
+      }
       if (this.sameTicket(this.selectedTicket, ticket)) {
         if (this.editing && this.sourceAvailable(ticket) && !this.editorCanEdit(ticket)) {
           this.closeAgentPickerHost('edit');
@@ -280,21 +361,27 @@ export function kontoraSources() {
       }
     },
 
+    _removeSecondaryRow(ticket, key, idx) {
+      const last = this.secondaryTickets.pop();
+      slots.delete(key);
+      sourceSlots.get(ticket.source)?.delete(ticket.id);
+      if (idx < this.secondaryTickets.length) {
+        this.secondaryTickets[idx] = last;
+        slots.set(this.ticketKey(last), idx);
+        sourceSlots.get(last.source).set(last.id, idx);
+      }
+      indexedLength--;
+    },
+
     deleteSecondaryTicket(ticket, close = true) {
       this._touchTicket(ticket);
-      var idx = this.secondarySlot(ticket);
-      if (idx >= 0) {
-        var last = this.secondaryTickets.pop();
-        slots.delete(this.ticketKey(ticket));
-        sourceSlots.get(ticket.source)?.delete(ticket.id);
-        if (idx < this.secondaryTickets.length) {
-          this.secondaryTickets[idx] = last;
-          slots.set(this.ticketKey(last), idx);
-          sourceSlots.get(last.source).set(last.id, idx);
-        }
-        indexedLength--;
-      }
-      if (close && this._claimKey !== this.ticketKey(ticket) && this.sameTicket(this.selectedTicket, ticket)) this.closeDetail();
+      const key = this.ticketKey(ticket);
+      sourceSnapshot?.archivedUpdates.delete(key);
+      sourceSnapshot?.archivedMoves.delete(key);
+      sourceSnapshot?.nonArchivedAfterReply.delete(key);
+      const idx = this.secondarySlot(ticket);
+      if (idx >= 0) this._removeSecondaryRow(ticket, key, idx);
+      if (close && this._claimKey !== key && this.sameTicket(this.selectedTicket, ticket)) this.closeDetail();
       this.scheduleBoardFlush();
     },
 

@@ -294,6 +294,7 @@ export function kontoraCreate() {
       // render state would make renderColumn skip filling the fresh (empty) element.
       delete this._rendered[key];
       this.$nextTick(() => this.renderColumn(key));
+      if (key === 'archived' && !this.isCollapsed(key) && this.secondaryArchivedNeedsLoad()) return this.resyncTickets();
     },
 
     toggleShowBadges() {

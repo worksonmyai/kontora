@@ -18,6 +18,8 @@ export const termState = {
   WebglAddon: null,
   inputDisposable: null,
   historyDisposables: [],
+  historyHost: null,
+  historyHostListeners: [],
   historyGesture: null,
   historyReady: false,
   historyResetSeq: 0,
@@ -54,10 +56,11 @@ function queueGuardedTerminalInput(term, ws, current, emit, bracketedPaste = nul
 // A terminal can outlive its socket. Keep new resets behind any write already
 // inside xterm, and discard queued frames from streams that no longer own it.
 const terminalWrites = new WeakMap();
+const cancelTerminalSequence = Uint8Array.of(0x18); // CAN
 function queueTerminalFrame(term, current, frame, afterReset, beforeReset) {
   var queue = terminalWrites.get(term);
   if (!queue) {
-    queue = { frames: [], pending: 0, scheduled: false };
+    queue = { frames: [], pending: 0, scheduled: false, parserDirty: false };
     terminalWrites.set(term, queue);
   }
   queue.frames.push({ current: current, frame: frame, afterReset: afterReset, beforeReset: beforeReset });
@@ -70,6 +73,14 @@ function scheduleTerminalFrames(term, queue) {
   queueMicrotask(function() { drainTerminalFrames(term, queue); });
 }
 
+function writeTerminalFrame(term, queue, data) {
+  queue.pending++;
+  term.write(data, function() {
+    queue.pending--;
+    if (!queue.pending && queue.frames.length) scheduleTerminalFrames(term, queue);
+  });
+}
+
 function drainTerminalFrames(term, queue) {
   queue.scheduled = false;
   while (queue.frames.length) {
@@ -80,6 +91,13 @@ function drainTerminalFrames(term, queue) {
     }
     if (next.frame.type === 'reset') {
       if (queue.pending) return;
+      if (queue.parserDirty) {
+        // xterm 5.5 reset() leaves the parser and UTF-8 decoder mid-sequence.
+        // A binary CAN clears partial UTF-8 and aborts unfinished escape sequences.
+        queue.parserDirty = false;
+        writeTerminalFrame(term, queue, cancelTerminalSequence);
+        return;
+      }
       queue.frames.shift();
       if (next.beforeReset) next.beforeReset();
       term.reset();
@@ -89,11 +107,8 @@ function drainTerminalFrames(term, queue) {
       queue.frames.shift();
       if (!next.frame.length) continue;
       // xterm batches consecutive writes. Only resets need their callbacks to finish.
-      queue.pending++;
-      term.write(next.frame, function() {
-        queue.pending--;
-        if (!queue.pending && queue.frames.length) scheduleTerminalFrames(term, queue);
-      });
+      queue.parserDirty = true;
+      writeTerminalFrame(term, queue, next.frame);
     }
   }
 }
@@ -160,13 +175,14 @@ export function kontoraTerminal() {
       if (!this.terminalHasHistory) this._cancelTerminalHistoryGesture();
     },
 
-    _queueTerminalReset(term, current, frame) {
+    _queueTerminalReset(term, current, frame, { restoreTheme = false } = {}) {
       if (this.terminalHistoryReviewing || termState.historyGesture?.active) {
         this.terminalHistoryNotice = 'Terminal view refreshed. Local history was replaced.';
       }
       this._cancelTerminalHistoryGesture();
       termState.historyReady = false;
       var resetSeq = ++termState.historyResetSeq;
+      var terminalSeq = this._terminalSeq;
       var subjectKey = this.outputSubjectKey();
       var streamSeq = termState.streamSeq;
       var ws = termState.ws;
@@ -184,10 +200,16 @@ export function kontoraTerminal() {
           this.refitTerminal();
         });
       }, () => {
+        if (restoreTheme) {
+          // Assigning the theme restores colors changed by OSC. reset() leaves them alone.
+          this._applyTerminalTheme();
+        }
         termState.resetRenderDisposable?.dispose();
         termState.resetScrollTerm = term;
         var rendered = term.onRender(() => {
           rendered.dispose();
+          if (termState.term !== term || termState.resetRenderDisposable !== rendered) return;
+          if (this.terminalOpen && this._terminalSeq === terminalSeq) term.element.style.visibility = '';
           requestAnimationFrame(() => {
             if (termState.term !== term || termState.resetRenderDisposable !== rendered) return;
             termState.resetScrollTerm = null;
@@ -205,7 +227,7 @@ export function kontoraTerminal() {
         && term.buffer.active.type === 'normal' && term.buffer.active.baseY > 0;
     },
 
-    _bindTerminalHistory(term, container) {
+    _bindTerminalHistory(term) {
       var sync = () => this._syncTerminalHistory(term);
       termState.historyDisposables = [term.onScroll(sync), term.onWriteParsed(sync), term.buffer.onBufferChange(sync)];
       const viewport = term.element.querySelector('.xterm-viewport');
@@ -239,8 +261,7 @@ export function kontoraTerminal() {
         }
         sync();
       };
-      container.addEventListener('scroll', beforeScroll, { capture: true, passive: false });
-      termState.historyDisposables.push({ dispose() { container.removeEventListener('scroll', beforeScroll, true); } });
+      termState.historyHostListeners = [['scroll', beforeScroll]];
       if (viewport) {
         viewport.addEventListener('scroll', afterScroll);
         termState.historyDisposables.push({ dispose() { viewport.removeEventListener('scroll', afterScroll); } });
@@ -248,7 +269,7 @@ export function kontoraTerminal() {
       termState.historyReady = true;
       sync();
       if (!this.isMobile) return;
-      // xterm must not resume an intercepted touch after its stream or history gesture ends.
+      // Suppress an intercepted touch until it ends, even if the terminal moves to another host.
       var interceptedID = null;
       var suppress = e => {
         if (interceptedID === null || (e.touches.length !== 0
@@ -314,10 +335,17 @@ export function kontoraTerminal() {
         if (termState.term === term) this._cancelTerminalHistoryGesture();
       };
       // Capture qualifying drags before xterm can turn mouse-reporting gestures into input.
-      [['touchstart', start], ['touchmove', move], ['touchend', end], ['touchcancel', cancel]].forEach(([type, handler]) => {
-        container.addEventListener(type, handler, { capture: true, passive: false });
-        termState.historyDisposables.push({ dispose() { container.removeEventListener(type, handler, true); } });
-      });
+      termState.historyHostListeners.push(['touchstart', start], ['touchmove', move], ['touchend', end], ['touchcancel', cancel]);
+    },
+
+    _bindTerminalHistoryHost(container) {
+      var previous = termState.historyHost;
+      if (previous === container) return;
+      for (const [type, handler] of termState.historyHostListeners) {
+        previous?.removeEventListener(type, handler, true);
+        container?.addEventListener(type, handler, { capture: true, passive: false });
+      }
+      termState.historyHost = container;
     },
 
     outputSubjectKey() {
@@ -502,19 +530,26 @@ export function kontoraTerminal() {
         return;
       }
 
-      // A terminal whose element sits somewhere else lost its layout layer when
-      // the breakpoint changed, and cannot be reattached.
-      if (termState.term && termState.term.element && termState.term.element.parentNode !== container) {
+      // Terminal input handling is set at creation. Reattach the renderer to a
+      // different host only within the same layout.
+      if (termState.term && termState.mobile !== this.isMobile) {
         this._destroyTerminal({ preserveInput: true });
       }
       var self = this;
       termState.paneReset = false;
       if (termState.term) {
-        // The buffer still holds whatever the last stream wrote into it.
         var term = termState.term;
+        // Keep the old rows hidden until xterm renders the reset. The fit addon
+        // still needs to measure the terminal while old writes drain.
+        term.element.style.visibility = 'hidden';
+        if (term.element.parentNode !== container) {
+          this._bindTerminalHistoryHost(container);
+          container.textContent = '';
+          container.appendChild(term.element);
+        }
         this._queueTerminalReset(term, function() {
           return self._terminalSeq === seq && self.terminalOpen && termState.term === term;
-        }, { type: 'reset' });
+        }, { type: 'reset' }, { restoreTheme: true });
       } else {
         this._createTerminal(container);
       }
@@ -582,7 +617,8 @@ export function kontoraTerminal() {
       });
       termState.term = term;
       termState.mobile = this.isMobile;
-      this._bindTerminalHistory(term, container);
+      this._bindTerminalHistory(term);
+      this._bindTerminalHistoryHost(container);
       this._setTerminalInput(false);
       termState.fit = fit;
       termState.webglRetried = false;
@@ -778,12 +814,16 @@ export function kontoraTerminal() {
       }
     },
 
-    // Browsers cap live WebGL contexts, so this runs only when the container
-    // itself is going away, including across the 768px breakpoint.
-    _destroyTerminal(options = {}) {
-      this._disconnectStream(options);
+    _unbindTerminalHistory() {
+      this._bindTerminalHistoryHost(null);
+      termState.historyHostListeners = [];
       termState.historyDisposables.forEach(disposable => disposable.dispose());
       termState.historyDisposables = [];
+    },
+
+    _destroyTerminal(options = {}) {
+      this._disconnectStream(options);
+      this._unbindTerminalHistory();
       termState.resetRenderDisposable?.dispose();
       termState.resetRenderDisposable = null;
       termState.resetScrollTerm = null;
@@ -809,6 +849,7 @@ export function kontoraTerminal() {
       this._terminalSeq++;
       this._terminalOpening = false;
       this._disconnectStream();
+      if (termState.term?.element) termState.term.element.style.visibility = 'hidden';
       this.terminalOpen = false;
       this.terminalConnected = false;
       this.terminalSubjectKey = null;

@@ -1847,10 +1847,7 @@ func (d *Daemon) PutRawConfig(content string) error {
 		return web.ErrConfigPathNotSet
 	}
 	if _, err := os.Lstat(d.configPath); os.IsNotExist(err) {
-		if _, err := config.LoadReader(strings.NewReader(content)); err != nil {
-			return fmt.Errorf("%w: %s", web.ErrInvalidConfig, err)
-		}
-		if err := rejectExtraYAML([]byte(content)); err != nil {
+		if err := d.validateConfigDraft(content); err != nil {
 			return fmt.Errorf("%w: %s", web.ErrInvalidConfig, err)
 		}
 		if err := durableConfigWrite(d.configPath, []byte(content), 0o644); err != nil {
@@ -1899,6 +1896,7 @@ func (d *Daemon) Subscribe() (<-chan web.TicketEvent, func()) {
 func (d *Daemon) broadcastTicketUpdate(id string) {
 	d.signalAutomations()
 	d.wakeCompanion()
+	d.wakeMergeStates()
 	if d.broker == nil {
 		return
 	}
@@ -1966,6 +1964,9 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 	info.CanControl = !ts.ticket.HasOwnershipMetadata()
 	if strings.TrimSpace(info.Branch) == "" {
 		info.AutoBranch = autoTicketBranch(cfg, ts.ticket)
+	}
+	if inputs, ok := mergeInputs(ts.ticket); ok {
+		info.MergeState, info.MergeTarget = d.mergeStates[ts.ticket.ID].result(inputs)
 	}
 	info.CanAnnotate = d.annotateRefusal(ts.ticket) == nil
 	info.Project, _, _ = cfg.ProjectFor(ts.ticket.Path)

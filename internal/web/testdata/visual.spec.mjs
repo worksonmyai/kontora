@@ -4,7 +4,7 @@ import { expect, test } from 'playwright/test';
 import { fixtureSession, mixedActivityEvents, openTicket, populatedStats, ready, routeTo, settingsRaw, stamp, ticket } from './browser_fixture.mjs';
 import {
   assistantSurface, automationDetailReady, detailPanel, inViewport, openAssistantControl,
-  iosPwa, iosPwaOptions, parityAssistantOptions, parityChild, parityEpicRecords, phoneOutputView, polishRecords, terminalGrid,
+  iosPwa, iosPwaOptions, mergeStateRecords, parityAssistantOptions, parityChild, parityEpicRecords, phoneOutputView, polishRecords, terminalGrid,
 } from './browser_scenes.mjs';
 
 // Keep relative labels stable without pausing any timers or animation frames.
@@ -493,7 +493,7 @@ async function terminalCompose(page, fixture) {
 }
 
 const scenes = [
-  { name: 'board-desktop-dark', width: 1280, theme: 'dark', options: () => ({ records: polishRecords() }), run: populatedBoard },
+  { name: 'board-desktop-dark', width: 1280, theme: 'dark', options: () => ({ records: [...polishRecords(), ...mergeStateRecords()] }), run: populatedBoard },
   { name: 'board-mobile-dark', width: 390, height: 844, theme: 'dark', options: iosOptions, run: iosHome },
   { name: 'board-mobile-light', width: 390, height: 844, theme: 'light', options: iosOptions, run: iosHome },
   { name: 'open-selection-mobile-dark', width: 390, height: 844, theme: 'dark', options: iosOptions, run: iosOpenSelection },

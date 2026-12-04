@@ -48,6 +48,7 @@ export function kontoraTickets() {
     ticketsLoadError: null,
     ticketDetailRefreshError: null,
     ticketColumnConfigFailed: false,
+    _runOwnerIdentityStale: false,
     workflowSelectedNode: Object.create(null),
     workflowEvidenceKey: '',
     workflowCopiedCommand: '',
@@ -75,7 +76,7 @@ export function kontoraTickets() {
       signal.throwIfAborted();
       if (!response.ok) {
         if (response.status === 401 && current()) this.ticketReadUnauthorized();
-        throw new Error(message);
+        throw Object.assign(new Error(message), { status: response.status });
       }
       const data = await response.json();
       signal.throwIfAborted();
@@ -132,7 +133,8 @@ export function kontoraTickets() {
     },
 
     ticketBoardEmpty() {
-      return this.ticketsLastLoaded !== null && this.ticketSourcesLoaded && !this.ticketsLoadError && !this.ticketSourcesFailed() && this.allBoardTickets().length === 0;
+      return this.ticketsLastLoaded !== null && this.ticketSourcesLoaded && !this.ticketsLoadError && !this.ticketSourcesFailed() &&
+        this.allBoardTickets().length === 0 && !this.secondaryArchivedCount();
     },
 
     invalidateConfigReads() {
@@ -162,6 +164,7 @@ export function kontoraTickets() {
             config.branch_prefix !== previous.branch_prefix ||
             JSON.stringify(config.projects) !== JSON.stringify(previous.projects));
           this.configCache = config;
+          this._runOwnerIdentityStale = false;
           this.ticketColumnConfigFailed = false;
           if (this.activeTab === 'workflow' && !this.showWorkflowGraph(this.selectedTicket)) this.switchTab('ticket');
           this.applyConfigTheme(config);
@@ -260,6 +263,7 @@ export function kontoraTickets() {
       }
       var known = new Set(cols.flatMap(c => c.statuses));
       var extra = new Set();
+      if (!known.has('archived') && this.secondaryArchivedCount() > 0) extra.add('archived');
       for (var t of this.allBoardTickets()) {
         if (!known.has(t.status) && (this.isSecondary(t) || this.executionActive(t))) extra.add(t.status);
       }
@@ -423,7 +427,8 @@ export function kontoraTickets() {
       if (secondary && !this.sourceAvailable(selected)) return;
       var current = tickets.find(t => this.sameTicket(t, selected));
       if (current) {
-        const projection = { ...selected, ...current };
+        // An omitted claim in the list clears the previous owner.
+        const projection = { ...selected, ...current, claimed_by: current.claimed_by };
         if (!secondary) {
           // The list omits empty refs; a missing field clears the stored value.
           Object.assign(projection, this.liveWaitFields(current), this.changesRefs(current));
@@ -447,8 +452,8 @@ export function kontoraTickets() {
           }
         }
         this.queueTicketUpdate(projection, { openTerminal: false });
-      }
-      else if (!this.archiveDetailOpen() && this._claimKey !== this.ticketKey(selected)) this.closeDetail();
+      } else if (!(secondary && this.secondaryArchivedOmitted(selected.source)) &&
+          !this.archiveDetailOpen() && this._claimKey !== this.ticketKey(selected)) this.closeDetail();
     },
 
     liveWaitFields(ticket) {
@@ -478,7 +483,8 @@ export function kontoraTickets() {
         let outcome;
         do {
           refreshAgain = false;
-          const [primary, sources] = await Promise.allSettled([this.fetchTasks(), this.fetchTicketSources()]);
+          const config = this._runOwnerIdentityStale ? this.readTicketColumnConfig() : null;
+          const [primary, sources] = await Promise.allSettled([this.fetchTasks(), this.fetchTicketSources(), config]);
           if (this._appDestroyed || this.needsAuth) return;
           if (refreshAgain) continue;
           this.ticketsLoadError = primary.status === 'rejected' ? primary.reason.message : null;
@@ -493,6 +499,7 @@ export function kontoraTickets() {
       })().finally(() => {
         refreshFlight = null;
         this.ticketsRefreshing = false;
+        if (this.secondaryArchivedCount(this.sourceFilter) && !this.isCollapsed('archived')) this.scheduleBoardFlush();
       });
       return refreshFlight;
     },
@@ -536,8 +543,20 @@ export function kontoraTickets() {
           const update = this._selectedTicketUpdateSeq;
           const ackVersion = this._editorAckVersion(key);
           const superseded = () => update !== this._selectedTicketUpdateSeq || ackVersion !== this._editorAckVersion(key);
-          const full = await this.readTicketJSON(this.ticketURL(selected), signal, 'Failed to refresh ticket details',
-            () => mine() && !superseded());
+          let full;
+          try {
+            full = await this.readTicketJSON(this.ticketURL(selected), signal, 'Failed to refresh ticket details',
+              () => mine() && !superseded());
+          } catch (e) {
+            if (!(this.isSecondary(selected) && e.status === 404)) throw e;
+            if (!mine()) return;
+            if (superseded()) continue;
+            if (this.secondaryArchivedOmitted(selected.source) && this.secondarySlot(selected) < 0 && this._claimKey !== key) {
+              this.closeDetail();
+              return;
+            }
+            throw e;
+          }
           if (!mine()) return;
           if (superseded()) continue;
           if (!this.sameTicket(full, selected)) throw new Error('Invalid ticket detail');
@@ -786,6 +805,7 @@ export function kontoraTickets() {
             Object.assign(this.selectedTicket, this.liveWaitFields(ticket), this.changesRefs(ticket));
             this.selectedTicket.status = ticket.status;
             this.selectedTicket.execution_active = ticket.execution_active;
+            this.selectedTicket.claimed_by = ticket.claimed_by;
             this.selectedTicket.blockers = ticket.blockers;
             this.selectedTicket.ready = ticket.ready;
             this.selectedTicket.deps = ticket.deps;
@@ -938,8 +958,11 @@ export function kontoraTickets() {
         }
         if (initialSnapshot) this._releaseInitialSnapshot();
         else {
+          // A reconnect may reach a daemon with a different instance name.
+          this.invalidateConfigReads();
+          this._runOwnerIdentityStale = true;
+          this.scheduleBoardFlush();
           void this.resyncTickets();
-          this.refreshConfigCache();
           this._settingsRefreshForm();
         }
       });

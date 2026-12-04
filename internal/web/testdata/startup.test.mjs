@@ -62,7 +62,7 @@ function harness({ status = 200, preference = 'system', dark = true, saveTheme, 
     '/api/config': { theme: preference, revision: 1 },
     '/api/tickets': { tickets: [{ id: 'kon-1', title: 'Primary', status: 'open' }] },
     '/api/ticket-sources': [{ id: 'primary' }, { id: 'team', available: true }],
-    '/api/sources/team/tickets': [{ id: 'sec-1', title: 'Secondary', status: 'open' }],
+    '/api/sources/team/tickets?archived=include': { tickets: [{ id: 'sec-1', title: 'Secondary', status: 'open' }], archived_count: 0 },
   };
   const ctx = {
     console, structuredClone, TextEncoder, AbortController,
@@ -181,7 +181,7 @@ test('online, a restored page and reconnect coalesce one trailing pass', async (
 for (const recovery of ['online during a stalled folder read', 'foreground during a stalled detail read']) {
   test(`a new primary read follows ${recovery}`, async () => {
     const online = recovery.startsWith('online');
-    const stalledURL = online ? '/api/sources/team/tickets' : '/api/tickets/kon-1';
+    const stalledURL = online ? '/api/sources/team/tickets?archived=include' : '/api/tickets/kon-1';
     let release;
     const h = harness({ read(url) {
       if (url === '/api/tickets' && h.count(url) === 2 && online) return { ok: false, status: 503 };
@@ -214,6 +214,43 @@ for (const recovery of ['online during a stalled folder read', 'foreground durin
   });
 }
 
+for (const failure of ['HTTP 503', 'network error']) {
+  test(`reconnect hides remote markers after a config ${failure} and ticket refresh recovers them`, async () => {
+    let configUnavailable = false;
+    const h = harness({ async readConfig(config) {
+      if (!configUnavailable) return { ok: true, json: async () => structuredClone(config) };
+      if (failure === 'network error') throw new Error('Offline');
+      return { ok: false, status: 503 };
+    } });
+    h.config.instance_name = 'studio';
+    h.bodies['/api/tickets'].tickets = [
+      { id: 'old-local', status: 'in_progress', claimed_by: 'studio' },
+      { id: 'new-local', status: 'in_progress', claimed_by: 'laptop' },
+    ];
+    const owners = () => Array.from(h.state.tickets, t => h.state.remoteRunOwner(t));
+    const init = h.state.init();
+    h.streams[0].emit('open');
+    await init;
+    assert.deepEqual(owners(), ['', 'laptop']);
+
+    h.config.instance_name = 'laptop';
+    configUnavailable = true;
+    h.streams[0].fail();
+    h.timers.find(t => t.ms === 3000 && !t.cleared).fn();
+    h.streams[1].emit('open');
+    await settle();
+    assert.equal(h.count('/api/config'), 2);
+    assert.equal(h.state.ticketsLoadError, null);
+    assert.equal(h.state.configCache.instance_name, 'studio', 'keep the prior config for other controls');
+    assert.deepEqual(owners(), ['', '']);
+
+    configUnavailable = false;
+    await h.state.refreshTickets();
+    assert.equal(h.count('/api/config'), 3);
+    assert.deepEqual(owners(), ['studio', '']);
+  });
+}
+
 test('a foreground gap refreshes tickets even when no stream error arrives', async () => {
   const h = harness();
   const init = h.state.init();
@@ -234,7 +271,7 @@ test('a foreground gap refreshes tickets even when no stream error arrives', asy
 test('a current folder 401 stops the stream and asks the user to sign in', async () => {
   let expired = false;
   const h = harness({ read(url) {
-    if (expired && url === '/api/sources/team/tickets') return { ok: false, status: 401 };
+    if (expired && url === '/api/sources/team/tickets?archived=include') return { ok: false, status: 401 };
   } });
   const init = h.state.init();
   h.streams[0].emit('open');
@@ -275,7 +312,7 @@ test('startup snapshots wait for the stream and the first open does not take the
   await settle();
   assert.equal(h.count('/api/tickets'), 1);
   assert.equal(h.count('/api/ticket-sources'), 1);
-  assert.equal(h.count('/api/sources/team/tickets'), 1);
+  assert.equal(h.count('/api/sources/team/tickets?archived=include'), 1);
   assert.equal(h.state.loading, false);
   assert.deepEqual([...h.state.tickets].map(t => t.id), ['kon-1']);
   assert.deepEqual([...h.state.secondaryTickets].map(t => t.id), ['sec-1']);
@@ -284,7 +321,7 @@ test('startup snapshots wait for the stream and the first open does not take the
   h.streams[0].emit('open');
   await settle();
   assert.equal(h.count('/api/tickets'), 2);
-  assert.equal(h.count('/api/sources/team/tickets'), 2);
+  assert.equal(h.count('/api/sources/team/tickets?archived=include'), 2);
 });
 
 for (const [name, release] of [

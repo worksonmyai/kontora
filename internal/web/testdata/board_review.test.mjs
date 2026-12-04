@@ -105,6 +105,65 @@ test('secondary cards escape the machine name and keep the folder in the tooltip
   assert.doesNotMatch(app._cardHTML(primary, col), /machine-tag|aria-description/);
 });
 
+test('only active runs with a known foreign owner get a remote card marker', () => {
+  const app = globalThis.kontora();
+  app.ticketSources = [{ id: 'team', path: '/mnt/team', name: 'studio' }];
+  const cases = [
+    { name: 'foreign owner', owner: 'studio', remote: 'studio' },
+    { name: 'same machine', owner: 'laptop' },
+    { name: 'exact case comparison', owner: 'Laptop', remote: 'Laptop' },
+    { name: 'no owner' },
+    { name: 'blank owner', owner: ' \t' },
+    { name: 'no serving name', local: '', owner: 'this machine' },
+    { name: 'blank serving name', local: ' \t', owner: 'studio' },
+    { name: 'source is not the owner', source: 'team', owner: 'laptop' },
+    { name: 'different source and owner', source: 'team', owner: 'builder', remote: 'builder' },
+    { name: 'active custom status', status: 'deploying', active: true, owner: 'studio', remote: 'studio' },
+    { name: 'inactive progress status', status: 'in_progress', active: false, owner: 'studio' },
+    ...['todo', 'paused', 'open', 'human_review', 'parked', 'archived'].map(status => ({
+      name: status, status, active: false, owner: 'studio', source: 'team',
+    })),
+  ];
+  for (const { name, local = 'laptop', owner, source, status = 'in_progress', active, remote = '' } of cases) {
+    app.configCache = { instance_name: local };
+    const ticket = { id: 'test-run', title: 'Run', status, source, claimed_by: owner, execution_active: active };
+    assert.equal(app.remoteRunOwner(ticket), remote, name);
+    const html = app._cardHTML(ticket, { key: status });
+    assert.equal(/\sdata-remote\b/.test(html), !!remote, name);
+    assert.equal(html.includes('remote-owner-tag'), !!remote, name);
+  }
+  app.configCache = null;
+  assert.equal(app.localMachineName(), 'this machine');
+  assert.equal(app.localMachineName(''), '');
+});
+
+test('remote chips escape the owner and only source buttons filter', () => {
+  const app = globalThis.kontora();
+  app.configCache = { instance_name: 'laptop' };
+  const owner = 'Studio "A" <remote>';
+  const escaped = 'Studio &quot;A&quot; &lt;remote&gt;';
+  const ticket = { id: 'test-run', title: 'Run', status: 'in_progress', claimed_by: owner, kontora: true };
+  const col = { key: 'in_progress' };
+  for (const source of [undefined, 'shared', 'owner']) {
+    app.ticketSources = [
+      { id: 'shared', path: '/mnt/shared', name: 'Shared folder' },
+      { id: 'owner', path: '/mnt/owner', name: owner },
+    ];
+    const html = app._cardHTML({ ...ticket, source }, col);
+    assert.doesNotMatch(html, /Studio "A" <remote>/);
+    assert.ok(html.includes(`<span class="truncate">${escaped}</span>`));
+    assert.equal((html.match(/remote-owner-tag/g) || []).length, 1);
+    if (source === 'owner') {
+      assert.ok(html.includes(`class="machine-tag remote-owner-tag"`));
+      assert.ok(html.includes(`data-machine="${escaped}" title="From /mnt/owner.`));
+    } else {
+      assert.ok(html.includes(`<span class="remote-owner-tag" title="${escaped}">`));
+      if (source === 'shared') assert.ok(html.includes('data-machine="Shared folder" title="From /mnt/shared.'));
+      else assert.doesNotMatch(html, /data-machine=/);
+    }
+  }
+});
+
 test('the review-age tooltip and render signature distinguish equal timestamps from different fields', () => {
   const app = globalThis.kontora();
   const date = '2026-05-19T09:00:00Z';

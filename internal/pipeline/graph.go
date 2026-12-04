@@ -450,6 +450,10 @@ func graphExecutable(node config.WorkflowNode) bool {
 
 func cloneWorkflowNode(node config.WorkflowNode) *config.WorkflowNode {
 	node.Verdicts = slices.Clone(node.Verdicts)
+	node.With = slices.Clone(node.With)
+	if node.Poll != nil {
+		node.Poll = new(*node.Poll)
+	}
 	if node.Wake != nil {
 		wake := *node.Wake
 		node.Wake = &wake

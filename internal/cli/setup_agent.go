@@ -11,6 +11,7 @@ import (
 	"text/template"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
 )
 
 // agentSetupPrompt is the brief `kontora setup --agent` prints. Embedding it
@@ -81,7 +82,7 @@ func agentSetupContextFor(configPath string) agentSetupContext {
 		c.SymlinkTarget = filepath.Clean(target)
 	}
 
-	switch _, err := config.Load(path); {
+	switch _, err := configload.Load(path); {
 	case err == nil:
 		c.State = configStateValid
 	case errors.Is(err, config.ErrNotFound):

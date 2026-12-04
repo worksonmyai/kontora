@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/automation"
-	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
@@ -86,7 +85,7 @@ func (d *Daemon) CreateAutomation(requestID, key string, input automation.Spec) 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return automation.Definition{}, err
 	}
-	current, err := config.LoadReader(strings.NewReader(string(before)))
+	current, err := d.configLoader().LoadReader(strings.NewReader(string(before)))
 	if err != nil {
 		return automation.Definition{}, err
 	}
@@ -97,7 +96,7 @@ func (d *Daemon) CreateAutomation(requestID, key string, input automation.Spec) 
 	if err != nil {
 		return automation.Definition{}, fmt.Errorf("%w: %v", automation.ErrValidation, err)
 	}
-	if _, err := config.LoadReader(strings.NewReader(string(after))); err != nil {
+	if _, err := d.configLoader().LoadReader(strings.NewReader(string(after))); err != nil {
 		return automation.Definition{}, fmt.Errorf("%w: %v", automation.ErrValidation, err)
 	}
 	intent = automationCreateIntent{Fingerprint: fingerprint, Before: contentHash(before), After: contentHash(after), Key: key}
@@ -176,7 +175,7 @@ func (d *Daemon) mutateAutomationConfig(row automation.Definition, input *automa
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadReader(strings.NewReader(string(before)))
+	cfg, err := d.configLoader().LoadReader(strings.NewReader(string(before)))
 	if err != nil {
 		return err
 	}

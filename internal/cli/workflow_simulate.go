@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
@@ -102,7 +103,7 @@ func simulationGraph(opts WorkflowSimulationOptions) (*config.WorkflowGraph, err
 		for _, step := range recipe.steps {
 			cfg.Stages[step.name] = config.Stage{Prompt: step.prompt}
 		}
-		if err := cfg.Validate(); err != nil {
+		if err := (configload.Loader{}).Validate(&cfg); err != nil {
 			return nil, fmt.Errorf("validating graph recipe: %w", err)
 		}
 		return graph, nil
@@ -110,7 +111,7 @@ func simulationGraph(opts WorkflowSimulationOptions) (*config.WorkflowGraph, err
 	if opts.Config == "" || opts.Pipeline == "" {
 		return nil, fmt.Errorf("select either --recipe NAME or both --config FILE and --pipeline NAME")
 	}
-	cfg, err := config.Load(opts.Config)
+	cfg, err := configload.Load(opts.Config)
 	if err != nil {
 		return nil, err
 	}

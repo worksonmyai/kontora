@@ -14,6 +14,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
 )
 
 var knownAgents = map[string]agentInfo{
@@ -949,7 +950,7 @@ func writeSetupConfig(configPath string, ans *SetupAnswers, w io.Writer) error {
 	// Validate before anything touches the filesystem, so a generated config
 	// that cannot load leaves no directories behind.
 	content := buildConfigYAML(ans)
-	if _, err := config.LoadReader(strings.NewReader(content)); err != nil {
+	if _, err := configload.LoadReader(strings.NewReader(content)); err != nil {
 		return fmt.Errorf("generated config is invalid (bug): %w", err)
 	}
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -172,17 +173,46 @@ func BranchMergeState(ctx context.Context, repo, tip string, bases []string) (st
 			continue
 		}
 		state = "unmerged"
-		merged, err := mergePatchesMatch(ctx, repo, strings.TrimSpace(out), base, tip)
-		if err != nil {
-			failed = errors.Join(failed, err)
-		} else if merged {
+		mb := strings.TrimSpace(out)
+		merged, err := mergePatchesMatch(ctx, repo, mb, base, tip)
+		if merged {
 			return "merged", nil
 		}
+		failed = errors.Join(failed, err)
+
+		merged, err = mergeTitlesMatch(ctx, repo, mb, base, tip)
+		if merged {
+			return "merged", nil
+		}
+		failed = errors.Join(failed, err)
 	}
 	if failed != nil {
 		return "", failed
 	}
 	return state, nil
+}
+
+var mergePRSuffix = regexp.MustCompile(` \(#[0-9]+\)$`)
+
+func mergeTitlesMatch(ctx context.Context, repo, mb, base, tip string) (bool, error) {
+	out, err := mergeGit(ctx, repo, "log", "-1", "--format=%s", "--no-notes", "--no-show-signature", tip, "--")
+	if err != nil {
+		return false, err
+	}
+	title := mergePRSuffix.ReplaceAllString(strings.TrimSuffix(out, "\n"), "")
+	if title == "" {
+		return false, nil
+	}
+	out, err = mergeGit(ctx, repo, "log", "--format=%s", "--no-notes", "--no-show-signature", mb+".."+base, "--")
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.Lines(out) {
+		if mergePRSuffix.ReplaceAllString(strings.TrimSuffix(line, "\n"), "") == title {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func mergePatchesMatch(ctx context.Context, repo, mb, base, tip string) (bool, error) {

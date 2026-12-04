@@ -1110,8 +1110,9 @@ The state is `merged` if any checked base meets one of these conditions:
 - The base contains the ticket branch tip. This includes branches with no commits ahead of the base.
 - The base matches every ahead commit's patch, ignoring empty commits. The daemon skips this check if the ticket branch has a merge commit ahead of the base.
 - One non-merge commit on the base matches the ticket branch's combined patch since the common ancestor.
+- A commit on the base after the common ancestor has the same title as the ticket branch tip. The daemon ignores a trailing PR number such as ` (#123)` when comparing titles.
 
-If the branch and base share history and no check finds a match, the state is `unmerged`. Edited squash merges and merges not yet visible in local refs can still show `unmerged`. Uncommitted changes do not affect the result. Unknown states omit both fields.
+If the branch and base share history and no check finds a match, the state is `unmerged`. An edited squash with a different title can still show `unmerged`, as can merges not yet visible in local refs. Uncommitted changes do not affect the result. Unknown states omit both fields.
 
 ## Archive
 

@@ -11,12 +11,21 @@ import (
 )
 
 func TestBranchMergeState(t *testing.T) {
+	editedSquash := func(subject string) func(*testing.T, string, string, string) {
+		return func(t *testing.T, repo, _, _ string) {
+			mustGit(t, repo, "merge", "--squash", "work")
+			require.NoError(t, os.WriteFile(filepath.Join(repo, "first"), []byte("edited\n"), 0o600))
+			mustGit(t, repo, "add", "first")
+			mustGit(t, repo, "commit", "-m", subject)
+		}
+	}
 	for _, tc := range []struct {
-		name, want string
-		setup      func(t *testing.T, repo, first, second string)
-		noCommits  bool
-		base       string
-		alsoOrigin bool
+		name, want    string
+		setup         func(t *testing.T, repo, first, second string)
+		commonSubject string
+		noCommits     bool
+		base          string
+		alsoOrigin    bool
 	}{
 		{name: "fast-forward", want: "merged", setup: func(t *testing.T, repo, _, _ string) {
 			mustGit(t, repo, "merge", "--ff-only", "work")
@@ -40,12 +49,11 @@ func TestBranchMergeState(t *testing.T) {
 			mustGit(t, repo, "merge", "--squash", "work")
 			mustGit(t, repo, "commit", "-m", "squash")
 		}},
-		{name: "squash with edit", want: "unmerged", setup: func(t *testing.T, repo, _, _ string) {
-			mustGit(t, repo, "merge", "--squash", "work")
-			require.NoError(t, os.WriteFile(filepath.Join(repo, "first"), []byte("edited\n"), 0o600))
-			mustGit(t, repo, "add", "first")
-			mustGit(t, repo, "commit", "-m", "squash")
-		}},
+		{name: "squash with edit", want: "unmerged", setup: editedSquash("squash")},
+		{name: "edited squash with matching title", want: "merged", setup: editedSquash("fixture second")},
+		{name: "edited squash with PR suffix", want: "merged", setup: editedSquash("fixture second (#847)")},
+		{name: "title only in message body", want: "unmerged", setup: editedSquash("squash\n\nfixture second (#847)")},
+		{name: "title before divergence", want: "unmerged", commonSubject: "fixture second"},
 		{name: "merge with edited resolution", want: "unmerged", setup: func(t *testing.T, repo, first, second string) {
 			mustGit(t, repo, "switch", "-c", "side", "main")
 			side := exactCommitFile(t, repo, "side", "side\n")
@@ -69,6 +77,9 @@ func TestBranchMergeState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			repo := initRepoWithBranch(t, "main")
+			if tc.commonSubject != "" {
+				mustGit(t, repo, "commit", "--allow-empty", "-m", tc.commonSubject)
+			}
 			mustGit(t, repo, "switch", "-c", "work")
 			var first, second string
 			if !tc.noCommits {

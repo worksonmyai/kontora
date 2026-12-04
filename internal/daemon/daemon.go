@@ -502,6 +502,9 @@ type Daemon struct {
 	// waiting holds, per ticket, the question its running agent is blocked on,
 	// as the run's marker poller last read it. Only a live run has an entry.
 	waiting map[string]waitingState
+
+	mergeStates    map[string]mergeStateEntry // guarded by d.mu
+	mergeStateWake chan struct{}
 	// waitAnnounced remembers, per live run, the question tool calls a waiting
 	// notification already went out for. The pi extension rewrites the marker
 	// back to an older still-open question when a newer one is answered, so the
@@ -662,6 +665,8 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 		notifyWarned:    make(map[string]string),
 		plannotator:     make(map[string]context.CancelFunc),
 
+		mergeStates:         make(map[string]mergeStateEntry),
+		mergeStateWake:      make(chan struct{}, 1),
 		scheduleWake:        make(chan struct{}, 1),
 		workflowWaitWake:    make(chan struct{}, 1),
 		workflowProbes:      make(map[string]*workflowProbe),
@@ -842,6 +847,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	stopCompanion := d.startCompanion()
 	defer stopCompanion()
+	stopMergeStates := d.startMergeStates(ctx)
+	defer stopMergeStates()
 
 	d.mu.Lock()
 	taskCount, queuedCount := len(d.tickets), d.queue.Len()

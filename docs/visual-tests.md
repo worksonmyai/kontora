@@ -146,6 +146,10 @@ On December 2, 2026, Alexander Akhmetov approved the mobile dark and desktop
 light Activity baselines for the [tool result changes in
 #131](https://github.com/worksonmyai/kontora/pull/131).
 
+On December 4, 2026, Alexander Akhmetov approved the `board-desktop-dark`
+baseline showing merge state in the Done column, including the revised contrast
+for merged cards.
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

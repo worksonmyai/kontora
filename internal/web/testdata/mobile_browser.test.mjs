@@ -20,7 +20,7 @@ import {
 } from './browser_fixture.mjs';
 import {
   assistantSurface, automationDetailReady, detailPanel, inViewport, iosPwa, iosPwaOptions, openAssistantControl, ordinaryThreadID,
-  parityAssistantOptions, parityChild, parityEpicRecords, phoneOutputView, polishRecords, terminalGrid, visible,
+  mergeStateRecords, parityAssistantOptions, parityChild, parityEpicRecords, phoneOutputView, polishRecords, terminalGrid, visible,
 } from './browser_scenes.mjs';
 
 const require = createRequire(import.meta.url);
@@ -2825,6 +2825,132 @@ describe('graph execution evidence', () => {
       }, { records: [record] });
     });
   }
+});
+
+test('Done merge updates keep focus on the same ticket', async t => {
+  await withPage(t, 1920, 'dark', async (page, fixture) => {
+    const done = page.locator('#col-done');
+    const id = 'kon-unmerged-old';
+    const card = done.locator(`[data-ticket-id="${id}"]`);
+    const menu = card.getByRole('button', { name: 'More actions' });
+    const update = async (id, patch) => {
+      const record = fixture.records.get(`primary/${id}`);
+      Object.assign(record, patch);
+      await page.evaluate(record => window.__fixtureSSE.filter(s => !s.closed && s.url === '/api/events')
+        .forEach(s => s.emit('ticket_updated', record)), record);
+      await expect(done.locator(`[data-ticket-id="${id}"] .merged-mark`)).toHaveText(`merged → ${record.merge_target}`);
+    };
+
+    await card.focus();
+    await update('kon-unmerged-new', { merge_state: 'merged' });
+    await expect(done.locator(':scope > :first-child')).toHaveAttribute('data-ticket-id', id);
+    await expect(card).toBeFocused();
+
+    await update(id, { merge_state: 'merged' });
+    await expect(done.locator('.col-divider')).toHaveText('merged · 4');
+    await expect(card).toBeFocused();
+
+    await menu.focus();
+    await update(id, { merge_target: 'main' });
+    await expect(menu).toBeFocused();
+  }, { records: mergeStateRecords(), onlyRecords: true });
+});
+
+for (const theme of themes) test(`Done merged text meets 4.5:1 contrast in ${theme}`, async t => {
+  await withPage(t, 1920, theme, async page => {
+    const card = page.locator('#col-done [data-ticket-id="kon-merged-new"]');
+    await expect(card.locator('.merged-mark')).toBeVisible();
+    await expect(card).toHaveCSS('opacity', '1');
+    const ratios = await card.evaluate(card => {
+      const rgba = text => [...text.matchAll(/[\d.]+/g)].map(m => Number(m[0]));
+      const over = (top, bottom) => bottom.map((value, i) => top[i] * (top[3] ?? 1) + value * (1 - (top[3] ?? 1)));
+      const lum = color => color.map(c => c / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+        .reduce((n, c, i) => n + c * [0.2126, 0.7152, 0.0722][i], 0);
+      const labels = card.querySelectorAll('.merged-mark, .card-title, .card-pipe, .card-row1 .truncate, .break-all, [data-finished], [data-ago]');
+      return [...labels].map(label => {
+        const stack = [];
+        for (let node = label; node; node = node.parentElement) stack.unshift(rgba(getComputedStyle(node).backgroundColor));
+        const bg = stack.reduce((under, top) => over(top, under), [255, 255, 255]);
+        const fg = over(rgba(getComputedStyle(label).color), bg);
+        const a = lum(bg), b = lum(fg);
+        return { label: label.textContent, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+      });
+    });
+    assert.deepEqual(ratios.filter(({ ratio }) => !(ratio >= 4.5)), []);
+  }, { records: mergeStateRecords(), onlyRecords: true });
+});
+
+test('Done merge state groups cards and restores their order after drag', async t => {
+  await withPage(t, 1920, 'dark', async (page, fixture) => {
+    const done = page.locator('#col-done');
+    const divider = done.locator('.col-divider');
+    const open = page.locator('#col-open');
+    const openCard = open.locator('[data-ticket-id="kon-existing-open"]');
+    const merged = done.locator('[data-ticket-id="kon-merged-new"]');
+    const first = done.locator('[data-ticket-id="kon-unmerged-new"]');
+    const order = ['kon-unmerged-new', 'kon-unmerged-old', 'kon-merge-plain', 'merged · 2', 'kon-merged-new', 'kon-merged-old'];
+    const rows = () => done.locator(':scope > *').evaluateAll(nodes => nodes.map(n => n.dataset.ticketId || n.textContent));
+    await expect(divider).toHaveText('merged · 2');
+    await expect(page.locator('.col-head-note[data-kind="unmerged"]')).toHaveText('2 unmerged');
+    assert.deepEqual(await rows(), order);
+
+    const bounds = async locator => {
+      await locator.scrollIntoViewIfNeeded();
+      const box = await locator.boundingBox();
+      assert.ok(box);
+      return { x: box.x + box.width / 2, y: box.y + Math.min(box.height / 2, 45) };
+    };
+    const begin = async locator => {
+      const at = await bounds(locator);
+      await page.mouse.move(at.x, at.y);
+      await page.mouse.down();
+      await page.mouse.move(at.x + 12, at.y - 10, { steps: 5 });
+    };
+    const moveTo = async (target, dy = 0) => {
+      const at = await bounds(target);
+      await page.mouse.move(at.x, at.y + dy, { steps: 30 });
+      await page.mouse.move(at.x + 1, at.y + dy);
+    };
+    const dragging = want => page.waitForFunction(value => Alpine.$data(document.body)._dragging === value, want);
+
+    await begin(divider);
+    await moveTo(openCard);
+    assert.equal(await page.evaluate(() => Alpine.$data(document.body)._dragging), false);
+    await page.mouse.up();
+    assert.deepEqual(await rows(), order);
+
+    await begin(merged);
+    await dragging(true);
+    await expect(done.locator('[data-ticket-id="kon-merged-new"].sortable-ghost')).toHaveCSS('opacity', '0.3');
+    await moveTo(first, -30);
+    await expect.poll(async () => {
+      const current = await rows();
+      return current.indexOf('merged · 2') - current.indexOf('kon-merged-new');
+    }).toBeGreaterThan(0);
+    await page.mouse.up();
+    await dragging(false);
+    assert.deepEqual(await rows(), order);
+    assert.deepEqual(fixture.mutations, []);
+
+    await begin(merged);
+    await dragging(true);
+    await moveTo(openCard);
+    const moved = open.locator('[data-ticket-id="kon-merged-new"]');
+    const at = await bounds(open);
+    await expect.poll(async () => {
+      await page.mouse.move(at.x, at.y + 180);
+      await page.mouse.move(at.x + 2, at.y + 181);
+      return moved.count();
+    }).toBe(1);
+    await page.mouse.up();
+    await dragging(false);
+    await expect(moved).toBeVisible();
+    await expect(divider).toHaveText('merged · 1');
+    await expect(open.locator('.merged-mark, .merge-chip')).toHaveCount(0);
+    await expect.poll(() => fixture.mutations.map(({ path, body }) => [path, body])).toEqual([
+      ['/api/tickets/kon-merged-new/move', { status: 'open' }],
+    ]);
+  }, { records: [...mergeStateRecords(), ticket('kon-existing-open', 'Existing Open card')], onlyRecords: true });
 });
 
 describe('custom execution activity', () => {

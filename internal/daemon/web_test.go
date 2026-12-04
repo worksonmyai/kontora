@@ -109,6 +109,27 @@ func TestDaemon_ListTickets(t *testing.T) {
 	require.NoError(t, <-errCh)
 }
 
+func TestDaemon_MergeStatePayload(t *testing.T) {
+	h := mergeStateFixture(t, "done", "kontora/work")
+	d := h.newDaemon(h.cfg)
+	ctx, cancel := context.WithCancel(t.Context())
+	errCh := make(chan error, 1)
+	go func() { errCh <- d.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, <-errCh)
+	})
+
+	require.Eventually(t, func() bool {
+		listed := d.ListTickets(web.ListTicketsOptions{})
+		return len(listed) == 1 && listed[0].MergeState == "unmerged" && listed[0].MergeTarget == "main"
+	}, 5*time.Second, 20*time.Millisecond)
+	detail, err := d.GetTicket("tst-merge")
+	require.NoError(t, err)
+	require.Equal(t, "unmerged", detail.MergeState)
+	require.Equal(t, "main", detail.MergeTarget)
+}
+
 // The HUMAN REVIEW column orders by the last stage run. That clock lives in the
 // history, which only the detail projection ships, so the board reads the
 // finished_at the daemon derives for both projections. It has to hold still when

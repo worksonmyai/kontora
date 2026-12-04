@@ -378,6 +378,7 @@ func (d *Daemon) configRevision(cfg *config.Config) int64 {
 // GetConfig returns available pipelines, agents and the daemon's runtime identity.
 func (d *Daemon) GetConfig() web.ConfigInfo {
 	cfg := d.config()
+	catalog := cfg.PluginCatalog()
 	homeDir, _ := os.UserHomeDir()
 	var ticketsDir, socket string
 	if identity := d.storeIdentity.Load(); identity != nil {
@@ -401,7 +402,7 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 			defaultAgent = steps[0].Agent
 		}
 		infos[i] = web.PipelineInfo{Name: name, Stages: stageNames, MaxRetries: maxRetries, DefaultAgent: defaultAgent,
-			GraphDefinition: app.BuildGraphDefinition(cfg.Pipelines[name].Graph)}
+			GraphDefinition: app.BuildGraphDefinitionWithCatalog(cfg.Pipelines[name].Graph, catalog)}
 	}
 	agents := slices.Sorted(maps.Keys(cfg.Agents))
 	agentInfos := make([]web.AgentInfo, len(agents))
@@ -431,7 +432,7 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		}
 	}
 	var channelTypes []config.PluginChannelTypeInfo
-	if catalog := cfg.PluginCatalog(); catalog != nil {
+	if catalog != nil {
 		channelTypes = catalog.ChannelTypes()
 	}
 	return web.ConfigInfo{

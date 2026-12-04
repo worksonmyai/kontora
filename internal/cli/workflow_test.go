@@ -146,13 +146,55 @@ func TestWorkflowDefinitionHasNoPositionalProgress(t *testing.T) {
 
 func TestWorkflowWaitDisplay(t *testing.T) {
 	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	for _, tc := range []struct{ kind, want string }{{"check", "completed polls 2"}, {"human", "--wait-id wait --revision 7"}, {"deployment", "--environment 'production'\\''$HOME`exit 91`$(exit 92)' --rev DEPLOYED_FULL_COMMIT --event-id EVENT_ID"}} {
+	for _, tc := range []struct{ kind, want string }{{"check", "completed polls 2"}, {"human", "--wait-id wait --revision 7"}, {"ci/checks", "output:    probe output"}, {"deployment", "--environment 'production'\\''$HOME`exit 91`$(exit 92)' --rev DEPLOYED_FULL_COMMIT --event-id EVENT_ID"}} {
 		t.Run(tc.kind, func(t *testing.T) {
 			var out bytes.Buffer
-			PrintWorkflow(&out, nil, &app.GraphExecutionView{ExecutionID: "exec", Revision: 7, WakeCount: 1,
-				Wait: &ticket.WorkflowWait{ID: "wait", Kind: tc.kind, Environment: "production'$HOME`exit 91`$(exit 92)", Phase: "pending", Deadline: at, NextPoll: at, PollCount: 2, Next: "Read evidence", Output: "probe output", OutputTruncated: true}})
+			wait := &ticket.WorkflowWait{ID: "wait", Kind: tc.kind, Environment: "production'$HOME`exit 91`$(exit 92)", Phase: "pending", Deadline: at, NextPoll: at, PollCount: 2, Next: "Read evidence", Output: "probe output", OutputTruncated: true}
+			if ticket.IsPluginWaitKind(tc.kind) {
+				wait.ProbeError = "plugin unavailable"
+			}
+			PrintWorkflow(&out, nil, &app.GraphExecutionView{ExecutionID: "exec", Revision: 7, WakeCount: 1, Wait: wait})
+			if wait.ProbeError != "" {
+				assert.Contains(t, out.String(), "probe error: plugin unavailable")
+				assert.NotContains(t, out.String(), "kontora release")
+				assert.Contains(t, out.String(), "Probe output was truncated to fit the 16 KiB limit.")
+				assert.NotContains(t, out.String(), "output:    truncated")
+				assert.NotContains(t, out.String(), "inspect the probe log")
+				assert.NotContains(t, out.String(), "summary:")
+				assert.NotContains(t, out.String(), "next poll:")
+			}
 			for _, want := range []string{"Waiting:", tc.want, "2030-01-01T00:00:00Z", "Read evidence", "probe output", "truncated", "wakes:     1"} {
 				assert.Contains(t, out.String(), want)
+			}
+		})
+	}
+}
+
+func TestWorkflowPluginProbeDisplay(t *testing.T) {
+	poll := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, summary, combined, output string
+	}{
+		{name: "multiline output only", combined: "first line\nsecond line", output: "first line\nsecond line"},
+		{name: "explicit summary and output", summary: "short", combined: "short\nfirst line\nsecond line", output: "first line\nsecond line"},
+		{name: "summary only", summary: "short", combined: "short"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			wait := &ticket.WorkflowWait{Kind: "ci/checks", Phase: "pending", Deadline: poll.Add(time.Minute), NextPoll: poll,
+				ProbeSummary: tc.summary, Output: tc.combined, PollCount: 2}
+			PrintWorkflow(&out, nil, &app.GraphExecutionView{Wait: wait})
+			got := out.String()
+			assert.Contains(t, got, "next poll: 2030-01-01T00:00:00Z (completed polls 2)")
+			if tc.summary == "" {
+				assert.NotContains(t, got, "summary:")
+			} else {
+				assert.Contains(t, got, "summary:   "+tc.summary+"\n")
+			}
+			if tc.output == "" {
+				assert.NotContains(t, got, "output:")
+			} else {
+				assert.Contains(t, got, "output:    "+tc.output+"\n")
 			}
 		})
 	}

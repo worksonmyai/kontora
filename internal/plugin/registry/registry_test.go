@@ -231,7 +231,7 @@ func startProbe(invoke func() (pluginwire.ProbeResult, error)) <-chan probeOutco
 
 func holdProbe(ctx context.Context, r *Registry, finish <-chan struct{}) <-chan probeOutcome {
 	return startProbe(func() (pluginwire.ProbeResult, error) {
-		return call(ctx, r, "ci", "probe", nil, func(ctx context.Context, e *entry, p pluginwire.PluginContext) (pluginwire.ProbeResult, error) {
+		return call(ctx, r, "ci", "probe", nil, nil, func(ctx context.Context, e *entry, p pluginwire.PluginContext) (pluginwire.ProbeResult, error) {
 			select {
 			case <-finish:
 				return e.Runtime.Probe(ctx, pluginwire.ProbeInput{Mode: "ci/build", Plugin: p, Settings: json.RawMessage(`{"suffix":"!"}`)})
@@ -257,8 +257,11 @@ func TestDispatchAcrossGenerations(t *testing.T) {
 					return r.Probe(t.Context(), pluginwire.ProbeInput{Mode: "ci/build"})
 				}
 				queued := startProbe(probe)
+				prepared := r.PrepareProbe(pluginwire.ProbeInput{Mode: "ci/build"})
+				pinned := startProbe(func() (pluginwire.ProbeResult, error) { return prepared(t.Context()) })
 				synctest.Wait()
 				assertQueued(t, queued)
+				assertQueued(t, pinned)
 
 				if change != "replace" {
 					r.Replace(nil)
@@ -269,6 +272,7 @@ func TestDispatchAcrossGenerations(t *testing.T) {
 					close(finish)
 					require.NoError(t, (<-active).err)
 					require.ErrorIs(t, (<-queued).err, ErrUnavailable)
+					require.ErrorIs(t, (<-pinned).err, ErrUnavailable)
 					return
 				}
 
@@ -281,6 +285,7 @@ func TestDispatchAcrossGenerations(t *testing.T) {
 				require.NoError(t, err)
 
 				close(finish)
+				require.ErrorIs(t, (<-pinned).err, ErrUnavailable)
 				first, next, last := <-active, <-queued, <-later
 				require.NoError(t, first.err)
 				require.Equal(t, "default1!", first.result.Summary)

@@ -122,8 +122,15 @@ func printWorkflowWait(w io.Writer, definition *app.GraphDefinitionView, executi
 		if !wait.Until.IsZero() {
 			fmt.Fprintf(w, "until:     %s\n", wait.Until.Format(time.RFC3339Nano))
 		}
-		if !wait.NextPoll.IsZero() {
-			fmt.Fprintf(w, "next poll: %s (completed polls %d)\n", wait.NextPoll.Format(time.RFC3339Nano), wait.PollCount)
+		plugin := ticket.IsPluginWaitKind(wait.Kind)
+		nextPoll := wait.NextPoll
+		if plugin {
+			nextPoll = wait.PluginNextPoll()
+		}
+		if !nextPoll.IsZero() {
+			fmt.Fprintf(w, "next poll: %s (completed polls %d)\n", nextPoll.Format(time.RFC3339Nano), wait.PollCount)
+		} else if plugin {
+			fmt.Fprintf(w, "polls:     %d completed\n", wait.PollCount)
 		}
 		fmt.Fprintf(w, "wakes:     %d", execution.WakeCount)
 		if definition != nil {
@@ -137,11 +144,25 @@ func printWorkflowWait(w io.Writer, definition *app.GraphDefinitionView, executi
 		if wait.Next != "" {
 			fmt.Fprintf(w, "next:      %s\n", wait.Next)
 		}
-		if wait.Output != "" {
-			fmt.Fprintf(w, "output:    %s\n", wait.Output)
+		output := wait.Output
+		if plugin {
+			if wait.ProbeSummary != "" {
+				fmt.Fprintf(w, "summary:   %s\n", wait.ProbeSummary)
+			}
+			output = wait.PluginOutput()
+		}
+		if output != "" {
+			fmt.Fprintf(w, "output:    %s\n", output)
+		}
+		if wait.ProbeError != "" {
+			fmt.Fprintf(w, "probe error: %s\n", wait.ProbeError)
 		}
 		if wait.OutputTruncated {
-			fmt.Fprintln(w, "output:    truncated; inspect the probe log")
+			if plugin {
+				fmt.Fprintln(w, "Probe output was truncated to fit the 16 KiB limit.")
+			} else {
+				fmt.Fprintln(w, "output:    truncated; inspect the probe log")
+			}
 		}
 		if wait.LogPath != "" {
 			fmt.Fprintf(w, "probe log: %s\n", wait.LogPath)

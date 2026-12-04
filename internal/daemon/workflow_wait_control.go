@@ -20,6 +20,8 @@ type workflowControlTransition struct {
 	Path           string             `json:"path"`
 	RepoPath       string             `json:"repo_path"`
 	Branch         string             `json:"branch"`
+	BaseBranch     string             `json:"base_branch,omitempty"`
+	ClaimedBy      string             `json:"claimed_by,omitempty"`
 	Pipeline       string             `json:"pipeline"`
 	Stage          string             `json:"stage"`
 	ExecutionID    string             `json:"execution_id"`
@@ -35,12 +37,25 @@ type workflowControlTransition struct {
 func workflowControlPath(cfg *config.Config, id string) string {
 	return filepath.Join(expandTilde(cfg.LogsDir), id, "workflow-control.json")
 }
+
+// A plugin wait cannot advance its revision until a saved port decision is replayed.
+func workflowControlPending(cfg *config.Config, id string) bool {
+	_, err := os.Lstat(workflowControlPath(cfg, id))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 func (d *Daemon) persistControlTransition(before, after *ticket.Ticket) error {
 	w := workflowWait(before)
-	if w == nil || (w.Kind != "human" && w.Kind != "deployment") || before.InvocationID != "" || before.GraphState.Revision == 0 || after.GraphState.ExecutionID != before.GraphState.ExecutionID {
+	if w == nil || (w.Kind != "human" && w.Kind != "deployment" && !ticket.IsPluginWaitKind(w.Kind)) || before.InvocationID != "" || before.GraphState.Revision == 0 || after.GraphState.ExecutionID != before.GraphState.ExecutionID {
 		return nil
 	}
 	j := workflowControlTransition{TicketID: before.ID, Path: filepath.Join(expandTilde(d.config().TicketsDir), before.ID+".md"), RepoPath: before.Path, Branch: before.Branch, Pipeline: before.Pipeline, Stage: before.Stage, ExecutionID: before.GraphState.ExecutionID, WaitID: w.ID, BeforeRevision: before.GraphState.Revision - 1, After: after.GraphState.Clone(), AfterStage: after.Stage, Status: after.Status, CompletedAt: after.CompletedAt, LastError: after.LastError}
+	if ticket.IsPluginWaitKind(w.Kind) {
+		j.BaseBranch = ticketBase(before)
+	}
+	if before.ClaimedBy != after.ClaimedBy {
+		j.ClaimedBy = after.ClaimedBy
+	}
 	path := workflowControlPath(d.config(), before.ID)
 	if data, readErr := os.ReadFile(path); readErr == nil {
 		var previous workflowControlTransition
@@ -68,6 +83,13 @@ func (d *Daemon) persistControlTransition(before, after *ticket.Ticket) error {
 }
 func (j *workflowControlTransition) matches(t *ticket.Ticket, path string) bool {
 	return sameJournalTicketPath(j.Path, path) && t.Path == j.RepoPath && t.Branch == j.Branch && t.Pipeline == j.Pipeline && t.GraphState != nil && t.GraphState.ExecutionID == j.ExecutionID
+}
+
+func (d *Daemon) matchesControlSource(j *workflowControlTransition, t *ticket.Ticket, w *ticket.WorkflowWait) bool {
+	if w == nil || w.ID != j.WaitID || t.Stage != j.Stage || t.GraphState.Revision != j.BeforeRevision || t.HasOwnershipMetadata() || d.claimedElsewhere(t) || t.IsRunning() || t.InvocationID != "" {
+		return false
+	}
+	return !ticket.IsPluginWaitKind(w.Kind) || (t.ClaimedBy == d.instanceName && ticketBase(t) == j.BaseBranch)
 }
 
 func (d *Daemon) reconcileControlTransitions() {
@@ -104,7 +126,7 @@ func (d *Daemon) reconcileControlTransitionsLocked() {
 				return nil
 			}
 			w := workflowWait(t)
-			if w == nil || w.ID != j.WaitID || t.Stage != j.Stage || t.GraphState.Revision != j.BeforeRevision || t.HasOwnershipMetadata() || d.claimedElsewhere(t) || t.IsRunning() || t.InvocationID != "" {
+			if !d.matchesControlSource(&j, t, w) {
 				return errExecutionChanged
 			}
 			if err := d.validateWaitProgress(t, w); err != nil {
@@ -116,6 +138,9 @@ func (d *Daemon) reconcileControlTransitionsLocked() {
 			_ = t.SetField("stage", j.AfterStage)
 			_ = t.SetField("status", string(j.Status))
 			_ = t.SetField("last_error", j.LastError)
+			if j.ClaimedBy != "" {
+				_ = t.SetField("claimed_by", j.ClaimedBy)
+			}
 			if j.CompletedAt != nil {
 				_ = t.SetField("completed_at", j.CompletedAt)
 			}

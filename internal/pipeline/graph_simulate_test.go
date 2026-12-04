@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -295,6 +296,51 @@ func TestPreflightVerdictResultSize(t *testing.T) {
 				require.ErrorContains(t, err, "result exceeds")
 				require.Empty(t, report.Diagnostics, "an unreportable verdict must not create a witness")
 			}
+		})
+	}
+}
+
+func TestSimulatePluginWaitPorts(t *testing.T) {
+	graph := declaredWaitGraph("ci/checks")
+	for _, tc := range []struct{ port, stop, cursor string }{
+		{"pass", "end", "done"}, {"fail", "end", "expired"}, {"timeout", "end", "expired"},
+		{"released", "rejected", "wait"},
+	} {
+		t.Run(tc.port, func(t *testing.T) {
+			result := SimulateGraph(graph, []GraphScenarioEvent{{Node: "wait", Wait: tc.port}})
+			require.Equal(t, tc.stop, result.Stop)
+			require.Equal(t, tc.cursor, result.Cursor)
+			if tc.stop == "rejected" {
+				require.Contains(t, result.Reason, "missing declared wait transition")
+				require.Empty(t, result.Transitions)
+			} else {
+				require.Len(t, result.Transitions, 1)
+				require.Equal(t, tc.port, result.Transitions[0].Port)
+			}
+		})
+	}
+	require.ElementsMatch(t, []GraphScenarioEvent{
+		{Node: "wait", Wait: "pass"}, {Node: "wait", Wait: "fail"}, {Node: "wait", Wait: "timeout"},
+	}, preflightEvents(graph, simulationEntry(graph), nil))
+	preflight := PreflightGraph(graph, GraphPreflightLimit)
+	require.Empty(t, preflight.Diagnostics)
+	require.Equal(t, 4, preflight.Explored)
+}
+
+func TestSimulatePluginWaitEventGuidance(t *testing.T) {
+	graph := declaredWaitGraph("ci/checks")
+	for _, input := range []string{
+		`{"node":"wait"}`,
+		`{"node":"wait","wait":"pass","outcome":"complete"}`,
+		`{"node":"wait","wait":"pass","verdict":""}`,
+		`{"node":"wait","wait":"pass","exit_code":null}`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			var event GraphScenarioEvent
+			require.NoError(t, json.Unmarshal([]byte(input), &event))
+			result := SimulateGraph(graph, []GraphScenarioEvent{event})
+			require.Equal(t, "rejected", result.Stop)
+			require.Equal(t, "event 1: Set `wait` to an outgoing port and omit `outcome`, `verdict`, and `exit_code`.", result.Reason)
 		})
 	}
 }

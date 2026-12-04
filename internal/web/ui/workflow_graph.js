@@ -27,14 +27,31 @@ export function workflowDeadline(wait, now, compact = false) {
   return deadline > now ? workflowDuration((deadline - now) / 1000, compact) + ' left' : 'deadline passed';
 }
 
+export function isPluginWaitKind(kind) {
+  return typeof kind === 'string' && kind.includes('/');
+}
+
+export const pluginWaitDescription = 'Polls the plugin and follows any port it returns. Temporary errors keep polling. A permanent error pauses the ticket. At the deadline, the workflow takes `timeout` if the last completed probe succeeded. If it failed or none completed, the ticket pauses.';
+
+export function workflowWaitOutput(wait) {
+  const output = wait.output || '';
+  const summary = isPluginWaitKind(wait.kind) ? wait.probe_summary || '' : '';
+  if (!summary) return ['', output];
+  if (output === summary) return [summary, ''];
+  const prefix = summary + '\n';
+  return [summary, output.startsWith(prefix) ? output.slice(prefix.length) : output];
+}
+
 export function workflowWaitFacts(wait) {
   if (!wait) return [];
+  const [summary, output] = workflowWaitOutput(wait);
   return [
     ['wait', [wait.kind, wait.id].filter(Boolean).join(' · ')], ['phase', [wait.phase, wait.disarmed && 'disarmed'].filter(Boolean).join(' · ')],
     ['visit', wait.visit_id], ['invocation', wait.invocation_id], ['polls', wait.poll_count || 0],
     ...['requested_at', 'until', 'deadline', 'next_poll'].filter(k => Number.isFinite(time(wait[k]))).map(k => [k.replaceAll('_', ' '), wait[k]]),
     ['poll interval', wait.poll && workflowDuration(wait.poll / 1e9)],
-    ...['command', 'next', 'output', 'log_path', 'repository', 'branch', 'environment', 'required_commit'].map(k => [k.replaceAll('_', ' '), wait[k]]),
+    ['summary', summary], ['probe error', wait.probe_error], ['output', output],
+    ...['command', 'next', 'log_path', 'repository', 'branch', 'environment', 'required_commit'].map(k => [k.replaceAll('_', ' '), wait[k]]),
     ['output truncated', wait.output_truncated && 'yes'], ['receipt', wait.receipt?.id], ['request', wait.receipt?.request_id],
     ['reason', wait.receipt?.reason], ['commit', wait.receipt?.commit], ['accepted', wait.receipt?.accepted_at],
   ].filter(([, value]) => value || value === 0);
@@ -76,14 +93,14 @@ function addVisit(groups, node, key, id) {
 function declaredWaitPorts(execution, routing) {
   const waits = new Map();
   for (const wait of execution.wait_history || []) {
-    if (wait.invocation_id || !['human', 'deployment'].includes(wait.kind)) continue;
+    if (wait.invocation_id || (!isPluginWaitKind(wait.kind) && !['human', 'deployment'].includes(wait.kind))) continue;
     if (!waits.has(wait.node_id)) waits.set(wait.node_id, []);
     waits.get(wait.node_id).push(wait);
   }
   const ports = new Map();
   for (const [node, history] of waits) {
     // Declared waits reuse the preceding visit ID. Match departures only when the trace accounts for every wait.
-    const departures = routing.get(node)?.filter(e => ['released', 'timeout'].includes(e.port));
+    const departures = isPluginWaitKind(history[0].kind) ? routing.get(node) : routing.get(node)?.filter(e => ['released', 'timeout'].includes(e.port));
     if (departures?.length === history.length) history.forEach((wait, i) => ports.set(wait.id, departures[i].port));
   }
   return ports;
@@ -119,10 +136,13 @@ function recordedVisits(execution, runs, liveExecutable, runCost, now, routing) 
       if (attempt) { attempt.wait = wait; continue; }
     }
     const current = wait === execution.wait;
+    const port = waitPorts.get(wait.id);
     const outcome = current ? (wait.disarmed ? 'disarmed' : wait.phase === 'pending' ? 'waiting' : wait.phase || 'waiting')
-      : wait.receipt ? 'released' : waitPorts.get(wait.id) || 'retained';
+      : wait.receipt ? 'released' : port || 'retained';
+    const state = current ? (wait.disarmed ? 'disarmed' : 'current')
+      : isPluginWaitKind(wait.kind) && port ? (failurePorts.has(port) ? 'failed' : 'done') : attemptState(outcome);
     addVisit(groups, wait.node_id, wait.id, wait.id).attempts.push({
-      key: wait.id, number: 1, wait, outcome, state: current ? (wait.disarmed ? 'disarmed' : 'current') : attemptState(outcome),
+      key: wait.id, number: 1, wait, outcome, state,
       result: current ? workflowDeadline(wait, now) : wait.receipt?.id,
     });
   }
@@ -133,7 +153,7 @@ function configRows(node, ports, wait) {
   const config = [
     ['stage', node.template], ['agent', node.agent], ['verdicts', node.verdicts?.join(', ')],
     ['command', node.command], ['timeout', node.timeout], ['when', node.when && conditionLabel(node)],
-    ['max', node.type === 'loop' ? node.max : null], ['mode', node.mode], ['environment', node.environment],
+    ['max', node.type === 'loop' ? node.max : null], ['mode', node.mode], ['poll', node.poll], ['environment', node.environment],
     ['deadline', Number.isFinite(time(wait?.deadline)) ? wait.deadline : ''], ['evidence', node.handoff],
     ['wake', node.wake && `max ${node.wake.max}, check timeout ${node.wake.check_timeout}`], ['status', node.status],
   ].filter(([, value]) => value || value === 0);
@@ -156,7 +176,8 @@ function description(node, released) {
   if (node.type === 'end') return 'Ends the workflow with ticket status ' + node.status + '.';
   if (node.type === 'wait') {
     if (node.mode === 'human') return 'Waits for a person to release it.' + (released ? ' Release from the band above the tabs.' : '');
-    return 'Waits for a deployment receipt' + (node.environment ? ' for ' + node.environment : '') + '.';
+    if (node.mode === 'deployment') return 'Waits for a deployment receipt' + (node.environment ? ' for ' + node.environment : '') + '.';
+    if (isPluginWaitKind(node.mode)) return pluginWaitDescription;
   }
   return descriptions[node.type] || '';
 }

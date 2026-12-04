@@ -1,5 +1,5 @@
 import { normalizeProjectPath } from './create.js';
-import { buildWorkflowGraph, conditionLabel } from './workflow_graph.js';
+import { buildWorkflowGraph, conditionLabel, isPluginWaitKind, pluginWaitDescription, workflowWaitOutput } from './workflow_graph.js';
 
 // Ticket store and app lifecycle: the columns, the initial load, the SSE
 // stream that keeps them current, and the per-ticket presentation helpers.
@@ -1132,10 +1132,14 @@ export function kontoraTickets() {
       const lines = [label + ': ' + w.kind + ' · ' + w.id + ' · phase ' + w.phase + (w.disarmed ? ' · disarmed' : ''),
         'visit: ' + (w.visit_id || '') + ' · invocation: ' + (w.invocation_id || '') + ' · polls: ' + (w.poll_count || 0)];
       for (const key of ['until', 'deadline', 'next_poll']) {
-        if (w[key] && !w[key].startsWith('0001-')) lines.push(key + ': ' + w[key]);
+        if (w[key] && !w[key].startsWith('0001-')) lines.push(key.replaceAll('_', ' ') + ': ' + w[key]);
       }
       if (w.poll) lines.push('poll interval: ' + (w.poll / 1e9) + 's');
-      for (const key of ['command', 'next', 'output', 'log_path', 'repository', 'branch', 'environment', 'required_commit']) {
+      const [summary, output] = workflowWaitOutput(w);
+      if (summary) lines.push('summary: ' + summary);
+      if (w.probe_error) lines.push('probe error: ' + w.probe_error);
+      if (output) lines.push('output: ' + output);
+      for (const key of ['command', 'next', 'log_path', 'repository', 'branch', 'environment', 'required_commit']) {
         if (w[key]) lines.push(key + ': ' + w[key]);
       }
       if (w.output_truncated) lines.push('output truncated');
@@ -1154,6 +1158,7 @@ export function kontoraTickets() {
         return 'kontora release ' + t.id + ' --execution-id ' + x.execution_id + ' --wait-id ' + w.id + ' --revision ' + x.revision + ' --request-id <unique-id> --reason <reason>';
       }
       if (w.kind === 'deployment') return 'Report the actual full deployed commit (required: ' + w.required_commit + '): kontora release --repo ' + quoteShellArg(w.worktree) + ' --environment ' + quoteShellArg(w.environment) + ' --rev <full-deployed-commit> --event-id <unique-id>';
+      if (isPluginWaitKind(w.kind)) return pluginWaitDescription;
       return 'The daemon resumes this visit automatically when the timer or check is satisfied, or its deadline expires.';
     },
 

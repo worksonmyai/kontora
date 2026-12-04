@@ -27,11 +27,29 @@ func (e *unavailableError) Error() string {
 
 func (e *unavailableError) Unwrap() error { return ErrUnavailable }
 
+// PrepareProbe prevents queued input from reaching a replacement plugin after reload.
+func (r *Registry) PrepareProbe(input pluginwire.ProbeInput) func(context.Context) (pluginwire.ProbeResult, error) {
+	name, _, _ := strings.Cut(input.Mode, "/")
+	r.mu.Lock()
+	expected := r.entries[name]
+	r.mu.Unlock()
+	return func(ctx context.Context) (pluginwire.ProbeResult, error) {
+		if expected == nil {
+			return pluginwire.ProbeResult{}, &unavailableError{name: name}
+		}
+		return r.probe(ctx, input, expected)
+	}
+}
+
 func (r *Registry) Probe(ctx context.Context, input pluginwire.ProbeInput) (pluginwire.ProbeResult, error) {
+	return r.probe(ctx, input, nil)
+}
+
+func (r *Registry) probe(ctx context.Context, input pluginwire.ProbeInput, expected *entry) (pluginwire.ProbeResult, error) {
 	ctx, cancel := withFallbackTimeout(ctx, 60*time.Second)
 	defer cancel()
 	name, mode, _ := strings.Cut(input.Mode, "/")
-	return call(ctx, r, name, "probe", nil, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (result pluginwire.ProbeResult, err error) {
+	return call(ctx, r, name, "probe", nil, expected, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (result pluginwire.ProbeResult, err error) {
 		input.Plugin = info
 		for _, wait := range e.Descriptor.WaitModes {
 			if wait.Mode == mode {
@@ -64,7 +82,7 @@ func (r *Registry) deliver(ctx context.Context, channel pluginwire.Channel, even
 	if configured {
 		notification = &channel
 	}
-	_, err := call(ctx, r, name, "deliver", notification, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (struct{}, error) {
+	_, err := call(ctx, r, name, "deliver", notification, nil, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (struct{}, error) {
 		_, kind, _ := strings.Cut(channel.Type, "/")
 		channel.Plugin = info
 		for _, desc := range e.Descriptor.ChannelTypes {
@@ -85,7 +103,7 @@ func (r *Registry) deliver(ctx context.Context, channel pluginwire.Channel, even
 func (r *Registry) Doctor(ctx context.Context, name string) ([]pluginwire.DoctorRow, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return call(ctx, r, name, "doctor", nil, func(ctx context.Context, e *entry, info pluginwire.PluginContext) ([]pluginwire.DoctorRow, error) {
+	return call(ctx, r, name, "doctor", nil, nil, func(ctx context.Context, e *entry, info pluginwire.PluginContext) ([]pluginwire.DoctorRow, error) {
 		return e.Runtime.Doctor(ctx, info)
 	})
 }
@@ -97,9 +115,9 @@ func withFallbackTimeout(ctx context.Context, fallback time.Duration) (context.C
 	return context.WithTimeout(ctx, fallback)
 }
 
-func call[T any](ctx context.Context, r *Registry, name, method string, notification *pluginwire.Channel, invoke func(context.Context, *entry, pluginwire.PluginContext) (T, error)) (result T, err error) {
+func call[T any](ctx context.Context, r *Registry, name, method string, notification *pluginwire.Channel, expected *entry, invoke func(context.Context, *entry, pluginwire.PluginContext) (T, error)) (result T, err error) {
 	start := time.Now()
-	name, e, counts, err := r.dispatch(ctx, name, notification)
+	name, e, counts, err := r.dispatch(ctx, name, notification, expected)
 	if counts != nil {
 		defer r.drain.Done()
 	}
@@ -129,7 +147,7 @@ func call[T any](ctx context.Context, r *Registry, name, method string, notifica
 	return invoke(ctx, e, pluginwire.PluginContext{Name: name, Instance: r.instance, KontoraVersion: r.version, Settings: settings})
 }
 
-func (r *Registry) dispatch(ctx context.Context, name string, notification *pluginwire.Channel) (string, *entry, *counters, error) {
+func (r *Registry) dispatch(ctx context.Context, name string, notification *pluginwire.Channel, expected *entry) (string, *entry, *counters, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var counts *counters
@@ -148,6 +166,9 @@ func (r *Registry) dispatch(ctx context.Context, name string, notification *plug
 			changed = r.notificationsChanged
 		}
 		e := r.entries[name]
+		if expected != nil && e != expected {
+			return name, nil, counts, fmt.Errorf("plugin %q changed since the probe was scheduled: %w", name, ErrUnavailable)
+		}
 		if e == nil {
 			return name, nil, counts, &unavailableError{name: name}
 		}

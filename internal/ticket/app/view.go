@@ -144,6 +144,8 @@ type GraphNodeView struct {
 	Status      string              `json:"status,omitempty"`
 	Wake        *GraphWakeView      `json:"wake,omitempty"`
 	Mode        string              `json:"mode,omitempty"`
+	Poll        string              `json:"poll,omitempty"`
+	With        json.RawMessage     `json:"with,omitempty"`
 	Environment string              `json:"environment,omitempty"`
 	Handoff     string              `json:"handoff,omitempty"`
 }
@@ -233,6 +235,11 @@ func (v *GraphExecutionView) UnmarshalJSON(data []byte) error {
 }
 
 func BuildGraphDefinition(graph *config.WorkflowGraph) *GraphDefinitionView {
+	return BuildGraphDefinitionWithCatalog(graph, nil)
+}
+
+// BuildGraphDefinitionWithCatalog masks plugin wait settings unless the descriptor marks them public.
+func BuildGraphDefinitionWithCatalog(graph *config.WorkflowGraph, catalog config.Catalog) *GraphDefinitionView {
 	if graph == nil {
 		return nil
 	}
@@ -242,6 +249,12 @@ func BuildGraphDefinition(graph *config.WorkflowGraph) *GraphDefinitionView {
 		node := GraphNodeView{ID: n.ID, Type: n.Type, Template: n.Stage, Agent: n.Agent,
 			Verdicts: slices.Clone(n.Verdicts), Command: n.Command, Max: n.Max, Status: n.Status,
 			Mode: n.Mode, Environment: n.Environment, Handoff: n.Handoff}
+		if n.Type == "wait" && ticket.IsPluginWaitKind(n.Mode) {
+			node.With = projectPluginWaitSettings(n, catalog)
+		}
+		if n.Poll != nil {
+			node.Poll = n.Poll.String()
+		}
 		if n.Wake != nil {
 			node.Wake = &GraphWakeView{Max: n.Wake.Max, CheckTimeout: n.Wake.CheckTimeout.String()}
 		}
@@ -260,6 +273,43 @@ func BuildGraphDefinition(graph *config.WorkflowGraph) *GraphDefinitionView {
 	return v
 }
 
+func projectPluginWaitSettings(node config.WorkflowNode, catalog config.Catalog) json.RawMessage {
+	if len(node.With) == 0 {
+		return nil
+	}
+	var values map[string]json.RawMessage
+	if json.Unmarshal(node.With, &values) != nil || values == nil {
+		return nil
+	}
+	public := make(map[string]bool)
+	if catalog != nil {
+		if mode, err := catalog.WaitMode(node.Mode); err == nil && mode != nil {
+			for _, field := range mode.Fields {
+				public[field.Name] = !field.Sensitive
+			}
+		}
+	}
+	for name := range values {
+		if !public[name] {
+			values[name] = json.RawMessage(`"<redacted>"`)
+		}
+	}
+	redacted, _ := json.Marshal(values)
+	return redacted
+}
+
+// BuildView owns a clone, so projecting a schedule cannot alter the saved evidence.
+func projectWait(w *ticket.WorkflowWait, active bool) *ticket.WorkflowWait {
+	if w != nil && ticket.IsPluginWaitKind(w.Kind) {
+		if active {
+			w.NextPoll = w.PluginNextPoll()
+		} else {
+			w.NextPoll = time.Time{}
+		}
+	}
+	return w
+}
+
 func buildGraphExecution(t *ticket.Ticket, detail, commandCondition bool) *GraphExecutionView {
 	s := t.GraphState
 	if s == nil {
@@ -268,7 +318,7 @@ func buildGraphExecution(t *ticket.Ticket, detail, commandCondition bool) *Graph
 	v := &GraphExecutionView{Version: s.Version, ExecutionID: s.ExecutionID, Revision: s.Revision,
 		DefinitionFingerprint: s.DefinitionFingerprint, CurrentNode: t.Stage, CurrentTemplate: s.NodeTemplates[t.Stage], VisitID: s.VisitID,
 		Visit: s.Visit, LastResult: s.LastResult, omitAttempt: commandCondition,
-		Wait: s.Wait, Wake: s.Wake, WakeCount: s.WakeCount, Continuation: graphVisitContinuation(t)}
+		Wait: projectWait(s.Wait, t.Status == ticket.StatusPaused), Wake: s.Wake, WakeCount: s.WakeCount, Continuation: graphVisitContinuation(t)}
 	if v.HasAttempt() {
 		v.Attempt = graphVisitAttempt(t)
 	}
@@ -305,6 +355,16 @@ func buildGraphExecution(t *ticket.Ticket, detail, commandCondition bool) *Graph
 	}
 	slices.SortFunc(v.Loops, func(a, b GraphLoopView) int { return strings.Compare(a.NodeID, b.NodeID) })
 	if detail {
+		for i := range s.WaitHistory {
+			projectWait(&s.WaitHistory[i], false)
+		}
+		for i := range s.PreviousExecutions {
+			previous := &s.PreviousExecutions[i]
+			projectWait(previous.Wait, false)
+			for j := range previous.WaitHistory {
+				projectWait(&previous.WaitHistory[j], false)
+			}
+		}
 		v.WaitHistory = s.WaitHistory
 		v.Transitions = s.Transitions
 		v.PreviousExecutions = s.PreviousExecutions
@@ -430,7 +490,7 @@ func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
 		v.Stages = stages
 		if pipelineCfg.Graph != nil {
 			v.Stages = nil
-			v.GraphDefinition = BuildGraphDefinition(pipelineCfg.Graph)
+			v.GraphDefinition = BuildGraphDefinitionWithCatalog(pipelineCfg.Graph, cfg.PluginCatalog())
 			if node, ok := pipelineCfg.Graph.Node(t.Stage); ok {
 				commandCondition = node.CommandCondition()
 			}
@@ -475,7 +535,7 @@ func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
 					Verdict:               h.Verdict,
 					NextStep:              h.NextStep,
 					Wake:                  h.Wake,
-					Wait:                  h.Wait,
+					Wait:                  projectWait(h.Wait, false),
 					Continuation:          h.Continuation,
 					RunOutcome:            string(h.RunOutcome),
 					OutcomeReason:         h.OutcomeReason,

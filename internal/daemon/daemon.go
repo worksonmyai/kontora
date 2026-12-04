@@ -554,6 +554,7 @@ type Daemon struct {
 	scheduleWake        chan struct{}
 	workflowWaitWake    chan struct{}
 	workflowProbes      map[string]*workflowProbe
+	workflowPluginPolls map[string]*pluginWaitPoll
 	workflowProbeJobs   []*workflowProbeJob
 	preferWorkflowProbe bool
 	workflowClock       WorkflowWaitClock
@@ -684,6 +685,7 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 		scheduleWake:        make(chan struct{}, 1),
 		workflowWaitWake:    make(chan struct{}, 1),
 		workflowProbes:      make(map[string]*workflowProbe),
+		workflowPluginPolls: make(map[string]*pluginWaitPoll),
 		workflowClock:       realWorkflowWaitClock{},
 		scheduleRetry:       make(map[string]scheduleBackoff),
 		plannotatorDeferred: make(map[string]bool),

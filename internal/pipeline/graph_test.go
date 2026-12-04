@@ -592,9 +592,14 @@ func declaredWaitGraph(mode string) *config.WorkflowGraph {
 	if mode == "deployment" {
 		node.Environment = "production"
 	}
-	return &config.WorkflowGraph{Version: 2, Entry: "wait", Nodes: []config.WorkflowNode{
+	graph := &config.WorkflowGraph{Version: 2, Entry: "wait", Nodes: []config.WorkflowNode{
 		node, {ID: "done", Type: "end", Status: "done"}, {ID: "expired", Type: "end", Status: "human_review"},
 	}, Edges: []config.WorkflowEdge{graphEdge("wait", "released", "done")}}
+	if ticket.IsPluginWaitKind(mode) {
+		graph.Nodes[0].Timeout.Duration = time.Hour
+		graph.Edges = []config.WorkflowEdge{graphEdge("wait", "pass", "done"), graphEdge("wait", "fail", "expired"), graphEdge("wait", "timeout", "expired")}
+	}
+	return graph
 }
 
 // The daemon supplies identity, timing and release evidence, not traversal.
@@ -609,7 +614,7 @@ func registerGraphWait(a GraphAdvance) *ticket.GraphState {
 }
 
 func TestAdvanceGraphEntryWait(t *testing.T) {
-	for _, mode := range []string{"human", "deployment"} {
+	for _, mode := range []string{"human", "deployment", "ci/checks"} {
 		t.Run(mode, func(t *testing.T) {
 			graph, state := declaredWaitGraph(mode), freshGraphState()
 			state.Version = 2
@@ -641,7 +646,8 @@ func TestAdvanceGraphEntryWait(t *testing.T) {
 			require.Empty(t, blocked.Edges)
 			require.Equal(t, registered.Wait, blocked.State.Wait)
 
-			done := ReleaseGraphWait(graph, parked.Stage, registered, "released")
+			port := graph.Edges[0].From.Port
+			done := ReleaseGraphWait(graph, parked.Stage, registered, port)
 			require.Equal(t, ticket.StatusDone, done.Status)
 			require.Equal(t, "done", done.Stage)
 			require.Nil(t, done.Next)
@@ -651,7 +657,7 @@ func TestAdvanceGraphEntryWait(t *testing.T) {
 			require.Nil(t, done.State.LastResult)
 			require.Equal(t, []ticket.WorkflowWait{*registered.Wait}, done.State.WaitHistory)
 			require.Equal(t, uint64(2), done.State.Revision)
-			require.Equal(t, []ticket.GraphTransition{{From: "wait", Port: "released", To: "done", Revision: 2}}, done.Edges)
+			require.Equal(t, []ticket.GraphTransition{{From: "wait", Port: port, To: "done", Revision: 2}}, done.Edges)
 			require.Equal(t, done.Edges, done.State.Transitions)
 			require.Equal(t, registeredBefore, registered)
 			done.State.WaitHistory[0].Receipt.ID = "changed"

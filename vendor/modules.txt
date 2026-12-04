@@ -146,6 +146,12 @@ github.com/stretchr/testify/require
 # github.com/xo/terminfo v1.3.1
 ## explicit; go 1.25
 github.com/xo/terminfo
+# github.com/yuin/gopher-lua v1.1.2
+## explicit; go 1.23
+github.com/yuin/gopher-lua
+github.com/yuin/gopher-lua/ast
+github.com/yuin/gopher-lua/parse
+github.com/yuin/gopher-lua/pm
 # go.opentelemetry.io/auto/sdk v1.2.1
 ## explicit; go 1.24.0
 go.opentelemetry.io/auto/sdk

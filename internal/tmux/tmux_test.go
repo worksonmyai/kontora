@@ -138,12 +138,14 @@ func TestDetachedWindowCreation(t *testing.T) {
 func TestDetachedWindowCreationRetriesOnlyConfirmedRejections(t *testing.T) {
 	for _, tc := range []struct {
 		name, reply, wantCalls string
+		duplicateSession       bool
 		wantErr                bool
 	}{
-		{"session race", "can't find session: jobs", "new-window\nnew-session\nnew-window\n", false},
-		{"ambiguous reply", "server disconnected", "new-window\n", true},
-		{"permission error", "error connecting to /tmp/jobs (Permission denied)", "new-window\n", true},
-		{"contradictory reply", "can't find session: jobs\ncreated a window", "new-window\n", true},
+		{"session race", "can't find session: jobs", "new-window\nnew-session\nnew-window\n", true, false},
+		{"server with no sessions", "no current target", "new-window\nnew-session\n", false, false},
+		{"ambiguous reply", "server disconnected", "new-window\n", false, true},
+		{"permission error", "error connecting to /tmp/jobs (Permission denied)", "new-window\n", false, true},
+		{"contradictory reply", "can't find session: jobs\ncreated a window", "new-window\n", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -152,7 +154,11 @@ func TestDetachedWindowCreationRetriesOnlyConfirmedRejections(t *testing.T) {
 [ "$1" = -u ] && [ "$3" = -d ] || exit 99
 printf '%s\n' "$2" >> "$TMUX_TEST_CALLS"
 case "$2" in
-new-session) printf '%s\n' 'duplicate session: jobs' >&2; exit 1 ;;
+new-session)
+    if [ "$TMUX_TEST_DUPLICATE_SESSION" = true ]; then
+        printf '%s\n' 'duplicate session: jobs' >&2; exit 1
+    fi
+    exit 0 ;;
 new-window)
     if grep -q '^new-session$' "$TMUX_TEST_CALLS"; then exit 0; fi
     printf '%s\n' "$TMUX_TEST_REPLY" >&2; exit 1 ;;
@@ -162,6 +168,7 @@ esac
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("TMUX_TEST_CALLS", calls)
 			t.Setenv("TMUX_TEST_REPLY", tc.reply)
+			t.Setenv("TMUX_TEST_DUPLICATE_SESSION", fmt.Sprint(tc.duplicateSession))
 			err := newWindow("jobs", "test", dir, "true")
 			if tc.wantErr {
 				require.ErrorContains(t, err, tc.reply)

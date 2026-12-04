@@ -237,7 +237,7 @@ func tmuxRejected(ctx context.Context, err error) bool {
 
 func isSessionMissing(output, session string) bool {
 	message := strings.TrimSpace(output)
-	return message == "can't find session: "+session || isServerMissing(message)
+	return message == "can't find session: "+session || message == "no current target" || isServerMissing(message)
 }
 
 func isServerMissing(message string) bool {

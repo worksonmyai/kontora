@@ -371,6 +371,13 @@ configured source ID, never a client-supplied filesystem path.
 | `PUT /api/sources/{source}/tickets/{id}` | Existing editable fields, regardless of status. Rejects unknown or lifecycle fields. |
 | `POST /api/sources/{source}/tickets/{id}/claim` | Claim into primary using `{"revision":"REVIEWED_REVISION"}`. Returns primary detail without starting execution. |
 
+The secondary list returns a JSON array of all tickets if you omit `archived`.
+Use `?archived=exclude` to omit tickets with `status: archived`, or
+`?archived=include` to return all tickets. Both options return
+`{"tickets": [...], "archived_count": N}`, where `N` is the total number of
+archived tickets in the source. If supplied, `archived` must appear once and be
+`include` or `exclude`. Empty, unsupported, or repeated values return HTTP 400.
+
 Source-qualified note, reaction, summary, dependency, link, parent, and child-order
 routes use the same suffixes and request bodies as primary routes. Relationships
 resolve only within that source. Lifecycle and artifact routes are refused; they do

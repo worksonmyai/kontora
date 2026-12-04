@@ -225,7 +225,7 @@ function stubXterm(termState) {
       this.rows = 24;
       this.unicode = {};
       this.screenHeight = 400;
-      this.element = { clientWidth: 800, clientHeight: 400, parentNode: null,
+      this.element = { clientWidth: 800, clientHeight: 400, parentNode: null, style: {},
         querySelector: selector => selector === '.xterm-screen' ? { getBoundingClientRect: () => ({ height: this.screenHeight }) } : null };
       this.historyListeners = { scroll: [], parsed: [], buffer: [], render: [] };
       this.buffer = { active: { type: 'normal', baseY: 0, viewportY: 0 },
@@ -240,6 +240,8 @@ function stubXterm(termState) {
       this.resizes = [];
       this.writeCallbacks = [];
       this.deferWrites = false;
+      this.sequenceCancels = 0;
+      this.deferSequenceCancel = false;
       const register = kind => (id, handler) => {
         this.parserHandlers.push({ kind, id: vmValue(id), handler });
         return { dispose() {} };
@@ -264,7 +266,8 @@ function stubXterm(termState) {
       this.keyHandler = handler;
     }
     open(container) {
-      this.element.parentNode = container;
+      if (container.appendChild) container.appendChild(this.element);
+      else this.element.parentNode = container;
       if (!container.addEventListener) {
         container.touchListeners = [];
         container.addEventListener = (type, handler, options) => container.touchListeners.push({ type, handler, options, disposed: false });
@@ -302,6 +305,12 @@ function stubXterm(termState) {
       this.operations.push(['resize', cols, rows]);
     }
     write(data, callback) {
+      if (typeof data !== 'string' && data.length === 1 && data[0] === 0x18) {
+        this.sequenceCancels++;
+        if (this.deferSequenceCancel) this.writeCallbacks.push(callback);
+        else queueMicrotask(callback);
+        return;
+      }
       this.writes.push(data);
       this.operations.push(['write', typeof data === 'string' ? data : Buffer.from(data).toString()]);
       if (callback) {
@@ -375,13 +384,23 @@ async function liveTerminal() {
   return { ctx, state };
 }
 
-// liveTerminal without the streaming half, so a test can hold back the frame
-// _connectTerminal defers the connect to.
-async function openedTerminal(overrides = {}, { mobile = false } = {}) {
+function terminalHost() {
+  const listeners = new Set();
+  return {
+    textContent: '', listeners,
+    appendChild(element) { element.parentNode = this; },
+    addEventListener(_type, listener) { listeners.add(listener); },
+    removeEventListener(_type, listener) { listeners.delete(listener); },
+  };
+}
+
+// Tests can hold back the animation frame that starts the stream.
+async function openedTerminal(overrides = {}, { mobile = false, containerFor } = {}) {
   const container = { textContent: "" };
   const { ctx, state } = loadKontoraContext({
     document: {
       getElementById(id) {
+        if (containerFor) return containerFor(id);
         return id === (mobile ? "terminal-container-mobile" : "terminal-session") ? container : null;
       },
       querySelector() {
@@ -854,21 +873,51 @@ test("switching away from the session tab and back keeps one Terminal", async ()
   assert.equal(ctx.termState.webgl.disposed, false, "the WebGL context survives");
 });
 
-test("selecting another ticket reuses the terminal after reset", async () => {
-  const { ctx, state } = await liveTerminal();
-  const term = ctx.termState.term;
-  const firstWs = ctx.termState.ws;
+for (const remount of [false, true]) {
+  test(`selecting another ticket reuses the terminal after reset: remount=${remount}`, async () => {
+    const firstHost = terminalHost();
+    let host = firstHost;
+    const { ctx, state } = await openedTerminal({}, { containerFor: id => id === 'terminal-session' ? host : null });
+    const { term, ws: firstWs, webgl } = ctx.termState;
+    const element = term.element;
+    term.deferWrites = true;
+    term.deferSequenceCancel = true;
+    firstWs.onmessage({ data: new TextEncoder().encode('old output\x1b[').buffer });
+    await flushMicrotasks();
+    if (remount) {
+      state.closeDetail();
+      host = terminalHost();
+    }
 
-  await state.selectTicket({ id: "tst-002", status: "in_progress" });
-  await flushMicrotasks();
+    await state.selectTicket({ id: "tst-002", status: "in_progress" });
+    await flushMicrotasks();
 
-  assert.equal(ctx.termState.term, term, "same Terminal reused");
-  assert.equal(term.disposed, false);
-  assert.equal(term.resets, 1, "previous ticket's output cleared");
-  assert.equal(firstWs.closed, true, "previous socket closed");
-  assert.notEqual(ctx.termState.ws, firstWs);
-  assert.match(ctx.termState.ws.url, /\/ws\/terminal\/tst-002\?/);
-});
+    assert.equal(ctx.termState.Terminal.created.length, 1);
+    assert.equal(ctx.termState.term, term);
+    assert.equal(ctx.termState.webgl, webgl);
+    assert.equal(element.parentNode, host);
+    assert.equal(firstHost.listeners.size, remount ? 0 : 1);
+    assert.equal(host.listeners.size, 1);
+    assert.equal(term.historyListeners.scroll.filter(listener => !listener.disposed).length, 1);
+    assert.equal(term.disposed, false);
+    assert.equal(element.style.visibility, 'hidden');
+    assert.equal(term.resets, 0, 'old output is still queued');
+    assert.equal(term.sequenceCancels, 0);
+    term.writeCallbacks.shift()();
+    await flushMicrotasks();
+    assert.equal(term.sequenceCancels, 1);
+    assert.equal(term.resets, 0, 'parser cancellation has not finished');
+    term.writeCallbacks.shift()();
+    await flushMicrotasks();
+    assert.equal(term.resets, 1, "previous ticket's output cleared");
+    assert.equal(element.style.visibility, 'hidden');
+    term.emitHistory('render');
+    assert.equal(element.style.visibility, '');
+    assert.equal(firstWs.closed, true, "previous socket closed");
+    assert.notEqual(ctx.termState.ws, firstWs);
+    assert.match(ctx.termState.ws.url, /\/ws\/terminal\/tst-002\?/);
+  });
+}
 
 test("closing the detail panel drops the stream and keeps the terminal", async () => {
   const { ctx, state } = await liveTerminal();
@@ -1796,16 +1845,21 @@ test("reply suppression is registered once and survives terminal reuse", async (
 });
 
 test("crossing the breakpoint rebuilds the terminal", async () => {
-  const { ctx, state } = await liveTerminal();
+  const desktop = terminalHost(), mobile = terminalHost();
+  const { ctx, state } = await openedTerminal({}, { containerFor: id =>
+    id === 'terminal-session' ? desktop : id === 'terminal-container-mobile' ? mobile : null });
   const term = ctx.termState.term;
   state._mountBoard = () => {};
 
+  state.isMobile = true;
   state._onBreakpointChange();
 
   assert.equal(ctx.termState.term, null);
   assert.equal(ctx.termState.webgl, null);
   await flushMicrotasks();
   assert.equal(term.disposed, true, "the old renderer is disposed after its queued viewport callbacks");
+  assert.equal(ctx.termState.Terminal.created.length, 2);
+  assert.equal(ctx.termState.term.element.parentNode, mobile);
 });
 
 test("a lost webgl context is retried once before falling back", async () => {
@@ -3783,7 +3837,8 @@ test("cancelled column starts collapsed and toggling persists the set", () => {
 test("derived columns distinguish configured, archived and unknown statuses without changing their keys", () => {
   const state = loadKontoraState();
   state.configCache = { custom_statuses: ['needs_qa'] };
-  state.secondaryTickets = ['archived', 'needs_qa', 'tombstone'].map(status => ({ id: status, status, source: 'external' }));
+  state.secondaryArchivedCounts.external = 1877;
+  state.secondaryTickets = ['needs_qa', 'tombstone'].map(status => ({ id: status, status, source: 'external' }));
   state.tickets = [{ id: 'worker', status: 'working_elsewhere', execution_active: true }];
   const cols = state._deriveColumns();
   for (const [key, label, swatch] of [
@@ -3801,6 +3856,7 @@ test("derived columns distinguish configured, archived and unknown statuses with
     if (key !== 'needs_qa') assert.equal(col.dropStatus, undefined, key);
   }
   assert.equal(state.railSwatch({}), 'rgb(var(--surface-700))');
+  assert.equal(state.colCount('archived'), 1877);
 });
 
 test("expanded columns and the shared rail preserve column order across toggles", () => {
@@ -4773,7 +4829,7 @@ test("one hidden-status rail keeps keyboard expansion and the per-column drop ho
   assert.match(rail, /x-for="col in collapsedColumns\(\)"/);
   assert.match(rail, /role="button" tabindex="0"/);
   assert.match(rail, /:aria-label="[^"]*col\.label/);
-  assert.match(rail, /boardTickets\(col\.key\)\.length/);
+  assert.match(rail, /x-text="colCount\(col\.key\)"/);
   assert.match(rail, /:id="'col-' \+ col\.key"[^>]*:data-drop-status="col\.dropStatus"[^>]*x-data="boardSortableOwner\(col\.key\)"/);
   assert.match(board, /class="col-head-label"[^>]*:data-tip="col\.tip"/);
   assert.match(board, /x-text="colNote\(col\.key\)"/);
@@ -5328,23 +5384,241 @@ test('combined secondary statuses never count as primary execution', () => {
   state.updateFavicon = () => {};
   state.renderBoard = () => {};
   state.tickets = [{ id: 'same', status: 'in_progress', kontora: true, agent: 'test' }];
+  state.secondaryArchivedCounts.team = 1;
   state.secondaryTickets = [
     { id: 'same', source: 'team', status: 'in_progress', kontora: true, agent: 'test' },
-    { id: 'old', source: 'team', status: 'archived' },
     { id: 'foreign', source: 'team', status: 'external' },
   ];
   state.recomputeBoard();
   assert.equal(state.runningAgents, 1);
   assert.equal(state._statusCounts.in_progress, 1);
   assert.equal(state.boardTickets('in_progress').length, 2);
-  assert.equal(state.boardTickets('archived').length, 1);
+  assert.equal(state.boardTickets('archived').length, 0);
+  assert.equal(state.colCount('archived'), 1);
+  assert.equal(state._machineCounts.team, 3);
   assert.equal(state.boardTickets('external').length, 1);
+  state.needsInputOnly = true;
+  state.recomputeBoard();
+  assert.equal(state.colCount('archived'), 0);
+  state.needsInputOnly = false;
+  state.searchQuery = 'archived title';
+  state.recomputeBoard();
+  assert.equal(state.colCount('archived'), 0);
+  state.searchQuery = '';
+  state.mobileColumnKey = 'archived';
+  assert.equal(state.mobileColumnCount(), '0 tickets in loaded tickets');
+  assert.match(htmlNoComments(), /!mobileColumnRows\(\).length[^>]*mobileColumnIncomplete\(\) \? 'No matches in loaded tickets.'/);
   state.sourceFilter = 'primary';
   state.recomputeBoard();
+  assert.equal(state.colCount('archived'), 0);
   assert.equal(state._boardTotal, 1);
   assert.equal(state.runningAgents, 1);
   assert.equal(state.tickets.length, 1);
 });
+
+test('expanding Archived loads the omitted secondary rows and keeps newer events', async () => {
+  const board = fakeBoard(['archived']);
+  const included = deferred();
+  const requests = [];
+  const open = { id: 'to-archive', source: 'team', status: 'open' };
+  const old = { id: 'old', source: 'team', status: 'archived' };
+  const state = loadKontoraState({ document: board.document, fetch: async url => {
+    requests.push(url);
+    if (url === '/api/tickets') return { ok: true, json: async () => ({ tickets: [] }) };
+    if (url === '/api/ticket-sources') return { ok: true, json: async () => [{ id: 'team', available: true }] };
+    if (url === '/api/sources/team/tickets?archived=exclude') return { ok: true, json: async () => ({ tickets: [open], archived_count: 1 }) };
+    assert.equal(url, '/api/sources/team/tickets?archived=include');
+    return { ok: true, json: () => included.promise };
+  } });
+  state.$nextTick = fn => Promise.resolve().then(fn);
+  state.updateFavicon = () => {};
+  state._boardRaf = 1;
+  state._cardNode = t => board.node(t.id);
+  state._boardInit = true;
+  state.collapsedCols = ['archived'];
+  await state.resyncTickets();
+  state.flushTicketUpdates();
+  assert.ok(state.collapsedColumns().some(col => col.key === 'archived'));
+  assert.equal(state.colCount('archived'), 1);
+  assert.deepEqual(Array.from(state.secondaryTickets, t => t.id), [open.id]);
+
+  const loading = state.toggleColumnCollapsed('archived');
+  await flushMicrotasks();
+  assert.ok(requests.includes('/api/sources/team/tickets?archived=include'));
+  assert.match(board.els['col-archived'].innerHTML, /Loading archived tickets/);
+  state.toggleColumnCollapsed('archived');
+  state.toggleColumnCollapsed('archived');
+  state.queueTicketUpdate({ ...open, status: 'archived' });
+  state.queueTicketUpdate({ ...old, title: 'Renamed' });
+  assert.equal(state.secondaryTickets.length, 0);
+  assert.equal(state.secondaryArchivedCounts.team, 2, 'Archiving the listed ticket increments the count; renaming the omitted ticket does not');
+  included.resolve({ tickets: [old, open], archived_count: 1 });
+  await loading;
+  assert.equal(requests.filter(url => url.endsWith('?archived=include')).length, 1);
+  state.flushTicketUpdates();
+  assert.equal(state.secondaryArchivedLoaded, true);
+  assert.equal(state.colCount('archived'), 2);
+  assert.deepEqual(board.ids('archived').sort(), [state.ticketKey(old), state.ticketKey(open)]);
+  assert.equal(state.sourceTicketById(old.id, old).title, 'Renamed');
+});
+
+test('expanding Archived during an excluding refresh queues an including refresh', async () => {
+  const excluded = deferred();
+  const old = { id: 'old', source: 'team', status: 'archived' };
+  const modes = [];
+  const state = loadKontoraState({ fetch: async url => {
+    if (url === '/api/tickets') return { ok: true, json: async () => ({ tickets: [] }) };
+    if (url === '/api/ticket-sources') return { ok: true, json: async () => [{ id: 'team', available: true }] };
+    const mode = new URL(url, 'http://localhost').searchParams.get('archived');
+    modes.push(mode);
+    return { ok: true, json: () => mode === 'exclude' ? excluded.promise : { tickets: [old], archived_count: 1 } };
+  } });
+  state.$nextTick = fn => Promise.resolve().then(fn);
+  state.updateFavicon = () => {};
+  state.secondaryTickets = [old];
+  state.collapsedCols = ['archived'];
+  const refresh = state.resyncTickets();
+  await flushMicrotasks();
+  assert.deepEqual(modes, ['exclude']);
+  state.toggleColumnCollapsed('archived');
+  excluded.resolve({ tickets: [], archived_count: 1 });
+  await refresh;
+  assert.deepEqual(modes, ['exclude', 'include']);
+  assert.deepEqual(Array.from(state.secondaryTickets, t => t.id), [old.id]);
+});
+
+test('a failed archive expansion clears its loading placeholder after the primary read settles', async () => {
+  const board = fakeBoard(['archived']);
+  const primary = deferred();
+  const state = loadKontoraState({ document: board.document, fetch: async url => {
+    if (url === '/api/tickets') return { ok: true, json: () => primary.promise };
+    if (url === '/api/ticket-sources') return { ok: true, json: async () => [{ id: 'team', available: true }] };
+    assert.equal(url, '/api/sources/team/tickets?archived=include');
+    return { ok: false, status: 503 };
+  } });
+  state.$nextTick = fn => Promise.resolve().then(fn);
+  state.updateFavicon = () => {};
+  state._boardRaf = 1;
+  state._boardInit = true;
+  state.collapsedCols = ['archived'];
+  state.secondaryArchivedCounts.team = 1;
+  state.recomputeBoard();
+  const loading = state.toggleColumnCollapsed('archived');
+  await flushMicrotasks();
+  state.flushTicketUpdates();
+  assert.match(board.els['col-archived'].innerHTML, /Loading archived tickets/);
+  primary.resolve({ tickets: [] });
+  assert.equal((await loading).sources.ok, false);
+  await flushMicrotasks();
+  assert.doesNotMatch(board.els['col-archived'].innerHTML, /Loading archived tickets/);
+});
+
+test('excluding snapshots count a new ticket archived after its folder replied', async () => {
+  const sibling = deferred();
+  const ticket = { id: 'new', source: 'team', status: 'open' };
+  const state = loadKontoraState({ fetch: async url => {
+    if (url === '/api/ticket-sources') {
+      return { ok: true, json: async () => [{ id: 'team', available: true }, { id: 'slow', available: true }] };
+    }
+    if (url === '/api/sources/slow/tickets?archived=exclude') return { ok: true, json: () => sibling.promise };
+    assert.equal(url, '/api/sources/team/tickets?archived=exclude');
+    return { ok: true, json: async () => ({ tickets: [], archived_count: 0 }) };
+  } });
+  state.collapsedCols = ['archived'];
+  state.secondaryArchivedCounts.team = 0;
+  const loading = state.fetchTicketSources();
+  await flushMicrotasks();
+  state.applySecondaryUpdate(ticket);
+  state.applySecondaryUpdate({ ...ticket, status: 'archived' });
+  assert.equal(state.secondaryArchivedCounts.team, 1);
+  sibling.resolve({ tickets: [], archived_count: 0 });
+  assert.equal((await loading).ok, true);
+  assert.equal(state.secondaryArchivedCounts.team, 1);
+  assert.equal(state.secondaryTickets.length, 0);
+});
+
+test('a recovering folder never inserts archived SSE rows during an excluding refresh', async () => {
+  const recovered = deferred();
+  const ticket = { id: 'old', source: 'team', status: 'archived' };
+  let first = true;
+  const state = loadKontoraState({ fetch: async url => {
+    if (url === '/api/ticket-sources') return { ok: true, json: async () => [{ id: 'team', available: true }] };
+    assert.equal(url, '/api/sources/team/tickets?archived=exclude');
+    if (first) return { ok: false, status: 503 };
+    return { ok: true, json: () => recovered.promise };
+  } });
+  state.collapsedCols = ['archived'];
+  assert.equal((await state.fetchTicketSources()).ok, false);
+  assert.equal(state.secondaryArchivedOmitted('team'), false);
+  first = false;
+  const loading = state.fetchTicketSources();
+  await flushMicrotasks();
+  state.applySecondaryUpdate(ticket);
+  assert.equal(state.secondaryTickets.length, 0);
+  recovered.resolve({ tickets: [], archived_count: 1 });
+  assert.equal((await loading).ok, true);
+  assert.equal(state.secondaryArchivedCounts.team, 1);
+  assert.equal(state.secondaryTickets.length, 0);
+});
+
+for (const counted of [false, true]) {
+  test(`an excluding snapshot counts a concurrent archive once: serverAlreadyCounted=${counted}`, async () => {
+    const ticket = { id: 'to-archive', source: 'team', status: 'open' };
+    const response = deferred();
+    const state = loadKontoraState({ fetch: async url => {
+      if (url === '/api/ticket-sources') return { ok: true, json: async () => [{ id: 'team', available: true }] };
+      assert.equal(url, '/api/sources/team/tickets?archived=exclude');
+      return { ok: true, json: () => response.promise };
+    } });
+    state.collapsedCols = ['archived'];
+    state.secondaryTickets = [ticket];
+    state.secondaryArchivedCounts.team = 10;
+    const loading = state.fetchTicketSources();
+    await flushMicrotasks();
+    state.applySecondaryUpdate({ ...ticket, status: 'archived' });
+    response.resolve({ tickets: counted ? [] : [ticket], archived_count: counted ? 11 : 10 });
+    assert.equal((await loading).ok, true);
+    assert.equal(state.secondaryTickets.length, 0);
+    assert.equal(state.secondaryArchivedCounts.team, 11);
+  });
+}
+
+for (const { name, collapsed, detailCode, previousStatus, staysOpen } of [
+  { name: 'keeps a missing archived selection on exclude', collapsed: true, detailCode: 200, previousStatus: 'archived', staysOpen: true },
+  { name: 'keeps a selection archived while disconnected on exclude', collapsed: true, detailCode: 200, previousStatus: 'open', staysOpen: true },
+  { name: 'closes a missing selection on exclude after a detail 404', collapsed: true, detailCode: 404, previousStatus: 'archived', staysOpen: false },
+  { name: 'keeps a missing selection on exclude after a transient detail error', collapsed: true, detailCode: 503, previousStatus: 'archived', staysOpen: true },
+  { name: 'closes a missing selection on include', collapsed: false, previousStatus: 'archived', staysOpen: false },
+]) {
+  test(name, async () => {
+    const ticket = { id: 'old', source: 'team', status: 'archived', title: 'Archived secondary ticket' };
+    let detailReads = 0;
+    const state = loadKontoraState({ fetch: async url => {
+      if (url === '/api/tickets') return { ok: true, json: async () => ({ tickets: [] }) };
+      if (url === '/api/ticket-sources') return { ok: true, json: async () => [{ id: 'team', available: true }] };
+      if (url === '/api/sources/team/tickets/old') {
+        detailReads++;
+        return { ok: detailCode === 200, status: detailCode, json: async () => ({ ...ticket, body: 'Ticket detail' }) };
+      }
+      assert.equal(url, '/api/sources/team/tickets?archived=' + (collapsed ? 'exclude' : 'include'));
+      return { ok: true, json: async () => ({ tickets: [], archived_count: collapsed ? 1 : 0 }) };
+    } });
+    state.updateFavicon = () => {};
+    state.selectedTicket = { ...ticket, status: previousStatus };
+    state.secondaryTickets = [state.selectedTicket];
+    state.collapsedCols = collapsed ? ['archived'] : [];
+    const result = await state.resyncTickets();
+    assert.equal(result.sources.ok, true);
+    assert.equal(state.secondaryTickets.length, 0);
+    assert.equal(detailReads, Number(collapsed));
+    assert.equal(state.selectedTicket?.id, staysOpen ? ticket.id : undefined);
+    if (detailCode === 200) {
+      assert.equal(state.selectedTicket.status, 'archived');
+      assert.equal(state.selectedTicket.body, 'Ticket detail');
+    }
+    assert.equal(state.ticketDetailRefreshError, detailCode === 503 ? 'Could not refresh this ticket.' : null);
+  });
+}
 
 test('secondary Claim retains a rejected draft and submits nothing', async () => {
   const ui = descriptionEditorUI('', 'same', 'team');
@@ -7644,9 +7918,6 @@ test("the heavy views are built and torn down, not hidden in place", () => {
     assert.match(html, new RegExp(`<template x-if="!loading && currentView === '${view}'">`), view);
     assert.equal(html.includes(`x-show="!loading && currentView === '${view}'"`), false, view + " is not x-show");
   }
-  // The desktop ticket page goes the same way. closeDetail calls closeTerminal
-  // before it clears selectedTicket, so the xterm session is disposed before
-  // this subtree is removed rather than left attached to a detached container.
   assert.match(html, /<template x-if="selectedTicket">/);
   assert.equal(html.includes('x-show="selectedTicket" x-cloak'), false, "the ticket page is not x-show");
 
@@ -7655,18 +7926,15 @@ test("the heavy views are built and torn down, not hidden in place", () => {
   assert.match(html, /x-show="!loading && currentView === 'board'"/);
 });
 
-// x-if removes the ticket page the moment selectedTicket goes, and the xterm
-// instance lives inside it. Disposing it after would leave the session attached
-// to a detached container.
-test("closing the ticket page disposes the terminal while the page is still there", () => {
+test("closing the ticket page disconnects the stream before removing the pane", () => {
   const state = loadKontoraState();
   state.selectedTicket = { id: "kon-001", title: "Some ticket" };
-  let selectedAtDisposal = "closeTerminal was never called";
-  state.closeTerminal = () => { selectedAtDisposal = state.selectedTicket; };
+  let selectedAtDisconnect;
+  state.closeTerminal = () => { selectedAtDisconnect = state.selectedTicket; };
 
   state.closeDetail();
 
-  assert.equal(selectedAtDisposal && selectedAtDisposal.id, "kon-001");
+  assert.equal(selectedAtDisconnect?.id, "kon-001");
   assert.equal(state.selectedTicket, null);
 });
 
@@ -12017,6 +12285,35 @@ test("the hash router maps each route to a view", async () => {
     assert.equal(location.hash, state.routeHash(), tc.hash);
   }
 });
+
+for (const { name, mobile, updated = false } of [
+  { name: 'reuses the desktop lookup', mobile: false },
+  { name: 'reuses the mobile lookup', mobile: true },
+  { name: 'reads again if an update overtakes the lookup', mobile: false, updated: true },
+]) {
+  test(`a direct link to omitted secondary detail ${name}`, async () => {
+    const path = '/api/sources/team/tickets/old';
+    const ticket = { id: 'old', source: 'team', status: 'archived', title: 'Archived secondary ticket', body: 'Full detail' };
+    const requests = [];
+    const { state, location } = routerState('#/s/team/t/old', { fetch: async url => {
+      requests.push(url);
+      assert.equal(url, path);
+      return { ok: true, json: async () => {
+        if (!updated || requests.length > 1) return ticket;
+        state.applySecondaryUpdate(ticket);
+        return { ...ticket, body: 'Previous detail' };
+      } };
+    } });
+    state.isMobile = mobile;
+    state.secondaryArchivedCounts.team = 1;
+    state.collapsedCols = ['archived'];
+    assert.equal(await state.applyRoute(), true);
+    assert.equal(location.hash, '#/s/team/t/old');
+    assert.equal(state.selectedTicket?.body, 'Full detail');
+    assert.equal(state.secondaryTickets.length, 0);
+    assert.deepEqual(requests, updated ? [path, path] : [path]);
+  });
+}
 
 test('mobile Assistant route carries contextual identity and omits unrelated selection', async () => {
   const { state, location } = routerState('#/');
@@ -22970,7 +23267,7 @@ for (const secondary of [false, true]) {
     const newer = { ...stale[0], title: 'Newer', revision: 'new' };
     events[0].emit(secondary ? 'secondary_ticket_updated' : 'ticket_updated', newer);
     events[0].emit(secondary ? 'secondary_ticket_deleted' : 'ticket_deleted', stale[1]);
-    decode.resolve(secondary ? stale : { tickets: stale });
+    decode.resolve({ tickets: stale, archived_count: 0 });
     await loading;
     const entries = secondary ? state.secondaryTickets : state.tickets;
     assert.equal(entries.find(t => t.id === 'updated').title, 'Newer');
@@ -22990,7 +23287,7 @@ test('source refresh renders new names and matches their filters before ticket r
       { id: 'team', name: 'Studio', path: '/team', available: true },
       { id: 'slow', name: 'Slow', path: '/slow', available: true },
     ] };
-    return { ok: true, json: () => url === '/api/sources/slow/tickets' ? slowList.promise : [ticket] };
+    return { ok: true, json: () => url === '/api/sources/slow/tickets?archived=include' ? slowList.promise : { tickets: [ticket], archived_count: 0 } };
   } });
   state.updateFavicon = () => {};
   state.ticketSourcesLoaded = true;
@@ -23008,7 +23305,7 @@ test('source refresh renders new names and matches their filters before ticket r
   assert.deepEqual(bt(state, 'open').map(row => row.id), ['stays']);
   assert.deepEqual(Array.from(state.mobileMatchedRows(state.searchQuery), row => row.id), ['stays']);
   assert.equal(state.secondaryTickets[0], ticket, 'catalog publish leaves the last ticket list alone');
-  slowList.resolve([]);
+  slowList.resolve({ tickets: [], archived_count: 0 });
   assert.equal((await reading).ok, true);
 });
 
@@ -23022,13 +23319,13 @@ for (const status of [200, 401, 503]) {
         return { ok: true, json: async () => [{ id: 'team', name, available: true }] };
       }
       if (catalogs === 1) return oldList.promise;
-      return { ok: true, json: async () => [{ id: 'new-ticket', status: 'open' }] };
+      return { ok: true, json: async () => ({ tickets: [{ id: 'new-ticket', status: 'open' }], archived_count: 0 }) };
     } });
     const older = state.fetchTicketSources();
     await flushMicrotasks();
     assert.equal(state.ticketSources[0].name, 'Old');
     await state.fetchTicketSources();
-    oldList.resolve({ ok: status === 200, status, json: async () => [{ id: 'old-ticket', status: 'open' }] });
+    oldList.resolve({ ok: status === 200, status, json: async () => ({ tickets: [{ id: 'old-ticket', status: 'open' }], archived_count: 0 }) });
     await older;
     assert.equal(state.ticketSources[0].name, 'New');
     assert.equal(state.ticketSources[0].available, true);
@@ -23044,11 +23341,11 @@ for (const secondary of [false, true]) {
     const state = loadKontoraState({ fetch: async url => {
       if (url === '/api/ticket-sources') return { ok: true, json: async () => [{ id: 'team', available: true }] };
       if (url === '/api/tickets' && secondary) return { ok: true, json: async () => ({ tickets: [] }) };
-      if (url === '/api/sources/team/tickets' && !secondary) return { ok: true, json: async () => [] };
+      if (url === '/api/sources/team/tickets?archived=include' && !secondary) return { ok: true, json: async () => ({ tickets: [], archived_count: 0 }) };
       calls++; active++; maximum = Math.max(maximum, active);
       if (calls === 1) await first.promise;
       active--;
-      return { ok: true, json: async () => secondary ? [] : { tickets: [] } };
+      return { ok: true, json: async () => ({ tickets: [], archived_count: 0 }) };
     } });
     state.updateFavicon = () => {};
     const loading = state.refreshTickets();
@@ -23069,7 +23366,7 @@ for (const secondary of [false, true]) for (const editing of [false, true]) {
       requests.push(url);
       if (url === '/api/ticket-sources') return { ok: true, json: async () => [{ id: 'team', available: true }] };
       if (url === '/api/tickets') return { ok: true, json: async () => ({ tickets: secondary ? [] : [ticket] }) };
-      if (url === '/api/sources/team/tickets') return { ok: true, json: async () => secondary ? [ticket] : [] };
+      if (url === '/api/sources/team/tickets?archived=include') return { ok: true, json: async () => ({ tickets: secondary ? [ticket] : [], archived_count: 0 }) };
       assert.equal(state.selectedTicket.history.length, 1, 'list snapshots preserve detail-only fields until detail refresh');
       assert.equal(state.selectedTicket.notes.length, 1);
       return { ok: true, json: async () => ({ ...ticket, body: 'Current body', description: 'Current body', description_tail: '' }) };
@@ -23096,7 +23393,7 @@ for (const secondary of [false, true]) for (const editing of [false, true]) {
     const state = loadKontoraState({ fetch: async url => {
       if (url === '/api/ticket-sources') return { ok: true, json: async () => [{ id: 'team', available: true }] };
       if (url === '/api/tickets') return { ok: true, json: async () => ({ tickets: secondary ? [] : [ticket] }) };
-      if (url === '/api/sources/team/tickets') return { ok: true, json: async () => secondary ? [ticket] : [] };
+      if (url === '/api/sources/team/tickets?archived=include') return { ok: true, json: async () => ({ tickets: secondary ? [ticket] : [], archived_count: 0 }) };
       return { ok: false, status: 503 };
     } });
     state._boardRaf = 1;
@@ -23207,10 +23504,10 @@ for (const failure of ['unavailable', 'HTTP failure', 'rejection']) {
             { id: 'team', available: mode !== 'unavailable' }, { id: 'healthy', available: true },
           ] };
         }
-        if (url === '/api/sources/healthy/tickets') return { ok: true, json: () => sibling.promise };
-        assert.equal(url, '/api/sources/team/tickets');
+        if (url === '/api/sources/healthy/tickets?archived=include') return { ok: true, json: () => sibling.promise };
+        assert.equal(url, '/api/sources/team/tickets?archived=include');
         if (mode === 'rejection') throw new Error('offline');
-        return { ok: mode !== 'HTTP failure', json: async () => mode === 'deleted' ? [] : [ticket] };
+        return { ok: mode !== 'HTTP failure', json: async () => ({ tickets: mode === 'deleted' ? [] : [ticket], archived_count: 0 }) };
       } });
     state.configCache = {};
     state.$nextTick = async () => {};
@@ -23230,7 +23527,7 @@ for (const failure of ['unavailable', 'HTTP failure', 'rejection']) {
     assert.equal(state.ticketCanClaim(state.selectedTicket), false);
     assert.equal((await state.reloadTicketDetail()).ok, false);
     assert.equal(state.ticketDetailRefreshError, 'The ticket folder is unavailable. Return to Tickets and tap Refresh.');
-    sibling.resolve([{ id: 'fresh', source: 'healthy', status: 'open' }]);
+    sibling.resolve({ tickets: [{ id: 'fresh', source: 'healthy', status: 'open' }], archived_count: 0 });
     await flushMicrotasks();
     assert.equal(state.selectedTicket?.id, 'draft');
     assert.equal(state.editing, true);
@@ -23280,7 +23577,7 @@ for (const secondary of [false, true]) for (const editing of [false, true]) {
     const { state } = loadKontoraContext({ EventSource: makeEventSourceFake(streams), fetch: async url => {
       if (url === '/api/tickets') { await lists.promise; return { ok: true, json: async () => ({ tickets: secondary ? [] : [ticket] }) }; }
       if (url === '/api/ticket-sources') { await lists.promise; return { ok: true, json: async () => [{ id: 'team', available: true }] }; }
-      if (url === '/api/sources/team/tickets') return { ok: true, json: async () => secondary ? [ticket] : [] };
+      if (url === '/api/sources/team/tickets?archived=include') return { ok: true, json: async () => ({ tickets: secondary ? [ticket] : [], archived_count: 0 }) };
       assert.equal(url, secondary ? '/api/sources/team/tickets/shared' : '/api/tickets/shared');
       const decode = deferred();
       detailReads.push(decode);
@@ -23356,7 +23653,7 @@ test('a pending reconnect detail cannot close an editor after its source becomes
   const { state } = loadKontoraContext({ EventSource: makeEventSourceFake(streams), fetch: async url => {
     if (url === '/api/tickets') return { ok: true, json: async () => ({ tickets: [] }) };
     if (url === '/api/ticket-sources') return { ok: true, json: async () => [{ id: 'team', available }] };
-    if (url === '/api/sources/team/tickets') return { ok: true, json: async () => [ticket] };
+    if (url === '/api/sources/team/tickets?archived=include') return { ok: true, json: async () => ({ tickets: [ticket], archived_count: 0 }) };
     assert.equal(url, '/api/sources/team/tickets/editing');
     detailReads++;
     return { ok: true, json: () => decoding.promise };

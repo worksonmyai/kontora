@@ -313,8 +313,19 @@ export function fixtures({ base, assets, engine }, options = {}) {
   const spec = value => assert.deepEqual(Object.keys(value).sort(), specFields);
   const configWrites = [];
   let rawConfig = options.rawConfig ?? 'tickets_dir: /fixtures/primary\nauto_pick_up: false\nmax_concurrent_agents: 3\nagents:\n  fixture-agent:\n    binary: pi\n';
-  const list = folder => [...records.values()].filter(t => t.source === folder && !t.archived_at && t.status !== 'closed')
+  const list = folder => [...records.values()].filter(t => t.source === folder &&
+    (folder !== 'primary' || (!t.archived_at && t.status !== 'archived' && t.status !== 'closed')))
     .map(t => options.thinLists ? listProjection(t) : t);
+  function secondaryList(folder, request) {
+    const tickets = list(folder);
+    const archived = new URL(request.url()).searchParams.get('archived');
+    if (archived === null) return tickets;
+    assert.ok(['include', 'exclude'].includes(archived), `Unexpected archived filter: ${archived}`);
+    return {
+      tickets: archived === 'exclude' ? tickets.filter(t => t.status !== 'archived') : tickets,
+      archived_count: tickets.filter(t => t.status === 'archived').length,
+    };
+  }
   const configuredProject = path => config.projects.find(project =>
     resolvedProjectPath(project.path, config.home_dir) === resolvedProjectPath(path, config.home_dir));
   const active = record => record.execution_active ?? (record.status === 'in_progress');
@@ -370,7 +381,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
   async function api(route, url) {
     const request = route.request(), method = request.method(), path = url.pathname;
     requests.push(`${method} ${path}`);
-    const allowedQuery = /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
+    const allowedQuery = /^\/api\/sources\/[^/]+\/tickets$/.test(path) ? ['archived']
+      : /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
       : /\/runs$/.test(path) ? ['offset', 'limit']
       : /\/runs\/\d+\/log$/.test(path) ? ['raw']
@@ -509,10 +521,10 @@ export function fixtures({ base, assets, engine }, options = {}) {
             ...(behavior.unavailableFolder ? [{ id: 'unavailable', path: unavailablePath, name: 'frost', available: false, error: 'Fixture folder unavailable' }] : []),
           ]);
         case '/api/tickets': return readResponse(route, path, { tickets: list('primary'), running_agents: list('primary').filter(active).length });
-        case `/api/sources/${source}/tickets`: return readResponse(route, path, list(source));
+        case `/api/sources/${source}/tickets`: return readResponse(route, path, secondaryList(source, route.request()));
         case `/api/sources/${secondSource}/tickets`:
           assert.ok(options.secondSecondary, 'Second secondary source must be explicitly enabled');
-          return readResponse(route, path, list(secondSource));
+          return readResponse(route, path, secondaryList(secondSource, route.request()));
         case '/api/assistant': return readResponse(route, path, behavior.assistantConfig);
         case '/api/assistant/threads': return json(route, { threads: [...assistantThreads.values()].map(({ messages, ...thread }) => thread) });
         case '/api/assistant/companion':

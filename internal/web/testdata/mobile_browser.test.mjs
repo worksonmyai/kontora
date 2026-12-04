@@ -4086,9 +4086,13 @@ async function clickDraft(page, folder) {
 }
 
 async function settleRead(page, held, result = {}) {
+  const matches = request => {
+    const url = new URL(request.url());
+    return request.method() === 'GET' && url.origin === base && url.pathname === held.path;
+  };
   const delivered = result.failure === 'network'
-    ? page.waitForEvent('requestfailed', request => request.method() === 'GET' && request.url() === base + held.path)
-    : page.waitForResponse(response => response.request().method() === 'GET' && response.url() === base + held.path);
+    ? page.waitForEvent('requestfailed', matches)
+    : page.waitForResponse(response => matches(response.request()));
   held.release(result);
   const response = await delivered;
   if (result.failure !== 'network') await response.finished();
@@ -4106,6 +4110,28 @@ async function closePendingDetail(page) {
   });
   await expect(page.locator('.mobile-board-layer')).toBeVisible();
 }
+
+test('Archived rail shows the count before secondary rows load', async t => {
+  const old = ticket('kon-old', 'Archived secondary fixture', { source, status: 'archived' });
+  const listPath = `/api/sources/${source}/tickets`;
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    const rail = page.getByRole('button', { name: 'Expand Archived column' });
+    await expect(rail.locator('.num')).toHaveText('1');
+    assert.equal(await page.evaluate(() => Alpine.$data(document.body).secondaryTickets.some(row => row.status === 'archived')), false);
+    const held = fixture.holdSnapshot(source);
+    const request = page.waitForRequest(req => new URL(req.url()).pathname === listPath && new URL(req.url()).searchParams.get('archived') === 'include');
+    await rail.click();
+    await request;
+    await held.started;
+    await expect(page.locator('#col-archived')).toContainText('Loading archived tickets');
+    held.release();
+    await held.done;
+    await expect(page.locator('#col-archived [data-ticket-id]')).toHaveCount(1);
+    await expect(page.locator('#col-archived')).toContainText(old.title);
+  }, { records: [old], beforeNavigation: page => page.addInitScript(origin => {
+    if (location.origin === origin) localStorage.setItem('kontora-collapsed-cols', '["archived", "cancelled"]');
+  }, base) });
+});
 
 describe('initial board and mobile detail loading', { timeout: 120000 }, () => {
   for (const width of [390, 1280]) for (const folder of ['primary', source]) {
@@ -6271,6 +6297,8 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
         const stats = window.__paneStats = { received: 0, submitted: 0, parsed: 0, pending: 0, peakPending: 0 };
         const write = term.write.bind(term);
         term.write = (data, callback) => {
+          // Count transport payloads, not the CAN byte xterm parses at a reset.
+          if (data.length === 1 && data[0] === 0x18) return write(data, callback);
           stats.submitted++;
           stats.peakPending = Math.max(stats.peakPending, ++stats.pending);
           write(data, () => { stats.parsed++; stats.pending--; callback?.(); });
@@ -6358,6 +6386,59 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       assert.equal(fixture.messages.length, before, 'scrolling is local, with no input or resize message');
       assert.equal(await page.evaluate(() => Alpine.$data(document.body).terminalRW), false);
     });
+  });
+  test("Desktop reuses the terminal after dismissing one running ticket's detail and opening another", async t => {
+    const next = 'kon-live-next', oldLine = 'first pane only', newLine = 'next pane only';
+    await withPage(t, 1280, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page, fixture);
+      const xterm = page.locator('#terminal-session .xterm');
+      const palette = () => {
+        const term = window.termState.term;
+        return [term._core._themeService.colors.ansi[1].css,
+          getComputedStyle(term.element.querySelector('.xterm-viewport')).backgroundColor];
+      };
+      const originalPalette = await page.evaluate(palette);
+      await xterm.evaluate((el, oldLine) => {
+        el.__keptByTest = true;
+        el.parentElement.__firstHost = true;
+        const term = termState.term;
+        const write = term.write.bind(term);
+        term.write = (data, done) => {
+          if (typeof data === 'string' || !new TextDecoder().decode(data).includes(oldLine)) return write(data, done);
+          // Hold the write callback after parsing to keep the reset behind an in-flight write.
+          write(data, () => { window.__releaseOldTerminalWrite = done; });
+        };
+      }, oldLine);
+      const oldSocket = fixture.socketRoutes.at(-1);
+      oldSocket.send(Buffer.from(`\x1b[H\x1b[2J${oldLine}\x1b]4;1;#123456\x07\x1b]11;#abcdef\x07\x1b]0;unfinished`));
+      await page.waitForFunction(() => window.__releaseOldTerminalWrite);
+      assert.deepEqual(await page.evaluate(palette), ['#123456', 'rgb(171, 205, 239)']);
+
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#terminal-session')).toHaveCount(0);
+      await expect(page.locator('.xterm')).toHaveCount(0);
+      await openTerminalSubject(page, next);
+      await expect(page.locator('.xterm')).toHaveCount(1);
+      assert.equal(await xterm.evaluate(el => el.__keptByTest && !el.parentElement.__firstHost), true);
+      const pending = await xterm.evaluate(el => new Promise(resolve => requestAnimationFrame(() => {
+        const buffer = termState.term.buffer.active;
+        resolve({ visible: getComputedStyle(el).visibility, first: buffer.getLine(buffer.baseY)?.translateToString(true) });
+      })));
+      assert.deepEqual(pending, { visible: 'hidden', first: oldLine }, 'The next detail must not paint the retained output');
+      await page.evaluate(() => window.__releaseOldTerminalWrite());
+      await expect(xterm).toBeVisible();
+      await page.waitForFunction(line => termState.term.buffer.active.getLine(0)?.translateToString(true) === line, newLine);
+      assert.deepEqual(await page.evaluate(palette), originalPalette, 'The next stream starts with the app palette');
+      await terminalGridFits(page, fixture);
+
+      await page.getByRole('button', { name: 'Watching · take over', exact: true }).click();
+      await page.waitForFunction(() => Alpine.$data(document.body).terminalRW && Alpine.$data(document.body).terminalConnected);
+      await xterm.locator('.xterm-helper-textarea').press('q');
+      await expect.poll(() => fixture.messages.some(m => m.type === 'input' && m.data === 'q' &&
+        m.url.pathname === `/ws/terminal/${next}` && m.url.searchParams.get('rw') === '1')).toBe(true);
+    }, { records: [ticket(next, 'Next running fixture', { status: 'in_progress', started_at: stamp, stage: 'code' })],
+      terminalSnapshots: { [next]: newLine } });
   });
   for (const width of [390, 1280]) {
     test(`pane resets, reply suppression and focus reports / ${width}px`, async t => {
@@ -7390,12 +7471,12 @@ async function seedTerminalHistory(page, fixture, { alternate = false, mouse = f
   return ws;
 }
 
-async function terminalTouch(page) {
+async function terminalTouch(page, { synthetic = false } = {}) {
   const screen = page.locator(terminalSelector).locator('.xterm-screen');
   const box = await screen.boundingBox();
   assert.ok(box && box.height > 120);
   const origin = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + 25) };
-  const session = engine === 'chromium' ? await page.context().newCDPSession(page) : null;
+  const session = engine === 'chromium' && !synthetic ? await page.context().newCDPSession(page) : null;
   const element = await screen.elementHandle();
   async function send(type, dx = 0, dy = 0, multiple = false) {
     const points = type === 'touchEnd' || type === 'touchCancel' ? [] :
@@ -7403,12 +7484,12 @@ async function terminalTouch(page) {
     if (session) {
       await session.send('Input.dispatchTouchEvent', { type, touchPoints: points });
     } else {
-      await element.evaluate((el, { type, points }) => {
+      return await element.evaluate((el, { type, points }) => {
         const touches = points.map(point => ({ identifier: point.id, clientX: point.x, clientY: point.y,
           pageX: point.x + scrollX, pageY: point.y + scrollY, screenX: point.x, screenY: point.y, target: el }));
         const event = new Event(type.toLowerCase(), { bubbles: true, cancelable: true });
         for (const name of ['touches', 'targetTouches', 'changedTouches']) Object.defineProperty(event, name, { value: touches });
-        el.dispatchEvent(event);
+        return !el.dispatchEvent(event);
       }, { type, points });
     }
   }
@@ -7697,9 +7778,9 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
               assert.equal(fixture.sockets.at(-1).searchParams.get('rw'), null, 'Retry is read-only');
               assert.equal(await page.evaluate(() => termState.term === window.__fixtureHistoryTerm), true, 'Stream retry reuses the terminal');
             } else {
-              const oldScreen = boundary === 'subject' ? await page.locator(terminalSelector).locator('.xterm-screen').elementHandle() : null;
               const oldHost = boundary === 'subject' ? await page.locator(terminalSelector).elementHandle() : null;
-              const gesture = await terminalTouch(page);
+              // Dispatch to the retained screen even if the browser cancels a real touch on removal.
+              const gesture = await terminalTouch(page, { synthetic: !!oldHost });
               try {
                 await gesture.start(); await gesture.move();
                 await page.waitForFunction(() => termState.term.buffer.active.viewportY < termState.term.buffer.active.baseY);
@@ -7735,15 +7816,17 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
                   await openTerminalSubject(page, id === supervisorID ? 'kon-live' : supervisorID);
                   await terminalGridFits(page, fixture, 8);
                   await seedTerminalHistory(page, fixture, { mouse });
-                  assert.equal(await page.evaluate(() => termState.term === window.__fixtureHistoryTerm), false, 'Different hosts replace the terminal');
+                  assert.equal(await page.evaluate(() => termState.term === window.__fixtureHistoryTerm), true, 'Same-layout hosts reuse the terminal');
                   assert.equal(await oldHost.evaluate(el => window.__fixtureTerminalListeners.filter(entry => entry.target === el).length), 0,
                     'Retired terminal host listeners are removed');
                 }
                 const state = await terminalBuffer(page);
-                await gesture.move(0, 180); await gesture.end();
+                const suppressed = await gesture.move(0, 180);
+                await gesture.end();
+                if (oldHost) assert.equal(suppressed, true, 'The reparented screen suppresses the continued touch');
                 assert.equal((await terminalBuffer(page)).viewportY, state.viewportY, `${boundary} cancels the original read-only drag`);
-                if (oldScreen) {
-                  await oldScreen.evaluate(el => {
+                if (oldHost) {
+                  await oldHost.evaluate(el => {
                     for (const [type, y] of [['touchstart', 10], ['touchmove', 150], ['touchend', 150]]) {
                       const event = new Event(type, { bubbles: true, cancelable: true });
                       Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] :
@@ -7751,11 +7834,11 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
                       el.dispatchEvent(event);
                     }
                   });
-                  assert.deepEqual(await terminalBuffer(page), state, 'Disposed host listeners cannot move a replacement subject');
+                  assert.deepEqual(await terminalBuffer(page), state, 'The old host cannot scroll the new subject');
                 }
-              } finally { await gesture.dispose(); await oldScreen?.dispose(); await oldHost?.dispose(); }
+              } finally { await gesture.dispose(); await oldHost?.dispose(); }
             }
-            assert.equal(await page.evaluate(() => window.__fixtureTerminalListeners.length), 4, 'Streams reuse instance listeners without duplication');
+            assert.equal(await page.evaluate(() => window.__fixtureTerminalListeners.length), 4, 'Exactly four capture-phase touch listeners remain.');
             if (boundary !== 'permission') assert.equal(fixture.messages.filter(message => message.type === 'input').length, inputCount);
             assert.equal(fixture.messages.filter(message => message.type === 'input').every(message => message.url.searchParams.get('rw') === '1'), true);
             await backToBoard(page);

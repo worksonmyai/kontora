@@ -5983,7 +5983,7 @@
             <input type="search" x-model="searchQuery" placeholder="Search tickets" aria-label="Search tickets" class="mobile-ticket-search"/>
           </label>
           <div class="mobile-ios-segments-control" role="group" aria-label="Show tickets from">
-            <button type="button" data-mobile-scope="today" :aria-pressed="todayOnly" @click="setTodayOnly(true)" x-text="mobileTicketCountKnown() ? 'Today · ' + todayCount : 'Today'"></button>
+            <button type="button" data-mobile-scope="today" :aria-pressed="todayOnly" @click="setTodayOnly(true)" x-text="mobileTicketCountKnown() ? 'Today · ' + mobileTicketList().rows.filter(ticket => ticketTouchedToday(ticket)).length : 'Today'"></button>
             <button type="button" data-mobile-scope="all" :aria-pressed="!todayOnly" @click="setTodayOnly(false)">All</button>
           </div>
           <div class="mobile-filter-tools" x-show="mobileHomeFiltered() || mobileProjectFilter || mobileAgentFilter || sourceFilter || mobileIncompleteCount() || ticketBoardEmpty()">

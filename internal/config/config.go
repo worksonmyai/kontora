@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -95,6 +96,7 @@ func (m PerAgent) For(agentName string, a Agent) string {
 
 type Config struct {
 	lockPath string
+	catalog  Catalog
 
 	TicketsDir                   string                        `yaml:"tickets_dir"`
 	SecondaryTicketsDirs         []SecondaryTicketsDir         `yaml:"secondary_tickets_dirs"`
@@ -102,6 +104,8 @@ type Config struct {
 	BranchNaming                 BranchNaming                  `yaml:"branch_naming"`
 	WorktreesDir                 string                        `yaml:"worktrees_dir"`
 	LogsDir                      string                        `yaml:"logs_dir"`
+	PluginsDir                   string                        `yaml:"plugins_dir,omitempty"`
+	Plugins                      map[string]Plugin             `yaml:"plugins,omitempty"`
 	Editor                       string                        `yaml:"editor"`
 	Pager                        string                        `yaml:"pager"`
 	DefaultAgent                 string                        `yaml:"default_agent"`
@@ -310,10 +314,6 @@ const (
 	NotifyWebhook    = "webhook"
 )
 
-// NotifyChannel is one delivery target. Its credential is named, never
-// written: the daemon resolves SecretEnv or SecretFile when it builds the
-// dispatcher, so no token ever enters this struct and none can reach
-// `kontora config` output.
 type NotifyChannel struct {
 	Type string `yaml:"type"`
 	// SecretEnv and SecretFile name where the credential comes from. What the
@@ -327,10 +327,9 @@ type NotifyChannel struct {
 	Headers    map[string]string `yaml:"headers"` // webhook
 	ChatID     string            `yaml:"chat_id"` // telegram
 	Channel    string            `yaml:"channel"` // mattermost override
-	// Secret is declared only so Validate can reject it by name. Without the
-	// field, KnownFields(true) produces a parse error that does not say what to
-	// use instead. omitempty keeps it out of `kontora config` output, where a
-	// field that exists only to be refused would read as one to fill in.
+	With       json.RawMessage   `yaml:"-" json:"with,omitempty"`
+	// The built-in channel decoder accepts Secret so validation can recommend
+	// secret_env or secret_file.
 	Secret string `yaml:"secret,omitempty"`
 }
 
@@ -752,7 +751,7 @@ var osUsername = func() (string, error) {
 	return u.Username, nil
 }
 
-func Load(path string) (*Config, error) {
+func Load(path string, options ...LoadOption) (*Config, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -761,7 +760,7 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	defer f.Close()
-	cfg, err := LoadReader(f)
+	cfg, err := LoadReader(f, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -773,7 +772,7 @@ func Load(path string) (*Config, error) {
 // or an empty string if no file was loaded.
 func (c *Config) DaemonLockPath() string { return c.lockPath }
 
-func LoadReader(r io.Reader) (*Config, error) {
+func LoadReader(r io.Reader, options ...LoadOption) (*Config, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return nil, fmt.Errorf("reading config: %w", err)
@@ -795,7 +794,11 @@ func LoadReader(r io.Reader) (*Config, error) {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
 	cfg.applyDefaults()
-	if err := cfg.Validate(); err != nil {
+	var opts loadOptions
+	for _, option := range options {
+		option(&opts)
+	}
+	if err := cfg.ValidateWithResolver(opts.resolve); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
@@ -919,6 +922,9 @@ func (c *Config) applyCoreDefaults() {
 	}
 	if c.LogsDir == "" {
 		c.LogsDir = "~/.kontora/logs"
+	}
+	if c.PluginsDir == "" {
+		c.PluginsDir = DefaultPluginsDir
 	}
 	if c.BranchPrefix == "" {
 		c.BranchPrefix = "kontora"
@@ -1192,7 +1198,7 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	for _, validate := range []func() error{c.validateMetrics, c.validateNotifications, c.validateAssistant, c.validateAgentKeyedFields} {
+	for _, validate := range []func() error{c.validatePluginSettings, c.validateMetrics, c.validateNotifications, c.validateAssistant, c.validateAgentKeyedFields} {
 		if err := validate(); err != nil {
 			return err
 		}
@@ -1421,7 +1427,7 @@ func (c *Config) validateNotifications() error {
 
 	// Name order so two invalid channels always produce the same error.
 	for _, name := range slices.Sorted(maps.Keys(c.Notifications.Channels)) {
-		if err := validateNotifyChannel(name, c.Notifications.Channels[name]); err != nil {
+		if err := c.validateNotifyChannel(name, c.Notifications.Channels[name]); err != nil {
 			return err
 		}
 	}
@@ -1441,7 +1447,7 @@ func (c *Config) validateNotifications() error {
 	return nil
 }
 
-func validateNotifyChannel(name string, ch NotifyChannel) error {
+func (c *Config) validateNotifyChannel(name string, ch NotifyChannel) error {
 	if name == NoneSentinel {
 		return fmt.Errorf("notifications.channels %q: name is reserved for the opt-out", name)
 	}
@@ -1452,6 +1458,15 @@ func validateNotifyChannel(name string, ch NotifyChannel) error {
 		return fmt.Errorf("notifications.channels %q: set secret_env or secret_file, not both", name)
 	}
 	hasSecret := ch.SecretEnv != "" || ch.SecretFile != ""
+	if IsPluginType(ch.Type) {
+		if err := c.validatePluginChannel(ch, hasSecret); err != nil {
+			return fmt.Errorf("notifications.channels %q: %w", name, err)
+		}
+		return nil
+	}
+	if len(ch.With) != 0 {
+		return fmt.Errorf("notifications.channels %q: with requires a plugin channel type", name)
+	}
 
 	switch ch.Type {
 	case NotifyTelegram:
@@ -1479,9 +1494,9 @@ func validateNotifyChannel(name string, ch NotifyChannel) error {
 			return err
 		}
 	case "":
-		return fmt.Errorf("notifications.channels %q: type is required (%s, %s or %s)", name, NotifyTelegram, NotifyMattermost, NotifyWebhook)
+		return fmt.Errorf("notifications.channels %q: type is required (%s, %s, %s or <plugin-key>/<type>)", name, NotifyTelegram, NotifyMattermost, NotifyWebhook)
 	default:
-		return fmt.Errorf("notifications.channels %q: unknown type %q (use %s, %s or %s)", name, ch.Type, NotifyTelegram, NotifyMattermost, NotifyWebhook)
+		return fmt.Errorf("notifications.channels %q: unknown type %q (use %s, %s, %s or <plugin-key>/<type>)", name, ch.Type, NotifyTelegram, NotifyMattermost, NotifyWebhook)
 	}
 	return nil
 }

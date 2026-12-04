@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -25,6 +26,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/cli/remote"
 	"github.com/worksonmyai/kontora/internal/cli/tui"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/daemon"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -1762,10 +1764,11 @@ func cmdConfig() {
 	}
 }
 
-// cmdConfigEdit edits the daemon's config. In remote mode it fetches the raw
-// config, opens it in $EDITOR, validates locally, and uploads it; the daemon
-// reloads as part of the save. In local mode it opens the on-disk config file
-// in the editor directly, and the daemon's config watcher picks up the save.
+// cmdConfigEdit fetches the raw config in remote mode and opens it in $EDITOR.
+// The client checks YAML and descriptor-independent rules before upload. The
+// daemon checks plugin descriptors before saving and reloads as part of the save.
+// In local mode the editor opens the file directly, and the daemon's config
+// watcher picks up the save.
 func cmdConfigEdit() {
 	fs := newFlagSet("config edit")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
@@ -1785,7 +1788,7 @@ func cmdConfigEdit() {
 	// when the config loads, otherwise fall back to $EDITOR/vi so a broken
 	// config can still be repaired.
 	editor := ""
-	if cfg, err := config.Load(*configPath); err == nil {
+	if cfg, err := configload.Load(*configPath); err == nil {
 		editor = cfg.Editor
 	}
 	if err := cli.EditFile(editor, *configPath); err != nil {
@@ -1822,8 +1825,7 @@ func remoteConfigEdit(rc *remote.Client) error {
 		return err
 	}
 
-	// Validate locally first for a fast, clear error before the round-trip.
-	if _, err := config.LoadReader(strings.NewReader(string(edited))); err != nil {
+	if _, err := configload.LoadRemoteDraft(bytes.NewReader(edited)); err != nil {
 		return fmt.Errorf("edited config is invalid, not saving: %w", err)
 	}
 
@@ -2070,7 +2072,7 @@ func foldEnvOverConfig(cfg *config.Config, configPath string) string {
 }
 
 func mustLoadConfig(configPath string) *config.Config {
-	cfg, err := config.Load(configPath)
+	cfg, err := configload.Load(configPath)
 	if err == nil {
 		cfg.ApplyEnvOverrides()
 		return cfg
@@ -2090,7 +2092,7 @@ func mustLoadConfig(configPath string) *config.Config {
 // The second return is the note from foldEnvOverConfig, which the daemon prints
 // only when no --tickets-dir was given: that flag makes the environment moot.
 func loadConfigOrSetup(configPath string) (*config.Config, string) {
-	cfg, err := config.Load(configPath)
+	cfg, err := configload.Load(configPath)
 	if err == nil {
 		return cfg, foldEnvOverConfig(cfg, configPath)
 	}
@@ -2107,7 +2109,7 @@ func loadConfigOrSetup(configPath string) (*config.Config, string) {
 		}
 		log.Fatalf("setup: %v", setupErr)
 	}
-	cfg, err = config.Load(configPath)
+	cfg, err = configload.Load(configPath)
 	if err != nil {
 		log.Fatalf("loading config after setup: %v", err)
 	}

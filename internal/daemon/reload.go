@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/watcher"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -34,6 +35,10 @@ func (d *Daemon) reloadConfig() error {
 	return err
 }
 
+func (d *Daemon) configLoader() configload.Loader {
+	return configload.Loader{PluginsDir: d.config().PluginsDir}
+}
+
 func (d *Daemon) reloadConfigSnapshot() (*config.Config, error) {
 	// Serializes reloads from the different triggers: SIGHUP, the config file
 	// watcher, and the config mutation endpoints.
@@ -44,7 +49,7 @@ func (d *Daemon) reloadConfigSnapshot() (*config.Config, error) {
 		return nil, errNoConfigPath
 	}
 
-	next, err := config.Load(d.configPath)
+	next, err := d.configLoader().Load(d.configPath)
 	if err != nil {
 		return nil, err
 	}
@@ -106,9 +111,10 @@ func (d *Daemon) reloadConfigSnapshot() (*config.Config, error) {
 // differs. These are the values the daemon freezes at construction or in Run:
 // the worktree manager root, the instance name used for ticket claims, the tmux
 // session holding every running agent's window, the web listener, the metric
-// exporter, and the directories the watcher and initial scan were pointed at.
-// The log directory is pinned too, for a
-// different reason: nothing freezes it, but `kontora logs` reads it live, so a
+// exporter, and the directories used by the watcher, initial scan, and plugins.
+// Config saves and reloads resolve relative plugin paths against the running
+// plugins_dir. The log directory is pinned for a different reason: nothing
+// freezes it, but `kontora logs` reads it live, so a
 // change would strand every existing log file. Applying half of one of these
 // settings, writing new tickets to a directory nothing watches for example, is
 // worse than ignoring it.
@@ -136,6 +142,10 @@ func pinRestartOnly(cur, next *config.Config, configuredTicketsDir string, log *
 	if next.LogsDir != cur.LogsDir {
 		warn("logs_dir", cur.LogsDir, next.LogsDir)
 		next.LogsDir = cur.LogsDir
+	}
+	if next.PluginsDir != cur.PluginsDir {
+		warn("plugins_dir", cur.PluginsDir, next.PluginsDir)
+		next.PluginsDir = cur.PluginsDir
 	}
 	if next.InstanceName != cur.InstanceName {
 		warn("instance_name", cur.InstanceName, next.InstanceName)

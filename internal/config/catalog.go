@@ -1,0 +1,91 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Catalog reports unknown names as errors. Only remote preflight returns a nil descriptor without an error.
+type Catalog interface {
+	PluginSettings(key string) (*PluginSettings, error)
+	ChannelType(name string) (*PluginChannelType, error)
+	WaitMode(name string) (*PluginWaitMode, error)
+}
+
+type PluginSettings struct {
+	Fields []PluginField
+}
+
+type PluginChannelType struct {
+	Fields []PluginField
+	Secret bool
+}
+
+type PluginWaitMode struct {
+	Fields      []PluginField
+	Ports       []string
+	DefaultPoll time.Duration
+	MinPoll     time.Duration
+}
+
+type PluginField struct {
+	Name      string
+	Type      string
+	Required  bool
+	Enum      []string
+	Sensitive bool
+}
+
+type CatalogResolver func(*Config) (Catalog, error)
+
+type LoadOption func(*loadOptions)
+
+type loadOptions struct {
+	resolve CatalogResolver
+}
+
+func WithCatalogResolver(resolve CatalogResolver) LoadOption {
+	return func(opts *loadOptions) { opts.resolve = resolve }
+}
+
+func (c *Config) PluginCatalog() Catalog { return c.catalog }
+
+func (c *Config) ValidateWithResolver(resolve CatalogResolver) error {
+	for _, key := range slices.Sorted(maps.Keys(c.Plugins)) {
+		if key == "" || key == "." || key == ".." || strings.TrimSpace(key) != key || strings.ContainsAny(key, "/\\\x00") {
+			return fmt.Errorf("invalid key %q under plugins", key)
+		}
+		if path := c.Plugins[key].Path; path != "" && (filepath.Ext(path) != ".lua" || strings.ContainsRune(path, '\x00')) {
+			return fmt.Errorf("plugin %q: path must name a .lua file", key)
+		}
+	}
+	if len(c.Plugins) > 0 && resolve != nil {
+		catalog, err := resolve(c)
+		if err != nil {
+			return err
+		}
+		c.catalog = catalog
+	}
+	return c.Validate()
+}
+
+var errPluginCatalogRequired = errors.New("plugin configuration requires a catalog resolver")
+
+func (c *Config) checkPluginType(name string) error {
+	key, kind, _ := strings.Cut(name, "/")
+	if key == "" || kind == "" || strings.Contains(kind, "/") {
+		return fmt.Errorf("invalid plugin type %q: expected <plugin-key>/<type>", name)
+	}
+	if _, ok := c.Plugins[key]; !ok {
+		return fmt.Errorf("%q: plugin %q is not configured", name, key)
+	}
+	if c.catalog == nil {
+		return fmt.Errorf("%q: %w", name, errPluginCatalogRequired)
+	}
+	return nil
+}

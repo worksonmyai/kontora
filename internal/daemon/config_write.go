@@ -60,10 +60,7 @@ func (d *Daemon) replaceConfigSnapshot(content string, expected *string) (*confi
 	if expected != nil && *expected != string(before) {
 		return nil, fmt.Errorf("%w: config changed; reload before saving", automation.ErrConflict)
 	}
-	if _, err := config.LoadReader(strings.NewReader(content)); err != nil {
-		return nil, fmt.Errorf("%w: %s", web.ErrInvalidConfig, err)
-	}
-	if err := rejectExtraYAML([]byte(content)); err != nil {
+	if err := d.validateConfigDraft(content); err != nil {
 		return nil, fmt.Errorf("%w: %s", web.ErrInvalidConfig, err)
 	}
 	currentPath, current, _, err := d.configDocument()
@@ -106,8 +103,11 @@ func (d *Daemon) configDocument() (string, []byte, os.FileMode, error) {
 	return path, b, info.Mode().Perm(), err
 }
 
-func rejectExtraYAML(b []byte) error {
-	_, err := parseConfigYAML(b)
+func (d *Daemon) validateConfigDraft(content string) error {
+	if _, err := parseConfigYAML([]byte(content)); err != nil {
+		return err
+	}
+	_, err := d.configLoader().LoadReader(strings.NewReader(content))
 	return err
 }
 

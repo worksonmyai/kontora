@@ -1847,10 +1847,7 @@ func (d *Daemon) PutRawConfig(content string) error {
 		return web.ErrConfigPathNotSet
 	}
 	if _, err := os.Lstat(d.configPath); os.IsNotExist(err) {
-		if _, err := config.LoadReader(strings.NewReader(content)); err != nil {
-			return fmt.Errorf("%w: %s", web.ErrInvalidConfig, err)
-		}
-		if err := rejectExtraYAML([]byte(content)); err != nil {
+		if err := d.validateConfigDraft(content); err != nil {
 			return fmt.Errorf("%w: %s", web.ErrInvalidConfig, err)
 		}
 		if err := durableConfigWrite(d.configPath, []byte(content), 0o644); err != nil {

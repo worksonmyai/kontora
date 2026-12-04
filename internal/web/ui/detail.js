@@ -54,7 +54,7 @@ export function kontoraDetail() {
       ];
     },
 
-    async selectTicket(ticket, navigation = ++this._navigationSeq) {
+    async selectTicket(ticket, navigation = ++this._navigationSeq, lookupCurrent) {
       if (this.currentView !== 'board') {
         if (await this.gotoView('board', navigation, { view: 'board', ticketId: ticket.id, source: ticket.source }) === false) return;
         if (navigation !== this._navigationSeq) return;
@@ -127,14 +127,18 @@ export function kontoraDetail() {
       hydration = opening;
       try {
         await this.ticketRead(async signal => {
-          if (this._editorSaves[key]) await this._waitEditorSaves(key);
-          if (this._noteHasTail?.(key)) await this._noteWaitForTail(key);
+          const waitForEditor = this._editorSaves[key];
+          if (waitForEditor) await this._waitEditorSaves(key);
+          const waitForNotes = this._noteHasTail?.(key);
+          if (waitForNotes) await this._noteWaitForTail(key);
           // Capture after the accepted tail: it may have adopted a newer snapshot
           // during close/reopen. Leaving never waits for conversation writes.
           while (mine() && !signal.aborted) {
             const updateSeq = this._selectedTicketUpdateSeq;
-            const full = await this.readTicketJSON(this.ticketURL(ticket), signal, 'Failed to load ticket details',
-              () => mine() && updateSeq === this._selectedTicketUpdateSeq);
+            const full = !waitForEditor && !waitForNotes && lookupCurrent?.() ? ticket :
+              await this.readTicketJSON(this.ticketURL(ticket), signal, 'Failed to load ticket details',
+                () => mine() && updateSeq === this._selectedTicketUpdateSeq);
+            lookupCurrent = null;
             if (!mine()) return;
             // Ticket SSE omits the body. Repeat a read that an SSE update
             // overtook instead of replacing newer ticket fields with the old response.
@@ -1116,6 +1120,7 @@ export function kontoraDetail() {
       };
       if (this.currentView === 'settings') ++this._settingsRevealSeq;
       this._applyingRoute = navigation;
+      let lookupTouched;
       try {
         if (this.currentView !== r.view) {
           if (await this.gotoView(r.view, navigation, r) === false || !mine()) return false;
@@ -1166,6 +1171,7 @@ export function kontoraDetail() {
           let t = this.allBoardTickets().find(x => this.sameTicket(x, identity));
           if (!t) {
             try {
+              if (this.isSecondary(identity)) lookupTouched = this._beginSnapshot();
               const response = await fetch(this.ticketURL(identity));
               if (!mine()) return false;
               if (response.status === 401) this.needsAuth = true;
@@ -1184,8 +1190,9 @@ export function kontoraDetail() {
             await this.archiveOpenRow(t, navigation);
             if (!mine()) return false;
           } else if (t && !alreadySelected) {
-            if (this.isMobile) await this.openMobileTicket(t, navigation);
-            else await this.selectTicket(t, navigation);
+            const lookupCurrent = lookupTouched && (() => !lookupTouched.has(this.ticketKey(t)));
+            if (this.isMobile) await this.openMobileTicket(t, navigation, lookupCurrent);
+            else await this.selectTicket(t, navigation, lookupCurrent);
             if (!mine()) return false;
           } else if (!t && this.selectedTicket) this.closeDetail(false);
         } else if (this.selectedTicket) {
@@ -1218,6 +1225,7 @@ export function kontoraDetail() {
         if (desktopAssistant && !r.restore && (!this.assistantOpen || this.assistantRail)) this.toggleAssistant();
         return true;
       } finally {
+        if (lookupTouched) this._endSnapshot(lookupTouched);
         if (this._applyingRoute === navigation) this._applyingRoute = null;
         if (mine()) this.writeHash({ replace: !!r.replace });
       }

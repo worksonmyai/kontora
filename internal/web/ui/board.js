@@ -214,11 +214,10 @@ export function kontoraBoard() {
       return parts.join(' \u00b7 ');
     },
 
-    // Markup for a column with no matching tickets. Keeps the .empty-state class
-    // so Sortable's filter still excludes it from dragging.
-    _emptyStateHTML(col) {
+    // Keep .empty-state so Sortable ignores both placeholders.
+    _emptyStateHTML(col, loading = false) {
       return '<div class="empty-state font-mono text-center text-[12px] text-surface-600 border border-dashed border-surface-700/60 rounded-lg py-7 px-4 mt-1">'
-        + this._escapeHtml('∅ ' + col.emptyText.toLowerCase()) + '</div>';
+        + this._escapeHtml(loading ? 'Loading archived tickets…' : '∅ ' + col.emptyText.toLowerCase()) + '</div>';
     },
 
     showInProgress() {
@@ -611,8 +610,9 @@ export function kontoraBoard() {
       var list = this._board[key] || [];
       var prev = this._rendered[key];
       if (!list.length) {
-        if (dirty || !prev || !prev.empty) el.innerHTML = this._emptyStateHTML(col);
-        this._rendered[key] = { empty: true, ids: [], sigs: {} };
+        const loading = key === 'archived' && this.ticketsRefreshing && this.secondaryArchivedCount(this.sourceFilter) > 0;
+        if (dirty || !prev || !prev.empty || prev.loading !== loading) el.innerHTML = this._emptyStateHTML(col, loading);
+        this._rendered[key] = { empty: true, ids: [], sigs: {}, loading };
         return;
       }
       // Null-prototype so a ticket id like "constructor" cannot read a stale
@@ -737,9 +737,7 @@ export function kontoraBoard() {
       this._bindBoardEvents(document.getElementById('board-cols'));
     },
 
-    // Crossing the 768px breakpoint destroys the layer that held the board and
-    // the terminal container. This is the one path that disposes the terminal:
-    // its container is going away, so the instance cannot be carried over.
+    // Switching layouts changes terminal input handling even if the host survives.
     _onBreakpointChange() {
       this.rememberDetailView(!this.isMobile);
       const hadDetailFocus = !!this.detailViewRoot(!this.isMobile)?.contains(document.activeElement);
@@ -1238,7 +1236,7 @@ export function kontoraBoard() {
       // Per-agent running tally for the sidebar, filled in this same pass so
       // agentRunningCount doesn't filter the whole ticket array per agent row.
       var running = Object.create(null);
-      var machineCounts = Object.create(null);
+      var machineCounts = Object.assign(Object.create(null), this.secondaryArchivedCounts);
       // Passive status rollups are not processes and stay sidebar-only.
       // Agent-backed epics join the board and process tallies once, just like
       // workers; collecting them for the rail must not count them again.
@@ -1318,8 +1316,11 @@ export function kontoraBoard() {
       return ago && ago !== 'just now' ? 'oldest ' + ago : '';
     },
 
-    // Desktop header counts read the cached column list reactively.
-    // `renderColumn` and `renderBoard` use it to render cards.
+    colCount(key) {
+      const loaded = this.boardTickets(key).length;
+      if (key !== 'archived' || this.needsInputOnly || !this.filterQueryEmpty(this.parseFilterQuery(this.searchQuery))) return loaded;
+      return loaded + this.secondaryArchivedCount(this.sourceFilter);
+    },
     boardTickets(key) {
       return this._board[key] || [];
     },

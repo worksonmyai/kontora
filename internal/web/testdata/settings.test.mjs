@@ -283,7 +283,7 @@ for (const boundary of ['headers', 'body']) {
       assert.deepEqual([...state.configCache.custom_statuses], ['newer']);
       assert.equal(state.tickets, tickets);
       Object.assign(state, { _builtinColumns: [{ key: 'done', statuses: ['done'] }], _knownCustomStatuses: {},
-        allBoardTickets: () => state.tickets, mobileColumn: () => null, setActiveColumn() {} });
+        allBoardTickets: () => state.tickets, secondaryArchivedCount: () => 0, mobileColumn: () => null, setActiveColumn() {} });
       assert.ok(state._deriveColumns().some(column => column.key === 'newer'));
       assert.equal(state.columns.some(column => column.key === 'obsolete'), false);
     });

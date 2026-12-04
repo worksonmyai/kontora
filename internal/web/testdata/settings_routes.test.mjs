@@ -815,13 +815,14 @@ function columnStartup(hash) {
   const requests = {
     '/api/config': () => response(config),
     '/api/ticket-sources': () => response([{ id: 'team', available: true }]),
-    '/api/sources/team/tickets': () => response(folder),
+    '/api/sources/team/tickets?archived=include': () => response({ tickets: folder, archived_count: 0 }),
   };
   globalThis.fetch = url => requests[url]();
   globalThis.document = {};
   const noop = () => {};
   Object.assign(state, {
     loading: true, ticketSourcesLoaded: false, ticketsLastLoaded: null, configCache: null,
+    isCollapsed: () => false,
     initTheme: noop, initMobile: noop, setupSettingsLifecycle: noop,
     _bindGlobalEvents: noop, setupAgentPicker: noop, setupTicketRefresh: noop, applyConfigTheme: noop,
     _mountBoard: noop, automationsRefresh: noop, initAssistant: noop, companionInit: noop,
@@ -840,7 +841,7 @@ function columnStartup(hash) {
   } };
 }
 
-for (const [key, delayedRead] of [['release', '/api/config'], ['external_status', '/api/sources/team/tickets']]) {
+for (const [key, delayedRead] of [['release', '/api/config'], ['external_status', '/api/sources/team/tickets?archived=include']]) {
   test(`startup waits for ${delayedRead} before validating ${key}`, async () => {
     const h = columnStartup('#/column/' + key);
     const read = h.requests[delayedRead];
@@ -861,7 +862,7 @@ for (const [key, delayedRead] of [['release', '/api/config'], ['external_status'
 }
 
 for (const [failedRead, recoveredKey] of [['/api/config', 'release'], ['/api/ticket-sources', 'external_status'],
-  ['/api/sources/team/tickets', 'external_status'], ['/api/config', '']]) {
+  ['/api/sources/team/tickets?archived=include', 'external_status'], ['/api/config', '']]) {
   test(`failed ${failedRead} keeps the column URL until Retry ${recoveredKey ? 'confirms it' : 'rules it out'}`, async () => {
     const key = recoveredKey || 'missing';
     // Noncanonical but equivalent escapes must not be rewritten on failure.

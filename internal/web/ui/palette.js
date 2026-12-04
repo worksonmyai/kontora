@@ -270,7 +270,7 @@ export function kontoraPalette() {
       var groups = [];
       var entries = this.allBoardTickets();
       var scoped = this.paletteScope ? entries.find(t => this.ticketKey(t) === this.paletteScope) : null;
-      // The scoped ticket was deleted or archived while the palette was open.
+      // A collapsed refresh can omit the scoped ticket without changing its status.
       if (this.paletteScope && !scoped) this.paletteScope = null;
 
       if (scoped && this.paletteScopeKind === 'schedule') {

@@ -2300,7 +2300,7 @@
                x-data="{ colHover: false }" @mouseenter="colHover = true" @mouseleave="colHover = false">
             <div class="col-head" tabindex="-1" role="group" :aria-label="col.label + ' column'" :data-status="col.key">
               <span class="col-head-label" :data-tip="col.tip" x-text="col.label"></span>
-              <span class="col-head-count num" x-text="boardTickets(col.key).length"></span>
+              <span class="col-head-count num" x-text="colCount(col.key)"></span>
               <button x-show="col.key === 'open' && colHover"
                       x-transition:enter="transition-opacity duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100"
                       x-transition:leave="transition-opacity duration-100" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0"
@@ -2360,7 +2360,7 @@
                  @keydown.enter.prevent="expandBoardColumn(col.key, { focus: true })" @keydown.space.prevent="expandBoardColumn(col.key, { focus: true })"
                  :aria-label="'Expand ' + col.label + ' column'">
               <span class="w-[7px] h-[7px] rounded-[2px] shrink-0 relative z-[1] pointer-events-none" :style="'background: ' + railSwatch(col)" aria-hidden="true"></span>
-              <span class="font-mono text-[10px] font-bold tracking-[.12em] text-tx-3 uppercase [writing-mode:vertical-rl] relative z-[1] pointer-events-none"><span x-text="col.label"></span> <span class="font-normal text-tx-4 num" x-text="boardTickets(col.key).length"></span></span>
+              <span class="font-mono text-[10px] font-bold tracking-[.12em] text-tx-3 uppercase [writing-mode:vertical-rl] relative z-[1] pointer-events-none"><span x-text="col.label"></span> <span class="font-normal text-tx-4 num" x-text="colCount(col.key)"></span></span>
               <!-- The rail item can still receive a Sortable drop. -->
               <div class="absolute inset-0" :id="'col-' + col.key" :data-drop-status="col.dropStatus" x-data="boardSortableOwner(col.key)"></div>
             </div>
@@ -2370,11 +2370,9 @@
     </div>
     </div>
 
-    <!-- Ticket page (desktop). Opaque, and above the card menus (z-20) the
-         board can leave open behind it. x-if for the reason the three views
-         are: closing a ticket gives its nodes and bindings back. closeDetail
-         disposes the terminal before it clears selectedTicket, so the session
-         is already gone by the time this subtree is. -->
+    <!-- The opaque desktop detail covers open card menus (z-20). x-if releases
+         its nodes and bindings on close. closeDetail disconnects the stream
+         before removing the pane and keeps the renderer for reuse. -->
     <template x-if="selectedTicket">
     <div data-ticket-detail tabindex="-1" class="ticket-detail-shell absolute inset-0 z-30 flex flex-col bg-surface-950">
 
@@ -6063,7 +6061,7 @@
                 <button type="button" :aria-pressed="mobileColumnMode() === 'day'" @click="mobileColumnModeChange('day')">By day</button>
                 <button type="button" :aria-pressed="mobileColumnMode() === 'project'" @click="mobileColumnModeChange('project')">By project</button>
               </div>
-              <p x-show="!mobileColumnRows().length" class="mobile-list-empty" role="status" x-text="mobileIncompleteCount() ? 'No matches in loaded tickets.' : 'No tickets match this list.'"></p>
+              <p x-show="!mobileColumnRows().length" class="mobile-list-empty" role="status" x-text="mobileColumnIncomplete() ? 'No matches in loaded tickets.' : 'No tickets match this list.'"></p>
             </div>
           </template>
         </div>

@@ -76,7 +76,7 @@ export function kontoraTickets() {
       signal.throwIfAborted();
       if (!response.ok) {
         if (response.status === 401 && current()) this.ticketReadUnauthorized();
-        throw new Error(message);
+        throw Object.assign(new Error(message), { status: response.status });
       }
       const data = await response.json();
       signal.throwIfAborted();
@@ -133,7 +133,8 @@ export function kontoraTickets() {
     },
 
     ticketBoardEmpty() {
-      return this.ticketsLastLoaded !== null && this.ticketSourcesLoaded && !this.ticketsLoadError && !this.ticketSourcesFailed() && this.allBoardTickets().length === 0;
+      return this.ticketsLastLoaded !== null && this.ticketSourcesLoaded && !this.ticketsLoadError && !this.ticketSourcesFailed() &&
+        this.allBoardTickets().length === 0 && !this.secondaryArchivedCount();
     },
 
     invalidateConfigReads() {
@@ -262,6 +263,7 @@ export function kontoraTickets() {
       }
       var known = new Set(cols.flatMap(c => c.statuses));
       var extra = new Set();
+      if (!known.has('archived') && this.secondaryArchivedCount() > 0) extra.add('archived');
       for (var t of this.allBoardTickets()) {
         if (!known.has(t.status) && (this.isSecondary(t) || this.executionActive(t))) extra.add(t.status);
       }
@@ -450,8 +452,8 @@ export function kontoraTickets() {
           }
         }
         this.queueTicketUpdate(projection, { openTerminal: false });
-      }
-      else if (!this.archiveDetailOpen() && this._claimKey !== this.ticketKey(selected)) this.closeDetail();
+      } else if (!(secondary && this.secondaryArchivedOmitted(selected.source)) &&
+          !this.archiveDetailOpen() && this._claimKey !== this.ticketKey(selected)) this.closeDetail();
     },
 
     liveWaitFields(ticket) {
@@ -497,6 +499,7 @@ export function kontoraTickets() {
       })().finally(() => {
         refreshFlight = null;
         this.ticketsRefreshing = false;
+        if (this.secondaryArchivedCount(this.sourceFilter) && !this.isCollapsed('archived')) this.scheduleBoardFlush();
       });
       return refreshFlight;
     },
@@ -540,8 +543,20 @@ export function kontoraTickets() {
           const update = this._selectedTicketUpdateSeq;
           const ackVersion = this._editorAckVersion(key);
           const superseded = () => update !== this._selectedTicketUpdateSeq || ackVersion !== this._editorAckVersion(key);
-          const full = await this.readTicketJSON(this.ticketURL(selected), signal, 'Failed to refresh ticket details',
-            () => mine() && !superseded());
+          let full;
+          try {
+            full = await this.readTicketJSON(this.ticketURL(selected), signal, 'Failed to refresh ticket details',
+              () => mine() && !superseded());
+          } catch (e) {
+            if (!(this.isSecondary(selected) && e.status === 404)) throw e;
+            if (!mine()) return;
+            if (superseded()) continue;
+            if (this.secondaryArchivedOmitted(selected.source) && this.secondarySlot(selected) < 0 && this._claimKey !== key) {
+              this.closeDetail();
+              return;
+            }
+            throw e;
+          }
           if (!mine()) return;
           if (superseded()) continue;
           if (!this.sameTicket(full, selected)) throw new Error('Invalid ticket detail');

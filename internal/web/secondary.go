@@ -148,7 +148,17 @@ func (s *Server) refuseSecondaryRoute(w http.ResponseWriter, r *http.Request) {
 	writeSecondaryError(w, ErrSecondaryOperationRefused)
 }
 
+type secondaryTicketList struct {
+	Tickets       []TicketInfo `json:"tickets"`
+	ArchivedCount int          `json:"archived_count"`
+}
+
 func (s *Server) handleSecondaryList(w http.ResponseWriter, r *http.Request) {
+	archived, filtered := r.URL.Query()["archived"]
+	if filtered && (len(archived) != 1 || (archived[0] != "include" && archived[0] != "exclude")) {
+		writeJSONError(w, http.StatusBadRequest, "Specify archived once, with value include or exclude.")
+		return
+	}
 	svc, ok := s.secondaryService(w, r)
 	if !ok {
 		return
@@ -161,7 +171,25 @@ func (s *Server) handleSecondaryList(w http.ResponseWriter, r *http.Request) {
 	if tickets == nil {
 		tickets = []TicketInfo{}
 	}
-	writeJSON(w, http.StatusOK, tickets)
+	if !filtered {
+		writeJSON(w, http.StatusOK, tickets)
+		return
+	}
+	result := secondaryTicketList{Tickets: tickets}
+	for i := range tickets {
+		if tickets[i].Status == string(ticket.StatusArchived) {
+			result.ArchivedCount++
+		}
+	}
+	if archived[0] == "exclude" && result.ArchivedCount > 0 {
+		result.Tickets = make([]TicketInfo, 0, len(tickets)-result.ArchivedCount)
+		for i := range tickets {
+			if tickets[i].Status != string(ticket.StatusArchived) {
+				result.Tickets = append(result.Tickets, tickets[i])
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleSecondaryGet(w http.ResponseWriter, r *http.Request) {

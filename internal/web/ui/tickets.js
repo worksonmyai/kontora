@@ -302,7 +302,10 @@ export function kontoraTickets() {
       this._nowTimer = setInterval(() => { this.now = Date.now(); this._updateCardTimers(); }, 30000);
       // Recompute the board when the filter query changes. Debounced so typing
       // doesn't re-filter every column on each keystroke.
-      this.$watch('searchQuery', () => this.debounceRecomputeBoard());
+      this.$watch('searchQuery', () => {
+        this.rememberMachineFilter();
+        this.debounceRecomputeBoard();
+      });
       // The palette model is small and fully in memory, so it rebuilds on every
       // keystroke without a debounce.
       this.$watch('paletteQuery', () => this.onPaletteQueryChanged());
@@ -353,6 +356,7 @@ export function kontoraTickets() {
       this.setupTicketRefresh();
       await Promise.all([this.refreshTickets(), config]);
       if (this._appDestroyed) return;
+      if (!this.needsAuth) this.restoreMachineFilter();
       this.loading = false;
       if (this.needsAuth) {
         // The stream answers 401 too; retrying it would only repeat that.

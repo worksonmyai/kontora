@@ -2220,6 +2220,53 @@ async function mobileCapture(page, width, theme, state) {
   assert.equal(png.subarray(1, 4).toString(), 'PNG');
   assert.ok(png.length > 1000, `Empty capture: ${state}`);
 }
+test('machine filter survives reload and forgets cleared selections', async t => {
+  const localName = 'Test Mac';
+  const local = ticket('kon-local-filter', 'Local fixture');
+  const remote = ticket('kon-remote-filter', 'Remote fixture', { source });
+  await withPage(t, 1280, 'dark', async page => {
+    const search = page.getByRole('textbox', { name: 'Filter tickets', exact: true });
+    const machines = page.locator('[data-machine-filters]');
+    const localButton = machines.getByRole('button', { name: /^Test Mac\b/ });
+    const remoteButton = machines.getByRole('button', { name: /^studio\b/ });
+    const titles = page.locator('#board-cols .card-title');
+    const reload = async () => {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await ready(page);
+    };
+
+    await localButton.click();
+    await reload();
+    await expect(search).toHaveValue('machine:="Test Mac"');
+    await expect(localButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(titles).toHaveText([local.title]);
+
+    await remoteButton.click();
+    await reload();
+    await expect(search).toHaveValue('machine:=' + sourceName);
+    await expect(remoteButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(titles).toHaveText([remote.title]);
+
+    await remoteButton.click();
+    await reload();
+    await expect(search).toHaveValue('');
+    await expect(titles).toHaveCount(2);
+
+    await remoteButton.click();
+    await search.fill(`machine:=${sourceName} Remote`);
+    await expect(titles).toHaveText([remote.title]);
+    await reload();
+    await expect(search).toHaveValue('');
+    await expect(titles).toHaveCount(2);
+
+    await remoteButton.click();
+    await page.route('**/api/ticket-sources', route => route.fulfill({ json: [] }));
+    await reload();
+    await expect(search).toHaveValue('');
+    await expect(titles).toHaveText([local.title]);
+  }, { sidebar: true, onlyRecords: true, config: { instance_name: localName }, records: [local, remote] });
+});
+
 const remoteBoardRunning = { status: 'in_progress', execution_active: true, stage: 'code', started_at: '2026-10-01T09:30:00Z' };
 const remoteBoardLocal = ticket('kon-local', 'Index recent activity', { ...remoteBoardRunning, claimed_by: 'mac-studio' });
 const remoteBoardSecondary = ticket('kon-remote', 'Check the release build', {

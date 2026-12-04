@@ -1,5 +1,7 @@
 // The search-box filter grammar and the matcher the board runs it through.
 
+const MACHINE_FILTER_KEY = 'kontora-machine-filter';
+
 // Split a filter box into terms. A double-quoted run counts as one term, which
 // is how a project or agent name that has a space in it survives the split.
 // Quoted runs support escaped quotes and backslashes. An unclosed quote runs
@@ -105,6 +107,23 @@ export function kontoraFilter() {
     // name that contains it.
     toggleFilterToken(key, value) {
       this.searchQuery = this.filterTokenActive(key, value) ? '' : key + ':=' + this._quoteFilterValue(value);
+    },
+
+    rememberMachineFilter() {
+      const name = this.parseFilterQuery(this.searchQuery).machine[0]?.value;
+      try {
+        if (name && this.filterTokenActive('machine', name)) localStorage.setItem(MACHINE_FILTER_KEY, name);
+        else localStorage.removeItem(MACHINE_FILTER_KEY);
+      } catch (e) {}
+    },
+
+    restoreMachineFilter() {
+      if (this.searchQuery) return;
+      let name;
+      try { name = localStorage.getItem(MACHINE_FILTER_KEY); } catch (e) { return; }
+      if (!name) return;
+      const machine = this.machineRows().find(row => row.available && row.name.toLowerCase() === name);
+      if (machine) this.toggleFilterToken('machine', machine.name);
     },
 
     // True only when the query is the token that row's click writes, so a row

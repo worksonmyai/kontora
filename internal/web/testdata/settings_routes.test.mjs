@@ -7,6 +7,7 @@ import { kontoraSettings } from '../ui/settings.js';
 import { kontoraAutomations } from '../ui/automations.js';
 import { kontoraTickets } from '../ui/tickets.js';
 import { kontoraSources } from '../ui/sources.js';
+import { kontoraFilter } from '../ui/filter.js';
 
 // Use the shipped Alpine proxies: a guard target read back from component
 // state is not the plain destination object passed into gotoView.
@@ -577,7 +578,7 @@ function columnHarness(hash = '#/', { reactive = false } = {}) {
   const h = harness(hash, { reactive });
   const { state } = h;
   Object.defineProperties(state, Object.getOwnPropertyDescriptors(kontoraTickets()));
-  Object.assign(state, kontoraSources(), {
+  Object.assign(state, kontoraSources(), kontoraFilter(), {
     isMobile: true, outputSubject: () => null,
     tickets: [], ticketsLastLoaded: 1, ticketSourcesLoaded: true, configCache: {},
     _builtinColumns: ['open', 'human_review', 'done'].map(key => ({ key, statuses: [key] })),

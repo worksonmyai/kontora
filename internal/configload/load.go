@@ -4,9 +4,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/plugin/bundled"
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
+	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
@@ -19,45 +25,139 @@ func LoadReader(r io.Reader) (*config.Config, error) {
 }
 
 type Loader struct {
-	Describe catalog.DescribeFunc
+	// WatchScripts receives resolved disk paths before any script is opened, even if the draft fails validation.
+	WatchScripts func(paths []string)
+	Describe     catalog.DescribeFunc
 	// On daemon saves and reloads, resolve relative script paths against the running plugins_dir until restart.
 	PluginsDir string
 }
 
+type LoadedPlugin struct {
+	Path       string
+	Descriptor pluginwire.Descriptor
+	Runtime    *lua.Plugin
+}
+
+type Plugins map[string]LoadedPlugin
+
+func (p Plugins) Close() {
+	for _, plugin := range p {
+		_ = plugin.Runtime.Close(context.Background())
+	}
+}
+
 func (l Loader) Load(path string) (*config.Config, error) {
-	return config.Load(path, config.WithCatalogResolver(l.resolver()))
+	return config.Load(path, config.WithCatalogResolver(l.resolver(context.Background(), nil)))
+}
+
+// LoadPlugins transfers the loaded runtimes to the caller on success.
+func (l Loader) LoadPlugins(ctx context.Context, path string) (*config.Config, Plugins, error) {
+	plugins := make(Plugins)
+	cfg, err := config.Load(path, config.WithCatalogResolver(l.resolver(ctx, plugins)))
+	if err != nil {
+		plugins.Close()
+		return nil, nil, err
+	}
+	return cfg, plugins, nil
 }
 
 func (l Loader) LoadReader(r io.Reader) (*config.Config, error) {
-	return config.LoadReader(r, config.WithCatalogResolver(l.resolver()))
+	return config.LoadReader(r, config.WithCatalogResolver(l.resolver(context.Background(), nil)))
 }
 
 func (l Loader) Validate(cfg *config.Config) error {
-	return cfg.ValidateWithResolver(l.resolver())
+	return cfg.ValidateWithResolver(l.resolver(context.Background(), nil))
 }
 
-func (l Loader) resolver() config.CatalogResolver {
-	describe := l.Describe
-	if describe == nil {
-		describe = runtimeUnavailable
-	}
-	resolve := catalog.Resolver(context.Background(), describe)
+func (l Loader) resolver(ctx context.Context, plugins Plugins) config.CatalogResolver {
 	return func(cfg *config.Config) (config.Catalog, error) {
-		if l.PluginsDir == "" || l.PluginsDir == cfg.PluginsDir {
-			return resolve(cfg)
+		snapshot := *cfg
+		if l.PluginsDir != "" {
+			snapshot.PluginsDir = l.PluginsDir
 		}
-		// The saved paths must resolve on restart, even though we describe the running scripts.
-		if err := catalog.ValidatePaths(cfg); err != nil {
+		scripts, err := catalog.DiscoverScripts(&snapshot)
+		if l.WatchScripts != nil {
+			l.WatchScripts(scripts.DiskPaths())
+		}
+		if err != nil {
 			return nil, err
 		}
-		snapshot := *cfg
-		snapshot.PluginsDir = l.PluginsDir
-		return resolve(&snapshot)
+		if snapshot.PluginsDir != cfg.PluginsDir {
+			// The saved paths must also resolve on restart.
+			if _, err := catalog.DiscoverScripts(cfg); err != nil {
+				return nil, err
+			}
+		}
+		describe := l.Describe
+		if describe == nil {
+			describe = func(ctx context.Context, name, path string) (pluginwire.Descriptor, error) {
+				plugin, err := loadScript(ctx, name, path, snapshot.PluginsDir)
+				if err != nil {
+					return pluginwire.Descriptor{}, err
+				}
+				if plugins == nil {
+					_ = plugin.Runtime.Close(context.Background())
+				} else {
+					plugins[name] = plugin
+				}
+				return plugin.Descriptor, nil
+			}
+		}
+		return scripts.Describe(ctx, describe)
 	}
 }
 
-func runtimeUnavailable(context.Context, string, string) (pluginwire.Descriptor, error) {
-	return pluginwire.Descriptor{}, errors.New("plugin runtime not available")
+func loadScript(ctx context.Context, name, path, pluginsDir string) (LoadedPlugin, error) {
+	var files fs.FS
+	var file string
+	if path == "" {
+		var err error
+		files, file, err = bundled.Lookup(name)
+		if err != nil {
+			return LoadedPlugin{}, err
+		}
+	} else {
+		files, file = scriptFile(path), filepath.Base(path)
+	}
+	runtime, desc, err := lua.Load(ctx, files, file, lua.Options{
+		Name: name, SourcePath: path, StateDir: filepath.Join(config.ExpandTilde(pluginsDir), name),
+	})
+	if err != nil {
+		return LoadedPlugin{}, err
+	}
+	return LoadedPlugin{Path: path, Descriptor: desc, Runtime: runtime}, nil
+}
+
+type scriptFile string
+
+func (path scriptFile) Open(name string) (fs.File, error) {
+	if !fs.ValidPath(name) || name != filepath.Base(string(path)) {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}
+	notRegular := func() error {
+		return &fs.PathError{Op: "open", Path: string(path), Err: errors.New("plugin script must be a regular file")}
+	}
+	info, err := os.Stat(string(path))
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, notRegular()
+	}
+	// The path may now point to a different file. Do not block on a FIFO or read a special file.
+	file, err := os.OpenFile(string(path), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err = file.Stat()
+	if err == nil && info.Mode().IsRegular() {
+		return file, nil
+	}
+	_ = file.Close()
+	if err != nil {
+		return nil, err
+	}
+	return nil, notRegular()
 }
 
 // LoadRemoteDraft validates a remote edit without checking plugin descriptors.

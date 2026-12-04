@@ -30,12 +30,14 @@ import (
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/hook"
 	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/metrics"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/pipeline"
+	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/prompt"
 	"github.com/worksonmyai/kontora/internal/session"
@@ -302,6 +304,11 @@ func WithConfigPath(path string) Option {
 	return func(d *Daemon) { d.configPath = path }
 }
 
+// WithLoadedPlugins transfers the runtimes from the startup config load to Run.
+func WithLoadedPlugins(plugins configload.Plugins) Option {
+	return func(d *Daemon) { d.startupPlugins = plugins }
+}
+
 // WithConfigOverride registers the caller's command-line overrides. New applies
 // fn to the starting config and every reload applies it again, so the running
 // config and a freshly loaded one never disagree about a flag.
@@ -475,9 +482,16 @@ type Daemon struct {
 	// config a reload loads. Set once at construction, read without a lock.
 	configOverride func(*config.Config)
 
+	startupPlugins configload.Plugins
+	pluginRuntime  atomic.Pointer[registry.Registry]
+	pluginOverride registry.Caller
+
 	// reloadMu serializes config reloads from the different triggers (SIGHUP,
 	// the config file watcher, and the config mutation endpoints).
-	reloadMu sync.Mutex
+	reloadMu    sync.Mutex
+	reloadCtx   context.Context
+	configWatch *configWatcher
+	scriptPaths []string
 
 	secondaryMu     sync.Mutex
 	secondary       map[string]*secondaryCatalog
@@ -760,6 +774,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
 
+	startupPlugins := d.startupPlugins
+	d.startupPlugins = nil
+	defer func() { startupPlugins.Close() }()
+
 	lockFile, err := d.acquireLock()
 	if err != nil {
 		return fmt.Errorf("acquiring lock: %w", err)
@@ -789,6 +807,24 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if err := os.MkdirAll(logsDir, 0o755); err != nil {
 		return fmt.Errorf("creating logs dir: %w", err)
 	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	// Flush metrics after the workers finish and the plugin registry closes or reaches its shutdown deadline.
+	stopMetrics := d.startMetrics(ctx, cfg)
+	defer stopMetrics()
+
+	startupScripts := scriptSnapshots(startupPlugins)
+	stopPlugins, err := d.startPlugins(ctx, cfg, startupPlugins)
+	if err != nil {
+		return err
+	}
+	startupPlugins = nil
+	defer stopPlugins()
+
+	stopConfigWatch := d.openConfigWatcher()
+	defer stopConfigWatch()
 
 	// The dispatcher is configured before the scan and before the web server.
 	// The scan's seeds are what a later transition diffs against, so a
@@ -892,12 +928,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}
 	}
 
-	// Registered before d.background.Wait() below, so LIFO runs it last: the
-	// final flush then carries the measurements of work that outlived the
-	// event loop.
-	stopMetrics := d.startMetrics(ctx, cfg)
-	defer stopMetrics()
-
 	// Registered before the cancel below so it runs after it: background work
 	// stops on a cancelled context, and waiting first would hang.
 	defer d.background.Wait()
@@ -907,7 +937,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// out the whole assistant timeout.
 	defer d.assistant.stopAll()
 
-	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	// On the cancellable context, so a cancelled daemon stops the worker before
@@ -937,8 +966,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.scheduleLoop(ctx)
 	})
 
-	stopReloadTriggers := d.startReloadTriggers(ctx, &wg, hup)
-	defer stopReloadTriggers()
+	d.startReloadTriggers(ctx, &wg, hup, startupScripts)
 
 	removals := time.NewTicker(time.Second)
 	defer removals.Stop()

@@ -109,6 +109,22 @@ func TestWatcherNilFilterReportsEverything(t *testing.T) {
 	require.Equal(t, path, ev.Path)
 }
 
+func TestWatcherBatchesAcrossDirectories(t *testing.T) {
+	w, err := NewBatch(250*time.Millisecond, MarkdownFilter)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, w.Close()) })
+	for range 3 {
+		dir := t.TempDir()
+		require.NoError(t, w.Add(dir))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "ticket.md"), []byte("text"), 0o600))
+	}
+	w.Signal()
+	require.Equal(t, OpChanged, waitEvent(t, w, 5*time.Second).Op)
+	assertNoEvent(t, w, 500*time.Millisecond)
+	require.NoError(t, w.Close())
+	require.NoError(t, w.Close())
+}
+
 func waitEvent(t *testing.T, w *Watcher, timeout time.Duration) Event {
 	t.Helper()
 	select {

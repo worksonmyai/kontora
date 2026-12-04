@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -15,6 +16,28 @@ import (
 
 type DescribeFunc func(ctx context.Context, name, path string) (pluginwire.Descriptor, error)
 
+type ScriptError struct {
+	Name string
+	Path string
+	Err  error
+}
+
+func (e *ScriptError) Error() string {
+	if diagnostic, ok := errors.AsType[interface {
+		error
+		SourceDiagnostic() string
+	}](e.Err); ok {
+		return fmt.Sprintf("loading plugin %q: %s", e.Name, diagnostic.SourceDiagnostic())
+	}
+	source := e.Path
+	if source == "" {
+		source = "bundled"
+	}
+	return fmt.Sprintf("plugin %q (%s): %v", e.Name, source, e.Err)
+}
+
+func (e *ScriptError) Unwrap() error { return e.Err }
+
 type entry struct {
 	settings config.PluginSettings
 	channels map[string]config.PluginChannelType
@@ -25,38 +48,58 @@ type catalog map[string]entry
 
 func Resolver(ctx context.Context, describe DescribeFunc) config.CatalogResolver {
 	return func(cfg *config.Config) (config.Catalog, error) {
-		result := make(catalog, len(cfg.Plugins))
-		for _, key := range slices.Sorted(maps.Keys(cfg.Plugins)) {
-			path, err := configuredScriptPath(cfg, key)
-			if err != nil {
-				return nil, err
-			}
-			source := path
-			if source == "" {
-				source = "bundled"
-			}
-			descriptor, err := describe(ctx, key, path)
-			if err != nil {
-				return nil, fmt.Errorf("plugin %q (%s): %w", key, source, err)
-			}
-			plugin, err := describeEntry(descriptor)
-			if err != nil {
-				return nil, fmt.Errorf("plugin %q (%s): %w", key, source, err)
-			}
-			result[key] = plugin
+		scripts, err := DiscoverScripts(cfg)
+		if err != nil {
+			return nil, err
 		}
-		return result, nil
+		return scripts.Describe(ctx, describe)
 	}
 }
 
-// ValidatePaths checks that configured paths resolve without consulting the filesystem.
-func ValidatePaths(cfg *config.Config) error {
+type script struct{ name, path string }
+type Scripts []script
+
+// DiscoverScripts returns every resolvable path even if some paths are invalid.
+func DiscoverScripts(cfg *config.Config) (Scripts, error) {
+	scripts := make(Scripts, 0, len(cfg.Plugins))
+	var firstErr error
 	for _, key := range slices.Sorted(maps.Keys(cfg.Plugins)) {
-		if _, err := configuredScriptPath(cfg, key); err != nil {
-			return err
+		path, err := configuredScriptPath(cfg, key)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		scripts = append(scripts, script{name: key, path: path})
+	}
+	return scripts, firstErr
+}
+
+func (s Scripts) DiskPaths() []string {
+	paths := make([]string, 0, len(s))
+	for _, script := range s {
+		if script.path != "" {
+			paths = append(paths, script.path)
 		}
 	}
-	return nil
+	return paths
+}
+
+func (s Scripts) Describe(ctx context.Context, describe DescribeFunc) (config.Catalog, error) {
+	result := make(catalog, len(s))
+	for _, script := range s {
+		descriptor, err := describe(ctx, script.name, script.path)
+		if err != nil {
+			return nil, &ScriptError{Name: script.name, Path: script.path, Err: err}
+		}
+		plugin, err := describeEntry(descriptor)
+		if err != nil {
+			return nil, &ScriptError{Name: script.name, Path: script.path, Err: err}
+		}
+		result[script.name] = plugin
+	}
+	return result, nil
 }
 
 func configuredScriptPath(cfg *config.Config, key string) (string, error) {

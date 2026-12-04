@@ -211,7 +211,7 @@ func cmdStart() {
 		log.Fatalf("parsing flags: %v", err)
 	}
 
-	cfg, ticketsDirNote := loadConfigOrSetup(*configPath)
+	cfg, plugins, ticketsDirNote := loadConfigOrSetup(*configPath)
 	cfg.ApplyServerEnvOverrides()
 
 	// The daemon runs agents against whatever store it resolved, unattended and
@@ -234,12 +234,12 @@ func cmdStart() {
 		}
 	}
 
-	if err := runDaemon(cfg, *configPath, override); err != nil {
+	if err := runDaemon(cfg, plugins, *configPath, override); err != nil {
 		log.Fatalf("daemon: %v", err)
 	}
 }
 
-func runDaemon(cfg *config.Config, configPath string, override func(*config.Config)) error {
+func runDaemon(cfg *config.Config, plugins configload.Plugins, configPath string, override func(*config.Config)) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -255,6 +255,7 @@ func runDaemon(cfg *config.Config, configPath string, override func(*config.Conf
 		daemon.WithLogger(logger),
 		daemon.WithLockPath(cfg.DaemonLockPath()),
 		daemon.WithConfigPath(configPath),
+		daemon.WithLoadedPlugins(plugins),
 		daemon.WithConfigOverride(override),
 		daemon.WithVersion(version),
 	)
@@ -2089,12 +2090,11 @@ func mustLoadConfig(configPath string) *config.Config {
 	return nil
 }
 
-// The second return is the note from foldEnvOverConfig, which the daemon prints
-// only when no --tickets-dir was given: that flag makes the environment moot.
-func loadConfigOrSetup(configPath string) (*config.Config, string) {
-	cfg, err := configload.Load(configPath)
+func loadConfigOrSetup(configPath string) (*config.Config, configload.Plugins, string) {
+	loader := configload.Loader{}
+	cfg, plugins, err := loader.LoadPlugins(context.Background(), configPath)
 	if err == nil {
-		return cfg, foldEnvOverConfig(cfg, configPath)
+		return cfg, plugins, foldEnvOverConfig(cfg, configPath)
 	}
 	if !errors.Is(err, config.ErrNotFound) {
 		log.Fatalf("loading config: %v", err)
@@ -2109,9 +2109,9 @@ func loadConfigOrSetup(configPath string) (*config.Config, string) {
 		}
 		log.Fatalf("setup: %v", setupErr)
 	}
-	cfg, err = configload.Load(configPath)
+	cfg, plugins, err = loader.LoadPlugins(context.Background(), configPath)
 	if err != nil {
 		log.Fatalf("loading config after setup: %v", err)
 	}
-	return cfg, foldEnvOverConfig(cfg, configPath)
+	return cfg, plugins, foldEnvOverConfig(cfg, configPath)
 }

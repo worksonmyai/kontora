@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -10,6 +11,9 @@ import (
 	"strings"
 	"time"
 )
+
+// Keep settings within the integer range accepted by Lua's JSON decoder.
+const maxPluginInteger = 1<<53 - 1
 
 func (c *Config) validatePluginSettings() error {
 	if len(c.Plugins) > 0 && c.catalog == nil {
@@ -90,7 +94,16 @@ func validateSettings(raw json.RawMessage, fields []PluginField) error {
 			return fmt.Errorf("unknown with field %q", name)
 		}
 		value := values[name]
-		if !matchesSettingType(value, field.Type) {
+		if field.Type == "int" {
+			n, ok := value.(json.Number)
+			i, err := n.Int64()
+			if !ok || errors.Is(err, strconv.ErrSyntax) {
+				return fmt.Errorf("with.%s must have type int", name)
+			}
+			if err != nil || i < -maxPluginInteger || i > maxPluginInteger {
+				return fmt.Errorf("with.%s must be an integer in [%d, %d]", name, -maxPluginInteger, maxPluginInteger)
+			}
+		} else if !matchesSettingType(value, field.Type) {
 			return fmt.Errorf("with.%s must have type %s", name, field.Type)
 		}
 		if s, ok := value.(string); ok && len(field.Enum) > 0 && !slices.Contains(field.Enum, s) {
@@ -115,13 +128,6 @@ func matchesSettingType(value any, kind string) bool {
 	case "bool":
 		_, ok := value.(bool)
 		return ok
-	case "int":
-		n, ok := value.(json.Number)
-		if !ok {
-			return false
-		}
-		_, err := n.Int64()
-		return err == nil
 	case "duration":
 		s, ok := value.(string)
 		if !ok {

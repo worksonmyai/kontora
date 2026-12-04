@@ -21,6 +21,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -179,7 +180,7 @@ func (h *reloadHarness) writeConfigAtomicErr(content string) error {
 func (h *reloadHarness) newDaemonWithConfig(t *testing.T, content string, opts ...Option) *Daemon {
 	t.Helper()
 	h.writeConfig(t, content)
-	cfg, err := config.Load(h.configPath)
+	cfg, plugins, err := (configload.Loader{}).LoadPlugins(t.Context(), h.configPath)
 	require.NoError(t, err, "initial config must load")
 	cfg.ApplyEnvOverrides()
 	cfg.ApplyServerEnvOverrides()
@@ -190,6 +191,7 @@ func (h *reloadHarness) newDaemonWithConfig(t *testing.T, content string, opts .
 		WithDebounce(50*time.Millisecond),
 		WithLockPath(h.lockPath),
 		WithConfigPath(h.configPath),
+		WithLoadedPlugins(plugins),
 		WithRunner(DirectRunner),
 		WithAgentLookup(passthroughAgentLookup),
 		WithSkipOrphanCleanup(),
@@ -1172,40 +1174,37 @@ func TestReload_SerializesConcurrentTriggers(t *testing.T) {
 	require.NoError(t, <-errCh)
 }
 
-func TestConfigWatchDirs(t *testing.T) {
+func TestConfigWatchPaths(t *testing.T) {
 	t.Run("regular file", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := mustEvalDir(t, t.TempDir())
 		path := filepath.Join(dir, "config.yaml")
 		require.NoError(t, os.WriteFile(path, []byte("x"), 0o644))
 
-		dirs, paths := configWatchDirs(path)
-		require.Len(t, dirs, 1, "a config whose own path is not a symlink needs one watcher")
-		assert.Equal(t, mustEvalDir(t, dir), mustEvalDir(t, dirs[0]))
-		assert.Contains(t, paths, path)
+		assert.Equal(t, []string{path}, configWatchPaths(path))
 	})
 
 	t.Run("symlink to another directory", func(t *testing.T) {
-		linkDir := t.TempDir()
-		targetDir := t.TempDir()
+		linkDir := mustEvalDir(t, t.TempDir())
+		targetDir := mustEvalDir(t, t.TempDir())
 		target := filepath.Join(targetDir, "real.yaml")
 		require.NoError(t, os.WriteFile(target, []byte("x"), 0o644))
 		link := filepath.Join(linkDir, "config.yaml")
 		require.NoError(t, os.Symlink(target, link))
 
-		dirs, paths := configWatchDirs(link)
-		require.Len(t, dirs, 2, "the symlink target's directory must also be watched")
-		assert.Equal(t, filepath.Dir(link), dirs[0])
-		assert.Len(t, paths, 2)
-		assert.Contains(t, paths, link)
-		resolved, err := filepath.EvalSymlinks(link)
-		require.NoError(t, err)
-		assert.Contains(t, paths, resolved)
+		assert.Equal(t, []string{link, target}, configWatchPaths(link))
+	})
+
+	t.Run("parent traversal after symlink", func(t *testing.T) {
+		link := filepath.Join(mustEvalDir(t, t.TempDir()), "link")
+		parent := mustEvalDir(t, t.TempDir())
+		target := filepath.Join(parent, "scripts")
+		require.NoError(t, os.Mkdir(target, 0o700))
+		require.NoError(t, os.Symlink(target, link))
+		assert.Equal(t, []string{link, filepath.Join(parent, "ci.lua")}, configWatchPaths(link+"/../ci.lua"))
 	})
 
 	t.Run("empty path", func(t *testing.T) {
-		dirs, paths := configWatchDirs("")
-		assert.Empty(t, dirs)
-		assert.Empty(t, paths)
+		assert.Empty(t, configWatchPaths(""))
 	})
 }
 

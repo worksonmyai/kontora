@@ -8,12 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
+	"github.com/worksonmyai/kontora/internal/plugin/catalog"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/watcher"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -39,7 +43,7 @@ func (d *Daemon) configLoader() configload.Loader {
 	return configload.Loader{PluginsDir: d.config().PluginsDir}
 }
 
-func (d *Daemon) reloadConfigSnapshot() (*config.Config, error) {
+func (d *Daemon) reloadConfigSnapshot() (_ *config.Config, err error) {
 	// Serializes reloads from the different triggers: SIGHUP, the config file
 	// watcher, and the config mutation endpoints.
 	d.reloadMu.Lock()
@@ -49,10 +53,23 @@ func (d *Daemon) reloadConfigSnapshot() (*config.Config, error) {
 		return nil, errNoConfigPath
 	}
 
-	next, err := d.configLoader().Load(d.configPath)
+	ctx := d.reloadCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	loader := d.configLoader()
+	loader.WatchScripts = func(paths []string) { d.refreshConfigWatch(paths, true) }
+	defer func() {
+		if err != nil && ctx.Err() == nil {
+			d.pluginReloadFailed(err)
+		}
+	}()
+	d.refreshConfigWatch(nil, false)
+	next, plugins, err := loader.LoadPlugins(ctx, d.configPath)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { plugins.Close() }()
 	// Same order as startup: the file, then the environment, then the
 	// command-line overrides. The environment runs before the restart-only pin
 	// below, so the pin still compares like with like.
@@ -76,6 +93,11 @@ func (d *Daemon) reloadConfigSnapshot() (*config.Config, error) {
 	d.mu.Lock()
 	d.resizePoolsLocked(next.MaxConcurrentAgents, next.MaxConcurrentEpicSupervisors)
 	d.cfg.Store(next)
+	d.scriptPaths = scriptPaths(plugins)
+	if r := d.pluginRuntime.Load(); r != nil {
+		r.Replace(pluginSpecs(next, plugins))
+		plugins = nil
+	}
 	if !*cur.AutoPickUp && *next.AutoPickUp {
 		for _, ts := range d.tickets {
 			if ts.ticket.Status == ticket.StatusTodo {
@@ -88,6 +110,7 @@ func (d *Daemon) reloadConfigSnapshot() (*config.Config, error) {
 	}
 	d.queueCond.Broadcast()
 	d.mu.Unlock()
+	d.refreshConfigWatch(nil, true)
 	d.wakeCompanion()
 	d.automationChanged()
 	d.signalWorkflowWait()
@@ -104,6 +127,16 @@ func (d *Daemon) reloadConfigSnapshot() (*config.Config, error) {
 		d.broker.Broadcast(web.TicketEvent{Type: "config_reloaded"})
 	}
 	return next, nil
+}
+
+func (d *Daemon) pluginReloadFailed(err error) {
+	var name, path string
+	if failure, ok := errors.AsType[*catalog.ScriptError](err); ok {
+		name, path = failure.Name, failure.Path
+	}
+	if r := d.pluginRuntime.Load(); r != nil {
+		r.ReloadFailed(name, path, err)
+	}
 }
 
 // pinRestartOnly copies the settings a live reload cannot apply from the
@@ -209,43 +242,55 @@ func derefBool(b *bool) any {
 	return *b
 }
 
-// configWatchDirs returns the directories to watch for changes to configPath.
-// That is the config file's own directory, plus the directory holding the
-// symlink target when configPath is a symlink pointing elsewhere. The second
-// entry is what makes an edit through a dotfiles symlink reload on Linux,
-// where inotify watches the directory itself and never sees a write to a
-// target in another directory.
-func configWatchDirs(configPath string) (dirs []string, paths []string) {
-	if configPath == "" {
-		return nil, nil
+// Follow symlinks before processing '..' so the watch resolves the same path as an open.
+func configWatchPaths(path string) []string {
+	if path == "" {
+		return nil
 	}
-	abs, err := filepath.Abs(configPath)
-	if err != nil {
-		abs = configPath
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil
+		}
+		path = wd + "/" + path
 	}
-	dirs = make([]string, 0, 2)
-	dirs = append(dirs, filepath.Dir(abs))
-	paths = make([]string, 0, 2)
-	paths = append(paths, abs)
-
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil || resolved == abs {
-		return dirs, paths
+	var paths []string
+	dir := "/"
+	parts := strings.Split(path, "/")
+	links := 0
+	for len(parts) != 0 {
+		part := parts[0]
+		parts = parts[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
+			continue
+		}
+		entry := filepath.Join(dir, part)
+		info, err := os.Lstat(entry)
+		switch {
+		case err != nil:
+			return append(paths, entry)
+		case info.Mode()&os.ModeSymlink != 0:
+			paths = append(paths, entry)
+			links++
+			target, err := os.Readlink(entry)
+			if err != nil || links > 255 {
+				return paths
+			}
+			if filepath.IsAbs(target) {
+				dir = "/"
+			}
+			parts = append(strings.Split(target, "/"), parts...)
+		case !info.IsDir() || len(parts) == 0:
+			return append(paths, entry)
+		default:
+			dir = entry
+		}
 	}
-	paths = append(paths, resolved)
-
-	// Only add the target's directory when it is a genuinely different
-	// directory. Comparing resolved forms keeps a symlinked *parent* (a temp
-	// dir on macOS, say) from producing two watchers on the same directory.
-	targetDir := filepath.Dir(resolved)
-	configDir, err := filepath.EvalSymlinks(dirs[0])
-	if err != nil {
-		configDir = dirs[0]
-	}
-	if targetDir != configDir {
-		dirs = append(dirs, targetDir)
-	}
-	return dirs, paths
+	return append(paths, dir)
 }
 
 // reloadAndLog reloads the config and reports a failure. Used by the triggers
@@ -256,12 +301,8 @@ func (d *Daemon) reloadAndLog() {
 	}
 }
 
-// startReloadTriggers starts the two reload triggers the daemon owns: the
-// SIGHUP consumer, and one watcher per directory holding the config file.
 // Config mutation endpoints call reloadConfig directly.
-// Run registers hup before anything that can fail, and passes it in here. The
-// returned function closes the watchers.
-func (d *Daemon) startReloadTriggers(ctx context.Context, wg *sync.WaitGroup, hup <-chan os.Signal) func() {
+func (d *Daemon) startReloadTriggers(ctx context.Context, wg *sync.WaitGroup, hup <-chan os.Signal, startupScripts []scriptSnapshot) {
 	// SIGHUP reloads the config. SIGINT/SIGTERM stay with the caller's context.
 	wg.Go(func() {
 		for {
@@ -273,54 +314,189 @@ func (d *Daemon) startReloadTriggers(ctx context.Context, wg *sync.WaitGroup, hu
 			}
 		}
 	})
-	return d.startConfigWatchers(ctx, wg)
+	d.runConfigWatcher(ctx, wg, startupScripts)
 }
 
-// startConfigWatchers watches the config file (and its symlink target) for
-// changes and reloads on every matching event, whatever the op: an editor
-// writing in place and an atomic rename both mean "the file changed". It
-// returns a function that closes the watchers.
-func (d *Daemon) startConfigWatchers(ctx context.Context, wg *sync.WaitGroup) func() {
-	dirs, paths := configWatchDirs(d.configPath)
-	if len(dirs) == 0 {
+type configWatcher struct {
+	watcher *watcher.Watcher
+	paths   atomic.Pointer[map[string]bool]
+	dirs    map[string]os.FileInfo
+	sources []string
+	plan    configWatchPlan
+}
+
+func (d *Daemon) openConfigWatcher() func() {
+	if d.configPath == "" {
 		return func() {}
 	}
+	watch := &configWatcher{}
+	match := func(path string) bool {
+		paths := watch.paths.Load()
+		return paths != nil && (*paths)[configWatchPathKey(path)]
+	}
+	w, err := watcher.NewBatch(d.debounce, match)
+	if err != nil {
+		d.log.Warn("config watcher failed to start, continuing without it", "err", err)
+		return func() {}
+	}
+	watch.watcher = w
+	d.reloadMu.Lock()
+	d.configWatch = watch
+	d.refreshConfigWatch(nil, false)
+	dirs := w.Dirs()
+	slices.Sort(dirs)
+	d.log.Info("watching directories for config and plugin reloads", "dirs", dirs)
+	d.reloadMu.Unlock()
+	return func() {
+		d.reloadMu.Lock()
+		d.configWatch = nil
+		d.reloadMu.Unlock()
+		_ = w.Close()
+	}
+}
 
-	filter := watcher.PathSet(paths...)
-	var watchers []*watcher.Watcher
-	for _, dir := range dirs {
-		w, err := watcher.New(dir, d.debounce, filter)
-		if err != nil {
-			d.log.Warn("config watcher failed to start, continuing without it", "dir", dir, "err", err)
+func (d *Daemon) runConfigWatcher(ctx context.Context, wg *sync.WaitGroup, startupScripts []scriptSnapshot) {
+	watch := d.configWatch
+	if watch == nil {
+		return
+	}
+	w := watch.watcher
+	wg.Go(func() {
+		// Confirm the scripts read before startup still match after attaching the watches.
+		for _, script := range startupScripts {
+			if ctx.Err() == nil && configload.ScriptChanged(ctx, script.path, script.hash) {
+				w.Signal()
+				break
+			}
+		}
+		// kqueue may miss a symlink replaced under the same name: it watches the target.
+		topology := time.NewTicker(time.Second)
+		defer topology.Stop()
+		for {
+			select {
+			case <-w.Events():
+				d.reloadAndLog()
+			case <-topology.C:
+				d.reloadMu.Lock()
+				next := planConfigWatch(watch.sources)
+				moved := !watch.plan.same(next)
+				if d.installConfigWatchPlan(watch, next) || moved {
+					w.Signal()
+				}
+				d.reloadMu.Unlock()
+			case err := <-w.Errors():
+				d.log.Error("config watcher error", "err", err)
+			case <-ctx.Done():
+				return
+			}
+		}
+	})
+}
+
+type configWatchPlan struct {
+	paths   map[string]bool
+	targets map[string]string
+	dirs    map[string]os.FileInfo
+}
+
+func configWatchPathKey(path string) string {
+	// On case-insensitive macOS volumes, fsnotify reports the directory entry spelling.
+	if runtime.GOOS == "darwin" {
+		return strings.ToLower(path)
+	}
+	return path
+}
+
+func planConfigWatch(sources []string) configWatchPlan {
+	plan := configWatchPlan{
+		paths: make(map[string]bool), targets: make(map[string]string), dirs: make(map[string]os.FileInfo),
+	}
+	for _, source := range sources {
+		paths := configWatchPaths(source)
+		if len(paths) == 0 {
 			continue
 		}
-		watchers = append(watchers, w)
-		wg.Go(func() {
-			for {
-				select {
-				case _, ok := <-w.Events():
-					if !ok {
-						return
-					}
-					d.reloadAndLog()
-				case err, ok := <-w.Errors():
-					if !ok {
-						return
-					}
-					d.log.Error("config watcher error", "err", err)
-				case <-ctx.Done():
-					return
-				}
+		for _, path := range paths {
+			plan.paths[configWatchPathKey(path)] = true
+		}
+		target := paths[len(paths)-1]
+		plan.targets[source] = target
+		dir := filepath.Dir(target)
+		plan.paths[configWatchPathKey(dir)] = true // The watched directory itself can move or disappear.
+		if _, ok := plan.dirs[dir]; !ok {
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				plan.dirs[dir] = info
 			}
-		})
-	}
-	if len(watchers) > 0 {
-		d.log.Info("watching config for changes", "paths", paths)
-	}
-
-	return func() {
-		for _, w := range watchers {
-			_ = w.Close()
 		}
 	}
+	return plan
+}
+
+func (p configWatchPlan) same(next configWatchPlan) bool {
+	return maps.Equal(p.targets, next.targets) && maps.Equal(p.paths, next.paths) && maps.EqualFunc(p.dirs, next.dirs, os.SameFile)
+}
+
+func (p configWatchPlan) retainedMoved(next configWatchPlan) bool {
+	for source, old := range p.targets {
+		target, retained := next.targets[source]
+		if !retained {
+			continue
+		}
+		dir := filepath.Dir(target)
+		if target != old || !sameWatchDir(p.dirs[dir], next.dirs[dir]) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameWatchDir(a, b os.FileInfo) bool { return a == nil && b == nil || os.SameFile(a, b) }
+
+// Called with reloadMu held. Retry if a source moved after the reload started reading.
+func (d *Daemon) refreshConfigWatch(attempted []string, duringLoad bool) {
+	watch := d.configWatch
+	if watch == nil {
+		return
+	}
+	watch.sources = slices.Concat([]string{d.configPath}, d.scriptPaths, attempted)
+	plan := planConfigWatch(watch.sources)
+	moved := duringLoad && watch.plan.retainedMoved(plan)
+	restored := d.installConfigWatchPlan(watch, plan)
+	if moved || duringLoad && restored {
+		watch.watcher.Signal()
+	}
+}
+
+func (d *Daemon) installConfigWatchPlan(watch *configWatcher, plan configWatchPlan) bool {
+	watch.plan = plan
+	watch.paths.Store(&plan.paths)
+
+	registered := make(map[string]os.FileInfo)
+	for _, dir := range watch.watcher.Dirs() {
+		if old, next := watch.dirs[dir], plan.dirs[dir]; old != nil && next != nil && os.SameFile(old, next) {
+			registered[dir] = next
+		} else if err := watch.watcher.Remove(dir); err != nil {
+			d.log.Warn("stopping config watch", "dir", dir, "err", err)
+		}
+	}
+	restored := false
+	for dir, info := range plan.dirs {
+		if registered[dir] != nil {
+			continue
+		}
+		prior, known := watch.dirs[dir]
+		if err := watch.watcher.Add(dir); err != nil {
+			if !known || prior != nil {
+				d.log.Warn("watching config directory", "dir", dir, "err", err)
+			}
+			// Some backends can register the directory and then fail while adding its children.
+			_ = watch.watcher.Remove(dir)
+			registered[dir] = nil
+			continue
+		}
+		registered[dir] = info
+		restored = restored || known
+	}
+	watch.dirs = registered
+	return restored
 }

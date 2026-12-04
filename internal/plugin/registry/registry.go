@@ -1,0 +1,221 @@
+package registry
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"maps"
+	"os"
+	"reflect"
+	"slices"
+	"sync"
+	"sync/atomic"
+
+	"github.com/worksonmyai/kontora/internal/metrics"
+	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+)
+
+type Caller interface {
+	Probe(context.Context, pluginwire.ProbeInput) (pluginwire.ProbeResult, error)
+	Deliver(context.Context, pluginwire.Channel, pluginwire.Event) error
+	Doctor(context.Context, string) ([]pluginwire.DoctorRow, error)
+	List() []Status
+}
+
+type Status struct {
+	Name        string `json:"name"`
+	Path        string `json:"path,omitempty"`
+	State       string `json:"state"`
+	LastError   string `json:"last_error,omitempty"`
+	FailedPath  string `json:"failed_path,omitempty"`
+	Calls       int64  `json:"calls"`
+	Errors      int64  `json:"errors"`
+	Timeouts    int64  `json:"timeouts"`
+	StateResets int64  `json:"state_resets"`
+}
+
+type Spec struct {
+	Path           string
+	ConfiguredPath string
+	With           json.RawMessage
+	Descriptor     pluginwire.Descriptor
+	Runtime        *lua.Plugin
+}
+
+func (s Spec) same(next Spec) bool {
+	return s.Path == next.Path && s.ConfiguredPath == next.ConfiguredPath &&
+		bytes.Equal(s.With, next.With) && s.Runtime.ContentHash() == next.Runtime.ContentHash() &&
+		reflect.DeepEqual(s.Descriptor, next.Descriptor)
+}
+
+type counters struct {
+	calls, errors, timeouts, resets atomic.Int64
+}
+
+type entry struct {
+	Spec
+	counts  *counters
+	running bool
+	retired bool
+}
+
+type Registry struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	instance string
+	version  string
+	logsDir  string
+	log      *slog.Logger
+	metrics  *metrics.Recorder
+
+	mu       sync.Mutex
+	entries  map[string]*entry
+	failures map[string]Status
+	// Key running calls by plugin name so removal cannot release the next generation early.
+	running  map[string]chan struct{}
+	logFiles map[string]*logFile
+	logLock  *os.File
+	drain    sync.WaitGroup
+	closed   bool
+	done     chan struct{}
+}
+
+func New(ctx context.Context, instance, version, logsDir string, log *slog.Logger, recorder *metrics.Recorder) *Registry {
+	ctx, cancel := context.WithCancel(ctx)
+	return &Registry{
+		ctx: ctx, cancel: cancel, instance: instance, version: version, logsDir: logsDir, log: log, metrics: recorder,
+		entries: make(map[string]*entry), running: make(map[string]chan struct{}), done: make(chan struct{}),
+	}
+}
+
+// Replace takes ownership of all candidates, including runtimes it does not install.
+func (r *Registry) Replace(next map[string]Spec) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		for _, spec := range next {
+			_ = spec.Runtime.Close(context.Background())
+		}
+		return
+	}
+	for name, old := range r.entries {
+		if _, ok := next[name]; !ok {
+			delete(r.entries, name)
+			r.retire(old)
+		}
+	}
+	for name, spec := range next {
+		old := r.entries[name]
+		if old != nil && old.same(spec) {
+			_ = spec.Runtime.Close(context.Background())
+			continue
+		}
+
+		counts := new(counters)
+		if old != nil {
+			counts = old.counts
+			r.retire(old)
+		}
+		spec.Runtime.Attach(r.logger(name), func() { counts.resets.Add(1) })
+		r.drain.Add(1)
+		r.entries[name] = &entry{Spec: spec, counts: counts}
+		r.metrics.PluginReload(r.ctx, name, "ok")
+	}
+	clear(r.failures)
+}
+
+func (r *Registry) ReloadFailed(name, path string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	if r.failures == nil {
+		r.failures = make(map[string]Status)
+	}
+	for failed := range r.failures {
+		if r.entries[failed] == nil {
+			delete(r.failures, failed)
+		}
+	}
+	fail := func(name, path string) {
+		r.failures[name] = Status{Name: name, Path: path, State: "error", LastError: err.Error()}
+		r.metrics.PluginReload(r.ctx, name, "error")
+	}
+	if name != "" {
+		fail(name, path)
+		return
+	}
+	for name, e := range r.entries {
+		fail(name, e.Path)
+	}
+}
+
+func (r *Registry) List() []Status {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	statuses := maps.Clone(r.failures)
+	if statuses == nil {
+		statuses = make(map[string]Status, len(r.entries))
+	}
+	for name, e := range r.entries {
+		status, failed := statuses[name]
+		if !failed {
+			status = Status{Name: name, State: "loaded"}
+		} else if status.Path != e.Path {
+			status.FailedPath = status.Path
+		}
+		status.Path = e.Path
+		status.Calls = e.counts.calls.Load()
+		status.Errors = e.counts.errors.Load()
+		status.Timeouts = e.counts.timeouts.Load()
+		status.StateResets = e.counts.resets.Load()
+		statuses[name] = status
+	}
+	result := make([]Status, 0, len(statuses))
+	for _, name := range slices.Sorted(maps.Keys(statuses)) {
+		result = append(result, statuses[name])
+	}
+	return result
+}
+
+func (r *Registry) Close(ctx context.Context) error {
+	r.mu.Lock()
+	if !r.closed {
+		r.closed = true
+		r.cancel()
+		for _, e := range r.entries {
+			r.retire(e)
+		}
+		clear(r.entries)
+		clear(r.failures)
+		go func() {
+			r.drain.Wait()
+			r.closeLogs()
+			close(r.done)
+		}()
+	}
+	r.mu.Unlock()
+	select {
+	case <-r.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r *Registry) retire(e *entry) {
+	e.retired = true
+	if !e.running {
+		r.closeRuntime(e)
+	}
+}
+
+func (r *Registry) closeRuntime(e *entry) {
+	go func() {
+		defer r.drain.Done()
+		_ = e.Runtime.Close(context.Background())
+	}()
+}

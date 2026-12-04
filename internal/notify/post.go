@@ -42,15 +42,10 @@ func post(ctx context.Context, method, url string, body []byte, hdr map[string]s
 	return req, nil
 }
 
-// deliver sends one event to one channel, retrying a transport error, a 429 or
-// a 5xx up to Attempts times with doubling backoff. Any other 4xx is a
-// configuration mistake, a wrong token or a deleted chat, and retrying it would
-// only repeat the same rejection, so it is logged with the status and the start
-// of the body, which is what tells the user what to fix.
 func (d *Dispatcher) deliver(ctx context.Context, ch Channel, e Event, settings deliverySettings) {
 	backoff := settings.backoff
 	for attempt := 1; ; attempt++ {
-		retry, err := d.attempt(ctx, ch, e, settings.timeout)
+		retry, after, err := d.attempt(ctx, ch, e, settings.timeout)
 		if err == nil {
 			d.log.Info("notification sent",
 				"channel", ch.Name(), "ticket", e.TicketID, "status", e.To, "attempts", attempt)
@@ -68,28 +63,28 @@ func (d *Dispatcher) deliver(ctx context.Context, ch Channel, e Event, settings 
 		case <-ctx.Done():
 			d.result(ch.Name(), ResultFailed)
 			return
-		case <-time.After(backoff):
+		case <-time.After(max(backoff, after)):
 		}
 		backoff *= 2
 	}
 }
 
-// attempt makes one request and reports whether its failure is worth retrying.
-func (d *Dispatcher) attempt(ctx context.Context, ch Channel, e Event, timeout time.Duration) (retry bool, err error) {
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+func (d *Dispatcher) attempt(ctx context.Context, ch Channel, e Event, timeout time.Duration) (retry bool, after time.Duration, err error) {
+	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := ch.Request(reqCtx, e)
+	if deliverer, ok := ch.(Deliverer); ok {
+		retry, after, err := deliverer.Deliver(attemptCtx, e)
+		return retry && ctx.Err() == nil, after, err
+	}
+	req, err := ch.Request(attemptCtx, e)
 	if err != nil {
-		return false, fmt.Errorf("building request: %w", redactURL(err))
+		return false, 0, fmt.Errorf("building request: %w", redactURL(err))
 	}
 	resp, err := d.client.Do(req)
 	if err != nil {
 		// A cancelled daemon is not a transport failure worth retrying.
-		if ctx.Err() != nil {
-			return false, redactURL(err)
-		}
-		return true, redactURL(err)
+		return ctx.Err() == nil, 0, redactURL(err)
 	}
 	defer resp.Body.Close()
 
@@ -97,11 +92,11 @@ func (d *Dispatcher) attempt(ctx context.Context, ch Channel, e Event, timeout t
 		// Drained so the connection can be reused, capped so a runaway body
 		// cannot be read forever.
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrain))
-		return false, nil
+		return false, 0, nil
 	}
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, bodyPrefix))
 	err = fmt.Errorf("http %d: %s", resp.StatusCode, bytes.TrimSpace(snippet))
-	return resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500, err
+	return resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500, 0, err
 }
 
 // redactURL strips the request URL out of an error before it can be logged.

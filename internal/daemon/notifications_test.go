@@ -723,7 +723,7 @@ func TestBuildNotifyChannelResolvesSecrets(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ch, err := buildNotifyChannel("c", tt.channel)
+			ch, err := buildNotifyChannel("c", tt.channel, nil)
 			if tt.wantErr != "" {
 				require.Error(t, err)
 				assert.ErrorContains(t, err, tt.wantErr)
@@ -1241,9 +1241,9 @@ func TestNotificationsApplySwitchEnableDisableAndAdd(t *testing.T) {
 				"hook": {Type: config.NotifyWebhook, URL: b.URL, Method: "put", Headers: map[string]string{"X-Reload": "applied"}},
 			}
 			next.Notifications.Enabled = new(mode != "disable")
-			d.applyNotifications(&next)
+			d.applyNotifications(&next, nil)
 			d.cfg.Store(&next)
-			d.applyNotifications(&next)
+			d.applyNotifications(&next, nil)
 			assert.Equal(t, original, d.notifier, "apply must not replace the notifier")
 			tkt.Status = ticket.StatusDone
 			d.observe(tkt, notify.OriginDaemon)
@@ -1253,7 +1253,7 @@ func TestNotificationsApplySwitchEnableDisableAndAdd(t *testing.T) {
 				assert.Never(t, func() bool { return len(requestsA())+len(requestsB()) > 0 }, 100*time.Millisecond, time.Millisecond)
 				enabled := next
 				enabled.Notifications.Enabled = new(true)
-				d.applyNotifications(&enabled)
+				d.applyNotifications(&enabled, nil)
 				d.cfg.Store(&enabled)
 				tkt.Status = ticket.StatusPaused
 				d.observe(tkt, notify.OriginDaemon)
@@ -1310,10 +1310,10 @@ func TestNotificationsApplySkipsFailedSecretAndKeepsUnchangedCredential(t *testi
 		"good": cfg.Notifications.Channels["good"],
 		"bad":  {Type: config.NotifyWebhook, URL: srv.URL + "/bad", SecretEnv: missingEnv},
 	}
-	d.applyNotifications(&next)
+	d.applyNotifications(&next, nil)
 	d.cfg.Store(&next)
 	firstLogs := logs.String()
-	d.applyNotifications(&next)
+	d.applyNotifications(&next, nil)
 	assert.Equal(t, firstLogs, logs.String(), "an unchanged definition must not retry its failed secret")
 	assert.Equal(t, "new-prefix", d.config().BranchPrefix)
 	tkt.Status = ticket.StatusDone
@@ -1336,6 +1336,6 @@ func TestNotificationsApplyKeepsInjectedNotifier(t *testing.T) {
 	d := h.newDaemon(cfg, WithNotifier(rec))
 	d.initNotifications()
 	assert.Nil(t, d.startNotifications(cfg))
-	d.applyNotifications(cfg)
+	d.applyNotifications(cfg, nil)
 	assert.Same(t, rec, d.notifier)
 }

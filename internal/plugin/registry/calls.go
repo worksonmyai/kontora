@@ -31,7 +31,7 @@ func (r *Registry) Probe(ctx context.Context, input pluginwire.ProbeInput) (plug
 	ctx, cancel := withFallbackTimeout(ctx, 60*time.Second)
 	defer cancel()
 	name, mode, _ := strings.Cut(input.Mode, "/")
-	return call(ctx, r, name, "probe", func(ctx context.Context, e *entry, info pluginwire.PluginContext) (result pluginwire.ProbeResult, err error) {
+	return call(ctx, r, name, "probe", nil, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (result pluginwire.ProbeResult, err error) {
 		input.Plugin = info
 		for _, wait := range e.Descriptor.WaitModes {
 			if wait.Mode == mode {
@@ -47,10 +47,25 @@ func (r *Registry) Probe(ctx context.Context, input pluginwire.ProbeInput) (plug
 }
 
 func (r *Registry) Deliver(ctx context.Context, channel pluginwire.Channel, event pluginwire.Event) error {
+	return r.deliver(ctx, channel, event, false)
+}
+
+// DeliverNotification selects the channel and runtime together, even after
+// waiting for a running call or retrying after a reload.
+func (r *Registry) DeliverNotification(ctx context.Context, name string, event pluginwire.Event) error {
+	return r.deliver(ctx, pluginwire.Channel{Name: name}, event, true)
+}
+
+func (r *Registry) deliver(ctx context.Context, channel pluginwire.Channel, event pluginwire.Event, configured bool) error {
 	ctx, cancel := withFallbackTimeout(ctx, 10*time.Second)
 	defer cancel()
-	name, kind, _ := strings.Cut(channel.Type, "/")
-	_, err := call(ctx, r, name, "deliver", func(ctx context.Context, e *entry, info pluginwire.PluginContext) (struct{}, error) {
+	name, _, _ := strings.Cut(channel.Type, "/")
+	var notification *pluginwire.Channel
+	if configured {
+		notification = &channel
+	}
+	_, err := call(ctx, r, name, "deliver", notification, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (struct{}, error) {
+		_, kind, _ := strings.Cut(channel.Type, "/")
 		channel.Plugin = info
 		for _, desc := range e.Descriptor.ChannelTypes {
 			if desc.Type == kind {
@@ -70,7 +85,7 @@ func (r *Registry) Deliver(ctx context.Context, channel pluginwire.Channel, even
 func (r *Registry) Doctor(ctx context.Context, name string) ([]pluginwire.DoctorRow, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return call(ctx, r, name, "doctor", func(ctx context.Context, e *entry, info pluginwire.PluginContext) ([]pluginwire.DoctorRow, error) {
+	return call(ctx, r, name, "doctor", nil, func(ctx context.Context, e *entry, info pluginwire.PluginContext) ([]pluginwire.DoctorRow, error) {
 		return e.Runtime.Doctor(ctx, info)
 	})
 }
@@ -82,18 +97,20 @@ func withFallbackTimeout(ctx context.Context, fallback time.Duration) (context.C
 	return context.WithTimeout(ctx, fallback)
 }
 
-func call[T any](ctx context.Context, r *Registry, name, method string, invoke func(context.Context, *entry, pluginwire.PluginContext) (T, error)) (result T, err error) {
+func call[T any](ctx context.Context, r *Registry, name, method string, notification *pluginwire.Channel, invoke func(context.Context, *entry, pluginwire.PluginContext) (T, error)) (result T, err error) {
 	start := time.Now()
-	e, counts, err := r.dispatch(ctx, name)
+	name, e, counts, err := r.dispatch(ctx, name, notification)
 	if counts != nil {
 		defer r.drain.Done()
 	}
 	if e != nil {
 		defer r.finish(name, e)
 	}
-	defer func() {
-		r.metrics.PluginCall(ctx, name, method, callOutcome(counts, err), time.Since(start))
-	}()
+	if name != "" {
+		defer func() {
+			r.metrics.PluginCall(ctx, name, method, callOutcome(counts, err), time.Since(start))
+		}()
+	}
 	if err != nil {
 		return result, err
 	}
@@ -112,38 +129,45 @@ func call[T any](ctx context.Context, r *Registry, name, method string, invoke f
 	return invoke(ctx, e, pluginwire.PluginContext{Name: name, Instance: r.instance, KontoraVersion: r.version, Settings: settings})
 }
 
-func (r *Registry) dispatch(ctx context.Context, name string) (*entry, *counters, error) {
+func (r *Registry) dispatch(ctx context.Context, name string, notification *pluginwire.Channel) (string, *entry, *counters, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var counts *counters
 	for {
 		if r.ctx.Err() != nil {
-			return nil, counts, &unavailableError{name: name, shuttingDown: true}
+			return name, nil, counts, &unavailableError{name: name, shuttingDown: true}
+		}
+		var changed <-chan struct{}
+		if notification != nil {
+			ch, ok := r.notifications[notification.Name]
+			if !ok {
+				return name, nil, counts, fmt.Errorf("notification channel %q is no longer a plugin channel: %w", notification.Name, ErrUnavailable)
+			}
+			*notification = ch
+			name, _, _ = strings.Cut(ch.Type, "/")
+			changed = r.notificationsChanged
+		}
+		e := r.entries[name]
+		if e == nil {
+			return name, nil, counts, &unavailableError{name: name}
 		}
 		if counts == nil {
-			e := r.entries[name]
-			if e == nil {
-				return nil, nil, &unavailableError{name: name}
-			}
-			counts = e.counts
 			r.drain.Add(1)
 		}
+		counts = e.counts
 		if err := ctx.Err(); err != nil {
-			return nil, counts, err
+			return name, nil, counts, err
 		}
 		done := r.running[name]
 		if done == nil {
-			e := r.entries[name]
-			if e == nil {
-				return nil, counts, &unavailableError{name: name}
-			}
 			r.running[name] = make(chan struct{})
 			e.running = true
-			return e, e.counts, nil
+			return name, e, counts, nil
 		}
 		r.mu.Unlock()
 		select {
 		case <-done:
+		case <-changed:
 		case <-ctx.Done():
 		case <-r.ctx.Done():
 		}

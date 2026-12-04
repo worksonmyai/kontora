@@ -143,7 +143,7 @@ const SETTINGS_NAV_GROUPS = [
 const SETTINGS_NOTIFY_TYPES = [
   { key: 'telegram', fields: ['chat_id'], secret: 'The bot token.', blurb: 'A bot posts into one chat.' },
   { key: 'mattermost', fields: ['channel'], secret: 'The whole incoming-webhook URL.', blurb: 'An incoming webhook posts into its channel.' },
-  { key: 'webhook', fields: ['url', 'method', 'headers'], secret: 'An optional bearer token.', blurb: 'Any endpoint that takes the ticket as JSON.' },
+  { key: 'webhook', fields: ['url', 'method', 'headers'], secret: 'An optional bearer token.', blurb: 'Any endpoint that takes the ticket as JSON.', optionalSecret: true },
 ];
 
 // config.notifyMethods. Anything else is body-less or something no receiver
@@ -154,9 +154,8 @@ const SETTINGS_NOTIFY_METHODS = ['POST', 'PUT', 'PATCH'];
 // list is written, and means nothing beside a real one.
 const SETTINGS_NOTIFY_NONE = 'none';
 
-// Every per-type field, for a channel whose type is not one of the three: a
-// half-typed one still has to flatten to what was typed, or the edit reads as
-// no change. A save is blocked on the type itself.
+// Keep built-in inputs in the diff when the type is blank or unrecognized
+// and has no slash. Type validation blocks saving.
 const SETTINGS_NOTIFY_FIELDS = ['chat_id', 'channel', 'url', 'method'];
 
 const SETTINGS_FIELD_LABELS = {
@@ -657,7 +656,7 @@ export function kontoraSettings() {
       }
       // Sorted, so two bad channels always report in the same order.
       for (const name of this.settingsNotifChannelNames()) {
-        settingsNotifChannelErrors(name, n.channels[name], (field, message) => add(['notifications', 'channels', name, ...field], message));
+        settingsNotifChannelErrors(name, n.channels[name], this.settingsNotifTypeSpec(name), (field, message) => add(['notifications', 'channels', name, ...field], message));
       }
       for (const message of this._settingsNotifListErrors('notifications.default', n.default)) add(['notifications', 'default'], message);
       const knownStatuses = new Set([...SETTINGS_BUILTIN_STATUSES, 'archived', 'waiting', ...this.settingsConfig.statuses]);
@@ -862,12 +861,17 @@ export function kontoraSettings() {
       const doc = settingsParseYAML(yaml, submission.raw);
       settingsAssertNumericCompatibility(yaml, doc);
       const plans = settingsProjectPlans(submission.config, submission.baseline);
-      if (!plans.length && !settingsChangedPaths(submission.config, submission.baseline).length) return submission.raw;
+      const changes = settingsChangedPaths(submission.config, submission.baseline);
+      if (!plans.length && !changes.length) return submission.raw;
       try {
         const spellings = settingsYAMLSpellings(yaml, doc);
         const raw = settingsYAMLStringView(yaml, doc, true);
         const expected = settingsExpectedProjects(raw?.get('projects'), plans);
-        const used = plans.length ? settingsUsedAnchors(yaml, doc) : new Set();
+        const channelEdits = changes.some(path => path.startsWith('notifications.channels.'));
+        if (channelEdits && raw?.has('notifications') && !doc.has('notifications')) {
+          throw new Error('The notifications mapping is inherited through a YAML merge');
+        }
+        const used = plans.length || channelEdits ? settingsUsedAnchors(yaml, doc) : new Set();
         const anchors = settingsAnchorShapes(yaml, doc, used);
         settingsApplyProjects(yaml, doc, plans);
         settingsApply(yaml, doc, submission.config, submission.baseline, raw);
@@ -1232,11 +1236,24 @@ export function kontoraSettings() {
       return this.settingsConfig.notifications.channels[name];
     },
 
-    // The type's row, or null for a channel whose type is unset or unknown.
-    // Drives which fields the card draws.
+    settingsNotifIsPlugin(name) {
+      return this.settingsNotifChannel(name).type.includes('/');
+    },
+
     settingsNotifTypeSpec(name) {
-      const type = this.settingsNotifChannel(name).type.trim();
-      return SETTINGS_NOTIFY_TYPES.find(t => t.key === type) || null;
+      const type = settingsNotifType(this.settingsNotifChannel(name).type);
+      if (!type.includes('/')) return SETTINGS_NOTIFY_TYPES.find(t => t.key === type);
+      const plugin = this.configCache?.channel_types?.find(spec => spec.type === type);
+      if (!plugin) return undefined;
+      return {
+        fields: [], optionalSecret: !plugin.secret,
+        secret: plugin.secret ? 'This channel type requires a credential.' : 'A credential is optional for this channel type.',
+        blurb: `Provided by the ${plugin.plugin} plugin.`,
+      };
+    },
+
+    settingsNotifWithYAML(name) {
+      return this._settingsYAML.stringify(this.settingsNotifChannel(name).with ?? {}).trimEnd();
     },
 
     settingsNotifHasField(name, field) {
@@ -1266,18 +1283,14 @@ export function kontoraSettings() {
       delete this.settingsNewHeaderKey[name];
     },
 
-    // Which of the two the credential comes from, or 'none' for a webhook that
-    // needs no token. config.Validate refuses both at once, so picking one
-    // clears the other rather than leaving a save that cannot succeed. With
-    // neither filled the answer is what the type implies: only a webhook can go
-    // without a credential at all.
     settingsNotifSecretMode(name) {
       const ch = this.settingsNotifChannel(name);
       if (ch.secret_file.trim()) return 'file';
       if (ch.secret_env.trim()) return 'env';
-      return this.settingsNotifSecretPick[name] || (this.settingsNotifHasField(name, 'url') ? 'none' : 'env');
+      return this.settingsNotifSecretPick[name] || (this.settingsNotifTypeSpec(name)?.optionalSecret ? 'none' : 'env');
     },
 
+    // Clear the inactive credential field because config validation rejects both sources on one channel.
     settingsNotifSetSecretMode(name, mode) {
       if (this.settingsSaving) return;
       const ch = this.settingsNotifChannel(name);
@@ -1328,18 +1341,19 @@ export function kontoraSettings() {
       n.default = [...n.default.filter(c => c !== SETTINGS_NOTIFY_NONE), name];
     },
 
-    // One line for a channel's header: where it delivers, in the terms of its
-    // own type. Never a credential — the config only ever names one.
+    // The card header shows the built-in destination or configured type.
+    // It never shows a credential. The config only names its source.
     settingsNotifTarget(name) {
       const ch = this.settingsNotifChannel(name);
-      switch (ch.type.trim()) {
+      const type = settingsNotifType(ch.type);
+      switch (type) {
         case 'telegram': return ch.chat_id.trim() ? `chat ${ch.chat_id.trim()}` : 'no chat_id';
         case 'mattermost': return ch.channel.trim() ? `channel ${ch.channel.trim()}` : 'the webhook\'s own channel';
         case 'webhook': {
           const url = ch.url.trim();
           return url ? `${ch.method.trim().toUpperCase() || 'POST'} ${url}` : 'no url';
         }
-        default: return 'no type';
+        default: return type || 'no type';
       }
     },
 
@@ -1561,6 +1575,7 @@ export function kontoraSettings() {
       for (const name of this.settingsNotifChannelNames()) {
         add('notifications', ['notifications', 'channels', name], { label: 'Notification channel', entity: name });
         for (const key of Object.keys(cfg.notifications.channels[name])) {
+          if (key === 'with') continue;
           if (key === 'headers') {
             for (const header of this.settingsNotifHeaderKeys(name)) add('notifications', ['notifications', 'channels', name, 'headers', header], { label: 'HTTP header', entity: name + ' / ' + header, reveal: { channel: name } });
           } else add('notifications', ['notifications', 'channels', name, key], { entity: name, reveal: { channel: name } });
@@ -1931,7 +1946,14 @@ function settingsYAMLStringView(yaml, doc, mapAsMap = false) {
 function settingsDocumentModel(yaml, doc) {
   const raw = doc.toJS() || {};
   const strings = settingsYAMLStringView(yaml, doc) || {};
-  return settingsModel(raw, strings);
+  const withValues = new Map();
+  const notifications = settingsYAMLMapping(yaml, doc, doc.contents).get('notifications')?.value;
+  const channels = settingsYAMLMapping(yaml, doc, notifications).get('channels')?.value;
+  for (const [name, pair] of settingsYAMLMapping(yaml, doc, channels)) {
+    const withNode = settingsYAMLMapping(yaml, doc, pair.value).get('with')?.value;
+    if (withNode) withValues.set(name, withNode.toJS(doc));
+  }
+  return settingsModel(raw, strings, withValues);
 }
 
 function settingsYAMLLocation(doc, node) {
@@ -2027,7 +2049,7 @@ function settingsEqualYAML(a, b) {
 // Deep copy of the form model. Not structuredClone: settingsConfig and
 // settingsBaseline live on the Alpine component, so every read hands back a
 // reactive Proxy, and structuredClone throws DataCloneError on a Proxy. The
-// model holds only strings, numbers, booleans, null, arrays and plain objects.
+// model holds strings, numbers, bigints, booleans, null, undefined, arrays and plain objects.
 function settingsClone(value) {
   if (Array.isArray(value)) return value.map(settingsClone);
   if (value !== null && typeof value === 'object') {
@@ -2116,10 +2138,9 @@ function settingsPerAgentValue(v) {
   return v.any.trim() === '' ? null : v.any.trim();
 }
 
-// Build the form model from the parsed document's plain-JS view. Values are
-// strings so an input can round-trip them without a type coercion step;
+// Editable text stays as strings so inputs can round-trip without coercion.
 // failure_patterns keeps its three-valued nil / [] / list shape.
-function settingsModel(raw, strings) {
+function settingsModel(raw, strings, withValues) {
   const str = v => (v === undefined || v === null ? '' : String(v));
   const model = {
     general: {},
@@ -2168,7 +2189,7 @@ function settingsModel(raw, strings) {
     },
   };
   for (const [name, ch] of Object.entries(strings.notifications?.channels || {})) {
-    model.notifications.channels[name] = settingsNotifChannelModel(ch);
+    model.notifications.channels[name] = settingsNotifChannelModel(ch, withValues.get(name));
   }
   for (const { key } of SETTINGS_GENERAL_FIELDS) {
     if (key === 'secondary_tickets_dirs') model.general[key] = (raw[key] || []).map(entry => typeof entry === 'string' ? entry : entry?.path).join('\n');
@@ -2341,9 +2362,38 @@ function settingsCheckProjectReplacement(yaml, doc, node, at) {
   } });
 }
 
+function settingsYAMLTarget(yaml, doc, node) {
+  return yaml.isAlias(node) ? node.resolve(doc) : node;
+}
+
 function settingsYAMLString(yaml, doc, node) {
-  if (yaml.isAlias(node)) node = node.resolve(doc);
+  node = settingsYAMLTarget(yaml, doc, node);
   return yaml.isScalar(node) ? settingsYAMLScalarText(node) : undefined;
+}
+
+// Keep the winning pairs by Go's string key spelling, before JS can coerce keys
+// such as 1.0 and 1 to the same property. Explicit keys beat merges.
+function settingsYAMLMapping(yaml, doc, node, inheritedOnly = false, seen = new Set()) {
+  const out = new Map();
+  node = settingsYAMLTarget(yaml, doc, node);
+  if (!yaml.isMap(node) || seen.has(node)) return out;
+  seen.add(node);
+  if (!inheritedOnly) {
+    for (const pair of node.items) {
+      const key = settingsYAMLString(yaml, doc, pair.key);
+      if (typeof key === 'string') out.set(key, pair);
+    }
+  }
+  for (const pair of node.items) {
+    if (typeof pair.key?.value !== 'symbol') continue;
+    const source = settingsYAMLTarget(yaml, doc, pair.value);
+    for (const merge of yaml.isSeq(source) ? source.items : [source]) {
+      for (const [key, inherited] of settingsYAMLMapping(yaml, doc, merge, false, seen)) {
+        if (!out.has(key)) out.set(key, inherited);
+      }
+    }
+  }
+  return out;
 }
 
 function settingsApplyProjects(yaml, doc, plans) {
@@ -2413,10 +2463,8 @@ function settingsCopyYAMLComments(from, to) {
   if (from.flow !== undefined) to.flow = from.flow;
 }
 
-// One notifications.channels entry as the form holds it. Every field is a
-// string so an input round-trips it, and every type's fields are kept while
-// another type is picked: switching back does not lose what was typed.
-function settingsNotifChannelModel(raw) {
+// Keep each type's form values so switching back does not lose typed input.
+function settingsNotifChannelModel(raw, withValue) {
   const str = v => (v === undefined || v === null ? '' : String(v));
   const headers = Object.create(null);
   for (const [k, v] of Object.entries(raw?.headers || {})) headers[k] = str(v);
@@ -2429,19 +2477,24 @@ function settingsNotifChannelModel(raw) {
     url: str(raw?.url),
     method: str(raw?.method),
     headers,
+    with: withValue,
   };
 }
 
-// The map a save writes for one channel: the fields its type uses, trimmed,
-// with the empty ones dropped. A field belonging to another type is not
-// written, so picking webhook after telegram leaves no chat_id behind.
+// The plugin catalog matches slash types exactly.
+function settingsNotifType(type) {
+  return type.includes('/') ? type : type.trim();
+}
+
+// Trim and omit empty editable scalars. Leave the channel's YAML with node alone.
 function settingsNotifChannelValue(ch) {
   const out = {};
-  const type = ch.type.trim();
+  const type = settingsNotifType(ch.type);
   if (type) out.type = type;
   for (const key of ['secret_env', 'secret_file']) {
     if (ch[key].trim()) out[key] = ch[key].trim();
   }
+  if (type.includes('/')) return out;
   const spec = SETTINGS_NOTIFY_TYPES.find(t => t.key === type);
   for (const key of (spec ? spec.fields : SETTINGS_NOTIFY_FIELDS)) {
     if (key === 'headers') continue;
@@ -2457,8 +2510,7 @@ function settingsNotifChannelValue(ch) {
   return out;
 }
 
-// The string the flat path holds for one channel. Change detection compares
-// these, so it has to name every field a save would write, headers included.
+// Compare editable fields, including headers; omit read-only with.
 function settingsNotifChannelFlat(ch) {
   if (!ch) return '';
   const value = settingsNotifChannelValue(ch);
@@ -2566,11 +2618,13 @@ function settingsApply(yaml, doc, cfg, baseline, resolved) {
       continue;
     }
     const { keys, value } = settingsNodeFor(path, cfg);
-    const namedGroup = keys[0] === 'agents' ? ['agents']
-      : (keys[0] === 'notifications' && keys[1] === 'channels' ? ['notifications', 'channels'] : null);
-    if (namedGroup) {
-      const parent = doc.getIn(namedGroup, true);
-      const name = keys[namedGroup.length];
+    if (keys[0] === 'notifications' && keys[1] === 'channels') {
+      settingsApplyNotifChannel(yaml, doc, keys[2], value, baseline.notifications.channels[keys[2]]);
+      continue;
+    }
+    if (keys[0] === 'agents') {
+      const parent = doc.get('agents', true);
+      const name = keys[1];
       const pair = yaml.isMap(parent) && parent.items.find(pair => settingsYAMLString(yaml, doc, pair.key) === name);
       if (pair && (!yaml.isScalar(pair.key) || pair.key.value !== name)) {
         throw new Error(`The displayed name ${JSON.stringify(name)} cannot be edited through its literal YAML key${settingsYAMLLocation(doc, pair.key)}`);
@@ -2580,6 +2634,57 @@ function settingsApply(yaml, doc, cfg, baseline, resolved) {
       settingsOpenPath(yaml, doc, doc, keys);
       settingsApplyMap(yaml, doc, keys, value);
     } else settingsWriteValue(yaml, doc, doc, keys, value);
+  }
+}
+
+function settingsApplyNotifChannel(yaml, doc, name, value, baseline) {
+  const at = `notifications.channels ${JSON.stringify(name)}`;
+  if (doc.get('notifications') == null) {
+    settingsWriteValue(yaml, doc, doc, ['notifications'], {}, settingsCopyYAMLComments);
+  }
+  const notifications = doc.get('notifications', true);
+  if (!yaml.isMap(notifications)) throw new Error('The notifications section must be a literal YAML mapping');
+
+  // Use the effective map. A new literal channels key would hide merged siblings.
+  const channelsPair = settingsYAMLMapping(yaml, doc, notifications).get('channels');
+  let channels = settingsYAMLTarget(yaml, doc, channelsPair?.value);
+  if (!channels || (yaml.isScalar(channels) && channels.value === null)) {
+    const replacement = doc.createNode({});
+    settingsCopyYAMLComments(channelsPair?.value, replacement);
+    notifications.set('channels', replacement);
+    channels = replacement;
+  }
+  if (!yaml.isMap(channels)) throw new Error('The notification channels must be a YAML mapping');
+
+  const pair = settingsYAMLMapping(yaml, doc, channels).get(name);
+  if (value === null) {
+    if (!channels.items.includes(pair) || settingsYAMLMapping(yaml, doc, channels, true).has(name)) {
+      throw new Error(`${at} cannot be removed because a YAML merge supplies it`);
+    }
+    channels.items.splice(channels.items.indexOf(pair), 1);
+    return;
+  }
+  if (!pair) { channels.set(name, doc.createNode(value)); return; }
+  const channel = settingsYAMLTarget(yaml, doc, pair.value);
+  if (!yaml.isMap(channel)) throw new Error(`${at} must be a YAML mapping`);
+
+  const literals = new Map(channel.items.map(pair => [settingsYAMLString(yaml, doc, pair.key), pair]));
+  const inherited = settingsYAMLMapping(yaml, doc, channel, true);
+  const before = baseline ? settingsNotifChannelValue(baseline) : {};
+  // Keep the channel's original with node to preserve YAML types, comments and aliases.
+  for (const key of new Set([...Object.keys(before), ...Object.keys(value)])) {
+    const draft = Object.hasOwn(value, key) ? value[key] : undefined;
+    if (JSON.stringify(before[key]) === JSON.stringify(draft)) continue;
+    const literal = literals.get(key);
+    // Deleting an override exposes the inherited value. Mask it instead.
+    const next = draft ?? (inherited.has(key) ? (key === 'headers' ? {} : '') : undefined);
+    if (next === undefined) {
+      if (literal) channel.items.splice(channel.items.indexOf(literal), 1);
+    } else if (literal) {
+      settingsWriteValue(yaml, doc, channel, [literal.key], next, settingsCopyYAMLComments);
+    } else {
+      channel.set(key, doc.createNode(next));
+    }
   }
 }
 
@@ -2758,9 +2863,7 @@ function settingsNodeFor(path, cfg) {
   throw new Error(`Unknown Settings field: ${path}`);
 }
 
-// The document path and value for one notifications path. A channel is written
-// whole, through settingsApplyMap, so an added one appears with every field it
-// needs and a removed one takes its whole node with it.
+// A channel path carries its editable fields, or null to remove the entry.
 function settingsNotifNodeFor(path, cfg) {
   const n = cfg.notifications;
   const field = path.slice('notifications.'.length);
@@ -2786,9 +2889,8 @@ function settingsNotifNodeFor(path, cfg) {
   return { keys: ['notifications', 'channels', name], value: ch ? settingsNotifChannelValue(ch) : null };
 }
 
-// config.validateNotifyChannel, message for message. Only the channel's own
-// shape: the channel list that names it is checked by _settingsNotifListErrors.
-function settingsNotifChannelErrors(name, ch, collect) {
+// Check editable fields locally. The daemon validates the channel's with mapping.
+function settingsNotifChannelErrors(name, ch, spec, collect) {
   const at = `notifications.channels "${name}"`;
   const report = (field, message) => { collect?.(field, message); return [message]; };
   if (name === SETTINGS_NOTIFY_NONE) return report([], `${at}: name is reserved for the opt-out`);
@@ -2796,7 +2898,14 @@ function settingsNotifChannelErrors(name, ch, collect) {
     return report(['secret_env'], `${at}: set secret_env or secret_file, not both`);
   }
   const hasSecret = !!(ch.secret_env.trim() || ch.secret_file.trim());
-  const type = ch.type.trim();
+  const type = settingsNotifType(ch.type);
+  if (type.includes('/')) {
+    if (!spec) return report(['type'], `${at}: unknown type ${JSON.stringify(type)}. Verify the plugin in the config file, then reload the daemon.`);
+    if (!spec.optionalSecret && !hasSecret) {
+      return report(['secret_env'], `${at}: ${type} requires a credential. Set secret_env to an environment variable name or secret_file to a file path.`);
+    }
+    return [];
+  }
   const types = SETTINGS_NOTIFY_TYPES.map(t => t.key);
   const list = `${types.slice(0, -1).join(', ')} or ${types[types.length - 1]}`;
   switch (type) {

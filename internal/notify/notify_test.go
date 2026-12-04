@@ -3,12 +3,14 @@ package notify
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -400,6 +402,68 @@ func TestDeliverRetryPolicy(t *testing.T) {
 				t.Fatal("no delivery result")
 			}
 			assert.Equal(t, int64(tt.wantRequests), requests.Load())
+		})
+	}
+}
+
+type deliverChannel struct {
+	Channel
+	deliver func(context.Context, Event) (bool, time.Duration, error)
+}
+
+func (c deliverChannel) Name() string { return "plugin" }
+
+func (c deliverChannel) Deliver(ctx context.Context, e Event) (bool, time.Duration, error) {
+	return c.deliver(ctx, e)
+}
+
+func TestDelivererRetryPolicy(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		retry      bool
+		after      time.Duration
+		wantWaits  []time.Duration
+		wantResult string
+	}{
+		{name: "temporary", retry: true, wantWaits: []time.Duration{time.Second, 2 * time.Second}, wantResult: ResultOK},
+		{name: "permanent", wantResult: ResultFailed},
+		{name: "longer delay", retry: true, after: 3 * time.Second, wantWaits: []time.Duration{3 * time.Second, 2 * time.Second}, wantResult: ResultOK},
+		{name: "shorter delay", retry: true, after: time.Millisecond, wantWaits: []time.Duration{time.Second, 2 * time.Second}, wantResult: ResultOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const timeout = 5 * time.Second
+				var attempts []time.Time
+				event := Event{TicketID: "kon-a", To: "done"}
+				ch := deliverChannel{deliver: func(ctx context.Context, e Event) (bool, time.Duration, error) {
+					assert.Equal(t, event, e)
+					now := time.Now()
+					deadline, ok := ctx.Deadline()
+					assert.True(t, ok)
+					assert.Equal(t, timeout, deadline.Sub(now))
+					attempts = append(attempts, now)
+					if len(attempts) == 3 {
+						return false, 0, nil
+					}
+					var after time.Duration
+					if len(attempts) == 1 {
+						after = tt.after
+					}
+					return tt.retry, after, errors.New("delivery rejected")
+				}}
+				var results []string
+				d := New(Options{OnResult: func(channel, result string) {
+					assert.Equal(t, ch.Name(), channel)
+					results = append(results, result)
+				}})
+				d.deliver(t.Context(), ch, event, deliverySettings{attempts: 3, backoff: time.Second, timeout: timeout})
+
+				require.Len(t, attempts, 1+len(tt.wantWaits))
+				for i, wait := range tt.wantWaits {
+					assert.Equal(t, wait, attempts[i+1].Sub(attempts[i]))
+				}
+				assert.Equal(t, []string{tt.wantResult}, results)
+			})
 		})
 	}
 }

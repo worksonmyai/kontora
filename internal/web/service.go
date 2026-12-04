@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/worksonmyai/kontora/internal/assistant"
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/stats"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -600,13 +601,12 @@ type ConfigInfo struct {
 	Author         string   `json:"author,omitempty"`
 	BranchPrefix   string   `json:"branch_prefix"`
 	CustomStatuses []string `json:"custom_statuses,omitempty"`
-	// Channels are the configured notification channel names, sorted, and
-	// DefaultChannels is notifications.default. Names only: what a channel is
-	// and where it posts has no business in a browser, and its credential is
-	// never in the config struct to begin with.
-	Channels        []string `json:"channels,omitempty"`
-	DefaultChannels []string `json:"default_channels,omitempty"`
-	DefaultNotify   []string `json:"default_notify,omitzero"`
+	// Channels lists configured names in sorted order. DefaultChannels mirrors
+	// notifications.default and may be ["none"]. Neither includes settings or credentials.
+	Channels        []string                       `json:"channels,omitempty"`
+	DefaultChannels []string                       `json:"default_channels,omitempty"`
+	DefaultNotify   []string                       `json:"default_notify,omitzero"`
+	ChannelTypes    []config.PluginChannelTypeInfo `json:"channel_types,omitempty"`
 }
 
 type TicketInfo struct {

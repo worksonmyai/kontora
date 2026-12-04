@@ -87,7 +87,10 @@ func (d *Daemon) reloadConfigSnapshot() (_ *config.Config, err error) {
 	pinRestartOnly(cur, next, d.configuredTicketsDir, d.log)
 	// Clock adjustments must not move revisions backwards within a daemon.
 	next.RuntimeRevision = max(d.configRevision(cur)+1, time.Now().UnixMicro())
+	// Plugin wait probes must select and validate against the same published config and runtime.
+	workflowEventsMu.Lock()
 	if err := d.publishAutomationConfig(next); err != nil {
+		workflowEventsMu.Unlock()
 		return nil, err
 	}
 	var specs map[string]registry.Spec
@@ -114,6 +117,7 @@ func (d *Daemon) reloadConfigSnapshot() (_ *config.Config, err error) {
 	}
 	d.queueCond.Broadcast()
 	d.mu.Unlock()
+	workflowEventsMu.Unlock()
 	d.refreshConfigWatch(nil, true)
 	d.wakeCompanion()
 	d.automationChanged()

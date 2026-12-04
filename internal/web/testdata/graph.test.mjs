@@ -5,6 +5,7 @@ import { kontoraActivity } from '../ui/activity.js';
 import { kontoraBoard } from '../ui/board.js';
 import { kontoraDetail } from '../ui/detail.js';
 import { kontoraMobile } from '../ui/mobile.js';
+import { workflowWaitFacts } from '../ui/workflow_graph.js';
 import { settingsFixture, settingsState } from './settings_fixtures.mjs';
 import { parse } from '../static/vendor/yaml@2.8.1/yaml.mjs';
 
@@ -242,6 +243,69 @@ test('workflow graph separates recorded attempts, control decisions, and configu
   assert.equal(result.unmatched, false);
   const removedEdge = { ...timedOut, graph_definition: { ...t.graph_definition, edges: t.graph_definition.edges.filter(e => e.from.port !== 'timeout') } };
   assert.equal(s.workflowGraph(removedEdge).unmatched, true);
+});
+
+test('workflow graph shows plugin wait details and the port it took', () => {
+  const t = graphTicket();
+  t.status = 'paused';
+  t.graph_definition = { entry: 'checks', nodes: [
+    { id: 'checks', type: 'wait', mode: 'ci/checks', poll: '2m0s' },
+    { id: 'work', type: 'agent', template: 'fix' },
+  ], edges: [{ from: { node: 'checks', port: 'needs_fix' }, to: 'work' }] };
+  t.history = [];
+  const wait = { id: 'wait-1', node_id: 'checks', kind: 'ci/checks', phase: 'pending',
+    deadline: '2026-10-01T01:00:00Z', next_poll: '2026-10-01T00:02:00Z',
+    probe_summary: '3 checks running', output: '3 checks running\nLast good detail', probe_error: 'registry unavailable' };
+  Object.assign(t.graph_execution, { current_node: 'checks', wait, transitions: [] });
+  const s = state(t);
+  s.now = Date.parse('2026-10-01T00:00:00Z');
+  const inspect = graph => graph.nodes.find(n => n.id === 'checks');
+  const active = s.workflowGraph(t);
+  assert.match(inspect(active).description, /^Polls the plugin and follows any port it returns\./);
+  assert.match(inspect(active).description, /Temporary errors keep polling\. A permanent error pauses the ticket\./);
+  assert.match(inspect(active).description, /At the deadline, the workflow takes `timeout` if the last completed probe succeeded\. If it failed or none completed, the ticket pauses\./);
+  assert.match(inspect(active).sub, /ci\/checks · 1h left/);
+  assert.ok(inspect(active).config.some(([key, value]) => key === 'poll' && value === '2m0s'));
+  const evidence = Object.fromEntries(inspect(active).visits[0].attempts[0].evidence);
+  assert.equal(evidence.summary, '3 checks running');
+  assert.equal(evidence.output, 'Last good detail');
+  assert.equal(evidence['probe error'], wait.probe_error);
+  assert.equal(evidence['next poll'], wait.next_poll);
+  assert.equal(evidence.deadline, wait.deadline);
+  assert.match(s.workflowWaitText(wait), /probe error: registry unavailable/);
+  assert.ok(s.workflowWaitText(wait).includes('next poll: ' + wait.next_poll));
+  assert.equal(s.workflowReleaseInstructions(t), inspect(active).description);
+
+  const transition = { from: 'checks', port: 'needs_fix', to: 'work', revision: 8 };
+  const finished = { ...wait, next_poll: undefined };
+  Object.assign(t.graph_execution, { current_node: 'work', wait: null, wait_history: [finished], transitions: [transition] });
+  const continued = s.workflowGraph(t);
+  const attempt = inspect(continued).visits[0].attempts[0];
+  assert.equal(continued.edges[0].state, 'taken');
+  assert.equal(attempt.outcome, 'needs_fix');
+  assert.equal(attempt.state, 'done');
+  assert.equal(Object.fromEntries(attempt.evidence)['next poll'], undefined);
+  assert.doesNotMatch(s.workflowTraceText(t.graph_execution), /next poll:/);
+});
+
+test('plugin wait views distinguish raw output from an explicit summary', () => {
+  const s = state();
+  for (const [summary, combined, output] of [
+    [undefined, 'one line', 'one line'],
+    [undefined, 'first line\nsecond line', 'first line\nsecond line'],
+    ['short', 'short\nfirst line\nsecond line', 'first line\nsecond line'],
+    ['short', 'short', undefined],
+  ]) {
+    const wait = { kind: 'ci/checks', phase: 'pending', probe_summary: summary, output: combined };
+    const facts = Object.fromEntries(workflowWaitFacts(wait));
+    assert.equal(facts.summary, summary);
+    assert.equal(facts.output, output);
+    const text = s.workflowWaitText(wait);
+    if (summary) assert.ok(text.includes('\nsummary: ' + summary));
+    else assert.doesNotMatch(text, /\nsummary:/);
+    if (output) assert.ok(text.endsWith('\noutput: ' + output));
+    else assert.doesNotMatch(text, /\noutput:/);
+  }
 });
 
 test('thin list keeps a trace only for the same ticket, execution and revision', () => {

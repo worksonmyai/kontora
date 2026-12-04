@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -144,7 +145,7 @@ func cancelWorkflowWait(t *ticket.Ticket) error {
 func validateWorkflowWait(t *ticket.Ticket) error {
 	state := t.GraphState
 	w := state.Wait
-	validKind := w.Kind == "timer" || w.Kind == "check" || w.Kind == "human" || w.Kind == "deployment"
+	validKind := w.Kind == "timer" || w.Kind == "check" || w.Kind == "human" || w.Kind == "deployment" || ticket.IsPluginWaitKind(w.Kind)
 	needsVisit := w.Kind == "timer" || w.Kind == "check"
 	if state.Version != 2 || w.ID == "" || w.ExecutionID != state.ExecutionID ||
 		w.NodeID != t.Stage || w.VisitID != state.VisitID || (needsVisit && w.VisitID == "") || !validKind {
@@ -167,6 +168,12 @@ func retryWorkflowWait(cfg *config.Config, t *ticket.Ticket) error {
 	identity.GraphState.Continuation = false
 	if err := ValidateWorkflowReentry(cfg, identity); err != nil {
 		return err
+	}
+	// After the deadline, the scheduler can only advance a plugin wait to
+	// timeout, and only if the last completed probe succeeded.
+	if w.Phase == "pending" && ticket.IsPluginWaitKind(w.Kind) && !w.Deadline.IsZero() && !time.Now().Before(w.Deadline) &&
+		(w.ProbeError != "" || w.PollCount == 0) {
+		return fmt.Errorf("%w: plugin wait deadline has expired without a successful last probe; use workflow-restart", ErrInvalidState)
 	}
 	state := t.GraphState.Clone()
 	state.Wait.Disarmed = false

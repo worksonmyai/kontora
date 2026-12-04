@@ -296,6 +296,11 @@ func TestPluginRegistryDrainsDuringWorkerShutdown(t *testing.T) {
 
 type fakePluginRegistry struct {
 	registry.Caller
+	probe func(context.Context, pluginwire.ProbeInput) (pluginwire.ProbeResult, error)
+}
+
+func (f *fakePluginRegistry) Probe(ctx context.Context, input pluginwire.ProbeInput) (pluginwire.ProbeResult, error) {
+	return f.probe(ctx, input)
 }
 
 func (f *fakePluginRegistry) List() []registry.Status {

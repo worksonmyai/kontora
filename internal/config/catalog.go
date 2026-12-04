@@ -37,6 +37,7 @@ type PluginChannelTypeInfo struct {
 type PluginWaitMode struct {
 	Fields      []PluginField
 	Ports       []string
+	Needs       []string
 	DefaultPoll time.Duration
 	MinPoll     time.Duration
 }

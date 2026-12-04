@@ -528,15 +528,36 @@ func writeTransition(b *strings.Builder, e ticket.GraphTransition) {
 
 func writeWait(b *strings.Builder, label string, w *ticket.WorkflowWait) {
 	fmt.Fprintf(b, "%s: %s · %s · phase %s · visit %s · invocation %s · polls %d · disarmed=%t\n", label, w.ID, w.Kind, w.Phase, w.VisitID, w.InvocationID, w.PollCount, w.Disarmed)
+	plugin := ticket.IsPluginWaitKind(w.Kind)
+	nextPoll := w.NextPoll
+	if plugin {
+		nextPoll = w.PluginNextPoll()
+	}
 	for _, item := range []struct {
 		label string
 		at    time.Time
-	}{{"until", w.Until}, {"deadline", w.Deadline}, {"next poll", w.NextPoll}} {
+	}{{"until", w.Until}, {"deadline", w.Deadline}, {"next poll", nextPoll}} {
 		if !item.at.IsZero() {
 			fmt.Fprintf(b, "%s: %s\n", item.label, item.at.Format(time.RFC3339))
 		}
 	}
-	fmt.Fprintf(b, "command: %s · poll interval: %s\nnext: %s\noutput: %s · truncated=%t\nlog: %s\nrepository: %s · environment: %s · required commit: %s\n", w.Command, w.Poll, w.Next, w.Output, w.OutputTruncated, w.LogPath, w.Repository, w.Environment, w.RequiredCommit)
+	if plugin {
+		fmt.Fprintf(b, "poll interval: %s\n", w.Poll)
+		if w.ProbeError != "" {
+			fmt.Fprintf(b, "probe error: %s\n", w.ProbeError)
+		}
+		if w.ProbeSummary != "" {
+			fmt.Fprintf(b, "summary: %s\n", w.ProbeSummary)
+		}
+		if output := w.PluginOutput(); output != "" {
+			fmt.Fprintf(b, "output: %s\n", output)
+		}
+		if w.OutputTruncated {
+			b.WriteString("output truncated\n")
+		}
+	} else {
+		fmt.Fprintf(b, "command: %s · poll interval: %s\nnext: %s\noutput: %s · truncated=%t\nlog: %s\nrepository: %s · environment: %s · required commit: %s\n", w.Command, w.Poll, w.Next, w.Output, w.OutputTruncated, w.LogPath, w.Repository, w.Environment, w.RequiredCommit)
+	}
 	if w.Receipt != nil {
 		fmt.Fprintf(b, "receipt: %s · request %s · %s · commit %s · accepted %s\n", w.Receipt.ID, w.Receipt.RequestID, w.Receipt.Reason, w.Receipt.Commit, w.Receipt.AcceptedAt.Format(time.RFC3339))
 	}

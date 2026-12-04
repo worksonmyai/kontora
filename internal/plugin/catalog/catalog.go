@@ -159,7 +159,8 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 			return entry{}, fmt.Errorf("wait mode %q: default_poll must be at least min_poll", mode.Mode)
 		}
 		p.waits[mode.Mode] = config.PluginWaitMode{
-			Fields: fields(mode.Fields), Ports: slices.Clone(mode.Ports), DefaultPoll: defaultPoll, MinPoll: minPoll,
+			Fields: fields(mode.Fields), Ports: slices.Clone(mode.Ports), Needs: slices.Clone(mode.Needs),
+			DefaultPoll: defaultPoll, MinPoll: minPoll,
 		}
 	}
 	return p, nil

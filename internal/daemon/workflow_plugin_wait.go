@@ -1,0 +1,280 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/notify"
+	"github.com/worksonmyai/kontora/internal/pipeline"
+	"github.com/worksonmyai/kontora/internal/plugin/registry"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
+	"github.com/worksonmyai/kontora/internal/worktree"
+)
+
+type pluginWaitPoll struct {
+	waitID     string
+	cancel     context.CancelFunc
+	callCtx    context.Context
+	cancelCall context.CancelFunc
+}
+
+func pluginWaitMode(cfg *config.Config, kind string) (*config.PluginWaitMode, error) {
+	catalog := cfg.PluginCatalog()
+	if catalog == nil {
+		return nil, fmt.Errorf("plugin wait %q requires a catalog", kind)
+	}
+	mode, err := catalog.WaitMode(kind)
+	if err != nil {
+		return nil, err
+	}
+	if mode == nil {
+		return nil, fmt.Errorf("no descriptor for plugin wait %q", kind)
+	}
+	return mode, nil
+}
+
+func requirePluginWorktree(w *ticket.WorkflowWait, mode *config.PluginWaitMode) error {
+	if w.Worktree == "" && (slices.Contains(mode.Needs, "commit") || slices.Contains(mode.Needs, "worktree")) {
+		return fmt.Errorf("plugin wait %q requires a worktree with branch %q checked out", w.Kind, w.Branch)
+	}
+	return nil
+}
+
+func armPluginWait(cfg *config.Config, node config.WorkflowNode, repoPath string, w *ticket.WorkflowWait, now time.Time) error {
+	mode, err := pluginWaitMode(cfg, node.Mode)
+	if err != nil {
+		return err
+	}
+	if err := requirePluginWorktree(w, mode); err != nil {
+		return err
+	}
+	if slices.Contains(mode.Needs, "commit") {
+		w.Repository, w.RequiredCommit, err = worktree.DeploymentEvidence(repoPath, w.Worktree)
+		if err != nil {
+			return err
+		}
+	}
+	w.Poll = mode.DefaultPoll
+	if node.Poll != nil {
+		w.Poll = node.Poll.Duration
+	}
+	w.NextPoll = now
+	return nil
+}
+
+func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path string) {
+	var paused bool
+	err := d.withTicketMutationOrigin(notify.OriginDaemon, func(repo app.MutationRepository) error {
+		if d.workflowPluginPolls[t.ID] != nil || ctx.Err() != nil {
+			return errExecutionChanged
+		}
+		st, err := repo.Get(t.ID)
+		if err != nil {
+			return err
+		}
+		cfg := d.config()
+		graph, err := d.checkWorkflowWaitSnapshot(cfg, t, path, st)
+		if err != nil {
+			return err
+		}
+		w := st.Ticket.GraphState.Wait
+		node, ok := graph.Node(st.Ticket.Stage)
+		now := d.waitNow()
+		if !ok || node.Mode != w.Kind || w.Disarmed || w.Phase != "pending" || now.Before(w.NextPoll) || !now.Before(w.Deadline) {
+			return errExecutionChanged
+		}
+		if err := validatePluginWaitEvidence(cfg, w); err != nil {
+			st.Ticket.GraphState.Revision++
+			if err := pausePluginWait(st.Ticket, err.Error()); err != nil {
+				return err
+			}
+			paused = true
+			return repo.Save(st)
+		}
+		pollCtx, cancel := context.WithCancel(ctx)
+		callCtx, cancelCall := context.WithCancel(pollCtx)
+		d.workflowPluginPolls[t.ID] = &pluginWaitPoll{waitID: w.ID, cancel: cancel, callCtx: callCtx, cancelCall: cancelCall}
+		input := pluginwire.ProbeInput{
+			Mode: w.Kind, Settings: node.With, WaitID: w.ID, TicketID: t.ID, NodeID: w.NodeID,
+			ExecutionID: w.ExecutionID, PollCount: w.PollCount, EnteredAt: w.RequestedAt, Deadline: w.Deadline,
+			Worktree: w.Worktree, RepoPath: expandTilde(t.Path), Repository: w.Repository,
+			Branch: w.Branch, BaseBranch: ticketBase(st.Ticket), Commit: w.RequiredCommit,
+		}
+		probe := d.preparePluginProbe(input)
+		d.background.Go(func() {
+			defer cancel()
+			defer func() {
+				d.mu.Lock()
+				delete(d.workflowPluginPolls, t.ID)
+				d.mu.Unlock()
+				d.signalWorkflowWait()
+			}()
+			d.pollPluginWait(pollCtx, callCtx, cfg, t, path, probe)
+		})
+		return nil
+	})
+	if err == nil && paused {
+		d.broadcastTicketUpdateLocking(t.ID)
+	} else if err != nil && !errors.Is(err, errExecutionChanged) {
+		d.ticketLog(t.ID).Error("start plugin wait probe", "err", err)
+	}
+}
+
+func validatePluginWaitEvidence(cfg *config.Config, w *ticket.WorkflowWait) error {
+	mode, err := pluginWaitMode(cfg, w.Kind)
+	if err != nil {
+		return err
+	}
+	if err := requirePluginWorktree(w, mode); err != nil {
+		return fmt.Errorf("%w; use workflow-restart to arm the wait again", err)
+	}
+	if w.RequiredCommit == "" && slices.Contains(mode.Needs, "commit") {
+		return fmt.Errorf("plugin wait %q requires a commit frozen at entry; use workflow-restart to arm the wait again", w.Kind)
+	}
+	return nil
+}
+
+type pluginProbeFunc func(context.Context) (pluginwire.ProbeResult, error)
+
+func (d *Daemon) preparePluginProbe(input pluginwire.ProbeInput) pluginProbeFunc {
+	plugins := d.plugins()
+	if live, ok := plugins.(*registry.Registry); ok {
+		return live.PrepareProbe(input)
+	}
+	return func(ctx context.Context) (pluginwire.ProbeResult, error) {
+		if plugins == nil {
+			return pluginwire.ProbeResult{}, fmt.Errorf("no plugin registry for %q", input.Mode)
+		}
+		return plugins.Probe(ctx, input)
+	}
+}
+
+func (d *Daemon) pollPluginWait(ctx, callCtx context.Context, cfg *config.Config, t *ticket.Ticket, path string, probe pluginProbeFunc) {
+	if ctx.Err() != nil {
+		return
+	}
+	var result pluginwire.ProbeResult
+	probeErr := callCtx.Err()
+	if probeErr == nil {
+		result, probeErr = probe(callCtx)
+	}
+	completedAt := d.waitNow()
+	workflowEventsMu.Lock()
+	defer workflowEventsMu.Unlock()
+	if ctx.Err() != nil || d.config() != cfg {
+		return
+	}
+	saved, err := d.patchWorkflowWaitGraph(t, path, func(current *ticket.Ticket, graph *config.WorkflowGraph) error {
+		w := current.GraphState.Wait
+		if ctx.Err() != nil || w.Disarmed || w.Phase != "pending" {
+			return errExecutionChanged
+		}
+		if err := validateWaitWorkspaceProgress(current, w); err != nil {
+			return pausePluginWait(current, err.Error())
+		}
+		if !completedAt.Before(w.Deadline) {
+			return d.expirePluginWait(current, graph)
+		}
+		return d.applyPluginWaitResult(current, graph, result, probeErr, completedAt)
+	})
+	if err == nil {
+		d.enqueueWorkflowContinuation(saved)
+	} else if !errors.Is(err, errExecutionChanged) {
+		d.ticketLog(t.ID).Error("save plugin wait result", "err", err)
+	}
+}
+
+func (d *Daemon) applyPluginWaitResult(t *ticket.Ticket, graph *config.WorkflowGraph, result pluginwire.ProbeResult, probeErr error, now time.Time) error {
+	w := t.GraphState.Wait
+	w.PollCount++
+	if probeErr != nil {
+		w.ProbeError = probeErr.Error()
+		var delay time.Duration
+		if callErr, ok := errors.AsType[*pluginwire.CallError](probeErr); ok {
+			if callErr.Permanent {
+				return pausePluginWait(t, w.ProbeError)
+			}
+			delay = callErr.RetryAfter
+		}
+		w.NextPoll = now.Add(max(w.Poll, delay))
+		return nil
+	}
+	w.ProbeError = ""
+	w.ProbeSummary, w.Output, w.OutputTruncated = pluginWaitOutput(result.Summary, result.Output)
+	if result.Port == "" {
+		w.NextPoll = now.Add(max(w.Poll, result.RetryAfter))
+		return nil
+	}
+	return d.releasePluginWait(t, graph, result.Port)
+}
+
+func (d *Daemon) expirePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph) error {
+	w := t.GraphState.Wait
+	if w.ProbeError != "" {
+		return pausePluginWait(t, w.ProbeError)
+	}
+	if w.PollCount == 0 {
+		return pausePluginWait(t, "plugin wait reached its deadline without a completed probe")
+	}
+	return d.releasePluginWait(t, graph, "timeout")
+}
+
+func pausePluginWait(t *ticket.Ticket, reason string) error {
+	t.GraphState.Wait.Disarmed = true
+	if err := t.SetField("graph_state", t.GraphState); err != nil {
+		return err
+	}
+	if err := t.SetField("last_error", reason); err != nil {
+		return err
+	}
+	return t.SetField("status", string(ticket.StatusPaused))
+}
+
+func (d *Daemon) releasePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph, port string) error {
+	w := t.GraphState.Wait
+	after := pipeline.ReleaseGraphWait(graph, t.Stage, t.GraphState, port)
+	if after.Rejected {
+		return pausePluginWait(t, fmt.Sprintf("release plugin wait through %q: %s", port, after.Reason))
+	}
+	if after.Next != nil || after.Condition != nil {
+		after.State.Continuation = true
+	}
+	if after.Condition != nil || (after.Next != nil && after.Next.Type == "agent") {
+		after.State.Wake = &ticket.WakeContext{Reason: port, Output: w.Output, WaitID: w.ID}
+	}
+	err := d.finishControlAdvance(t, after)
+	if arming, ok := errors.AsType[*waitArmingError](err); ok {
+		return pausePluginWait(t, fmt.Sprintf("release plugin wait through %q: %v", port, arming))
+	}
+	return err
+}
+
+func pluginWaitOutput(summary, output string) (string, string, bool) {
+	if i := strings.IndexAny(summary, "\r\n"); i >= 0 {
+		summary = summary[:i]
+	}
+	if summary != "" {
+		if output == "" {
+			output = summary
+		} else {
+			output = summary + "\n" + output
+		}
+	}
+	const limit = 16 * 1024
+	if len(output) <= limit {
+		return summary, output, false
+	}
+	end := limit
+	for !utf8.RuneStart(output[end]) {
+		end--
+	}
+	return summary[:min(len(summary), end)], output[:end], true
+}

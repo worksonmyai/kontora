@@ -79,8 +79,7 @@ func AdvanceGraph(graph *config.WorkflowGraph, stage string, state *ticket.Graph
 	return a
 }
 
-// ReleaseGraphWait follows an explicitly accepted release or timeout of a
-// registered declared wait. The caller owns release authority, timing and
+// ReleaseGraphWait follows a port of a registered declared wait. The caller owns release authority, timing and
 // evidence; this interpreter only validates identity and chooses graph edges.
 func ReleaseGraphWait(graph *config.WorkflowGraph, stage string, state *ticket.GraphState, port string) GraphAdvance {
 	a := GraphAdvance{Stage: stage, State: state.Clone(), Status: ticket.StatusTodo}
@@ -99,7 +98,7 @@ func ReleaseGraphWait(graph *config.WorkflowGraph, stage string, state *ticket.G
 	if w == nil || w.ID == "" || w.ExecutionID != s.ExecutionID || w.NodeID != node.ID || w.VisitID != s.VisitID || w.Kind != node.Mode || w.InvocationID != "" || w.Environment != node.Environment {
 		return a.pause("release does not match the current declared wait")
 	}
-	if port != "released" && (port != "timeout" || node.Timeout.Duration <= 0) {
+	if !ticket.IsPluginWaitKind(node.Mode) && port != "released" && (port != "timeout" || node.Timeout.Duration <= 0) {
 		return a.pause("invalid declared wait release port")
 	}
 	if !a.follow(graph, node.ID, port, 0) {
@@ -155,6 +154,12 @@ func ResolveGraphCondition(graph *config.WorkflowGraph, stage string, state *tic
 }
 
 func validateDeclaredWait(graph *config.WorkflowGraph, node config.WorkflowNode) string {
+	if ticket.IsPluginWaitKind(node.Mode) {
+		if _, ok := graph.Target(node.ID, "timeout"); !ok || node.Timeout.Duration <= 0 {
+			return "invalid declared wait timeout transition"
+		}
+		return ""
+	}
 	if (node.Mode != "human" && node.Mode != "deployment") || node.Timeout.Duration < 0 ||
 		(node.Mode == "human" && node.Environment != "") ||
 		(node.Mode == "deployment" && strings.TrimSpace(node.Environment) == "") {

@@ -3,6 +3,7 @@ package ticket
 import (
 	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -65,6 +66,8 @@ type WorkflowWait struct {
 	Poll            time.Duration    `yaml:"poll,omitempty" json:"poll,omitempty"`
 	PollID          string           `yaml:"poll_id,omitempty" json:"poll_id,omitempty"`
 	PollCount       int              `yaml:"poll_count,omitempty" json:"poll_count,omitempty"`
+	ProbeSummary    string           `yaml:"probe_summary,omitempty" json:"probe_summary,omitempty"`
+	ProbeError      string           `yaml:"probe_error,omitempty" json:"probe_error,omitempty"`
 	Output          string           `yaml:"output,omitempty" json:"output,omitempty"`
 	OutputTruncated bool             `yaml:"output_truncated,omitempty" json:"output_truncated,omitempty"`
 	LogPath         string           `yaml:"log_path,omitempty" json:"log_path,omitempty"`
@@ -76,6 +79,25 @@ type WorkflowWait struct {
 	Environment     string           `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Disarmed        bool             `yaml:"disarmed,omitempty" json:"disarmed,omitempty"`
 	Receipt         *WorkflowReceipt `yaml:"receipt,omitempty" json:"receipt,omitempty"`
+}
+
+func IsPluginWaitKind(kind string) bool { return strings.Contains(kind, "/") }
+
+func (w *WorkflowWait) PluginOutput() string {
+	if w.ProbeSummary == "" {
+		return w.Output
+	}
+	if w.Output == w.ProbeSummary {
+		return ""
+	}
+	return strings.TrimPrefix(w.Output, w.ProbeSummary+"\n")
+}
+
+func (w *WorkflowWait) PluginNextPoll() time.Time {
+	if !w.Disarmed && w.Phase == "pending" && w.NextPoll.Before(w.Deadline) {
+		return w.NextPoll
+	}
+	return time.Time{}
 }
 
 // WakeContext is frozen for a continuation and its failure retries.

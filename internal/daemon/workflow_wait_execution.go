@@ -88,6 +88,9 @@ func (d *Daemon) workflowProbeRecoveryPendingLocked(id string) bool {
 }
 
 func (d *Daemon) cancelWorkflowProbeLocked(id string) {
+	if p := d.workflowPluginPolls[id]; p != nil {
+		p.cancel()
+	}
 	if p := d.workflowProbes[id]; p != nil && p.cancel != nil {
 		p.cancel()
 	}

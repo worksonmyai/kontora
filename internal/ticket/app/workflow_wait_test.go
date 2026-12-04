@@ -3,6 +3,7 @@ package app
 import (
 	"math"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -89,6 +90,62 @@ func TestWorkflowWaitRetryRequiresRecovery(t *testing.T) {
 			assert.ErrorContains(t, err, "workflow-recover")
 			assert.Empty(t, repo.saved)
 			assert.Empty(t, runtime.enqueued)
+		})
+	}
+}
+
+func TestWorkflowWaitRetryDeadline(t *testing.T) {
+	const pluginKind = "checks/ci"
+	for _, tc := range []struct {
+		name       string
+		kind       string
+		deadlineIn time.Duration
+		pollCount  int
+		probeError string
+		refused    bool
+	}{
+		{name: "failed probe at deadline", kind: pluginKind, pollCount: 2, probeError: "unavailable", refused: true},
+		{name: "no probe after deadline", kind: pluginKind, deadlineIn: -time.Minute, refused: true},
+		{name: "failed probe before deadline", kind: pluginKind, deadlineIn: time.Minute, pollCount: 1, probeError: "unavailable"},
+		{name: "no probe before deadline", kind: pluginKind, deadlineIn: time.Minute},
+		{name: "successful probe after deadline", kind: pluginKind, deadlineIn: -time.Minute, pollCount: 1},
+		{name: "built-in wait after deadline", kind: "human", deadlineIn: -time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg, repo, runtime, svc := workflowWaitFixture(t)
+				graph := cfg.Pipelines["graph"].Graph
+				graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "gate", Type: "wait", Mode: tc.kind})
+				tkt := repo.tickets["graph-1"].Ticket
+				state := tkt.GraphState.Clone()
+				state.Wait = &ticket.WorkflowWait{
+					ID: "gate-wait", Kind: tc.kind, Phase: "pending", ExecutionID: state.ExecutionID,
+					NodeID: "gate", VisitID: state.VisitID, Deadline: time.Now().Add(tc.deadlineIn),
+					Disarmed: true, PollCount: tc.pollCount, ProbeError: tc.probeError,
+				}
+				require.NoError(t, tkt.SetField("stage", "gate"))
+				require.NoError(t, tkt.SetField("graph_state", state))
+				lastError := tkt.LastError
+
+				result, err := svc.Retry(tkt.ID)
+				got := repo.tickets[tkt.ID].Ticket
+				if tc.refused {
+					require.ErrorIs(t, err, ErrInvalidState)
+					assert.ErrorContains(t, err, "deadline")
+					assert.ErrorContains(t, err, "workflow-restart")
+					assert.Empty(t, repo.saved)
+					assert.Empty(t, runtime.enqueued)
+					assert.Equal(t, state, got.GraphState)
+					assert.Equal(t, lastError, got.LastError)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, "paused", result.Status)
+				assert.Equal(t, state.Revision+1, got.GraphState.Revision)
+				wantWait := state.Wait.Clone()
+				wantWait.Disarmed = false
+				assert.Equal(t, wantWait, got.GraphState.Wait)
+			})
 		})
 	}
 }

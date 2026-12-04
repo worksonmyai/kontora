@@ -132,38 +132,15 @@ func (d *Daemon) agentWaitAdvance(t *ticket.Ticket, rec *executionRecord, run ag
 func (d *Daemon) finishControlAdvance(t *ticket.Ticket, after pipeline.GraphAdvance) error {
 	before := t.Clone()
 	if after.Wait != nil && after.State.Wait == nil {
-		node := after.Wait
-		branch := effectiveClaimBranch(d.config(), t)
-		common, err := worktree.CommonDir(expandTilde(t.Path))
+		w, err := d.armControlWait(t, after.Wait, after.State)
 		if err != nil {
-			return err
-		}
-		if holder, exists := d.branchHolderLocked(common + "\x00" + branch); exists && holder != t.ID {
-			return fmt.Errorf("branch reserved by ticket %s", holder)
-		}
-		path, err := worktree.FindWorktreeForBranch(expandTilde(t.Path), branch)
-		if err != nil {
-			return err
-		}
-		// Entry human waits need no checkout; repository identity still reserves the branch.
-		if path == "" && node.Mode == "deployment" {
-			return fmt.Errorf("deployment wait requires an existing worktree")
-		}
-		now := d.waitNow()
-		w := &ticket.WorkflowWait{ID: newSessionID(), Kind: node.Mode, Phase: "pending", ExecutionID: after.State.ExecutionID,
-			NodeID: node.ID, VisitID: after.State.VisitID, RequestedAt: now, Worktree: path, Repository: common, Branch: branch, Environment: node.Environment}
-		if node.Timeout.Duration > 0 {
-			w.Deadline = now.Add(node.Timeout.Duration)
-		}
-		if node.Mode == "deployment" {
-			repository, commit, err := worktree.DeploymentEvidence(expandTilde(t.Path), path)
-			if err != nil {
-				return err
-			}
-			w.Repository, w.RequiredCommit = repository, commit
+			return &waitArmingError{node: after.Wait.ID, err: err}
 		}
 		after.State.Version, after.State.Wait = 2, w
-		_ = t.SetField("branch", branch)
+		_ = t.SetField("branch", w.Branch)
+		if ticket.IsPluginWaitKind(w.Kind) {
+			_ = t.SetField("claimed_by", d.instanceName)
+		}
 	}
 	if err := installGraphAdvance(t, after); err != nil {
 		return err
@@ -177,7 +154,54 @@ func (d *Daemon) finishControlAdvance(t *ticket.Ticket, after pipeline.GraphAdva
 	return d.persistControlTransition(before, t)
 }
 
+type waitArmingError struct {
+	node string
+	err  error
+}
+
+func (e *waitArmingError) Error() string {
+	return fmt.Sprintf("arm workflow wait %q: %v", e.node, e.err)
+}
+func (e *waitArmingError) Unwrap() error { return e.err }
+
+func (d *Daemon) armControlWait(t *ticket.Ticket, node *config.WorkflowNode, state *ticket.GraphState) (*ticket.WorkflowWait, error) {
+	cfg := d.config()
+	branch := effectiveClaimBranch(cfg, t)
+	repo := expandTilde(t.Path)
+	common, err := worktree.CommonDir(repo)
+	if err != nil {
+		return nil, err
+	}
+	if holder, exists := d.branchHolderLocked(common + "\x00" + branch); exists && holder != t.ID {
+		return nil, fmt.Errorf("branch reserved by ticket %s", holder)
+	}
+	path, err := worktree.FindWorktreeForBranch(repo, branch)
+	if err != nil {
+		return nil, err
+	}
+	// Entry human waits need no checkout; repository identity still reserves the branch.
+	if path == "" && node.Mode == "deployment" {
+		return nil, fmt.Errorf("deployment wait requires an existing worktree")
+	}
+	now := d.waitNow()
+	w := &ticket.WorkflowWait{ID: newSessionID(), Kind: node.Mode, Phase: "pending", ExecutionID: state.ExecutionID,
+		NodeID: node.ID, VisitID: state.VisitID, RequestedAt: now, Worktree: path, Repository: common, Branch: branch, Environment: node.Environment}
+	if node.Timeout.Duration > 0 {
+		w.Deadline = now.Add(node.Timeout.Duration)
+	}
+	if node.Mode == "deployment" {
+		w.Repository, w.RequiredCommit, err = worktree.DeploymentEvidence(repo, path)
+	} else if ticket.IsPluginWaitKind(node.Mode) {
+		err = armPluginWait(cfg, *node, repo, w, now)
+	}
+	return w, err
+}
+
 func (d *Daemon) patchWorkflowWait(snapshot *ticket.Ticket, path string, patch func(*ticket.Ticket) error) (*ticket.Ticket, error) {
+	return d.patchWorkflowWaitGraph(snapshot, path, func(t *ticket.Ticket, _ *config.WorkflowGraph) error { return patch(t) })
+}
+
+func (d *Daemon) patchWorkflowWaitGraph(snapshot *ticket.Ticket, path string, patch func(*ticket.Ticket, *config.WorkflowGraph) error) (*ticket.Ticket, error) {
 	var saved *ticket.Ticket
 	err := d.withTicketMutationOrigin(notify.OriginDaemon, func(repo app.MutationRepository) error {
 		st, err := repo.Get(snapshot.ID)
@@ -185,26 +209,14 @@ func (d *Daemon) patchWorkflowWait(snapshot *ticket.Ticket, path string, patch f
 			return err
 		}
 		t := st.Ticket
-		w, before := workflowWait(t), workflowWait(snapshot)
-		if w == nil || before == nil || st.FilePath != path || t.Path != snapshot.Path || t.Branch != snapshot.Branch || t.Pipeline != snapshot.Pipeline || t.HasOwnershipMetadata() || d.claimedElsewhere(t) || t.IsRunning() || t.InvocationID != "" ||
-			t.GraphState.ExecutionID != snapshot.GraphState.ExecutionID || t.GraphState.Revision != snapshot.GraphState.Revision || w.ID != before.ID || w.ExecutionID != t.GraphState.ExecutionID || w.NodeID != t.Stage || t.GraphState.Revision == math.MaxUint64 {
-			return errExecutionChanged
-		}
-		graph := d.config().Pipelines[t.Pipeline].Graph
-		if graph == nil {
-			return fmt.Errorf("workflow definition changed")
-		}
-		fingerprint, err := workflowFingerprint(d.config(), t, graph)
-		if err != nil || fingerprint != t.GraphState.DefinitionFingerprint || fingerprint != snapshot.GraphState.DefinitionFingerprint {
-			return fmt.Errorf("workflow definition changed; restore it before continuing")
-		}
-		if _, err := loadExecution(d.config(), t.ID); !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("workflow invocation journal must retire before wait progress")
+		graph, err := d.checkWorkflowWaitSnapshot(d.config(), snapshot, path, st)
+		if err != nil {
+			return err
 		}
 		s := t.GraphState.Clone()
 		s.Revision++
 		_ = t.SetField("graph_state", s)
-		if err := patch(t); err != nil {
+		if err := patch(t, graph); err != nil {
 			return err
 		}
 		if err := t.SetField("graph_state", t.GraphState); err != nil {
@@ -220,6 +232,29 @@ func (d *Daemon) patchWorkflowWait(snapshot *ticket.Ticket, path string, patch f
 		d.broadcastTicketUpdateLocking(snapshot.ID)
 	}
 	return saved, err
+}
+
+func (d *Daemon) checkWorkflowWaitSnapshot(cfg *config.Config, snapshot *ticket.Ticket, path string, st *app.StoredTicket) (*config.WorkflowGraph, error) {
+	t := st.Ticket
+	w, before := workflowWait(t), workflowWait(snapshot)
+	if w == nil || before == nil || st.FilePath != path || t.Path != snapshot.Path || t.Branch != snapshot.Branch || t.Pipeline != snapshot.Pipeline || t.HasOwnershipMetadata() || d.claimedElsewhere(t) || t.IsRunning() || t.InvocationID != "" ||
+		t.GraphState.ExecutionID != snapshot.GraphState.ExecutionID || t.GraphState.Revision != snapshot.GraphState.Revision || w.ID != before.ID || w.ExecutionID != t.GraphState.ExecutionID || w.NodeID != t.Stage || t.GraphState.Revision == math.MaxUint64 {
+		return nil, errExecutionChanged
+	}
+	if t.GraphState.DefinitionFingerprint != snapshot.GraphState.DefinitionFingerprint {
+		return nil, errExecutionChanged
+	}
+	if ticket.IsPluginWaitKind(w.Kind) && (t.ClaimedBy != d.instanceName || ticketBase(t) != ticketBase(snapshot) || workflowControlPending(cfg, t.ID)) {
+		return nil, errExecutionChanged
+	}
+	graph, err := validatedWaitGraph(cfg, t)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := loadExecution(cfg, t.ID); !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("workflow invocation journal must retire before wait progress")
+	}
+	return graph, nil
 }
 
 func (d *Daemon) enqueueWorkflowContinuation(t *ticket.Ticket) {
@@ -342,8 +377,21 @@ func (d *Daemon) nextWorkflowWait(now time.Time) time.Duration {
 		if w == nil || w.Disarmed || ts.ticket.IsRunning() || w.Phase == "ready" || w.Phase == "recovery_required" || d.workflowWaitRecoveryPendingLocked(id) {
 			continue
 		}
-		times := []time.Time{w.Deadline, w.Until}
-		if !d.workflowProbeActiveLocked(id) && !d.workflowProbeQueuedLocked(id) {
+		deadline := w.Deadline
+		if ticket.IsPluginWaitKind(w.Kind) {
+			if ts.ticket.HasOwnershipMetadata() || ts.ticket.ClaimedBy != d.instanceName {
+				continue
+			}
+			if workflowControlPending(d.config(), id) {
+				delay = min(delay, time.Second)
+				continue
+			}
+			if p := d.workflowPluginPolls[id]; p != nil && p.callCtx.Err() != nil {
+				deadline = time.Time{}
+			}
+		}
+		times := []time.Time{deadline, w.Until}
+		if !d.workflowProbeActiveLocked(id) && !d.workflowProbeQueuedLocked(id) && d.workflowPluginPolls[id] == nil {
 			times = append(times, w.NextPoll)
 		}
 		for _, at := range times {
@@ -357,6 +405,10 @@ func (d *Daemon) nextWorkflowWait(now time.Time) time.Duration {
 func (d *Daemon) reconcileWorkflowWaits(ctx context.Context) {
 	workflowEventsMu.Lock()
 	defer workflowEventsMu.Unlock()
+	d.reconcileWorkflowWaitsLocked(ctx)
+}
+
+func (d *Daemon) reconcileWorkflowWaitsLocked(ctx context.Context) {
 	snapshots := d.snapshotWorkflowWaits()
 	slices.SortFunc(snapshots, func(a, b *ticketState) int {
 		if a.ticket.ID < b.ticket.ID {
@@ -375,6 +427,9 @@ func (d *Daemon) reconcileWorkflowWaits(ctx context.Context) {
 		if !workflowWaitArmed(t, w) {
 			continue
 		}
+		if ticket.IsPluginWaitKind(w.Kind) && (t.HasOwnershipMetadata() || t.ClaimedBy != d.instanceName || workflowControlPending(d.config(), t.ID)) {
+			continue
+		}
 		if err := d.validateWaitProgress(t, w); err != nil {
 			d.pauseInvalidWorkflowWait(t, ts.filePath, err.Error())
 			continue
@@ -390,33 +445,53 @@ func (d *Daemon) reconcileWorkflowWaits(ctx context.Context) {
 		} else if w.Kind == "timer" && !now.Before(w.Until) {
 			reason = "timer"
 		}
-		d.mu.Lock()
-		active := d.workflowProbes[t.ID]
-		if reason != "" && active != nil && active.cancel != nil {
-			active.cancel()
-		}
-		d.mu.Unlock()
-		if active != nil {
+		if d.workflowPollInFlight(t.ID, reason != "") {
 			continue
 		}
 		if reason != "" && d.canExpireWorkflowWait(t) {
-			saved, err := d.patchWorkflowWait(t, ts.filePath, func(current *ticket.Ticket) error {
+			saved, err := d.patchWorkflowWaitGraph(t, ts.filePath, func(current *ticket.Ticket, graph *config.WorkflowGraph) error {
 				// Recheck under the mutation lock: the wait scan may have
 				// taken its snapshot before a probe reserved the ticket.
 				if d.workflowProbeActiveLocked(current.ID) || d.workflowProbeRecoveryPendingLocked(current.ID) {
 					return errExecutionChanged
 				}
+				if ticket.IsPluginWaitKind(w.Kind) {
+					return d.expirePluginWait(current, graph)
+				}
 				return d.applyWaitReason(current, reason)
 			})
 			if err == nil {
 				d.enqueueWorkflowContinuation(saved)
+			} else if ticket.IsPluginWaitKind(w.Kind) && !errors.Is(err, errExecutionChanged) {
+				d.ticketLog(t.ID).Error("expire plugin wait", "err", err)
 			}
 			continue
 		}
-		if w.Kind == "check" && !now.Before(w.NextPoll) {
-			d.queueWorkflowProbe(t, ts.filePath)
+		if !now.Before(w.NextPoll) {
+			switch {
+			case w.Kind == "check":
+				d.queueWorkflowProbe(t, ts.filePath)
+			case ticket.IsPluginWaitKind(w.Kind) && w.Phase == "pending":
+				d.startPluginWaitPoll(ctx, t, ts.filePath)
+			}
 		}
 	}
+}
+
+func (d *Daemon) workflowPollInFlight(id string, expiring bool) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	active, pluginPoll := d.workflowProbes[id], d.workflowPluginPolls[id]
+	if expiring {
+		if pluginPoll != nil {
+			// Stop the call, but let its worker apply an on-time result.
+			pluginPoll.cancelCall()
+		}
+		if active != nil && active.cancel != nil {
+			active.cancel()
+		}
+	}
+	return active != nil || pluginPoll != nil
 }
 
 // snapshotWorkflowWaits cancels probes whose waits are gone or disarmed before
@@ -430,6 +505,16 @@ func (d *Daemon) snapshotWorkflowWaits() []*ticketState {
 			if p.cancel != nil {
 				p.cancel()
 			}
+		}
+	}
+	for id, p := range d.workflowPluginPolls {
+		ts := d.tickets[id]
+		if ts == nil || ts.ticket.ClaimedBy != d.instanceName {
+			p.cancel()
+			continue
+		}
+		if w := workflowWait(ts.ticket); w == nil || w.Disarmed || w.ID != p.waitID {
+			p.cancel()
 		}
 	}
 	var snapshots []*ticketState
@@ -452,16 +537,24 @@ func (d *Daemon) canExpireWorkflowWait(t *ticket.Ticket) bool {
 	}
 }
 
+func validatedWaitGraph(cfg *config.Config, t *ticket.Ticket) (*config.WorkflowGraph, error) {
+	if graph := cfg.Pipelines[t.Pipeline].Graph; graph != nil {
+		if fingerprint, err := workflowFingerprint(cfg, t, graph); err == nil && fingerprint == t.GraphState.DefinitionFingerprint {
+			return graph, nil
+		}
+	}
+	return nil, fmt.Errorf("workflow definition changed; restore it before continuing")
+}
+
 func (d *Daemon) validateWaitProgress(t *ticket.Ticket, w *ticket.WorkflowWait) error {
-	graph := d.config().Pipelines[t.Pipeline].Graph
-	if graph == nil {
-		return fmt.Errorf("workflow definition changed; restore it before continuing")
+	if _, err := validatedWaitGraph(d.config(), t); err != nil {
+		return err
 	}
-	fingerprint, err := workflowFingerprint(d.config(), t, graph)
-	if err != nil || fingerprint != t.GraphState.DefinitionFingerprint {
-		return fmt.Errorf("workflow definition changed; restore it before continuing")
-	}
-	if w.Worktree != "" || (w.Kind != "human" && w.Kind != "deployment") {
+	return validateWaitWorkspaceProgress(t, w)
+}
+
+func validateWaitWorkspaceProgress(t *ticket.Ticket, w *ticket.WorkflowWait) error {
+	if w.Worktree != "" || (w.Kind != "human" && w.Kind != "deployment" && !ticket.IsPluginWaitKind(w.Kind)) {
 		return validateWaitWorkspace(t, w)
 	}
 	common, err := worktree.CommonDir(expandTilde(t.Path))
@@ -479,6 +572,9 @@ func (d *Daemon) pauseInvalidWorkflowWait(snapshot *ticket.Ticket, path, reason 
 		t := st.Ticket
 		w, before := workflowReservation(t), workflowReservation(snapshot)
 		if w == nil || before == nil || st.FilePath != path || w.ID != before.ID || t.GraphState.ExecutionID != snapshot.GraphState.ExecutionID || t.GraphState.Revision != snapshot.GraphState.Revision || t.IsRunning() {
+			return errExecutionChanged
+		}
+		if ticket.IsPluginWaitKind(w.Kind) && (t.HasOwnershipMetadata() || t.ClaimedBy != d.instanceName || workflowControlPending(d.config(), t.ID)) {
 			return errExecutionChanged
 		}
 		s := t.GraphState.Clone()

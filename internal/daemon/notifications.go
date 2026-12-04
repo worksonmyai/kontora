@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/notify"
@@ -72,6 +73,20 @@ func (d *Daemon) notifyTarget(t *ticket.Ticket) notifyTarget {
 		question = fmt.Sprintf("Waiting: %s (%s), wait %s", w.Kind, w.Phase, w.ID)
 		if w.Next != "" {
 			question += " — " + w.Next
+		}
+		if ticket.IsPluginWaitKind(w.Kind) {
+			if w.ProbeSummary != "" {
+				question += "; summary: " + w.ProbeSummary
+			}
+			if nextPoll := w.PluginNextPoll(); !nextPoll.IsZero() {
+				question += "; next poll: " + nextPoll.Format(time.RFC3339)
+			}
+			if !w.Deadline.IsZero() {
+				question += "; deadline: " + w.Deadline.Format(time.RFC3339)
+			}
+			if w.ProbeError != "" {
+				question += "; probe error: " + w.ProbeError
+			}
 		}
 		if w.Disarmed {
 			question += "; wait is disarmed: inspect diagnostics, then explicitly retry to rearm"

@@ -131,6 +131,9 @@ func simulationStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScen
 	}
 	if a.Wait != nil {
 		if event.Wait == "" || hasOutcomeOrVerdict || event.hasExitCode || event.ExitCode != nil {
+			if ticket.IsPluginWaitKind(a.Wait.Mode) {
+				return a.pause("Set `wait` to an outgoing port and omit `outcome`, `verdict`, and `exit_code`.")
+			}
 			return a.pause("expected a wait outcome (released or timeout) without completion fields")
 		}
 		state := *s
@@ -239,7 +242,7 @@ func PreflightGraph(graph *config.WorkflowGraph, limit int) GraphPreflightResult
 		current := queue[0]
 		queue[0] = cursor{}
 		queue = queue[1:]
-		for _, event := range preflightEvents(current.advance, codesByCheck[current.advance.Stage]) {
+		for _, event := range preflightEvents(graph, current.advance, codesByCheck[current.advance.Stage]) {
 			if result.Explored >= limit {
 				result.Inconclusive = true
 				return result
@@ -342,11 +345,20 @@ func representativeCheckCodes(graph *config.WorkflowGraph) map[string][]int {
 	return codesByCheck
 }
 
-func preflightEvents(a GraphAdvance, codes []int) []GraphScenarioEvent {
+func preflightEvents(graph *config.WorkflowGraph, a GraphAdvance, codes []int) []GraphScenarioEvent {
 	if a.Condition != nil {
 		return []GraphScenarioEvent{{Node: a.Stage, ExitCode: new(0)}, {Node: a.Stage, ExitCode: new(1)}}
 	}
 	if a.Wait != nil {
+		if ticket.IsPluginWaitKind(a.Wait.Mode) {
+			var events []GraphScenarioEvent
+			for _, edge := range graph.Edges {
+				if edge.From.Node == a.Stage {
+					events = append(events, GraphScenarioEvent{Node: a.Stage, Wait: edge.From.Port})
+				}
+			}
+			return events
+		}
 		events := []GraphScenarioEvent{{Node: a.Stage, Wait: "released"}}
 		if a.Wait.Timeout.Duration > 0 {
 			events = append(events, GraphScenarioEvent{Node: a.Stage, Wait: "timeout"})

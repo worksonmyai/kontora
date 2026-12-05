@@ -1,0 +1,1344 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Run AI coding agents on tickets and review their changes from a web or terminal board.">
+      
+      
+      
+        <link rel="canonical" href="https://worksonmyai.github.io/kontora/plugin-development/">
+      
+      
+        <link rel="prev" href="../plugins/">
+      
+      
+        <link rel="next" href="../cli/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Plugin development - Kontora</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=DM+Sans:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"DM Sans";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#plugin-development" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Kontora" class="md-header__button md-logo" aria-label="Kontora" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Kontora
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Plugin development
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/worksonmyai/kontora" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    worksonmyai/kontora
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Kontora" class="md-nav__button md-logo" aria-label="Kontora" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Kontora
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/worksonmyai/kontora" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    worksonmyai/kontora
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guides
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../remote/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Remote access
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../automations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugins/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugins
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin development
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin development
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#start-a-script" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Start a script
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#declare-the-plugin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Declare the plugin
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Declare the plugin">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#settings-fields" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Settings fields
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#poll-a-wait-mode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Poll a wait mode
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#deliver-a-notification" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deliver a notification
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#report-diagnostics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Report diagnostics
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#raise-errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Raise errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#host-functions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Host functions
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Host functions">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#http-requests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        HTTP requests
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#run-a-command" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run a command
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#store-state" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Store state
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#test-a-callback-locally" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test a callback locally
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#runtime-limits-and-trust" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Runtime limits and trust
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tickets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tickets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#start-a-script" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Start a script
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#declare-the-plugin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Declare the plugin
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Declare the plugin">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#settings-fields" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Settings fields
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#poll-a-wait-mode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Poll a wait mode
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#deliver-a-notification" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deliver a notification
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#report-diagnostics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Report diagnostics
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#raise-errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Raise errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#host-functions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Host functions
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Host functions">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#http-requests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        HTTP requests
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#run-a-command" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run a command
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#store-state" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Store state
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#test-a-callback-locally" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test a callback locally
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#runtime-limits-and-trust" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Runtime limits and trust
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="plugin-development">Plugin development<a class="headerlink" href="#plugin-development" title="Permanent link">&para;</a></h1>
+<p>A Kontora plugin is one Lua 5.1 script. It can define notification channel types, polling wait modes, and an optional diagnostic callback. See <a href="../plugins/">Plugins</a> for configuration and bundled examples.</p>
+<h2 id="start-a-script">Start a script<a class="headerlink" href="#start-a-script" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>kontora<span class="w"> </span>plugin<span class="w"> </span>new<span class="w"> </span>--wait<span class="w"> </span>./my-ci.lua
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>kontora<span class="w"> </span>plugin<span class="w"> </span>check<span class="w"> </span>./my-ci.lua
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>kontora<span class="w"> </span>plugin<span class="w"> </span>describe<span class="w"> </span>./my-ci.lua
+</code></pre></div>
+<p><code>new</code> defaults to the wait template. Use <code>--channel</code> for a notification template. The parent directory must exist. <code>new</code> refuses to overwrite an existing file. <code>check</code> loads the script, validates its descriptor, and warns about <code>min_poll</code> values below <code>10s</code>. <code>describe</code> prints the descriptor as JSON. Both commands execute the script's top level without calling handlers.</p>
+<p>For the installed binary's authoring guide and starter examples, run <code>kontora skills show plugins 'Develop a plugin'</code>.</p>
+<h2 id="declare-the-plugin">Declare the plugin<a class="headerlink" href="#declare-the-plugin" title="Permanent link">&para;</a></h2>
+<p>Import <code>require("kontora")</code> and return the table from exactly one call to <code>k.plugin { ... }</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kd">local</span><span class="w"> </span><span class="nv">k</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">require</span><span class="p">(</span><span class="s2">"kontora"</span><span class="p">)</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="kr">return</span><span class="w"> </span><span class="nv">k</span><span class="p">.</span><span class="py">plugin</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">  </span><span class="nv">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"my-ci"</span><span class="p">,</span>
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">  </span><span class="nv">version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"1"</span><span class="p">,</span>
+<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">  </span><span class="nv">waits</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">    </span><span class="p">{</span>
+<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">      </span><span class="nv">mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"build"</span><span class="p">,</span>
+<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="w">      </span><span class="nv">ports</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="s2">"pass"</span><span class="w"> </span><span class="p">},</span>
+<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="w">      </span><span class="nv">default_poll</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"1m"</span><span class="p">,</span>
+<a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="w">      </span><span class="nv">min_poll</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"15s"</span><span class="p">,</span>
+<a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="w">      </span><span class="nv">probe</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kr">function</span><span class="p">(</span><span class="nv">input</span><span class="p">)</span>
+<a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="w">        </span><span class="kr">return</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nv">port</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"pass"</span><span class="p">,</span><span class="w"> </span><span class="nv">summary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"Example passed"</span><span class="w"> </span><span class="p">}</span>
+<a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="w">      </span><span class="kr">end</span><span class="p">,</span>
+<a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a><span class="w">    </span><span class="p">},</span>
+<a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a><span class="w">  </span><span class="p">},</span>
+<a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a><span class="p">}</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Plugin key</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>name</code></td>
+<td>Required nonempty string. The config key under <code>plugins</code> sets the namespace in a configured instance.</td>
+</tr>
+<tr>
+<td><code>version</code></td>
+<td>Optional version string.</td>
+</tr>
+<tr>
+<td><code>settings</code></td>
+<td>Optional list of field declarations for the plugin's <code>with</code> map.</td>
+</tr>
+<tr>
+<td><code>waits</code></td>
+<td>Optional list of wait mode declarations.</td>
+</tr>
+<tr>
+<td><code>channels</code></td>
+<td>Optional list of channel type declarations.</td>
+</tr>
+<tr>
+<td><code>doctor</code></td>
+<td>Optional <code>function(plugin)</code> that returns diagnostic rows.</td>
+</tr>
+</tbody>
+</table>
+<p>Use nonempty names without <code>/</code> for <code>mode</code> and <code>type</code>. Names must be unique across both lists. If you configure this script under <code>plugins.ci</code>, the mode is <code>ci/build</code> even though the script declares <code>name = "my-ci"</code>.</p>
+<h3 id="settings-fields">Settings fields<a class="headerlink" href="#settings-fields" title="Permanent link">&para;</a></h3>
+<p>Each <code>settings</code> list describes the <code>with</code> map at that level. In the JSON descriptor, wait and channel settings are listed under <code>fields</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Field key</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>name</code></td>
+<td>Required nonempty key, unique in this list.</td>
+</tr>
+<tr>
+<td><code>type</code></td>
+<td>Required: <code>string</code>, <code>bool</code>, <code>int</code>, <code>duration</code>, or <code>string_list</code>. Integers fit within ±(2^53 − 1). Durations are strings such as <code>"30s"</code>. String lists preserve order.</td>
+</tr>
+<tr>
+<td><code>required</code></td>
+<td>If <code>true</code>, the config must set the field even if the descriptor has a default.</td>
+</tr>
+<tr>
+<td><code>default</code></td>
+<td>Value of the declared type to use when the setting is absent at call time.</td>
+</tr>
+<tr>
+<td><code>enum</code></td>
+<td>Nonempty list of allowed values, for <code>string</code> only. If present, <code>default</code> must match one of them.</td>
+</tr>
+<tr>
+<td><code>sensitive</code></td>
+<td>If <code>true</code>, <code>kontora config</code> masks the setting. The value is still stored in YAML. Do not put credentials in <code>with</code>.</td>
+</tr>
+<tr>
+<td><code>doc</code></td>
+<td>Optional description string.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="poll-a-wait-mode">Poll a wait mode<a class="headerlink" href="#poll-a-wait-mode" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Wait key</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mode</code></td>
+<td>Required local mode name.</td>
+</tr>
+<tr>
+<td><code>doc</code></td>
+<td>Optional description string.</td>
+</tr>
+<tr>
+<td><code>ports</code></td>
+<td>List of outcome names. Names must be nonempty and unique. <code>released</code> and <code>timeout</code> are reserved. Each declared port and the daemon's <code>timeout</code> port need one graph edge.</td>
+</tr>
+<tr>
+<td><code>needs</code></td>
+<td>Optional list containing <code>worktree</code>, <code>commit</code>, or both. <code>worktree</code> requires a ticket worktree. <code>commit</code> also freezes the repository and HEAD commit at wait entry.</td>
+</tr>
+<tr>
+<td><code>default_poll</code></td>
+<td>Required positive duration string, at least <code>min_poll</code>.</td>
+</tr>
+<tr>
+<td><code>min_poll</code></td>
+<td>Nonnegative duration string. Defaults to <code>"0s"</code>.</td>
+</tr>
+<tr>
+<td><code>settings</code></td>
+<td>Optional field declarations for the wait node's <code>with</code> map.</td>
+</tr>
+<tr>
+<td><code>probe</code></td>
+<td>Required <code>function(input)</code>. The function reads external state and returns the next action.</td>
+</tr>
+</tbody>
+</table>
+<p>Every callback receives plugin context: <code>{name, instance, kontora_version, settings}</code>. The name is the config key, or the declared name when calling a script by path. For a probe this table is <code>input.plugin</code>. The input also has:</p>
+<ul>
+<li><code>mode</code> (qualified), <code>settings</code> (node settings with defaults), <code>wait_id</code>, <code>ticket_id</code>, <code>node_id</code>, <code>execution_id</code> and <code>poll_count</code> (prior completed attempts).</li>
+<li><code>entered_at</code> and <code>deadline</code> as timestamp strings.</li>
+<li><code>worktree</code>, <code>repo_path</code>, <code>repository</code>, <code>branch</code>, <code>base_branch</code>, and <code>commit</code> when available. <code>worktree</code> is the ticket checkout. <code>repo_path</code> is the ticket's repository path with <code>~</code> expanded. <code>repository</code> is the resolved local Git common directory, not a remote name. <code>commit</code> is the commit frozen at wait entry.</li>
+</ul>
+<p>Return <code>nil</code> or omit <code>port</code> to keep polling. A result table accepts only <code>port</code>, <code>summary</code>, <code>output</code>, and <code>retry_after</code>. Return a declared port to finish the wait. <code>retry_after</code> is a nonnegative duration string and can extend the poll interval.</p>
+<p><code>plugin call</code> prints nonempty <code>summary</code> and <code>output</code> as separate fields. The daemon puts the first line of <code>summary</code> before <code>output</code> and limits the combined text to 16 KiB. If the daemon takes a port automatically and continues to an agent, the combined text is available as <code>{{ .Wake.Output }}</code>. Manual release does not forward probe output.</p>
+<p>A probe must be safe to repeat and must not change the system it checks. For example, read a build result without triggering or acknowledging a build. A local cache is fine if a repeated probe still gives a valid result. If the daemon stops before saving an answer, the next daemon may repeat the probe.</p>
+<h3 id="deliver-a-notification">Deliver a notification<a class="headerlink" href="#deliver-a-notification" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Channel key</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>type</code></td>
+<td>Required local channel type.</td>
+</tr>
+<tr>
+<td><code>doc</code></td>
+<td>Optional description string.</td>
+</tr>
+<tr>
+<td><code>secret</code></td>
+<td>If <code>true</code>, the config must provide <code>secret_env</code> or <code>secret_file</code>.</td>
+</tr>
+<tr>
+<td><code>settings</code></td>
+<td>Optional field declarations for the channel's <code>with</code> map.</td>
+</tr>
+<tr>
+<td><code>deliver</code></td>
+<td>Required <code>function(channel, event)</code>. Return no values on success, not even <code>nil</code>. Raise an error on failure.</td>
+</tr>
+</tbody>
+</table>
+<p><code>channel</code> has <code>plugin</code> (the context table), <code>name</code>, <code>type</code> (qualified), <code>settings</code> (channel settings with defaults), and <code>secret</code> when a credential is available. <code>event</code> has <code>kind</code> (<code>status</code> or <code>waiting</code>), <code>ticket</code>, <code>from</code>, <code>to</code>, <code>at</code>, <code>title</code>, <code>stage</code>, <code>branch</code>, <code>repo_path</code>, <code>project</code>, <code>summary</code>, <code>last_error</code>, <code>question</code>, and <code>text</code>. <code>ticket</code> is the ticket ID string. For a <code>waiting</code> event, <code>from</code> is absent and <code>to</code> is <code>"waiting"</code>. Other optional values can also be absent. <code>text</code> is the notification text rendered by Kontora. <code>at</code> is a timestamp string.</p>
+<h3 id="report-diagnostics">Report diagnostics<a class="headerlink" href="#report-diagnostics" title="Permanent link">&para;</a></h3>
+<p><code>doctor(plugin)</code> receives the plugin context directly. Return a list of <code>{level, name, detail}</code> rows. Use <code>ok</code>, <code>warn</code>, or <code>fail</code> for <code>level</code>; use strings for <code>name</code> and <code>detail</code>. Plain <code>kontora doctor</code> checks scripts without running callbacks. <code>kontora doctor --run-plugin-doctor</code> runs callbacks for trusted plugins with temporary state.</p>
+<h3 id="raise-errors">Raise errors<a class="headerlink" href="#raise-errors" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>error("message")</code> reports a temporary error. The daemon records the error and can poll again before the <a href="../configuration/#plugin-waits">wait deadline</a>. Notifications can retry under their delivery policy.</li>
+<li><code>error(k.retry_after("30s", "message"))</code> reports a temporary error with a minimum delay before retry.</li>
+<li><code>error(k.permanent("message"))</code> pauses a wait or stops retries for the notification. A permanent error does not take a wait's <code>fail</code> port. Return that port for a completed check with a failed outcome.</li>
+</ul>
+<p>Lua errors include the script location. Do not put credentials in errors, logs, probe output, or diagnostic rows.</p>
+<h2 id="host-functions">Host functions<a class="headerlink" href="#host-functions" title="Permanent link">&para;</a></h2>
+<p>The functions below work only inside <code>probe</code>, <code>deliver</code>, or <code>doctor</code>. They reject calls at script load time. <code>k.plugin</code> itself is available only during load.</p>
+<table>
+<thead>
+<tr>
+<th>Function</th>
+<th>Contract</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>k.json.encode(value)</code>, <code>k.json.decode(text)</code></td>
+<td>Convert JSON values to and from Lua. An empty table encodes as <code>{}</code>. Use <code>k.json.array(t)</code> to mark a dense list, including an empty one. JSON <code>null</code> decodes to <code>k.json.null</code>, which is distinct from <code>nil</code>.</td>
+</tr>
+<tr>
+<td><code>k.log.debug/info/warn/error(message, attrs)</code></td>
+<td>Pass a message string. Optional <code>attrs</code> is a table with string keys. <code>print(...)</code> writes an info message.</td>
+</tr>
+<tr>
+<td><code>k.duration(text)</code></td>
+<td>Parse a duration such as <code>"2m"</code> and return seconds as a number.</td>
+</tr>
+<tr>
+<td><code>k.permanent(message)</code>, <code>k.retry_after(delay, message)</code></td>
+<td>Create error values to pass to <code>error(...)</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>The daemon writes callback messages to the <a href="../plugins/#reload-and-troubleshoot">plugin log</a>. <code>plugin call</code> writes them to stderr. <code>kontora doctor --run-plugin-doctor</code> reports diagnostic rows and discards callback log messages.</p>
+<p>The JSON bridge requires valid UTF-8 and limits nesting to 128 levels. Decoding rejects integers outside ±(2^53 − 1) and nonintegers that would round to an integer. Use strings for larger IDs.</p>
+<h3 id="http-requests">HTTP requests<a class="headerlink" href="#http-requests" title="Permanent link">&para;</a></h3>
+<p><code>k.http.request { url, method, headers, body, timeout }</code> requires <code>url</code>. <code>method</code> defaults to <code>GET</code>. Headers are a string-to-string table; <code>body</code> is a string. <code>timeout</code> defaults to <code>"30s"</code>. Set a positive duration to override it. The HTTP request cannot extend the callback's deadline.</p>
+<p>The result has <code>status</code>, <code>headers</code>, and <code>body</code>. A body-read failure can return partial bytes and <code>body_error</code>. The function reads at most the first 4 MiB and does not set <code>body_error</code> just because it reached that limit. HTTP errors and redirects return a result. The function does not follow redirects. Failures before response headers raise a temporary error. Response header names use HTTP capitalization (for example <code>Retry-After</code>). Repeated values are joined with <code>,</code> except <code>Set-Cookie</code>, which is a list.</p>
+<h3 id="run-a-command">Run a command<a class="headerlink" href="#run-a-command" title="Permanent link">&para;</a></h3>
+<p><code>k.exec { cmd, dir, env, stdin, timeout, stdout_tail }</code> requires a nonempty <code>cmd</code> list with the executable followed by arguments. Kontora does not run a shell. It looks up bare executable names in absolute <code>PATH</code> entries. <code>dir</code> sets the working directory. <code>env</code> overrides inherited variables; Kontora removes its named web and operator token variables from the child environment. <code>stdin</code> supplies a string. A positive <code>timeout</code> can give the command an earlier deadline than the callback.</p>
+<p>The result has <code>code</code>, <code>stdout</code>, and <code>stderr</code>. Nonzero exits still return a result. Startup and timeout failures raise errors. Kontora captures the first 1 MiB per stream by default. Set <code>stdout_tail</code> to an integer N from 1 to 1048576 to keep up to the last N bytes of stdout, with invalid UTF-8 removed. Cancellation stops the command's process group.</p>
+<h3 id="store-state">Store state<a class="headerlink" href="#store-state" title="Permanent link">&para;</a></h3>
+<p>State is local to the daemon host and separate for each config key. For ordinary lowercase names, the file is <code>&lt;plugins_dir&gt;/&lt;name&gt;/state.json</code>. Kontora uses an encoded directory for names that could collide on disk. Writes use a temporary file and rename. Treat the state as storage for JSON data, not secrets.</p>
+<ul>
+<li><code>k.state.get(key)</code> reads a string key; a missing key returns <code>nil</code>.</li>
+<li><code>k.state.set(key, value)</code> saves a JSON value. <code>k.state.delete(key)</code> removes it.</li>
+<li><code>k.state.update(key, fn)</code> reads the current value and calls <code>fn(current)</code>. Return the new value to save it, or <code>nil</code> to leave it unchanged. Kontora may rerun <code>fn</code> if another writer changed the key. Keep the function free of side effects.</li>
+</ul>
+<h2 id="test-a-callback-locally">Test a callback locally<a class="headerlink" href="#test-a-callback-locally" title="Permanent link">&para;</a></h2>
+<p>Download <a href="../examples/plugins/build-status.lua"><code>build-status.lua</code></a> to your working directory. It polls a build API with a read-only <code>GET</code>. Use an absolute base URL starting with <code>http://</code> or <code>https://</code>, without a query or fragment. Use ASCII letters, digits, underscores, or hyphens in job names. The API must return a compact JSON status response under 4 MiB, including any <code>detail</code> field. Serve <code>{"state":"passed"}</code> at <code>/builds/linux/abc123</code> for this test:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>kontora<span class="w"> </span>plugin<span class="w"> </span>check<span class="w"> </span>./build-status.lua
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>kontora<span class="w"> </span>plugin<span class="w"> </span>call<span class="w"> </span>./build-status.lua<span class="w"> </span>probe<span class="w"> </span>--plugin-with<span class="w"> </span><span class="s1">'{"api_url":"http://127.0.0.1:8080"}'</span><span class="w"> </span>--with<span class="w"> </span><span class="s1">'{"job":"linux"}'</span><span class="w"> </span>--input<span class="w"> </span><span class="s1">'{"commit":"abc123"}'</span>
+</code></pre></div>
+<p>The second command prints a JSON result with <code>"port": "pass"</code>. A <code>404</code> is a temporary error that reports the HTTP status. In a repository checkout, run <code>go test ./cmd/kontora -run '^TestDocumentedPluginExample$'</code> to try the script without starting a separate HTTP server.</p>
+<p>See the <a href="../cli/#kontora-plugin"><code>plugin call</code> reference</a> for flags and output. A local call applies defaults but does not validate the full config schema or discover worktree evidence. Supply fields such as <code>commit</code> via <code>--input</code>. Validate the actual config before enabling a script.</p>
+<h2 id="runtime-limits-and-trust">Runtime limits and trust<a class="headerlink" href="#runtime-limits-and-trust" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Kontora runs plugins inside the daemon, with gopher-lua (Lua 5.1). There is no separate process or security sandbox. Trust plugins as you would a shell hook. <code>plugin call</code> also gives the script host access and can make real requests or run programs.</li>
+<li>The runtime opens restricted base, <code>string</code>, <code>table</code>, <code>math</code>, and <code>coroutine</code> libraries. <code>os</code> only exposes <code>time</code>, <code>date</code>, <code>clock</code>, <code>difftime</code>, and <code>getenv</code>. There is no <code>io</code>, <code>package</code>, <code>debug</code>, <code>dofile</code>, <code>loadfile</code>, or <code>collectgarbage</code>. <code>require</code> only accepts <code>"kontora"</code>.</li>
+<li>Config loads can run the script's top level to read the descriptor. Load has a 1-second deadline and cannot use the host functions. Keep the descriptor deterministic: a runtime reset checks it against the original.</li>
+<li>Calls run one at a time per plugin, including across reloads. Different plugins can run in parallel. Time spent waiting for a turn counts against the deadline. Probes have up to 60 seconds, subject to the workflow wait deadline. Doctor callbacks and local delivery calls have 10 seconds. Daemon deliveries use the notification attempt timeout.</li>
+<li>Globals persist between calls. Kontora discards the Lua state if an active callback is canceled, hits its deadline, or recovers from a Go panic. The next call recreates it from the loaded script. A timeout while waiting for a turn or a shorter HTTP or command timeout does not reset the state by itself. Use <code>k.state</code> for data that must survive a reset.</li>
+<li>The runtime limits stack and registry sizes. There is no Lua heap limit. A script that exhausts memory can stop the daemon.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.instant", "navigation.sections", "content.code.copy", "toc.follow"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -3928,35 +3929,33 @@ func finalAssistantMessage(log *slog.Logger, params RunnerParams, startedAt time
 
 // detectAgentError inspects a finished agent run for failures that leave a
 // clean exit code: quota/usage limits and API errors. Claude and pi runs are
-// checked structurally from the session JSONL; any agent's output log is
-// matched against the agent's configured failure_patterns. Returns a human-readable
-// reason, the layer that matched (metrics.ErrorKindSessionAPI or
-// metrics.ErrorKindFailurePattern), and true when a failure is detected. Call
-// after materializeAgentLogs so the log file reflects the final session.
+// checked structurally from session JSONL. Failure patterns match assistant
+// text in sessions and raw output for agents without sessions.
 func (d *Daemon) detectAgentError(agentCfg config.Agent, params RunnerParams, logStart int64, startedAt time.Time, result process.Result) (reason, kind string, detected bool) {
-	if agentCfg.IsClaude() && params.SessionID != "" {
-		if path, _ := sessionFile(params, startedAt); path != "" {
-			if reason, ok := scanClaudeSessionError(path); ok {
-				return reason, metrics.ErrorKindSessionAPI, true
-			}
+	if params.SessionID != "" || params.SessionDir != "" {
+		path, isPi := sessionFile(params, startedAt)
+		if path == "" {
+			return "", "", false
 		}
-	}
-	if agentCfg.IsPi() && params.SessionDir != "" {
-		if path, _ := sessionFile(params, startedAt); path != "" {
-			if reason, ok := scanPiSessionError(path, startedAt); ok {
-				return reason, metrics.ErrorKindSessionAPI, true
-			}
+		if isPi {
+			reason, detected = scanPiSessionError(path, startedAt)
+		} else {
+			reason, detected = scanClaudeSessionError(path)
 		}
+		if detected {
+			return reason, metrics.ErrorKindSessionAPI, true
+		}
+		if reason, ok := matchSessionFailurePatterns(path, isPi, startedAt, agentCfg.FailurePatterns); ok {
+			return reason, metrics.ErrorKindFailurePattern, true
+		}
+		return "", "", false
 	}
-	if params.SessionID == "" && params.SessionDir == "" && result.FailurePattern != nil {
+
+	if result.FailurePattern != nil {
 		return fmt.Sprintf("output matched failure pattern %q", *result.FailurePattern), metrics.ErrorKindFailurePattern, true
 	}
 	if len(agentCfg.FailurePatterns) > 0 && params.LogFile != "" {
-		// Session-materialized logs are rewritten each run, so read the whole
-		// file. Raw pipe-pane/DirectRunner logs accumulate across retries, so
-		// only scan the bytes this run appended (past logStart).
-		materialized := params.SessionID != "" || params.SessionDir != ""
-		if content, err := currentRunLog(params.LogFile, materialized, logStart); err == nil && content != "" {
+		if content, err := currentRunLog(params.LogFile, logStart); err == nil && content != "" {
 			if reason, ok := matchFailurePatterns(content, agentCfg.FailurePatterns); ok {
 				return reason, metrics.ErrorKindFailurePattern, true
 			}
@@ -3965,15 +3964,49 @@ func (d *Daemon) detectAgentError(agentCfg config.Agent, params RunnerParams, lo
 	return "", "", false
 }
 
-// currentRunLog returns the portion of an agent log written by the most recent
-// run. Appended logs carry earlier attempts, so only bytes at or after start
-// are returned; a rewritten (materialized) log already holds just the last run.
-func currentRunLog(path string, materialized bool, start int64) (string, error) {
+func matchSessionFailurePatterns(path string, isPi bool, startedAt time.Time, patterns []string) (string, bool) {
+	var remaining []*regexp.Regexp
+	for _, pattern := range patterns {
+		if re, err := regexp.Compile(pattern); err == nil {
+			remaining = append(remaining, re)
+		}
+	}
+	if len(remaining) == 0 {
+		return "", false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+
+	// Keep the first configured matching pattern, not the earliest match in
+	// the session. A later text run can only improve on the current match.
+	// Even on a read error, matches in the already visited prefix are valid.
+	var matched *regexp.Regexp
+	_ = logfmt.ScanAssistantText(f, isPi, startedAt, func(text string) bool {
+		for i, re := range remaining {
+			if re.MatchString(text) {
+				matched = re
+				remaining = remaining[:i]
+				break
+			}
+		}
+		return len(remaining) > 0
+	})
+	if matched == nil {
+		return "", false
+	}
+	return fmt.Sprintf("output matched failure pattern %q", matched.String()), true
+}
+
+// currentRunLog excludes output appended by earlier attempts.
+func currentRunLog(path string, start int64) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
-	if !materialized && start > 0 {
+	if start > 0 {
 		if start >= int64(len(data)) {
 			return "", nil
 		}

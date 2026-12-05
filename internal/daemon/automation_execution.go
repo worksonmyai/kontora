@@ -119,7 +119,7 @@ func (d *Daemon) completeAutomationRun(ctx context.Context, run automation.Run, 
 	d.materializeAutomationAgentLogs(materialized, launch.Paths.Events, run.StartedAt)
 	outcome, summary := automationResult(ctx, run, result, runnerErr)
 	reason, _, detected := d.detectAgentError(launch.Agent.config(), materialized, 0, run.StartedAt, result)
-	if !detected {
+	if !detected && params.SessionID == "" && params.SessionDir == "" {
 		reason, _, detected = d.detectAgentError(launch.Agent.config(), params, 0, run.StartedAt, result)
 	}
 	if detected {

@@ -203,21 +203,26 @@ activation. Missing or ordinary-ticket parents do not qualify. Initialization re
 actual membership before filling a blank pipeline. Project matching remains lexical;
 linked worktrees and symlinks do not gain a match.
 
-Kontora stores defaults at creation or initialization. Existing assignments are not
-migrated after config changes, reparenting or detail-path edits. Operators must
-retarget existing tickets explicitly. Raw uploads and daemon startup do not apply
-defaults. `none` stores a blank, not durable opt-out provenance. A later initialization
-can fill it unless the caller opts out again. Agent resolution stays independent,
-including when the request uses `--pipeline none`.
+Kontora stores defaults at creation or initialization. Config changes, reparenting,
+and path edits do not replace stored pipelines. Epic activation, Run, and Retry
+require `epic_child_pipeline` and apply it to `open` or `todo` children with no
+recorded run activity or pending annotation. Kontora resets initialized children to
+the pipeline entry stage and clears the stage on uninitialized children. Other
+children keep their pipelines. Local Move and Plannotator rework do not retarget
+children. Raw uploads and daemon startup do not apply defaults. `none` stores a
+blank that later initialization can fill. Agent resolution stays independent.
 
 Epics never get pipelines; supervisors run standalone. Supervisor prompts instruct
 them not to change, clear or replace child pipelines. They must not edit pipeline
 definitions, stage definitions or project pipeline defaults.
-Supervisors must create children without `--pipeline`. They must not bypass workflows through `init`, stage skipping, direct
-file edits or pause/retry sequences. If configured work conflicts with their authority,
-they must report the conflict, request an operator decision and leave that work
-unstarted. They must not substitute another pipeline. These are prompt instructions,
-not runtime enforcement. Ordinary operator commands remain available.
+Supervisors must create children without `--pipeline`. Do not substitute another
+pipeline or bypass workflows through `init`, stage skipping, direct file edits, or pause/retry sequences.
+Only the supervisor asks questions, in one kickoff batch. Save the questions and answers
+together and reuse them on later runs. Only recorded kickoff approval permits the
+supervisor to push the epic branch and open one PR at the approved destination.
+Children skip prohibited publication and continue permitted work. Submit `blocked`
+only when a hard failure prevents completion. These are prompt instructions, not
+runtime enforcement. Ordinary operator commands remain available.
 
 A pipeline default does not authorize commits or publication. `commit-no-push` still
 contains a commit stage. Ask about the user's authority boundary before selecting
@@ -420,8 +425,8 @@ per field that differs on disk.
 A running agent keeps the prompt, arguments, model, timeout, and binary it
 started with. An edit takes effect on the next stage that spawns. Changes to project
 `epic_child_pipeline` or other pipeline defaults affect later creation and
-initialization without rewriting existing assignments. Initialization preserves
-stored nonempty pipelines before applying defaults.
+initialization. Reload does not rewrite existing assignments. Ordinary ticket
+initialization preserves stored nonempty pipelines before applying defaults.
 
 A reload is all-or-nothing: an invalid file is logged and the daemon keeps
 running on the previous config.

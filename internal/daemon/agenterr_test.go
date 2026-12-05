@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/metrics"
 	"github.com/worksonmyai/kontora/internal/process"
 )
@@ -182,32 +184,32 @@ func TestScanPiSessionErrorMissingFile(t *testing.T) {
 	assert.Empty(t, reason)
 }
 
-func TestDetectAgentErrorPiWithoutCurrentSession(t *testing.T) {
+const piLoginToolResult = `{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"call-1","name":"bash","arguments":{"command":"kontora config"}}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"call-1","toolName":"bash","isError":false,"content":[{"type":"text","text":"(?i)Please run /login"}]}}`
+
+const piLoginAssistantText = `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Please run /login"}]}}`
+
+func TestDetectAgentError(t *testing.T) {
 	startedAt := time.Now()
-	dir := t.TempDir()
-	sessionDir := filepath.Join(dir, "sessions")
-	require.NoError(t, os.MkdirAll(sessionDir, 0o755))
-	staleSession := filepath.Join(sessionDir, "old.jsonl")
-	require.NoError(t, os.WriteFile(staleSession, []byte(
-		`{"type":"message","timestamp":"2026-08-11T02:07:44.744Z","message":{"role":"assistant","stopReason":"error","errorMessage":"old error"}}`,
-	), 0o644))
 	staleTime := startedAt.Add(-time.Minute)
-	require.NoError(t, os.Chtimes(staleSession, staleTime, staleTime))
 
 	tests := []struct {
 		name       string
 		log        string
+		priorLog   string
+		session    string
 		patterns   []string
 		raw        bool
+		claude     bool
 		result     process.Result
 		wantReason string
 		wantKind   string
 		wantFound  bool
 	}{
 		{
-			name:      "old session is ignored",
-			log:       "all good\n",
-			wantFound: false,
+			name:     "old session is ignored",
+			log:      "all good\n",
+			patterns: []string{"(?i)Please run /login"},
 		},
 		{
 			name:       "streamed pattern outside capped output",
@@ -220,40 +222,175 @@ func TestDetectAgentErrorPiWithoutCurrentSession(t *testing.T) {
 			wantFound:  true,
 		},
 		{
+			name:     "raw fallback ignores earlier attempts",
+			priorLog: "Error: quota exceeded\n",
+			log:      "all good\n",
+			raw:      true,
+			patterns: []string{"quota exceeded"},
+		},
+		{
+			name:       "raw fallback still matches current attempt",
+			priorLog:   "all good\n",
+			log:        "Error: quota exceeded\n",
+			raw:        true,
+			patterns:   []string{"quota exceeded"},
+			wantReason: `output matched failure pattern "quota exceeded"`,
+			wantKind:   metrics.ErrorKindFailurePattern,
+			wantFound:  true,
+		},
+		{
 			name:     "structured session retains its own error policy",
 			log:      "all good\n",
 			patterns: []string{"quota exceeded"},
 			result:   process.Result{FailurePattern: new("quota exceeded")},
 		},
 		{
-			name:       "output patterns remain active",
-			log:        "Error: quota exceeded\n",
-			patterns:   []string{"quota exceeded"},
-			wantReason: `output matched failure pattern "quota exceeded"`,
+			name:     "no current session does not fall back to raw output",
+			log:      "Error: quota exceeded\n",
+			patterns: []string{"quota exceeded"},
+		},
+		{
+			name:     "tool result is ignored",
+			session:  piLoginToolResult,
+			patterns: []string{"(?i)Please run /login"},
+		},
+		{
+			name:       "assistant text matches",
+			session:    piLoginAssistantText,
+			patterns:   []string{"(?i)Please run /login"},
+			wantReason: `output matched failure pattern "(?i)Please run /login"`,
 			wantKind:   metrics.ErrorKindFailurePattern,
 			wantFound:  true,
+		},
+		{
+			name: "Claude tool result is ignored",
+			session: `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call-1","name":"Bash","input":{"command":"kontora config"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-1","content":"(?i)Please run /login"}]}}`,
+			claude:   true,
+			patterns: []string{"(?i)Please run /login"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			logFile := filepath.Join(dir, strings.ReplaceAll(tt.name, " ", "-")+".log")
-			require.NoError(t, os.WriteFile(logFile, []byte(tt.log), 0o644))
+			dir := t.TempDir()
+			logFile := filepath.Join(dir, "run.log")
+			require.NoError(t, os.WriteFile(logFile, []byte(tt.priorLog+tt.log), 0o644))
 			d := &Daemon{}
-			params := RunnerParams{SessionDir: sessionDir, LogFile: logFile}
-			if tt.raw {
-				params.SessionDir = ""
+			params := RunnerParams{LogFile: logFile}
+			binary := "some-agent"
+			if !tt.raw {
+				binary = "pi"
+				params.SessionDir = filepath.Join(dir, "sessions")
+				sessionPath := filepath.Join(params.SessionDir, "session.jsonl")
+				if tt.claude {
+					binary = "claude"
+					params.SessionDir = ""
+					params.SessionID = resumeTestSessionID
+					params.Env = map[string]string{"CLAUDE_CONFIG_DIR": dir}
+					sessionPath = filepath.Join(dir, "projects", "repo", params.SessionID+".jsonl")
+				}
+				require.NoError(t, os.MkdirAll(filepath.Dir(sessionPath), 0o755))
+				if tt.session == "" {
+					require.NoError(t, os.WriteFile(sessionPath, []byte(piLoginAssistantText), 0o644))
+					require.NoError(t, os.Chtimes(sessionPath, staleTime, staleTime))
+				} else {
+					require.NoError(t, os.WriteFile(sessionPath, []byte(tt.session), 0o644))
+					require.NoError(t, materializeSessionLog(sessionPath, !tt.claude, logFile))
+					data, err := os.ReadFile(logFile)
+					require.NoError(t, err)
+					require.Contains(t, string(data), "Please run /login")
+				}
 			}
 			reason, kind, found := d.detectAgentError(
-				config.Agent{Binary: "pi", FailurePatterns: tt.patterns},
+				config.Agent{Binary: binary, FailurePatterns: tt.patterns},
 				params,
-				0,
+				int64(len(tt.priorLog)),
 				startedAt,
 				tt.result,
 			)
 			assert.Equal(t, tt.wantFound, found)
 			assert.Equal(t, tt.wantReason, reason)
 			assert.Equal(t, tt.wantKind, kind)
+		})
+	}
+}
+
+func TestDetectSessionFailurePatterns(t *testing.T) {
+	agents := []struct {
+		binary, assistant, call, result string
+	}{
+		{
+			binary:    "claude",
+			assistant: `{"type":"assistant","message":{"content":[%s]}}`,
+			call:      `{"type":"tool_use","id":"call-%d","name":"Bash","input":{"command":"quota exceeded"}}`,
+			result:    `{"type":"user","message":{"content":[{"type":"tool_result","content":%q}]}}`,
+		},
+		{
+			binary:    "pi",
+			assistant: `{"type":"message","message":{"role":"assistant","content":[%s]}}`,
+			call:      `{"type":"toolCall","id":"call-%d","name":"bash","arguments":{"command":"quota exceeded"}}`,
+			result:    `{"type":"message","message":{"role":"toolResult","content":[{"type":"text","text":%q}]}}`,
+		},
+	}
+	for _, agent := range agents {
+		t.Run(agent.binary, func(t *testing.T) {
+			text := func(s string) string { return fmt.Sprintf(`{"type":"text","text":%q}`, s) }
+			assistant := func(blocks ...string) string {
+				return fmt.Sprintf(agent.assistant, strings.Join(blocks, ",")) + "\n"
+			}
+			call := fmt.Sprintf(agent.call, 0)
+			result := fmt.Sprintf(agent.result, "quota exceeded") + "\n"
+			largeResult := fmt.Sprintf(agent.result, strings.Repeat("x", 2<<20)) + "\n"
+			failure := assistant(text("quota exceeded"))
+			var tools strings.Builder
+			for i := range logfmt.MaxTapeEvents + 1 {
+				tools.WriteString(assistant(fmt.Sprintf(agent.call, i)))
+			}
+			const multi = `^quota\nexceeded$`
+			tests := []struct {
+				name, jsonl string
+				patterns    []string
+				want        string
+			}{
+				{name: "after the display cap", jsonl: tools.String() + failure, patterns: []string{"quota exceeded"}, want: "quota exceeded"},
+				{name: "before a large tool result", jsonl: failure + largeResult, patterns: []string{"quota exceeded"}, want: "quota exceeded"},
+				{name: "after a large tool result", jsonl: largeResult + "bad json\n" + strings.TrimSuffix(failure, "\n"), patterns: []string{"quota exceeded"}, want: "quota exceeded"},
+				{name: "tool arguments and results are ignored", jsonl: assistant(call) + result, patterns: []string{"quota exceeded"}},
+				{name: "separate messages never join", jsonl: assistant(text("quota")) + assistant(text("exceeded")), patterns: []string{`quota\nexceeded`}},
+				{name: "tool round trip separates messages", jsonl: assistant(text("quota"), call) + result + assistant(text("exceeded")), patterns: []string{`quota\nexceeded`}},
+				{name: "tool call separates blocks", jsonl: assistant(text("quota"), call, text("exceeded")), patterns: []string{`quota\nexceeded`}},
+				{name: "adjacent blocks join inside a message", jsonl: assistant(text("quota"), text("exceeded")), patterns: []string{multi}, want: multi},
+				{name: "newline inside one block matches", jsonl: assistant(text("quota\nexceeded")), patterns: []string{multi}, want: multi},
+				{name: "configured order wins", jsonl: assistant(text("other failure")) + failure, patterns: []string{"[invalid", "quota exceeded", "other failure"}, want: "quota exceeded"},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					startedAt := time.Now()
+					dir := t.TempDir()
+					params := RunnerParams{SessionDir: dir}
+					path := filepath.Join(dir, "session.jsonl")
+					if agent.binary == "claude" {
+						params.SessionDir = ""
+						params.SessionID = resumeTestSessionID
+						params.Env = map[string]string{"CLAUDE_CONFIG_DIR": dir}
+						path = filepath.Join(dir, "projects", "repo", params.SessionID+".jsonl")
+						require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+					}
+					require.NoError(t, os.WriteFile(path, []byte(tt.jsonl), 0o644))
+					d := &Daemon{}
+					reason, kind, found := d.detectAgentError(config.Agent{Binary: agent.binary, FailurePatterns: tt.patterns}, params, 0, startedAt, process.Result{})
+					if tt.want == "" {
+						assert.False(t, found)
+						assert.Empty(t, reason)
+						assert.Empty(t, kind)
+						return
+					}
+					assert.True(t, found)
+					assert.Equal(t, metrics.ErrorKindFailurePattern, kind)
+					assert.Equal(t, fmt.Sprintf("output matched failure pattern %q", tt.want), reason)
+				})
+			}
 		})
 	}
 }

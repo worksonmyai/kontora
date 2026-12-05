@@ -23,10 +23,15 @@ For ordinary tickets, creation and initialization resolve pipelines in this orde
    or errors if no pipelines are configured. Pass `--pipeline none` to request standalone execution.
 
 Missing or ordinary-ticket parents do not qualify for the child default.
-Kontora writes the result into frontmatter. Existing assignments are not migrated
-after config changes, reparenting or detail-path edits. Operators must retarget
-them explicitly. `none` is not durable provenance: later initialization can fill the blank
-unless the caller opts out again. Agent resolution stays independent.
+Kontora writes the result into frontmatter. Config changes, reparenting and
+detail-path edits do not replace stored pipelines. Epic activation, Run, and Retry
+assign `epic_child_pipeline` to `open` or `todo` children with no recorded run
+activity or pending annotation. Kontora resets initialized children to the entry
+stage and clears the stage on uninitialized children. Other children keep their
+pipelines. Local Move and Plannotator rework do not retarget children. `none` is not
+durable provenance: later initialization can fill the blank unless the caller opts
+out again.
+Agent resolution stays independent.
 Raw uploads and daemon startup do not apply defaults.
 
 `epic_child_pipeline` must name a configured pipeline; `none` remains a ticket-level opt-out.
@@ -490,8 +495,9 @@ deps are closed, oldest `created` first among tickets whose pool has capacity.
 Unconfirmed termination retains the reservation in the pool that started it.
 
 Activate an epic explicitly with `kontora run EPIC_ID` or init with `--status todo`.
-The epic and children must share one Git repository. Children keep their own
-pipelines, branches and worktrees. Pausing the epic stops only its supervisor.
+The epic and children must share one Git repository. The epic's project must set
+`epic_child_pipeline`. Children run in their own branches and worktrees. Pausing
+the epic stops only its supervisor.
 A complete supervisor result with clean execution, confirmed termination, and
 successful final validation goes to `human_review`; Plannotator feedback starts
 supervisor rework. The epic records supervisor history, logs, activity and sessions.
@@ -569,8 +575,9 @@ After a clean exit, Kontora also checks Claude and Pi session records for
 structured failures. A synthetic Claude API error, or a final Pi assistant
 message with an `error` or `aborted` stop reason, pauses the ticket before
 pipeline evaluation. The failure does not consume a retry or advance the
-stage. Kontora adds the reason as a system note. If Pi wrote no session file,
-Kontora uses the process exit code and output patterns instead.
+stage. Kontora adds the reason as a system note. Session-backed runs match
+`failure_patterns` against assistant text only. If the run writes no session
+file, Kontora does not match patterns against its raw output.
 
 For unsupervised work, a daemon restart mid-stage puts the ticket back to `todo`
 and schedules the stage again. For `claude` and `pi` the run resumes the
@@ -586,7 +593,7 @@ membership, not display order or whether the supervisor is running, and is
 snapshotted for recovery. Non-graph unrelated tickets and passive-epic children,
 annotations, and assistant-only runs retain their existing result requirements.
 Graph agent nodes independently require version 2 results, or version 3 with `wake`. Instructions
-for local authority, results, and escalation apply to fresh, resumed, and rework
+for local authority, results, questions, and hard failures apply to fresh, resumed, and rework
 execution independently of a custom `system_prompt`; stored pipelines and review
 stages are unchanged. See `kontora skills show cli 'kontora result'` for the
 schema, environment, CLI and native tool.
@@ -634,11 +641,12 @@ unverified task outcomes, even with exit zero; do not reinterpret their prose.
 Standalone supervised children with real history are counted once, not again as
 synthetic legacy runs.
 
-Save escalation answers immediately. Saving an answer, reading a notification,
-or dismissing attention does not restart execution. Retry requires explicit
-operator action and inspection of saved decisions, child state, branches,
-worktrees, dirty files, and interrupted Git operations. Do not silently weaken
-requirements or replace required real-device evidence with emulation.
+Save kickoff answers before starting work. Saving an answer, reading a notification,
+or dismissing attention does not restart execution. Retry requires explicit operator
+action, except that the supervisor may retry a stopped, failed child run once.
+Before resuming, inspect saved decisions, child state, branches, worktrees, dirty
+files, and interrupted Git operations. Do not weaken requirements or replace
+required real-device evidence with emulation.
 
 Authority limits are agent instructions. They do not enforce publication limits at the OS level
 or prove reported completion. See `kontora skills show pipelines Compatibility` before enabling supervision.

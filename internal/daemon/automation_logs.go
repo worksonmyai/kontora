@@ -95,7 +95,6 @@ func (d *Daemon) materializeAutomationAgentLogs(params RunnerParams, eventsPath 
 		d.log.Warn("session JSONL not found", "session_id", params.SessionID, "session_dir", params.SessionDir)
 		return
 	}
-	// Keep the full plaintext for failure-pattern matching and host inspection.
 	if err := materializeSessionLog(path, isPi, params.LogFile); err != nil {
 		d.log.Warn("session log materialization failed", "session_file", path, "err", err)
 		return

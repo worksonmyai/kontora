@@ -28,6 +28,7 @@ func newEpicAgentHarness(t *testing.T) *testHarness {
 	h := newHarness(t)
 	// In-memory test configs do not pass through config.Load's defaults.
 	h.cfg.MaxConcurrentEpicSupervisors = 4
+	h.cfg.Projects = map[string]config.Project{"repo": {Path: h.repoDir, EpicChildPipeline: "one-stage"}}
 	return h
 }
 
@@ -119,9 +120,16 @@ func TestEpicAgentExplicitRunActivatesPassiveEpic(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, 1, cost.TrackedRuns)
 			}
-			childBytes, err := os.ReadFile(childPath)
-			require.NoError(t, err)
-			assert.Equal(t, childMD, string(childBytes), "run and pause affect the supervisor only")
+			if tc.childStatus == "open" {
+				child := h.readTask("epc-c1.md")
+				assert.Equal(t, ticket.StatusOpen, child.Status)
+				assert.Equal(t, "one-stage", child.Pipeline)
+				assert.Equal(t, "step1", child.Stage)
+			} else {
+				childBytes, err := os.ReadFile(childPath)
+				require.NoError(t, err)
+				assert.Equal(t, childMD, string(childBytes))
+			}
 		})
 	}
 }
@@ -348,34 +356,57 @@ func TestEpicAgentRoleSurvivesFreshAndCustomResumePrompts(t *testing.T) {
 `)
 			assert.Contains(t, got, "## Supervised local delivery")
 			assert.Contains(t, got, "## Mandatory supervised result")
-			assert.Contains(t, got, "## Prerequisites and escalation")
+			assert.Contains(t, got, "## Questions and hard failures")
 			assert.NotContains(t, got, "rebase local branches owned by this epic")
+			assert.NotContains(t, got, "request an operator decision")
 			for _, clause := range []string{
-				"Create children with --parent and omit --path to inherit the epic's repository path and its project defaults.",
+				"### Kickoff",
+				"one batch with at most two questions",
+				"Delivery: push the epic branch to origin",
+				"at most one scope question",
+				"only one question, ask only about delivery",
+				"If no question tool is available",
+				"recover its questions and answers from the prior session",
+				"Do not repeat the batch",
+				"together in one decision: kickoff note",
+				"Verify the note was saved before starting work",
+				"on resume, retry, and rework. Do not ask again.",
+				"### Run",
+				"Do not ask questions after kickoff",
+				"record them in assumption: notes on the epic",
+				"Use --parent without --path to inherit the epic's repository path",
 				"If you supply --path, use the epic's stored repository path, not your integration worktree.",
-				"On resume or retry, inspect children, branches, worktrees, dirty files, and interrupted merges or rebases before issuing commands.",
-				"Do not restart children blindly.",
-				"Do not change, clear or replace a child ticket's pipeline.",
-				"Do not edit pipeline definitions, stage definitions or project pipeline defaults.",
 				"Create children without --pipeline so Kontora selects the configured default.",
-				"Do not use init, stage skipping, direct file edits or pause/retry sequences to bypass the configured workflow.",
-				"If configured work conflicts with your authority, do not start that work.",
-				"Record the conflict and request an operator decision. Do not substitute another pipeline.",
-				"Use your branch as the integration branch. Children retain separate branches, worktrees, and commits.",
+				"Do not change a child's pipeline or edit pipeline definitions, stage definitions, or project defaults.",
+				"If a child already ran on a publishing pipeline, let it finish without publishing",
 				"Dependency readiness does not mean prerequisite code exists in a child's Git base.",
-				"Before starting dependent work, verify prerequisites exist in its base. Set base_branch through kontora update before first execution.",
-				"Changing base_branch does not rebase an existing branch or worktree. Inspect those before retrying.",
+				"Set base_branch through kontora update before first execution.",
 				"Serialize integration-branch writes.",
-				"Never rebase or modify a child worktree while its agent is running.",
-				"Integrate child results, resolve conflicts, preserve separate commits, and run checks against the combined result.",
-				"Resolve questions through the epic brief, child results, repository code, tests, documentation, and history before asking the user.",
-				"Choose safe, reversible defaults within the epic's scope and record important assumptions in epic notes.",
-				"Ask only when missing information or authority blocks safe progress, or a consequential decision cannot be inferred from available evidence.",
-				"Do not ask for routine implementation, child ordering, or local integration decisions.",
-				"Integrate by merging child branches into your own verified branch, not by rebasing children.",
+				"Retry only a failed child run that has stopped",
+				"kontora retry --url <daemon-url> CHILD_ID",
+				"Leave durable workflow waits to the workflow",
+				"only after a second failed run has stopped",
+				"no wait or recovery restriction",
+				"finish its remaining work on the integration branch",
+				"Mark the child done after integrating and verifying its work",
+				"Never rebase children or modify a running child's worktree.",
+				"Run the project's checks on the combined result.",
+				"### Deliver",
+				"Before the first remote write",
+				"kontora ls --json --closed --archived",
+				"at least one child and every child is done, closed, or human_review",
+				"Do not publish if the child set fails this check",
+				"git push -u origin <epic branch>",
+				"gh pr create -R <owner/repo> --base <base> --head <epic branch> --title <title> --body-file <path>",
+				"Save the PR URL in an epic note.",
+				"On retry, resume, or rework, use the same branch and PR.",
+				"Do not open a second PR.",
+				"Kontora moves a validated complete result to human_review.",
+				"Submit blocked only for hard failures that prevent delivery.",
 			} {
 				assert.Contains(t, got, clause)
 			}
+			assert.Less(t, strings.Index(got, "Do not publish if the child set fails this check"), strings.Index(got, "git push -u origin"))
 			assert.Contains(t, got, resumeTicketID)
 			if resume {
 				assert.Contains(t, got, "Custom continuation for "+resumeTicketID)
@@ -396,7 +427,7 @@ func TestSupervisedInstructions(t *testing.T) {
 		"Narrower user, ticket, and stage instructions win",
 		"current branch equals the current ticket's branch", "HEAD is not detached",
 		"worktree named in this invocation", "main, master, or the repository's default branch",
-		"If any check fails or ownership is unclear, ask before writing.",
+		"If any check fails or ownership is unclear, do not write.",
 		"rebase only your own verified branch onto its base_branch",
 		"A supervisor may merge child branches into its own verified branch",
 		"A child may merge the epic's branch or its own base_branch into its own verified branch",
@@ -405,12 +436,16 @@ func TestSupervisedInstructions(t *testing.T) {
 		"remote or on the default branch", "published or shared history",
 		"declared project dependencies", "exact version named by the project or ticket",
 		"worktree or a temporary directory", "package manager's own cache",
-		"global installation", "real-account access", "device access", "service exposure",
-		"package/version, destination, and purpose", "Read-only external lookups are allowed",
-		"Publication requires explicit user approval for the specific off-machine action and destination",
-		"children, scripts, or tools", "Reuse an applicable recorded approval",
+		"Global installation", "real-account access", "device access", "service exposure",
+		"Only the supervisor may publish the epic branch",
+		"Explicit PR approval in the epic's decision: kickoff note",
+		"Open one PR against the approved base in the approved repository",
+		"Later pushes to the same branch and destination",
+		"Every other off-machine write needs specific approval for the action and destination",
+		"Children must not publish epic work by any route",
+		"pushes, PRs, releases, or artifact uploads",
+		"Do not block solely on a prohibited publication step",
 		"A pipeline name, stage prompt, or epic activation does not grant publication approval",
-		"does not authorize merging, deployment, unrelated publication, or another destination",
 		"Do not change pipelines or bypass configured review stages",
 		"kontora_result", "kontora result --input-file /absolute/path/result.json TICKET_ID",
 		"complete", "blocked", "summary is required", "blocked also requires next_step",
@@ -420,7 +455,7 @@ func TestSupervisedInstructions(t *testing.T) {
 		"Notes, final prose, questions, and checkpoints are not terminal results",
 		"Distinguish code or test failures from checks this environment cannot execute",
 		"do not repeat the same unavailable setup unless the environment changes",
-		"Read existing CI workflows and saved operator decisions before requesting another runner",
+		"Read existing CI workflows and saved operator decisions",
 		"If approved CI covers a missing check, use it instead of requiring the same local check",
 		"Keep the configured review, fix, and commit stages",
 		"Do not commit or push in a stage that forbids it",
@@ -428,12 +463,15 @@ func TestSupervisedInstructions(t *testing.T) {
 		"each outstanding check, where it will run, and the exact commit or tree it verifies",
 		"A draft pull request is a verification handoff, not acceptance",
 		"Do not report required verification as passed until matching results exist",
-		"Read saved decisions", "investigate the missing prerequisite",
-		"Continue independent authorized work", "concrete question", "options, their costs",
-		"recommended default", "Save the question and answer together immediately",
-		"Do not weaken acceptance requirements", "Do not substitute emulation",
-		"Retry requires explicit operator action", "Saving an answer", "dismissing attention",
-		"children, branches, worktrees, dirty files, and interrupted Git operations",
+		"Children do not ask the operator",
+		"Read the epic brief and notes",
+		"record it as an assumption: note on your own ticket",
+		"The supervisor may ask only in the kickoff batch",
+		"Do not weaken acceptance requirements or substitute emulation",
+		"Report blocked only for hard failures",
+		"Retry requires explicit operator action",
+		"supervisor may retry a stopped, failed child run once",
+		"Saving an answer", "dismissing attention",
 	} {
 		assert.Contains(t, got, clause)
 	}
@@ -473,11 +511,15 @@ func TestEpicAgentFailuresPause(t *testing.T) {
 		exit                  int
 		runnerErr             error
 		providerError         bool
+		sessionOutput         string
+		wantOutcome           ticket.RunOutcome
 		wantRuns              int
 	}{
 		{name: "nonzero exit", exit: 7, wantError: "code 7", wantRuns: 1},
 		{name: "runner failure", runnerErr: assert.AnError, wantError: "runner failed", wantRuns: 1},
 		{name: "provider failure", providerError: true, wantError: "authentication token is expired", wantRuns: 1},
+		{name: "blocked result with pattern from a tool", sessionOutput: piLoginToolResult, wantError: "Provide device access", wantOutcome: ticket.RunOutcomeBlocked, wantRuns: 1},
+		{name: "blocked result with pattern from assistant text", sessionOutput: piLoginAssistantText, wantError: "output matched failure pattern", wantOutcome: ticket.RunOutcomeFailed, wantRuns: 1},
 		{name: "worktree hook", hook: config.HookWorktreeCreated, wantError: "hook bootstrap", wantRuns: 0},
 		{name: "start hook", hook: config.HookStageStart, wantError: "hook bootstrap", wantRuns: 0},
 		{name: "end hook", hook: config.HookStageEnd, wantError: "hook bootstrap", wantRuns: 1},
@@ -485,18 +527,26 @@ func TestEpicAgentFailuresPause(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newEpicAgentHarness(t)
-			h.cfg.Agents["agent1"] = config.Agent{Binary: "pi", FailurePatterns: []string{}}
+			h.cfg.Agents["agent1"] = config.Agent{Binary: "pi", FailurePatterns: []string{"(?i)Please run /login"}}
 			if tc.hook != "" {
 				h.cfg.Hooks = config.Hooks{tc.hook: {{Name: "bootstrap", Run: "exit 1", OnFailure: config.HookOnFailurePause}}}
 			}
 			var runs annotationRun
 			d := h.newDaemon(h.cfg, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
 				runs.record(p)
-				completeEpicInvocation(t, p)
+				if tc.sessionOutput == "" {
+					completeEpicInvocation(t, p)
+				} else {
+					_, err := session.PublishResult(p.Env[session.ResultFileEnvVar], session.Result{Outcome: "blocked", Summary: "Device evidence unavailable.", NextStep: "Provide device access."})
+					require.NoError(t, err)
+				}
+				output := tc.sessionOutput
 				if tc.providerError {
+					output = fmt.Sprintf(`{"type":"message","timestamp":%q,"message":{"role":"assistant","stopReason":"error","errorMessage":"Provided authentication token is expired."}}`, time.Now().UTC().Format(time.RFC3339Nano))
+				}
+				if output != "" {
 					require.NoError(t, os.MkdirAll(p.SessionDir, 0o755))
-					line := fmt.Sprintf(`{"type":"message","timestamp":%q,"message":{"role":"assistant","stopReason":"error","errorMessage":"Provided authentication token is expired."}}`, time.Now().UTC().Format(time.RFC3339Nano))
-					require.NoError(t, os.WriteFile(filepath.Join(p.SessionDir, "session.jsonl"), []byte(line+"\n"), 0o644))
+					require.NoError(t, os.WriteFile(filepath.Join(p.SessionDir, "session.jsonl"), []byte(output+"\n"), 0o644))
 				}
 				now := time.Now()
 				return process.Result{ExitCode: tc.exit, StartedAt: now, ExitedAt: now}, tc.runnerErr
@@ -510,6 +560,10 @@ func TestEpicAgentFailuresPause(t *testing.T) {
 			assert.Contains(t, got.LastError, tc.wantError)
 			assert.True(t, got.IsAgentEpic())
 			assert.Len(t, runs.all(), tc.wantRuns)
+			if tc.wantOutcome != "" {
+				require.Len(t, got.History, 1)
+				assert.Equal(t, tc.wantOutcome, got.History[0].RunOutcome)
+			}
 			assert.Equal(t, ticket.StatusDone, h.readTask("epc-c1.md").Status)
 		})
 	}

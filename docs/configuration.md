@@ -552,7 +552,7 @@ agents:
 | `binary` | yes | Executable name or path. |
 | `args` | no | Arguments passed to the binary. The rendered prompt is appended as the last argument. |
 | `environment` | no | Map of environment variables to set for this agent's processes (merged with top-level `environment`). An empty value unsets a variable the top-level map set. |
-| `failure_patterns` | no | Regexes checked against agent output when the run finishes. Raw-only tmux agents scan the full attempt independently of the display-log limit. A match pauses the ticket even on a clean exit. Unset uses the built-in defaults below. Set an explicit list to override them, or `[]` to disable pattern matching. Structured Claude and Pi session checks remain active. |
+| `failure_patterns` | no | Regexes checked against assistant text in Claude and Pi sessions. Matches cannot span separate session records or cross a tool call. Kontora ignores tool output. For agents without sessions, Kontora checks the raw attempt output. The display-log limit does not affect either check. A match pauses the ticket even on a clean exit. Unset uses the built-in defaults below. Set an explicit list to override them, or `[]` to disable pattern matching. Structured Claude and Pi session checks remain active. |
 | `resume` | no | Set `false` to make every stage this agent runs start a new conversation, even after a daemon restart interrupted one (see [resuming after a restart](#resuming-after-a-restart)). Unset means resume is on for `claude` and `pi`; any other agent always starts fresh. |
 | `effort` | no | Reasoning effort every invocation of this agent starts from, passed as `--effort` to `claude` and `--thinking` to `pi`. It replaces the same flag in this agent's own `args`, and a stage's `effort` overrides it (see [stages](#stages)). Only those two CLIs take a flag for it: an `effort` on any other agent fails to load. The level names are passed through unchecked, so a new one works without a Kontora release, and a typo shows up as an agent that fails to start. |
 | `checkpoint_compaction_tokens` | no | Enables phase-boundary compaction for `pi` and `claude` when positive. Compaction runs only when measured context tokens are greater than this value. Zero or unset disables it. Negative values, and any value on an agent that is neither `pi` nor `claude`, fail validation. Wrapped agents, such as `nono run -- pi` or `nono run -- claude`, are supported. |
@@ -600,8 +600,8 @@ daemon runs the matching `stage_end` hooks, but does not consume a retry, advanc
 the stage, or add a successful history row. The reason is stored in `last_error`
 and a system note, and appears in ticket views and pause notifications.
 
-If a Pi run writes no session file, the daemon does not inspect an older file.
-It uses the process exit code and the configured output patterns instead.
+If a Pi run writes no session file, the daemon does not inspect an older file or
+apply patterns to raw output.
 
 ### Resuming after a restart
 
@@ -668,8 +668,8 @@ invocation and retained for recovery, not inferred from display order or whether
 the supervisor is running. Non-graph passive-epic children, unrelated non-graph
 tickets, annotations, and assistant-only executions keep their existing result
 requirements. Graph agent nodes require version 2 results, or version 3 with `wake`.
-The shared local-authority, result, and escalation instructions are delivered on
-fresh, resumed, and rework runs independently of the replaceable `system_prompt`.
+Fresh, resumed, and rework runs receive shared instructions on local authority,
+results, questions, and hard failures, independently of `system_prompt`.
 This does not rewrite stored pipelines or bypass review stages.
 
 The daemon records active invocation metadata before launch, independently of
@@ -715,10 +715,12 @@ within a live daemon; exactly-once telemetry across restarts is not promised.
 
 A blocked report, or a missing/invalid report after clean execution, pauses the
 same stage without entering `on_failure: retry` or `back`. Execution/provider
-failure cannot become success through a complete report. Save escalation answers
-immediately; saving an answer, reading a notification, or dismissing attention
-does not restart work. Retry requires explicit operator action and must inspect
-saved decisions, child state, worktrees, dirty files, and interrupted Git operations.
+failure cannot become success through a complete report. The supervisor saves
+the kickoff answers before starting work. Saving an answer, reading a notification,
+or dismissing attention does not restart work. Retry requires explicit operator
+action, except that the supervisor may retry a stopped, failed child run once.
+Before resuming, inspect saved decisions, child state, worktrees, dirty files, and
+interrupted Git operations.
 
 Upgrade CLI and daemon together. Verify effective Pi/Claude instructions before
 enabling autonomous local commits; do not restart live epics or migrate existing
@@ -1290,7 +1292,7 @@ projects:
 |-------|----------|-------------|
 | `path` | yes | Repository the entry applies to. |
 | `pipeline` | no | Ordinary pipeline default at creation or initialization. |
-| `epic_child_pipeline` | no | Pipeline default for ordinary tickets whose resolved parent is an epic, passive or agent. Falls back to `pipeline` when unset. |
+| `epic_child_pipeline` | for epic activation, Run, and Retry | Pipeline for eligible children. Also the creation and initialization default for children of passive or agent epics. If unset, ordinary child creation and initialization fall back to `pipeline`. |
 | `agent` | no | Agent written into new tickets for this repository. A ticket-level agent overrides the agent on every pipeline step. |
 | `prefix` | no | Ticket-ID prefix for this repository, instead of one derived from the directory name. Lowercase letters and digits only. |
 | `branch_prefix` | no | Overrides the top-level `branch_prefix` for this repository. |
@@ -1332,9 +1334,13 @@ For an ordinary ticket, pipeline selection uses the first applicable value:
 A missing parent or an ordinary-ticket parent does not qualify. Initialization
 resolves actual membership before filling a blank pipeline, including parents
 on disk that the daemon has not discovered yet. Epics themselves never get a
-pipeline; their supervisors run standalone. Supervisor prompts prohibit workflow changes
-and bypasses. These instructions are not runtime enforcement; see
-[Epics](tickets.md#epics) for authority conflicts and operator decisions.
+pipeline; their supervisors run standalone. Set `epic_child_pipeline` to a
+pipeline that commits locally without publishing. Activation and the epic's Run
+and Retry paths retarget `open` or `todo` children with no recorded run activity
+or pending annotation. Kontora resets initialized children to the pipeline entry
+stage and clears the stage on uninitialized children. Other children keep their
+pipelines. Local Move and Plannotator rework do not retarget children. See
+[Epics](tickets.md#epics) for supervisor and child publication rules.
 
 Agent selection remains independent. A pipeline override or `--pipeline none`
 still allows the project to supply the agent. Initialization preserves a stored
@@ -1343,10 +1349,9 @@ A ticket-level agent replaces the configured agent on every pipeline step, not j
 Set a project's `agent` only when one agent should run the whole pipeline for that repository.
 Leave it unset to keep each step's agent.
 
-Existing assignments are not migrated. A config reload, reparenting, or a path
-edit in ticket details does not replace the stored pipeline. Operators must
-explicitly retarget existing tickets. Raw uploads and daemon startup do not apply
-these defaults. A later initialization can still fill a blank pipeline.
+A config reload, reparenting, or a path edit does not replace stored pipelines.
+Raw uploads and daemon startup do not apply these defaults. A later initialization
+can still fill a blank pipeline.
 
 Browser create and init forms omit `pipeline` for inheritance, send the configured
 name for an explicit choice, and send `none` for standalone execution. An inherited

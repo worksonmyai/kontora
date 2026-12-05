@@ -96,17 +96,18 @@ func (s *Service) initEpic(st *StoredTicket, req InitRequest) (Result, error) {
 			return Result{}, err
 		}
 	}
-	_, agent := s.cfg().ResolveTicketDefaults(t.Path, config.NoneSentinel, firstNonempty(req.Agent, t.Agent), false)
+	cfg := s.cfg()
+	_, agent := cfg.ResolveTicketDefaults(t.Path, config.NoneSentinel, firstNonempty(req.Agent, t.Agent), false)
 	if agent == "" {
-		agent = s.cfg().DefaultAgent
+		agent = cfg.DefaultAgent
 	}
-	if _, ok := s.cfg().Agents[agent]; !ok {
+	if _, ok := cfg.Agents[agent]; !ok {
 		return Result{}, fmt.Errorf("%w %q", ErrUnknownAgent, agent)
 	}
 	if err := t.SetField("epic_execution", ticket.EpicExecutionAgent); err != nil {
 		return Result{}, err
 	}
-	if err := applyInitFields(s.cfg(), t, req, "", agent); err != nil {
+	if err := applyInitFields(cfg, t, req, "", agent); err != nil {
 		return Result{}, err
 	}
 	if err := s.validateExecution(t); err != nil {
@@ -122,6 +123,9 @@ func (s *Service) initEpic(st *StoredTicket, req InitRequest) (Result, error) {
 			return Result{}, err
 		}
 	}
+	if err := s.retargetEpicChildren(cfg, t); err != nil {
+		return Result{}, err
+	}
 	if err := s.repo.Save(st); err != nil {
 		return Result{}, err
 	}
@@ -131,6 +135,85 @@ func (s *Service) initEpic(st *StoredTicket, req InitRequest) (Result, error) {
 	s.runtime.ReconcileDependencies(t.ID)
 	s.runtime.BroadcastUpdated(t.ID)
 	return Result{ID: t.ID, Status: status}, nil
+}
+
+func epicChildPipeline(cfg *config.Config, epic *ticket.Ticket) (string, error) {
+	_, project, _ := cfg.ProjectFor(epic.Path)
+	if project.EpicChildPipeline == "" {
+		return "", fmt.Errorf("%w: missing epic_child_pipeline for stored path %q; add or update the matching project entry and choose a non-publishing pipeline", ErrInvalidState, epic.Path)
+	}
+	return project.EpicChildPipeline, nil
+}
+
+func (s *Service) retargetEpicChildren(cfg *config.Config, epic *ticket.Ticket) error {
+	updated, err := RetargetEpicChildren(s.repo, cfg, epic)
+	for _, id := range updated {
+		s.runtime.BroadcastUpdated(id)
+	}
+	return err
+}
+
+// RetargetEpicChildren requires the mutation lock. Run any prepared execution
+// validation first: it compares the children's stored pipelines and stages.
+func RetargetEpicChildren(repo MutationRepository, cfg *config.Config, epic *ticket.Ticket) ([]string, error) {
+	pipeline, err := epicChildPipeline(cfg, epic)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := repo.List()
+	if err != nil {
+		return nil, err
+	}
+	var updated []string
+	for _, listed := range stored {
+		if listed.Ticket.Parent != epic.ID {
+			continue
+		}
+		st, err := repo.Get(listed.Ticket.ID)
+		if errors.Is(err, ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return updated, err
+		}
+		// A queued annotation may not have run evidence yet, but it still needs
+		// its current pipeline. Graph pipelines cannot run annotations.
+		if st.Ticket.Parent != epic.ID || !st.Ticket.NeverRan() || st.Ticket.AnnotationReturnStatus != "" {
+			continue
+		}
+		st = detached(st)
+		child := st.Ticket
+		previousPipeline, previousStage := child.Pipeline, child.Stage
+		if child.Pipeline != pipeline {
+			if err := child.SetField("pipeline", pipeline); err != nil {
+				return updated, err
+			}
+		}
+		if child.Kontora {
+			if err := initStage(cfg, child, InitRequest{}, false, "", ""); err != nil {
+				return updated, err
+			}
+		} else if child.Stage != "" {
+			if err := child.SetField("stage", ""); err != nil {
+				return updated, err
+			}
+		}
+		if previousPipeline == child.Pipeline && previousStage == child.Stage {
+			continue
+		}
+		note := fmt.Sprintf("pipeline changed from %s to %s for epic %s", firstNonempty(previousPipeline, "none"), pipeline, epic.ID)
+		if previousPipeline == child.Pipeline {
+			note = fmt.Sprintf("stage reset from %s to %s for epic %s", firstNonempty(previousStage, "none"), firstNonempty(child.Stage, "none"), epic.ID)
+		}
+		if _, err := child.AddNote(ticket.AddNoteOptions{Text: note, Author: ticket.SystemAuthor}); err != nil {
+			return updated, err
+		}
+		if err := repo.Save(st); err != nil {
+			return updated, err
+		}
+		updated = append(updated, child.ID)
+	}
+	return updated, nil
 }
 
 func validateEpicGitSettings(t *ticket.Ticket) error {

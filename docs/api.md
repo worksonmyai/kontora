@@ -751,8 +751,13 @@ snapshot, never stored frontmatter or authoritative default resolution.
 Creation and initialization resolve actual membership themselves.
 
 The supervisor runs standalone, without a pipeline, in the epic's own branch and worktree.
-Children retain their own pipelines, branches, worktrees and commits. Pause stops only the supervisor;
-running children continue. Agent epics use ordinary edit restrictions while
+The epic's project must set `epic_child_pipeline`. Activation and the epic's Run
+and Retry paths retarget `open` or `todo` children with no recorded run activity
+or pending annotation. Kontora resets initialized children to the pipeline entry
+stage and clears the stage on uninitialized children. Other children keep their
+pipelines. Local Move and Plannotator rework do not retarget children.
+Children keep their own branches, worktrees and commits. Pause stops only the
+supervisor; running children continue. Agent epics use ordinary edit restrictions while
 running or terminal. A complete supervisor result with clean execution, confirmed
 termination, and successful final validation parks the epic in `human_review`,
 never directly in `done`. Kontora requires a nonempty child set, with every child
@@ -777,19 +782,21 @@ Declared dependencies and project/ticket-pinned tools may be set up in worktrees
 or temporary directories (including package-manager caches). Global installation,
 real-account/device access, and service exposure require approval.
 
-Supervisors and children must investigate prerequisites, reuse saved decisions,
-resolve permitted local setup, and continue independent work. Escalations name
-attempted checks, a concrete resource/authority/scope question, options, costs,
-and a recommended default. Save answers immediately. Do not silently weaken
-requirements or replace required real-device evidence with emulation. If no
-authorized work remains, submit blocked. Retry requires explicit operator action;
-saving an answer, reading a notification, or dismissing attention does not restart
-execution. Publication requires explicit user approval for the specific action
-and destination, including actions through children, scripts, or tools. Reuse
-applicable recorded approval. Approval for a work-branch push or draft pull request
-does not authorize merging, deployment, unrelated publication, or another destination.
-Read-only lookups remain allowed. These authority limits are agent instructions,
-not an OS security boundary.
+Only the supervisor asks questions, in one kickoff batch. Save the questions and
+answers together and reuse them on later runs. Without approval, keep delivery local.
+Investigate prerequisites, resolve permitted local setup, and continue independent
+work. Do not weaken requirements or replace required real-device evidence with
+emulation. Submit `blocked` only when a hard failure prevents completion. Retry
+requires explicit operator action, except that a supervisor may retry a stopped,
+failed child run once through the daemon. Durable waits and recovery restrictions
+still apply. Saving an answer or dismissing attention does not restart execution.
+
+Only recorded kickoff approval permits the supervisor to push the epic branch and
+open one PR at the approved destination. The supervisor must refresh and verify
+child completion before publishing. Children skip prohibited publication and
+continue permitted work. Approval does not cover merging, deployment, unrelated
+publication, or another destination. Read-only lookups remain allowed. These
+authority limits are agent instructions, not an OS security boundary.
 
 Record local environment limitations once and use approved CI when it covers the
 missing checks. An operator's verification deferral permits intermediate stages
@@ -800,10 +807,8 @@ Supervisor prompts prohibit changing, clearing or replacing child pipelines and
 editing pipeline definitions, stage definitions or project pipeline defaults.
 Supervisors must omit pipeline overrides when creating children. They must not bypass the
 workflow through `init`, stage skipping, direct file edits or pause/retry sequences.
-If configured work conflicts with their authority, they must report the conflict,
-request an operator decision and leave that work unstarted. They must not substitute
-another pipeline. These are prompt instructions, not runtime enforcement or
-restrictions on ordinary operator APIs.
+They must not substitute another pipeline. These are prompt instructions, not
+runtime enforcement or restrictions on ordinary operator APIs.
 A default pipeline does not authorize commits or publication.
 See [Epics](tickets.md#epics) for integration rules and safety limits.
 

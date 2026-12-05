@@ -152,6 +152,13 @@ func (t *Ticket) IsAgentEpic() bool {
 
 func (t *Ticket) IsPassiveEpic() bool { return t.Kind == KindEpic && t.EpicExecution == "" }
 
+// NeverRan also checks run evidence because a previously run ticket can return to open.
+func (t *Ticket) NeverRan() bool {
+	return (t.Status == StatusOpen || t.Status == StatusTodo) && t.StartedAt == nil &&
+		t.ClaimedBy == "" && t.InvocationID == "" && t.GraphState == nil &&
+		len(t.History) == 0 && t.ImportedHistoryCount == 0
+}
+
 func (t *Ticket) validateEpicExecution() error {
 	if t.EpicExecution != "" && t.EpicExecution != EpicExecutionAgent {
 		return fmt.Errorf("unknown epic_execution %q", t.EpicExecution)

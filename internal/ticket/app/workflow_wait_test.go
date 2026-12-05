@@ -120,7 +120,7 @@ func TestWorkflowWaitRetryDeadline(t *testing.T) {
 				state := tkt.GraphState.Clone()
 				state.Wait = &ticket.WorkflowWait{
 					ID: "gate-wait", Kind: tc.kind, Phase: "pending", ExecutionID: state.ExecutionID,
-					NodeID: "gate", VisitID: state.VisitID, Deadline: time.Now().Add(tc.deadlineIn),
+					NodeID: "gate", VisitID: state.VisitID, Deadline: time.Now().Add(tc.deadlineIn).UTC(),
 					Disarmed: true, PollCount: tc.pollCount, ProbeError: tc.probeError,
 				}
 				require.NoError(t, tkt.SetField("stage", "gate"))

@@ -20,7 +20,9 @@ Read `kontora config` for what a particular board actually runs.
 |-------|---------|-------------|
 | `tickets_dir` | `~/.kontora/tickets` | Where the ticket markdown files live. |
 | `worktrees_dir` | `~/.kontora/worktrees` | Where git worktrees are created. |
-| `logs_dir` | `~/.kontora/logs` | Where agent logs and assistant chats are stored. |
+| `logs_dir` | `~/.kontora/logs` | Where agent logs, assistant chats and plugin logs are stored. |
+| `plugins_dir` | `~/.kontora/plugins` | Base for relative plugin paths and local state. Requires a restart. |
+| `plugins` | none | Named Lua scripts. See Plugins. |
 | `branch_prefix` | `kontora` | Prefix of a ticket's work branch. A project can override it. |
 | `branch_naming` | `mode: slug` | How a ticket with an empty `branch` is named. `off` uses `<prefix>/<id>`. |
 | `default_agent` | inferred | Agent for tickets with no pipeline. Defaults to `claude` when an agent has that name, otherwise the only agent. |
@@ -155,9 +157,10 @@ Omitted or zero `check_timeout` uses `60s`; negative values are invalid.
 
 Declared nodes use `type: wait`, `mode: human` or `deployment`, and optional `timeout`.
 Deployment requires `environment`; human waits cannot set it.
-Every wait needs a `released` edge. A positive timeout also requires a `timeout` edge;
-omitted or zero timeout has no deadline or timeout edge. Negative timeouts are invalid.
-Durations use Go units: `168h`, not `7d`.
+Human and deployment waits need a `released` edge. A positive timeout also requires
+a `timeout` edge. Omitted or zero timeout has no deadline or timeout edge. Negative
+timeouts are invalid. Durations use Go units: `168h`, not `7d`.
+For plugin waits, see `kontora skills show pipelines 'Plugin waits'`.
 
 Use `{{ with .Wake }}` … `{{ end }}` to read `.Reason`, `.Output`, `.Count`, `.Next`, and `.WaitID`.
 `.Receipt` is optional and is absent on timer and probe wakes. Guard receipt fields separately
@@ -331,6 +334,42 @@ exit without a result is a failed run. So are a `blocked` result, a nonzero
 exit and a timeout. A prompt does not limit what the agent can do, so configure
 the agent's own permissions for unattended runs.
 
+## Plugins
+
+To enable the bundled Slack plugin:
+
+```yaml
+plugins:
+  slack: {}
+```
+
+Omit `path` for the bundled `slack` or `github` script. For a custom plugin,
+put the script in `plugins_dir` and set `path`:
+
+```yaml
+plugins_dir: ~/.kontora/plugins
+plugins:
+  my-ci:
+    path: my-ci.lua
+```
+
+If `path` is relative, `plugins_dir` must resolve to an absolute path after `~/`
+expansion. Set `path` on a bundled key to replace its script. Each config key is
+the prefix for its channel types and wait modes. Put script settings in `with`.
+Omit `with` only if no settings are required. `kontora config` masks settings
+marked `sensitive`; do not store credentials in `with`.
+
+Only enable trusted scripts. They run inside the daemon with its permissions.
+The daemon reloads on config or script saves. Use `kontora plugin reload NAME`
+only for a plugin the daemon already knows. An invalid edit leaves the previous
+config and runtimes in place. Check `kontora plugin list` and `kontora doctor`.
+Script logs normally go to
+`<logs_dir>/plugins/<name>.log`.
+
+For `slack/message`, configure the bot token with `secret_env` or `secret_file`
+and set `with: {channel: C0123ABCD, thread: true}`. `thread` defaults to `true`.
+For `github/checks`, see `kontora skills show pipelines 'Plugin waits'`.
+
 ## notifications
 
 Status defaults and delivery routes are separate:
@@ -403,9 +442,10 @@ notifications:
 
 | Field | Applies to | Description |
 |-------|-----------|-------------|
-| `type` | all | `telegram`, `mattermost` or `webhook`. |
+| `type` | all | `telegram`, `mattermost`, `webhook`, or a configured `<plugin-key>/<type>`. |
 | `secret_env` | all | Environment variable that holds the credential. |
 | `secret_file` | all | File that holds the credential. Set at most one of `secret_env` and `secret_file`. |
+| `with` | plugin | Settings declared by the channel type. Omit only if the channel type has no required settings. Plugin channels accept only `type`, `secret_env`, `secret_file`, and `with`. |
 | `chat_id` | telegram | Chat the bot posts to. Required. |
 | `channel` | mattermost | Overrides the channel of the incoming webhook. |
 | `url` | webhook | `http` or `https` endpoint. Required. |
@@ -426,9 +466,9 @@ checks that each channel's credential resolves, without printing it.
 | `attempts` | `3` | Attempts per notification, from 1 to 10. |
 | `backoff` | `1s` | Wait before the second attempt, doubled after each further attempt. |
 
-A transport error, a `429` or a `5xx` is retried. Other `4xx` responses are
-not. Delivery is best effort: Kontora persists nothing and replays nothing, so a
-notification can be lost.
+Built-in channels retry transport errors, `429` and `5xx` responses, but not
+other `4xx` responses. Plugin channels use the script's error classification and
+can extend the retry delay. Notifications are not stored or replayed.
 
 ## statuses
 
@@ -638,11 +678,12 @@ A question that disappears is no longer observed, not proven answered.
 
 ## Reloading
 
-The daemon watches its config file, and `SIGHUP` reloads it too. `agents`,
+The daemon watches its config file and configured plugin scripts. `SIGHUP`
+reloads them too. `agents`,
 `stages`, `pipelines`, `projects`, `automations`, `statuses`, `environment`, `hooks`,
 `auto_pick_up`, `default_agent`, `default_pipeline`, the branch settings,
 `author`, `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`,
-`summary_effort`, `notifications`, and `assistant` all reload live.
+`summary_effort`, `notifications`, `plugins`, and `assistant` all reload live.
 The `plannotator` block reloads live except for `plannotator.reviews_dir`.
 The CLI reads `editor` and `pager` on the next command.
 Run settings apply to the next run, never to one already going.
@@ -664,7 +705,7 @@ Disabling the companion stops observation and blocks new companion requests with
 data. An already-running requested turn remains stoppable.
 
 These need a restart: `tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`,
-`logs_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`, and the whole
+`logs_dir`, `plugins_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`, and the whole
 `web` and `metrics` blocks. A reload keeps the running value and logs a warning
 naming each ignored field. A file that fails to load leaves the running configuration in place.
 
@@ -674,6 +715,8 @@ naming each ignored field. A file that fails to load leaves the running configur
   `epic_child_pipeline`. Older strict-YAML loaders reject the key.
 - Epic activation: See `kontora skills show tickets Compatibility` for mixed versions.
 - Workflow graphs and durable waits: See `kontora skills show pipelines Compatibility`.
+- Plugins: Upgrade all daemons and CLI binaries that read the config or share the
+  ticket store before adding `plugins`, `plugins_dir`, plugin channels, or plugin waits.
 - Graph conditions: Upgrade the daemon and every CLI that reads the config before
   adding command conditions. Older versions reject `command` on `condition` nodes.
   Versions that support only `equals` also reject `not_equals` and `in`.

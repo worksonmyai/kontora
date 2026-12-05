@@ -376,7 +376,9 @@ pipelines:
 | `branch_prefix` | no | `kontora` | Git branch prefix. A project can override it (see [projects](#projects)). |
 | `branch_naming` | no | `mode: slug` | How the daemon names a ticket with an empty `branch` field (see [branch naming](#branch-naming)). |
 | `worktrees_dir` | no | `~/.kontora/worktrees` | Where git worktrees are created. |
-| `logs_dir` | no | `~/.kontora/logs` | Where agent output logs are stored. |
+| `logs_dir` | no | `~/.kontora/logs` | Where agent output and plugin logs are stored. |
+| `plugins_dir` | no | `~/.kontora/plugins` | Base for relative plugin paths and local plugin state. Requires a restart. |
+| `plugins` | no | `{}` | Named Lua plugins. See [plugin fields](#plugin-fields). |
 | `editor` | no | `$EDITOR` or `vi` | Editor for `kontora edit`. Falls back to `$EDITOR`, then `vi`. |
 | `pager` | no | none | Pager for `kontora view`, `logs` and `activity`, split on whitespace. Used only when stdout is a terminal. `$KONTORA_PAGER`, `$TICKET_PAGER` and `$PAGER` all outrank it, and it has no effect in remote mode, which reads no config. |
 | `default_agent` | no | (inferred) | Agent used for tickets without a pipeline. Defaults to `claude` if an agent with that name exists, otherwise inferred when there is exactly one agent. Must be set explicitly when multiple agents are defined and none is named `claude`. |
@@ -896,7 +898,8 @@ pipelines:
 | Node `type` | Fields | Required outgoing ports |
 |-------------|--------|-------------------------|
 | `agent` | `stage` names a prompt template; `agent` names a configured agent. Optional `verdicts` declares allowed result strings; `wake` permits suspension; `handoff: previous` supplies predecessor evidence. | `complete`, `failed` |
-| `wait` | `mode: human` or `deployment`; deployment requires `environment`. Optional positive `timeout`. | `released`; also `timeout` when a timeout is configured |
+| `wait` | Built-in `mode: human` or `deployment`; deployment requires `environment`. Optional positive `timeout`. | `released`; also `timeout` when a timeout is configured |
+| `wait` | Plugin `mode: <plugin-key>/<mode>`. Set a positive `timeout`. Use `poll` to override the default and `with` to supply mode settings, including any required fields. See [plugin waits](#plugin-waits). | Each port declared by the plugin, plus `timeout` |
 | `check` | `command` runs in the worktree; `timeout` must be positive. | `pass` (exit zero), `fail` (nonzero) |
 | `condition` | Exactly one of `when` (compare the latest result) or a nonblank `command`. Only `command` accepts an optional positive `timeout`; the default is `1m`. | `true`, `false` |
 | `loop` | Positive `max`, the total allowance of `repeat` transitions for this loop in one execution. | `repeat`, `exhausted` |
@@ -1076,7 +1079,7 @@ An agent node opts into suspension with `wake`:
 ```
 
 `wake.max` is required and positive. It limits wakes within one executable visit,
-not wait polls. `check_timeout` limits each probe; omission or zero uses `60s`.
+not wait polls. `check_timeout` limits each agent-requested shell probe; omission or zero uses `60s`.
 Negative values are invalid. Another wait is refused after the visit exhausts its wake allowance.
 Use [kontora wait](cli.md#kontora-wait) or Pi's `kontora_wait` to publish an invocation-bound request.
 The daemon commits suspension only after successful execution, confirmed termination, and required `stage_end` hooks.
@@ -1097,13 +1100,13 @@ edges:
   - {from: {node: deploy, port: timeout}, to: inspect}
 ```
 
-Add one `released` edge per wait and one `timeout` edge when a positive timeout is configured. Omitted or zero timeout means no deadline and no `timeout` edge.
+For human and deployment waits, add one `released` edge. Add one `timeout` edge if the wait has a positive timeout. Omitted or zero timeout means no deadline and no `timeout` edge. [Plugin waits](#plugin-waits) use the mode's ports plus `timeout` instead.
 Human waits cannot set `environment`. Durations use Go units; use `168h`, not `7d`.
 Release or timeout follows the corresponding edge and preserves the preceding executable result for conditions.
 Declared waits create no executable visit or agent history row. They can register without an execution slot.
 A deployment wait requires an existing worktree and freezes its repository identity and HEAD commit at entry.
 
-Idle waits consume no worker slot. Wait probes run `/bin/sh -c` in the
+Idle waits consume no worker slot. Agent-requested shell probes run `/bin/sh -c` in the
 retained worktree and share ordinary worker capacity. Exit `0` wakes with `ready`;
 exit `1` schedules another poll from completion time. Other exits, confirmed probe
 timeout, or runner failure wake with `error`. Timer waits wake with `timer`;
@@ -1127,6 +1130,24 @@ Graph definition version stays `2`; result and persisted-state versions are sepa
 Changed effective configuration stops probes and continuation without resetting saved times.
 Restore the matching configuration, or inspect and explicitly restart the workflow.
 Recovery covers daemon-process interruption, not exactly-once shell effects or host-power-loss durability.
+
+#### Plugin waits
+
+Use `type: wait` and `mode: <plugin-key>/<mode>`. Set a positive `timeout`.
+Set `poll` to override the mode's default. The interval must meet the mode's
+minimum. Put mode settings in `with`. Omit `with` only if the mode has no required settings.
+Do not set `environment` or `wake.check_timeout` on a plugin wait node.
+
+Add one edge for each port the mode declares and one for `timeout`. Plugin probes
+run in the daemon, without a worker slot. At the deadline the daemon takes `timeout`
+only if the last recorded probe finished before the deadline and returned without
+error. Otherwise it pauses the ticket. Inspect `probe_error` and the deadline.
+`retry` can rearm an eligible wait with the same graph definition. If the deadline
+expired without a successful last probe, use `workflow-restart` instead. See the
+[GitHub checks example](plugins.md#wait-for-github-checks).
+
+Changing a node's `mode`, `timeout`, `poll`, or `with` changes the graph
+fingerprint. Editing the script or plugin-level settings does not.
 
 ### Stage fields
 
@@ -1801,6 +1822,17 @@ short-lived transitions. Kotik cannot reconstruct every event while the daemon
 was offline. A question that disappears is only no longer observed, not proven
 answered. Missing source identifiers can also limit question tracking.
 
+## Plugin fields
+
+`plugins` maps each config key to a bundled or local Lua script. The key is the
+prefix for its channel types and wait modes. Enable only scripts you trust with
+the daemon's permissions. See [Plugins](plugins.md) for examples and diagnostics.
+
+| Field | Description |
+|-------|-------------|
+| `path` | Omit for a bundled script with the same key. Set a path to a `.lua` file to load it instead. If `path` is relative, `plugins_dir` must resolve to an absolute path after `~/` expansion. |
+| `with` | Map of settings declared by the script. Omit only if the script has no required settings. A descriptor default does not replace a required setting. |
+
 ## notifications
 
 Configure status defaults and delivery channels separately. Each ticket stores
@@ -1877,9 +1909,10 @@ Older writers can delete `notify: []`; older config loaders reject `default_stat
 
 | Field | Applies to | Description |
 |-------|-----------|-------------|
-| `type` | all | `telegram`, `mattermost` or `webhook`. |
+| `type` | all | `telegram`, `mattermost`, `webhook`, or a configured `<plugin-key>/<type>`. |
 | `secret_env` | all | Environment variable holding the credential. |
 | `secret_file` | all | File holding the credential, read and trimmed. At most one of `secret_env` and `secret_file`. |
+| `with` | plugin | Settings declared by the channel type. Omit only if the channel type has no required settings. Plugin channels accept only `type`, `secret_env`, `secret_file`, and `with`. |
 | `chat_id` | telegram | Chat the bot posts to. Required. |
 | `channel` | mattermost | Overrides the channel the incoming webhook was created against. |
 | `url` | webhook | Endpoint the event is posted to. Required, `http` or `https`. |
@@ -1889,14 +1922,17 @@ Older writers can delete `notify: []`; older config loaders reject `default_stat
 What the credential is depends on the type: for `telegram` it is the bot token,
 for `mattermost` the whole incoming-webhook URL, and for `webhook` an optional
 bearer token. Mattermost takes the URL here rather than in `url:` because for an
-incoming webhook the URL is the credential.
+incoming webhook the URL is the credential. For a plugin channel, the script
+sets the credential requirement. Settings displays the raw plugin channel `with`
+values as read-only YAML. Edit those values in the config file. Local
+`kontora config` masks plugin, channel, and wait settings marked `sensitive`.
 
 A credential cannot be written into the config. `secret:` is rejected by name at
 load, and what `secret_env` or `secret_file` points at is read by the daemon at
 startup and never into the config it holds: `kontora config` prints the
-variable's name, not what is in it, and no log line carries a credential. A
-delivery error is logged without the request URL, because the URL holds the
-Telegram bot token and is itself the Mattermost credential.
+variable's name, not its value. Kontora omits the request URL from built-in
+transport errors and masks the channel secret in errors returned by plugins.
+Plugin authors must keep credentials out of script logs.
 
 `kontora config` also hides two values that are written in the file, because
 either can be a credential: `headers` values, and the path of a webhook `url`
@@ -1934,14 +1970,14 @@ up and hear nothing.
 
 ### Delivery
 
-Delivery is best effort and never touches the ticket. A transport error, a `429`
-or a `5xx` is retried up to `attempts` times with doubling backoff. Any other
-`4xx` is a configuration mistake, a wrong token or a deleted chat, and is not
-retried: it is logged with the status and the start of the response body, which
-is what says what to fix.
+Delivery is best effort and never touches the ticket. Built-in channels retry
+transport errors, `429` and `5xx` responses with doubling backoff, within
+`attempts`. Other `4xx` responses are logged and not retried. Plugin channels
+use the script's error classification. A script can request a delay longer
+than the configured backoff.
 
-Each channel is delivered by its own worker with its own 64-deep queue, so a
-host that accepts a connection and never answers holds up only itself. A
+Each channel has its own worker and a queue of up to 64 events. Calls to the
+same plugin, even from different channels or waits, run one at a time. A
 notification that fails every attempt, that arrives when its channel's queue is
 full, or that is still queued when the daemon stops, is logged and dropped.
 Nothing is persisted and nothing is replayed, so this is not at-least-once
@@ -2051,6 +2087,9 @@ metrics off.
 | `kontora.agent.tokens` | counter | `{token}` | `stage`, `agent`, `kind` |
 | `kontora.queue.wait` | histogram | `s` | none |
 | `kontora.notifications.sent` | counter | `{notification}` | `channel`, `result` |
+| `kontora.plugin.calls` | counter | `{call}` | `plugin`, `method`, `result` |
+| `kontora.plugin.call.duration` | histogram | `s` | `plugin`, `method`, `result` |
+| `kontora.plugin.reloads` | counter | `{reload}` | `plugin`, `result` |
 | `kontora.scheduler.active` | gauge | `{agent}` | none |
 | `kontora.scheduler.capacity` | gauge | `{agent}` | none |
 | `kontora.queue.depth` | gauge | `{ticket}` | none |
@@ -2065,6 +2104,10 @@ session records left its usage key unfilled; the counter never reports a
 partial figure. On `kontora.notifications.sent`, `result` is `ok` for a
 delivered notification, `failed` for one that ran out of attempts, and
 `dropped` for one the send queue had no room for.
+
+For plugin calls, `method` is `probe`, `deliver`, or `doctor`; `result` is `ok`,
+`error`, `timeout`, or `unavailable`. Call duration includes time spent waiting
+for the plugin. Plugin reloads count runtime installs (`ok`) and failures (`error`) per plugin.
 
 A ticket that runs without a pipeline reports `pipeline=""` and `stage=default`,
 which is the same key its log and its history rows already use.
@@ -2115,8 +2158,8 @@ change a prompt or an agent's arguments while agents are working.
 `auto_pick_up`, `default_agent`, `default_pipeline`, `branch_prefix`, `branch_naming`,
 `resume_prompt`, `annotation_prompt`, `summary_model`, `summary_effort`,
 `max_concurrent_agents`, `max_concurrent_epic_supervisors`, `web.theme`, and
-the whole `notifications` and `assistant` blocks. The `plannotator` block
-reloads live except for `plannotator.reviews_dir`.
+the whole `notifications`, `plugins`, and `assistant` blocks. The `plannotator`
+block reloads live except for `plannotator.reviews_dir`.
 
 A run reads the prompts and the live `plannotator` fields when it starts.
 A reload changes the next run, never one already going.
@@ -2140,8 +2183,8 @@ daemon names an existing ticket whose branch is still empty.
 
 ### What needs a restart
 
-`tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`, `logs_dir`, `instance_name`,
-`tmux_session`, `plannotator.reviews_dir`, the rest of `web` (everything except
+`tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`, `logs_dir`, `plugins_dir`,
+`instance_name`, `tmux_session`, `plannotator.reviews_dir`, the rest of `web` (everything except
 `web.theme`), and the whole `metrics` block (`metrics.enabled`,
 `metrics.endpoint`, `metrics.insecure`, `metrics.interval`, `metrics.headers`).
 These fields set directories, the claim name, the tmux session, the HTTP listener
@@ -2178,6 +2221,8 @@ overrides it, and a restart with the same flag would too.
   symlink also reloads. Other files in the same directory (the daemon lock file,
   the `.kontora-config-*.tmp` files an atomic save creates and renames away)
   trigger nothing.
+- Save a configured plugin script, or run `kontora plugin reload NAME` for a
+  plugin the daemon already knows. The command reloads the full config.
 - Save through `kontora config edit --url ...` or the web Settings view.
   The daemon writes the file and reloads it before the request returns.
   If the config path is a symlink, the save writes to its target and keeps the link.

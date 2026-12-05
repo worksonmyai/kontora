@@ -406,19 +406,23 @@ They print the accepted receipt ID. Use stable request/event IDs when retrying u
 
 For a declared human wait, use **Release wait** in the live web ticket detail and enter a reason. The receipt confirms acceptance; check the recorded execution to see whether the graph advanced.
 
-For CLI release, inspect current detail through `GET /api/tickets/{id}` or the TUI. Copy `graph_execution.execution_id`, `graph_execution.wait.id` and `graph_execution.revision` from the inspected state:
+For a human or plugin wait, inspect current detail through `GET /api/tickets/{id}` or the TUI. Copy `graph_execution.execution_id`, `graph_execution.wait.id` and `graph_execution.revision` from the inspected state:
 
 ```sh
 kontora release --execution-id EXECUTION_ID --wait-id WAIT_ID --revision N \
   --request-id APPROVAL_ID --reason "Approved" TICKET_ID
 ```
 
-All five flags are required. Use the original full ticket ID for retries.
-Identical retries return the stored receipt; changed payloads under the same request ID conflict.
+All five flags are required. For a plugin wait, also pass `--port PORT`, such as
+`--port pass` for `github/checks`. Use a port with an outgoing edge and send the
+request to the daemon that holds the ticket's claim. Omit `--port` for human waits.
+
+Use the original full ticket ID for retries. Identical retries return the stored
+receipt; changing the port or any other request field under the same ID conflicts.
 A new request with stale wait identity or revision fails. Refetch and inspect before deciding what to do.
 A stage agent cannot release its own ticket.
 
-For deployment evidence, supply no ticket or human-release flags:
+For deployment evidence, supply no ticket or manual-release flags:
 
 ```sh
 kontora release --repo /srv/projects/app --environment production \
@@ -1056,8 +1060,9 @@ command condition, or declared wait in `node`.
   verdict.
 - Agent verdicts must be declared. A successful agent event must include a verdict
   if the node declares any.
-- Wait events use `wait: released` or, when configured, `wait: timeout`, with no
-  completion fields.
+- Human and deployment wait events use `wait: released` or, when configured,
+  `wait: timeout`. Plugin wait events use any outgoing port, including `timeout`.
+  Omit completion fields for all wait events.
 
 A command condition event supplies only `node` and `exit_code`, for example
 `{"node":"has-notes","exit_code":0}`. Do not supply `outcome`, `verdict`, or
@@ -1107,7 +1112,10 @@ Pass `--run-plugin-doctor` only if you trust the config and its scripts. The fla
 | `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `deliver`, or `doctor` locally. |
 | `kontora plugin new [--wait\|--channel] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
 
-If `plugin list` shows `status: error`, read `last_error`. The daemon can still be serving the previous runtime. If a reload request times out, check `plugin list` before retrying. The daemon may have applied the change.
+`plugin list` and `plugin reload` support `--url` and `--token`. The other
+subcommands run locally. If `plugin list` shows `status: error`, read `last_error`.
+The daemon can still be serving the previous runtime. If a reload request times
+out, check `plugin list` before retrying. The daemon may have applied the change.
 
 For `describe` and `call`, use a configured name, a bundled name, or a script path. A configured name takes priority over a file with the same name. Use `./ci.lua` to select the file directly, including when the config is invalid.
 
@@ -1118,6 +1126,9 @@ For `plugin call`, `--plugin-with JSON` replaces the configured plugin-level set
 `--input JSON` takes probe fields, such as `commit`, or a delivery object with `channel` and `event`. If the script provides more than one type for the method, set `mode` or `channel.type` in `--input`.
 
 A callback error prints a JSON error and exits 1. Argument and script-load errors go to stderr without a JSON result. A `fail` row from `plugin call ... doctor` is a result, not a call error. Lua `print` and `k.log` output go to stderr.
+
+See [Plugins](plugins.md) for setup and [Plugin development](plugin-development.md)
+for the Lua API and a test example.
 
 ### `kontora config` / `kontora config edit`
 

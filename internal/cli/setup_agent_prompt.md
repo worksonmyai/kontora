@@ -103,7 +103,15 @@ Top-level keys: `tickets_dir`, `secondary_tickets_dirs`, `logs_dir`, `worktrees_
 `instance_name`, `author`, `tmux_session`, `statuses`, `environment`, `hooks`,
 `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`, `summary_effort`,
 `web`, `agents`, `stages`, `pipelines`, `projects`, `automations`, `plannotator`,
-`assistant`, `metrics`, `notifications`.
+`assistant`, `metrics`, `notifications`, `plugins`, `plugins_dir`.
+
+Plugins add notification channel types such as `slack/message` and graph wait
+modes such as `github/checks`. Leave them disabled unless the user asks for them.
+Enable a bundled script with an entry such as `plugins: {slack: {}}`. Set `path`
+for a local Lua script; relative paths start at `plugins_dir`. Keep credentials
+out of `with`. Use `kontora skills show config Plugins` and
+`kontora skills show cli 'kontora plugin'`. Plugins run inside the daemon with
+its permissions. Do not run plugin callbacks from a config you do not trust.
 
 Each `secondary_tickets_dirs` entry is a path string or a mapping with required
 string `path` and optional string `name`. No other keys are accepted. Set `name`
@@ -388,7 +396,7 @@ A running daemon reloads these without a restart: `agents`, `stages`,
 `auto_pick_up`, `default_agent`, `default_pipeline`, `branch_prefix`, `branch_naming`,
 `author`, `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`,
 `summary_effort`, `max_concurrent_agents`, `max_concurrent_epic_supervisors`,
-`notifications`, and `assistant`. The `plannotator` block reloads live except for
+`notifications`, `plugins`, and `assistant`. The `plannotator` block reloads live except for
 `plannotator.reviews_dir`. The CLI reads `editor` and `pager` on the next command.
 
 Both concurrency limits apply to the next admission. Raising a limit lets queued
@@ -404,8 +412,8 @@ companion requests. Disabling retains stored data. An already-running requested
 turn remains stoppable.
 
 These need a daemon restart: `tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`,
-`logs_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`, and the whole
-`web` and `metrics` blocks. The daemon keeps the running value and logs one warning
+`logs_dir`, `plugins_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`,
+and the whole `web` and `metrics` blocks. The daemon keeps the running value and logs one warning
 per field that differs on disk.
 
 A running agent keeps the prompt, arguments, model, timeout, and binary it

@@ -1,5 +1,105 @@
 # Changelog
 
+## [0.40.0](https://github.com/worksonmyai/kontora/compare/v0.39.0...v0.40.0) - 2026-12-05
+
+- Add an embedded plugin guide for agents (#156)
+- Document plugins and add author example (#155)
+- Add bundled GitHub checks plugin (#154)
+- Release plugin waits through a chosen port (#153)
+- Add bundled Slack plugin (#151)
+- Use UTC for workflow wait retry test deadlines (#152)
+- Add plugin CLI, API and doctor checks (#150)
+- Keep Claude tasks foreground and release rejected tmux launches
+- Create the tmux session when no target exists
+- Add plugin polling wait modes for workflow graphs (#149)
+- Add plugin notification channel types (#148)
+- Add Lua host modules for HTTP, exec, and state (#147)
+- Add the plugin registry to the daemon (#146)
+- Remember the board machine filter across reloads
+- Add plugin catalog and config validation (#145)
+- Add the Lua plugin runtime (#144)
+- Load archived secondary tickets lazily and reuse one terminal (#143)
+- Add the plugin SDK and wire protocol (#142)
+- Detect squash merges by commit title
+- Show merge state on Done cards (#140)
+- Mark runs owned by other machines on the board (#139)
+- Allow in-place status changes for secondary tickets
+- Fix clipped machine names in the Run here dialog
+- Confirm secondary ticket moves and runs in one step (#137)
+- Wait for the Activity scroll restore in the phone reveal test
+- Update Activity screenshot baselines for #131
+- Keep the compaction drain wait as the compaction wait
+- Keep mobile Live terminal at latest output after pi full redraws (#132)
+- Fix tmux launch, attachment, and recovery (#133)
+- Keep the next heatmap tooltip open when the pointer moves
+- Record Assistant Activity polls before checking the UI
+- Fix missing and mispaired tool results in Activity (#131)
+- Show machine tags for tickets from secondary folders (#130)
+- Fix browser checks for project Settings and Archive
+- Manage projects in web Settings (#128)
+- Add command conditions to graph workflows (#127)
+- Add in and not_equals operators to graph conditions (#126)
+- Keep mobile ticket controls visible on short screens (#125)
+- Keep mobile ticket controls visible on short screens (#124)
+- Allow 30 minutes per browser test suite (#123)
+- Add kontora ls --attention (#122)
+- Separate mobile swipe and button activation in browser tests (#121)
+- Verify the daemon's board in local CLI commands (#120)
+- Deduplicate the kontora skills reference topics (#119)
+- Implement the Kontora mobile design handoff (#118)
+- Fill gaps in the agent reference and verb help (#117)
+- Make graph workflows easier to inspect and run (#112)
+- Document polling for ticket attention (#116)
+- Polish the board, ticket page, and run flow (#115)
+- Redesign the mobile ticket experience (#114)
+- Isolate the small-phone review ticket fixture (#113)
+- Show running tickets first on mobile
+- Refresh screenshots for the mobile layout
+- Show running tickets on the mobile board
+- Improve mobile layout across all PWA screens (#111)
+- Wait for ticket actions to settle in browser tests
+- Make mobile tickets easier to refresh and navigate (#110)
+- Make the mobile web app installable (#109)
+- Align desktop stage bars and prevent hover layout shifts (#108)
+- Hide desktop stage ribbon scrollbar (#107)
+- Refresh screenshot baselines for the ticket UI
+- Add starter pipelines for review and planning (#105)
+- Fix browser ticket creation, review, and live questions (#106)
+- Run the browser test command directly in CI
+- Use the pinned Playwright image for browser CI
+- Test Stats filters in the CLI and browser
+- Cover ticket activity, changes, and transfer recovery
+- Support device light and dark mode (#104)
+- Refresh README screenshots (#103)
+- Add UI screenshot regression cases (#102)
+- Update OpenTelemetry and other Go dependencies (#101)
+- Add screenshot comparisons for UI regressions (#100)
+- Fix web UI exports, recovery, and responsive interactions (#99)
+- Fix WebKit upload and redirect fixtures
+- Preserve web UI request ownership (#98)
+- Make mobile terminal the primary workspace (#97)
+- Fix browser CI timeouts
+- Reduce transcript and assistant UI work (#86)
+- Restore desktop ticket sidebar details (#96)
+- Fix supervised logging and CI verification handoffs (#95)
+- Preserve terminal probes in browser fixture snapshots (#94)
+- Complete mobile management and Assistant parity (#92)
+- Fix crowded desktop stage ribbon layout (#93)
+- Restore mobile ticket controls and inspection (#91)
+- Add global notification defaults and start-dialog preselection (#90)
+- Add durable workflow waits and release handling (#89)
+- Enable graph workflow execution (#88)
+- Show initial board and mobile ticket loading feedback (#87)
+- Add workflow graph execution with conditions and loops (#84)
+
+### Dependencies
+
+- Bump github.com/charmbracelet/lipgloss from 1.1.0 to 1.1.1 (#134)
+- Bump github.com/charmbracelet/bubbles from 1.0.0 to 1.0.1 (#141)
+- Bump github.com/charmbracelet/bubbletea from 1.3.10 to 1.3.11 (#135)
+- Bump github.com/charmbracelet/log from 1.0.0 to 1.0.1 (#136)
+- Bump github.com/charmbracelet/x/ansi from 0.11.10 to 0.12.0 (#129)
+
 ## [0.39.0](https://github.com/worksonmyai/kontora/compare/v0.38.0...v0.39.0) - 2026-11-12
 
 - web: improve settings configuration workflows (#83)

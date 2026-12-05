@@ -283,10 +283,10 @@ Pass `--pipeline none` for standalone execution.
 
 `--pipeline none` leaves a blank pipeline for this request. Kontora does not store
 the opt-out; a later initialization can fill the blank unless you pass `none` again.
-Existing assignments are not migrated after config, parent or detail-path changes.
-Operators must retarget stored pipelines explicitly with `kontora update --pipeline`.
+Config changes, reparenting, and path edits do not replace stored pipelines.
+To change one directly, use `kontora update --pipeline`.
 
-For an epic, explicit `--status todo` activates a supervisor and validates that every child uses the epic's repository. Omit `--pipeline` and `--stage`; use `--agent` to select the supervisor. Passive epic initialization without explicit `--status todo` is refused. Starting an epic through local `init` requires a running daemon, so it queues the supervisor even with `auto_pick_up: false`.
+For an epic, explicit `--status todo` activates a supervisor. The epic's project must set `epic_child_pipeline`, and every child must use the epic's repository. Omit `--pipeline` and `--stage`; use `--agent` to select the supervisor. Passive epic initialization without explicit `--status todo` is refused. Starting an epic through local `init` requires a running daemon, so it queues the supervisor even with `auto_pick_up: false`.
 
 For ordinary tickets in remote mode, `--pipeline` and `--path` are both required, because the pickers cannot run over HTTP. `--status` is sent; `--stage` is not, so the remote form starts at the legacy pipeline's first stage or the graph's entry. Initializing a [scheduled](tickets.md#scheduled-pickup) ticket with `--status todo` queues it now and drops the timestamp; `--status open` keeps it.
 
@@ -296,16 +296,19 @@ For ordinary tickets in remote mode, `--pipeline` and `--path` are both required
 
 Enqueues an `open` or `todo` ticket. Requires a running daemon; see [local daemon connections](#local-daemon-connections). If any dependencies are not closed, the command lists the blockers and the daemon waits for them to close. See [dependency-aware scheduling](tickets.md#dependency-aware-scheduling).
 
-On a passive epic, `run` explicitly activates a supervisor and writes `epic_execution: agent`. Activation requires one Git repository for the epic and every child. The supervisor runs standalone without a pipeline, using its own branch and worktree; children retain theirs. Successful completion goes to `human_review`.
+On a passive epic, `run` activates a supervisor and writes `epic_execution: agent`.
+Activation requires one Git repository for the epic and every child. Set
+`epic_child_pipeline` on the epic's project. Activation and the epic's Run and
+Retry paths retarget `open` or `todo` children with no recorded run activity or
+pending annotation. Kontora resets initialized children to the pipeline entry
+stage and clears the stage on uninitialized children. Other children keep their
+pipelines. Local Move and Plannotator rework do not retarget children.
 
-Supervisor prompts prohibit changing, clearing or replacing child pipelines and editing
-pipeline definitions, stage definitions or project pipeline defaults. Supervisors must
-create children without `--pipeline`. They must not bypass workflows through `init`,
-stage skipping, direct file edits or pause/retry sequences. If work conflicts with
-their authority, supervisors must report the conflict and leave that work unstarted
-pending an operator decision. These are prompt instructions, not runtime enforcement;
-ordinary operator commands remain available. Pipeline defaults do not grant permission
-to commit or publish. See [Epics](tickets.md#epics) for review, Git and approval limits, and upgrade requirements.
+The supervisor runs on its own branch without a pipeline. It can ask at kickoff
+whether to keep work local or push the epic branch and open one pull request (PR).
+Without approval, delivery stays local. Children do not publish. Successful
+completion goes to `human_review`. See [Epics](tickets.md#epics) for review,
+approval limits, and upgrade requirements.
 
 ### `kontora schedule TICKET_ID`
 
@@ -907,7 +910,7 @@ same stage without consuming a retry or deleting the worktree. It does not enter
 pipeline `retry` or `back` policies. A complete report cannot override execution
 or provider failures, hooks, or epic child validation. The daemon owns lifecycle
 transitions; do not mark your own ticket done. See [recovery](configuration.md#supervised-recovery)
-for interrupted runs and [local authority](tickets.md#epics) for escalation.
+for interrupted runs and [Epics](tickets.md#epics) for questions and approval rules.
 
 Upgrade the CLI and daemon together. Verify effective Pi/Claude instructions
 before enabling autonomous local commits. Do not use rollout to restart live

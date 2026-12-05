@@ -172,8 +172,7 @@ Pipeline precedence at creation or initialization is:
 6. Standalone execution.
 
 Kontora stores the resolved pipeline in the ticket, not a live link to a default.
-Existing assignments are not migrated after config changes, reparenting or detail-path
-edits. Operators must retarget them explicitly. `none` stores a blank, not a
+Config changes, reparenting and detail-path edits do not replace stored pipelines. `none` stores a blank, not a
 separate opt-out flag. The desktop ticket page’s **Run…** confirmation uses the
 managed draft’s saved settings. If you open the full setup form instead, for
 example with **Run…** from the card menu, a managed draft with no stored pipeline
@@ -195,21 +194,18 @@ A passive epic's brief stays editable in every status. Manual status changes, pa
 
 Open the epic from the Board sidebar and select **start epic**, or select **Start epic…** on its ticket page. Submit the setup form with **Start epic**. From the CLI, use `kontora run EPIC_ID` or `kontora init EPIC_ID --status todo`. Activation writes `epic_execution: agent` and queues the epic. Creating an epic, editing its brief or changing its children does not activate it. The epic and every child must name the same Git repository. Linked worktrees and symlink paths to that repository are allowed. Passive epics can group different repositories until activation.
 
-The supervisor runs standalone, without a pipeline, using an ordinary coding agent
-in the epic's own branch and worktree. It reads the brief and children, creates open children, starts selected work, monitors progress and integrates child results. Children keep their own pipelines, branches, worktrees and commits. Display order does not set execution order.
+Before activation, set `epic_child_pipeline` on the epic's project. Choose a
+pipeline that commits locally without publishing. Activation and the epic's Run
+and Retry paths retarget `open` or `todo` children with no recorded run activity
+or pending annotation. Kontora resets initialized children to the pipeline entry
+stage and clears the stage on uninitialized children. It records each change in a
+system note. Other children keep their pipelines. Local Move and Plannotator rework
+do not retarget children.
 
-Supervisor prompts instruct it to preserve child workflows:
-
-- Do not change, clear or replace a child's pipeline.
-- Do not edit pipeline definitions, stage definitions or project pipeline defaults.
-- Create children without `--pipeline` so Kontora selects the configured default.
-- Do not bypass workflows through `init`, stage skipping, direct file edits or pause/retry sequences.
-- If configured work conflicts with your authority, do not start it. Report the conflict and request an operator decision.
-- Do not substitute another pipeline.
-
-These are prompt instructions, not runtime enforcement. Ordinary operator commands
-remain available. A default pipeline grants no permission to commit or publish;
-`commit-no-push` still contains a commit stage.
+The supervisor runs standalone in the epic's branch and worktree. It creates
+children without `--pipeline` to use the project default. It must not change
+child pipelines, edit project defaults or bypass review stages. Each child runs
+in its own branch and worktree. Display order does not set execution order.
 
 Pausing an agent epic stops only its supervisor. Children already running continue; pause those children separately if needed. Retry requires explicit operator action. The next supervisor execution must inspect saved decisions, existing child results, worktrees, dirty files, and interrupted Git operations before continuing. Saving an answer, reading a notification, or dismissing attention does not restart work. Agent epics use ordinary edit restrictions while running or terminal.
 
@@ -229,7 +225,7 @@ own verified branch need no per-commit approval. Before each commit, merge, or
 rebase, verify that HEAD is not detached, the current branch equals the ticket's
 `branch`, and the working directory is the invocation's worktree. Never commit,
 merge, rebase, or reset on `main`, `master`, or the repository's default branch.
-If a check fails or ownership is unclear, ask before writing.
+If a check fails or ownership is unclear, do not write.
 
 A run may rebase only its own verified branch onto its `base_branch` (or the
 default branch if unset). The supervisor integrates by merging child branches
@@ -243,23 +239,27 @@ Declared project dependencies and tools at an exact version named by the project
 or ticket may be installed in the worktree or a temporary directory; a package
 manager's own cache is allowed. Global installation, real-account access (apart
 from read-only lookups), device access, and service exposure require approval.
-For setup requests, name the package/version, destination, and purpose.
 
-Supervisors and children must investigate questions, read saved decisions, and
-resolve permitted local setup before asking. Continue independent authorized
-work where possible. Ask a concrete question for the missing resource, authority,
-or scope decision, including attempted checks, concrete options, costs, and a
-recommended default. Save the question and answer together immediately on the
-current ticket, distinguishing operator answers from assumptions, and confirm
-persistence before continuing. Do not silently weaken acceptance requirements or
-substitute emulation for required real-device evidence. If no authorized work
-remains, submit `blocked` with an actionable `next_step` and stop.
+
+At kickoff the supervisor asks one batch: publish one pull request (PR) or keep
+the epic local, plus at most one scope question. The supervisor saves all the
+questions and answers in one `decision: kickoff` note and reuses it on resume,
+retry, and rework. Without a question tool, the supervisor records that no PR
+approval was obtained and continues locally. Children do not ask questions, and
+the supervisor asks none after kickoff.
+Agents choose reversible defaults and record them in `assumption:` notes. They
+submit `blocked` only for hard failures that prevent completion, such as missing
+credentials, unresolved merge conflicts, or required checks that still fail after fixes.
+
+A supervisor may retry a stopped, failed child run once through the daemon.
+Durable waits belong to the workflow. If a second run fails and the child has no
+wait or recovery restriction, the supervisor may finish and verify its work on
+the integration branch, note the takeover, and mark the child `done`.
 
 A local environment failure is not a code or test failure. Record the limitation
 once; retry the unavailable setup only after the environment changes. Inspect
-existing CI workflows and saved decisions before asking for another runner or
-waiving checks. Use approved CI when it covers a missing check. Remote writes
-still require specific user approval.
+existing CI workflows and saved decisions. Use approved CI when it covers a
+missing check. Remote writes still require specific user approval.
 
 An operator may defer verification to CI or final cutover. Intermediate stages
 can then complete once their remaining assigned work is done. Keep the configured
@@ -277,13 +277,16 @@ children, annotations, and assistant-only runs retain their existing
 requirements. Graph agent nodes independently require version 2 results, or version 3 with `wake`.
 See [Supervised results](cli.md#supervised-results) for schema and transports.
 
-Publication requires explicit user approval for the specific off-machine action
-and destination, including actions through children, scripts, or tools. A pipeline
-name, stage prompt, or epic activation does not grant that approval. Reuse applicable
-recorded approval rather than asking again for the same action. Approval to push
-a work branch or open a draft pull request does not authorize merging, deployment,
-unrelated publication, or another destination. Read-only lookups remain allowed.
-These are agent instructions, not runtime enforcement.
+Only the supervisor may publish the epic branch. Explicit PR approval at kickoff
+lets the supervisor push to the approved `origin` and open one PR against the
+approved base in the approved repository. Before publishing, the supervisor
+refreshes the child set and checks that every child meets the completion rules.
+The supervisor saves the PR URL in an epic note and pushes rework to the same
+branch and destination. Children do not publish epic work by any route, including
+pushes, PRs, releases, and artifact uploads. Every other off-machine write needs
+specific approval for the action and destination. A pipeline name,
+stage prompt or activation does not grant approval. Read-only lookups remain
+allowed. These are agent instructions, not runtime enforcement.
 
 Supervisors use a separate pool: `max_concurrent_epic_supervisors`, default `4`, in addition to `max_concurrent_agents`. At default settings, epics can add four agent processes beyond the worker limit. The queue chooses the oldest eligible ticket whose pool has capacity.
 

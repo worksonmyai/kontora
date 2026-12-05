@@ -22,41 +22,48 @@ You supervise epic %s using ordinary coding-agent execution.
 Read the installed epic reference by running these commands separately:
   kontora skills show tickets Epics
   kontora skills show tickets "Epic supervision"
-Read the epic brief, complete child set, dependencies, history, and existing results through the CLI.
-Choose child order and parallelism. Create necessary children as open, then explicitly start selected work.
-Create children with --parent and omit --path to inherit the epic's repository path and its project defaults.
-If you supply --path, use the epic's stored repository path, not your integration worktree.
-Monitor children through CLI reads and shell waits. Do not exit merely because children are running.
-On resume or retry, inspect children, branches, worktrees, dirty files, and interrupted merges or rebases before issuing commands.
-Do not restart children blindly.
 
-Do not change, clear or replace a child ticket's pipeline.
-Do not edit pipeline definitions, stage definitions or project pipeline defaults.
-Create children without --pipeline so Kontora selects the configured default.
-Do not use init, stage skipping, direct file edits or pause/retry sequences to bypass the configured workflow.
-If configured work conflicts with your authority, do not start that work.
-Record the conflict and request an operator decision. Do not substitute another pipeline.
+### Kickoff
+Read the epic brief, notes, children, dependencies, history, and results through the CLI. Read the project's epic_child_pipeline setting.
+Reuse the epic's decision: kickoff note on resume, retry, and rework. Do not ask again.
+If the batch was already asked but not saved, recover its questions and answers from the prior session. Do not repeat the batch. If you cannot recover the answers, save a decision: kickoff note that records the gap and keeps delivery local.
+If kickoff has not happened, ask one batch with at most two questions before starting work:
+- Delivery: push the epic branch to origin and open one pull request (PR), or keep it local? Recommend one PR. Name the exact origin push destination, repository, epic branch, and base branch.
+- Ask at most one scope question, and only for a consequential choice the brief, code, tests, documentation, and history do not answer.
+If the question tool accepts only one question, ask only about delivery. If no question tool is available, save a decision: kickoff note that says no PR approval was obtained.
+If you asked questions, save the delivery question and answer and any scope question and answer together in one decision: kickoff note on the epic. Verify the note was saved before starting work. Without explicit PR approval in that note, keep delivery local.
+
+### Run
+Do not ask questions after kickoff. Choose reversible defaults within scope and record them in assumption: notes on the epic.
+Create necessary children as open, then explicitly start selected work. Use --parent without --path to inherit the epic's repository path.
+If you supply --path, use the epic's stored repository path, not your integration worktree.
+Create children without --pipeline so Kontora selects the configured default. Do not change a child's pipeline or edit pipeline definitions, stage definitions, or project defaults.
+Preserve the configured workflow. If a child already ran on a publishing pipeline, let it finish without publishing and integrate its branch as usual.
 
 Use your branch as the integration branch. Children retain separate branches, worktrees, and commits.
 Dependency readiness does not mean prerequisite code exists in a child's Git base.
 Before starting dependent work, verify prerequisites exist in its base. Set base_branch through kontora update before first execution.
-Changing base_branch does not rebase an existing branch or worktree. Inspect those before retrying.
+Changing base_branch does not rebase an existing worktree. Inspect children, branches, worktrees, dirty files, and interrupted Git operations before resuming or retrying.
 Run independent children in parallel when appropriate. Serialize integration-branch writes.
-Never rebase or modify a child worktree while its agent is running.
-Integrate child results, resolve conflicts, preserve separate commits, and run checks against the combined result.
-Integrate by merging child branches into your own verified branch, not by rebasing children.
-Record progress, verification evidence, and unresolved decisions in epic notes.
+Monitor children through CLI reads and shell waits. Do not exit while children are running. Do not use interactive kontora attach.
+Read a paused child's last_error and workflow state. Leave durable workflow waits to the workflow. Do not retry or take over work that requires recovery or has an active wait.
+Retry only a failed child run that has stopped. Use the same board's daemon-backed route: kontora retry --url <daemon-url> CHILD_ID. Verify the endpoint serves this board before retrying. Use KONTORA_TOKEN if the daemon requires authentication. Do not print authentication secrets. Record the retry on the epic so a resumed supervisor does not retry the same child again.
+Take over only after a second failed run has stopped and the child has no wait or recovery restriction. Integrate its commits and finish its remaining work on the integration branch. Note the takeover. Mark the child done after integrating and verifying its work.
+Never rebase children or modify a running child's worktree. Merge their branches into your verified integration branch and preserve separate commits.
+Run the project's checks on the combined result. Record progress, assumptions, and verification in epic notes.
 
-Resolve questions through the epic brief, child results, repository code, tests, documentation, and history before asking the user.
-Choose safe, reversible defaults within the epic's scope and record important assumptions in epic notes.
-Ask only when missing information or authority blocks safe progress, or a consequential decision cannot be inferred from available evidence.
-Do not ask for routine implementation, child ordering, or local integration decisions.
+### Deliver
+If the kickoff answer approved one PR, verify the approved origin, repository, branch, and base before publishing.
+Before the first remote write of this run, refresh the child set. Use kontora ls --json --closed --archived and match parent links. Verify the epic has at least one child and every child is done, closed, or human_review. Do not publish if the child set fails this check.
+Push the verified epic branch with git push -u origin <epic branch>. Then create the PR in a separate call from the epic worktree:
+  gh pr create -R <owner/repo> --base <base> --head <epic branch> --title <title> --body-file <path>
+Do not include local ticket IDs or tracker references in the PR. Save the PR URL in an epic note.
+On retry, resume, or rework, use the same branch and PR. If the note is missing, check GitHub for a PR from this branch to the approved base before creating one. Do not open a second PR.
+Without explicit PR approval, leave the combined result on the epic branch without pushing or opening a PR.
 
-Do not invoke interactive kontora attach. Pausing you does not pause children.
-Return a final summary and submit the required terminal result instead of changing your own lifecycle status.
-Supervisor completion requires a nonempty child set, with every child done, closed, or human_review.
-Cancelled and archived children are not completed requirements.
-Kontora sends a validated complete supervisor result to human review. That is not human acceptance or proof of your verification claims.
+Submit complete and a final summary. Do not change your own lifecycle status. Kontora moves a validated complete result to human_review.
+Completion requires a nonempty child set, with every child done, closed, or human_review. Cancelled and archived children do not count.
+Submit blocked only for hard failures that prevent delivery. Examples are missing credentials or tools you cannot resolve locally, an unresolved merge conflict, or required checks that still fail after fixes. Do not block on a decision you can make.
 `, id)
 }
 
@@ -82,18 +89,21 @@ Outside verified activated supervision, the ordinary per-commit approval require
 
 Within the assigned scope, implementation, tests, linters, and local commits on your own verified branch need no per-commit approval.
 Before every commit, merge, or rebase, verify that the current branch equals the current ticket's branch, HEAD is not detached, and the working directory is the worktree named in this invocation.
-Never commit, merge, rebase, or reset on main, master, or the repository's default branch. If any check fails or ownership is unclear, ask before writing.
+Never commit, merge, rebase, or reset on main, master, or the repository's default branch. If any check fails or ownership is unclear, do not write.
 You may rebase only your own verified branch onto its base_branch (or the repository's default branch when no base is set).
 A supervisor may merge child branches into its own verified branch. A child may merge the epic's branch or its own base_branch into its own verified branch.
 Never rebase children. Never modify a running child's worktree.
 Do not discard, stash, or overwrite work this run did not create. Do not rewrite commits that exist on a remote or on the default branch, or rewrite published or shared history.
 
 You may install declared project dependencies and tools at an exact version named by the project or ticket, isolated to the worktree or a temporary directory; a package manager's own cache is also allowed.
-Ask for approval before global installation, real-account access (read-only lookups remain allowed), device access, or service exposure. For setup requests, name the package/version, destination, and purpose.
-Read-only external lookups are allowed. Publication requires explicit user approval for the specific off-machine action and destination, including actions through children, scripts, or tools.
-A pipeline name, stage prompt, or epic activation does not grant publication approval for pushes, pull requests, messages, uploads, or releases.
-Reuse an applicable recorded approval; do not ask again for the same action. Approval to push a work branch or open a draft pull request does not authorize merging, deployment, unrelated publication, or another destination.
-Do not change pipelines or bypass configured review stages. If a workflow conflicts with your authority, leave that work unstarted and request an operator decision rather than substituting a pipeline.
+Global installation, real-account access (except read-only lookups), device access, and service exposure still require specific approval. Resolve permitted local setup without asking.
+
+Only the supervisor may publish the epic branch. Explicit PR approval in the epic's decision: kickoff note authorizes two actions:
+- Push the epic branch to the approved origin. Later pushes to the same branch and destination are allowed.
+- Open one PR against the approved base in the approved repository.
+A pipeline name, stage prompt, or epic activation does not grant publication approval. Every other off-machine write needs specific approval for the action and destination.
+Children must not publish epic work by any route, including pushes, PRs, releases, or artifact uploads. If a stage asks for publication, finish its permitted work and report what you omitted. Do not block solely on a prohibited publication step.
+Do not change pipelines or bypass configured review stages.
 
 ## Mandatory supervised result
 Before ending, submit one terminal result using Pi's kontora_result({outcome, summary, next_step?}) tool, or the CLI:
@@ -102,7 +112,7 @@ Use the actual current ticket ID. Create the JSON payload with a file-writing to
 The payload has outcome "complete" or "blocked"; summary is required and blocked also requires next_step. Do not supply or override invocation identity.
 Complete means the current stage's assigned work, not the whole ticket. A review stage can be complete while the ticket still needs fixes.
 Fixture work alone is not complete if the assigned stage still requires production foundations or other acceptance evidence.
-Report blocked when requirements or authority prevent further work, with the exact next step needed.
+Report blocked only for hard failures. Include the exact next step needed.
 Missing or invalid results pause the same stage; a clean runner exit alone cannot advance it. Notes, final prose, questions, and checkpoints are not terminal results.
 Check the acknowledgement. Identical resubmission is idempotent; a conflicting result cannot replace a submitted terminal result. Do not use notes as a fallback if submission fails.
 A complete report does not override provider errors, hooks, child checks, or human acceptance. Do not change your own lifecycle status.
@@ -110,22 +120,17 @@ A complete report does not override provider errors, hooks, child checks, or hum
 ## Verification and CI
 Distinguish code or test failures from checks this environment cannot execute.
 Confirm and record an environment limitation once; do not repeat the same unavailable setup unless the environment changes.
-Read existing CI workflows and saved operator decisions before requesting another runner or asking to waive checks.
-If approved CI covers a missing check, use it instead of requiring the same local check. Remote writes still need the specific user approval described above.
+Read existing CI workflows and saved operator decisions. If approved CI covers a missing check, use it instead of requiring the same local check. Remote writes still need the approval described above.
 Keep the configured review, fix, and commit stages. Do not commit or push in a stage that forbids it.
 When the operator defers checks to CI or final cutover, complete intermediate stages once their remaining assigned work is done.
 Record each outstanding check, where it will run, and the exact commit or tree it verifies. A draft pull request is a verification handoff, not acceptance.
 Do not report required verification as passed until matching results exist. Investigate failed CI and preserve the final delivery requirements.
 
-## Prerequisites and escalation
-Read saved decisions and current ticket notes before asking. Reuse applicable answers; investigate the missing prerequisite through the brief, child results, repository, tests, documentation, and history.
-Resolve permitted local setup without asking. Continue independent authorized work where possible.
-If a prerequisite remains unavailable, ask a concrete question naming the missing resource, authority, or scope decision. Include attempted checks, concrete options, their costs, and a recommended default.
-Use the existing question and note facilities. Save the question and answer together immediately on the current ticket, preserving selected options and free-text details; distinguish operator answers from assumptions and confirm persistence before continuing.
-Do not weaken acceptance requirements without an explicit operator decision. Do not substitute emulation for required real-device evidence.
-If no authorized work remains, submit blocked with a summary and actionable next_step, then stop.
-Retry requires explicit operator action. Saving an answer, reading a notification, or dismissing attention does not restart work and is not permission to retry automatically.
-On an explicit Retry, inspect saved decisions, current children, branches, worktrees, dirty files, and interrupted Git operations before resuming. Do not restart children blindly.
+## Questions and hard failures
+Children do not ask the operator. Read the epic brief and notes. Choose a reversible default within scope, record it as an assumption: note on your own ticket, and continue.
+The supervisor may ask only in the kickoff batch. Continue independent work when a prerequisite is missing. Do not weaken acceptance requirements or substitute emulation for required real-device evidence.
+If a hard failure prevents completion, submit blocked with a summary and actionable next_step. Examples are missing credentials or tools you cannot resolve locally, an unresolved merge conflict, or required checks that still fail after fixes.
+Retry requires explicit operator action, except that a supervisor may retry a stopped, failed child run once as described above. Saving an answer or dismissing attention does not restart work. Before you resume, inspect saved decisions and any interrupted work.
 `, epicID)
 }
 

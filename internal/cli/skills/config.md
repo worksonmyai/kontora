@@ -77,7 +77,7 @@ agents:
 | `args` | Arguments before the prompt. |
 | `environment` | Variables for this agent only, merged over the top-level map. |
 | `effort` | Reasoning effort every invocation starts from. Only `claude` and `pi` take a flag for it. |
-| `failure_patterns` | Regexes checked against agent output when the run finishes. Raw-only tmux agents scan the full attempt independently of the display-log limit. A match pauses the ticket even on a clean exit. `[]` disables pattern matching, but structured Claude and Pi session checks remain active. |
+| `failure_patterns` | Regexes checked against assistant text in Claude and Pi sessions. Matches cannot span separate session records or cross a tool call. Kontora ignores tool output. For agents without sessions, Kontora checks the raw attempt output. The display-log limit does not affect either check. A match pauses the ticket even on a clean exit. `[]` disables pattern matching, but structured Claude and Pi session checks remain active. |
 | `resume` | `false` makes every stage start a new conversation, even after a restart interrupted one. |
 | `checkpoint_compaction_tokens` | Positive turns on phase-boundary compaction for `pi` and `claude`. |
 
@@ -190,7 +190,7 @@ projects:
 |-------|-------------|
 | `path` | Repository directory. Required. |
 | `pipeline` | Ordinary pipeline default at creation or initialization for this path. |
-| `epic_child_pipeline` | Pipeline default for ordinary children of any actual epic, passive or agent. Falls back to `pipeline` when unset. |
+| `epic_child_pipeline` | Pipeline default for ordinary children of any actual epic, passive or agent. Required for epic activation, Run, and Retry. If unset, ordinary child creation and initialization fall back to `pipeline`. |
 | `agent` | Default agent for the same. |
 | `prefix` | Pin the ticket id prefix instead of deriving it from the directory name. |
 | `branch_prefix`, `branch_naming` | Override the top-level branch settings. |
@@ -202,7 +202,12 @@ The name is what `--project` on `ls`, `search`, `archive` and `stats` matches.
 Two projects may not resolve to the same directory. Matching is lexical after
 `~` expansion and cleaning; linked worktrees and symlinks do not gain a match.
 
-See `kontora skills show pipelines "Default selection"` for pipeline precedence and stored assignments.
+Set `epic_child_pipeline` to a pipeline that commits locally without publishing.
+Activation and the epic's Run and Retry paths retarget `open` or `todo` children
+with no recorded run activity or pending annotation. Other children keep their
+pipelines. Local Move and Plannotator rework do not retarget children. See
+`kontora skills show tickets Epics` for stage resets and
+`kontora skills show pipelines "Default selection"` for pipeline precedence.
 
 A project's `agent` becomes a ticket-level override for every pipeline step.
 Leave it unset to keep each step's configured agent.

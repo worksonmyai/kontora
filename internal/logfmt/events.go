@@ -128,8 +128,7 @@ func (t *Tape) SliceAt(after int) int {
 // Events reads Claude stream-json or session JSONL from r and returns it as a
 // Tape. It walks the same shapes as Fmt and reuses formatToolArg and
 // formatToolResultSummary, so Arg and Summary match the plaintext byte for
-// byte. Fmt is deliberately not rewritten on top of this: its exact output is
-// matched against user-authored failure_patterns.
+// byte. Keep Fmt's plaintext transcript format stable for existing log readers.
 func Events(r io.Reader) (Tape, error) {
 	tape := Tape{Version: TapeVersion, Agent: "claude", Events: []Event{}}
 	b := tapeBuilder{tape: &tape}

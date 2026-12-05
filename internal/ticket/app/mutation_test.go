@@ -165,7 +165,7 @@ func TestRetryRejectsExecutionInputsChangedAfterPreparation(t *testing.T) {
 
 func TestInitRejectsFreshEpicMembershipChanges(t *testing.T) {
 	path := testutil.InitRepo(t)
-	for _, change := range []string{"join", "leave", "branch", "path"} {
+	for _, change := range []string{"join", "leave", "branch", "path", "pipeline", "stage"} {
 		t.Run(change, func(t *testing.T) {
 			repo := newMemRepo()
 			repo.add("epic", fmt.Sprintf("---\nid: epic\nkind: epic\nstatus: open\npath: %q\n---\n# Epic\n", path))
@@ -182,12 +182,14 @@ func TestInitRejectsFreshEpicMembershipChanges(t *testing.T) {
 					field, value = "branch", "new-branch"
 				case "path":
 					field, value = "path", "/changed"
+				case "pipeline", "stage":
+					field, value = change, "changed"
 				}
 				require.NoError(t, repo.tickets["child"].Ticket.SetField(field, value))
 			}
 			runtime := &spyRuntime{}
-			_, err := New(Static(testCfg()), repo, runtime).Init("epic", InitRequest{Status: "todo"})
-			require.ErrorIs(t, err, ErrInvalidState)
+			_, err := New(Static(epicTestCfg(path)), repo, runtime).Init("epic", InitRequest{Status: "todo"})
+			require.ErrorContains(t, err, "execution settings changed")
 			require.Empty(t, repo.saved)
 			require.Empty(t, runtime.enqueued)
 		})

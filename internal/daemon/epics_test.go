@@ -144,7 +144,8 @@ func TestEpicContextInAgentPrompt(t *testing.T) {
 			if tc.supervised {
 				assert.Contains(t, got, "## Supervised local delivery")
 				assert.Contains(t, got, "## Mandatory supervised result")
-				assert.Contains(t, got, "## Prerequisites and escalation")
+				assert.Contains(t, got, "Children do not ask the operator")
+				assert.Contains(t, got, "Children must not publish epic work by any route")
 				assert.Contains(t, got, "Narrower user, ticket, and stage instructions win")
 				assert.Contains(t, strings.Join(spawns[0].Args, " "), "Custom brief: do not commit.")
 				assert.True(t, spawns[0].RequireTermination)

@@ -144,20 +144,21 @@ projects:
 				"1. Explicit request", "2. Stored nonempty pipeline", "3. Project `epic_child_pipeline`",
 				"4. Project `pipeline`", "5. Global `default_pipeline`", "6. Standalone execution",
 				"under passive and agent epics", "Missing or ordinary-ticket parents do not qualify",
-				"Existing assignments are not", "migrated after config changes, reparenting or detail-path edits",
-				"not durable opt-out provenance", "unless the caller opts out again", "Agent resolution stays independent",
+				"do not replace stored pipelines", "Epic activation, Run, and Retry", "pending annotation",
+				"Local Move and Plannotator rework", "blank that later initialization can fill", "Agent resolution stays independent",
 				"Epics never get pipelines; supervisors run standalone",
-				"not to change, clear or replace child pipelines", "must not edit pipeline\ndefinitions, stage definitions or project pipeline defaults",
-				"create children without `--pipeline`", "`init`, stage skipping, direct\nfile edits or pause/retry sequences",
-				"report the conflict, request an operator decision and leave that work\nunstarted",
-				"must not substitute another pipeline", "prompt instructions,\nnot runtime enforcement",
+				"not to change, clear or replace child pipelines", "stage definitions or project pipeline defaults",
+				"create children without `--pipeline`", "`init`, stage skipping, direct file edits, or pause/retry sequences",
+				"in one kickoff batch", "Only recorded kickoff approval", "open one PR at the approved destination",
+				"Children skip prohibited publication", "hard failure prevents completion", "runtime enforcement",
 				"Ordinary operator commands remain available", "does not authorize commits or publication",
 				"Upgrade all clients and daemon binaries", "Older strict-YAML loaders reject the key",
 				"Do not add the key\nuntil compatible binaries are installed",
-				"Initialization preserves\nstored nonempty pipelines before applying defaults",
+				"stored nonempty pipelines before applying defaults",
 			} {
 				assert.Contains(t, out, want)
 			}
+			assert.NotContains(t, out, "request an operator decision")
 			for _, want := range tc.want {
 				assert.Contains(t, out, want)
 			}

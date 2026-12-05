@@ -116,6 +116,8 @@ func TestInit_EpicStartUsesDaemon(t *testing.T) {
 			dir := t.TempDir()
 			path := initTestRepo(t)
 			cfg := &config.Config{TicketsDir: dir, AutoPickUp: new(false), DefaultAgent: "a", Agents: map[string]config.Agent{"a": {Binary: "true"}}}
+			cfg.Projects = map[string]config.Project{"repo": {Path: path, EpicChildPipeline: "local"}}
+			cfg.Pipelines = map[string]config.PipelineDefinition{"local": {Legacy: config.Pipeline{{Stage: "commit", Agent: "a"}}}}
 			writeTicket(t, dir, "epic.md", fmt.Sprintf("---\nid: epic\nkind: epic\nepic_execution: %q\nstatus: open\nkontora: true\npath: %q\n---\n# Epic\n", tc.mode, path))
 			runtime := &initRuntime{}
 			svc := app.New(app.Static(cfg), store.NewDiskRepo(dir), runtime)

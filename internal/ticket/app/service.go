@@ -300,6 +300,11 @@ func (s *Service) retry(id string) (Result, error) {
 		return Result{}, fmt.Errorf("clearing %s: %w", ticket.FieldScheduledAt, err)
 	}
 
+	if st.Ticket.IsAgentEpic() {
+		if err := s.retargetEpicChildren(s.cfg(), st.Ticket); err != nil {
+			return Result{}, err
+		}
+	}
 	if err := s.repo.Save(st); err != nil {
 		return Result{}, err
 	}
@@ -569,6 +574,11 @@ func (s *Service) Init(id string, req InitRequest) (Result, error) {
 	var prepared *PreparedExecutionSettings
 	preflight := &Service{cfg: Static(cfg), repo: preparationRepository{s.repo}, runtime: NoopRuntime{}}
 	preflight.validateExecution = func(t *ticket.Ticket) error {
+		if t.IsAgentEpic() {
+			if _, err := epicChildPipeline(cfg, t); err != nil {
+				return err
+			}
+		}
 		var err error
 		prepared, err = preflight.PrepareExecutionSettings(t)
 		if err == nil && t.IsAgentEpic() {

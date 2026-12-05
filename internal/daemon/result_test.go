@@ -35,6 +35,7 @@ type resultFixture struct {
 func newResultFixture(t *testing.T) *resultFixture {
 	t.Helper()
 	h := newHarness(t)
+	h.cfg.Projects = map[string]config.Project{"repo": {Path: h.repoDir, EpicChildPipeline: "one-stage"}}
 	h.writeTicket("epc-result.md", fmt.Sprintf("---\nid: epc-result\nkontora: true\nkind: epic\nepic_execution: agent\nstatus: paused\npath: %s\n---\n# Supervisor\n", h.repoDir))
 	md := strings.Replace(h.taskMD(resultTicketID, "in_progress", "two-stage"), "status: in_progress\n",
 		"status: in_progress\nparent: epc-result\nstage: step2\nattempt: 2\nbranch: kontora/result\nclaimed_by: test-instance\ninvocation_id: inv-result\nstarted_at: 2026-01-01T01:00:00Z\n", 1)

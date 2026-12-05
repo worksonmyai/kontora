@@ -16,14 +16,21 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
 
+func epicTestCfg(path string) *config.Config {
+	cfg := testCfg()
+	cfg.Pipelines["commit-no-push"] = config.PipelineDefinition{Legacy: cfg.Pipelines["default"].Legacy[1:]}
+	cfg.Projects = map[string]config.Project{"repo": {Path: path, Pipeline: "default", EpicChildPipeline: "commit-no-push", Notify: []string{"paused"}}}
+	return cfg
+}
+
 func TestEpicActivation(t *testing.T) {
 	path := testutil.InitRepo(t)
 	other := testutil.InitRepo(t)
 	for _, tc := range []struct {
-		name, mode, childPath string
-		base                  string
-		req                   InitRequest
-		wantErr               bool
+		name, mode, childPath        string
+		base, childFields, wantStage string
+		req                          InitRequest
+		wantErr, unset, ran          bool
 	}{
 		{name: "passive requires explicit start", req: InitRequest{}, wantErr: true},
 		{name: "open does not activate", req: InitRequest{Status: "open"}, wantErr: true},
@@ -41,7 +48,11 @@ func TestEpicActivation(t *testing.T) {
 		{name: "valid branch", req: InitRequest{Status: "todo", Branch: "epic/integration"}},
 		{name: "missing base branch", base: "missing-base", req: InitRequest{Status: "todo"}, wantErr: true},
 		{name: "child integration branch collision", childPath: path, req: InitRequest{Status: "todo", Branch: "child-work"}, wantErr: true},
+		{name: "unconfigured project", req: InitRequest{Status: "todo", Path: testutil.InitRepo(t)}, wantErr: true, unset: true},
+		{name: "missing child pipeline", childPath: path, req: InitRequest{Status: "todo"}, wantErr: true, unset: true},
 		{name: "same repo child", childPath: path, req: InitRequest{Status: "todo"}},
+		{name: "initialized child", childPath: path, childFields: "kontora: true\nstage: code\n", wantStage: "review", req: InitRequest{Status: "todo"}},
+		{name: "child already ran", childPath: path, childFields: "kontora: true\nstage: code\nstarted_at: 2026-01-02T00:00:00Z\nhistory: [{stage: code}]\n", wantStage: "code", ran: true, req: InitRequest{Status: "todo"}},
 		{name: "cross repo child", childPath: other, req: InitRequest{Status: "todo"}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -49,20 +60,25 @@ func TestEpicActivation(t *testing.T) {
 			repo.add("epc-100", fmt.Sprintf("---\nid: epc-100\nkind: epic\nkontora: true\nstatus: open\nepic_execution: %q\npath: %q\n---\n# Epic\n", tc.mode, path))
 			require.NoError(t, repo.tickets["epc-100"].Ticket.SetField("base_branch", tc.base))
 			if tc.childPath != "" {
-				repo.add("child", fmt.Sprintf("---\nid: child\nparent: epc-100\npath: %q\npipeline: default\nstatus: open\nbranch: child-work\n---\n# Child\n", tc.childPath))
+				repo.add("child", fmt.Sprintf("---\nid: child\nparent: epc-100\npath: %q\npipeline: default\nstatus: open\nbranch: child-work\n%s---\n# Child\n", tc.childPath, tc.childFields))
 			}
-			cfg := testCfg()
-			cfg.DefaultPipeline = "default" // never inherited by the supervisor
-			cfg.Pipelines["child"] = cfg.Pipelines["default"]
-			cfg.Projects = map[string]config.Project{
-				"repo":  {Path: path, Pipeline: "default", EpicChildPipeline: "child", Agent: cfg.DefaultAgent, Notify: []string{"paused"}},
-				"other": {Path: other, Notify: []string{"done"}},
+			cfg := epicTestCfg(path)
+			cfg.DefaultPipeline = "default"
+			cfg.Projects["other"] = config.Project{Path: other, EpicChildPipeline: "commit-no-push", Notify: []string{"done"}}
+			if tc.unset {
+				cfg.Projects["repo"] = config.Project{Path: path, Pipeline: "default"}
 			}
 			runtime := &spyRuntime{}
 			svc := New(Static(cfg), repo, runtime)
 			_, err := svc.Init("epc-100", tc.req)
 			if tc.wantErr {
 				require.Error(t, err)
+				if tc.unset {
+					require.ErrorContains(t, err, "epic_child_pipeline")
+					assert.ErrorContains(t, err, fmt.Sprintf("stored path %q", firstNonempty(tc.req.Path, path)))
+					assert.ErrorContains(t, err, "add or update the matching project entry")
+					assert.ErrorContains(t, err, "non-publishing pipeline")
+				}
 				assert.Empty(t, repo.saved)
 				assert.Empty(t, runtime.enqueued)
 				return
@@ -78,15 +94,28 @@ func TestEpicActivation(t *testing.T) {
 				wantNotify = cfg.NotifyDefaultFor(epic.Path)
 			}
 			assert.Equal(t, wantNotify, epic.Notify.Statuses)
-			assert.Equal(t, []string{"epc-100"}, repo.saved)
 			if tc.req.Status != "open" {
 				assert.Equal(t, []string{"epc-100"}, runtime.enqueued)
 			}
+			wantSaved := []string{"epc-100"}
 			if tc.childPath != "" {
-				assert.Equal(t, ticket.StatusOpen, repo.tickets["child"].Ticket.Status)
-				assert.Equal(t, "default", repo.tickets["child"].Ticket.Pipeline)
-				assert.Nil(t, repo.tickets["child"].Ticket.Notify.Statuses)
+				child := repo.tickets["child"].Ticket
+				assert.Equal(t, ticket.StatusOpen, child.Status)
+				assert.Equal(t, tc.wantStage, child.Stage)
+				assert.Nil(t, child.Notify.Statuses)
+				notes := ticket.ParseNotes(child.Body)
+				if tc.ran {
+					assert.Equal(t, "default", child.Pipeline)
+					assert.Empty(t, notes)
+				} else {
+					assert.Equal(t, "commit-no-push", child.Pipeline)
+					require.Len(t, notes, 1)
+					assert.Equal(t, ticket.SystemAuthor, notes[0].Author)
+					assert.Contains(t, child.Body, "pipeline changed from default to commit-no-push for epic epc-100")
+					wantSaved = []string{"child", "epc-100"}
+				}
 			}
+			assert.Equal(t, wantSaved, repo.saved)
 		})
 	}
 }
@@ -105,7 +134,7 @@ func TestExecutionBranchSeparationIncludesGeneratedNames(t *testing.T) {
 			repo := newMemRepo()
 			repo.add("epc-100", fmt.Sprintf("---\nid: epc-100\nkind: epic\nepic_execution: agent\nstatus: open\npath: %q\nbranch: %q\n---\n# Epic\n", path, tc.epicBranch))
 			repo.add("child", fmt.Sprintf("---\nid: child\nparent: epc-100\nstatus: open\npath: %q\nbranch: %q\n---\n# Child\n", path, tc.childBranch))
-			cfg := testCfg()
+			cfg := epicTestCfg(path)
 			cfg.BranchPrefix = "work"
 			cfg.BranchNaming.Mode = tc.mode
 			svc := New(Static(cfg), repo, &spyRuntime{})
@@ -339,7 +368,7 @@ func TestEpicActivationRefreshesChildFiles(t *testing.T) {
 			}
 			repo.add("child", fmt.Sprintf("---\nid: child\nparent: %s\npath: %q\nbranch: %q\n---\n# Child\n", parent, tc.path, tc.branch))
 			runtime := &spyRuntime{}
-			svc := New(Static(testCfg()), staleListingRepo{repo, listed}, runtime)
+			svc := New(Static(epicTestCfg(path)), staleListingRepo{repo, listed}, runtime)
 			_, err = svc.Init("epc-100", InitRequest{Status: "todo"})
 			if tc.wantErr {
 				require.ErrorIs(t, err, ErrInvalidState)
@@ -365,7 +394,7 @@ func TestAgentEpicOperations(t *testing.T) {
 				require.NoError(t, st.Ticket.SetField("path", path))
 			}
 			runtime := &spyRuntime{}
-			svc := New(Static(testCfg()), repo, runtime)
+			svc := New(Static(epicTestCfg(path)), repo, runtime)
 			var err error
 			switch verb {
 			case "pause":
@@ -466,7 +495,7 @@ func TestInitResolvesGitOnlyBeforeMutationScope(t *testing.T) {
 			return fn(scoped)
 		})
 	}}
-	_, err = New(Static(testCfg()), repo, NoopRuntime{}).Init("epic", InitRequest{Status: "todo"})
+	_, err = New(Static(epicTestCfg(path)), repo, NoopRuntime{}).Init("epic", InitRequest{Status: "todo"})
 	require.NoError(t, err)
 }
 

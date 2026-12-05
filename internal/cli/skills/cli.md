@@ -665,13 +665,14 @@ Pass `--pipeline none` for standalone execution.
 
 `--pipeline none` stores a blank for this request, not durable opt-out provenance.
 A later initialization can fill it unless the caller opts out again. Agent
-resolution stays independent. Existing assignments are not migrated after config,
-parent or detail-path changes; operators must retarget them explicitly.
+resolution stays independent. Config changes, reparenting, and path edits do not
+replace stored pipelines.
 
 For an epic, explicit `--status todo` activates a supervisor. Omit `--pipeline`
 and `--stage`; `--agent` selects the supervisor. Passive epic initialization
 without explicit `--status todo` is refused. Activation requires the epic and
-every child to use the same Git repository.
+every child to use the same Git repository. The epic's project must set
+`epic_child_pipeline`.
 Local `init` requires a running daemon when starting an epic.
 It queues the supervisor even with `auto_pick_up: false`.
 
@@ -685,9 +686,12 @@ them, rather than queued.
 
 On a passive epic, this explicitly activates a supervisor and writes
 `epic_execution: agent`. Creation and draft edits never activate it. The epic
-and every child must use the same Git repository. The supervisor uses its own
-branch and worktree, without a pipeline, while children keep theirs. Success parks
-the epic in `human_review`.
+and every child must use the same Git repository. The epic's project must set
+`epic_child_pipeline`. Activation and the epic's Run and Retry paths retarget
+`open` or `todo` children with no recorded run activity or pending annotation.
+Other children keep their pipelines. Local Move and Plannotator rework do not
+retarget children. The supervisor runs standalone in its own branch and
+worktree. Success parks the epic in `human_review`.
 
 See `kontora skills show tickets Epics` for review, rework and capacity, and
 `kontora skills show tickets "Epic supervision"` for workflow rules and authority limits.

@@ -704,6 +704,24 @@ func (d *Daemon) RetryTicket(id string) error {
 	return mapAppError(err)
 }
 
+func (d *Daemon) prepareActiveEpicRun(cfg *config.Config, id string) (*app.PreparedExecutionSettings, error) {
+	initial, err := store.NewDiskRepo(cfg.TicketsDir).Get(id)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, web.ErrTicketNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	t := initial.Ticket
+	if t.ID != id {
+		return nil, fmt.Errorf("ticket id does not match destination")
+	}
+	if !t.IsAgentEpic() || (t.Status != ticket.StatusOpen && t.Status != ticket.StatusTodo) {
+		return nil, nil
+	}
+	return d.svc.PrepareExecutionSettings(t)
+}
+
 // RunTicket enqueues a ticket in open or todo status for processing, moving an
 // open one to todo first and dropping any schedule it was waiting on: an
 // explicit run is the answer to "now", so the timestamp has nothing left to do.
@@ -717,8 +735,16 @@ func (d *Daemon) RunTicket(id string) error {
 		return admissionErr
 	}
 	defer release()
+	initialCfg := d.config()
+	// Resolve Git identities outside the mutation lock. Validate the snapshot
+	// inside the lock before retargeting children.
+	prepared, err := d.prepareActiveEpicRun(initialCfg, id)
+	if err != nil {
+		return mapAppError(err)
+	}
 	activateEpic := false
-	err := d.withTicketMutation(func(repo app.MutationRepository) error {
+	var retargeted []string
+	err = d.withTicketMutation(func(repo app.MutationRepository) error {
 		st, err := repo.Get(id)
 		if err != nil {
 			return err
@@ -744,7 +770,8 @@ func (d *Daemon) RunTicket(id string) error {
 			activateEpic = true
 			return nil
 		}
-		if err := app.ValidateWorkflowReentry(d.config(), t); err != nil {
+		cfg := d.config()
+		if err := app.ValidateWorkflowReentry(cfg, t); err != nil {
 			return err
 		}
 		switch t.Status { //nolint:exhaustive // only open and todo can be run
@@ -752,7 +779,15 @@ func (d *Daemon) RunTicket(id string) error {
 		default:
 			return fmt.Errorf("%w: cannot run ticket in status %s (must be open or todo)", web.ErrInvalidState, t.Status)
 		}
-		changed, err := app.ApplyNotifyDefaults(d.config(), t)
+		if t.IsAgentEpic() {
+			if cfg != initialCfg {
+				return fmt.Errorf("%w: configuration changed; retry the operation", web.ErrInvalidState)
+			}
+			if err := prepared.Validate(repo, t); err != nil {
+				return err
+			}
+		}
+		changed, err := app.ApplyNotifyDefaults(cfg, t)
 		if err != nil {
 			return err
 		}
@@ -768,6 +803,12 @@ func (d *Daemon) RunTicket(id string) error {
 				return err
 			}
 		}
+		if t.IsAgentEpic() {
+			retargeted, err = app.RetargetEpicChildren(repo, cfg, t)
+			if err != nil {
+				return err
+			}
+		}
 		if changed {
 			return repo.Save(st)
 		}
@@ -775,6 +816,9 @@ func (d *Daemon) RunTicket(id string) error {
 		d.setTicketState(id, t.Clone(), st.FilePath)
 		return nil
 	})
+	for _, childID := range retargeted {
+		d.broadcastTicketUpdateLocking(childID)
+	}
 	if err != nil {
 		return mapAppError(err)
 	}

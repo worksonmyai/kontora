@@ -22,6 +22,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/ticket"
 )
 
 type notificationPluginRegistry struct {
@@ -111,6 +112,45 @@ func TestPluginNotifications(t *testing.T) {
 			assert.Equal(t, map[string]int64{tt.result: 1}, sumByAttr(t, metric, "result"))
 			assert.Equal(t, map[string]int64{"team": 1}, sumByAttr(t, metric, "channel"))
 		})
+	}
+}
+
+func TestBundledSlackNotification(t *testing.T) {
+	const id, ts, token = "kon-a1b2", "1730000000.000001", "test-bot-token"
+	t.Setenv("KONTORA_TEST_SLACK_TOKEN", token)
+	h := newReloadHarness(t)
+	srv, requests := notifyWireServer(t, http.StatusOK, fmt.Sprintf(`{"ok":true,"ts":%q}`, ts))
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{extra: fmt.Sprintf(`plugins_dir: %q
+plugins:
+  slack:
+    with: {api_url: %q}
+notifications:
+  default: [team]
+  channels:
+    team:
+      type: slack/message
+      secret_env: KONTORA_TEST_SLACK_TOKEN
+      with: {channel: C0123ABCD}
+`, t.TempDir(), srv.URL)}))
+	runDaemon(t, d)
+	h.writeTicket(id+".md", notifyTaskMD(h.testHarness, id, "todo", "one-stage", []string{"in_progress", "done"}, nil))
+	h.waitForStatus(id+".md", ticket.StatusDone, 10*time.Second)
+	require.Eventually(t, func() bool { return len(requests()) == 2 }, 5*time.Second, 10*time.Millisecond)
+
+	for i, req := range requests() {
+		assert.Equal(t, http.MethodPost, req.method)
+		assert.Equal(t, "/chat.postMessage", req.path)
+		assert.Equal(t, "Bearer "+token, req.header.Get("Authorization"))
+		var body map[string]string
+		require.NoError(t, json.Unmarshal(req.body, &body))
+		assert.Equal(t, "C0123ABCD", body["channel"])
+		if i == 0 {
+			assert.Contains(t, body["text"], id+": in_progress (was todo)")
+			assert.NotContains(t, body, "thread_ts")
+		} else {
+			assert.Contains(t, body["text"], id+": done (was in_progress)")
+			assert.Equal(t, ts, body["thread_ts"])
+		}
 	}
 }
 

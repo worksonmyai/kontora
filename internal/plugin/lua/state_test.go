@@ -2,9 +2,11 @@ package lua
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,7 +21,13 @@ func TestStateModulePersistsAcrossLoads(t *testing.T) {
 		assert(k.state.get("thread") == nil)
 		k.state.delete("missing")
 		k.state.set("explicit_nil", nil)
-		k.state.set("thread", {ts = "1.2", tags = k.json.array({}), deleted = k.json.null})
+		k.state.set("thread", {ts = "1.1", tags = k.json.array({}), deleted = k.json.null})
+		k.state.update("thread", function(thread)
+			assert(thread.ts == "1.1")
+			thread.ts = "1.2"
+			return thread
+		end)
+		k.state.update("thread", function() end)
 	`)
 	_, err := hostProbe(t.Context(), t, p, map[string]string{})
 	require.NoError(t, err)
@@ -64,6 +72,8 @@ func TestStateModuleErrors(t *testing.T) {
 		{"corrupt delete", `{"thread":`, `k.state.delete("thread")`, "read state file", true},
 		{"non-object file", `null`, `k.state.get("thread")`, "must contain a JSON object", true},
 		{"duplicate key", `{"thread":1,"thread":2}`, `k.state.set("thread", 3)`, "duplicate", true},
+		{"update error", `{"thread":"stored"}`, `k.state.update("thread", function() error("callback failed") end)`, "callback failed", false},
+		{"update invalid value", `{"thread":"stored"}`, `k.state.update("thread", function() return function() end end)`, "cannot encode Lua function", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -97,7 +107,14 @@ func TestStateModuleConcurrentRuntimes(t *testing.T) {
 	require.NoError(t, os.Mkdir(base, 0o700))
 	require.NoError(t, os.Symlink("base", alias))
 	dir := filepath.Join(base, "plugin")
-	const body = `k.state.set(input.ticket_id, true)`
+	const body = `
+		k.state.set(input.ticket_id, true)
+		k.state.update("tickets", function(tickets)
+			tickets = tickets or {}
+			tickets[input.ticket_id] = true
+			return tickets
+		end)
+	`
 	first := loadHostProbe(t, Options{StateDir: dir}, body)
 	second := loadHostProbe(t, Options{StateDir: filepath.Join(alias, "plugin")}, body)
 	for i, p := range []*Plugin{first, second} {
@@ -113,7 +130,10 @@ func TestStateModuleConcurrentRuntimes(t *testing.T) {
 	t.Cleanup(func() {
 		values, err := readState(context.Background(), filepath.Join(dir, "state.json"))
 		require.NoError(t, err)
-		assert.Len(t, values, 24)
+		assert.Len(t, values, 25)
+		var tickets map[string]bool
+		require.NoError(t, json.Unmarshal(values["tickets"], &tickets))
+		assert.Len(t, tickets, 24)
 	})
 }
 
@@ -151,11 +171,10 @@ func TestStateModuleDeadlineWaitingForFile(t *testing.T) {
 	require.NoError(t, os.Symlink("state", dirLink))
 	require.NoError(t, os.Mkdir(fileLink, 0o700))
 	require.NoError(t, os.Symlink("../state/state.json", filepath.Join(fileLink, "state.json")))
-	info, err := os.Stat(dir)
+	lock, err := os.Open(dir)
 	require.NoError(t, err)
-	release, err := lockStateDir(t.Context(), info)
-	require.NoError(t, err)
-	defer release()
+	defer lock.Close()
+	require.NoError(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
 
 	for _, alias := range []string{dirLink, fileLink, filepath.Join(root, "STATE")} {
 		t.Run(filepath.Base(alias), func(t *testing.T) {

@@ -1,6 +1,7 @@
 package lua
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -9,8 +10,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"syscall"
+	"time"
 
 	glua "github.com/yuin/gopher-lua"
 )
@@ -29,71 +30,110 @@ func (v *vm) stateModule(dir string) *glua.LTable {
 				if L.GetTop() < 2 {
 					L.ArgError(2, "state value is required")
 				}
-				var err error
-				data, err = v.json.encode(ctx, L.Get(2))
-				if err != nil {
-					L.RaiseError("k.state.set: %s", err)
-				}
-				var value any
-				if err := jsonv2.Unmarshal(data, &value, decodeLuaNumbers); err != nil {
-					L.RaiseError("k.state.set: %s", err)
-				}
+				data = v.encodeStateValue(L, L.Get(2), op)
 			}
-			value, err := stateAccess(ctx, dir, op, string(key), data)
+			value, err := stateAccess(ctx, dir, op, string(key), data, nil)
 			if err != nil {
 				L.RaiseError("k.state.%s: %s", op, err)
 			}
 			if op != "get" {
 				return 0
 			}
-			if value == nil {
-				L.Push(glua.LNil)
-				return 1
-			}
-			decoded, err := v.json.decode(ctx, value)
-			if err != nil {
-				L.RaiseError("k.state.get: decode state file %q: %s", stateFilePath(dir), err)
-			}
-			L.Push(decoded)
+			L.Push(v.decodeStateValue(L, value, dir, op))
 			return 1
 		}))
 	}
+	mod.RawSetString("update", v.callOnly("k.state.update", func(L *glua.LState) int {
+		key, ok := L.Get(1).(glua.LString)
+		if !ok {
+			L.ArgError(1, "state key must be a string")
+		}
+		return v.updateState(L, dir, string(key), L.CheckFunction(2))
+	}))
 	return mod
 }
 
-var stateDirs = struct {
-	sync.Mutex
-	active map[chan struct{}]os.FileInfo
-}{active: make(map[chan struct{}]os.FileInfo)}
+func (v *vm) encodeStateValue(state *glua.LState, value glua.LValue, op string) json.RawMessage {
+	data, err := v.json.encode(state.Context(), value)
+	if err != nil {
+		state.RaiseError("k.state.%s: %s", op, err)
+	}
+	var check any
+	if err := jsonv2.Unmarshal(data, &check, decodeLuaNumbers); err != nil {
+		state.RaiseError("k.state.%s: %s", op, err)
+	}
+	return data
+}
 
-// Directory identity survives the first write and atomic replacement of state.json.
-func lockStateDir(ctx context.Context, dir os.FileInfo) (func(), error) {
-	for ctx.Err() == nil {
-		stateDirs.Lock()
-		var done chan struct{}
-		for wait, other := range stateDirs.active {
-			if os.SameFile(dir, other) {
-				done = wait
-				break
-			}
+func (v *vm) decodeStateValue(state *glua.LState, data json.RawMessage, dir, op string) glua.LValue {
+	if data == nil {
+		return glua.LNil
+	}
+	decoded, err := v.json.decode(state.Context(), data)
+	if err != nil {
+		state.RaiseError("k.state.%s: decode state file %q: %s", op, stateFilePath(dir), err)
+	}
+	return decoded
+}
+
+var errStateChanged = errors.New("state changed during update")
+
+// The callback runs without the file lock; retry it if another writer changed the key.
+func (v *vm) updateState(state *glua.LState, dir, key string, update *glua.LFunction) int {
+	ctx := state.Context()
+	var err error
+	for range 8 {
+		var previous json.RawMessage
+		previous, err = stateAccess(ctx, dir, "get", key, nil, nil)
+		if err != nil {
+			break
 		}
-		if done == nil {
-			done = make(chan struct{})
-			stateDirs.active[done] = dir
-			stateDirs.Unlock()
-			return func() {
-				stateDirs.Lock()
-				delete(stateDirs.active, done)
-				close(done)
-				stateDirs.Unlock()
-			}, nil
+		state.Push(update)
+		state.Push(v.decodeStateValue(state, previous, dir, "update"))
+		state.Call(1, 1)
+		value := state.Get(-1)
+		state.Pop(1)
+		if value == glua.LNil {
+			return 0
 		}
-		stateDirs.Unlock()
-		select {
-		case <-done:
-		case <-ctx.Done():
+		data := v.encodeStateValue(state, value, "update")
+		_, err = stateAccess(ctx, dir, "update", key, data, previous)
+		if !errors.Is(err, errStateChanged) {
+			break
 		}
 	}
+	if err != nil {
+		state.RaiseError("k.state.update: %s", err)
+	}
+	return 0
+}
+
+// Lock the directory because rename replaces the state file's inode.
+func lockStateDir(ctx context.Context, dir string) (*os.File, error) {
+	file, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, err
+	}
+	for ctx.Err() == nil {
+		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		switch {
+		case err == nil:
+			return file, nil
+		case errors.Is(err, syscall.EINTR):
+			continue
+		case errors.Is(err, syscall.EWOULDBLOCK):
+			timer := time.NewTimer(10 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+			}
+			timer.Stop()
+		default:
+			_ = file.Close()
+			return nil, err
+		}
+	}
+	_ = file.Close()
 	return nil, ctx.Err()
 }
 
@@ -104,7 +144,7 @@ func stateFilePath(dir string) string {
 	return dir + "state.json"
 }
 
-func stateAccess(ctx context.Context, dir, op, key string, data json.RawMessage) (json.RawMessage, error) {
+func stateAccess(ctx context.Context, dir, op, key string, data, previous json.RawMessage) (json.RawMessage, error) {
 	if dir == "" {
 		return nil, errors.New("state directory is not configured")
 	}
@@ -121,7 +161,7 @@ func stateAccess(ctx context.Context, dir, op, key string, data json.RawMessage)
 			result.failure = recover()
 			done <- result
 		}()
-		result.value, result.err = stateTransaction(ctx, stateFilePath(dir), op, key, data)
+		result.value, result.err = stateTransaction(ctx, stateFilePath(dir), op, key, data, previous)
 	}()
 	select {
 	case result := <-done:
@@ -134,7 +174,7 @@ func stateAccess(ctx context.Context, dir, op, key string, data json.RawMessage)
 	}
 }
 
-func stateTransaction(ctx context.Context, path, op, key string, data json.RawMessage) (json.RawMessage, error) {
+func stateTransaction(ctx context.Context, path, op, key string, data, previous json.RawMessage) (json.RawMessage, error) {
 	target, err := resolveStateFile(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("resolve state file %q: %w", path, err)
@@ -146,27 +186,21 @@ func stateTransaction(ctx context.Context, path, op, key string, data json.RawMe
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	info, err := os.Stat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		if op != "set" {
+	if op != "get" {
+		if op != "delete" {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return nil, fmt.Errorf("write state file %q: %w", target, err)
+			}
+		}
+		lock, err := lockStateDir(ctx, dir)
+		if op == "delete" && errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		if err != nil {
+			return nil, fmt.Errorf("lock state directory for %q: %w", target, err)
 		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, fmt.Errorf("write state file %q: %w", target, err)
-		}
-		info, err = os.Stat(dir)
+		defer lock.Close()
 	}
-	if err != nil {
-		return nil, fmt.Errorf("read state directory for %q: %w", target, err)
-	}
-	release, err := lockStateDir(ctx, info)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -177,6 +211,11 @@ func stateTransaction(ctx context.Context, path, op, key string, data json.RawMe
 	switch op {
 	case "get":
 		return values[key], nil
+	case "update":
+		if !bytes.Equal(values[key], previous) {
+			return nil, errStateChanged
+		}
+		fallthrough
 	case "set":
 		values[key] = data
 	case "delete":

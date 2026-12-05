@@ -4,15 +4,12 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+
+	"github.com/worksonmyai/kontora/plugins"
 )
 
-var scripts fs.FS
-
 func Names() []string {
-	if scripts == nil {
-		return nil
-	}
-	entries, _ := fs.ReadDir(scripts, ".")
+	entries, _ := plugins.Scripts.ReadDir(".")
 	var names []string
 	for _, entry := range entries {
 		if _, _, err := Lookup(entry.Name()); err == nil {
@@ -23,10 +20,10 @@ func Names() []string {
 }
 
 func Lookup(name string) (fs.FS, string, error) {
-	if scripts != nil && fs.ValidPath(name) && name != "." && path.Base(name) == name {
+	if fs.ValidPath(name) && name != "." && path.Base(name) == name {
 		file := path.Join(name, "plugin.lua")
-		if _, err := fs.Stat(scripts, file); err == nil {
-			return scripts, file, nil
+		if _, err := fs.Stat(plugins.Scripts, file); err == nil {
+			return plugins.Scripts, file, nil
 		}
 	}
 	return nil, "", fmt.Errorf("unknown bundled plugin %q", name)

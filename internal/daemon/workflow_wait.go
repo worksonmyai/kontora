@@ -131,12 +131,11 @@ func (d *Daemon) agentWaitAdvance(t *ticket.Ticket, rec *executionRecord, run ag
 // A pending control wait never creates a physical invocation or a history row.
 func (d *Daemon) finishControlAdvance(t *ticket.Ticket, after pipeline.GraphAdvance) error {
 	before := t.Clone()
-	if after.Wait != nil && after.State.Wait == nil {
-		w, err := d.armControlWait(t, after.Wait, after.State)
-		if err != nil {
-			return &waitArmingError{node: after.Wait.ID, err: err}
-		}
-		after.State.Version, after.State.Wait = 2, w
+	if err := d.prepareControlWait(t, &after); err != nil {
+		return err
+	}
+	if after.Wait != nil {
+		w := after.State.Wait
 		_ = t.SetField("branch", w.Branch)
 		if ticket.IsPluginWaitKind(w.Kind) {
 			_ = t.SetField("claimed_by", d.instanceName)
@@ -152,6 +151,18 @@ func (d *Daemon) finishControlAdvance(t *ticket.Ticket, after pipeline.GraphAdva
 		}
 	}
 	return d.persistControlTransition(before, t)
+}
+
+func (d *Daemon) prepareControlWait(t *ticket.Ticket, after *pipeline.GraphAdvance) error {
+	if after.Wait == nil || after.State.Wait != nil {
+		return nil
+	}
+	w, err := d.armControlWait(t, after.Wait, after.State)
+	if err != nil {
+		return &waitArmingError{node: after.Wait.ID, err: err}
+	}
+	after.State.Version, after.State.Wait = 2, w
+	return nil
 }
 
 type waitArmingError struct {
@@ -386,6 +397,9 @@ func (d *Daemon) nextWorkflowWait(now time.Time) time.Duration {
 				delay = min(delay, time.Second)
 				continue
 			}
+			if d.pluginReleasePending(ts.ticket) {
+				continue
+			}
 			if p := d.workflowPluginPolls[id]; p != nil && p.callCtx.Err() != nil {
 				deadline = time.Time{}
 			}
@@ -427,8 +441,15 @@ func (d *Daemon) reconcileWorkflowWaitsLocked(ctx context.Context) {
 		if !workflowWaitArmed(t, w) {
 			continue
 		}
-		if ticket.IsPluginWaitKind(w.Kind) && (t.HasOwnershipMetadata() || t.ClaimedBy != d.instanceName || workflowControlPending(d.config(), t.ID)) {
-			continue
+		plugin := ticket.IsPluginWaitKind(w.Kind)
+		if plugin {
+			if t.HasOwnershipMetadata() || t.ClaimedBy != d.instanceName || workflowControlPending(d.config(), t.ID) {
+				continue
+			}
+			// Replay owns this revision before validation, polling or expiry.
+			if d.pluginReleasePending(t) {
+				continue
+			}
 		}
 		if err := d.validateWaitProgress(t, w); err != nil {
 			d.pauseInvalidWorkflowWait(t, ts.filePath, err.Error())
@@ -449,22 +470,7 @@ func (d *Daemon) reconcileWorkflowWaitsLocked(ctx context.Context) {
 			continue
 		}
 		if reason != "" && d.canExpireWorkflowWait(t) {
-			saved, err := d.patchWorkflowWaitGraph(t, ts.filePath, func(current *ticket.Ticket, graph *config.WorkflowGraph) error {
-				// Recheck under the mutation lock: the wait scan may have
-				// taken its snapshot before a probe reserved the ticket.
-				if d.workflowProbeActiveLocked(current.ID) || d.workflowProbeRecoveryPendingLocked(current.ID) {
-					return errExecutionChanged
-				}
-				if ticket.IsPluginWaitKind(w.Kind) {
-					return d.expirePluginWait(current, graph)
-				}
-				return d.applyWaitReason(current, reason)
-			})
-			if err == nil {
-				d.enqueueWorkflowContinuation(saved)
-			} else if ticket.IsPluginWaitKind(w.Kind) && !errors.Is(err, errExecutionChanged) {
-				d.ticketLog(t.ID).Error("expire plugin wait", "err", err)
-			}
+			d.expireWorkflowWait(t, ts.filePath, reason)
 			continue
 		}
 		if !now.Before(w.NextPoll) {
@@ -475,6 +481,29 @@ func (d *Daemon) reconcileWorkflowWaitsLocked(ctx context.Context) {
 				d.startPluginWaitPoll(ctx, t, ts.filePath)
 			}
 		}
+	}
+}
+
+func (d *Daemon) expireWorkflowWait(t *ticket.Ticket, path, reason string) {
+	plugin := ticket.IsPluginWaitKind(t.GraphState.Wait.Kind)
+	saved, err := d.patchWorkflowWaitGraph(t, path, func(current *ticket.Ticket, graph *config.WorkflowGraph) error {
+		// Recheck under the mutation lock: the wait scan may have
+		// taken its snapshot before a probe reserved the ticket.
+		if d.workflowProbeActiveLocked(current.ID) || d.workflowProbeRecoveryPendingLocked(current.ID) {
+			return errExecutionChanged
+		}
+		if plugin {
+			if d.pluginReleasePending(t) {
+				return errExecutionChanged
+			}
+			return d.expirePluginWait(current, graph)
+		}
+		return d.applyWaitReason(current, reason)
+	})
+	if err == nil {
+		d.enqueueWorkflowContinuation(saved)
+	} else if plugin && !errors.Is(err, errExecutionChanged) {
+		d.ticketLog(t.ID).Error("expire plugin wait", "err", err)
 	}
 }
 
@@ -574,7 +603,8 @@ func (d *Daemon) pauseInvalidWorkflowWait(snapshot *ticket.Ticket, path, reason 
 		if w == nil || before == nil || st.FilePath != path || w.ID != before.ID || t.GraphState.ExecutionID != snapshot.GraphState.ExecutionID || t.GraphState.Revision != snapshot.GraphState.Revision || t.IsRunning() {
 			return errExecutionChanged
 		}
-		if ticket.IsPluginWaitKind(w.Kind) && (t.HasOwnershipMetadata() || t.ClaimedBy != d.instanceName || workflowControlPending(d.config(), t.ID)) {
+		if ticket.IsPluginWaitKind(w.Kind) && (t.HasOwnershipMetadata() || t.ClaimedBy != d.instanceName || workflowControlPending(d.config(), t.ID) ||
+			d.pluginReleasePending(t)) {
 			return errExecutionChanged
 		}
 		s := t.GraphState.Clone()

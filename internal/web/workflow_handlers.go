@@ -11,10 +11,8 @@ import (
 	"unicode/utf8"
 )
 
-// decodeWorkflowRelease accepts exactly the named, non-null fields of a flat
-// object. In particular encoding/json's last-key-wins and case folding are not
-// appropriate for an identity-checked release request.
-func decodeWorkflowRelease(w http.ResponseWriter, r *http.Request, out any, fields ...string) error {
+// Reject duplicate and case-folded keys before decoding the release identity.
+func decodeWorkflowRelease(w http.ResponseWriter, r *http.Request, out any, required []string, optionalText ...string) error {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err != nil || !utf8.Valid(data) {
 		return fmt.Errorf("invalid release JSON")
@@ -23,15 +21,19 @@ func decodeWorkflowRelease(w http.ResponseWriter, r *http.Request, out any, fiel
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return fmt.Errorf("expected a release object")
 	}
-	allowed := make(map[string]bool, len(fields))
-	for _, field := range fields {
+	allowed := make(map[string]bool, len(required)+len(optionalText))
+	for _, field := range required {
 		allowed[field] = true
 	}
-	seen := make(map[string]bool, len(fields))
+	for _, field := range optionalText {
+		allowed[field] = false
+	}
+	seen := make(map[string]bool, len(allowed))
 	for decoder.More() {
 		token, err := decoder.Token()
 		key, ok := token.(string)
-		if err != nil || !ok || !allowed[key] || seen[key] {
+		isRequired, known := allowed[key]
+		if err != nil || !ok || !known || seen[key] {
 			return fmt.Errorf("unknown or duplicate release field")
 		}
 		seen[key] = true
@@ -41,13 +43,20 @@ func decodeWorkflowRelease(w http.ResponseWriter, r *http.Request, out any, fiel
 		}
 		if len(raw) > 0 && raw[0] == '"' {
 			var value string
-			if json.Unmarshal(raw, &value) != nil || strings.ContainsRune(value, 0) || !workflowReleaseUnicode(raw) {
-				return fmt.Errorf("invalid release text")
+			if json.Unmarshal(raw, &value) != nil || strings.ContainsRune(value, 0) || !workflowReleaseUnicode(raw) || (!isRequired && value == "") {
+				return fmt.Errorf("invalid release field %s", key)
 			}
+		} else if !isRequired {
+			return fmt.Errorf("invalid release field %s", key)
 		}
 	}
-	if token, err := decoder.Token(); err != nil || token != json.Delim('}') || len(seen) != len(fields) {
-		return fmt.Errorf("all release fields are required")
+	if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
+		return fmt.Errorf("expected a release object")
+	}
+	for _, field := range required {
+		if !seen[field] {
+			return fmt.Errorf("missing release field %s", field)
+		}
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return fmt.Errorf("expected one release object")
@@ -88,7 +97,7 @@ func workflowReleaseUnicode(raw []byte) bool {
 
 func (s *Server) handleWorkflowRelease(w http.ResponseWriter, r *http.Request) {
 	var req WorkflowReleaseRequest
-	if err := decodeWorkflowRelease(w, r, &req, "execution_id", "wait_id", "revision", "request_id", "reason"); err != nil {
+	if err := decodeWorkflowRelease(w, r, &req, []string{"execution_id", "wait_id", "revision", "request_id", "reason"}, "port"); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -112,7 +121,7 @@ func (s *Server) handleWorkflowRelease(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeploymentRelease(w http.ResponseWriter, r *http.Request) {
 	var req DeploymentReleaseRequest
-	if err := decodeWorkflowRelease(w, r, &req, "repository", "environment", "commit", "event_id"); err != nil {
+	if err := decodeWorkflowRelease(w, r, &req, []string{"repository", "environment", "commit", "event_id"}); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}

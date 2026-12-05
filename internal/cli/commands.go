@@ -97,12 +97,13 @@ var Commands = []Command{
 		{Name: "execution-id", Desc: "Inspected workflow execution ID (required)", Value: "text"},
 		{Name: "revision", Desc: "Inspected workflow state revision (required)", Value: "text"},
 	}},
-	{Name: "release", Group: "Running work", Desc: "Release a declared human wait or record deployment evidence (requires daemon)", Config: true, Remote: true, Args: "[TICKET_ID]", Flags: []Flag{
+	{Name: "release", Group: "Running work", Desc: "Release a human or plugin wait, or record deployment evidence (requires daemon)", Config: true, Remote: true, Args: "[TICKET_ID]", Flags: []Flag{
 		{Name: "execution-id", Desc: "Inspected workflow execution ID", Value: "text"},
 		{Name: "wait-id", Desc: "Inspected wait ID", Value: "text"},
 		{Name: "revision", Desc: "Inspected workflow revision", Value: "text"},
-		{Name: "request-id", Desc: "Unique human release request ID", Value: "text"},
-		{Name: "reason", Desc: "Human approval reason", Value: "text"},
+		{Name: "request-id", Desc: "Unique per manual release on this board. Reuse only for an identical retry.", Value: "text"},
+		{Name: "reason", Desc: "Manual release reason", Value: "text"},
+		{Name: "port", Desc: "Outgoing graph port. Required for plugin waits; omit for human and deployment releases.", Value: "text"},
 		{Name: "repo", Desc: "Local repository path for deployment evidence", Value: "path"},
 		{Name: "environment", Desc: "Deployment environment", Value: "text"},
 		{Name: "rev", Desc: "Full deployed commit ID", Value: "text"},

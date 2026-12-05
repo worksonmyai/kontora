@@ -23,8 +23,16 @@ func cmdRelease() {
 	executionID := fs.String("execution-id", "", "inspected execution ID")
 	waitID := fs.String("wait-id", "", "inspected wait ID")
 	revision := fs.String("revision", "", "inspected state revision")
-	requestID := fs.String("request-id", "", "stable human release request ID")
-	reason := fs.String("reason", "", "human release reason")
+	requestID := fs.String("request-id", "", "Unique per manual release on this board. Reuse only for an identical retry.")
+	reason := fs.String("reason", "", "manual release reason")
+	var port string
+	fs.Func("port", "Outgoing graph port. Required for plugin waits; omit for human and deployment releases.", func(value string) error {
+		if value == "" {
+			return fmt.Errorf("port must not be empty")
+		}
+		port = value
+		return nil
+	})
 	repo := fs.String("repo", "", "repository path on the daemon host")
 	environment := fs.String("environment", "", "deployment environment")
 	commit := fs.String("rev", "", "full commit ID actually deployed")
@@ -32,8 +40,8 @@ func cmdRelease() {
 	id := parseTicketFlags(fs, os.Args[2:])
 	deployment := *repo != "" || *environment != "" || *commit != "" || *eventID != ""
 	if deployment {
-		if id != "" || *executionID != "" || *waitID != "" || *revision != "" || *requestID != "" || *reason != "" {
-			log.Fatal("deployment release takes no ticket or human-release flags")
+		if id != "" || *executionID != "" || *waitID != "" || *revision != "" || *requestID != "" || *reason != "" || port != "" {
+			log.Fatal("deployment release takes no ticket or manual release flags")
 		}
 		rejectBulkFromStage("release")
 		req := web.DeploymentReleaseRequest{Repository: *repo, Environment: *environment, Commit: *commit, EventID: *eventID}
@@ -48,10 +56,10 @@ func cmdRelease() {
 		return
 	}
 	if id == "" {
-		log.Fatal("usage: kontora release TICKET --execution-id ID --wait-id ID --revision N --request-id ID --reason TEXT")
+		log.Fatal("usage: kontora release TICKET --execution-id ID --wait-id ID --revision N --request-id ID --reason TEXT [--port PORT]")
 	}
 	rejectSelfMove("release", id)
-	req, err := cli.ParseWorkflowRelease(*executionID, *waitID, *revision, *requestID, *reason)
+	req, err := cli.ParseWorkflowRelease(*executionID, *waitID, *revision, *requestID, *reason, port)
 	if err != nil {
 		log.Fatal(err)
 	}

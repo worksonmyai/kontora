@@ -108,7 +108,7 @@ func (d *Daemon) acceptDeploymentApplication(path string, receipt *ticket.Workfl
 			workflowEventHasApplication(event, t) {
 			return errExecutionChanged
 		}
-		application, err = d.releaseApplication(t, st.FilePath, receipt)
+		application, err = d.releaseApplication(t, st.FilePath, receipt, "")
 		if err != nil {
 			return err
 		}

@@ -37,7 +37,7 @@ func TestWorkflowReleaseFlags(t *testing.T) {
 		{"missing reason", "exec", "wait", "7", "request", " ", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req, err := ParseWorkflowRelease(tc.execution, tc.wait, tc.revision, tc.request, tc.reason)
+			req, err := ParseWorkflowRelease(tc.execution, tc.wait, tc.revision, tc.request, tc.reason, "")
 			if tc.fail {
 				require.Error(t, err)
 				return

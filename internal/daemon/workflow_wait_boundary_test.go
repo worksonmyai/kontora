@@ -98,7 +98,7 @@ func TestWorkflowReleaseRejectsCompetingAcceptedReceipt(t *testing.T) {
 	f := workflowEventFixture(t, "human", false)
 	req := eventHumanRequest(f)
 	receipt := &ticket.WorkflowReceipt{ID: workflowEventKey("human", req.RequestID), RequestID: req.RequestID, Reason: req.Reason, AcceptedAt: time.Now().UTC()}
-	application, err := f.d.releaseApplication(f.tkt, f.path, receipt)
+	application, err := f.d.releaseApplication(f.tkt, f.path, receipt, "released")
 	require.NoError(t, err)
 	event := &workflowEvent{Version: 1, Kind: "human", Human: &req, TicketID: f.tkt.ID, Receipt: receipt, Applications: []*workflowEventApplication{application}}
 	require.NoError(t, saveWorkflowEvent(f.d.workflowEventPath("human", req.RequestID), event))

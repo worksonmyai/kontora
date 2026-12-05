@@ -34,7 +34,7 @@ func releaseReviewAcceptHuman(t *testing.T, f *resultFixture) (*workflowEvent, s
 	req := eventHumanRequest(f)
 	receipt := &ticket.WorkflowReceipt{ID: workflowEventKey("human", req.RequestID), RequestID: req.RequestID,
 		Reason: req.Reason, AcceptedAt: time.Now().UTC()}
-	application, err := f.d.releaseApplication(f.tkt, f.path, receipt)
+	application, err := f.d.releaseApplication(f.tkt, f.path, receipt, "released")
 	require.NoError(t, err)
 	event := &workflowEvent{Version: 1, Kind: "human", TicketID: f.tkt.ID, Human: &req, Receipt: receipt,
 		Applications: []*workflowEventApplication{application}}

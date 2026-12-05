@@ -989,7 +989,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ticket.ErrNoteEmpty), errors.Is(err, ticket.ErrNoteAuthor),
 		errors.Is(err, ticket.ErrNoteEmoji), errors.Is(err, ticket.ErrNoteUnaddressable):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-	case errors.Is(err, ErrInvalidSchedule):
+	case errors.Is(err, ErrInvalidSchedule), errors.Is(err, ErrInvalidWorkflowRelease):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrInvalidState):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})

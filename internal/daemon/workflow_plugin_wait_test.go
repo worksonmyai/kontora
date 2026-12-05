@@ -40,9 +40,15 @@ return k.plugin {name = 'ci', version = '1', waits = {{
   probe = function(input) %s end,
 }}}`, needs, body)
 	require.NoError(t, os.WriteFile(filepath.Join(h.cfg.PluginsDir, "plugin.lua"), []byte(script), 0600))
+	configurePluginWait(h, "ci/checks", `{"job":"lint"}`, poll)
+	require.NoError(t, (configload.Loader{}).Validate(h.cfg))
+	return h
+}
+
+func configurePluginWait(h *testHarness, mode, settings string, poll *config.Duration) {
 	h.cfg.Stages["step1"] = config.Stage{Prompt: "Check result: {{ .Wake.Output }}"}
 	graph := &config.WorkflowGraph{Version: 2, Entry: "checks", Nodes: []config.WorkflowNode{
-		{ID: "checks", Type: "wait", Mode: "ci/checks", Timeout: config.Duration{Duration: time.Hour}, Poll: poll, With: []byte(`{"job":"lint"}`)},
+		{ID: "checks", Type: "wait", Mode: mode, Timeout: config.Duration{Duration: time.Hour}, Poll: poll, With: []byte(settings)},
 		{ID: "repair", Type: "agent", Stage: "step1", Agent: "agent1"},
 		{ID: "stop", Type: "end", Status: "paused"},
 	}}
@@ -53,8 +59,6 @@ return k.plugin {name = 'ci', version = '1', waits = {{
 		graph.Edges = append(graph.Edges, config.WorkflowEdge{From: config.WorkflowPort{Node: edge.from, Port: edge.port}, To: edge.to})
 	}
 	h.cfg.Pipelines["plugin"] = config.PipelineDefinition{Graph: graph}
-	require.NoError(t, (configload.Loader{}).Validate(h.cfg))
-	return h
 }
 
 func enterPluginWait(t *testing.T, h *testHarness, d *Daemon, checkout bool) *ticket.Ticket {
@@ -276,6 +280,21 @@ func TestPluginWaitRestartDuringProbe(t *testing.T) {
 	require.Equal(t, "polled after restart", w.Output)
 }
 
+func startPluginWaitTestDaemon(t *testing.T, h *testHarness, opts ...Option) *Daemon {
+	t.Helper()
+	data, err := yaml.Marshal(h.cfg)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	cfg, plugins, err := (configload.Loader{}).LoadPlugins(t.Context(), path)
+	require.NoError(t, err)
+	d := h.newDaemon(cfg, opts...)
+	stop, err := d.startPlugins(t.Context(), cfg, plugins)
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	return d
+}
+
 func TestPluginWaitWithLua(t *testing.T) {
 	for _, tc := range []struct{ name, reply, wantError string }{
 		{"return port", `return {port = 'fail', output = input.settings.job .. ' failed'}`, ""},
@@ -283,16 +302,7 @@ func TestPluginWaitWithLua(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := pluginWaitFixture(t, "", tc.reply, nil)
-			data, err := yaml.Marshal(h.cfg)
-			require.NoError(t, err)
-			path := filepath.Join(t.TempDir(), "config.yaml")
-			require.NoError(t, os.WriteFile(path, data, 0600))
-			cfg, plugins, err := (configload.Loader{}).LoadPlugins(t.Context(), path)
-			require.NoError(t, err)
-			d := h.newDaemon(cfg, WithWorkflowWaitClock(newWorkflowWaitTestClock()))
-			stop, err := d.startPlugins(t.Context(), cfg, plugins)
-			require.NoError(t, err)
-			t.Cleanup(stop)
+			d := startPluginWaitTestDaemon(t, h, WithWorkflowWaitClock(newWorkflowWaitTestClock()))
 			parked := enterPluginWait(t, h, d, false)
 			d.reconcileWorkflowWaits(t.Context())
 			d.background.Wait()
@@ -307,6 +317,46 @@ func TestPluginWaitWithLua(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGitHubWaitPassesFailedCheckToNextPrompt(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.AutoPickUp = new(false)
+	h.cfg.PluginsDir = t.TempDir()
+	gh := filepath.Join(t.TempDir(), "gh")
+	commit := eventTestGit(t, h.repoDir, "rev-parse", "HEAD")
+	const checkURL = "https://ci.example/go-lint"
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  'api --hostname github.com repos/owner/repo/commits/%s/check-runs?'*)
+    printf '%%s' '[{"name":"go-lint","status":"completed","conclusion":"failure","details_url":"%s"}]';;
+  'api --hostname github.com repos/owner/repo/commits/%s/statuses?'*)
+    printf '[]';;
+  *) printf 'Unexpected gh command: %%s\n' "$*" >&2; exit 99;;
+esac
+`, commit, checkURL, commit)
+	require.NoError(t, os.WriteFile(gh, []byte(script), 0o700))
+	h.cfg.Plugins = map[string]config.Plugin{"github": {With: []byte(fmt.Sprintf(`{"gh":%q}`, gh))}}
+	configurePluginWait(h, "github/checks", `{"repo":"github.com/owner/repo"}`, nil)
+	clock := newWorkflowWaitTestClock()
+	var prompt string
+	d := startPluginWaitTestDaemon(t, h, WithWorkflowWaitClock(clock), WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+		prompt = strings.Join(p.Args, "\n")
+		return workflowWaitTestResult(clock, 0), nil
+	}))
+	parked := enterPluginWait(t, h, d, true)
+	wait := workflowWait(parked)
+	require.NotNil(t, wait)
+	require.Equal(t, commit, wait.RequiredCommit)
+	eventTestGit(t, wait.Worktree, "commit", "--allow-empty", "-m", "new HEAD")
+
+	d.reconcileWorkflowWaits(t.Context())
+	d.background.Wait()
+	got := h.readTask(parked.ID + ".md")
+	require.Equal(t, "repair", got.Stage)
+	require.Equal(t, "fail", got.GraphState.Wake.Reason)
+	d.runTicket(t.Context(), got.ID)
+	require.Contains(t, prompt, "Check result: 1 of 1 checks failed\n- go-lint (failure) "+checkURL)
 }
 
 func TestPluginWaitJournalProtectsPort(t *testing.T) {

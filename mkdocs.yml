@@ -33,6 +33,8 @@ nav:
   - Guides:
       - Remote access: remote.md
       - Automations: automations.md
+      - Plugins: plugins.md
+      - Plugin development: plugin-development.md
   - Reference:
       - CLI: cli.md
       - Configuration: configuration.md

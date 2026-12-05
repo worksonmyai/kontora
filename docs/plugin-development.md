@@ -1,0 +1,166 @@
+# Plugin development
+
+A Kontora plugin is one Lua 5.1 script. It can define notification channel types, polling wait modes, and an optional diagnostic callback. See [Plugins](plugins.md) for configuration and bundled examples.
+
+## Start a script
+
+```sh
+kontora plugin new --wait ./my-ci.lua
+kontora plugin check ./my-ci.lua
+kontora plugin describe ./my-ci.lua
+```
+
+`new` defaults to the wait template. Use `--channel` for a notification template. The parent directory must exist. `new` refuses to overwrite an existing file. `check` loads the script, validates its descriptor, and warns about `min_poll` values below `10s`. `describe` prints the descriptor as JSON. Neither command calls a handler.
+
+## Declare the plugin
+
+Import `require("kontora")` and return the table from exactly one call to `k.plugin { ... }`:
+
+```lua
+local k = require("kontora")
+
+return k.plugin {
+  name = "my-ci",
+  version = "1",
+  waits = {
+    {
+      mode = "build",
+      ports = { "pass" },
+      default_poll = "1m",
+      min_poll = "15s",
+      probe = function(input)
+        return { port = "pass", summary = "Example passed" }
+      end,
+    },
+  },
+}
+```
+
+| Plugin key | Value |
+|------------|-------|
+| `name` | Required nonempty string. The config key under `plugins` sets the namespace in a configured instance. |
+| `version` | Optional version string. |
+| `settings` | Optional list of field declarations for the plugin's `with` map. |
+| `waits` | Optional list of wait mode declarations. |
+| `channels` | Optional list of channel type declarations. |
+| `doctor` | Optional `function(plugin)` that returns diagnostic rows. |
+
+Use nonempty names without `/` for `mode` and `type`. Names must be unique across both lists. If you configure this script under `plugins.ci`, the mode is `ci/build` even though the script declares `name = "my-ci"`.
+
+### Settings fields
+
+Each `settings` list describes the `with` map at that level. In the JSON descriptor, wait and channel settings are listed under `fields`.
+
+| Field key | Value |
+|-----------|-------|
+| `name` | Required nonempty key, unique in this list. |
+| `type` | Required: `string`, `bool`, `int`, `duration`, or `string_list`. Integers fit within ±(2^53 − 1). Durations are strings such as `"30s"`. String lists preserve order. |
+| `required` | If `true`, the config must set the field even if the descriptor has a default. |
+| `default` | Value of the declared type to use when the setting is absent at call time. |
+| `enum` | Nonempty list of allowed values, for `string` only. If present, `default` must match one of them. |
+| `sensitive` | If `true`, `kontora config` masks the setting. The value is still stored in YAML. Do not put credentials in `with`. |
+| `doc` | Optional description string. |
+
+### Poll a wait mode
+
+| Wait key | Value |
+|----------|-------|
+| `mode` | Required local mode name. |
+| `doc` | Optional description string. |
+| `ports` | List of outcome names. Names must be nonempty and unique. `released` and `timeout` are reserved. Each declared port and the daemon's `timeout` port need one graph edge. |
+| `needs` | Optional list containing `worktree`, `commit`, or both. `worktree` requires a ticket worktree. `commit` also freezes the repository and HEAD commit at wait entry. |
+| `default_poll` | Required positive duration string, at least `min_poll`. |
+| `min_poll` | Nonnegative duration string. Defaults to `"0s"`. |
+| `settings` | Optional field declarations for the wait node's `with` map. |
+| `probe` | Required `function(input)`. The function reads external state and returns the next action. |
+
+Every callback receives plugin context: `{name, instance, kontora_version, settings}`. The name is the config key, or the declared name when calling a script by path. For a probe this table is `input.plugin`. The input also has:
+
+- `mode` (qualified), `settings` (node settings with defaults), `wait_id`, `ticket_id`, `node_id`, `execution_id` and `poll_count` (prior completed attempts).
+- `entered_at` and `deadline` as timestamp strings.
+- `worktree`, `repo_path`, `repository`, `branch`, `base_branch`, and `commit` when available. `worktree` is the ticket checkout. `repo_path` is the configured local repository path. `repository` is the resolved local Git common directory, not a remote name. `commit` is the commit frozen at wait entry.
+
+Return `nil` or omit `port` to keep polling. A result table accepts only `port`, `summary`, `output`, and `retry_after`. Return a declared port to finish the wait. `retry_after` is a nonnegative duration string and can extend the poll interval.
+
+`plugin call` prints `summary` and `output` as separate fields. The daemon puts the first line of `summary` before `output` and limits the combined text to 16 KiB. When the wait continues to an agent, the combined text is available as `{{ .Wake.Output }}`.
+
+A probe must be safe to repeat and must not change the system it checks. For example, read a build result without triggering or acknowledging a build. A local cache is fine if a repeated probe still gives a valid result. If the daemon stops before saving an answer, the next daemon may repeat the probe.
+
+### Deliver a notification
+
+| Channel key | Value |
+|-------------|-------|
+| `type` | Required local channel type. |
+| `doc` | Optional description string. |
+| `secret` | If `true`, the config must provide `secret_env` or `secret_file`. |
+| `settings` | Optional field declarations for the channel's `with` map. |
+| `deliver` | Required `function(channel, event)`. Return no values on success, not even `nil`. Raise an error on failure. |
+
+`channel` has `plugin` (the context table), `name`, `type` (qualified), `settings` (channel settings with defaults), and `secret` when a credential is available. `event` has `kind` (`status` or `waiting`), `ticket`, `from`, `to`, `at`, `title`, `stage`, `branch`, `repo_path`, `project`, `summary`, `last_error`, `question`, and `text`. `ticket` is the ticket ID string. For a `waiting` event, `from` is absent and `to` is `"waiting"`. Other optional values can also be absent. `text` is the notification text rendered by Kontora. `at` is a timestamp string.
+
+### Report diagnostics
+
+`doctor(plugin)` receives the plugin context directly. Return a list of `{level, name, detail}` rows. Use `ok`, `warn`, or `fail` for `level`; use strings for `name` and `detail`. Plain `kontora doctor` checks scripts without running callbacks. `kontora doctor --run-plugin-doctor` runs callbacks for trusted plugins with temporary state.
+
+### Raise errors
+
+- `error("message")` reports a temporary error. Waits record the error and poll again. Notifications can retry under their delivery policy.
+- `error(k.retry_after("30s", "message"))` reports a temporary error with a minimum delay before retry.
+- `error(k.permanent("message"))` pauses a wait or stops retries for the notification. A permanent error does not take a wait's `fail` port. Return that port for a completed check with a failed outcome.
+
+Lua errors include the script location. Do not put credentials in errors, logs, probe output, or diagnostic rows.
+
+## Host functions
+
+The functions below work only inside `probe`, `deliver`, or `doctor`. They reject calls at script load time. `k.plugin` itself is available only during load.
+
+| Function | Contract |
+|----------|----------|
+| `k.json.encode(value)`, `k.json.decode(text)` | Convert JSON values to and from Lua. An empty table encodes as `{}`. Use `k.json.array(t)` to mark a dense list, including an empty one. JSON `null` decodes to `k.json.null`, which is distinct from `nil`. |
+| `k.log.debug/info/warn/error(message, attrs)` | Write to the [plugin log](plugins.md#reload-and-troubleshoot). Pass optional attributes as a table with string keys. `print(...)` writes an info message. |
+| `k.duration(text)` | Parse a duration such as `"2m"` and return seconds as a number. |
+| `k.permanent(message)`, `k.retry_after(delay, message)` | Create error values to pass to `error(...)`. |
+
+The JSON bridge requires valid UTF-8 and limits nesting to 128 levels. Decoding rejects integers outside ±(2^53 − 1). Use strings for larger IDs.
+
+### HTTP requests
+
+`k.http.request { url, method, headers, body, timeout }` requires `url`. `method` defaults to `GET`. Headers are a string-to-string table; `body` is a string. `timeout` defaults to `"30s"` and cannot extend the callback's deadline.
+
+The result has `status`, `headers`, and `body`. A body-read failure can return partial bytes and `body_error`. The function reads at most the first 4 MiB and does not set `body_error` just because it reached that limit. HTTP errors and redirects return a result. The function does not follow redirects. Failures before response headers raise a temporary error. Response header names use HTTP capitalization (for example `Retry-After`). Repeated values are joined with `, ` except `Set-Cookie`, which is a list.
+
+### Run a command
+
+`k.exec { cmd, dir, env, stdin, timeout, stdout_tail }` requires a nonempty `cmd` list with the executable followed by arguments. Kontora does not run a shell. It looks up bare executable names in absolute `PATH` entries. `dir` sets the working directory. `env` overrides inherited variables; Kontora removes its named web and operator token variables from the child environment. `stdin` supplies a string. `timeout` can shorten the callback's deadline.
+
+The result has `code`, `stdout`, and `stderr`. Nonzero exits still return a result. Startup and timeout failures raise errors. Kontora captures the first 1 MiB per stream by default. Set `stdout_tail` to an integer N from 1 to 1048576 to keep up to the last N bytes of stdout, with invalid UTF-8 removed. Cancellation stops the command's process group.
+
+### Store state
+
+State is local to the daemon host and separate for each config key. For ordinary lowercase names, the file is `<plugins_dir>/<name>/state.json`. Kontora uses an encoded directory for names that could collide on disk. Writes use a temporary file and rename. Treat the state as storage for JSON data, not secrets.
+
+- `k.state.get(key)` reads a string key; a missing key returns `nil`.
+- `k.state.set(key, value)` saves a JSON value. `k.state.delete(key)` removes it.
+- `k.state.update(key, fn)` reads the current value and calls `fn(current)`. Return the new value to save it, or `nil` to leave it unchanged. Kontora may rerun `fn` if another writer changed the key. Keep the function free of side effects.
+
+## Test a callback locally
+
+Download [`build-status.lua`](examples/plugins/build-status.lua) to your working directory. It polls a build API with a read-only `GET`. Use an absolute HTTP or HTTPS base URL without a query or fragment. The API must return a compact JSON status response under 4 MiB, including any `detail` field. Serve `{"state":"passed"}` at `/builds/linux/abc123` for this test:
+
+```sh
+kontora plugin check ./build-status.lua
+kontora plugin call ./build-status.lua probe --plugin-with '{"api_url":"http://127.0.0.1:8080"}' --with '{"job":"linux"}' --input '{"commit":"abc123"}'
+```
+
+The second command prints a JSON result with `"port": "pass"`. A `404` is a temporary error that reports the HTTP status. In a repository checkout, run `go test ./cmd/kontora -run '^TestDocumentedPluginExample$'` to try the script without starting a separate HTTP server.
+
+See the [`plugin call` reference](cli.md#kontora-plugin) for flags and output. A local call applies defaults but does not validate the full config schema or discover worktree evidence. Supply fields such as `commit` via `--input`. Validate the actual config before enabling a script.
+
+## Runtime limits and trust
+
+- Kontora runs plugins inside the daemon, with gopher-lua (Lua 5.1). There is no separate process or security sandbox. Trust plugins as you would a shell hook. `plugin call` also gives the script host access and can make real requests or run programs.
+- The runtime opens restricted base, `string`, `table`, `math`, and `coroutine` libraries. `os` only exposes `time`, `date`, `clock`, `difftime`, and `getenv`. There is no `io`, `package`, `debug`, `dofile`, `loadfile`, or `collectgarbage`. `require` only accepts `"kontora"`.
+- Config loads can run the script's top level to read the descriptor. Load has a 1-second deadline and cannot use the host functions. Keep the descriptor deterministic: a runtime reset checks it against the original.
+- Calls run one at a time per plugin, including across reloads. Different plugins can run in parallel. Time spent waiting for a turn counts against the deadline. Probes have 60 seconds. Doctor callbacks and local delivery calls have 10 seconds. Daemon deliveries use the notification attempt timeout.
+- Globals persist between calls. Kontora discards the Lua state if a running callback hits its deadline or the runtime recovers from a Go panic. The next call recreates it from the loaded script. A timeout while waiting for a turn or a shorter HTTP or command timeout does not reset the state by itself. Use `k.state` for data that must survive a reset.
+- The runtime limits stack and registry sizes. There is no Lua heap limit. A script that exhausts memory can stop the daemon.

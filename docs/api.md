@@ -30,7 +30,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/retry` | Retry eligible stopped work. Graph retry keeps the executable visit and loop counts, or repeats a paused command condition. A condition journal blocks retry. Refused at an `end` node. |
 | `POST /api/tickets/{id}/workflow-restart` | Start a new graph execution at entry (`{}` body), retaining history and worktree. |
 | `POST /api/tickets/{id}/workflow-recover` | Acknowledge inspected termination for graph state (`{"execution_id":"ID","revision":N}` body). |
-| `POST /api/tickets/{id}/workflow-release` | Release a declared human wait using inspected execution/wait identity and revision. See [durable releases](#durable-wait-releases). |
+| `POST /api/tickets/{id}/workflow-release` | Release a declared human or plugin wait using inspected execution/wait identity and revision. See [durable releases](#durable-wait-releases). |
 | `POST /api/workflow-events/deployment` | Record immutable deployment evidence for matching present or future waits. See [durable releases](#durable-wait-releases). |
 | `POST /api/tickets/{id}/skip` | Skip the current pipeline stage. |
 | `POST /api/tickets/{id}/set-stage` | Move ticket to a specific pipeline stage (`{"stage": "..."}` body). |
@@ -43,6 +43,8 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/config` | Available pipelines, agents, and projects (JSON). `agents` remains the sorted agent-name list; `agent_infos` adds sorted `{name, model, effort}` metadata for each agent. The top-level `default_pipeline` exposes the global pipeline default. Projects are sorted by name and carry `name`, `path`, `resolved_path` (`~` expanded), `pipeline`, `epic_child_pipeline`, `agent`, optional `notify`, and `notify_channels`. Optional top-level `default_notify` exposes `notifications.default_statuses`. `channels` and `default_channels` are the configured notification channel names and `notifications.default`; names only, never a chat id or a webhook URL. |
 | `GET /api/config/raw` | Read the full on-disk YAML configuration as JSON `content`, without redaction. See [Raw configuration](#raw-configuration). |
 | `PUT /api/config/raw` | Validate, replace, and reload the configuration using `content` and optional `expected_content`. See [Raw configuration](#raw-configuration). |
+| `GET /api/plugins` | List plugin runtime status and counters. See [Plugins](#plugins). |
+| `POST /api/plugins/{name}/reload` | Reload the config and scripts for the running daemon. See [Plugins](#plugins). |
 | `GET /api/tickets/{id}/logs` | Get uncapped raw logs, optionally by `stage` or by exact `stage` and `run`. |
 | `GET /api/tickets/{id}/activity` | Get structured stage activity or plaintext fallback. Supports `stage`, `run`, `after`, and `log_tail_bytes`. |
 | `POST /api/tickets/{id}/summary` | Set the ticket's `summary` field (`{"text": "..."}` body). |
@@ -89,7 +91,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/automations/{id}/runs/{n}/log` | Structured and raw logs; `?raw=1` downloads plain text. |
 | `GET /api/automations/{id}/runs/{n}/terminal` | Resolve the run's terminal identity on the server. |
 | `GET /ws/automations/{id}/{n}` | WebSocket terminal for a server-resolved automation run. |
-| `GET /api/events` | Server-Sent Events stream of ticket updates, companion invalidations, and automation invalidations. |
+| `GET /api/events` | Server-Sent Events stream of ticket updates and config, companion, automation, and plugin invalidations. |
 | `GET /ws/terminal/{id}` | WebSocket terminal for a verified running window or retained failure shell. Read-only by default; `rw=1` enables input. See [Terminal streams](#terminal-streams). |
 | `GET /health` | Health check (returns 200). |
 
@@ -124,6 +126,34 @@ need the advertised `tmux_session` or `tmux_socket`. If the initial connection
 does not report a matching `tickets_dir`, the TUI opens read-only file mode. If
 a refresh detects a different board later, the TUI disables attachment until
 you restart it. Explicit remote clients do not require these identity fields.
+
+### Plugins
+
+`GET /api/config` includes these arrays when configured plugins provide types:
+
+| Field | Entry |
+|-------|-------|
+| `channel_types` | `{type, plugin, secret, fields}`. `secret` says whether the type requires a credential. |
+| `wait_modes` | `{mode, plugin, fields, ports, needs, default_poll, min_poll}`. `needs` may be absent. `ports` lists only the script's ports. The graph must also define an edge for `timeout`. |
+
+`type` and `mode` are qualified names. `plugin` is the config key. Each `fields`
+entry lists `name`, `type`, and optional `required`, `enum`, and `sensitive`.
+The arrays expose schemas, not configured values or credentials.
+
+`GET /api/plugins` returns an array of status objects. Each includes `name`,
+`bundled`, `status` (`loaded` or `error`), and the counters `calls`, `errors`,
+`timeouts`, and `state_resets`. An entry may include `path`, `channel_types`,
+`wait_modes`, `last_error`, and `failed_path`. After a failed reload, `path`
+can still point to the running script while `failed_path` identifies the draft.
+A failed edit at the same path does not set `failed_path`.
+The endpoint does not include unconfigured bundled scripts; the CLI adds them to `plugin list`.
+
+`POST /api/plugins/{name}/reload` takes no body. The name must appear in daemon
+status. The daemon reloads the full config and all configured scripts. Success
+returns `204`; an unknown name returns `404`; a rejected reload returns `409`
+and keeps the previous config and runtimes. Both endpoints return `503` if the
+plugin service is unavailable. After a transport failure, check plugin status
+before retrying: the reload can finish after the client disconnects.
 
 ### Raw configuration
 
@@ -447,7 +477,12 @@ Wait-capable `graph_execution` also exposes `wait`, `wake`, `wake_count`, and
 `continuation`. Detail includes `wait_history` and retained evidence from previous executions.
 The wait includes its ID, kind, phase, absolute times, poll count, output,
 `output_truncated`, `log_path`, continuation instructions, workspace identity, and any receipt.
-These fields are read-only projections, not accepted mutation fields.
+For plugin waits, `graph_execution.wait.poll` is the effective interval in integer
+nanoseconds. The wait can also include `next_poll`, `probe_summary`, and
+`probe_error`. `graph_definition.nodes[].poll` is the configured override as a
+duration string and is absent when unset. These nodes can also include `with`,
+with sensitive settings masked. These fields are read-only projections, not
+accepted mutation fields.
 
 Durable waits use `status: "paused"`, presented as Waiting from graph metadata.
 They are distinct from `waiting_for_input`, which describes live agent questions.
@@ -491,8 +526,10 @@ In ticket detail, `graph_execution.transitions[].evaluation_id` matches
 has no transition entry.
 
 On a pending wait, pause disarms automatic progress and retry re-arms the same wait.
-Neither resets its absolute deadline. Run, move, schedule, init and done cannot bypass it.
-Cancel invalidates wake authority and stops the probe; restart invalidates old wait IDs.
+Neither resets its absolute deadline. If a plugin wait's deadline expired without
+a successful last probe, retry is refused; use `workflow-restart` after inspection.
+Run, move, schedule, init and done cannot bypass a wait. Cancel invalidates wake
+authority and stops the probe; restart invalidates old wait IDs.
 Deletion and transfer require cancellation first. Upload strips resumable graph/wait authority.
 Uncertain probe termination requires inspected `workflow-recover`, then a separate retry.
 An elapsed deadline cannot bypass recovery. Ready continuations retain enqueue intent across
@@ -520,7 +557,7 @@ Releases require the daemon. Agent waits use invocation-bound result v3 through
 `kontora wait` or Pi's `kontora_wait`, not an HTTP wait-submission endpoint.
 See [result schema](cli.md#kontora-wait) and [wait configuration](configuration.md#durable-waits).
 
-`POST /api/tickets/{id}/workflow-release` accepts all five fields:
+`POST /api/tickets/{id}/workflow-release` requires these five fields:
 
 ```json
 {
@@ -533,11 +570,16 @@ See [result schema](cli.md#kontora-wait) and [wait configuration](configuration.
 ```
 
 Read ticket detail first. Send the exact execution ID, wait ID, and numeric revision inspected.
-Only a pending, armed declared human wait is eligible. Expired deadlines,
-changed definitions, unresolved journals or recovery prevent a new release.
-An identical retry with the same ticket and request ID returns the stored receipt.
-Conflicting request-ID reuse or a new stale request returns `409`.
-Do not automatically replace a stale revision with the newest one.
+A new release requires a pending, armed human or plugin wait. Omit `port` for a
+human wait, which always takes `released`. For a new plugin release, send an
+explicit outgoing `port` such as `"pass"` to the daemon listed in the ticket's
+`claimed_by`. Expired deadlines, changed definitions, unresolved journals or
+recovery prevent a new release.
+
+An identical retry with the same ticket and request ID returns the stored
+receipt. Reusing the request ID with a changed payload, including `port`,
+returns `409`. A new stale request also returns `409`. Do not automatically
+replace a stale revision with the newest one.
 
 `POST /api/workflow-events/deployment` takes no ticket and requires all four fields:
 
@@ -1060,6 +1102,9 @@ change log. `ticket_updated` carries the changed ticket's projection;
 `ticket_deleted` removes that ticket. Secondary ticket events include `source`
 and must be keyed by `(source, id)`, independently of primary tickets. An
 unchanged secondary observation emits no secondary ticket updates.
+`plugins_updated` has the empty object `{}` as its data. It signals a change to
+plugin runtime status on reload, including failures. Refetch `GET /api/plugins`
+for the status. `config_reloaded` signals a new config snapshot.
 
 Ticket update events omit `body`, `description`, and `description_tail`.
 Fetch `GET /api/tickets/{id}` for primary detail or

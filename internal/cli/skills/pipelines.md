@@ -184,7 +184,8 @@ pipelines:
 are `complete`/`failed`; check ports are `pass`/`fail`; condition ports are
 `"true"`/`"false"`; loop ports are `repeat`/`exhausted`. End nodes have no ports
 and select `done`, `human_review`, `paused`, or a declared custom parked status.
-Checks require a nonempty command and positive timeout.
+Checks require a nonempty command and positive timeout. For wait nodes, see
+`kontora skills show pipelines 'Durable waits'` and `kontora skills show pipelines 'Plugin waits'`.
 
 A condition takes exactly one of `when` or `command`. A `when` condition reads
 only the latest executable result on the current path. It never falls back to
@@ -378,14 +379,16 @@ edges:
   - {from: {node: deploy, port: timeout}, to: inspect}
 ```
 
-Require one `released` edge, plus one `timeout` edge when a positive timeout is configured.
+For human and deployment waits, add one `released` edge. Add one `timeout` edge
+if the wait has a positive timeout. For plugin waits, see
+`kontora skills show pipelines 'Plugin waits'`.
 Omitted or zero timeout has no deadline or timeout edge. Negative values are invalid.
 Human waits cannot set `environment`; deployment waits require it.
 Use Go durations (`168h`, not `7d`). Declared waits create no executable visit or agent history row.
 Release or timeout preserves the preceding executable result for conditions.
 Registration uses no execution slot. Deployment entry requires an existing worktree and freezes its HEAD commit and repository identity.
 
-Idle waits consume no slot. Wait probes run `/bin/sh -c` in the retained worktree,
+Idle waits consume no slot. Agent-requested shell probes run `/bin/sh -c` in the retained worktree,
 sharing ordinary worker capacity without an LLM call:
 
 | Probe result | Action |
@@ -426,7 +429,8 @@ and explicitly restart the workflow.
 
 Human release requires inspected execution/wait identity, revision, request ID and reason.
 Deployment release requires repository, exact environment, full deployed commit and event ID.
-Both are daemon-only. See `kontora skills show cli 'kontora release'` for flags and matching rules.
+Both are daemon-only. Plugin waits use an explicit port. See
+`kontora skills show cli 'kontora release'` for flags and matching rules.
 
 Keep ticket state, invocation/finalization journals and `<logs_dir>/<ticket>/workflow-probe.json` for recovery.
 `<logs_dir>/<ticket>/workflow-control.json` freezes a released or timed-out control wait before the ticket update.
@@ -440,6 +444,33 @@ Intentional continuation is not a failure retry. Declared waits and probes add n
 
 Recovery covers daemon-process restarts. See `kontora skills show pipelines 'Workflow graphs'` for recovery limits.
 See `kontora skills show pipelines Compatibility` before enabling waits.
+
+## Plugin waits
+
+Use `type: wait`, `mode: <plugin-key>/<mode>`, and a positive `timeout` in a
+version 2 graph. `poll` can override the mode's default and must meet its
+minimum. Put mode settings in `with`. Omit `with` only if no settings are
+required. Add one edge per declared outcome and one `timeout` edge.
+
+For example, enable `plugins: {github: {}}` and use
+`{id: ci, type: wait, mode: github/checks, timeout: 2h, poll: 2m}`. Add edges for
+`pass`, `fail`, and `timeout`. Push the ticket worktree's HEAD before the wait.
+The script uses the daemon account's `gh` login. Set `with.repo` to
+`[HOST/]OWNER/REPO` if `gh repo view` would select the wrong repository.
+`with.ignore` lists exact check names and status contexts. `with.no_checks`
+accepts `wait` (default), `pass`, or `fail`. The minimum poll interval is `30s`.
+
+Plugin probes run in the daemon and use no worker slot. A temporary error is
+recorded as `probe_error` and retried. A permanent error pauses the ticket.
+At the deadline, Kontora takes `timeout` only if the last recorded probe finished
+before the deadline and returned without error. Otherwise Kontora pauses the
+ticket. If the deadline expired without a successful last probe, inspect the wait
+and use `workflow-restart` instead of `retry`.
+To release a pending, armed plugin wait, use `kontora release --port PORT` with
+the inspected identity. See `kontora skills show cli 'kontora release'`.
+
+Script edits and plugin-level settings changes do not change the graph
+fingerprint. Changing the wait node's `mode`, `timeout`, `poll`, or `with` does.
 
 ## What a run is
 

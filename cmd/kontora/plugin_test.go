@@ -64,6 +64,57 @@ return k.plugin {
 	}
 }
 
+func TestDocumentedPluginExample(t *testing.T) {
+	path := filepath.Join("..", "..", "docs", "examples", "plugins", "build-status.lua")
+	const invalidURL = "api_url must be an absolute HTTP or HTTPS URL without a query or fragment"
+	for _, tc := range []struct {
+		name, base, requestPath, body, want, wantError string
+		status                                         int
+		permanent                                      bool
+	}{
+		{name: "passed", base: "$server", requestPath: "/builds/linux/abc123", status: http.StatusOK,
+			body: `{"state":"passed"}`, want: `{"port":"pass","summary":"Build passed"}`},
+		{name: "failed", base: "$server/ci/", requestPath: "/ci/builds/linux/abc123", status: http.StatusOK,
+			body: `{"state":"failed","detail":"unit tests failed"}`,
+			want: `{"port":"fail","summary":"Build failed","output":"unit tests failed"}`},
+		{name: "not found", base: "$server", requestPath: "/builds/linux/abc123", status: http.StatusNotFound,
+			wantError: "Build API returned HTTP 404"},
+		{name: "query", base: "$server/api?format=json", wantError: invalidURL, permanent: true},
+		{name: "fragment", base: "$server/api#status", wantError: invalidURL, permanent: true},
+		{name: "relative URL", base: "/ci", wantError: invalidURL, permanent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.status == 0 || r.Method != http.MethodGet || r.URL.RequestURI() != tc.requestPath {
+					t.Errorf("unexpected build request: %s %s", r.Method, r.URL.RequestURI())
+					http.NotFound(w, r)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprint(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			base := strings.Replace(tc.base, "$server", srv.URL, 1)
+			stdout, stderr, err := runCLISeparated(t, nil, nil, "plugin", "call", path, "probe",
+				"--plugin-with", fmt.Sprintf(`{"api_url":%q}`, base),
+				"--with", `{"job":"linux"}`, "--input", `{"commit":"abc123"}`)
+			if tc.wantError != "" {
+				requirePluginExit1(t, err, stderr+stdout)
+				var result struct {
+					Error     string `json:"error"`
+					Permanent bool   `json:"permanent"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(stdout), &result))
+				require.Contains(t, result.Error, tc.wantError)
+				require.Equal(t, tc.permanent, result.Permanent)
+				return
+			}
+			require.NoError(t, err, stderr)
+			require.JSONEq(t, tc.want, stdout)
+		})
+	}
+}
+
 func TestPluginTemplates(t *testing.T) {
 	for _, tc := range []struct {
 		name, flag, method, input, want string

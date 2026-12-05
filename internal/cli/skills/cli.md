@@ -771,8 +771,8 @@ kontora release --execution-id EXECUTION_ID --wait-id WAIT_ID --revision N \
 ```
 
 For a plugin wait, add `--port PORT`, for example `--port pass` for `github/checks`.
-Use a port with an outgoing edge on the wait node.
-Omit `--port` for human waits, which always take `released`.
+Use a port with an outgoing edge on the wait node. Send the request to the
+claiming daemon. Omit `--port` for human waits, which always take `released`.
 
 The five flags shown in the example are required for both types of wait.
 Use a unique request ID for each manual release on the board.
@@ -1291,9 +1291,11 @@ or declared wait in `node`. Executables accept `outcome: complete` or `failed` a
 zero. Omitted outcome defaults to `complete` for zero and `failed` otherwise.
 Checks route by exit code, reject `failed` with zero, and cannot supply a verdict.
 An agent verdict must be declared. A successful agent must supply one if the node
-declares verdicts. Wait events use `wait: released` or, when configured,
-`wait: timeout`, with no completion fields. A command condition event supplies
-only `node` and `exit_code`, for example `{"node":"has-notes","exit_code":0}`.
+declares verdicts. Human and deployment wait events use `wait: released` or,
+when configured, `wait: timeout`. Plugin wait events use any outgoing port,
+including `timeout`. Omit completion fields for all wait events. A command
+condition event supplies only `node` and `exit_code`, for example
+`{"node":"has-notes","exit_code":0}`.
 A `when` condition needs no event.
 
 The final line distinguishes end, waiting, missing input, and rejection. Only
@@ -1325,9 +1327,9 @@ It includes unconfigured bundled plugins. If `status` is `error`, read
 `last_error`. The daemon can still be serving the previous runtime.
 
 `kontora plugin reload NAME` asks the daemon to reload its config and all
-configured scripts. Both commands require a running daemon. `NAME` must be known
-to the daemon. If reload times out, check `plugin list` before retrying. The
-daemon may have applied the change.
+configured scripts. Both commands require a running daemon and accept `--url`
+and `--token`. `NAME` must be known to the daemon. If reload times out, check
+`plugin list` before retrying. The daemon may have applied the change.
 
 The other subcommands run locally:
 
@@ -1362,6 +1364,9 @@ kontora plugin new --wait ./example.lua
 kontora plugin check ./example.lua
 kontora plugin call ./example.lua probe
 ```
+
+See `kontora skills show config Plugins` for configuration and
+https://worksonmyai.github.io/kontora/plugin-development/ for the script API.
 
 ## kontora config
 

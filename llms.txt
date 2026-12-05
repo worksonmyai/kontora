@@ -15,7 +15,9 @@ kontora skills list cli
 kontora skills show cli "kontora new"
 ```
 
-`kontora skills show TOPIC SECTION` prints one section. Topics include `cli`, `config`, `tickets`, and `pipelines`. Use `kontora COMMAND -h` for command help. Put flags before positional arguments.
+`kontora skills show TOPIC SECTION` prints one section. Topics include `cli`, `config`, `tickets`, `pipelines`, and `plugins`. Use `kontora COMMAND -h` for command help. Put flags before positional arguments.
+
+For Lua plugins that add notification channels or workflow waits, read `kontora skills show plugins`. It covers bundled plugins, local testing, and how to write a script.
 
 If the binary lacks `skills`, report its version and use command help. Web documentation can describe a newer version.
 
@@ -96,3 +98,5 @@ These are agent instructions, not automatic answer capture or enforced filesyste
 - [Tickets](https://github.com/worksonmyai/kontora/blob/main/docs/tickets.md): lifecycle, dependencies, and epics.
 - [Remote access](https://github.com/worksonmyai/kontora/blob/main/docs/remote.md): authentication and daemon-host paths.
 - [Automations](https://github.com/worksonmyai/kontora/blob/main/docs/automations.md): recurring runs.
+- [Plugins](https://github.com/worksonmyai/kontora/blob/main/docs/plugins.md): bundled Slack and GitHub setup and reload diagnostics.
+- [Plugin development](https://github.com/worksonmyai/kontora/blob/main/docs/plugin-development.md): Lua API and a testable build status example.

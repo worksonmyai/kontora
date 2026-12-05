@@ -1147,7 +1147,9 @@ expired without a successful last probe, use `workflow-restart` instead. See the
 [GitHub checks example](plugins.md#wait-for-github-checks).
 
 Changing a node's `mode`, `timeout`, `poll`, or `with` changes the graph
-fingerprint. Editing the script or plugin-level settings does not.
+fingerprint. Editing the script or plugin-level settings does not. See
+[reload and troubleshoot](plugins.md#reload-and-troubleshoot) for the effect
+of a reload on an armed wait.
 
 ### Stage fields
 
@@ -1984,14 +1986,15 @@ Nothing is persisted and nothing is replayed, so this is not at-least-once
 delivery.
 
 The whole `notifications` block reloads live. Deliveries that start after a reload
-use the updated channels, credentials, timeout, attempts and backoff. Removing a channel
+use the updated channels, timeout, attempts and backoff. Removing a channel
 or disabling notifications drops its queued events. Enabling notifications keeps
 the tracked ticket statuses, so the next transition can be delivered without a restart.
 
 If a new or changed channel's secret cannot be read, the daemon skips that
-channel and logs a warning. The rest of the reload still applies. An unchanged
-channel keeps its running credential; editing only its secret file does not
-refresh that credential.
+channel and logs a warning. The rest of the reload still applies. The daemon
+keeps the previous credential result for an unchanged channel, including a
+failure to read it. If you update a secret file in place, restart the daemon
+or change the channel config to make the daemon read the file again.
 
 ### The webhook payload
 

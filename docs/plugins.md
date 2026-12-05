@@ -2,6 +2,8 @@
 
 Plugins add notification channel types and polling wait modes to graph workflows. Kontora runs them as Lua scripts inside the daemon. Enable only scripts you trust with the daemon's permissions. No build step is needed.
 
+For the installed binary's plugin reference, run `kontora skills show plugins`.
+
 ## Enable a plugin
 
 Add a bundled plugin under `plugins` in the [config file](configuration.md#creating-the-config). Kontora ships `slack` and `github`, but does not enable them by default. To enable Slack:
@@ -53,7 +55,7 @@ notifications:
   default_statuses: [paused, human_review]
 ```
 
-`thread` defaults to `true`. The first message for a ticket starts a thread; later messages for that ticket and Slack channel reply to it. Give the daemon write access to the Slack state directory (`<plugins_dir>/slack`) so it can remember thread parents. Another daemon can start a separate thread, and a parent more than 30 days old is no longer reused. Set `thread: false` to post stand-alone messages.
+`thread` defaults to `true`. The plugin saves the parent message's timestamp and reuses it for the same ticket, Slack channel, and API endpoint. Give the daemon write access to `<plugins_dir>/slack`. If Slack accepts a post but later messages do not join its thread, check the plugin log for a missing timestamp or state write failure. Another daemon can start a separate thread. The plugin does not reuse parents more than 30 days old. Set `thread: false` to post stand-alone messages.
 
 The plugin-level `with.api_url` defaults to `https://slack.com/api`. Override it only for a trusted test endpoint. The script sends the bot token to that endpoint.
 
@@ -61,16 +63,16 @@ See [notification defaults and routing](configuration.md#notifications) for whic
 
 ## Wait for GitHub checks
 
-The [bundled GitHub script](https://github.com/worksonmyai/kontora/blob/main/plugins/github/plugin.lua) provides `github/checks`. Install the GitHub CLI (`gh`) on the daemon host. If `gh` is not authenticated, run `gh auth login` for the target host as the daemon's account. Run `gh auth status` with the daemon's account and environment. Verify that the login can read the target repository's checks and commit statuses. The plugin uses that login and does not take a token in `with`. If `gh` is not on the daemon's `PATH`, set `plugins.github.with.gh` to its absolute path.
+The [bundled GitHub script](https://github.com/worksonmyai/kontora/blob/main/plugins/github/plugin.lua) provides `github/checks`. Install the GitHub CLI (`gh`) on the daemon host. The plugin uses `gh` authentication from the daemon's account and environment. It does not take a token in `with`. Check authentication for the target host and verify access to the repository's checks and commit statuses. If needed, run `gh auth login` for the target host as the daemon's account. If `gh` is not on the daemon's `PATH`, set `plugins.github.with.gh` to its absolute path.
 
 The wait freezes the ticket worktree's HEAD commit at entry. Push that commit to GitHub before entering the wait. The wait reads check runs and commit statuses for that commit, including checks that are not required for merging.
 
-- Set `with.repo` on the wait node to `[HOST/]OWNER/REPO` if the stage pushes to another repository. If omitted, `gh repo view` selects the repository from the worktree. Give the daemon write access to `<plugins_dir>/github` in that case so it can cache the result.
+- Set `with.repo` on the wait node to `[HOST/]OWNER/REPO` if the stage pushes to another repository. If omitted, `gh repo view` selects the repository from the worktree. Use `HOST/OWNER/REPO`, or set `GH_HOST` with `OWNER/REPO`, to skip `gh repo view`. If the plugin uses `gh repo view`, give the daemon write access to `<plugins_dir>/github` to cache the result.
 - `with.ignore` lists exact, case-sensitive check names or status contexts. If all reported checks are ignored, the wait takes `pass`.
 - `with.no_checks` is `wait` by default. Set it to `pass` or `fail` to take that port when GitHub reports no checks, including when it does not know the commit yet.
 - `poll` defaults to `2m` and must be at least `30s`. Set a positive `timeout` on the wait node.
 
-While any non-ignored check is running, the wait keeps polling. When all finish, it takes `pass` if none failed, or `fail` with a list of failures and available GitHub Actions log excerpts. At the deadline, the wait takes `timeout` only if the last recorded probe finished before the deadline and returned without error. Otherwise, Kontora pauses the ticket.
+The wait considers only non-ignored checks that GitHub has reported. While any are running, the wait keeps polling. When the reported checks finish, the wait takes `pass` if none failed, or `fail` with failure details and log excerpts when available. It does not wait for expected checks to appear or verify branch protection. At the deadline, the wait takes `timeout` only if the last recorded probe finished before the deadline and returned without error. Otherwise, Kontora pauses the ticket.
 
 This pipeline pushes, waits for checks, and allows two repair passes before pausing. Use it for tickets whose branches the agents are authorized to commit and push. The push stage needs Git push access in addition to the plugin's `gh` login. Set the remote and branch rules for your repository before using the example.
 
@@ -120,15 +122,15 @@ Select `github-ci` for an existing ticket branch with commits ready to push. See
 
 ## Reload and troubleshoot
 
-The daemon watches the config and configured script files. Save the config or send `SIGHUP` to load a new entry. Use `kontora plugin reload NAME` for a plugin the daemon already knows; the command reloads the entire config. Changing `plugins_dir` requires a restart. Unchanged plugins keep their Lua globals; a call already running can finish on the old runtime. Editing a script can change future probes of an existing wait without changing its graph fingerprint.
+The daemon watches the config and configured script files. Save the config or send `SIGHUP` to load a new entry. Use `kontora plugin reload NAME` for a plugin the daemon already knows; the command reloads the entire config. Changing `plugins_dir` requires a restart. Unchanged plugins keep their Lua globals. A running callback can finish on the old runtime, but a successful reload discards probe results from the previous config. Later probes can use the new script without a graph fingerprint change. An armed wait keeps its saved poll interval and deadline. If the new script needs a worktree or commit that the wait lacks, Kontora can disarm the wait.
 
 | Symptom | What to check |
 |---------|---------------|
 | Script missing at startup | Check the `path` against `plugins_dir`, or omit `path` for a bundled script. `kontora doctor` reports script, load, descriptor and settings problems. |
 | Syntax error after an edit | The daemon keeps the previous config and runtimes if reload fails. `kontora plugin list` shows `status: error` with `last_error`. Fix the script and save again. Local commands that load the broken config can fail even while the daemon keeps running. |
-| Bundled plugin shows `not_configured` | Add it under `plugins`. `kontora plugin list` requires a running daemon and includes unconfigured bundled entries. |
-| Slack does not post | Run `kontora doctor` with the daemon's account and environment to check the credential. Verify the token scope, channel ID and bot membership. Check the daemon log for delivery errors. If you fix or rotate a token at the same file path, restart the daemon. Reloading does not reread credentials for an unchanged channel. |
-| GitHub cannot read checks | Run `kontora doctor --run-plugin-doctor` with the daemon's account and environment for trusted scripts. The GitHub plugin reports `gh executable` and `gh auth status`. Verify access to the target repository. Plain `kontora doctor` skips plugin callbacks. |
+| Bundled plugin shows `not_configured` | Add it under `plugins`; this entry alone does not make the name available to `plugin reload`. `kontora plugin list` requires a reachable daemon web API. |
+| Slack does not post | Run `kontora doctor` with the daemon's account and environment to check the credential. Verify the token scope, channel ID and bot membership. Check the daemon log for delivery errors. If you fix or rotate a token at the same file path, restart the daemon. To reload without a restart, change the channel's credential source. |
+| GitHub cannot read checks | For trusted scripts, run `kontora doctor --run-plugin-doctor` with the daemon's account and environment. The GitHub callback checks `gh --version`, then `gh auth status` if the executable works. These checks do not verify access to the target repository. Plain `kontora doctor` skips plugin callbacks. |
 | GitHub wait stays paused after a fix | Inspect `probe_error` and the wait deadline. Run `kontora retry` to rearm the wait if the graph definition still matches and the wait is eligible. If the deadline expired without a successful last probe, use `kontora workflow-restart` instead. See [plugin waits](configuration.md#plugin-waits). |
 
 Script log messages normally go to `<logs_dir>/plugins/<name>.log`. Kontora rotates at 10 MiB and retains one `.log.1` file. If another registry owns the log directory, the daemon logs the path of a separate directory. Some names use hashed log filenames. Check the daemon log for reload or log-file errors.

@@ -1327,9 +1327,10 @@ It includes unconfigured bundled plugins. If `status` is `error`, read
 `last_error`. The daemon can still be serving the previous runtime.
 
 `kontora plugin reload NAME` asks the daemon to reload its config and all
-configured scripts. Both commands require a running daemon and accept `--url`
-and `--token`. `NAME` must be known to the daemon. If reload times out, check
-`plugin list` before retrying. The daemon may have applied the change.
+configured scripts. Both commands require a reachable daemon web API and
+accept `--url` and `--token`. `NAME` must be known to the daemon. A CLI-only
+`not_configured` entry does not qualify. If reload times out, check `plugin list`
+before retrying. The daemon may have applied the change.
 
 The other subcommands run locally:
 
@@ -1365,8 +1366,8 @@ kontora plugin check ./example.lua
 kontora plugin call ./example.lua probe
 ```
 
-See `kontora skills show config Plugins` for configuration and
-https://worksonmyai.github.io/kontora/plugin-development/ for the script API.
+See `kontora skills show plugins` for setup, local authoring examples, and links
+to the script API.
 
 ## kontora config
 

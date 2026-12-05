@@ -30,6 +30,7 @@ var skillTopics = []skillTopic{
 	{"tickets", "The ticket file: frontmatter fields, statuses and relations", "skills/tickets.md"},
 	{"pipelines", "Stages, pipelines, runs, and where logs and worktrees live", "skills/pipelines.md"},
 	{"config", "Config fields, including hooks, automations and notification channels", "skills/config.md"},
+	{"plugins", "Use, test and write Lua plugins for notification channels and workflow waits", "skills/plugins.md"},
 }
 
 // Skills prints the built-in reference topics. It reads neither the config file

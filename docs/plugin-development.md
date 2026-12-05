@@ -10,7 +10,9 @@ kontora plugin check ./my-ci.lua
 kontora plugin describe ./my-ci.lua
 ```
 
-`new` defaults to the wait template. Use `--channel` for a notification template. The parent directory must exist. `new` refuses to overwrite an existing file. `check` loads the script, validates its descriptor, and warns about `min_poll` values below `10s`. `describe` prints the descriptor as JSON. Neither command calls a handler.
+`new` defaults to the wait template. Use `--channel` for a notification template. The parent directory must exist. `new` refuses to overwrite an existing file. `check` loads the script, validates its descriptor, and warns about `min_poll` values below `10s`. `describe` prints the descriptor as JSON. Both commands execute the script's top level without calling handlers.
+
+For the installed binary's authoring guide and starter examples, run `kontora skills show plugins 'Develop a plugin'`.
 
 ## Declare the plugin
 
@@ -78,11 +80,11 @@ Every callback receives plugin context: `{name, instance, kontora_version, setti
 
 - `mode` (qualified), `settings` (node settings with defaults), `wait_id`, `ticket_id`, `node_id`, `execution_id` and `poll_count` (prior completed attempts).
 - `entered_at` and `deadline` as timestamp strings.
-- `worktree`, `repo_path`, `repository`, `branch`, `base_branch`, and `commit` when available. `worktree` is the ticket checkout. `repo_path` is the configured local repository path. `repository` is the resolved local Git common directory, not a remote name. `commit` is the commit frozen at wait entry.
+- `worktree`, `repo_path`, `repository`, `branch`, `base_branch`, and `commit` when available. `worktree` is the ticket checkout. `repo_path` is the ticket's repository path with `~` expanded. `repository` is the resolved local Git common directory, not a remote name. `commit` is the commit frozen at wait entry.
 
 Return `nil` or omit `port` to keep polling. A result table accepts only `port`, `summary`, `output`, and `retry_after`. Return a declared port to finish the wait. `retry_after` is a nonnegative duration string and can extend the poll interval.
 
-`plugin call` prints `summary` and `output` as separate fields. The daemon puts the first line of `summary` before `output` and limits the combined text to 16 KiB. When the wait continues to an agent, the combined text is available as `{{ .Wake.Output }}`.
+`plugin call` prints nonempty `summary` and `output` as separate fields. The daemon puts the first line of `summary` before `output` and limits the combined text to 16 KiB. If the daemon takes a port automatically and continues to an agent, the combined text is available as `{{ .Wake.Output }}`. Manual release does not forward probe output.
 
 A probe must be safe to repeat and must not change the system it checks. For example, read a build result without triggering or acknowledging a build. A local cache is fine if a repeated probe still gives a valid result. If the daemon stops before saving an answer, the next daemon may repeat the probe.
 
@@ -104,7 +106,7 @@ A probe must be safe to repeat and must not change the system it checks. For exa
 
 ### Raise errors
 
-- `error("message")` reports a temporary error. Waits record the error and poll again. Notifications can retry under their delivery policy.
+- `error("message")` reports a temporary error. The daemon records the error and can poll again before the [wait deadline](configuration.md#plugin-waits). Notifications can retry under their delivery policy.
 - `error(k.retry_after("30s", "message"))` reports a temporary error with a minimum delay before retry.
 - `error(k.permanent("message"))` pauses a wait or stops retries for the notification. A permanent error does not take a wait's `fail` port. Return that port for a completed check with a failed outcome.
 
@@ -117,21 +119,23 @@ The functions below work only inside `probe`, `deliver`, or `doctor`. They rejec
 | Function | Contract |
 |----------|----------|
 | `k.json.encode(value)`, `k.json.decode(text)` | Convert JSON values to and from Lua. An empty table encodes as `{}`. Use `k.json.array(t)` to mark a dense list, including an empty one. JSON `null` decodes to `k.json.null`, which is distinct from `nil`. |
-| `k.log.debug/info/warn/error(message, attrs)` | Write to the [plugin log](plugins.md#reload-and-troubleshoot). Pass optional attributes as a table with string keys. `print(...)` writes an info message. |
+| `k.log.debug/info/warn/error(message, attrs)` | Pass a message string. Optional `attrs` is a table with string keys. `print(...)` writes an info message. |
 | `k.duration(text)` | Parse a duration such as `"2m"` and return seconds as a number. |
 | `k.permanent(message)`, `k.retry_after(delay, message)` | Create error values to pass to `error(...)`. |
 
-The JSON bridge requires valid UTF-8 and limits nesting to 128 levels. Decoding rejects integers outside ±(2^53 − 1). Use strings for larger IDs.
+The daemon writes callback messages to the [plugin log](plugins.md#reload-and-troubleshoot). `plugin call` writes them to stderr. `kontora doctor --run-plugin-doctor` reports diagnostic rows and discards callback log messages.
+
+The JSON bridge requires valid UTF-8 and limits nesting to 128 levels. Decoding rejects integers outside ±(2^53 − 1) and nonintegers that would round to an integer. Use strings for larger IDs.
 
 ### HTTP requests
 
-`k.http.request { url, method, headers, body, timeout }` requires `url`. `method` defaults to `GET`. Headers are a string-to-string table; `body` is a string. `timeout` defaults to `"30s"` and cannot extend the callback's deadline.
+`k.http.request { url, method, headers, body, timeout }` requires `url`. `method` defaults to `GET`. Headers are a string-to-string table; `body` is a string. `timeout` defaults to `"30s"`. Set a positive duration to override it. The HTTP request cannot extend the callback's deadline.
 
 The result has `status`, `headers`, and `body`. A body-read failure can return partial bytes and `body_error`. The function reads at most the first 4 MiB and does not set `body_error` just because it reached that limit. HTTP errors and redirects return a result. The function does not follow redirects. Failures before response headers raise a temporary error. Response header names use HTTP capitalization (for example `Retry-After`). Repeated values are joined with `, ` except `Set-Cookie`, which is a list.
 
 ### Run a command
 
-`k.exec { cmd, dir, env, stdin, timeout, stdout_tail }` requires a nonempty `cmd` list with the executable followed by arguments. Kontora does not run a shell. It looks up bare executable names in absolute `PATH` entries. `dir` sets the working directory. `env` overrides inherited variables; Kontora removes its named web and operator token variables from the child environment. `stdin` supplies a string. `timeout` can shorten the callback's deadline.
+`k.exec { cmd, dir, env, stdin, timeout, stdout_tail }` requires a nonempty `cmd` list with the executable followed by arguments. Kontora does not run a shell. It looks up bare executable names in absolute `PATH` entries. `dir` sets the working directory. `env` overrides inherited variables; Kontora removes its named web and operator token variables from the child environment. `stdin` supplies a string. A positive `timeout` can give the command an earlier deadline than the callback.
 
 The result has `code`, `stdout`, and `stderr`. Nonzero exits still return a result. Startup and timeout failures raise errors. Kontora captures the first 1 MiB per stream by default. Set `stdout_tail` to an integer N from 1 to 1048576 to keep up to the last N bytes of stdout, with invalid UTF-8 removed. Cancellation stops the command's process group.
 
@@ -145,7 +149,7 @@ State is local to the daemon host and separate for each config key. For ordinary
 
 ## Test a callback locally
 
-Download [`build-status.lua`](examples/plugins/build-status.lua) to your working directory. It polls a build API with a read-only `GET`. Use an absolute HTTP or HTTPS base URL without a query or fragment. The API must return a compact JSON status response under 4 MiB, including any `detail` field. Serve `{"state":"passed"}` at `/builds/linux/abc123` for this test:
+Download [`build-status.lua`](examples/plugins/build-status.lua) to your working directory. It polls a build API with a read-only `GET`. Use an absolute base URL starting with `http://` or `https://`, without a query or fragment. Use ASCII letters, digits, underscores, or hyphens in job names. The API must return a compact JSON status response under 4 MiB, including any `detail` field. Serve `{"state":"passed"}` at `/builds/linux/abc123` for this test:
 
 ```sh
 kontora plugin check ./build-status.lua
@@ -161,6 +165,6 @@ See the [`plugin call` reference](cli.md#kontora-plugin) for flags and output. A
 - Kontora runs plugins inside the daemon, with gopher-lua (Lua 5.1). There is no separate process or security sandbox. Trust plugins as you would a shell hook. `plugin call` also gives the script host access and can make real requests or run programs.
 - The runtime opens restricted base, `string`, `table`, `math`, and `coroutine` libraries. `os` only exposes `time`, `date`, `clock`, `difftime`, and `getenv`. There is no `io`, `package`, `debug`, `dofile`, `loadfile`, or `collectgarbage`. `require` only accepts `"kontora"`.
 - Config loads can run the script's top level to read the descriptor. Load has a 1-second deadline and cannot use the host functions. Keep the descriptor deterministic: a runtime reset checks it against the original.
-- Calls run one at a time per plugin, including across reloads. Different plugins can run in parallel. Time spent waiting for a turn counts against the deadline. Probes have 60 seconds. Doctor callbacks and local delivery calls have 10 seconds. Daemon deliveries use the notification attempt timeout.
-- Globals persist between calls. Kontora discards the Lua state if a running callback hits its deadline or the runtime recovers from a Go panic. The next call recreates it from the loaded script. A timeout while waiting for a turn or a shorter HTTP or command timeout does not reset the state by itself. Use `k.state` for data that must survive a reset.
+- Calls run one at a time per plugin, including across reloads. Different plugins can run in parallel. Time spent waiting for a turn counts against the deadline. Probes have up to 60 seconds, subject to the workflow wait deadline. Doctor callbacks and local delivery calls have 10 seconds. Daemon deliveries use the notification attempt timeout.
+- Globals persist between calls. Kontora discards the Lua state if an active callback is canceled, hits its deadline, or recovers from a Go panic. The next call recreates it from the loaded script. A timeout while waiting for a turn or a shorter HTTP or command timeout does not reset the state by itself. Use `k.state` for data that must survive a reset.
 - The runtime limits stack and registry sizes. There is no Lua heap limit. A script that exhausts memory can stop the daemon.

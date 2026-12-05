@@ -149,8 +149,9 @@ A failed edit at the same path does not set `failed_path`.
 The endpoint does not include unconfigured bundled scripts; the CLI adds them to `plugin list`.
 
 `POST /api/plugins/{name}/reload` takes no body. The name must appear in daemon
-status. The daemon reloads the full config and all configured scripts. Success
-returns `204`; an unknown name returns `404`; a rejected reload returns `409`
+status. A CLI-only `not_configured` entry does not qualify. The daemon reloads
+the full config and all configured scripts. Success returns `204`; an unknown
+name returns `404`; a rejected reload returns `409`
 and keeps the previous config and runtimes. Both endpoints return `503` if the
 plugin service is unavailable. After a transport failure, check plugin status
 before retrying: the reload can finish after the client disconnects.
@@ -478,11 +479,12 @@ Wait-capable `graph_execution` also exposes `wait`, `wake`, `wake_count`, and
 The wait includes its ID, kind, phase, absolute times, poll count, output,
 `output_truncated`, `log_path`, continuation instructions, workspace identity, and any receipt.
 For plugin waits, `graph_execution.wait.poll` is the effective interval in integer
-nanoseconds. The wait can also include `next_poll`, `probe_summary`, and
-`probe_error`. `graph_definition.nodes[].poll` is the configured override as a
-duration string and is absent when unset. These nodes can also include `with`,
-with sensitive settings masked. These fields are read-only projections, not
-accepted mutation fields.
+nanoseconds. The API omits this field when the effective interval is zero. The
+wait can also include `next_poll`, `probe_summary`, and `probe_error`.
+`graph_definition.nodes[].poll` is the configured override as a duration string,
+including `"0s"` for an explicit zero. The API omits the override when unset.
+These nodes can also include `with`, with sensitive settings masked. These
+fields are read-only projections, not accepted mutation fields.
 
 Durable waits use `status: "paused"`, presented as Waiting from graph metadata.
 They are distinct from `waiting_for_input`, which describes live agent questions.

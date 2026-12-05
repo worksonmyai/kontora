@@ -369,6 +369,7 @@ Script logs normally go to
 For `slack/message`, configure the bot token with `secret_env` or `secret_file`
 and set `with: {channel: C0123ABCD, thread: true}`. `thread` defaults to `true`.
 For `github/checks`, see `kontora skills show pipelines 'Plugin waits'`.
+To write and test a custom script, see `kontora skills show plugins 'Develop a plugin'`.
 
 ## notifications
 

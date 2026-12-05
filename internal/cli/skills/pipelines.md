@@ -455,10 +455,12 @@ required. Add one edge per declared outcome and one `timeout` edge.
 For example, enable `plugins: {github: {}}` and use
 `{id: ci, type: wait, mode: github/checks, timeout: 2h, poll: 2m}`. Add edges for
 `pass`, `fail`, and `timeout`. Push the ticket worktree's HEAD before the wait.
-The script uses the daemon account's `gh` login. Set `with.repo` to
-`[HOST/]OWNER/REPO` if `gh repo view` would select the wrong repository.
-`with.ignore` lists exact check names and status contexts. `with.no_checks`
-accepts `wait` (default), `pass`, or `fail`. The minimum poll interval is `30s`.
+The script uses `gh` authentication from the daemon's account and environment.
+Set `with.repo` to `[HOST/]OWNER/REPO` if `gh repo view` would select the wrong
+repository. `with.ignore` lists exact check names and status contexts.
+`with.no_checks` accepts `wait` (default), `pass`, or `fail`. The minimum poll
+interval is `30s`. The script only checks what GitHub reports. It does not
+wait for expected checks to appear or verify branch protection.
 
 Plugin probes run in the daemon and use no worker slot. A temporary error is
 recorded as `probe_error` and retried. A permanent error pauses the ticket.
@@ -471,6 +473,7 @@ the inspected identity. See `kontora skills show cli 'kontora release'`.
 
 Script edits and plugin-level settings changes do not change the graph
 fingerprint. Changing the wait node's `mode`, `timeout`, `poll`, or `with` does.
+To write a wait mode, see `kontora skills show plugins 'Develop a plugin'`.
 
 ## What a run is
 

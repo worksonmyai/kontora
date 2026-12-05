@@ -122,7 +122,7 @@ func TestSkills(t *testing.T) {
 	}{
 		{
 			name: "no arguments lists the topics",
-			want: []string{"cli", "tickets", "pipelines", "config"},
+			want: []string{"cli", "tickets", "pipelines", "config", "plugins"},
 		},
 		{
 			name:    "list omits the disabled orchestrator topic",
@@ -135,6 +135,23 @@ func TestSkills(t *testing.T) {
 			args:    []string{"list", "cli"},
 			want:    []string{"kontora new", "kontora skills", "Polling for ticket attention"},
 			notWant: []string{"--description-file"},
+		},
+		{
+			name:    "plugin headings are discoverable",
+			args:    []string{"list", "plugins"},
+			want:    []string{"Choose a plugin", "Develop a plugin", "Validate and enable", "References and examples"},
+			notWant: []string{"kontora plugin new"},
+		},
+		{
+			name:    "plugin development section has local examples",
+			args:    []string{"show", "plugins", "Develop a plugin"},
+			want:    []string{"kontora plugin new --wait", "kontora plugin new --channel", "kontora plugin call ./example.lua probe", "--plugin-with", "--input"},
+			notWant: []string{"## Validate and enable"},
+		},
+		{
+			name: "plugin references link to source examples",
+			args: []string{"show", "plugins", "References and examples"},
+			want: []string{"plugin-development/", "build-status.lua", "plugins/slack/plugin.lua", "plugins/github/plugin.lua"},
 		},
 		{
 			name: "show prints the whole topic",

@@ -1105,15 +1105,15 @@ Pass `--run-plugin-doctor` only if you trust the config and its scripts. The fla
 
 | Command | What it does |
 |---------|--------------|
-| `kontora plugin list` | Print live plugin status, errors, and counters as JSON. Includes unconfigured bundled plugins. Requires a running daemon. |
-| `kontora plugin reload NAME` | Ask the daemon to reload its config and all configured scripts. Requires a running daemon. `NAME` must be known to the daemon. |
+| `kontora plugin list` | Print live plugin status, errors, and counters as JSON. Includes unconfigured bundled plugins. |
+| `kontora plugin reload NAME` | Ask the daemon to reload its config and all configured scripts. `NAME` must be known to the daemon. A CLI-only `not_configured` entry does not qualify. |
 | `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if a wait mode has `min_poll` below 10 seconds. |
 | `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `deliver`, or `doctor` locally. |
 | `kontora plugin new [--wait\|--channel] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
 
-`plugin list` and `plugin reload` support `--url` and `--token`. The other
-subcommands run locally. If `plugin list` shows `status: error`, read `last_error`.
+`plugin list` and `plugin reload` require a reachable daemon web API. Both
+support `--url` and `--token`. The other subcommands run locally. If `plugin list` shows `status: error`, read `last_error`.
 The daemon can still be serving the previous runtime. If a reload request times
 out, check `plugin list` before retrying. The daemon may have applied the change.
 
@@ -1134,7 +1134,7 @@ for the Lua API and a test example.
 
 `config` prints the effective configuration with defaults applied, with `web.token` replaced by a placeholder. In remote mode it prints the daemon's pipelines, agents, and custom statuses instead.
 
-`config edit` opens the config in `$EDITOR`. In remote mode it fetches the daemon's file, validates the result locally, and uploads it; the daemon reloads as part of the save.
+`config edit` opens the config in `$EDITOR`. In remote mode it fetches the daemon's file, checks the draft locally, and uploads it. Local checks do not load plugin scripts or validate descriptor-specific settings. The daemon validates those before saving and reloading.
 
 ## Utilities
 
@@ -1144,13 +1144,14 @@ Reads Claude Code stream-json on stdin and prints it as readable text. Takes no 
 
 ### `kontora skills`
 
-Prints the agent-facing reference topics embedded in the binary: `cli`, `tickets`, `pipelines` and `config`. They are written for an agent driving Kontora from a shell, flags and arguments first, and cover the same ground as this site in a shorter form. Reads neither the config file nor the ticket store, so it answers in remote mode and before `kontora setup`.
+Prints the agent-facing reference topics embedded in the binary: `cli`, `tickets`, `pipelines`, `config`, and `plugins`. The topics cover the same ground as this site in a shorter form. The command reads neither the config file nor the ticket store, so it works in remote mode and before `kontora setup`.
 
 ```bash
 kontora skills list                 # the topics, one line each
 kontora skills list cli             # that topic's section headings
 kontora skills show tickets         # the whole topic as markdown
 kontora skills show cli "kontora new"   # one section of it
+kontora skills show plugins             # plugin setup, authoring, and examples
 ```
 
 The section argument matches a `##` or `###` heading: exactly first, then as a unique case-insensitive substring, so `show cli "kontora new"` prints `## kontora new`. An ambiguous name prints the candidates and exits 1, as does an unknown topic. A bare `new` is ambiguous because it also matches `kontora automation new`.

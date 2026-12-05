@@ -109,9 +109,9 @@ Plugins add notification channel types such as `slack/message` and graph wait
 modes such as `github/checks`. Leave them disabled unless the user asks for them.
 Enable a bundled script with an entry such as `plugins: {slack: {}}`. Set `path`
 for a local Lua script; relative paths start at `plugins_dir`. Keep credentials
-out of `with`. Use `kontora skills show config Plugins` and
-`kontora skills show cli 'kontora plugin'`. Plugins run inside the daemon with
-its permissions. Do not run plugin callbacks from a config you do not trust.
+out of `with`. Use `kontora skills show plugins` for setup, local testing, and
+script examples. Plugins run inside the daemon with its permissions. Do not
+run plugin callbacks from a config you do not trust.
 
 Each `secondary_tickets_dirs` entry is a path string or a mapping with required
 string `path` and optional string `name`. No other keys are accepted. Set `name`
@@ -370,10 +370,11 @@ Do not put secrets in the config. For the web token, tell the user to pass
    yourself. Resolution searches `$PATH`, then `~/.local/bin`,
    `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`.
 
-   Two checks only warn, and both are normal: a tickets or logs directory that
-   does not exist yet, which the daemon creates on use, and a web port that is
-   unavailable, which is what an already running daemon looks like. Fix the
-   failures. Read the warnings and decide.
+   Fix failures and read warnings even when `doctor` exits zero. A missing
+   tickets or logs directory can be normal before first use. A running daemon
+   can occupy the web port. Missing notification credentials require attention.
+   If a plugin reload failed, inspect `kontora plugin list`. The daemon may
+   still be using the previous script even if the draft config is valid.
 4. Back up the current file when one exists.
 [[ if .SymlinkTarget -]]
 5. Copy the candidate over `[[ .SymlinkTarget ]]`. Write through the target so

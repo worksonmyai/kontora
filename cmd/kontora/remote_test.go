@@ -28,8 +28,15 @@ import (
 )
 
 func TestReleaseCommands(t *testing.T) {
-	for _, deployment := range []bool{false, true} {
-		t.Run(map[bool]string{false: "human", true: "deployment"}[deployment], func(t *testing.T) {
+	for _, tc := range []struct {
+		name, port string
+		deployment bool
+	}{
+		{name: "human"},
+		{name: "plugin", port: "pass"},
+		{name: "deployment", deployment: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var gotPath string
 			var gotBody map[string]any
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -52,20 +59,27 @@ func TestReleaseCommands(t *testing.T) {
 			}))
 			defer srv.Close()
 			args := []string{"release", "--url", srv.URL, "--token", "release-token"}
-			if deployment {
+			if tc.deployment {
 				args = append(args, "--repo", "/daemon/repo", "--environment", "production", "--rev", strings.Repeat("a", 40), "--event-id", "deploy-1")
 			} else {
 				args = append(args, "tst-rel", "--execution-id", "exec", "--wait-id", "wait", "--revision", "7", "--request-id", "approval", "--reason", "Approved")
+				if tc.port != "" {
+					args = append(args, "--port", tc.port)
+				}
 			}
 			out, err := runCLI(t, nil, args...)
 			require.NoError(t, err, out)
 			assert.Equal(t, "accepted-receipt", strings.TrimSpace(out))
-			if deployment {
+			if tc.deployment {
 				assert.Equal(t, "/api/workflow-events/deployment", gotPath)
 				assert.Equal(t, map[string]any{"repository": "/daemon/repo", "environment": "production", "commit": strings.Repeat("a", 40), "event_id": "deploy-1"}, gotBody)
 			} else {
 				assert.Equal(t, "/api/tickets/tst-release/workflow-release", gotPath)
-				assert.Equal(t, map[string]any{"execution_id": "exec", "wait_id": "wait", "revision": float64(7), "request_id": "approval", "reason": "Approved"}, gotBody)
+				want := map[string]any{"execution_id": "exec", "wait_id": "wait", "revision": float64(7), "request_id": "approval", "reason": "Approved"}
+				if tc.port != "" {
+					want["port"] = tc.port
+				}
+				assert.Equal(t, want, gotBody)
 			}
 		})
 	}
@@ -81,6 +95,8 @@ func TestReleaseFlagAndStageRefusals(t *testing.T) {
 		{"missing revision", []string{"release", "tst-release", "--execution-id", "exec", "--wait-id", "wait", "--request-id", "r", "--reason", "Approved"}, nil, "revision"},
 		{"abbreviated commit", []string{"release", "--repo", "/repo", "--environment", "prod", "--rev", "abc", "--event-id", "e"}, nil, "full lowercase commit ID"},
 		{"mixed forms", []string{"release", "tst-release", "--repo", "/repo"}, nil, "takes no ticket"},
+		{"port on deployment", []string{"release", "--repo", "/repo", "--port", "pass"}, nil, "takes no ticket"},
+		{"empty port", []string{"release", "tst-release", "--port="}, nil, "port must not be empty"},
 		{"own ticket", []string{"release", "tst-rel"}, []string{"KONTORA_TICKET_ID=tst-release", "KONTORA_STAGE=code"}, "stage's agent"},
 		{"deployment from agent", []string{"release", "--repo", "/repo"}, []string{"KONTORA_TICKET_ID=tst-release"}, "refused"},
 	} {

@@ -49,8 +49,8 @@ func DeploymentRelease(cfg *config.Config, req web.DeploymentReleaseRequest) (*t
 	return client.DeploymentRelease(req)
 }
 
-func ParseWorkflowRelease(executionID, waitID, revision, requestID, reason string) (web.WorkflowReleaseRequest, error) {
-	req := web.WorkflowReleaseRequest{ExecutionID: executionID, WaitID: waitID, RequestID: requestID, Reason: reason}
+func ParseWorkflowRelease(executionID, waitID, revision, requestID, reason, port string) (web.WorkflowReleaseRequest, error) {
+	req := web.WorkflowReleaseRequest{ExecutionID: executionID, WaitID: waitID, RequestID: requestID, Reason: reason, Port: port}
 	if err := req.Validate(); err != nil {
 		return req, err
 	}

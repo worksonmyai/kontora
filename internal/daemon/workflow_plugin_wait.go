@@ -91,6 +91,9 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 		if !ok || node.Mode != w.Kind || w.Disarmed || w.Phase != "pending" || now.Before(w.NextPoll) || !now.Before(w.Deadline) {
 			return errExecutionChanged
 		}
+		if d.pluginReleasePending(st.Ticket) {
+			return errExecutionChanged
+		}
 		if err := validatePluginWaitEvidence(cfg, w); err != nil {
 			st.Ticket.GraphState.Revision++
 			if err := pausePluginWait(st.Ticket, err.Error()); err != nil {
@@ -174,7 +177,7 @@ func (d *Daemon) pollPluginWait(ctx, callCtx context.Context, cfg *config.Config
 	}
 	saved, err := d.patchWorkflowWaitGraph(t, path, func(current *ticket.Ticket, graph *config.WorkflowGraph) error {
 		w := current.GraphState.Wait
-		if ctx.Err() != nil || w.Disarmed || w.Phase != "pending" {
+		if ctx.Err() != nil || w.Disarmed || w.Phase != "pending" || d.pluginReleasePending(t) {
 			return errExecutionChanged
 		}
 		if err := validateWaitWorkspaceProgress(current, w); err != nil {

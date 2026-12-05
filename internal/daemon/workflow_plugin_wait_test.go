@@ -344,8 +344,16 @@ func TestPluginWaitJournalProtectsPort(t *testing.T) {
 }
 
 func TestPluginWaitDestinationCannotArm(t *testing.T) {
-	for _, port := range []string{"fail", "timeout"} {
-		t.Run(port, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, port string
+		manual     bool
+	}{
+		{name: "probe result", port: "fail"},
+		{name: "deadline", port: "timeout"},
+		{name: "manual release", port: "fail", manual: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			port := tc.port
 			h := pluginWaitFixture(t, "", "return nil", nil)
 			graph := h.cfg.Pipelines["plugin"].Graph
 			graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "deploy", Type: "wait", Mode: "deployment", Environment: "test", Timeout: config.Duration{Duration: time.Hour}})
@@ -369,6 +377,21 @@ func TestPluginWaitDestinationCannotArm(t *testing.T) {
 			clock := newWorkflowWaitTestClock()
 			d := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithPluginRegistry(fake))
 			parked := enterPluginWait(t, h, d, false)
+			if tc.manual {
+				req := eventHumanRequest(&resultFixture{tkt: parked})
+				req.Port = port
+				receipt, err := d.WorkflowRelease(parked.ID, req)
+				require.ErrorIs(t, err, web.ErrInvalidState)
+				require.ErrorContains(t, err, `arm workflow wait "deploy": deployment wait requires an existing worktree`)
+				require.Nil(t, receipt)
+				require.NoDirExists(t, d.workflowEventsDir())
+				require.Equal(t, parked.GraphState, h.readTask(parked.ID+".md").GraphState)
+				req.Port = "pass"
+				receipt, err = d.WorkflowRelease(parked.ID, req)
+				require.NoError(t, err)
+				require.Equal(t, receipt, h.readTask(parked.ID + ".md").GraphState.WaitHistory[0].Receipt)
+				return
+			}
 			d.reconcileWorkflowWaits(t.Context())
 			d.background.Wait()
 			if port == "timeout" {
@@ -386,6 +409,63 @@ func TestPluginWaitDestinationCannotArm(t *testing.T) {
 			d.reconcileWorkflowWaits(t.Context())
 			d.background.Wait()
 			require.Equal(t, 1, calls)
+		})
+	}
+}
+
+func TestPluginWaitReceiptIsolation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		own     bool
+		expired bool
+	}{
+		{name: "own receipt blocks poll", own: true},
+		{name: "own receipt blocks expiry", own: true, expired: true},
+		{name: "another receipt permits poll"},
+		{name: "another receipt permits expiry", expired: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pluginWaitFixture(t, "", "return nil", nil)
+			calls := 0
+			fake := &fakePluginRegistry{probe: func(context.Context, pluginwire.ProbeInput) (pluginwire.ProbeResult, error) {
+				calls++
+				if tc.expired {
+					return pluginwire.ProbeResult{}, nil
+				}
+				return pluginwire.ProbeResult{Port: "fail"}, nil
+			}}
+			clock := newWorkflowWaitTestClock()
+			d := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithPluginRegistry(fake))
+			parked := enterPluginWait(t, h, d, false)
+			wantPort, initialCalls := "fail", 0
+			if tc.expired {
+				d.reconcileWorkflowWaits(t.Context())
+				d.background.Wait()
+				parked = h.readTask(parked.ID + ".md")
+				clock.Advance(parked.GraphState.Wait.Deadline.Sub(clock.Now()))
+				wantPort, initialCalls = "timeout", 1
+			}
+			owner := parked.Clone()
+			if !tc.own {
+				require.NoError(t, owner.SetField("id", "tst-other"))
+			}
+			dir := d.pluginReleaseDir(owner)
+			require.NoError(t, os.MkdirAll(dir, 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{"), 0600))
+			for range 2 {
+				d.reconcileWorkflowWaits(t.Context())
+				d.background.Wait()
+			}
+			got := h.readTask(parked.ID + ".md")
+			if tc.own {
+				require.Equal(t, initialCalls, calls)
+				require.Equal(t, parked.GraphState, got.GraphState)
+				require.Equal(t, time.Minute, d.nextWorkflowWait(clock.Now()))
+				return
+			}
+			require.Equal(t, 1, calls)
+			require.Equal(t, "repair", got.Stage)
+			require.Equal(t, wantPort, got.GraphState.Wake.Reason)
 		})
 	}
 }
@@ -516,8 +596,16 @@ func TestPluginWaitDiscardsStaleProbe(t *testing.T) {
 }
 
 func TestPluginWaitReloadChecksRequiredEvidence(t *testing.T) {
-	for _, need := range []string{"commit", "worktree"} {
-		t.Run(need, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, need string
+		accepted   bool
+	}{
+		{name: "new commit requirement", need: "commit"},
+		{name: "new worktree requirement", need: "worktree"},
+		{name: "accepted release before restart", need: "worktree", accepted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			need := tc.need
 			h := pluginWaitFixture(t, "", "return {port = 'fail'}", nil)
 			data, err := yaml.Marshal(h.cfg)
 			require.NoError(t, err)
@@ -530,10 +618,40 @@ func TestPluginWaitReloadChecksRequiredEvidence(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(stop)
 			parked := enterPluginWait(t, h, d, need == "commit")
+			var event *workflowEvent
+			if tc.accepted {
+				req := eventHumanRequest(&resultFixture{tkt: parked})
+				req.Port = "pass"
+				path := filepath.Join(h.tasksDir, parked.ID+".md")
+				var eventPath string
+				eventPath, event = manualReleaseEvent(t, d, parked, path, req)
+				require.NoError(t, saveWorkflowEvent(eventPath, event))
+			}
 			scriptPath := filepath.Join(h.cfg.PluginsDir, "plugin.lua")
 			script, err := os.ReadFile(scriptPath)
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(scriptPath, []byte(strings.Replace(string(script), "needs = {}", "needs = {'"+need+"'}", 1)), 0600))
+			if tc.accepted {
+				cfg, runtimes, err := (configload.Loader{}).LoadPlugins(t.Context(), configPath)
+				require.NoError(t, err)
+				restarted := h.newDaemon(cfg, WithWorkflowWaitClock(d.workflowClock))
+				stop, err := restarted.startPlugins(t.Context(), cfg, runtimes)
+				require.NoError(t, err)
+				t.Cleanup(stop)
+				require.NoError(t, restarted.initialScan(h.tasksDir))
+				for range 2 {
+					restarted.reconcileWorkflowWaits(t.Context())
+					restarted.background.Wait()
+				}
+				require.Equal(t, parked.GraphState, h.readTask(parked.ID+".md").GraphState)
+				restarted.reconcileWorkflowEvents()
+				got := h.readTask(parked.ID + ".md")
+				require.Equal(t, "stop", got.Stage)
+				require.Len(t, got.GraphState.WaitHistory, 1)
+				require.Equal(t, event.Receipt, got.GraphState.WaitHistory[0].Receipt)
+				require.Zero(t, restarted.plugins().List()[0].Calls)
+				return
+			}
 			require.NoError(t, d.reloadConfig())
 			d.reconcileWorkflowWaits(t.Context())
 			d.background.Wait()

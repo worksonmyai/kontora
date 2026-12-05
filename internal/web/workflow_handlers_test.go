@@ -27,12 +27,20 @@ func (m *releaseMockService) DeploymentRelease(req DeploymentReleaseRequest) (*t
 
 func TestWorkflowReleaseStrictAPI(t *testing.T) {
 	valid := `{"execution_id":"exec-1","wait_id":"wait-1","revision":0,"request_id":"request-1","reason":"Approved"}`
+	with := func(extra string) string { return "{" + extra + "," + valid[1:] }
 	for _, tc := range []struct {
 		name, body string
 		serviceErr error
 		status     int
 	}{
 		{"accepted", valid, nil, 200},
+		{"plugin port", with(`"port":"pass"`), nil, 200},
+		{"empty port", with(`"port":""`), nil, 400},
+		{"null port", with(`"port":null`), nil, 400},
+		{"numeric port", with(`"port":7`), nil, 400},
+		{"duplicate port", with(`"port":"pass","port":"fail"`), nil, 400},
+		{"case folded port", with(`"Port":"pass"`), nil, 400},
+		{"port without revision", strings.Replace(with(`"port":"pass"`), `"revision":0,`, "", 1), nil, 400},
 		{"unicode reason", strings.Replace(valid, "Approved", `Approved \ud83d\ude80 \ufffd`, 1), nil, 200},
 		{"stale", valid, ErrInvalidState, 409},
 		{"not found", valid, ErrTicketNotFound, 404},
@@ -61,6 +69,11 @@ func TestWorkflowReleaseStrictAPI(t *testing.T) {
 				assert.Equal(t, "t-001", id)
 				assert.Equal(t, "exec-1", req.ExecutionID)
 				assert.Equal(t, "wait-1", req.WaitID)
+				if tc.name == "plugin port" {
+					assert.Equal(t, "pass", req.Port)
+				} else {
+					assert.Empty(t, req.Port)
+				}
 				assert.Empty(t, req.Operator)
 				return &ticket.WorkflowReceipt{ID: "receipt-1", RequestID: req.RequestID, AcceptedAt: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, tc.serviceErr
 			}}

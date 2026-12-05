@@ -1,7 +1,10 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -39,6 +43,15 @@ func workflowEventFixture(t *testing.T, kind string, terminal bool) *resultFixtu
 	if kind == "deployment" {
 		graph.Nodes[0].Environment = "production"
 	}
+	if ticket.IsPluginWaitKind(kind) {
+		graph.Nodes[0].Timeout.Duration = time.Hour
+		graph.Edges[0].From.Port = "pass"
+		graph.Nodes = append(graph.Nodes, conditionTestNode("condition"))
+		graph.Edges = append(graph.Edges,
+			conditionTestEdge("gate", "fail", "condition"), conditionTestEdge("gate", "timeout", "stop"),
+			conditionTestEdge("condition", "true", "done"), conditionTestEdge("condition", "false", "stop"),
+		)
+	}
 	h.cfg.Pipelines["release"] = config.PipelineDefinition{Graph: graph}
 	h.cfg.AutoPickUp = new(false)
 	path := h.writeTicket("tst-release.md", h.taskMD("tst-release", "paused", "release"))
@@ -48,6 +61,11 @@ func workflowEventFixture(t *testing.T, kind string, terminal bool) *resultFixtu
 	fingerprint, err := workflowFingerprint(h.cfg, tkt, graph)
 	require.NoError(t, err)
 	w := &ticket.WorkflowWait{ID: "wait-release", Kind: kind, Phase: "pending", ExecutionID: "execution-release", NodeID: "gate", RequestedAt: time.Now(), Branch: tkt.Branch}
+	if ticket.IsPluginWaitKind(kind) {
+		w.Deadline = w.RequestedAt.Add(time.Hour)
+		w.Repository, err = worktree.CommonDir(h.repoDir)
+		require.NoError(t, err)
+	}
 	if kind == "deployment" {
 		path := filepath.Join(h.wtDir, "release")
 		eventTestGit(t, h.repoDir, "worktree", "add", "-b", tkt.Branch, path, "HEAD")
@@ -58,6 +76,9 @@ func workflowEventFixture(t *testing.T, kind string, terminal bool) *resultFixtu
 	}
 	require.NoError(t, tkt.SetField("graph_state", &ticket.GraphState{Version: 2, ExecutionID: w.ExecutionID, Revision: 7, DefinitionFingerprint: fingerprint, Wait: w}))
 	d := h.newDaemon(h.cfg)
+	if ticket.IsPluginWaitKind(kind) {
+		require.NoError(t, tkt.SetField("claimed_by", d.instanceName))
+	}
 	f := &resultFixture{h: h, d: d, path: path, tkt: tkt}
 	f.write(t)
 	d.tickets[tkt.ID] = newTicketState(tkt, path)
@@ -76,11 +97,35 @@ func eventHumanRequest(f *resultFixture) web.WorkflowReleaseRequest {
 		Revision: f.tkt.GraphState.Revision, RequestID: "approval-1", Reason: "Approved"}
 }
 
-func TestWorkflowHumanRelease(t *testing.T) {
-	for _, terminal := range []bool{false, true} {
-		t.Run(map[bool]string{false: "continuation", true: "control completion"}[terminal], func(t *testing.T) {
-			f := workflowEventFixture(t, "human", terminal)
+func manualReleaseEvent(t *testing.T, d *Daemon, tkt *ticket.Ticket, path string, req web.WorkflowReleaseRequest) (string, *workflowEvent) {
+	t.Helper()
+	receipt := &ticket.WorkflowReceipt{ID: workflowEventKey("human", req.RequestID), RequestID: req.RequestID, Reason: req.Reason, AcceptedAt: d.waitNow().UTC()}
+	application, err := d.releaseApplication(tkt, path, receipt, req.Port)
+	require.NoError(t, err)
+	kind := "human"
+	eventPath := d.workflowEventPath("human", req.RequestID)
+	if req.Port != "" {
+		kind = "plugin"
+		eventPath = filepath.Join(d.pluginReleaseDir(tkt), filepath.Base(eventPath))
+	}
+	return eventPath, &workflowEvent{Version: 1, Kind: kind, Human: &req, TicketID: tkt.ID, Receipt: receipt, Applications: []*workflowEventApplication{application}}
+}
+
+func TestWorkflowManualRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, port, wantPort, wantStage, eventKind string
+		terminal                                         bool
+	}{
+		{name: "human continuation", kind: "human", wantPort: "released", wantStage: "work", eventKind: "human"},
+		{name: "human completion", kind: "human", wantPort: "released", wantStage: "done", eventKind: "human", terminal: true},
+		{name: "plugin pass", kind: "github/checks", port: "pass", wantPort: "pass", wantStage: "work", eventKind: "plugin"},
+		{name: "plugin fail to condition", kind: "github/checks", port: "fail", wantPort: "fail", wantStage: "condition", eventKind: "plugin"},
+		{name: "plugin timeout", kind: "github/checks", port: "timeout", wantPort: "timeout", wantStage: "stop", eventKind: "plugin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := workflowEventFixture(t, tc.kind, tc.terminal)
 			req := eventHumanRequest(f)
+			req.Port = tc.port
 			req.Operator = "operator-alice"
 			receipt, err := f.d.WorkflowRelease(f.tkt.ID, req)
 			require.NoError(t, err)
@@ -93,18 +138,27 @@ func TestWorkflowHumanRelease(t *testing.T) {
 			assert.Equal(t, receipt, got.GraphState.WaitHistory[0].Receipt)
 			assert.Empty(t, got.History, "a control wait is not an agent invocation")
 			assert.Empty(t, got.InvocationID)
-			if terminal {
+			assert.Equal(t, tc.wantStage, got.Stage)
+			require.Len(t, got.GraphState.Transitions, 1)
+			assert.Equal(t, tc.wantPort, got.GraphState.Transitions[0].Port)
+			switch tc.wantStage {
+			case "done":
 				assert.Equal(t, ticket.StatusDone, got.Status)
 				assert.False(t, got.CompletedAt.IsZero())
 				_, err := os.Stat(controlCleanupPath(f.h.cfg, got.ID))
 				require.NoError(t, err)
-			} else {
+			case "work", "condition":
 				assert.Equal(t, ticket.StatusTodo, got.Status)
 				assert.True(t, got.GraphState.Continuation)
 				assert.True(t, f.d.queued[got.ID], "explicit requeue even with automatic pickup disabled")
+				assert.Equal(t, &ticket.WakeContext{Reason: tc.wantPort, WaitID: req.WaitID, Receipt: receipt}, got.GraphState.Wake)
+			case "stop":
+				assert.Equal(t, ticket.StatusPaused, got.Status)
 			}
-			stored, err := readWorkflowEvent(f.d.workflowEventPath("human", req.RequestID))
+			_, stored, err := f.d.readManualRelease(req.RequestID)
 			require.NoError(t, err)
+			assert.Equal(t, tc.eventKind, stored.Kind)
+			assert.Equal(t, tc.port, stored.Human.Port)
 			require.Len(t, stored.Applications, 1)
 			assert.True(t, stored.Applications[0].Applied)
 			// Idempotency is receipt-based, not current ticket lifecycle-based.
@@ -114,10 +168,20 @@ func TestWorkflowHumanRelease(t *testing.T) {
 			assert.Equal(t, receipt, retried)
 			assert.Equal(t, got.GraphState, f.h.readTask("tst-release.md").GraphState)
 			conflict := req
-			conflict.Reason = "different payload"
+			switch tc.port {
+			case "":
+				conflict.Reason = "different payload"
+			case "pass":
+				conflict.Port = "fail"
+			default:
+				conflict.Port = "pass"
+			}
 			_, err = f.d.WorkflowRelease(f.tkt.ID, conflict)
 			require.ErrorIs(t, err, web.ErrInvalidState)
 			conflict = req
+			_, err = f.d.WorkflowRelease("tst-other", req)
+			require.ErrorIs(t, err, web.ErrInvalidState)
+			require.ErrorContains(t, err, "request_id was already accepted with a different payload")
 			conflict.RequestID = "new-stale-request"
 			_, err = f.d.WorkflowRelease(f.tkt.ID, conflict)
 			require.ErrorIs(t, err, web.ErrInvalidState)
@@ -185,42 +249,90 @@ func TestWorkflowHandoffAcrossDeclaredWait(t *testing.T) {
 }
 
 func TestWorkflowReleaseRegistersNextControlWait(t *testing.T) {
-	f := workflowEventFixture(t, "human", false)
-	graph := f.h.cfg.Pipelines[f.tkt.Pipeline].Graph
-	graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "second-gate", Type: "wait", Mode: "human"})
-	graph.Edges[0].To = "second-gate"
-	graph.Edges = append(graph.Edges, config.WorkflowEdge{From: config.WorkflowPort{Node: "second-gate", Port: "released"}, To: "done"})
-	fingerprint, err := workflowFingerprint(f.h.cfg, f.tkt, graph)
-	require.NoError(t, err)
-	s := f.tkt.GraphState.Clone()
-	s.DefinitionFingerprint = fingerprint
-	require.NoError(t, f.tkt.SetField("graph_state", s))
-	f.write(t)
-	req := eventHumanRequest(f)
-	receipt, err := f.d.WorkflowRelease(f.tkt.ID, req)
-	require.NoError(t, err)
-	got := f.h.readTask("tst-release.md")
-	assert.Equal(t, ticket.StatusPaused, got.Status)
-	assert.Equal(t, "second-gate", got.Stage)
-	require.NotNil(t, got.GraphState.Wait)
-	assert.NotEqual(t, req.WaitID, got.GraphState.Wait.ID)
-	assert.Equal(t, "second-gate", got.GraphState.Wait.NodeID)
-	assert.Equal(t, "pending", got.GraphState.Wait.Phase)
-	require.Len(t, got.GraphState.WaitHistory, 1)
-	assert.Equal(t, receipt, got.GraphState.WaitHistory[0].Receipt)
-	assert.Empty(t, got.History)
-	_, err = f.d.WorkflowRelease(f.tkt.ID, req)
-	require.NoError(t, err)
-	assert.Equal(t, got.GraphState, f.h.readTask("tst-release.md").GraphState)
+	for _, tc := range []struct{ kind, port string }{{"human", ""}, {"github/checks", "pass"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			f := workflowEventFixture(t, tc.kind, false)
+			graph := f.h.cfg.Pipelines[f.tkt.Pipeline].Graph
+			graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "second-gate", Type: "wait", Mode: "human"})
+			graph.Edges[0].To = "second-gate"
+			graph.Edges = append(graph.Edges, config.WorkflowEdge{From: config.WorkflowPort{Node: "second-gate", Port: "released"}, To: "done"})
+			fingerprint, err := workflowFingerprint(f.h.cfg, f.tkt, graph)
+			require.NoError(t, err)
+			s := f.tkt.GraphState.Clone()
+			s.DefinitionFingerprint = fingerprint
+			require.NoError(t, f.tkt.SetField("graph_state", s))
+			f.write(t)
+			req := eventHumanRequest(f)
+			req.Port = tc.port
+			var frozen *ticket.WorkflowWait
+			if tc.port != "" {
+				path, event := manualReleaseEvent(t, f.d, f.tkt, f.path, req)
+				frozen = event.Applications[0].After.State.Wait
+				require.NotNil(t, frozen)
+				require.NoError(t, saveWorkflowEvent(path, event))
+				f.d.reconcileWorkflowEvents()
+			}
+			receipt, err := f.d.WorkflowRelease(f.tkt.ID, req)
+			require.NoError(t, err)
+			got := f.h.readTask("tst-release.md")
+			assert.Equal(t, ticket.StatusPaused, got.Status)
+			assert.Equal(t, "second-gate", got.Stage)
+			require.NotNil(t, got.GraphState.Wait)
+			if frozen != nil {
+				assert.Equal(t, frozen.ID, got.GraphState.Wait.ID)
+			}
+			assert.NotEqual(t, req.WaitID, got.GraphState.Wait.ID)
+			assert.Equal(t, "second-gate", got.GraphState.Wait.NodeID)
+			assert.Equal(t, "pending", got.GraphState.Wait.Phase)
+			require.Len(t, got.GraphState.WaitHistory, 1)
+			assert.Equal(t, receipt, got.GraphState.WaitHistory[0].Receipt)
+			assert.Empty(t, got.History)
+			_, err = f.d.WorkflowRelease(f.tkt.ID, req)
+			require.NoError(t, err)
+			assert.Equal(t, got.GraphState, f.h.readTask("tst-release.md").GraphState)
+		})
+	}
 }
 
 func TestWorkflowReleaseRefusals(t *testing.T) {
-	for _, change := range []string{"execution", "wait", "revision", "fingerprint", "disarmed", "recovery", "timer", "running", "invocation", "journal", "expired", "wrong kind", "retained runner"} {
+	for _, change := range []string{"execution", "wait", "revision", "fingerprint", "disarmed", "recovery", "timer", "running", "invocation", "journal", "expired", "wrong kind", "retained runner", "plugin without timeout", "plugin foreign claim", "plugin without claim", "plugin pending transition", "plugin moved repository", "plugin changed branch"} {
 		t.Run(change, func(t *testing.T) {
-			f := workflowEventFixture(t, "human", false)
+			kind := "human"
+			if strings.HasPrefix(change, "plugin ") {
+				kind = "github/checks"
+			}
+			f := workflowEventFixture(t, kind, false)
 			req := eventHumanRequest(f)
 			s := f.tkt.GraphState
+			if ticket.IsPluginWaitKind(kind) {
+				req.Port = "pass"
+			}
+			var wantError string
 			switch change {
+			case "plugin foreign claim":
+				require.NoError(t, f.tkt.SetField("claimed_by", "other-daemon"))
+				wantError = `plugin wait is claimed by daemon "other-daemon"`
+			case "plugin without claim":
+				require.NoError(t, f.tkt.SetField("claimed_by", ""))
+				wantError = "plugin wait has no daemon claim"
+			case "plugin pending transition":
+				path := workflowControlPath(f.h.cfg, f.tkt.ID)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+				require.NoError(t, os.WriteFile(path, []byte("{}"), 0600))
+				wantError = "a saved workflow transition has not replayed"
+			case "plugin moved repository":
+				require.NoError(t, os.Rename(f.h.repoDir, f.h.repoDir+"-moved"))
+				wantError = "workflow wait workspace identity changed"
+			case "plugin changed branch":
+				require.NoError(t, f.tkt.SetField("branch", "other"))
+				wantError = "workflow wait workspace identity changed"
+			case "plugin without timeout":
+				req.Port = "timeout"
+				graph := f.h.cfg.Pipelines[f.tkt.Pipeline].Graph
+				graph.Nodes[0].Timeout.Duration = 0
+				fingerprint, err := workflowFingerprint(f.h.cfg, f.tkt, graph)
+				require.NoError(t, err)
+				s.DefinitionFingerprint = fingerprint
 			case "execution":
 				req.ExecutionID = "old"
 			case "wait":
@@ -255,11 +367,68 @@ func TestWorkflowReleaseRefusals(t *testing.T) {
 			require.NoError(t, err)
 			_, err = f.d.WorkflowRelease(f.tkt.ID, req)
 			require.ErrorIs(t, err, web.ErrInvalidState)
+			if wantError != "" {
+				require.ErrorContains(t, err, wantError)
+			}
 			after, err := os.ReadFile(f.path)
 			require.NoError(t, err)
 			assert.Equal(t, before, after)
-			_, err = os.Stat(f.d.workflowEventPath("human", req.RequestID))
-			assert.ErrorIs(t, err, os.ErrNotExist)
+			require.NoDirExists(t, f.d.workflowEventsDir())
+		})
+	}
+}
+
+func TestWorkflowReleasePortAPI(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, port string
+		stale            bool
+		status           int
+	}{
+		{name: "plugin pass", kind: "github/checks", port: "pass", status: http.StatusOK},
+		{name: "plugin unknown port", kind: "github/checks", port: "merged", status: http.StatusConflict},
+		{name: "plugin stale revision", kind: "github/checks", port: "pass", stale: true, status: http.StatusConflict},
+		{name: "plugin missing port", kind: "github/checks", status: http.StatusBadRequest},
+		{name: "human cannot choose a port", kind: "human", port: "pass", status: http.StatusBadRequest},
+		{name: "human cannot specify released", kind: "human", port: "released", status: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := workflowEventFixture(t, tc.kind, false)
+			srv, err := web.New(f.d, f.d.broker, "127.0.0.1", 0, "", nil, f.d.tmuxSession, testLogger(t))
+			require.NoError(t, err)
+			require.NoError(t, srv.Start())
+			t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.Background())) })
+			req := eventHumanRequest(f)
+			req.Port = tc.port
+			if tc.stale {
+				req.Revision--
+			}
+			before, err := os.ReadFile(f.path)
+			require.NoError(t, err)
+			body, err := json.Marshal(req)
+			require.NoError(t, err)
+			res, err := http.Post("http://"+srv.Addr()+"/api/tickets/"+f.tkt.ID+"/workflow-release", "application/json", bytes.NewReader(body))
+			require.NoError(t, err)
+			defer res.Body.Close()
+			require.Equal(t, tc.status, res.StatusCode)
+			if tc.status == http.StatusOK {
+				var receipt ticket.WorkflowReceipt
+				require.NoError(t, json.NewDecoder(res.Body).Decode(&receipt))
+				require.NotEmpty(t, receipt.ID)
+				got := f.h.readTask("tst-release.md")
+				require.Equal(t, "work", got.Stage)
+				require.Len(t, got.GraphState.WaitHistory, 1)
+				assert.Equal(t, &receipt, got.GraphState.WaitHistory[0].Receipt)
+				return
+			}
+			if tc.port == "merged" {
+				var reply map[string]string
+				require.NoError(t, json.NewDecoder(res.Body).Decode(&reply))
+				assert.Contains(t, reply["error"], `wait node "gate" has no outgoing edge for port "merged"`)
+			}
+			after, err := os.ReadFile(f.path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+			require.NoDirExists(t, f.d.workflowEventsDir())
 		})
 	}
 }
@@ -292,18 +461,38 @@ func TestWorkflowReceiptConcurrentRetries(t *testing.T) {
 }
 
 func TestWorkflowReceiptReplayBoundaries(t *testing.T) {
-	for _, boundary := range []string{"acceptance", "ticket saved", "ticket changed", "execution replaced", "wait replaced", "body edit"} {
+	for _, boundary := range []string{"acceptance", "plugin acceptance", "plugin bracket directory", "plugin moved repository", "human bracket directory", "ticket saved", "ticket changed", "execution replaced", "wait replaced", "body edit"} {
 		t.Run(boundary, func(t *testing.T) {
-			f := workflowEventFixture(t, "human", false)
+			kind, port := "human", "released"
+			plugin := strings.HasPrefix(boundary, "plugin ")
+			if plugin {
+				kind, port = "github/checks", "pass"
+			}
+			f := workflowEventFixture(t, kind, false)
+			if strings.HasSuffix(boundary, "bracket directory") {
+				dir := filepath.Join(t.TempDir(), "[shared]")
+				require.NoError(t, os.Mkdir(dir, 0700))
+				path := filepath.Join(dir, filepath.Base(f.path))
+				require.NoError(t, os.Rename(f.path, path))
+				f.path, f.h.tasksDir, f.h.cfg.TicketsDir = path, dir, dir
+			}
 			req := eventHumanRequest(f)
-			receipt := &ticket.WorkflowReceipt{ID: workflowEventKey("human", req.RequestID), RequestID: req.RequestID, Reason: req.Reason, AcceptedAt: time.Now().UTC()}
-			application, err := f.d.releaseApplication(f.tkt, f.path, receipt)
-			require.NoError(t, err)
-			event := &workflowEvent{Version: 1, Kind: "human", Human: &req, TicketID: f.tkt.ID, Receipt: receipt, Applications: []*workflowEventApplication{application}}
-			path := f.d.workflowEventPath("human", req.RequestID)
+			if plugin {
+				req.Port = port
+			}
+			path, event := manualReleaseEvent(t, f.d, f.tkt, f.path, req)
 			require.NoError(t, saveWorkflowEvent(path, event))
+			if plugin {
+				f.d.pollPluginWait(t.Context(), t.Context(), f.h.cfg, f.tkt, f.path, func(context.Context) (pluginwire.ProbeResult, error) {
+					return pluginwire.ProbeResult{Port: "fail"}, nil
+				})
+				require.Equal(t, req.Revision, f.h.readTask("tst-release.md").GraphState.Revision, "probe must not replace the journaled port")
+			}
 			if boundary == "ticket saved" {
-				require.NoError(t, f.d.applyWorkflowEvent(event, application))
+				require.NoError(t, f.d.applyWorkflowEvent(event, event.Applications[0]))
+			}
+			if boundary == "plugin moved repository" {
+				require.NoError(t, os.Rename(f.h.repoDir, f.h.repoDir+"-moved"))
 			}
 			if boundary == "ticket changed" || boundary == "execution replaced" || boundary == "wait replaced" {
 				s := f.tkt.GraphState.Clone()
@@ -330,14 +519,16 @@ func TestWorkflowReceiptReplayBoundaries(t *testing.T) {
 			d.reconcileWorkflowEvents()
 			d.reconcileWorkflowEvents()
 			got := f.h.readTask("tst-release.md")
-			if boundary == "ticket changed" || boundary == "execution replaced" || boundary == "wait replaced" {
+			if boundary == "plugin moved repository" || boundary == "ticket changed" || boundary == "execution replaced" || boundary == "wait replaced" {
 				assert.Equal(t, ticket.StatusPaused, got.Status)
 				assert.Empty(t, got.GraphState.WaitHistory)
 				return
 			}
 			assert.Equal(t, ticket.StatusTodo, got.Status)
-			assert.Len(t, got.GraphState.WaitHistory, 1)
-			assert.Len(t, got.GraphState.Transitions, 1)
+			require.Len(t, got.GraphState.WaitHistory, 1)
+			assert.Equal(t, event.Receipt, got.GraphState.WaitHistory[0].Receipt)
+			require.Len(t, got.GraphState.Transitions, 1)
+			assert.Equal(t, port, got.GraphState.Transitions[0].Port)
 			assert.True(t, got.GraphState.Continuation)
 			if boundary == "body edit" {
 				assert.Contains(t, got.Body, "Operator body edit")
@@ -485,7 +676,7 @@ func TestDeploymentReceiptMultiWaitRecovery(t *testing.T) {
 	f.d.tickets[second.ID] = newTicketState(second, secondPath)
 	req := web.DeploymentReleaseRequest{Repository: f.h.repoDir, Environment: "production", Commit: s.Wait.RequiredCommit, EventID: "multi-deploy"}
 	receipt := &ticket.WorkflowReceipt{ID: workflowEventKey("deployment", req.EventID), RequestID: req.EventID, Repository: s.Wait.Repository, Environment: req.Environment, Commit: req.Commit, AcceptedAt: time.Now().UTC()}
-	application, err := f.d.releaseApplication(f.tkt, f.path, receipt)
+	application, err := f.d.releaseApplication(f.tkt, f.path, receipt, "released")
 	require.NoError(t, err)
 	event := &workflowEvent{Version: 1, Kind: "deployment", Deployment: &req, Receipt: receipt, Applications: []*workflowEventApplication{application}}
 	path := f.d.workflowEventPath("deployment", req.EventID)

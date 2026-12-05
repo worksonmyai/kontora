@@ -114,7 +114,7 @@ and their children must also submit an explicit result; exit zero alone cannot
 advance supervised work. Graph agents require result v2, or v3 with `wake`, even outside epic supervision.
 See `kontora skills show cli 'kontora result'`.
 
-You cannot release your own human wait or publish bulk deployment receipts from stage-agent context.
+You cannot release your own wait or publish bulk deployment receipts from stage-agent context.
 Use `kontora wait` only when the invocation permits it; publication does not directly change ticket status.
 
 Record what you did with `note` and `summary` through the Handoff submission
@@ -762,7 +762,7 @@ See `kontora skills show pipelines 'Workflow graphs'` for recovery limits.
 ## kontora release
 
 Both forms require the daemon and print the receipt ID. No offline fallback exists.
-Inspect current detail through `GET /api/tickets/{id}` or the TUI before releasing a declared human wait.
+Inspect current detail through `GET /api/tickets/{id}` or the TUI before releasing a human or plugin wait.
 Use `graph_execution.execution_id`, `graph_execution.wait.id` and `graph_execution.revision` from that state:
 
 ```sh
@@ -770,12 +770,17 @@ kontora release --execution-id EXECUTION_ID --wait-id WAIT_ID --revision N \
   --request-id APPROVAL_ID --reason "Approved" TICKET_ID
 ```
 
-All five flags are required. Copy execution ID, wait ID and revision from the state inspected.
-Use the original full ticket ID and stable request ID for retries.
-Identical retries return the stored receipt; conflicting reuse or new stale requests fail.
+For a plugin wait, add `--port PORT`, for example `--port pass` for `github/checks`.
+Use a port with an outgoing edge on the wait node.
+Omit `--port` for human waits, which always take `released`.
+
+The five flags shown in the example are required for both types of wait.
+Use a unique request ID for each manual release on the board.
+Use the original full ticket ID and payload for an identical retry. The daemon returns the stored receipt.
+A conflicting request ID or a new request with a stale revision fails.
 A stage agent cannot release its own ticket.
 
-Deployment release takes no ticket or human-release flags:
+Deployment release takes no ticket or manual release flags:
 
 ```sh
 kontora release --repo /srv/projects/app --environment production \

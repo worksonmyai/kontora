@@ -18,8 +18,9 @@ import (
 )
 
 var (
-	ErrTicketNotFound = errors.New("ticket not found")
-	ErrInvalidState   = errors.New("invalid state transition")
+	ErrTicketNotFound         = errors.New("ticket not found")
+	ErrInvalidState           = errors.New("invalid state transition")
+	ErrInvalidWorkflowRelease = errors.New("invalid workflow release")
 	// ErrInvalidSchedule is a scheduled_at the daemon will not store: one that
 	// is not RFC 3339, or one already in the past. It is a bad request rather
 	// than a state conflict, so it answers 400 like the other body errors.
@@ -161,6 +162,7 @@ type WorkflowReleaseRequest struct {
 	Revision    uint64 `json:"revision"`
 	RequestID   string `json:"request_id"`
 	Reason      string `json:"reason"`
+	Port        string `json:"port,omitempty"`
 	// Operator is transport-established evidence, never a caller-supplied name.
 	Operator string `json:"-"`
 }
@@ -170,6 +172,9 @@ func (r WorkflowReleaseRequest) Validate() error {
 		if strings.TrimSpace(value) == "" || strings.ContainsRune(value, 0) || !utf8.ValidString(value) {
 			return errors.New("execution_id, wait_id, revision, request_id and reason are required")
 		}
+	}
+	if strings.ContainsRune(r.Port, 0) || !utf8.ValidString(r.Port) {
+		return errors.New("invalid release port")
 	}
 	return nil
 }

@@ -25,6 +25,9 @@ func TestExecCommand(t *testing.T) {
 	large)
 		/usr/bin/head -c 1048577 /dev/zero | /usr/bin/tr '\000' x
 		/usr/bin/head -c 1048577 /dev/zero | /usr/bin/tr '\000' y >&2 ;;
+	tail)
+		printf 'prefix €end\377'
+		printf 'unchanged stderr' >&2 ;;
 	esac`)
 	dir := t.TempDir()
 	p := loadHostProbe(t, Options{Env: []string{
@@ -93,6 +96,17 @@ func TestExecCommand(t *testing.T) {
 				assertHostOutput(t, "stderr", strings.Repeat("y", 1<<20), stderr)
 			},
 		},
+		{
+			name:     "stdout tail removes incomplete and invalid UTF-8",
+			settings: map[string]any{"cmd": []string{script, "tail"}, "stdout_tail": 6},
+			check: func(t *testing.T, got ProbeResult) {
+				assert.Equal(t, "0", got.Summary)
+				assert.Equal(t, "end\nunchanged stderr", got.Output)
+			},
+		},
+		{name: "zero stdout tail rejected", settings: map[string]any{"cmd": []string{script}, "stdout_tail": 0}, wantErr: "stdout_tail must be an integer"},
+		{name: "too large stdout tail rejected", settings: map[string]any{"cmd": []string{script}, "stdout_tail": (1 << 20) + 1}, wantErr: "stdout_tail must be an integer"},
+		{name: "fractional stdout tail rejected", settings: map[string]any{"cmd": []string{script}, "stdout_tail": 1.5}, wantErr: "stdout_tail must be an integer"},
 		{name: "shell string rejected", settings: map[string]any{"cmd": "echo text"}, wantErr: "cmd must be a table"},
 		{name: "missing executable", settings: map[string]any{"cmd": []string{"missing"}}, wantErr: `executable "missing" not found in absolute PATH directories; relative entries are ignored`},
 		{name: "empty executable", settings: map[string]any{"cmd": []string{""}}, wantErr: "cmd[1] must be a nonempty executable name or path"},

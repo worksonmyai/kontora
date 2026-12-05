@@ -23,6 +23,7 @@ type execRequest struct {
 	dir, stdin         string
 	baseEnv, overrides []string
 	pwdOverride        bool
+	stdoutTail         int
 }
 
 type execResult struct {
@@ -32,7 +33,11 @@ type execResult struct {
 
 func execCommand(baseEnv []string) glua.LGFunction {
 	return func(L *glua.LState) int {
-		options := checkHostOptions(L, "cmd", "dir", "env", "stdin", "timeout")
+		options := checkHostOptions(L, "cmd", "dir", "env", "stdin", "timeout", "stdout_tail")
+		tail := hostOption[glua.LNumber](L, options, "stdout_tail")
+		if options.RawGetString("stdout_tail") != glua.LNil && (tail < 1 || tail > maxExecStream || tail != glua.LNumber(int(tail))) {
+			L.RaiseError("stdout_tail must be an integer from 1 to %d bytes", maxExecStream)
+		}
 		cmdList := hostOption[*glua.LTable](L, options, "cmd")
 		if cmdList == nil {
 			L.RaiseError("cmd must be a nonempty list of strings")
@@ -65,7 +70,10 @@ func execCommand(baseEnv []string) glua.LGFunction {
 			overrides = append(overrides, key+"="+value)
 		}
 		_, pwdOverride := vars["PWD"]
-		request := execRequest{args: args, dir: string(dir), stdin: string(stdin), baseEnv: baseEnv, overrides: overrides, pwdOverride: pwdOverride}
+		request := execRequest{
+			args: args, dir: string(dir), stdin: string(stdin), baseEnv: baseEnv, overrides: overrides,
+			pwdOverride: pwdOverride, stdoutTail: int(tail),
+		}
 		ctx, cancel := hostTimeout(L, options, 0)
 		defer cancel()
 		got, err := awaitExec(ctx, request.run)
@@ -139,7 +147,7 @@ func (r execRequest) run(ctx context.Context) (execResult, error) {
 	cmd.Args[0] = r.args[0]
 	cmd.Dir, cmd.Env = r.dir, env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	return runExec(ctx, cmd, r.stdin)
+	return runExec(ctx, cmd, r.stdin, r.stdoutTail)
 }
 
 func execPath(ctx context.Context, name string, env []string) (string, error) {
@@ -165,7 +173,7 @@ func execPath(ctx context.Context, name string, env []string) (string, error) {
 	return "", fmt.Errorf("executable %q not found in absolute PATH directories; relative entries are ignored", name)
 }
 
-func runExec(ctx context.Context, cmd *exec.Cmd, stdin string) (execResult, error) {
+func runExec(ctx context.Context, cmd *exec.Cmd, stdin string, stdoutTail int) (execResult, error) {
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		return execResult{}, err
@@ -213,7 +221,7 @@ func runExec(ctx context.Context, cmd *exec.Cmd, stdin string) (execResult, erro
 		exited <- awaitExecExit(cmd.Process.Pid)
 		close(exited)
 	}()
-	result, drainErr := collectExec(ctx, exited, outR, errR)
+	result, drainErr := collectExec(ctx, exited, outR, errR, stdoutTail)
 	// Reap only after signaling so the operating system cannot reuse the group ID.
 	killErr := stopExecGroup(cmd.Process.Pid)
 	if killErr != nil {
@@ -235,8 +243,8 @@ func runExec(ctx context.Context, cmd *exec.Cmd, stdin string) (execResult, erro
 	return result, waitErr
 }
 
-func collectExec(ctx context.Context, exited <-chan error, stdout, stderr *os.File) (execResult, error) {
-	out, errOut := drainExecStream(stdout), drainExecStream(stderr)
+func collectExec(ctx context.Context, exited <-chan error, stdout, stderr *os.File, stdoutTail int) (execResult, error) {
+	out, errOut := drainExecStream(stdout, stdoutTail), drainExecStream(stderr, 0)
 	var result execResult
 	for exited != nil || out != nil || errOut != nil {
 		select {
@@ -279,19 +287,37 @@ type execOutput struct {
 	err  error
 }
 
-func drainExecStream(file *os.File) <-chan execOutput {
+func drainExecStream(file *os.File, tail int) <-chan execOutput {
 	done := make(chan execOutput, 1)
 	go func() {
-		var stream execStream
+		stream := execStream{tail: tail}
 		_, err := io.Copy(&stream, file)
-		done <- execOutput{stream.buf.String(), err}
+		data := stream.buf.String()
+		if tail > 0 {
+			// A byte limit can split a UTF-8 character at the start of the tail.
+			data = strings.ToValidUTF8(data, "")
+		}
+		done <- execOutput{data, err}
 	}()
 	return done
 }
 
-type execStream struct{ buf bytes.Buffer }
+type execStream struct {
+	buf  bytes.Buffer
+	tail int
+}
 
 func (s *execStream) Write(p []byte) (int, error) {
-	_, _ = s.buf.Write(p[:min(len(p), maxExecStream-s.buf.Len())])
-	return len(p), nil
+	n := len(p)
+	switch {
+	case s.tail == 0:
+		p = p[:min(n, maxExecStream-s.buf.Len())]
+	case n >= s.tail:
+		s.buf.Reset()
+		p = p[n-s.tail:]
+	default:
+		s.buf.Next(max(0, s.buf.Len()+n-s.tail))
+	}
+	_, _ = s.buf.Write(p)
+	return n, nil
 }

@@ -142,6 +142,9 @@ func (d *Daemon) initializeWorkflow(cfg *config.Config, t *ticket.Ticket, graph 
 	if err != nil {
 		return pause(err.Error())
 	}
+	if err := adoptedDefinitionRejected(t, fingerprint, after); err != nil {
+		return pause(err.Error())
+	}
 	if err := d.finishControlAdvance(t, after); err != nil {
 		return err
 	}
@@ -166,16 +169,43 @@ func workflowPickupCursor(t *ticket.Ticket, graph *config.WorkflowGraph, fingerp
 		}
 		return &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newID(), DefinitionFingerprint: fingerprint}, "", nil
 	}
-	if state.DefinitionFingerprint != fingerprint {
-		return nil, "", errWorkflowDefinitionChanged
-	}
 	if t.InvocationID != "" {
 		return nil, "", errors.New("workflow execution requires recovery acknowledgement before another invocation")
+	}
+	if state.DefinitionFingerprint != fingerprint {
+		// Wait journals and releases are matched by fingerprint.
+		if state.Wait != nil {
+			return nil, "", errors.New("workflow definition changed while the workflow waits; restore the definition or use workflow-restart")
+		}
+		state = adoptWorkflowDefinition(state, graph, fingerprint)
 	}
 	if node, ok := graph.Node(stage); ok && node.Type == "end" {
 		return nil, "", errors.New("workflow is at an end node; use workflow-restart")
 	}
 	return state, stage, nil
+}
+
+// adoptWorkflowDefinition continues a saved execution under an edited
+// definition. AdvanceGraph still rejects a cursor, loop count or result that
+// the new graph cannot hold.
+func adoptWorkflowDefinition(state *ticket.GraphState, graph *config.WorkflowGraph, fingerprint string) *ticket.GraphState {
+	state = state.Clone()
+	state.DefinitionFingerprint = fingerprint
+	state.NodeTemplates = nil
+	state.LoopLimits = nil
+	if state.Version == 1 {
+		state.Version = workflowStateVersion(graph)
+	}
+	return state
+}
+
+// adoptedDefinitionRejected keeps the saved state unchanged when the edited
+// definition cannot continue it, so restoring the old definition still works.
+func adoptedDefinitionRejected(t *ticket.Ticket, fingerprint string, after pipeline.GraphAdvance) error {
+	if !after.Rejected || t.GraphState == nil || t.GraphState.DefinitionFingerprint == fingerprint {
+		return nil
+	}
+	return fmt.Errorf("workflow definition changed and cannot continue at node %q: %s; restore the definition or use workflow-restart", t.Stage, after.Reason)
 }
 
 var errWorkflowWaitNotReady = errors.New("workflow wait must be released or re-armed before continuation")

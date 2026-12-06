@@ -152,7 +152,9 @@ of the declared verdicts.
 
 The ticket's `stage` is a node ID. The daemon stores the execution, revision,
 fingerprint, visits and loop counts in `graph_state`.
-Changed effective definitions pause rather than silently changing live traversal.
+After a definition change, the next pickup continues at the saved node. It
+pauses if the new graph cannot hold the saved node, loop counts or last result,
+or if the workflow waits.
 `retry` preserves executable identity and loop counts and is refused at `end`.
 At a paused command condition, `retry` preserves producer evidence and reruns
 only the command. The daemon refuses Retry while a condition journal exists.

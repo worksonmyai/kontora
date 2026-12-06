@@ -162,7 +162,8 @@ func TestGetTicketRunPreviewWorkflow(t *testing.T) {
 		{name: "new graph cannot start at a saved non-entry stage", stage: "review", kind: "graph", errPart: "must start at its entry"},
 		{name: "unknown saved node", saved: true, stage: "removed", kind: "graph", errPart: `workflow node "removed": unknown graph cursor`},
 		{name: "saved end node requires a restart", saved: true, stage: "finish", kind: "graph", errPart: "use workflow-restart"},
-		{name: "changed definition", saved: true, stage: "review", stale: true, kind: "graph", errPart: "workflow definition changed"},
+		{name: "changed definition continues at the saved node", saved: true, stage: "review", stale: true, wantNode: "review", kind: "graph", agent: "agent2"},
+		{name: "changed definition while waiting", saved: true, waiting: true, stale: true, stage: "approval", kind: "graph", errPart: "while the workflow waits"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tk := parseRunPreviewTicket(t, h, id, "graph", map[string]any{"stage": tc.stage, "agent": tc.override}, h.repoDir)

@@ -3744,7 +3744,7 @@
                     <div class="font-mono text-[19px] text-tx-hi" x-text="automationsRow().schedule || 'No schedule'"></div>
                     <p x-show="automationsRow().schedule" class="font-mono text-[11px] text-tx-3" x-text="(automationsRow().schedule_human || '') + ' · ' + automationsRow().timezone"></p>
                     <template x-for="(fire, index) in (automationsRow().next_runs || []).slice(0, 4)" :key="fire"><div class="flex items-center gap-2 font-mono text-[11px]"><span class="text-st-open">→</span><time :class="index === 0 ? 'text-tx-hi' : 'text-tx-3'" x-text="automationsDateLabel(fire, automationsRow().timezone)"></time><span class="ml-auto text-surface-600 whitespace-nowrap" x-text="automationsRelative(fire)"></span></div></template>
-                    <p x-show="!automationsRow().enabled" class="font-mono text-[11px] text-st-paused">Automatic triggers paused. Direct run requests still work.</p>
+                    <p x-show="!automationsRow().enabled" class="font-mono text-[11px] text-st-paused" x-text="automationsRow().on?.length ? 'Automatic triggers paused. Direct run requests still work.' : 'schedule paused · runs only on run now'"></p>
                   </section>
                   <template x-if="automationsRow().on?.length">
                     <section class="flex flex-col gap-2">

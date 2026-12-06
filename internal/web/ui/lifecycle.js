@@ -150,7 +150,7 @@ export function kontoraLifecycle() {
       }
       if (!human) return null;
       if (w.disarmed) return { ...band, state: 'disarmed', label: 'wait disarmed',
-        message: 'This wait will not release or time out on its own. Check its evidence, then use Retry stage to rearm it. Retry does not release the wait.' };
+        message: this.workflowReleaseInstructions(t) };
       const pending = this.lifecyclePending[this.ticketKey(t)] === 'workflow-release';
       const form = this.workflowReleaseForm();
       const result = !t._graphDetailPending && x.last_result;
@@ -284,8 +284,9 @@ export function kontoraLifecycle() {
         value = { id, kind: 'set-stage', endpoint: 'set-stage', stage: id.slice(10), label: 'Set stage' };
       } else if (commands[id]) {
         value = { ...commands[id], id, kind: id };
-        if (id === 'retry' && this.workflowWaiting?.(ticket) && ticket.graph_execution.wait.disarmed) value.label = 'Rearm wait';
-        else if (id === 'retry' && ticket?.stage) value.label = 'Run again from ' + ticket.stage;
+        if (id === 'retry') {
+          value.label = this.workflowWaitRetry(ticket)?.label ?? (ticket?.stage ? 'Run again from ' + ticket.stage : value.label);
+        }
         if (id === 'start' && ticket?.kind === 'epic') value.label = 'Start epic…';
         else if (id === 'start' && ticket && !this.needsInitModal(ticket)) value.label = 'Run';
       } else return null;
@@ -304,8 +305,10 @@ export function kontoraLifecycle() {
       if (this.isSecondary(ticket)) return this.secondaryMoveStatuses(ticket);
       if (!this.ticketCanControl(ticket) || ticket.status === 'archived') return [];
       if (ticket.kind === 'epic' && !this.epicIsAgent(ticket)) return [];
+      if (ticket.graph_execution?.wait_authority) return ['paused', 'cancelled'].filter(status => status !== ticket.status);
       const statuses = [...new Set(MOVE_STATUSES.concat(this.configCache?.custom_statuses || []))];
       return statuses.filter(status => status !== ticket.status &&
+        (status !== 'todo' || !ticket.graph_execution?.at_end) &&
         (status !== 'paused' || this.executionActive(ticket) || this.workflowWaiting?.(ticket)));
     },
 
@@ -316,8 +319,13 @@ export function kontoraLifecycle() {
     _lifecycleActionID(ticket) {
       if (!this.ticketCanControl(ticket) || ticket.status === 'archived') return '';
       if (ticket.kind === 'epic' && !this.epicIsAgent(ticket)) return this.epicCanStart(ticket) ? 'start' : '';
+      if (ticket.graph_execution?.at_end) return '';
       if (this.executionActive(ticket)) return 'pause';
-      return !ticket.kontora || ['open', 'todo'].includes(ticket.status) ? 'start' : 'retry';
+      if (this.workflowWaiting?.(ticket) && !ticket.graph_execution.wait.disarmed) return '';
+      if (!ticket.kontora || ['open', 'todo'].includes(ticket.status)) {
+        return ticket.graph_execution?.wait_authority ? '' : 'start';
+      }
+      return 'retry';
     },
 
     lifecycleActions(subject) {
@@ -353,13 +361,13 @@ export function kontoraLifecycle() {
         case 'move': return this._lifecycleMoveStatuses(ticket).includes(command.status);
         case 'start': return this._lifecycleActionID(ticket) === 'start';
         case 'queue-saved': return this._lifecycleCanQueueSaved(ticket);
-        case 'retry': return ((!ticket.kontora && !this.executionActive(ticket)) || this._lifecycleActionID(ticket) === 'retry') &&
+        case 'retry': return !ticket.graph_execution?.at_end && ((!ticket.kontora && !this.executionActive(ticket)) || this._lifecycleActionID(ticket) === 'retry') &&
           (!this.workflowWaiting?.(ticket) || ticket.graph_execution.wait.disarmed);
         case 'pause': return this.executionActive(ticket) || this.workflowWaiting?.(ticket);
         case 'skip': return this.canSkipStage(ticket);
         case 'set-stage': return !!command.stage && this.canSetStage(ticket);
         case 'annotate': return this.canAnnotateTicket(ticket);
-        case 'review': return ticket.status === 'human_review' && (ticket.kind !== 'epic' || this.epicIsAgent(ticket));
+        case 'review': return ticket.status === 'human_review' && !this.isGraphTicket(ticket) && (ticket.kind !== 'epic' || this.epicIsAgent(ticket));
         case 'workflow-restart': return this.canRestartGraph(ticket);
         case 'cancel': return ticket.status !== 'cancelled' && (ticket.kind !== 'epic' || this.epicIsAgent(ticket));
         case 'initialize': return this.needsInitModal(ticket);

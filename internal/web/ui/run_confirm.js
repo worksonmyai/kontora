@@ -125,7 +125,7 @@ export function kontoraRunConfirm() {
             ? 'Couldn’t resolve ticket ' + blocker.id + '. Check the ID and configured ticket folders.'
             : 'The ticket is blocked. Queueing it does not start work.',
           action: move && this.sameTicket(move.ref, blocker.ref)
-            ? move.label.startsWith('Rearm wait') ? move.label : 'Run ' + blocker.id + ' first'
+            ? move.wait ? move.label : 'Run ' + blocker.id + ' first'
             : '',
         } : null,
       };

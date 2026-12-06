@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -438,6 +439,10 @@ func TestWorkflowAdmissionInterruptedNode(t *testing.T) {
 				graph.Nodes[0] = config.WorkflowNode{ID: "work", Type: "check", Command: "exit 0", Timeout: config.Duration{Duration: time.Minute}}
 				graph.Edges[0].From.Port = "pass"
 				graph.Edges[1].From.Port = "fail"
+			} else {
+				stage := h.cfg.Stages[graph.Nodes[0].Stage]
+				stage.Timeout.Duration = time.Minute
+				h.cfg.Stages[graph.Nodes[0].Stage] = stage
 			}
 			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: graph}
 			var calls int
@@ -459,11 +464,27 @@ func TestWorkflowAdmissionInterruptedNode(t *testing.T) {
 			require.Empty(t, interrupted.GraphState.Transitions)
 			require.Empty(t, interrupted.GraphState.LoopCounts)
 			require.Len(t, interrupted.History, 1)
+			if errors.Is(tc.interruption, context.DeadlineExceeded) || errors.Is(tc.runnerErr, context.DeadlineExceeded) {
+				require.Equal(t, "node work timed out after 1m0s; inspect execution before recovery acknowledgement", interrupted.LastError)
+			} else {
+				require.Equal(t, "workflow interrupted; inspect execution before recovery acknowledgement", interrupted.LastError)
+			}
 			rec, err := loadExecution(h.cfg, interrupted.ID)
 			require.NoError(t, err)
 			require.Equal(t, "recovery_required", rec.Phase)
 			require.Equal(t, interrupted.InvocationID, rec.Invocation.ID)
 			require.Equal(t, interrupted.GraphState, rec.GraphBefore)
+			if tc.invocation && tc.journal {
+				restarted := h.newDaemon(h.cfg)
+				require.NoError(t, restarted.initialScan(h.tasksDir))
+				recovered := h.readTask("tst-interrupted.md")
+				require.Equal(t, ticket.StatusPaused, recovered.Status)
+				require.Equal(t, interrupted.LastError, recovered.LastError)
+				require.Equal(t, interrupted.InvocationID, recovered.InvocationID)
+				require.Equal(t, interrupted.GraphState, recovered.GraphState)
+				require.Equal(t, interrupted.History, recovered.History)
+				require.Empty(t, restarted.queuedIDs())
+			}
 			if !tc.journal {
 				require.NoError(t, os.Remove(executionPath(h.cfg, interrupted.ID)))
 			}

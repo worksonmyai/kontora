@@ -1147,10 +1147,17 @@ export function kontoraTickets() {
       return lines.join('\n');
     },
 
+    workflowWaitRetry(t) {
+      if (!this.workflowWaiting(t) || !t.graph_execution.wait.disarmed) return null;
+      return t.graph_execution.wait.phase === 'ready'
+        ? { label: 'Resume visit', message: 'Resume visit. Retry queues this visit now.' }
+        : { label: 'Rearm wait', message: 'The wait is disarmed. Inspect its diagnostics before you select Rearm wait. Retry does not release the wait.' };
+    },
+
     workflowReleaseInstructions(t) {
       const x = t?.graph_execution, w = x?.wait;
       if (!this.workflowWaiting(t)) return '';
-      if (w.disarmed) return 'Wait is disarmed. Inspect diagnostics, then explicitly retry to rearm; retry does not release the wait.';
+      if (w.disarmed) return this.workflowWaitRetry(t).message;
       if (w.kind === 'human') {
         if (t._graphDetailPending) return 'Refresh and inspect the current wait before releasing it.';
         if (!Number.isSafeInteger(x.revision)) return 'Use the CLI to inspect the exact revision before releasing this wait.';

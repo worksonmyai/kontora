@@ -209,10 +209,10 @@ func (d *Daemon) acknowledgeWorkflowExecutionLocked(cfg *config.Config, repo app
 	after.Revision++
 	after.LastResult = nil
 	if after.Wait != nil && after.Wait.Phase == "ready" {
-		// Binding consumed pending continuation intent. Restore admission for
-		// the retained wait so Retry resumes the same visit, rather than parking it.
-		// Failed recovery history distinguishes that retry from an intentional wake.
+		// Binding consumed continuation intent. Restore it, but let Retry re-arm
+		// the wait so acknowledgement alone cannot run the visit.
 		after.Continuation = true
+		after.Wait.Disarmed = true
 	}
 	rec.RecoveryState = after
 	rec.Phase = "acknowledged"

@@ -164,7 +164,13 @@ func TestWorkflowValidation(t *testing.T) {
 		{"null equals", "equals: approve", "equals: null", "when must set exactly one"},
 		{"null in", "equals: approve", "in: null", "when must set exactly one"},
 		{"null in with equals", "equals: approve", "equals: approve, in: null", ""},
-		{"legacy NUL in equals", "equals: approve", `equals: "approve\0"`, ""},
+		{"NUL in equals", "equals: approve", `equals: "approve\0"`, "contains NUL"},
+		{"undeclared equals", "equals: approve", "equals: aprove", `node "approved": no reaching agent declares verdict "aprove"`},
+		{"undeclared not_equals", "equals: approve", "not_equals: aprove", `node "approved": no reaching agent declares verdict "aprove"`},
+		{"undeclared in member", "equals: approve", "in: [approve, aprove]", `node "approved": no reaching agent declares verdict "aprove"`},
+		{"agent without verdicts", ", verdicts: [approve, changes]", "", `node "approved": verdict requires a successful agent with declared verdicts`},
+		{"verdict after failed agent", "node: review, port: failed}, to: stop", "node: review, port: failed}, to: approved", `port "failed"`},
+		{"mixed check and agent", "node: test, port: fail}, to: revise", "node: test, port: fail}, to: approved", `reached from check "test"`},
 		{"equals with in", "field: verdict, equals: approve", "field: exit_code, equals: 0, in: [1]", `node "approved": when must set exactly one`},
 		{"equals with not_equals", "equals: approve", "equals: approve, not_equals: changes", "when must set exactly one"},
 		{"not_equals with in", "equals: approve", "not_equals: approve, in: [changes]", "when must set exactly one"},
@@ -178,7 +184,10 @@ func TestWorkflowValidation(t *testing.T) {
 		{"NUL verdict not_equals", "equals: approve", `not_equals: "approve\0"`, "contains NUL"},
 		{"typed verdict not_equals", "equals: approve", "not_equals: 0", "verdict not_equals must be a nonblank string"},
 		{"valid verdict not_equals", "equals: approve", "not_equals: approve", ""},
-		{"valid exit code in", "field: verdict, equals: approve", "field: exit_code, in: [0, 2]", ""},
+		{"exit code after agent", "field: verdict, equals: approve", "field: exit_code, in: [0, 2]", `exit_code requires a check, reached from agent "review"`},
+		{"out-of-range equals", "field: verdict, equals: approve", "field: exit_code, equals: 300", "outside 0..255"},
+		{"out-of-range not_equals", "field: verdict, equals: approve", "field: exit_code, not_equals: -1", "outside 0..255"},
+		{"out-of-range in member", "field: verdict, equals: approve", "field: exit_code, in: [0, 256]", "outside 0..255"},
 		{"typed verdict", "equals: approve", "equals: true", "verdict equals"},
 		{"typed exit code", "field: verdict, equals: approve", "field: exit_code, equals: '0'", "exit_code equals"},
 		{"float exit code", "field: verdict, equals: approve", "field: exit_code, equals: 0.0", "exit_code equals"},
@@ -213,7 +222,7 @@ func TestWorkflowValidation(t *testing.T) {
 		{"graph merge", "version: 2", "version: 2\n    <<: {entry: implement}", "merge keys"},
 		{"node merge", "id: implement, type: agent", "id: implement, <<: {type: agent}", "merge keys"},
 		{"unused anchor", "entry: implement", "entry: &start implement", ""},
-		{"numeric exit code", "field: verdict, equals: approve", "field: exit_code, equals: 0", ""},
+		{"numeric exit code after agent", "field: verdict, equals: approve", "field: exit_code, equals: 0", "exit_code requires a check"},
 		{"custom parked status", "status: paused", "status: waiting_external", ""},
 		{"done status", "status: paused", "status: done", ""},
 	} {
@@ -221,6 +230,65 @@ func TestWorkflowValidation(t *testing.T) {
 			require.Contains(t, workflowConfig, tc.old)
 			input := strings.ReplaceAll(workflowConfig, tc.old, tc.replacement)
 			_, err := LoadReader(strings.NewReader(input))
+			if tc.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorkflowConditionPaths(t *testing.T) {
+	afterLoop := func(g *WorkflowGraph, reviewFalse string, allowance int) {
+		g.Edges[0].To = "revise"
+		g.Edges[7].To = reviewFalse
+		g.Edges[8].To = "test"
+		g.Edges[9].To = "after-revise"
+		g.Nodes[4].Max = allowance
+		g.Nodes = append(g.Nodes, WorkflowNode{ID: "after-revise", Type: "condition", When: &WorkflowCondition{Field: "exit_code", Equals: 1}})
+		g.Edges = append(g.Edges,
+			WorkflowEdge{From: WorkflowPort{Node: "after-revise", Port: "true"}, To: "accept"},
+			WorkflowEdge{From: WorkflowPort{Node: "after-revise", Port: "false"}, To: "stop"},
+		)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*WorkflowGraph)
+		want   string
+	}{
+		{"when at entry", func(g *WorkflowGraph) { g.Entry = "approved" }, `node "approved": condition requires an agent or check before it`},
+		{"when after entry wait", func(g *WorkflowGraph) {
+			g.Entry = "pause"
+			g.Nodes = append(g.Nodes, WorkflowNode{ID: "pause", Type: "wait", Mode: "human"})
+			g.Edges = append(g.Edges, WorkflowEdge{From: WorkflowPort{Node: "pause", Port: "released"}, To: "approved"})
+		}, `node "approved": condition requires an agent or check before it`},
+		{"valid check codes", func(g *WorkflowGraph) {
+			g.Edges[2].To = "approved" // test.pass
+			g.Edges[4].To = "accept"   // review.complete
+			g.Edges[6].To = "review"   // approved.true
+			g.Nodes[3].When = &WorkflowCondition{Field: "exit_code", In: []any{0, 255}}
+		}, ""},
+		{"valid verdicts from two agents", func(g *WorkflowGraph) {
+			g.Nodes = append(g.Nodes, WorkflowNode{ID: "other-review", Type: "agent", Stage: "review", Agent: "claude", Verdicts: []string{"skip"}})
+			g.Edges[5].To = "other-review" // review.failed
+			g.Edges = append(g.Edges,
+				WorkflowEdge{From: WorkflowPort{Node: "other-review", Port: "complete"}, To: "approved"},
+				WorkflowEdge{From: WorkflowPort{Node: "other-review", Port: "failed"}, To: "stop"},
+			)
+			g.Nodes[3].When = &WorkflowCondition{Field: "verdict", In: []any{"approve", "skip"}}
+		}, ""},
+		{"first loop visit does not exhaust", func(g *WorkflowGraph) { afterLoop(g, "stop", 1) }, ""},
+		{"large loop allowance", func(g *WorkflowGraph) { afterLoop(g, "stop", 1_000_000_000) }, ""},
+		{"agent can reach an exhausted loop", func(g *WorkflowGraph) { afterLoop(g, "revise", 1) }, `node "after-revise": exit_code requires a check, reached from agent "review"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadReader(strings.NewReader(workflowConfig))
+			require.NoError(t, err)
+			tc.change(cfg.Pipelines["work"].Graph)
+			data, err := yaml.Marshal(cfg)
+			require.NoError(t, err)
+			_, err = LoadReader(strings.NewReader(string(data)))
 			if tc.want == "" {
 				require.NoError(t, err)
 			} else {

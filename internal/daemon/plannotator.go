@@ -74,6 +74,7 @@ func defaultPlannotatorSpawner(ctx context.Context, params PlannotatorParams) (s
 //
 // Synchronous errors:
 //   - web.ErrTicketNotFound: unknown ticket
+//   - web.ErrInvalidState: the ticket uses a graph workflow or is not in human_review
 //   - web.ErrPlannotatorInFlight: a previous invocation is still running
 //   - web.ErrPlannotatorBinary: the plannotator binary is not on PATH
 //
@@ -96,6 +97,9 @@ func (d *Daemon) StartPlannotatorReview(id string) error {
 
 	if t.Status != ticket.StatusHumanReview {
 		return fmt.Errorf("%w: ticket %s is in status %s, review needs %s", web.ErrInvalidState, id, t.Status, ticket.StatusHumanReview)
+	}
+	if d.isGraphTicket(t) {
+		return fmt.Errorf("%w: Plannotator cannot start a review for graph workflows", web.ErrInvalidState)
 	}
 
 	repoName, repoPath, err := d.resolvePath(t)

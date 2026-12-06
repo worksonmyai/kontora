@@ -956,29 +956,35 @@ func TestPlannotator_ConcurrencyGuard(t *testing.T) {
 	require.NoError(t, <-errCh)
 }
 
-func TestPlannotator_MissingBinary(t *testing.T) {
-	h := newPlannotatorHarness(t)
-	h.lookupFails = true
-	d := h.newDaemonWithSpawner()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
-
-	h.seedReviewTicket("tst-pm01")
-	require.Eventually(t, func() bool {
-		_, err := d.GetTicket("tst-pm01")
-		return err == nil
-	}, 2*time.Second, 20*time.Millisecond)
-
-	err := d.StartPlannotatorReview("tst-pm01")
-	assert.ErrorIs(t, err, web.ErrPlannotatorBinary)
-
-	cancel()
-	require.NoError(t, <-errCh)
+func TestPlannotator_ReviewRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		graph bool
+		want  error
+	}{
+		{"missing binary", false, web.ErrPlannotatorBinary},
+		{"graph workflow", true, web.ErrInvalidState},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newPlannotatorHarness(t)
+			h.lookupFails = true
+			d := h.newDaemonWithSpawner()
+			const id = "tst-pm01"
+			path := h.seedReviewTicket(id)
+			tk, err := ticket.ParseFile(path)
+			require.NoError(t, err)
+			if tc.graph {
+				require.NoError(t, tk.SetField("graph_state", &ticket.GraphState{ExecutionID: "test"}))
+			}
+			d.tickets[id] = newTicketState(tk, path)
+			err = d.StartPlannotatorReview(id)
+			require.ErrorIs(t, err, tc.want)
+			if tc.graph {
+				assert.ErrorContains(t, err, "Plannotator cannot start a review for graph workflows")
+			}
+			assert.Empty(t, d.plannotator)
+		})
+	}
 }
 
 func TestPlannotator_UnknownTicket(t *testing.T) {

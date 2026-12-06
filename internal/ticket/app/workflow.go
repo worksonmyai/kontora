@@ -169,6 +169,9 @@ func retryWorkflowWait(cfg *config.Config, t *ticket.Ticket) error {
 	if err := ValidateWorkflowReentry(cfg, identity); err != nil {
 		return err
 	}
+	if !w.Disarmed {
+		return fmt.Errorf("%w: workflow wait is already armed", ErrInvalidState)
+	}
 	// After the deadline, the scheduler can only advance a plugin wait to
 	// timeout, and only if the last completed probe succeeded.
 	if w.Phase == "pending" && ticket.IsPluginWaitKind(w.Kind) && !w.Deadline.IsZero() && !time.Now().Before(w.Deadline) &&

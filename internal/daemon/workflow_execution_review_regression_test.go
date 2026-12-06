@@ -70,6 +70,7 @@ func TestWorkflowContinuationRecoveryRetry(t *testing.T) {
 					require.NoError(t, d.WorkflowRecover(current.ID, current.GraphState.ExecutionID, current.GraphState.Revision))
 					recovered := h.readTask("tst-wait.md")
 					require.True(t, recovered.GraphState.Continuation, "recovery must restore ready-wait admission, not invocation provenance")
+					require.True(t, recovered.GraphState.Wait.Disarmed, "acknowledgement alone must not re-arm the wait")
 					previous := recovered.History[len(recovered.History)-1]
 					require.Equal(t, rec.Invocation.ID, previous.InvocationID)
 					require.True(t, previous.Continuation, "the interrupted invocation was still an intentional wake")

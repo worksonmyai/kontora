@@ -189,6 +189,8 @@ func TestReleaseReviewFreshHumanReceiptAfterRetry(t *testing.T) {
 	fresh.RequestID = "freshly-inspected-approval"
 	_, err := f.d.WorkflowRelease(f.tkt.ID, fresh)
 	require.ErrorIs(t, err, web.ErrInvalidState)
+	require.ErrorContains(t, f.d.RetryTicket(f.tkt.ID), "workflow wait is already armed")
+	require.NoError(t, f.d.PauseTicket(f.tkt.ID))
 	require.NoError(t, f.d.RetryTicket(f.tkt.ID))
 	parked := f.h.readTask("tst-release.md")
 	require.Greater(t, parked.GraphState.Revision, old.Human.Revision)
@@ -229,6 +231,7 @@ func TestReleaseReviewFreshHumanReceiptAfterFailedSaveRetry(t *testing.T) {
 	require.Error(t, f.d.applyWorkflowEvent(old, old.Applications[0]))
 	require.NoError(t, os.Chmod(f.path, 0644))
 	require.FileExists(t, workflowControlPath(f.h.cfg, f.tkt.ID))
+	require.NoError(t, f.d.PauseTicket(f.tkt.ID))
 	require.NoError(t, f.d.RetryTicket(f.tkt.ID))
 	parked := f.h.readTask("tst-release.md")
 	d := f.h.newDaemon(f.h.cfg)

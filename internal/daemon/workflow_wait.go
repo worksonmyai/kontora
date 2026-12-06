@@ -301,7 +301,7 @@ func (d *Daemon) applyWaitReason(t *ticket.Ticket, reason string) error {
 		if after.Next != nil || after.Condition != nil {
 			after.State.Continuation = true
 		}
-		if after.Condition != nil {
+		if after.Condition != nil || (after.Next != nil && after.Next.Type == "agent") {
 			after.State.Wake = &ticket.WakeContext{Reason: reason, WaitID: w.ID}
 		}
 		return d.finishControlAdvance(t, after)

@@ -214,10 +214,11 @@ value. A `null` value counts as omitted. For example:
 - `when: {field: exit_code, in: [1, 2]}` matches either exit code.
 - `when: {field: verdict, not_equals: approved}` matches verdicts other than `approved`.
 
-`exit_code` requires a check result and integer comparison values. `verdict`
-requires a successful agent result with a declared verdict. Use nonblank strings
-for `verdict` comparisons. For `not_equals` and `in`, those strings cannot
-contain NUL characters. An `in` list must be nonempty and cannot contain duplicates.
+`exit_code` requires a check result and integers from 0 to 255. A `verdict`
+condition requires a successful agent result. Use nonblank strings without NUL.
+Each operand must match a verdict declared by an agent whose `complete` edge
+can reach the condition without passing through another agent or check. An `in`
+list must be nonempty and contain no duplicates.
 
 IDs use lowercase letters, digits, `_` and `-`. Reserved IDs are `default`,
 `annotation`, `rework`, and names ending in `-annotation`. Distinct agent node IDs
@@ -311,9 +312,11 @@ The scenario should end at `handoff` without starting anything. Preflight checks
 reachable condition inputs using representative shell exit codes, agent verdicts
 that fit in a result file, ordinary agent failures, and declared wait outcomes.
 It keeps the preceding result through waits and reports witnesses for incompatible
-inputs. If exploration reaches the cap, preflight also reports `inconclusive`.
-Witnesses already printed still apply. Neither mode reads tickets or validates
-actual commands or release authority.
+inputs. It warns when a reached condition never takes one of its branches.
+If work remains when the step budget is exhausted, preflight reports
+`inconclusive` and omits untaken-branch warnings. Rejection witnesses still
+apply. Neither mode reads tickets or validates actual commands or release
+authority.
 
 To install the recipe, merge the YAML under `stages:` and `pipelines:` and set
 the agent on all three agent nodes. Replace `exit 2` on `tests` and

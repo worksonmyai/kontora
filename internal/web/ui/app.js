@@ -292,9 +292,15 @@ export function kontoraApp() {
       if (this.epicCanStart(ticket)) return { id: 'start', label: 'Start epic…', accent: true };
       if (ticket.kind === 'epic' && !this.epicIsAgent(ticket)) return null;
       if (this.executionActive(ticket)) return { id: 'pause', label: this.epicIsAgent(ticket) ? 'Pause supervisor' : 'Pause' };
-      if (ticket.kontora && ticket.status === 'todo') return { id: 'move:open', label: 'Unqueue' };
+      if (ticket.kontora && ticket.status === 'todo') {
+        return this._lifecycleMoveStatuses(ticket).includes('open') ? { id: 'move:open', label: 'Unqueue' } : null;
+      }
       if (!ticket.kontora || ticket.status === 'open') return { id: 'run', label: 'Run…', accent: true };
-      if (ticket.status === 'human_review') return { id: 'review', label: 'Review diff in Plannotator' };
+      if (ticket.status === 'human_review' && !this.isGraphTicket(ticket) &&
+          ((ticket.id in this.plannotatorInFlight && Object.hasOwn(this.plannotatorInFlight, ticket.id)) ||
+            this._lifecycleAllowed(ticket, { kind: 'review' }))) {
+        return { id: 'review', label: 'Review diff in Plannotator' };
+      }
       if (this._lifecycleActionID(ticket) === 'retry') {
         return { id: 'retry', label: this.lifecycleCommand(ticket, 'retry').label };
       }

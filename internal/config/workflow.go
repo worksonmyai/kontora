@@ -486,7 +486,7 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 	if err := validateWorkflowCycles(g, nodes, adjacent); err != nil {
 		return err
 	}
-	return validateWorkflowConditionEntry(g.Entry, nodes, adjacent)
+	return validateWorkflowConditionProducers(g, nodes, adjacent)
 }
 
 func finalOutcomeReachesEnd(entry string, agent WorkflowNode, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge) bool {
@@ -595,29 +595,150 @@ func workflowReaches(start, target string, adjacent map[string][]WorkflowEdge, s
 	return visit(start)
 }
 
-func validateWorkflowConditionEntry(entry string, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge) error {
-	visited := make(map[string]bool)
-	var visit func(string) error
-	visit = func(id string) error {
-		node := nodes[id]
-		if visited[id] || executableWorkflowNode(node) || node.Type == "end" {
+func validateWorkflowConditionProducers(g *WorkflowGraph, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge) error {
+	if !slices.ContainsFunc(g.Nodes, func(n WorkflowNode) bool { return n.Type == "condition" }) {
+		return nil
+	}
+	declared := make(map[string]map[string]bool)
+	err := walkWorkflowResultPaths(g.Entry, nodes, adjacent, func(node WorkflowNode, from WorkflowPort) error {
+		if from.Node == "" {
+			return fmt.Errorf("node %q: condition requires an agent or check before it", node.ID)
+		}
+		if node.When == nil {
 			return nil
 		}
-		if node.CommandCondition() {
-			return fmt.Errorf("node %q: command condition requires an agent or check before it", id)
-		}
-		visited[id] = true
-		for _, edge := range adjacent[id] {
-			if node.Type == "loop" && edge.From.Port != "repeat" {
-				continue
+		producer := nodes[from.Node]
+		switch node.When.Field {
+		case "exit_code":
+			if producer.Type != "check" {
+				return fmt.Errorf("node %q: exit_code requires a check, reached from agent %q", node.ID, producer.ID)
 			}
-			if err := visit(edge.To); err != nil {
-				return err
+		case "verdict":
+			if producer.Type != "agent" || len(producer.Verdicts) == 0 || from.Port != "complete" {
+				return fmt.Errorf("node %q: verdict requires a successful agent with declared verdicts, reached from %s %q port %q", node.ID, producer.Type, producer.ID, from.Port)
+			}
+			if declared[node.ID] == nil {
+				declared[node.ID] = make(map[string]bool)
+			}
+			for _, verdict := range producer.Verdicts {
+				declared[node.ID][verdict] = true
 			}
 		}
 		return nil
+	})
+	if err != nil {
+		return err
 	}
-	return visit(entry)
+	for _, node := range g.Nodes {
+		if node.When != nil && node.When.Field == "verdict" && declared[node.ID] != nil {
+			_, values := node.When.Comparison()
+			for _, value := range values {
+				if !declared[node.ID][value.(string)] {
+					return fmt.Errorf("node %q: no reaching agent declares verdict %q", node.ID, value)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge, visit func(WorkflowNode, WorkflowPort) error) error {
+	type point struct {
+		node string
+		from WorkflowPort
+	}
+	// Track which loops may have repeated for each producer. Counting visits
+	// would make config load depend on the loop allowances.
+	reached := make(map[point]map[string]bool)
+	var pending []point
+	enqueue := func(p point, prior map[string]bool, repeat string) {
+		if executableWorkflowNode(nodes[p.node]) {
+			p.from = WorkflowPort{}
+		}
+		loops, seen := reached[p]
+		changed := !seen
+		add := func(id string) {
+			if !loops[id] {
+				if loops == nil {
+					loops = make(map[string]bool)
+				}
+				loops[id] = true
+				changed = true
+			}
+		}
+		for id := range prior {
+			add(id)
+		}
+		if repeat != "" {
+			add(repeat)
+		}
+		if changed {
+			reached[p] = loops
+			pending = append(pending, p)
+		}
+	}
+	enqueue(point{node: entry}, nil, "")
+	for len(pending) > 0 {
+		p := pending[0]
+		pending = pending[1:]
+		node := nodes[p.node]
+		if node.Type == "condition" {
+			if err := visit(node, p.from); err != nil {
+				return err
+			}
+		}
+		loops := reached[p]
+		for _, edge := range adjacent[p.node] {
+			next := point{edge.To, p.from}
+			if executableWorkflowNode(node) {
+				next.from = edge.From
+			}
+			var repeat string
+			if node.Type == "loop" {
+				if edge.From.Port == "repeat" {
+					repeat = node.ID
+				} else if !loops[node.ID] {
+					continue
+				}
+			}
+			enqueue(next, loops, repeat)
+		}
+	}
+	return nil
+}
+
+// EntryDeploymentWaits lists deployment waits reachable before the first executable.
+// Arming them requires an existing worktree.
+func (g WorkflowGraph) EntryDeploymentWaits() []string {
+	nodes := make(map[string]WorkflowNode, len(g.Nodes))
+	adjacent := make(map[string][]WorkflowEdge)
+	for _, node := range g.Nodes {
+		nodes[node.ID] = node
+	}
+	for _, edge := range g.Edges {
+		adjacent[edge.From.Node] = append(adjacent[edge.From.Node], edge)
+	}
+	var waits []string
+	seen := make(map[string]bool)
+	var walk func(string)
+	walk = func(id string) {
+		node := nodes[id]
+		if seen[id] || executableWorkflowNode(node) || node.Type == "end" {
+			return
+		}
+		seen[id] = true
+		if node.Type == "wait" && node.Mode == "deployment" {
+			waits = append(waits, node.ID)
+		}
+		for _, edge := range adjacent[id] {
+			// A loop cannot exhaust before the first executable: control-only cycles are invalid.
+			if node.Type != "loop" || edge.From.Port != "exhausted" {
+				walk(edge.To)
+			}
+		}
+	}
+	walk(g.Entry)
+	return waits
 }
 
 func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workflowPortPolicy) (map[string]WorkflowNode, error) {
@@ -930,16 +1051,19 @@ func validateWorkflowCondition(node WorkflowNode) error {
 					return fmt.Errorf("verdict equals must be a nonempty string")
 				}
 			}
-			// Preserve equality configs with NUL operands, which never match a valid verdict.
-			if operator != "equals" && strings.ContainsRune(verdict, '\x00') {
+			if strings.ContainsRune(verdict, '\x00') {
 				return fmt.Errorf("verdict %s contains NUL", operator)
 			}
 		case "exit_code":
-			if _, ok := value.(int); !ok {
+			code, ok := value.(int)
+			if !ok {
 				if operator == "in" {
 					return fmt.Errorf("exit_code in must contain integers")
 				}
 				return fmt.Errorf("exit_code %s must be an integer", operator)
+			}
+			if code < 0 || code > 255 {
+				return fmt.Errorf("exit_code %s value %d is outside 0..255", operator, code)
 			}
 		}
 		if seen != nil {

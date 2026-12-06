@@ -139,9 +139,6 @@ func (d *Daemon) initializeWorkflow(cfg *config.Config, t *ticket.Ticket, graph 
 		return err
 	}
 	if after.Next == nil && after.Condition == nil {
-		if after.Status == ticket.StatusDone {
-			_ = t.SetField("completed_at", time.Now())
-		}
 		return errWorkflowNoSpawn
 	}
 	return nil
@@ -418,9 +415,16 @@ func (d *Daemon) pauseUncertainWorkflow(ctx context.Context, cfg *config.Config,
 	d.pauseExecution(context.WithoutCancel(ctx), t, path, "workflow termination is unconfirmed; inspect processes before recovery acknowledgement")
 }
 
-func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Config, t *ticket.Ticket, path string, p spawnAgentParams, run agentRun) {
+func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Config, t *ticket.Ticket, path string, p spawnAgentParams, node config.WorkflowNode, run agentRun) {
 	rec := run.Execution
 	run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", "workflow interrupted; inspect execution before recovery acknowledgement"
+	if ctx.Err() == nil && errors.Is(run.Result.Interruption, context.DeadlineExceeded) {
+		timeout := node.Timeout.Duration
+		if node.Type == "agent" {
+			timeout = p.stageCfg.Timeout.Duration
+		}
+		run.OutcomeReason = fmt.Sprintf("node %s timed out after %s; inspect execution before recovery acknowledgement", node.ID, timeout)
+	}
 	rec.Phase = "recovery_required"
 	if err := saveExecution(cfg, rec); err != nil {
 		d.retainFinalizationReservation(ctx, t)
@@ -443,7 +447,7 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 	}
 	rec.RunnerTermination = run.Result.Termination
 	if run.Result.Interruption != nil || task.Err() != nil {
-		d.pauseInterruptedWorkflow(task, cfg, t, path, p, run)
+		d.pauseInterruptedWorkflow(task, cfg, t, path, p, node, run)
 		return
 	}
 	if err := d.beginFinalization(cfg, rec, run); err != nil {
@@ -452,12 +456,12 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		return
 	}
 	capture := freezeWorkflowCheckLog(cfg, log, t, node, run)
-	var hookWarned bool
+	var hookWarnings []string
 	if stageStartCompleted && task.Err() == nil && d.executionCurrent(task, t, path) {
-		warned, hookErr := d.runHooksWithWarnings(task, cfg, log, hook.Context{Event: config.HookStageEnd,
+		var hookErr error
+		hookWarnings, hookErr = d.runHooksWithWarnings(task, cfg, log, hook.Context{Event: config.HookStageEnd,
 			TicketID: t.ID, TicketFile: path, Worktree: p.wtPath, RepoPath: p.repoPath, Branch: t.Branch,
 			Stage: node.ID, Agent: p.agentName, ExitCode: new(run.Result.ExitCode), RunOutcome: run.Outcome})
-		hookWarned = warned
 		if hookErr != nil {
 			run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", hookErr.Error()
 		}
@@ -467,13 +471,13 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		return
 	}
 	if task.Err() != nil {
-		d.pauseInterruptedWorkflow(task, cfg, t, path, p, run)
+		d.pauseInterruptedWorkflow(task, cfg, t, path, p, node, run)
 		return
 	}
 	completion := &pipeline.GraphCompletion{NodeID: node.ID, VisitID: t.GraphState.VisitID,
 		InvocationID: rec.Invocation.ID, Outcome: run.Outcome, Verdict: run.Verdict, ExitCode: run.Result.ExitCode,
 		InfrastructureError: run.ForcePause, Interrupted: run.Result.Interruption != nil || task.Err() != nil,
-		SuppressHandoff: hookWarned}
+		HookWarnings: hookWarnings}
 	// For a successful graph agent, classifyGraphExecution sets OutcomeReason
 	// to the validated result summary, not the transcript's final message.
 	if node.Type == "agent" && run.Outcome == "complete" && run.Reported {

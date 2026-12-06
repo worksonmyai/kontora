@@ -11,10 +11,10 @@ import (
 )
 
 type GraphCompletion struct {
-	NodeID, VisitID, InvocationID, Outcome, Verdict, Summary         string
-	ExitCode                                                         int
-	SuppressHandoff                                                  bool
-	Interrupted, TimedOut, InfrastructureError, TerminationUncertain bool
+	NodeID, VisitID, InvocationID, Outcome, Verdict, Summary string
+	ExitCode                                                 int
+	HookWarnings                                             []string
+	Interrupted, InfrastructureError, TerminationUncertain   bool
 }
 
 type GraphConditionResult struct {
@@ -303,9 +303,10 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		return "missing executable transition"
 	}
 	s.Handoff = nil
-	if !completion.SuppressHandoff && graph.UsesPreviousHandoff() {
+	if graph.UsesPreviousHandoff() {
 		handoff := &ticket.GraphHandoff{
 			ExecutionID: s.ExecutionID, NodeID: node.ID, VisitID: s.VisitID, InvocationID: completion.InvocationID,
+			HookWarnings: slices.Clone(completion.HookWarnings),
 		}
 		switch {
 		case node.Type == "check":
@@ -325,8 +326,6 @@ func graphCompletionSafety(completion *GraphCompletion) string {
 		return "executable termination is uncertain"
 	case completion.Interrupted:
 		return "executable interrupted"
-	case completion.TimedOut:
-		return "executable timed out"
 	case completion.InfrastructureError:
 		return "executable infrastructure error"
 	case completion.Outcome == "blocked":

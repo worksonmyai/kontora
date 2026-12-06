@@ -515,7 +515,7 @@ func TestWorkflowCheckHandoffAfterStageEnd(t *testing.T) {
 		captureErr error
 	}{
 		{name: "freeze original bytes before hook"},
-		{name: "warn and route without evidence", hookExit: 1},
+		{name: "warn and route with original evidence", hookExit: 1},
 		{name: "incomplete capture is unavailable", captureErr: errors.New("sink did not reach EOF")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -560,11 +560,12 @@ func TestWorkflowCheckHandoffAfterStageEnd(t *testing.T) {
 			data, err := os.ReadFile(logPath)
 			require.NoError(t, err)
 			require.Equal(t, "replaced\n", string(data))
-			if tc.hookExit != 0 {
-				require.Nil(t, saved.GraphState.Handoff)
-				return
-			}
 			require.NotNil(t, saved.GraphState.Handoff)
+			if tc.hookExit != 0 {
+				require.Equal(t, []string{"stage_end[0]"}, saved.GraphState.Handoff.HookWarnings)
+			} else {
+				require.Empty(t, saved.GraphState.Handoff.HookWarnings)
+			}
 			capture := saved.GraphState.Handoff.Check
 			require.NotNil(t, capture)
 			require.Equal(t, 1, capture.ExitCode)

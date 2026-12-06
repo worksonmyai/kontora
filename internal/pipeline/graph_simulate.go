@@ -188,7 +188,8 @@ type GraphPreflightDiagnostic struct {
 	Node     string
 	Reason   string
 	Producer *ticket.GraphResult
-	Path     []ticket.GraphTransition
+	// A nil path marks an untaken-branch warning. A rejection at entry has an empty path.
+	Path []ticket.GraphTransition
 }
 
 // PreflightGraph explores normal synthetic outcomes through the interpreter.
@@ -207,8 +208,15 @@ func PreflightGraph(graph *config.WorkflowGraph, limit int) GraphPreflightResult
 	var queue []cursor
 	seen := make(map[string]bool)
 	reported := make(map[[3]string]bool)
+	reached := make(map[string]bool)
+	taken := make(map[config.WorkflowPort]bool)
 	record := func(a GraphAdvance, parent *preflightPath) {
 		result.Explored++
+		reached[a.Stage] = true
+		for _, edge := range a.Edges {
+			reached[edge.From], reached[edge.To] = true, true
+			taken[config.WorkflowPort{Node: edge.From, Port: edge.Port}] = true
+		}
 		if a.Rejected {
 			producer := a.State.LastResult
 			key := [3]string{a.Stage, a.Reason, ""}
@@ -234,10 +242,10 @@ func PreflightGraph(graph *config.WorkflowGraph, limit int) GraphPreflightResult
 		}
 	}
 	record(trimSimulationHistory(simulationEntry(graph)), nil)
-	if len(queue) == 0 {
-		return result
+	var codesByCheck map[string][]int
+	if len(queue) > 0 {
+		codesByCheck = representativeCheckCodes(graph)
 	}
-	codesByCheck := representativeCheckCodes(graph)
 	for len(queue) > 0 {
 		current := queue[0]
 		queue[0] = cursor{}
@@ -250,6 +258,20 @@ func PreflightGraph(graph *config.WorkflowGraph, limit int) GraphPreflightResult
 			record(simulationStep(graph, current.advance, event), current.path)
 		}
 	}
+	if graph != nil {
+		for _, node := range graph.Nodes {
+			if node.Type != "condition" || !reached[node.ID] {
+				continue
+			}
+			for _, port := range []string{"true", "false"} {
+				if !taken[config.WorkflowPort{Node: node.ID, Port: port}] {
+					result.Diagnostics = append(result.Diagnostics, GraphPreflightDiagnostic{
+						Node: node.ID, Reason: fmt.Sprintf("condition branch never taken: %q", port),
+					})
+				}
+			}
+		}
+	}
 	return result
 }
 
@@ -259,7 +281,7 @@ type preflightPath struct {
 }
 
 func (p *preflightPath) transitions() []ticket.GraphTransition {
-	var path []ticket.GraphTransition
+	path := []ticket.GraphTransition{}
 	for ; p != nil; p = p.parent {
 		for _, edge := range slices.Backward(p.edges) {
 			path = append(path, edge)

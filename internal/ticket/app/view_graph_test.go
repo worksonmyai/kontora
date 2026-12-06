@@ -70,6 +70,38 @@ func TestBuildView_GraphTopologyAndExecution(t *testing.T) {
 	assert.True(t, BuildView(cfg, tk, false).GraphExecution.Loops[0].Exhausted)
 }
 
+func TestBuildView_GraphActionFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name, node                                    string
+		wait, continuation, history, authority, atEnd bool
+	}{
+		{name: "active wait", node: "work", wait: true, authority: true},
+		{name: "released wait", node: "work", continuation: true, history: true, authority: true},
+		{name: "past wait", node: "work", history: true},
+		{name: "end", node: "stop", atEnd: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, tk := graphViewFixture()
+			tk.Stage = tc.node
+			tk.GraphState.Continuation = tc.continuation
+			if tc.wait {
+				tk.GraphState.Wait = &ticket.WorkflowWait{ID: "wait"}
+			}
+			if tc.history {
+				tk.GraphState.WaitHistory = []ticket.WorkflowWait{{ID: "old"}}
+			}
+			for _, detail := range []bool{false, true} {
+				data, err := json.Marshal(BuildView(cfg, tk, detail).GraphExecution)
+				require.NoError(t, err)
+				var fields map[string]any
+				require.NoError(t, json.Unmarshal(data, &fields))
+				assert.Equal(t, tc.authority, fields["wait_authority"])
+				assert.Equal(t, tc.atEnd, fields["at_end"])
+			}
+		})
+	}
+}
+
 func TestBuildGraphDefinitionConditions(t *testing.T) {
 	for _, tc := range []struct {
 		name, when, want string

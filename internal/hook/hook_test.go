@@ -53,7 +53,7 @@ func TestTerminationEvidencePreserved(t *testing.T) {
 		t.Run(map[bool]string{false: "legacy warning", true: "automation stops"}[strict], func(t *testing.T) {
 			calls, warnings := 0, 0
 			err := run(context.Background(), []Spec{{}, {}}, Context{RequireTermination: strict}, io.Discard,
-				func(Spec, error) { warnings++ },
+				func(string, error) { warnings++ },
 				func(context.Context, Spec, Context, []string, io.Writer, string) error {
 					calls++
 					return process.ErrTerminationUncertain
@@ -240,7 +240,7 @@ func TestRun(t *testing.T) {
 				Project:    "kontora",
 				ExitCode:   tt.exitCode,
 				RunOutcome: tt.runOutcome,
-			}, &out, func(_ Spec, err error) { warns = append(warns, err.Error()) })
+			}, &out, func(_ string, err error) { warns = append(warns, err.Error()) })
 
 			if tt.wantErr == "" {
 				require.NoError(t, err)

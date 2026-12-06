@@ -200,6 +200,8 @@ type GraphExecutionView struct {
 	WakeCount          int                      `json:"wake_count,omitempty"`
 	WaitHistory        []ticket.WorkflowWait    `json:"wait_history,omitempty"`
 	Continuation       bool                     `json:"continuation,omitempty"`
+	WaitAuthority      bool                     `json:"wait_authority"`
+	AtEnd              bool                     `json:"at_end"`
 	Transitions        []ticket.GraphTransition `json:"transitions,omitempty"`
 	PreviousExecutions []ticket.GraphEvidence   `json:"previous_executions,omitempty"`
 	omitAttempt        bool
@@ -311,14 +313,15 @@ func projectWait(w *ticket.WorkflowWait, active bool) *ticket.WorkflowWait {
 	return w
 }
 
-func buildGraphExecution(t *ticket.Ticket, detail, commandCondition bool) *GraphExecutionView {
+func buildGraphExecution(t *ticket.Ticket, detail bool, node config.WorkflowNode) *GraphExecutionView {
 	s := t.GraphState
 	if s == nil {
 		return nil
 	}
 	v := &GraphExecutionView{Version: s.Version, ExecutionID: s.ExecutionID, Revision: s.Revision,
 		DefinitionFingerprint: s.DefinitionFingerprint, CurrentNode: t.Stage, CurrentTemplate: s.NodeTemplates[t.Stage], VisitID: s.VisitID,
-		Visit: s.Visit, LastResult: s.LastResult, omitAttempt: commandCondition,
+		Visit: s.Visit, LastResult: s.LastResult, omitAttempt: node.CommandCondition(),
+		WaitAuthority: t.HasWorkflowWaitAuthority(), AtEnd: node.Type == "end",
 		Wait: projectWait(s.Wait, t.Status == ticket.StatusPaused), Wake: s.Wake, WakeCount: s.WakeCount, Continuation: graphVisitContinuation(t)}
 	if v.HasAttempt() {
 		v.Attempt = graphVisitAttempt(t)
@@ -482,7 +485,7 @@ func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
 	v.Agent = ResolveViewAgent(cfg, t)
 	v.AgentOverride = t.Agent != ""
 
-	var commandCondition bool
+	var node config.WorkflowNode
 	if pipelineCfg, ok := cfg.Pipelines[t.Pipeline]; ok {
 		stages := make([]string, len(pipelineCfg.Legacy))
 		for i, step := range pipelineCfg.Legacy {
@@ -492,9 +495,7 @@ func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
 		if pipelineCfg.Graph != nil {
 			v.Stages = nil
 			v.GraphDefinition = BuildGraphDefinitionWithCatalog(pipelineCfg.Graph, cfg.PluginCatalog())
-			if node, ok := pipelineCfg.Graph.Node(t.Stage); ok {
-				commandCondition = node.CommandCondition()
-			}
+			node, _ = pipelineCfg.Graph.Node(t.Stage)
 		}
 	}
 	// A passive epic gets neither the default agent nor a stage ribbon: it has no
@@ -506,7 +507,7 @@ func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
 		}
 	}
 
-	v.GraphExecution = buildGraphExecution(t, detail, commandCondition)
+	v.GraphExecution = buildGraphExecution(t, detail, node)
 
 	if detail {
 		if len(t.History) > 0 {

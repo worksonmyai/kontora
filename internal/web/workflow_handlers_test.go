@@ -167,16 +167,22 @@ func TestWorkflowReleaseRequestValidation(t *testing.T) {
 }
 
 func TestWorkflowActions(t *testing.T) {
+	recovery := `{"execution_id":"workflow-1","revision":7}`
+	atLimit := recovery + strings.Repeat(" ", (64<<10)-len(recovery))
 	for _, tc := range []struct {
 		name, action, body string
 		err                error
 		status             int
+		responseError      string
 	}{
 		{name: "restart", action: "workflow-restart", status: http.StatusOK},
-		{name: "recover", action: "workflow-recover", body: `{"execution_id":"workflow-1","revision":7}`, status: http.StatusOK},
-		{name: "stale recovery", action: "workflow-recover", body: `{"execution_id":"workflow-1","revision":7}`, err: ErrInvalidState, status: http.StatusConflict},
+		{name: "recover", action: "workflow-recover", body: recovery, status: http.StatusOK},
+		{name: "at size limit", action: "workflow-recover", body: atLimit, status: http.StatusOK},
+		{name: "over size limit", action: "workflow-recover", body: atLimit + " ", status: http.StatusBadRequest, responseError: `{"error":"request body exceeds 64 KiB"}`},
+		{name: "stale recovery", action: "workflow-recover", body: recovery, err: ErrInvalidState, status: http.StatusConflict},
 		{name: "missing identity", action: "workflow-recover", body: `{"revision":7}`, status: http.StatusBadRequest},
 		{name: "missing revision", action: "workflow-recover", body: `{"execution_id":"workflow-1"}`, status: http.StatusBadRequest},
+		{name: "duplicate revision", action: "workflow-recover", body: `{"execution_id":"workflow-1","revision":1,"revision":7}`, status: http.StatusBadRequest},
 		{name: "negative revision", action: "workflow-recover", body: `{"execution_id":"workflow-1","revision":-1}`, status: http.StatusBadRequest},
 		{name: "unknown field", action: "workflow-recover", body: `{"execution_id":"workflow-1","revision":7,"force":true}`, status: http.StatusBadRequest},
 		{name: "trailing object", action: "workflow-recover", body: `{"execution_id":"workflow-1","revision":7} {}`, status: http.StatusBadRequest},
@@ -192,6 +198,9 @@ func TestWorkflowActions(t *testing.T) {
 			srv := startHandlerTestServer(t, svc)
 			res := post(t, srv, "/api/tickets/t-001/"+tc.action, tc.body)
 			assert.Equal(t, tc.status, res.statusCode)
+			if tc.responseError != "" {
+				assert.JSONEq(t, tc.responseError, res.body)
+			}
 			if tc.status == http.StatusBadRequest {
 				assert.Zero(t, calls)
 			} else {

@@ -27,8 +27,10 @@ func TestPreviousHandoffPrompt(t *testing.T) {
 			require.NotContains(t, out, "\n## forged heading")
 		})
 	}
-	out := PreviousHandoff(&ticket.GraphHandoff{Summary: "needs work", Verdict: "changes"})
+	out := PreviousHandoff(&ticket.GraphHandoff{Summary: "needs work", Verdict: "changes", HookWarnings: []string{"notify", "stage_end[2]"}})
 	require.Contains(t, out, `Validated summary: "needs work"`)
 	require.Contains(t, out, `Validated verdict: "changes"`)
+	require.Contains(t, out, `stage_end hook "notify" failed after this node`)
+	require.Contains(t, out, `stage_end hook "stage_end[2]" failed after this node`)
 	require.NotContains(t, out, "Output unavailable")
 }

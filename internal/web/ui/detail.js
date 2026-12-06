@@ -263,69 +263,81 @@ export function kontoraDetail() {
       return 'text-tx-faint';
     },
 
-    // One card per run with a summary or outcome reason, newest first. Duration and run
-    // count come from stageRibbon(), so a card and the ribbon segment above it
-    // cannot disagree. Both are per stage, so two runs of one stage show the
-    // same stage total.
-    //
-    // The run number counts the stage's earlier history rows, as the daemon
-    // does, rather than reading h.run: rows written before that field existed
-    // carry none, and two cards keyed stage#0 make Alpine throw on the
-    // duplicate x-for key.
+    whyStopped(h) {
+      const reason = h?.outcome_reason?.trim() || '';
+      const next = h?.next_step?.trim();
+      if (!next || !reason.endsWith(next)) return reason;
+      // The daemon appends the next step to the reason for older clients.
+      const prefix = reason.slice(0, -next.length);
+      const suffix = /(?:^|\s)next step:\s*$/i.exec(prefix);
+      return suffix ? prefix.slice(0, suffix.index).trimEnd() : reason;
+    },
+
+    get summaryBlocker() {
+      const t = this.selectedTicket;
+      if (!t || !['paused', 'in_progress'].includes(t.status) || this.executionActive(t)) return null;
+      const history = t.history || [];
+      const latest = history.at(-1);
+      const visit = t.graph_execution?.visit_id;
+      if (!['blocked', 'waiting'].includes(latest?.run_outcome) ||
+          (t.stage && t.stage !== latest.stage) || (visit && visit !== latest.node_visit_id)) return null;
+      const nextStep = latest.next_step?.trim() || '';
+      const why = this.whyStopped(latest);
+      if (!nextStep && !why) return null;
+      let attempts = 0;
+      for (let i = history.length - 1; i >= 0; i--) {
+        const h = history[i];
+        if (h.stage !== latest.stage || h.node_visit_id !== latest.node_visit_id ||
+            !['blocked', 'waiting'].includes(h.run_outcome)) break;
+        attempts++;
+      }
+      const reason = latest.outcome_reason?.trim();
+      const error = t.last_error?.trim() || '';
+      const split = error.indexOf(': ');
+      const errorKind = split > 0 && error !== reason && error !== why ? error.slice(0, split) : '';
+      return { historyIndex: history.length - 1, outcome: latest.run_outcome, nextStep, why, attempts, reason, errorKind };
+    },
+
+    shortId(id) {
+      return id.length > 8 ? id.slice(0, 8) + '…' : id;
+    },
+
     summaryCards() {
-      var t = this.selectedTicket;
+      const t = this.selectedTicket;
       if (!t) return [];
-      var segs = Object.create(null);
-      this.stageRibbon().forEach(function (s) { segs[s.name] = s; });
-      var hist = t.history || [];
-      var totalRuns = Object.create(null);
-      hist.forEach(function (h) { totalRuns[h.stage] = (totalRuns[h.stage] || 0) + 1; });
-      var walked = Object.create(null);
-      var cards = [];
-      hist.forEach((h, historyIndex) => {
-        var run = walked[h.stage] || 0;
-        walked[h.stage] = run + 1;
-        var summary = h.summary || h.outcome_reason;
-        if (!summary) return;
-        // A stage the current pipeline no longer lists has no ribbon segment to
-        // agree with, so the card reads this run's own clock.
-        var seg = h.imported ? null : segs[h.stage];
+      const cards = [];
+      for (const { key, stage, run, historyIndex, history: h, imported } of this.historyArtifactRuns(t).reverse()) {
+        const outcome = this.runOutcomeLabel(h);
+        const stopped = outcome === 'blocked' || outcome === 'waiting';
+        if (!h.summary && !h.outcome_reason && !(stopped && h.next_step)) continue;
+        const summary = h.summary || (stopped ? '' : h.outcome_reason);
+        const why = this.whyStopped(h);
         cards.push({
-          key: h.stage + '#' + run,
-          stage: h.stage,
-          run: run,
-          historyIndex: historyIndex,
-          nodeVisitID: h.node_visit_id || '',
-          template: h.template || '',
-          visitAttempt: h.visit_attempt || 1,
-          imported: !!h.imported,
-          summary: summary,
-          failed: h.run_outcome === 'failed' || h.run_outcome === 'protocol_error',
-          outcome: this.runOutcomeLabel(h),
-          verdict: h.verdict || '',
-          nextStep: h.next_step || '',
-          wake: h.wake,
-          wait: h.wait,
+          key, stage, run, historyIndex, imported, outcome,
+          attempt: h.node_visit_id ? (h.visit_attempt || 1) : run + 1,
           continuation: !!h.continuation,
-          outcomeReason: h.outcome_reason || '',
-          invocationID: h.invocation_id || '',
-          exitCode: h.exit_code,
-          agent: h.agent || '',
-          seconds: h.node_visit_id ? runSeconds(h) : (seg ? seg.seconds : runSeconds(h)),
-          runs: h.imported ? 1 : (seg ? seg.runs : totalRuns[h.stage]),
-        });
-      });
-      cards.reverse();
-      // Prepend the top-level field only when it says something the newest run
-      // does not.
-      var top = t.summary || '';
-      if (top && (!cards.length || cards[0].summary !== top)) {
-        cards.unshift({
-          key: 'summary#top', stage: this.summaryStage(), run: -1,
-          summary: top, failed: false, outcome: 'unknown/unverified', agent: '', seconds: 0, runs: 1,
+          summary,
+          why: why !== summary ? why : '',
+          nextStep: h.next_step?.trim() || '',
+          failed: outcome === 'failed' || outcome === 'protocol_error',
+          ids: [['visit', h.node_visit_id], ['invocation', h.invocation_id]].filter(([, id]) => id),
+          settings: [h.agent, this.historySettings(h), h.template && 'template ' + h.template,
+            Number.isInteger(h.exit_code) ? 'exit ' + h.exit_code : ''].filter(Boolean),
+          seconds: runSeconds(h),
         });
       }
+      // A manually set summary may not belong to any run.
+      const top = t.summary || '';
+      const newest = cards[0];
+      if (top && ![newest?.summary, newest?.why, t.history?.[newest?.historyIndex]?.outcome_reason].includes(top)) {
+        cards.unshift({ key: 'summary#top', stage: this.summaryStage(), run: -1,
+          summary: top, outcome: 'unknown/unverified', ids: [], settings: [], seconds: 0 });
+      }
       return cards;
+    },
+
+    summaryRunCost(card) {
+      return card.imported || this.isSecondary(this.selectedTicket) ? null : this.ticketRunCost(card.historyIndex);
     },
 
     // Only a verified complete run gets the newest card's done hue.
@@ -338,29 +350,6 @@ export function kontoraDetail() {
       var idx = stages.indexOf(card.stage);
       var cycle = ['--st-open', '--st-review', '--st-paused'];
       return cycle[(idx >= 0 ? idx : i) % cycle.length];
-    },
-
-    // "50m 00s · ×2 · codex · failed" — the right side of a card header.
-    stageCardMeta(card) {
-      var parts = [];
-      if (card.seconds > 0) parts.push(this.formatSeconds(card.seconds));
-      if (card.nodeVisitID) {
-        parts.push('visit ' + card.nodeVisitID, 'attempt ' + card.visitAttempt);
-        if (card.template) parts.push('template ' + card.template);
-      } else if (card.runs > 1) parts.push('×' + card.runs);
-      if (card.agent) parts.push(card.agent);
-      var cost = this.costLabel(this.ticketRunCost(card.historyIndex));
-      if (cost) parts.push(cost);
-      parts.push('outcome: ' + card.outcome);
-      if (Number.isInteger(card.exitCode)) parts.push('runner exit ' + card.exitCode);
-      if (card.outcomeReason) parts.push(card.outcomeReason);
-      if (card.invocationID) parts.push('invocation ' + card.invocationID);
-      if (card.continuation) parts.push('continuation (not a retry)');
-      if (card.verdict) parts.push('verdict: ' + card.verdict);
-      if (card.nextStep) parts.push('next: ' + card.nextStep);
-      if (card.wake) parts.push('wake: ' + card.wake.reason + ' · wait ' + card.wake.wait_id + ' · count ' + card.wake.count);
-      if (card.wait) parts.push(this.workflowWaitText(card.wait, 'historical wait'));
-      return parts.join(' · ');
     },
 
     toggleStageCard(card) {

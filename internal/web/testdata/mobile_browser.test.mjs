@@ -2223,6 +2223,87 @@ async function mobileCapture(page, width, theme, state) {
   assert.equal(png.subarray(1, 4).toString(), 'PNG');
   assert.ok(png.length > 1000, `Empty capture: ${state}`);
 }
+for (const [width, theme] of [[390, 'dark'], [768, 'light'], [1440, 'dark']]) {
+  test(`blocked run Summary leads with the next step / ${width}px / ${theme}`, async t => {
+    const next = 'Add approved staging credentials and retry the run.';
+    const why = 'The staging account is missing credentials.';
+    const invocation = 'd83a4401-1375-49a4-88ad-a0173dac66c3';
+    const summary = 'Added the offline checks for the deployment.';
+    const run = { stage: 'code', run_outcome: 'blocked', agent: 'fixture-agent', model: 'fixture/model', effort: 'high', exit_code: 0,
+      next_step: next, started_at: '2026-10-01T10:00:00Z' };
+    const history = [
+      { ...run, run: 0, summary: 'Added the deployment checks.', outcome_reason: 'The test environment was unavailable. Next step: ' + next,
+        completed_at: '2026-10-01T10:07:32Z' },
+      { ...run, run: 1, summary, outcome_reason: why + ' Next step: ' + next, invocation_id: invocation,
+        completed_at: '2026-10-01T10:06:35Z' },
+    ];
+    const phone = width < 768;
+    await withPage(t, width, theme, async (page, fixture) => {
+      await openTicket(page, 'kon-draft');
+      if (!phone) await detailPanel(page, 'Summary');
+      else await detailPanel(page, 'Ticket');
+      const detail = page.locator(phone ? '.mobile-detail' : '[data-ticket-detail]').filter({ visible: true });
+      const blocker = detail.getByRole('region', { name: 'Run blocker' });
+      await expect(blocker.getByRole('heading', { name: 'Blocked after 2 attempts' })).toBeVisible();
+      await expect(blocker.getByText('executable blocked', { exact: true })).toBeVisible();
+      await expect(blocker.getByText(next, { exact: true })).toBeVisible();
+      await expect(blocker.getByText(why, { exact: true })).toBeVisible();
+      await expect(detail.getByText(next, { exact: false }).filter({ visible: true })).toHaveCount(1);
+      await expect(detail.getByText(why, { exact: false }).filter({ visible: true })).toHaveCount(1);
+      await expect(blocker.getByRole('button')).toHaveCount(0);
+      if (phone) {
+        await expect(detail.getByRole('listitem', { name: 'code: Blocked' })).toBeVisible();
+        if (captureDirectory) await mobileCapture(page, width, theme, 'blocked-run-summary');
+        return;
+      }
+      const rail = detail.locator('.summary-rail');
+      await expect(rail.getByRole('button', { name: 'Copy commit abc1234' })).toBeVisible();
+      const blockerBox = await blocker.boundingBox(), railBox = await rail.boundingBox();
+      if (width === 1440) {
+        assert.equal(railBox.y, blockerBox.y, 'Commit rail aligns with the top of the Summary');
+        assert.ok(railBox.x >= blockerBox.x + blockerBox.width, 'Commit rail sits beside the Summary');
+      } else {
+        assert.ok(railBox.y > blockerBox.y + blockerBox.height, 'Commit rail moves below the Summary in a narrow pane');
+      }
+      const ribbon = detail.getByRole('button', { name: /^code, blocked, 2 runs,/ });
+      await expect(ribbon).toBeEnabled();
+      await expect(ribbon.getByText('✓', { exact: true })).toBeHidden();
+      const cards = detail.locator('.summary-timeline .stage-card');
+      await expect(cards.locator('.stage-card-title')).toHaveText(['Attempt 2', 'Attempt 1']);
+      await expect(cards.first().locator('.stage-card-head')).toContainText('6m 35s');
+      await expect(cards.first().locator('.stage-card-head')).toContainText('$0.24');
+      await expect(cards.last().locator('.stage-card-head')).toContainText('7m 32s');
+      if (captureDirectory) await mobileCapture(page, width, theme, 'blocked-run-summary');
+      await expect(cards.last().getByText('The test environment was unavailable.', { exact: true })).toBeVisible();
+      await expect(detail.getByRole('region', { name: 'Run history' })).toBeHidden();
+      const copy = cards.first().getByRole('button', { name: 'Copy invocation ID' });
+      await expect(copy).toHaveText('invocation d83a4401…');
+      await expect(copy).toHaveAttribute('title', invocation);
+      await page.evaluate(() => {
+        Object.defineProperty(navigator.clipboard, 'writeText', { value: async text => { window.copiedInvocation = text; } });
+      });
+      await copy.focus();
+      await copy.press('Enter');
+      await expect(copy).toHaveText('✓ copied');
+      assert.equal(await page.evaluate(() => window.copiedInvocation), invocation);
+      const earlier = cards.last().getByRole('button', { name: /^Attempt 1/ });
+      await earlier.click();
+      await expect(earlier).toHaveAttribute('aria-expanded', 'false');
+      await expect(cards.last().getByText('The test environment was unavailable.', { exact: true })).toBeHidden();
+      await noPageOverflow(page);
+      await ribbon.click();
+      await expect(detail.getByRole('region', { name: 'Run history' })).toBeVisible();
+      assert.ok(fixture.requests.some(r => activityRead(r, 'kon-draft', 'code', 1)));
+    }, { ticket: { status: 'paused', execution_active: false, stage: 'code', stages: ['code'], summary, history,
+      branch: 'fixture/blocked', last_error: 'executable blocked: ' + history[1].outcome_reason },
+    costs: { 'kon-draft': { id: 'kon-draft', cost_usd: '0.65', tracked_runs: 2, priced_runs: 2, stages: [], runs: [
+      { history_index: 0, cost_usd: '0.41' }, { history_index: 1, cost_usd: '0.24' },
+    ] } },
+    changes: { 'kon-draft': { base: 'main', branch: 'fixture/blocked', files: [], commits: [{ sha: 'abc1234', subject: 'Add deployment checks' }] } },
+    });
+  });
+}
+
 const boardFilterToggle = page => page.getByRole('button', { name: 'Filter', exact: true });
 const boardFilterBar = page => page.getByRole('group', { name: 'Board filters', exact: true });
 const boardFilterAdd = page => boardFilterBar(page).getByRole('button', { name: 'Add filter', exact: true });
@@ -10967,6 +11048,7 @@ test('audit32-fixture populated Stats and exact raw run datasets', async t => {
 test('Raw reserves a popup while the selected log request is pending', async t => {
   await withPage(t, 1280, 'light', async (page, fixture) => {
     await openTicket(page, 'kon-done');
+    await detailPanel(page, 'Activity');
     await page.getByRole('region', { name: 'Run history' }).getByRole('button', { name: /failed code/ }).click();
     const held = fixture.holdRead('/api/tickets/kon-done/logs');
     try {
@@ -10992,6 +11074,7 @@ test('audit32-export selected Raw bytes and separately requested latest stage', 
       window.open = () => ({ opener: null, closed: false, location: { replace() {} }, close() { this.closed = true; } });
     });
     await openTicket(page, 'kon-done');
+    await detailPanel(page, 'Activity');
     await page.getByRole('region', { name: 'Run history' }).getByRole('button', { name: /failed code/ }).click();
     const raw = page.getByRole('button', { name: /raw/i }).filter({ visible: true });
     await raw.click();

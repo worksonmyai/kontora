@@ -1,7 +1,7 @@
 import { DETAIL_METADATA } from './detail_markup/metadata.js';
 import { DETAIL_RELATIONSHIPS } from './detail_markup/relationships.js';
 import { DETAIL_NOTES } from './detail_markup/notes.js';
-import { DETAIL_RUN_EVIDENCE, DETAIL_CHANGES, DETAIL_HISTORY } from './detail_markup/results.js';
+import { DETAIL_RUN_EVIDENCE, DETAIL_CHANGES, DETAIL_HISTORY, DETAIL_BLOCKER } from './detail_markup/results.js';
 import { DETAIL_WORKFLOW, DETAIL_WORKFLOW_RELEASE, DETAIL_WORKFLOW_TRACE } from './detail_markup/workflow.js';
 
 // Constant x-html companions, like the Agent picker. No editor, request or
@@ -14,6 +14,7 @@ export function kontoraDetailMarkup() {
     detailRunEvidenceMarkup: DETAIL_RUN_EVIDENCE,
     detailChangesMarkup: DETAIL_CHANGES,
     detailHistoryMarkup: DETAIL_HISTORY,
+    detailBlockerMarkup: DETAIL_BLOCKER,
     detailWorkflowMarkup: DETAIL_WORKFLOW,
     detailWorkflowReleaseMarkup: DETAIL_WORKFLOW_RELEASE,
     detailWorkflowTraceMarkup: DETAIL_WORKFLOW_TRACE,

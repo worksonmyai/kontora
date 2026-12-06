@@ -13264,7 +13264,7 @@ test("run estimates use the History index instead of legacy run numbers", () => 
   assert.equal(state.costLabel(state.ticketRunCost(1)), "$0.20");
   const cards = state.summaryCards();
   assert.equal(cards[0].historyIndex, 1);
-  assert.match(state.stageCardMeta(cards[0]), /\$0\.20/);
+  assert.equal(state.costLabel(state.summaryRunCost(cards[0])), '$0.20');
 });
 
 for (const [ticket, label] of [
@@ -15072,7 +15072,7 @@ test("index.html renders the ribbon, transcript and rail the page needs", () => 
   assert.ok(viewportClasses.includes('no-scrollbar'));
   assert.match(ribbon, /<button type="button" class="stage-ribbon-card/);
   assert.match(ribbon, /:aria-label="\[seg.name,/);
-  assert.match(ribbon, /:aria-disabled="!\(seg.state === 'running' \|\| \(seg.state === 'done' && seg.runs\)\)"/);
+  assert.match(ribbon, /:aria-disabled="!\(seg.state === 'running' \|\| seg.runs\)"/);
   assert.match(ribbon, /@click="ribbonTrigger\(\$event\); clickRibbon\(seg\)"/);
   assert.match(ribbon, /class="stage-ribbon-name"[^>]*x-text="seg.name"/);
   assert.match(ribbon, /seg\.startsHere/);
@@ -15319,7 +15319,10 @@ test("semantic outcomes stay separate from runner exits in summary and lifecycle
       assert.equal(state.runOutcomeLabel(h), c.label);
       assert.equal(state.runOutcomeClass(h), c.cls);
       assert.equal(state.stageHue(card, 0), c.hue);
-      assert.match(state.stageCardMeta(card), new RegExp("outcome: " + c.label + " · runner exit " + exit + " · reason text · invocation inv-1"));
+      assert.equal(card.outcome, c.label);
+      assert.equal(card.why, 'reason text');
+      assert.deepEqual(vmValue(card.settings), ['exit ' + exit]);
+      assert.deepEqual(vmValue(card.ids), [['invocation', 'inv-1']]);
       const end = state.noteLifecycleRows().find((row) => row.key === "e:0:end");
       assert.equal(end.label, "default · " + c.label);
       assert.equal(end.color, c.color);
@@ -15344,7 +15347,7 @@ test("summaryCards builds one card per summarised run", () => {
       ticket: RETRY_TICKET,
       keys: ["review#1", "review#0", "implement#0"],
       hues: ["--st-review", "--st-review", "--st-open"],
-      meta: ["50m 00s · ×2 · codex · outcome: unknown/unverified · runner exit 0", "50m 00s · ×2 · codex · outcome: unknown/unverified · runner exit 1", "5m 00s · claude · outcome: unknown/unverified · runner exit 0"],
+      attempts: [2, 1, 1],
     },
     {
       // Alpine throws on a duplicate x-for key, so the whole tab would render
@@ -15357,7 +15360,7 @@ test("summaryCards builds one card per summarised run", () => {
       name: "stage dropped from the pipeline",
       ticket: DROPPED_STAGE_TICKET,
       keys: ["review#1", "review#0", "implement#0"],
-      meta: ["50m 00s · ×2 · codex · outcome: unknown/unverified · runner exit 0", "50m 00s · ×2 · codex · outcome: unknown/unverified · runner exit 1", "5m 00s · claude · outcome: unknown/unverified · runner exit 0"],
+      attempts: [2, 1, 1],
     },
     {
       name: "running ticket with an empty top-level summary",
@@ -15392,7 +15395,7 @@ test("summaryCards builds one card per summarised run", () => {
     const cards = vmValue(state.summaryCards());
     assert.deepEqual(cards.map((k) => k.key), c.keys, c.name);
     if (c.hues) assert.deepEqual(cards.map((card, i) => state.stageHue(card, i)), c.hues, c.name);
-    if (c.meta) assert.deepEqual(cards.map((card) => state.stageCardMeta(card)), c.meta, c.name);
+    if (c.attempts) assert.deepEqual(cards.map(card => card.attempt), c.attempts, c.name);
   }
 });
 
@@ -15403,13 +15406,57 @@ test("report-only history keeps the Summary tab reachable", () => {
     ] };
     const state = pageState(ticket);
     assert.equal(state.showSummaryTab(), true, outcome);
-    assert.equal(state.summaryCards()[0].summary, "Provide device access", outcome);
+    const card = state.summaryCards()[0];
+    assert.equal(card.summary || card.why, 'Provide device access', outcome);
     state.activeTab = "summary";
     state.applyTicketUpdate({ ...ticket, title: "Updated title" });
     assert.equal(state.activeTab, "summary", outcome);
   }
   for (const ticket of [null, { history: [] }, { history: [{ stage: "default", run_outcome: "blocked" }] }]) {
     assert.equal(pageState(ticket).showSummaryTab(), false);
+  }
+  assert.equal(pageState({ status: 'paused', last_error: 'Agent crashed.' }).showSummaryTab(), true);
+});
+
+test('the Summary separates the current blocker from recorded attempts', () => {
+  const blocked = { stage: 'code', run_outcome: 'blocked', next_step: 'Provide keys.\nUse the staging account.',
+    outcome_reason: 'No keys configured.\nNEXT STEP: Provide keys.\nUse the staging account.' };
+  const waiting = { ...blocked, run_outcome: 'waiting' };
+  const cases = [
+    { name: 'two consecutive stopped runs', history: [{ stage: 'plan' }, waiting, blocked], outcome: 'blocked', index: 2, count: 2, why: 'No keys configured.' },
+    { name: 'waiting with just a next step', history: [{ ...waiting, outcome_reason: 'Next step: ' + waiting.next_step }], outcome: 'waiting', index: 0, count: 1, why: '' },
+    { name: 'reason only', history: [{ ...blocked, outcome_reason: 'No keys configured.', next_step: '' }], outcome: 'blocked', index: 0, count: 1, why: 'No keys configured.', next: '' },
+    { name: 'last error repeats the whole reason without a kind', history: [blocked], ticket: { last_error: blocked.outcome_reason },
+      outcome: 'blocked', index: 0, count: 1, why: 'No keys configured.', errorKind: '' },
+    { name: 'unmatched trailing text is preserved', history: [{ ...blocked, outcome_reason: 'No keys. Next step: Ask for access.' }], outcome: 'blocked', index: 0, count: 1, why: 'No keys. Next step: Ask for access.' },
+    { name: 'new visit resets count', history: [{ ...blocked, node_visit_id: 'old-visit' }, { ...blocked, node_visit_id: 'new-visit' }],
+      ticket: { graph_execution: { visit_id: 'new-visit' } }, outcome: 'blocked', index: 1, count: 1, why: 'No keys configured.' },
+    { name: 'success ends a blocked streak', history: [blocked, { stage: 'code', run_outcome: 'complete' }, blocked], outcome: 'blocked', index: 2, count: 1, why: 'No keys configured.' },
+    { name: 'latest run completed', history: [blocked, { stage: 'code', run_outcome: 'complete' }], ribbon: 'done' },
+    { name: 'live retry', history: [blocked], ticket: { status: 'in_progress' }, ribbon: 'running' },
+    { name: 'old visit', history: [{ ...blocked, node_visit_id: 'old-visit' }], ticket: { graph_execution: { visit_id: 'new-visit' } }, ribbon: 'blocked' },
+    { name: 'no structured blocker', history: [{ stage: 'code', run_outcome: 'blocked' }], ribbon: 'blocked' },
+  ];
+  for (const c of cases) {
+    const state = pageState({ id: 'fixture', status: 'paused', stage: 'code', stages: ['plan', 'code'],
+      last_error: 'executable blocked: No keys configured.', history: c.history, ...c.ticket });
+    const segment = state.stageRibbon().find(s => s.name === 'code');
+    assert.equal(segment.state, c.outcome || c.ribbon, c.name);
+    if (!c.outcome) {
+      assert.equal(state.summaryBlocker, null, c.name);
+      continue;
+    }
+    const blocker = state.summaryBlocker;
+    assert.equal(blocker.historyIndex, c.index, c.name);
+    assert.equal(blocker.attempts, c.count, c.name);
+    assert.equal(blocker.why, c.why, c.name);
+    assert.equal(blocker.nextStep, c.next ?? blocked.next_step, c.name);
+    assert.equal(blocker.errorKind, c.errorKind ?? 'executable blocked', c.name);
+    assert.equal(state.showSummaryTab(), true, c.name);
+    let opened;
+    state.openActivity = (...args) => { opened = args; };
+    state.clickRibbon(segment);
+    assert.deepEqual(opened, ['code', c.history.filter(h => h.stage === 'code').length - 1], c.name);
   }
 });
 
@@ -15432,16 +15479,14 @@ test("the synthetic card names the stage that ended the run", () => {
   assert.equal(top.summary, "Closed by hand.");
 });
 
-test("card meta reports the aggregate the ribbon reports", () => {
+test("attempt durations stay separate from the ribbon total", () => {
   const state = pageState(RETRY_TICKET);
   const cards = state.summaryCards();
   const ribbon = state.stageRibbon().find((s) => s.name === "review");
 
-  // Both review runs read the stage total, so a card and the ribbon segment
-  // above it can never disagree.
   assert.equal(ribbon.seconds, 3000);
-  assert.equal(cards[0].seconds, 3000);
-  assert.equal(cards[1].seconds, 3000);
+  assert.equal(cards[0].seconds, 1200);
+  assert.equal(cards[1].seconds, 1800);
 });
 
 test("the outcome headline counts stages, churn and commits", () => {
@@ -15535,7 +15580,7 @@ test("the summary tab renders one card per run and a commit rail", () => {
   const tab = html.slice(html.indexOf(`x-show="activeTab === 'summary'"`), html.indexOf("<!-- Diff:"));
 
   // One card per summarised run, keyed stage#run so a retried stage keeps two.
-  assert.match(tab, /x-for="\(card, ci\) in summaryCards\(\)" :key="card\.key"/);
+  assert.match(tab, /x-for="\(card, ci\) in cards" :key="card\.key"/);
   // The hue rides a custom property, the same shape the board columns use for
   // --col-tint, so no per-hue Tailwind opacity utility is needed.
   assert.match(tab, /:style="'--stage-h: var\(' \+ stageHue\(card, ci\) \+ '\)'"/);
@@ -15545,12 +15590,9 @@ test("the summary tab renders one card per run and a commit rail", () => {
   assert.match(tab, /x-show="!collapsedStages\[card\.key\]"/);
   assert.match(tab, /:aria-expanded="!collapsedStages\[card\.key\]"/);
   assert.match(tab, /x-text="earlierAllCollapsed\(\) \? 'expand all' : 'collapse all'"/);
-  assert.match(tab, /x-text="summaryHeadline\(\)"/);
-  assert.match(tab, /x-text="isSecondary\(selectedTicket\) \|\| card\.imported \? .* : stageCardMeta\(card\)"/);
-
-  // The error banner keeps its shape and sits above the outcome rule.
-  assert.ok(tab.indexOf('x-text="selectedTicket.last_error"') < tab.indexOf(">outcome<"));
-  assert.match(tab, /border-l-\[3px\] border-err pl-3 text-xs/);
+  assert.match(tab, /x-html="detailBlockerMarkup"/);
+  assert.match(tab, /x-show="!summaryBlocker && selectedTicket\?\.last_error"/);
+  assert.match(tab, /@click="copyCmd\(id\)"/);
 
   // The rail is dropped, not hidden, when the branch has no commit, and every
   // fact on it comes out of the one changes payload.
@@ -15654,14 +15696,14 @@ test("both summary views put the ticket-level outcome above the stage summaries"
   const tab = html.slice(html.indexOf(`x-show="activeTab === 'summary'"`), html.indexOf("<!-- Diff:"));
 
   // Desktop: its own block above the cards, with no collapse control of its own.
-  assert.ok(tab.indexOf('x-if="finalSummary()"') < tab.indexOf('x-for="(card, ci) in summaryCards()"'));
+  assert.ok(tab.indexOf('x-if="finalSummary()"') < tab.indexOf('x-for="(card, ci) in cards"'));
   assert.equal(/final-card[\s\S]{0,400}toggleStageCard/.test(tab), false);
 
   // Mobile: the outcome above the last run's summary, which keeps its stage.
   const mobile = html.slice(html.indexOf(`x-show="detailTab==='ticket'"`));
-  assert.match(mobile, /x-show="selectedTicket\?\.last_error"[^>]*role="alert"[^>]*x-text="selectedTicket\?\.last_error"/);
-  assert.ok(mobile.indexOf('x-text="selectedTicket?.last_error"') < mobile.indexOf('x-if="selectedTicket?.summary"'));
-  assert.ok(mobile.indexOf('x-if="finalSummary()"') < mobile.indexOf('x-if="selectedTicket?.summary"'));
+  assert.match(mobile, /x-show="!summaryBlocker && selectedTicket\?\.last_error"[^>]*role="alert"[^>]*x-text="selectedTicket\?\.last_error"/);
+  assert.ok(mobile.indexOf('x-text="selectedTicket?.last_error"') < mobile.indexOf('x-if="selectedTicket?.summary &&'));
+  assert.ok(mobile.indexOf('x-if="finalSummary()"') < mobile.indexOf('x-if="selectedTicket?.summary &&'));
   assert.match(mobile, /<small x-text="summaryStage\(\)"/);
 });
 
@@ -15671,9 +15713,8 @@ test("the summary rail wraps on a container query, not a viewport one", () => {
   // The ticket page keeps a fixed 308px rail, so the pane is ~300px narrower
   // than the window and a viewport breakpoint would fire far too late.
   assert.match(html, /\.summary-scroll \{ container-type: inline-size; \}/);
-  assert.match(html, /@container \(max-width: 1000px\) \{\s*\.summary-layout:has\(\.summary-rail\) \{ grid-template-columns: minmax\(0, 1fr\); \}\s*\.summary-rail \{ grid-column: 1; grid-row: auto; position: static; \}\s*\}/);
+  assert.match(html, /@container \(max-width: 1000px\) \{\s*\.summary-layout:has\(\.summary-rail\) \{ grid-template-columns: minmax\(0, 1fr\); max-width: 880px;/);
   assert.match(html, /\.summary-rail \{[^}]*position: sticky/);
-  assert.match(html, /\.summary-layout:has\(\.summary-rail\) \{ grid-template-columns: minmax\(0, 1fr\) 264px; \}/);
 });
 
 test("desktop ticket panes keep their first row close to the rail's first label", () => {
@@ -15684,7 +15725,6 @@ test("desktop ticket panes keep their first row close to the rail's first label"
   assert.match(html, /overflow-y-auto p-4 pb-\[22px\]/);
   assert.match(html, /max-w-\[960px\] mx-auto px-6 pt-\[18px\] pb-6[^>]*gap-\[22px\]/);
   assert.match(html, /max-w-3xl mx-auto px-6 pt-4 pb-6/);
-  assert.match(html, /\.summary-layout \{[^}]*padding: 1rem 1\.5rem 3rem/);
   // text-xs on the banner wrapper: the inherited strut is taller than the 12px
   // line it holds and would push the first line below the rail's label.
   assert.match(html, /border-l-\[3px\] border-warn pl-3 text-xs/);
@@ -15700,22 +15740,6 @@ test("one rule closes the tab row across the pane and the rail", () => {
   // The rail's header cell is a bare spacer: painting it would start the frame
   // colour a tab row above the pane's.
   assert.match(html, /<div x-show="activeTab !== 'workflow'" class="ticket-detail-rail-cap shrink-0 w-\[308px\] border-l border-surface-700\/50"><\/div>/);
-});
-
-test("the commit rail starts level with the top of the card column", () => {
-  const html = fs.readFileSync(htmlPath, "utf8");
-  const tab = html.slice(html.indexOf(`x-show="activeTab === 'summary'"`), html.indexOf("<!-- Diff:"));
-
-  // The outcome header is a sibling of the card column, not its first child, so
-  // grid row 2 starts at the top of the column in both columns: the final
-  // outcome block when the ticket has one, the first stage card otherwise.
-  assert.ok(tab.indexOf('class="summary-head') < tab.indexOf('class="summary-col"'));
-  assert.match(tab, /<div class="summary-col">\s*<template x-if="finalSummary\(\)">/);
-  assert.match(tab, /<\/template>\s*<template x-for="\(card, ci\) in summaryCards\(\)"/);
-  assert.match(html, /\.summary-rail \{[^}]*grid-row: 2/);
-  // The rail card's own top padding lines its label up with the stage name,
-  // which the stage head centres in 36px.
-  assert.match(html, /\.rail-card \{[^}]*padding: 11px 15px 14px/);
 });
 
 test("the UI sources no longer define earlierSummaries", () => {

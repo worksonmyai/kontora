@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -1204,6 +1205,15 @@ func daemonClientWithConfig(urlFlag, tokenFlag string, load func() *config.Confi
 	return mustLocalClient(load())
 }
 
+func localClientForRunningState(configPath string) (*remote.Client, web.ConfigInfo, error) {
+	cfg, err := configload.LoadDaemonConnection(configPath)
+	if err != nil {
+		return nil, web.ConfigInfo{}, fmt.Errorf("loading config: %w", err)
+	}
+	cfg.ApplyEnvOverrides()
+	return cli.LocalClientWithConfig(cfg)
+}
+
 func mustLocalClient(cfg *config.Config) *remote.Client {
 	rc, err := cli.LocalClient(cfg)
 	if err != nil {
@@ -1710,7 +1720,7 @@ func cmdAttach() {
 	configPath, ticketsDir := addStoreFlags(fs)
 	rw := fs.Bool("rw", false, "attach in read-write mode")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
-	operator := fs.String("operator-token", os.Getenv("KONTORA_OPERATOR_TOKEN"), "operator credential (or KONTORA_OPERATOR_TOKEN)")
+	operator := connectionFlag(fs, "operator-token", "KONTORA_OPERATOR_TOKEN", "operator credential (or KONTORA_OPERATOR_TOKEN)")
 	taskID := parseTicketFlags(fs, os.Args[2:])
 
 	rc := remoteClient(*urlFlag, *tokenFlag)
@@ -1743,17 +1753,21 @@ func cmdAttach() {
 }
 
 func cmdConfig() {
-	if len(os.Args) >= 3 && os.Args[2] == "edit" {
-		cmdConfigEdit()
-		return
+	if len(os.Args) >= 3 {
+		switch os.Args[2] {
+		case "edit":
+			cmdConfigEdit()
+			return
+		case "get":
+			cmdConfigGet()
+			return
+		}
 	}
 
 	fs := newFlagSet("config")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
-	if err := fs.Parse(os.Args[2:]); err != nil {
-		log.Fatalf("parsing flags: %v", err)
-	}
+	parseArgs(fs, os.Args[2:], 0)
 
 	if rc := remoteClient(*urlFlag, *tokenFlag); rc != nil {
 		cfg, err := rc.Config()
@@ -1766,6 +1780,57 @@ func cmdConfig() {
 
 	cfg := mustLoadConfig(*configPath)
 	if err := cli.ShowConfig(cfg, os.Stdout); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func cmdConfigGet() {
+	fs := newFlagSet("config get")
+	configPath := fs.String("config", defaultConfigPath(), "path to config file")
+	urlFlag, tokenFlag := addRemoteFlags(fs)
+	args := parseArgs(fs, os.Args[3:], 1)
+	if len(args) != 1 {
+		log.Fatal("usage: kontora config get KEY")
+	}
+	key := args[0]
+	var selectValue func(*web.ConfigSettings) any
+	switch key {
+	case "max_concurrent_agents":
+		selectValue = func(s *web.ConfigSettings) any { return s.MaxConcurrentAgents }
+	case "auto_pick_up":
+		selectValue = func(s *web.ConfigSettings) any { return s.AutoPickUp }
+	case "assistant.autonomy":
+		selectValue = func(s *web.ConfigSettings) any { return s.AssistantAutonomy }
+	case "assistant.stream":
+		selectValue = func(s *web.ConfigSettings) any { return s.AssistantStream }
+	default:
+		log.Fatalf("unsupported setting %q; see kontora skills show cli \"kontora config\"", key)
+	}
+
+	var cfg web.ConfigInfo
+	var err error
+	if rc := remoteClient(*urlFlag, *tokenFlag); rc != nil {
+		cfg, err = rc.Config()
+		if err != nil {
+			log.Fatalf("reading running settings: %v", remote.WithoutHTTPErrorBody(err))
+		}
+	} else {
+		_, cfg, err = localClientForRunningState(*configPath)
+		if err != nil {
+			log.Fatalf("connecting to daemon: %v", remote.WithoutHTTPErrorBody(err))
+		}
+	}
+	if cfg.Settings == nil {
+		log.Fatalf("running setting %q is unavailable", key)
+	}
+	value, err := json.Marshal(selectValue(cfg.Settings))
+	if err != nil {
+		log.Fatalf("encoding running setting %q: %v", key, err)
+	}
+	if string(value) == "null" {
+		log.Fatalf("running setting %q is unavailable", key)
+	}
+	if _, err := fmt.Fprintln(os.Stdout, string(value)); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -1935,9 +2000,15 @@ func flagAfterText(fs *flag.FlagSet, words []string) string {
 // KONTORA_URL/KONTORA_TOKEN as defaults. A non-empty resolved URL switches the
 // command into remote mode.
 func addRemoteFlags(fs *flag.FlagSet) (url, token *string) {
-	url = fs.String("url", os.Getenv("KONTORA_URL"), "remote daemon URL (or KONTORA_URL); enables remote mode")
-	token = fs.String("token", os.Getenv("KONTORA_TOKEN"), "bearer token for the remote daemon (or KONTORA_TOKEN)")
+	url = connectionFlag(fs, "url", "KONTORA_URL", "remote daemon URL (or KONTORA_URL); enables remote mode")
+	token = connectionFlag(fs, "token", "KONTORA_TOKEN", "bearer token for the remote daemon (or KONTORA_TOKEN)")
 	return url, token
+}
+
+func connectionFlag(fs *flag.FlagSet, name, env, usage string) *string {
+	value := fs.String(name, os.Getenv(env), usage)
+	fs.Lookup(name).DefValue = ""
+	return value
 }
 
 // addStoreFlags registers --config and --tickets-dir on a verb that reads the

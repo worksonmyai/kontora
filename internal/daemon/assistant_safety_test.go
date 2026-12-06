@@ -40,6 +40,8 @@ func TestCompanionAssistantToolsRoutesAndScopedSessions(t *testing.T) {
 				}{
 					{"Read", map[string]any{"file_path": "/tickets/one.md"}},
 					{"Bash", map[string]any{"command": "kontora ls"}},
+					{"Bash", map[string]any{"command": `kontora skills show config "Top-level fields"`}},
+					{"Bash", map[string]any{"command": "kontora config get max_concurrent_agents"}},
 					{"Bash", map[string]any{"command": "kontora run kon-1234"}},
 					{"Bash", map[string]any{"command": "kontora rm kon-1234"}},
 					{"WebFetch", map[string]any{"url": "https://example.invalid"}},
@@ -102,6 +104,8 @@ func TestCompanionAssistantToolsRoutesAndScopedSessions(t *testing.T) {
 				assert.Contains(t, prompt, "ALL tools are forbidden")
 				assert.Contains(t, prompt, "SERVER CAPTURE")
 				assert.NotContains(t, prompt, cfg.Assistant.Prompt)
+				assert.NotContains(t, prompt, "kontora skills")
+				assert.NotContains(t, prompt, "kontora config get")
 				assert.True(t, strings.HasPrefix(call.LogFile, store.Root()+string(os.PathSeparator)))
 				if kind == "claude" {
 					assert.Equal(t, originalClaude, call.Env["CLAUDE_SECURESTORAGE_CONFIG_DIR"])
@@ -120,7 +124,7 @@ func TestCompanionAssistantToolsRoutesAndScopedSessions(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, turns, 2)
 			for _, turn := range turns {
-				require.Len(t, turn.Gates, 8)
+				require.Len(t, turn.Gates, 10)
 				for _, gate := range turn.Gates {
 					assert.Equal(t, assistant.VerdictDeny, gate.Verdict)
 					assert.False(t, gate.Approved)

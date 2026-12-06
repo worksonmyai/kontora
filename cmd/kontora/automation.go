@@ -64,7 +64,7 @@ func cmdAutomation() {
 	}
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
-	operator := fs.String("operator-token", os.Getenv("KONTORA_OPERATOR_TOKEN"), "operator credential (or KONTORA_OPERATOR_TOKEN)")
+	operator := connectionFlag(fs, "operator-token", "KONTORA_OPERATOR_TOKEN", "operator credential (or KONTORA_OPERATOR_TOKEN)")
 	opts := automationFlags{set: make(map[string]bool)}
 	opts.addFlags(fs, sub)
 	if sub == "update" {

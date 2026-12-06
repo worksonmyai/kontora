@@ -102,6 +102,20 @@ func TestReload_SlotPoolAdmission(t *testing.T) {
 	}
 }
 
+func TestReload_PublishedConfigMatchesWorkerLimit(t *testing.T) {
+	h := newReloadHarness(t)
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{}))
+	next := *d.config()
+	next.MaxConcurrentAgents = 1
+	require.NoError(t, d.publishAutomationConfig(&next))
+
+	d.mu.Lock()
+	available := d.availablePoolSlotsLocked(d.sem)
+	d.mu.Unlock()
+	require.Equal(t, 1, available)
+	require.Equal(t, new(1), d.GetConfig().Settings.MaxConcurrentAgents)
+}
+
 func TestRecoveredPoolResizeRelease(t *testing.T) {
 	for _, supervisor := range []bool{false, true} {
 		for _, limit := range []int{0, 1, 4} {

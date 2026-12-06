@@ -21,7 +21,11 @@ func ReadDaemonConnection(r io.Reader) (*Config, error) {
 			Token   string `yaml:"token"`
 		} `yaml:"web"`
 	}
-	if err := yaml.NewDecoder(r).Decode(&fields); err != nil {
+	var doc yaml.Node
+	if err := yaml.NewDecoder(r).Decode(&doc); err != nil {
+		return nil, fmt.Errorf("parsing daemon connection settings: %w", err)
+	}
+	if err := projectDaemonConnection(&doc).Decode(&fields); err != nil {
 		return nil, fmt.Errorf("parsing daemon connection settings: %w", err)
 	}
 	cfg := &Config{TicketsDir: fields.TicketsDir, Web: Web{
@@ -35,6 +39,56 @@ func ReadDaemonConnection(r io.Reader) (*Config, error) {
 		return nil, fmt.Errorf("web.token contains an invalid HTTP header character")
 	}
 	return cfg, nil
+}
+
+// YAML decoding rejects duplicate keys even for fields the destination ignores.
+// Project the mappings first so only connection keys and their merges are checked.
+func projectDaemonConnection(root *yaml.Node) *yaml.Node {
+	type projection struct {
+		node *yaml.Node
+		web  bool
+	}
+	seen := make(map[projection]*yaml.Node)
+	var project func(*yaml.Node, bool) *yaml.Node
+	project = func(node *yaml.Node, web bool) *yaml.Node {
+		key := projection{node, web}
+		if projected := seen[key]; projected != nil {
+			return projected
+		}
+		out := *node
+		out.Content = nil
+		seen[key] = &out
+		switch node.Kind {
+		case yaml.ScalarNode:
+		case yaml.DocumentNode, yaml.SequenceNode:
+			for _, child := range node.Content {
+				out.Content = append(out.Content, project(child, web))
+			}
+		case yaml.AliasNode:
+			out.Alias = project(node.Alias, web)
+		case yaml.MappingNode:
+			for i := 0; i < len(node.Content); i += 2 {
+				field, value := node.Content[i], node.Content[i+1]
+				name := field
+				if name.Kind == yaml.AliasNode {
+					name = name.Alias
+				}
+				switch {
+				case field.ShortTag() == "!!merge" && field.Value == "<<":
+					value = project(value, web)
+				case !web && name.Value == "web":
+					value = project(value, true)
+				case !web && name.Value == "tickets_dir":
+				case web && (name.Value == "enabled" || name.Value == "host" || name.Value == "port" || name.Value == "token"):
+				default:
+					continue
+				}
+				out.Content = append(out.Content, field, value)
+			}
+		}
+		return &out
+	}
+	return project(root, false)
 }
 
 func (c *Config) applyDaemonConnectionDefaults() {

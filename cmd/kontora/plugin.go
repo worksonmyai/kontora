@@ -6,8 +6,6 @@ import (
 	"os"
 
 	"github.com/worksonmyai/kontora/internal/cli"
-	"github.com/worksonmyai/kontora/internal/config"
-	"github.com/worksonmyai/kontora/internal/configload"
 )
 
 func cmdPlugin() {
@@ -62,14 +60,13 @@ func cmdPlugin() {
 	var err error
 	switch sub {
 	case "list", "reload":
-		client := daemonClientWithConfig(*url, *token, func() *config.Config {
-			cfg, err := configload.LoadDaemonConnection(configPath)
+		client := remoteClient(*url, *token)
+		if client == nil {
+			client, _, err = localClientForRunningState(configPath)
 			if err != nil {
-				log.Fatalf("loading config: %v", err)
+				log.Fatal(err)
 			}
-			cfg.ApplyEnvOverrides()
-			return cfg
-		})
+		}
 		if sub == "list" {
 			rows, listErr := client.ListPlugins()
 			err = listErr

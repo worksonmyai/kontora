@@ -74,11 +74,13 @@ func TestLoadDaemonConnection(t *testing.T) {
 	input := `
 connection: &connection {host: localhost, token: on-disk, port: 4321}
 web:
-  <<: *connection
+  <<: [*connection, {port: 1234}]
   allowed_hosts: broken
   theme: [invalid]
+  theme: also-invalid
 tickets_dir: /file-board
 default_agent: missing
+default_agent: still-missing
 pipelines: [wrong shape]
 plugins: {ci: {path: missing.lua}}
 `
@@ -105,11 +107,17 @@ func TestLoadDaemonConnectionDefaultsAndValidation(t *testing.T) {
 	for _, tc := range []struct{ name, input, wantErr string }{
 		{"defaults", "{}", ""},
 		{"explicitly disabled", "web: {enabled: false, port: 0}", ""},
+		{"root and web merges", "<<: {tickets_dir: /merged-board}\nweb: {<<: {host: localhost, port: 1234}, port: 4321}", ""},
 		{"malformed YAML", "web: {port: 23", "parsing daemon connection settings"},
 		{"invalid web block", "web: [off]", "parsing daemon connection settings"},
 		{"invalid enabled", "web: {enabled: [false]}", "parsing daemon connection settings"},
 		{"invalid host", "web: {host: [localhost]}", "parsing daemon connection settings"},
 		{"invalid board", "tickets_dir: [board]", "parsing daemon connection settings"},
+		{"duplicate web block", "web: {}\nweb: {}", "already defined"},
+		{"duplicate web port", "web: {port: 1234, port: 4321}", "already defined"},
+		{"duplicate merged token", "web: {<<: {token: first, token: second}}", "already defined"},
+		{"recursive web merge", "web: &web {<<: *web}", "contains itself"},
+		{"invalid web merge", "web: {<<: false}", "map merge requires map"},
 		{"invalid port type", "web: {port: abc}", "parsing daemon connection settings"},
 		{"negative port", "web: {port: -1}", "web.port must be between"},
 		{"oversized port", "web: {port: 65536}", "web.port must be between"},

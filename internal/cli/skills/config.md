@@ -1,8 +1,8 @@
 # Configuration
 
 One YAML file. Unknown fields are rejected, so a typo fails to load rather than
-being ignored. `kontora config` prints the effective configuration with
-defaults applied and `web.token` masked; in remote mode it prints the daemon's
+being ignored. In local mode, `kontora config` reads the saved configuration,
+applies defaults and masks `web.token`. In remote mode it lists the daemon's
 pipelines, agents and custom statuses.
 
 `--config` selects the file explicitly. Otherwise Kontora uses `$KONTORA_CONFIG`,
@@ -12,7 +12,8 @@ Kontora reads one file, without merging.
 
 This topic names every top-level field. Nested blocks, such as `hooks` and
 `web`, have their own sections.
-Read `kontora config` for what a particular board actually runs.
+Use `kontora config get KEY` to read a supported setting from the running daemon.
+See `kontora skills show cli "kontora config"` for the supported keys.
 
 ## Top-level fields
 
@@ -630,6 +631,7 @@ assistant:
   timeout: 10m
   autonomy: ask
   prompt: ""
+  stream: true
   companion:
     enabled: false
     name: Kotik
@@ -643,6 +645,7 @@ assistant:
 | `timeout` | `10m` | Bounds one turn. |
 | `autonomy` | `ask` | The mode a new chat starts in: `read`, `ask` or `auto`. |
 | `prompt` | built-in | Replaces the ordinary chat brief, not the companion brief. |
+| `stream` | `true` | Whether new turns request streaming. This setting does not tell you whether a specific reply streamed. |
 | `companion.enabled` | `false` | Enable ticket observation without requiring a model or open browser. |
 | `companion.name` | `Kotik` | At most 64 Unicode characters; no blank names or control characters. An empty value uses `Kotik`. |
 

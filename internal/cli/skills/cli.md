@@ -1306,15 +1306,19 @@ Choose one source (the built-in graph recipe or an explicit config and graph
 pipeline) and one mode (`--scenario FILE` or `--preflight`). The command is
 read-only and offline, ignoring `KONTORA_URL`. It never runs checks, condition
 commands, hooks, Git, or agents. It never opens a ticket store or makes worktrees or logs.
+With `--config`, Kontora runs the top-level Lua code in each configured plugin
+to obtain its descriptor. It does not invoke plugin callbacks.
 
 A scenario is a JSON array. Each event names an executable node, command condition,
-or declared wait in `node`. Executables accept `outcome: complete` or `failed` and an integer
-`exit_code` from `0` to `255`. Checks require an exit code; agents default to
-zero. Omitted outcome defaults to `complete` for zero and `failed` otherwise.
-Checks route by exit code, reject `failed` with zero, and cannot supply a verdict.
-An agent verdict must be declared. A successful agent must supply one if the node
-declares verdicts. Human and deployment wait events use `wait: released` or,
-when configured, `wait: timeout`. Plugin wait events use any outgoing port,
+or declared wait in `node`. Event errors use a one-based index. Field names match
+regardless of case. Each field can appear only once per event. Agent and check
+events accept `outcome: complete` or `failed` and an integer `exit_code` from
+`0` to `255`. Checks require an exit code; agents default to zero. Omitted
+outcome defaults to `complete` for zero and `failed` otherwise. Checks route by
+exit code, reject `failed` with zero, and cannot supply a verdict. A successful
+agent must supply a declared verdict if the node declares any. Action events
+supply only `node` and an outgoing `port`. Human and deployment wait events use
+`wait: released` or, when configured, `wait: timeout`. Plugin wait events use any outgoing port,
 including `timeout`. Omit completion fields for all wait events. A command
 condition event supplies only `node` and `exit_code`, for example
 `{"node":"has-notes","exit_code":0}`.
@@ -1323,11 +1327,16 @@ A `when` condition needs no event.
 The final line distinguishes end, waiting, missing input, and rejection. Only
 rejection exits nonzero among those stops.
 
-Preflight reports reachable incompatible condition inputs with a witness path.
-Rejections and inconclusive exploration (more than 4,096 interpreter steps
-needed) exit nonzero. It models normal completions, command condition exits `0`
-and `1`, and declared waits. It does not test real execution, suspension, or release authority. See the `pipelines` skill for a
-starter scenario.
+Preflight models normal completions, command condition exits `0` and `1`, and
+declared waits. It shows witness paths for incompatible condition inputs and
+for waits that need a checkout before any agent, check, or action completes. Preflight
+assumes each earlier wait can release or time out. It does not look for a checkout.
+At runtime, an existing checkout can let the wait start; it does not release the wait.
+
+The checkout warning assumes a fresh ticket and exits zero on its own. Rejections
+and inconclusive exploration (more than 4,096 interpreter steps needed) exit
+nonzero. Preflight does not test real execution, suspension, or release authority.
+See the `pipelines` skill for a starter scenario.
 
 ## kontora doctor
 

@@ -384,10 +384,14 @@ that fit in a result file, ordinary agent failures, declared wait outcomes,
 and plugin action ports.
 It keeps the preceding result through waits and reports witnesses for incompatible
 inputs. It warns when a reached condition never takes one of its branches.
+It also shows a witness when a deployment wait or a plugin wait that needs
+`worktree` or `commit` can be reached before an agent or check completes.
+Preflight assumes each earlier wait can release or time out. It does not look
+for a checkout. At runtime, an existing checkout can let the wait start; it does
+not release the wait. The checkout warning does not fail the command.
 If work remains when the step budget is exhausted, preflight reports
-`inconclusive` and omits untaken-branch warnings. Rejection witnesses still
-apply. Neither mode reads tickets or validates actual commands or release
-authority.
+`inconclusive` and omits untaken-branch warnings. Neither mode reads tickets or
+validates actual commands or release authority.
 
 To install the recipe, merge the YAML under `stages:` and `pipelines:` and set
 the agent on all three agent nodes. Replace `exit 2` on `tests` and

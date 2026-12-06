@@ -60,14 +60,41 @@ func DoctorWithOptions(configPath string, w io.Writer, opts DoctorOptions) error
 	fmt.Fprintln(w, styleBold.Render("Checking kontora setup..."))
 	fmt.Fprintln(w)
 
-	// The config has to parse before any check that reads it.
-	cfg, err := configload.LoadPluginConfig(configPath)
+	ctx := context.Background()
+	var stateDir string
+	var descriptors config.Catalog
+	var callbacks map[string]registry.Spec
+	defer func() {
+		for _, spec := range callbacks {
+			_ = spec.Runtime.Close(ctx)
+		}
+		if stateDir != "" {
+			_ = os.RemoveAll(stateDir)
+		}
+	}()
+	cfg, err := configload.LoadForDoctor(configPath, func(cfg *config.Config) (config.Catalog, error) {
+		if opts.RunPluginDoctor {
+			var err error
+			stateDir, err = os.MkdirTemp("", "kontora-doctor-")
+			if err != nil {
+				check("FAIL", "Plugin state", err.Error())
+			}
+		}
+		resolved, ready, err := resolveDoctorPlugins(ctx, cfg, opts.RunPluginDoctor, stateDir, check)
+		descriptors, callbacks = resolved, ready
+		return resolved, err
+	})
 	var ticketsDirEnv, ticketsDirFile string
 	if err != nil {
-		check("FAIL", "Config", err.Error())
-		cfg = nil
+		label := "Config"
+		if cfg != nil {
+			label = "Plugin config"
+		}
+		check("FAIL", label, err.Error())
 	} else {
 		check("OK", "Config", configPath)
+	}
+	if cfg != nil {
 		// The environment outranks the file for tickets_dir, so record what the
 		// file said before folding it in: this is the one setting that can move
 		// under the user without the config showing it.
@@ -82,10 +109,13 @@ func DoctorWithOptions(configPath string, w io.Writer, opts DoctorOptions) error
 	checkTools(check)
 	checkAgents(cfg, check)
 	checkProjects(cfg, check)
-	checkWorkflows(cfg, check)
+	checkWorkflows(cfg, descriptors, check)
 	checkPlannotator(cfg, check)
 	checkNotifications(cfg, check)
-	checkPlugins(cfg, opts, check)
+	if cfg != nil && len(callbacks) > 0 {
+		checkDoctorCallbacks(ctx, cfg.InstanceName, opts.Version, callbacks, check)
+		callbacks = nil // The registry closed these runtimes.
+	}
 	checkLivePluginErrors(configPath, cfg, daemonRunning, check)
 	checkWebPort(cfg, daemonRunning, check)
 
@@ -107,7 +137,7 @@ func DoctorWithOptions(configPath string, w io.Writer, opts DoctorOptions) error
 // checkFunc records one check result under a level of "OK", "WARN" or "FAIL".
 type checkFunc func(level, name, detail string)
 
-func checkWorkflows(cfg *config.Config, check checkFunc) {
+func checkWorkflows(cfg *config.Config, descriptors config.Catalog, check checkFunc) {
 	if cfg == nil {
 		return
 	}
@@ -117,12 +147,12 @@ func checkWorkflows(cfg *config.Config, check checkFunc) {
 			continue
 		}
 		label := fmt.Sprintf("Pipeline %q", name)
-		for _, wait := range graph.EntryDeploymentWaits() {
-			check("WARN", label, fmt.Sprintf("deployment wait %q can run before any executable and requires an existing worktree", wait))
-		}
-		result := pipeline.PreflightGraph(graph, pipeline.GraphPreflightLimit)
+		result := pipeline.PreflightGraph(graph, descriptors, pipeline.GraphPreflightLimit)
 		for _, diagnostic := range result.Diagnostics {
-			check("WARN", label, fmt.Sprintf("node %q: %s", diagnostic.Node, diagnostic.Reason))
+			var detail strings.Builder
+			fmt.Fprintf(&detail, "node %q: %s\n", diagnostic.Node, diagnostic.Reason)
+			writeSimulationWitness(&detail, graph.Entry, diagnostic.Path())
+			check("WARN", label, strings.TrimSuffix(detail.String(), "\n"))
 		}
 		if result.Inconclusive {
 			check("WARN", label, fmt.Sprintf("preflight inconclusive after %d interpreter steps", result.Explored))
@@ -345,22 +375,7 @@ func checkNotifications(cfg *config.Config, check checkFunc) {
 	}
 }
 
-func checkPlugins(cfg *config.Config, opts DoctorOptions, check checkFunc) {
-	if cfg == nil || len(cfg.Plugins) == 0 {
-		return
-	}
-	var stateDir string
-	if opts.RunPluginDoctor {
-		var err error
-		stateDir, err = os.MkdirTemp("", "kontora-doctor-")
-		if err != nil {
-			check("FAIL", "Plugin state", err.Error())
-		} else {
-			defer func() { _ = os.RemoveAll(stateDir) }()
-		}
-	}
-
-	ctx := context.Background()
+func resolveDoctorPlugins(ctx context.Context, cfg *config.Config, runDoctor bool, stateDir string, check checkFunc) (config.Catalog, map[string]registry.Spec, error) {
 	specs := make(map[string]registry.Spec, len(cfg.Plugins))
 	defer func() {
 		for _, spec := range specs {
@@ -384,18 +399,9 @@ func checkPlugins(cfg *config.Config, opts DoctorOptions, check checkFunc) {
 	})
 	descriptors, err := resolve(&loaded)
 	if err != nil {
-		check("FAIL", "Plugin config", err.Error())
-		return
+		return nil, nil, err
 	}
-
-	// Validate references to available descriptors without repeating settings
-	// checks or reporting missing descriptors as unknown plugin keys.
-	snapshot := *cfg
-	if err := snapshot.ValidateWithResolver(func(*config.Config) (config.Catalog, error) {
-		return doctorCatalog{Catalog: descriptors, loaded: loaded.Plugins}, nil
-	}); err != nil {
-		check("FAIL", "Plugin config", err.Error())
-	}
+	resolved := doctorCatalog{Catalog: descriptors, loaded: loaded.Plugins}
 
 	callbacks := make(map[string]registry.Spec)
 	for _, name := range slices.Sorted(maps.Keys(specs)) {
@@ -412,19 +418,20 @@ func checkPlugins(cfg *config.Config, opts DoctorOptions, check checkFunc) {
 		if !slices.Contains(spec.Descriptor.Capabilities, "doctor") {
 			continue
 		}
-		if !opts.RunPluginDoctor {
+		if !runDoctor {
 			check("OK", fmt.Sprintf("Plugin %q doctor", name), "skipped (use --run-plugin-doctor for trusted scripts)")
 			continue
 		}
 		if stateDir != "" {
 			callbacks[name] = spec
-			delete(specs, name) // The registry owns this runtime from here on.
+			delete(specs, name)
 		}
 	}
-	if len(callbacks) == 0 {
-		return
-	}
-	r := registry.New(ctx, cfg.InstanceName, opts.Version, "", nil, nil)
+	return resolved, callbacks, nil
+}
+
+func checkDoctorCallbacks(ctx context.Context, instance, version string, callbacks map[string]registry.Spec, check checkFunc) {
+	r := registry.New(ctx, instance, version, "", nil, nil)
 	r.Replace(callbacks)
 	defer func() { _ = r.Close(ctx) }()
 	for _, name := range slices.Sorted(maps.Keys(callbacks)) {

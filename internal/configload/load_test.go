@@ -48,6 +48,8 @@ func TestLoadRemoteDraft(t *testing.T) {
 		{"rejects reserved port", "port: pass", "port: released", `unknown port "released"`},
 		{"rejects duplicate port", "port: pass", "port: timeout", "duplicate edge"},
 		{"rejects unknown target", "port: pass}, to: finish", "port: pass}, to: missing", `edge target "missing": unknown node`},
+		{"still checks reachability", "    edges:", "      - {id: unused, type: end, status: done}\n    edges:", `unreachable node "unused"`},
+		{"rejects null-tagged edge", "{from: {node: wait, port: pass}, to: finish}", "!!null {from: {node: wait, port: pass}, to: finish, too: finish}", "a mapping cannot use the null tag"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadRemoteDraft(strings.NewReader(strings.Replace(draft, tc.old, tc.replacement, 1)))

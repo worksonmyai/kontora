@@ -204,6 +204,26 @@ func LoadPluginConfig(path string) (*config.Config, error) {
 	return config.Load(path, config.WithCatalogResolver(deferDescriptors))
 }
 
+// LoadForDoctor prefers descriptor errors over errors they can cause later in
+// validation (for example, unreachable nodes). It returns a config alongside
+// the error only if the config passes validation without descriptors.
+func LoadForDoctor(path string, resolve config.CatalogResolver) (*config.Config, error) {
+	var descriptorErr error
+	cfg, err := config.Load(path, config.WithCatalogResolver(func(cfg *config.Config) (config.Catalog, error) {
+		catalog, err := resolve(cfg)
+		if err == nil {
+			snapshot := *cfg
+			err = snapshot.ValidateWithResolver(func(*config.Config) (config.Catalog, error) { return catalog, nil })
+		}
+		descriptorErr = err
+		return deferDescriptors(cfg)
+	}))
+	if descriptorErr != nil {
+		return cfg, descriptorErr
+	}
+	return cfg, err
+}
+
 // LoadDaemonConnection reads only the settings needed to connect to the local
 // daemon, so commands can inspect running state while the draft is invalid.
 // Apply process-wide board overrides with Config.ApplyEnvOverrides before

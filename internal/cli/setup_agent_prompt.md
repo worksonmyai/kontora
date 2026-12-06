@@ -71,6 +71,10 @@ it and the user does not want it changed.
 - Which pipeline should each project use for ordinary tickets? Should children of
   any epic use a separate `epic_child_pipeline`, including children of passive epics?
   Both project fields must name configured pipelines. Neither accepts `none`.
+- Should a pipeline run a test command, send work back when a review asks for
+  changes, or wait for CI or an approval? Each of those needs a graph. Read
+  `kontora skills show pipelines 'Legacy pipelines and graphs'` before you
+  choose.
 - What git branch prefix should Kontora use for work branches?
 - How many agents may run at once?
 - Where must automation stop and wait for a human?

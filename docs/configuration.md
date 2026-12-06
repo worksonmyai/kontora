@@ -840,9 +840,46 @@ Set `summary_prompt: "Write three bullets: result, verification, and open work."
 
 ## pipelines
 
-Each pipeline name maps to either a legacy ordered stage list or a version 2
+Each pipeline name maps to either a legacy ordered list of steps or a version 2
 workflow graph. A ticket selects one by its `pipeline` frontmatter field.
-The list syntax below is unchanged; its policies do not apply to graph nodes.
+
+Both kinds are supported, and `kontora setup` writes legacy pipelines. These
+docs call the second kind a graph. "Workflow" also means a graph:
+`workflow-simulate`, `workflow-restart`, `workflow-recover` and `graph_state`
+apply only to graphs.
+
+### Legacy pipelines and graphs
+
+A legacy pipeline is enough for a fixed sequence of agent stages. Use a graph
+when a flow needs a shell check such as `npm test`, a loop with a budget,
+routing on a review verdict, a durable wait, or a plugin action. A legacy step
+only succeeds or fails, so a legacy review stage cannot send work back on a
+"changes requested" verdict.
+
+| | Legacy pipeline | Graph |
+|---|---|---|
+| Order | List order. `on_success: next` runs the next step. | `entry`, then one edge for each port. |
+| A stage succeeds when | The agent exits 0 within the stage timeout. Epic children must also submit a `complete` result. | The agent submits a `complete` result. Kontora adds the instructions to the prompt. |
+| Non-zero exit | The step's `on_failure`. | The node's `failed` edge. |
+| Timeout | The step's `on_failure`. | The ticket pauses. |
+| Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
+| Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
+| Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts again from `entry`. |
+| Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
+| Shell checks and conditions | No. | `check` and `condition` nodes. |
+| Waits and plugin actions | No. | `wait` and `action` nodes. |
+| Ticket `stage` field | The stage name. | The node ID. |
+| `skip` and `set-stage` | Yes. | Refused. |
+| Annotations and Plannotator rework | Yes. | Refused. |
+| [`running_status`](#running-in-a-custom-column) | Yes. | No. |
+| Simulation | No. | [`kontora workflow-simulate`](cli.md#kontora-workflow-simulate). |
+
+To convert a legacy pipeline, see
+[Convert a legacy pipeline to a graph](#convert-a-legacy-pipeline-to-a-graph).
+
+### Legacy step fields
+
+A legacy pipeline is a list of steps. Each step runs one stage with one agent.
 
 ```yaml
 pipelines:
@@ -853,9 +890,121 @@ pipelines:
       on_failure: pause
 ```
 
+| Field | Required | Values | Description |
+|-------|----------|--------|-------------|
+| `stage` | yes | — | Stage to run at this pipeline step. |
+| `agent` | yes | — | Agent to run the stage. |
+| `on_success` | yes | `next`, `done`, `human_review`, or a custom status | What to do when the agent exits 0. |
+| `on_failure` | yes | `retry`, `back`, `pause`, `human_review`, or a custom status | What to do when the agent exits non-zero or exceeds the stage timeout. |
+| `max_retries` | no | integer (default `0`) | Maximum retry attempts (only relevant when `on_failure=retry`). |
+| `running_status` | no | `in_progress` (default) or a declared eligible custom status | Actual ticket status while the stage's agent runs. |
+| `final_outcome` | no | `false` (default) or `true` | Use the run's summary as the [final outcome](#final-outcomes) when the step ends the pipeline successfully. Cannot be used with `on_success: next`. |
+
+### Policies
+
+**`on_success`**:
+- `next` — advance to the next stage (set status back to `todo` so the scheduler picks it up).
+- `done` — mark the ticket as complete.
+- `human_review` — park the ticket in `human_review` for a human to look at.
+- A custom status declared in top-level `statuses:` — park the ticket in that status.
+
+**`on_failure`**:
+- `retry` — re-run the same stage (up to `max_retries`, then pause). Omitting `max_retries` means `0`, so the first failure pauses without a retry.
+- `back` — go back to the previous stage. Not allowed on the first stage.
+- `pause` — set the ticket to `paused`.
+- `human_review` — park the ticket in `human_review`.
+- A custom status declared in top-level `statuses:` — park the ticket in that status.
+
+### Running in a custom column
+
+A step's `running_status` changes the stored ticket status when the daemon claims
+that stage. The dashboard and TUI show the ticket in that status's column.
+Queued tickets stay `todo`; paused tickets stay `paused`.
+
+For example, with an existing `claude` agent:
+
+```yaml
+statuses: [awaiting_data]
+
+stages:
+  collect:
+    prompt: Start collection and record how to check readiness in the ticket notes.
+    timeout: 30m
+  wait-for-data:
+    prompt: |
+      Wait until collection finishes. Read the ticket notes for the collection job.
+      Check periodically. Exit successfully only when the data is ready.
+      If collection fails, exit nonzero.
+    timeout: 0s
+  analyze:
+    prompt: Analyze the collected data using the ticket requirements.
+    timeout: 30m
+
+pipelines:
+  research:
+    - stage: collect
+      agent: claude
+      on_success: next
+      on_failure: pause
+    - stage: wait-for-data
+      agent: claude
+      running_status: awaiting_data
+      on_success: next
+      on_failure: pause
+    - stage: analyze
+      agent: claude
+      on_success: human_review
+      on_failure: pause
+```
+
+The waiting agent owns polling. It keeps an ordinary concurrency slot and its
+branch reservation until execution stops. Agent and tool costs continue during
+that time. `timeout: 0s` disables Kontora's stage timeout, not agent or tool limits.
+Restart uses normal recovery and conversation resume; it does not resume an interrupted shell sleep.
+
+Custom statuses still support parking. `on_success: awaiting_data` parks the
+ticket, even if that stage also ran in `awaiting_data`. Moving a ticket into a
+custom column does not start an agent or select a stage. A same-status move does
+not stop the agent; use Pause.
+
+The daemon writes a `running_status` snapshot in ticket frontmatter for custom
+execution. An ordinary status assignment clears that snapshot. Do not set it by hand.
+A running stage retains its captured status after a config reload. If its custom
+status declaration disappears, the column remains visible for active tickets but
+is not a move destination. Later claims use the current configuration.
+Pickup can send the ticket's usual status notification; polling itself sends none.
+
+Upgrade every CLI and daemon binary sharing the ticket store before enabling
+`running_status`. Older config loaders reject the step setting, and older clients
+cannot distinguish custom-active tickets from parked ones. Existing parked
+tickets are not activated or migrated.
+
+### Legacy validation rules
+
+- Every pipeline step must reference a stage and agent that exist in the config.
+- `on_success` must be `next`, `done`, `human_review`, or a custom status declared in top-level `statuses:`.
+- `on_failure` must be `retry`, `back`, `pause`, `human_review`, or a custom status declared in top-level `statuses:`.
+- `running_status` must be `in_progress` or a declared custom status. Other built-ins, legacy `closed`, and reserved policy names are invalid.
+- `on_failure=back` is not allowed on the first stage.
+- The last stage must not have `on_success=next` (it must terminate with `done`, `human_review`, or a custom status).
+- A stage cannot appear more than once in the same pipeline.
+
+### Final outcomes
+
+With `final_outcome: true`, Kontora saves the terminal run's summary to
+`final_summary` in the same write as the exit. It uses `kontora summary` text
+first, the agent's final message next, and the summary from a `complete` result
+if neither is available. One run is enough. An unsuccessful exit, including a
+pause from a `stage_end` hook, does not write `final_summary`.
+
+If a successful legacy run with `final_outcome: true` has no summary text,
+Kontora falls back to the background pass. The background pass requires at least
+two history entries with a nonempty summary or outcome reason. Annotation runs
+do not count. `summary_prompt` changes only the background pass.
+
 ### Workflow graphs
 
-Graph workflows execute one node at a time in the ticket's shared worktree.
+Graphs execute one node at a time in the ticket's shared worktree.
 `entry` selects the starting node; explicit edges select every subsequent node.
 The order of `nodes` and `edges` in YAML has no execution meaning. There is no
 parallel fan-out or join. Set `summary_prompt` next to `entry` to override the
@@ -977,6 +1126,13 @@ following an ordinary failure edge. A check's observed nonzero exit follows
 `fail`; a successfully finalized agent failure follows `failed`.
 See [result submission](cli.md#supervised-results).
 
+Graph state, history and errors use these terms. An execution is one pass
+through the graph from `entry`; `workflow-restart` starts a new one. Agent,
+check and action nodes are executable nodes. A visit is one arrival at an
+executable node within an execution, so a loop that returns to a node starts a
+new visit. An invocation is one launch within a visit: `retry` and a wake start
+a new invocation of the same visit.
+
 The ticket's `stage` is a node ID, not a template name or list position.
 Execution identity, visit identity, loop counts and definition fingerprint are
 stored in `graph_state`; history retains provenance across retries and restarts.
@@ -986,10 +1142,10 @@ Changing `summary_prompt` or `final_outcome` does not change the fingerprint.
 Use [workflow controls](cli.md#kontora-workflow-restart-ticket_id) after inspection.
 `retry` keeps the same executable visit and loop counts, or repeats a paused
 command condition. Retry refuses at an `end` node. `skip` and `set-stage` are
-refused for graph workflows.
+refused for graphs.
 
-Graph annotations and Plannotator rework are deferred and refused; graph
-workflows do not support epic supervisors. Use YAML for graph authoring, not a
+Graphs refuse annotations and Plannotator rework, and epic supervisors cannot
+use graphs. Use YAML for graph authoring, not a
 legacy stage-list editor. Upgrade all CLI and daemon binaries that read the
 config or share the ticket store together before enabling graphs. Older loaders
 and clients cannot interpret graph definitions or cursor state.
@@ -1222,119 +1378,71 @@ fingerprint. Editing the script or plugin-level settings does not. See
 [reload and troubleshoot](plugins.md#reload-and-troubleshoot) for the effect
 of a reload on an armed wait.
 
-### Stage fields
+### Convert a legacy pipeline to a graph
 
-| Field | Required | Values | Description |
-|-------|----------|--------|-------------|
-| `stage` | yes | — | Stage to run at this pipeline step. |
-| `agent` | yes | — | Agent to run the stage. |
-| `on_success` | yes | `next`, `done`, `human_review`, or a custom status | What to do when the agent exits 0. |
-| `on_failure` | yes | `retry`, `back`, `pause`, `human_review`, or a custom status | What to do when the agent exits non-zero. |
-| `max_retries` | no | integer (default `0`) | Maximum retry attempts (only relevant when `on_failure=retry`). |
-| `running_status` | no | `in_progress` (default) or a declared eligible custom status | Actual ticket status while the stage's agent runs. |
-| `final_outcome` | no | `false` (default) or `true` | Use the run's summary as the [final outcome](#final-outcomes) when the step ends the pipeline successfully. Cannot be used with `on_success: next`. |
+Each legacy policy has a graph equivalent:
 
-### Final outcomes
+| Legacy | Graph |
+|--------|-------|
+| `on_success: next` | A `complete` edge to the next agent node. |
+| `on_success: done`, `human_review` or a custom status | A `complete` edge to an `end` node with that status. |
+| `on_failure: pause`, `human_review` or a custom status | A `failed` edge to an `end` node with that status. |
+| `on_failure: retry` with `max_retries: N` | A `failed` edge to a `loop` with `max: N`. Its `repeat` edge returns to the same agent node, and `exhausted` goes to a `paused` end. |
+| `on_failure: back` | A `failed` edge to a `loop` whose `repeat` edge goes to the previous agent node. `back` has no limit, but every graph cycle needs a loop. |
 
-With `final_outcome: true`, Kontora saves the terminal run's summary to
-`final_summary` in the same write as the exit. It uses `kontora summary` text
-first, the agent's final message next, and the summary from a `complete` result
-if neither is available. One run is enough. An unsuccessful exit, including a
-pause from a `stage_end` hook, does not write `final_summary`.
+`max_retries` starts again at each step, but a loop's `max` counts every repeat
+in the execution. A timeout pauses a graph instead of taking `failed`. Stage
+prompts need no change: Kontora adds the result instructions and the declared
+verdicts to each graph agent prompt.
 
-If a successful legacy run with `final_outcome: true` has no summary text,
-Kontora falls back to the background pass. The background pass requires at least
-two history entries with a nonempty summary or outcome reason. Annotation runs
-do not count. `summary_prompt` changes only the background pass.
-
-### Policies
-
-**`on_success`**:
-- `next` — advance to the next stage (set status back to `todo` so the scheduler picks it up).
-- `done` — mark the ticket as complete.
-- `human_review` — park the ticket in `human_review` for a human to look at.
-- A custom status declared in top-level `statuses:` — park the ticket in that status.
-
-**`on_failure`**:
-- `retry` — re-run the same stage (up to `max_retries`, then pause). Omitting `max_retries` means `0`, so the first failure pauses without a retry.
-- `back` — go back to the previous stage. Not allowed on the first stage.
-- `pause` — set the ticket to `paused`.
-- `human_review` — park the ticket in `human_review`.
-- A custom status declared in top-level `statuses:` — park the ticket in that status.
-
-### Running in a custom column
-
-A step's `running_status` changes the stored ticket status when the daemon claims
-that stage. The dashboard and TUI show the ticket in that status's column.
-Queued tickets stay `todo`; paused tickets stay `paused`.
-
-For example, with an existing `claude` agent:
+This graph replaces the `implement-review-commit` pipeline that `kontora setup`
+writes. The legacy version always runs `fix-review` after `review`. The graph
+runs `fix-review` only on a `changes_requested` verdict, then reviews again,
+at most once. It drops the single retries, so a failure pauses the ticket at
+`inspect`.
 
 ```yaml
-statuses: [awaiting_data]
-
-stages:
-  collect:
-    prompt: Start collection and record how to check readiness in the ticket notes.
-    timeout: 30m
-  wait-for-data:
-    prompt: |
-      Wait until collection finishes. Read the ticket notes for the collection job.
-      Check periodically. Exit successfully only when the data is ready.
-      If collection fails, exit nonzero.
-    timeout: 0s
-  analyze:
-    prompt: Analyze the collected data using the ticket requirements.
-    timeout: 30m
-
 pipelines:
-  research:
-    - stage: collect
-      agent: claude
-      on_success: next
-      on_failure: pause
-    - stage: wait-for-data
-      agent: claude
-      running_status: awaiting_data
-      on_success: next
-      on_failure: pause
-    - stage: analyze
-      agent: claude
-      on_success: human_review
-      on_failure: pause
+  implement-review-commit-graph:
+    version: 2
+    entry: implement
+    nodes:
+      - {id: implement, type: agent, stage: implement, agent: claude}
+      - {id: review, type: agent, stage: review, agent: claude, verdicts: [approved, changes_requested]}
+      - {id: is-approved, type: condition, when: {field: verdict, equals: approved}}
+      - {id: fix-budget, type: loop, max: 1}
+      - {id: fix-review, type: agent, stage: fix-review, agent: claude}
+      - {id: commit, type: agent, stage: commit, agent: claude}
+      - {id: handoff, type: end, status: human_review}
+      - {id: inspect, type: end, status: paused}
+    edges:
+      - {from: {node: implement, port: complete}, to: review}
+      - {from: {node: implement, port: failed}, to: inspect}
+      - {from: {node: review, port: complete}, to: is-approved}
+      - {from: {node: review, port: failed}, to: inspect}
+      - {from: {node: is-approved, port: "true"}, to: commit}
+      - {from: {node: is-approved, port: "false"}, to: fix-budget}
+      - {from: {node: fix-budget, port: repeat}, to: fix-review}
+      - {from: {node: fix-budget, port: exhausted}, to: inspect}
+      - {from: {node: fix-review, port: complete}, to: review}
+      - {from: {node: fix-review, port: failed}, to: inspect}
+      - {from: {node: commit, port: complete}, to: handoff}
+      - {from: {node: commit, port: failed}, to: inspect}
 ```
 
-The waiting agent owns polling. It keeps an ordinary concurrency slot and its
-branch reservation until execution stops. Agent and tool costs continue during
-that time. `timeout: 0s` disables Kontora's stage timeout, not agent or tool limits.
-Restart uses normal recovery and conversation resume; it does not resume an interrupted shell sleep.
+Check it with
+`kontora workflow-simulate --config FILE --pipeline implement-review-commit-graph --preflight`.
 
-Custom statuses still support parking. `on_success: awaiting_data` parks the
-ticket, even if that stage also ran in `awaiting_data`. Moving a ticket into a
-custom column does not start an agent or select a stage. A same-status move does
-not stop the agent; use Pause.
+Add the graph under a new name, then point `default_pipeline` or the project's
+`pipeline` at it. Each ticket keeps the pipeline name in its frontmatter, so
+tickets that already started finish on the legacy pipeline. If you change the
+kind of an existing pipeline name instead:
 
-The daemon writes a `running_status` snapshot in ticket frontmatter for custom
-execution. An ordinary status assignment clears that snapshot. Do not set it by hand.
-A running stage retains its captured status after a config reload. If its custom
-status declaration disappears, the column remains visible for active tickets but
-is not a move destination. Later claims use the current configuration.
-Pickup can send the ticket's usual status notification; polling itself sends none.
-
-Upgrade every CLI and daemon binary sharing the ticket store before enabling
-`running_status`. Older config loaders reject the step setting, and older clients
-cannot distinguish custom-active tickets from parked ones. Existing parked
-tickets are not activated or migrated.
-
-### Validation rules
-
-- Every pipeline step must reference a stage and agent that exist in the config.
-- `on_success` must be `next`, `done`, `human_review`, or a custom status declared in top-level `statuses:`.
-- `on_failure` must be `retry`, `back`, `pause`, `human_review`, or a custom status declared in top-level `statuses:`.
-- `running_status` must be `in_progress` or a declared custom status. Other built-ins, legacy `closed`, and reserved policy names are invalid.
-- `on_failure=back` is not allowed on the first stage.
-- The last stage must not have `on_success=next` (it must terminate with `done`, `human_review`, or a custom status).
-- A stage cannot appear more than once in the same pipeline.
+- A ticket without `graph_state` starts at `entry` if its `stage` is empty or
+  is the entry node ID. Any other stage pauses it with "a new graph workflow
+  must start at its entry". `kontora workflow-restart ID` starts it at `entry`.
+- A ticket with `graph_state` pauses when its pipeline becomes a legacy list,
+  and the workflow controls refuse it. Restore the graph to continue it.
 
 ## projects
 

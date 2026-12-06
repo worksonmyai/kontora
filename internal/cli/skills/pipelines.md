@@ -5,12 +5,39 @@ graph. A ticket selects it by name in its `pipeline` frontmatter field.
 Legacy steps name stages, agents, and success/failure policies. Graphs use
 explicit nodes and edges; YAML list order does not determine execution order.
 
-Use a graph when a flow needs a shell check such as `npm test`, a loop with a
-budget, routing on a review verdict, a durable wait, or a plugin action. A
-legacy step only succeeds or fails, from the agent's exit code and the stage
-timeout, so a legacy review stage cannot send work back on a "changes
-requested" verdict. Graph pipelines refuse `skip`, `set-stage`, annotations
-and Plannotator rework.
+Both kinds are supported, and `kontora setup` writes legacy pipelines. This
+reference calls the second kind a graph. "Workflow" also means a graph:
+`workflow-simulate`, `workflow-restart`, `workflow-recover` and `graph_state`
+apply only to graphs.
+
+## Legacy pipelines and graphs
+
+A legacy pipeline is enough for a fixed sequence of agent stages. Use a graph
+when a flow needs a shell check such as `npm test`, a loop with a budget,
+routing on a review verdict, a durable wait, or a plugin action. A legacy step
+only succeeds or fails, so a legacy review stage cannot send work back on a
+"changes requested" verdict.
+
+| | Legacy pipeline | Graph |
+|---|---|---|
+| Order | List order. `on_success: next` runs the next step. | `entry`, then one edge for each port. |
+| A stage succeeds when | The agent exits 0 within the stage timeout. Epic children must also submit a `complete` result. | The agent submits a `complete` result. Kontora adds the instructions to the prompt. |
+| Non-zero exit | The step's `on_failure`. | The node's `failed` edge. |
+| Timeout | The step's `on_failure`. | The ticket pauses. |
+| Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
+| Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
+| Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts again from `entry`. |
+| Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
+| Shell checks and conditions | No. | `check` and `condition` nodes. |
+| Waits and plugin actions | No. | `wait` and `action` nodes. |
+| Ticket `stage` field | The stage name. | The node ID. |
+| `skip` and `set-stage` | Yes. | Refused. |
+| Annotations and Plannotator rework | Yes. | Refused. |
+| `running_status` | Yes. | No. |
+| Simulation | No. | `kontora workflow-simulate`. |
+
+To convert a legacy pipeline, see
+`kontora skills show pipelines 'Convert a legacy pipeline to a graph'`.
 
 ## Default selection
 
@@ -212,7 +239,7 @@ Every node has `id` and `type`. Each type accepts only these other fields:
 | `condition` | Exactly one of `when` or a nonblank `command`. Only `command` accepts a `timeout`, which defaults to `1m`. |
 | `loop` | A positive `max`. |
 | `wait` | `mode: human` or `mode: deployment`, with an optional positive `timeout`. A deployment wait requires `environment`. A plugin wait uses `mode: <plugin-key>/<mode>`, requires a positive `timeout`, and accepts `poll` and `with`. |
-| `action` | `mode: <plugin-key>/<action>`, an optional positive `timeout` that defaults to `1m`, and `with` for action settings. |
+| `action` | `mode: <plugin-key>/<action>`, an optional positive `timeout` that defaults to `60s`, and `with` for action settings. |
 | `end` | `status`. |
 
 An agent node takes `failed` when its process exits non-zero. It takes
@@ -261,6 +288,14 @@ Positive `max` counts the total repeat transitions for that loop in one
 execution, not per nesting level. Aliases, merge keys and unknown fields are
 refused. Legacy policies and `running_status` are not graph-node fields.
 
+Graph state, history and errors use these terms. An execution is one pass
+through the graph from `entry`; `workflow-restart` starts a new one. Agent,
+check and action nodes are executable nodes. A visit is one arrival at an
+executable node within an execution, so a loop that returns to a node starts a
+new visit. An invocation is one launch within a visit: `kontora retry` and a
+wake start a new invocation of the same visit. The fingerprint covers the graph
+and the stage, agent and execution settings it uses.
+
 The ticket's `stage` is the node ID. `graph_state` holds execution identity,
 revision, fingerprint, visit identity, loop counts, last result and transition
 trace. Changed effective definitions pause an existing execution. `summary_prompt`
@@ -289,7 +324,7 @@ refuses if the running daemon may still own the execution.
   processes, invocation journals, results and worktree. Stale identity or revision
   requires fresh inspection. Recovery does not launch work or reset counts;
   retry is separate. A missing tmux window does not prove descendants stopped.
-- `skip` and `set-stage` are refused for graph workflows.
+- `skip` and `set-stage` are refused for graphs.
 
 History's `workflow_execution_id` and `node_visit_id` distinguish intentional
 loop visits and new executions from failure retries. A positive run index alone
@@ -297,8 +332,8 @@ is not a graph retry. First-pass quality uses graph visits, retaining legacy
 stage-pair accounting for legacy rows. Failed runs still cost tokens; annotation
 rows contribute spend but not stage quality.
 
-Graph annotations and Plannotator rework are deferred and refused; epic
-supervisors cannot use graphs. Recovery does not promise exactly-once shell or
+Graphs refuse annotations and Plannotator rework, and epic supervisors cannot
+use graphs. Recovery does not promise exactly-once shell or
 hook effects, host-power-loss durability, or arbitrary detached-process containment.
 Graph participation grants no commit or publication authority.
 See `kontora skills show pipelines Compatibility` before enabling graphs or
@@ -364,6 +399,72 @@ kontora workflow-simulate --config /path/to/config.yaml --pipeline implement-tes
 
 Verify the real test command separately; neither mode runs it. Create a draft
 with `kontora new --status open --pipeline implement-test-review "TITLE"`.
+
+## Convert a legacy pipeline to a graph
+
+Each legacy policy has a graph equivalent:
+
+| Legacy | Graph |
+|--------|-------|
+| `on_success: next` | A `complete` edge to the next agent node. |
+| `on_success: done`, `human_review` or a custom status | A `complete` edge to an `end` node with that status. |
+| `on_failure: pause`, `human_review` or a custom status | A `failed` edge to an `end` node with that status. |
+| `on_failure: retry` with `max_retries: N` | A `failed` edge to a `loop` with `max: N`. Its `repeat` edge returns to the same agent node, and `exhausted` goes to a `paused` end. |
+| `on_failure: back` | A `failed` edge to a `loop` whose `repeat` edge goes to the previous agent node. `back` has no limit, but every graph cycle needs a loop. |
+
+`max_retries` starts again at each step, but a loop's `max` counts every repeat
+in the execution. A timeout pauses a graph instead of taking `failed`. Stage
+prompts need no change: Kontora adds the result instructions and the declared
+verdicts to each graph agent prompt.
+
+This graph replaces the `implement-review-commit` pipeline that `kontora setup`
+writes. The legacy version always runs `fix-review` after `review`. The graph
+runs `fix-review` only on a `changes_requested` verdict, then reviews again,
+at most once. It drops the single retries, so a failure pauses the ticket at
+`inspect`.
+
+```yaml
+pipelines:
+  implement-review-commit-graph:
+    version: 2
+    entry: implement
+    nodes:
+      - {id: implement, type: agent, stage: implement, agent: claude}
+      - {id: review, type: agent, stage: review, agent: claude, verdicts: [approved, changes_requested]}
+      - {id: is-approved, type: condition, when: {field: verdict, equals: approved}}
+      - {id: fix-budget, type: loop, max: 1}
+      - {id: fix-review, type: agent, stage: fix-review, agent: claude}
+      - {id: commit, type: agent, stage: commit, agent: claude}
+      - {id: handoff, type: end, status: human_review}
+      - {id: inspect, type: end, status: paused}
+    edges:
+      - {from: {node: implement, port: complete}, to: review}
+      - {from: {node: implement, port: failed}, to: inspect}
+      - {from: {node: review, port: complete}, to: is-approved}
+      - {from: {node: review, port: failed}, to: inspect}
+      - {from: {node: is-approved, port: "true"}, to: commit}
+      - {from: {node: is-approved, port: "false"}, to: fix-budget}
+      - {from: {node: fix-budget, port: repeat}, to: fix-review}
+      - {from: {node: fix-budget, port: exhausted}, to: inspect}
+      - {from: {node: fix-review, port: complete}, to: review}
+      - {from: {node: fix-review, port: failed}, to: inspect}
+      - {from: {node: commit, port: complete}, to: handoff}
+      - {from: {node: commit, port: failed}, to: inspect}
+```
+
+Check it with
+`kontora workflow-simulate --config FILE --pipeline implement-review-commit-graph --preflight`.
+
+Add the graph under a new name, then point `default_pipeline` or the project's
+`pipeline` at it. Each ticket keeps the pipeline name in its frontmatter, so
+tickets that already started finish on the legacy pipeline. If you change the
+kind of an existing pipeline name instead:
+
+- A ticket without `graph_state` starts at `entry` if its `stage` is empty or
+  is the entry node ID. Any other stage pauses it with "a new graph workflow
+  must start at its entry". `kontora workflow-restart ID` starts it at `entry`.
+- A ticket with `graph_state` pauses when its pipeline becomes a legacy list,
+  and the workflow controls refuse it. Restore the graph to continue it.
 
 ## Plugin actions
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Compare legacy pipelines and graphs in the built-in reference and the configuration docs, and show how to convert a legacy pipeline to a graph.
 - Send `KONTORA_TOKEN` from local daemon commands when `web.token` is empty, so a daemon started with `KONTORA_WEB_TOKEN` does not need the token in the config. A refused connection now suggests `kontora start`.
 - Fix and extend the built-in reference for agents: graph node fields and `handoff`, the Lua plugin API, automation event input, default failure patterns, Slack incoming webhooks, and all six hook events in `kontora setup --agent`.
 - Run plugin actions in workflow graphs and route by the returned port. Interrupted actions pause for inspection.

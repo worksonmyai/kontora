@@ -1688,8 +1688,12 @@ The built-in assistant prompt uses file-to-stdin submission for notes and
 summaries, as described under [stage handoffs](#stage-handoffs). The dashboard
 assistant does not receive the native handoff tools, even when its agent is Pi.
 The submission method does not change the assistant's approval rules.
-A custom `assistant.prompt` replaces the ordinary chat default, including its
-mode paragraph and safe submission guidance; Kontora does not update custom text.
+
+The built-in prompt directs ordinary chat to `kontora skills` for explanations
+and to `kontora config get KEY` for supported running values. These lookups work
+in read-only chat. Kotik cannot run either command. A custom `assistant.prompt`
+replaces the ordinary chat brief, including its lookup and submission guidance.
+Kontora does not update custom text.
 
 ### Replies as they are written
 

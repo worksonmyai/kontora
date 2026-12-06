@@ -397,7 +397,10 @@ func (d *Daemon) publishAutomationConfig(next *config.Config) error {
 			}
 		}
 	}
+	d.mu.Lock()
+	d.resizePoolsLocked(next.MaxConcurrentAgents, next.MaxConcurrentEpicSupervisors)
 	d.cfg.Store(next)
+	d.mu.Unlock()
 	return nil
 }
 

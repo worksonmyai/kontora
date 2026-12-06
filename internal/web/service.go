@@ -601,6 +601,8 @@ type ConfigInfo struct {
 	Theme        string `json:"theme"`
 	Revision     int64  `json:"revision"`
 
+	Settings *ConfigSettings `json:"settings,omitempty"`
+
 	Pipelines     []string       `json:"pipelines"`
 	PipelineInfos []PipelineInfo `json:"pipeline_infos"`
 	// Agents is retained for API compatibility; AgentInfos adds picker metadata
@@ -622,6 +624,14 @@ type ConfigInfo struct {
 	DefaultNotify   []string                       `json:"default_notify,omitzero"`
 	ChannelTypes    []config.PluginChannelTypeInfo `json:"channel_types,omitempty"`
 	WaitModes       []config.PluginWaitModeInfo    `json:"wait_modes,omitempty"`
+}
+
+// ConfigSettings uses pointers because zero and false are reported values.
+type ConfigSettings struct {
+	MaxConcurrentAgents *int    `json:"max_concurrent_agents,omitempty"`
+	AutoPickUp          *bool   `json:"auto_pick_up,omitempty"`
+	AssistantAutonomy   *string `json:"assistant.autonomy,omitempty"`
+	AssistantStream     *bool   `json:"assistant.stream,omitempty"`
 }
 
 type TicketInfo struct {

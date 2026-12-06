@@ -197,6 +197,9 @@ for (const prefix of ['', 'Page']) {
     assert.doesNotMatch(transcript, /x-show="assistantToolExpanded/);
     assert.match(transcript, /x-html="companionEvidenceMarkup"/);
     assert.match(transcript, /x-effect="setProse\(\$el, row.event.text\)"/);
+    const empty = transcript.slice(transcript.indexOf('<template x-if="!assistantMessages.length && !assistantEvents.length">'), transcript.indexOf('<template x-for="row in assistantThreadRows()"'));
+    assert.match(empty, /<template x-if="assistantEnabled\(\) && !companionThread\(\) && !assistantSecondaryContext\(\)">\s*<p class="[^"]+">What does Worker limit do, and what is mine set to\?<\/p>\s*<\/template>/);
+    assert.doesNotMatch(empty, /@click|x-init|x-effect|sendAssistantMessage/);
     const partial = transcript.indexOf('x-if="assistantPartial"');
     const working = transcript.indexOf('x-if="assistantStreaming && !assistantGate"');
     assert.ok(transcript.indexOf('x-for="row in assistantThreadRows()"') < partial);

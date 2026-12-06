@@ -127,6 +127,21 @@ does not report a matching `tickets_dir`, the TUI opens read-only file mode. If
 a refresh detects a different board later, the TUI disables attachment until
 you restart it. Explicit remote clients do not require these identity fields.
 
+### Running settings
+
+`GET /api/config` includes an optional `settings` object with values from the
+running configuration. The keys and JSON types are:
+
+| Key | Type |
+|-----|------|
+| `max_concurrent_agents` | integer |
+| `auto_pick_up` | boolean |
+| `assistant.autonomy` | string |
+| `assistant.stream` | boolean |
+
+The daemon omits both assistant keys when no chat agent is configured. A
+reported `false` or `0` is a value; an omitted key is unavailable.
+
 ### Plugins
 
 `GET /api/config` includes these arrays when configured plugins provide types:

@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/worksonmyai/kontora/internal/automation"
+	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/process"
@@ -232,6 +233,57 @@ func TestReload_InvalidConfigKeepsRunning(t *testing.T) {
 	h.writeConfig(t, h.yaml(configOpts{branchPrefix: "recovered"}))
 	require.NoError(t, d.reloadConfig())
 	assert.Equal(t, "recovered", d.config().BranchPrefix)
+}
+
+func TestReload_GetConfigReportsRunningSettings(t *testing.T) {
+	h := newReloadHarness(t)
+	const promptCanary = "custom-brief-canary"
+	const envCanary = "private-environment-canary"
+	base := h.yaml(configOpts{agent1Binary: "pi", environment: "environment:\n  PRIVATE_VALUE: " + envCanary + "\n"})
+	d := h.newDaemonWithConfig(t, base)
+	require.NoError(t, d.initialScan(h.tasksDir))
+	srv, err := web.New(d, d.broker, "127.0.0.1", 0, "", nil, d.tmuxSession, testLogger(t))
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.Background())) })
+	host, port, err := net.SplitHostPort(srv.Addr())
+	require.NoError(t, err)
+	base = strings.Replace(base, "  enabled: false", fmt.Sprintf("  enabled: true\n  host: %s\n  port: %s", host, port), 1)
+	h.writeConfig(t, base)
+
+	check := func(want web.ConfigSettings, jsonSettings string) {
+		t.Helper()
+		cfg, err := configload.LoadDaemonConnection(h.configPath)
+		require.NoError(t, err)
+		_, got, err := cli.LocalClientWithConfig(cfg)
+		require.NoError(t, err)
+		assert.Equal(t, &want, got.Settings)
+		data, err := json.Marshal(d.GetConfig())
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), promptCanary)
+		assert.NotContains(t, string(data), envCanary)
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(data, &fields))
+		assert.JSONEq(t, jsonSettings, string(fields["settings"]))
+	}
+	check(web.ConfigSettings{MaxConcurrentAgents: new(4), AutoPickUp: new(true)}, `{"max_concurrent_agents":4,"auto_pick_up":true}`)
+
+	withAssistant := base + "assistant:\n  agent: agent1\n  prompt: " + promptCanary + "\n"
+	h.writeConfig(t, withAssistant)
+	require.NoError(t, d.reloadConfig())
+	check(web.ConfigSettings{MaxConcurrentAgents: new(4), AutoPickUp: new(true), AssistantAutonomy: new("ask"), AssistantStream: new(true)},
+		`{"max_concurrent_agents":4,"auto_pick_up":true,"assistant.autonomy":"ask","assistant.stream":true}`)
+
+	changed := strings.Replace(withAssistant, "max_concurrent_agents: 4", "max_concurrent_agents: 7\nauto_pick_up: false", 1) + "  autonomy: read\n  stream: false\n"
+	h.writeConfig(t, changed)
+	require.NoError(t, d.reloadConfig())
+	want := web.ConfigSettings{MaxConcurrentAgents: new(7), AutoPickUp: new(false), AssistantAutonomy: new("read"), AssistantStream: new(false)}
+	const changedJSON = `{"max_concurrent_agents":7,"auto_pick_up":false,"assistant.autonomy":"read","assistant.stream":false}`
+	check(want, changedJSON)
+
+	h.writeConfig(t, strings.Replace(changed, "max_concurrent_agents: 7", "max_concurrent_agents: 9", 1)+"branch_prefix: duplicate\n")
+	require.Error(t, d.reloadConfig())
+	check(want, changedJSON)
 }
 
 func TestReload_GetConfigAdvertisesRuntimeIdentity(t *testing.T) {

@@ -102,8 +102,6 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	}
 	pluginsChanged := d.applyNotifications(next, specs)
 	d.mu.Lock()
-	d.resizePoolsLocked(next.MaxConcurrentAgents, next.MaxConcurrentEpicSupervisors)
-	d.cfg.Store(next)
 	d.scriptPaths = scriptPaths(plugins)
 	if specs != nil {
 		plugins = nil

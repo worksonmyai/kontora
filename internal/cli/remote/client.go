@@ -68,6 +68,14 @@ func (e *httpError) Error() string {
 	return fmt.Sprintf("HTTP %d", e.status)
 }
 
+// WithoutHTTPErrorBody keeps the status when the server's message must not be printed.
+func WithoutHTTPErrorBody(err error) error {
+	if status, ok := errors.AsType[*httpError](err); ok {
+		return &httpError{status: status.status}
+	}
+	return err
+}
+
 // IsUnauthorized recognizes HTTP 401 through wrapped errors.
 func IsUnauthorized(err error) bool {
 	return isHTTPStatus(err, http.StatusUnauthorized)
@@ -412,7 +420,7 @@ func (c *Client) PlannotatorAnnotate(id string) error {
 	return c.postAction("/api/tickets/" + id + "/plannotator-annotate")
 }
 
-// Config returns the daemon's pipelines, agents, and related metadata.
+// Config returns the daemon's metadata and selected running settings.
 func (c *Client) Config() (web.ConfigInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), unaryRequestTimeout)
 	defer cancel()

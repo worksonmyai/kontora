@@ -303,7 +303,7 @@ func TestRenderUsage(t *testing.T) {
 // skills -h lists its topics and version has nothing to explain. Automation
 // help has TestAutomationHelpOffline.
 func TestVerbHelp(t *testing.T) {
-	names := []string{"config edit"}
+	names := []string{"config edit", "config get"}
 	for _, cmd := range cli.Commands {
 		if !slices.Contains([]string{"automation", "skills", "version"}, cmd.Name) {
 			names = append(names, cmd.Name)
@@ -321,6 +321,49 @@ func TestVerbHelp(t *testing.T) {
 			assert.Contains(t, out, `Reference: kontora skills show cli "kontora `+verb+`"`)
 		})
 	}
+}
+
+func TestHelpHidesConnectionDefaults(t *testing.T) {
+	const shared = "synthetic-shared-token"
+	const operator = "synthetic-operator-token"
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/api/automations", r.URL.Path)
+		assert.Equal(t, "Bearer "+shared, r.Header.Get("Authorization"))
+		assert.Equal(t, operator, r.Header.Get(web.OperatorTokenHeader))
+		fmt.Fprint(w, `{"available":true,"automations":[]}`)
+	}))
+	defer server.Close()
+	env := []string{"KONTORA_URL=" + server.URL, "KONTORA_TOKEN=" + shared, "KONTORA_OPERATOR_TOKEN=" + operator}
+	for _, tc := range []struct {
+		name     string
+		operator bool
+	}{
+		{"config", false},
+		{"config edit", false},
+		{"config get", false},
+		{"attach", true},
+		{"automation ls", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := runCLI(t, env, append(strings.Fields(tc.name), "-h")...)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "\n  -url ")
+			assert.Contains(t, out, "\n  -token ")
+			if tc.operator {
+				assert.Contains(t, out, "\n  -operator-token ")
+			}
+			for _, value := range []string{server.URL, shared, operator} {
+				assert.NotContains(t, out, value)
+			}
+		})
+	}
+	assert.Zero(t, requests.Load(), "help must not reach the daemon")
+	out, err := runCLI(t, env, "automation", "ls")
+	require.NoError(t, err, out)
+	assert.EqualValues(t, 1, requests.Load())
 }
 
 func TestFlagAfterText(t *testing.T) {

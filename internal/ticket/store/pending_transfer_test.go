@@ -27,6 +27,52 @@ func TestPendingTransferRejectsUnsafeRoot(t *testing.T) {
 	}
 }
 
+func TestBugHuntT1TransferDiscoveryDistinguishesStraysFromCorruption(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, transferDirectory)
+	require.NoError(t, os.Mkdir(root, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".DS_Store"), []byte("metadata"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "empty"), 0o700))
+	otherDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(otherDir, "record.json"), []byte("unrelated"), 0o600))
+	require.NoError(t, os.Symlink(otherDir, filepath.Join(root, "unrelated-link")))
+
+	blocked, err := RecoverTransfers(dir)
+	require.NoError(t, err)
+	require.Empty(t, blocked)
+	pending, err := HasPendingTransfer(dir, "held")
+	require.NoError(t, err)
+	require.False(t, pending)
+
+	for _, tc := range []struct {
+		name   string
+		create func(string) error
+	}{
+		{"non-directory transaction", func(txn string) error { return os.WriteFile(txn, nil, 0o600) }},
+		{"symlink transaction", func(txn string) error { return os.Symlink(t.TempDir(), txn) }},
+		{"symlink record", func(txn string) error {
+			if err := os.Mkdir(txn, 0o700); err != nil {
+				return err
+			}
+			return os.Symlink(filepath.Join(otherDir, "record.json"), filepath.Join(txn, "record.json"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			txn := filepath.Join(root, "transfer-"+hex.EncodeToString([]byte("held"))+"-fixture")
+			require.NoError(t, tc.create(txn))
+			t.Cleanup(func() { require.NoError(t, os.RemoveAll(txn)) })
+			blocked, err := RecoverTransfers(dir)
+			require.Error(t, err)
+			assert.Equal(t, map[string]bool{"held": true}, blocked)
+			_, err = HasPendingTransfer(dir, "held")
+			require.Error(t, err)
+			pending, err := HasPendingTransfer(dir, "other")
+			require.NoError(t, err)
+			assert.False(t, pending)
+		})
+	}
+}
+
 func TestPendingTransferAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

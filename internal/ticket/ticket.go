@@ -434,14 +434,10 @@ func (t *Ticket) Marshal() ([]byte, error) {
 		return nil, fmt.Errorf("closing encoder: %w", err)
 	}
 
-	yamlOut := yamlBuf.String()
-	yamlOut = strings.TrimSuffix(yamlOut, "...\n")
-	yamlOut = strings.TrimSuffix(yamlOut, "\n")
-
 	var buf bytes.Buffer
 	buf.WriteString("---\n")
-	buf.WriteString(yamlOut)
-	buf.WriteString("\n---\n")
+	buf.Write(yamlBuf.Bytes())
+	buf.WriteString("---\n")
 	buf.WriteString(t.rawBody)
 
 	return buf.Bytes(), nil
@@ -479,9 +475,16 @@ func (t *Ticket) setFieldNode(key string, value any) error {
 	content := t.rawNode.Content
 	for i := 0; i < len(content)-1; i += 2 {
 		if content[i].Value == key {
+			old := content[i+1]
 			// Aliases serialize by name, so replacement must retain the anchor.
-			valNode.Anchor = content[i+1].Anchor
-			*content[i+1] = valNode
+			valNode.Anchor = old.Anchor
+			valNode.HeadComment = old.HeadComment
+			valNode.LineComment = old.LineComment
+			valNode.FootComment = old.FootComment
+			if valNode.Kind == old.Kind {
+				valNode.Style |= old.Style & yaml.FlowStyle
+			}
+			*old = valNode
 			return nil
 		}
 	}

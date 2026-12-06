@@ -92,6 +92,51 @@ func TestUnknownFieldRoundTrip(t *testing.T) {
 	assert.Contains(t, outStr, "nested_custom")
 }
 
+func TestBugHuntS1MarshalPreservesTrailingEllipses(t *testing.T) {
+	for _, tc := range []struct{ field, want string }{
+		{"Waiting for review...", "Waiting for review..."},
+		{"...", "..."},
+		{"|-\n  Waiting for review\n  ...", "Waiting for review\n..."},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			const body = "# Ticket\r\n\r\nBody bytes...\r\n"
+			tk, err := ParseBytes([]byte("---\nid: ellipsis\nstatus: open\nsummary: " + tc.field + "\n---\n" + body))
+			require.NoError(t, err)
+			require.NoError(t, tk.SetField("status", "done"))
+			out, err := tk.Marshal()
+			require.NoError(t, err)
+			got, err := ParseBytes(out)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Summary)
+			assert.Equal(t, body, got.Body)
+		})
+	}
+}
+
+func TestBugHuntS3SetFieldPreservesCommentsAndFlowStyle(t *testing.T) {
+	tk, err := ParseBytes([]byte(`---
+id: style
+status: open # waiting on design
+deps: [dep-1] # dependencies
+custom: {owner: me} # folder-local
+---
+# Ticket
+`))
+	require.NoError(t, err)
+	require.NoError(t, tk.SetField("status", "done"))
+	require.NoError(t, tk.SetField("deps", []string{"dep-1", "dep-2"}))
+	require.NoError(t, tk.SetField("custom", map[string]any{"owner": "you"}))
+	out, err := tk.Marshal()
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "status: done # waiting on design\n")
+	assert.Contains(t, string(out), "deps: [dep-1, dep-2] # dependencies\n")
+	assert.Contains(t, string(out), "custom: {owner: you} # folder-local\n")
+	got, err := ParseBytes(out)
+	require.NoError(t, err)
+	assert.Equal(t, StatusDone, got.Status)
+	assert.Equal(t, []string{"dep-1", "dep-2"}, got.Deps)
+}
+
 func TestFieldOrderPreservation(t *testing.T) {
 	tkt, err := ParseFile("testdata/basic.md")
 	require.NoError(t, err)

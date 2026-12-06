@@ -16,6 +16,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/frontmatter"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 )
 
@@ -50,11 +51,11 @@ func Revision(dir, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	reactions, exists, err := readTransferFile(filepath.Join(dir, id+".notes.json"), true)
+	reactions, reactionInfo, err := readTransferFile(filepath.Join(dir, id+".notes.json"), true)
 	if err != nil {
 		return "", err
 	}
-	return revisionOf(md, reactions, exists), nil
+	return revisionOf(md, reactions, reactionInfo != nil), nil
 }
 
 func revisionOf(md, reactions []byte, exists bool) string {
@@ -95,15 +96,15 @@ func transfer(req TransferRequest, checkpoint func(string) error) (*ticket.Ticke
 				return fmt.Errorf("ticket %s has a pending transfer in %s; run recovery", req.ID, dir)
 			}
 		}
-		md, _, err := readTransferFile(filepath.Join(source, req.ID+".md"), false)
+		md, mdInfo, err := readTransferFile(filepath.Join(source, req.ID+".md"), false)
 		if err != nil {
 			return err
 		}
-		reactions, hasReactions, err := readTransferFile(filepath.Join(source, req.ID+".notes.json"), true)
+		reactions, reactionInfo, err := readTransferFile(filepath.Join(source, req.ID+".notes.json"), true)
 		if err != nil {
 			return err
 		}
-		if revisionOf(md, reactions, hasReactions) != req.Revision {
+		if revisionOf(md, reactions, reactionInfo != nil) != req.Revision {
 			return fmt.Errorf("ticket %s revision changed", req.ID)
 		}
 		t, out, err := prepareTransferTicket(req, md, destination)
@@ -120,7 +121,7 @@ func transfer(req TransferRequest, checkpoint func(string) error) (*ticket.Ticke
 		}
 		r := transferRecord{ID: req.ID, SourceDir: source, DestinationDir: destination,
 			Token: filepath.Base(txn), MarkdownHash: digest(md), PublishedHash: digest(out)}
-		if hasReactions {
+		if reactionInfo != nil {
 			r.ReactionsHash = digest(reactions)
 		}
 		capture := r.capturePath()
@@ -138,11 +139,13 @@ func transfer(req TransferRequest, checkpoint func(string) error) (*ticket.Ticke
 				_ = os.Remove(capture)
 			}
 		}()
-		if err := writeTransferFile(filepath.Join(txn, "markdown"), out); err != nil {
+		// Publication hard-links the staged inodes, so give them the source's
+		// read/write permissions without widening access or copying execute bits.
+		if err := writeTransferFile(filepath.Join(txn, "markdown"), out, mdInfo.Mode().Perm()&0o666); err != nil {
 			return err
 		}
-		if hasReactions {
-			if err := writeTransferFile(filepath.Join(txn, "reactions"), reactions); err != nil {
+		if reactionInfo != nil {
+			if err := writeTransferFile(filepath.Join(txn, "reactions"), reactions, reactionInfo.Mode().Perm()&0o666); err != nil {
 				return err
 			}
 		}
@@ -417,11 +420,11 @@ func finishTransfer(txn string, r *transferRecord, checkpoint func(string) error
 				}
 				continue
 			}
-			_, exists, err := readTransferFile(backup, true)
+			_, info, err := readTransferFile(backup, true)
 			if err != nil {
 				return err
 			}
-			if !exists {
+			if info == nil {
 				if err := verifyTransferHash(source, entry.hash); err != nil {
 					return err
 				}
@@ -535,58 +538,72 @@ func cleanupTransfer(txn string, r *transferRecord, step func(string) error) err
 
 // RecoverTransfers must run before destination discovery. Errors retain backups and block admission by ID.
 func RecoverTransfers(destinationDir string) (map[string]bool, error) {
+	return recoverTransfers(destinationDir, "")
+}
+
+// RecoverTicketTransfer retries only transfers for id, never publishing an unrelated ticket.
+func RecoverTicketTransfer(destinationDir, id string) error {
+	if !ticket.IsSafeID(id) {
+		return fmt.Errorf("unsafe ticket id %q", id)
+	}
+	_, err := recoverTransfers(destinationDir, id)
+	return err
+}
+
+func recoverTransfers(destinationDir, targetID string) (map[string]bool, error) {
 	blocked := make(map[string]bool)
 	destination, err := transferIdentity(destinationDir)
 	if err != nil {
 		return blocked, err
 	}
-	root := filepath.Join(destination, transferDirectory)
-	if err := checkTransferDirectory(root); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return blocked, nil
-		}
-		return blocked, err
-	}
-	entries, err := os.ReadDir(root)
+	root, err := openTransferRoot(destination)
 	if errors.Is(err, os.ErrNotExist) {
 		return blocked, nil
 	}
 	if err != nil {
 		return blocked, err
 	}
+	defer root.Close()
+	entries, err := root.ReadDir(-1)
+	if err != nil {
+		return blocked, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	var errs []error
 	for _, entry := range entries {
-		txn := filepath.Join(root, entry.Name())
-		id := transferTokenID(entry.Name())
-		if _, err := os.Lstat(filepath.Join(txn, "record.json")); errors.Is(err, os.ErrNotExist) {
-			continue // Staging stopped before the source was captured.
-		} else if err != nil {
-			if id != "" {
+		if !transferCandidate(entry, targetID) {
+			continue
+		}
+		txn := filepath.Join(root.Name(), entry.Name())
+		r, err := loadTransferRecord(root, entry.Name(), destination)
+		if err != nil {
+			if id := transferTokenID(entry.Name()); id != "" {
 				blocked[id] = true
 			}
 			errs = append(errs, fmt.Errorf("read transfer %s: %w", txn, err))
 			continue
 		}
-		r, err := loadTransferRecord(txn, destination)
-		if err != nil {
-			if id != "" {
-				blocked[id] = true
-			}
-			errs = append(errs, fmt.Errorf("read transfer %s: %w", txn, err))
+		if r == nil {
 			continue
 		}
 		err = withTransferLocks(r.SourceDir, destination, func() error {
 			// Another recovery may have finished while this caller waited for locks.
-			if _, err := os.Lstat(filepath.Join(txn, "record.json")); errors.Is(err, os.ErrNotExist) {
+			currentRoot, err := openTransferRoot(destination)
+			if errors.Is(err, os.ErrNotExist) {
 				return nil
-			} else if err != nil {
-				return err
 			}
-			fresh, err := loadTransferRecord(txn, destination)
 			if err != nil {
 				return err
 			}
-			return finishTransfer(txn, &fresh, nil)
+			defer currentRoot.Close()
+			fresh, err := loadTransferRecord(currentRoot, entry.Name(), destination)
+			if err != nil || fresh == nil {
+				return err
+			}
+			if fresh.SourceDir != r.SourceDir {
+				return fmt.Errorf("transfer source changed while taking locks")
+			}
+			return finishTransfer(txn, fresh, nil)
 		})
 		if err != nil {
 			blocked[r.ID] = true
@@ -596,37 +613,71 @@ func RecoverTransfers(destinationDir string) (map[string]bool, error) {
 	return blocked, errors.Join(errs...)
 }
 
-func loadTransferRecord(txn, destination string) (transferRecord, error) {
+func openTransferRoot(destination string) (*os.File, error) {
+	return os.OpenFile(filepath.Join(destination, transferDirectory), os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+}
+
+func transferCandidate(entry os.DirEntry, targetID string) bool {
+	if id := transferTokenID(entry.Name()); id != "" {
+		return targetID == "" || id == targetID
+	}
+	// Ignore stray files, but check for records in directories even if their
+	// names are invalid: a record in a renamed directory needs attention.
+	return entry.IsDir()
+}
+
+func loadTransferRecord(root *os.File, name, destination string) (*transferRecord, error) {
+	txn := filepath.Join(root.Name(), name)
+	// Open relative to each checked directory so a symlink substitution cannot
+	// redirect the record read outside the private transfer tree.
+	txnFD, err := unix.Openat(int(root.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, &os.PathError{Op: "open transfer directory", Path: txn, Err: err}
+	}
+	defer unix.Close(txnFD)
+	recordPath := filepath.Join(txn, "record.json")
+	recordFD, err := unix.Openat(txnFD, "record.json", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil // Without a record, staging has not captured a source file.
+	}
+	if err != nil {
+		return nil, &os.PathError{Op: "open transfer record", Path: recordPath, Err: err}
+	}
+	f := os.NewFile(uintptr(recordFD), recordPath)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("unsafe nonregular transfer file %s", recordPath)
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
 	var r transferRecord
-	st, err := os.Lstat(txn)
-	if err != nil {
-		return r, err
-	}
-	if !st.IsDir() {
-		return r, fmt.Errorf("unsafe transfer directory %s", txn)
-	}
-	data, _, err := readTransferFile(filepath.Join(txn, "record.json"), false)
-	if err != nil {
-		return r, err
-	}
 	if err := json.Unmarshal(data, &r); err != nil {
-		return r, err
+		return nil, err
 	}
 	if !ticket.IsSafeID(r.ID) || r.DestinationDir != destination || r.SourceDir == destination ||
 		!filepath.IsAbs(r.SourceDir) || filepath.Clean(r.SourceDir) != r.SourceDir ||
-		r.Token != filepath.Base(txn) || transferTokenID(r.Token) != r.ID ||
+		r.Token != name || transferTokenID(r.Token) != r.ID ||
 		len(r.MarkdownHash) != 64 || len(r.PublishedHash) != 64 || (r.ReactionsHash != "" && len(r.ReactionsHash) != 64) {
-		return r, fmt.Errorf("invalid transfer record %s", txn)
+		return nil, fmt.Errorf("invalid transfer record %s", txn)
 	}
 	if source, err := transferIdentity(r.SourceDir); err != nil || source != r.SourceDir {
-		return r, fmt.Errorf("source identity changed for %s", txn)
+		return nil, fmt.Errorf("source identity changed for %s", txn)
 	}
 	for _, dir := range []string{filepath.Join(r.SourceDir, captureDirectory), r.capturePath()} {
 		if err := checkTransferDirectory(dir); err != nil && (!r.Committed || !errors.Is(err, os.ErrNotExist)) {
-			return r, err
+			return nil, err
 		}
 	}
-	return r, nil
+	return &r, nil
 }
 
 func transferTokenID(token string) string {
@@ -662,7 +713,7 @@ func saveTransferRecord(txn string, r transferRecord) error {
 		return err
 	}
 	path := filepath.Join(txn, "record.json")
-	if err := writeTransferFile(path+".tmp", data); err != nil {
+	if err := writeTransferFile(path+".tmp", data, 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(path+".tmp", path); err != nil {
@@ -688,31 +739,31 @@ func publishTransferEntry(stage, destination, hash string) error {
 	return nil
 }
 
-func readTransferFile(path string, optional bool) ([]byte, bool, error) {
+func readTransferFile(path string, optional bool) ([]byte, os.FileInfo, error) {
 	st, err := os.Lstat(path)
 	if optional && errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	if !st.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("unsafe nonregular transfer file %s", path)
+		return nil, nil, fmt.Errorf("unsafe nonregular transfer file %s", path)
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	if !opened.Mode().IsRegular() || !os.SameFile(st, opened) {
-		return nil, false, fmt.Errorf("transfer file changed while opening %s", path)
+		return nil, nil, fmt.Errorf("transfer file changed while opening %s", path)
 	}
 	data, err := io.ReadAll(f)
-	return data, true, err
+	return data, opened, err
 }
 
 func verifyTransferHash(path, hash string) error {
@@ -737,13 +788,16 @@ func requireAbsent(path string) error {
 	return err
 }
 
-func writeTransferFile(path string, data []byte) error {
+func writeTransferFile(path string, data []byte, mode os.FileMode) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
 		return err
 	}
 	return f.Sync()

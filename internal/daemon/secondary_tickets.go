@@ -504,6 +504,8 @@ func (d *Daemon) observeAndPublishSecondary(id, dir string) (map[string]web.Tick
 	if sourceChanged {
 		d.broker.Broadcast(web.TicketEvent{Type: "ticket_sources_changed"})
 	}
+	// Keep secondary observations source-scoped: the primary lifecycle bus
+	// addresses tickets by bare ID and can trigger hooks, plugins and automations.
 	for ticketID, info := range infos {
 		if previous, ok := old[ticketID]; ok && previous == projections[ticketID] {
 			continue
@@ -958,8 +960,9 @@ func (d *Daemon) ClaimSecondaryTicket(source, id, revision string) (web.TicketIn
 	if err != nil {
 		return web.TicketInfo{}, err
 	}
+	destination := expandTilde(d.config().TicketsDir)
 	reserved := false
-	t, err := store.Transfer(store.TransferRequest{SourceDir: cfg.TicketsDir, DestinationDir: expandTilde(d.config().TicketsDir), ID: id, Revision: revision, Validate: func(_ *ticket.Ticket) error {
+	t, err := store.Transfer(store.TransferRequest{SourceDir: cfg.TicketsDir, DestinationDir: destination, ID: id, Revision: revision, Validate: func(_ *ticket.Ticket) error {
 		if err := d.claimDestinationAllowed(id); err != nil {
 			return err
 		}
@@ -972,28 +975,21 @@ func (d *Daemon) ClaimSecondaryTicket(source, id, revision string) (web.TicketIn
 		reserved = true
 		return nil
 	}})
+	path := filepath.Join(destination, id+".md")
 	if err != nil {
 		if reserved {
-			blocked, recoveryErr := store.RecoverTransfers(expandTilde(d.config().TicketsDir))
-			if recoveryErr != nil && len(blocked) == 0 {
-				blocked[id] = true
-			}
-			d.mu.Lock()
-			if !blocked[id] {
-				delete(d.transferBlocked, id)
-			}
-			d.mu.Unlock()
-			if recoveryErr != nil {
+			if recoveryErr := store.RecoverTicketTransfer(destination, id); recoveryErr != nil {
 				d.log.Error("recovering failed Claim", "ticket", id, "err", recoveryErr)
-			}
-			if !blocked[id] {
-				d.handleFileChanged(filepath.Join(expandTilde(d.config().TicketsDir), id+".md"))
+			} else {
+				d.mu.Lock()
+				delete(d.transferBlocked, id)
+				d.mu.Unlock()
+				d.handleFileChanged(path)
 				d.refreshSecondary(source)
 			}
 		}
 		return web.TicketInfo{}, fmt.Errorf("%w: %v", web.ErrInvalidState, err)
 	}
-	path := filepath.Join(expandTilde(d.config().TicketsDir), id+".md")
 	d.mu.Lock()
 	delete(d.transferBlocked, id)
 	d.tickets[id] = newTicketState(t, path)

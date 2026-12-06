@@ -971,7 +971,8 @@ web:
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bin, "ls", "--config", configPath, "--tickets-dir", boardB)
 			cmd.Dir = scratch
-			cmd.Env = cliTestEnv(t, []string{"TERM=xterm-256color", "TMUX=", "PATH=" + tools + string(os.PathListSeparator) + os.Getenv("PATH")})
+			// The PTY has no terminal emulator to answer OSC color queries.
+			cmd.Env = cliTestEnv(t, []string{"TERM=tmux-256color", "TMUX=", "PATH=" + tools + string(os.PathListSeparator) + os.Getenv("PATH")})
 			terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 400})
 			require.NoError(t, err)
 			exited := make(chan struct{})
@@ -986,23 +987,11 @@ web:
 				defer close(readDone)
 				defer close(output)
 				buf := make([]byte, 32*1024)
-				pending := ""
 				for {
 					n, err := terminal.Read(buf)
 					if n > 0 {
-						chunk := string(buf[:n])
-						// Termenv queries the cursor while detecting terminal colors.
-						// A cursor-only reply reports that OSC colors are unsupported.
-						pending += chunk
-						for strings.Contains(pending, "\x1b[6n") {
-							_, pending, _ = strings.Cut(pending, "\x1b[6n")
-							_, _ = io.WriteString(terminal, "\x1b[1;1R")
-						}
-						if len(pending) > 3 {
-							pending = pending[len(pending)-3:]
-						}
 						select {
-						case output <- chunk:
+						case output <- string(buf[:n]):
 						case <-ctx.Done():
 							return
 						}
@@ -1055,9 +1044,9 @@ web:
 				assert.NotContains(t, initial, hint)
 			}
 			for i, key := range []string{"a", "p", "r", "s", "n", "g"} {
-				// A unique filter proves the process handled each action and stayed on the board.
+				// Keep the card visible so Bubble Tea does not clip the filter header when an error appears.
 				// NUL separates keys so Bubble Tea cannot combine them into one rune message.
-				marker := strconv.Itoa(i + 1)
+				marker := "boardB"[i : i+1]
 				send(key + "\x00/\x00" + marker)
 				wants := []string{"/" + marker + "▌"}
 				if key == "a" {

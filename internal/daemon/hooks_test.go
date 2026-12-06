@@ -57,19 +57,6 @@ func waitForLines(t *testing.T, path string, want int) []string {
 	return lines
 }
 
-// startDaemon runs d until the returned stop function is called.
-func startDaemon(t *testing.T, d *Daemon) (stop func()) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
-	return func() {
-		cancel()
-		require.NoError(t, <-errCh)
-	}
-}
-
 // TestHooksLifecycleOrder pins the boundaries the three events sit on: the
 // worktree is prepared before the agent starts, and the post-run event comes
 // after the agent has exited.

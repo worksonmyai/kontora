@@ -64,27 +64,6 @@ func (s *summarySpawns) only(t *testing.T) FinalSummaryParams {
 // prompt as its final positional argument.
 func (p FinalSummaryParams) prompt() string { return p.Args[len(p.Args)-1] }
 
-// runDaemon starts d and returns a stop function. The test's cleanup stops it
-// too, so a failed assertion cannot leave the daemon running.
-func runDaemon(t *testing.T, d *Daemon) func() {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	// The watcher has to be up before the first ticket is written.
-	time.Sleep(200 * time.Millisecond)
-
-	var once sync.Once
-	stop := func() {
-		once.Do(func() {
-			cancel()
-			assert.NoError(t, <-errCh)
-		})
-	}
-	t.Cleanup(stop)
-	return stop
-}
-
 func TestEligibleFinalSummaryRuns(t *testing.T) {
 	cases := []struct {
 		name    string

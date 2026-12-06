@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -550,27 +549,15 @@ func TestDoctor_WebPortBound(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			noTicketsDirEnv(t)
-			// Bind a port.
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			require.NoError(t, err)
-			defer ln.Close()
-
-			port := ln.Addr().(*net.TCPAddr).Port
-			if tc.serveHealth {
-				// The daemon's own /health: 200 and nothing else.
-				srv := &http.Server{
-					ReadHeaderTimeout: time.Second,
-					Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						if r.URL.Path != "/health" {
-							http.NotFound(w, r)
-							return
-						}
-						w.WriteHeader(http.StatusOK)
-					}),
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.serveHealth && r.URL.Path == "/health" {
+					w.WriteHeader(http.StatusOK)
+					return
 				}
-				go func() { _ = srv.Serve(ln) }()
-				t.Cleanup(func() { srv.Close() })
-			}
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(srv.Close)
+			port := srv.Listener.Addr().(*net.TCPAddr).Port
 
 			dir := t.TempDir()
 			configPath := filepath.Join(dir, "config.yaml")

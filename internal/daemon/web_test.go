@@ -419,9 +419,7 @@ func TestDaemon_SetStage(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 
-			errCh := make(chan error, 1)
-			go func() { errCh <- d.Run(ctx) }()
-			time.Sleep(200 * time.Millisecond)
+			errCh := runDaemonReady(ctx, t, d)
 
 			if tc.running {
 				h.writeTicket("tst-ss1.md", h.taskMD("tst-ss1", "todo", "two-stage"))
@@ -508,9 +506,7 @@ func TestDaemon_MoveTicket(t *testing.T) {
 			ticketID := fmt.Sprintf("tst-m%s", tc.newStatus[:2])
 			h.writeTicket(ticketID+".md", h.taskMD(ticketID, tc.initial, "one-stage"))
 
-			errCh := make(chan error, 1)
-			go func() { errCh <- d.Run(ctx) }()
-			time.Sleep(200 * time.Millisecond)
+			errCh := runDaemonReady(ctx, t, d)
 
 			err := d.MoveTicket(ticketID, tc.newStatus)
 			if tc.wantErr != nil {
@@ -543,9 +539,7 @@ created: 2026-01-01T00:00:00Z
 # Test ticket tst-mnk
 `)
 
-		errCh := make(chan error, 1)
-		go func() { errCh <- d.Run(ctx) }()
-		time.Sleep(200 * time.Millisecond)
+		errCh := runDaemonReady(ctx, t, d)
 
 		require.NoError(t, d.MoveTicket("tst-mnk", "done"))
 
@@ -567,9 +561,7 @@ created: 2026-01-01T00:00:00Z
 
 		h.writeTicket("tst-mcs.md", h.taskMD("tst-mcs", "open", "one-stage"))
 
-		errCh := make(chan error, 1)
-		go func() { errCh <- d.Run(ctx) }()
-		time.Sleep(200 * time.Millisecond)
+		errCh := runDaemonReady(ctx, t, d)
 
 		require.NoError(t, d.MoveTicket("tst-mcs", "review"))
 		result := h.readTask("tst-mcs.md")
@@ -589,9 +581,7 @@ created: 2026-01-01T00:00:00Z
 
 		h.writeTicket("tst-mru.md", h.taskMD("tst-mru", "open", "one-stage"))
 
-		errCh := make(chan error, 1)
-		go func() { errCh <- d.Run(ctx) }()
-		time.Sleep(200 * time.Millisecond)
+		errCh := runDaemonReady(ctx, t, d)
 
 		err := d.MoveTicket("tst-mru", "bogus")
 		assert.ErrorIs(t, err, web.ErrInvalidState)

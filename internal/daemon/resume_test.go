@@ -460,10 +460,8 @@ func (rd *resumeDaemon) runWith(t *testing.T, ticketMD string, want ticket.Statu
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- rd.d.Run(ctx) }()
+	errCh := runDaemonReady(ctx, t, rd.d)
 
-	time.Sleep(200 * time.Millisecond)
 	rd.h.writeTicket(resumeTicketID+".md", ticketMD)
 	rd.h.waitForStatus(resumeTicketID+".md", want, 15*time.Second)
 

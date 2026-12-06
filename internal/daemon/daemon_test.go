@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,6 +50,44 @@ func testLogger(t *testing.T) *slog.Logger {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func runDaemonReady(ctx context.Context, t *testing.T, d *Daemon) <-chan error {
+	t.Helper()
+	ready := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() { errCh <- d.run(ctx, ready) }()
+	select {
+	case <-ready:
+		return errCh
+	case err := <-errCh:
+		t.Fatalf("daemon exited during startup: %v", err)
+	case <-ctx.Done():
+		t.Fatalf("waiting for daemon startup: %v", ctx.Err())
+	}
+	return nil
+}
+
+func runDaemon(t *testing.T, d *Daemon) func() {
+	t.Helper()
+	return runDaemonWithTimeout(t, d, 30*time.Second)
+}
+
+func startDaemon(t *testing.T, d *Daemon) func() {
+	t.Helper()
+	return runDaemonWithTimeout(t, d, 25*time.Second)
+}
+
+func runDaemonWithTimeout(t *testing.T, d *Daemon, timeout time.Duration) func() {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	errCh := runDaemonReady(ctx, t, d)
+	stop := sync.OnceFunc(func() {
+		cancel()
+		assert.NoError(t, <-errCh)
+	})
+	t.Cleanup(stop)
+	return stop
+}
 
 // testHarness sets up temp dirs, a real git repo, and an in-memory config.
 type testHarness struct {
@@ -298,11 +337,7 @@ func TestFullPipeline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	// Wait for daemon to start.
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-001.md", h.taskMD("tst-001", "todo", "two-stage"))
 
@@ -4301,10 +4336,7 @@ func TestAutoPickUpDisabled(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		errCh := make(chan error, 1)
-		go func() { errCh <- d.Run(ctx) }()
-
-		time.Sleep(200 * time.Millisecond)
+		errCh := runDaemonReady(ctx, t, d)
 
 		h.writeTicket("tst-ap2.md", h.taskMD("tst-ap2", "todo", "one-stage"))
 
@@ -4325,10 +4357,7 @@ func TestAutoPickUpDisabled(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		errCh := make(chan error, 1)
-		go func() { errCh <- d.Run(ctx) }()
-
-		time.Sleep(200 * time.Millisecond)
+		errCh := runDaemonReady(ctx, t, d)
 
 		// Write ticket as open first.
 		h.writeTicket("tst-ap3.md", h.taskMD("tst-ap3", "open", "one-stage"))
@@ -4355,10 +4384,7 @@ func TestAutoPickUpDisabled(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		errCh := make(chan error, 1)
-		go func() { errCh <- d.Run(ctx) }()
-
-		time.Sleep(200 * time.Millisecond)
+		errCh := runDaemonReady(ctx, t, d)
 
 		// Write a two-stage ticket and kick it off via RunTicket.
 		h.writeTicket("tst-ap5.md", h.taskMD("tst-ap5", "todo", "two-stage"))
@@ -4383,10 +4409,7 @@ func TestAutoPickUpDisabled(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		errCh := make(chan error, 1)
-		go func() { errCh <- d.Run(ctx) }()
-
-		time.Sleep(200 * time.Millisecond)
+		errCh := runDaemonReady(ctx, t, d)
 
 		h.writeTicket("tst-ap4.md", h.taskMD("tst-ap4", "todo", "one-stage"))
 		time.Sleep(300 * time.Millisecond)

@@ -766,6 +766,10 @@ func prepareStartupBoard(cfg *config.Config) (string, error) {
 }
 
 func (d *Daemon) Run(ctx context.Context) error {
+	return d.run(ctx, nil)
+}
+
+func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	// Claim SIGHUP first. A signal delivered before signal.Notify takes its
 	// default disposition and terminates the process, so every statement above
 	// this one would be a window where a reload request kills the daemon. The
@@ -967,6 +971,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	removals := time.NewTicker(time.Second)
 	defer removals.Stop()
+
+	if ready != nil {
+		close(ready)
+	}
 
 	// Event loop.
 	for {

@@ -49,6 +49,9 @@ func (h *pluginHost) CreateTicket(ctx context.Context, request json.RawMessage) 
 	if err := json.Unmarshal(request, &req); err != nil {
 		return nil, fmt.Errorf("create ticket request: %w", err)
 	}
+	if err := web.ValidateCreateTicketRequest(ctx, &req); err != nil {
+		return nil, fmt.Errorf("create ticket request: %w", err)
+	}
 	defer h.d.enterHostWrite()()
 	return marshalHostResult(h.d.createTicket(ctx, req))
 }
@@ -102,7 +105,7 @@ func (h *pluginHost) RunAutomation(ctx context.Context, key string, options json
 			return nil, fmt.Errorf("run automation options: %w", err)
 		}
 	}
-	return marshalHostResult(h.d.runPluginAutomation(ctx, key, opts.RequestID, opts.Input))
+	return marshalHostResult(h.d.runPluginAutomation(ctx, key, opts.RequestID, opts.Input, h.name))
 }
 
 func marshalHostResult(value any, err error) (json.RawMessage, error) {

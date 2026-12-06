@@ -235,6 +235,42 @@ function harness() {
   return { state, history, location, entries, events, traversals, prompts, flush, cursor: () => cursor };
 }
 
+for (const operation of ['open', 'save', 'create']) {
+  test(`U1: ${operation} merges with an in-flight automation list refresh`, async () => {
+    const { state } = harness();
+    const list = deferred();
+    const draft = { ...previewState().automationsDraft, ...rows[0], key: 'a' };
+    const updated = operation === 'open' ? { ...draft, last_run: { n: 1, revision: 1 } }
+      : { ...draft, id: operation === 'create' ? 'auto-c' : draft.id, revision: 2 };
+    state.automationsAvailable = true;
+    state.automationsNotify = () => {};
+    state.automationsRequest = async (path, options) => {
+      if (path === undefined) return list.promise;
+      if (options) assert.equal(options.method, operation === 'create' ? 'POST' : 'PUT');
+      return updated;
+    };
+    const refresh = state.automationsRefresh();
+    if (operation === 'open') {
+      assert.equal(await state.automationsSelect(rows[0]), true);
+    } else {
+      if (operation === 'save') state.automationsEdit(draft, false);
+      else {
+        state.automationsNew(null, false);
+        Object.assign(state.automationsDraft, previewState().automationsDraft);
+      }
+      const { schedule, timezone } = state.automationsDraft;
+      state.automationsPreviewValidKey = JSON.stringify({ schedule, timezone });
+      await state.automationsSaveDraft();
+    }
+    assert.equal(state.automationsLoading, true);
+    assert.deepEqual(state.automationsRow(), updated);
+    list.resolve({ available: true, definitions: [rows[0]] });
+    await refresh;
+    assert.deepEqual(state.automations, operation === 'create' ? [rows[0], updated] : [updated]);
+    assert.equal(state.automationsLoading, false);
+  });
+}
+
 for (const action of actions) {
   for (const mode of ['direct', 'route-driven', 'discard refused', 'pending write']) {
     test(`${action.name}: ${mode} navigation ownership`, async () => {

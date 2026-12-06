@@ -79,7 +79,7 @@ func TestAllocateInputReplayAndIsolation(t *testing.T) {
 	input := json.RawMessage(`{ "x": 1e1000, "x": "<&>" }`)
 	want := json.RawMessage(`{"x":1e1000,"x":"<&>"}`)
 	allocate := func(request string, input json.RawMessage) (Run, bool, error) {
-		return s.Allocate(id, "plugin", request, time.Time{}, time.Time{}, now, Admission{Input: input})
+		return s.AllocateWithOptions(id, "plugin", request, time.Time{}, time.Time{}, now, AllocationOptions{Plugin: "reviewer", Input: input})
 	}
 	run, replay, err := allocate("call", input)
 	require.NoError(t, err)

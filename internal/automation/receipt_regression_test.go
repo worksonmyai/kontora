@@ -104,7 +104,7 @@ func TestInputReplaySemantics(t *testing.T) {
 }
 
 func TestReceiptNamespacesAndLegacyReplay(t *testing.T) {
-	for _, tc := range []struct{ internal, caller string }{{"event", "manual"}, {"schedule", "plugin"}} {
+	for _, tc := range []struct{ internal, caller string }{{"event", "manual"}, {"schedule", "manual"}} {
 		for _, shape := range []string{"caller first", "internal first", "legacy caller first", "legacy internal first"} {
 			t.Run(tc.internal+"/"+shape, func(t *testing.T) {
 				s, id, now := openTestStore(t)

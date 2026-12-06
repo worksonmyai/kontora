@@ -186,6 +186,22 @@ type EventDefinition struct {
 	On       []Trigger
 }
 
+type SchedulingRow struct {
+	ID, Key, Schedule, Timezone string
+	Enabled                     bool
+	Next                        time.Time
+	Ready                       Run
+}
+
+type AllocationOptions struct {
+	Plugin string
+	Input  json.RawMessage
+	// Decide receives unfinished runs newest first. Neither callback may call the store.
+	Decide func(overlap string, unfinished []Run) Admission
+	// NumberFloor accounts for existing artifacts outside this store.
+	NumberFloor func(key string, spec Spec) uint64
+}
+
 type Admission struct {
 	SkipReason string
 	Supersede  []uint64

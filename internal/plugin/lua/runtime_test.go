@@ -163,6 +163,7 @@ func TestLoadLibraries(t *testing.T) {
 	source := `
 		local k = require('kontora')
 		assert(package == nil and debug == nil and io == nil)
+		assert(load == nil and loadstring == nil)
 		assert(type(string.find) == 'function' and type(table.sort) == 'function')
 		assert(type(math.abs) == 'function' and type(coroutine.create) == 'function')
 		local allowed = {time=true, date=true, clock=true, difftime=true, getenv=true}
@@ -176,6 +177,23 @@ func TestLoadLibraries(t *testing.T) {
 	p, _, err := Load(t.Context(), scriptFS("libs.lua", source), "libs.lua", Options{})
 	require.NoError(t, err)
 	require.NoError(t, p.Close(t.Context()))
+}
+
+func TestBugHuntL2PluginGetenvPolicy(t *testing.T) {
+	t.Setenv("GH_HOST", "github.example")
+	t.Setenv("KONTORA_LUA_EMPTY", "")
+	for _, key := range []string{"KONTORA_TOKEN", "KONTORA_WEB_TOKEN", "KONTORA_OPERATOR_TOKEN"} {
+		t.Setenv(key, "test-placeholder")
+	}
+	p := loadHostProbe(t, Options{}, `
+		assert(os.getenv("GH_HOST") == "github.example")
+		assert(os.getenv("KONTORA_LUA_EMPTY") == nil)
+		assert(os.getenv("KONTORA_TOKEN") == nil)
+		assert(os.getenv("KONTORA_WEB_TOKEN") == nil)
+		assert(os.getenv("KONTORA_OPERATOR_TOKEN") == nil)
+	`)
+	_, err := hostProbe(t.Context(), t, p, map[string]string{})
+	require.NoError(t, err)
 }
 
 func scriptFS(path, source string) fs.FS {

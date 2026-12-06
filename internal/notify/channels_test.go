@@ -147,7 +147,7 @@ func TestMattermostRequest(t *testing.T) {
 			body := readBody(t, req)
 			assert.Equal(t, tt.wantChannel, body["channel"])
 			text, _ := body["text"].(string)
-			assert.Contains(t, text, "<notify>", "only telegram escapes for HTML")
+			assert.Equal(t, "```\n"+testEvent().Text()+"\n```", text)
 		})
 	}
 }

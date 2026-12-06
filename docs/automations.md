@@ -68,6 +68,9 @@ Stop, logs, and terminal inspection require an exact positive run number. Attach
 Attachment is read-only unless `--rw` is supplied. The daemon verifies terminal identity and eligibility; the CLI does not build local tmux targets.
 Stop reports the returned phase and outcome. Acceptance does not prove that termination finished.
 Delete requires `--yes` or `-f` and retains history and logs.
+If storage becomes unavailable during deletion, the command can fail after saving the configuration change.
+Check the saved configuration and verify run state after restoring storage; the daemon could not confirm that stops were requested for unfinished runs.
+Unrelated configuration reloads can still succeed.
 
 Creation, duplication, and manual runs accept `--request-id ID`. If omitted, the CLI generates one identity and prints it to stderr before sending.
 Manual runs also print the resolved full automation ID. Keep both values after an uncertain response; mutations do not retry automatically.
@@ -268,6 +271,11 @@ One local daemon owns a scope's lock. A separate lock protects the automation lo
 Lock contention or invalid snapshots makes Automations unavailable without disabling ordinary tickets.
 State directories use `0700`; snapshots, lock files, and run artifacts use private file permissions.
 Frozen prompts and run input remain plaintext in private state. Run artifacts can also contain rendered prompts.
+
+Plugin run requests are deduplicated by automation ID, configured plugin name, and request ID, separately from manual requests. Keep the plugin name and input unchanged when retrying.
+The daemon reads version 2 snapshots and upgrades them to version 3 when it saves the first scoped plugin receipt, or when a manual request would collide with a legacy plugin receipt. Manual receipt keys and their replay behavior are preserved.
+Version 2 plugin receipts did not identify the calling plugin. Those runs remain in history, but no plugin can replay their receipts. Reusing an old plugin request ID can create a new run, so check history before retrying a request issued before the upgrade.
+Older daemons cannot read version 3. Before upgrading, take a version 2 backup if rollback is needed. Rolling back with that backup loses runtime changes since the backup; changing the version number in place is not a downgrade.
 
 Run artifacts are under `<logs_dir>/automations/<key>/<n>/`.
 The composed log is `<logs_dir>/automations/<key>/<n>.log`.

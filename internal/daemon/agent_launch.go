@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -76,6 +77,45 @@ func automationSpecHash(spec automation.Spec) string {
 	data, _ := json.Marshal(spec)
 	hash := sha256.Sum256(data)
 	return hex.EncodeToString(hash[:])
+}
+
+// Artifact and branch names outlive a store. Start beyond them without
+// adopting or changing any of the old run's files or refs.
+func automationNumberFloor(cfg *config.Config, key string, spec automation.Spec) uint64 {
+	var floor uint64
+	observe := func(s string) {
+		if n, err := strconv.ParseUint(s, 10, 64); err == nil && strconv.FormatUint(n, 10) == s {
+			floor = max(floor, n)
+		}
+	}
+	parent := filepath.Join(config.ExpandTilde(cfg.LogsDir), "automations", key)
+	if dir, err := os.OpenFile(parent, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0); err == nil {
+		defer dir.Close()
+		for {
+			entries, err := dir.Readdirnames(128)
+			for _, name := range entries {
+				observe(strings.TrimSuffix(name, ".log"))
+			}
+			if err != nil || len(entries) == 0 {
+				break
+			}
+		}
+	}
+	// If inspection fails, launch still checks the repository and reserves the branch exclusively.
+	if spec.Workspace == "worktree" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		prefix := "refs/heads/auto/" + key + "-"
+		refs, err := automationGit(ctx, config.ExpandTilde(spec.Path), "for-each-ref", "--format=%(refname)", prefix+"*")
+		if err == nil {
+			for ref := range strings.SplitSeq(refs, "\n") {
+				if n, ok := strings.CutPrefix(ref, prefix); ok {
+					observe(n)
+				}
+			}
+		}
+	}
+	return floor
 }
 
 func (d *Daemon) freezeAutomationRun(run automation.Run, cfg *config.Config) (automation.Run, error) {

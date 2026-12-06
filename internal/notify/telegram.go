@@ -6,7 +6,10 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"time"
 )
+
+const telegramErrorLimit = 16 << 10
 
 // telegramAPI is the Bot API root a Telegram channel posts to unless BaseURL
 // names another one.
@@ -45,4 +48,16 @@ func (t *Telegram) Request(ctx context.Context, e Event) (*http.Request, error) 
 		return nil, err
 	}
 	return post(ctx, http.MethodPost, base+"/bot"+url.PathEscape(t.Token)+"/sendMessage", body, nil)
+}
+
+func telegramRetryAfter(body []byte) time.Duration {
+	var reply struct {
+		Parameters struct {
+			RetryAfter uint64 `json:"retry_after"`
+		} `json:"parameters"`
+	}
+	if json.Unmarshal(body, &reply) != nil {
+		return 0
+	}
+	return retryAfterSeconds(reply.Parameters.RetryAfter)
 }

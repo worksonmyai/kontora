@@ -76,7 +76,10 @@ func (v *vm) decodeStateValue(state *glua.LState, data json.RawMessage, dir, op 
 	return decoded
 }
 
-var errStateChanged = errors.New("state changed during update")
+var (
+	errStateChanged = errors.New("state changed during update")
+	errCorruptState = errors.New("corrupt plugin state")
+)
 
 // The callback runs without the file lock; retry it if another writer changed the key.
 func (v *vm) updateState(state *glua.LState, dir, key string, update *glua.LFunction) int {
@@ -186,27 +189,43 @@ func stateTransaction(ctx context.Context, path, op, key string, data, previous 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if op != "get" {
-		if op != "delete" {
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return nil, fmt.Errorf("write state file %q: %w", target, err)
-			}
+	if op == "get" {
+		values, err := readState(ctx, target)
+		if err == nil {
+			return values[key], nil
 		}
-		lock, err := lockStateDir(ctx, dir)
-		if op == "delete" && errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+		if !errors.Is(err, errCorruptState) {
+			return nil, fmt.Errorf("read state file %q: %w", target, err)
 		}
-		if err != nil {
-			return nil, fmt.Errorf("lock state directory for %q: %w", target, err)
+		// Re-read with the lock held before archiving: another call may have repaired it.
+	} else if op != "delete" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("write state file %q: %w", target, err)
 		}
-		defer lock.Close()
 	}
+	lock, err := lockStateDir(ctx, dir)
+	if (op == "get" || op == "delete") && errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock state directory for %q: %w", target, err)
+	}
+	defer lock.Close()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	values, err := readState(ctx, target)
 	if err != nil {
-		return nil, fmt.Errorf("read state file %q: %w", target, err)
+		readErr := fmt.Errorf("read state file %q: %w", target, err)
+		if !errors.Is(err, errCorruptState) {
+			return nil, readErr
+		}
+		backup, archiveErr := archiveState(ctx, lock, target)
+		if backup != "" {
+			readErr = fmt.Errorf("%w; original preserved at %q", readErr, backup)
+		}
+		// Report the corruption to this caller rather than silently using empty state.
+		return nil, errors.Join(readErr, archiveErr)
 	}
 	switch op {
 	case "get":
@@ -224,7 +243,7 @@ func stateTransaction(ctx context.Context, path, op, key string, data, previous 
 		}
 		delete(values, key)
 	}
-	if err := writeState(ctx, dir, target, values); err != nil {
+	if err := writeState(ctx, lock, target, values); err != nil {
 		return nil, fmt.Errorf("write state file %q: %w", target, err)
 	}
 	return nil, nil
@@ -276,30 +295,79 @@ func readState(ctx context.Context, path string) (map[string]json.RawMessage, er
 		return nil, errors.New("state file must be a regular file")
 	}
 	var values map[string]json.RawMessage
-	if err := jsonv2.UnmarshalRead(contextReader{ctx, file}, &values); err != nil {
+	err = jsonv2.UnmarshalRead(contextReader{ctx, file}, &values)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err != nil {
+		_, syntax := errors.AsType[*jsontext.SyntacticError](err)
+		_, semantic := errors.AsType[*jsonv2.SemanticError](err)
+		if syntax || semantic {
+			return nil, fmt.Errorf("%w: %w", errCorruptState, err)
+		}
 		return nil, err
 	}
 	if values == nil {
-		return nil, errors.New("state file must contain a JSON object")
+		return nil, fmt.Errorf("%w: state file must contain a JSON object", errCorruptState)
 	}
 	return values, nil
 }
 
-func writeState(ctx context.Context, dir, path string, values map[string]json.RawMessage) error {
+func archiveState(ctx context.Context, dir *os.File, path string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	reserve, err := os.CreateTemp(dir.Name(), "state.json.corrupt-*")
+	if err != nil {
+		return "", fmt.Errorf("reserve corrupt state backup: %w", err)
+	}
+	backup := reserve.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(backup)
+		}
+	}()
+	if err := reserve.Close(); err != nil {
+		return "", fmt.Errorf("close corrupt state backup: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(path, backup); err != nil {
+		return "", fmt.Errorf("archive corrupt state at %q: %w", backup, err)
+	}
+	cleanup = false
+	if err := dir.Sync(); err != nil {
+		return backup, fmt.Errorf("sync state directory after archiving corrupt state: %w", err)
+	}
+	return backup, nil
+}
+
+func writeState(ctx context.Context, dir *os.File, path string, values map[string]json.RawMessage) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(dir, ".state-*")
+	file, err := os.CreateTemp(dir.Name(), ".state-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
 	err = jsonv2.MarshalWrite(file, values, jsonv2.Deterministic(true), jsontext.WithIndent("  "))
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = file.Sync()
+	}
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	return dir.Sync()
 }

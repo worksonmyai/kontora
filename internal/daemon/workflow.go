@@ -21,6 +21,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/hook"
+	"github.com/worksonmyai/kontora/internal/metrics"
 	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/prompt"
@@ -445,6 +446,16 @@ func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Confi
 		}
 		run.OutcomeReason = fmt.Sprintf("node %s timed out after %s; inspect execution before recovery acknowledgement", node.ID, timeout)
 	}
+	// The operator may have already paused the ticket, but the stopped run still counts.
+	interruption := run.Result.Interruption
+	if interruption == nil {
+		interruption = ctx.Err()
+	}
+	measured := run
+	if errors.Is(interruption, context.Canceled) {
+		measured.Outcome = metrics.OutcomeCancelled
+	}
+	d.recordValidatedRun(context.WithoutCancel(ctx), node.ID, p.agentName, p.pipelineName, measured)
 	if node.Type == "action" {
 		// An operator pause can already have made the execution patch ineligible.
 		rec.PendingHistory = newRunHistory(t, run, p.agentName, p.stageName, p.run)

@@ -2247,8 +2247,8 @@ Deliveries are counted as
 ## metrics
 
 Optional OTLP export of what the daemon measures: stage runs and their
-durations, pipeline transitions, agent failures, token spend, and scheduler
-state. It is off by default and pushes over OTLP/HTTP to a collector you
+durations, legacy pipeline transitions, agent failures, token spend, and
+scheduler state. It is off by default and pushes over OTLP/HTTP to a collector you
 supply. There is no `/metrics` route and no scrape target; the daemon's HTTP
 surface does not change.
 
@@ -2318,9 +2318,19 @@ metrics off.
 | `kontora.scheduler.capacity` | gauge | `{agent}` | none |
 | `kontora.queue.depth` | gauge | `{ticket}` | none |
 
-`outcome` is `success`, `failure`, or `cancelled`. `action` is the pipeline
-action the exit produced: `advance`, `complete`, `retry`, `back`, `pause`, or
-`park`. On `kontora.agent.errors`, `kind` is `session_api_error` for a failure
+`outcome` is `success`, `failure`, `cancelled`, `blocked`, `protocol_error`, or
+`waiting`. `blocked` means the agent reported a blocker; `protocol_error`
+means its result failed validation. `waiting` means a graph agent reported
+that it needs a wake. Once a graph executable is confirmed stopped, a timeout
+counts as `failure`, and cancellation counts as `cancelled`.
+
+`kontora.stage.transitions` counts actions produced at agent exit in a legacy
+pipeline: `advance`, `complete`, `retry`, `back`, `pause`, or `park`. It does
+not count edges taken in a workflow graph; those are recorded in the ticket's
+workflow trace. Graph agent, check, and plugin-action nodes use the stage run
+and duration instruments with the node ID as `stage`.
+
+On `kontora.agent.errors`, `kind` is `session_api_error` for a failure
 found in a Claude or Pi session record. It is `failure_pattern` for one matched
 against the agent's output log. On `kontora.agent.tokens` it is `input`, `output`,
 `cache_create`, or `cache_read`. A run is dropped whole if any one of its
@@ -2366,7 +2376,10 @@ Some work is not measured at all. The final-summary agent runs with session
 persistence off, so it writes no session file to read token counts from; it
 appears in neither `kontora.stage.runs` nor `kontora.agent.tokens`. The
 `plannotator` subprocess is not instrumented either. Total wall time per ticket
-therefore does not add up from the stage durations alone.
+therefore does not add up from the stage durations alone. Standalone automation
+runs are not included in the exported run, duration, agent error, token, or
+ticket scheduler metrics. Their outcomes and costs are available in automation
+run history.
 
 The built-in `rework` stage produces `kontora.stage.runs` and
 `kontora.stage.duration` but no `kontora.stage.transitions`, because it routes

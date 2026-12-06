@@ -46,7 +46,8 @@ export function kontoraDetailView() {
       previous.scroll[mode] = new Map(this.detailViewScrollers(mobile).map((el, i) =>
         [el.dataset?.detailScroll || i, el.scrollTop]));
       views.set(key, { ...previous, mode, stage: this.activityStage, run: this.activityRun,
-        explicit: this._activityExplicit, logStage: this.logViewStage, follow: this.logFollow });
+        explicit: this._activityExplicit, hadLiveTerminal: this.hasLiveTerminal(ticket),
+        logStage: this.logViewStage, follow: this.logFollow });
       if (views.size > 100) views.delete(views.keys().next().value);
     },
 
@@ -105,11 +106,13 @@ export function kontoraDetailView() {
       const key = this.ticketKey(ticket);
       const saved = views.get(key);
       if (!saved || !ticket || this.detailLoading) return false;
-      const mode = this.supportedDetailMode(saved.mode, ticket);
+      // Activity can be the fallback when the previous run had no terminal.
+      const resumeLive = saved.mode === 'activity' && !saved.explicit && !saved.hadLiveTerminal && this.hasLiveTerminal(ticket);
+      const mode = resumeLive ? 'terminal' : this.supportedDetailMode(saved.mode, ticket);
       const history = ticket.history || [];
       const sameStage = history.filter(h => h.stage === saved.stage);
       const live = this.runningRun();
-      const available = saved.stage !== null && (sameStage[saved.run] || (live?.stage === saved.stage && live.run === saved.run));
+      const available = !resumeLive && saved.stage !== null && (sameStage[saved.run] || (live?.stage === saved.stage && live.run === saved.run));
       if (available) {
         this.activityStage = saved.stage;
         this.activityRun = saved.run;
@@ -119,7 +122,7 @@ export function kontoraDetailView() {
       if (this.isMobile) this.mobileSwitchTab(mode, { logStage: saved.logStage });
       else {
         this.activeTab = mode === 'terminal' ? 'session' : mode;
-        if (mode === 'activity' && available) this.openActivity(saved.stage, saved.run);
+        if (mode === 'activity' && available && saved.explicit) this.openActivity(saved.stage, saved.run);
         else this.switchTab(this.activeTab);
       }
       if (mode === 'ticket' && !this.editing && this.editorCanEdit(ticket)) await this.startEditing();

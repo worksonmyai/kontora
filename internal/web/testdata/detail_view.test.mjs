@@ -60,6 +60,25 @@ for (const [mode, mobile, expected] of [
   assert.equal(state.activityRun, 1);
 });
 
+for (const [label, wasLive, explicit, expected] of [
+  ['automatic Activity from a stopped run', false, false, 'terminal'],
+  ['Activity chosen while live', true, false, 'activity'],
+  ['a selected past run', false, true, 'activity'],
+]) test(`reopening a live ticket after ${label} restores ${expected}`, async () => {
+  const { state, calls } = app();
+  if (wasLive) state.selectedTicket.status = 'in_progress';
+  state.detailTab = 'activity';
+  state._activityExplicit = explicit;
+  state.rememberDetailView();
+  state.selectedTicket.status = 'in_progress';
+  state.detailTab = 'ticket';
+  state.activityStage = null;
+  state._activityExplicit = false;
+  assert.equal(await state.restoreDetailView(), true);
+  assert.deepEqual(calls, [['mobile', expected]]);
+  if (explicit) assert.equal(state.activityStage, 'code');
+});
+
 test('named detail scrollers restore by role when another region appears', () => {
   const { state, scroller } = app();
   scroller.dataset = { detailScroll: 'activity' };

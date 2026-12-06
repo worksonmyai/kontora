@@ -6659,6 +6659,36 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       terminalSnapshots: { [next]: newLine } });
   });
   for (const width of [390, 1280]) {
+    test(`reopening a resumed ticket returns to its live terminal / ${width}px`, async t => {
+      await withPage(t, width, 'dark', async (page, fixture) => {
+        const id = 'kon-live';
+        const record = fixture.records.get('primary/' + id);
+        const connected = () => page.waitForFunction(() => Alpine.$data(document.body).terminalConnected);
+        const publish = () => page.evaluate(ticket => window.__fixtureSSE
+          .filter(stream => !stream.closed && stream.url === '/api/events')
+          .forEach(stream => stream.emit('ticket_updated', ticket)), record);
+        const activity = page.getByRole('button', { name: 'Activity', exact: true }).filter({ visible: true });
+
+        await openTerminalSubject(page, id);
+        await connected();
+        Object.assign(record, { status: 'paused', execution_active: false });
+        record.history.push({ stage: record.stage, started_at: stamp, completed_at: stamp });
+        await publish();
+        await expect(activity).toHaveAttribute('aria-pressed', 'true');
+        await backToBoard(page);
+        await openTicket(page, id);
+        await expect(activity).toHaveAttribute('aria-pressed', 'true');
+        await backToBoard(page);
+
+        Object.assign(record, { status: 'in_progress', execution_active: true });
+        await publish();
+        await openTicket(page, id);
+        const live = page.getByRole('button', { name: width < 768 ? 'Live' : 'Session', exact: true }).filter({ visible: true });
+        await expect(live).toHaveAttribute('aria-pressed', 'true');
+        await connected();
+      });
+    });
+
     test(`pane resets, reply suppression and focus reports / ${width}px`, async t => {
       await withPage(t, width, 'dark', async (page, fixture) => {
         await openTerminalSubject(page, 'kon-live');

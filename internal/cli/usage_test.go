@@ -18,7 +18,10 @@ func TestWriteUsage(t *testing.T) {
 		{
 			name:    "fmt",
 			noFlags: true,
-			want:    []string{"Usage: kontora fmt\n\nFormat stream-json from stdin\n\nReference: kontora skills show cli \"kontora fmt\"\n"},
+			want: []string{
+				"Usage: kontora fmt\n\nFormat stream-json from stdin\n",
+				"\nReference: kontora skills show cli \"kontora fmt\"\nDocs: https://worksonmyai.github.io/kontora/cli/\n",
+			},
 			notWant: []string{"[flags]", "Flags:"},
 		},
 		{
@@ -32,7 +35,7 @@ func TestWriteUsage(t *testing.T) {
 		},
 		{
 			name: "new",
-			want: []string{"Usage: kontora new [flags] TITLE\n"},
+			want: []string{"Usage: kontora new [flags] TITLE\n", "\nDocs: https://worksonmyai.github.io/kontora/tickets/\n"},
 		},
 		{
 			name: "release",
@@ -48,12 +51,15 @@ func TestWriteUsage(t *testing.T) {
 		},
 		{
 			name: "config get",
-			want: []string{"Usage: kontora config get [flags] KEY\n\nRead one running setting\n", "Reference: kontora skills show cli \"kontora config\"\n"},
+			want: []string{
+				"Usage: kontora config get [flags] KEY\n\nRead one running setting\n",
+				"\nReference: kontora skills show cli \"kontora config\"\nDocs: https://worksonmyai.github.io/kontora/configuration/\n",
+			},
 		},
 		{
 			name:    "not-a-verb",
 			want:    []string{"Usage of not-a-verb:\n  -config string\n"},
-			notWant: []string{"Reference:"},
+			notWant: []string{"Reference:", "Docs:"},
 		},
 	}
 	for _, tc := range cases {

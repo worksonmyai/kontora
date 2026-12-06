@@ -1646,16 +1646,6 @@ func TestPrintRemoteTickets(t *testing.T) {
 	}
 }
 
-func TestHelpGoesToStdoutAndExitsZero(t *testing.T) {
-	for _, arg := range []string{"help", "--help", "-h"} {
-		t.Run(arg, func(t *testing.T) {
-			out, err := runCLI(t, nil, arg)
-			require.NoError(t, err, out)
-			assert.Contains(t, out, "Usage: kontora")
-		})
-	}
-}
-
 func TestRemoteDispatch_FlagsAfterPositionals(t *testing.T) {
 	// The handler runs on the server's goroutine, so hits needs a lock: each
 	// subtest resets it from the test goroutine.

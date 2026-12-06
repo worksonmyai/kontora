@@ -2,7 +2,7 @@
 
 Use the CLI to create tickets, control runs, and inspect results: `kontora <command> [flags] [arguments]`.
 
-New to Kontora? Follow [Getting started](getting-started.md) for your first ticket and run. Run `kontora help` for the command list.
+Follow [Getting started](getting-started.md) for your first ticket and run. Run `kontora --help` or `kontora help` for the command list.
 
 ## Common flags
 
@@ -15,7 +15,7 @@ New to Kontora? Follow [Getting started](getting-started.md) for your first tick
 
 Put flags before the ticket ID, title, or other positional arguments. Both `-flag` and `--flag` work. `new`, `note` and `summary` check the words of their text: a word that names one of the command's own flags, such as `--status`, makes the command fail instead of becoming part of the title or note.
 
-`kontora COMMAND -h` prints the command's synopsis, description and flags, and names its section in [`kontora skills show cli`](#kontora-skills).
+Most commands print their syntax and any flags with `kontora COMMAND -h`. The `Reference:` line points to the [built-in reference](#kontora-skills) for your installed version. The `Docs:` line links to a page in the official docs. If there is no more specific page, it links to the online CLI reference. Kontora prints the URL without opening the page.
 
 ## Ticket IDs
 
@@ -1194,7 +1194,7 @@ Reads Claude Code stream-json on stdin and prints it as readable text. Takes no 
 
 ### `kontora skills`
 
-Prints the agent-facing reference topics embedded in the binary: `cli`, `tickets`, `pipelines`, `config`, and `plugins`. The topics cover the same ground as this site in a shorter form. The command reads neither the config file nor the ticket store, so it works in remote mode and before `kontora setup`.
+Prints the reference topics embedded in the binary: `cli`, `tickets`, `pipelines`, `config`, and `plugins`. Use these topics offline for examples that match your installed version. Use the online guides for walkthroughs. `kontora skills -h` lists the topics and links to this page. The command reads neither the config file nor the ticket store, so it works in remote mode and before `kontora setup`.
 
 ```bash
 kontora skills list                 # the topics, one line each

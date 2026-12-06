@@ -74,7 +74,11 @@ func renderUsage() string {
 		}
 		b.WriteString("\n")
 	}
-	return strings.TrimRight(b.String(), "\n") + "\n"
+	fmt.Fprintln(&b, "Help for most commands: kontora <command> -h")
+	fmt.Fprintln(&b, "Built-in reference: kontora skills list")
+	fmt.Fprintln(&b, "Getting started:", cli.GettingStartedURL)
+	fmt.Fprintln(&b, "CLI reference:", cli.CLIReferenceURL)
+	return b.String()
 }
 
 // handlers maps each verb to what runs it. Every key must be a name in

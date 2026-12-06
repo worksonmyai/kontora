@@ -14,6 +14,7 @@ This topic names every top-level field. Nested blocks, such as `hooks` and
 `web`, have their own sections.
 Use `kontora config get KEY` to read a supported setting from the running daemon.
 See `kontora skills show cli "kontora config"` for the supported keys.
+For setup and examples, see the [Configuration reference](https://worksonmyai.github.io/kontora/configuration/).
 
 ## Top-level fields
 

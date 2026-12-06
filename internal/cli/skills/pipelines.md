@@ -10,6 +10,8 @@ reference calls the second kind a graph. "Workflow" also means a graph:
 `workflow-simulate`, `workflow-restart`, `workflow-recover` and `graph_state`
 apply only to graphs.
 
+See [Pipelines](https://worksonmyai.github.io/kontora/configuration/#pipelines) for configuration examples.
+
 ## Legacy pipelines and graphs
 
 A legacy pipeline is enough for a fixed sequence of agent stages. Use a graph

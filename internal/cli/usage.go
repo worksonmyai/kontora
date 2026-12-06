@@ -3,7 +3,14 @@ package cli
 import (
 	"flag"
 	"fmt"
+	"io"
 	"strings"
+)
+
+const (
+	docsBaseURL       = "https://worksonmyai.github.io/kontora"
+	GettingStartedURL = docsBaseURL + "/getting-started/"
+	CLIReferenceURL   = docsBaseURL + "/cli/"
 )
 
 // LookupCommand finds a verb in the command table. A two-word name such as
@@ -60,6 +67,40 @@ func WriteUsage(fs *flag.FlagSet) {
 		fmt.Fprintf(w, "\nFlags:\n")
 		fs.PrintDefaults()
 	}
-	verb, _, _ := strings.Cut(name, " ")
-	fmt.Fprintf(w, "\nReference: kontora skills show cli %q\n", "kontora "+verb)
+	WriteUsageFooter(w, name)
+}
+
+func WriteUsageFooter(w io.Writer, name string) {
+	verb, sub, _ := strings.Cut(name, " ")
+	section := verb
+	if verb == "automation" {
+		section = name
+	}
+	fmt.Fprintf(w, "\nReference: kontora skills show cli %q\nDocs: %s\n", "kontora "+section, commandDocsURL(verb, sub))
+}
+
+func commandDocsURL(verb, sub string) string {
+	switch verb {
+	case "setup", "start", "doctor":
+		return GettingStartedURL
+	case "new", "update":
+		return docsBaseURL + "/tickets/"
+	case "config":
+		return docsBaseURL + "/configuration/"
+	case "workflow-simulate":
+		return docsBaseURL + "/configuration/#workflow-graphs"
+	case "completion":
+		return docsBaseURL + "/configuration/#shell-completions"
+	case "automation":
+		return docsBaseURL + "/automations/"
+	case "plugin":
+		switch sub {
+		case "new", "check", "call", "describe":
+			return docsBaseURL + "/plugin-development/"
+		default:
+			return docsBaseURL + "/plugins/"
+		}
+	default:
+		return CLIReferenceURL
+	}
 }

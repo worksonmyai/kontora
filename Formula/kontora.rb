@@ -25,6 +25,6 @@ class Kontora < Formula
   end
 
   test do
-    assert_match "kontora", shell_output("#{bin}/kontora --help 2>&1", 1)
+    assert_match "Usage: kontora", shell_output("#{bin}/kontora --help")
   end
 end

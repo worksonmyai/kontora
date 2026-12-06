@@ -1,9 +1,13 @@
 # kontora CLI
 
 Use `kontora <command> [flags] [arguments]` to create tickets, control runs,
-and inspect results. Both `-flag` and `--flag` work. `kontora <command> -h`
-prints the command's synopsis, description and flags, and names its section in
-this topic.
+and inspect results. Both `-flag` and `--flag` work. Most commands show their
+syntax and flags with `kontora <command> -h`. The `Reference:` line tells you
+which section to read. The `Docs:` line links to a page in the official docs.
+If there is no more specific page, it links to the online CLI reference.
+
+For your first ticket and run, see [Getting started](https://worksonmyai.github.io/kontora/getting-started/).
+For the online command list and examples, see the [CLI reference](https://worksonmyai.github.io/kontora/cli/).
 
 Put flags before positional arguments. For `new`, put them before the title;
 for `edit`, before the ticket ID.
@@ -294,6 +298,8 @@ See `kontora skills show pipelines 'Command conditions'` for command permissions
   sends bearer and operator credentials independently, including terminal connections.
 
 ## Remote mode
+
+See [Remote access](https://worksonmyai.github.io/kontora/remote/) to configure the daemon and connect a client.
 
 `KONTORA_URL` (or `--url`) points client commands at a daemon over HTTP.
 Remote mode does not check local `tickets_dir`. Paths in `--path` name
@@ -1042,6 +1048,7 @@ kontora stats --range 1w --project myrepo
 
 `kontora automation COMMAND [flags]` manages agent automations without tickets.
 An automation runs an agent with a saved prompt and repository. It can start on a schedule, on an event, or on request.
+See [Automations](https://worksonmyai.github.io/kontora/automations/) for setup and examples.
 See `kontora skills show config automations` for the YAML, schedule syntax, overlap policies, workspaces, and prompt data.
 All operations use the daemon API, including local reads and schedule preview.
 There is no offline fallback to runtime storage. An explicit `--url` works without

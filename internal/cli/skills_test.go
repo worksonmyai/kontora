@@ -87,7 +87,7 @@ func TestAutomationSkillReference(t *testing.T) {
 		})
 	}
 	checks := map[string][]string{
-		"kontora automation":           {"daemon API", "no offline fallback", "exact configuration keys only", "Display names and abbreviated IDs", "original full ID", "--operator-token", "KONTORA_OPERATOR_TOKEN", "independently", "--json", "pagination envelopes", "`[]`", "`null`", "exits nonzero", "`ls --json` prints the availability envelope when HTTP 200 reports unavailable storage", "HTTP errors produce diagnostics and a nonzero exit without JSON stdout"},
+		"kontora automation":           {"https://worksonmyai.github.io/kontora/automations/", "daemon API", "no offline fallback", "exact configuration keys only", "Display names and abbreviated IDs", "original full ID", "--operator-token", "KONTORA_OPERATOR_TOKEN", "independently", "--json", "pagination envelopes", "`[]`", "`null`", "exits nonzero", "`ls --json` prints the availability envelope when HTTP 200 reports unavailable storage", "HTTP errors produce diagnostics and a nonzero exit without JSON stdout"},
 		"kontora automation new":       {"disabled", "`-` reads stdin", "request ID to stderr", "do not retry automatically"},
 		"kontora automation update":    {"preserves omitted", "--enabled=false", "--model ''", "positive expected revision", "without an automatic retry"},
 		"kontora automation duplicate": {"disabled", "unchanged source inputs", "conflict"},
@@ -134,7 +134,7 @@ func TestSkills(t *testing.T) {
 			name:    "list of one topic prints its headings only",
 			args:    []string{"list", "cli"},
 			want:    []string{"kontora new", "kontora skills", "Polling for ticket attention"},
-			notWant: []string{"--description-file"},
+			notWant: []string{"--description-file", "https://worksonmyai.github.io/kontora/cli/"},
 		},
 		{
 			name:    "plugin headings are discoverable",
@@ -171,7 +171,7 @@ func TestSkills(t *testing.T) {
 		{
 			name: "show prints the whole topic",
 			args: []string{"show", "tickets"},
-			want: []string{"# Tickets", "## Status lifecycle", "## Relations", "## Epics"},
+			want: []string{"# Tickets", "## Status lifecycle", "## Relations", "## Epics", "https://worksonmyai.github.io/kontora/tickets/"},
 			notWant: []string{
 				"No command writes it", "`parent` names an epic and is read-only",
 				"Run, retry, pause, skip, init", "ls --json` omits", "must not publish or make off-machine writes",
@@ -288,10 +288,24 @@ func TestSkills(t *testing.T) {
 		{
 			name: "cli reference puts handoff flags before the ticket ID",
 			args: []string{"show", "cli"},
-			want: []string{"For `note` and `summary`, put all flags before the ticket ID"},
+			want: []string{
+				"For `note` and `summary`, put all flags before the ticket ID",
+				"https://worksonmyai.github.io/kontora/getting-started/", "https://worksonmyai.github.io/kontora/cli/",
+			},
 			notWant: []string{
 				"before the free-form text", "echo TEXT |", "kontora note <id> \"message\"",
 			},
+		},
+		{
+			name:    "remote section links to the Remote access guide",
+			args:    []string{"show", "cli", "Remote mode"},
+			want:    []string{"## Remote mode\n", "https://worksonmyai.github.io/kontora/remote/"},
+			notWant: []string{"## HTTP API"},
+		},
+		{
+			name: "pipeline topic links to configuration examples",
+			args: []string{"show", "pipelines"},
+			want: []string{"# Pipelines and runs", "https://worksonmyai.github.io/kontora/configuration/#pipelines"},
 		},
 		{
 			name: "stage reference explains epic context",
@@ -409,7 +423,7 @@ func TestSkills(t *testing.T) {
 			want: []string{
 				"`default_pipeline` |",
 				"`--config` selects the file explicitly", "`$KONTORA_CONFIG`",
-				"when `XDG_CONFIG_HOME` is unset", "without merging",
+				"when `XDG_CONFIG_HOME` is unset", "without merging", "https://worksonmyai.github.io/kontora/configuration/",
 			},
 		},
 		{
@@ -559,14 +573,17 @@ func TestSkills(t *testing.T) {
 			wantErr: []string{`unknown subcommand "install"`},
 		},
 		{
-			name: "-h lists the topics, like every other verb prints usage",
+			name: "-h lists the topics and links to the online CLI reference",
 			args: []string{"-h"},
-			want: []string{"cli", "tickets", "pipelines", "config"},
+			want: []string{
+				"Topics:\n", "\n  cli ", "\n  tickets ", "\n  pipelines ", "\n  config ", "\n  plugins ",
+				"\nOnline CLI reference: https://worksonmyai.github.io/kontora/cli/\n",
+			},
 		},
 		{
 			name: "--help lists the topics",
 			args: []string{"--help"},
-			want: []string{"cli", "tickets", "pipelines", "config"},
+			want: []string{"\n  cli ", "\n  tickets ", "\n  pipelines ", "\n  config ", "\n  plugins "},
 		},
 	}
 

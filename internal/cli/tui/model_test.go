@@ -397,8 +397,7 @@ func TestModel_CreateFormSubmit(t *testing.T) {
 	assert.Nil(t, mdl.create.err)
 	require.NotNil(t, cmd)
 
-	// Simulate ticketCreatedMsg
-	result, cmd = mdl.Update(ticketCreatedMsg{ticket: created})
+	result, cmd = mdl.Update(cmd())
 	mdl = result.(model)
 	assert.Equal(t, viewList, mdl.view)
 	assert.NotNil(t, cmd) // fetchTasksCmd
@@ -431,8 +430,7 @@ func TestModel_AgentCycleFromDetail(t *testing.T) {
 	assert.Empty(t, mdl.detail.agents)
 	require.NotNil(t, cmd)
 
-	// Simulate config arrival
-	result, cmd = mdl.Update(agentConfigMsg{agents: []string{"claude", "opus"}})
+	result, cmd = mdl.Update(cmd())
 	mdl = result.(model)
 	assert.Len(t, mdl.detail.agents, 3) // "" + claude + opus
 	require.NotNil(t, cmd)              // setAgentCmd
@@ -493,7 +491,7 @@ func TestModel_AgentUpdatedRefreshesDetail(t *testing.T) {
 		Agent:         "opus",
 		AgentOverride: true,
 	}
-	result, _ := m.Update(agentUpdatedMsg{ticket: updated})
+	result, _ := m.Update(agentUpdatedMsg{target: agentTarget{id: updated.ID}, ticket: updated})
 	mdl := result.(model)
 	assert.Equal(t, "opus", mdl.detail.ticket.Agent)
 	assert.True(t, mdl.detail.ticket.AgentOverride)
@@ -510,7 +508,7 @@ func TestModel_AgentUpdatedError(t *testing.T) {
 		Status: "todo",
 	}, 100, 30)
 
-	result, _ := m.Update(agentUpdatedMsg{err: assert.AnError})
+	result, _ := m.Update(agentUpdatedMsg{target: agentTarget{id: "tst-001"}, err: assert.AnError})
 	mdl := result.(model)
 	assert.Equal(t, assert.AnError, mdl.detail.err)
 }

@@ -72,7 +72,7 @@ func TestLocalLogsCommandCondition(t *testing.T) {
 		{name: "latest evaluation", stage: "choose", want: "condition output\n", latest: true},
 		{name: "condition without an evaluation", stage: "choose", want: "No condition log found.\n"},
 		{name: "ordinary stage", stage: "check", want: "producer output\n"},
-		{name: "ordinary fallback", stage: "unknown", want: "producer output\n"},
+		{name: "unnamed stage fallback", want: "producer output\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.latest {

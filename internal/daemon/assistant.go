@@ -279,8 +279,7 @@ func (a *assistantState) stopAll() {
 }
 
 // nonceMatches reports whether a gate call carries the secret this thread's
-// current turn was started with. Without it any local process could approve its
-// own writes against a tokenless loopback daemon.
+// current turn was started with. It identifies gate questions, not human approvals.
 func (a *assistantState) nonceMatches(threadID, nonce string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -836,7 +835,7 @@ func (d *Daemon) postAssistantMessagePreparedLocked(id string, req web.Assistant
 	admitted = true
 	d.background.Go(func() {
 		defer cancel()
-		d.runAssistantTurn(ctx, cfg, agentCfg, store, thread, text, req.Context, resume)
+		d.runAssistantTurn(ctx, cfg, agentCfg, store, thread, text, req.Context, nonce, resume)
 	})
 	return nil
 }
@@ -1013,7 +1012,7 @@ func assistantPageLines(raw string) []string {
 }
 
 // runAssistantTurn spawns one headless agent process and records what it did.
-func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agentCfg config.Agent, store *assistant.Store, thread assistant.Thread, text, pageContext string, resume bool) {
+func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agentCfg config.Agent, store *assistant.Store, thread assistant.Thread, text, pageContext, nonce string, resume bool) {
 	defer d.assistant.release(thread.ID)
 
 	log := d.log.With("assistant_thread", thread.ID, "turn", thread.Turns)
@@ -1045,14 +1044,14 @@ func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agent
 		}
 	}
 
-	env := d.assistantEnv(cfg, agentCfg, thread.ID)
+	env := d.assistantEnv(cfg, agentCfg, thread, nonce)
 	if thread.Purpose == assistant.PurposeCompanion && thread.Kind == config.AgentKindClaude {
 		if err := d.prepareCompanionClaude(cfg, thread, env); err != nil {
 			finish(err)
 			return
 		}
 	}
-	gateFile, err := d.writeAssistantGateFile(agentCfg.Kind(), env)
+	gateFile, err := d.writeAssistantGateFile(agentCfg.Kind(), env, nonce)
 	if err != nil {
 		finish(fmt.Errorf("writing the tool gate: %w", err))
 		return
@@ -1097,7 +1096,6 @@ func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agent
 	if cfg.Assistant.StreamEnabled() {
 		spec.Stream = true
 		live, id := d.assistant.live, thread.ID
-		nonce := env[assistantNonceEnv]
 		current := func(fn func()) {
 			d.assistant.mu.Lock()
 			defer d.assistant.mu.Unlock()
@@ -1224,21 +1222,23 @@ func (d *Daemon) prepareCompanionClaude(cfg *config.Config, thread assistant.Thr
 // assistantEnv is the agent environment plus what the turn needs on top: the
 // daemon's own address and token, so the agent's `kontora` calls go through the
 // API the pane is watching rather than editing ticket files behind it, and the
-// thread and nonce the gate authenticates a tool call with.
-func (d *Daemon) assistantEnv(cfg *config.Config, agentCfg config.Agent, threadID string) map[string]string {
+// thread ID. Only Claude's separate hook process needs the nonce in its environment.
+func (d *Daemon) assistantEnv(cfg *config.Config, agentCfg config.Agent, thread assistant.Thread, nonce string) map[string]string {
 	// No ticket ID: the assistant drives the whole board on the user's behalf, so
 	// the lifecycle verbs the stage guard refuses are exactly its job.
-	env := agentEnv(cfg, agentCfg, d.configPath, cfg.Assistant.Agent, "", "")
+	env := agentEnv(cfg, agentCfg, d.configPath, thread.Agent, "", "")
+	// An unset listener or token must not fall back to inherited connection settings.
+	env[assistantURLEnv] = ""
 	if addr := d.webAddr.Load(); addr != nil && *addr != "" {
 		env[assistantURLEnv] = "http://" + assistantLoopbackAddr(*addr)
 	}
-	if cfg.Web.Token != "" {
-		env[assistantTokenEnv] = cfg.Web.Token
+	env[assistantTokenEnv] = cfg.Web.Token
+	env[assistantThreadEnv] = thread.ID
+	if agentCfg.Kind() == config.AgentKindClaude {
+		env[assistantNonceEnv] = nonce
+	} else {
+		delete(env, assistantNonceEnv)
 	}
-	env[assistantThreadEnv] = threadID
-	d.assistant.mu.Lock()
-	env[assistantNonceEnv] = d.assistant.nonces[threadID]
-	d.assistant.mu.Unlock()
 	// A turn is exec'd directly, with no login shell to rebuild PATH the way
 	// the tmux wrapper of a ticket run gets one.
 	return withCommonPath(env)
@@ -1262,7 +1262,7 @@ func assistantLoopbackAddr(addr string) string {
 // writeAssistantGateFile writes the per-turn file that routes the agent's tool
 // calls through the gate: a settings JSON with a PreToolUse hook for claude, an
 // extension registering a tool_call handler for pi. The caller removes it.
-func (d *Daemon) writeAssistantGateFile(kind string, env map[string]string) (string, error) {
+func (d *Daemon) writeAssistantGateFile(kind string, env map[string]string, nonce string) (string, error) {
 	switch kind {
 	case config.AgentKindClaude:
 		self, err := os.Executable()
@@ -1289,26 +1289,20 @@ func (d *Daemon) writeAssistantGateFile(kind string, env map[string]string) (str
 		}
 		return writeTempFile("kontora-assistant-settings-*.json", string(data))
 	case config.AgentKindPi:
-		return writeTempFile("kontora-assistant-ext-*.js", renderAssistantExtension(env))
+		return writeTempFile("kontora-assistant-ext-*.js", renderAssistantExtension(env, nonce))
 	}
 	return "", fmt.Errorf("agent kind %q has no tool gate", kind)
 }
 
 // renderAssistantExtension fills in what the pi gate needs to reach the daemon.
-// The values are substituted rather than read from the environment: the agent's
-// own tools can read that environment, and the nonce is exactly what stops
-// something else approving this turn's writes.
-func renderAssistantExtension(env map[string]string) string {
-	s := assistantExtensionJS
-	for placeholder, key := range map[string]string{
-		"__KONTORA_URL__":    assistantURLEnv,
-		"__KONTORA_TOKEN__":  assistantTokenEnv,
-		"__KONTORA_THREAD__": assistantThreadEnv,
-		"__KONTORA_NONCE__":  assistantNonceEnv,
-	} {
-		s = strings.ReplaceAll(s, placeholder, jsStringEscape(env[key]))
-	}
-	return s
+// The nonce is kept out of pi's process environment, not sandboxed from pi.
+func renderAssistantExtension(env map[string]string, nonce string) string {
+	return strings.NewReplacer(
+		"__KONTORA_URL__", jsStringEscape(env[assistantURLEnv]),
+		"__KONTORA_TOKEN__", jsStringEscape(env[assistantTokenEnv]),
+		"__KONTORA_THREAD__", jsStringEscape(env[assistantThreadEnv]),
+		"__KONTORA_NONCE__", jsStringEscape(nonce),
+	).Replace(assistantExtensionJS)
 }
 
 // jsStringEscape makes a value safe inside the double-quoted literals above. The
@@ -1499,13 +1493,22 @@ func defaultTurnSpawner(ctx context.Context, p TurnParams) (string, error) {
 		sw = assistant.NewStreamWriter(p.Kind, &stdout, p.Stream)
 		out = sw
 	}
+	env := envPairs(p.Env)
+	pi := p.Kind == config.AgentKindPi
+	if pi {
+		// Appending overrides to the inherited environment would restore the nonce.
+		env = slices.DeleteFunc(append(os.Environ(), env...), func(e string) bool {
+			return strings.HasPrefix(e, assistantNonceEnv+"=")
+		})
+	}
 	result, err := process.Run(ctx, process.RunParams{
-		Binary: p.Binary,
-		Args:   p.Args,
-		Dir:    p.Dir,
-		Stdout: out,
-		Stderr: &stderr,
-		Env:    envPairs(p.Env),
+		Binary:     p.Binary,
+		Args:       p.Args,
+		Dir:        p.Dir,
+		Stdout:     out,
+		Stderr:     &stderr,
+		Env:        env,
+		ReplaceEnv: pi,
 	})
 	if sw != nil {
 		// cmd.Wait joined the copy goroutine, so nothing is still writing.

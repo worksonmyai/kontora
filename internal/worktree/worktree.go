@@ -1,8 +1,6 @@
 package worktree
 
 import (
-	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -132,58 +130,91 @@ func (m *Manager) Path(repoName, taskID string) string {
 	return filepath.Join(m.worktreesDir, repoName, taskID)
 }
 
-// FindWorktreeForBranch returns the path of the worktree checked out on the
-// given branch in repoPath, or "" if none exists. Parses `git worktree list --porcelain`.
+// FindWorktreeForBranch returns Git's registered path for the branch, even if
+// the directory is missing. Ownership checks also need stale registrations.
 func FindWorktreeForBranch(repoPath, branch string) (string, error) {
-	cmd := exec.Command("git", "worktree", "list", "--porcelain")
-	cmd.Dir = repoPath
-	out, err := cmd.CombinedOutput()
+	entry, err := findBranchCheckout(repoPath, branch)
+	return entry.path, err
+}
+
+type branchCheckout struct {
+	path, ref, lockReason string
+	prunable              bool
+}
+
+func findBranchCheckout(repoPath, branch string) (branchCheckout, error) {
+	out, err := gitOutput(repoPath, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return "", fmt.Errorf("git worktree list: %s: %w", msg, err)
-		}
-		return "", fmt.Errorf("git worktree list: %w", err)
+		return branchCheckout{}, err
 	}
-
-	wantRef := "refs/heads/" + branch
-
-	var curPath string
-	var detached bool
-	var curBranch string
-
-	reset := func() {
-		curPath = ""
-		detached = false
-		curBranch = ""
-	}
-
-	scanner := bufio.NewScanner(bytes.NewReader(out))
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			if curPath != "" && !detached && curBranch == wantRef {
-				return curPath, nil
+	var entry, found branchCheckout
+	for field := range strings.SplitSeq(out, "\x00") {
+		key, value, _ := strings.Cut(field, " ")
+		switch key {
+		case "worktree":
+			entry.path = value
+		case "branch":
+			entry.ref = value
+		case "locked":
+			entry.lockReason = value
+		case "prunable":
+			entry.prunable = true
+		case "":
+			if entry.path != "" && entry.ref == "refs/heads/"+branch {
+				if found.path != "" {
+					return branchCheckout{}, fmt.Errorf("%w: branch %s is checked out more than once", ErrRecoveryRequired, branch)
+				}
+				found = entry
 			}
-			reset()
-			continue
-		}
-		switch {
-		case strings.HasPrefix(line, "worktree "):
-			curPath = strings.TrimPrefix(line, "worktree ")
-		case line == "detached":
-			detached = true
-		case strings.HasPrefix(line, "branch "):
-			curBranch = strings.TrimPrefix(line, "branch ")
+			entry = branchCheckout{}
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return "", fmt.Errorf("scanning worktree list: %w", err)
+	return found, nil
+}
+
+// CheckBranch verifies that path is the root of a checkout of branch in repo.
+func CheckBranch(repo, path, branch string) error {
+	return checkCheckout(repo, path, "refs/heads/"+branch)
+}
+
+func checkCheckout(repo, path, ref string) error {
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("%w: checkout directory %s is missing or inaccessible", ErrRecoveryRequired, path)
 	}
-	// Handle the final stanza if the output didn't end with a blank line.
-	if curPath != "" && !detached && curBranch == wantRef {
-		return curPath, nil
+	root, err := gitOutput(path, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return fmt.Errorf("%w: checking checkout root at %s: %v", ErrRecoveryRequired, path, err)
 	}
-	return "", nil
+	rootInfo, err := os.Stat(root)
+	if err != nil || !os.SameFile(info, rootInfo) {
+		return fmt.Errorf("%w: %s is not the root of a worktree", ErrRecoveryRequired, path)
+	}
+	common, err := CommonDir(repo)
+	if err != nil {
+		return err
+	}
+	actual, err := CommonDir(path)
+	if err != nil || actual != common {
+		return fmt.Errorf("%w: checkout %s does not belong to %s", ErrRecoveryRequired, path, repo)
+	}
+	head, err := gitOutput(path, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil || !strings.HasPrefix(head, "refs/heads/") {
+		return fmt.Errorf("%w: checkout %s does not have an attached branch", ErrRecoveryRequired, path)
+	}
+	if ref != "" && head != ref {
+		return fmt.Errorf("%w: checkout %s is on %s, expected %s", ErrRecoveryRequired, path, head, ref)
+	}
+	return nil
+}
+
+// CheckInterruptedCheckout verifies an interrupted add did not leave a partial
+// checkout. Do not reset a workspace that may now contain local work.
+func CheckInterruptedCheckout(path string) error {
+	if err := requireNoOperation(path); err != nil {
+		return err
+	}
+	return requireClean(path)
 }
 
 // CreateOpts describes the worktree to create.
@@ -196,6 +227,9 @@ type CreateOpts struct {
 	// repository's default branch. It is read only when the worktree is first
 	// created; an existing worktree for Branch is reused as-is.
 	Base string
+	// BeforeAdd records preparation for a new checkout before Git can register it.
+	// It is not called when reusing an existing checkout.
+	BeforeAdd func(path string) error
 }
 
 func (m *Manager) Create(opts CreateOpts) (wtPath string, created bool, err error) {
@@ -226,13 +260,26 @@ func (m *Manager) create(opts CreateOpts, leases map[string]BranchOwnership) (wt
 	// Ask git, not the filesystem, whether a worktree for this branch already
 	// exists. This handles old-layout worktrees, user-created worktrees in
 	// arbitrary locations, and idempotent re-entry for this ticket.
-	if existing, err := FindWorktreeForBranch(opts.RepoPath, opts.Branch); err != nil {
+	existing, err := findBranchCheckout(opts.RepoPath, opts.Branch)
+	if err != nil {
 		return "", false, fmt.Errorf("finding existing worktree: %w", err)
-	} else if existing != "" {
-		if err := checkWorktreeOwnership(opts.RepoPath, existing, leases); err != nil {
+	}
+	if existing.path != "" {
+		if err := checkWorktreeOwnership(opts.RepoPath, existing.path, leases); err != nil {
 			return "", false, err
 		}
-		return existing, false, nil
+		if existing.prunable {
+			// Git cannot tell a deleted worktree from a moved one. Dropping
+			// this registration could discard its index and reflog.
+			return "", false, fmt.Errorf("%w: Git reports checkout %s as prunable; repair or remove its registration before retrying", ErrRecoveryRequired, existing.path)
+		}
+		if existing.lockReason == "initializing" {
+			return "", false, fmt.Errorf("%w: Git checkout %s is still marked initializing", ErrRecoveryRequired, existing.path)
+		}
+		if err := CheckBranch(opts.RepoPath, existing.path, opts.Branch); err != nil {
+			return "", false, err
+		}
+		return existing.path, false, nil
 	}
 
 	wtPath = m.Path(opts.RepoName, opts.TaskID)
@@ -256,6 +303,12 @@ func (m *Manager) create(opts CreateOpts, leases map[string]BranchOwnership) (wt
 		return "", false, err
 	}
 
+	if opts.BeforeAdd != nil {
+		if err := opts.BeforeAdd(wtPath); err != nil {
+			return "", false, err
+		}
+	}
+
 	cmd := exec.Command("git", "worktree", "add", "-b", opts.Branch, wtPath, base)
 	cmd.Dir = opts.RepoPath
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -270,6 +323,9 @@ func (m *Manager) create(opts CreateOpts, leases map[string]BranchOwnership) (wt
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return "", false, fmt.Errorf("git worktree add (existing branch): %s: %w", strings.TrimSpace(string(out)), err)
 		}
+	}
+	if err := CheckBranch(opts.RepoPath, wtPath, opts.Branch); err != nil {
+		return "", false, err
 	}
 
 	return wtPath, true, nil
@@ -329,7 +385,7 @@ func DetectDefaultBranch(repoPath string) (string, error) {
 }
 
 // ErrDirtyWorktree is returned when attempting to remove a worktree that has
-// uncommitted changes (modified, staged, or untracked files).
+// changes or local files (including ignored files).
 var ErrDirtyWorktree = fmt.Errorf("worktree has uncommitted changes")
 
 // Remove discovers the worktree for the given branch via git and removes it.
@@ -350,9 +406,62 @@ func (m *Manager) Remove(repoPath, branch string) error {
 		if err := checkWorktreeOwnership(repoPath, wtPath, leases); err != nil {
 			return err
 		}
-		_, err = m.removeAt(repoPath, wtPath)
+		_, err = m.removeAt(repoPath, wtPath, "refs/heads/"+branch)
 		return err
 	})
+}
+
+type Checkout struct {
+	Repository string
+	Path       string
+	Branch     string
+}
+
+// ErrOwnershipBusy means another operation holds the Git ownership lock.
+var ErrOwnershipBusy = errors.New("git ownership lock busy; keeping worktree")
+
+// TryRemoveCheckout checks the full expected identity and removes only that
+// checkout, under the same ownership lock. Do not wait: callers can hold the
+// daemon admission mutex, and Git worktree add can run a hook that needs it.
+func (m *Manager) TryRemoveCheckout(repoPath string, expected Checkout) (bool, error) {
+	if expected.Branch == "" || !filepath.IsAbs(expected.Path) || !filepath.IsAbs(expected.Repository) {
+		return false, fmt.Errorf("%w: incomplete checkout identity", ErrRecoveryRequired)
+	}
+	var removed bool
+	err := tryBranchOwnership(repoPath, func(leasePath string, leases map[string]BranchOwnership) error {
+		if filepath.Dir(filepath.Dir(leasePath)) != expected.Repository {
+			return fmt.Errorf("%w: ticket checkout repository changed", ErrRecoveryRequired)
+		}
+		entry, err := findBranchCheckout(repoPath, expected.Branch)
+		if err != nil {
+			return err
+		}
+		if entry.path == "" {
+			if _, err := os.Lstat(expected.Path); errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("%w: %s is no longer registered on %s", ErrRecoveryRequired, expected.Path, expected.Branch)
+		}
+		path, err := resolvedPath(entry.path)
+		if err != nil {
+			return err
+		}
+		if path != expected.Path {
+			return fmt.Errorf("%w: branch %s is registered at %s, expected %s", ErrRecoveryRequired, expected.Branch, path, expected.Path)
+		}
+		if entry.prunable || entry.lockReason == "initializing" {
+			return fmt.Errorf("%w: checkout %s is incomplete or prunable", ErrRecoveryRequired, path)
+		}
+		if err := refuseOwned(repoPath, leases, expected.Branch, path); err != nil {
+			return err
+		}
+		if err := checkWorktreeOwnership(repoPath, path, leases); err != nil {
+			return err
+		}
+		removed, err = m.removeAt(repoPath, path, "refs/heads/"+expected.Branch)
+		return err
+	})
+	return removed, err
 }
 
 // RemoveAt removes the worktree at wtPath directly, skipping branch discovery.
@@ -375,20 +484,31 @@ func (m *Manager) RemoveAtResult(repoPath, wtPath string) (bool, error) {
 			return err
 		}
 		var err error
-		removed, err = m.removeAt(repoPath, wtPath)
+		removed, err = m.removeAt(repoPath, wtPath, "")
 		return err
 	})
 	return removed, err
 }
 
-func (m *Manager) removeAt(repoPath, wtPath string) (bool, error) {
-	if dirty, err := isDirty(wtPath); err != nil {
-		return false, fmt.Errorf("checking worktree status: %w", err)
-	} else if dirty {
-		return false, ErrDirtyWorktree
+func (m *Manager) removeAt(repoPath, wtPath, ref string) (bool, error) {
+	if err := checkCheckout(repoPath, wtPath, ref); err != nil {
+		return false, err
+	}
+	if err := requireNoOperation(wtPath); err != nil {
+		return false, err
+	}
+	if err := requireClean(wtPath); err != nil {
+		return false, err
 	}
 
-	cmd := exec.Command("git", "worktree", "remove", wtPath)
+	// Narrow the window for plain Git clients that do not honor our flock.
+	if ref != "" {
+		head, err := gitOutput(wtPath, "symbolic-ref", "--quiet", "HEAD")
+		if err != nil || head != ref {
+			return false, fmt.Errorf("%w: checkout %s no longer has HEAD at %s", ErrRecoveryRequired, wtPath, ref)
+		}
+	}
+	cmd := exec.Command("git", "-c", "core.fsmonitor=false", "worktree", "remove", "--", wtPath)
 	cmd.Dir = repoPath
 	if out, err := cmd.CombinedOutput(); err != nil {
 		if isAlreadyGone(string(out)) {
@@ -398,17 +518,6 @@ func (m *Manager) removeAt(repoPath, wtPath string) (bool, error) {
 	}
 
 	return true, nil
-}
-
-// isDirty returns true if the worktree has any modified, staged, or untracked files.
-func isDirty(wtPath string) (bool, error) {
-	cmd := exec.Command("git", "status", "--porcelain")
-	cmd.Dir = wtPath
-	out, err := cmd.Output()
-	if err != nil {
-		return false, fmt.Errorf("git status: %w", err)
-	}
-	return len(strings.TrimSpace(string(out))) > 0, nil
 }
 
 // UnmergedBranchTip returns the tip commit of the local branch when HEAD in dir

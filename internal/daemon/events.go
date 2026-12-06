@@ -16,6 +16,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/hook"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
 func (d *Daemon) initEvents() {
@@ -175,11 +176,11 @@ func (d *Daemon) lifecycleHookConsumer(cfg *config.Config) event.Consumer {
 	}
 }
 
-func (d *Daemon) removeTicketWorktree(cfg *config.Config, t *ticket.Ticket, repoPath, wtPath string) (bool, error) {
-	removed, err := d.worktrees.RemoveAtResult(repoPath, wtPath)
+func (d *Daemon) removeTicketWorktree(cfg *config.Config, t *ticket.Ticket, repoPath string, checkout worktree.Checkout) (bool, error) {
+	removed, err := d.worktrees.TryRemoveCheckout(repoPath, checkout)
 	if removed {
 		e := ticketLifecycleEvent(cfg, t, repoPath)
-		e.Kind, e.Worktree, e.Branch = event.WorktreeRemoved, wtPath, ticketBranch(cfg, t)
+		e.Kind, e.Worktree, e.Branch = event.WorktreeRemoved, checkout.Path, checkout.Branch
 		e.ViaPlugin = d.pluginHostWrites.Load() > 0
 		d.events.Publish(e)
 	}

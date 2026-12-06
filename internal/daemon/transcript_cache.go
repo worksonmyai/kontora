@@ -3,6 +3,7 @@ package daemon
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,7 +20,7 @@ const (
 	transcriptCacheEntries = 32
 	transcriptCacheBytes   = 32 << 20
 	// Bump when parsing changes could invalidate a prefix held by a client.
-	transcriptRevision = 2
+	transcriptRevision = 3
 )
 
 var transcriptETagSuffix = fmt.Sprintf("-tape-v%d-r%d", logfmt.TapeVersion, transcriptRevision)
@@ -89,9 +90,27 @@ func (c *transcriptCache) readConditional(path string, isPi bool, unchanged func
 	if err != nil {
 		return logfmt.Tape{}, "", err
 	}
-	key := fmt.Sprintf("%s|pi=%t|schema=%d|revision=%d", session.FileVersion(path, st), isPi, logfmt.TapeVersion, transcriptRevision)
+	var subagents []string
+	var subagentVersion string
+	if !isPi {
+		subagents, subagentVersion, err = transcriptSubagents(path)
+		if err != nil {
+			return logfmt.Tape{}, "", err
+		}
+	}
+	stableSnapshot := func() bool {
+		if !transcriptStable(path, f, st) {
+			return false
+		}
+		if isPi {
+			return true
+		}
+		_, version, err := transcriptSubagents(path)
+		return err == nil && version == subagentVersion
+	}
+	key := fmt.Sprintf("%s|pi=%t|schema=%d|revision=%d|children=%s", session.FileVersion(path, st), isPi, logfmt.TapeVersion, transcriptRevision, subagentVersion)
 	validator := web.ContentETag([]byte(key), "")
-	if unchanged != nil && unchanged(validator) && transcriptStable(path, f, st) {
+	if unchanged != nil && unchanged(validator) && stableSnapshot() {
 		return logfmt.Tape{}, validator, nil
 	}
 	c.mu.Lock()
@@ -104,7 +123,7 @@ func (c *transcriptCache) readConditional(path string, isPi bool, unchanged func
 		e.used = c.clock
 		tape := e.tape
 		c.mu.Unlock()
-		if !transcriptStable(path, f, st) {
+		if !stableSnapshot() {
 			validator = ""
 		}
 		return cloneTape(tape, false), validator, nil
@@ -116,7 +135,7 @@ func (c *transcriptCache) readConditional(path string, isPi bool, unchanged func
 			return logfmt.Tape{}, "", flight.err
 		}
 		validator = flight.version
-		if !transcriptStable(path, f, st) {
+		if !stableSnapshot() {
 			validator = ""
 		}
 		return cloneTape(flight.tape, false), validator, nil
@@ -124,17 +143,20 @@ func (c *transcriptCache) readConditional(path string, isPi bool, unchanged func
 	flight := &transcriptFlight{done: make(chan struct{})}
 	c.flights[key] = flight
 	c.mu.Unlock()
-	parse := c.parse
-	if parse == nil {
-		parse = parseTranscript
+	var tape logfmt.Tape
+	if len(subagents) != 0 {
+		tape, err = session.ReadClaudeTape(f, subagents)
+	} else if c.parse != nil {
+		tape, err = c.parse(f, isPi)
+	} else {
+		tape, err = parseTranscript(f, isPi)
 	}
-	tape, err := parse(f, isPi)
 	if err == nil {
 		tape = cloneTape(tape, true)
 	}
 	// A live writer can append after a successful parse. Return that snapshot,
 	// but do not cache it or validate it as the version observed before parsing.
-	stable := err == nil && transcriptStable(path, f, st)
+	stable := err == nil && stableSnapshot()
 	if !stable {
 		validator = ""
 	}
@@ -169,6 +191,22 @@ func (c *transcriptCache) readConditional(path string, isPi bool, unchanged func
 	return cloneTape(tape, false), validator, nil
 }
 
+func transcriptSubagents(path string) ([]string, string, error) {
+	files, err := session.ClaudeSubagentFiles(path)
+	if err != nil {
+		return nil, "", err
+	}
+	var version strings.Builder
+	for _, child := range files {
+		info, err := os.Stat(child)
+		if err != nil {
+			return nil, "", err
+		}
+		fmt.Fprintf(&version, "%q", session.FileVersion(child, info))
+	}
+	return files, version.String(), nil
+}
+
 func transcriptStable(path string, f *os.File, before os.FileInfo) bool {
 	after, err := f.Stat()
 	if err != nil {
@@ -183,6 +221,7 @@ func transcriptStable(path string, f *os.File, before os.FileInfo) bool {
 func cloneTape(t logfmt.Tape, copyStrings bool) logfmt.Tape {
 	t.Events = slices.Clone(t.Events)
 	t.Partial = slices.Clone(t.Partial)
+	t.ModelUsage = maps.Clone(t.ModelUsage)
 	copyString := func(s string) string {
 		if copyStrings {
 			return strings.Clone(s)
@@ -220,6 +259,9 @@ func tapeBytes(t logfmt.Tape) int {
 	n := int(unsafe.Sizeof(t)) + len(t.Agent) + len(t.Model) + cap(t.Partial)*int(unsafe.Sizeof("")) + cap(t.Events)*int(unsafe.Sizeof(logfmt.Event{}))
 	for _, s := range t.Partial {
 		n += len(s)
+	}
+	for model := range t.ModelUsage {
+		n += len(model) + int(unsafe.Sizeof(model)) + int(unsafe.Sizeof(logfmt.Usage{}))
 	}
 	for _, e := range t.Events {
 		n += len(e.Kind) + len(e.Model) + len(e.Text) + len(e.ID) + len(e.Tool) + len(e.Arg) + len(e.Summary) + len(e.Input) + len(e.Result) + len(e.ResultState)

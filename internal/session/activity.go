@@ -124,7 +124,12 @@ func FileVersion(path string, st os.FileInfo) string {
 	if s, ok := st.Sys().(*syscall.Stat_t); ok {
 		identity = fmt.Sprintf("%d|%d", s.Dev, s.Ino)
 	}
-	return fmt.Sprintf("%s|%s|%d|%d", filepath.Clean(path), identity, st.Size(), st.ModTime().UnixNano())
+	version := fmt.Sprintf("%s|%s|%d|%d", filepath.Clean(path), identity, st.Size(), st.ModTime().UnixNano())
+	if strings.HasSuffix(path, ".events.json") {
+		// The same sidecar can render differently after an accounting migration.
+		version = fmt.Sprintf("%s|usage=%d", version, logfmt.ClaudeUsageRevision)
+	}
+	return version
 }
 
 func (a *Artifact) Tape() (*logfmt.Tape, error) {
@@ -138,6 +143,7 @@ func (a *Artifact) Tape() (*logfmt.Tape, error) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, fmt.Errorf("parsing activity sidecar %s: trailing data", a.Path)
 	}
+	tape.HideLegacyClaudeUsage()
 	return &tape, nil
 }
 

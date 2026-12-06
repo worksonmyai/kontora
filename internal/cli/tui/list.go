@@ -5,9 +5,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -166,7 +168,28 @@ func (m *listModel) applyFilter() {
 			}
 		}
 	}
+	m.rebuildColumns()
+}
+
+func (m *listModel) rebuildColumns() {
+	var id string
+	var status ticket.Status
+	if selected := m.selected(); selected != nil {
+		id = selected.ID
+		status = ticket.Status(selected.Status)
+	}
 	m.buildColumns()
+	if id != "" {
+		for ci, col := range m.columns {
+			if col.status == status {
+				m.colIdx = ci
+			}
+			if ri := slices.IndexFunc(col.tickets, func(t web.TicketInfo) bool { return t.ID == id }); ri >= 0 {
+				m.colIdx, m.rowIdx = ci, ri
+				break
+			}
+		}
+	}
 	m.clampCursor()
 }
 
@@ -266,11 +289,11 @@ func (m *listModel) columnWidth() int {
 	if n == 0 {
 		return m.width
 	}
-	return max(20, (m.width-(n-1)*3)/n)
+	return max(1, (m.width-(n-1)*3)/n)
 }
 
 func (m *listModel) selected() *web.TicketInfo {
-	if len(m.columns) == 0 || m.colIdx >= len(m.columns) {
+	if m.colIdx < 0 || m.colIdx >= len(m.columns) {
 		return nil
 	}
 	col := m.columns[m.colIdx]
@@ -301,16 +324,27 @@ func (m listModel) updateFilter(msg tea.KeyMsg) (listModel, tea.Cmd) {
 	case isKey(msg, "enter"):
 		m.filtering = false
 	case isKey(msg, "backspace"):
-		if len(m.filter) > 0 {
-			m.filter = m.filter[:len(m.filter)-1]
+		if m.filter != "" {
+			start := 0
+			for rest := m.filter; rest != ""; {
+				start = len(m.filter) - len(rest)
+				cluster, _ := ansi.FirstGraphemeCluster(rest, ansi.GraphemeWidth)
+				rest = rest[len(cluster):]
+			}
+			m.filter = m.filter[:start]
 			m.applyFilter()
 		}
-	default:
-		r := msg.String()
-		if len(r) == 1 {
-			m.filter += r
-			m.applyFilter()
-		}
+	case !msg.Alt && msg.Type == tea.KeySpace:
+		m.filter += " "
+		m.applyFilter()
+	case !msg.Alt && msg.Type == tea.KeyRunes:
+		m.filter += strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, string(msg.Runes))
+		m.applyFilter()
 	}
 	return m, nil
 }
@@ -358,8 +392,7 @@ func (m listModel) updateNormal(msg tea.KeyMsg) (listModel, tea.Cmd) {
 		}
 	case isKey(msg, "d"):
 		m.showDone = !m.showDone
-		m.buildColumns()
-		m.clampCursor()
+		m.rebuildColumns()
 	case isKey(msg, "/"):
 		m.filtering = true
 		m.filter = ""
@@ -381,7 +414,7 @@ func (m listModel) View() string {
 		header += styleFaint.Render(" · ") + styleDisconnected.Render("file mode")
 	}
 	if m.filtering {
-		filterStr := styleFilter.Render("/" + m.filter + "▌")
+		filterStr := styleFilter.Render(truncateStr("/"+m.filter+"▌", max(0, m.width-lipgloss.Width(header)-1)))
 		header = padRight(header, m.width-lipgloss.Width(filterStr)-1) + filterStr
 	}
 	b.WriteString(styleHeader.Render(header))
@@ -501,9 +534,9 @@ func renderCardLine(t web.TicketInfo, colW int, selected bool, line int) string 
 		if dur != "—" {
 			id += " " + dur
 		}
-		content = "  " + truncateStr(id, colW-2)
+		content = "  " + id
 	case 1: // Title
-		content = "  " + truncateStr(t.Title, colW-2)
+		content = "  " + t.Title
 	case 2: // Stage · Agent
 		stage := t.Stage
 		if stage == "" {
@@ -513,19 +546,19 @@ func renderCardLine(t web.TicketInfo, colW int, selected bool, line int) string 
 		if agent == "" {
 			agent = "—"
 		}
-		content = "  " + truncateStr(stage+" · "+agent, colW-2)
+		content = "  " + stage + " · " + agent
 	case 3: // Non-kontora marker, scheduled pickup, or blank
 		// The marker comes first: a ticket that is both would otherwise lose the
 		// one of the two that says it will not run at all. A schedule only means
 		// anything in open, which is the status the promotion takes it out of.
 		switch {
 		case !t.Kontora:
-			content = "  " + truncateStr("not a kontora ticket", colW-2)
+			content = "  not a kontora ticket"
 		case t.ScheduledAt != "" && ticket.Status(t.Status) == ticket.StatusOpen:
-			content = "  " + truncateStr("starts "+cli.FormatSchedule(t.ScheduledAt), colW-2)
+			content = "  starts " + cli.FormatSchedule(t.ScheduledAt)
 		}
 	}
-	content = padRight(content, colW)
+	content = padRight(truncateStr(content, colW), colW)
 	if selected {
 		return styleSelected.Render(content)
 	}
@@ -556,14 +589,20 @@ func truncateStr(s string, n int) string {
 	if n <= 0 {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) <= n {
-		return s
+	const ellipsis = "…"
+	cells, end := 0, 0
+	for offset := 0; offset < len(s); {
+		cluster, width := ansi.FirstGraphemeCluster(s[offset:], ansi.GraphemeWidth)
+		offset += len(cluster)
+		cells += width
+		if cells > n {
+			return s[:end] + ellipsis
+		}
+		if cells <= n-1 {
+			end = offset
+		}
 	}
-	if n <= 3 {
-		return string(runes[:n])
-	}
-	return string(runes[:n-3]) + "..."
+	return s
 }
 
 func padRight(s string, width int) string {

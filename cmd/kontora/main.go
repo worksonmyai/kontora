@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -213,9 +215,7 @@ func cmdStart() {
 	configPath, ticketsDir := addStoreFlags(fs)
 	address := fs.String("address", "", "web server listen address (overrides config)")
 	port := fs.Int("port", 0, "web server port (overrides config)")
-	if err := fs.Parse(os.Args[2:]); err != nil {
-		log.Fatalf("parsing flags: %v", err)
-	}
+	parseArgs(fs, os.Args[2:], 0)
 
 	cfg, plugins, ticketsDirNote := loadConfigOrSetup(*configPath)
 	cfg.ApplyServerEnvOverrides()
@@ -439,9 +439,7 @@ func cmdLs() {
 	limit := fs.Int("limit", 0, "print at most N tickets")
 	asJSON := fs.Bool("json", false, "print JSON instead of a table")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
-	if err := fs.Parse(args); err != nil {
-		log.Fatalf("parsing flags: %v", err)
-	}
+	parseArgs(fs, args, 0)
 
 	opts := cli.ListOpts{
 		Status:       *status,
@@ -466,6 +464,15 @@ func cmdLs() {
 		rc = mustLocalClient(mustLoadStoreConfig(*configPath, *ticketsDir))
 	}
 	if rc != nil {
+		if opts.Project != "" {
+			cfg, err := rc.Config()
+			if err != nil {
+				log.Fatal(err)
+			}
+			if !slices.ContainsFunc(cfg.Projects, func(project web.ProjectInfo) bool { return project.Name == opts.Project }) {
+				log.Fatalf("unknown project %q", opts.Project)
+			}
+		}
 		if err := printRemoteList(os.Stdout, rc, opts); err != nil {
 			log.Fatal(err)
 		}
@@ -705,14 +712,10 @@ func cmdEdit() {
 
 	fs := newFlagSet("edit")
 	configPath, ticketsDir := addStoreFlags(fs)
-	if err := fs.Parse(os.Args[2:]); err != nil {
-		log.Fatalf("parsing flags: %v", err)
-	}
-
-	if fs.NArg() < 1 {
+	taskID := parseTicketFlags(fs, os.Args[2:])
+	if taskID == "" {
 		log.Fatal("ticket ID is required: kontora edit TICKET_ID")
 	}
-	taskID := fs.Arg(0)
 
 	cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
 
@@ -1273,9 +1276,7 @@ func cmdStats() {
 	project := fs.String("project", "", "only count tickets for this configured project")
 	pipeline := fs.String("pipeline", "", "only count tickets for this pipeline")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
-	if err := fs.Parse(os.Args[2:]); err != nil {
-		log.Fatalf("parsing flags: %v", err)
-	}
+	parseArgs(fs, os.Args[2:], 0)
 
 	info, err := daemonClient(*configPath, *urlFlag, *tokenFlag).Stats(*rng, *project, *pipeline)
 	if err != nil {
@@ -1295,9 +1296,7 @@ func cmdEstimateCompaction() {
 	stage := fs.String("stage", "implement", "pipeline stage to analyze")
 	thresholdsStr := fs.String("thresholds", "100000,125000,150000,200000,250000", "comma-separated token thresholds")
 	top := fs.Int("top", 20, "number of top sessions to show")
-	if err := fs.Parse(os.Args[2:]); err != nil {
-		log.Fatalf("parsing flags: %v", err)
-	}
+	parseArgs(fs, os.Args[2:], 0)
 
 	thresholds, err := cli.ParseThresholds(*thresholdsStr)
 	if err != nil {
@@ -1382,24 +1381,22 @@ func cmdResult() {
 // token, thread and per-turn nonce all come from the environment that turn was
 // given.
 func cmdAssistantGate() {
-	base := os.Getenv(cli.AssistantURLEnv)
-	client := remote.New(base, os.Getenv(cli.AssistantTokenEnv))
-	if err := cli.AssistantGate(os.Stdin, os.Stdout, assistantGateClient{client: client, base: base}); err != nil {
+	client, err := remote.NewAssistant(os.Getenv(cli.AssistantURLEnv), os.Getenv(cli.AssistantTokenEnv))
+	if err := cli.AssistantGate(os.Stdin, os.Stdout, assistantGateClient{client: client, err: err}); err != nil {
 		log.Fatal(err)
 	}
 }
 
-// assistantGateClient adapts the remote client to the asker the gate command
-// takes. An empty base is reported as an error rather than dialed, so the hook
-// denies instead of failing with a bare URL parse error.
+// assistantGateClient reports connection setup errors to the gate so the
+// hook produces a denial even when no daemon connection is configured.
 type assistantGateClient struct {
 	client *remote.Client
-	base   string
+	err    error
 }
 
 func (a assistantGateClient) Ask(thread, nonce, tool string, input map[string]any) (bool, string, error) {
-	if a.base == "" {
-		return false, "", fmt.Errorf("%s is not set", cli.AssistantURLEnv)
+	if a.err != nil {
+		return false, "", a.err
 	}
 	resp, err := a.client.AssistantGateAsk(web.AssistantGateAskRequest{
 		Thread: thread, Nonce: nonce, Tool: tool, Input: input,
@@ -1463,7 +1460,15 @@ func cmdSessions() {
 	fs := newFlagSet("sessions")
 	configPath, ticketsDir := addStoreFlags(fs)
 	stage := fs.String("stage", "", "only this stage")
-	run := fs.Int("run", -1, "only this run number within the stage")
+	var run *int
+	fs.Func("run", "only this run number within the stage (0 or greater)", func(value string) error {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 {
+			return errors.New("must be a non-negative integer")
+		}
+		run = &n
+		return nil
+	})
 	logs := fs.Bool("logs", false, "print the stage log paths instead of the session files")
 	events := fs.Bool("events", false, "print the activity sidecar paths instead of the session files")
 	all := fs.Bool("all", false, "print every file of every run")
@@ -1473,12 +1478,7 @@ func cmdSessions() {
 	}
 
 	cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
-	opts := cli.SessionsOptions{Stage: *stage, Logs: *logs, Events: *events, All: *all}
-	// 0 is a real run number, so the flag's own default is the sentinel rather
-	// than a value the filter could mistake for a request.
-	if *run >= 0 {
-		opts.Run = run
-	}
+	opts := cli.SessionsOptions{Stage: *stage, Run: run, Logs: *logs, Events: *events, All: *all}
 	if err := cli.Sessions(cfg, taskID, opts, os.Stdout); err != nil {
 		log.Fatal(err)
 	}
@@ -1557,9 +1557,7 @@ func cmdArchive() {
 	status := fs.String("status", "", "only archive tickets with this status (done or cancelled)")
 	yes := fs.Bool("yes", false, "archive without asking for confirmation")
 	yesShort := fs.Bool("y", false, "archive without asking for confirmation")
-	if err := fs.Parse(os.Args[2:]); err != nil {
-		log.Fatalf("parsing flags: %v", err)
-	}
+	parseArgs(fs, os.Args[2:], 0)
 
 	cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
 
@@ -1686,7 +1684,7 @@ func cmdSetStage() {
 func cmdLogs() {
 	fs := newFlagSet("logs")
 	configPath, ticketsDir := addStoreFlags(fs)
-	stage := fs.String("stage", "", "specific stage to show")
+	stage := fs.String("stage", "", "show only this stage's log, without falling back to another stage")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	taskID := parseTicketFlags(fs, os.Args[2:])
 	if taskID == "" {
@@ -1696,6 +1694,9 @@ func cmdLogs() {
 	if rc := remoteClient(*urlFlag, *tokenFlag); rc != nil {
 		content, err := rc.Logs(mustResolveRemote(rc, taskID), *stage)
 		if err != nil {
+			if *stage != "" {
+				log.Fatalf("logs for stage %q: %v", *stage, err)
+			}
 			log.Fatal(err)
 		}
 		err = cli.Page(cli.PagerCommand(""), func(w io.Writer) error {
@@ -1848,9 +1849,7 @@ func cmdConfigEdit() {
 	fs := newFlagSet("config edit")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
-	if err := fs.Parse(os.Args[3:]); err != nil {
-		log.Fatalf("parsing flags: %v", err)
-	}
+	parseArgs(fs, os.Args[3:], 0)
 
 	if rc := remoteClient(*urlFlag, *tokenFlag); rc != nil {
 		if err := remoteConfigEdit(rc); err != nil {
@@ -1941,7 +1940,17 @@ func cmdDoctor() {
 // newFlagSet is flag.NewFlagSet with the command table's usage text for -h.
 func newFlagSet(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
-	fs.Usage = func() { cli.WriteUsage(fs) }
+	fs.Usage = func() {
+		cli.WriteUsage(fs)
+		switch name {
+		case "done", "cancel", "move", "pause", "retry", "skip", "set-stage", "schedule", "workflow-restart", "workflow-recover":
+			fmt.Fprintln(fs.Output(), "\nA stage agent cannot use this command on its own ticket.")
+		case "release":
+			fmt.Fprintln(fs.Output(), "\nA stage agent cannot release its own wait or publish deployment receipts.")
+		case "archive":
+			fmt.Fprintln(fs.Output(), "\nThis command is not available to stage agents.")
+		}
+	}
 	return fs
 }
 
@@ -2038,19 +2047,30 @@ func mustLoadStoreConfig(configPath, ticketsDir string) *config.Config {
 	return cfg
 }
 
-// remoteClient returns a remote.Client when a URL is configured, else nil
-// (local mode).
+// remoteClient returns a client when a URL is configured, else nil (local
+// mode). Assistant invocations must use their daemon connection or fail closed.
 func remoteClient(url, token string) *remote.Client {
+	if os.Getenv(cli.AssistantThreadEnv) != "" {
+		base, bearer := os.Getenv(cli.AssistantURLEnv), os.Getenv(cli.AssistantTokenEnv)
+		if url != base || token != bearer {
+			log.Fatal("Assistant commands cannot override the daemon connection URL or token")
+		}
+		client, err := remote.NewAssistant(base, bearer)
+		if err != nil {
+			log.Fatal(err)
+		}
+		return client
+	}
 	if url == "" {
 		return nil
 	}
 	return remote.New(url, token)
 }
 
-// remoteModeRequested reports whether remote mode is active via the env var.
-// Used by local-only verbs that do not parse remote flags.
+// remoteModeRequested is used by local-only verbs that do not parse remote
+// flags. A missing Assistant listener still must not enable local fallback.
 func remoteModeRequested() bool {
-	return os.Getenv("KONTORA_URL") != ""
+	return os.Getenv("KONTORA_URL") != "" || os.Getenv(cli.AssistantThreadEnv) != ""
 }
 
 // rejectSelfMove aborts a lifecycle verb aimed at the ticket the calling process

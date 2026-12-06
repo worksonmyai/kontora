@@ -322,6 +322,9 @@ func (s *Service) setParent(ticketID, epicID string) (RelationResult, error) {
 	if st.Ticket.Parent == parentID {
 		return RelationResult{ID: resolved, Related: related}, nil
 	}
+	if err := ValidateParentChange(st.Ticket); err != nil {
+		return RelationResult{}, err
+	}
 
 	index, err := s.index()
 	if err != nil {
@@ -369,6 +372,9 @@ func (s *Service) clearParent(ticketID string) (RelationResult, error) {
 	if was == "" {
 		return RelationResult{ID: resolved}, nil
 	}
+	if err := ValidateParentChange(st.Ticket); err != nil {
+		return RelationResult{}, err
+	}
 
 	if err := st.Ticket.SetField("parent", ""); err != nil {
 		return RelationResult{}, fmt.Errorf("clearing parent: %w", err)
@@ -381,6 +387,14 @@ func (s *Service) clearParent(ticketID string) (RelationResult, error) {
 	s.runtime.BroadcastUpdated(resolved)
 	s.runtime.BroadcastUpdated(was)
 	return RelationResult{ID: resolved, Related: []string{was}, Changed: []string{resolved}}, nil
+}
+
+// ValidateParentChange protects the running execution's epic membership.
+func ValidateParentChange(t *ticket.Ticket) error {
+	if t.IsRunning() && !t.IsPassiveEpic() {
+		return fmt.Errorf("%w: cannot change parent of running ticket %s; pause it first", ErrInvalidState, t.ID)
+	}
+	return nil
 }
 
 func (s *Service) ordinaryFormerParent(id string) error {

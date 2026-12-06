@@ -412,6 +412,9 @@ func List(cfg *config.Config, w io.Writer, opts ListOpts) error {
 	if err := opts.Validate(); err != nil {
 		return err
 	}
+	if _, ok := cfg.Projects[opts.Project]; opts.Project != "" && !ok {
+		return fmt.Errorf("unknown project %q", opts.Project)
+	}
 	items, err := LocalItems(cfg)
 	if err != nil {
 		return err

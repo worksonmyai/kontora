@@ -102,7 +102,7 @@ func TestClient_NoTokenNoHeader(t *testing.T) {
 func TestClient_LogsOmitsRun(t *testing.T) {
 	for _, tc := range []struct{ name, stage, query string }{
 		{name: "latest"},
-		{name: "stage", stage: "build & test", query: "stage=build+%26+test"},
+		{name: "stage", stage: "build & test", query: "stage=build+%26+test&stage_only=true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

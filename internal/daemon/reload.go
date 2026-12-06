@@ -82,6 +82,9 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	if d.configOverride != nil {
 		d.configOverride(next)
 	}
+	if err := next.Web.ValidateConnection(); err != nil {
+		return nil, err
+	}
 	if _, err := next.SecondarySources(); err != nil {
 		return nil, err
 	}
@@ -176,7 +179,7 @@ func pinRestartOnly(cur, next *config.Config, configuredTicketsDir string, log *
 	if next.TicketsDir != configuredTicketsDir {
 		warn("tickets_dir", cur.TicketsDir, next.TicketsDir)
 	}
-	next.TicketsDir = cur.TicketsDir
+	next.SetEffectiveTicketsDir(cur.TicketsDir)
 	if !slices.Equal(next.SecondaryTicketsDirs, cur.SecondaryTicketsDirs) {
 		warn("secondary_tickets_dirs", cur.SecondaryTicketsDirs, next.SecondaryTicketsDirs)
 	}

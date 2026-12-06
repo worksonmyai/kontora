@@ -33,7 +33,8 @@ func TestClassify(t *testing.T) {
 		{name: "a kontora read verb", tool: "Bash", input: cmd("kontora ls"), want: DecisionRead},
 		{name: "poll ticket attention", tool: "Bash", input: cmd("kontora ls --json --attention"), want: DecisionRead},
 		{name: "a kontora read verb with flags", tool: "Bash", input: cmd("kontora view kon-7d21 --json"), want: DecisionRead},
-		{name: "an absolute kontora path", tool: "Bash", input: cmd("/usr/local/bin/kontora activity kon-7d21"), want: DecisionRead},
+		{name: "an absolute kontora path", tool: "Bash", input: cmd("/usr/local/bin/kontora activity kon-7d21"), want: DecisionUnknown},
+		{name: "search is local-only", tool: "Bash", input: cmd("kontora search label"), want: DecisionUnknown},
 		{name: "a chain of read verbs", tool: "Bash", input: cmd("kontora ls && kontora stats"), want: DecisionRead},
 
 		{name: "a kontora write verb", tool: "Bash", input: cmd("kontora run kon-7d21"), want: DecisionWrite},
@@ -92,6 +93,9 @@ func TestResolve(t *testing.T) {
 		{config.AutonomyAsk, Decision("unexpected"), VerdictPark},
 		{config.AutonomyAuto, DecisionRead, VerdictAllow},
 		{config.AutonomyAuto, DecisionWrite, VerdictAllow},
+		{config.AutonomyRead, DecisionConnectionOverride, VerdictDeny},
+		{config.AutonomyAsk, DecisionConnectionOverride, VerdictDeny},
+		{config.AutonomyAuto, DecisionConnectionOverride, VerdictDeny},
 		{config.AutonomyAuto, DecisionDelete, VerdictPark},
 		{config.AutonomyAuto, DecisionUnknown, VerdictPark},
 		{config.AutonomyAuto, Decision("unexpected"), VerdictPark},
@@ -284,6 +288,25 @@ func TestListEmptyRoot(t *testing.T) {
 	assert.Empty(t, list)
 }
 
+func TestBugHuntAssistantAppendAfterInterruptedTurn(t *testing.T) {
+	s := NewStore(t.TempDir())
+	first := Turn{N: 1, Text: "First turn"}
+	third := Turn{N: 3, Text: "Next complete turn"}
+	const id = "abcd"
+	require.NoError(t, s.AppendTurn(id, first))
+	dir, err := s.Dir(id)
+	require.NoError(t, err)
+	f, err := os.OpenFile(filepath.Join(dir, "turns.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString(`{"n":2,"text":"Interrupted`)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	require.NoError(t, s.AppendTurn(id, third))
+	turns, err := s.Turns(id)
+	require.NoError(t, err)
+	assert.Equal(t, []Turn{first, third}, turns)
+}
+
 func TestTitle(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"", "New chat"},
@@ -291,6 +314,7 @@ func TestTitle(t *testing.T) {
 		{"move kon-7d21 to done", "move kon-7d21 to done"},
 		{"first line\nsecond line", "first line"},
 		{strings.Repeat("x", 60), strings.Repeat("x", 47) + "…"},
+		{strings.Repeat("界", 18), strings.Repeat("界", 15) + "…"},
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, Title(tt.in))
@@ -437,13 +461,41 @@ func TestGate(t *testing.T) {
 		g := NewGate(time.Minute)
 		_, a := g.Park(Call{ThreadID: "t1"})
 		_, b := g.Park(Call{ThreadID: "t2"})
+		_, queued := g.Park(Call{ThreadID: "t1"})
 		g.Clear("t1")
 		assert.False(t, <-a)
+		assert.False(t, <-queued)
 		_, ok := g.Pending("t2")
 		assert.True(t, ok, "another thread's call is untouched")
 		g.Clear("t2")
 		assert.False(t, <-b)
 	})
+}
+
+func TestBugHuntAssistantApprovalOrder(t *testing.T) {
+	g := NewGate(0)
+	first, firstDone := g.Park(Call{ThreadID: "t1", Arg: "first change"})
+	second, secondDone := g.Park(Call{ThreadID: "t1", Arg: "second change"})
+	other, otherDone := g.Park(Call{ThreadID: "t2"})
+
+	for range 10 {
+		pending, ok := g.Pending("t1")
+		require.True(t, ok)
+		assert.Equal(t, first, pending.ID)
+	}
+	assert.False(t, g.Resolve(second, true), "queued call is not answerable yet")
+	require.True(t, g.Resolve(other, true), "threads advance independently")
+	assert.True(t, <-otherDone)
+	require.True(t, g.Resolve(first, true))
+	assert.True(t, <-firstDone)
+	pending, ok := g.Pending("t1")
+	require.True(t, ok)
+	assert.Equal(t, second, pending.ID)
+	assert.False(t, g.Resolve(first, true), "stale answer cannot affect the next call")
+	require.True(t, g.Resolve(second, false))
+	assert.False(t, <-secondDone)
+	_, ok = g.Pending("t1")
+	assert.False(t, ok)
 }
 
 func TestSystemPrompt(t *testing.T) {
@@ -473,7 +525,7 @@ func TestSystemPrompt(t *testing.T) {
 				"Do not read raw YAML", "documented default as the running value",
 				"explain the setting from the reference.\nDo this even if the running value is unavailable",
 				"Name the reference section or command"},
-			notWant: []string{"kontora_note", "kontora_summary", "your results here"},
+			notWant: []string{"kontora_note", "kontora_summary", "your results here", "kontora search"},
 		},
 		{
 			name:    "auto mode",

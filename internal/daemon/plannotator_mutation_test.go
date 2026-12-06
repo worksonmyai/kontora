@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -74,8 +75,9 @@ func TestPlannotatorReworkPreservesCompletedConcurrentUpdate(t *testing.T) {
 			// UpdateTicket holds routing admission twice only after acquiring the board mutation lock.
 			require.Eventually(t, func() bool { return opened("board.lock") == 2 }, 5*time.Second, 10*time.Millisecond)
 
+			reviewsDir := t.TempDir()
 			reworked := make(chan error, 1)
-			go func() { reworked <- d.transitionToRework(id) }()
+			go func() { reworked <- d.transitionToRework(context.Background(), id, reviewsDir, "review feedback") }()
 			// Rework either waits for the mutation lock or has read the old ticket and entered its write path.
 			require.Eventually(t, func() bool {
 				return opened("mutation.lock") == 2 || opened("board.lock") == 3

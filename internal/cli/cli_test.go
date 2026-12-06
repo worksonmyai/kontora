@@ -848,7 +848,7 @@ history:
 	assert.Contains(t, out, "claude-sonnet")
 }
 
-func TestLogs_SpecificStageFallsBackWhenMissing(t *testing.T) {
+func TestBugHuntV8NamedLogsNeverFallBackToHistory(t *testing.T) {
 	tasksDir := t.TempDir()
 	logsDir := t.TempDir()
 
@@ -866,11 +866,8 @@ history:
 `)
 
 	var buf bytes.Buffer
-	require.NoError(t, Logs(tasksDir, logsDir, "tst-001", "default", &buf))
-
-	out := buf.String()
-	assert.Contains(t, out, "code")
-	assert.Contains(t, out, "claude-sonnet")
+	require.ErrorIs(t, Logs(tasksDir, logsDir, "tst-001", "default", &buf), os.ErrNotExist)
+	assert.Empty(t, buf.String())
 }
 
 func TestLogs_NoLogsFound(t *testing.T) {

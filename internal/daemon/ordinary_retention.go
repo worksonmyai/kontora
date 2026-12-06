@@ -13,8 +13,9 @@ func (d *Daemon) finishOrdinaryRun(ctx context.Context, cancel context.CancelFun
 	if ordinaryReservationRetained(ctx) {
 		return
 	}
+	claim := executionFrom(ctx)
 	d.mu.Lock()
-	if claim := executionFrom(ctx); claim != nil && d.executions[ticketID] != claim {
+	if claim != nil && d.executions[ticketID] != claim {
 		d.mu.Unlock()
 		return
 	}
@@ -25,8 +26,12 @@ func (d *Daemon) finishOrdinaryRun(ctx context.Context, cancel context.CancelFun
 	}
 	d.mu.Unlock()
 	if cancelled {
-		if current, err := ticket.ParseFile(filePath); err == nil && isTerminalOverride(current.Status) {
-			d.cleanupWorktree(log, current)
+		if current, err := ticket.ParseFile(filePath); err == nil && current.ID == ticketID && isTerminalOverride(current.Status) {
+			if claim != nil && (claim.snapshot == nil || !sameTicketCheckoutTarget(d.config(), claim.snapshot, current)) {
+				log.Warn("worktree cleanup skipped because execution checkout identity changed")
+				return
+			}
+			d.cleanupTicketWorktree(log, current, filePath, branchKey)
 		}
 	}
 }

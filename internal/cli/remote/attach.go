@@ -40,10 +40,14 @@ func Attach(ctx context.Context, c *Client, id string, rw bool) error {
 	if automation.IsID(id) {
 		return AttachAutomation(ctx, c, id, 0, rw)
 	}
+	segment, err := escapeTicketID(id)
+	if err != nil {
+		return err
+	}
 	if err := checkAttachable(c, id); err != nil {
 		return err
 	}
-	return attachTerminal(ctx, c, id, "/ws/terminal/"+url.PathEscape(id), rw)
+	return attachTerminal(ctx, c, id, "/ws/terminal/"+segment, rw)
 }
 
 func (c *Client) AttachAutomation(id string, n uint64, rw bool) error {

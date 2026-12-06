@@ -9,8 +9,7 @@ const maxMessage = 3500
 
 func (e Event) Text() string { return render(e) }
 
-// render builds the shared plain-text message. Telegram escapes it for HTML.
-// Mattermost and webhook include it unchanged. Plugins receive it as event.text.
+// render builds the shared plain-text message before channel-specific formatting.
 func render(e Event) string {
 	f := e.Fields
 	head := e.TicketID + ": " + e.To

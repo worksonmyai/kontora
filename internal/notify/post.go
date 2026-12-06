@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -94,9 +97,39 @@ func (d *Dispatcher) attempt(ctx context.Context, ch Channel, e Event, timeout t
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrain))
 		return false, 0, nil
 	}
-	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, bodyPrefix))
-	err = fmt.Errorf("http %d: %s", resp.StatusCode, bytes.TrimSpace(snippet))
-	return resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500, 0, err
+	limit := int64(bodyPrefix)
+	_, telegram := ch.(*Telegram)
+	rateLimited := resp.StatusCode == http.StatusTooManyRequests
+	if rateLimited && telegram {
+		limit = telegramErrorLimit
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if rateLimited {
+		after = retryAfterHeader(resp.Header.Get("Retry-After"), time.Now())
+		if telegram && readErr == nil && int64(len(body)) < limit {
+			after = max(after, telegramRetryAfter(body))
+		}
+	}
+	err = fmt.Errorf("http %d: %s", resp.StatusCode, bytes.TrimSpace(body[:min(len(body), bodyPrefix)]))
+	return rateLimited || resp.StatusCode >= 500, after, err
+}
+
+func retryAfterHeader(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
+		return retryAfterSeconds(seconds)
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return max(0, at.Sub(now))
+	}
+	return 0
+}
+
+func retryAfterSeconds(seconds uint64) time.Duration {
+	if seconds > uint64(math.MaxInt64/int64(time.Second)) {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 // redactURL strips the request URL out of an error before it can be logged.

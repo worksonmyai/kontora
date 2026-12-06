@@ -2,12 +2,18 @@ package web
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"embed"
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -31,6 +37,10 @@ type Server struct {
 	assets       map[string]*staticAsset
 	orchestrator OrchestratorService
 	authority    *AuthorityConfig
+
+	// browserSessionKey is per server, so a browser credential is not a shared
+	// API token or a credential for another daemon. Cookies still span ports.
+	browserSessionKey []byte
 
 	// wsPatterns is the resolved Host allowlist spelled the way
 	// coder/websocket matches origins.
@@ -78,6 +88,10 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	}
 	if s.orchestrator != nil && (s.authority == nil || len(s.authority.Operators) == 0) {
 		return nil, fmt.Errorf("orchestrator service requires transport-established operator authority")
+	}
+	if s.token != "" && s.authority == nil {
+		s.browserSessionKey = make([]byte, 32)
+		_, _ = rand.Read(s.browserSessionKey)
 	}
 
 	mux := http.NewServeMux()
@@ -154,18 +168,21 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("GET /api/assistant/threads/{id}/stream", s.handleAssistantStream)
 	mux.HandleFunc("POST /api/assistant/threads/{id}/messages", s.handleAssistantMessage)
 	mux.HandleFunc("POST /api/assistant/threads/{id}/stop", s.handleAssistantStop)
-	// The person's answer and the agent's question are separate routes: the
-	// first is a browser call on a session cookie, the second is the agent's
-	// own, authenticated by the per-turn nonce in its environment.
+	// The approval route uses the web authentication policy, not the per-turn
+	// nonce that identifies a gate question.
 	mux.HandleFunc("POST /api/assistant/gate/ask", s.handleAssistantGateAsk)
 	mux.HandleFunc("POST /api/assistant/gate/{gid}", s.handleAssistantGate)
 	mux.HandleFunc("GET /api/events", s.handleSSE)
 	mux.HandleFunc("GET /ws/terminal/{id}", s.handleTerminalWS)
 	mux.Handle("GET /", s.staticHandler(http.HandlerFunc(s.serveAsset)))
 
-	authenticated, err := AuthorityMiddleware(s.token, s.authority, gzipMiddleware(mux))
+	routes := gzipMiddleware(mux)
+	authenticated, err := AuthorityMiddleware(s.token, s.authority, routes)
 	if err != nil {
 		return nil, err
+	}
+	if s.browserSessionKey != nil {
+		authenticated = s.browserAuth(authenticated, routes)
 	}
 	s.httpSrv = &http.Server{
 		Addr:              net.JoinHostPort(UnbracketHost(host), strconv.Itoa(port)),
@@ -175,40 +192,73 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	return s, nil
 }
 
-// staticHandler serves the embedded UI. When a token is configured and the
-// request carries a ?token= that matches it, it sets the kontora_token cookie
-// so subsequent same-origin fetch/EventSource/WebSocket calls (which cannot set
-// headers) authenticate automatically. Only a valid token writes the cookie, so
-// a /?token=garbage link cannot overwrite a working cookie. The cookie is
-// HttpOnly and SameSite=Lax; Secure is set whenever the browser connection is
-// HTTPS, including behind a TLS-terminating proxy (via X-Forwarded-Proto). On
-// plain HTTP it stays unset, since marking it Secure there would make the
-// browser drop it and break the tailnet-over-HTTP flow. A MaxAge makes it a
-// persistent cookie so the token survives browser restarts instead of being
-// cleared at session end.
-//
-// After setting the cookie it redirects to the same URL with the token query
-// param removed, so the token is not retained in browser history, server logs,
-// or the Referer header.
+// browserAuth honors sign-in cookies without turning them into Bearer headers
+// or changing the existing explicit client authentication paths.
+func (s *Server) browserAuth(sharedAuth, routes http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requiresAuth(r.URL.Path) && !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			if c, err := r.Cookie(tokenCookieName); err == nil && s.validBrowserSession(c.Value, time.Now()) {
+				routes.ServeHTTP(w, r)
+				return
+			}
+		}
+		sharedAuth.ServeHTTP(w, r)
+	})
+}
+
+// The signed expiry avoids retaining one server entry per sign-in. A session
+// remains replayable on the issuing server until expiry or server restart.
+const browserSessionPayloadSize = 8 + 16 // expiry and random session ID
+
+func (s *Server) browserSession(now time.Time) string {
+	payload := make([]byte, browserSessionPayloadSize, browserSessionPayloadSize+sha256.Size)
+	binary.BigEndian.PutUint64(payload, uint64(now.Add(tokenCookieMaxAge).Unix()))
+	_, _ = rand.Read(payload[8:])
+	return base64.RawURLEncoding.EncodeToString(append(payload, s.sessionMAC(payload)...))
+}
+
+func (s *Server) validBrowserSession(value string, now time.Time) bool {
+	if len(value) != base64.RawURLEncoding.EncodedLen(browserSessionPayloadSize+sha256.Size) {
+		return false
+	}
+	data, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || len(data) != browserSessionPayloadSize+sha256.Size {
+		return false
+	}
+	payload, mac := data[:browserSessionPayloadSize], data[browserSessionPayloadSize:]
+	return hmac.Equal(mac, s.sessionMAC(payload)) && now.Unix() < int64(binary.BigEndian.Uint64(payload))
+}
+
+func (s *Server) sessionMAC(payload []byte) []byte {
+	mac := hmac.New(sha256.New, s.browserSessionKey)
+	mac.Write(payload)
+	return mac.Sum(nil)
+}
+
 func (s *Server) staticHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.token != "" {
-			if q := r.URL.Query().Get("token"); tokenMatches(s.token, q) {
+		if s.browserSessionKey != nil {
+			vals := r.URL.Query()
+			if tokenMatches(s.token, vals.Get("token")) {
 				http.SetCookie(w, &http.Cookie{
 					Name:     tokenCookieName,
-					Value:    q,
+					Value:    s.browserSession(time.Now()),
 					Path:     "/",
 					MaxAge:   int(tokenCookieMaxAge.Seconds()),
 					HttpOnly: true,
 					Secure:   isHTTPS(r),
 					SameSite: http.SameSiteLaxMode,
 				})
-				vals := r.URL.Query()
 				vals.Del("token")
-				dest := r.URL.Path
+				// Use the encoded path so path data cannot become delimiters.
+				dest := r.URL.EscapedPath()
+				if !strings.HasPrefix(dest, "/") || strings.HasPrefix(dest, "//") || strings.ContainsRune(dest, '\\') {
+					dest = "/"
+				}
 				if enc := vals.Encode(); enc != "" {
 					dest += "?" + enc
 				}
+				w.Header().Set("Cache-Control", "no-store")
 				http.Redirect(w, r, dest, http.StatusSeeOther)
 				return
 			}

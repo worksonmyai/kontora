@@ -200,6 +200,16 @@ func (d *Daemon) mutateAutomationConfig(row automation.Definition, input *automa
 	if err := d.replaceConfig(string(after), &expected); err != nil {
 		return err
 	}
+	if input == nil {
+		// Reload still publishes unrelated settings when the runtime store fails.
+		// A targeted delete must not report success without reconciling its stops.
+		d.automationMu.Lock()
+		err := d.automationAvailableLocked()
+		d.automationMu.Unlock()
+		if err != nil {
+			return fmt.Errorf("automation removed from config, but could not confirm stopping unfinished runs: %w", err)
+		}
+	}
 	d.automationChanged()
 	return os.Remove(path)
 }

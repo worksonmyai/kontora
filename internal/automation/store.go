@@ -24,7 +24,10 @@ import (
 	"unicode/utf8"
 )
 
-const snapshotVersion = 2
+const (
+	legacySnapshotVersion = 2
+	snapshotVersion       = 3
+)
 
 type storedDefinition struct {
 	Spec      Spec      `json:"spec"`
@@ -53,13 +56,15 @@ type snapshot struct {
 }
 
 type Store struct {
-	mu      sync.Mutex
-	dir     string
-	lock    *os.File
-	blocked error
-	state   snapshot
-	data    []byte
-	fault   func(string) error
+	mu         sync.Mutex
+	dir        string
+	lock       *os.File
+	blocked    error
+	state      snapshot
+	data       []byte
+	stamp      os.FileInfo
+	unfinished map[string][]Run
+	fault      func(string) error
 }
 
 func canonical(path string) (string, error) {
@@ -123,9 +128,9 @@ func Open(root, scope string) (*Store, error) {
 	if err := lock.Chmod(0600); err != nil {
 		return fail(err)
 	}
-	data, err := readSnapshot(filepath.Join(dir, "state.json"))
+	data, _, err := readSnapshot(filepath.Join(dir, "state.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		s.state = snapshot{Version: snapshotVersion, Scope: scope, Definitions: map[string]storedDefinition{}, Runs: map[string]Run{}, Counters: map[string]uint64{}, Receipts: map[string]receipt{}}
+		s.state = snapshot{Version: legacySnapshotVersion, Scope: scope, Definitions: map[string]storedDefinition{}, Runs: map[string]Run{}, Counters: map[string]uint64{}, Receipts: map[string]receipt{}}
 		if err := s.save(s.state); err != nil {
 			return fail(err)
 		}
@@ -143,6 +148,7 @@ func Open(root, scope string) (*Store, error) {
 			return fail(err)
 		}
 		s.data = data
+		s.indexUnfinished()
 	}
 	return s, nil
 }
@@ -173,20 +179,21 @@ func privateDirectory(path string) error {
 	}
 	return os.Chmod(path, 0700)
 }
-func readSnapshot(path string) ([]byte, error) {
+func readSnapshot(path string) ([]byte, os.FileInfo, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("snapshot is not a regular file")
+		return nil, nil, errors.New("snapshot is not a regular file")
 	}
-	return io.ReadAll(f)
+	data, err := io.ReadAll(f)
+	return data, info, err
 }
 func decodeSnapshot(data []byte, state *snapshot) error {
 	if !utf8.Valid(data) {
@@ -356,7 +363,7 @@ func validStoredDefinition(d storedDefinition) bool {
 }
 
 func validateSnapshot(st snapshot) error {
-	if st.Version != snapshotVersion || st.Scope == "" || st.Definitions == nil || st.Runs == nil || st.Counters == nil || st.Receipts == nil {
+	if (st.Version != legacySnapshotVersion && st.Version != snapshotVersion) || st.Scope == "" || st.Definitions == nil || st.Runs == nil || st.Counters == nil || st.Receipts == nil {
 		return errors.New("invalid snapshot header")
 	}
 	active := map[string]bool{}
@@ -399,14 +406,12 @@ func validateReceipts(st snapshot) error {
 		if !ok || r.Trigger != receipt.Trigger || !r.ScheduledFor.Equal(receipt.ScheduledFor) || seen[runID] {
 			return errors.New("invalid allocation receipt")
 		}
-		canonical, ok := canonicalReceiptKey(key, receipt)
+		canonical, ok := canonicalReceiptKey(st.Version, key, receipt)
 		if !ok {
 			return errors.New("invalid receipt key")
 		}
-		if canonical != key {
-			if _, duplicate := st.Receipts[canonical]; duplicate {
-				return errors.New("duplicate legacy and namespaced receipts")
-			}
+		if _, duplicate := st.Receipts[canonical]; canonical != key && duplicate {
+			return errors.New("duplicate legacy and namespaced receipts")
 		}
 		seen[runID] = true
 	}
@@ -427,39 +432,101 @@ func requestReceiptPrefix(id, trigger string) string {
 	}
 }
 
+func pluginReceiptPrefix(id, plugin string) string {
+	hash := sha256.Sum256([]byte(plugin))
+	return id + "/plugin/" + hex.EncodeToString(hash[:]) + "/"
+}
+
+func validReceiptRequestID(id string) bool { return id != "" && textValid(id, 200, false) }
+
 func scheduledReceiptKey(id string, at time.Time) string {
 	return id + "/schedule/" + at.UTC().Format(time.RFC3339Nano)
 }
 
-func canonicalReceiptKey(key string, r receipt) (string, bool) {
+func canonicalReceiptKey(version int, key string, r receipt) (string, bool) {
 	if r.Trigger == "schedule" && key == scheduledReceiptKey(r.AutomationID, r.ScheduledFor) {
 		return key, true
 	}
+	if version == snapshotVersion && r.Trigger == "plugin" {
+		if requestID, ok := strings.CutPrefix(key, r.AutomationID+"/legacy-plugin/"); ok {
+			return key, validReceiptRequestID(requestID)
+		}
+		scoped, ok := strings.CutPrefix(key, r.AutomationID+"/plugin/")
+		if !ok {
+			return "", false
+		}
+		hash, requestID, ok := strings.Cut(scoped, "/")
+		digest, err := hex.DecodeString(hash)
+		return key, ok && err == nil && len(digest) == sha256.Size && hash == strings.ToLower(hash) && validReceiptRequestID(requestID)
+	}
 	prefix := requestReceiptPrefix(r.AutomationID, r.Trigger)
 	if requestID, ok := strings.CutPrefix(key, prefix); ok {
-		return key, requestID != "" && textValid(requestID, 200, false)
+		return key, validReceiptRequestID(requestID)
 	}
-	// Version 2 originally used a shared request namespace for all triggers.
+	// Early v2 snapshots used a shared request namespace for all triggers.
 	requestID, ok := strings.CutPrefix(key, r.AutomationID+"/request/")
-	if !ok || requestID == "" || !textValid(requestID, 200, false) {
-		return "", false
+	return prefix + requestID, ok && validReceiptRequestID(requestID)
+}
+
+// Keep v2 writable until we need scoped receipts or a manual request would
+// collide with an old plugin receipt. Do not assign an owner to legacy runs.
+func upgradePluginReceipts(st *snapshot) {
+	for key, r := range st.Receipts {
+		if r.Trigger != "plugin" {
+			continue
+		}
+		requestID, ok := strings.CutPrefix(key, r.AutomationID+"/caller/")
+		if !ok {
+			requestID, ok = strings.CutPrefix(key, r.AutomationID+"/request/")
+			if !ok {
+				continue // Already moved during this iteration.
+			}
+		}
+		st.Receipts[r.AutomationID+"/legacy-plugin/"+requestID] = r
+		delete(st.Receipts, key)
 	}
-	return prefix + requestID, true
+	st.Version = snapshotVersion
 }
 
 func (s *Store) available() error {
+	return s.checkSnapshot(false)
+}
+
+func (s *Store) checkSnapshot(forWrite bool) error {
 	if s.lock == nil {
 		return fmt.Errorf("%w: store closed", ErrUnavailable)
 	}
 	if s.blocked != nil {
 		return s.blocked
 	}
-	data, err := readSnapshot(filepath.Join(s.dir, "state.json"))
-	if err != nil || !bytes.Equal(data, s.data) {
-		s.blocked = fmt.Errorf("%w: snapshot changed or unreadable: %v", ErrUnavailable, err)
-		return s.blocked
+	path := filepath.Join(s.dir, "state.json")
+	// Keep byte verification before replacing the snapshot, even on filesystems
+	// with coarse timestamps. Read-only polling can use the metadata fast path.
+	if !forWrite && s.stamp != nil {
+		info, err := os.Lstat(path)
+		if err == nil && sameSnapshotStamp(s.stamp, info) {
+			return nil
+		}
 	}
-	return nil
+	data, stamp, err := readSnapshot(path)
+	if err != nil {
+		s.blocked = fmt.Errorf("%w: reading snapshot: %w", ErrUnavailable, err)
+	} else if !bytes.Equal(data, s.data) {
+		s.blocked = fmt.Errorf("%w: snapshot changed", ErrUnavailable)
+	} else {
+		s.stamp = stamp
+	}
+	return s.blocked
+}
+
+func sameSnapshotStamp(a, b os.FileInfo) bool {
+	if a == nil || !os.SameFile(a, b) || a.Size() != b.Size() || a.Mode() != b.Mode() || !a.ModTime().Equal(b.ModTime()) {
+		return false
+	}
+	// A writer can restore mtime, but not the change time maintained by the filesystem.
+	before, ok := snapshotChangeTime(a)
+	after, valid := snapshotChangeTime(b)
+	return ok && valid && before.Equal(after)
 }
 func (s *Store) copyState() snapshot {
 	st := s.state
@@ -473,7 +540,7 @@ func (s *Store) copyState() snapshot {
 func (s *Store) Reconcile(specs map[string]Spec, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.available(); err != nil {
+	if err := s.checkSnapshot(true); err != nil {
 		return err
 	}
 	if !validInstant(now) {
@@ -564,6 +631,46 @@ func (s *Store) List() ([]Definition, error) {
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out, nil
 }
+
+// SchedulingRows projects just the schedule and dispatch state, not run history.
+func (s *Store) SchedulingRows() ([]SchedulingRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.available(); err != nil {
+		return nil, err
+	}
+	var rows []SchedulingRow
+	for _, d := range s.state.Definitions {
+		if !d.Deleted {
+			rows = append(rows, SchedulingRow{ID: d.ID, Key: d.Key, Schedule: d.Spec.Schedule, Timezone: d.Spec.Timezone, Enabled: d.Spec.Enabled, Next: d.Next, Ready: s.readyRun(d.ID)})
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Key < rows[j].Key })
+	return rows, nil
+}
+
+func (s *Store) ReadyRun(id string) (Run, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.available(); err != nil {
+		return Run{}, err
+	}
+	return s.readyRun(id), nil
+}
+
+func (s *Store) readyRun(id string) Run {
+	var oldest Run
+	for _, r := range s.unfinished[id] {
+		if r.Phase != "queued" {
+			return Run{}
+		}
+		if oldest.N == 0 || r.N < oldest.N {
+			oldest = r
+		}
+	}
+	return cloneRun(oldest)
+}
+
 func (s *Store) Get(id string) (Definition, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -636,8 +743,8 @@ func (s *Store) UnfinishedRuns() ([]Run, error) {
 		return nil, err
 	}
 	out := []Run{}
-	for _, run := range s.state.Runs {
-		if run.Phase != "terminal" {
+	for _, runs := range s.unfinished {
+		for _, run := range runs {
 			out = append(out, cloneRun(run))
 		}
 	}
@@ -674,35 +781,33 @@ func (s *Store) Allocate(id, trigger, requestID string, scheduledFor, next, now 
 	if len(admissions) == 1 {
 		decision = admissions[0]
 	}
-	return s.allocate(id, trigger, requestID, scheduledFor, next, now, decision, nil)
+	return s.allocate(id, trigger, requestID, scheduledFor, next, now, decision, AllocationOptions{})
 }
 
 // AllocateDeciding computes overlap changes inside the allocation transaction.
 // decide receives unfinished runs newest first and must not call the store.
 func (s *Store) AllocateDeciding(id, trigger, requestID string, scheduledFor, next, now time.Time, input json.RawMessage, decide func(string, []Run) Admission) (Run, bool, error) {
-	return s.allocate(id, trigger, requestID, scheduledFor, next, now, Admission{Input: input}, decide)
+	return s.AllocateWithOptions(id, trigger, requestID, scheduledFor, next, now, AllocationOptions{Input: input, Decide: decide})
 }
 
-func (s *Store) allocate(id, trigger, requestID string, scheduledFor, next, now time.Time, decision Admission, decide func(string, []Run) Admission) (Run, bool, error) {
+func (s *Store) AllocateWithOptions(id, trigger, requestID string, scheduledFor, next, now time.Time, opts AllocationOptions) (Run, bool, error) {
+	return s.allocate(id, trigger, requestID, scheduledFor, next, now, Admission{Input: opts.Input}, opts)
+}
+
+func (s *Store) allocate(id, trigger, requestID string, scheduledFor, next, now time.Time, decision Admission, opts AllocationOptions) (Run, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.available(); err != nil {
+	if err := s.checkSnapshot(true); err != nil {
 		return Run{}, false, err
 	}
-	if !validRunTrigger(trigger) {
-		return Run{}, false, validation("invalid trigger")
-	}
-	if !textValid(requestID, 200, false) || (trigger != "schedule" && requestID == "") {
-		return Run{}, false, validation("request ID is required (max 200 bytes)")
-	}
-	if trigger == "schedule" && !validInstant(scheduledFor) {
-		return Run{}, false, validation("scheduled_for is required")
+	if err := validateAllocationRequest(trigger, requestID, opts.Plugin, scheduledFor); err != nil {
+		return Run{}, false, err
 	}
 	if err := ValidateInput(decision.Input); err != nil {
 		return Run{}, false, err
 	}
 	input := compactInput(decision.Input)
-	receiptKey, prior, found := lookupAllocationReceipt(s.state.Receipts, id, trigger, requestID, scheduledFor)
+	receiptKey, prior, found := lookupAllocationReceipt(s.state.Receipts, id, trigger, requestID, opts.Plugin, scheduledFor)
 	if found {
 		run := s.state.Runs[runKey(id, prior.N)]
 		if prior.Trigger != trigger || !prior.ScheduledFor.Equal(scheduledFor) || !equalInput(run.Input, input) {
@@ -723,19 +828,30 @@ func (s *Store) allocate(id, trigger, requestID string, scheduledFor, next, now 
 	if !next.IsZero() && (!validInstant(next) || next.Before(d.Next) || trigger != "schedule") {
 		return Run{}, false, validation("invalid next cursor")
 	}
-	if s.state.Counters[d.Key] == math.MaxUint64 {
+	last := s.state.Counters[d.Key]
+	if opts.NumberFloor != nil {
+		last = max(last, opts.NumberFloor(d.Key, d.Spec.clone()))
+	}
+	if last == math.MaxUint64 {
 		return Run{}, false, ErrConflict
 	}
-	if decide != nil {
-		decision = decide(d.Spec.Overlap, s.unfinishedRunsLocked(id))
+	if opts.Decide != nil {
+		decision = opts.Decide(d.Spec.Overlap, s.unfinishedRunsLocked(id))
 	}
-	r := Run{AutomationID: id, Key: d.Key, N: s.state.Counters[d.Key] + 1, Revision: 1, InvocationID: "inv-" + newID(), Phase: "queued", Trigger: trigger, ScheduledFor: scheduledFor.UTC(), AcceptedAt: now.UTC(), Spec: d.Spec, Input: input}
+	r := Run{AutomationID: id, Key: d.Key, N: last + 1, Revision: 1, InvocationID: "inv-" + newID(), Phase: "queued", Trigger: trigger, ScheduledFor: scheduledFor.UTC(), AcceptedAt: now.UTC(), Spec: d.Spec, Input: input}
 	if decision.SkipReason != "" {
 		r.Phase, r.Outcome, r.Result, r.CompletedAt = "terminal", "skipped", decision.SkipReason, now.UTC()
 	}
 	st := s.copyState()
 	if err := applyAdmission(st, id, decision, now); err != nil {
 		return Run{}, false, err
+	}
+	if st.Version == legacySnapshotVersion {
+		manualCollision := trigger == "manual" && (st.Receipts[receiptKey].Trigger == "plugin" ||
+			st.Receipts[id+"/request/"+requestID].Trigger == "plugin")
+		if trigger == "plugin" || manualCollision {
+			upgradePluginReceipts(&st)
+		}
 	}
 	st.Counters[d.Key] = r.N
 	st.Runs[runKey(id, r.N)] = r
@@ -750,31 +866,62 @@ func (s *Store) allocate(id, trigger, requestID string, scheduledFor, next, now 
 	return cloneRun(r), false, nil
 }
 
-func (s *Store) unfinishedRunsLocked(id string) []Run {
-	var unfinished []Run
+func validateAllocationRequest(trigger, requestID, plugin string, scheduledFor time.Time) error {
+	if !validRunTrigger(trigger) || (plugin != "" && trigger != "plugin") {
+		return validation("invalid trigger")
+	}
+	if trigger == "plugin" && strings.TrimSpace(plugin) == "" {
+		return validation("plugin caller is required")
+	}
+	if !textValid(requestID, 200, false) || (trigger != "schedule" && requestID == "") {
+		return validation("request ID is required (max 200 bytes)")
+	}
+	if trigger == "schedule" && !validInstant(scheduledFor) {
+		return validation("scheduled_for is required")
+	}
+	return nil
+}
+
+func (s *Store) indexUnfinished() {
+	s.unfinished = make(map[string][]Run)
 	for _, run := range s.state.Runs {
-		if run.AutomationID == id && run.Phase != "terminal" {
-			unfinished = append(unfinished, cloneRun(run))
+		if run.Phase != "terminal" {
+			s.unfinished[run.AutomationID] = append(s.unfinished[run.AutomationID], run)
 		}
+	}
+}
+
+func (s *Store) unfinishedRunsLocked(id string) []Run {
+	runs := s.unfinished[id]
+	if len(runs) == 0 {
+		return nil
+	}
+	unfinished := make([]Run, len(runs))
+	for i, run := range runs {
+		unfinished[i] = cloneRun(run)
 	}
 	sort.Slice(unfinished, func(i, j int) bool { return unfinished[i].N > unfinished[j].N })
 	return unfinished
 }
 
-func lookupAllocationReceipt(receipts map[string]receipt, id, trigger, requestID string, scheduledFor time.Time) (string, receipt, bool) {
+func lookupAllocationReceipt(receipts map[string]receipt, id, trigger, requestID, plugin string, scheduledFor time.Time) (string, receipt, bool) {
 	if requestID == "" {
 		key := scheduledReceiptKey(id, scheduledFor)
 		prior, found := receipts[key]
 		return key, prior, found
 	}
-	prefix := requestReceiptPrefix(id, trigger)
-	key := prefix + requestID
-	prior, found := receipts[key]
-	if !found {
-		prior, found = receipts[id+"/request/"+requestID]
-		found = found && requestReceiptPrefix(id, prior.Trigger) == prefix
+	if trigger == "plugin" {
+		// Legacy plugin receipts have no caller to authenticate a scoped retry against.
+		key := pluginReceiptPrefix(id, plugin) + requestID
+		prior, found := receipts[key]
+		return key, prior, found
 	}
-	return key, prior, found
+	key := requestReceiptPrefix(id, trigger) + requestID
+	if prior, found := receipts[key]; found && prior.Trigger == trigger {
+		return key, prior, true
+	}
+	prior, found := receipts[id+"/request/"+requestID]
+	return key, prior, found && prior.Trigger == trigger
 }
 
 func applyAdmission(st snapshot, id string, decision Admission, now time.Time) error {
@@ -804,7 +951,7 @@ func applyAdmission(st snapshot, id string, decision Admission, now time.Time) e
 func (s *Store) UpdateRun(id string, n uint64, fn func(*Run) error) (Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.available(); err != nil {
+	if err := s.checkSnapshot(true); err != nil {
 		return Run{}, err
 	}
 	old, ok := s.state.Runs[runKey(id, n)]
@@ -842,7 +989,7 @@ func (s *Store) UpdateRun(id string, n uint64, fn func(*Run) error) (Run, error)
 func (s *Store) SetNext(id string, next time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.available(); err != nil {
+	if err := s.checkSnapshot(true); err != nil {
 		return err
 	}
 	d, ok := s.state.Definitions[id]
@@ -974,6 +1121,8 @@ func (s *Store) save(st snapshot) error {
 	}
 	s.state = st
 	s.data = data
+	s.stamp = nil
+	s.indexUnfinished()
 	return nil
 }
 func (s *Store) replace(data []byte) error {

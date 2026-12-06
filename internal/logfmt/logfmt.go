@@ -86,6 +86,11 @@ func Fmt(r io.Reader, w io.Writer) error {
 // content is tool calls only are skipped. Returns "" when no assistant message
 // has text.
 func LastAssistantText(r io.Reader) (string, error) {
+	return LastAssistantTextSince(r, time.Time{})
+}
+
+// LastAssistantTextSince skips dated replies from before the invocation.
+func LastAssistantTextSince(r io.Reader, since time.Time) (string, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, maxScanBuf), maxScanBuf)
 
@@ -100,7 +105,7 @@ func LastAssistantText(r io.Reader) (string, error) {
 		if err := json.Unmarshal(line, &ev); err != nil {
 			continue
 		}
-		if ev.Type != "assistant" {
+		if ev.Type != "assistant" || (ev.Timestamp != nil && ev.Timestamp.Before(since)) {
 			continue
 		}
 		if text := joinTextBlocks(ev.Message.Content); text != "" {
@@ -128,25 +133,43 @@ type streamEvent struct {
 	ToolName   string     `json:"tool_name,omitempty"`
 	ToolResult string     `json:"tool_result,omitempty"`
 	Message    struct {
+		ID      string         `json:"id,omitempty"`
 		Model   string         `json:"model,omitempty"`
 		Usage   *usageBlock    `json:"usage,omitempty"`
 		Content []contentBlock `json:"content"`
 	} `json:"message"`
 }
 
-// usageBlock is the token accounting on an assistant message.
+// usageBlock is a cumulative usage sample. A later split record can omit a
+// category; absence must not replace an earlier reported value with zero.
 type usageBlock struct {
-	Input       int `json:"input_tokens"`
-	Output      int `json:"output_tokens"`
-	CacheCreate int `json:"cache_creation_input_tokens"`
-	CacheRead   int `json:"cache_read_input_tokens"`
+	Input       *int `json:"input_tokens"`
+	Output      *int `json:"output_tokens"`
+	CacheCreate *int `json:"cache_creation_input_tokens"`
+	CacheRead   *int `json:"cache_read_input_tokens"`
 }
 
-func (u *usageBlock) total() Usage {
-	if u == nil {
-		return Usage{}
+func (u *usageBlock) apply(prior *Usage) *Usage {
+	if u == nil || *u == (usageBlock{}) {
+		return prior
 	}
-	return Usage{Input: u.Input, Output: u.Output, CacheCreate: u.CacheCreate, CacheRead: u.CacheRead}
+	var usage Usage
+	if prior != nil {
+		usage = *prior
+	}
+	if u.Input != nil {
+		usage.Input = *u.Input
+	}
+	if u.Output != nil {
+		usage.Output = *u.Output
+	}
+	if u.CacheCreate != nil {
+		usage.CacheCreate = *u.CacheCreate
+	}
+	if u.CacheRead != nil {
+		usage.CacheRead = *u.CacheRead
+	}
+	return &usage
 }
 
 type contentBlock struct {
@@ -200,8 +223,8 @@ func formatToolArg(toolName string, input map[string]any) string {
 		}
 	case "bash":
 		if cmd, ok := input["command"].(string); ok {
-			if len(cmd) > 80 {
-				cmd = cmd[:80] + "..."
+			if prefix, clipped := truncateUTF8(cmd, 80); clipped {
+				cmd = prefix + "..."
 			}
 			return " " + cmd
 		}
@@ -315,6 +338,7 @@ type piEntry struct {
 	Usage   json.RawMessage `json:"usage,omitempty"`
 	Message struct {
 		Role       string           `json:"role"`
+		Model      string           `json:"model,omitempty"`
 		ToolName   string           `json:"toolName,omitempty"`
 		ToolCallID json.RawMessage  `json:"toolCallId,omitempty"`
 		IsError    json.RawMessage  `json:"isError,omitempty"`
@@ -466,7 +490,8 @@ func formatToolResultSummary(toolName, result string) string {
 	case "bash":
 		firstLine := strings.TrimSpace(lines[0])
 		if len(firstLine) > 60 {
-			firstLine = firstLine[:57] + "..."
+			prefix, _ := truncateUTF8(firstLine, 57)
+			firstLine = prefix + "..."
 		}
 		if lineCount == 1 {
 			return firstLine

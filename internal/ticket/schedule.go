@@ -72,7 +72,7 @@ func (t *Ticket) ClearSchedule() error {
 }
 
 // scheduleLocalLayouts are the zoneless spellings ParseScheduleFlex accepts
-// beside RFC 3339. Both are read in the local zone, which is what a person
+// beside RFC 3339. They are read in the local zone, which is what a person
 // typing one of them at a terminal means.
 var scheduleLocalLayouts = []string{"2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02 15:04", "2006-01-02T15:04"}
 
@@ -87,14 +87,21 @@ var scheduleLocalLayouts = []string{"2006-01-02 15:04:05", "2006-01-02T15:04:05"
 // it means depends on the zone the reader is in, and a schedule that fires a
 // day early in another zone is worse than a rejection.
 func ParseScheduleFlex(s string) (time.Time, error) {
+	return parseScheduleFlex(s, time.Local)
+}
+
+func parseScheduleFlex(s string, loc *time.Location) (time.Time, error) {
 	if at, err := time.Parse(time.RFC3339, s); err == nil {
 		return at, nil
 	}
 	for _, layout := range scheduleLocalLayouts {
-		// ParseInLocation, not Parse: Parse reads a zoneless string as UTC.
-		// A wall time in the fall-back hour is ambiguous and resolves to the
-		// first of the two instants; no zoneless spelling can distinguish them.
-		if at, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+		if at, err := time.ParseInLocation(layout, s, loc); err == nil {
+			// Compare canonical clock readings to detect a DST jump without
+			// rejecting other accepted spellings such as an unpadded hour.
+			wall, _ := time.Parse(layout, s)
+			if at.Format(layout) != wall.Format(layout) {
+				return time.Time{}, fmt.Errorf("local time %q does not exist in %s; pass an RFC 3339 timestamp with an explicit offset", s, loc)
+			}
 			return at, nil
 		}
 	}

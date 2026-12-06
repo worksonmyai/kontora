@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/stats"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -53,7 +54,7 @@ type statsResult struct {
 type statsSidecar struct {
 	modTime  time.Time
 	size     int64
-	metadata stats.SidecarMetadata
+	metadata logfmt.TapeMetadata
 	missing  bool
 }
 
@@ -327,19 +328,19 @@ func (c *statsCache) sidecar(path string, ended bool) (string, *stats.Usage, boo
 	}
 	u := metadata.Usage
 	return metadata.Model, &stats.Usage{
-		In:          int(u.Input + u.CacheCreate + u.CacheRead),
-		Out:         int(u.Output),
-		CacheCreate: int(u.CacheCreate),
-		CacheRead:   int(u.CacheRead),
+		In:          u.Input + u.CacheCreate + u.CacheRead,
+		Out:         u.Output,
+		CacheCreate: u.CacheCreate,
+		CacheRead:   u.CacheRead,
 	}, true
 }
 
-func (c *statsCache) sidecarMetadata(path string, ended bool) (stats.SidecarMetadata, bool) {
+func (c *statsCache) sidecarMetadata(path string, ended bool) (logfmt.TapeMetadata, bool) {
 	c.mu.Lock()
 	cached, cachedOK := c.sidecars[path]
 	c.mu.Unlock()
 	if cachedOK && cached.missing {
-		return stats.SidecarMetadata{}, false
+		return logfmt.TapeMetadata{}, false
 	}
 
 	info, err := os.Stat(path)
@@ -347,21 +348,30 @@ func (c *statsCache) sidecarMetadata(path string, ended bool) (stats.SidecarMeta
 		if ended {
 			c.storeSidecar(path, statsSidecar{missing: true})
 		}
-		return stats.SidecarMetadata{}, false
+		return logfmt.TapeMetadata{}, false
 	}
 	if cachedOK && cached.size == info.Size() && cached.modTime.Equal(info.ModTime()) {
 		return cached.metadata, true
 	}
 
-	metadata, err := stats.ReadSidecarMetadata(path)
+	metadata, err := readTapeMetadata(path)
 	if err != nil {
 		// A tape that fails to parse fails the same way next time. Remember the
 		// empty answer against its size and modtime, like any other read, so one
 		// corrupt file is not re-parsed on every poll.
-		metadata = stats.SidecarMetadata{}
+		metadata = logfmt.TapeMetadata{}
 	}
 	c.storeSidecar(path, statsSidecar{modTime: info.ModTime(), size: info.Size(), metadata: metadata})
 	return metadata, true
+}
+
+func readTapeMetadata(path string) (logfmt.TapeMetadata, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return logfmt.TapeMetadata{}, err
+	}
+	defer f.Close()
+	return logfmt.ReadTapeMetadata(f)
 }
 
 func (c *statsCache) storeSidecar(path string, entry statsSidecar) {

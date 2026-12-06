@@ -11,12 +11,14 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/process"
 	glua "github.com/yuin/gopher-lua"
 	"github.com/yuin/gopher-lua/parse"
 )
@@ -315,16 +317,21 @@ func (v *vm) openLibraries(opts Options) *glua.LTable {
 		L.Push(L.NewFunction(open))
 		L.Call(0, 0)
 	}
-	// collectgarbage runs the collector for the whole daemon.
-	for _, name := range []string{"dofile", "loadfile", "module", "_printregs", "collectgarbage"} {
+	// collectgarbage runs the collector for the whole daemon. Dynamic loading
+	// can read and compile code outside the Lua VM's deadline checks.
+	for _, name := range []string{"dofile", "load", "loadfile", "loadstring", "module", "_printregs", "collectgarbage"} {
 		L.SetGlobal(name, glua.LNil)
 	}
-	os := L.GetGlobal("os").(*glua.LTable)
-	allowed := L.NewTable()
-	for _, name := range []string{"time", "date", "clock", "difftime", "getenv"} {
-		allowed.RawSetString(name, os.RawGetString(name))
-	}
-	L.SetGlobal("os", allowed)
+	// Restrict the table in place so the Lua module cache holds the same policy.
+	osLib := L.GetGlobal("os").(*glua.LTable)
+	osLib.ForEach(func(name, _ glua.LValue) {
+		switch name {
+		case glua.LString("time"), glua.LString("date"), glua.LString("clock"), glua.LString("difftime"):
+		default:
+			osLib.RawSet(name, glua.LNil)
+		}
+	})
+	osLib.RawSetString("getenv", L.NewFunction(pluginGetenv))
 
 	k := L.NewTable()
 	L.SetGlobal("require", L.NewFunction(func(L *glua.LState) int {
@@ -338,6 +345,21 @@ func (v *vm) openLibraries(opts Options) *glua.LTable {
 	v.registerBaseModules(k)
 	v.registerHostModules(k, opts)
 	return k
+}
+
+func pluginGetenv(l *glua.LState) int {
+	key := l.CheckString(1)
+	if key != "" && !strings.ContainsAny(key, "=\x00") {
+		// Use the same credential filter as k.exec without fetching blocked values.
+		if allowed, err := process.SanitizeEnvironment([]string{key + "="}, nil, nil); err == nil && len(allowed) != 0 {
+			if value := os.Getenv(key); value != "" {
+				l.Push(glua.LString(value))
+				return 1
+			}
+		}
+	}
+	l.Push(glua.LNil)
+	return 1
 }
 
 func (v *vm) callOnly(name string, fn glua.LGFunction) *glua.LFunction {

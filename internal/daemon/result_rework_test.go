@@ -19,24 +19,28 @@ import (
 
 func TestReworkFinalizationReplay(t *testing.T) {
 	cases := []struct {
-		name, report, outcome string
-		supervised, failWrite bool
-		exit                  int
-		want                  ticket.Status
+		name, report, outcome          string
+		supervised, failWrite, replace bool
+		exit                           int
+		want                           ticket.Status
 	}{
 		{name: "supervised complete", supervised: true, report: "complete", outcome: "success", want: ticket.StatusHumanReview},
 		{name: "supervised complete replay", supervised: true, report: "complete", failWrite: true, outcome: "success", want: ticket.StatusHumanReview},
 		{name: "supervised blocked", supervised: true, report: "blocked", outcome: "blocked", want: ticket.StatusPaused},
 		{name: "supervised blocked replay", supervised: true, report: "blocked", failWrite: true, outcome: "blocked", want: ticket.StatusPaused},
 		{name: "unsupervised complete", outcome: "success", want: ticket.StatusHumanReview},
+		{name: "new feedback is not consumed by an old run", replace: true, outcome: "success", want: ticket.StatusHumanReview},
 		{name: "unsupervised failure", exit: 1, outcome: "failure", want: ticket.StatusPaused},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newEpicAgentHarness(t)
 			h.cfg.ReworkIsBuiltin = true
-			h.cfg.Stages[config.ReworkStageName] = config.Stage{Prompt: "Address feedback for {{ .Ticket.ID }}"}
+			h.cfg.Stages[config.ReworkStageName] = config.Stage{Prompt: "Address feedback for {{ .Ticket.ID }}: {{ plannotatorReview }}"}
 			h.cfg.Agents["agent1"] = config.Agent{Binary: "claude"}
+			h.cfg.Plannotator.ReviewsDir = t.TempDir()
+			reviewFile := filepath.Join(h.cfg.Plannotator.ReviewsDir, "tst-rework-replay.md")
+			require.NoError(t, os.WriteFile(reviewFile, []byte("Please add a test."), 0o644))
 			if tc.failWrite {
 				h.cfg.Hooks = config.Hooks{config.HookStageEnd: {{Name: "fail-ticket-write", Run: `chmod 444 "$KONTORA_TICKET_FILE"`}}}
 			}
@@ -56,6 +60,10 @@ func TestReworkFinalizationReplay(t *testing.T) {
 			calls := 0
 			d, collect := h.newMetricsDaemon(h.cfg, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
 				calls++
+				assert.Contains(t, renderedPrompt(p), "Please add a test.")
+				if tc.replace {
+					require.NoError(t, atomicWriteFile(reviewFile, []byte("Please also add docs."), 0o644))
+				}
 				assert.Equal(t, tc.supervised, p.RequireTermination)
 				if tc.supervised {
 					_, err := session.PublishResult(p.Env["KONTORA_RESULT_FILE"], session.Result{Outcome: tc.report, Summary: "Feedback inspected", NextStep: "Provide evidence"})
@@ -98,6 +106,7 @@ func TestReworkFinalizationReplay(t *testing.T) {
 				assert.Contains(t, d.pendingFinalizations, rec.Invocation.ID)
 				assert.Contains(t, d.running, tkt.ID, "failed final write retains the reservation")
 				assert.Empty(t, summaryStarted, "a failed final write must not start the summary")
+				assert.FileExists(t, reviewFile, "a failed final write must not consume feedback")
 				d.handleFileChanged(path)
 				require.Equal(t, ticket.StatusInProgress, h.readTask("tst-rework-replay.md").Status)
 				require.Contains(t, d.running, tkt.ID, "failed replay retains the reservation")
@@ -140,6 +149,16 @@ func TestReworkFinalizationReplay(t *testing.T) {
 				assert.Empty(t, got.FinalSummary)
 				assert.Empty(t, summaryStarted)
 			}
+			switch {
+			case tc.replace:
+				body, err := os.ReadFile(reviewFile)
+				require.NoError(t, err)
+				assert.Equal(t, "Please also add docs.", string(body))
+			case tc.want == ticket.StatusHumanReview:
+				assert.NoFileExists(t, reviewFile)
+			default:
+				assert.FileExists(t, reviewFile)
+			}
 			assert.Equal(t, 1, calls)
 			metric, ok := collect()["kontora.stage.runs"]
 			require.True(t, ok, "replayed rework must record its validated run")
@@ -147,6 +166,35 @@ func TestReworkFinalizationReplay(t *testing.T) {
 			assert.Equal(t, map[string]int64{config.ReworkStageName: 1}, sumByAttr(t, metric, "stage"))
 		})
 	}
+}
+
+func TestPlannotatorHuntReworkSummaryRespectsBoardControl(t *testing.T) {
+	h := newPlannotatorHarness(t)
+	h.cfg.Agents["agent1"] = config.Agent{Binary: "claude"}
+	calls := make(chan struct{}, 1)
+	d := h.newAnnotationDaemon(DirectRunner, WithFinalSummarySpawner(func(context.Context, FinalSummaryParams) (string, error) {
+		calls <- struct{}{}
+		return "Completed implementation and review", nil
+	}))
+	const id = "tst-hunt-review-managed-summary"
+	path := h.writeTicket(id+".md", h.reviewTaskMD(id, "human_review", "kontora/"+id))
+	current := h.readTask(id + ".md")
+	current.SetBody(current.Body + "\nTicket goal for the summary.\n")
+	require.NoError(t, current.SetField("stage", config.ReworkStageName))
+	require.NoError(t, current.SetField("history", []ticket.HistoryEntry{
+		{Stage: "step2", Agent: "agent1", Summary: "Initial implementation"},
+		{Stage: config.ReworkStageName, Agent: "agent1", Summary: "Reviewed tests"},
+	}))
+	require.GreaterOrEqual(t, len(eligibleFinalSummaryRuns(current)), finalSummaryMinRuns)
+	control := filepath.Join(h.tasksDir, ".kontora")
+	require.NoError(t, os.MkdirAll(control, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(control, "fixture-control-state"), nil, 0o600))
+	require.ErrorIs(t, ticket.CheckBoardControl(h.tasksDir), ticket.ErrManaged)
+	d.finishRework(context.Background(), spawnAgentParams{cfg: h.cfg, log: testLogger(t), ticketID: id,
+		filePath: path, agentName: "agent1", repoPath: h.repoDir}, agentRun{}, current, nil)
+	d.background.Wait()
+	assert.Empty(t, calls)
+	assert.Empty(t, h.readTask(id+".md").FinalSummary)
 }
 
 func TestSupervisedReworkOutcomes(t *testing.T) {

@@ -10,9 +10,8 @@ import (
 	"time"
 )
 
-// apiErrorMarker gates JSON parsing to lines that could carry the error flag,
-// so oversized tool-result lines are skipped cheaply instead of parsed.
-var apiErrorMarker = []byte("isApiErrorMessage")
+// Skip records that cannot be Claude assistant turns before decoding their JSON.
+var claudeAssistantMarker = []byte(`"assistant"`)
 
 // scanClaudeSessionError scans a Claude session JSONL file for a synthetic
 // API-error message. Claude Code writes these entries (isApiErrorMessage=true,
@@ -22,10 +21,9 @@ var apiErrorMarker = []byte("isApiErrorMessage")
 // fires the Stop hook, so kontora sees a clean exit and would otherwise treat
 // the failed run as success.
 //
-// It returns the error text of the last such message and true if one is found.
-// The whole message is parsed leniently so a flag is honored even if the
-// content shape is unexpected.
-func scanClaudeSessionError(path string) (string, bool) {
+// The last assistant message of this invocation decides, not a stale error
+// that a continuation has since recovered from.
+func scanClaudeSessionError(path string, startedAt time.Time) (string, bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", false
@@ -39,14 +37,16 @@ func scanClaudeSessionError(path string) (string, bool) {
 	var found bool
 	for {
 		line, readErr := reader.ReadBytes('\n')
-		if bytes.Contains(line, apiErrorMarker) {
+		if bytes.Contains(line, claudeAssistantMarker) {
 			var ev sessionErrEntry
-			if json.Unmarshal(line, &ev) == nil && ev.IsAPIErrorMessage {
-				found = true
-				if t := errMessageText(ev.Message); t != "" {
-					reason = t
-				} else if reason == "" {
-					reason = "agent reported an API error"
+			if json.Unmarshal(line, &ev) == nil && ev.Type == "assistant" &&
+				(ev.Timestamp.IsZero() || !ev.Timestamp.Before(startedAt)) {
+				found, reason = ev.IsAPIErrorMessage, ""
+				if found {
+					reason = errMessageText(ev.Message)
+					if reason == "" {
+						reason = "agent reported an API error"
+					}
 				}
 			}
 		}
@@ -58,6 +58,8 @@ func scanClaudeSessionError(path string) (string, bool) {
 }
 
 type sessionErrEntry struct {
+	Type              string          `json:"type"`
+	Timestamp         time.Time       `json:"timestamp"`
 	IsAPIErrorMessage bool            `json:"isApiErrorMessage"`
 	Message           json.RawMessage `json:"message"`
 }

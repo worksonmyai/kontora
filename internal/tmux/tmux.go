@@ -38,7 +38,8 @@ func CompactChannelName(sessionName, ticketID, scope string) string {
 	return name
 }
 
-// WindowTarget matches both the session and window names exactly.
+// WindowTarget matches literal session/window names without pane syntax.
+// For names containing dots, resolve an exact WindowIdentity instead.
 func WindowTarget(sessionName, ticketID string) string {
 	return "=" + sessionName + ":=" + ticketID
 }
@@ -56,6 +57,13 @@ func sendKeysCmd(args ...string) *exec.Cmd {
 
 // SendKeys sends keystrokes to a ticket's tmux window.
 func SendKeys(sessionName, ticketID, keys string) error {
+	if strings.Contains(ticketID, ".") {
+		id, err := ResolveExactWindowIdentity(context.Background(), sessionName, ticketID)
+		if err != nil {
+			return err
+		}
+		return (identityTmux{id}).SendKeys(keys)
+	}
 	out, err := sendKeysCmd("-t", WindowTarget(sessionName, ticketID), keys, "Enter").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("tmux send-keys: %s: %w", strings.TrimSpace(string(out)), err)
@@ -73,6 +81,13 @@ const sendKeysEnterDelay = 150 * time.Millisecond
 // fixed keystroke: tmux reads words like "Enter" or "C-c" in its argument as
 // the keys they name, so prompt text would arrive mangled.
 func SendKeysLiteral(sessionName, ticketID, text string) error {
+	if strings.Contains(ticketID, ".") {
+		id, err := ResolveExactWindowIdentity(context.Background(), sessionName, ticketID)
+		if err != nil {
+			return err
+		}
+		return (identityTmux{id}).SendLiteral(text)
+	}
 	target := WindowTarget(sessionName, ticketID)
 	out, err := sendKeysCmd("-t", target, "-l", "--", text).CombinedOutput()
 	if err != nil {
@@ -90,6 +105,13 @@ func SendKeysLiteral(sessionName, ticketID, text string) error {
 func KillWindow(sessionName, ticketID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if strings.Contains(ticketID, ".") {
+		id, err := ResolveExactWindowIdentity(ctx, sessionName, ticketID)
+		if err != nil {
+			return err
+		}
+		return KillWindowIdentity(id)
+	}
 	out, err := exec.CommandContext(ctx, "tmux", "kill-window", "-t", WindowTarget(sessionName, ticketID)).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("tmux kill-window: %s: %w", strings.TrimSpace(string(out)), err)
@@ -181,6 +203,13 @@ func ListWindows(sessionName string) ([]string, error) {
 
 // PipePaneTo captures raw PTY output up to 16 MiB, then drains without writing.
 func PipePaneTo(sessionName, ticketID, logPath string) error {
+	if strings.Contains(ticketID, ".") {
+		id, err := ResolveExactWindowIdentity(context.Background(), sessionName, ticketID)
+		if err != nil {
+			return err
+		}
+		return (identityTmux{id}).pipePane(logPath)
+	}
 	pipeCmd, err := paneLogCommand(logPath)
 	if err != nil {
 		return err
@@ -201,6 +230,16 @@ func newWindow(sessionName, ticketID, dir, script string) error {
 
 // mayHaveCreated is false only if no command could have created the window.
 func createWindow(session, window, dir, script string, printArgs []string) (out []byte, mayHaveCreated bool, err error) {
+	// tmux may fall back to $HOME if its -c directory is missing.
+	if dir != "" {
+		info, err := os.Stat(dir)
+		if err != nil {
+			return nil, false, fmt.Errorf("tmux working directory: %w", err)
+		}
+		if !info.IsDir() {
+			return nil, false, fmt.Errorf("tmux working directory %q is not a directory", dir)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	create := func(args ...string) ([]byte, bool, error) {

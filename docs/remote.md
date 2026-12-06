@@ -58,7 +58,11 @@ See the [CLI reference](cli.md#remote-mode) for supported commands. Setup, daemo
 
 ## Connect from a browser
 
-Open `http://HOST:PORT/?token=SECRET` once, replacing all three placeholders. Kontora stores a `kontora_token` cookie for later API and terminal requests. Treat this URL as a credential; do not share it or put it in screenshots.
+Open `http://HOST:PORT/?token=SECRET`, replacing all three placeholders. Treat this URL as a credential; do not share it or put it in screenshots. On successful sign-in, Kontora removes the token from the URL and sets a `kontora_token` session cookie for API requests, event streams, and terminal connections. The cookie contains a session credential, not the shared token.
+
+The session survives a browser restart but expires 30 days after sign-in or when the daemon restarts, whichever comes first. Sign in again when prompted. Expiration is checked on new requests and connections; it does not close an already-open stream.
+
+Cookies are scoped to a hostname, not a port. A service on another port of the same hostname may receive or overwrite the cookie. The cookie cannot sign in to a different daemon instance, but another service that receives it could use it against the daemon that issued it until it expires. Use a dedicated hostname for Kontora, especially when other services are untrusted or you run multiple daemons.
 
 When a token is configured, `/api/*` and `/ws/*` require authentication. The static page and `GET /health` stay public. Without a token, the API is open to clients that can reach it and pass the Host/origin checks.
 
@@ -92,7 +96,7 @@ Ticket refresh does not reconnect the terminal. If the terminal disconnects, tap
 | Symptom | Check |
 |---------|-------|
 | Connection refused | Confirm the daemon is running and its address, port, and firewall permit the connection. |
-| `401 Unauthorized` | Check the client token against the daemon's token. Restart after changing the daemon token. |
+| `401 Unauthorized` | In a browser, sign in again if the session expired or the daemon restarted. In the CLI, check the client token against the daemon's token. Restart after changing the daemon token. |
 | `403 Forbidden` | Check `web.allowed_hosts` and any proxy's Origin headers. |
 | Ticket path not found | Use a repository path on the daemon host or inside its container. |
 

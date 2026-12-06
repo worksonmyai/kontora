@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -531,8 +532,9 @@ type Daemon struct {
 	// notifyWarned remembers what each ticket was last warned about for its
 	// notify: and notify_channels: fields, so re-reading an unchanged ticket
 	// does not repeat the warning on every watcher event.
-	notifyWarned map[string]string
-	plannotator  map[string]context.CancelFunc // in-flight plannotator subprocesses
+	notifyWarned       map[string]string
+	plannotator        map[string]context.CancelFunc // in-flight plannotator subprocesses
+	plannotatorReviews sync.Map                      // ticket ID -> *plannotatorReview; observed even outside d.mu
 	// plannotatorDeferred holds the tickets whose pickup runTicket dropped
 	// because a Plannotator session was open. releasePlannotator offers each of
 	// them again when the session closes.
@@ -747,6 +749,22 @@ func (d *Daemon) ticketLog(ticketID string) *slog.Logger {
 	return d.log.With("ticket", ticketID)
 }
 
+func prepareStartupBoard(cfg *config.Config) (string, error) {
+	if err := cfg.Web.ValidateConnection(); err != nil {
+		return "", err
+	}
+	tasksDir := expandTilde(cfg.TicketsDir)
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		return "", fmt.Errorf("creating tickets dir: %w", err)
+	}
+	// Resolve before scanning or watching so a symlink cannot redirect later writes.
+	resolved, err := config.DirectoryIdentity(tasksDir)
+	if err != nil {
+		return "", fmt.Errorf("resolving tickets dir: %w", err)
+	}
+	return resolved, nil
+}
+
 func (d *Daemon) Run(ctx context.Context) error {
 	// Claim SIGHUP first. A signal delivered before signal.Notify takes its
 	// default disposition and terminates the process, so every statement above
@@ -770,17 +788,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// lifetime, which is why reloadConfig pins them (see pinRestartOnly).
 	startup := *d.config()
 	cfg := &startup
-
-	tasksDir := expandTilde(cfg.TicketsDir)
-	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
-		return fmt.Errorf("creating tickets dir: %w", err)
-	}
-	// Resolve before scanning or watching so a symlink cannot redirect later writes.
-	tasksDir, err = config.DirectoryIdentity(tasksDir)
+	tasksDir, err := prepareStartupBoard(cfg)
 	if err != nil {
-		return fmt.Errorf("resolving tickets dir: %w", err)
+		return err
 	}
-	cfg.TicketsDir = tasksDir
+	cfg.SetEffectiveTicketsDir(tasksDir)
 	d.cfg.Store(cfg)
 	if err := discoverControlAuthority(tasksDir); err != nil {
 		return err
@@ -838,7 +850,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}
 		d.log.Error("recovering ticket transfers", "err", recoveryErr)
 	}
-	launches, err := launchjournal.Open(cfg.LogsDir, tasksDir, d.lockPath, d.instanceName)
+	launches, err := launchjournal.Open(cfg.LogsDir, tasksDir, d.lockPath)
 	if err != nil {
 		return fmt.Errorf("open ticket launch journal: %w", err)
 	}
@@ -1367,14 +1379,14 @@ func (d *Daemon) adoptObservedTicket(t *ticket.Ticket, path string, observed os.
 			cancel()
 		}
 		if t.Status == ticket.StatusCancelled {
-			d.background.Go(func() { d.cleanupWorktree(log, t) })
+			d.queueObservedWorktreeCleanup(log, t, path, prev)
 		}
 	case t.Status == ticket.StatusDone, t.Status == ticket.StatusArchived:
 		if cancel, ok := d.running[t.ID]; ok {
 			log.Info("killing agent", "reason", "user set "+string(t.Status))
 			cancel()
 		}
-		d.background.Go(func() { d.cleanupWorktree(log, t) })
+		d.queueObservedWorktreeCleanup(log, t, path, prev)
 	default:
 		if cfg.IsCustomStatus(string(t.Status)) {
 			if cancel, ok := d.running[t.ID]; ok {
@@ -1474,24 +1486,61 @@ func ticketBase(t *ticket.Ticket) string {
 // propagate errors — a failed cleanup should not block ticket completion.
 // Dirty worktrees are preserved (branch and directory kept intact).
 func (d *Daemon) removeWorktreeAt(log *slog.Logger, t *ticket.Ticket, repoPath, wtPath string) {
-	if d.workflowWorktreeReserved(repoPath, wtPath) {
-		log.Warn("worktree cleanup refused while a workflow wait reserves it")
+	if wtPath == "" {
 		return
 	}
-	if wtPath != "" {
-		if err := d.GuardTicketLaunch("", "", "", launchWorktreePath(wtPath)); err != nil {
-			log.Warn("worktree cleanup refused by ticket launch journal", "err", err)
-			return
+	cfg := d.config()
+	removed, err := d.removeKnownTicketWorktree(cfg, t, repoPath, wtPath, ticketBranch(cfg, t))
+	d.logRemoveResult(log, removed, err)
+}
+
+// The caller supplies the path used by the execution, not a new branch lookup
+// based on edited ticket fields. A recorded checkout must agree with both.
+func (d *Daemon) removeKnownTicketWorktree(cfg *config.Config, t *ticket.Ticket, repoPath, wtPath, branch string) (bool, error) {
+	if t.HasOwnershipMetadata() || d.claimedElsewhere(t) || ticket.CheckBoardControl(expandTilde(cfg.TicketsDir)) != nil {
+		return false, fmt.Errorf("ordinary cleanup refused for managed or foreign control state")
+	}
+	if repoPath == "" {
+		return false, fmt.Errorf("%w: execution checkout repository missing", worktree.ErrRecoveryRequired)
+	}
+	common, err := worktree.CommonDir(repoPath)
+	if err != nil {
+		return false, err
+	}
+	if ticketRepo := expandTilde(t.Path); ticketRepo != repoPath {
+		if ticketRepo == "" {
+			return false, fmt.Errorf("%w: ticket checkout repository missing", worktree.ErrRecoveryRequired)
+		}
+		ticketCommon, err := worktree.CommonDir(ticketRepo)
+		if err != nil || ticketCommon != common {
+			return false, fmt.Errorf("%w: ticket checkout repository changed", worktree.ErrRecoveryRequired)
 		}
 	}
-	removed, err := d.removeTicketWorktree(d.config(), t, repoPath, wtPath)
-	d.logRemoveResult(log, removed, err)
+	expected := worktree.Checkout{Repository: common, Path: launchWorktreePath(wtPath), Branch: branch}
+	recorded, err := readTicketCheckout(cfg, t.ID)
+	if err != nil {
+		return false, fmt.Errorf("reading ticket checkout: %w", err)
+	}
+	if recorded != nil && *recorded != expected {
+		return false, fmt.Errorf("%w: recorded ticket checkout does not match the execution", worktree.ErrRecoveryRequired)
+	}
+	return d.removeGuardedTicketWorktree(cfg, t, repoPath, expected)
+}
+
+func (d *Daemon) removeGuardedTicketWorktree(cfg *config.Config, t *ticket.Ticket, repoPath string, checkout worktree.Checkout) (bool, error) {
+	if d.workflowWorktreeReserved(repoPath, checkout.Path) {
+		return false, fmt.Errorf("worktree is reserved by a workflow wait")
+	}
+	if err := d.GuardTicketLaunch("", checkout.Repository, checkout.Branch, checkout.Path); err != nil {
+		return false, err
+	}
+	return d.removeTicketWorktree(cfg, t, repoPath, checkout)
 }
 
 func (d *Daemon) logRemoveResult(log *slog.Logger, removed bool, err error) {
 	switch {
 	case errors.Is(err, worktree.ErrDirtyWorktree):
-		log.Warn("worktree has uncommitted changes, keeping it")
+		log.Warn("worktree has local changes or files, keeping it")
 	case err != nil:
 		log.Warn("worktree cleanup failed", "err", err)
 	case removed:
@@ -1522,14 +1571,33 @@ func isTerminalOverride(s ticket.Status) bool {
 	return s == ticket.StatusCancelled || s == ticket.StatusDone || s == ticket.StatusArchived
 }
 
-// cleanupWorktree resolves repo info from a ticket and removes its worktree.
-// Safe to call from a goroutine. Callers must not hold d.mu.
+func sameTicketCheckoutTarget(cfg *config.Config, a, b *ticket.Ticket) bool {
+	return a.ID == b.ID && a.Path == b.Path && ticketBranch(cfg, a) == ticketBranch(cfg, b)
+}
+
+func (d *Daemon) queueObservedWorktreeCleanup(log *slog.Logger, t *ticket.Ticket, filePath string, prev *ticketState) {
+	if prev != nil && !sameTicketCheckoutTarget(d.config(), prev.ticket, t) {
+		log.Warn("worktree cleanup skipped because ticket checkout identity changed")
+		return
+	}
+	snapshot := t.Clone()
+	d.background.Go(func() { d.cleanupTicketWorktree(log, snapshot, filePath, "") })
+}
+
 func (d *Daemon) cleanupWorktree(log *slog.Logger, t *ticket.Ticket) {
-	if t.HasOwnershipMetadata() || d.claimedElsewhere(t) || ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)) != nil {
+	d.cleanupTicketWorktree(log, t, "", "")
+}
+
+// A branch name in the edited ticket's repository is not proof of ownership.
+// Older tickets without a recorded checkout can only clean up the managed path.
+// Safe to call from a goroutine. Callers must not hold d.mu.
+func (d *Daemon) cleanupTicketWorktree(log *slog.Logger, t *ticket.Ticket, filePath, branchKey string) {
+	cfg := d.config()
+	if t.HasOwnershipMetadata() || d.claimedElsewhere(t) || ticket.CheckBoardControl(expandTilde(cfg.TicketsDir)) != nil {
 		log.Warn("ordinary cleanup refused for managed or foreign control state")
 		return
 	}
-	_, repoPath, err := d.resolvePath(t)
+	repoName, repoPath, err := d.resolvePath(t)
 	if err != nil {
 		log.Warn("worktree cleanup: resolve path failed", "err", err)
 		return
@@ -1541,21 +1609,47 @@ func (d *Daemon) cleanupWorktree(log *slog.Logger, t *ticket.Ticket) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	branch := ticketBranch(d.config(), t)
+	if filePath != "" {
+		// The watcher or teardown may have queued this before a new edit.
+		current, err := ticket.ParseFile(filePath)
+		if err != nil || !isTerminalOverride(current.Status) || !current.Kontora ||
+			current.HasOwnershipMetadata() || d.claimedElsewhere(current) || !sameTicketCheckoutTarget(cfg, t, current) {
+			return
+		}
+		t = current
+	}
+	branch := ticketBranch(cfg, t)
+	key := commonDir + "\x00" + branch
+	if branchKey != "" && branchKey != key {
+		log.Warn("worktree cleanup skipped because execution checkout identity changed")
+		return
+	}
 	_, running := d.running[t.ID]
-	_, branchReserved := d.branchHolderLocked(commonDir + "\x00" + branch)
+	_, branchReserved := d.branchHolderLocked(key)
 	if running || branchReserved {
 		log.Warn("worktree cleanup deferred while execution remains reserved")
 		return
 	}
-	wtPath, err := worktree.FindWorktreeForBranch(repoPath, branch)
+	checkout, err := readTicketCheckout(cfg, t.ID)
 	if err != nil {
-		log.Warn("worktree cleanup: find checkout failed", "err", err)
+		log.Warn("worktree cleanup: read checkout identity failed", "err", err)
 		return
 	}
-	if wtPath != "" {
-		d.removeWorktreeAt(log, t, repoPath, wtPath)
+	if checkout == nil {
+		managed := d.worktrees.Path(repoName, t.ID)
+		checkout = &worktree.Checkout{
+			Repository: commonDir, Branch: branch,
+			Path: filepath.Join(launchWorktreePath(filepath.Dir(managed)), filepath.Base(managed)),
+		}
+	} else if checkout.Repository != commonDir || checkout.Branch != branch {
+		log.Warn("worktree cleanup skipped because recorded checkout identity changed")
+		return
 	}
+	// Keep the daemon reservation check and removal indivisible relative to
+	// pickup. TryRemoveCheckout will preserve the checkout rather than wait
+	// for a Git ownership lock held by (possibly hook-running) worktree add.
+	removed, err := d.removeGuardedTicketWorktree(cfg, t, repoPath, *checkout)
+	d.logRemoveResult(log, removed, err)
 }
 
 // blockersLocked returns the dependency ids that hold a ticket back: the ones
@@ -1781,6 +1875,7 @@ func (d *Daemon) runTicket(ctx context.Context, ticketID string) {
 		return
 	}
 	defer d.finishOrdinaryRun(taskCtx, taskCancel, ticketID, branchKey, filePath, log)
+	defer d.pauseChangedExecution(ctx, taskCtx, ticketID, filePath)
 	branch := ticketBranch(cfg, t)
 	if !d.prepareExecution(taskCtx, t, filePath) {
 		return
@@ -1794,6 +1889,14 @@ func (d *Daemon) runTicket(ctx context.Context, ticketID string) {
 		return
 	}
 
+	if !t.IsAgentEpic() && t.Pipeline == "" && t.Stage == config.ReworkStageName {
+		if !cfg.ReworkIsBuiltin {
+			d.pauseExecution(taskCtx, t, filePath, "standalone review requires the built-in rework stage")
+			return
+		}
+		d.runReworkStage(ctx, taskCtx, cfg, log, ticketID, t, filePath)
+		return
+	}
 	if t.IsAgentEpic() || t.Pipeline == "" {
 		d.runSimpleTicket(ctx, taskCtx, cfg, log, ticketID, t, filePath)
 		return
@@ -2072,6 +2175,59 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 	}
 }
 
+// An identity edit invalidates the exit result, not the local claim. Once the
+// old execution has stopped, park the edited ticket rather than replaying it.
+func (d *Daemon) pauseChangedExecution(root, task context.Context, id, path string) {
+	claim := executionFrom(task)
+	if claim == nil || root.Err() != nil || ordinaryReservationRetained(task) {
+		return
+	}
+	if current, err := ticket.ParseFile(path); err != nil || !current.IsRunning() {
+		return
+	}
+	var saved bool
+	err := d.withTicketMutationScope(root, notify.OriginDaemon, func(repo app.MutationRepository) error {
+		if d.executions[id] != claim || d.launchBlocksRecovery(id) {
+			return nil
+		}
+		st, err := repo.Get(id)
+		if errors.Is(err, app.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		t := st.Ticket
+		actual, expected := executionOf(t), claim.expected
+		// The workflow journal owns recovery for graph invocations.
+		if t.GraphState != nil || expected.workflow != "" {
+			return nil
+		}
+		if st.FilePath != path || t.HasOwnershipMetadata() || t.IsPassiveEpic() || actual == expected ||
+			actual.status != expected.status || actual.runningStatus != expected.runningStatus ||
+			actual.owner != d.instanceName || actual.started != expected.started || actual.invocation != expected.invocation {
+			return nil
+		}
+		if err := t.SetField("status", string(ticket.StatusPaused)); err != nil {
+			return err
+		}
+		if err := t.SetField("last_error", "ticket execution changed while running; inspect the edited ticket before retrying"); err != nil {
+			return err
+		}
+		if err := repo.Save(st); err != nil {
+			return err
+		}
+		saved = true
+		return nil
+	})
+	if err != nil && root.Err() == nil {
+		d.ticketLog(id).Error("park changed execution", "err", err)
+	}
+	if saved {
+		d.broadcastTicketUpdateLocking(id)
+	}
+}
+
 func (d *Daemon) simpleInterrupted(root, task context.Context, p exitGuardParams) bool {
 	if task.Err() == nil {
 		return false
@@ -2082,7 +2238,7 @@ func (d *Daemon) simpleInterrupted(root, task context.Context, p exitGuardParams
 	}
 	if current, err := ticket.ParseFile(p.filePath); err == nil {
 		if isTerminalOverride(current.Status) && !d.claimedElsewhere(current) && (p.execution == nil || current.InvocationID == p.execution.Invocation.ID) {
-			d.removeWorktreeAt(p.log, current, p.repoPath, p.wtPath)
+			d.removeOverriddenWorktree(p, current)
 		}
 	}
 	p.log.Info("interrupted by user")
@@ -2100,6 +2256,18 @@ type exitGuardParams struct {
 	execution *executionRecord
 	claim     *executionClaim
 	snapshot  *ticket.Ticket
+}
+
+func (d *Daemon) removeOverriddenWorktree(p exitGuardParams, current *ticket.Ticket) {
+	snapshot := p.snapshot
+	if p.claim != nil {
+		snapshot = p.claim.snapshot
+	}
+	if snapshot != nil && !sameTicketCheckoutTarget(d.config(), snapshot, current) {
+		p.log.Warn("worktree cleanup skipped because execution checkout identity changed")
+		return
+	}
+	d.removeWorktreeAt(p.log, current, p.repoPath, p.wtPath)
 }
 
 // readTicketForExit re-reads the ticket after an agent has exited and reports
@@ -2122,7 +2290,7 @@ func (d *Daemon) readTicketForExit(p exitGuardParams) (*ticket.Ticket, bool) {
 	if !t2.IsRunning() && d.isUserOverride(t2.Status) {
 		p.log.Info("user override during execution", "status", t2.Status)
 		if isTerminalOverride(t2.Status) && !d.claimedElsewhere(t2) {
-			d.removeWorktreeAt(p.log, t2, p.repoPath, p.wtPath)
+			d.removeOverriddenWorktree(p, t2)
 		}
 		d.mu.Lock()
 		d.tickets[p.ticketID] = newTicketState(t2, p.filePath)
@@ -2188,6 +2356,10 @@ type handleExitParams struct {
 
 func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParams) {
 	defer d.recordStoppedInvocation(ctx, taskCtx, p.filePath, p.agentName, p.stageName, p.run, p.runData)
+	guard := exitGuardParams{
+		log: p.log, ticketID: p.ticketID, filePath: p.filePath, repoPath: p.repoPath, wtPath: p.wtPath,
+		execution: p.runData.Execution, claim: executionFrom(taskCtx),
+	}
 	// If context was cancelled, don't evaluate exit as a pipeline failure.
 	// Distinguish daemon shutdown (ctx cancelled) from user cancel (only taskCtx).
 	if taskCtx.Err() != nil {
@@ -2198,7 +2370,7 @@ func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParam
 		// User changed status (e.g. cancelled, done, paused, or open) while running. Clean up worktree if in a terminal override.
 		if t2, err := ticket.ParseFile(p.filePath); err == nil {
 			if isTerminalOverride(t2.Status) && !d.claimedElsewhere(t2) && (p.runData.Execution == nil || t2.InvocationID == p.runData.Execution.Invocation.ID) {
-				d.removeWorktreeAt(p.log, t2, p.repoPath, p.wtPath)
+				d.removeOverriddenWorktree(guard, t2)
 			}
 		}
 		p.log.Info("interrupted by user", "stage", p.stageName)
@@ -2208,10 +2380,6 @@ func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParam
 	// Checked before the hooks for what it rules out, not for the ticket it
 	// returns: an exit the guards discard is not this stage's outcome to act on,
 	// and hooks that write the worktree must not run for it.
-	guard := exitGuardParams{
-		log: p.log, ticketID: p.ticketID, filePath: p.filePath, repoPath: p.repoPath, wtPath: p.wtPath,
-		execution: p.runData.Execution, claim: executionFrom(taskCtx),
-	}
 	if _, ok := d.readTicketForExit(guard); !ok {
 		return
 	}
@@ -2445,7 +2613,7 @@ func (d *Daemon) prepareWorktreeForAgent(taskCtx context.Context, p prepareWorkt
 		d.pauseExecution(taskCtx, p.t, p.filePath, "cannot prepare worktree: "+err.Error())
 		return "", "", false
 	}
-	wtPath, created, err := d.worktrees.Create(worktree.CreateOpts{
+	wtPath, created, err := d.createTicketWorktree(p.cfg, worktree.CreateOpts{
 		RepoPath: repoPath, RepoName: repoName, TaskID: p.ticketID,
 		Branch: p.branch, Base: ticketBase(p.t),
 	})
@@ -2827,20 +2995,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	if bindErr != nil {
 		return agentAttempt{run: agentRun{Execution: execution}, pauseReason: "persist invocation: " + bindErr.Error()}
 	}
-	// An annotation run continues the session the stage already finished, and
-	// Claude's --resume and pi's --session <path> both append to that same
-	// JSONL, so the totals read once it returns carry the tokens the stage
-	// already reported. Take what is in the file now and report only what this
-	// run adds. It is read here, rather than remembered from the last run,
-	// because the run that reported them can have been a previous daemon's.
-	//
-	// A crash-recovery resume is the opposite case: the invocation that spent
-	// those tokens died before anything could report them, so continuing it
-	// reports the file's totals whole.
-	scope := runScope{startedAt: time.Now()}
-	if rec != nil && p.annotation {
-		scope.prior = sessionUsageTotals(params)
-	}
+	scope := newRunScope(params, rec, p.annotation)
 	capture, rawID := captureRunnerParams(p.log, p.cfg.LogsDir, p.ticketID, p.stageName, params, p.boundExecution != nil)
 	// Confirmed stops clear live-run state even after errors or cancellation.
 	// Uncertain termination retains the execution record.
@@ -2864,16 +3019,10 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	// shutdown removes the marker on its way out, and the poller then clears the
 	// state while log materialization can take seconds.
 	openQuestion, hadOpenQuestion := d.pendingWait(p.ticketID)
-	// Retire the resume record after the agent ends while the daemon stays up.
-	// Shutdown or uncertain termination can leave the record on disk.
-	if p.ctx.Err() == nil && wroteResume {
-		// Promoted on any exit code: a stage that failed still holds the
-		// conversation about this ticket.
-		d.promoteResumeRecord(p)
-	}
+	resumeOnShutdown := d.finishResumeRecord(p, wroteResume)
 	if runnerErr != nil && taskCtx.Err() == nil {
 		usage, complete := d.materializeAgentLogs(p.log, params, eventsFile, scope)
-		d.recordTokens(taskCtx, p.stageName, p.agentName, usage, complete)
+		d.recordTokens(taskCtx, p.stageName, p.agentName, usage, complete && !resumeOnShutdown)
 		errAttrs := []any{"stage", p.stageName, "err", runnerErr}
 		if tail := tailFile(params.LogFile); tail != "" {
 			errAttrs = append(errAttrs, "output", tail)
@@ -2899,7 +3048,9 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	}
 
 	usage, usageComplete := d.materializeAgentLogs(p.log, params, eventsFile, scope)
-	d.recordTokens(taskCtx, p.stageName, p.agentName, usage, usageComplete)
+	// The retained session will be counted on recovery, not on both sides
+	// of a graceful restart. Still materialize its logs for inspection.
+	d.recordTokens(taskCtx, p.stageName, p.agentName, usage, usageComplete && !resumeOnShutdown)
 
 	sessionKind, sessionRef := runSessionRef(p.cfg, p.ticketID, params, scope.startedAt)
 	run := agentRun{
@@ -2928,6 +3079,19 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	p.log.Info("agent exited", attrs...)
 
 	return d.validateAgentAttempt(taskCtx, p, logDetectionParams(params, capture), logStart, scope.startedAt, run)
+}
+
+// finishResumeRecord reports whether recovery will own the accounting for this session.
+func (d *Daemon) finishResumeRecord(p spawnAgentParams, wroteResume bool) bool {
+	if !wroteResume {
+		return false
+	}
+	if p.ctx.Err() != nil {
+		return true
+	}
+	// Failed stages can still have a session that a later annotation needs.
+	d.promoteResumeRecord(p)
+	return false
 }
 
 func (d *Daemon) validateAgentAttempt(taskCtx context.Context, p spawnAgentParams, params RunnerParams, logStart int64, startedAt time.Time, run agentRun) agentAttempt {
@@ -3661,7 +3825,11 @@ func sessionTape(path string, isPi bool) (logfmt.Tape, error) {
 	if isPi {
 		tape, err = logfmt.EventsPi(src)
 	} else {
-		tape, err = logfmt.Events(src)
+		subagents, listErr := session.ClaudeSubagentFiles(path)
+		if listErr != nil {
+			return logfmt.Tape{}, fmt.Errorf("list subagent transcripts: %w", listErr)
+		}
+		tape, err = session.ReadClaudeTape(src, subagents)
 	}
 	if err != nil {
 		return logfmt.Tape{}, fmt.Errorf("parse session JSONL: %w", err)
@@ -3674,8 +3842,10 @@ func sessionTape(path string, isPi bool) (logfmt.Tape, error) {
 // prior is what the file already held when it started, which a run resuming
 // that session must not report as its own spend.
 type runScope struct {
-	startedAt time.Time
-	prior     logfmt.Usage
+	startedAt     time.Time
+	piSessionPath string // exact file passed to --session on resume
+	prior         logfmt.Usage
+	priorModels   map[string]logfmt.Usage
 }
 
 // materializeAgentLogs materializes session logs for agents that write
@@ -3689,11 +3859,28 @@ type runScope struct {
 // A sidecar failure only warns: the plaintext log is the contract every
 // existing reader depends on and must never be lost because the sidecar
 // could not be written.
+func newRunScope(params RunnerParams, rec *resumeRecord, annotation bool) runScope {
+	scope := runScope{startedAt: time.Now()}
+	if rec != nil {
+		// A different pi session can be newer than the file we resumed.
+		scope.piSessionPath = rec.SessionPath
+		if annotation {
+			// The stage already reported its spend. Recovery, unlike annotation,
+			// reports uncounted spend from before the interruption too.
+			scope.prior, scope.priorModels = sessionUsageTotals(params, scope.piSessionPath)
+		}
+	}
+	return scope
+}
+
 func (d *Daemon) materializeAgentLogs(log *slog.Logger, params RunnerParams, eventsFile string, scope runScope) (logfmt.Usage, bool) {
 	if params.SessionID == "" && params.SessionDir == "" {
 		return logfmt.Usage{}, false
 	}
-	path, isPi := sessionFile(params, scope.startedAt)
+	path, isPi := scope.piSessionPath, true
+	if path == "" {
+		path, isPi = sessionFile(params, scope.startedAt)
+	}
 	if path == "" {
 		log.Warn("session JSONL not found", "session_id", params.SessionID, "session_dir", params.SessionDir)
 		return logfmt.Usage{}, false
@@ -3707,7 +3894,7 @@ func (d *Daemon) materializeAgentLogs(log *slog.Logger, params RunnerParams, eve
 	if eventsFile == "" {
 		return logfmt.Usage{}, false
 	}
-	tape, err := materializeSessionEvents(path, isPi, eventsFile, scope.prior)
+	tape, err := materializeSessionEvents(path, isPi, eventsFile, scope.prior, scope.priorModels)
 	if err != nil {
 		log.Warn("session events materialization failed", "session_file", path, "events_file", eventsFile, "err", err)
 		return logfmt.Usage{}, false
@@ -3729,16 +3916,19 @@ func (d *Daemon) materializeAgentLogs(log *slog.Logger, params RunnerParams, eve
 // floor, because the file it is asking about is by definition the earlier run's.
 // An unreadable or missing session gives zero, which is the same answer a fresh
 // session gives.
-func sessionUsageTotals(params RunnerParams) logfmt.Usage {
-	path, isPi := sessionFile(params, time.Time{})
+func sessionUsageTotals(params RunnerParams, piPath string) (logfmt.Usage, map[string]logfmt.Usage) {
+	path, isPi := piPath, true
 	if path == "" {
-		return logfmt.Usage{}
+		path, isPi = sessionFile(params, time.Time{})
+	}
+	if path == "" {
+		return logfmt.Usage{}, nil
 	}
 	tape, err := sessionTape(path, isPi)
 	if err != nil {
-		return logfmt.Usage{}
+		return logfmt.Usage{}, nil
 	}
-	return tape.Totals
+	return tape.Totals, tape.ModelUsage
 }
 
 // usageSince subtracts what a resumed session already held from the totals read
@@ -3761,11 +3951,9 @@ func usageSince(prior, total logfmt.Usage) logfmt.Usage {
 }
 
 // recordTokens reports one agent invocation's token spend. Per invocation, not
-// per stage run: every invocation is a real spend of its own. Callers that
-// resume a session must pass what that invocation added rather than the file's
-// totals. Claude's --resume and pi's --session <path> both append to the
-// recorded session's JSONL, so those totals carry every earlier run in the
-// same file.
+// per stage run: every invocation is a real spend of its own. A resumed
+// session can carry several invocations' usage in the same JSONL; pass only
+// spend that has not already been reported.
 func (d *Daemon) recordTokens(ctx context.Context, stage, agent string, usage logfmt.Usage, complete bool) {
 	if !complete {
 		return
@@ -3802,12 +3990,36 @@ func materializeSessionLog(path string, isPi bool, logFile string) error {
 	if isPi {
 		err = logfmt.FmtPi(src, dst)
 	} else {
-		err = logfmt.Fmt(src, dst)
+		err = formatClaudeSessionLog(path, src, dst)
 	}
 	if err := errors.Join(err, dst.Close()); err != nil {
 		return fmt.Errorf("format session JSONL: %w", err)
 	}
 	return os.Rename(dst.Name(), logFile)
+}
+
+func formatClaudeSessionLog(path string, src io.Reader, dst io.Writer) error {
+	if err := logfmt.Fmt(src, dst); err != nil {
+		return err
+	}
+	subagents, err := session.ClaudeSubagentFiles(path)
+	if err != nil {
+		return err
+	}
+	for _, child := range subagents {
+		f, err := os.Open(child)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(dst, "\n[Subagent %s]\n", session.ClaudeSubagentName(child))
+		if err == nil {
+			err = logfmt.Fmt(f, dst)
+		}
+		if err = errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // materializeSessionEvents parses the session JSONL at path into a structured
@@ -3820,12 +4032,31 @@ func materializeSessionLog(path string, isPi bool, logFile string) error {
 // row, so a resumed session written whole would count the earlier run twice.
 // The events stay whole: the transcript is the conversation, and half of one
 // would read as a run that started mid-sentence.
-func materializeSessionEvents(path string, isPi bool, eventsFile string, prior logfmt.Usage) (logfmt.Tape, error) {
+func materializeSessionEvents(path string, isPi bool, eventsFile string, prior logfmt.Usage, priorModels ...map[string]logfmt.Usage) (logfmt.Tape, error) {
 	tape, err := sessionTape(path, isPi)
 	if err != nil {
 		return logfmt.Tape{}, err
 	}
 	tape.Totals = usageSince(prior, tape.Totals)
+	if len(priorModels) != 0 && len(priorModels[0]) != 0 && tape.ModelUsage != nil {
+		// Clamping by model keeps a correction to an older model's usage
+		// from hiding new spend by another model.
+		tape.Totals = logfmt.Usage{}
+		for model, total := range tape.ModelUsage {
+			delta := usageSince(priorModels[0][model], total)
+			if delta == (logfmt.Usage{}) {
+				delete(tape.ModelUsage, model)
+				continue
+			}
+			tape.ModelUsage[model] = delta
+			tape.Totals.Input += delta.Input
+			tape.Totals.Output += delta.Output
+			tape.Totals.CacheCreate += delta.CacheCreate
+			tape.Totals.CacheRead += delta.CacheRead
+		}
+	} else if prior != (logfmt.Usage{}) {
+		tape.ModelUsage = nil
+	}
 
 	data, err := json.Marshal(tape)
 	if err != nil {
@@ -3874,7 +4105,7 @@ func finalAssistantMessage(log *slog.Logger, params RunnerParams, startedAt time
 	if isPi {
 		text, err = logfmt.LastAssistantTextPi(f)
 	} else {
-		text, err = logfmt.LastAssistantText(f)
+		text, err = logfmt.LastAssistantTextSince(f, startedAt)
 	}
 	if err != nil {
 		log.Warn("final assistant message extraction failed", "session_file", path, "err", err)
@@ -3895,7 +4126,7 @@ func (d *Daemon) detectAgentError(agentCfg config.Agent, params RunnerParams, lo
 		if isPi {
 			reason, detected = scanPiSessionError(path, startedAt)
 		} else {
-			reason, detected = scanClaudeSessionError(path)
+			reason, detected = scanClaudeSessionError(path, startedAt)
 		}
 		if detected {
 			return reason, metrics.ErrorKindSessionAPI, true

@@ -90,6 +90,29 @@ func TestLocalMutationChecksLaunchInsideBoardTransaction(t *testing.T) {
 	require.FileExists(t, filepath.Join(cfg.TicketsDir, "tst-001.md"))
 }
 
+func TestK1LocalMutationKeepsLaunchReservationAfterRename(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		active bool
+	}{{name: "offline"}, {name: "daemon active", active: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := loadAttachTestConfig(t, t.TempDir())
+			cfg.InstanceName = "old-host"
+			const id = "tst-kone"
+			writeTicket(t, cfg.TicketsDir, id+".md", "---\nid: tst-kone\nstatus: todo\n---\n# Ticket\n")
+			j, err := ticketLaunchJournal(cfg)
+			require.NoError(t, err)
+			require.NoError(t, j.Replace(nil, launchjournal.Record{TicketID: id, Instance: cfg.InstanceName, Generation: "pending", State: launchjournal.Intent}))
+			if tc.active {
+				holdDaemonLock(t, cfg.DaemonLockPath())
+			}
+			cfg.InstanceName = "new-host"
+			require.ErrorIs(t, Delete(cfg, id), launchjournal.ErrReserved)
+			require.FileExists(t, filepath.Join(cfg.TicketsDir, id+".md"))
+		})
+	}
+}
+
 func TestLocalMutationDoesNotTreatPastClaimAsLaunchFree(t *testing.T) {
 	cfg := loadAttachTestConfig(t, t.TempDir())
 	holdDaemonLock(t, cfg.DaemonLockPath())

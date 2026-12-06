@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -110,7 +111,11 @@ func (s *apiSource) FetchTask(id string) (web.TicketInfo, error) {
 }
 
 func (s *apiSource) FetchLogs(id, stage string) (string, error) {
-	return s.client.Logs(id, stage)
+	content, err := s.client.Logs(id, stage)
+	if stage != "" && remote.IsNotFound(err) {
+		return fmt.Sprintf("No log found for stage %q.", stage), nil
+	}
+	return content, err
 }
 
 func (s *apiSource) FetchRunLogs(id, stage string, run int) (string, error) {
@@ -229,6 +234,9 @@ func (s *fileSource) FetchLogs(id, stage string) (string, error) {
 	}
 	var buf bytes.Buffer
 	if err := cli.LogsExactWithConfig(s.cfg, resolved, stage, &buf); err != nil {
+		if stage != "" && errors.Is(err, os.ErrNotExist) {
+			return fmt.Sprintf("No log found for stage %q.", stage), nil
+		}
 		return "", err
 	}
 	return buf.String(), nil

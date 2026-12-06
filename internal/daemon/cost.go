@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/pricing"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/stats"
@@ -66,7 +67,7 @@ func (d *Daemon) GetTicketCost(id string) (web.TicketCostInfo, error) {
 			Run:          run,
 			HistoryModel: row.model,
 		}
-		var metadata stats.SidecarMetadata
+		var metadata logfmt.TapeMetadata
 		if session.SafeStage(row.stage) {
 			path := statsSidecarPath(logsDir, snapshot.id, row.stage, run)
 			if read, found := d.stats.sidecarMetadata(path, row.ended); found {
@@ -83,7 +84,7 @@ func (d *Daemon) GetTicketCost(id string) (web.TicketCostInfo, error) {
 			info.Model = row.model
 			info.ModelSource = "history"
 		}
-		model, amount, priced := calculateRunCost(info.Model, metadata.Usage, pricing.Resolve)
+		model, amount, priced := calculateMetadataCost(info.Model, metadata, pricing.Resolve)
 		info.ResolvedModel = model.ID
 		if priced {
 			value := amount.String()
@@ -155,6 +156,38 @@ func calculateRunCost(modelName string, usage *stats.SidecarUsage, resolve func(
 		CacheWrite: usage.CacheCreate,
 	})
 	return model, amount, priced
+}
+
+func calculateMetadataCost(modelName string, metadata logfmt.TapeMetadata, resolve func(string) (pricing.Model, bool)) (pricing.Model, pricing.Amount, bool) {
+	model, _ := resolve(modelName)
+	if metadata.Usage == nil {
+		return model, pricing.Amount{}, false
+	}
+	if metadata.ModelUsage == nil {
+		u := *metadata.Usage
+		return calculateRunCost(modelName, &stats.SidecarUsage{
+			Input: int64(u.Input), Output: int64(u.Output), CacheCreate: int64(u.CacheCreate), CacheRead: int64(u.CacheRead),
+		}, resolve)
+	}
+
+	// All buckets must be priced, and together they must account for the
+	// complete total. A missing rate cannot masquerade as a cheaper run.
+	var cost pricing.Amount
+	left := *metadata.Usage
+	for name, u := range metadata.ModelUsage {
+		_, part, ok := calculateRunCost(name, &stats.SidecarUsage{
+			Input: int64(u.Input), Output: int64(u.Output), CacheCreate: int64(u.CacheCreate), CacheRead: int64(u.CacheRead),
+		}, resolve)
+		if !ok || left.Input < u.Input || left.Output < u.Output || left.CacheCreate < u.CacheCreate || left.CacheRead < u.CacheRead {
+			return model, pricing.Amount{}, false
+		}
+		left.Input -= u.Input
+		left.Output -= u.Output
+		left.CacheCreate -= u.CacheCreate
+		left.CacheRead -= u.CacheRead
+		cost = cost.Add(part)
+	}
+	return model, cost, left == (logfmt.Usage{})
 }
 
 func (a *costAccumulator) add(amount pricing.Amount) {

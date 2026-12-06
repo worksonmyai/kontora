@@ -18,6 +18,8 @@ const (
 	// is the one change with no cheap undo, so it is held even in auto.
 	DecisionDelete  Decision = "delete"
 	DecisionUnknown Decision = "unknown"
+	// DecisionConnectionOverride is refused even when changes are allowed.
+	DecisionConnectionOverride Decision = "connection_override"
 )
 
 // Verdict is what the gate answers a tool call with.
@@ -51,7 +53,7 @@ var readTools = map[string]bool{
 // printing form only: `config edit` opens $EDITOR on the daemon config and is
 // caught by classifyCall before this map is read.
 var kontoraReadVerbs = map[string]bool{
-	"ls": true, "view": true, "search": true, "logs": true, "activity": true,
+	"ls": true, "view": true, "logs": true, "activity": true,
 	"changes": true, "stats": true, "sessions": true, "config": true,
 	"help": true, "version": true, "fmt": true, "completion": true,
 	"skills": true,
@@ -88,6 +90,9 @@ func Classify(tool string, input map[string]any) Decision {
 // An autonomy the caller never validated parks rather than deciding on its own:
 // a person answering is neither a silent denial nor a silent write.
 func Resolve(autonomy string, d Decision) Verdict {
+	if d == DecisionConnectionOverride {
+		return VerdictDeny
+	}
 	if d == DecisionRead {
 		return VerdictAllow
 	}
@@ -108,6 +113,8 @@ func Resolve(autonomy string, d Decision) Verdict {
 // retrying the call rather than reading the block as a transient failure.
 func DenyReason(d Decision, autonomy string) string {
 	switch {
+	case d == DecisionConnectionOverride:
+		return "Assistant commands use this daemon's connection. Do not pass URL or token overrides; run the command without them."
 	case autonomy == config.AutonomyRead:
 		return "This assistant thread is read-only. Do not retry: tell the user what you would have run and ask them to switch the thread to ask or auto."
 	case d == DecisionDelete:

@@ -398,12 +398,9 @@ func TestFileSource_FetchLogsHistoryFallback(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, content, "no logs found")
 
-	// Named stage also falls back when the log file is missing.
-	// This is the path the TUI takes: simple tickets have Stages=["default"],
-	// so the initial log fetch requests stage="default".
 	content, err = src.FetchLogs("sim-002", "default")
 	require.NoError(t, err)
-	assert.Contains(t, content, "no logs found")
+	assert.Equal(t, `No log found for stage "default".`, content)
 }
 
 func TestFileSource_BuildFileTicketInfoSimpleTask(t *testing.T) {

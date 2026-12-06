@@ -403,18 +403,13 @@ func TestWorkflowCheck(t *testing.T) {
 			waitForAgentsDone(t, d, 5*time.Second)
 			stop()
 			measured := collect()
-			if tc.interruption != nil {
-				require.NotContains(t, measured, "kontora.stage.runs")
-				require.NotContains(t, measured, "kontora.stage.duration")
-			} else {
-				outcome := "success"
-				if tc.exit != 0 || tc.runnerErr != nil {
-					outcome = "failure"
-				}
-				requireWorkflowRunMetrics(t, measured, map[string]int64{outcome: 1},
-					map[string]int64{"test": 1}, map[string]int64{"": 1})
-				require.Zero(t, histogramPoint(t, measured["kontora.stage.duration"]).Sum)
+			outcome := "success"
+			if tc.exit != 0 || tc.runnerErr != nil || tc.interruption != nil {
+				outcome = "failure"
 			}
+			requireWorkflowRunMetrics(t, measured, map[string]int64{outcome: 1},
+				map[string]int64{"test": 1}, map[string]int64{"": 1})
+			require.Zero(t, histogramPoint(t, measured["kontora.stage.duration"]).Sum)
 		})
 	}
 }

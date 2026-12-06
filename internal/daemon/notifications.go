@@ -116,11 +116,12 @@ func (d *Daemon) notifyTarget(t *ticket.Ticket) notifyTarget {
 	}
 }
 
-// observe reports one look at a ticket to the notifier, resolving the channels
-// against the ticket's project first. A ticket that names no status is still
-// reported: the dispatcher has to remember the status either way, or the next
-// transition would diff against a status nobody recorded.
+// observe reports a ticket's state to lifecycle consumers. Track changes to
+// in-flight reviews synchronously, before sending notifications or events.
+// A ticket that names no notification status is still reported so the notifier
+// remembers the status for the next transition.
 func (d *Daemon) observe(t *ticket.Ticket, origin notify.Origin) {
+	d.observePlannotatorTarget(t.ID, t)
 	status := string(t.Status)
 	e := ticketLifecycleEvent(d.config(), t, config.ExpandTilde(t.Path))
 	e.To = status
@@ -231,6 +232,7 @@ func validateNotifyFields(cfg *config.Config, statuses, channels []string) error
 // Both delete paths call it: the API removes the entry itself, so the watcher
 // event that follows finds nothing left to match. Caller holds d.mu.
 func (d *Daemon) forgetNotifyLocked(id string) {
+	d.observePlannotatorTarget(id, nil)
 	d.events.Forget(id)
 	d.notifier.Forget(id)
 	delete(d.notifyWarned, id)

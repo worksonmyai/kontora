@@ -2,9 +2,8 @@
 // the daemon before it runs, so a read-only thread is read-only at the tool
 // boundary rather than by asking the agent nicely.
 //
-// Go replaces the four placeholders before writing the file. They are not read
-// from the environment: the agent's own tools can read that, and the nonce is
-// what stops an unrelated process approving its writes.
+// Go puts the nonce in the extension rather than exporting it to tool
+// subprocesses. It authenticates gate questions; human approvals use web auth.
 
 export default function (pi) {
   const BASE = "__KONTORA_URL__";
@@ -28,6 +27,7 @@ export default function (pi) {
     try {
       const res = await fetch(BASE + "/api/assistant/gate/ask", {
         method: "POST",
+        redirect: "error",
         headers: headers,
         body: JSON.stringify({
           thread: THREAD,

@@ -642,7 +642,7 @@ func (g WorkflowGraph) EntryDeploymentWaits() []string {
 func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workflowPortPolicy) (map[string]WorkflowNode, error) {
 	nodes := make(map[string]WorkflowNode, len(g.Nodes))
 	for _, node := range g.Nodes {
-		if !workflowIDPattern.MatchString(node.ID) || slices.Contains([]string{"default", "annotation", "rework"}, node.ID) || strings.HasSuffix(node.ID, "-annotation") {
+		if !workflowIDPattern.MatchString(node.ID) || reservedStageKey(node.ID) || node.ID == ReworkStageName {
 			return nil, fmt.Errorf("invalid or reserved workflow node ID %q", node.ID)
 		}
 		if _, exists := nodes[node.ID]; exists {

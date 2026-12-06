@@ -196,18 +196,9 @@ func (d *Daemon) removeResumeRecord(cfg *config.Config, ticketID, stageName stri
 	_ = os.Remove(resumeRecordPath(cfg, ticketID, stageName))
 }
 
-// resumableRecord returns the record this run may continue in, or nil to run it
-// fresh. Every rejection is logged with its reason and never pauses the ticket:
-// resume must not make a run worse off than it was without it.
-//
-// An annotation run reads the completed-session record instead, so that it
-// continues the conversation the stage's last run ended in. Every guard below
-// applies to both records.
-func (d *Daemon) resumableRecord(p spawnAgentParams) *resumeRecord {
-	kind := resumeAgentKind(p.agentCfg)
-	if kind == "" {
-		return nil
-	}
+// readResumeCandidate reads the completed-session record for an annotation and
+// the crash-recovery record for a stage run.
+func (d *Daemon) readResumeCandidate(p spawnAgentParams) *resumeRecord {
 	path := resumeRecordPath(p.cfg, p.ticketID, p.stageName)
 	if p.annotation {
 		// A stage run the daemon never saw end still has to recover into its own
@@ -224,13 +215,25 @@ func (d *Daemon) resumableRecord(p spawnAgentParams) *resumeRecord {
 		path = completedRecordPath(p.cfg, p.ticketID, p.stageName)
 	}
 	rec := d.readRecordAt(p, path)
+	if rec == nil && p.annotation {
+		// A stage run is missing this record on every first run, so it is not
+		// logged. For an annotation run it is why the run did not continue the
+		// stage's conversation.
+		p.log.Info("resume skipped: no completed session recorded", "stage", p.stageName, "path", path)
+	}
+	return rec
+}
+
+// resumableRecord returns the record this run may continue in, or nil to run it
+// fresh. Rejection never pauses the ticket: resume must not make a run worse off
+// than it was without it.
+func (d *Daemon) resumableRecord(p spawnAgentParams) *resumeRecord {
+	kind := resumeAgentKind(p.agentCfg)
+	if kind == "" {
+		return nil
+	}
+	rec := d.readResumeCandidate(p)
 	if rec == nil {
-		if p.annotation {
-			// A stage run is missing this record on every first run, so it is not
-			// logged. For an annotation run it is why the run did not continue the
-			// stage's conversation.
-			p.log.Info("resume skipped: no completed session recorded", "stage", p.stageName, "path", path)
-		}
 		return nil
 	}
 
@@ -254,6 +257,8 @@ func (d *Daemon) resumableRecord(p spawnAgentParams) *resumeRecord {
 		rec.NodeVisitID != p.graphState.VisitID || rec.DefinitionFingerprint != p.graphState.DefinitionFingerprint) {
 		return reject("record belongs to another workflow visit or definition")
 	}
+	// A stop tombstone from a former instance name does not prove that the
+	// conversation was interrupted rather than already completed.
 	if rec.Instance != d.instanceName {
 		return reject("record belongs to another daemon instance", "recorded", rec.Instance, "instance", d.instanceName)
 	}
@@ -316,6 +321,7 @@ func (d *Daemon) previousResumeLaunchStopped(p spawnAgentParams, rec *resumeReco
 	// Claim-without-launch evidence can coexist with the prior window tombstone.
 	// The claim marker by itself cannot authorize resuming a conversation.
 	return err == nil && r.State == launchjournal.Stopped && r.HasWindow() && r.Generation == rec.AttemptID &&
+		(r.Instance == rec.Instance || r.Instance == "" && rec.Instance == d.instanceName) &&
 		r.Poll == "" && r.Evaluation == "" && r.Worktree == launchWorktreePath(p.wtPath)
 }
 

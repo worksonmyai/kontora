@@ -392,7 +392,7 @@ pipelines:
 | `instance_name` | no | `os.Hostname()` | Identifies this daemon when several run against one synced `tickets_dir`. Written to a ticket's `claimed_by` on pickup so daemons don't steal or kill each other's work (see [multi-machine tickets](tickets.md#running-on-multiple-machines)). Falls back to `default` if the hostname can't be read. Two machines that share a hostname must set this explicitly, or the protection can't tell them apart. |
 | `author` | no | the OS user | The name a note written by a person is signed with: the web composer's, and a bare `kontora note`. An agent's own note is signed with `$KONTORA_AGENT` instead, and Kontora's own with `kontora` (see [notes](tickets.md#notes)). Cannot contain `·`, a newline or `**`. |
 | `tmux_session` | no | `kontora` | The tmux session where the daemon creates agent windows. Use 1 to 64 characters from `A-Z a-z 0-9 _ -`. The name cannot start with `-`. Use a distinct session for each daemon to keep the launch windows separate. Recovery and attachment use the saved window identity. |
-| `statuses` | no | — | Extra statuses beyond the built-ins. Steps can park tickets via `on_success`/`on_failure`, or run agents there via `running_status`. |
+| `statuses` | no | — | Extra statuses beyond the built-ins. Steps can park tickets via `on_success`/`on_failure`, or run agents there via `running_status`. `next`, `retry`, `back`, `pause`, and the notification pseudo-status `waiting` are reserved. |
 | `projects` | no | — | Per-repository pipeline, agent, and branch naming defaults (see [projects](#projects)). |
 | `environment` | no | — | Map of environment variables to set for all agent processes. |
 | `hooks` | no | — | Commands run at a ticket's lifecycle events (see [hooks](#hooks)). |
@@ -468,7 +468,7 @@ web:
 |-------|----------|---------|-------------|
 | `enabled` | no | `true` | Start the web server when the daemon runs. |
 | `host` | no | `127.0.0.1` | Bind address. Set to a tailnet IP to allow remote access. |
-| `port` | no | `8080` | Listen port. |
+| `port` | no | `8080` | Listen port from 1 to 65535. `0` selects the default. |
 | `theme` | no | `system` | Dashboard theme preference. Accepts `system`, `light`, or `dark` (lowercase). Reloads live. |
 | `allowed_hosts` | no | `[]` | Extra `Host` header values the server answers. |
 | `token` | no | `""` | Shared bearer token. When set, `/api/*` and `/ws/*` require it (via `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query param); empty leaves the API open. `GET /health` and the static UI stay public. |
@@ -492,7 +492,7 @@ supply it with `--token` or `KONTORA_TOKEN`.
 The dashboard saves the theme preference to `web.theme` in `config.yaml`, so
 it is shared by all browsers connected to the daemon. With `system`, each
 browser follows its own device appearance without changing the file. The
-dashboard ignores old browser-local theme choices.
+dashboard ignores old browser-local theme choices. Theme saves preserve the surrounding formatting for ordinary block-style edits; more complex YAML layouts may be re-emitted.
 
 ### Host and origin checks
 
@@ -645,7 +645,18 @@ submission of a supervised result.
    Verify that agents, hooks, and detached processes no longer use the worktrees.
 4. Stop the old daemon and upgrade.
 
-The new daemon saves ticket launch records under `<logs_dir>/ticket-launches-v1/`. The directory scope uses the board path, daemon lock path, and `instance_name`. Keep these settings and the logs directory unchanged during recovery.
+The new daemon saves ticket launch records under `<logs_dir>/ticket-launches-v1/`.
+The scope uses the resolved board and daemon lock paths, not `instance_name`.
+Keep those paths and the logs directory unchanged during recovery. Kontora
+also reads legacy records scoped by the old instance name when the board and
+lock paths match. Renaming an instance does not clear a reservation or let the
+daemon take over an unmatched claim. An ordinary claim from the former name
+returns to `todo` only when the journal proves that it never launched and the
+recorded repository, worktree, branch, and stage still match. If it already
+stopped or the prior payload's status is unknown, the ticket is paused for
+inspection, not replayed. A stopped tmux window alone does not authorize
+resuming the former instance's conversation. Corrupt records still block
+recovery unless a valid entry proves their directory belongs to another board.
 
 On restart, Kontora checks the recorded window on the recorded tmux server, even if a viewer holds its last link. Kontora closes any retained failure shells it can verify. It does not adopt or kill a window by name, or release a worktree when it cannot verify that the previous launch stopped.
 
@@ -735,7 +746,7 @@ an OS publication boundary or independent proof that an agent's claims are true.
 
 ## stages
 
-Map of stage name to its prompt template, timeout, model, and reasoning effort. A stage defines *what* an agent should do at a pipeline step.
+Map of stage name to its prompt template, timeout, model, and reasoning effort. A stage defines *what* an agent should do at a pipeline step. `default`, `annotation`, and names ending in `-annotation` are reserved for internal runs. You can still override `stages.rework`.
 
 ```yaml
 stages:
@@ -765,7 +776,7 @@ stages:
 | Field | Required | Description |
 |-------|----------|-------------|
 | `prompt` | yes | Go template rendered before passing to the agent. |
-| `timeout` | no | Maximum duration for the agent (e.g., `10m`, `1h30m`). |
+| `timeout` | no | Maximum duration for the agent (e.g., `10m`, `1h30m`). Must not be negative. `0s` disables the stage timeout. |
 | `model` | no | Model this stage runs on, passed to the agent as `--model`. Either one pattern, or a map from agent name or agent kind (`claude`, `pi`) to a pattern. It replaces any `--model` in the agent's own `args`. Only `claude` and `pi` take the flag: a stage that resolves a model for any other agent fails to load, or pauses the ticket when the ticket's own `agent` field picks that agent. |
 | `effort` | no | Reasoning effort this stage runs on, passed as `--effort` to `claude` and `--thinking` to `pi`. Same two forms and the same agent-name-over-kind rule as `model`, and the same failure for an agent that takes no flag for it. It overrides the agent's own `effort`. |
 
@@ -784,18 +795,20 @@ Prompts are Go [text/template](https://pkg.go.dev/text/template) strings with th
 | `{{ file "PLAN.md" }}` | Contents of a file relative to the ticket's worktree. |
 | `{{ fileOptional "RESULTS.md" }}` | Like `file`, but returns empty text if the file is absent. Other read errors still fail rendering. |
 | `{{ .Wake.Reason }}` | Wake reason, guarded with `{{ if .Wake }}` when no continuation exists. |
-| `{{ .Wake.Output }}` | Saved probe output excerpt. |
+| `{{ .Wake.Output }}` | Saved probe output excerpt. Omit this from custom prompts unless needed; the automatic handoff quotes it as untrusted diagnostic data. |
 | `{{ .Wake.Count }}` | Wake count for the executable visit. |
 | `{{ .Wake.Next }}` | Saved continuation instructions. |
 | `{{ .Wake.WaitID }}` / `{{ .Wake.Receipt }}` | Wait identity and optional release receipt, including deployment evidence. |
-| `{{ plannotatorReview }}` | Feedback from the last Plannotator code review. Reading it deletes the file, so only the built-in `rework` stage uses it. |
+| `{{ plannotatorReview }}` | Pending Plannotator code review feedback. Rendering does not consume it (see [plannotator](#plannotator)). |
 | `{{ plannotatorAnnotations }}` | Pending Plannotator annotations on the ticket. Reading it leaves the file in place (see [plannotator](#plannotator)). |
 
 The `file` function is how stages communicate — an earlier stage writes a file (e.g., `PLAN.md`) and a later stage reads it via the template.
 
 Kontora also appends a wake handoff automatically. Existing prompts receive the
 reason, output, count, instructions, and any release receipt without template changes.
-Wake context stays frozen for the continuation and its retries; unrelated later nodes do not inherit it.
+The handoff quotes probe output as untrusted diagnostic data, separate from the
+continuation instructions. Wake context stays frozen for the continuation and its
+retries; unrelated later nodes do not inherit it.
 
 ### Stage handoffs
 
@@ -1617,8 +1630,8 @@ projects:
 | `worktree_created` | After the daemon creates a worktree, before the stage's agent starts. It does not run when a stage reuses a worktree that is already there, unless an earlier run left that worktree half-prepared (see [failure](#failure)). |
 | `stage_start` | Before a stage agent, graph check, or graph action starts. |
 | `stage_end` | When the daemon finalizes a stage agent, graph check, or graph action, before the pipeline decides what happens next. |
-| `ticket_created` | When the daemon first sees a new ticket, whether an API request or a file write created it. |
-| `status_changed` | When the daemon sees a ticket move to a different status, including from an edit to the ticket file. |
+| `ticket_created` | When the daemon first sees a new primary ticket, whether an API request or a file write created it. |
+| `status_changed` | When the daemon sees a primary ticket move to a different status, including from an edit to the ticket file. Separate changes in secondary folders update the board without triggering lifecycle hooks, plugins, or automations. |
 | `worktree_removed` | After the daemon successfully removes a ticket's worktree. It does not run when cleanup keeps a dirty worktree or when you remove the worktree yourself. |
 
 `ticket_created`, `status_changed`, and `worktree_removed` run in the background.
@@ -1708,8 +1721,12 @@ into `last_error` only when the pipeline recorded none. A ticket the pipeline
 had completed loses its `completed_at` with the pause, because the run is not
 over.
 
-Copying a gitignored file does not make a worktree dirty, so cleanup on
-completion still works. A hook that writes a tracked file does block removal.
+Cleanup preserves worktrees with ignored or modified files, a detached `HEAD`,
+an unfinished Git operation, or index entries that hide local changes.
+When Kontora observes a ticket move to `done`, `cancelled`, or `archived`, it
+skips cleanup if the same edit changed the ticket's repository path or branch.
+Without a checkout record, only a checkout at the managed ticket path is
+eligible. Kontora does not remove a reserved checkout.
 
 ### Logging
 
@@ -1746,7 +1763,7 @@ plannotator:
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
 | `binary` | no | `plannotator` | The binary to spawn. Resolved on the daemon's `PATH`, or used as-is when absolute. |
-| `timeout` | no | `30m` | How long a session may stay open before it is cancelled. |
+| `timeout` | no | `30m` | How long a session may stay open before it is cancelled. Must not be negative. `0s` selects the default. |
 | `reviews_dir` | no | `~/.kontora/plannotator-reviews` | Where captured feedback waits for the agent that consumes it. Requires a daemon restart. |
 
 Graph annotations and Plannotator rework are deferred and refused, even when
@@ -1759,13 +1776,21 @@ under the reviewer.
 
 ### Reviewing the code
 
-A ticket in `human_review` opens its branch diff. The daemon builds a throwaway
-detached worktree at the merge base and applies the branch's diff on top, so the
-default "unstaged" view shows everything the agent committed.
+A ticket in `human_review` opens its branch diff. The daemon creates a unique,
+disposable detached worktree at the merge base and applies the branch's diff on
+top, so the default "unstaged" view shows everything the agent committed.
 
-Submitted feedback is written to `<reviews_dir>/<id>.md` and the ticket moves to
-the built-in `rework` stage, whose prompt reads it through
-`{{ plannotatorReview }}`. That read deletes the file.
+Approval and dismissal leave the ticket untouched. A failed, timed-out, or
+interrupted Plannotator process reports an error instead of a decision. Kontora
+rejects feedback if it saw the ticket leave `human_review` or if the reviewed
+branch or diff changed.
+
+Submitted feedback is written to `<reviews_dir>/<id>.md` and queues `rework`,
+including for tickets without a pipeline. Standalone tickets require the built-in
+stage for rework; an agent epic reworks through its supervisor. The built-in
+rework prompt includes `{{ plannotatorReview }}`. A successful built-in run consumes the
+feedback it received only after it records completion and returns the ticket to
+`human_review`. A failed run leaves the feedback for a retry.
 
 ### Annotating the ticket
 
@@ -1875,7 +1900,7 @@ assistant:
 | `agent` | no | none | Which `agents:` entry runs model turns. Empty disables chat, but an enabled companion inbox still works. |
 | `model` | no | the agent's own | Applied the way a stage's `model` is. |
 | `effort` | no | the agent's own | Reasoning effort. Rejected for an agent whose CLI takes no flag for it. |
-| `workdir` | no | `tickets_dir` | The working directory every turn runs in. |
+| `workdir` | no | the effective `tickets_dir` | Working directory for every turn, fixed when the chat opens. If omitted, it follows ticket directory environment and command-line overrides. |
 | `timeout` | no | `10m` | Bounds one turn. |
 | `autonomy` | no | `ask` | The mode a new chat starts in. |
 | `prompt` | no | built-in | Replaces the ordinary chat brief, mode paragraph included. Does not replace the companion brief. |
@@ -2247,8 +2272,8 @@ Deliveries are counted as
 ## metrics
 
 Optional OTLP export of what the daemon measures: stage runs and their
-durations, pipeline transitions, agent failures, token spend, and scheduler
-state. It is off by default and pushes over OTLP/HTTP to a collector you
+durations, legacy pipeline transitions, agent failures, token spend, and
+scheduler state. It is off by default and pushes over OTLP/HTTP to a collector you
 supply. There is no `/metrics` route and no scrape target; the daemon's HTTP
 surface does not change.
 
@@ -2318,9 +2343,19 @@ metrics off.
 | `kontora.scheduler.capacity` | gauge | `{agent}` | none |
 | `kontora.queue.depth` | gauge | `{ticket}` | none |
 
-`outcome` is `success`, `failure`, or `cancelled`. `action` is the pipeline
-action the exit produced: `advance`, `complete`, `retry`, `back`, `pause`, or
-`park`. On `kontora.agent.errors`, `kind` is `session_api_error` for a failure
+`outcome` is `success`, `failure`, `cancelled`, `blocked`, `protocol_error`, or
+`waiting`. `blocked` means the agent reported a blocker; `protocol_error`
+means its result failed validation. `waiting` means a graph agent reported
+that it needs a wake. Once a graph executable is confirmed stopped, a timeout
+counts as `failure`, and cancellation counts as `cancelled`.
+
+`kontora.stage.transitions` counts actions produced at agent exit in a legacy
+pipeline: `advance`, `complete`, `retry`, `back`, `pause`, or `park`. It does
+not count edges taken in a workflow graph; those are recorded in the ticket's
+workflow trace. Graph agent, check, and plugin-action nodes use the stage run
+and duration instruments with the node ID as `stage`.
+
+On `kontora.agent.errors`, `kind` is `session_api_error` for a failure
 found in a Claude or Pi session record. It is `failure_pattern` for one matched
 against the agent's output log. On `kontora.agent.tokens` it is `input`, `output`,
 `cache_create`, or `cache_read`. A run is dropped whole if any one of its
@@ -2350,9 +2385,14 @@ that resumes an interrupted session and then falls back to a fresh one is one
 run, not two. Token spend is counted per invocation, because each invocation is
 a separate real spend. An annotation run continues the session its stage
 finished, and records only the tokens it adds to it rather than the session's
-running totals. A run that recovers a session the daemon died in reports that
-session's totals whole, because the invocation that spent them never got to
-report anything.
+running totals. A resumed run reports the full session after a crash. On a
+clean shutdown, the daemon does not report tokens for an interrupted session
+with a saved resume record. The resumed run reports them instead.
+
+Claude usage includes recorded subagent calls. Claude does not record token
+usage for every compaction call, so the daemon does not estimate it from
+context size. Older Claude usage files could count responses more than once;
+the daemon does not use those totals for cost or stats.
 
 `kontora.queue.wait` measures a ticket from the moment it is enqueued to the
 moment its run starts, so it includes the wait for a free concurrency slot.
@@ -2361,11 +2401,17 @@ Some work is not measured at all. The final-summary agent runs with session
 persistence off, so it writes no session file to read token counts from; it
 appears in neither `kontora.stage.runs` nor `kontora.agent.tokens`. The
 `plannotator` subprocess is not instrumented either. Total wall time per ticket
-therefore does not add up from the stage durations alone.
+therefore does not add up from the stage durations alone. Standalone automation
+runs are not included in the exported run, duration, agent error, token, or
+ticket scheduler metrics. Their outcomes and costs are available in automation
+run history.
 
 The built-in `rework` stage produces `kontora.stage.runs` and
 `kontora.stage.duration` but no `kontora.stage.transitions`, because it routes
-the ticket itself rather than through the pipeline.
+the ticket itself rather than through the pipeline. After the agent runs, the
+outcome reflects result validation and any pausing `stage_end` hook failure,
+not just the runner's exit code. The recorded duration measures the invocation,
+not the subsequent validation, end hooks, or ticket finalization.
 
 No ticket ID appears in any attribute. A store holding thousands of tickets
 would make that unbounded.

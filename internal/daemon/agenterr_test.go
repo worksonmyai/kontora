@@ -83,7 +83,7 @@ func TestScanClaudeSessionError(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "session.jsonl")
 			require.NoError(t, os.WriteFile(path, []byte(tt.content), 0o644))
 
-			reason, found := scanClaudeSessionError(path)
+			reason, found := scanClaudeSessionError(path, time.Time{})
 			assert.Equal(t, tt.wantFound, found)
 			assert.Equal(t, tt.wantReason, reason)
 		})
@@ -91,9 +91,39 @@ func TestScanClaudeSessionError(t *testing.T) {
 }
 
 func TestScanClaudeSessionErrorMissingFile(t *testing.T) {
-	reason, found := scanClaudeSessionError(filepath.Join(t.TempDir(), "nope.jsonl"))
+	reason, found := scanClaudeSessionError(filepath.Join(t.TempDir(), "nope.jsonl"), time.Time{})
 	assert.False(t, found)
 	assert.Empty(t, reason)
+}
+
+func TestBugHuntClaudeInvocationErrorsAndSummary(t *testing.T) {
+	const old = `{"type":"assistant","timestamp":"2026-12-06T10:00:00Z","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"API Error: old limit"}]}}`
+	const recent = `{"type":"assistant","timestamp":"2026-12-06T12:05:00Z","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"API Error: current limit"}]}}`
+	const success = `{"type":"assistant","timestamp":"2026-12-06T12:10:00Z","message":{"content":[{"type":"text","text":"Done"}]}}`
+	startedAt := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, lines, wantError, final string
+	}{
+		{name: "no current assistant reply", lines: old},
+		{name: "current error", lines: old + "\n" + recent, wantError: "API Error: current limit", final: "API Error: current limit"},
+		{name: "recovered in the same invocation", lines: old + "\n" + recent + "\n" + success, final: "Done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "projects", "repo", "sess.jsonl")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			require.NoError(t, os.WriteFile(path, []byte(tc.lines), 0o644))
+			params := RunnerParams{SessionID: "sess", Env: map[string]string{"CLAUDE_CONFIG_DIR": dir}}
+			agent := config.Agent{FailurePatterns: config.DefaultFailurePatterns}
+			reason, kind, found := (&Daemon{}).detectAgentError(agent, params, 0, startedAt, process.Result{})
+			assert.Equal(t, tc.wantError != "", found)
+			assert.Equal(t, tc.wantError, reason)
+			if tc.wantError != "" {
+				assert.Equal(t, metrics.ErrorKindSessionAPI, kind)
+			}
+			assert.Equal(t, tc.final, finalAssistantMessage(testLogger(t), params, startedAt))
+		})
+	}
 }
 
 func TestScanPiSessionError(t *testing.T) {

@@ -34,6 +34,44 @@ func transferFixture(t *testing.T, fields string, reactions bool) TransferReques
 	return TransferRequest{SourceDir: source, DestinationDir: destination, ID: transferID, Revision: rev}
 }
 
+func TestBugHuntT2TransferPublishesSourceReadWritePermissions(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		md, reactions os.FileMode
+		recover       bool
+	}{
+		{name: "shared", md: 0o644, reactions: 0o644},
+		{name: "restricted on recovery", md: 0o640, reactions: 0o600, recover: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := transferFixture(t, "", true)
+			modes := map[string]os.FileMode{".md": tc.md, ".notes.json": tc.reactions}
+			for suffix, mode := range modes {
+				require.NoError(t, os.Chmod(filepath.Join(req.SourceDir, req.ID+suffix), mode))
+			}
+			if tc.recover {
+				interrupted := errors.New("stop after capture")
+				_, err := transfer(req, func(step string) error {
+					if step == "captured-reactions" {
+						return interrupted
+					}
+					return nil
+				})
+				require.ErrorIs(t, err, interrupted)
+				require.NoError(t, RecoverTicketTransfer(req.DestinationDir, req.ID))
+			} else {
+				_, err := Transfer(req)
+				require.NoError(t, err)
+			}
+			for suffix, mode := range modes {
+				info, err := os.Stat(filepath.Join(req.DestinationDir, req.ID+suffix))
+				require.NoError(t, err)
+				assert.Equal(t, mode, info.Mode().Perm(), suffix)
+			}
+		})
+	}
+}
+
 func TestTransferPreservesDocumentAndNormalizesRuntime(t *testing.T) {
 	for _, enrollment := range []string{"", "kontora: false\n", "kontora: true\n"} {
 		t.Run(strings.TrimSpace(enrollment), func(t *testing.T) {

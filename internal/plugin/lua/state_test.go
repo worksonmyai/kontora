@@ -67,11 +67,6 @@ func TestStateModuleErrors(t *testing.T) {
 		{"cycle", `{"thread":"stored"}`, `local x = {}; x.ref = x; k.state.set("thread", x)`, "cyclic table", false},
 		{"integer out of range", `{"thread":"stored"}`, `k.state.set("thread", 9007199254740992)`, "JSON integers must be in", false},
 		{"invalid stored number", `{"thread":9007199254740992}`, `k.state.get("thread")`, "JSON integers must be in", true},
-		{"corrupt read", `{"thread":`, `k.state.get("thread")`, "read state file", true},
-		{"corrupt set", `{"thread":`, `k.state.set("thread", "new")`, "read state file", true},
-		{"corrupt delete", `{"thread":`, `k.state.delete("thread")`, "read state file", true},
-		{"non-object file", `null`, `k.state.get("thread")`, "must contain a JSON object", true},
-		{"duplicate key", `{"thread":1,"thread":2}`, `k.state.set("thread", 3)`, "duplicate", true},
 		{"update error", `{"thread":"stored"}`, `k.state.update("thread", function() error("callback failed") end)`, "callback failed", false},
 		{"update invalid value", `{"thread":"stored"}`, `k.state.update("thread", function() return function() end end)`, "cannot encode Lua function", false},
 	} {
@@ -90,6 +85,70 @@ func TestStateModuleErrors(t *testing.T) {
 			assert.Equal(t, tc.file, string(data))
 		})
 	}
+}
+
+func TestBugHuntL3PluginStateArchivesCorruption(t *testing.T) {
+	for _, tc := range []struct{ name, file, body string }{
+		{"empty", "", `k.state.get("thread")`},
+		{"truncated", `{"thread":`, `k.state.set("thread", "new")`},
+		{"malformed", `{"thread": value}`, `k.state.update("thread", function() error("unexpected update") end)`},
+		{"null", `null`, `k.state.get("thread")`},
+		{"array", `[]`, `k.state.get("thread")`},
+		{"duplicate key", `{"thread":1,"thread":2}`, `k.state.delete("thread")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "state.json")
+			prior := path + ".corrupt-prior"
+			require.NoError(t, os.WriteFile(prior, []byte("previous contents"), 0o600))
+			require.NoError(t, os.WriteFile(path, []byte(tc.file), 0o600))
+			p := loadHostProbe(t, Options{StateDir: dir}, tc.body)
+			_, err := hostProbe(t.Context(), t, p, map[string]string{})
+			requireTemporaryHostError(t, err, "original preserved at")
+			require.ErrorContains(t, err, path)
+			require.NoFileExists(t, path)
+			backups, globErr := filepath.Glob(path + ".corrupt-*")
+			require.NoError(t, globErr)
+			require.Len(t, backups, 2)
+			for _, backup := range backups {
+				data, readErr := os.ReadFile(backup)
+				require.NoError(t, readErr)
+				if backup == prior {
+					require.Equal(t, "previous contents", string(data))
+				} else {
+					require.ErrorContains(t, err, backup)
+					require.Equal(t, tc.file, string(data))
+				}
+			}
+
+			p = loadHostProbe(t, Options{StateDir: dir}, `
+				assert(k.state.get("thread") == nil)
+				k.state.update("thread", function(current)
+					assert(current == nil)
+					return "recovered"
+				end)
+				assert(k.state.get("thread") == "recovered")
+			`)
+			_, err = hostProbe(t.Context(), t, p, map[string]string{})
+			require.NoError(t, err)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"thread":"recovered"}`, string(data))
+		})
+	}
+}
+
+func TestBugHuntL3PluginStateLeavesNonRegularFileAlone(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	require.NoError(t, os.Mkdir(path, 0o700))
+	p := loadHostProbe(t, Options{StateDir: dir}, `k.state.set("thread", "new")`)
+	_, err := hostProbe(t.Context(), t, p, map[string]string{})
+	requireTemporaryHostError(t, err, "state file must be a regular file")
+	require.DirExists(t, path)
+	backups, err := filepath.Glob(path + ".corrupt-*")
+	require.NoError(t, err)
+	require.Empty(t, backups)
 }
 
 func TestStateModuleWriteErrorIncludesPath(t *testing.T) {

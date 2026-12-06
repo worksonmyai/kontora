@@ -543,6 +543,7 @@ statuses: [needs_qa, blocked_on_design]
 
 Extra statuses a ticket can be parked in, beyond `open`, `todo`,
 `in_progress`, `paused`, `human_review`, `done`, `cancelled` and `archived`.
+`next`, `retry`, `back`, `pause`, and the notification pseudo-status `waiting` are reserved.
 A pipeline step's `on_success` or `on_failure` can name one, and
 `kontora move ID STATUS` can put a ticket there. These actions park work and
 never start an agent. A step can instead set `running_status` to a declared
@@ -700,7 +701,7 @@ assistant:
 |-------|---------|-------------|
 | `agent` | none | Which `agents:` entry runs model turns. Empty disables chat, not an enabled companion inbox. Its binary must be `claude` or `pi`. |
 | `model`, `effort` | the agent's own | Applied the way a stage's are. |
-| `workdir` | `tickets_dir` | The directory every turn runs in. Fixed when a chat opens. |
+| `workdir` | effective `tickets_dir` | The directory every turn runs in. Fixed when a chat opens. If omitted, it follows ticket directory environment and command-line overrides. |
 | `timeout` | `10m` | Bounds one turn. |
 | `autonomy` | `ask` | The mode a new chat starts in: `read`, `ask` or `auto`. |
 | `prompt` | built-in | Replaces the ordinary chat brief, not the companion brief. |

@@ -543,6 +543,13 @@ func TestMetricsPiAnnotationRun(t *testing.T) {
 	mp, collect := h.manualMetrics()
 	runner := func(_ context.Context, _ RunnerParams) (process.Result, error) {
 		appendFile(t, sessionPath, piAssistantLine(40, 7, 2, 3))
+		// Usage must come from the file passed to --session, not a newer sibling.
+		other := filepath.Join(stageDir, "unrelated.jsonl")
+		appendFile(t, other, piAssistantLine(900, 90, 0, 0))
+		newer := time.Now().Add(time.Minute)
+		if err := os.Chtimes(other, newer, newer); err != nil {
+			return process.Result{}, err
+		}
 		return process.Result{ExitCode: 0, StartedAt: time.Now(), ExitedAt: time.Now()}, nil
 	}
 	d := h.newAnnotationDaemon(runner, WithMeterProvider(mp))

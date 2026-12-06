@@ -31,11 +31,12 @@ import (
 
 // Client talks to a kontora daemon's HTTP/SSE API.
 type Client struct {
-	base          string
-	token         string
-	operatorToken string
-	hc            *http.Client
-	localOnly     bool
+	base              string
+	token             string
+	operatorToken     string
+	hc                *http.Client
+	assistantGateHTTP *http.Client
+	localOnly         bool
 }
 
 var (
@@ -79,6 +80,11 @@ func WithoutHTTPErrorBody(err error) error {
 // IsUnauthorized recognizes HTTP 401 through wrapped errors.
 func IsUnauthorized(err error) bool {
 	return isHTTPStatus(err, http.StatusUnauthorized)
+}
+
+// IsNotFound recognizes HTTP 404 through wrapped errors.
+func IsNotFound(err error) bool {
+	return isHTTPStatus(err, http.StatusNotFound)
 }
 
 func isHTTPStatus(err error, status int) bool {
@@ -133,6 +139,38 @@ func NewLocal(host string, port int, token string) (*Client, error) {
 	})
 	c.localOnly = true
 	return c, nil
+}
+
+// NewAssistant connects only to the daemon-supplied listener. Unlike automatic
+// local discovery, the listener may be bound to a specific non-loopback IP.
+// Never forward the Assistant credential through an environment proxy or redirect.
+func NewAssistant(base, token string) (*Client, error) {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "http" || u.User != nil ||
+		(u.EscapedPath() != "" && u.EscapedPath() != "/") || strings.ContainsAny(base, "?#") {
+		return nil, fmt.Errorf("a direct daemon listener URL is required")
+	}
+	ip := net.ParseIP(u.Hostname())
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if ip == nil || ip.IsUnspecified() || err != nil || port == 0 {
+		return nil, fmt.Errorf("a daemon listener IP and port are required")
+	}
+
+	t := newTransport()
+	t.Proxy = nil
+	gateTransport := t.Clone()
+	// The daemon sends no headers while a gate question is parked. The request
+	// context still bounds the whole call with assistantGateTimeout.
+	gateTransport.ResponseHeaderTimeout = 0
+	noRedirect := func(*http.Request, []*http.Request) error {
+		return fmt.Errorf("redirects disabled for Assistant connections")
+	}
+	return &Client{
+		base:              "http://" + u.Host,
+		token:             token,
+		hc:                &http.Client{Transport: t, CheckRedirect: noRedirect},
+		assistantGateHTTP: &http.Client{Transport: gateTransport, CheckRedirect: noRedirect},
+	}, nil
 }
 
 // newTransport bounds connection setup and the wait for response headers, but
@@ -335,10 +373,25 @@ func (c *Client) list(path string) ([]web.TicketInfo, int, error) {
 	return r.Tickets, r.RunningAgents, nil
 }
 
+func escapeTicketID(id string) (string, error) {
+	if !ticket.IsSafeID(id) {
+		return "", fmt.Errorf("invalid ticket ID %q", id)
+	}
+	return url.PathEscape(id), nil
+}
+
+func (c *Client) doTicketJSON(method, id, suffix string, reqBody, out any) error {
+	segment, err := escapeTicketID(id)
+	if err != nil {
+		return err
+	}
+	return c.doJSON(method, "/api/tickets/"+segment+suffix, reqBody, out)
+}
+
 // GetTicket fetches a single ticket by exact ID.
 func (c *Client) GetTicket(id string) (web.TicketInfo, error) {
 	var info web.TicketInfo
-	if err := c.doJSON(http.MethodGet, "/api/tickets/"+id, nil, &info); err != nil {
+	if err := c.doTicketJSON(http.MethodGet, id, "", nil, &info); err != nil {
 		return web.TicketInfo{}, err
 	}
 	return info, nil
@@ -347,14 +400,14 @@ func (c *Client) GetTicket(id string) (web.TicketInfo, error) {
 // Logs fetches log output for a ticket stage. An empty stage returns the most
 // recent log.
 func (c *Client) Logs(id, stage string) (string, error) {
-	path := "/api/tickets/" + id + "/logs"
+	suffix := "/logs"
 	if stage != "" {
-		path += "?stage=" + url.QueryEscape(stage)
+		suffix += "?stage=" + url.QueryEscape(stage) + "&stage_only=true"
 	}
 	var r struct {
 		Content string `json:"content"`
 	}
-	if err := c.doJSON(http.MethodGet, path, nil, &r); err != nil {
+	if err := c.doTicketJSON(http.MethodGet, id, suffix, nil, &r); err != nil {
 		return "", err
 	}
 	return r.Content, nil
@@ -387,7 +440,7 @@ func (c *Client) Stats(rng, project, pipeline string) (web.StatsInfo, error) {
 // Changes returns the commits and per-file line counts on a ticket's branch.
 func (c *Client) Changes(id string) (web.ChangesInfo, error) {
 	var info web.ChangesInfo
-	if err := c.doJSON(http.MethodGet, "/api/tickets/"+id+"/changes", nil, &info); err != nil {
+	if err := c.doTicketJSON(http.MethodGet, id, "/changes", nil, &info); err != nil {
 		return web.ChangesInfo{}, err
 	}
 	return info, nil
@@ -403,12 +456,12 @@ func (c *Client) Activity(id, stage string, run int) (web.ActivityInfo, error) {
 	if run > 0 {
 		q.Set("run", strconv.Itoa(run))
 	}
-	path := "/api/tickets/" + id + "/activity"
+	suffix := "/activity"
 	if len(q) > 0 {
-		path += "?" + q.Encode()
+		suffix += "?" + q.Encode()
 	}
 	var info web.ActivityInfo
-	if err := c.doJSON(http.MethodGet, path, nil, &info); err != nil {
+	if err := c.doTicketJSON(http.MethodGet, id, suffix, nil, &info); err != nil {
 		return web.ActivityInfo{}, err
 	}
 	return info, nil
@@ -416,12 +469,12 @@ func (c *Client) Activity(id, stage string, run int) (web.ActivityInfo, error) {
 
 // PlannotatorReview opens the ticket's diff in Plannotator on the daemon host.
 func (c *Client) PlannotatorReview(id string) error {
-	return c.postAction("/api/tickets/" + id + "/plannotator-review")
+	return c.doTicketJSON(http.MethodPost, id, "/plannotator-review", nil, nil)
 }
 
 // PlannotatorAnnotate opens the ticket's markdown in Plannotator on the daemon host.
 func (c *Client) PlannotatorAnnotate(id string) error {
-	return c.postAction("/api/tickets/" + id + "/plannotator-annotate")
+	return c.doTicketJSON(http.MethodPost, id, "/plannotator-annotate", nil, nil)
 }
 
 // Config returns the daemon's metadata and selected running settings.
@@ -451,16 +504,20 @@ func (c *Client) CreateTicket(req web.CreateTicketRequest) (web.TicketInfo, erro
 
 // UpdateTicket updates body/frontmatter fields of a ticket.
 func (c *Client) UpdateTicket(id string, req web.UpdateTicketRequest) error {
-	return c.doJSON(http.MethodPut, "/api/tickets/"+id, req, nil)
+	return c.doTicketJSON(http.MethodPut, id, "", req, nil)
 }
 
 // DeleteTicket removes a ticket file on the daemon host. The request carries the
 // X-Kontora-Confirm header the daemon requires; postAction can't set headers, so
 // the request is issued directly here.
 func (c *Client) DeleteTicket(id string) error {
+	segment, err := escapeTicketID(id)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), unaryRequestTimeout)
 	defer cancel()
-	req, err := c.newRequest(ctx, http.MethodDelete, "/api/tickets/"+id, nil)
+	req, err := c.newRequest(ctx, http.MethodDelete, "/api/tickets/"+segment, nil)
 	if err != nil {
 		return err
 	}
@@ -478,7 +535,7 @@ func (c *Client) DeleteTicket(id string) error {
 
 // Init initializes a foreign ticket for daemon processing.
 func (c *Client) Init(id string, req web.InitTicketRequest) error {
-	return c.doJSON(http.MethodPost, "/api/tickets/"+id+"/init", req, nil)
+	return c.doTicketJSON(http.MethodPost, id, "/init", req, nil)
 }
 
 // RawConfig fetches the daemon's on-disk config file contents.
@@ -509,14 +566,18 @@ func (c *Client) postAction(path string) error {
 }
 
 // Pause pauses a running or queued ticket.
-func (c *Client) Pause(id string) error { return c.postAction("/api/tickets/" + id + "/pause") }
+func (c *Client) Pause(id string) error {
+	return c.doTicketJSON(http.MethodPost, id, "/pause", nil, nil)
+}
 
 // Retry re-queues a non-running ticket.
-func (c *Client) Retry(id string) error { return c.postAction("/api/tickets/" + id + "/retry") }
+func (c *Client) Retry(id string) error {
+	return c.doTicketJSON(http.MethodPost, id, "/retry", nil, nil)
+}
 
 func (c *Client) WorkflowRelease(id string, req web.WorkflowReleaseRequest) (*ticket.WorkflowReceipt, error) {
 	var receipt ticket.WorkflowReceipt
-	err := c.doJSON(http.MethodPost, "/api/tickets/"+url.PathEscape(id)+"/workflow-release", req, &receipt)
+	err := c.doTicketJSON(http.MethodPost, id, "/workflow-release", req, &receipt)
 	return &receipt, err
 }
 
@@ -527,11 +588,11 @@ func (c *Client) DeploymentRelease(req web.DeploymentReleaseRequest) (*ticket.Wo
 }
 
 func (c *Client) WorkflowRestart(id string) error {
-	return c.postAction("/api/tickets/" + url.PathEscape(id) + "/workflow-restart")
+	return c.doTicketJSON(http.MethodPost, id, "/workflow-restart", nil, nil)
 }
 
 func (c *Client) WorkflowRecover(id, executionID string, revision uint64) error {
-	return c.doJSON(http.MethodPost, "/api/tickets/"+url.PathEscape(id)+"/workflow-recover", struct {
+	return c.doTicketJSON(http.MethodPost, id, "/workflow-recover", struct {
 		ExecutionID string `json:"execution_id"`
 		Revision    uint64 `json:"revision"`
 	}{executionID, revision}, nil)
@@ -542,28 +603,30 @@ func (c *Client) WorkflowRecover(id, executionID string, revision uint64) error 
 // see whether a dependency holds it back instead of asking again.
 func (c *Client) Run(id string) (web.TicketInfo, error) {
 	var info web.TicketInfo
-	if err := c.doJSON(http.MethodPost, "/api/tickets/"+id+"/run", nil, &info); err != nil {
+	if err := c.doTicketJSON(http.MethodPost, id, "/run", nil, &info); err != nil {
 		return web.TicketInfo{}, err
 	}
 	return info, nil
 }
 
 // Skip advances a ticket to the next pipeline stage.
-func (c *Client) Skip(id string) error { return c.postAction("/api/tickets/" + id + "/skip") }
+func (c *Client) Skip(id string) error {
+	return c.doTicketJSON(http.MethodPost, id, "/skip", nil, nil)
+}
 
 // SetStage moves a ticket to a specific pipeline stage by name.
 func (c *Client) SetStage(id, stage string) error {
-	return c.doJSON(http.MethodPost, "/api/tickets/"+id+"/set-stage", map[string]string{"stage": stage}, nil)
+	return c.doTicketJSON(http.MethodPost, id, "/set-stage", map[string]string{"stage": stage}, nil)
 }
 
 // Schedule sets or clears a ticket's pickup time.
 func (c *Client) Schedule(id string, req web.ScheduleTicketRequest) error {
-	return c.doJSON(http.MethodPost, "/api/tickets/"+id+"/schedule", req, nil)
+	return c.doTicketJSON(http.MethodPost, id, "/schedule", req, nil)
 }
 
 // Move sets a ticket's status via the move endpoint.
 func (c *Client) Move(id, status string) error {
-	return c.doJSON(http.MethodPost, "/api/tickets/"+id+"/move", map[string]string{"status": status}, nil)
+	return c.doTicketJSON(http.MethodPost, id, "/move", map[string]string{"status": status}, nil)
 }
 
 // Cancel marks a ticket cancelled.
@@ -582,12 +645,12 @@ func (c *Client) Note(id, text, author, parent string) error {
 	if parent != "" {
 		body["parent"] = parent
 	}
-	return c.doJSON(http.MethodPost, "/api/tickets/"+id+"/note", body, nil)
+	return c.doTicketJSON(http.MethodPost, id, "/note", body, nil)
 }
 
 // Summary sets a ticket's summary field.
 func (c *Client) Summary(id, text string) error {
-	return c.doJSON(http.MethodPost, "/api/tickets/"+id+"/summary", map[string]string{"text": text}, nil)
+	return c.doTicketJSON(http.MethodPost, id, "/summary", map[string]string{"text": text}, nil)
 }
 
 // Dep records that a ticket waits on another one. Both IDs must already be
@@ -612,13 +675,16 @@ func (c *Client) Unlink(id string, relatedIDs []string) error {
 }
 
 func (c *Client) relation(id, verb string, related []string) error {
-	return c.doJSON(http.MethodPost, "/api/tickets/"+id+"/"+verb, web.RelationRequest{Related: related}, nil)
+	return c.doTicketJSON(http.MethodPost, id, "/"+verb, web.RelationRequest{Related: related}, nil)
 }
 
 // ResolveID expands a ticket ID prefix to a full ID by listing tickets and
 // matching client-side, mirroring DiskRepo.Resolve: an exact match wins, a
 // single prefix match is taken, and several matches are an error.
 func (c *Client) ResolveID(input string) (string, error) {
+	if !ticket.IsSafeID(input) {
+		return "", fmt.Errorf("invalid ticket ID %q", input)
+	}
 	tickets, _, err := c.ListAllTickets()
 	if err != nil {
 		return "", err
@@ -822,10 +888,13 @@ func (c *Client) ResolveAssistantGate(gateID string, approve bool) error {
 	return c.doJSON(http.MethodPost, "/api/assistant/gate/"+gateID, web.AssistantGateRequest{Decision: decision}, nil)
 }
 
-// AssistantGateAsk is the agent side of the gate. It blocks while a write waits
-// for the person at the pane, so it runs on its own long timeout rather than
-// the unary one every other call uses.
+// AssistantGateAsk is the agent side of the gate and requires NewAssistant.
+// It blocks while a write waits for the person at the pane, so it runs on its
+// own long timeout rather than the usual unary timeout.
 func (c *Client) AssistantGateAsk(req web.AssistantGateAskRequest) (web.AssistantGateAskResponse, error) {
+	if c.assistantGateHTTP == nil {
+		return web.AssistantGateAskResponse{}, fmt.Errorf("gate questions require an Assistant connection")
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return web.AssistantGateAskResponse{}, err
@@ -837,14 +906,12 @@ func (c *Client) AssistantGateAsk(req web.AssistantGateAskRequest) (web.Assistan
 		return web.AssistantGateAskResponse{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	// Not c.hc: its transport caps the wait for response headers at ten
-	// seconds, and the daemon writes none until the person has answered.
-	resp, err := (&http.Client{}).Do(httpReq)
+	resp, err := c.assistantGateHTTP.Do(httpReq)
 	if err != nil {
 		return web.AssistantGateAskResponse{}, &transportError{base: c.base, err: err}
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return web.AssistantGateAskResponse{}, decodeError(resp)
 	}
 	var out web.AssistantGateAskResponse

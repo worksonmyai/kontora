@@ -32,13 +32,20 @@ func ReadDaemonConnection(r io.Reader) (*Config, error) {
 		Enabled: fields.Web.Enabled, Host: fields.Web.Host, Port: fields.Web.Port, Token: fields.Web.Token,
 	}}
 	cfg.applyDaemonConnectionDefaults()
-	if cfg.Web.Port < 1 || cfg.Web.Port > 65535 {
-		return nil, fmt.Errorf("web.port must be between 1 and 65535 (or 0 for the default)")
-	}
-	if strings.ContainsFunc(cfg.Web.Token, func(r rune) bool { return (r < ' ' && r != '\t') || r == 0x7f }) {
-		return nil, fmt.Errorf("web.token contains an invalid HTTP header character")
+	if err := cfg.Web.ValidateConnection(); err != nil {
+		return nil, err
 	}
 	return cfg, nil
+}
+
+func (w Web) ValidateConnection() error {
+	if w.Port < 0 || w.Port > 65535 {
+		return fmt.Errorf("web.port must be between 1 and 65535 (or 0 for the default)")
+	}
+	if strings.ContainsFunc(w.Token, func(r rune) bool { return (r < ' ' && r != '\t') || r == 0x7f }) {
+		return fmt.Errorf("web.token contains an invalid HTTP header character")
+	}
+	return nil
 }
 
 // YAML decoding rejects duplicate keys even for fields the destination ignores.

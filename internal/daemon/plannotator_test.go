@@ -430,15 +430,11 @@ func TestPlannotator_ReworkPath(t *testing.T) {
 		return tk.Stage == "rework" && (tk.Status == "todo" || tk.Status == "in_progress")
 	}, 3*time.Second, 20*time.Millisecond, "ticket should be transitioned to rework")
 
-	// Review file was written. Note: once the rework stage's agent starts,
-	// the plannotatorReview template helper reads and deletes it, so we only
-	// guarantee it existed at some point — not that it still exists now.
+	// Feedback remains available until the run successfully completes.
 	reviewFile := filepath.Join(h.reviewsDir, "tst-pr01.md")
-	if _, err := os.Stat(reviewFile); err == nil {
-		data, rErr := os.ReadFile(reviewFile)
-		require.NoError(t, rErr)
-		assert.Equal(t, feedback, string(data))
-	}
+	data, rErr := os.ReadFile(reviewFile)
+	require.NoError(t, rErr)
+	assert.Equal(t, feedback, string(data))
 
 	cancel()
 	require.NoError(t, <-errCh)
@@ -586,9 +582,8 @@ func TestPlannotator_ReworkCompletion(t *testing.T) {
 		return err == nil && tk.Status == "human_review"
 	}, 5*time.Second, 50*time.Millisecond, "ticket should loop back to human_review after rework")
 
-	// Review file consumed by the rework agent's prompt render.
-	_, statErr := os.Stat(filepath.Join(h.reviewsDir, "tst-prc01.md"))
-	assert.True(t, os.IsNotExist(statErr), "review file should be removed after rework consumes it")
+	waitForAgentsDone(t, d, 5*time.Second)
+	assert.NoFileExists(t, filepath.Join(h.reviewsDir, "tst-prc01.md"), "successful completion consumes the feedback")
 	got, err := d.GetLogs(web.LogQuery{ID: "tst-prc01", Stage: config.ReworkStageName, Run: new(0)})
 	require.NoError(t, err)
 	assert.Equal(t, "rework output", got)
@@ -1137,8 +1132,7 @@ func TestSetupPlannotatorWorktree(t *testing.T) {
 			repo, wt := setupRealGitWorktree(t)
 			tc.setup(t, repo, wt)
 
-			reviewPath := filepath.Join(t.TempDir(), "review.plannotator")
-			reviewPath, cleanup, err := setupPlannotatorWorktree(testLogger(t), repo, "feature", tc.base, reviewPath)
+			reviewPath, cleanup, _, err := setupPlannotatorWorktree(testLogger(t), repo, "feature", tc.base)
 			require.NoError(t, err)
 			t.Cleanup(cleanup)
 
@@ -1179,15 +1173,20 @@ func TestSetupPlannotatorWorktree_CleanupIsIdempotent(t *testing.T) {
 	repo, wt := setupRealGitWorktree(t)
 	commitFile(t, wt, "x.txt", "y\n", "c")
 
-	reviewPath := filepath.Join(t.TempDir(), "review.plannotator")
-	reviewPath, cleanup, err := setupPlannotatorWorktree(testLogger(t), repo, "feature", "", reviewPath)
+	reviewPath, cleanup, _, err := setupPlannotatorWorktree(testLogger(t), repo, "feature", "")
 	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	otherPath, cleanupOther, _, err := setupPlannotatorWorktree(testLogger(t), repo, "feature", "")
+	require.NoError(t, err)
+	t.Cleanup(cleanupOther)
+	require.NotEqual(t, filepath.Dir(reviewPath), filepath.Dir(otherPath))
 	cleanup()
-	// Directory gone after first cleanup.
-	_, err = os.Stat(reviewPath)
-	assert.True(t, os.IsNotExist(err))
-	// Second call must not panic or error fatally.
 	cleanup()
+	assert.NoDirExists(t, filepath.Dir(reviewPath))
+	assert.DirExists(t, otherPath)
+	assert.DirExists(t, wt)
+	cleanupOther()
+	assert.NoDirExists(t, filepath.Dir(otherPath))
 }
 
 // setupRealGitWorktree creates a real git repo on `main` and a separate

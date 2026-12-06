@@ -95,7 +95,8 @@ func (d *Daemon) rederiveEpicLocked(epicID, lastChild string) {
 		return
 	}
 	if !t2.IsPassiveEpic() {
-		d.setTicketState(epicID, t2, ts.filePath)
+		// Leave agent epic status changes for the epic's own watcher event;
+		// adopting them here can hide a transition that needs to be enqueued.
 		return
 	}
 	// Archived is terminal for an epic as it is for anything else. The archive

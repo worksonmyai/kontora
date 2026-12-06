@@ -18,7 +18,6 @@ func TestLogsExactPreservesFallbacks(t *testing.T) {
 	}{
 		{name: "named", stage: "plan", logs: true, want: "plan output"},
 		{name: "unnamed newest", logs: true, want: "review output"},
-		{name: "missing named stage uses newest", stage: "missing", logs: true, want: "review output"},
 		{name: "history without logs", want: "review"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -37,12 +36,6 @@ func TestLogsExactPreservesFallbacks(t *testing.T) {
 			assert.Equal(t, exact.String(), prefix.String())
 			assert.Contains(t, exact.String(), tc.want)
 			if tc.logs {
-				if tc.stage == "missing" {
-					dir := filepath.Join(logsDir, "act-exact")
-					data, err := ReadLogFile(dir, filepath.Join(dir, "missing.log"))
-					require.ErrorIs(t, err, os.ErrNotExist)
-					assert.Empty(t, data)
-				}
 				require.NoError(t, os.Remove(filepath.Join(ticketsDir, "act-exact.md")))
 				exact.Reset()
 				require.NoError(t, LogsExact(ticketsDir, logsDir, "act-exact", tc.stage, &exact))
@@ -50,6 +43,25 @@ func TestLogsExactPreservesFallbacks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBugHuntV8NamedLogsNeverFallBack(t *testing.T) {
+	ticketsDir, logsDir := t.TempDir(), t.TempDir()
+	id := "log-001"
+	require.NoError(t, os.WriteFile(filepath.Join(ticketsDir, id+".md"), []byte("---\nid: log-001\nstatus: done\n---\n# Reviewed\n"), 0o600))
+	dir := filepath.Join(logsDir, id)
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "review.log"), []byte("review output"), 0o600))
+	var out bytes.Buffer
+	err := Logs(ticketsDir, logsDir, "log-00", "missing-stage", &out)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.ErrorContains(t, err, `no log found for stage "missing-stage"`)
+	assert.Empty(t, out.String())
+	require.NoError(t, Logs(ticketsDir, logsDir, "log-00", "", &out))
+	assert.Equal(t, "review output", out.String())
+	out.Reset()
+	require.NoError(t, LogsExact(ticketsDir, logsDir, id, "missing-stage", &out), "preserve the old HTTP API's non-strict selection")
+	assert.Equal(t, "review output", out.String())
 }
 
 func TestStageActivityImportedHistory(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/store"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -233,6 +234,51 @@ func TestSecondaryEditingIsSourceLocal(t *testing.T) {
 	}
 }
 
+func TestBugHuntE2SecondaryNamesakesDoNotEnterPrimaryLifecycle(t *testing.T) {
+	h := newHarness(t)
+	first, second := t.TempDir(), t.TempDir()
+	h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: first, Name: "first"}, {Path: second, Name: "second"}}
+	const id = "tst-namesake"
+	h.writeTicket(id+".md", h.taskMD(id, "open", "one-stage"))
+	for _, dir := range []string{first, second} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, id+".md"), []byte(h.taskMD(id, "open", "one-stage")), 0o644))
+	}
+	d := h.newDaemon(h.cfg)
+	require.NoError(t, d.initialScan(h.tasksDir))
+	stop, err := d.startSecondary(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	events := make(chan event.Event, 8)
+	d.events.SetConsumers([]event.Consumer{{Name: "capture", Accept: func(e event.Event) bool {
+		events <- e
+		return false
+	}}})
+	d.events.Start(t.Context())
+	t.Cleanup(d.events.Stop)
+	sources := make(map[string]string)
+	for _, source := range d.ListTicketSources() {
+		sources[source.Name] = source.ID
+	}
+	moved, err := d.MutateSecondaryTicket(sources["first"], id, web.SecondaryMutation{Action: web.SecondaryMove, Status: "done"})
+	require.NoError(t, err)
+	assert.Equal(t, sources["first"], moved.Source)
+	assert.Equal(t, "done", moved.Status)
+	require.NoError(t, os.WriteFile(filepath.Join(second, id+".md"), []byte(h.taskMD(id, "human_review", "one-stage")), 0o644))
+	other, err := d.GetSecondaryTicket(sources["second"], id)
+	require.NoError(t, err)
+	assert.Equal(t, sources["second"], other.Source)
+	assert.Equal(t, "human_review", other.Status)
+	require.Empty(t, events)
+
+	require.NoError(t, d.MoveTicket(id, "done"))
+	require.Len(t, events, 1)
+	e := <-events
+	assert.Equal(t, event.StatusChanged, e.Kind)
+	assert.Equal(t, id, e.TicketID)
+	assert.Equal(t, "open", e.From)
+	assert.Equal(t, "done", e.To)
+}
+
 func TestSecondaryStatusMove(t *testing.T) {
 	for _, tc := range []struct {
 		name, from, to, fields string
@@ -376,6 +422,78 @@ func TestSecondaryClaim(t *testing.T) {
 			d.mu.Unlock()
 		})
 	}
+}
+
+func TestBugHuntT1StrayTransferFileDoesNotBlockPrimaryBoard(t *testing.T) {
+	h := newHarness(t)
+	root := filepath.Join(h.tasksDir, ".kontora-transfers")
+	require.NoError(t, os.Mkdir(root, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".DS_Store"), []byte("metadata"), 0o600))
+	h.writeTicket("tst-start.md", h.taskMD("tst-start", "open", "one-stage"))
+	d := h.newDaemon(h.cfg)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	errCh := make(chan error, 1)
+	go func() { errCh <- d.Run(ctx) }()
+	require.Eventually(t, func() bool {
+		_, err := d.GetTicket("tst-start")
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+	h.writeTicket("tst-watch.md", h.taskMD("tst-watch", "open", "one-stage"))
+	require.Eventually(t, func() bool {
+		_, err := d.GetTicket("tst-watch")
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, d.MoveTicket("tst-watch", "done"))
+	cancel()
+	require.NoError(t, <-errCh)
+}
+
+func TestBugHuntT3FailedClaimDoesNotRecoverUnrelatedTransfer(t *testing.T) {
+	h := newHarness(t)
+	claimSource, otherSource := t.TempDir(), t.TempDir()
+	h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: claimSource}}
+	const claim, other = "tst-claim-fail", "tst-claim-pending"
+	otherData := []byte(h.taskMD(other, "open", "one-stage"))
+	otherDestination := filepath.Join(h.tasksDir, other+".md")
+	require.NoError(t, os.WriteFile(filepath.Join(otherSource, other+".md"), otherData, 0o644))
+	revision, err := store.Revision(otherSource, other)
+	require.NoError(t, err)
+	_, err = store.Transfer(store.TransferRequest{
+		SourceDir: otherSource, DestinationDir: h.tasksDir, ID: other, Revision: revision,
+		Validate: func(*ticket.Ticket) error { return os.WriteFile(otherDestination, otherData, 0o644) },
+	})
+	require.ErrorContains(t, err, "destination collision")
+	blocked, err := store.RecoverTransfers(h.tasksDir)
+	require.ErrorContains(t, err, "destination collision")
+	require.Equal(t, map[string]bool{other: true}, blocked)
+	require.NoError(t, os.Remove(otherDestination))
+
+	require.NoError(t, os.WriteFile(filepath.Join(claimSource, claim+".md"), []byte(h.taskMD(claim, "open", "one-stage")), 0o644))
+	capturePath := filepath.Join(claimSource, ".kontora-transfer-captures")
+	require.NoError(t, os.WriteFile(capturePath, nil, 0o600))
+	d := h.newDaemon(h.cfg)
+	d.transferBlocked = blocked
+	stop, err := d.startSecondary(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	source := d.ListTicketSources()[0].ID
+	info, err := d.GetSecondaryTicket(source, claim)
+	require.NoError(t, err)
+	_, err = d.ClaimSecondaryTicket(source, claim, info.Revision)
+	require.ErrorIs(t, err, web.ErrInvalidState)
+	require.ErrorContains(t, err, "unsafe transfer directory")
+
+	pending, err := store.HasPendingTransfer(h.tasksDir, other)
+	require.NoError(t, err)
+	require.True(t, pending)
+	_, err = os.Lstat(otherDestination)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	require.NoError(t, os.Remove(capturePath))
+	claimed, err := d.ClaimSecondaryTicket(source, claim, info.Revision)
+	require.NoError(t, err)
+	assert.Equal(t, claim, claimed.ID)
 }
 
 func TestSecondaryClaimSeedsLifecycleWithoutCreatingTicket(t *testing.T) {

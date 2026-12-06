@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Thread is one chat, which is one agent session. Every field but the counters
@@ -107,7 +108,17 @@ func Title(text string) string {
 	if len(line) <= TitleMax {
 		return line
 	}
-	return strings.TrimSpace(line[:TitleMax-1]) + "…"
+	return strings.TrimSpace(utf8Prefix(line, TitleMax-1)) + "…"
+}
+
+func utf8Prefix(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit]
 }
 
 // Store keeps threads under one root directory, one directory per thread:
@@ -258,11 +269,25 @@ func (s *Store) AppendTurn(id string, turn Turn) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "turns.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(filepath.Join(dir, "turns.jsonl"), os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Size() > 0 {
+		var tail [1]byte
+		if _, err := f.ReadAt(tail[:], st.Size()-1); err != nil {
+			return err
+		}
+		// Keep a torn record from swallowing the next complete line.
+		if tail[0] != '\n' {
+			data = append([]byte{'\n'}, data...)
+		}
+	}
 	_, err = f.Write(append(data, '\n'))
 	return err
 }

@@ -301,11 +301,10 @@ func (s *Service) retry(id string) (Result, error) {
 	}
 
 	if st.Ticket.IsAgentEpic() {
-		if err := s.retargetEpicChildren(s.cfg(), st.Ticket); err != nil {
+		if err := s.saveRetargetedEpic(s.cfg(), st); err != nil {
 			return Result{}, err
 		}
-	}
-	if err := s.repo.Save(st); err != nil {
+	} else if err := s.repo.Save(st); err != nil {
 		return Result{}, err
 	}
 

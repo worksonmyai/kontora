@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 )
 
 // Mattermost posts to an incoming webhook. The webhook URL is the credential,
@@ -21,7 +22,7 @@ func (m *Mattermost) Request(ctx context.Context, e Event) (*http.Request, error
 	if m.URL == "" {
 		return nil, errNoCredential
 	}
-	payload := map[string]string{"text": render(e)}
+	payload := map[string]string{"text": mattermostText(render(e))}
 	if m.Channel != "" {
 		payload["channel"] = m.Channel
 	}
@@ -30,4 +31,20 @@ func (m *Mattermost) Request(ctx context.Context, e Event) (*http.Request, error
 		return nil, err
 	}
 	return post(ctx, http.MethodPost, m.URL, body, nil)
+}
+
+func mattermostText(text string) string {
+	// Use a fence longer than any run of backticks in the message, so agent
+	// text stays literal. Break mention tokens even for pre-render processing.
+	longest, ticks := 0, 0
+	for _, r := range text {
+		if r == '`' {
+			ticks++
+			longest = max(longest, ticks)
+		} else {
+			ticks = 0
+		}
+	}
+	fence := strings.Repeat("`", max(3, longest+1))
+	return fence + "\n" + strings.ReplaceAll(text, "@", "@\u200b") + "\n" + fence
 }

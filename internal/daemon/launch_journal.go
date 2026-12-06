@@ -12,6 +12,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
 	"github.com/worksonmyai/kontora/internal/tmux"
 	"github.com/worksonmyai/kontora/internal/worktree"
@@ -22,7 +23,7 @@ func (d *Daemon) ticketLaunchJournal() (*launchjournal.Journal, error) {
 		return j, nil
 	}
 	cfg := d.config()
-	return launchjournal.Open(cfg.LogsDir, cfg.TicketsDir, d.lockPath, d.instanceName)
+	return launchjournal.Open(cfg.LogsDir, cfg.TicketsDir, d.lockPath)
 }
 
 type launchAuthority struct {
@@ -30,17 +31,21 @@ type launchAuthority struct {
 	execution executionIdentity
 }
 
-// A deleted ticket does not invalidate the locally recorded window; a foreign
-// claim, unreadable file or board authority change cannot authorize recovery.
 func (d *Daemon) readLaunchAuthority(id string) (launchAuthority, error) {
+	return d.readRecordedLaunchAuthority(launchjournal.Record{TicketID: id})
+}
+
+// A former local name is evidence only for the exact claim bound to this
+// record. It does not authorize other tickets or later claims of the same name.
+func (d *Daemon) readRecordedLaunchAuthority(r launchjournal.Record) (launchAuthority, error) {
 	board := expandTilde(d.config().TicketsDir)
 	if err := ticket.CheckBoardControl(board); err != nil {
 		return launchAuthority{}, err
 	}
-	if pending, err := store.HasPendingTransfer(board, id); err != nil || pending {
+	if pending, err := store.HasPendingTransfer(board, r.TicketID); err != nil || pending {
 		return launchAuthority{}, errors.Join(errExecutionChanged, err)
 	}
-	path := filepath.Join(board, id+".md")
+	path := filepath.Join(board, r.TicketID+".md")
 	t, err := ticket.ParseFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return launchAuthority{missing: true}, nil
@@ -48,10 +53,22 @@ func (d *Daemon) readLaunchAuthority(id string) (launchAuthority, error) {
 	if err != nil {
 		return launchAuthority{}, err
 	}
-	if t.ID != id || !ticket.IsCanonicalPath(path, t.ID) || d.claimedElsewhere(t) || t.HasOwnershipMetadata() {
+	if t.ID != r.TicketID || !ticket.IsCanonicalPath(path, t.ID) || t.HasOwnershipMetadata() {
+		return launchAuthority{}, errExecutionChanged
+	}
+	if r.Instance != "" && r.Instance != d.instanceName {
+		if !matchesLaunchClaim(t, r.Instance, r.Started, r.Invocation) {
+			return launchAuthority{}, errExecutionChanged
+		}
+	} else if d.claimedElsewhere(t) {
 		return launchAuthority{}, errExecutionChanged
 	}
 	return launchAuthority{execution: executionOf(t)}, nil
+}
+
+func matchesLaunchClaim(t *ticket.Ticket, owner, started, invocation string) bool {
+	return owner != "" && t.ClaimedBy == owner && t.StartedAt != nil && !t.StartedAt.IsZero() &&
+		t.StartedAt.UTC().Format(time.RFC3339Nano) == started && t.InvocationID == invocation
 }
 
 // ResolveTicketTerminal never falls back to a session or window name.
@@ -114,8 +131,28 @@ func (d *Daemon) recordUnlaunchedClaimLocked(t *ticket.Ticket) error {
 	default:
 		return launchjournal.ErrReserved
 	}
-	r.ClaimStarted = executionOf(t).started
+	r.ClaimStarted, r.ClaimOwner = executionOf(t).started, t.ClaimedBy
+	r.ClaimBinding = d.unlaunchedClaimBinding(t)
 	return j.Replace(previous, r)
+}
+
+// A fresh claim can precede worktree creation. If there is no checkout to
+// bind yet, the marker still proves non-start but cannot authorize a rename
+// replay against whatever checkout happens to exist later.
+func (d *Daemon) unlaunchedClaimBinding(t *ticket.Ticket) launchjournal.ClaimBinding {
+	if t.Path == "" || t.Branch == "" || t.GraphState != nil || t.IsAgentEpic() || t.AnnotationReturnStatus != "" {
+		return launchjournal.ClaimBinding{}
+	}
+	repo := expandTilde(t.Path)
+	common, err := worktree.CommonDir(repo)
+	if err != nil {
+		return launchjournal.ClaimBinding{}
+	}
+	checkout, err := worktree.FindWorktreeForBranch(repo, t.Branch)
+	if err != nil || checkout == "" || worktree.CheckBranch(repo, checkout, t.Branch) != nil {
+		return launchjournal.ClaimBinding{}
+	}
+	return launchjournal.ClaimBinding{Repository: common, Branch: t.Branch, Worktree: launchWorktreePath(checkout), Pipeline: t.Pipeline, Stage: t.Stage}
 }
 
 func (d *Daemon) ticketLaunchResources(t *ticket.Ticket, dir string, annotation bool) (common, branch, checkout string, err error) {
@@ -172,7 +209,7 @@ func (d *Daemon) runTicketLaunch(ctx context.Context, t *ticket.Ticket, path str
 	if err != nil || current.missing {
 		return notStarted, errors.Join(errExecutionChanged, err)
 	}
-	r := launchjournal.Record{TicketID: t.ID, Generation: newSessionID(), State: launchjournal.Intent,
+	r := launchjournal.Record{TicketID: t.ID, Generation: newSessionID(), State: launchjournal.Intent, Instance: d.instanceName,
 		Repository: common, Branch: branch, Worktree: worktreePath, Supervisor: t.IsAgentEpic(),
 		Started: current.execution.started, Invocation: current.execution.invocation, Evaluation: binding.evaluation, Poll: binding.poll}
 	if err := d.persistLaunchIntent(j, r); err != nil {
@@ -206,7 +243,7 @@ func (d *Daemon) recordActionLaunch(t *ticket.Ticket, checkout string) (*launchj
 	if err != nil {
 		return nil, launchjournal.Record{}, err
 	}
-	r := launchjournal.Record{TicketID: t.ID, Generation: newSessionID(), State: launchjournal.Intent,
+	r := launchjournal.Record{TicketID: t.ID, Generation: newSessionID(), State: launchjournal.Intent, Instance: d.instanceName,
 		Repository: common, Branch: branch, Worktree: checkout, Started: executionOf(t).started, Invocation: t.InvocationID}
 	if err := d.persistLaunchIntent(j, r); err != nil {
 		return nil, launchjournal.Record{}, err
@@ -349,24 +386,25 @@ func (d *Daemon) finishTicketLaunch(j *launchjournal.Journal, intent launchjourn
 // stopRecordedWindow checks exact identity, then rechecks the full record and
 // ticket authority after each tmux operation. It never holds d.mu across tmux.
 func (d *Daemon) stopRecordedWindow(j *launchjournal.Journal, id, generation string, identity tmux.WindowIdentity, kill bool) error {
-	return d.stopRecordedWindowWithInspection(j, id, generation, identity, kill, d.windows.inspectIdentity)
+	_, err := d.stopRecordedWindowWithInspection(j, id, generation, identity, kill, d.windows.inspectIdentity)
+	return err
 }
 
-func (d *Daemon) stopRecordedWindowWithInspection(j *launchjournal.Journal, id, generation string, identity tmux.WindowIdentity, kill bool, inspect func(tmux.WindowIdentity) (bool, error)) error {
+func (d *Daemon) stopRecordedWindowWithInspection(j *launchjournal.Journal, id, generation string, identity tmux.WindowIdentity, kill bool, inspect func(tmux.WindowIdentity) (bool, error)) (launchjournal.Record, error) {
 	before, err := j.Load(id)
 	if err != nil || before.Generation != generation || !before.HasWindow() || before.Window != identity || before.State == launchjournal.Stopped {
-		return errors.Join(launchjournal.ErrChanged, err)
+		return launchjournal.Record{}, errors.Join(launchjournal.ErrChanged, err)
 	}
-	authority, err := d.readLaunchAuthority(id)
+	authority, err := d.readRecordedLaunchAuthority(before)
 	if err != nil {
-		return err
+		return launchjournal.Record{}, err
 	}
 	check := func() error {
 		latest, err := j.Load(id)
 		if err != nil || latest != before {
 			return errors.Join(launchjournal.ErrChanged, err)
 		}
-		after, err := d.readLaunchAuthority(id)
+		after, err := d.readRecordedLaunchAuthority(before)
 		if err != nil || after != authority {
 			return errors.Join(errExecutionChanged, err)
 		}
@@ -374,31 +412,31 @@ func (d *Daemon) stopRecordedWindowWithInspection(j *launchjournal.Journal, id, 
 	}
 	present, err := inspect(identity)
 	if err = errors.Join(err, check()); err != nil {
-		return err
+		return launchjournal.Record{}, err
 	}
 	if present && kill {
 		if err := d.windows.killIdentity(identity); err != nil {
-			return err
+			return launchjournal.Record{}, err
 		}
 		if err := check(); err != nil {
-			return err
+			return launchjournal.Record{}, err
 		}
 		present, err = inspect(identity)
 		if err = errors.Join(err, check()); err != nil {
-			return err
+			return launchjournal.Record{}, err
 		}
 	}
 	if present {
-		return launchjournal.ErrReserved
+		return launchjournal.Record{}, launchjournal.ErrReserved
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := check(); err != nil {
-		return err
+		return launchjournal.Record{}, err
 	}
 	next := before
 	next.State = launchjournal.Stopped
-	return j.Replace(&before, next)
+	return next, j.Replace(&before, next)
 }
 
 func (d *Daemon) prepareTicketLaunch(t *ticket.Ticket) error {
@@ -470,9 +508,13 @@ func (d *Daemon) reconcileTicketLaunchesWithInspection(ctx context.Context, star
 				probe := d.workflowProbes[r.TicketID]
 				held := d.launchHeld[r.TicketID] != nil || retained || probe != nil && probe.retained
 				d.mu.Unlock()
-				if held {
-					d.reconcileStoppedLaunch(j, r)
+				if !held {
+					continue
 				}
+			}
+			d.recoverRenamedOrdinaryClaim(ctx, j, r, startup)
+			if !startup {
+				d.reconcileStoppedLaunch(j, r)
 			}
 			continue
 		}
@@ -488,7 +530,11 @@ func (d *Daemon) reconcileTicketLaunchesWithInspection(ctx context.Context, star
 		}
 		err := launchjournal.ErrReserved
 		if r.HasWindow() {
-			err = d.stopRecordedWindowWithInspection(j, r.TicketID, r.Generation, r.Window, startup && !d.skipOrphanCleanup, inspect)
+			var stopped launchjournal.Record
+			stopped, err = d.stopRecordedWindowWithInspection(j, r.TicketID, r.Generation, r.Window, startup && !d.skipOrphanCleanup, inspect)
+			if err == nil {
+				r = stopped
+			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -508,6 +554,7 @@ func (d *Daemon) reconcileTicketLaunchesWithInspection(ctx context.Context, star
 				d.mu.Unlock()
 			}
 		}
+		d.recoverRenamedOrdinaryClaim(ctx, j, r, startup)
 		if err == nil && !startup {
 			d.reconcileStoppedLaunch(j, r)
 		}
@@ -515,11 +562,118 @@ func (d *Daemon) reconcileTicketLaunchesWithInspection(ctx context.Context, star
 	return nil
 }
 
+// Bound invocations and hooks have separate durable state; a window stop does
+// not authorize taking over their journals under a different instance name.
+func (d *Daemon) recoverRenamedOrdinaryClaim(ctx context.Context, j *launchjournal.Journal, r launchjournal.Record, startup bool) {
+	if r.Supervisor || r.Invocation != "" || r.Poll != "" || r.Evaluation != "" ||
+		!d.isOtherInstance(r.Instance) && !d.isOtherInstance(r.ClaimOwner) {
+		return
+	}
+	err := d.withTicketMutationScope(ctx, notify.OriginObserved, func(repo app.MutationRepository) error {
+		if d.running[r.TicketID] != nil || d.workflowProbes[r.TicketID] != nil {
+			return nil
+		}
+		st, err := repo.Get(r.TicketID)
+		if err != nil {
+			if errors.Is(err, app.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		t := st.Ticket
+		status, reason, err := d.renamedOrdinaryClaimDisposition(j, r, t)
+		if err != nil || status == "" {
+			return err
+		}
+		fresh, err := repo.Get(r.TicketID)
+		if err != nil || fresh.Ticket.HasOwnershipMetadata() || executionOf(fresh.Ticket) != executionOf(t) {
+			return errors.Join(errExecutionChanged, err)
+		}
+		if err := fresh.Ticket.SetField("status", string(status)); err != nil {
+			return err
+		}
+		if reason != "" {
+			if err := fresh.Ticket.SetField("last_error", reason); err != nil {
+				return err
+			}
+		}
+		if err := repo.Save(fresh); err != nil {
+			return err
+		}
+		if !startup && status == ticket.StatusTodo {
+			d.enqueueAutomatic(fresh.Ticket)
+		}
+		return nil
+	})
+	if err != nil && ctx.Err() == nil {
+		d.ticketLog(r.TicketID).Warn("recover claim from former local instance name", "err", err)
+	}
+}
+
+func (d *Daemon) isOtherInstance(owner string) bool {
+	return owner != "" && owner != d.instanceName
+}
+
+// renamedOrdinaryClaimDisposition runs inside the ticket mutation scope.
+func (d *Daemon) renamedOrdinaryClaimDisposition(j *launchjournal.Journal, r launchjournal.Record, t *ticket.Ticket) (ticket.Status, string, error) {
+	cfg := d.config()
+	if !t.Kontora || !t.IsRunning() || t.HasOwnershipMetadata() || t.Kind == ticket.KindEpic ||
+		t.GraphState != nil || cfg.Pipelines[t.Pipeline].IsGraph() || t.AnnotationReturnStatus != "" {
+		return "", "", nil
+	}
+	launched := d.isOtherInstance(r.Instance) && matchesLaunchClaim(t, r.Instance, r.Started, "")
+	unlaunched := d.isOtherInstance(r.ClaimOwner) && matchesLaunchClaim(t, r.ClaimOwner, r.ClaimStarted, "")
+	if !launched && !unlaunched {
+		return "", "", nil
+	}
+	if _, err := os.Lstat(executionPath(cfg, t.ID)); !errors.Is(err, os.ErrNotExist) || workflowConditionJournalExists(cfg, t.ID) {
+		return "", "", nil
+	}
+	epic, err := d.supervision(t, false)
+	if epic != "" || err != nil {
+		return "", "", err
+	}
+	current, err := j.Load(t.ID)
+	if err != nil || current != r {
+		return "", "", errors.Join(launchjournal.ErrChanged, err)
+	}
+	reason := func(detail string) (ticket.Status, string, error) {
+		return ticket.StatusPaused, fmt.Sprintf("instance rename: %s; inspect launch %s before Retry", detail, r.Generation), nil
+	}
+	if r.State != launchjournal.Stopped {
+		return reason("previous launch termination is unconfirmed")
+	}
+	// Absence, even after killing a live window, says nothing about whether
+	// the payload had already exited (the window may contain a failure shell).
+	if launched || !unlaunched {
+		return reason("previous launch already stopped or its payload exit is unknown")
+	}
+	if !d.matchesUnlaunchedClaimBinding(t, r.ClaimBinding) {
+		return reason("cannot verify the recorded worktree, branch and stage for this claim")
+	}
+	return ticket.StatusTodo, "", nil
+}
+
+func (d *Daemon) matchesUnlaunchedClaimBinding(t *ticket.Ticket, b launchjournal.ClaimBinding) bool {
+	if b.Repository == "" || b.Branch == "" || b.Worktree == "" || d.unlaunchedClaimBinding(t) != b {
+		return false
+	}
+	cfg := d.config()
+	if t.Pipeline != "" {
+		p := cfg.Pipelines[t.Pipeline].Legacy
+		stage, builtinRework, err := legacyPickupStage(cfg, t, p)
+		if err != nil || stage != b.Stage || !builtinRework && !stageInPipeline(p, stage) {
+			return false
+		}
+	}
+	return true
+}
+
 func (d *Daemon) reconcileStoppedLaunch(j *launchjournal.Journal, r launchjournal.Record) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	current, err := j.Load(r.TicketID)
-	if err != nil || current.Generation != r.Generation || current.State != launchjournal.Stopped || current.ClaimStarted != r.ClaimStarted {
+	if err != nil || current != r || current.State != launchjournal.Stopped {
 		return
 	}
 	_, retained := d.recoveredReservations[r.TicketID]
@@ -527,6 +681,9 @@ func (d *Daemon) reconcileStoppedLaunch(j *launchjournal.Journal, r launchjourna
 		return
 	}
 	authority, err := d.readLaunchAuthority(r.TicketID)
+	if errors.Is(err, errExecutionChanged) && current.Instance != "" && current.Instance != d.instanceName {
+		authority, err = d.readRecordedLaunchAuthority(current)
+	}
 	if err != nil {
 		return
 	}
@@ -535,6 +692,9 @@ func (d *Daemon) reconcileStoppedLaunch(j *launchjournal.Journal, r launchjourna
 		delete(d.launchHeld, r.TicketID)
 	}
 	defer d.queueCond.Broadcast()
+	if owner := authority.execution.owner; owner != "" && owner != d.instanceName {
+		return
+	}
 	if r.Poll != "" {
 		if p := d.workflowProbes[r.TicketID]; authority.missing && p != nil && p.retained && p.pollID == r.Poll {
 			delete(d.workflowProbes, r.TicketID)
@@ -613,7 +773,8 @@ func (d *Daemon) launchBlocks(id string, allowDebug bool) bool {
 		return true
 	}
 	r, err := j.Load(id)
-	return !errors.Is(err, os.ErrNotExist) && (err != nil || r.State != launchjournal.Stopped && (!allowDebug || r.ReservesSlot()))
+	return !errors.Is(err, os.ErrNotExist) && (err != nil || r.State != launchjournal.Stopped &&
+		(!allowDebug || r.ReservesSlot() || r.Instance != "" && r.Instance != d.instanceName))
 }
 
 // Call GuardTicketLaunch while holding the mutation's admission lock or from inside its transaction.
@@ -669,13 +830,14 @@ func (d *Daemon) ticketLaunchStopped(t *ticket.Ticket) bool {
 		if r.State != launchjournal.Stopped {
 			return false
 		}
-		if r.Poll == "" && r.Evaluation == "" && r.Started == executionOf(t).started && r.Invocation == t.InvocationID {
+		if r.Poll == "" && r.Evaluation == "" && (r.Instance == "" || r.Instance == d.instanceName) &&
+			r.Started == executionOf(t).started && r.Invocation == t.InvocationID {
 			return true
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
-	claimStopped := err == nil && r.ClaimStarted == executionOf(t).started
+	claimStopped := err == nil && (r.ClaimOwner == "" || r.ClaimOwner == d.instanceName) && r.ClaimStarted == executionOf(t).started
 	rec, err := loadExecution(d.config(), t.ID)
 	if err != nil || rec.Instance != d.instanceName {
 		return claimStopped

@@ -7,12 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/worksonmyai/kontora/internal/companion"
 	"github.com/worksonmyai/kontora/internal/config"
@@ -444,45 +442,8 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
-	if req.Title == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "title is required"})
-		return
-	}
-	if req.Path == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path is required"})
-		return
-	}
-	if containsNewline(req.Title) || containsNewline(req.Path) || containsNewline(req.Pipeline) || containsNewline(req.Status) || containsNewline(req.Agent) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "fields must not contain newlines"})
-		return
-	}
-	if req.Status != "" && req.Status != "todo" && req.Status != "open" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "status must be 'todo' or 'open'"})
-		return
-	}
-	// Checked here rather than left to the creation call, which reports a bad
-	// body as a failure to create the ticket.
-	if req.ScheduledAt != "" {
-		at, err := ticket.ParseSchedule(req.ScheduledAt)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		if ticket.SchedulePast(at, time.Now()) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": ticket.FieldScheduledAt + " is in the past: " + ticket.FormatSchedule(at)})
-			return
-		}
-	}
-	req.Branch = strings.TrimSpace(req.Branch)
-	if req.Branch != "" && !validBranchName(req.Branch) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid branch name"})
-		return
-	}
-	// Format only. That the base names an existing branch is checked further
-	// down in CheckRepo, which has the repository path.
-	req.BaseBranch = strings.TrimSpace(req.BaseBranch)
-	if req.BaseBranch != "" && !validBranchName(req.BaseBranch) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid base branch name"})
+	if err := ValidateCreateTicketRequest(r.Context(), &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -969,11 +930,6 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 
 func containsNewline(s string) bool {
 	return strings.ContainsAny(s, "\n\r")
-}
-
-// validBranchName checks whether s is a valid git branch name.
-func validBranchName(s string) bool {
-	return exec.Command("git", "check-ref-format", "--branch", s).Run() == nil
 }
 
 func writeServiceError(w http.ResponseWriter, err error) {

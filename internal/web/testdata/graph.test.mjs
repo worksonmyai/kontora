@@ -284,6 +284,28 @@ test('workflow graph separates recorded attempts, control decisions, and configu
   assert.equal(s.workflowGraph(removedEdge).unmatched, true);
 });
 
+for (const [label, amounts, expectedNode, expectedVisit, expectedAttempts] of [
+  ['partial sub-cent', ['0.004000', null, '0.0034999'], '$0.0075+', '$0.0040+', ['$0.0040', 'unknown']],
+  ['all unpriced', [null, null], 'unknown', 'unknown', ['unknown', 'unknown']],
+  ['no cost evidence', [], '', '', ['', '']],
+  ['measured zero and very small spend', ['0.000000', '0.00000001'], '<$0.0001', '<$0.0001', ['$0.00', '<$0.0001']],
+  ['exact half-cent rounding', ['0.01499999', '0.00000001'], '$0.02', '$0.02', ['$0.01', '<$0.0001']],
+]) {
+  test(`U2: workflow graph cost labels report ${label}`, () => {
+    const t = graphTicket();
+    t.history = history.map(row => ({ ...row, run_outcome: 'complete',
+      started_at: '2026-10-01T00:00:00Z', completed_at: '2026-10-01T00:01:00Z' }));
+    const s = state(t);
+    s.ticketRunCost = i => i < amounts.length ? { cost_usd: amounts[i] } : null;
+    const work = s.workflowGraph(t).nodes.find(n => n.id === 'work');
+    const [visit] = work.visits;
+    const withCost = (duration, cost) => [duration, cost].filter(Boolean).join(' · ');
+    assert.equal(work.sub, withCost('2 visits · 3m', expectedNode));
+    assert.equal(visit.meta, withCost('2m', expectedVisit));
+    assert.deepEqual(visit.attempts.map(a => a.meta), expectedAttempts.map(cost => withCost('1m', cost)));
+  });
+}
+
 test('workflow graph shows plugin wait details and the port it took', () => {
   const t = graphTicket();
   t.status = 'paused';

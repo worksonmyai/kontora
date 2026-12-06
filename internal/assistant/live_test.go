@@ -158,6 +158,23 @@ func TestLiveTextCap(t *testing.T) {
 	assert.Equal(t, strings.Repeat("a", PartialMax-2)+"bb", got.Text)
 }
 
+func TestBugHuntAssistantLiveTextKeepsUnicodePrefix(t *testing.T) {
+	l := NewLiveText()
+	l.Start("t")
+	prefix := strings.Repeat("a", PartialMax-3) + "é"
+	l.Append("t", prefix+"世界")
+	l.Append("t", "!")
+	got := l.Snapshot("t")
+	assert.Equal(t, prefix, got.Text)
+	assert.True(t, got.Truncated)
+
+	l.Block("t")
+	l.Append("t", "世界")
+	got = l.Snapshot("t")
+	assert.Equal(t, "世界", got.Text)
+	assert.False(t, got.Truncated)
+}
+
 func TestLiveTextPrunesFinishedThreads(t *testing.T) {
 	l := NewLiveText()
 	now := time.Now()

@@ -120,6 +120,7 @@ export function kontoraAutomations() {
       if (this._appDestroyed) return;
       this.automationsInitialized = true;
       const seq = ++this.automationsLoadSeq;
+      const knownIDs = new Set(this.automations.map(row => row.id));
       this.automationsLoading = true;
       try {
         const data = await this.automationsRequest();
@@ -127,10 +128,17 @@ export function kontoraAutomations() {
         const previous = this.automationsRow();
         this.automationsAvailable = data.available === true;
         this.automationsError = data.error || (data.available ? '' : 'Automations are unavailable.');
-        this.automations = (data.definitions || []).map(row => {
-          const old = this.automations.find(item => item.id === row.id);
+        const local = new Map(this.automations.map(row => [row.id, row]));
+        const definitions = (data.definitions || []).map(row => {
+          const old = local.get(row.id);
+          local.delete(row.id);
           return this.automationsDefinitionNewer(old, row) ? old : row;
         });
+        // A list snapshot taken before a create may not include the new row yet.
+        if (this.automationsAvailable) {
+          for (const [id, row] of local) if (!knownIDs.has(id)) definitions.push(row);
+        }
+        this.automations = definitions;
         const row = this.automationsRow();
         if (this.automationsEditing && this.automationsSelected && !this.automationsPending) {
           if (!row || row.revision !== this.automationsDraft.revision) {
@@ -260,8 +268,6 @@ export function kontoraAutomations() {
       const old = this.automations.find(item => item.id === row.id);
       if (this.automationsDefinitionNewer(old, row)) return old;
       this.automations = old ? this.automations.map(item => item.id === row.id ? row : item) : [...this.automations, row];
-      ++this.automationsLoadSeq;
-      this.automationsLoading = false;
       return row;
     },
 

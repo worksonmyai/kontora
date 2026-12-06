@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/hook"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
 // runHooks runs the hooks configured for hc.Event and returns the failure of
@@ -111,10 +113,17 @@ func (d *Daemon) runWorktreeCreatedHooks(taskCtx context.Context, cfg *config.Co
 	// The marker is planted before the hooks rather than after they fail: a
 	// daemon that dies mid-hook leaves the same half-prepared worktree behind as
 	// one whose hook exited non-zero.
-	d.markWorktreeUnprepared(cfg, log, hc.TicketID, hc.Worktree)
+	marker := unpreparedMarkerPath(cfg, hc.TicketID)
+	if err := writeWorktreeMarker(marker, hc.Worktree); err != nil {
+		d.pauseExecution(taskCtx, t, filePath, err.Error())
+		return false
+	}
 	hookErr := d.runHooks(taskCtx, cfg, log, hc)
 	if hookErr == nil {
-		d.clearWorktreeUnprepared(cfg, log, hc.TicketID)
+		if err := removeWorktreeMarker(marker); err != nil {
+			d.pauseExecution(taskCtx, t, filePath, err.Error())
+			return false
+		}
 		return true
 	}
 	if workflowExecutionFrom(taskCtx) != nil {
@@ -133,15 +142,15 @@ func (d *Daemon) runWorktreeCreatedHooks(taskCtx context.Context, cfg *config.Co
 	}
 	reason := hookErr.Error()
 	var removed bool
-	var err error
-	if d.workflowWorktreeReserved(hc.RepoPath, hc.Worktree) {
-		err = fmt.Errorf("worktree is reserved by a workflow wait")
-	} else if err = d.GuardTicketLaunch(hc.TicketID, "", "", launchWorktreePath(hc.Worktree)); err == nil {
-		removed, err = d.removeTicketWorktree(cfg, t, hc.RepoPath, hc.Worktree)
+	err := d.GuardTicketLaunch(hc.TicketID, "", "", launchWorktreePath(hc.Worktree))
+	if err == nil {
+		removed, err = d.removeKnownTicketWorktree(cfg, t, hc.RepoPath, hc.Worktree, hc.Branch)
 	}
 	d.logRemoveResult(log, removed, err)
 	if err == nil {
-		d.clearWorktreeUnprepared(cfg, log, hc.TicketID)
+		if err := removeWorktreeMarker(marker); err != nil {
+			log.Warn("unprepared marker not cleared", "path", marker, "err", err)
+		}
 	} else {
 		reason += fmt.Sprintf(" (worktree kept at %s: %s; its hooks run again on the next pickup)", hc.Worktree, err)
 	}
@@ -210,6 +219,80 @@ func openHookLog(cfg *config.Config, log *slog.Logger, ticketID string) (io.Writ
 	return f, func() { _ = f.Close() }
 }
 
+// createTicketWorktree keeps checkout and hook preparation separate: if a hook
+// is interrupted its deliberate edits must not be mistaken for a partial add.
+func (d *Daemon) createTicketWorktree(cfg *config.Config, opts worktree.CreateOpts) (string, bool, error) {
+	creating := filepath.Join(expandTilde(cfg.LogsDir), opts.TaskID, "worktree.creating")
+	opts.BeforeAdd = func(path string) error {
+		return writeWorktreeMarker(creating, path)
+	}
+	path, created, err := d.worktrees.Create(opts)
+	if err != nil {
+		return "", false, err
+	}
+	data, err := os.ReadFile(creating)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", false, fmt.Errorf("reading worktree creation marker: %w", err)
+	}
+	pendingAdd := string(data) == path
+	if pendingAdd && !created {
+		if err := worktree.CheckInterruptedCheckout(path); err != nil {
+			return "", false, fmt.Errorf("%w: inspect interrupted checkout at %s before retrying: %w", worktree.ErrRecoveryRequired, path, err)
+		}
+	}
+	if err := rememberTicketCheckout(cfg, opts, path); err != nil {
+		return "", false, fmt.Errorf("recording ticket checkout: %w", err)
+	}
+	if !pendingAdd {
+		return path, created, nil
+	}
+	if len(cfg.HooksFor(opts.RepoPath, config.HookWorktreeCreated)) != 0 {
+		if err := writeWorktreeMarker(unpreparedMarkerPath(cfg, opts.TaskID), path); err != nil {
+			return "", false, err
+		}
+	}
+	// The checkout record and, when needed, the hook marker are on disk before
+	// we retire the add marker. Persist that unlink before running any hooks.
+	if err := removeWorktreeMarker(creating); err != nil {
+		return "", false, err
+	}
+	return path, created, nil
+}
+
+func ticketCheckoutPath(cfg *config.Config, ticketID string) string {
+	return filepath.Join(expandTilde(cfg.LogsDir), ticketID, "worktree.checkout.json")
+}
+
+func rememberTicketCheckout(cfg *config.Config, opts worktree.CreateOpts, path string) error {
+	common, err := worktree.CommonDir(opts.RepoPath)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(worktree.Checkout{Repository: common, Path: launchWorktreePath(path), Branch: opts.Branch})
+	if err != nil {
+		return err
+	}
+	return writeWorktreeMarker(ticketCheckoutPath(cfg, opts.TaskID), string(data))
+}
+
+func readTicketCheckout(cfg *config.Config, ticketID string) (*worktree.Checkout, error) {
+	data, err := os.ReadFile(ticketCheckoutPath(cfg, ticketID))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var checkout worktree.Checkout
+	if err := json.Unmarshal(data, &checkout); err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(checkout.Repository) || !filepath.IsAbs(checkout.Path) || checkout.Branch == "" {
+		return nil, fmt.Errorf("invalid ticket checkout identity")
+	}
+	return &checkout, nil
+}
+
 // unpreparedMarkerPath names the worktree whose worktree_created hooks have not
 // finished. It holds the worktree path, so a marker left over from a worktree
 // that has since been replaced does not make the new one look unprepared.
@@ -227,23 +310,58 @@ func worktreeUnprepared(cfg *config.Config, ticketID, wtPath string) bool {
 	return err == nil && strings.TrimSpace(string(data)) == wtPath
 }
 
-// markWorktreeUnprepared records that wtPath is being prepared. A marker that
-// cannot be written costs the retry contract, not the run, so it is logged and
-// the hooks go ahead.
-func (d *Daemon) markWorktreeUnprepared(cfg *config.Config, log *slog.Logger, ticketID, wtPath string) {
-	path := unpreparedMarkerPath(cfg, ticketID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		log.Warn("unprepared marker not written", "path", path, "err", err)
-		return
+func writeWorktreeMarker(path, contents string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("creating worktree marker directory: %w", err)
 	}
-	if err := os.WriteFile(path, []byte(wtPath), 0o644); err != nil {
-		log.Warn("unprepared marker not written", "path", path, "err", err)
+	f, err := os.CreateTemp(dir, ".worktree-marker-*")
+	if err != nil {
+		return fmt.Errorf("creating worktree marker: %w", err)
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.WriteString(contents)
+	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
+		return fmt.Errorf("writing worktree marker: %w", err)
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return fmt.Errorf("installing worktree marker: %w", err)
+	}
+	// Another log writer may have created the directory hierarchy without
+	// syncing it. Persist those entries as well as the marker's own entry.
+	dir, err = filepath.Abs(dir)
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		return fmt.Errorf("resolving worktree marker directory: %w", err)
+	}
+	for {
+		if err := syncWorktreeMarkerDir(dir); err != nil {
+			return fmt.Errorf("syncing worktree marker directory %s: %w", dir, err)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
 	}
 }
 
-func (d *Daemon) clearWorktreeUnprepared(cfg *config.Config, log *slog.Logger, ticketID string) {
-	path := unpreparedMarkerPath(cfg, ticketID)
+func removeWorktreeMarker(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		log.Warn("unprepared marker not cleared", "path", path, "err", err)
+		return fmt.Errorf("clearing worktree marker: %w", err)
 	}
+	if err := syncWorktreeMarkerDir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("syncing worktree marker removal: %w", err)
+	}
+	return nil
+}
+
+func syncWorktreeMarkerDir(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }

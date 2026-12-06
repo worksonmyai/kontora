@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -967,11 +968,36 @@ func writeSetupConfig(configPath string, ans *SetupAnswers, w io.Writer) error {
 		}
 	}
 
-	if err := os.WriteFile(configPath, []byte(content), 0o644); err != nil {
+	if err := publishSetupConfig(configPath, content); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "  %s Config written to %s\n", styleOK.Render("✓"), styleFaint.Render(configPath))
+	return nil
+}
+
+func publishSetupConfig(path, content string) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".kontora-setup-*")
+	if err != nil {
+		return fmt.Errorf("creating config temporary file: %w", err)
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.WriteString(content)
+	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
 		return fmt.Errorf("writing config: %w", err)
 	}
-
-	fmt.Fprintf(w, "  %s Config written to %s\n", styleOK.Render("✓"), styleFaint.Render(configPath))
+	if err := os.Link(f.Name(), path); errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("config already exists: %w", err)
+	} else if err != nil {
+		return fmt.Errorf("publishing config: %w", err)
+	}
+	dirFile, err := os.Open(dir)
+	if err == nil {
+		err = errors.Join(dirFile.Sync(), dirFile.Close())
+	}
+	if err != nil {
+		return fmt.Errorf("config published but syncing its directory failed: %w", err)
+	}
 	return nil
 }
 
@@ -979,7 +1005,7 @@ func writeSetupConfig(configPath string, ans *SetupAnswers, w io.Writer) error {
 func RunSetup(configPath string, w io.Writer) error {
 	// Never overwrite: the file on disk is the user's, and setup has no way to
 	// know which of its settings were deliberate.
-	if _, err := os.Stat(configPath); err == nil {
+	if _, err := os.Lstat(configPath); err == nil {
 		fmt.Fprintf(w, "Config already exists: %s\n\n", styleFaint.Render(configPath))
 		fmt.Fprintln(w, "To change it:")
 		// Pad before styling: the ANSI codes make the rendered string longer
@@ -987,6 +1013,8 @@ func RunSetup(configPath string, w io.Writer) error {
 		fmt.Fprintf(w, "  %s  %s\n", styleCyan.Render(fmt.Sprintf("%-21s", "kontora setup --agent")), styleFaint.Render("Print instructions for a coding agent"))
 		fmt.Fprintf(w, "  %s  %s\n", styleCyan.Render(fmt.Sprintf("%-21s", "kontora config edit")), styleFaint.Render("Edit it yourself"))
 		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("checking config: %w", err)
 	}
 
 	if _, err := exec.LookPath("tmux"); err != nil {

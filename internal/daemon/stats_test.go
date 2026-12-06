@@ -39,7 +39,7 @@ func TestStatsCacheSidecar(t *testing.T) {
 		path := filepath.Join(dir, name)
 		data, err := json.Marshal(logfmt.Tape{
 			Version: logfmt.TapeVersion, Agent: "claude", Model: "sonnet-4.6",
-			Totals: logfmt.Usage{Input: in},
+			UsageRevision: logfmt.ClaudeUsageRevision, Totals: logfmt.Usage{Input: in},
 		})
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(path, data, 0o644))
@@ -62,7 +62,7 @@ func TestStatsCacheSidecar(t *testing.T) {
 		metadata, ok := c.sidecarMetadata(path, false)
 		require.True(t, ok)
 		require.NotNil(t, metadata.Usage)
-		assert.Equal(t, int64(42), metadata.Usage.Input, "the cache retains raw disjoint usage")
+		assert.Equal(t, 42, metadata.Usage.Input, "the cache retains raw disjoint usage")
 	})
 
 	t.Run("a run that has ended and wrote no tape is remembered", func(t *testing.T) {

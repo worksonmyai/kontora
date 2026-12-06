@@ -2040,6 +2040,9 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 	info := web.TicketInfoFromView(v)
 	info.CanEdit = !ts.ticket.HasOwnershipMetadata()
 	info.CanControl = !ts.ticket.HasOwnershipMetadata()
+	if info.CanControl {
+		info.PluginRelease = d.pluginReleaseInfo(cfg, ts.ticket)
+	}
 	if strings.TrimSpace(info.Branch) == "" {
 		info.AutoBranch = autoTicketBranch(cfg, ts.ticket)
 	}
@@ -2088,6 +2091,22 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 		info.Blocks, info.Children = d.relatedLocked(cfg, ts.ticket.ID)
 	}
 	return info
+}
+
+func (d *Daemon) pluginReleaseInfo(cfg *config.Config, t *ticket.Ticket) *web.PluginReleaseInfo {
+	w := workflowWait(t)
+	if w == nil || !ticket.IsPluginWaitKind(w.Kind) || w.Disarmed || w.Phase != "pending" || w.Deadline.IsZero() ||
+		t.Status != ticket.StatusPaused || t.ClaimedBy != d.instanceName {
+		return nil
+	}
+	// Reload publishes the new graph before wait reconciliation can disarm the old wait.
+	if _, err := validatedWaitGraph(cfg, t); err != nil {
+		return nil
+	}
+	if ms := w.Deadline.Sub(d.waitNow()).Milliseconds(); ms > 0 {
+		return &web.PluginReleaseInfo{ConfigRevision: d.configRevision(cfg), RemainingMS: ms}
+	}
+	return nil
 }
 
 // decorateNotes fills in what the body alone cannot say: the author's kind,

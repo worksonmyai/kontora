@@ -308,6 +308,37 @@ test('workflow graph shows plugin wait details and the port it took', () => {
   assert.doesNotMatch(s.workflowTraceText(t.graph_execution), /next poll:/);
 });
 
+test('plugin release guidance requires a current, eligible wait on both snapshots', () => {
+  const wait = { id: 'one', execution_id: 'exec', node_id: 'poll', visit_id: 'exec.1', kind: 'test/probe',
+    phase: 'pending', deadline: '2028-01-01T00:00:00Z' };
+  const record = { id: 'graph', status: 'paused', claimed_by: 'local', stage: 'poll', pipeline: 'check',
+    plugin_release: { config_revision: 10, remaining_ms: 60_000 }, _pluginReleaseExpiresAt: performance.now() + 60_000,
+    graph_execution: { execution_id: 'exec', revision: 3, visit_id: 'exec.1', current_node: 'poll', wait } };
+  const graph = { nodes: [{ id: 'poll', type: 'wait', mode: wait.kind }], edges: [{ from: { node: 'poll', port: 'timeout' }, to: 'end' }] };
+  const initial = () => Object.assign(state(structuredClone(record)), {
+    daemonConnected: true, tickets: [structuredClone(record)], now: Date.parse('2099-01-01T00:00:00Z'),
+    configCache: { revision: 10, pipeline_infos: [{ name: 'check', graph_definition: graph }] },
+    localMachineName: () => 'local', ticketKey: t => t?.id, sameTicket: (a, b) => a?.id === b?.id,
+  });
+  assert.match(initial().workflowPluginReleaseRecipe().command, /--revision 3/);
+  for (const [label, change] of [
+    ['board revision changed', s => { s.tickets[0].graph_execution.revision++; }],
+    ['board eligibility absent', s => { delete s.tickets[0].plugin_release; }],
+    ['config revision changed', s => { s.configCache.revision++; }],
+    ['read-only', s => { s.ticketCanControl = () => false; }],
+    ['disarmed', s => { s.selectedTicket.graph_execution.wait.disarmed = true; }],
+    ['missing deadline', s => { delete s.selectedTicket.graph_execution.wait.deadline; }],
+    ['expired', s => { s.selectedTicket._pluginReleaseExpiresAt = performance.now() - 1; }],
+    ['disconnected', s => { s.daemonConnected = false; }],
+    ['stale daemon identity', s => { s._runOwnerIdentityStale = true; }],
+    ['detail read failed', s => { s.ticketDetailRefreshError = 'Could not refresh this ticket.'; }],
+  ]) {
+    const s = initial();
+    change(s);
+    assert.equal(s.workflowPluginReleaseRecipe(), null, label);
+  }
+});
+
 test('plugin wait views distinguish raw output from an explicit summary', () => {
   const s = state();
   for (const [summary, combined, output] of [
@@ -403,7 +434,7 @@ const settingsGraphDefinition = {
   ],
   edges: [{ from: { node: 'again', port: 'repeat' }, to: 'work' }],
 };
-const settingsGraphConfig = { pipelines: [{ name: 'repair', graph_definition: settingsGraphDefinition }] };
+const settingsGraphConfig = { pipelines: ['repair'], pipeline_infos: [{ name: 'repair', graph_definition: settingsGraphDefinition }] };
 
 for (const operand of ['in: [010, 10]', 'equals: 0, in: [1]', 'in: [{toString: 0}]']) {
   test(`settings shows the active graph when disk has ${operand}`, async () => {
@@ -411,7 +442,7 @@ for (const operand of ['in: [010, 10]', 'equals: 0, in: [1]', 'in: [{toString: 0
     const s = await settingsState(raw, { state: { configCache: settingsGraphConfig } });
     assert.match(s.settingsPipelineGraphText('repair'), /^Active graph\n/);
     assert.match(s.settingsPipelineGraphText('repair'), /exit_code in \[8, 10\]/);
-    s.configCache = { pipelines: [] };
+    s.configCache = { ...settingsGraphConfig, pipeline_infos: [] };
     assert.match(s.settingsPipelineGraphText('repair'), /No active graph/);
   });
 }

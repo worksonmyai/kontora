@@ -481,6 +481,9 @@ The wait includes its ID, kind, phase, absolute times, poll count, output,
 For plugin waits, `graph_execution.wait.poll` is the effective interval in integer
 nanoseconds. The API omits this field when the effective interval is zero. The
 wait can also include `next_poll`, `probe_summary`, and `probe_error`.
+An armed plugin wait that matches the active workflow can include `plugin_release` on the ticket if this daemon owns the wait.
+Its `config_revision` matches `/api/config`, and `remaining_ms` measures time to the deadline on the daemon clock.
+This projection is for CLI guidance. The daemon still checks release requests when it receives them.
 `graph_definition.nodes[].poll` is the configured override as a duration string,
 including `"0s"` for an explicit zero. The API omits the override when unset.
 These nodes can also include `with`, with sensitive settings masked. These

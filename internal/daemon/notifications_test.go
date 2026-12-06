@@ -204,8 +204,6 @@ func TestNotifyOnPipelineOutcome(t *testing.T) {
 
 func TestNotifyDoneCarriesTheRunSummary(t *testing.T) {
 	h := newHarness(t)
-	// The run's last assistant message becomes the ticket's summary, which is
-	// the only summary that exists when the done notification fires.
 	runner := func(_ context.Context, p RunnerParams) (process.Result, error) {
 		require.NoError(t, os.MkdirAll(p.SessionDir, 0o755))
 		line := `{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Implemented the fix."}]}}`
@@ -225,9 +223,8 @@ func TestNotifyDoneCarriesTheRunSummary(t *testing.T) {
 	sends := rec.sends(t)
 	require.Len(t, sends, 1)
 	assert.Equal(t, "done", sends[0].To)
-	// final_summary is written by a separate pass up to two minutes later, so a
-	// done notification can only ever render from the per-run summary. Moving
-	// the observation into storeFinalSummary to reach it would lose this.
+	// This pipeline has too few runs for the background pass. The exit write
+	// still sends the run's summary.
 	assert.Equal(t, "Implemented the fix.", sends[0].Fields.Summary)
 }
 

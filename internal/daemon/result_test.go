@@ -197,10 +197,14 @@ func TestResultRecoveryTransitionReplay(t *testing.T) {
 			ended := time.Date(2026, 1, 1, 2, 0, 0, 0, time.UTC)
 			row := ticket.HistoryEntry{Stage: "step2", Agent: "agent2", Run: 3, ExitCode: 0,
 				InvocationID: f.rec.Invocation.ID, RunOutcome: "complete", OutcomeReason: "validated", CompletedAt: &ended}
-			f.rec.Phase = "transition"
-			f.rec.Transition = &executionTransition{Status: ticket.StatusDone, Stage: "step2", Attempt: 2,
-				CompletedAt: &ended, Summary: "accepted summary", History: row}
-			require.NoError(t, saveExecution(f.h.cfg, f.rec))
+			finished := f.tkt.Clone()
+			require.NoError(t, finished.SetField("status", string(ticket.StatusDone)))
+			require.NoError(t, finished.SetField("attempt", 2))
+			require.NoError(t, finished.SetField("completed_at", ended))
+			require.NoError(t, finished.SetField("summary", "accepted summary"))
+			require.NoError(t, finished.SetField("final_summary", "finished the ticket"))
+			require.NoError(t, finished.SetField("history", []ticket.HistoryEntry{row}))
+			require.NoError(t, persistTransition(f.h.cfg, f.rec, finished))
 			require.NoError(t, f.tkt.SetField("last_error", "old failure"))
 			if existing {
 				require.NoError(t, f.tkt.SetField("history", []ticket.HistoryEntry{row}))
@@ -209,6 +213,7 @@ func TestResultRecoveryTransitionReplay(t *testing.T) {
 			got := f.reconcile(t)
 			assert.Equal(t, ticket.StatusDone, got.Status)
 			assert.Equal(t, "accepted summary", got.Summary)
+			assert.Equal(t, "finished the ticket", got.FinalSummary)
 			assert.Equal(t, &ended, got.CompletedAt)
 			assert.Empty(t, got.LastError)
 			assert.Empty(t, got.InvocationID)

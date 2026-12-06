@@ -189,6 +189,10 @@ func TestWorkflowAdmissionFingerprintChanges(t *testing.T) {
 			c.ResumePrompt = "new resume prompt"
 		}},
 		{name: "global environment", change: func(c *config.Config, _ *ticket.Ticket, _ *config.WorkflowGraph) { c.Environment["VALUE"] = "new" }},
+		{name: "graph summary prompt", unchanged: true, change: func(_ *config.Config, _ *ticket.Ticket, g *config.WorkflowGraph) {
+			g.SummaryPrompt = "New instructions."
+		}},
+		{name: "graph final outcome", unchanged: true, change: func(_ *config.Config, _ *ticket.Ticket, g *config.WorkflowGraph) { g.Nodes[2].FinalOutcome = true }},
 		{name: "graph edge", change: func(_ *config.Config, _ *ticket.Ticket, g *config.WorkflowGraph) { g.Edges[0].To = "stop" }},
 		{name: "graph loop allowance", change: func(_ *config.Config, _ *ticket.Ticket, g *config.WorkflowGraph) { g.Nodes[1].Max++ }},
 		{name: "unreferenced stage", unchanged: true, change: func(c *config.Config, _ *ticket.Ticket, _ *config.WorkflowGraph) {
@@ -229,9 +233,13 @@ func TestWorkflowAdmissionFingerprintChanges(t *testing.T) {
 
 func TestWorkflowAdmissionCapturedConfig(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		change func(*config.Config)
+		name      string
+		change    func(*config.Config)
+		admitted  bool
+		wantFinal string
 	}{
+		{name: "graph summary prompt", change: func(c *config.Config) { c.Pipelines["graph"].Graph.SummaryPrompt = "New instructions." }, admitted: true},
+		{name: "graph final outcome", change: func(c *config.Config) { c.Pipelines["graph"].Graph.Nodes[2].FinalOutcome = true }, admitted: true, wantFinal: "captured completion"},
 		{name: "stage", change: func(c *config.Config) { s := c.Stages["step1"]; s.Prompt = "changed prompt"; c.Stages["step1"] = s }},
 		{name: "agent", change: func(c *config.Config) {
 			a := c.Agents["agent1"]
@@ -328,14 +336,23 @@ func TestWorkflowAdmissionCapturedConfig(t *testing.T) {
 			require.Equal(t, "captured", string(markerData))
 			require.NoFileExists(t, executionPath(cfg, finished.ID))
 			d.runTicket(context.Background(), finished.ID)
-			paused := h.readTask("tst-captured.md")
-			require.Equal(t, ticket.StatusPaused, paused.Status)
-			require.Contains(t, paused.LastError, "workflow definition changed")
-			require.Equal(t, finished.Stage, paused.Stage)
-			require.Equal(t, finished.GraphState, paused.GraphState)
-			require.Equal(t, finished.History, paused.History)
-			require.Empty(t, paused.InvocationID)
-			require.EqualValues(t, 1, calls.Load())
+			got := h.readTask("tst-captured.md")
+			if tc.admitted {
+				require.Equal(t, ticket.StatusHumanReview, got.Status)
+				require.Equal(t, tc.wantFinal, got.FinalSummary)
+				require.Equal(t, finished.GraphState.ExecutionID, got.GraphState.ExecutionID)
+				require.Equal(t, finished.GraphState.DefinitionFingerprint, got.GraphState.DefinitionFingerprint)
+				require.EqualValues(t, 2, calls.Load())
+				d.background.Wait()
+			} else {
+				require.Equal(t, ticket.StatusPaused, got.Status)
+				require.Contains(t, got.LastError, "workflow definition changed")
+				require.Equal(t, finished.Stage, got.Stage)
+				require.Equal(t, finished.GraphState, got.GraphState)
+				require.Equal(t, finished.History, got.History)
+				require.EqualValues(t, 1, calls.Load())
+			}
+			require.Empty(t, got.InvocationID)
 			require.Empty(t, d.running)
 			require.Empty(t, d.runningBranches)
 			require.Empty(t, d.executions)

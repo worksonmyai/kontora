@@ -774,6 +774,7 @@ func TestPlannotatorReworkClaudeHookWiring(t *testing.T) {
 // from the history the round produced.
 func TestPlannotator_ReworkFinalSummary(t *testing.T) {
 	h := newPlannotatorHarness(t)
+	h.cfg.SummaryPrompt = "List the changes from review."
 	h.cfg.Agents["agent2"] = config.Agent{Binary: "claude"}
 	filePath := filepath.Join(h.tasksDir, "tst-prf01.md")
 
@@ -845,6 +846,8 @@ func TestPlannotator_ReworkFinalSummary(t *testing.T) {
 	assert.Contains(t, prompt, "reworked the review comments", "the rework run must be in the input")
 	assert.Contains(t, prompt, "Test ticket tst-prf01", "the ticket text must reach the pass on the rework path too")
 	assert.Contains(t, prompt, "Rework the review comments.")
+	assert.Contains(t, prompt, "List the changes from review.")
+	assert.NotContains(t, prompt, "Keep that summary under 200 words")
 
 	cancel()
 	require.NoError(t, <-errCh)

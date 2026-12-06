@@ -726,6 +726,7 @@ func TestResumeSimpleTicket(t *testing.T) {
 func TestResumePromptConfigured(t *testing.T) {
 	rd := newResumeDaemon(t, "claude", nil)
 	rd.cfg.ResumePrompt = "Continue the interrupted work on {{ .Ticket.ID }}"
+	rd.cfg.Pipelines["one-stage"].Legacy[0].FinalOutcome = true
 	rd.plantRecord(t, agentKindClaude, nil)
 
 	rd.run(t, ticket.StatusDone)
@@ -734,6 +735,7 @@ func TestResumePromptConfigured(t *testing.T) {
 	require.Len(t, spawns, 1)
 	got := renderedPrompt(spawns[0])
 	assert.Contains(t, got, "Continue the interrupted work on "+resumeTicketID)
+	assert.Contains(t, got, "## Final outcome")
 	assertSafeHandoff(t, got, resumeTicketID, true)
 	assert.Contains(t, got, "## Operational Context")
 	assert.Contains(t, got, "Worktree: "+rd.wtPath)

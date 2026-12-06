@@ -1873,7 +1873,7 @@ pipelines:
 }
 
 func TestLoadReaderValid(t *testing.T) {
-	input := `
+	const input = `
 tickets_dir: /tmp/tasks
 default_agent: a
 agents:
@@ -1892,6 +1892,33 @@ pipelines:
 	cfg, err := LoadReader(strings.NewReader(input))
 	require.NoError(t, err)
 	assert.Equal(t, "/tmp/tasks", cfg.TicketsDir)
+}
+
+func TestLoadSummaryPrompt(t *testing.T) {
+	for _, tc := range []struct{ name, global, graph, want, wantErr string }{
+		{name: "unset"},
+		{name: "global", global: "Write three bullets.", want: "Write three bullets."},
+		{name: "whitespace is unset", global: " \n\t"},
+		{name: "graph override", global: "Global", graph: "Graph", want: "Graph"},
+		{name: "blank graph inherits", global: "Global", graph: " \n\t", want: "Global"},
+		{name: "template rejected", global: "{{ .Ticket.Title }}", wantErr: "summary_prompt is plain text"},
+		{name: "global NUL rejected even with override", global: "Before\x00after", graph: "Override", wantErr: "summary_prompt contains NUL"},
+		{name: "graph NUL rejected", global: "Global", graph: "Before\x00after", wantErr: `pipeline "work": summary_prompt contains NUL`},
+		{name: "limit accepted", global: strings.Repeat("é", 2048), want: strings.Repeat("é", 2048)},
+		{name: "oversized rejected", global: strings.Repeat("é", 2049), wantErr: "summary_prompt must not exceed 4 KiB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := fmt.Sprintf("summary_prompt: %q\n", tc.global) + strings.Replace(workflowConfig,
+				"version: 2", fmt.Sprintf("version: 2\n    summary_prompt: %q", tc.graph), 1)
+			cfg, err := LoadReader(strings.NewReader(input))
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cfg.SummaryPromptFor("work"))
+		})
+	}
 }
 
 func TestLoadProjects(t *testing.T) {

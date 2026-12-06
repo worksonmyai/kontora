@@ -75,7 +75,7 @@ func validateLegacyNodeFields(node *yaml.Node, seen map[*yaml.Node]bool) error {
 				continue
 			}
 			switch key.Value {
-			case "stage", "agent", "on_success", "on_failure", "max_retries", "running_status":
+			case "stage", "agent", "on_success", "on_failure", "max_retries", "running_status", "final_outcome":
 			default:
 				return fmt.Errorf("line %d: field %s not found in type config.PipelineStep", key.Line, key.Value)
 			}
@@ -85,29 +85,31 @@ func validateLegacyNodeFields(node *yaml.Node, seen map[*yaml.Node]bool) error {
 }
 
 type WorkflowGraph struct {
-	Version int            `yaml:"version"`
-	Entry   string         `yaml:"entry"`
-	Nodes   []WorkflowNode `yaml:"nodes"`
-	Edges   []WorkflowEdge `yaml:"edges"`
+	Version       int            `yaml:"version"`
+	Entry         string         `yaml:"entry"`
+	Nodes         []WorkflowNode `yaml:"nodes"`
+	Edges         []WorkflowEdge `yaml:"edges"`
+	SummaryPrompt string         `yaml:"summary_prompt,omitempty" json:",omitempty"`
 }
 
 type WorkflowNode struct {
-	ID          string             `yaml:"id"`
-	Type        string             `yaml:"type"`
-	Stage       string             `yaml:"stage,omitempty"`
-	Agent       string             `yaml:"agent,omitempty"`
-	Verdicts    []string           `yaml:"verdicts,omitempty"`
-	Command     string             `yaml:"command,omitempty"`
-	Timeout     Duration           `yaml:"timeout,omitempty"`
-	When        *WorkflowCondition `yaml:"when,omitempty"`
-	Max         int                `yaml:"max,omitempty"`
-	Status      string             `yaml:"status,omitempty"`
-	Wake        *WorkflowWake      `yaml:"wake,omitempty" json:"wake,omitempty"`
-	Handoff     string             `yaml:"handoff,omitempty" json:"handoff,omitempty"`
-	Mode        string             `yaml:"mode,omitempty" json:"mode,omitempty"`
-	Environment string             `yaml:"environment,omitempty" json:"environment,omitempty"`
-	Poll        *Duration          `yaml:"poll,omitempty" json:"poll,omitempty"`
-	With        json.RawMessage    `yaml:"-" json:"with,omitempty"`
+	ID           string             `yaml:"id"`
+	Type         string             `yaml:"type"`
+	Stage        string             `yaml:"stage,omitempty"`
+	Agent        string             `yaml:"agent,omitempty"`
+	Verdicts     []string           `yaml:"verdicts,omitempty"`
+	Command      string             `yaml:"command,omitempty"`
+	Timeout      Duration           `yaml:"timeout,omitempty"`
+	When         *WorkflowCondition `yaml:"when,omitempty"`
+	Max          int                `yaml:"max,omitempty"`
+	Status       string             `yaml:"status,omitempty"`
+	Wake         *WorkflowWake      `yaml:"wake,omitempty" json:"wake,omitempty"`
+	Handoff      string             `yaml:"handoff,omitempty" json:"handoff,omitempty"`
+	Mode         string             `yaml:"mode,omitempty" json:"mode,omitempty"`
+	Environment  string             `yaml:"environment,omitempty" json:"environment,omitempty"`
+	Poll         *Duration          `yaml:"poll,omitempty" json:"poll,omitempty"`
+	With         json.RawMessage    `yaml:"-" json:"with,omitempty"`
+	FinalOutcome bool               `yaml:"final_outcome,omitempty" json:",omitempty"`
 }
 
 func (n WorkflowNode) CommandCondition() bool {
@@ -192,7 +194,7 @@ func (n *WorkflowNode) UnmarshalYAML(value *yaml.Node) error {
 	var fields []string
 	switch n.Type {
 	case "agent":
-		fields = []string{"stage", "agent", "verdicts", "wake", "handoff"}
+		fields = []string{"stage", "agent", "verdicts", "wake", "handoff", "final_outcome"}
 	case "wait":
 		fields = []string{"mode", "timeout"}
 		if IsPluginType(n.Mode) {
@@ -385,10 +387,11 @@ func (g WorkflowGraph) Target(id, port string) (string, bool) {
 }
 
 type ResolvedNode struct {
-	ID       string
-	Kind     string
-	Template string
-	Agent    string
+	ID           string
+	Kind         string
+	Template     string
+	Agent        string
+	FinalOutcome bool
 }
 
 func (p PipelineDefinition) Resolve(nodeID, override string) (ResolvedNode, error) {
@@ -400,6 +403,7 @@ func (p PipelineDefinition) Resolve(nodeID, override string) (ResolvedNode, erro
 		resolved := ResolvedNode{ID: node.ID, Kind: node.Type}
 		if node.Type == "agent" {
 			resolved.Template, resolved.Agent = node.Stage, node.Agent
+			resolved.FinalOutcome = node.FinalOutcome
 			if override != "" {
 				resolved.Agent = override
 			}
@@ -412,7 +416,7 @@ func (p PipelineDefinition) Resolve(nodeID, override string) (ResolvedNode, erro
 			if override != "" {
 				agent = override
 			}
-			return ResolvedNode{ID: nodeID, Kind: "agent", Template: step.Stage, Agent: agent}, nil
+			return ResolvedNode{ID: nodeID, Kind: "agent", Template: step.Stage, Agent: agent, FinalOutcome: step.FinalOutcome}, nil
 		}
 	}
 	return ResolvedNode{}, fmt.Errorf("unknown pipeline stage %q", nodeID)
@@ -441,6 +445,9 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 	if g.Version != 2 {
 		return fmt.Errorf("unsupported workflow version %d (must be 2)", g.Version)
 	}
+	if err := validateSummaryPrompt(g.SummaryPrompt); err != nil {
+		return err
+	}
 	if len(g.Nodes) == 0 {
 		return fmt.Errorf("workflow must have at least one node")
 	}
@@ -468,6 +475,9 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 		return err
 	}
 	if err := validateWorkflowCycles(g, nodes, adjacent); err != nil {
+		return err
+	}
+	if err := validateWorkflowFinalOutcomes(g, nodes, adjacent); err != nil {
 		return err
 	}
 	return validateWorkflowConditionProducers(g, nodes, adjacent)
@@ -760,6 +770,9 @@ func executableWorkflowNode(node WorkflowNode) bool {
 
 func validateWorkflowNodeFields(node WorkflowNode) error {
 	// In-memory definitions need the same kind restrictions as decoded YAML.
+	if node.FinalOutcome && node.Type != "agent" {
+		return fmt.Errorf("field final_outcome is not supported for type %q", node.Type)
+	}
 	if node.Type != "agent" && (node.Stage != "" || node.Agent != "" || len(node.Verdicts) != 0 || node.Wake != nil || node.Handoff != "") ||
 		node.Type != "check" && node.Type != "condition" && node.Command != "" ||
 		node.Type != "check" && node.Type != "wait" && node.Type != "condition" && node.Timeout.Duration != 0 ||

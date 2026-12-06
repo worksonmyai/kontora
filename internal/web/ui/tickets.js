@@ -734,7 +734,8 @@ export function kontoraTickets() {
     showSummaryTab() {
       var t = this.selectedTicket;
       if (!t) return false;
-      return !!t.final_summary || !!t.summary || (t.history || []).some(function (e) { return !!(e.summary || e.outcome_reason); });
+      return !!(t.final_summary || t.summary || t.last_error || this.summaryBlocker) ||
+        (t.history || []).some(e => e.summary || e.outcome_reason || (['blocked', 'waiting'].includes(e.run_outcome) && e.next_step));
     },
 
     showReviewWorktree() {
@@ -1341,10 +1342,10 @@ export function kontoraTickets() {
       return h.stage + ' · annotation (' + (h.session_reused ? 'resumed' : 'fresh') + ')';
     },
 
-    historyProvenance(h) {
+    historyProvenance(h, { showNext = true } = {}) {
       const lines = [];
       if (h?.verdict) lines.push('verdict: ' + h.verdict);
-      if (h?.next_step) lines.push('next: ' + h.next_step);
+      if (showNext && h?.next_step) lines.push('next: ' + h.next_step);
       if (h?.continuation) lines.push('continuation (not a retry)');
       if (h?.wake) {
         lines.push('wake: ' + h.wake.reason + ' · wait ' + h.wake.wait_id + ' · count ' + h.wake.count);

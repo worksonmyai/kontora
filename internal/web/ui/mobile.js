@@ -1371,6 +1371,7 @@ export function kontoraMobile() {
 
     mobileStageState(seg) {
       var t = this.selectedTicket;
+      if (seg.stopped) return seg.state === 'blocked' ? 'Blocked' : 'Waiting';
       if (seg.name === t?.stage && ['paused', 'human_review'].includes(t.status)) return this.statusLabel(t.status);
       if (t?.graph_definition || t?.graph_execution) return { running: 'Running node', done: 'Recorded visit', queued: 'No recorded visit' }[seg.state];
       if (t?.status === 'done' && !seg.runs && !(seg.cost?.tracked_runs > 0)) {
@@ -1385,9 +1386,10 @@ export function kontoraMobile() {
       var t = this.selectedTicket;
       var token = { running: '--st-progress', done: '--st-done', queued: '--surface-600' }[seg.state];
       var current = seg.name === t?.stage && ['paused', 'human_review'].includes(t.status);
-      if (current) token = t.status === 'paused' ? '--st-paused' : '--st-review';
+      if (seg.stopped) token = '--st-paused';
+      else if (current) token = t.status === 'paused' ? '--st-paused' : '--st-review';
       var color = token === '--surface-600' ? 'rgb(var(' + token + '))' : 'hsl(var(' + token + '))';
-      var fill = current || seg.state === 'running' ? '50%' : (seg.state === 'done' ? '100%' : '0%');
+      var fill = seg.stopped || current || seg.state === 'running' ? '50%' : (seg.state === 'done' ? '100%' : '0%');
       var foreground = seg.state === 'queued' && !current ? 'rgb(var(--tx-2))' : color;
       return 'color:' + foreground + ';--mobile-stage-color:' + color + ';--mobile-stage-fill:' + fill + ';';
     },

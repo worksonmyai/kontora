@@ -1588,6 +1588,7 @@ html, body { overflow-x:clip; }
 .mobile-ticket-track > [data-stage-state="start"] { background:rgba(var(--accent),.55); }
 .mobile-ticket-track > [data-stage-state="running"] { background:hsl(var(--st-progress)); }
 .mobile-ticket-track > [data-stage-state="done"] { background:hsl(var(--st-progress) / .5); }
+.mobile-ticket-track > :is([data-stage-state="blocked"], [data-stage-state="waiting"]) { background:hsl(var(--st-paused) / .5); }
 .mobile-ticket-stage-caption, .mobile-ticket-section-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 8px; }
 .mobile-ticket-stage-caption { color:rgb(var(--tx-3)); font-size:var(--mobile-text-meta); }
 .mobile-ticket-section-head h2, .mobile-ticket-callout h2, .mobile-related-group h3 { color:rgb(var(--tx-log)); font:600 var(--mobile-text-meta)/1.4 var(--font-body); }
@@ -1617,6 +1618,7 @@ html, body { overflow-x:clip; }
 }
 .mobile-detail .mobile-ios-running-stages > [data-stage-state="done"] > .mobile-ticket-stage-disc { background:hsl(var(--st-done)); border-color:hsl(var(--st-done)); }
 .mobile-detail .mobile-ios-running-stages > [data-stage-state="running"] > .mobile-ticket-stage-disc { background:transparent; border:2px solid hsl(var(--st-progress)); }
+.mobile-detail .mobile-ios-running-stages > :is([data-stage-state="blocked"], [data-stage-state="waiting"]) > .mobile-ticket-stage-disc { background:transparent; border:2px solid hsl(var(--st-paused)); }
 .mobile-ticket-stage-label { color:rgb(var(--tx-3)); font:400 var(--mobile-text-label)/1.4 var(--font-technical); overflow-wrap:anywhere; }
 .mobile-ios-running-stages [data-stage-state="done"] > .mobile-ticket-stage-label { color:rgb(var(--tx-2)); }
 .mobile-ios-running-stages [data-stage-state="running"] > .mobile-ticket-stage-label { color:hsl(var(--st-progress)); }

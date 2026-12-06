@@ -1084,61 +1084,56 @@
     /* Figures that count up in place. */
     .num { font-variant-numeric: tabular-nums; }
 
-    /* ─── Summary tab: one card per stage run, plus a commit rail ─── */
-    /* A container query, not a viewport one: the ticket page keeps a fixed
-       308px rail, so the pane is ~300px narrower than the window and a
-       viewport breakpoint would fire far too late. */
+    /* Query the pane because the ticket keeps a separate, fixed-width Details rail. */
     .summary-scroll { container-type: inline-size; }
-    /* The outcome header is its own grid row, so the rail card starts level
-       with the first stage card instead of with the header above it. */
     .summary-layout {
       display: grid; grid-template-columns: minmax(0, 1fr);
-      gap: 14px 28px; padding: 1rem 1.5rem 3rem; max-width: 1240px;
+      gap: 28px; padding: 36px clamp(16px, 4cqi, 40px) 64px; max-width: 880px;
     }
-    .summary-layout:has(.summary-rail) { grid-template-columns: minmax(0, 1fr) 264px; }
-    .summary-head, .summary-col { grid-column: 1; }
-    .summary-col { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
-    .summary-rail {
-      grid-column: 2; grid-row: 2; align-self: start; position: sticky; top: 1rem;
-      display: flex; flex-direction: column; gap: 14px;
-    }
+    .summary-layout:has(.summary-rail) { grid-template-columns: minmax(0, 800px) 264px; max-width: 1172px; }
+    .summary-col { min-width: 0; display: flex; flex-direction: column; gap: 40px; }
+    .summary-rail { align-self: start; position: sticky; top: 1rem; }
     @container (max-width: 1000px) {
-      .summary-layout:has(.summary-rail) { grid-template-columns: minmax(0, 1fr); }
-      .summary-rail { grid-column: 1; grid-row: auto; position: static; }
+      .summary-layout:has(.summary-rail) { grid-template-columns: minmax(0, 1fr); max-width: 880px; }
+      .summary-rail { position: static; }
     }
 
-    /* --stage-h is set per card from stageHue(), the same shape the board
-       columns use for --col-tint. */
-    .stage-card {
-      border: 1px solid hsl(var(--stage-h) / .22); border-radius: 12px;
-      overflow: hidden; background: rgba(var(--surface-900), .45);
-    }
-    .stage-card-head {
-      display: flex; align-items: center; gap: 10px; padding: 9px 16px; min-height: 36px;
-      background: hsl(var(--stage-h) / .10);
-      border-bottom: 1px solid hsl(var(--stage-h) / .18);
-      cursor: pointer; width: 100%; text-align: left;
-    }
-    .stage-card-head:hover { background: hsl(var(--stage-h) / .15); }
-    /* Earlier stages sit one notch lower so the outcome stays the loudest. */
-    .stage-card.is-earlier .stage-card-head { background: hsl(var(--stage-h) / .09); border-bottom-color: hsl(var(--stage-h) / .16); }
-    .stage-card.is-earlier .stage-card-head:hover { background: hsl(var(--stage-h) / .14); }
-    .stage-card-dot { width: 6px; height: 6px; border-radius: 9999px; background: hsl(var(--stage-h)); flex-shrink: 0; }
-    .stage-card-name {
-      font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;
-      letter-spacing: .12em; text-transform: uppercase; color: hsl(var(--stage-h));
-    }
+    .summary-blocker { display: grid; gap: 18px; overflow-wrap: anywhere; }
+    .summary-blocker-status { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
+    .summary-blocker-status h2 { font-size: 13.5px; font-weight: 600; color: hsl(var(--st-paused)); }
+    .summary-blocker-dot { width: 8px; height: 8px; border-radius: 50%; background: hsl(var(--st-paused)); box-shadow: 0 0 0 4px hsl(var(--st-paused) / .16); }
+    .summary-blocker-next { margin-top: 8px; font-size: 21px; line-height: 1.45; font-weight: 500; color: rgb(var(--tx-hi)); }
+    .summary-blocker-why { padding: 14px 16px; border: 1px solid rgb(var(--edge-card)); border-radius: 10px; background: rgba(var(--surface-900), .6); }
+    .summary-blocker-why p { margin-top: 6px; font-size: 15px; line-height: 1.65; color: rgb(var(--tx-2)); }
+    .summary-blocker p { text-wrap: pretty; white-space: pre-wrap; }
+    .mobile-ticket-overview .summary-blocker { gap: 12px; }
+    .mobile-ticket-overview .summary-blocker-next { font-size: 18px; }
+
+    .summary-timeline { display: grid; gap: 18px; }
+    .summary-timeline-item { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 14px; }
+    .summary-node { display: flex; flex-direction: column; align-items: center; }
+    .summary-node::before { content: ''; width: 10px; height: 10px; border-radius: 50%; margin-top: 7px; border: 2px solid hsl(var(--stage-h) / .6); }
+    .summary-timeline-item:first-of-type .summary-node::before { background: hsl(var(--stage-h)); }
+    .summary-timeline-item:not(:last-child) .summary-node::after { content: ''; flex: 1; width: 1px; margin-top: 6px; background: rgb(var(--surface-700)); }
+    .summary-timeline-item:not(:last-child) .stage-card { padding-bottom: 30px; }
+    .stage-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; width: 100%; text-align: left; }
+    .stage-card-head:hover > .stage-card-title { text-decoration: underline; }
+    .stage-card-title { font-size: 15px; font-weight: 600; color: rgb(var(--tx-hi)); }
+    .stage-card-name { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: rgb(var(--tx-3)); overflow-wrap: anywhere; }
     .stage-card-pill {
       font-family: 'JetBrains Mono', monospace; font-size: 10px; letter-spacing: .06em;
       text-transform: uppercase; padding: 1px 6px; border-radius: 4px;
       color: hsl(var(--stage-h)); background: hsl(var(--stage-h) / .12);
       border: 1px solid hsl(var(--stage-h) / .3);
     }
-    .stage-card-body { padding: 14px 18px 16px; line-height: 1.72; text-wrap: pretty; }
-    .stage-card-body p { margin: 0 0 10px; }
-    .stage-card-body p:last-child { margin: 0; }
-    .stage-card-body.is-latest { font-size: 15px; color: rgba(var(--tx), 1); }
-    .stage-card-body.is-earlier { font-size: 14.5px; color: rgba(var(--tx-2), 1); }
+    .stage-card-body { display: grid; gap: 10px; margin-top: 10px; line-height: 1.72; text-wrap: pretty; overflow-wrap: anywhere; }
+    .stage-card-body .ticket-prose { font-size: 15px; color: rgb(var(--tx)); }
+    .is-earlier :is(.stage-card-title, .ticket-prose) { color: rgb(var(--tx-2)); }
+    .is-earlier .ticket-prose { font-size: 14.5px; }
+    .stage-card-note { display: grid; gap: 3px; font-size: 14px; line-height: 1.6; color: rgb(var(--tx-3)); }
+    .stage-card-note h4 { font-size: 12.75px; font-weight: 500; }
+    .stage-card-note p { white-space: pre-wrap; }
+    .stage-card-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 11px; line-height: 1.5; }
 
     /* The ticket-level outcome, above the stage cards. No run produced it, so
        it is never counted as a stage, never marked latest, and never folded
@@ -1164,8 +1159,6 @@
     .final-card-body p { margin: 0 0 10px; }
     .final-card-body p:last-child { margin: 0; }
 
-    /* padding-top puts the card label on the same line as the stage card's
-       name, whose head row centres 11px text in 36px. */
     .rail-card {
       border: 1px solid rgba(var(--surface-700), .8); border-radius: 12px;
       background: rgba(var(--surface-900), .6); padding: 11px 15px 14px;
@@ -2575,19 +2568,20 @@
             <button type="button" class="stage-ribbon-card flex flex-col gap-[7px] min-w-[136px] basis-0"
                  :data-stage="seg.name"
                  :aria-label="[seg.name, seg.state, seg.runs > 1 ? seg.runs + ' runs' : '', seg.meta, costTooltip(seg.cost)].filter(Boolean).join(', ')"
-                 :aria-disabled="!(seg.state === 'running' || (seg.state === 'done' && seg.runs))"
+                 :aria-disabled="!(seg.state === 'running' || seg.runs)"
                  :aria-current="seg.state === 'running' ? 'step' : null"
                  @pointerenter="ribbonTrigger($event)" @pointerleave="ribbonTrigger($event)"
                  @focus="ribbonTrigger($event)" @blur="ribbonTrigger($event)"
                  :style="'flex-grow:' + seg.seconds"
-                 :class="[seg.state === 'done' && seg.runs ? 'cursor-pointer' : '',
+                 :class="[seg.runs ? 'cursor-pointer' : '',
                           activityStage && activeTab === 'activity' && activityStage !== seg.name ? 'opacity-40' : '']"
                  @click="ribbonTrigger($event); clickRibbon(seg)">
               <div class="flex flex-col gap-[2px] min-w-0">
                 <span class="stage-ribbon-label font-mono text-[11.5px] whitespace-nowrap"
-                      :class="seg.state === 'running' ? 'text-st-progress font-bold' : (seg.state === 'done' || seg.startsHere ? 'text-tx-2' : 'text-tx-3')">
+                      :class="seg.state === 'running' ? 'text-st-progress font-bold' : (seg.state === 'done' || seg.stopped || seg.startsHere ? 'text-tx-2' : 'text-tx-3')">
                   <span x-show="seg.state === 'done'" class="shrink-0" aria-hidden="true">✓ </span><span class="stage-ribbon-name" x-text="seg.name"></span><span
-                        x-show="seg.runs > 1" class="shrink-0 text-tx-log" x-text="' ×' + seg.runs"></span>
+                        x-show="seg.runs > 1" class="shrink-0 text-tx-log" x-text="' ×' + seg.runs"></span><span
+                        x-show="seg.stopped" class="shrink-0 text-st-paused" x-text="' · ' + seg.state"></span>
                 </span>
                 <span class="font-mono text-[10.5px] whitespace-nowrap" :class="seg.startsHere ? 'text-tx-2' : 'text-tx-log'" x-text="seg.meta"></span>
                 <span x-show="costLabel(seg.cost)" :title="costTooltip(seg.cost)"
@@ -2600,7 +2594,7 @@
                 </div>
               </template>
               <template x-if="seg.state !== 'running'">
-                <div data-stage-bar class="mt-auto shrink-0 h-[5px] rounded-[3px]" :class="seg.state === 'done' ? 'bg-st-done/50' : 'bg-surface-700'"></div>
+                <div data-stage-bar class="mt-auto shrink-0 h-[5px] rounded-[3px]" :class="seg.stopped ? 'bg-st-paused/50' : seg.state === 'done' ? 'bg-st-done/50' : 'bg-surface-700'"></div>
               </template>
             </button>
           </template>
@@ -2789,25 +2783,15 @@
               </div>
             </div>
 
-            <!-- Summary: one card per stage run, newest first -->
             <div x-show="activeTab === 'summary'"
                  class="h-full flex flex-col bg-surface-frame">
               <div class="summary-scroll flex-1 min-h-0 overflow-y-auto">
-                <template x-if="selectedTicket?.last_error">
-                  <div class="mx-6 mt-4 border-l-[3px] border-err pl-3 text-xs">
-                    <span class="text-err text-xs font-mono font-semibold">Error: </span>
-                    <span class="text-err/80 text-xs font-mono break-words whitespace-pre-wrap" x-text="selectedTicket.last_error"></span>
-                  </div>
-                </template>
                 <div class="summary-layout">
-
-                  <div class="summary-head flex items-center gap-2.5">
-                    <span class="side-label">outcome</span>
-                    <span class="flex-1 h-px bg-surface-700/80"></span>
-                    <span class="num font-mono text-[10.5px] text-surface-600" x-text="summaryHeadline()"></span>
-                  </div>
-
                   <div class="summary-col">
+                    <div x-show="summaryBlocker" x-html="detailBlockerMarkup"></div>
+                    <p x-show="!summaryBlocker && selectedTicket?.last_error" role="alert"
+                       class="border-l-[3px] border-err pl-3 text-[13px] text-err break-words whitespace-pre-wrap"
+                       x-text="selectedTicket?.last_error"></p>
                     <template x-if="finalSummary()">
                       <div class="final-card">
                         <div class="final-card-head">
@@ -2817,39 +2801,56 @@
                         <div class="ticket-prose final-card-body" x-effect="isSecondary(selectedTicket) ? setProse($el, finalSummary()) : setSummaryProse($el, finalSummary())"></div>
                       </div>
                     </template>
-                    <template x-for="(card, ci) in summaryCards()" :key="card.key">
-                      <div>
-                        <!-- x-if, not x-show: one collapse-all button in the
-                             document rather than one per card with all but
-                             this one hidden. -->
-                        <template x-if="ci === 1">
-                          <div class="flex items-center gap-2.5 mt-1.5 mb-3.5">
-                            <span class="side-label">earlier stages</span>
-                            <span class="flex-1 h-px bg-surface-700/80"></span>
-                            <button type="button" @click="toggleAllStages()"
-                                    class="font-mono text-[10px] text-surface-600 border border-edge-input rounded-md px-2 py-[3px] hover:text-tx-2 hover:border-edge-hover transition-colors"
-                                    x-text="earlierAllCollapsed() ? 'expand all' : 'collapse all'"></button>
-                          </div>
-                        </template>
-                        <div class="stage-card" :class="ci > 0 ? 'is-earlier' : ''"
-                             :style="'--stage-h: var(' + stageHue(card, ci) + ')'">
-                          <button type="button" class="stage-card-head" @click="toggleStageCard(card)"
-                                  :aria-expanded="!collapsedStages[card.key]">
-                            <span class="stage-card-dot"></span>
-                            <span class="stage-card-name" x-text="card.stage"></span>
-                            <span x-show="ci === 0" class="stage-card-pill">latest</span>
-                            <span class="flex-1"></span>
-                            <span class="num font-mono text-[10.5px] text-surface-600"
-                                  :title="!isSecondary(selectedTicket) && !card.imported ? costTooltip(ticketRunCost(card.historyIndex)) : ''"
-                                  x-text="isSecondary(selectedTicket) || card.imported ? [card.seconds > 0 ? formatSeconds(card.seconds) : '', card.agent, 'outcome: ' + card.outcome, card.outcomeReason].filter(Boolean).join(' · ') : stageCardMeta(card)"></span>
-                          </button>
-                          <div x-show="!collapsedStages[card.key]"
-                               class="ticket-prose stage-card-body"
-                               :class="ci === 0 ? 'is-latest' : 'is-earlier'"
-                               x-effect="isSecondary(selectedTicket) || card.imported ? setProse($el, card.summary) : setSummaryProse($el, card.summary)"></div>
-                        </div>
+                    <section class="summary-timeline" x-data="{ get cards() { return summaryCards() } }" x-show="cards.length">
+                      <div class="flex flex-wrap items-center gap-2.5">
+                        <h2 class="side-label" x-text="summaryBlocker ? 'What each attempt did' : 'Outcome'"></h2>
+                        <span class="flex-1 h-px bg-surface-700/80"></span>
+                        <span class="num font-mono text-[10.5px] text-tx-log" x-text="summaryBlocker ? 'newest first' : summaryHeadline()"></span>
+                        <button type="button" x-show="cards.length > 1" @click="toggleAllStages()"
+                                class="font-mono text-[10px] text-tx-log border border-edge-input rounded-md px-2 py-[3px] hover:text-tx-2 hover:border-edge-hover transition-colors"
+                                x-text="earlierAllCollapsed() ? 'expand all' : 'collapse all'"></button>
                       </div>
-                    </template>
+                      <ol>
+                        <template x-for="(card, ci) in cards" :key="card.key">
+                          <li class="summary-timeline-item" :style="'--stage-h: var(' + stageHue(card, ci) + ')'">
+                            <span class="summary-node" aria-hidden="true"></span>
+                            <div class="stage-card" :class="ci > 0 ? 'is-earlier' : ''">
+                              <h3>
+                                <button type="button" class="stage-card-head" @click="toggleStageCard(card)" :aria-expanded="!collapsedStages[card.key]">
+                                  <span class="stage-card-title" x-text="card.run < 0 ? 'Ticket summary' : card.continuation ? 'Continuation' : 'Attempt ' + card.attempt"></span>
+                                  <span class="stage-card-name" x-text="card.stage"></span>
+                                  <span x-show="ci === 0 && card.run >= 0" class="stage-card-pill">latest</span>
+                                  <span class="flex-1"></span>
+                                  <span x-show="card.seconds > 0" class="num font-mono text-[11.5px] text-tx-3" x-text="formatSeconds(card.seconds)"></span>
+                                  <span class="num font-mono text-[11.5px] text-tx-2" :title="costTooltip(summaryRunCost(card))" x-text="costLabel(summaryRunCost(card))"></span>
+                                </button>
+                              </h3>
+                              <div x-show="!collapsedStages[card.key]" class="stage-card-body">
+                                <div x-show="card.summary && card.summary !== summaryBlocker?.why && card.summary !== summaryBlocker?.nextStep"
+                                     class="ticket-prose" x-effect="isSecondary(selectedTicket) || card.imported ? setProse($el, card.summary) : setSummaryProse($el, card.summary)"></div>
+                                <div x-show="card.why && card.why !== summaryBlocker?.why" class="stage-card-note">
+                                  <h4 x-text="['blocked', 'waiting', 'failed', 'protocol_error'].includes(card.outcome) ? 'Stopped because' : 'Outcome reason'"></h4>
+                                  <p x-text="card.why"></p>
+                                </div>
+                                <div x-show="card.nextStep && card.nextStep !== summaryBlocker?.nextStep" class="stage-card-note">
+                                  <h4>Next step</h4>
+                                  <p x-text="card.nextStep"></p>
+                                </div>
+                                <div x-show="card.run >= 0" class="stage-card-meta font-mono text-tx-log">
+                                  <span x-text="card.outcome" :class="{'text-st-paused': ['blocked', 'waiting'].includes(card.outcome), 'text-ok': card.outcome === 'complete', 'text-st-cancel': card.failed}"></span>
+                                  <span x-show="card.imported">Imported</span>
+                                  <template x-for="(setting, si) in card.settings" :key="si"><span x-text="setting"></span></template>
+                                  <template x-for="[label, id] in card.ids" :key="label">
+                                    <button type="button" class="copyable text-left hover:text-tx-hi" :title="id" :aria-label="'Copy ' + label + ' ID'"
+                                            @click="copyCmd(id)" x-text="copiedCmd === id ? '✓ copied' : label + ' ' + shortId(id)"></button>
+                                  </template>
+                                </div>
+                              </div>
+                            </div>
+                          </li>
+                        </template>
+                      </ol>
+                    </section>
                   </div>
 
                   <template x-if="!isSecondary(selectedTicket) && ticketChanges?.commits?.length">
@@ -2973,13 +2974,12 @@
           </div>
         </div>
 
-        <!-- Right rail. Changes and Summary share its top inset. Ticket starts slightly lower.
-             Session and Activity use smaller insets because taller controls already lower the text. -->
+        <!-- Right rail. The taller Session and Activity controls need less space below the tabs. -->
         <div x-show="activeTab !== 'workflow'" class="ticket-detail-rail shrink-0 w-[308px] border-l border-surface-700/50 bg-surface-frame flex flex-col min-h-0">
           <div class="flex-1 min-h-0 overflow-y-auto p-4 pb-[22px] flex flex-col gap-4">
 
             <!-- Churn: bounded regardless of how many files changed -->
-            <div class="flex flex-col gap-[9px] h-[152px] shrink-0" x-show="!isSecondary(selectedTicket) && churn().count > 0">
+            <div class="flex flex-col gap-[9px] h-[152px] shrink-0" x-show="activeTab !== 'summary' && !isSecondary(selectedTicket) && churn().count > 0">
               <div class="flex items-baseline gap-2">
                 <span class="side-label">churn</span>
                 <div class="flex-1"></div>
@@ -3010,7 +3010,7 @@
             </div>
 
             <!-- History: one row per run, addressing that run's transcript -->
-            <template x-if="selectedTicket?.history?.length > 0">
+            <template x-if="activeTab !== 'summary' && selectedTicket?.history?.length > 0">
               <div class="flex flex-col gap-[9px]">
                 <div class="h-px bg-surface-700" x-show="churn().count > 0"></div>
                 <div x-html="detailHistoryMarkup"></div>
@@ -3019,7 +3019,7 @@
 
             <div data-ticket-details class="flex flex-col gap-[9px]"
                  :inert="detailLoading || lifecycleBusy(selectedTicket) || editorClaimLocked()">
-              <div class="h-px bg-surface-700" x-show="churn().count > 0 || selectedTicket?.history?.length > 0"></div>
+              <div class="h-px bg-surface-700" x-show="activeTab !== 'summary' && (churn().count > 0 || selectedTicket?.history?.length > 0)"></div>
               <span class="side-label">details</span>
               <div class="grid grid-cols-[62px_minmax(0,1fr)] gap-x-[10px] gap-y-[7px] leading-[1.5] font-mono text-[11px] items-start">
                 <span class="text-tx-log">id</span>
@@ -4571,14 +4571,14 @@
                 <div class="ticket-prose ticket-read" x-effect="setProse($el, selectedTicket?.body || '')"></div>
                 <div class="flex gap-[9px] items-stretch min-w-0" x-show="stageRibbon().length">
                   <template x-for="seg in stageRibbon()" :key="seg.name">
-                    <div class="flex-1 min-w-0 flex flex-col gap-[7px]" :class="seg.state === 'done' ? '' : 'opacity-50'">
+                    <div class="flex-1 min-w-0 flex flex-col gap-[7px]" :class="seg.state === 'done' || seg.stopped ? '' : 'opacity-50'">
                       <div class="flex items-baseline gap-1.5 min-w-0">
-                        <span class="font-mono text-[11.5px] text-tx-2 truncate"><span x-show="seg.state === 'done'" aria-hidden="true">✓ </span><span x-text="seg.name"></span></span>
+                        <span class="font-mono text-[11.5px] text-tx-2 truncate"><span x-show="seg.state === 'done'" aria-hidden="true">✓ </span><span x-text="seg.name"></span><span x-show="seg.stopped" class="text-st-paused" x-text="' · ' + seg.state"></span></span>
                         <span class="font-mono text-[10.5px] text-surface-600 truncate" x-text="seg.meta"></span>
                         <span x-show="costLabel(seg.cost)" :title="costTooltip(seg.cost)"
                               class="font-mono text-[10.5px] text-tx-3 shrink-0" x-text="costLabel(seg.cost)"></span>
                       </div>
-                      <div class="h-[5px] rounded-[3px]" :class="seg.state === 'done' ? 'bg-st-done/50' : 'bg-surface-700'"></div>
+                      <div class="h-[5px] rounded-[3px]" :class="seg.stopped ? 'bg-st-paused/50' : seg.state === 'done' ? 'bg-st-done/50' : 'bg-surface-700'"></div>
                     </div>
                   </template>
                 </div>
@@ -6863,7 +6863,7 @@
                     <li :data-stage-state="seg.state" :aria-current="seg.state === 'running' ? 'step' : null">
                       <span class="mobile-ticket-stage-disc" aria-hidden="true"><span x-show="seg.state === 'done'">✓</span><i x-show="seg.state === 'running'" class="mobile-ticket-pulse"></i></span>
                       <span class="mobile-ticket-stage-label"><span x-text="seg.name"></span><span class="sr-only" x-text="seg.state === 'done' ? ', complete' : seg.state === 'queued' ? ', queued' : ''"></span></span>
-                      <small :class="seg.state === 'running' && needsLiveInput(selectedTicket) ? 'text-err' : ''" x-text="seg.state === 'running' ? (needsLiveInput(selectedTicket) ? 'Needs input' : mobileTicketLiveAge()) : seg.state === 'done' && (seg.runs || seg.seconds) ? seg.meta : ''"></small>
+                      <small :class="seg.stopped ? 'text-st-paused' : seg.state === 'running' && needsLiveInput(selectedTicket) ? 'text-err' : ''" x-text="seg.stopped ? mobileStageState(seg) : seg.state === 'running' ? (needsLiveInput(selectedTicket) ? 'Needs input' : mobileTicketLiveAge()) : seg.state === 'done' && (seg.runs || seg.seconds) ? seg.meta : ''"></small>
                     </li>
                   </template>
                 </ul>
@@ -6900,7 +6900,8 @@
                 </button>
               </section>
             </template>
-            <p x-show="selectedTicket?.last_error" class="mobile-ticket-error" role="alert" x-text="selectedTicket?.last_error"></p>
+            <div x-show="summaryBlocker" x-html="detailBlockerMarkup"></div>
+            <p x-show="!summaryBlocker && selectedTicket?.last_error" class="mobile-ticket-error" role="alert" x-text="selectedTicket?.last_error"></p>
           </section>
           <template x-if="isSecondary(selectedTicket) && editing && editorCanEdit(selectedTicket)">
             <fieldset :disabled="editorClaimLocked() || lifecycleBusy(selectedTicket)" class="flex flex-col gap-3 mb-4">
@@ -6958,7 +6959,7 @@
               <div class="ticket-prose" x-effect="setProse($el, finalSummary())"></div>
             </section>
           </template>
-          <template x-if="selectedTicket?.summary">
+          <template x-if="selectedTicket?.summary && selectedTicket.summary !== summaryBlocker?.why && selectedTicket.summary !== summaryBlocker?.nextStep && selectedTicket.summary !== summaryBlocker?.reason">
             <section class="mobile-ticket-callout">
               <div class="mobile-ticket-section-head"><h2>Summary</h2><small x-text="summaryStage()"></small></div>
               <div class="ticket-prose" x-effect="setProse($el, selectedTicket.summary)"></div>

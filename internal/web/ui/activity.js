@@ -841,8 +841,10 @@ export function kontoraActivity() {
         var a = agg[name] || { seconds: 0, runs: 0, last: null };
         var cost = self.ticketStageCost(name);
         var running = active && name === t.stage;
-        var done = !running && (a.runs > 0 || (!graph && (t.status === 'done' || (cost && cost.tracked_runs > 0) || (i >= 0 && currentIdx >= 0 && i < currentIdx))));
-        const startsHere = !running && !done && name === startStage;
+        const lastOutcome = a.last?.history.run_outcome;
+        const stopped = !running && ['blocked', 'waiting'].includes(lastOutcome);
+        var done = !running && !stopped && (a.runs > 0 || (!graph && (t.status === 'done' || (cost && cost.tracked_runs > 0) || (i >= 0 && currentIdx >= 0 && i < currentIdx))));
+        const startsHere = !running && !done && !stopped && name === startStage;
         var seconds = a.seconds;
         if (running && t.started_at) {
           var live = Math.floor((self.now - new Date(t.started_at)) / 1000);
@@ -853,8 +855,9 @@ export function kontoraActivity() {
           runs: a.runs,
           run: a.last ? a.last.run : 0,
           seconds: seconds,
-          state: running ? 'running' : (done ? 'done' : 'queued'),
-          meta: running || done ? self.formatSeconds(seconds) : (startsHere ? 'starts here' : 'not started'),
+          state: running ? 'running' : stopped ? lastOutcome : done ? 'done' : 'queued',
+          stopped,
+          meta: running || done || stopped ? self.formatSeconds(seconds) : (startsHere ? 'starts here' : 'not started'),
           startsHere,
           cost: cost,
         };
@@ -877,7 +880,7 @@ export function kontoraActivity() {
         this.switchTab('session');
         return;
       }
-      if (seg.state !== 'done' || !seg.runs) return;
+      if (!seg.runs) return;
       this.openActivity(seg.name, seg.run);
     },
 

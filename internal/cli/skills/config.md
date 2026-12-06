@@ -1,8 +1,8 @@
 # Configuration
 
 One YAML file. Unknown fields are rejected, so a typo fails to load rather than
-being ignored. `kontora config` prints the effective configuration with
-defaults applied and `web.token` masked; in remote mode it prints the daemon's
+being ignored. In local mode, `kontora config` reads the saved configuration,
+applies defaults and masks `web.token`. In remote mode it lists the daemon's
 pipelines, agents and custom statuses.
 
 `--config` selects the file explicitly. Otherwise Kontora uses `$KONTORA_CONFIG`,
@@ -12,7 +12,8 @@ Kontora reads one file, without merging.
 
 This topic names every top-level field. Nested blocks, such as `hooks` and
 `web`, have their own sections.
-Read `kontora config` for what a particular board actually runs.
+Use `kontora config get KEY` to read a supported setting from the running daemon.
+See `kontora skills show cli "kontora config"` for the supported keys.
 
 ## Top-level fields
 
@@ -40,6 +41,7 @@ Read `kontora config` for what a particular board actually runs.
 | `pager` | none | Pager for `view`, `logs` and `activity` on a terminal. `$KONTORA_PAGER`, `$TICKET_PAGER` and `$PAGER` win over it. |
 | `system_prompt`, `resume_prompt`, `annotation_prompt` | built-in | Prompt overrides. See Prompts and summaries. |
 | `summary_model`, `summary_effort` | none | Model and effort of the ticket summary pass. See Prompts and summaries. |
+| `summary_prompt` | built-in | Instructions for the ticket summary pass. Graph pipelines can override it. |
 | `hooks` | none | Shell commands at worktree, stage, and ticket events. See hooks. |
 | `automations` | none | Scheduled agent runs without tickets. See automations. |
 | `agents`, `stages`, `pipelines`, `projects` | none | See their sections. |
@@ -530,6 +532,12 @@ See `kontora skills show config Compatibility` before enabling `running_status`.
 | `annotation_prompt` | built-in | Prompt of the run that rewrites a ticket from Plannotator annotations. Same template fields as a stage prompt. |
 | `summary_model` | none | Model of the pass that writes `final_summary`, resolved for the agent that ran the last stage. One value or a per-agent map, as for a stage `model`. |
 | `summary_effort` | none | Reasoning effort of the same pass, in the same two forms. |
+| `summary_prompt` | built-in | Replaces the pass's writing instructions. The ticket and run data stay delimited, and Kontora still requests summary text only. |
+
+`summary_prompt` is plain text, accepts up to 4 KiB, and cannot contain `{{`.
+Blank values count as unset. A graph pipeline's nonblank `summary_prompt`
+overrides the top-level value. A successful terminal run with
+`final_outcome: true` and summary text skips the pass.
 
 ## web
 
@@ -643,6 +651,7 @@ assistant:
   timeout: 10m
   autonomy: ask
   prompt: ""
+  stream: true
   companion:
     enabled: false
     name: Kotik
@@ -656,6 +665,7 @@ assistant:
 | `timeout` | `10m` | Bounds one turn. |
 | `autonomy` | `ask` | The mode a new chat starts in: `read`, `ask` or `auto`. |
 | `prompt` | built-in | Replaces the ordinary chat brief, not the companion brief. |
+| `stream` | `true` | Whether new turns request streaming. This setting does not tell you whether a specific reply streamed. |
 | `companion.enabled` | `false` | Enable ticket observation without requiring a model or open browser. |
 | `companion.name` | `Kotik` | At most 64 Unicode characters; no blank names or control characters. An empty value uses `Kotik`. |
 
@@ -709,7 +719,7 @@ reloads them too. `agents`,
 `stages`, `pipelines`, `projects`, `automations`, `statuses`, `environment`, `hooks`,
 `auto_pick_up`, `default_agent`, `default_pipeline`, the branch settings,
 `author`, `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`,
-`summary_effort`, `notifications`, `plugins`, and `assistant` all reload live.
+`summary_effort`, `summary_prompt`, `notifications`, `plugins`, and `assistant` all reload live.
 The `plannotator` block reloads live except for `plannotator.reviews_dir`.
 The CLI reads `editor` and `pager` on the next command.
 Run settings apply to the next run, never to one already going.

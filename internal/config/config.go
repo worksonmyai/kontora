@@ -140,6 +140,8 @@ type Config struct {
 	// same way. It overrides the agent's own effort.
 	SummaryEffort PerAgent `yaml:"summary_effort"`
 
+	SummaryPrompt string `yaml:"summary_prompt,omitempty"`
+
 	// SystemPrompt replaces the built-in brief appended to every stage agent's
 	// own system prompt. See defaultStageBrief for what the built-in one states.
 	// Agents that take no such flag are given nothing either way.
@@ -737,6 +739,7 @@ type PipelineStep struct {
 	OnFailure     string `yaml:"on_failure"`
 	MaxRetries    int    `yaml:"max_retries"`
 	RunningStatus string `yaml:"running_status,omitempty"`
+	FinalOutcome  bool   `yaml:"final_outcome,omitempty"`
 }
 
 // EffectiveRunningStatus also supplies the default for configs constructed in Go.
@@ -1277,7 +1280,33 @@ func validateHookSet(scope string, hooks Hooks) error {
 	return nil
 }
 
+func validateSummaryPrompt(prompt string) error {
+	if strings.ContainsRune(prompt, '\x00') {
+		return fmt.Errorf("summary_prompt contains NUL")
+	}
+	if strings.Contains(prompt, "{{") {
+		return fmt.Errorf("summary_prompt is plain text and cannot contain {{")
+	}
+	if len(prompt) > 4*1024 {
+		return fmt.Errorf("summary_prompt must not exceed 4 KiB")
+	}
+	return nil
+}
+
+func (c *Config) SummaryPromptFor(pipeline string) string {
+	if graph := c.Pipelines[pipeline].Graph; graph != nil && strings.TrimSpace(graph.SummaryPrompt) != "" {
+		return graph.SummaryPrompt
+	}
+	if strings.TrimSpace(c.SummaryPrompt) != "" {
+		return c.SummaryPrompt
+	}
+	return ""
+}
+
 func (c *Config) validatePipelines() error {
+	if err := validateSummaryPrompt(c.SummaryPrompt); err != nil {
+		return err
+	}
 	// Build valid on_success/on_failure sets dynamically.
 	validOnSuccess := map[string]bool{"next": true, "done": true, "human_review": true}
 	validOnFailure := map[string]bool{"retry": true, "back": true, "pause": true, "human_review": true}
@@ -1339,6 +1368,9 @@ func (c *Config) validatePipelines() error {
 			}
 			if !validOnSuccess[step.OnSuccess] {
 				return fmt.Errorf("pipeline %q stage %d: invalid on_success %q (must be next, done, or a custom status)", name, i, step.OnSuccess)
+			}
+			if step.FinalOutcome && step.OnSuccess == "next" {
+				return fmt.Errorf("pipeline %q stage %d: final_outcome cannot be used with on_success: next", name, i)
 			}
 			if !validOnFailure[step.OnFailure] {
 				return fmt.Errorf("pipeline %q stage %d: invalid on_failure %q (must be retry, back, pause, or a custom status)", name, i, step.OnFailure)

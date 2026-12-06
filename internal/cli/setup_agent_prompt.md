@@ -102,8 +102,13 @@ Top-level keys: `tickets_dir`, `secondary_tickets_dirs`, `logs_dir`, `worktrees_
 `max_concurrent_agents`, `max_concurrent_epic_supervisors`, `auto_pick_up`,
 `instance_name`, `author`, `tmux_session`, `statuses`, `environment`, `hooks`,
 `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`, `summary_effort`,
-`web`, `agents`, `stages`, `pipelines`, `projects`, `automations`, `plannotator`,
+`summary_prompt`, `web`, `agents`, `stages`, `pipelines`, `projects`, `automations`, `plannotator`,
 `assistant`, `metrics`, `notifications`, `plugins`, `plugins_dir`.
+
+`summary_prompt` sets plain-text instructions for the background final outcome
+pass. Graph pipelines can override it. Use `final_outcome: true` on a terminal
+legacy step or eligible graph agent node to use the run's own summary instead.
+See `kontora skills show pipelines` for the routing rules.
 
 Plugins add notification channel types such as `slack/message` and graph wait
 modes such as `github/checks`. Leave them disabled unless the user asks for them.
@@ -401,7 +406,7 @@ A running daemon reloads these without a restart: `agents`, `stages`,
 `pipelines`, `projects`, `automations`, `statuses`, `environment`, `hooks`,
 `auto_pick_up`, `default_agent`, `default_pipeline`, `branch_prefix`, `branch_naming`,
 `author`, `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`,
-`summary_effort`, `max_concurrent_agents`, `max_concurrent_epic_supervisors`,
+`summary_effort`, `summary_prompt`, `max_concurrent_agents`, `max_concurrent_epic_supervisors`,
 `notifications`, `plugins`, and `assistant`. The `plannotator` block reloads live except for
 `plannotator.reviews_dir`. The CLI reads `editor` and `pager` on the next command.
 

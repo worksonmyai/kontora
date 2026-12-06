@@ -401,10 +401,11 @@ test('graph SSE updates runtime without replacing unsaved text or editor state',
 const graphYAML = `pipelines:
   repair:
     version: 2 # keep graph comment
+    summary_prompt: List changed files.
     entry: work
     nodes:
       - {id: stop, type: end, status: paused}
-      - {id: work, type: agent, stage: implement, agent: claude}
+      - {id: work, type: agent, stage: implement, agent: claude, final_outcome: true}
       - {id: again, type: loop, max: 2}
       - {id: passed, type: condition, when: {field: exit_code, equals: 0}}
       - {id: failed, type: condition, when: {field: exit_code, not_equals: 0}}
@@ -416,6 +417,7 @@ const graphYAML = `pipelines:
 const settingsGraphDefinition = {
   entry: 'work',
   nodes: [
+    { id: 'work', type: 'agent', template: 'implement', agent: 'claude', final_outcome: true },
     { id: 'passed', type: 'condition', when: { field: 'exit_code', equals: 0 } },
     { id: 'failed', type: 'condition', when: { field: 'exit_code', not_equals: 0 } },
     { id: 'repairable', type: 'condition', when: { field: 'exit_code', in: [8, 10] } },
@@ -436,7 +438,7 @@ for (const operand of ['in: [010, 10]', 'equals: 0, in: [1]', 'in: [{toString: 0
 }
 
 test('settings graph is read-only topology and unrelated saves preserve its YAML', async () => {
-  const raw = settingsFixture + graphYAML.replace('010', '8');
+  const raw = settingsFixture + 'summary_prompt: Explain what changed.\n' + graphYAML.replace('010', '8');
   let saved;
   const s = await settingsState(raw, {
     state: { configCache: settingsGraphConfig },
@@ -449,6 +451,7 @@ test('settings graph is read-only topology and unrelated saves preserve its YAML
   assert.equal(s.settingsPipelineSteps('repair').length, 0);
   assert.equal(s.settingsPipelineGraph('repair').entry, 'work');
   assert.match(s.settingsPipelineGraphText('repair'), /again.repeat -> work/);
+  assert.match(s.settingsPipelineGraphText('repair'), /work \[agent\] · template implement · claude · final outcome/);
   assert.match(s.settingsPipelineGraphText('repair'), /exit_code = 0/);
   assert.match(s.settingsPipelineGraphText('repair'), /exit_code != 0/);
   assert.match(s.settingsPipelineGraphText('repair'), /exit_code in \[8, 10\]/);
@@ -458,7 +461,10 @@ test('settings graph is read-only topology and unrelated saves preserve its YAML
   assert.doesNotThrow(() => s.settingsFieldCatalogue());
   s.settingsConfig.general.branch_prefix = 'changed';
   assert.equal(await s.saveSettings(), true);
-  assert.deepEqual(parse(saved).pipelines, parse(raw).pipelines);
+  const savedConfig = parse(saved);
+  const rawConfig = parse(raw);
+  assert.deepEqual(savedConfig.pipelines, rawConfig.pipelines);
+  assert.equal(savedConfig.summary_prompt, rawConfig.summary_prompt);
   assert.match(saved, /version: 2 # keep graph comment/);
   assert.match(saved, /branch_prefix: changed/);
 });

@@ -154,6 +154,21 @@ func TestSkills(t *testing.T) {
 			want: []string{"plugin-development/", "build-status.lua", "plugins/slack/plugin.lua", "plugins/github/plugin.lua"},
 		},
 		{
+			name: "worker limit reference",
+			args: []string{"show", "config", "Top-level fields"},
+			want: []string{"## Top-level fields", "`max_concurrent_agents`", "Maximum worker runs", "`auto_pick_up`"},
+		},
+		{
+			name: "assistant settings reference",
+			args: []string{"show", "config", "assistant"},
+			want: []string{"`stream` | `true`", "`autonomy` | `ask`"},
+		},
+		{
+			name: "running settings reference",
+			args: []string{"show", "cli", "kontora config"},
+			want: []string{"kontora config get KEY", "one JSON scalar", "`max_concurrent_agents`", "`auto_pick_up`", "`assistant.autonomy`", "`assistant.stream`"},
+		},
+		{
 			name: "show prints the whole topic",
 			args: []string{"show", "tickets"},
 			want: []string{"# Tickets", "## Status lifecycle", "## Relations", "## Epics"},

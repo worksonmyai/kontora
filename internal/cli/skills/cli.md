@@ -1380,9 +1380,28 @@ to the script API.
 
 ## kontora config
 
-`kontora config` — print the effective configuration with defaults applied and
-`web.token` replaced by a placeholder. In remote mode it prints the daemon's
-pipelines, agents and custom statuses instead.
+In local mode, `kontora config` reads the saved configuration, applies defaults
+and masks `web.token`. In remote mode it lists the daemon's pipelines, agents
+and custom statuses.
+
+`kontora config get KEY` reads one setting from the running daemon and prints
+one JSON scalar. Use `--url` or `KONTORA_URL` to select a remote daemon. If it
+requires a token, use `--token` or `KONTORA_TOKEN`. Without a URL, the CLI reads
+connection details from `--config` or the default config path. It checks that
+the daemon serves the board from `tickets_dir`, after applying the first nonblank
+override from `KONTORA_TICKETS_DIR` or `TICKETS_DIR`, in that order. The command
+never falls back to saved YAML values.
+
+| Key | Running value |
+|-----|---------------|
+| `max_concurrent_agents` | Worker limit, not a count of active runs. |
+| `auto_pick_up` | Whether eligible queued tickets can start automatically. |
+| `assistant.autonomy` | Fallback permission mode for new ordinary chats, not the open chat's mode. |
+| `assistant.stream` | Whether new turns request streaming, not whether a reply streamed. |
+
+The assistant settings require a configured chat agent. If the key is unknown,
+the value is unavailable, or the request fails, the command exits nonzero and
+prints no value.
 
 `kontora config edit` opens the config in `$EDITOR`. Interactive: never run it
 from an agent, and it is classified as a change.

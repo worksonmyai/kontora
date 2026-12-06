@@ -4610,6 +4610,59 @@ async function observationSettings(page, width) {
   await visible(page.getByRole('region', { name: 'Companion settings', exact: true }));
 }
 
+for (const width of [390, 1280]) {
+  test(`assistant Worker limit example is passive / ${width}px`, async t => {
+    const options = observationOptions({ assistantConfig: { enabled: true, autonomy: 'read' } });
+    options.companionSnapshot.enabled = true;
+    options.assistantThreads = [{ ...options.assistantThreads[0], messages: [], evidence: [], events: [], turns: 0 }];
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      await openAssistantControl(page);
+      const surface = assistantSurface(page);
+      const tabs = surface.getByRole('navigation', { name: 'Assistant views', exact: true });
+      const example = surface.getByText('What does Worker limit do, and what is mine set to?', { exact: true });
+      await tabs.getByRole('button', { name: 'Chat', exact: true }).click();
+      await visible(example);
+      await expect(surface.getByLabel('Message the assistant', { exact: true })).toHaveValue('');
+      await tabs.getByRole('button', { name: 'History', exact: true }).click();
+      await surface.getByRole('button', { name: new RegExp('^' + companionTitle) }).click();
+      await visible(surface.getByText('Ask about the captured records.', { exact: true }));
+      await expect(example).toHaveCount(0);
+      assert.deepEqual(fixture.mutations, []);
+    }, options);
+  });
+
+  test(`assistant Worker limit example is absent when disabled / ${width}px`, async t => {
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      await openAssistantControl(page);
+      const surface = assistantSurface(page);
+      await surface.getByRole('button', { name: 'Chat', exact: true }).click();
+      await visible(surface.getByText('Configure an assistant agent.', { exact: true }));
+      await expect(surface.getByText('What does Worker limit do, and what is mine set to?', { exact: true })).toHaveCount(0);
+      assert.deepEqual(fixture.mutations, []);
+    }, { assistantConfig: { enabled: false, hint: 'Configure an assistant agent.' } });
+  });
+
+  test(`assistant Worker limit example is absent for a secondary ticket / ${width}px`, async t => {
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      if (width < 768) {
+        await routeTo(page, '#/assistant?ticket=kon-draft&source=secondary');
+        await expect(assistantSurface(page).getByLabel('Message the assistant', { exact: true }))
+          .toHaveAttribute('placeholder', 'Ask about kon-draft');
+      } else {
+        await routeTo(page, '#/s/secondary/t/kon-draft');
+        await openAssistantControl(page);
+      }
+      const surface = assistantSurface(page);
+      await surface.getByRole('button', { name: 'Chat', exact: true }).click();
+      const composer = surface.getByLabel('Message the assistant', { exact: true });
+      await expect(surface.getByText('What does Worker limit do, and what is mine set to?', { exact: true })).toHaveCount(0);
+      await composer.fill('What is my Worker limit?');
+      await expect(surface.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+      assert.deepEqual(fixture.mutations, []);
+    }, { assistantConfig: { enabled: true, autonomy: 'read' } });
+  });
+}
+
 test('assistant phone Inbox reports unread and routes to the observed ticket', async t => {
   const options = observationOptions();
   options.companionSnapshot.enabled = true;

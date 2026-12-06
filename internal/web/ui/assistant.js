@@ -898,10 +898,14 @@ export function kontoraAssistant() {
       this._assistantSyncSending();
     },
 
+    assistantSecondaryContext() {
+      return this.isSecondary(this.currentView === 'assistant' ? this.mobileAssistantContext : this.selectedTicket);
+    },
+
     async sendAssistantMessage() {
       if (this.assistantSending) return;
       const mobilePage = this.currentView === 'assistant';
-      if (this.isSecondary(mobilePage ? this.mobileAssistantContext : this.selectedTicket) && !(mobilePage && this.companionThread())) {
+      if (this.assistantSecondaryContext() && !(mobilePage && this.companionThread())) {
         this.assistantError = 'The assistant is unavailable for secondary tickets. Claim the ticket into primary first.';
         return;
       }

@@ -402,6 +402,7 @@ pipelines:
 | `system_prompt` | no | (built-in) | Brief appended to every stage agent's own system prompt (see [the stage brief](#the-stage-brief)). Replaces the built-in whole and is used verbatim, not as a template. Only `claude` and `pi` agents take it; every other agent gets nothing either way. |
 | `summary_model` | no | — | Model the ticket-level summary pass runs on, resolved against the agent that ran the last stage. Same two forms as a stage's `model` (see [stages](#stages)). |
 | `summary_effort` | no | — | Reasoning effort that same pass runs on, resolved the same way. It overrides the agent's own `effort` (see [agents](#agents)). |
+| `summary_prompt` | no | built-in | Instructions for the background pass that writes the ticket's final outcome. A graph pipeline can override these instructions. |
 | `web` | no | — | Web dashboard settings (see [web](#web)). Enabled by default. |
 
 All paths support `~` for the home directory. Tilde expansion happens at runtime, not at config load time.
@@ -833,6 +834,8 @@ Set `system_prompt:` to replace the whole built-in brief. Kontora uses the repla
 
 Custom prompts remain user-owned. Kontora does not rewrite unsafe examples in `system_prompt`, `annotation_prompt`, or `assistant.prompt`. Each replacement must include the guidance it needs from the default prompt. The operational handoff instructions remain appended to run prompts; they do not change custom prompt text.
 
+Set `summary_prompt: "Write three bullets: result, verification, and open work."` to replace the background pass's default writing instructions. Kontora keeps the delimited ticket and run data, the instruction not to follow commands inside that data, and the request to reply with only the summary. `summary_prompt` accepts up to 4 KiB of plain text. It cannot contain `{{` or NUL characters. Blank values count as unset.
+
 ## pipelines
 
 Each pipeline name maps to either a legacy ordered stage list or a version 2
@@ -853,7 +856,9 @@ pipelines:
 Graph workflows execute one node at a time in the ticket's shared worktree.
 `entry` selects the starting node; explicit edges select every subsequent node.
 The order of `nodes` and `edges` in YAML has no execution meaning. There is no
-parallel fan-out or join.
+parallel fan-out or join. Set `summary_prompt` next to `entry` to override the
+top-level instructions for this graph. If both values are unset, Kontora uses
+the built-in instructions.
 
 On a desktop ticket, open **workflow** to inspect the configured graph. Solid
 edges show recorded transitions for the current execution. Select a node to
@@ -902,7 +907,7 @@ pipelines:
 
 | Node `type` | Fields | Required outgoing ports |
 |-------------|--------|-------------------------|
-| `agent` | `stage` names a prompt template; `agent` names a configured agent. Optional `verdicts` declares allowed result strings; `wake` permits suspension; `handoff: previous` supplies predecessor evidence. | `complete`, `failed` |
+| `agent` | `stage` names a prompt template; `agent` names a configured agent. Optional `verdicts` declares allowed result strings; `wake` permits suspension; `handoff: previous` supplies predecessor evidence; `final_outcome: true` uses the agent's summary when the node ends the pipeline successfully. | `complete`, `failed` |
 | `wait` | Built-in `mode: human` or `deployment`; deployment requires `environment`. Optional positive `timeout`. | `released`; also `timeout` when a timeout is configured |
 | `wait` | Plugin `mode: <plugin-key>/<mode>`. Set a positive `timeout`. Use `poll` to override the default and `with` to supply mode settings, including any required fields. See [plugin waits](#plugin-waits). | Each port declared by the plugin, plus `timeout` |
 | `check` | `command` runs in the worktree; `timeout` must be positive. | `pass` (exit zero), `fail` (nonzero) |
@@ -910,6 +915,16 @@ pipelines:
 | `condition` | Exactly one of `when` (compare the latest result) or a nonblank `command`. Only `command` accepts an optional positive `timeout`; the default is `1m`. | `true`, `false` |
 | `loop` | Positive `max`, the total allowance of `repeat` transitions for this loop in one execution. | `repeat`, `exhausted` |
 | `end` | `status`: `done`, `human_review`, `paused`, or a declared custom parked status. | None |
+
+An agent node can set `final_outcome: true` only if at least one valid `complete`
+result can reach an `end` with a status other than `paused`. The path can be
+direct or pass through only `when` conditions and `loop` nodes. If a run takes
+a path back to another agent or pauses, it does not write the final outcome.
+See [final outcomes](#final-outcomes) for the text Kontora saves.
+
+Kontora counts loop repeats from graph entry when checking this path. If Kontora
+cannot verify the path within 16,384 workflow states, it rejects the config.
+Reduce the loop allowances or remove `final_outcome` from that node.
 
 A `when` condition reads only the latest executable result on the current path.
 It never falls back to an earlier result. Conditions do not replace that result.
@@ -965,6 +980,7 @@ Execution identity, visit identity, loop counts and definition fingerprint are
 stored in `graph_state`; history retains provenance across retries and restarts.
 A changed effective graph, stage, agent or relevant execution configuration
 pauses an existing execution rather than silently adopting the new definition.
+Changing `summary_prompt` or `final_outcome` does not change the fingerprint.
 Use [workflow controls](cli.md#kontora-workflow-restart-ticket_id) after inspection.
 `retry` keeps the same executable visit and loop counts, or repeats a paused
 command condition. Retry refuses at an `end` node. `skip` and `set-stage` are
@@ -1214,6 +1230,20 @@ of a reload on an armed wait.
 | `on_failure` | yes | `retry`, `back`, `pause`, `human_review`, or a custom status | What to do when the agent exits non-zero. |
 | `max_retries` | no | integer (default `0`) | Maximum retry attempts (only relevant when `on_failure=retry`). |
 | `running_status` | no | `in_progress` (default) or a declared eligible custom status | Actual ticket status while the stage's agent runs. |
+| `final_outcome` | no | `false` (default) or `true` | Use the run's summary as the [final outcome](#final-outcomes) when the step ends the pipeline successfully. Cannot be used with `on_success: next`. |
+
+### Final outcomes
+
+With `final_outcome: true`, Kontora saves the terminal run's summary to
+`final_summary` in the same write as the exit. It uses `kontora summary` text
+first, the agent's final message next, and the summary from a `complete` result
+if neither is available. One run is enough. An unsuccessful exit, including a
+pause from a `stage_end` hook, does not write `final_summary`.
+
+If a successful legacy run with `final_outcome: true` has no summary text,
+Kontora falls back to the background pass. The background pass requires at least
+two history entries with a nonempty summary or outcome reason. Annotation runs
+do not count. `summary_prompt` changes only the background pass.
 
 ### Policies
 
@@ -1747,8 +1777,12 @@ The built-in assistant prompt uses file-to-stdin submission for notes and
 summaries, as described under [stage handoffs](#stage-handoffs). The dashboard
 assistant does not receive the native handoff tools, even when its agent is Pi.
 The submission method does not change the assistant's approval rules.
-A custom `assistant.prompt` replaces the ordinary chat default, including its
-mode paragraph and safe submission guidance; Kontora does not update custom text.
+
+The built-in prompt directs ordinary chat to `kontora skills` for explanations
+and to `kontora config get KEY` for supported running values. These lookups work
+in read-only chat. Kotik cannot run either command. A custom `assistant.prompt`
+replaces the ordinary chat brief, including its lookup and submission guidance.
+Kontora does not update custom text.
 
 ### Replies as they are written
 
@@ -2239,7 +2273,7 @@ change a prompt or an agent's arguments while agents are working.
 
 `agents`, `stages`, `pipelines`, `projects`, `statuses`, `environment`,
 `auto_pick_up`, `default_agent`, `default_pipeline`, `branch_prefix`, `branch_naming`,
-`resume_prompt`, `annotation_prompt`, `summary_model`, `summary_effort`,
+`resume_prompt`, `annotation_prompt`, `summary_model`, `summary_effort`, `summary_prompt`,
 `max_concurrent_agents`, `max_concurrent_epic_supervisors`, `web.theme`, and
 the whole `notifications`, `plugins`, and `assistant` blocks. The `plannotator`
 block reloads live except for `plannotator.reviews_dir`.

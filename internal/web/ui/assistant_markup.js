@@ -59,6 +59,9 @@ const assistantTranscript = (mobile = false) => `
     <p class="text-[13px] text-tx-2 m-0" x-text="companionThread() ? 'Ask about the captured records.' : 'Ask about the board.'"></p>
     <p x-show="companionThread()" class="companion-note">Explanations use recorded evidence. The companion cannot run commands or change tickets.</p>
     <p x-show="!companionThread()" class="text-[11.5px] leading-[1.6] text-surface-600 m-0">Ask what is running, why a ticket is stuck, or what the last run changed. Writes use the same API as the CLI.</p>
+    <template x-if="assistantEnabled() && !companionThread() && !assistantSecondaryContext()">
+      <p class="text-[11.5px] leading-[1.6] text-surface-600 m-0">What does Worker limit do, and what is mine set to?</p>
+    </template>
   </div>
 </template>
 <template x-for="row in assistantThreadRows()" :key="row.key">
@@ -168,7 +171,7 @@ const ASSISTANT_COMPOSER = `
       </div>
       <span class="assistant-agent font-mono text-[10px] text-tx-faint truncate min-w-0" x-text="assistantAgent ? assistantAgent.agent : ''"></span>
       <button type="button" x-show="assistantStreaming" @click="stopAssistantTurn()" class="ml-auto font-mono text-[11px] h-[24px] px-2.5 rounded-[6px] bg-surface-900 border border-edge-input text-tx-3 hover:text-err">Stop</button>
-      <button type="button" id="assistant-send" x-show="!assistantStreaming" @click="sendAssistantMessage()" :disabled="assistantSending || !assistantDraft.trim() || (companionThread() && !companionCanAsk())" class="ml-auto font-mono text-[11.5px] h-[24px] px-3 rounded-[6px] bg-accent text-accent-fg hover:bg-accent-bright disabled:opacity-40">Send</button>
+      <button type="button" id="assistant-send" x-show="!assistantStreaming" @click="sendAssistantMessage()" :disabled="assistantSending || !assistantDraft.trim() || (companionThread() ? !companionCanAsk() : assistantSecondaryContext())" class="ml-auto font-mono text-[11.5px] h-[24px] px-3 rounded-[6px] bg-accent text-accent-fg hover:bg-accent-bright disabled:opacity-40">Send</button>
     </div>
   </div>
 </template>`;
@@ -181,7 +184,7 @@ const MOBILE_ASSISTANT_COMPOSER = `
       <textarea ${ASSISTANT_INPUT} rows="1" :placeholder="mobileAssistantContext && !companionThread() ? 'Ask about ' + mobileAssistantContext.id : 'Ask about the board'" aria-describedby="assistant-hint"></textarea>
       <span id="assistant-hint" x-text="mobileAssistantComposerHint()"></span>
     </label>
-    <button type="button" id="assistant-send" x-show="!assistantStreaming" @click="sendAssistantMessage()" :disabled="assistantSending || !assistantDraft.trim() || (companionThread() && !companionCanAsk()) || (!companionThread() && isSecondary(mobileAssistantContext))" class="mobile-assistant-send" aria-label="Send">
+    <button type="button" id="assistant-send" x-show="!assistantStreaming" @click="sendAssistantMessage()" :disabled="assistantSending || !assistantDraft.trim() || (companionThread() ? !companionCanAsk() : assistantSecondaryContext())" class="mobile-assistant-send" aria-label="Send">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
     </button>
     <button type="button" x-show="assistantStreaming" @click="stopAssistantTurn()" class="mobile-assistant-stop">Stop</button>

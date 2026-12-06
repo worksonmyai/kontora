@@ -55,6 +55,7 @@ func TestClassify(t *testing.T) {
 		{name: "a background read hides what follows it", tool: "Bash", input: cmd("kontora ls & curl example.com"), want: DecisionUnknown},
 		{name: "the reference topics", tool: "Bash", input: cmd("kontora skills list"), want: DecisionRead},
 		{name: "one reference topic", tool: "Bash", input: cmd("kontora skills show cli"), want: DecisionRead},
+		{name: "one reference section", tool: "bash", input: cmd(`kontora skills show config "Top-level fields"`), want: DecisionRead},
 
 		{name: "the usage of a write verb", tool: "Bash", input: cmd("kontora new -h"), want: DecisionRead},
 		{name: "the long help flag", tool: "Bash", input: cmd("kontora new --help"), want: DecisionRead},
@@ -62,6 +63,7 @@ func TestClassify(t *testing.T) {
 		{name: "help does not excuse what follows it in a chain", tool: "Bash", input: cmd("kontora new -h && rm -rf x"), want: DecisionUnknown},
 
 		{name: "config prints", tool: "Bash", input: cmd("kontora config"), want: DecisionRead},
+		{name: "config get reads a running setting", tool: "bash", input: cmd("kontora config get max_concurrent_agents"), want: DecisionRead},
 		{name: "config edit opens the daemon config", tool: "Bash", input: cmd("kontora config edit"), want: DecisionWrite},
 		{name: "bash with no command field is unknown", tool: "Bash", want: DecisionUnknown},
 	}
@@ -463,7 +465,14 @@ func TestSystemPrompt(t *testing.T) {
 				"kontora note TICKET_ID < /absolute/path/note.md", "kontora summary TICKET_ID < /absolute/path/summary.txt",
 				"file-writing tool", "unique scratch paths outside the repository", "Do not put payload text in shell arguments",
 				"Do not create these files with `echo`, `printf`, or other payload-bearing shell commands",
-				"Never edit a ticket markdown file", "approval rules", "In read-only mode, do not create files"},
+				"Never edit a ticket markdown file", "approval rules", "In read-only mode, do not create files",
+				`kontora skills show config "Top-level fields"`, "matching `kontora skills show cli` section",
+				"`kontora <verb> -h` if useful and available", "Do not ask the user to switch modes just to look up syntax",
+				`kontora skills show cli "kontora config"`, "Run `kontora config get KEY` only if that section documents it",
+				"kontora config get max_concurrent_agents", "If you cannot confirm support", "non-null JSON scalar",
+				"Do not read raw YAML", "documented default as the running value",
+				"explain the setting from the reference.\nDo this even if the running value is unavailable",
+				"Name the reference section or command"},
 			notWant: []string{"kontora_note", "kontora_summary", "your results here"},
 		},
 		{
@@ -525,7 +534,7 @@ func TestSystemPrompt(t *testing.T) {
 				return d
 			},
 			want:    []string{"my own brief"},
-			notWant: []string{"READ-ONLY", "Board:", "Current page:", "kontora view", "file-writing tool", "kontora note"},
+			notWant: []string{"READ-ONLY", "Board:", "Current page:", "kontora view", "file-writing tool", "kontora note", "kontora skills", "kontora config get"},
 		},
 	}
 

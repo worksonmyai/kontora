@@ -190,7 +190,10 @@ var Commands = []Command{
 	{Name: "doctor", Group: "Getting started", Desc: "Validate prerequisites and configuration", Config: true, Flags: []Flag{
 		{Name: "run-plugin-doctor", Desc: "Run trusted plugin doctor callbacks with host access"},
 	}},
-	{Name: "config", Group: "Other", Desc: "Show effective configuration", Config: true, Remote: true, Subcommands: []Command{{Name: "edit", Desc: "Edit configuration", Config: true, Remote: true}}},
+	{Name: "config", Group: "Other", Desc: "Show effective configuration", Config: true, Remote: true, Subcommands: []Command{
+		{Name: "edit", Desc: "Edit configuration", Config: true, Remote: true},
+		{Name: "get", Desc: "Read one running setting", Args: "KEY", Config: true, Remote: true},
+	}},
 	{Name: "plugin", Group: "Other", Desc: "Inspect and test plugins", Subcommands: []Command{
 		{Name: "list", Desc: "Show live plugin status and unconfigured bundled plugins", Config: true, Remote: true},
 		{Name: "describe", Desc: "Print a plugin descriptor", Args: "NAME|PATH", Config: true},

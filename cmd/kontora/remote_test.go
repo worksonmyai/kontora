@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1040,6 +1042,126 @@ func TestRemoteDispatch_InitMissingFlagsFails(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, out, "requires --pipeline and --path")
 	assert.False(t, initHit, "daemon init endpoint must not be called")
+}
+
+func TestRemoteConfigGet(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, stdout, diagnostic string
+		args                           []string
+		status, requests               int
+		explicitURL                    bool
+	}{
+		{name: "false", args: []string{"get", "auto_pick_up"}, body: `{"settings":{"auto_pick_up":false}}`, stdout: "false\n", requests: 1},
+		{name: "zero", args: []string{"get", "max_concurrent_agents"}, body: `{"settings":{"max_concurrent_agents":0}}`, stdout: "0\n", requests: 1, explicitURL: true},
+		{name: "string", args: []string{"get", "assistant.autonomy"}, body: `{"settings":{"assistant.autonomy":"ask"}}`, stdout: "\"ask\"\n", requests: 1},
+		{name: "stream", args: []string{"get", "assistant.stream"}, body: `{"settings":{"assistant.stream":true}}`, stdout: "true\n", requests: 1},
+		{name: "missing setting", args: []string{"get", "assistant.stream"}, body: `{"settings":{"auto_pick_up":false}}`, diagnostic: "unavailable", requests: 1},
+		{name: "older daemon", args: []string{"get", "auto_pick_up"}, body: `{"agents":["pi"]}`, diagnostic: "unavailable", requests: 1},
+		{name: "null", args: []string{"get", "auto_pick_up"}, body: `{"settings":{"auto_pick_up":null}}`, diagnostic: "unavailable", requests: 1},
+		{name: "bad config response", args: []string{"get", "auto_pick_up"}, body: `{"settings":{"auto_pick_up":"false"}}`, diagnostic: "reading running settings", requests: 1},
+		{name: "unauthorized", args: []string{"get", "auto_pick_up"}, status: http.StatusUnauthorized, diagnostic: "HTTP 401", requests: 1},
+		{name: "forbidden", args: []string{"get", "auto_pick_up"}, status: http.StatusForbidden, diagnostic: "HTTP 403", requests: 1},
+		{name: "unreachable endpoint", args: []string{"get", "auto_pick_up"}, status: http.StatusServiceUnavailable, diagnostic: "HTTP 503", requests: 1},
+		{name: "unsupported key", args: []string{"get", "web.token"}, diagnostic: "unsupported setting"},
+		{name: "missing key", args: []string{"get"}, diagnostic: "usage: kontora config get KEY"},
+		{name: "extra key", args: []string{"get", "auto_pick_up", "assistant.stream"}, diagnostic: "unexpected argument"},
+		{name: "unknown subcommand", args: []string{"gett", "auto_pick_up"}, diagnostic: "unexpected argument"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			const canary = "private-daemon-error"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				assert.Equal(t, "GET /api/config", r.Method+" "+r.URL.RequestURI())
+				assert.Equal(t, "Bearer remote-token", r.Header.Get("Authorization"))
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+					fmt.Fprintf(w, `{"error":%q}`, canary)
+					return
+				}
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			args := append([]string{"config"}, tc.args...)
+			env := []string{config.PathEnvVar + "=" + filepath.Join(t.TempDir(), "missing.yaml")}
+			if tc.explicitURL {
+				args = append(args, "--url", server.URL, "--token", "remote-token")
+			} else {
+				env = append(env, "KONTORA_URL="+server.URL, "KONTORA_TOKEN=remote-token")
+			}
+			stdout, stderr, err := runCLISeparated(t, env, nil, args...)
+			if tc.diagnostic != "" {
+				require.Error(t, err)
+				assert.Contains(t, stderr, tc.diagnostic)
+				assert.NotContains(t, stderr, canary)
+			} else {
+				require.NoError(t, err, stderr)
+				assert.Empty(t, stderr)
+			}
+			assert.Equal(t, tc.stdout, stdout)
+			assert.EqualValues(t, tc.requests, requests.Load())
+		})
+	}
+}
+
+func TestLocalConfigGetChecksBoard(t *testing.T) {
+	for _, tc := range []struct {
+		name, draftExtra, diagnostic string
+		wrongBoard, overrideBoard    bool
+		status, requests             int
+	}{
+		{name: "invalid draft still reaches matching daemon", requests: 1},
+		{name: "duplicate unrelated keys", draftExtra: "branch_prefix: first\nbranch_prefix: second\n", requests: 1},
+		{name: "duplicate board key", draftExtra: "tickets_dir: /other\n", diagnostic: "already defined"},
+		{name: "board override wins over the config file", overrideBoard: true, requests: 1},
+		{name: "wrong board", wrongBoard: true, requests: 1, diagnostic: "does not match requested board"},
+		{name: "access denied", status: http.StatusForbidden, requests: 1, diagnostic: "HTTP 403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			board := t.TempDir()
+			served := board
+			var env []string
+			if tc.wrongBoard || tc.overrideBoard {
+				served = t.TempDir()
+			}
+			if tc.overrideBoard {
+				env = []string{config.TicketsDirEnvVar + "=" + served, config.LegacyTicketsDirEnvVar + "=" + board}
+			}
+			otherBoard := t.TempDir()
+			var requests atomic.Int32
+			const canary = "private-board-probe-error"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				request := requests.Add(1)
+				assert.Equal(t, "GET /api/config", r.Method+" "+r.URL.RequestURI())
+				assert.Equal(t, "Bearer local-token", r.Header.Get("Authorization"))
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+					fmt.Fprintf(w, `{"error":%q}`, canary)
+					return
+				}
+				if request > 1 {
+					fmt.Fprintf(w, `{"tickets_dir":%q,"settings":{"max_concurrent_agents":99}}`, otherBoard)
+					return
+				}
+				fmt.Fprintf(w, `{"tickets_dir":%q,"settings":{"max_concurrent_agents":7}}`, served)
+			}))
+			defer server.Close()
+			path := filepath.Join(t.TempDir(), "draft.yaml")
+			draft := fmt.Sprintf("tickets_dir: %q\nweb:\n  host: 127.0.0.1\n  port: %d\n  token: local-token\nmax_concurrent_agents: -1\nunknown_field: invalid\n", board, server.Listener.Addr().(*net.TCPAddr).Port)
+			require.NoError(t, os.WriteFile(path, []byte(draft+tc.draftExtra), 0o600))
+			stdout, stderr, err := runCLISeparated(t, env, nil, "config", "get", "--config", path, "max_concurrent_agents")
+			if tc.diagnostic == "" {
+				require.NoError(t, err, stderr)
+				assert.Equal(t, "7\n", stdout)
+			} else {
+				require.Error(t, err)
+				assert.Empty(t, stdout)
+				assert.Contains(t, stderr, tc.diagnostic)
+				assert.NotContains(t, stderr, canary)
+			}
+			assert.EqualValues(t, tc.requests, requests.Load())
+		})
+	}
 }
 
 func TestRemoteDispatch_ConfigEditSavesValid(t *testing.T) {

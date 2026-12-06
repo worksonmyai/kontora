@@ -105,12 +105,11 @@ func (d *Daemon) notifyTarget(t *ticket.Ticket) notifyTarget {
 			Branch:   t.Branch,
 			RepoPath: repoPath,
 			Project:  project,
-			// summary, not final_summary: this fires from the write that ends
-			// the run, and final_summary is written up to two minutes later by
-			// a separate agent pass. Moving this to storeFinalSummary would
-			// lose every notification for a ticket with too few recorded runs,
-			// and every one whose ticket a stage_end hook paused.
-			Question:  question,
+			Question: question,
+			// The exit write queues the notification with the run's summary,
+			// even if it also saves final_summary. Waiting for the background
+			// pass would lose notifications if too few runs qualify or a
+			// stage_end hook pauses the ticket.
 			Summary:   t.Summary,
 			LastError: t.LastError,
 		},

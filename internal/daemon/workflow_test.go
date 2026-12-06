@@ -57,6 +57,35 @@ func loadWorkflowTestConfig(t *testing.T, cfg *config.Config) *config.Config {
 	return loaded
 }
 
+func assertWorkflowFinalSummary(t *testing.T, h *testHarness, cfg *config.Config, exit *ticket.Ticket, spawns *summarySpawns, flagged bool, want string, stop func()) {
+	t.Helper()
+	if flagged || (exit.Status != ticket.StatusDone && exit.Status != ticket.StatusHumanReview) {
+		stop()
+		require.Equal(t, want, exit.FinalSummary)
+		require.Empty(t, spawns.all())
+		return
+	}
+	h.waitForFinalSummary(exit.ID+".md", "workflow summary", 5*time.Second)
+	stop()
+	call := spawns.only(t)
+	if graphPrompt := cfg.Pipelines[exit.Pipeline].Graph.SummaryPrompt; graphPrompt != "" {
+		require.Contains(t, call.prompt(), graphPrompt)
+		require.NotContains(t, call.prompt(), cfg.SummaryPrompt)
+	}
+}
+
+func assertWorkflowExitReason(t *testing.T, exit *ticket.Ticket, reason, outcome string, hookPaused bool) {
+	t.Helper()
+	if hookPaused {
+		require.Contains(t, exit.LastError, "stage_end")
+		return
+	}
+	if outcome != "" {
+		reason += ": " + exit.History[len(exit.History)-1].OutcomeReason
+	}
+	require.Equal(t, reason, exit.LastError)
+}
+
 func TestWorkflowExecution(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -70,14 +99,22 @@ func TestWorkflowExecution(t *testing.T) {
 		blocked       bool
 		endStatus     string
 		dirty         bool
+		finalOutcome  bool
+		wantFinal     string
+		recordSummary bool
+		hookPauses    bool
+		customPrompt  bool
 		reason        string
 		outcome       string
 	}{
 		{name: "approval", approveAt: 1, status: ticket.StatusHumanReview, runs: 2},
 		{name: "done cleans worktree", approveAt: 1, endStatus: "done", status: ticket.StatusDone, runs: 2},
 		{name: "done preserves dirty worktree", approveAt: 1, endStatus: "done", status: ticket.StatusDone, runs: 2, dirty: true},
-		{name: "three repairs then approval", approveAt: 4, status: ticket.StatusHumanReview, runs: 8, loops: 3, handoff: true},
-		{name: "exhaustion", status: ticket.StatusPaused, runs: 8, loops: 3, reason: "loop revise exhausted"},
+		{name: "three repairs then approval", approveAt: 4, status: ticket.StatusHumanReview, runs: 8, loops: 3, handoff: true, customPrompt: true},
+		{name: "flagged approval uses recorded summary", approveAt: 1, status: ticket.StatusHumanReview, runs: 2, finalOutcome: true, recordSummary: true, wantFinal: "review summary"},
+		{name: "flagged approval after three repairs uses report summary", approveAt: 4, status: ticket.StatusHumanReview, runs: 8, loops: 3, finalOutcome: true, wantFinal: "review 4 result"},
+		{name: "exhaustion", status: ticket.StatusPaused, runs: 8, loops: 3, reason: "loop revise exhausted", finalOutcome: true},
+		{name: "hook pauses flagged review", approveAt: 1, status: ticket.StatusPaused, runs: 2, finalOutcome: true, hookPauses: true, outcome: "failure"},
 		{name: "invalid end status", approveAt: 1, endStatus: "todo", status: ticket.StatusPaused, runs: 2, reason: "invalid end status"},
 		{name: "undeclared verdict", status: ticket.StatusPaused, runs: 2, badVerdict: true, reason: "executable protocol error", outcome: "protocol_error"},
 		{name: "missing report", status: ticket.StatusPaused, runs: 2, missingReport: true, reason: "executable protocol error", outcome: "protocol_error"},
@@ -89,6 +126,14 @@ func TestWorkflowExecution(t *testing.T) {
 			graph := workflowTestGraph()
 			if tc.handoff {
 				graph.Nodes[0].Handoff = config.WorkflowHandoffPrevious
+			}
+			graph.Nodes[1].FinalOutcome = tc.finalOutcome
+			if tc.customPrompt {
+				cfg.SummaryPrompt = "Global summary instructions."
+				graph.SummaryPrompt = "List the changes after review."
+			}
+			if tc.hookPauses {
+				cfg.Hooks = config.Hooks{config.HookStageEnd: {{Run: `test "$KONTORA_STAGE" != review`, OnFailure: "pause"}}}
 			}
 			cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: graph}
 			cfg.Agents["agent1"] = config.Agent{Binary: "claude"}
@@ -118,6 +163,7 @@ func TestWorkflowExecution(t *testing.T) {
 						verdict = "unknown"
 					}
 				}
+				reviewNumber := reviews
 				mu.Unlock()
 				if settingsErr != nil {
 					return process.Result{Termination: process.TerminationNotStarted}, settingsErr
@@ -126,7 +172,18 @@ func TestWorkflowExecution(t *testing.T) {
 				if err != nil {
 					return process.Result{}, err
 				}
+				current := h.readTask("tst-graph.md")
+				require.Empty(t, current.FinalSummary, "the workflow has not ended")
 				report := session.Result{Outcome: "complete", Summary: "node finished", Verdict: verdict}
+				if tc.finalOutcome && verdict != "" {
+					report.Summary = fmt.Sprintf("review %d result", reviewNumber)
+				}
+				if tc.recordSummary && verdict != "" {
+					require.NoError(t, current.SetField("summary", "review summary"))
+					data, err := current.Marshal()
+					require.NoError(t, err)
+					require.NoError(t, os.WriteFile(filepath.Join(h.tasksDir, "tst-graph.md"), data, 0o644))
+				}
 				if tc.blocked && verdict != "" {
 					report = session.Result{Outcome: "blocked", Summary: "review blocked", NextStep: "inspect worktree"}
 				}
@@ -149,20 +206,12 @@ func TestWorkflowExecution(t *testing.T) {
 			got := h.waitForStatus("tst-graph.md", tc.status, 15*time.Second)
 			require.Len(t, got.History, tc.runs)
 			require.Equal(t, tc.loops, got.GraphState.LoopCounts["revise"])
-			reason := tc.reason
-			if tc.outcome != "" {
-				reason += ": " + got.History[len(got.History)-1].OutcomeReason
-			}
-			require.Equal(t, reason, got.LastError)
+			assertWorkflowExitReason(t, got, tc.reason, tc.outcome, tc.hookPauses)
 			wtPath := filepath.Join(h.wtDir, h.repoName, "tst-graph")
 			if tc.status == ticket.StatusDone && !tc.dirty {
 				require.Eventually(t, func() bool { _, err := os.Stat(wtPath); return os.IsNotExist(err) }, 5*time.Second, 10*time.Millisecond)
 			} else {
 				require.DirExists(t, wtPath)
-			}
-			if tc.status == ticket.StatusDone || tc.status == ticket.StatusHumanReview {
-				h.waitForFinalSummary("tst-graph.md", "workflow summary", 5*time.Second)
-				require.Len(t, spawns.all(), 1)
 			}
 			visits := make(map[string]bool)
 			for _, row := range got.History {
@@ -173,7 +222,7 @@ func TestWorkflowExecution(t *testing.T) {
 				visits[row.NodeVisitID] = true
 			}
 			waitForAgentsDone(t, d, 5*time.Second)
-			stop()
+			assertWorkflowFinalSummary(t, h, cfg, got, &spawns, tc.finalOutcome, tc.wantFinal, stop)
 			outcomes := map[string]int64{"success": int64(tc.runs)}
 			if tc.outcome != "" {
 				outcomes["success"]--
@@ -191,6 +240,7 @@ func TestWorkflowExecution(t *testing.T) {
 				require.False(t, idleChannels[launch.IdleChannel], "revisiting a workflow node must use a new channel")
 				idleChannels[launch.IdleChannel] = true
 				args := strings.Join(launch.Args, "\n")
+				require.Equal(t, tc.finalOutcome && i%2 == 1, strings.Contains(args, "## Final outcome"))
 				if tc.handoff && i > 0 && i%2 == 0 {
 					producer := got.History[i-1]
 					require.Contains(t, args, fmt.Sprintf("Producer invocation: %q", producer.InvocationID))

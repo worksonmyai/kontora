@@ -104,6 +104,48 @@ func TestWorkflowActionConfiguration(t *testing.T) {
 	}
 }
 
+func TestWorkflowActionFinalOutcome(t *testing.T) {
+	const input = `
+agents: {claude: {binary: claude}}
+stages: {report: {prompt: report}}
+plugins: {ci: {}}
+pipelines:
+  work:
+    version: 2
+    entry: package
+    nodes:
+      - {id: package, type: action, mode: ci/package, with: {job: release}}
+      - {id: report, type: agent, stage: report, agent: claude, final_outcome: true}
+      - {id: finish, type: end, status: done}
+      - {id: inspect, type: end, status: paused}
+    edges:
+      - {from: {node: package, port: uploaded}, to: report}
+      - {from: {node: package, port: review}, to: inspect}
+      - {from: {node: report, port: complete}, to: finish}
+      - {from: {node: report, port: failed}, to: inspect}
+`
+	for _, tc := range []struct {
+		name, entry, uploaded, complete, want string
+	}{
+		{"action before final agent", "package", "report", "finish", ""},
+		{"action after final agent", "report", "finish", "package", "final_outcome requires a path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := strings.NewReplacer(
+				"entry: package", "entry: "+tc.entry,
+				"port: uploaded}, to: report", "port: uploaded}, to: "+tc.uploaded,
+				"port: complete}, to: finish", "port: complete}, to: "+tc.complete,
+			).Replace(input)
+			_, err := loadActionWorkflow(text, false)
+			if tc.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestWorkflowActionDeferredCatalogValidation(t *testing.T) {
 	input := strings.NewReplacer("ci/package", "ci/other", "port: review", "port: other", "job: release", "other: 3").Replace(actionWorkflowConfig)
 	cfg, err := loadActionWorkflow(input, true)

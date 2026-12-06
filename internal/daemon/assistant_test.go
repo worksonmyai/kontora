@@ -411,6 +411,8 @@ func TestAssistantAutonomyModes(t *testing.T) {
 		{name: "read refuses a write", autonomy: config.AutonomyRead, command: "kontora run kon-7d21", wantWhy: "read-only"},
 		{name: "read refuses a delete", autonomy: config.AutonomyRead, command: "kontora delete kon-7d21", wantWhy: "read-only"},
 		{name: "read allows a read", autonomy: config.AutonomyRead, command: "kontora view kon-7d21", wantAllow: true},
+		{name: "read allows installed reference", autonomy: config.AutonomyRead, command: `kontora skills show config "Top-level fields"`, wantAllow: true},
+		{name: "read allows running settings", autonomy: config.AutonomyRead, command: "kontora config get max_concurrent_agents", wantAllow: true},
 		{name: "auto allows a write", autonomy: config.AutonomyAuto, command: "kontora run kon-7d21", wantAllow: true},
 		{name: "auto still holds a delete", autonomy: config.AutonomyAuto, command: "kontora delete kon-7d21", wantPark: true, wantAllow: true},
 		{name: "auto holds redirected deletion", autonomy: config.AutonomyAuto, command: "kontora delete kon-7d21 -f > /tmp/out", wantKind: assistant.DecisionDelete, wantPark: true, wantAllow: true},

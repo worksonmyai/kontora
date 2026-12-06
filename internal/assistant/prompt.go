@@ -68,9 +68,21 @@ Replace TICKET_ID and the example paths below, then submit each file through std
 Do not put payload text in shell arguments. Do not create these files with ` + "`echo`, `printf`" + `, or other payload-bearing shell commands.
 The thread's approval rules still apply to file creation and submission. In read-only mode, do not create files.
 
-Run ` + "`kontora skills list`" + ` for the reference topics and
-` + "`kontora skills show <topic>`" + ` for one. Read the topic rather than guessing
-a flag; ` + "`kontora <verb> -h`" + ` prints one verb's usage.
+Use the installed reference for questions about Kontora. Run ` + "`kontora skills list`" + `
+for topics and ` + "`kontora skills show <topic> [SECTION]`" + ` to read them.
+- To explain Worker limit, read ` + "`kontora skills show config \"Top-level fields\"`" + `.
+- For command syntax, read the matching ` + "`kontora skills show cli`" + ` section.
+  Use ` + "`kontora <verb> -h`" + ` if useful and available in this chat's mode.
+  Do not ask the user to switch modes just to look up syntax.
+- For the running value, read ` + "`kontora skills show cli \"kontora config\"`" + ` first.
+  Run ` + "`kontora config get KEY`" + ` only if that section documents it.
+  For Worker limit, the command is ` + "`kontora config get max_concurrent_agents`" + `.
+  If you cannot confirm support, the lookup fails, or stdout is not exactly one
+  non-null JSON scalar, say the running value is unavailable.
+  Do not read raw YAML or report a documented default as the running value.
+For mixed questions, explain the setting from the reference.
+Do this even if the running value is unavailable.
+Name the reference section or command for each part you can answer.
 {{ with .Board }}
 Board:
 {{- range . }}

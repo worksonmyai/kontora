@@ -347,7 +347,7 @@ By default, only a transition the daemon decided on its own sends. Set `notifica
 
 A ticket's first sighting is always silent. With the switch on, a later crash-recovery change to `todo` or a recovery pause can send if the ticket lists that status.
 
-A `done` notification carries the ticket's per-run `summary`. It fires from the write that ends the run, and `final_summary` is written up to two minutes later by a separate pass, so it cannot be in the message.
+A `done` notification includes the ticket's per-run `summary`, not `final_summary`. If the background pass writes `final_summary`, it does so after the notification fires.
 
 Durable graph waits remain `paused`, displayed as Waiting from graph metadata.
 Their parking notifications use `notify: [paused]`, with wait context when eligible.
@@ -456,8 +456,16 @@ These are set and updated by the daemon as the ticket progresses through its pip
 | `imported_history_count` | Number of history entries imported by Claim. Imported rows never use local artifact or cost enrichment. |
 | `last_error` | Error message from the last failed stage run. |
 | `summary` | Summary of the stage run that ended most recently: the text the agent wrote with `kontora summary`, or its final session message as a fallback. Cleared when a new stage starts; each stage keeps its own copy on its `history` entry. |
-| `final_summary` | Summary of the whole ticket, written after a run ends the pipeline successfully or a rework run succeeds, and at least two runs recorded a summary. The agent that ran that stage writes it from the ticket text and every recorded run summary, in one non-interactive pass with no tools and a two-minute timeout. It opens with a few sentences on what the ticket asked for, then describes what was done; a ticket whose body says nothing beyond its title gets the description alone. It is not a copy of any run: `summary` and the `history` entries keep their own text. Cleared when a new run starts. Generation is best effort: a failure leaves the field empty and is reported in the daemon log, so a ticket can finish without it. |
+| `final_summary` | Summary of the whole ticket. A successful terminal run with [`final_outcome: true`](configuration.md#final-outcomes) can supply it directly. Otherwise, a background pass can write it after a successful pipeline exit or successful Plannotator rework on a legacy pipeline. A new run clears the field. |
 | `claimed_by` | The daemon [`instance_name`](configuration.md) that last picked the ticket up. Written with the execution claim. Consulted during default or custom-active execution; a stale value on an inactive ticket is ignored. |
+
+The background pass requires at least two history entries with a nonempty summary
+or outcome reason. Annotation runs do not count. The last stage's agent reads the
+ticket and those history entries without tools. The agent has two minutes to
+respond. By default, the summary explains what the ticket asked for and what was
+done. A ticket with only a title gets the description of the work alone.
+Set [`summary_prompt`](configuration.md#the-stage-brief) to change these instructions.
+If the pass fails, Kontora logs the error and leaves `final_summary` empty.
 
 ### Custom fields
 

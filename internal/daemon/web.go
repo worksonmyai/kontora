@@ -467,6 +467,14 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		waitModes = catalog.WaitModes()
 		actionModes = catalog.ActionModes()
 	}
+	settings := &web.ConfigSettings{MaxConcurrentAgents: new(cfg.MaxConcurrentAgents)}
+	if cfg.AutoPickUp != nil {
+		settings.AutoPickUp = new(*cfg.AutoPickUp)
+	}
+	if cfg.Assistant.Enabled() {
+		settings.AssistantAutonomy = new(cfg.Assistant.Autonomy)
+		settings.AssistantStream = new(cfg.Assistant.StreamEnabled())
+	}
 	return web.ConfigInfo{
 		ConfigPath:      d.configPath,
 		LogsDir:         cfg.LogsDir,
@@ -477,6 +485,7 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		TmuxSocket:      socket,
 		Theme:           cfg.Web.ThemePreference(),
 		Revision:        d.configRevision(cfg),
+		Settings:        settings,
 		Pipelines:       pipelines,
 		PipelineInfos:   infos,
 		Agents:          agents,

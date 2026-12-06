@@ -40,11 +40,15 @@ func TestWriteUsage(t *testing.T) {
 		},
 		{
 			name: "config",
-			want: []string{"Usage: kontora config [flags]\n", "\nCommands:\n  edit       Edit configuration\n"},
+			want: []string{"Usage: kontora config [flags]\n", "\nCommands:\n  edit       Edit configuration\n  get        Read one running setting\n"},
 		},
 		{
 			name: "config edit",
 			want: []string{"Usage: kontora config edit [flags]\n\nEdit configuration\n", "Reference: kontora skills show cli \"kontora config\"\n"},
+		},
+		{
+			name: "config get",
+			want: []string{"Usage: kontora config get [flags] KEY\n\nRead one running setting\n", "Reference: kontora skills show cli \"kontora config\"\n"},
 		},
 		{
 			name:    "not-a-verb",

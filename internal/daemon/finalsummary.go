@@ -14,6 +14,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/notify"
+	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -24,15 +25,11 @@ import (
 // holds, so it gets a bound of its own.
 const finalSummaryTimeout = 2 * time.Minute
 
-// finalSummaryMaxInput caps the two delimited blocks together, after the
-// ticket block has been trimmed to its own cap. Past it the pass is skipped
-// rather than trimmed further: a summary written from part of the history
-// would still claim to cover all of it. The bound also keeps the prompt, which
-// goes out as one argv string, under the Linux per-string limit.
-const finalSummaryMaxInput = 128 << 10
+// On Linux with 4 KiB pages, one argument can use 128 KiB including its NUL.
+// Skip the pass rather than summarize an incomplete history.
+const finalSummaryMaxArgBytes = (128 << 10) - 1
 
-// finalSummaryMinRuns is the number of recorded run summaries below which
-// there is nothing to synthesize — a single run summary is already the answer.
+// A single eligible history entry needs no synthesis.
 const finalSummaryMinRuns = 2
 
 // finalSummaryMaxWords is the length the prompt asks for. It leaves room under
@@ -211,14 +208,11 @@ func finalSummaryRunBlock(runs []finalSummaryRun) string {
 // A ticket whose body says nothing beyond its own title drops the ticket block
 // and the opening it exists for: there is nothing to state the goal from, and
 // asking for it anyway invites an opening invented from the run summaries.
-func buildFinalSummaryPrompt(tkt finalSummaryTicket, runs []finalSummaryRun, nonce string) (string, error) {
+func buildFinalSummaryPrompt(tkt finalSummaryTicket, runs []finalSummaryRun, nonce, instructions string) (string, error) {
 	data := finalSummaryRunBlock(runs)
 	var ticketData string
 	if finalSummaryTicketText(tkt) != "" {
 		ticketData = finalSummaryTicketBlock(tkt)
-	}
-	if total := len(data) + len(ticketData); total > finalSummaryMaxInput {
-		return "", fmt.Errorf("%w: %d bytes over %d", errFinalSummaryInputSize, total, finalSummaryMaxInput)
 	}
 	if strings.Contains(data, nonce) || strings.Contains(ticketData, nonce) {
 		return "", errors.New("the summary input contains the delimiter nonce")
@@ -246,17 +240,30 @@ func buildFinalSummaryPrompt(tkt finalSummaryTicket, runs []finalSummaryRun, non
 	b.WriteString(data)
 	b.WriteString(closeDelim)
 	b.WriteString("\n\n")
-	if ticketData != "" {
-		fmt.Fprintf(&b, "Open with at most %d sentences on what the ticket set out to do and why, taken from what the ticket asks for rather than from the notes the runs appended. ", finalSummaryOpeningSentences)
+	if instructions != "" {
+		b.WriteString(instructions)
+		b.WriteString("\n\n")
+	} else {
+		writeDefaultFinalSummaryInstructions(&b, ticketData != "")
+	}
+	b.WriteString("Reply with the summary text and nothing else.")
+	if b.Len() > finalSummaryMaxArgBytes {
+		return "", fmt.Errorf("%w: %d bytes, limit %d", errFinalSummaryInputSize, b.Len(), finalSummaryMaxArgBytes)
+	}
+	return b.String(), nil
+}
+
+func writeDefaultFinalSummaryInstructions(b *strings.Builder, hasTicketData bool) {
+	if hasTicketData {
+		fmt.Fprintf(b, "Open with at most %d sentences on what the ticket set out to do and why, taken from what the ticket asks for rather than from the notes the runs appended. ", finalSummaryOpeningSentences)
 		b.WriteString("Then leave a blank line and write one summary of the whole ticket: what was done, what changed, and what is still open. ")
-		fmt.Fprintf(&b, "Keep that summary under %d words. ", finalSummaryMaxWords)
+		fmt.Fprintf(b, "Keep that summary under %d words. ", finalSummaryMaxWords)
 		b.WriteString("Do not label the two parts and do not use headings. ")
 	} else {
 		b.WriteString("Write one summary of the whole ticket: what was done, what changed, and what is still open. ")
-		fmt.Fprintf(&b, "Keep it under %d words. ", finalSummaryMaxWords)
+		fmt.Fprintf(b, "Keep it under %d words. ", finalSummaryMaxWords)
 	}
-	b.WriteString("Do not repeat the run-by-run structure and do not add a preamble about this task or about the summary itself. Reply with the summary text and nothing else.")
-	return b.String(), nil
+	b.WriteString("Do not repeat the run-by-run structure and do not add a preamble about this task or about the summary itself. ")
 }
 
 // buildFinalSummaryArgs appends the flags for one non-interactive, tool-less,
@@ -320,6 +327,33 @@ func defaultFinalSummarySpawner(ctx context.Context, p FinalSummaryParams) (stri
 		return "", fmt.Errorf("%s exited with code %d: %s", agent, result.ExitCode, truncateSummary(strings.TrimSpace(stderr.String())))
 	}
 	return stdout.String(), nil
+}
+
+func legacyTerminalSuccess(kind pipeline.ActionKind, run agentRun) bool {
+	return kind == pipeline.ActionComplete ||
+		(kind == pipeline.ActionPark && run.Result.ExitCode == 0 && run.Outcome != "failed")
+}
+
+func graphTerminalSuccess(node config.WorkflowNode, status ticket.Status, run agentRun) bool {
+	return node.Type == "agent" && run.Outcome == "complete" && !run.ForcePause &&
+		status != ticket.StatusTodo && status != ticket.StatusPaused
+}
+
+func writeFinalOutcome(t *ticket.Ticket, summary string, run agentRun) error {
+	if summary == "" {
+		if run.Outcome != "complete" || strings.TrimSpace(run.OutcomeReason) == "" {
+			return nil
+		}
+		summary = truncateSummary(run.OutcomeReason)
+	}
+	return t.SetField("final_summary", summary)
+}
+
+func withFinalOutcomeInstructions(rendered string, enabled bool) string {
+	if !enabled || rendered == "" {
+		return rendered
+	}
+	return rendered + "\n\n## Final outcome\nIf you expect this run to end the pipeline successfully, use the summary handoff above to record what the whole ticket accomplished and what remains open. Use this in place of the run-only summary. Otherwise, summarize only this run. Kontora uses the recorded summary as the final outcome only if the pipeline ends successfully.\n"
 }
 
 // finalSummaryParams is what the summary pass needs from the run that just
@@ -391,7 +425,7 @@ func (d *Daemon) runFinalSummary(ctx context.Context, p finalSummaryParams) {
 
 // generateFinalSummary runs the agent once and returns the text it wrote.
 func (d *Daemon) generateFinalSummary(ctx context.Context, p finalSummaryParams) (string, error) {
-	prompt, err := buildFinalSummaryPrompt(p.tkt, p.runs, rand.Text())
+	prompt, err := buildFinalSummaryPrompt(p.tkt, p.runs, rand.Text(), p.cfg.SummaryPromptFor(p.expected.Pipeline))
 	if err != nil {
 		return "", err
 	}

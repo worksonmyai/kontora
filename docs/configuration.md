@@ -1382,8 +1382,11 @@ Add one edge for each port the mode declares and one for `timeout`. Plugin probe
 run in the daemon, without a worker slot. At the deadline the daemon takes `timeout`
 only if the last recorded probe finished before the deadline and returned without
 error. Otherwise it pauses the ticket. Inspect `probe_error` and the deadline.
-`retry` can rearm an eligible wait with the same graph definition. If the deadline
-expired without a successful last probe, use `workflow-restart` instead. See the
+`retry` can rearm an eligible wait with the same graph definition. After the
+deadline, retry can only take `timeout` and cannot run another probe. Let any
+saved transition or accepted release finish before deciding. If no probe result
+was recorded or the last probe returned an error, retry cannot rearm the wait.
+`workflow-restart` starts at entry and can repeat earlier actions. See the
 [GitHub checks example](plugins.md#wait-for-github-checks).
 
 Changing a node's `mode`, `timeout`, `poll`, or `with` changes the graph

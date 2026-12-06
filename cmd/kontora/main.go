@@ -1115,7 +1115,7 @@ func cmdAction(action string) {
 // actionPastTense names what each verb did, for the confirmation line.
 var actionPastTense = map[string]string{
 	"pause":  "paused",
-	"retry":  "re-queued",
+	"retry":  "retry accepted",
 	"cancel": "cancelled",
 	"done":   "done",
 }
@@ -1929,7 +1929,7 @@ func cmdDoctor() {
 
 	fs := newFlagSet("doctor")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
-	var opts cli.DoctorOptions
+	opts := cli.DoctorOptions{Version: version}
 	fs.BoolVar(&opts.RunPluginDoctor, "run-plugin-doctor", false, "run trusted plugin doctor callbacks with host access")
 	parseArgs(fs, os.Args[2:], 0)
 	if err := cli.DoctorWithOptions(*configPath, os.Stdout, opts); err != nil {

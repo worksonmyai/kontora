@@ -746,15 +746,17 @@ epics, and your own ticket.
 Graph retry preserves execution/visit identity and loop counts, with a fresh invocation;
 retry at `end` is refused. For an active wait, retry re-arms the same wait after required recovery,
 without resetting its deadline or bypassing release conditions.
-For a paused command condition, use remote mode or the dashboard/API. Retry
-reruns the command with the same producer evidence. The daemon refuses Retry
-while a condition journal exists. Inspect the pause reason and the log at
+For a paused command condition, retry reruns the command with the same producer
+evidence. Inspect the pause reason and the log at
 `<logs_dir>/<id>/conditions/<node>.<evaluation_id>.log`. Use `workflow-recover`
 only if the ticket asks you to acknowledge termination.
-In local mode, retry only updates the ticket file. With `auto_pick_up: false`, follow retry
-with `kontora run TICKET_ID`. Local retry refuses if the launch is still reserved
-or the running daemon may still own the execution. Remote mode and dashboard/API
-retry queue dependency-ready work.
+
+If the running daemon owns the execution and local retry cannot edit the ticket,
+`retry` verifies that the daemon serves the same board and asks it to retry. If
+verification or the API request fails, `retry` does not edit the ticket file.
+A reserved launch or a condition journal still blocks retry. The daemon queues
+eligible executable work even with automatic pickup off. With `auto_pick_up: false`,
+use `kontora run TICKET_ID` after a file-only retry of executable work.
 
 ## kontora workflow-restart
 

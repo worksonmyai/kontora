@@ -1,11 +1,15 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,6 +40,104 @@ func TestWorkflowControlWaitUnderSaturation(t *testing.T) {
 	d.mu.Lock()
 	require.Equal(t, d.sem.limit, d.sem.used)
 	d.mu.Unlock()
+}
+
+func TestWorkflowControlPickupLogging(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		entry      string
+		badCursor  bool
+		readOnly   bool
+		wantStatus ticket.Status
+		admitted   bool
+	}{
+		{name: "wait", entry: "approval", wantStatus: ticket.StatusPaused, admitted: true},
+		{name: "end", entry: "done", wantStatus: ticket.StatusDone, admitted: true},
+		{name: "rejected cursor", entry: "approval", badCursor: true, wantStatus: ticket.StatusPaused},
+		{name: "save failed", entry: "approval", readOnly: true, wantStatus: ticket.StatusTodo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.readOnly && os.Geteuid() == 0 {
+				t.Skip("root can write read-only tickets")
+			}
+			h := newHarness(t)
+			graph := &config.WorkflowGraph{Version: 2, Entry: tc.entry, Nodes: []config.WorkflowNode{
+				{ID: "approval", Type: "wait", Mode: "human"},
+				{ID: "done", Type: "end", Status: "done"},
+			}, Edges: []config.WorkflowEdge{{From: config.WorkflowPort{Node: "approval", Port: "released"}, To: "done"}}}
+			if tc.entry == "done" {
+				graph.Nodes, graph.Edges = graph.Nodes[1:], nil
+			}
+			h.cfg.Pipelines["control"] = config.PipelineDefinition{Graph: graph}
+			const id = "tst-control"
+			const filename = id + ".md"
+			path := h.writeTicket(filename, h.taskMD(id, "todo", "control"))
+			if tc.badCursor {
+				before := h.readTask(filename)
+				fingerprint, err := workflowFingerprint(h.cfg, before, graph)
+				require.NoError(t, err)
+				require.NoError(t, before.SetField("graph_state", &ticket.GraphState{
+					Version: 2, ExecutionID: "exec", DefinitionFingerprint: fingerprint, Revision: 1,
+				}))
+				require.NoError(t, before.SetField("stage", "missing"))
+				data, err := before.Marshal()
+				require.NoError(t, err)
+				h.writeTicket(filename, string(data))
+			}
+			if tc.readOnly {
+				require.NoError(t, os.Chmod(path, 0444))
+			}
+			var logs bytes.Buffer
+			pickupLogged := make(chan struct{}, 1)
+			logger := slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+				line := string(p)
+				if strings.Contains(line, "ticket="+id) && (strings.Contains(line, "picked up without a runner") || strings.Contains(line, "pickup refused")) {
+					select {
+					case pickupLogged <- struct{}{}:
+					default:
+					}
+				}
+				return logs.Write(p)
+			}), nil))
+			d := h.newDaemon(h.cfg, WithLogger(logger), WithRunner(func(context.Context, RunnerParams) (process.Result, error) {
+				t.Error("control pickup launched a runner")
+				return process.Result{}, nil
+			}))
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- d.Run(ctx) }()
+			stop := sync.OnceFunc(func() { cancel(); require.NoError(t, <-done) })
+			defer stop()
+			select {
+			case <-pickupLogged:
+				stop()
+			case <-time.After(5 * time.Second):
+				stop()
+				t.Fatalf("no pickup outcome logged:\n%s", logs.String())
+			}
+
+			saved := h.readTask(filename)
+			require.Equal(t, tc.wantStatus, saved.Status)
+			require.Empty(t, saved.History)
+			if tc.admitted {
+				require.Equal(t, tc.entry, saved.Stage)
+				if tc.entry == "approval" {
+					require.NotNil(t, saved.GraphState.Wait)
+					require.Equal(t, "pending", saved.GraphState.Wait.Phase)
+				}
+				require.NotContains(t, logs.String(), "pickup refused")
+				require.Contains(t, logs.String(), "picked up without a runner")
+			} else {
+				require.Contains(t, logs.String(), "pickup refused")
+				require.NotContains(t, logs.String(), "picked up without a runner")
+				if tc.badCursor {
+					require.Equal(t, "unknown graph cursor", saved.LastError)
+				} else {
+					require.Nil(t, saved.GraphState)
+				}
+			}
+		})
+	}
 }
 
 func TestWorkflowReleasedContinuationControls(t *testing.T) {

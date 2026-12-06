@@ -178,6 +178,29 @@ func TestLocalListAttention(t *testing.T) {
 	}
 }
 
+func TestConfigRejectsPositionals(t *testing.T) {
+	for _, command := range []string{"config", "config edit"} {
+		t.Run(command, func(t *testing.T) {
+			dir := t.TempDir()
+			missing := filepath.Join(dir, "missing.yaml")
+			const token = "fixture-bearer-credential"
+			env := []string{config.PathEnvVar + "=" + missing, "EDITOR=" + filepath.Join(dir, "no-editor"), "KONTORA_TOKEN=" + token, "KONTORA_URL="}
+			args := append(strings.Fields(command), "unexpected", "--config", missing)
+			out, err := runCLIInDir(t, dir, env, nil, args...)
+			require.Error(t, err)
+			assert.Contains(t, out, `unexpected argument "unexpected"`)
+			assert.NotContains(t, out, "No configuration found")
+			assert.NotContains(t, out, "no-editor")
+			assert.NotContains(t, out, token)
+
+			out, err = runCLIInDir(t, dir, env, nil, append(strings.Fields(command), "--help")...)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "KONTORA_TOKEN")
+			assert.NotContains(t, out, token)
+		})
+	}
+}
+
 func TestResolveConfigPath(t *testing.T) {
 	cases := []struct {
 		name       string

@@ -652,8 +652,10 @@ Plugin probes run in the daemon and use no worker slot. A temporary error is
 recorded as `probe_error` and retried. A permanent error pauses the ticket.
 At the deadline, Kontora takes `timeout` only if the last recorded probe finished
 before the deadline and returned without error. Otherwise Kontora pauses the
-ticket. If the deadline expired without a successful last probe, inspect the wait
-and use `workflow-restart` instead of `retry`.
+ticket. After the deadline, retry can only take `timeout` and cannot run another
+probe. Let any saved transition or accepted release finish before deciding. If
+no probe result was recorded or the last probe returned an error, retry cannot
+rearm the wait. `workflow-restart` starts at entry and can repeat earlier actions.
 To release a pending, armed plugin wait, use `kontora release --port PORT` with
 the inspected identity. See `kontora skills show cli 'kontora release'`.
 

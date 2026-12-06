@@ -71,12 +71,16 @@ Edit the starter to fit the task:
   `fail` when a check completed and reported failure.
 
 Test success, pending results, and errors with local fixtures before using a
-real integration. `plugin call` takes `--plugin-with` for plugin settings and
-`--with` for wait, action, or channel settings. Supply input such as a frozen `commit`
-with `--input`; `plugin call` does not discover it from Git. If the script
+real integration. `plugin call` takes `--plugin-with` for plugin settings.
+`--with` replaces probe or action `settings`, or delivery `channel.settings`.
+For probes and deliveries, omit the field or pass a JSON object. Explicit `null`,
+arrays, and scalars are invalid. Supply input such as a frozen `commit` with
+`--input`; `plugin call` does not discover it from Git. If the script
 has multiple types for the callback, set `mode` or `channel.type` in `--input`.
-State is temporary unless you pass `--state-dir`. A local call applies defaults
-but does not validate the whole config. See `kontora skills show cli 'kontora plugin'`.
+State is temporary unless you pass `--state-dir`. Give each plugin instance
+its own scratch directory. A local call applies defaults. It does not read
+wait settings or channel credentials from the configured route. See
+`kontora skills show cli 'kontora plugin'`.
 
 ## Lua descriptor
 
@@ -236,13 +240,16 @@ same run.
    under `notifications`. Read `kontora skills show config 'Notification channels'`.
 3. Run `kontora doctor --config /absolute/path/to/scratch.yaml` to check the
    configured script and settings. Plain `doctor` does not run plugin callbacks.
-4. After the operator approves, apply the config on the daemon host. Check
+4. Use `kontora workflow-simulate --config FILE --pipeline NAME --preflight`
+   to explore graph routes. The simulator runs no callbacks or commands and
+   does not verify that a ticket has the checkout a wait needs.
+5. After the operator approves, apply the config on the daemon host. Check
    `kontora plugin list` for reload errors. A failed reload keeps the previous
    config and runtime. Changing `plugins_dir` requires a daemon restart.
 
 ## References and examples
 
-- [Plugin development](https://worksonmyai.github.io/kontora/plugin-development/): the descriptor, callback and host function reference above, with more detail on limits and errors.
+- [Plugin development](https://worksonmyai.github.io/kontora/plugin-development/): Lua reference and offline recipes for fake `gh`, loopback Slack, and graph simulation.
 - [Plugins](https://worksonmyai.github.io/kontora/plugins/): setup examples for Slack and GitHub, and reload diagnostics.
 - [Build status example](https://github.com/worksonmyai/kontora/blob/main/docs/examples/plugins/build-status.lua): a polling wait with separate plugin and node settings. The development guide shows how to test it against a local HTTP fixture.
 - [Bundled Slack script](https://github.com/worksonmyai/kontora/blob/main/plugins/slack/plugin.lua) and [bundled GitHub script](https://github.com/worksonmyai/kontora/blob/main/plugins/github/plugin.lua): full channel and wait examples. Read them for reference without calling the real services.

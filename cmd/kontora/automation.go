@@ -52,6 +52,7 @@ func cmdAutomation() {
 		for _, child := range command.Subcommands {
 			fmt.Fprintf(os.Stdout, "  %-12s %s\n", child.Name, child.Desc)
 		}
+		cli.WriteUsageFooter(os.Stdout, "automation")
 		return
 	}
 	sub := os.Args[2]
@@ -63,6 +64,7 @@ func cmdAutomation() {
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "Usage: kontora automation %s %s [flags]\n\n%s\n\n", sub, command.Args, command.Desc)
 		fs.PrintDefaults()
+		cli.WriteUsageFooter(fs.Output(), fs.Name())
 	}
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
 	urlFlag, tokenFlag := addRemoteFlags(fs)

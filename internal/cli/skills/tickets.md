@@ -3,6 +3,8 @@
 A ticket is one markdown file with YAML frontmatter, in `tickets_dir`. There is
 no database: the files are the state.
 
+See the [Tickets reference](https://worksonmyai.github.io/kontora/tickets/) for the file format and lifecycle.
+
 Never edit a ticket file by hand while the daemon runs. The daemon owns those
 files and a hand edit races it. Use the CLI verbs, which go through the daemon
 when `KONTORA_URL` is set.

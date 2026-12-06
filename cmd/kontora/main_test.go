@@ -267,10 +267,17 @@ func TestDispatchCoversCommandTable(t *testing.T) {
 func TestRenderUsage(t *testing.T) {
 	usage := renderUsage()
 
-	_, groups, ok := strings.Cut(usage, "\n")
+	_, body, ok := strings.Cut(usage, "\n")
 	require.True(t, ok, "usage has no line after the Usage: line")
 
-	lines := strings.Split(groups, "\n")
+	footerStart := strings.LastIndex(body, "\n\n")
+	require.NotEqual(t, -1, footerStart, "usage has no footer separator")
+	assert.Equal(t, "Help for most commands: kontora <command> -h\n"+
+		"Built-in reference: kontora skills list\n"+
+		"Getting started: https://worksonmyai.github.io/kontora/getting-started/\n"+
+		"CLI reference: https://worksonmyai.github.io/kontora/cli/\n", body[footerStart+2:])
+
+	lines := strings.Split(body[:footerStart], "\n")
 	group := ""
 	seen := map[string]string{}
 	descColumn := map[string]int{}
@@ -300,13 +307,68 @@ func TestRenderUsage(t *testing.T) {
 	assert.Equal(t, descColumn["ls"], descColumn["estimate-compaction"])
 }
 
+func TestRootHelp(t *testing.T) {
+	usage := ansi.Strip(renderUsage())
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"help verb", []string{"help"}, 0},
+		{"short flag", []string{"-h"}, 0},
+		{"long flag", []string{"--help"}, 0},
+		{"unknown command", []string{"not-a-kontora-command"}, 1},
+		{"bare non-TTY", nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, err := runCLISeparated(t, nil, nil, tc.args...)
+			if tc.code == 0 {
+				require.NoError(t, err, stderr)
+				assert.Empty(t, stderr)
+				assert.Equal(t, usage, ansi.Strip(stdout))
+			} else {
+				var exitErr *exec.ExitError
+				require.ErrorAs(t, err, &exitErr)
+				assert.Equal(t, tc.code, exitErr.ExitCode())
+				assert.Empty(t, stdout)
+				assert.Equal(t, usage, ansi.Strip(stderr))
+			}
+		})
+	}
+}
+
 // skills -h lists its topics and version has nothing to explain. Automation
 // help has TestAutomationHelpOffline.
 func TestVerbHelp(t *testing.T) {
-	names := []string{"config edit", "config get"}
+	docsPaths := map[string]string{
+		"setup":             "/getting-started/",
+		"start":             "/getting-started/",
+		"doctor":            "/getting-started/",
+		"new":               "/tickets/",
+		"update":            "/tickets/",
+		"config":            "/configuration/",
+		"config edit":       "/configuration/",
+		"config get":        "/configuration/",
+		"workflow-simulate": "/configuration/#workflow-graphs",
+		"completion":        "/configuration/#shell-completions",
+		"plugin":            "/plugins/",
+		"plugin list":       "/plugins/",
+		"plugin reload":     "/plugins/",
+		"plugin new":        "/plugin-development/",
+		"plugin check":      "/plugin-development/",
+		"plugin call":       "/plugin-development/",
+		"plugin describe":   "/plugin-development/",
+	}
+	var names []string
 	for _, cmd := range cli.Commands {
-		if !slices.Contains([]string{"automation", "skills", "version"}, cmd.Name) {
-			names = append(names, cmd.Name)
+		if slices.Contains([]string{"automation", "skills", "version"}, cmd.Name) {
+			continue
+		}
+		names = append(names, cmd.Name)
+		if cmd.Name == "config" || cmd.Name == "plugin" {
+			for _, sub := range cmd.Subcommands {
+				names = append(names, cmd.Name+" "+sub.Name)
+			}
 		}
 	}
 	for _, name := range names {
@@ -318,9 +380,27 @@ func TestVerbHelp(t *testing.T) {
 			assert.Contains(t, out, "Usage: kontora "+name)
 			assert.Contains(t, out, cmd.Desc)
 			verb, _, _ := strings.Cut(name, " ")
-			assert.Contains(t, out, `Reference: kontora skills show cli "kontora `+verb+`"`)
+			path, ok := docsPaths[name]
+			if !ok {
+				path = "/cli/"
+			}
+			assertUsageFooter(t, out, verb, path)
+			switch name {
+			case "setup":
+				assert.Contains(t, out, "Usage: kontora setup [flags]\n")
+				assert.Contains(t, out, "\n  -recipe ")
+			case "plugin describe":
+				assert.Contains(t, out, "Usage: kontora plugin describe [flags] NAME|PATH\n")
+				assert.Contains(t, out, "\n  -config ")
+			}
 		})
 	}
+}
+
+func assertUsageFooter(t *testing.T, out, section, path string) {
+	t.Helper()
+	assert.Contains(t, out, fmt.Sprintf("\nReference: kontora skills show cli %q\nDocs: https://worksonmyai.github.io/kontora%s\n", "kontora "+section, path))
+	assert.Equal(t, 1, strings.Count(out, "\nDocs:"))
 }
 
 func TestHelpHidesConnectionDefaults(t *testing.T) {
@@ -492,11 +572,20 @@ func TestAutomationHelpOffline(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, automation.Subcommands)
-	for _, help := range []string{"-h", "--help"} {
-		t.Run("parent "+help, func(t *testing.T) {
-			out, err := runCLIInDir(t, t.TempDir(), []string{"KONTORA_URL=" + server.URL}, nil, "automation", help)
-			require.NoError(t, err, out)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"no subcommand", nil},
+		{"short flag", []string{"-h"}},
+		{"long flag", []string{"--help"}},
+	} {
+		t.Run("parent "+tc.name, func(t *testing.T) {
+			out, stderr, err := runCLISeparated(t, []string{"KONTORA_URL=" + server.URL}, nil, append([]string{"automation"}, tc.args...)...)
+			require.NoError(t, err, stderr)
+			assert.Empty(t, stderr)
 			assert.Contains(t, out, "Usage: kontora automation")
+			assertUsageFooter(t, out, "automation", "/automations/")
 			for _, child := range automation.Subcommands {
 				assert.Contains(t, out, child.Name)
 				assert.Contains(t, out, child.Desc)
@@ -507,11 +596,13 @@ func TestAutomationHelpOffline(t *testing.T) {
 		for _, help := range []string{"-h", "--help"} {
 			t.Run(child.Name+" "+help, func(t *testing.T) {
 				missing := filepath.Join(t.TempDir(), "missing-config.yaml")
-				out, err := runCLIInDir(t, t.TempDir(), nil, nil, "automation", child.Name,
+				stdout, out, err := runCLISeparated(t, nil, nil, "automation", child.Name,
 					"--config", missing, "--url", server.URL, help)
 				require.NoError(t, err, out)
+				assert.Empty(t, stdout)
 				assert.Contains(t, out, "Usage: kontora automation "+child.Name)
 				assert.Contains(t, out, child.Desc)
+				assertUsageFooter(t, out, "automation "+child.Name, "/automations/")
 				for _, flag := range child.Flags {
 					assert.Contains(t, out, "\n  -"+flag.Name, "metadata flag missing from help")
 				}

@@ -2199,6 +2199,10 @@ func (d *Daemon) pauseChangedExecution(root, task context.Context, id, path stri
 		}
 		t := st.Ticket
 		actual, expected := executionOf(t), claim.expected
+		// The workflow journal owns recovery for graph invocations.
+		if t.GraphState != nil || expected.workflow != "" {
+			return nil
+		}
 		if st.FilePath != path || t.HasOwnershipMetadata() || t.IsPassiveEpic() || actual == expected ||
 			actual.status != expected.status || actual.runningStatus != expected.runningStatus ||
 			actual.owner != d.instanceName || actual.started != expected.started || actual.invocation != expected.invocation {

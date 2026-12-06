@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/worksonmyai/kontora/internal/config"
@@ -123,10 +124,7 @@ func (s *Service) initEpic(st *StoredTicket, req InitRequest) (Result, error) {
 			return Result{}, err
 		}
 	}
-	if err := s.retargetEpicChildren(cfg, t); err != nil {
-		return Result{}, err
-	}
-	if err := s.repo.Save(st); err != nil {
+	if err := s.saveRetargetedEpic(cfg, st); err != nil {
 		return Result{}, err
 	}
 	if status == string(ticket.StatusTodo) {
@@ -145,17 +143,52 @@ func epicChildPipeline(cfg *config.Config, epic *ticket.Ticket) (string, error) 
 	return project.EpicChildPipeline, nil
 }
 
-func (s *Service) retargetEpicChildren(cfg *config.Config, epic *ticket.Ticket) error {
-	updated, err := RetargetEpicChildren(s.repo, cfg, epic)
+func (s *Service) saveRetargetedEpic(cfg *config.Config, epic *StoredTicket) error {
+	updated, err := SaveRetargetedEpic(s.repo, cfg, epic, true)
 	for _, id := range updated {
 		s.runtime.BroadcastUpdated(id)
 	}
 	return err
 }
 
-// RetargetEpicChildren requires the mutation lock. Run any prepared execution
+// SaveRetargetedEpic requires the mutation lock. Run any prepared execution
 // validation first: it compares the children's stored pipelines and stages.
-func RetargetEpicChildren(repo MutationRepository, cfg *config.Config, epic *ticket.Ticket) ([]string, error) {
+// A run request with no changes to the epic itself need not rewrite it.
+func SaveRetargetedEpic(repo MutationRepository, cfg *config.Config, epic *StoredTicket, saveEpic bool) ([]string, error) {
+	changes, err := planEpicRetarget(repo, cfg, epic.Ticket)
+	if err != nil {
+		return nil, err
+	}
+	var updated []string
+	for _, change := range changes {
+		if err = repo.Save(change.after); err != nil {
+			break
+		}
+		updated = append(updated, change.after.Ticket.ID)
+	}
+	if err == nil && saveEpic {
+		err = repo.Save(epic)
+	}
+	if err == nil {
+		return updated, nil
+	}
+	// The files are independent. If a save fails, restore earlier writes while
+	// the mutation lock is held and surface any rollback failures explicitly.
+	var unrestored []string
+	for i, id := range slices.Backward(updated) {
+		if rollbackErr := repo.Save(changes[i].before); rollbackErr != nil {
+			err = errors.Join(err, fmt.Errorf("restoring child %s: %w", id, rollbackErr))
+			unrestored = append(unrestored, id)
+		}
+	}
+	return unrestored, err
+}
+
+type epicRetarget struct {
+	before, after *StoredTicket
+}
+
+func planEpicRetarget(repo MutationRepository, cfg *config.Config, epic *ticket.Ticket) ([]epicRetarget, error) {
 	pipeline, err := epicChildPipeline(cfg, epic)
 	if err != nil {
 		return nil, err
@@ -164,7 +197,9 @@ func RetargetEpicChildren(repo MutationRepository, cfg *config.Config, epic *tic
 	if err != nil {
 		return nil, err
 	}
-	var updated []string
+	stored = slices.Clone(stored)
+	slices.SortFunc(stored, func(a, b *StoredTicket) int { return strings.Compare(a.Ticket.ID, b.Ticket.ID) })
+	var changes []epicRetarget
 	for _, listed := range stored {
 		if listed.Ticket.Parent != epic.ID {
 			continue
@@ -174,46 +209,46 @@ func RetargetEpicChildren(repo MutationRepository, cfg *config.Config, epic *tic
 			continue
 		}
 		if err != nil {
-			return updated, err
+			return nil, err
 		}
 		// A queued annotation may not have run evidence yet, but it still needs
 		// its current pipeline. Graph pipelines cannot run annotations.
 		if st.Ticket.Parent != epic.ID || !st.Ticket.NeverRan() || st.Ticket.AnnotationReturnStatus != "" {
 			continue
 		}
-		st = detached(st)
-		child := st.Ticket
+		after := detached(st)
+		child := after.Ticket
 		previousPipeline, previousStage := child.Pipeline, child.Stage
 		if child.Pipeline != pipeline {
 			if err := child.SetField("pipeline", pipeline); err != nil {
-				return updated, err
+				return nil, err
 			}
 		}
 		if child.Kontora {
 			if err := initStage(cfg, child, InitRequest{}, false, "", ""); err != nil {
-				return updated, err
+				return nil, err
 			}
 		} else if child.Stage != "" {
 			if err := child.SetField("stage", ""); err != nil {
-				return updated, err
+				return nil, err
 			}
 		}
 		if previousPipeline == child.Pipeline && previousStage == child.Stage {
 			continue
+		}
+		if err := ordinary(st); err != nil {
+			return nil, err
 		}
 		note := fmt.Sprintf("pipeline changed from %s to %s for epic %s", firstNonempty(previousPipeline, "none"), pipeline, epic.ID)
 		if previousPipeline == child.Pipeline {
 			note = fmt.Sprintf("stage reset from %s to %s for epic %s", firstNonempty(previousStage, "none"), firstNonempty(child.Stage, "none"), epic.ID)
 		}
 		if _, err := child.AddNote(ticket.AddNoteOptions{Text: note, Author: ticket.SystemAuthor}); err != nil {
-			return updated, err
+			return nil, err
 		}
-		if err := repo.Save(st); err != nil {
-			return updated, err
-		}
-		updated = append(updated, child.ID)
+		changes = append(changes, epicRetarget{before: st, after: after})
 	}
-	return updated, nil
+	return changes, nil
 }
 
 func validateEpicGitSettings(t *ticket.Ticket) error {

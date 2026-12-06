@@ -96,21 +96,21 @@ func TestPlannotatorReview(t *testing.T) {
 		Ticket: TicketData{ID: "kon-001", Title: "Fix bug"},
 	}
 
-	t.Run("reads and deletes file", func(t *testing.T) {
+	t.Run("successful and failed renders preserve feedback", func(t *testing.T) {
 		reviewsDir := t.TempDir()
 		reviewPath := filepath.Join(reviewsDir, "kon-001.md")
 		content := "line one\nline two\nline three\n"
 		require.NoError(t, os.WriteFile(reviewPath, []byte(content), 0o644))
 
-		out, err := RenderWithOptions(`{{ plannotatorReview }}`, data, "", Options{
-			ReviewsDir: reviewsDir,
-			Logger:     discardLogger(),
-		})
+		opts := Options{ReviewsDir: reviewsDir, Logger: discardLogger()}
+		_, err := RenderWithOptions(`{{ plannotatorReview }}{{ file "absent.md" }}`, data, reviewsDir, opts)
+		require.Error(t, err)
+		out, err := RenderWithOptions(`{{ plannotatorReview }}{{ plannotatorReview }}`, data, "", opts)
 		require.NoError(t, err)
-		assert.Equal(t, content, out)
-
-		_, statErr := os.Stat(reviewPath)
-		assert.True(t, os.IsNotExist(statErr), "review file should be deleted after read")
+		assert.Equal(t, content+content, out)
+		got, err := os.ReadFile(reviewPath)
+		require.NoError(t, err)
+		assert.Equal(t, content, string(got))
 	})
 
 	t.Run("missing file returns empty", func(t *testing.T) {
@@ -250,6 +250,6 @@ func TestPlannotatorFeedbackFilesAreIndependent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "review|annotations", out)
 
-	assert.NoFileExists(t, filepath.Join(reviewsDir, "kon-001.md"), "the review is consumed")
-	assert.FileExists(t, annotations, "the annotations survive")
+	assert.FileExists(t, filepath.Join(reviewsDir, "kon-001.md"))
+	assert.FileExists(t, annotations)
 }

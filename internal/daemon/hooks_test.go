@@ -340,13 +340,10 @@ func TestHooksFailurePolicy(t *testing.T) {
 func TestHooksWorktreeCreatedFailureRemovesWorktree(t *testing.T) {
 	h := newHarness(t)
 	runLog := filepath.Join(t.TempDir(), "runs.log")
-	ignoreInRepo(t, h.repoDir, ".env")
 
 	h.cfg.Hooks = config.Hooks{config.HookWorktreeCreated: {config.Hook{
 		Name: "bootstrap",
-		// The hook writes only a gitignored file, so the worktree it leaves
-		// behind is clean and removable.
-		Run: fmt.Sprintf("echo SECRET=1 > .env; echo ran >> %s; exit 1", runLog),
+		Run:  fmt.Sprintf("echo ran >> %s; exit 1", runLog),
 	}}}
 
 	d := h.newDaemon(h.cfg)
@@ -514,17 +511,18 @@ func ignoreInRepo(t *testing.T, repoDir, name string) {
 }
 
 // TestHooksWorktreeCreatedFailureKeepsUnpreparedWorktree covers the other half
-// of the retry contract: the hook left a tracked file behind, so the worktree
+// of the retry contract: the hook left an ignored file behind, so the worktree
 // cannot be removed and stays. The next pickup must run its hooks again rather
 // than starting the agent on a worktree that was never prepared.
 func TestHooksWorktreeCreatedFailureKeepsUnpreparedWorktree(t *testing.T) {
 	h := newHarness(t)
 	runLog := filepath.Join(t.TempDir(), "runs.log")
 	ranFile := filepath.Join(t.TempDir(), "agent.log")
+	ignoreInRepo(t, h.repoDir, ".env")
 
 	h.cfg.Hooks = config.Hooks{config.HookWorktreeCreated: {config.Hook{
 		Name: "bootstrap",
-		Run:  fmt.Sprintf("echo work > leftover.txt; echo ran >> %s; exit 1", runLog),
+		Run:  fmt.Sprintf("echo work > .env; echo ran >> %s; exit 1", runLog),
 	}}}
 	h.cfg.Agents["agent1"] = config.Agent{Binary: writeScript(t, fmt.Sprintf("echo agent >> %s\n", ranFile))}
 
@@ -538,7 +536,7 @@ func TestHooksWorktreeCreatedFailureKeepsUnpreparedWorktree(t *testing.T) {
 	assert.Contains(t, got.LastError, "worktree kept at",
 		"a worktree that could not be removed should be named in the pause reason")
 	assert.Len(t, waitForLines(t, runLog, 1), 1)
-	assert.DirExists(t, filepath.Join(h.wtDir, h.repoName, "tst-h09"))
+	assert.FileExists(t, filepath.Join(h.wtDir, h.repoName, "tst-h09", ".env"))
 
 	require.NoError(t, os.WriteFile(path,
 		[]byte(h.taskMD("tst-h09", "todo", "one-stage")), 0o644))

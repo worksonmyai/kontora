@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
@@ -49,28 +51,83 @@ func defaultPlannotatorLookup(binary string) (string, error) {
 }
 
 // defaultPlannotatorSpawner runs plannotator as a subprocess and returns
-// stdout. The process does not share stdout with the daemon so that the
-// annotation blob remains intact.
+// its stdout only after an uninterrupted, successful exit.
 func defaultPlannotatorSpawner(ctx context.Context, params PlannotatorParams) (string, error) {
 	var stdout bytes.Buffer
-	if _, err := process.Run(ctx, process.RunParams{
+	result, err := process.Run(ctx, process.RunParams{
 		Binary:  params.Binary,
 		Args:    params.Args,
 		Dir:     params.Dir,
 		Timeout: params.Timeout,
 		Stdout:  &stdout,
 		Env:     envPairs(withCommonPath(params.Env)),
-	}); err != nil {
+	})
+	if err != nil {
 		return "", err
+	}
+	if result.Interruption != nil {
+		return "", fmt.Errorf("plannotator interrupted: %w", result.Interruption)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if result.ExitCode != 0 {
+		return "", fmt.Errorf("plannotator exited with code %d", result.ExitCode)
 	}
 	return stdout.String(), nil
 }
 
-// StartPlannotatorReview spawns a plannotator subprocess against the ticket's
-// worktree. The user's choice is signalled by plannotator's stdout: the
-// approved/cancelled marker strings leave the ticket parked in human_review,
-// while any other output is treated as feedback and parks the ticket at
-// stage=rework, status=todo for the scheduler to pick up.
+// plannotatorReview identifies an in-flight review, not a durable review record.
+// Remember changes seen by this daemon even if the ticket later returns to the
+// same state. At feedback time also check the disk ticket and the Git diff.
+type plannotatorReview struct {
+	identity           plannotatorTicketIdentity
+	filePath, repoPath string
+	branch, base       string
+	invalidated        atomic.Bool
+	diff               plannotatorDiff // guarded by d.mu
+}
+
+type plannotatorTicketIdentity struct {
+	executionIdentity
+	created, completed       time.Time
+	historyLen, importedRuns int
+}
+
+func plannotatorIdentity(t *ticket.Ticket) plannotatorTicketIdentity {
+	return plannotatorTicketIdentity{
+		executionIdentity: executionOf(t),
+		created:           derefTime(t.Created).UTC(),
+		completed:         derefTime(t.CompletedAt).UTC(),
+		historyLen:        len(t.History),
+		importedRuns:      t.ImportedHistoryCount,
+	}
+}
+
+// observePlannotatorTarget is called for successful writes and watcher-adopted
+// edits. A nil ticket records removal. Do not compare the body or other fields
+// unrelated to the reviewed execution, and don't clear invalidation on a match.
+func (d *Daemon) observePlannotatorTarget(id string, t *ticket.Ticket) {
+	if value, ok := d.plannotatorReviews.Load(id); ok {
+		review := value.(*plannotatorReview)
+		if t == nil || plannotatorIdentity(t) != review.identity {
+			review.invalidated.Store(true)
+		}
+	}
+}
+
+func (d *Daemon) plannotatorReviewRefusal(t *ticket.Ticket) error {
+	if t.Status != ticket.StatusHumanReview {
+		return fmt.Errorf("%w: ticket %s is in status %s, review needs %s", web.ErrInvalidState, t.ID, t.Status, ticket.StatusHumanReview)
+	}
+	if d.isGraphTicket(t) {
+		return fmt.Errorf("%w: Plannotator cannot start a review for graph workflows", web.ErrInvalidState)
+	}
+	return nil
+}
+
+// StartPlannotatorReview opens the ticket's diff in a disposable worktree.
+// Only a successful exit makes stdout a review decision.
 //
 // Synchronous errors:
 //   - web.ErrTicketNotFound: unknown ticket
@@ -78,7 +135,7 @@ func defaultPlannotatorSpawner(ctx context.Context, params PlannotatorParams) (s
 //   - web.ErrPlannotatorInFlight: a previous invocation is still running
 //   - web.ErrPlannotatorBinary: the plannotator binary is not on PATH
 //
-// Anything else goes over SSE as a plannotator_finished(outcome=error).
+// After the session starts, failures go over SSE as plannotator_finished(outcome=error).
 func (d *Daemon) StartPlannotatorReview(id string) error {
 	log := d.ticketLog(id)
 
@@ -92,41 +149,53 @@ func (d *Daemon) StartPlannotatorReview(id string) error {
 		d.mu.Unlock()
 		return web.ErrTicketNotFound
 	}
-	t := ts.ticket
+	refusal := d.plannotatorReviewRefusal(ts.ticket)
 	d.mu.Unlock()
-
-	if t.Status != ticket.StatusHumanReview {
-		return fmt.Errorf("%w: ticket %s is in status %s, review needs %s", web.ErrInvalidState, id, t.Status, ticket.StatusHumanReview)
-	}
-	if d.isGraphTicket(t) {
-		return fmt.Errorf("%w: Plannotator cannot start a review for graph workflows", web.ErrInvalidState)
+	if refusal != nil {
+		return refusal
 	}
 
-	repoName, repoPath, err := d.resolvePath(t)
-	if err != nil {
-		return fmt.Errorf("resolve path: %w", err)
-	}
 	cfg := d.config()
-	branch := ticketBranch(cfg, t)
-	// Snapshot the base for the same reason as the branch: the review runs in a
-	// goroutine and the ticket file can change while it is running.
-	base := ticketBase(t)
-	reviewPath := d.worktrees.Path(repoName, id) + ".plannotator"
-
 	binaryPath, err := d.plannotatorLookup(cfg.Plannotator.Binary)
 	if err != nil {
 		return fmt.Errorf("%w: %s", web.ErrPlannotatorBinary, err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	d.mu.Lock()
-	if _, running := d.plannotator[id]; running {
-		d.mu.Unlock()
+	var review *plannotatorReview
+	err = d.withTicketMutation(func(repo app.MutationRepository) error {
+		if _, running := d.plannotator[id]; running {
+			return web.ErrPlannotatorInFlight
+		}
+		if d.tickets[id] == nil {
+			return web.ErrTicketNotFound
+		}
+		// Capture the disk target and register the observer under the same lock
+		// as moves; the cache may not yet reflect a completed board edit.
+		st, err := repo.Get(id)
+		if err != nil {
+			return err
+		}
+		t := st.Ticket
+		if err := d.plannotatorReviewRefusal(t); err != nil {
+			return err
+		}
+		_, repoPath, err := d.resolvePath(t)
+		if err != nil {
+			return fmt.Errorf("resolve path: %w", err)
+		}
+		review = &plannotatorReview{
+			identity: plannotatorIdentity(t), filePath: st.FilePath, repoPath: repoPath,
+			branch: ticketBranch(cfg, t), base: ticketBase(t),
+		}
+		d.plannotatorReviews.Store(id, review)
+		d.plannotator[id] = cancel
+		return nil
+	})
+	if err != nil {
 		cancel()
-		return web.ErrPlannotatorInFlight
+		return mapAppError(err)
 	}
-	d.plannotator[id] = cancel
-	d.mu.Unlock()
 
 	d.broker.Broadcast(web.TicketEvent{
 		Type:   "plannotator_started",
@@ -135,7 +204,7 @@ func (d *Daemon) StartPlannotatorReview(id string) error {
 
 	// The whole run uses the settings the review started with, so a reload
 	// mid-review cannot change the timeout or the reviews directory.
-	go d.runPlannotator(ctx, log, cfg.Plannotator, id, binaryPath, repoPath, branch, base, reviewPath)
+	go d.runPlannotator(ctx, log, cfg.Plannotator, id, binaryPath, review)
 
 	return nil
 }
@@ -157,6 +226,7 @@ func (d *Daemon) releasePlannotator(id string) {
 	if cancel, ok := d.plannotator[id]; ok {
 		cancel()
 		delete(d.plannotator, id)
+		d.plannotatorReviews.Delete(id)
 		// A schedule on this ticket was held back for as long as the session was
 		// open, and its deadline was left out of the timer's scan.
 		d.signalSchedule()
@@ -174,10 +244,10 @@ func (d *Daemon) releasePlannotator(id string) {
 	}
 }
 
-func (d *Daemon) runPlannotator(ctx context.Context, log *slog.Logger, pcfg config.Plannotator, id, binaryPath, repoPath, branch, base, reviewPath string) {
+func (d *Daemon) runPlannotator(ctx context.Context, log *slog.Logger, pcfg config.Plannotator, id, binaryPath string, review *plannotatorReview) {
 	defer d.releasePlannotator(id)
 
-	reviewWt, cleanup, err := setupPlannotatorWorktree(log, repoPath, branch, base, reviewPath)
+	reviewWt, cleanup, diff, err := setupPlannotatorWorktree(log, review.repoPath, review.branch, review.base)
 	if err != nil {
 		log.Error("plannotator: setup review worktree failed", "err", err)
 		d.broker.Broadcast(web.TicketEvent{
@@ -189,6 +259,9 @@ func (d *Daemon) runPlannotator(ctx context.Context, log *slog.Logger, pcfg conf
 		return
 	}
 	defer cleanup()
+	d.mu.Lock()
+	review.diff = diff
+	d.mu.Unlock()
 
 	params := PlannotatorParams{
 		Binary:  binaryPath,
@@ -199,8 +272,11 @@ func (d *Daemon) runPlannotator(ctx context.Context, log *slog.Logger, pcfg conf
 	}
 
 	stdout, err := d.plannotatorSpawner(ctx, params)
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
-		log.Error("plannotator: spawn failed", "err", err)
+		log.Error("plannotator: process failed", "err", err)
 		d.broker.Broadcast(web.TicketEvent{
 			Type:    "plannotator_finished",
 			Ticket:  web.TicketInfo{ID: id},
@@ -229,33 +305,8 @@ func (d *Daemon) runPlannotator(ctx context.Context, log *slog.Logger, pcfg conf
 		return
 	}
 
-	reviewsDir := config.ExpandTilde(pcfg.ReviewsDir)
-	if mkErr := os.MkdirAll(reviewsDir, 0o755); mkErr != nil {
-		log.Error("plannotator: mkdir reviews_dir failed", "err", mkErr)
-		d.broker.Broadcast(web.TicketEvent{
-			Type:    "plannotator_finished",
-			Ticket:  web.TicketInfo{ID: id},
-			Outcome: web.PlannotatorOutcomeError,
-			Message: "mkdir reviews_dir: " + mkErr.Error(),
-		})
-		return
-	}
-	reviewFile := filepath.Join(reviewsDir, id+".md")
-	if wErr := os.WriteFile(reviewFile, []byte(stdout), 0o644); wErr != nil {
-		log.Error("plannotator: write review file failed", "err", wErr, "path", reviewFile)
-		d.broker.Broadcast(web.TicketEvent{
-			Type:    "plannotator_finished",
-			Ticket:  web.TicketInfo{ID: id},
-			Outcome: web.PlannotatorOutcomeError,
-			Message: "write review: " + wErr.Error(),
-		})
-		return
-	}
-
-	if tErr := d.transitionToRework(id); tErr != nil {
+	if tErr := d.transitionToRework(ctx, id, config.ExpandTilde(pcfg.ReviewsDir), stdout); tErr != nil {
 		log.Error("plannotator: transition to rework failed", "err", tErr)
-		// Best-effort cleanup: remove the orphaned review file.
-		_ = os.Remove(reviewFile)
 		d.broker.Broadcast(web.TicketEvent{
 			Type:    "plannotator_finished",
 			Ticket:  web.TicketInfo{ID: id},
@@ -275,8 +326,8 @@ func (d *Daemon) runPlannotator(ctx context.Context, log *slog.Logger, pcfg conf
 
 // Rework must read and save under the board mutation lock so a concurrent edit
 // cannot be replaced by a snapshot from before that edit.
-func (d *Daemon) transitionToRework(id string) error {
-	err := d.withTicketMutation(func(repo app.MutationRepository) error {
+func (d *Daemon) transitionToRework(ctx context.Context, id, reviewsDir, feedback string) error {
+	err := d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		if _, ok := d.tickets[id]; !ok {
 			return web.ErrTicketNotFound
 		}
@@ -285,8 +336,28 @@ func (d *Daemon) transitionToRework(id string) error {
 			return fmt.Errorf("re-read ticket: %w", err)
 		}
 		t2 := st.Ticket
+		if t2.Status != ticket.StatusHumanReview {
+			return fmt.Errorf("%w: ticket moved to %s while the review was open", web.ErrInvalidState, t2.Status)
+		}
 		if d.isGraphTicket(t2) {
 			return fmt.Errorf("%w: Plannotator rework is unavailable for graph workflows; use the configured review loop", web.ErrInvalidState)
+		}
+		if value, ok := d.plannotatorReviews.Load(id); ok {
+			review := value.(*plannotatorReview)
+			if review.invalidated.Load() || st.FilePath != review.filePath || plannotatorIdentity(t2) != review.identity ||
+				ticketBranch(d.config(), t2) != review.branch {
+				return fmt.Errorf("%w: ticket review target changed while the review was open", web.ErrInvalidState)
+			}
+			diff, err := resolvePlannotatorDiff(review.repoPath, review.branch, review.base)
+			if err != nil {
+				return fmt.Errorf("%w: cannot verify reviewed diff: %w", web.ErrInvalidState, err)
+			}
+			if diff != review.diff {
+				return fmt.Errorf("%w: reviewed diff changed while the review was open", web.ErrInvalidState)
+			}
+		}
+		if t2.Pipeline == "" && !t2.IsAgentEpic() && !d.config().ReworkIsBuiltin {
+			return fmt.Errorf("%w: standalone review requires the built-in rework stage", web.ErrInvalidState)
 		}
 		if err := t2.SetField("stage", config.ReworkStageName); err != nil {
 			return fmt.Errorf("set stage: %w", err)
@@ -303,9 +374,8 @@ func (d *Daemon) transitionToRework(id string) error {
 		if _, err := app.ApplyNotifyDefaults(d.config(), t2); err != nil {
 			return err
 		}
-		// A reviewer chose rework, so the mutation uses the default request origin.
-		if err := repo.Save(st); err != nil {
-			return fmt.Errorf("write ticket: %w", err)
+		if err := storeReviewFeedback(reviewsDir, id, feedback, func() error { return repo.Save(st) }); err != nil {
+			return err
 		}
 		d.enqueue(t2)
 		d.broadcastTicketUpdate(id)
@@ -314,9 +384,34 @@ func (d *Daemon) transitionToRework(id string) error {
 	return mapAppError(err)
 }
 
-// runReworkStage executes the built-in rework stage: use the last-known agent
-// for the ticket (or the config default), spawn it with the rework prompt, and
-// on success route the ticket back to status=review.
+// A queued run must see the feedback as soon as the ticket enters todo. Restore
+// the previous file if the ticket save fails so a rejected review cannot replace it.
+func storeReviewFeedback(dir, id, feedback string, save func() error) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("mkdir reviews_dir: %w", err)
+	}
+	path := filepath.Join(dir, id+".md")
+	prior, err := pendingReworkFeedback(dir, id)
+	if err != nil {
+		return fmt.Errorf("read previous review: %w", err)
+	}
+	if err := atomicWriteFile(path, []byte(feedback), 0o644); err != nil {
+		return fmt.Errorf("write review: %w", err)
+	}
+	if err := save(); err != nil {
+		var restoreErr error
+		if prior != nil {
+			restoreErr = atomicWriteFile(path, []byte(prior.body), 0o644)
+		} else {
+			restoreErr = os.Remove(path)
+		}
+		return errors.Join(fmt.Errorf("write ticket: %w", err), restoreErr)
+	}
+	return nil
+}
+
+// runReworkStage executes the built-in rework stage and returns a successful
+// ticket to human_review.
 func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config, log *slog.Logger, ticketID string, t *ticket.Ticket, filePath string) {
 	agentName := d.reworkAgent(cfg, t)
 	agentCfg, ok := cfg.Agents[agentName]
@@ -357,7 +452,7 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 		d.pauseExecution(taskCtx, t, filePath, "rework cannot prepare worktree: "+err.Error())
 		return
 	}
-	wtPath, created, err := d.worktrees.Create(worktree.CreateOpts{
+	wtPath, created, err := d.createTicketWorktree(cfg, worktree.CreateOpts{
 		RepoPath: repoPath, RepoName: repoName, TaskID: ticketID,
 		Branch: branch, Base: ticketBase(t),
 	})
@@ -390,6 +485,12 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 	}
 
 	stageCfg := cfg.Stages[config.ReworkStageName]
+	feedback, err := pendingReworkFeedback(expandTilde(cfg.Plannotator.ReviewsDir), ticketID)
+	if err != nil {
+		log.Error("rework: read feedback failed", "err", err)
+		d.pauseExecution(taskCtx, t, filePath, "rework: read feedback failed: "+err.Error())
+		return
+	}
 	rendered, err := d.renderTicketPrompt(cfg, stageCfg.Prompt, t, filePath, wtPath)
 	if err != nil {
 		log.Error("rework: render prompt failed", "err", err)
@@ -399,9 +500,13 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 	if rendered != "" {
 		rendered += buildOperationalAppendix(t.ID, filePath, wtPath, true, "")
 	}
+	if feedback != nil && !strings.Contains(rendered, feedback.body) {
+		feedback = nil
+	}
 
 	p := spawnAgentParams{cfg: cfg, ctx: ctx, log: log, ticketID: ticketID, filePath: filePath, agentName: agentName,
-		stageName: config.ReworkStageName, wtPath: wtPath, repoPath: repoPath, branch: branch, run: stageRunIndex(t, config.ReworkStageName), agentCfg: agentCfg}
+		pipelineName: t.Pipeline, stageName: config.ReworkStageName, wtPath: wtPath, repoPath: repoPath, branch: branch,
+		run: stageRunIndex(t, config.ReworkStageName), agentCfg: agentCfg}
 	epicID, scopeErr := d.invocationScope(t, p)
 	if scopeErr != nil {
 		d.pauseExecution(taskCtx, t, filePath, scopeErr.Error())
@@ -461,10 +566,15 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 		return
 	}
 	d.clearLiveRun(ticketID)
-	if execution == nil {
-		d.recordReworkRun(taskCtx, agentName, t.Pipeline, result, runnerErr, time.Since(started))
-	}
 	run := agentRun{Result: result, Model: effModel, Effort: effEffort, Execution: execution, RawLogID: rawID}
+	attempt := agentAttempt{run: run}
+	if execution == nil {
+		elapsed := time.Since(started)
+		defer func() { d.recordStageRun(taskCtx, p, attempt, elapsed) }()
+	}
+	if runnerErr == nil {
+		runnerErr = result.Interruption
+	}
 	defer func() {
 		d.recordStoppedInvocation(ctx, taskCtx, filePath, agentName, config.ReworkStageName, runIndex, run)
 	}()
@@ -480,21 +590,7 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 	stageEndCtx.RunOutcome = run.Outcome
 	guard := exitGuardParams{log: log, ticketID: ticketID, filePath: filePath, repoPath: repoPath, wtPath: wtPath,
 		execution: execution, claim: executionFrom(taskCtx), snapshot: t}
-	if taskCtx.Err() == nil {
-		if _, ok := d.readTicketForExit(guard); !ok {
-			return
-		}
-	}
-
-	if execution == nil && runnerErr != nil && taskCtx.Err() == nil {
-		log.Error("rework: runner failed", "err", runnerErr)
-		// The stage_start hooks have run, so their counterpart runs on this path
-		// too. The pause belongs to the runner: a hook failure here only reaches
-		// the log.
-		if hookErr := d.runHooks(taskCtx, cfg, log, stageEndCtx); hookErr != nil {
-			log.Warn("rework: stage_end hooks failed after a failed run", "err", hookErr)
-		}
-		d.pauseExecution(taskCtx, t, filePath, "rework: runner failed: "+runnerErr.Error())
+	if !d.checkReworkRunnerExit(taskCtx, cfg, guard, stageEndCtx, runnerErr) {
 		return
 	}
 
@@ -502,13 +598,13 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 	d.recordTokens(taskCtx, config.ReworkStageName, agentName, usage, usageComplete)
 	sessionKind, sessionRef := runSessionRef(cfg, ticketID, params, scope.startedAt)
 	run.SessionKind, run.SessionRef = sessionKind, sessionRef
-	validated := d.validateAgentAttempt(taskCtx, p, logDetectionParams(params, capture), logStart, scope.startedAt, run)
-	if !validated.ok {
-		d.runStageEndHooksAfterFailure(taskCtx, p, validated)
-		d.pauseExecution(taskCtx, t, filePath, validated.pauseReason)
+	attempt = d.validateAgentAttempt(taskCtx, p, logDetectionParams(params, capture), logStart, scope.startedAt, run)
+	if !attempt.ok {
+		d.runStageEndHooksAfterFailure(taskCtx, p, attempt)
+		d.pauseExecution(taskCtx, t, filePath, attempt.pauseReason)
 		return
 	}
-	run = validated.run
+	run = attempt.run
 	stageEndCtx.RunOutcome = run.Outcome
 
 	if reworkInterrupted(ctx, taskCtx, log) {
@@ -529,7 +625,33 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 		return
 	}
 
-	d.finalizeRework(ctx, taskCtx, p, run, hookErr, guard)
+	if hookErr != nil {
+		attempt.ok = false
+	}
+	d.finalizeRework(ctx, taskCtx, p, run, hookErr, guard, feedback)
+}
+
+// checkReworkRunnerExit checks ownership and handles runner failures that have
+// no bound invocation to finalize.
+func (d *Daemon) checkReworkRunnerExit(taskCtx context.Context, cfg *config.Config, guard exitGuardParams, stageEndCtx hook.Context, runnerErr error) bool {
+	if taskCtx.Err() == nil {
+		if _, ok := d.readTicketForExit(guard); !ok {
+			return false
+		}
+	}
+
+	if guard.execution == nil && runnerErr != nil && taskCtx.Err() == nil {
+		guard.log.Error("rework: runner failed", "err", runnerErr)
+		// The stage_start hooks have run, so their counterpart runs on this path
+		// too. The pause belongs to the runner: a hook failure here only reaches
+		// the log.
+		if hookErr := d.runHooks(taskCtx, cfg, guard.log, stageEndCtx); hookErr != nil {
+			guard.log.Warn("rework: stage_end hooks failed after a failed run", "err", hookErr)
+		}
+		d.pauseExecution(taskCtx, guard.snapshot, guard.filePath, "rework: runner failed: "+runnerErr.Error())
+		return false
+	}
+	return true
 }
 
 // recordReworkRun reports the built-in rework stage's run, matching what
@@ -573,6 +695,32 @@ func (d *Daemon) reworkAgent(cfg *config.Config, t *ticket.Ticket) string {
 	return cfg.DefaultAgent
 }
 
+type plannotatorDiff struct {
+	commit, mergeBase string
+}
+
+func resolvePlannotatorDiff(repoPath, branch, base string) (plannotatorDiff, error) {
+	baseRef, err := worktree.ResolveBase(repoPath, base)
+	if err != nil {
+		return plannotatorDiff{}, fmt.Errorf("resolve base branch: %w", err)
+	}
+	ref := "refs/heads/" + branch
+	tip, err := runGit(repoPath, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return plannotatorDiff{}, fmt.Errorf("resolve review branch: %w", err)
+	}
+	commit := strings.TrimSpace(tip)
+	mergeBase, err := runGit(repoPath, "merge-base", "--", baseRef, commit)
+	if err != nil {
+		return plannotatorDiff{}, fmt.Errorf("merge-base: %w", err)
+	}
+	mergeBase = strings.TrimSpace(mergeBase)
+	if mergeBase == "" {
+		return plannotatorDiff{}, errors.New("merge-base returned empty sha")
+	}
+	return plannotatorDiff{commit: commit, mergeBase: mergeBase}, nil
+}
+
 // setupPlannotatorWorktree creates a disposable detached worktree at the
 // merge-base of the ticket branch and the ticket's base branch, or the repo's
 // default branch when unset, then applies
@@ -580,50 +728,38 @@ func (d *Daemon) reworkAgent(cfg *config.Config, t *ticket.Ticket) string {
 // "unstaged" view then shows everything the agent committed without the
 // daemon having to touch the ticket branch itself.
 //
-// All git operations run against repoPath with an explicit branch ref, so the
-// ticket's normal working worktree does not need to exist on disk — only the
-// branch itself does. Returns the path to the review worktree and a cleanup
-// function that removes it. The cleanup is safe to call once, regardless of
-// outcome.
-func setupPlannotatorWorktree(log *slog.Logger, repoPath, branch, base, reviewPath string) (string, func(), error) {
-	baseRef, err := worktree.ResolveBase(repoPath, base)
+// Resolve the local branch in repoPath, so the ticket's normal worktree need
+// not exist. Cleanup only touches the auxiliary directory for this session.
+func setupPlannotatorWorktree(log *slog.Logger, repoPath, branch, base string) (string, func(), plannotatorDiff, error) {
+	reviewed, err := resolvePlannotatorDiff(repoPath, branch, base)
 	if err != nil {
-		return "", nil, fmt.Errorf("resolve base branch: %w", err)
+		return "", nil, plannotatorDiff{}, err
 	}
 
-	mergeBase, err := runGit(repoPath, "merge-base", baseRef, branch)
+	auxDir, err := os.MkdirTemp("", "kontora-plannotator-")
 	if err != nil {
-		return "", nil, fmt.Errorf("merge-base: %w", err)
+		return "", nil, plannotatorDiff{}, fmt.Errorf("create review directory: %w", err)
 	}
-	mergeBase = strings.TrimSpace(mergeBase)
-	if mergeBase == "" {
-		return "", nil, errors.New("merge-base returned empty sha")
-	}
-
-	if err := os.MkdirAll(filepath.Dir(reviewPath), 0o755); err != nil {
-		return "", nil, fmt.Errorf("mkdir review parent: %w", err)
-	}
-	// Clean up any leftover from a prior crashed run before asking git to create the worktree.
-	if _, err := os.Stat(reviewPath); err == nil {
-		_, _ = runGit(repoPath, "worktree", "remove", "--force", reviewPath)
-		_ = os.RemoveAll(reviewPath)
+	reviewPath := filepath.Join(auxDir, "worktree")
+	if _, err := runGit(repoPath, "worktree", "add", "--detach", reviewPath, reviewed.mergeBase); err != nil {
+		_ = os.RemoveAll(auxDir)
+		return "", nil, plannotatorDiff{}, fmt.Errorf("worktree add: %w", err)
 	}
 
-	if _, err := runGit(repoPath, "worktree", "add", "--detach", reviewPath, mergeBase); err != nil {
-		return "", nil, fmt.Errorf("worktree add: %w", err)
-	}
-
-	cleanup := func() {
+	cleanup := sync.OnceFunc(func() {
 		if _, err := runGit(repoPath, "worktree", "remove", "--force", reviewPath); err != nil {
-			log.Warn("plannotator: worktree remove failed, falling back to rm -rf", "err", err, "path", reviewPath)
-			_ = os.RemoveAll(reviewPath)
+			log.Warn("plannotator: worktree remove failed", "err", err, "path", reviewPath)
 		}
-	}
+		if err := os.RemoveAll(auxDir); err != nil {
+			log.Warn("plannotator: auxiliary directory removal failed", "err", err, "path", auxDir)
+		}
+	})
 
-	diff, err := runGit(repoPath, "diff", "--binary", mergeBase+".."+branch)
+	// Use the pinned endpoints even if a ref moves while preparing the checkout.
+	diff, err := runGit(repoPath, "diff", "--binary", reviewed.mergeBase, reviewed.commit, "--")
 	if err != nil {
 		cleanup()
-		return "", nil, fmt.Errorf("git diff: %w", err)
+		return "", nil, plannotatorDiff{}, fmt.Errorf("git diff: %w", err)
 	}
 
 	if strings.TrimSpace(diff) != "" {
@@ -632,11 +768,11 @@ func setupPlannotatorWorktree(log *slog.Logger, repoPath, branch, base, reviewPa
 		applyCmd.Stdin = strings.NewReader(diff)
 		if out, err := applyCmd.CombinedOutput(); err != nil {
 			cleanup()
-			return "", nil, fmt.Errorf("git apply: %s: %w", strings.TrimSpace(string(out)), err)
+			return "", nil, plannotatorDiff{}, fmt.Errorf("git apply: %s: %w", strings.TrimSpace(string(out)), err)
 		}
 	}
 
-	return reviewPath, cleanup, nil
+	return reviewPath, cleanup, reviewed, nil
 }
 
 // runGit runs git in dir and returns stdout. On failure the error includes

@@ -1290,27 +1290,49 @@ func (d *Daemon) recordStoppedInvocation(root, ctx context.Context, path, agent,
 	if run.Execution == nil || root.Err() != nil || ctx.Err() == nil || ordinaryReservationRetained(ctx) {
 		return
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	t, err := ticket.ParseFile(path)
-	if err != nil || t.InvocationID != run.Execution.Invocation.ID || d.claimedElsewhere(t) || t.HasOwnershipMetadata() {
-		return
+	id := run.Execution.Invocation.TicketID
+	err := d.withTicketMutationScope(root, notify.OriginDaemon, func(repo app.MutationRepository) error {
+		st, err := repo.Get(id)
+		if errors.Is(err, app.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		t := st.Ticket
+		if st.FilePath != path || t.InvocationID != run.Execution.Invocation.ID || d.claimedElsewhere(t) || t.HasOwnershipMetadata() {
+			return nil
+		}
+		if claim := executionFrom(ctx); claim != nil {
+			expected := claim.expected
+			// Status overrides can stop this invocation, but an identity edit
+			// must not attach the obsolete invocation's history to the edit.
+			expected.status, expected.runningStatus = t.Status, t.RunningStatus
+			if d.executions[id] != claim || executionOf(t) != expected {
+				return nil
+			}
+		}
+		if run.Execution.GraphBefore != nil {
+			run.Execution.RunnerTermination = run.Result.Termination
+			d.pauseGraphRecoveryLocked(t, path, run.Execution, "workflow interrupted by operator; inspect before Retry", false)
+			d.setTicketState(t.ID, t, path)
+			return nil
+		}
+		run.Outcome, run.OutcomeReason = "failed", "execution cancelled by operator"
+		appendRunHistory(t, run, agent, stage, index)
+		if err := t.SetField("invocation_id", ""); err != nil {
+			return err
+		}
+		if err := repo.Save(st); err != nil {
+			return err
+		}
+		retireExecution(d.config(), run.Execution)
+		d.recordValidatedRun(ctx, stage, agent, t.Pipeline, run)
+		return nil
+	})
+	if err != nil && root.Err() == nil {
+		d.ticketLog(id).Error("record stopped invocation", "err", err)
 	}
-	if run.Execution.GraphBefore != nil {
-		run.Execution.RunnerTermination = run.Result.Termination
-		d.pauseGraphRecoveryLocked(t, path, run.Execution, "workflow interrupted by operator; inspect before Retry", false)
-		d.setTicketState(t.ID, t, path)
-		return
-	}
-	run.Outcome, run.OutcomeReason = "failed", "execution cancelled by operator"
-	appendRunHistory(t, run, agent, stage, index)
-	_ = t.SetField("invocation_id", "")
-	if err := d.writeTicketLocked(t, path, notify.OriginDaemon); err != nil {
-		return
-	}
-	retireExecution(d.config(), run.Execution)
-	d.setTicketState(t.ID, t, path)
-	d.recordValidatedRun(ctx, stage, agent, t.Pipeline, run)
 }
 
 func evaluateAgentExit(t *ticket.Ticket, p *handleExitParams, hookErr error) (pipeline.Action, error) {

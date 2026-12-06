@@ -555,89 +555,70 @@ func (d *Daemon) ordinaryMutationAdmissionContext(ctx context.Context, id string
 
 // DeleteTicket removes the ticket markdown file without triggering worktree cleanup.
 func (d *Daemon) DeleteTicket(id string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
-	if admissionErr != nil {
-		return admissionErr
-	}
-	defer release()
-	d.mu.Lock()
-	ts, ok := d.tickets[id]
-	if !ok {
-		d.mu.Unlock()
-		return web.ErrTicketNotFound
-	}
-	filePath := ts.filePath
-	if ts.ticket.HasWorkflowWaitAuthority() || d.workflowProbeActiveLocked(id) {
-		d.mu.Unlock()
-		return fmt.Errorf("%w: cancel the active workflow wait before deleting ticket %s", web.ErrInvalidState, id)
-	}
-	if err := d.conditionDeleteBlockLocked(ts.ticket); err != nil {
-		d.mu.Unlock()
-		return err
-	}
-	fresh, err := ticket.ParseFile(filePath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		d.mu.Unlock()
-		return err
-	}
-	if fresh != nil && fresh.HasWorkflowWaitAuthority() {
-		d.mu.Unlock()
-		return fmt.Errorf("%w: cancel the active workflow wait before deleting ticket %s", web.ErrInvalidState, id)
-	}
-	kind := ts.ticket.Kind
-	d.mu.Unlock()
-
-	if err := d.guardDeletePath(filePath); err != nil {
-		return err
-	}
-
-	// Deleting an epic keeps its work. The children are ordinary tickets that
-	// happen to be filed under it, so they are taken out of it rather than
-	// deleted with it.
-	if kind == ticket.KindEpic {
-		if err := d.orphanEpicChildren(id); err != nil {
+	err := d.withTicketMutation(func(repo app.MutationRepository) error {
+		ts, ok := d.tickets[id]
+		if !ok {
+			return web.ErrTicketNotFound
+		}
+		if err := d.checkTransferAdmissionLocked(id); err != nil {
 			return err
 		}
-	}
-
-	d.mu.Lock()
-	var cancel context.CancelFunc
-	defer func() {
-		d.mu.Unlock()
-		if cancel != nil {
+		if err := ticket.RejectImportedOwnership(ts.ticket); err != nil {
+			return err
+		}
+		filePath := ts.filePath
+		if err := d.guardDeletePath(filePath); err != nil {
+			return err
+		}
+		st, err := repo.Get(id)
+		current := ts.ticket
+		if err == nil {
+			if filepath.Clean(st.FilePath) != filepath.Clean(filePath) {
+				return fmt.Errorf("ticket path changed")
+			}
+			current = st.Ticket
+		} else if !errors.Is(err, app.ErrNotFound) {
+			return err
+		}
+		if ts.ticket.HasWorkflowWaitAuthority() || current.HasWorkflowWaitAuthority() || d.workflowProbeActiveLocked(id) {
+			return fmt.Errorf("%w: cancel the active workflow wait before deleting ticket %s", web.ErrInvalidState, id)
+		}
+		if err := d.conditionDeleteBlockLocked(current); err != nil {
+			return err
+		}
+		sidecar, err := ticket.NoteSidecarPath(filepath.Dir(filePath), id)
+		if err != nil {
+			return err
+		}
+		// Check and detach all current children under the same lock as deletion.
+		// Otherwise pickup could claim a child after preflight but before Save.
+		if current.Kind == ticket.KindEpic {
+			if err := d.orphanEpicChildrenLocked(repo, filepath.Dir(filePath), id); err != nil {
+				return err
+			}
+		}
+		if err := os.Remove(filePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if cancel := d.running[id]; cancel != nil {
 			cancel()
 		}
-	}()
-	ts, ok = d.tickets[id]
-	if !ok {
+		d.removeQueuedLocked(id)
+		d.broadcastTicketDeleted(ts)
+		delete(d.tickets, id)
+		d.forgetNotifyLocked(id)
+		if current.Parent != "" {
+			d.rederiveEpicLocked(current.Parent, "")
+		}
+		if err := os.Remove(sidecar); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		return nil
+	})
+	if errors.Is(err, ticket.ErrManaged) {
+		return fmt.Errorf("%w: %w", web.ErrInvalidState, err)
 	}
-	if err := d.conditionDeleteBlockLocked(ts.ticket); err != nil {
-		return err
-	}
-	if err := os.Remove(filePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	// The reactions sidecar is invisible to the store, so nothing else would
-	// ever collect it.
-	if err := ticket.RemoveNoteSidecar(filepath.Dir(filePath), id); err != nil {
-		return err
-	}
-	cancel = d.running[id]
-	parent := ts.ticket.Parent
-	d.removeQueuedLocked(id)
-	d.broadcastTicketDeleted(ts)
-	delete(d.tickets, id)
-	// The watcher's own removal event arrives a debounce later and finds no
-	// ticket at this path, so this is the only place the delete reaches the
-	// dispatcher's remembered status.
-	d.forgetNotifyLocked(id)
-	// The epic above it has one child fewer, which can be what finishes it or
-	// what reopens it.
-	if parent != "" {
-		d.rederiveEpicLocked(parent, "")
-	}
-	return nil
+	return mapAppError(err)
 }
 
 func (d *Daemon) conditionDeleteBlockLocked(t *ticket.Ticket) error {
@@ -655,27 +636,35 @@ func (d *Daemon) conditionDeleteBlockLocked(t *ticket.Ticket) error {
 	return nil
 }
 
-// orphanEpicChildren clears parent on every child of an epic that is about to
-// be deleted. A child whose parent cannot be cleared stops the delete: leaving
-// it pointing at a ticket that no longer exists is worse than not deleting.
-// It runs before the file is removed, for the same reason: a remove that fails
-// afterwards leaves an epic with no members, which the next delete or a
-// re-parent fixes, where the other order can strand a child on a missing epic.
-func (d *Daemon) orphanEpicChildren(epicID string) error {
-	d.mu.Lock()
-	var childIDs []string
-	for otherID, ts := range d.tickets {
-		if ts.ticket.Parent == epicID {
-			childIDs = append(childIDs, otherID)
-		}
+func (d *Daemon) orphanEpicChildrenLocked(repo app.MutationRepository, dir, epicID string) error {
+	// Discovery must see children the watcher has not indexed and children
+	// which the scoped List would hide because of a pending transfer.
+	stored, err := store.NewDiskRepo(dir).List()
+	if err != nil {
+		return err
 	}
-	d.mu.Unlock()
-
-	slices.Sort(childIDs)
-	for _, childID := range childIDs {
-		if _, err := d.svc.ClearParent(childID); err != nil {
-			return fmt.Errorf("clearing parent on %s: %w", childID, mapAppError(err))
+	var children []*app.StoredTicket
+	for _, st := range stored {
+		child := st.Ticket
+		if child.Parent != epicID || child.ID == epicID {
+			continue
 		}
+		if err := d.checkTransferAdmissionLocked(child.ID); err != nil {
+			return err
+		}
+		if err := d.guardParentChangeLocked(child); err != nil {
+			return err
+		}
+		if err := child.SetField("parent", ""); err != nil {
+			return err
+		}
+		children = append(children, st)
+	}
+	for _, st := range children {
+		if err := repo.Save(st); err != nil {
+			return fmt.Errorf("clearing parent on %s: %w", st.Ticket.ID, err)
+		}
+		d.broadcastTicketUpdate(st.Ticket.ID)
 	}
 	return nil
 }
@@ -862,8 +851,8 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 			return err
 		}
 		if t.IsAgentEpic() {
-			retargeted, err = app.RetargetEpicChildren(repo, cfg, t)
-			if err != nil {
+			retargeted, err = app.SaveRetargetedEpic(repo, cfg, st, changed)
+			if err != nil || changed {
 				return err
 			}
 		}

@@ -14,7 +14,7 @@ import (
 )
 
 func ticketLaunchJournal(cfg *config.Config) (*launchjournal.Journal, error) {
-	return launchjournal.Open(cfg.LogsDir, cfg.TicketsDir, cfg.DaemonLockPath(), cfg.InstanceName)
+	return launchjournal.Open(cfg.LogsDir, cfg.TicketsDir, cfg.DaemonLockPath())
 }
 
 // Hold the daemon lock across offline mutations. If the daemon already has it,

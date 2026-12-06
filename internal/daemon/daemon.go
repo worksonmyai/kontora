@@ -532,8 +532,9 @@ type Daemon struct {
 	// notifyWarned remembers what each ticket was last warned about for its
 	// notify: and notify_channels: fields, so re-reading an unchanged ticket
 	// does not repeat the warning on every watcher event.
-	notifyWarned map[string]string
-	plannotator  map[string]context.CancelFunc // in-flight plannotator subprocesses
+	notifyWarned       map[string]string
+	plannotator        map[string]context.CancelFunc // in-flight plannotator subprocesses
+	plannotatorReviews sync.Map                      // ticket ID -> *plannotatorReview; observed even outside d.mu
 	// plannotatorDeferred holds the tickets whose pickup runTicket dropped
 	// because a Plannotator session was open. releasePlannotator offers each of
 	// them again when the session closes.
@@ -748,6 +749,22 @@ func (d *Daemon) ticketLog(ticketID string) *slog.Logger {
 	return d.log.With("ticket", ticketID)
 }
 
+func prepareStartupBoard(cfg *config.Config) (string, error) {
+	if err := cfg.Web.ValidateConnection(); err != nil {
+		return "", err
+	}
+	tasksDir := expandTilde(cfg.TicketsDir)
+	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
+		return "", fmt.Errorf("creating tickets dir: %w", err)
+	}
+	// Resolve before scanning or watching so a symlink cannot redirect later writes.
+	resolved, err := config.DirectoryIdentity(tasksDir)
+	if err != nil {
+		return "", fmt.Errorf("resolving tickets dir: %w", err)
+	}
+	return resolved, nil
+}
+
 func (d *Daemon) Run(ctx context.Context) error {
 	// Claim SIGHUP first. A signal delivered before signal.Notify takes its
 	// default disposition and terminates the process, so every statement above
@@ -771,18 +788,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// lifetime, which is why reloadConfig pins them (see pinRestartOnly).
 	startup := *d.config()
 	cfg := &startup
-
-	if err := cfg.Web.ValidateConnection(); err != nil {
-		return err
-	}
-	tasksDir := expandTilde(cfg.TicketsDir)
-	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
-		return fmt.Errorf("creating tickets dir: %w", err)
-	}
-	// Resolve before scanning or watching so a symlink cannot redirect later writes.
-	tasksDir, err = config.DirectoryIdentity(tasksDir)
+	tasksDir, err := prepareStartupBoard(cfg)
 	if err != nil {
-		return fmt.Errorf("resolving tickets dir: %w", err)
+		return err
 	}
 	cfg.SetEffectiveTicketsDir(tasksDir)
 	d.cfg.Store(cfg)
@@ -842,7 +850,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}
 		d.log.Error("recovering ticket transfers", "err", recoveryErr)
 	}
-	launches, err := launchjournal.Open(cfg.LogsDir, tasksDir, d.lockPath, d.instanceName)
+	launches, err := launchjournal.Open(cfg.LogsDir, tasksDir, d.lockPath)
 	if err != nil {
 		return fmt.Errorf("open ticket launch journal: %w", err)
 	}
@@ -1371,14 +1379,14 @@ func (d *Daemon) adoptObservedTicket(t *ticket.Ticket, path string, observed os.
 			cancel()
 		}
 		if t.Status == ticket.StatusCancelled {
-			d.background.Go(func() { d.cleanupWorktree(log, t) })
+			d.queueObservedWorktreeCleanup(log, t, path, prev)
 		}
 	case t.Status == ticket.StatusDone, t.Status == ticket.StatusArchived:
 		if cancel, ok := d.running[t.ID]; ok {
 			log.Info("killing agent", "reason", "user set "+string(t.Status))
 			cancel()
 		}
-		d.background.Go(func() { d.cleanupWorktree(log, t) })
+		d.queueObservedWorktreeCleanup(log, t, path, prev)
 	default:
 		if cfg.IsCustomStatus(string(t.Status)) {
 			if cancel, ok := d.running[t.ID]; ok {
@@ -1478,24 +1486,61 @@ func ticketBase(t *ticket.Ticket) string {
 // propagate errors — a failed cleanup should not block ticket completion.
 // Dirty worktrees are preserved (branch and directory kept intact).
 func (d *Daemon) removeWorktreeAt(log *slog.Logger, t *ticket.Ticket, repoPath, wtPath string) {
-	if d.workflowWorktreeReserved(repoPath, wtPath) {
-		log.Warn("worktree cleanup refused while a workflow wait reserves it")
+	if wtPath == "" {
 		return
 	}
-	if wtPath != "" {
-		if err := d.GuardTicketLaunch("", "", "", launchWorktreePath(wtPath)); err != nil {
-			log.Warn("worktree cleanup refused by ticket launch journal", "err", err)
-			return
+	cfg := d.config()
+	removed, err := d.removeKnownTicketWorktree(cfg, t, repoPath, wtPath, ticketBranch(cfg, t))
+	d.logRemoveResult(log, removed, err)
+}
+
+// The caller supplies the path used by the execution, not a new branch lookup
+// based on edited ticket fields. A recorded checkout must agree with both.
+func (d *Daemon) removeKnownTicketWorktree(cfg *config.Config, t *ticket.Ticket, repoPath, wtPath, branch string) (bool, error) {
+	if t.HasOwnershipMetadata() || d.claimedElsewhere(t) || ticket.CheckBoardControl(expandTilde(cfg.TicketsDir)) != nil {
+		return false, fmt.Errorf("ordinary cleanup refused for managed or foreign control state")
+	}
+	if repoPath == "" {
+		return false, fmt.Errorf("%w: execution checkout repository missing", worktree.ErrRecoveryRequired)
+	}
+	common, err := worktree.CommonDir(repoPath)
+	if err != nil {
+		return false, err
+	}
+	if ticketRepo := expandTilde(t.Path); ticketRepo != repoPath {
+		if ticketRepo == "" {
+			return false, fmt.Errorf("%w: ticket checkout repository missing", worktree.ErrRecoveryRequired)
+		}
+		ticketCommon, err := worktree.CommonDir(ticketRepo)
+		if err != nil || ticketCommon != common {
+			return false, fmt.Errorf("%w: ticket checkout repository changed", worktree.ErrRecoveryRequired)
 		}
 	}
-	removed, err := d.removeTicketWorktree(d.config(), t, repoPath, wtPath)
-	d.logRemoveResult(log, removed, err)
+	expected := worktree.Checkout{Repository: common, Path: launchWorktreePath(wtPath), Branch: branch}
+	recorded, err := readTicketCheckout(cfg, t.ID)
+	if err != nil {
+		return false, fmt.Errorf("reading ticket checkout: %w", err)
+	}
+	if recorded != nil && *recorded != expected {
+		return false, fmt.Errorf("%w: recorded ticket checkout does not match the execution", worktree.ErrRecoveryRequired)
+	}
+	return d.removeGuardedTicketWorktree(cfg, t, repoPath, expected)
+}
+
+func (d *Daemon) removeGuardedTicketWorktree(cfg *config.Config, t *ticket.Ticket, repoPath string, checkout worktree.Checkout) (bool, error) {
+	if d.workflowWorktreeReserved(repoPath, checkout.Path) {
+		return false, fmt.Errorf("worktree is reserved by a workflow wait")
+	}
+	if err := d.GuardTicketLaunch("", checkout.Repository, checkout.Branch, checkout.Path); err != nil {
+		return false, err
+	}
+	return d.removeTicketWorktree(cfg, t, repoPath, checkout)
 }
 
 func (d *Daemon) logRemoveResult(log *slog.Logger, removed bool, err error) {
 	switch {
 	case errors.Is(err, worktree.ErrDirtyWorktree):
-		log.Warn("worktree has uncommitted changes, keeping it")
+		log.Warn("worktree has local changes or files, keeping it")
 	case err != nil:
 		log.Warn("worktree cleanup failed", "err", err)
 	case removed:
@@ -1526,14 +1571,33 @@ func isTerminalOverride(s ticket.Status) bool {
 	return s == ticket.StatusCancelled || s == ticket.StatusDone || s == ticket.StatusArchived
 }
 
-// cleanupWorktree resolves repo info from a ticket and removes its worktree.
-// Safe to call from a goroutine. Callers must not hold d.mu.
+func sameTicketCheckoutTarget(cfg *config.Config, a, b *ticket.Ticket) bool {
+	return a.ID == b.ID && a.Path == b.Path && ticketBranch(cfg, a) == ticketBranch(cfg, b)
+}
+
+func (d *Daemon) queueObservedWorktreeCleanup(log *slog.Logger, t *ticket.Ticket, filePath string, prev *ticketState) {
+	if prev != nil && !sameTicketCheckoutTarget(d.config(), prev.ticket, t) {
+		log.Warn("worktree cleanup skipped because ticket checkout identity changed")
+		return
+	}
+	snapshot := t.Clone()
+	d.background.Go(func() { d.cleanupTicketWorktree(log, snapshot, filePath, "") })
+}
+
 func (d *Daemon) cleanupWorktree(log *slog.Logger, t *ticket.Ticket) {
-	if t.HasOwnershipMetadata() || d.claimedElsewhere(t) || ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)) != nil {
+	d.cleanupTicketWorktree(log, t, "", "")
+}
+
+// A branch name in the edited ticket's repository is not proof of ownership.
+// Older tickets without a recorded checkout can only clean up the managed path.
+// Safe to call from a goroutine. Callers must not hold d.mu.
+func (d *Daemon) cleanupTicketWorktree(log *slog.Logger, t *ticket.Ticket, filePath, branchKey string) {
+	cfg := d.config()
+	if t.HasOwnershipMetadata() || d.claimedElsewhere(t) || ticket.CheckBoardControl(expandTilde(cfg.TicketsDir)) != nil {
 		log.Warn("ordinary cleanup refused for managed or foreign control state")
 		return
 	}
-	_, repoPath, err := d.resolvePath(t)
+	repoName, repoPath, err := d.resolvePath(t)
 	if err != nil {
 		log.Warn("worktree cleanup: resolve path failed", "err", err)
 		return
@@ -1545,21 +1609,47 @@ func (d *Daemon) cleanupWorktree(log *slog.Logger, t *ticket.Ticket) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	branch := ticketBranch(d.config(), t)
+	if filePath != "" {
+		// The watcher or teardown may have queued this before a new edit.
+		current, err := ticket.ParseFile(filePath)
+		if err != nil || !isTerminalOverride(current.Status) || !current.Kontora ||
+			current.HasOwnershipMetadata() || d.claimedElsewhere(current) || !sameTicketCheckoutTarget(cfg, t, current) {
+			return
+		}
+		t = current
+	}
+	branch := ticketBranch(cfg, t)
+	key := commonDir + "\x00" + branch
+	if branchKey != "" && branchKey != key {
+		log.Warn("worktree cleanup skipped because execution checkout identity changed")
+		return
+	}
 	_, running := d.running[t.ID]
-	_, branchReserved := d.branchHolderLocked(commonDir + "\x00" + branch)
+	_, branchReserved := d.branchHolderLocked(key)
 	if running || branchReserved {
 		log.Warn("worktree cleanup deferred while execution remains reserved")
 		return
 	}
-	wtPath, err := worktree.FindWorktreeForBranch(repoPath, branch)
+	checkout, err := readTicketCheckout(cfg, t.ID)
 	if err != nil {
-		log.Warn("worktree cleanup: find checkout failed", "err", err)
+		log.Warn("worktree cleanup: read checkout identity failed", "err", err)
 		return
 	}
-	if wtPath != "" {
-		d.removeWorktreeAt(log, t, repoPath, wtPath)
+	if checkout == nil {
+		managed := d.worktrees.Path(repoName, t.ID)
+		checkout = &worktree.Checkout{
+			Repository: commonDir, Branch: branch,
+			Path: filepath.Join(launchWorktreePath(filepath.Dir(managed)), filepath.Base(managed)),
+		}
+	} else if checkout.Repository != commonDir || checkout.Branch != branch {
+		log.Warn("worktree cleanup skipped because recorded checkout identity changed")
+		return
 	}
+	// Keep the daemon reservation check and removal indivisible relative to
+	// pickup. TryRemoveCheckout will preserve the checkout rather than wait
+	// for a Git ownership lock held by (possibly hook-running) worktree add.
+	removed, err := d.removeGuardedTicketWorktree(cfg, t, repoPath, *checkout)
+	d.logRemoveResult(log, removed, err)
 }
 
 // blockersLocked returns the dependency ids that hold a ticket back: the ones
@@ -1785,6 +1875,7 @@ func (d *Daemon) runTicket(ctx context.Context, ticketID string) {
 		return
 	}
 	defer d.finishOrdinaryRun(taskCtx, taskCancel, ticketID, branchKey, filePath, log)
+	defer d.pauseChangedExecution(ctx, taskCtx, ticketID, filePath)
 	branch := ticketBranch(cfg, t)
 	if !d.prepareExecution(taskCtx, t, filePath) {
 		return
@@ -1798,6 +1889,14 @@ func (d *Daemon) runTicket(ctx context.Context, ticketID string) {
 		return
 	}
 
+	if !t.IsAgentEpic() && t.Pipeline == "" && t.Stage == config.ReworkStageName {
+		if !cfg.ReworkIsBuiltin {
+			d.pauseExecution(taskCtx, t, filePath, "standalone review requires the built-in rework stage")
+			return
+		}
+		d.runReworkStage(ctx, taskCtx, cfg, log, ticketID, t, filePath)
+		return
+	}
 	if t.IsAgentEpic() || t.Pipeline == "" {
 		d.runSimpleTicket(ctx, taskCtx, cfg, log, ticketID, t, filePath)
 		return
@@ -2076,6 +2175,55 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 	}
 }
 
+// An identity edit invalidates the exit result, not the local claim. Once the
+// old execution has stopped, park the edited ticket rather than replaying it.
+func (d *Daemon) pauseChangedExecution(root, task context.Context, id, path string) {
+	claim := executionFrom(task)
+	if claim == nil || root.Err() != nil || ordinaryReservationRetained(task) {
+		return
+	}
+	if current, err := ticket.ParseFile(path); err != nil || !current.IsRunning() {
+		return
+	}
+	var saved bool
+	err := d.withTicketMutationScope(root, notify.OriginDaemon, func(repo app.MutationRepository) error {
+		if d.executions[id] != claim || d.launchBlocksRecovery(id) {
+			return nil
+		}
+		st, err := repo.Get(id)
+		if errors.Is(err, app.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		t := st.Ticket
+		actual, expected := executionOf(t), claim.expected
+		if st.FilePath != path || t.HasOwnershipMetadata() || t.IsPassiveEpic() || actual == expected ||
+			actual.status != expected.status || actual.runningStatus != expected.runningStatus ||
+			actual.owner != d.instanceName || actual.started != expected.started || actual.invocation != expected.invocation {
+			return nil
+		}
+		if err := t.SetField("status", string(ticket.StatusPaused)); err != nil {
+			return err
+		}
+		if err := t.SetField("last_error", "ticket execution changed while running; inspect the edited ticket before retrying"); err != nil {
+			return err
+		}
+		if err := repo.Save(st); err != nil {
+			return err
+		}
+		saved = true
+		return nil
+	})
+	if err != nil && root.Err() == nil {
+		d.ticketLog(id).Error("park changed execution", "err", err)
+	}
+	if saved {
+		d.broadcastTicketUpdateLocking(id)
+	}
+}
+
 func (d *Daemon) simpleInterrupted(root, task context.Context, p exitGuardParams) bool {
 	if task.Err() == nil {
 		return false
@@ -2086,7 +2234,7 @@ func (d *Daemon) simpleInterrupted(root, task context.Context, p exitGuardParams
 	}
 	if current, err := ticket.ParseFile(p.filePath); err == nil {
 		if isTerminalOverride(current.Status) && !d.claimedElsewhere(current) && (p.execution == nil || current.InvocationID == p.execution.Invocation.ID) {
-			d.removeWorktreeAt(p.log, current, p.repoPath, p.wtPath)
+			d.removeOverriddenWorktree(p, current)
 		}
 	}
 	p.log.Info("interrupted by user")
@@ -2104,6 +2252,18 @@ type exitGuardParams struct {
 	execution *executionRecord
 	claim     *executionClaim
 	snapshot  *ticket.Ticket
+}
+
+func (d *Daemon) removeOverriddenWorktree(p exitGuardParams, current *ticket.Ticket) {
+	snapshot := p.snapshot
+	if p.claim != nil {
+		snapshot = p.claim.snapshot
+	}
+	if snapshot != nil && !sameTicketCheckoutTarget(d.config(), snapshot, current) {
+		p.log.Warn("worktree cleanup skipped because execution checkout identity changed")
+		return
+	}
+	d.removeWorktreeAt(p.log, current, p.repoPath, p.wtPath)
 }
 
 // readTicketForExit re-reads the ticket after an agent has exited and reports
@@ -2126,7 +2286,7 @@ func (d *Daemon) readTicketForExit(p exitGuardParams) (*ticket.Ticket, bool) {
 	if !t2.IsRunning() && d.isUserOverride(t2.Status) {
 		p.log.Info("user override during execution", "status", t2.Status)
 		if isTerminalOverride(t2.Status) && !d.claimedElsewhere(t2) {
-			d.removeWorktreeAt(p.log, t2, p.repoPath, p.wtPath)
+			d.removeOverriddenWorktree(p, t2)
 		}
 		d.mu.Lock()
 		d.tickets[p.ticketID] = newTicketState(t2, p.filePath)
@@ -2192,6 +2352,10 @@ type handleExitParams struct {
 
 func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParams) {
 	defer d.recordStoppedInvocation(ctx, taskCtx, p.filePath, p.agentName, p.stageName, p.run, p.runData)
+	guard := exitGuardParams{
+		log: p.log, ticketID: p.ticketID, filePath: p.filePath, repoPath: p.repoPath, wtPath: p.wtPath,
+		execution: p.runData.Execution, claim: executionFrom(taskCtx),
+	}
 	// If context was cancelled, don't evaluate exit as a pipeline failure.
 	// Distinguish daemon shutdown (ctx cancelled) from user cancel (only taskCtx).
 	if taskCtx.Err() != nil {
@@ -2202,7 +2366,7 @@ func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParam
 		// User changed status (e.g. cancelled, done, paused, or open) while running. Clean up worktree if in a terminal override.
 		if t2, err := ticket.ParseFile(p.filePath); err == nil {
 			if isTerminalOverride(t2.Status) && !d.claimedElsewhere(t2) && (p.runData.Execution == nil || t2.InvocationID == p.runData.Execution.Invocation.ID) {
-				d.removeWorktreeAt(p.log, t2, p.repoPath, p.wtPath)
+				d.removeOverriddenWorktree(guard, t2)
 			}
 		}
 		p.log.Info("interrupted by user", "stage", p.stageName)
@@ -2212,10 +2376,6 @@ func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParam
 	// Checked before the hooks for what it rules out, not for the ticket it
 	// returns: an exit the guards discard is not this stage's outcome to act on,
 	// and hooks that write the worktree must not run for it.
-	guard := exitGuardParams{
-		log: p.log, ticketID: p.ticketID, filePath: p.filePath, repoPath: p.repoPath, wtPath: p.wtPath,
-		execution: p.runData.Execution, claim: executionFrom(taskCtx),
-	}
 	if _, ok := d.readTicketForExit(guard); !ok {
 		return
 	}
@@ -2449,7 +2609,7 @@ func (d *Daemon) prepareWorktreeForAgent(taskCtx context.Context, p prepareWorkt
 		d.pauseExecution(taskCtx, p.t, p.filePath, "cannot prepare worktree: "+err.Error())
 		return "", "", false
 	}
-	wtPath, created, err := d.worktrees.Create(worktree.CreateOpts{
+	wtPath, created, err := d.createTicketWorktree(p.cfg, worktree.CreateOpts{
 		RepoPath: repoPath, RepoName: repoName, TaskID: p.ticketID,
 		Branch: p.branch, Base: ticketBase(p.t),
 	})

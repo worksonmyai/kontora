@@ -98,6 +98,13 @@ func StartControl(ctx context.Context, mainSession, windowName, viewer string, r
 	}
 	setup, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
+	if strings.Contains(windowName, ".") {
+		id, err := ResolveExactWindowIdentity(setup, mainSession, windowName)
+		if err != nil {
+			return nil, err
+		}
+		return StartControlIdentity(ctx, id, viewer, rw)
+	}
 	// list-panes has no after-hook and, unlike display-message, cannot succeed
 	// with a missing target and an empty context. Refuse multi-pane windows.
 	out, err := controlRun(setup, "list-panes", "-t", WindowTarget(mainSession, windowName), "-F", "#{pane_id} #{window_id}")

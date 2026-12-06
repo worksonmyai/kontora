@@ -64,6 +64,7 @@ func TestCleanupWorktreePreservesReservedBranch(t *testing.T) {
 					assert.Equal(t, active.Dir, wt)
 
 					stop()
+					closed.ID, closed.Path = "tst-active", h.repoDir
 					d.cleanupWorktree(testLogger(t), closed)
 					if termination == "uncertain" {
 						assert.DirExists(t, active.Dir, "uncertain termination must retain branch ownership")

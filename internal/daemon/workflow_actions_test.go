@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"os"
 	"testing"
 
@@ -179,7 +180,11 @@ func TestWorkflowUnsupportedAutomation(t *testing.T) {
 	for _, action := range []string{"annotate", "claim annotate", "park annotate", "rework"} {
 		t.Run(action, func(t *testing.T) {
 			f := workflowActionFixture(t)
-			require.NoError(t, f.tkt.SetField("status", "open"))
+			status := "open"
+			if action == "rework" {
+				status = "human_review"
+			}
+			require.NoError(t, f.tkt.SetField("status", status))
 			f.write(t)
 			f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
 			before := f.h.readTask(f.tkt.ID + ".md")
@@ -192,7 +197,7 @@ func TestWorkflowUnsupportedAutomation(t *testing.T) {
 			case "park annotate":
 				err = f.d.parkForAnnotation(f.tkt.ID)
 			case "rework":
-				err = f.d.transitionToRework(f.tkt.ID)
+				err = f.d.transitionToRework(context.Background(), f.tkt.ID, t.TempDir(), "review feedback")
 			}
 			require.ErrorIs(t, err, web.ErrInvalidState)
 			assert.Equal(t, before, f.h.readTask(f.tkt.ID+".md"))

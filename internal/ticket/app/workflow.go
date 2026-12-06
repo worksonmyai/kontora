@@ -169,7 +169,10 @@ func retryWorkflowWait(cfg *config.Config, t *ticket.Ticket) error {
 	if err := ValidateWorkflowReentry(cfg, identity); err != nil {
 		return err
 	}
-	if !w.Disarmed {
+	// Pickup may pause after a wait fires but before it binds an invocation.
+	// Retry can requeue that continuation, not a pending scheduler-owned wait.
+	readyToRetry := t.Status == ticket.StatusPaused && w.Phase == "ready" && t.GraphState.Continuation
+	if !w.Disarmed && !readyToRetry {
 		return fmt.Errorf("%w: workflow wait is already armed", ErrInvalidState)
 	}
 	// After the deadline, the scheduler can only advance a plugin wait to
@@ -198,6 +201,9 @@ func initStage(cfg *config.Config, t *ticket.Ticket, req InitRequest, reinit boo
 			return fmt.Errorf("%w: graph initialization must start at entry %q; use workflow-restart for an existing execution", ErrInvalidState, definition.Graph.Entry)
 		}
 	} else if stage == "" {
+		if len(definition.Legacy) == 0 {
+			return fmt.Errorf("%w: pipeline %q has no stages", ErrInvalidState, t.Pipeline)
+		}
 		stage = definition.Legacy[0].Stage
 		if reinit && previousStage != "" && t.Pipeline == previousPipeline {
 			stage = previousStage

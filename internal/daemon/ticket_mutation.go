@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -159,6 +160,18 @@ func (r *daemonMutationRepository) List() ([]*app.StoredTicket, error) {
 	return visible, nil
 }
 
+func (d *Daemon) guardParentChangeLocked(t *ticket.Ticket) error {
+	if err := app.ValidateParentChange(t); err != nil {
+		return err
+	}
+	id := t.ID
+	_, live := d.liveRuns[id]
+	if d.running[id] != nil || d.executions[id] != nil || live || d.launchBlocksRecovery(id) {
+		return fmt.Errorf("%w: cannot change parent of ticket %s until execution stops", app.ErrInvalidState, id)
+	}
+	return nil
+}
+
 func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 	if st == nil || st.Ticket == nil {
 		return fmt.Errorf("missing ticket")
@@ -178,6 +191,14 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 	}
 	if cached, ok := r.d.tickets[st.Ticket.ID]; ok && filepath.Clean(cached.filePath) != filepath.Clean(st.FilePath) {
 		return fmt.Errorf("ticket path changed")
+	}
+	if current.Ticket.Parent != st.Ticket.Parent {
+		if err := r.d.guardParentChangeLocked(current.Ticket); err != nil {
+			return err
+		}
+	}
+	if err := r.pauseParkedContinuation(current.Ticket, st.Ticket); err != nil {
+		return err
 	}
 	data, err := st.Ticket.Marshal()
 	if err != nil {
@@ -215,6 +236,18 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 		r.d.rederiveEpicLocked(t.ID, "")
 	} else {
 		r.d.rederiveEpicMoveLocked(previous, t)
+	}
+	return nil
+}
+
+// A failed pickup can park a ready continuation before binding it. Disarm
+// it so Retry is offered; leave the saved visit and wake evidence intact.
+func (r *daemonMutationRepository) pauseParkedContinuation(current, target *ticket.Ticket) error {
+	if state := target.GraphState; r.origin == notify.OriginDaemon && current.Status != ticket.StatusPaused &&
+		target.Status == ticket.StatusPaused && target.InvocationID == "" && state != nil && state.Continuation &&
+		state.Wait != nil && state.Wait.Phase == "ready" && !state.Wait.Disarmed && state.Revision != math.MaxUint64 {
+		_, err := app.PauseWorkflowWait(target)
+		return err
 	}
 	return nil
 }

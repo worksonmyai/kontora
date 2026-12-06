@@ -1056,6 +1056,10 @@ func TestFinalSummaryTerminalStates(t *testing.T) {
 			entries, err := os.ReadDir(filepath.Join(h.logsDir, "tst-fin"))
 			require.NoError(t, err)
 			for _, e := range entries {
+				// Stage worktree preparation keeps a checkout identity in the log directory.
+				if !e.IsDir() && e.Name() == filepath.Base(ticketCheckoutPath(h.cfg, "tst-fin")) {
+					continue
+				}
 				if tc.hookPauses && e.IsDir() && e.Name() == "hooks" {
 					continue
 				}

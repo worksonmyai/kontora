@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/worksonmyai/kontora/internal/config"
-	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/prompt"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -262,79 +261,53 @@ func annotationsPath(reviewsDir, id string) string {
 // parkForAnnotation records the ticket's current status in
 // annotation_return_status and sends it back to todo with attempt=0, leaving the
 // stage alone so the annotation run can continue that stage's session.
-//
-// The whole read-modify-write holds d.mu, because a scheduler pickup takes the
-// same lock to claim a ticket. Without that, a pickup could claim the ticket
-// between the read and the write and then write back a ticket it read before the
-// park, which would drop the marker and orphan the annotations.
 func (d *Daemon) parkForAnnotation(id string) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	ts, ok := d.tickets[id]
-	if !ok {
-		return web.ErrTicketNotFound
-	}
-	filePath := ts.filePath
-	if _, running := d.running[id]; running {
-		return fmt.Errorf("%w: the ticket started running while the annotation session was open", web.ErrInvalidState)
-	}
-
-	// Read from disk rather than from the cache: the file is the state a pickup
-	// would act on.
-	t2, err := ticket.ParseFile(filePath)
-	if err != nil {
-		return fmt.Errorf("re-read ticket: %w", err)
-	}
-	if d.isGraphTicket(t2) {
-		return fmt.Errorf("%w: automatic ticket annotation is unavailable for graph workflows", web.ErrInvalidState)
-	}
-	// A Plannotator session can stay open for as long as its timeout allows, and
-	// the ticket can be moved or finished in the meantime. Parking then would
-	// record a status the annotation run must not restore.
-	if t2.Status != annotateStatus {
-		return fmt.Errorf("%w: ticket moved to %s while the annotation session was open", web.ErrInvalidState, t2.Status)
-	}
-	if t2.AnnotationReturnStatus != "" {
-		return fmt.Errorf("%w: the ticket is already parked for an annotation run", web.ErrInvalidState)
-	}
-
-	// The scheduler only picks up a kontora ticket, so an uninitialized one is
-	// adopted here or its annotations are never read. It keeps its own pipeline
-	// and agent fields, which stay empty when it has none: the run needs neither.
-	if err := t2.SetField("kontora", true); err != nil {
-		return fmt.Errorf("set kontora: %w", err)
-	}
-	if err := t2.SetField("annotation_return_status", string(t2.Status)); err != nil {
-		return fmt.Errorf("set annotation_return_status: %w", err)
-	}
-	// The park is the pickup the schedule was waiting for. Left behind, the
-	// timestamp survives the annotation run and every move that follows it, and
-	// the daemon starts the agent again at an instant nobody is expecting.
-	if err := t2.ClearSchedule(); err != nil {
-		return fmt.Errorf("clear %s: %w", ticket.FieldScheduledAt, err)
-	}
-	if err := t2.SetField("status", string(ticket.StatusTodo)); err != nil {
-		return fmt.Errorf("set status: %w", err)
-	}
-	// The stage runs again from the start against the rewritten ticket, so its
-	// attempts start over. last_error is left alone: a ticket parked from paused
-	// returns to paused, and the reason it paused still applies.
-	if err := t2.SetField("attempt", 0); err != nil {
-		return fmt.Errorf("reset attempt: %w", err)
-	}
-	if _, err := app.ApplyNotifyDefaults(d.config(), t2); err != nil {
-		return err
-	}
-	// A reviewer submitted these annotations, so this parking is a request.
-	if err := d.writeTicketLocked(t2, filePath, notify.OriginRequest); err != nil {
-		return fmt.Errorf("write ticket: %w", err)
-	}
-
-	d.setTicketState(id, t2, filePath)
-	d.enqueue(t2)
-	d.broadcastTicketUpdate(id)
-	return nil
+	return mapAppError(d.withTicketMutation(func(repo app.MutationRepository) error {
+		if d.running[id] != nil {
+			return fmt.Errorf("%w: the ticket started running while the annotation session was open", web.ErrInvalidState)
+		}
+		st, err := repo.Get(id)
+		if err != nil {
+			return err
+		}
+		t := st.Ticket
+		if d.isGraphTicket(t) {
+			return fmt.Errorf("%w: automatic ticket annotation is unavailable for graph workflows", web.ErrInvalidState)
+		}
+		// The reviewer may have left the session open while the ticket moved.
+		if t.Status != annotateStatus {
+			return fmt.Errorf("%w: ticket moved to %s while the annotation session was open", web.ErrInvalidState, t.Status)
+		}
+		if t.AnnotationReturnStatus != "" {
+			return fmt.Errorf("%w: the ticket is already parked for an annotation run", web.ErrInvalidState)
+		}
+		// An uninitialized ticket must be adopted before pickup can see it.
+		if err := t.SetField("kontora", true); err != nil {
+			return fmt.Errorf("set kontora: %w", err)
+		}
+		if err := t.SetField("annotation_return_status", string(t.Status)); err != nil {
+			return fmt.Errorf("set annotation_return_status: %w", err)
+		}
+		// The annotation run replaces any scheduled pickup.
+		if err := t.ClearSchedule(); err != nil {
+			return fmt.Errorf("clear %s: %w", ticket.FieldScheduledAt, err)
+		}
+		if err := t.SetField("status", string(ticket.StatusTodo)); err != nil {
+			return fmt.Errorf("set status: %w", err)
+		}
+		if err := t.SetField("attempt", 0); err != nil {
+			return fmt.Errorf("reset attempt: %w", err)
+		}
+		if _, err := app.ApplyNotifyDefaults(d.config(), t); err != nil {
+			return err
+		}
+		if err := repo.Save(st); err != nil {
+			return fmt.Errorf("write ticket: %w", err)
+		}
+		d.enqueue(t)
+		d.broadcastTicketUpdate(id)
+		return nil
+	}))
 }
 
 func readPendingAnnotations(path string) (string, error) {

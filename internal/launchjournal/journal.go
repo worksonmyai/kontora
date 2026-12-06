@@ -4,6 +4,7 @@ package launchjournal
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +39,9 @@ var (
 type Record struct {
 	TicketID     string              `json:"ticket_id"`
 	Generation   string              `json:"generation"`
+	Instance     string              `json:"instance,omitempty"`
+	ClaimOwner   string              `json:"claim_owner,omitempty"`
+	ClaimBinding ClaimBinding        `json:"claim_binding,omitzero"`
 	State        State               `json:"state"`
 	Window       tmux.WindowIdentity `json:"window,omitzero"`
 	Repository   string              `json:"repository,omitempty"` // git common dir
@@ -49,6 +53,16 @@ type Record struct {
 	Invocation   string              `json:"invocation_id,omitempty"`
 	Evaluation   string              `json:"evaluation_id,omitempty"`
 	Poll         string              `json:"poll_id,omitempty"`
+}
+
+// ClaimBinding describes the unlaunched claim, not any preceding window
+// whose tombstone happens to share the same record.
+type ClaimBinding struct {
+	Repository string `json:"repository"`
+	Branch     string `json:"branch"`
+	Worktree   string `json:"worktree"`
+	Pipeline   string `json:"pipeline"`
+	Stage      string `json:"stage"`
 }
 
 func (r Record) HasWindow() bool    { return r.Window != (tmux.WindowIdentity{}) }
@@ -68,12 +82,11 @@ type entry struct {
 
 type Journal struct {
 	scope scope
-	dir   string
+	root  string
 }
 
-// Open resolves the daemon's scope without creating a journal. Pass the same
-// board, daemon lock path and instance as daemon start (not the tmux session).
-func Open(logsDir, board, lockPath, instance string) (*Journal, error) {
+// Open resolves the local board and lock scope without creating a journal.
+func Open(logsDir, board, lockPath string) (*Journal, error) {
 	if logsDir == "" || board == "" || lockPath == "" {
 		return nil, errors.New("ticket launch journal needs logs, board and daemon lock paths")
 	}
@@ -89,9 +102,12 @@ func Open(logsDir, board, lockPath, instance string) (*Journal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve ticket launch logs: %w", err)
 	}
-	s := scope{Board: board, Lock: lockPath, Instance: instance}
+	return &Journal{scope: scope{Board: board, Lock: lockPath}, root: filepath.Join(logsDir, "ticket-launches-v1")}, nil
+}
+
+func (s scope) key() string {
 	key, _ := json.Marshal(s)
-	return &Journal{scope: s, dir: filepath.Join(logsDir, "ticket-launches-v1", fmt.Sprintf("%x", sha256.Sum256(key)))}, nil
+	return fmt.Sprintf("%x", sha256.Sum256(key))
 }
 
 func canonicalPath(path string) (string, error) {
@@ -131,8 +147,6 @@ func resolveExistingPrefix(path string) (string, error) {
 	return filepath.Join(resolved, path[separator+1:]), nil
 }
 
-func (j *Journal) path(id string) string { return filepath.Join(j.dir, id+".json") }
-
 func validate(r Record) error {
 	if !ticket.IsSafeID(r.TicketID) || r.Generation == "" {
 		return errors.New("invalid ticket launch generation")
@@ -154,44 +168,164 @@ func validate(r Record) error {
 
 // Load returns os.ErrNotExist when the ticket has no journal in this scope.
 func (j *Journal) Load(id string) (Record, error) {
+	e, err := j.load(id)
+	return e.Record, err
+}
+
+func (j *Journal) load(id string) (entry, error) {
 	if !ticket.IsSafeID(id) {
-		return Record{}, errors.New("invalid ticket id")
+		return entry{}, errors.New("invalid ticket id")
 	}
-	path := j.path(id)
-	data, err := os.ReadFile(path)
+	records, err := j.find(id)
 	if err != nil {
-		return Record{}, err
+		return entry{}, err
 	}
-	var e entry
-	if err := json.Unmarshal(data, &e); err != nil {
-		return Record{}, fmt.Errorf("read ticket launch %s: %w", path, err)
+	if len(records) == 0 {
+		return entry{}, os.ErrNotExist
 	}
-	if e.Version != 1 || e.Scope != j.scope || e.TicketID != id {
-		return Record{}, fmt.Errorf("invalid ticket launch scope in %s", path)
-	}
-	return e.Record, validate(e.Record)
+	return records[0], nil
 }
 
 func (j *Journal) List() ([]Record, error) {
-	entries, err := os.ReadDir(j.dir)
+	entries, err := j.find("")
+	if err != nil {
+		return nil, err
+	}
+	records := make([]Record, 0, len(entries))
+	for _, e := range entries {
+		records = append(records, e.Record)
+	}
+	return records, nil
+}
+
+// Legacy directories included the mutable instance name in their hash. Read
+// them only when their persisted scope agrees with both local paths and the
+// directory hash. A competing generation must not be hidden by a tombstone.
+func (j *Journal) find(id string) ([]entry, error) {
+	dirs, err := os.ReadDir(j.root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var records []Record
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".json") {
+	var records []entry
+	seen := make(map[string]bool)
+	for _, d := range dirs {
+		if len(d.Name()) != sha256.Size*2 {
 			continue
 		}
-		r, err := j.Load(strings.TrimSuffix(e.Name(), ".json"))
+		if _, err := hex.DecodeString(d.Name()); err != nil {
+			continue
+		}
+		dir := filepath.Join(j.root, d.Name())
+		if !d.IsDir() {
+			return nil, fmt.Errorf("invalid ticket launch directory %s", dir)
+		}
+		entries, err := j.findInDir(dir, id)
 		if err != nil {
 			return nil, err
 		}
-		records = append(records, r)
+		for _, e := range entries {
+			if seen[e.TicketID] {
+				return nil, fmt.Errorf("%w: multiple launch journals for %s under %s", ErrReserved, e.TicketID, j.root)
+			}
+			seen[e.TicketID] = true
+			if e.Instance == "" {
+				e.Instance = e.Scope.Instance
+			}
+			if e.ClaimOwner == "" && e.ClaimStarted != "" {
+				e.ClaimOwner = e.Scope.Instance
+			}
+			records = append(records, e)
+		}
 	}
 	return records, nil
+}
+
+func (j *Journal) findInDir(dir, id string) ([]entry, error) {
+	if id != "" {
+		path := filepath.Join(dir, id+".json")
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		var e entry
+		if err == nil {
+			e, err = readEntry(dir, id, info.Mode())
+		}
+		if err == nil {
+			if j.matches(e.Scope) {
+				return []entry{e}, nil
+			}
+			return nil, nil
+		}
+		if filepath.Base(dir) != j.scope.key() {
+			if _, foreign, scanErr := j.scanDir(dir, id); foreign && scanErr == nil {
+				return nil, nil
+			}
+		}
+		return nil, fmt.Errorf("read ticket launch %s: %v", path, err)
+	}
+	entries, _, err := j.scanDir(dir, "")
+	return entries, err
+}
+
+func (j *Journal) matches(s scope) bool { return s.Board == j.scope.Board && s.Lock == j.scope.Lock }
+
+// A valid sibling can prove a directory belongs to another board: all entries
+// that agree with the directory hash necessarily have the same scope. Never
+// use a malformed or misplaced entry as evidence, and never skip our own hash.
+func (j *Journal) scanDir(dir, skip string) (entries []entry, foreign bool, firstErr error) {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, false, fmt.Errorf("read ticket launch directory %s: %v", dir, err)
+	}
+	for _, f := range files {
+		name, ok := strings.CutSuffix(f.Name(), ".json")
+		if !ok || (skip != "" && name == skip) {
+			continue
+		}
+		e, err := readEntry(dir, name, f.Type())
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if e.Scope.Board != j.scope.Board && filepath.Base(dir) != j.scope.key() {
+			return nil, true, nil
+		}
+		if skip == "" && j.matches(e.Scope) {
+			entries = append(entries, e)
+		}
+	}
+	return entries, false, firstErr
+}
+
+func readEntry(dir, id string, mode os.FileMode) (entry, error) {
+	path := filepath.Join(dir, id+".json")
+	if !mode.IsRegular() {
+		return entry{}, fmt.Errorf("invalid nonregular ticket launch %s", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return entry{}, fmt.Errorf("read ticket launch %s: %v", path, err)
+	}
+	var e entry
+	if err := json.Unmarshal(data, &e); err != nil {
+		return entry{}, fmt.Errorf("read ticket launch %s: %w", path, err)
+	}
+	if !filepath.IsAbs(e.Scope.Board) || !filepath.IsAbs(e.Scope.Lock) || e.Scope.key() != filepath.Base(dir) {
+		return entry{}, fmt.Errorf("invalid ticket launch scope in %s", path)
+	}
+	if e.Version != 1 || e.TicketID != id {
+		return entry{}, fmt.Errorf("invalid ticket launch entry in %s", path)
+	}
+	if err := validate(e.Record); err != nil {
+		return entry{}, fmt.Errorf("read ticket launch %s: %w", path, err)
+	}
+	return e, nil
 }
 
 // Replace checks the previous record and durably replaces it. The caller must
@@ -201,21 +335,28 @@ func (j *Journal) Replace(previous *Record, next Record) error {
 	if err := validate(next); err != nil {
 		return err
 	}
-	current, err := j.Load(next.TicketID)
+	current, err := j.load(next.TicketID)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if previous == nil && err == nil || previous != nil && (err != nil || current != *previous) {
+	if previous == nil && err == nil || previous != nil && (err != nil || current.Record != *previous) {
 		return ErrChanged
 	}
-	if err := mkdirDurable(j.dir); err != nil {
+	// Reuse a legacy record's location so an interrupted update cannot leave
+	// two competing generations or a gap in its reservation.
+	s := j.scope
+	if err == nil {
+		s = current.Scope
+	}
+	dir := filepath.Join(j.root, s.key())
+	if err := mkdirDurable(dir); err != nil {
 		return err
 	}
-	data, err := json.Marshal(entry{Version: 1, Scope: j.scope, Record: next})
+	data, err := json.Marshal(entry{Version: 1, Scope: s, Record: next})
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(j.dir, ".launch-*")
+	f, err := os.CreateTemp(dir, ".launch-*")
 	if err != nil {
 		return err
 	}
@@ -225,10 +366,10 @@ func (j *Journal) Replace(previous *Record, next Record) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(f.Name(), j.path(next.TicketID)); err != nil {
+	if err := os.Rename(f.Name(), filepath.Join(dir, next.TicketID+".json")); err != nil {
 		return err
 	}
-	return syncDir(j.dir)
+	return syncDir(dir)
 }
 
 func mkdirDurable(dir string) error {
@@ -292,7 +433,7 @@ func (j *Journal) Guard(ticketID, repository, branch, worktree string) error {
 				continue
 			}
 		}
-		return fmt.Errorf("%w: %s (%s); inspect %s", ErrReserved, r.TicketID, r.State, j.path(r.TicketID))
+		return fmt.Errorf("%w: %s (%s, generation %s); inspect %s", ErrReserved, r.TicketID, r.State, r.Generation, j.root)
 	}
 	return nil
 }

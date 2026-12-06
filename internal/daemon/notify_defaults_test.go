@@ -28,7 +28,9 @@ func TestDaemonExecutionNotifyDefaults(t *testing.T) {
 		{"init", "open", "step1", true, func(d *Daemon, id string) error { return d.InitTicket(id, web.InitTicketRequest{}) }},
 		{"advancing skip", "paused", "step1", true, (*Daemon).SkipStage},
 		{"final skip", "paused", "step2", false, (*Daemon).SkipStage},
-		{"rework", "human_review", "step2", true, (*Daemon).transitionToRework},
+		{"rework", "human_review", "step2", true, func(d *Daemon, id string) error {
+			return d.transitionToRework(context.Background(), id, d.config().Plannotator.ReviewsDir, "review feedback")
+		}},
 		{"annotation park", "open", "step1", true, (*Daemon).parkForAnnotation},
 	} {
 		for _, choice := range []struct {
@@ -43,6 +45,7 @@ func TestDaemonExecutionNotifyDefaults(t *testing.T) {
 			t.Run(boundary.name+"/"+choice.name, func(t *testing.T) {
 				h := newHarness(t)
 				h.cfg.Notifications.DefaultStatuses = []string{"paused", "human_review", "waiting"}
+				h.cfg.Plannotator.ReviewsDir = t.TempDir()
 				d := h.newDaemon(h.cfg)
 				id := "tst-default"
 				path := filepath.Join(h.tasksDir, id+".md")

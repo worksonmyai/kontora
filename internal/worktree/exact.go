@@ -321,7 +321,9 @@ func requireClean(path string) error {
 			return fmt.Errorf("%w: index has assume-unchanged or skip-worktree entries", ErrRecoveryRequired)
 		}
 	}
-	out, err = gitOutput(path, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
+	// Inspect the filesystem directly; an fsmonitor hook can both hide changes
+	// and run arbitrary work while the caller holds its admission locks.
+	out, err = gitOutput(path, "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
 	if err != nil {
 		return err
 	}

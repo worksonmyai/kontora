@@ -645,7 +645,18 @@ submission of a supervised result.
    Verify that agents, hooks, and detached processes no longer use the worktrees.
 4. Stop the old daemon and upgrade.
 
-The new daemon saves ticket launch records under `<logs_dir>/ticket-launches-v1/`. The directory scope uses the board path, daemon lock path, and `instance_name`. Keep these settings and the logs directory unchanged during recovery.
+The new daemon saves ticket launch records under `<logs_dir>/ticket-launches-v1/`.
+The scope uses the resolved board and daemon lock paths, not `instance_name`.
+Keep those paths and the logs directory unchanged during recovery. Kontora
+also reads legacy records scoped by the old instance name when the board and
+lock paths match. Renaming an instance does not clear a reservation or let the
+daemon take over an unmatched claim. An ordinary claim from the former name
+returns to `todo` only when the journal proves that it never launched and the
+recorded repository, worktree, branch, and stage still match. If it already
+stopped or the prior payload's status is unknown, the ticket is paused for
+inspection, not replayed. A stopped tmux window alone does not authorize
+resuming the former instance's conversation. Corrupt records still block
+recovery unless a valid entry proves their directory belongs to another board.
 
 On restart, Kontora checks the recorded window on the recorded tmux server, even if a viewer holds its last link. Kontora closes any retained failure shells it can verify. It does not adopt or kill a window by name, or release a worktree when it cannot verify that the previous launch stopped.
 
@@ -784,18 +795,20 @@ Prompts are Go [text/template](https://pkg.go.dev/text/template) strings with th
 | `{{ file "PLAN.md" }}` | Contents of a file relative to the ticket's worktree. |
 | `{{ fileOptional "RESULTS.md" }}` | Like `file`, but returns empty text if the file is absent. Other read errors still fail rendering. |
 | `{{ .Wake.Reason }}` | Wake reason, guarded with `{{ if .Wake }}` when no continuation exists. |
-| `{{ .Wake.Output }}` | Saved probe output excerpt. |
+| `{{ .Wake.Output }}` | Saved probe output excerpt. Omit this from custom prompts unless needed; the automatic handoff quotes it as untrusted diagnostic data. |
 | `{{ .Wake.Count }}` | Wake count for the executable visit. |
 | `{{ .Wake.Next }}` | Saved continuation instructions. |
 | `{{ .Wake.WaitID }}` / `{{ .Wake.Receipt }}` | Wait identity and optional release receipt, including deployment evidence. |
-| `{{ plannotatorReview }}` | Feedback from the last Plannotator code review. Reading it deletes the file, so only the built-in `rework` stage uses it. |
+| `{{ plannotatorReview }}` | Pending Plannotator code review feedback. Rendering does not consume it (see [plannotator](#plannotator)). |
 | `{{ plannotatorAnnotations }}` | Pending Plannotator annotations on the ticket. Reading it leaves the file in place (see [plannotator](#plannotator)). |
 
 The `file` function is how stages communicate — an earlier stage writes a file (e.g., `PLAN.md`) and a later stage reads it via the template.
 
 Kontora also appends a wake handoff automatically. Existing prompts receive the
 reason, output, count, instructions, and any release receipt without template changes.
-Wake context stays frozen for the continuation and its retries; unrelated later nodes do not inherit it.
+The handoff quotes probe output as untrusted diagnostic data, separate from the
+continuation instructions. Wake context stays frozen for the continuation and its
+retries; unrelated later nodes do not inherit it.
 
 ### Stage handoffs
 
@@ -1617,8 +1630,8 @@ projects:
 | `worktree_created` | After the daemon creates a worktree, before the stage's agent starts. It does not run when a stage reuses a worktree that is already there, unless an earlier run left that worktree half-prepared (see [failure](#failure)). |
 | `stage_start` | Before a stage agent, graph check, or graph action starts. |
 | `stage_end` | When the daemon finalizes a stage agent, graph check, or graph action, before the pipeline decides what happens next. |
-| `ticket_created` | When the daemon first sees a new ticket, whether an API request or a file write created it. |
-| `status_changed` | When the daemon sees a ticket move to a different status, including from an edit to the ticket file. |
+| `ticket_created` | When the daemon first sees a new primary ticket, whether an API request or a file write created it. |
+| `status_changed` | When the daemon sees a primary ticket move to a different status, including from an edit to the ticket file. Separate changes in secondary folders update the board without triggering lifecycle hooks, plugins, or automations. |
 | `worktree_removed` | After the daemon successfully removes a ticket's worktree. It does not run when cleanup keeps a dirty worktree or when you remove the worktree yourself. |
 
 `ticket_created`, `status_changed`, and `worktree_removed` run in the background.
@@ -1708,8 +1721,12 @@ into `last_error` only when the pipeline recorded none. A ticket the pipeline
 had completed loses its `completed_at` with the pause, because the run is not
 over.
 
-Copying a gitignored file does not make a worktree dirty, so cleanup on
-completion still works. A hook that writes a tracked file does block removal.
+Cleanup preserves worktrees with ignored or modified files, a detached `HEAD`,
+an unfinished Git operation, or index entries that hide local changes.
+When Kontora observes a ticket move to `done`, `cancelled`, or `archived`, it
+skips cleanup if the same edit changed the ticket's repository path or branch.
+Without a checkout record, only a checkout at the managed ticket path is
+eligible. Kontora does not remove a reserved checkout.
 
 ### Logging
 
@@ -1759,13 +1776,21 @@ under the reviewer.
 
 ### Reviewing the code
 
-A ticket in `human_review` opens its branch diff. The daemon builds a throwaway
-detached worktree at the merge base and applies the branch's diff on top, so the
-default "unstaged" view shows everything the agent committed.
+A ticket in `human_review` opens its branch diff. The daemon creates a unique,
+disposable detached worktree at the merge base and applies the branch's diff on
+top, so the default "unstaged" view shows everything the agent committed.
 
-Submitted feedback is written to `<reviews_dir>/<id>.md` and the ticket moves to
-the built-in `rework` stage, whose prompt reads it through
-`{{ plannotatorReview }}`. That read deletes the file.
+Approval and dismissal leave the ticket untouched. A failed, timed-out, or
+interrupted Plannotator process reports an error instead of a decision. Kontora
+rejects feedback if it saw the ticket leave `human_review` or if the reviewed
+branch or diff changed.
+
+Submitted feedback is written to `<reviews_dir>/<id>.md` and queues `rework`,
+including for tickets without a pipeline. Standalone tickets require the built-in
+stage for rework; an agent epic reworks through its supervisor. The built-in
+rework prompt includes `{{ plannotatorReview }}`. A successful built-in run consumes the
+feedback it received only after it records completion and returns the ticket to
+`human_review`. A failed run leaves the feedback for a retry.
 
 ### Annotating the ticket
 
@@ -2383,7 +2408,10 @@ run history.
 
 The built-in `rework` stage produces `kontora.stage.runs` and
 `kontora.stage.duration` but no `kontora.stage.transitions`, because it routes
-the ticket itself rather than through the pipeline.
+the ticket itself rather than through the pipeline. After the agent runs, the
+outcome reflects result validation and any pausing `stage_end` hook failure,
+not just the runner's exit code. The recorded duration measures the invocation,
+not the subsequent validation, end hooks, or ticket finalization.
 
 No ticket ID appears in any attribute. A store holding thousands of tickets
 would make that unbounded.

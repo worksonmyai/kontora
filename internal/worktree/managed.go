@@ -50,6 +50,14 @@ func withBranchOwnership(repo string, fn func(string, map[string]BranchOwnership
 }
 
 func withBranchOwnershipSync(repo string, syncParent func(string) error, fn func(string, map[string]BranchOwnership) error) error {
+	return withBranchOwnershipMode(repo, syncParent, syscall.LOCK_EX, fn)
+}
+
+func tryBranchOwnership(repo string, fn func(string, map[string]BranchOwnership) error) error {
+	return withBranchOwnershipMode(repo, syncDirectory, syscall.LOCK_EX|syscall.LOCK_NB, fn)
+}
+
+func withBranchOwnershipMode(repo string, syncParent func(string) error, mode int, fn func(string, map[string]BranchOwnership) error) error {
 	common, err := CommonDir(repo)
 	if err != nil {
 		return err
@@ -67,7 +75,10 @@ func withBranchOwnershipSync(repo string, syncParent func(string) error, fn func
 		return err
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := syscall.Flock(int(f.Fd()), mode); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return ErrOwnershipBusy
+		}
 		return err
 	}
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN) //nolint:errcheck

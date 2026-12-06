@@ -243,19 +243,32 @@ func TestWorkflowAdmissionCapturedConfig(t *testing.T) {
 		change    func(*config.Config)
 		admitted  bool
 		wantFinal string
+		wantErr   string
 	}{
 		{name: "graph summary prompt", change: func(c *config.Config) { c.Pipelines["graph"].Graph.SummaryPrompt = "New instructions." }, admitted: true},
 		{name: "graph final outcome", change: func(c *config.Config) { c.Pipelines["graph"].Graph.Nodes[2].FinalOutcome = true }, admitted: true, wantFinal: "captured completion"},
-		{name: "stage", change: func(c *config.Config) { s := c.Stages["step1"]; s.Prompt = "changed prompt"; c.Stages["step1"] = s }},
+		{name: "stage", change: func(c *config.Config) { s := c.Stages["step1"]; s.Prompt = "changed prompt"; c.Stages["step1"] = s }, admitted: true},
 		{name: "agent", change: func(c *config.Config) {
 			a := c.Agents["agent1"]
 			a.FailurePatterns = []string{"captured output"}
 			c.Agents["agent1"] = a
-		}},
-		{name: "hook", change: func(c *config.Config) { c.Hooks[config.HookStageEnd][0].Run = "exit 7" }},
-		{name: "system prompt", change: func(c *config.Config) { c.SystemPrompt = "changed system prompt" }},
-		{name: "environment", change: func(c *config.Config) { c.Environment["ADMISSION_ENV"] = "changed" }},
-		{name: "graph", change: func(c *config.Config) { c.Pipelines["graph"].Graph.Edges[0].To = "stop" }},
+		}, admitted: true},
+		{name: "hook", change: func(c *config.Config) { c.Hooks[config.HookStageEnd][0].Run = "true" }, admitted: true},
+		{name: "system prompt", change: func(c *config.Config) { c.SystemPrompt = "changed system prompt" }, admitted: true},
+		{name: "environment", change: func(c *config.Config) { c.Environment["ADMISSION_ENV"] = "changed" }, admitted: true},
+		{name: "graph edge", change: func(c *config.Config) { c.Pipelines["graph"].Graph.Edges[0].To = "stop" }, admitted: true},
+		{name: "current node renamed", change: func(c *config.Config) {
+			g := c.Pipelines["graph"].Graph
+			g.Nodes[2].ID = "renamed"
+			for i := range g.Edges {
+				if g.Edges[i].From.Node == "next" {
+					g.Edges[i].From.Node = "renamed"
+				}
+				if g.Edges[i].To == "next" {
+					g.Edges[i].To = "renamed"
+				}
+			}
+		}, wantErr: `cannot continue at node "next": unknown graph cursor`},
 		{name: "legacy pipeline", change: func(c *config.Config) {
 			c.Stages["next"] = c.Stages["step2"]
 			c.Pipelines["graph"] = config.PipelineDefinition{Legacy: config.Pipeline{
@@ -347,12 +360,18 @@ func TestWorkflowAdmissionCapturedConfig(t *testing.T) {
 				require.Equal(t, ticket.StatusHumanReview, got.Status)
 				require.Equal(t, tc.wantFinal, got.FinalSummary)
 				require.Equal(t, finished.GraphState.ExecutionID, got.GraphState.ExecutionID)
-				require.Equal(t, finished.GraphState.DefinitionFingerprint, got.GraphState.DefinitionFingerprint)
+				want, err := workflowFingerprint(&next, got, next.Pipelines["graph"].Graph)
+				require.NoError(t, err)
+				require.Equal(t, want, got.GraphState.DefinitionFingerprint)
 				require.EqualValues(t, 2, calls.Load())
 				d.background.Wait()
 			} else {
 				require.Equal(t, ticket.StatusPaused, got.Status)
-				require.Contains(t, got.LastError, "workflow definition changed")
+				wantErr := tc.wantErr
+				if wantErr == "" {
+					wantErr = "workflow definition changed"
+				}
+				require.Contains(t, got.LastError, wantErr)
 				require.Equal(t, finished.Stage, got.Stage)
 				require.Equal(t, finished.GraphState, got.GraphState)
 				require.Equal(t, finished.History, got.History)

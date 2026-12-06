@@ -11,21 +11,29 @@ import (
 
 func TestInitializeWorkflowDisplayEvidence(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		existing bool
-		saved    bool
-		change   func(*config.Config, *config.WorkflowGraph)
+		name          string
+		existing      bool
+		saved         bool
+		change        func(*config.Config, *config.WorkflowGraph)
+		wantTemplates map[string]string
+		wantLimits    map[string]int
+		agent         string
 	}{
 		{name: "new execution"},
 		{name: "matching older execution", existing: true},
 		{name: "matching saved evidence", existing: true, saved: true},
-		{name: "older execution changed template", existing: true, change: func(_ *config.Config, g *config.WorkflowGraph) { g.Nodes[0].Stage = "step2" }},
-		{name: "older execution changed loop limit", existing: true, change: func(_ *config.Config, g *config.WorkflowGraph) { g.Nodes[3].Max = 99 }},
+		{name: "older execution changed template", existing: true, change: func(_ *config.Config, g *config.WorkflowGraph) { g.Nodes[0].Stage = "step2" },
+			wantTemplates: map[string]string{"implement": "step2", "review": "step1"}},
+		{name: "older execution changed loop limit", existing: true, change: func(_ *config.Config, g *config.WorkflowGraph) { g.Nodes[3].Max = 99 },
+			wantLimits: map[string]int{"revise": 99}},
 		{name: "older execution changed prompt", existing: true, change: func(cfg *config.Config, _ *config.WorkflowGraph) {
 			cfg.Stages["step1"] = config.Stage{Prompt: "changed"}
 		}},
-		{name: "saved execution changed template", existing: true, saved: true, change: func(_ *config.Config, g *config.WorkflowGraph) { g.Nodes[0].Stage = "step2" }},
-		{name: "saved execution changed loop limit", existing: true, saved: true, change: func(_ *config.Config, g *config.WorkflowGraph) { g.Nodes[3].Max = 99 }},
+		{name: "saved execution changed template", existing: true, saved: true, change: func(_ *config.Config, g *config.WorkflowGraph) { g.Nodes[0].Stage = "step2" },
+			wantTemplates: map[string]string{"implement": "step2", "review": "step1"}},
+		{name: "saved execution changed loop limit", existing: true, saved: true, change: func(_ *config.Config, g *config.WorkflowGraph) { g.Nodes[3].Max = 99 },
+			wantLimits: map[string]int{"revise": 99}},
+		{name: "older execution changed agent override", existing: true, agent: "agent2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			graph := workflowTestGraph()
@@ -54,28 +62,32 @@ func TestInitializeWorkflowDisplayEvidence(t *testing.T) {
 			if tc.change != nil {
 				tc.change(cfg, graph)
 			}
+			if tc.agent != "" {
+				require.NoError(t, tk.SetField("agent", tc.agent))
+			}
 			d := &Daemon{}
-			err = d.initializeWorkflow(cfg, tk, graph)
-			if tc.change != nil {
-				require.ErrorIs(t, err, errWorkflowNoSpawn)
-				require.Equal(t, ticket.StatusPaused, tk.Status)
-				require.Contains(t, tk.LastError, "workflow definition changed")
-				require.Equal(t, before, tk.GraphState, "unmatched executions must not adopt display evidence")
-			} else {
-				require.NoError(t, err)
-				require.Equal(t, "implement", tk.Stage)
-				if tc.saved {
-					require.Equal(t, before.NodeTemplates, tk.GraphState.NodeTemplates)
-					require.Equal(t, before.LoopLimits, tk.GraphState.LoopLimits)
-				} else {
-					require.Equal(t, map[string]string{"implement": "step1", "review": "step1"}, tk.GraphState.NodeTemplates)
-					require.Equal(t, map[string]int{"revise": 3}, tk.GraphState.LoopLimits)
-				}
-				if tc.existing {
-					require.Equal(t, before.LoopCounts, tk.GraphState.LoopCounts)
-					require.Equal(t, before.Transitions, tk.GraphState.Transitions)
-					require.Equal(t, before.VisitID, tk.GraphState.VisitID)
-				}
+			require.NoError(t, d.initializeWorkflow(cfg, tk, graph))
+			require.Equal(t, "implement", tk.Stage)
+			wantTemplates, wantLimits := tc.wantTemplates, tc.wantLimits
+			if wantTemplates == nil {
+				wantTemplates = map[string]string{"implement": "step1", "review": "step1"}
+			}
+			if wantLimits == nil {
+				wantLimits = map[string]int{"revise": 3}
+			}
+			if tc.saved && tc.change == nil && tc.agent == "" {
+				wantTemplates, wantLimits = before.NodeTemplates, before.LoopLimits
+			}
+			require.Equal(t, wantTemplates, tk.GraphState.NodeTemplates)
+			require.Equal(t, wantLimits, tk.GraphState.LoopLimits)
+			want, err := workflowFingerprint(cfg, tk, graph)
+			require.NoError(t, err)
+			require.Equal(t, want, tk.GraphState.DefinitionFingerprint)
+			if tc.existing {
+				require.Equal(t, before.ExecutionID, tk.GraphState.ExecutionID)
+				require.Equal(t, before.LoopCounts, tk.GraphState.LoopCounts)
+				require.Equal(t, before.Transitions, tk.GraphState.Transitions)
+				require.Equal(t, before.VisitID, tk.GraphState.VisitID)
 			}
 			data, err := json.Marshal(tk.GraphState)
 			require.NoError(t, err)

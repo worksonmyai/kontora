@@ -300,8 +300,10 @@ and the stage, agent and execution settings it uses.
 
 The ticket's `stage` is the node ID. `graph_state` holds execution identity,
 revision, fingerprint, visit identity, loop counts, last result and transition
-trace. Changed effective definitions pause an existing execution. `summary_prompt`
-and `final_outcome` do not affect the fingerprint. Do not edit or clear graph
+trace. When the effective definition changes, the next pickup continues the
+execution at its saved node under the new definition. It pauses if that node,
+a loop count or the last result no longer fits the graph, or if the workflow
+waits. `summary_prompt` and `final_outcome` do not affect the fingerprint. Do not edit or clear graph
 state to bypass recovery.
 
 Graph agent nodes require version 2 results, or version 3 with `wake`, even

@@ -300,31 +300,58 @@ func TestDispatchAcrossGenerations(t *testing.T) {
 	}
 }
 
-func TestWaitingNotificationUsesReloadedChannelAndRuntime(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := newRegistry(t, "", nil)
-		channel := pluginwire.Channel{Name: "team", Type: "ci/post", Secret: "old-token"}
-		r.ReplaceWithNotifications(map[string]Spec{"ci": loadSpec(t, testScript, "ci.lua", "")}, map[string]pluginwire.Channel{"team": channel})
-		finish := make(chan struct{})
-		active := holdProbe(t.Context(), r, finish)
-		synctest.Wait()
+func TestWaitingNotificationCannotUseReloadedChannelAndRuntime(t *testing.T) {
+	for _, change := range []string{"runtime", "credential", "remove and re-add", "unchanged"} {
+		t.Run(change, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRegistry(t, "", nil)
+				channel := &pluginwire.Channel{Name: "team", Type: "ci/post", Secret: "old-token"}
+				publish := func(script string, ch *pluginwire.Channel) (route *NotificationRoute) {
+					r.ReplaceWithNotifications(map[string]Spec{"ci": loadSpec(t, script, "ci.lua", "")},
+						map[string]*pluginwire.Channel{"team": ch}, func(routes map[string]*NotificationRoute) { route = routes["team"] })
+					return route
+				}
+				original := publish(testScript, channel)
+				finish := make(chan struct{})
+				active := holdProbe(t.Context(), r, finish)
+				synctest.Wait()
 
-		queued := make(chan error, 1)
-		go func() { queued <- r.DeliverNotification(t.Context(), "team", pluginwire.Event{}) }()
-		synctest.Wait()
-		select {
-		case err := <-queued:
-			t.Fatalf("delivery did not wait for the probe: %v", err)
-		default:
-		}
+				queued := make(chan error, 1)
+				go func() { queued <- r.DeliverNotification(t.Context(), original, pluginwire.Event{Ticket: "old"}) }()
+				synctest.Wait()
+				require.Empty(t, queued, "delivery must wait for the probe")
 
-		channel.Secret = "new-token"
-		updated := strings.Replace(testScript, "assert(channel.plugin.name == 'ci')", "assert(channel.secret == 'new-token')", 1)
-		r.ReplaceWithNotifications(map[string]Spec{"ci": loadSpec(t, updated, "ci.lua", "")}, map[string]pluginwire.Channel{"team": channel})
-		close(finish)
-		require.NoError(t, (<-active).err)
-		require.NoError(t, <-queued)
-	})
+				script := testScript
+				switch change {
+				case "runtime":
+					script = strings.Replace(testScript, "assert(channel.plugin.name == 'ci')", "assert(event.ticket == 'new')", 1)
+				case "credential":
+					next := *channel
+					next.Secret = "new-token"
+					channel = &next
+				case "remove and re-add":
+					r.ReplaceWithNotifications(nil, nil, nil)
+				}
+				next := publish(script, channel)
+				synctest.Wait()
+				if change == "unchanged" {
+					require.Same(t, original, next)
+					require.Empty(t, queued)
+				} else {
+					require.NotSame(t, original, next)
+					require.Len(t, queued, 1, "reload must release the stale waiter without waiting for the slot")
+					require.ErrorIs(t, <-queued, ErrNotificationRouteChanged)
+					require.ErrorIs(t, r.DeliverNotification(t.Context(), original, pluginwire.Event{}), ErrNotificationRouteChanged)
+				}
+				close(finish)
+				require.NoError(t, (<-active).err)
+				if change == "unchanged" {
+					require.NoError(t, <-queued)
+				}
+				require.NoError(t, r.DeliverNotification(t.Context(), next, pluginwire.Event{Ticket: "new"}))
+			})
+		})
+	}
 }
 
 func assertQueued(t *testing.T, ch <-chan probeOutcome) {

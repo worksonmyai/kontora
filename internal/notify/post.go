@@ -42,14 +42,25 @@ func post(ctx context.Context, method, url string, body []byte, hdr map[string]s
 	return req, nil
 }
 
-func (d *Dispatcher) deliver(ctx context.Context, ch Channel, e Event, settings deliverySettings) {
+func (d *Dispatcher) deliver(w *channelWorker, ch Channel, routeChanged <-chan struct{}, e Event, settings deliverySettings) {
 	backoff := settings.backoff
 	for attempt := 1; ; attempt++ {
-		retry, after, err := d.attempt(ctx, ch, e, settings.timeout)
+		if err := d.checkRoute(w, routeChanged); err != nil {
+			d.stopDelivery(w.name, e, err)
+			return
+		}
+		retry, after, err := d.attempt(w.ctx, ch, e, settings.timeout)
 		if err == nil {
 			d.log.Info("notification sent",
 				"channel", ch.Name(), "ticket", e.TicketID, "status", e.To, "attempts", attempt)
 			d.result(ch.Name(), ResultOK)
+			return
+		}
+		if errors.Is(err, ErrRouteChanged) {
+			if stopped := d.checkRoute(w, routeChanged); stopped != nil {
+				err = stopped
+			}
+			d.stopDelivery(w.name, e, err)
 			return
 		}
 		if !retry || attempt >= settings.attempts {
@@ -60,13 +71,21 @@ func (d *Dispatcher) deliver(ctx context.Context, ch Channel, e Event, settings 
 			return
 		}
 		select {
-		case <-ctx.Done():
-			d.result(ch.Name(), ResultFailed)
-			return
+		case <-w.ctx.Done():
+		case <-routeChanged:
 		case <-time.After(max(backoff, after)):
 		}
 		backoff *= 2
 	}
+}
+
+func (d *Dispatcher) stopDelivery(name string, e Event, err error) {
+	if errors.Is(err, ErrRouteChanged) {
+		d.log.Warn("notification stopped on reload", "channel", name, "ticket", e.TicketID, "status", e.To)
+		d.result(name, ResultStoppedOnReload)
+		return
+	}
+	d.result(name, ResultFailed)
 }
 
 func (d *Dispatcher) attempt(ctx context.Context, ch Channel, e Event, timeout time.Duration) (retry bool, after time.Duration, err error) {

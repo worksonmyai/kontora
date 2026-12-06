@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -481,6 +482,79 @@ func TestWorkflowDefinitionValidation(t *testing.T) {
 				require.NoError(t, err)
 			} else {
 				require.ErrorContains(t, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorkflowFinalOutcomeLoopBudgets(t *testing.T) {
+	const prefix = `
+agents: {claude: {binary: claude}}
+stages: {code: {prompt: code}}
+pipelines:
+  work:
+    version: 2
+`
+	const nestedLoops = `
+    entry: outer
+    nodes:
+      - {id: outer, type: loop, max: 2}
+      - {id: inner, type: loop, max: %d}
+      - {id: work, type: agent, stage: code, agent: claude, final_outcome: true}
+      - {id: accept, type: end, status: done}
+      - {id: stop, type: end, status: paused}
+    edges:
+      - {from: {node: outer, port: repeat}, to: inner}
+      - {from: {node: outer, port: exhausted}, to: accept}
+      - {from: {node: inner, port: repeat}, to: work}
+      - {from: {node: inner, port: exhausted}, to: stop}
+      - {from: {node: work, port: complete}, to: outer}
+      - {from: {node: work, port: failed}, to: stop}
+`
+	const sharedLoop = `
+    entry: first
+    nodes:
+      - {id: first, type: agent, stage: code, agent: claude, verdicts: [first]}
+      - {id: second, type: agent, stage: code, agent: claude, verdicts: [second]}
+      - {id: work, type: agent, stage: code, agent: claude, verdicts: [finish], final_outcome: true}
+      - {id: budget, type: loop, max: %d}
+      - {id: finished, type: condition, when: {field: verdict, equals: finish}}
+      - {id: ready, type: condition, when: {field: verdict, equals: second}}
+      - {id: accept, type: end, status: done}
+      - {id: stop, type: end, status: paused}
+    edges:
+      - {from: {node: first, port: complete}, to: budget}
+      - {from: {node: first, port: failed}, to: stop}
+      - {from: {node: second, port: complete}, to: budget}
+      - {from: {node: second, port: failed}, to: stop}
+      - {from: {node: work, port: complete}, to: budget}
+      - {from: {node: work, port: failed}, to: stop}
+      - {from: {node: budget, port: repeat}, to: finished}
+      - {from: {node: budget, port: exhausted}, to: stop}
+      - {from: {node: finished, port: "true"}, to: accept}
+      - {from: {node: finished, port: "false"}, to: ready}
+      - {from: {node: ready, port: "true"}, to: work}
+      - {from: {node: ready, port: "false"}, to: second}
+`
+	const noPath = `node "work": final_outcome requires a path`
+	for _, tc := range []struct {
+		name, graph string
+		max         int
+		wantErr     string
+	}{
+		{"inner loop runs out before the outer loop", nestedLoops, 1, noPath},
+		{"both loops can repeat twice", nestedLoops, 2, ""},
+		{"prefix consumes the last repeat", sharedLoop, 2, noPath},
+		{"last repeat is available to the terminal run", sharedLoop, 3, ""},
+		{"large allowance with an early end", nestedLoops, 1_000_000_000, ""},
+		{"search limit", strings.Replace(nestedLoops, "max: 2", "max: 1000000000", 1), 1_000_000_000, `node "work": cannot verify final_outcome within`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadReader(strings.NewReader(prefix + fmt.Sprintf(tc.graph, tc.max)))
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
 			}
 		})
 	}

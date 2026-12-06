@@ -918,6 +918,10 @@ direct or pass through only `when` conditions and `loop` nodes. If a run takes
 a path back to another agent or pauses, it does not write the final outcome.
 See [final outcomes](#final-outcomes) for the text Kontora saves.
 
+Kontora counts loop repeats from graph entry when checking this path. If Kontora
+cannot verify the path within 16,384 workflow states, it rejects the config.
+Reduce the loop allowances or remove `final_outcome` from that node.
+
 A `when` condition reads only the latest executable result on the current path.
 It never falls back to an earlier result. Conditions do not replace that result.
 A missing, stale, or incompatible result pauses execution.

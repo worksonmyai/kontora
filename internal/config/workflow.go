@@ -6,12 +6,8 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
-
-	"github.com/worksonmyai/kontora/internal/session"
 
 	"gopkg.in/yaml.v3"
 )
@@ -475,124 +471,16 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 	if err != nil {
 		return err
 	}
-	for _, node := range g.Nodes {
-		if node.FinalOutcome && !finalOutcomeReachesEnd(g.Entry, node, nodes, adjacent) {
-			return fmt.Errorf("node %q: final_outcome requires a path from an accepted complete result to a non-paused end through only when conditions and loops", node.ID)
-		}
-	}
 	if err := validateWorkflowReachability(g, adjacent); err != nil {
 		return err
 	}
 	if err := validateWorkflowCycles(g, nodes, adjacent); err != nil {
 		return err
 	}
+	if err := validateWorkflowFinalOutcomes(g, nodes, adjacent); err != nil {
+		return err
+	}
 	return validateWorkflowConditionProducers(g, nodes, adjacent)
-}
-
-func finalOutcomeReachesEnd(entry string, agent WorkflowNode, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge) bool {
-	for _, verdict := range agent.Verdicts {
-		if !utf8.ValidString(verdict) {
-			return false
-		}
-	}
-	var complete string
-	for _, edge := range adjacent[agent.ID] {
-		if edge.From.Port == "complete" {
-			complete = edge.To
-			break
-		}
-	}
-	verdicts := agent.Verdicts
-	if len(verdicts) == 0 {
-		verdicts = []string{""}
-	}
-	loopPorts := make(map[WorkflowPort]bool)
-	canFollowLoop := func(node WorkflowNode, edge WorkflowEdge) bool {
-		allowed, seen := loopPorts[edge.From]
-		if !seen {
-			allowed = finalOutcomeLoopPort(entry, agent.ID, node, edge, adjacent)
-			loopPorts[edge.From] = allowed
-		}
-		return allowed
-	}
-	for _, verdict := range verdicts {
-		if !session.GraphVerdictFitsResult(verdict) {
-			continue
-		}
-		visited := make(map[string]bool)
-		var visit func(string) bool
-		visit = func(id string) bool {
-			if visited[id] {
-				return false
-			}
-			visited[id] = true
-			node := nodes[id]
-			switch node.Type {
-			case "end":
-				return node.Status != "paused"
-			case "condition":
-				if node.When == nil || node.When.Field != "verdict" || verdict == "" {
-					return false
-				}
-				operator, values := node.When.Comparison()
-				matched := slices.Contains(values, any(verdict))
-				port := strconv.FormatBool(matched != (operator == "not_equals"))
-				for _, edge := range adjacent[id] {
-					if edge.From.Port == port {
-						return visit(edge.To)
-					}
-				}
-			case "loop":
-				for _, edge := range adjacent[id] {
-					if canFollowLoop(node, edge) && visit(edge.To) {
-						return true
-					}
-				}
-			}
-			return false
-		}
-		if visit(complete) {
-			return true
-		}
-	}
-	return false
-}
-
-func finalOutcomeLoopPort(entry, agent string, loop WorkflowNode, edge WorkflowEdge, adjacent map[string][]WorkflowEdge) bool {
-	if edge.From.Port == "repeat" {
-		// To have repeats left, the prefix cannot have exhausted this loop.
-		return workflowReaches(entry, agent, adjacent, func(e WorkflowEdge) bool {
-			return e.From.Node == loop.ID && (e.From.Port == "exhausted" || loop.Max == 1)
-		})
-	}
-	// To exhaust, a repeat must allow a return to the loop and precede this agent visit.
-	for _, repeat := range adjacent[loop.ID] {
-		if repeat.From.Port == "repeat" {
-			return workflowReaches(repeat.To, loop.ID, adjacent, nil) && workflowReaches(repeat.To, agent, adjacent, nil)
-		}
-	}
-	return false
-}
-
-func workflowReaches(start, target string, adjacent map[string][]WorkflowEdge, skip func(WorkflowEdge) bool) bool {
-	visited := make(map[string]bool)
-	var visit func(string) bool
-	visit = func(id string) bool {
-		if id == target {
-			return true
-		}
-		if visited[id] {
-			return false
-		}
-		visited[id] = true
-		for _, edge := range adjacent[id] {
-			if (skip == nil || !skip(edge)) && visit(edge.To) {
-				return true
-			}
-		}
-		return false
-	}
-	return visit(start)
 }
 
 func validateWorkflowConditionProducers(g *WorkflowGraph, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge) error {

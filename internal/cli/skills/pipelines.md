@@ -5,6 +5,13 @@ graph. A ticket selects it by name in its `pipeline` frontmatter field.
 Legacy steps name stages, agents, and success/failure policies. Graphs use
 explicit nodes and edges; YAML list order does not determine execution order.
 
+Use a graph when a flow needs a shell check such as `npm test`, a loop with a
+budget, routing on a review verdict, a durable wait, or a plugin action. A
+legacy step only succeeds or fails, from the agent's exit code and the stage
+timeout, so a legacy review stage cannot send work back on a "changes
+requested" verdict. Graph pipelines refuse `skip`, `set-stage`, annotations
+and Plannotator rework.
+
 ## Default selection
 
 An ordinary ticket with no pipeline runs standalone: one agent invocation with no configured stages.
@@ -195,6 +202,29 @@ are `complete`/`failed`; check ports are `pass`/`fail`; condition ports are
 and select `done`, `human_review`, `paused`, or a declared custom parked status.
 Checks require a nonempty command and positive timeout. An action takes one of
 its plugin's declared ports. See `kontora skills show pipelines 'Plugin actions'`.
+
+Every node has `id` and `type`. Each type accepts only these other fields:
+
+| Type | Fields |
+|------|--------|
+| `agent` | `stage` names a prompt template and `agent` names a configured agent. Optional `verdicts` declares the allowed verdicts, `wake` permits suspension, `handoff: previous` supplies predecessor evidence, and `final_outcome: true` saves the agent's summary when the node ends the pipeline successfully. |
+| `check` | `command` runs in the worktree. `timeout` must be positive. |
+| `condition` | Exactly one of `when` or a nonblank `command`. Only `command` accepts a `timeout`, which defaults to `1m`. |
+| `loop` | A positive `max`. |
+| `wait` | `mode: human` or `mode: deployment`, with an optional positive `timeout`. A deployment wait requires `environment`. A plugin wait uses `mode: <plugin-key>/<mode>`, requires a positive `timeout`, and accepts `poll` and `with`. |
+| `action` | `mode: <plugin-key>/<action>`, an optional positive `timeout` that defaults to `1m`, and `with` for action settings. |
+| `end` | `status`. |
+
+An agent node takes `failed` when its process exits non-zero. It takes
+`complete` when the agent submits a `complete` result. A clean exit without a
+valid result, a `blocked` result, a timeout or an infrastructure error pauses
+the ticket instead.
+
+`handoff: previous` adds the result of the executable node that ran before
+this agent node to its prompt, under "Workflow predecessor evidence". For a
+check, that is the exit code, the log path and an output excerpt. For an agent
+or an action, it is the validated summary and verdict. Use it on a node that
+fixes test failures or applies review findings. It is the only accepted value.
 For waits, see `kontora skills show pipelines 'Durable waits'` and
 `kontora skills show pipelines 'Plugin waits'`.
 
@@ -614,16 +644,16 @@ The limit does not cap structured session JSONL, activity sidecars, or logs mate
 
 ## Legacy failures
 
-A stage fails when the agent exits non-zero, when it exceeds the stage timeout,
-or when its output matches one of the agent's `failure_patterns` even on a
-clean exit. `last_error` on the ticket holds the reason. What happens next is
-the step's `on_failure`.
+A stage fails when the agent exits non-zero or exceeds the stage timeout.
+`last_error` on the ticket holds the reason. What happens next is the step's
+`on_failure`.
 
-After a clean exit, Kontora also checks Claude and Pi session records for
-structured failures. A synthetic Claude API error, or a final Pi assistant
-message with an `error` or `aborted` stop reason, pauses the ticket before
-pipeline evaluation. The failure does not consume a retry or advance the
-stage. Kontora adds the reason as a system note. Session-backed runs match
+After a clean exit, Kontora also checks for agent errors that leave exit code
+0. A synthetic Claude API error, a final Pi assistant message with an `error`
+or `aborted` stop reason, or output that matches one of the agent's
+`failure_patterns` pauses the ticket before pipeline evaluation. This ignores
+`on_failure`, does not consume a retry, and does not advance the stage.
+Kontora adds the reason as a system note. Session-backed runs match
 `failure_patterns` against assistant text only. If the run writes no session
 file, Kontora does not match patterns against its raw output.
 

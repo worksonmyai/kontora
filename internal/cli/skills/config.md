@@ -90,6 +90,21 @@ Kontora resolves `binary` as an executable and passes `args` literally.
 Shell functions and aliases do not apply. Configure wrappers explicitly in
 `binary` and `args`.
 
+An agent without `failure_patterns` uses these defaults. They match provider
+and agent error output, not source code or prose. A list you set replaces them,
+so copy the defaults you want to keep.
+
+```
+(?im)^\s*API Error:
+(?i)Please run /login
+(?i)usage limit reached
+(?i)You've hit your (usage )?limit
+(?i)Prompt is too long
+(?i)insufficient_quota
+(?i)exceeded your current quota
+(?i)Rate limit reached for
+```
+
 ## stages and pipelines
 
 `stages:` maps a stage name to its prompt template, timeout, model and effort.
@@ -100,8 +115,10 @@ With `on_failure: retry` and no retry budget, the first failure pauses the ticke
 
 Graphs declare `version: 2`, `entry`, `nodes`, and `edges`. Each edge uses
 `from: {node: NODE_ID, port: PORT}` and `to: NODE_ID`. Node types are `agent`,
-`check`, `condition`, `loop`, `wait`, and `end`. Execution is sequential and follows
-edges, never the YAML node list order. Distinct agent nodes can share one stage
+`check`, `condition`, `loop`, `wait`, `action`, and `end`. See
+`kontora skills show pipelines 'Workflow graphs'` for the fields of each type.
+Execution is sequential and follows edges, never the YAML node list order.
+Distinct agent nodes can share one stage
 template. A loop's positive `max` bounds its repeat transitions for the whole
 execution. Every port needs one destination; every cycle must cross `loop.repeat`
 and include an executable. Graph aliases, merge keys and unknown fields are refused.
@@ -324,7 +341,15 @@ to `false`. Direct run requests still work when disabled.
 
 `on` is a list of lifecycle event triggers. Set `event` to `ticket_created`,
 `status_changed`, or `worktree_removed`. Use `project` to match a configured
-project. Use `from` and `to` to filter `status_changed` by status.
+project. Use `from` and `to` to filter `status_changed` by status. Both take
+a list, even for one status:
+`on: [{event: status_changed, project: app, to: [cancelled]}]`.
+
+A run started by an event has `.Run.Trigger` set to `event`. `.Run.Input`
+holds the event: `id`, `kind`, `ticket_id`, `title`, `from`, `to`, `project`,
+`repo_path`, `pipeline`, `stage`, `branch`, `worktree`, `at` and `via_plugin`.
+For example, `{{ .Run.Input.ticket_id }}` is the ticket ID.
+`{{ .Run.InputJSON }}` is the same event as JSON text.
 
 `schedule` is numeric five-field cron, such as `0 9 * * 1-5`, or a whole-minute
 interval, such as `90m` or `2h`. Seconds, named fields and descriptors such as
@@ -485,6 +510,17 @@ for `mattermost`, and an optional bearer token for `webhook`. The config cannot
 hold a credential itself: `secret:` is rejected at load. `kontora doctor`
 checks that each channel's credential resolves, without printing it.
 
+`mattermost` posts `{"text": ...}`, plus `channel` when set. A Slack incoming
+webhook accepts the same body, so use `type: mattermost` with the Slack webhook
+URL in `secret_env` and no `channel`. The bundled `slack/message` plugin uses a
+bot token and a channel ID instead.
+
+`webhook` posts JSON with `ticket`, `to`, `at` and `text`, and also `from`,
+`title`, `stage`, `branch`, `repo_path`, `project`, `summary`, `last_error` and
+`question` when they are not empty. `text` is the message the chat channels
+send. The URL is written in the config, so use `mattermost` or a plugin channel
+when the URL itself is the secret.
+
 | Field | Default | Description |
 |-------|---------|-------------|
 | `enabled` | `true` | `false` builds no channels. |
@@ -563,7 +599,9 @@ The daemon's dashboard and HTTP API.
 | `theme` | `system` | Dashboard theme: `system`, `light` or `dark`. |
 
 Local commands such as `run` and `changes` require `web.enabled`. They connect
-to `web.port` over loopback and use `web.token` if set. If `web.host` is
+to `web.port` over loopback and send `web.token`. If `web.token` is empty, they
+send `KONTORA_TOKEN`, so a daemon started with `KONTORA_WEB_TOKEN` needs the
+same value in `KONTORA_TOKEN` for local commands. If `web.host` is
 `0.0.0.0`, the CLI connects to `127.0.0.1`. If `web.host` is `::`, the daemon
 listens on the IPv6 wildcard and the local CLI connects to `::1`.
 

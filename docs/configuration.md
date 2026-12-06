@@ -474,7 +474,9 @@ web:
 | `token` | no | `""` | Shared bearer token. When set, `/api/*` and `/ws/*` require it (via `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query param); empty leaves the API open. `GET /health` and the static UI stay public. |
 
 Local commands such as `run` and `changes` require `web.enabled`. They connect
-to `web.port` over loopback and use `web.token` if set. If `web.host` is
+to `web.port` over loopback and send `web.token`. If `web.token` is empty, they
+send `KONTORA_TOKEN`, so a daemon started with `KONTORA_WEB_TOKEN` needs the
+same value in `KONTORA_TOKEN` for local commands. If `web.host` is
 `0.0.0.0`, the CLI connects to `127.0.0.1`. If `web.host` is `::`, the daemon
 listens on the IPv6 wildcard and the local CLI connects to `::1`.
 

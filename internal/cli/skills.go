@@ -64,7 +64,8 @@ func skillList(w io.Writer) error {
 	if _, err := fmt.Fprint(w, skillTopicLines()); err != nil {
 		return err
 	}
-	_, err := fmt.Fprint(w, "\nRun `kontora skills show <topic>` for one, or `kontora skills show <topic> SECTION` for one section of it.\n")
+	_, err := fmt.Fprint(w, "\nRun `kontora skills show <topic>` for one, or `kontora skills show <topic> SECTION` for one section of it.\n"+
+		"To create or change a config, start with `kontora setup --agent`.\n")
 	return err
 }
 

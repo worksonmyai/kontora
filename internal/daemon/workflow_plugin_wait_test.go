@@ -369,7 +369,8 @@ func TestPluginWaitJournalProtectsPort(t *testing.T) {
 		}
 		return pluginwire.ProbeResult{Summary: "still pending"}, nil
 	}}
-	d := h.newDaemon(h.cfg, WithWorkflowWaitClock(newWorkflowWaitTestClock()), WithPluginRegistry(fake))
+	clock := newWorkflowWaitTestClock()
+	d := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithPluginRegistry(fake))
 	parked := enterPluginWait(t, h, d, false)
 	path := filepath.Join(h.tasksDir, parked.ID+".md")
 	require.NoError(t, os.Chmod(path, 0444))
@@ -378,6 +379,10 @@ func TestPluginWaitJournalProtectsPort(t *testing.T) {
 	d.background.Wait()
 	journal := workflowControlPath(h.cfg, parked.ID)
 	require.FileExists(t, journal)
+	other := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock))
+	other.instanceName = "other-daemon"
+	other.reconcileControlTransitions()
+	require.FileExists(t, journal, "a non-owner must not retire the saved transition")
 	d.reconcileControlTransitions()
 	require.FileExists(t, journal)
 	require.Equal(t, parked.GraphState, h.readTask(parked.ID+".md").GraphState)
@@ -387,10 +392,50 @@ func TestPluginWaitJournalProtectsPort(t *testing.T) {
 	d.background.Wait()
 	require.Equal(t, 1, calls, "the next poll must wait for journal replay")
 	d.reconcileControlTransitions()
+	require.Equal(t, parked.GraphState, h.readTask(parked.ID+".md").GraphState)
+	require.FileExists(t, journal)
+
+	clock.Advance(time.Second)
+	d.reconcileControlTransitions()
 	got := h.readTask(parked.ID + ".md")
 	require.Equal(t, "repair", got.Stage)
 	require.Equal(t, "journaled output", got.GraphState.Wake.Output)
 	require.NoFileExists(t, journal)
+}
+
+func TestPluginWaitAcceptedDestinationRechecksCheckout(t *testing.T) {
+	h := pluginWaitFixture(t, "", "return nil", nil)
+	graph := h.cfg.Pipelines["plugin"].Graph
+	graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "deploy", Type: "wait", Mode: "deployment", Environment: "test"})
+	graph.Edges[0].To = "deploy"
+	graph.Edges = append(graph.Edges, conditionTestEdge("deploy", "released", "stop"))
+	clock := newWorkflowWaitTestClock()
+	d := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock))
+	parked := enterPluginWait(t, h, d, false)
+	checkout := filepath.Join(h.wtDir, "destination")
+	eventTestGit(t, h.repoDir, "worktree", "add", "-b", parked.Branch, checkout, "HEAD")
+	path := filepath.Join(h.tasksDir, parked.ID+".md")
+	req := eventHumanRequest(&resultFixture{tkt: parked})
+	req.Port = "pass"
+	eventPath, event := manualReleaseEvent(t, d, parked, path, req)
+	destination := event.Applications[0].After.State.Wait
+	require.NotNil(t, destination)
+	require.NoError(t, saveWorkflowEvent(eventPath, event))
+	eventTestGit(t, h.repoDir, "worktree", "remove", checkout)
+
+	d.reconcileWorkflowEvents()
+	got := h.readTask(parked.ID + ".md")
+	require.Equal(t, parked.GraphState, got.GraphState)
+	require.Contains(t, got.LastError, `arm workflow wait "deploy"`)
+	require.NoFileExists(t, workflowControlPath(h.cfg, parked.ID))
+	eventTestGit(t, h.repoDir, "worktree", "add", checkout, parked.Branch)
+	clock.Advance(time.Second)
+	d.reconcileWorkflowEvents()
+	got = h.readTask(parked.ID + ".md")
+	require.Equal(t, "deploy", got.Stage)
+	require.Equal(t, destination, got.GraphState.Wait)
+	require.Len(t, got.GraphState.WaitHistory, 1)
+	require.Equal(t, event.Receipt, got.GraphState.WaitHistory[0].Receipt)
 }
 
 func TestPluginWaitDestinationCannotArm(t *testing.T) {

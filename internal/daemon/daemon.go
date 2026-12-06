@@ -564,6 +564,7 @@ type Daemon struct {
 	workflowProbeJobs   []*workflowProbeJob
 	preferWorkflowProbe bool
 	workflowClock       WorkflowWaitClock
+	workflowWaitRetries map[workflowWaitKey]time.Time // guarded by workflowEventsMu
 
 	// scheduleRetry holds the backoff of a promotion that failed, keyed by
 	// ticket id. Guarded by mu.

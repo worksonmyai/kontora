@@ -146,7 +146,8 @@ func (d *Daemon) runWorkflowProbe(ctx context.Context, job *workflowProbeJob) bo
 		Path: job.path, Repository: w.Repository, Branch: w.Branch, RepoPath: snapshot.Path, Fingerprint: snapshot.GraphState.DefinitionFingerprint, Phase: "launched"}
 	launched, err := d.patchWorkflowWait(snapshot, job.path, func(t *ticket.Ticket) error {
 		current := t.GraphState.Wait
-		if current.Disarmed || current.Phase != "pending" || d.waitNow().Before(current.NextPoll) {
+		now := d.waitNow()
+		if current.Disarmed || current.Phase != "pending" || now.Before(current.NextPoll) || (!current.Deadline.IsZero() && !now.Before(current.Deadline)) {
 			return errExecutionChanged
 		}
 		if err := validateWaitWorkspace(t, current); err != nil {
@@ -154,6 +155,9 @@ func (d *Daemon) runWorkflowProbe(ctx context.Context, job *workflowProbeJob) bo
 		}
 		if err := d.GuardTicketLaunch(t.ID, current.Repository, current.Branch, launchWorktreePath(current.Worktree)); err != nil {
 			return err
+		}
+		if !current.Deadline.IsZero() && !d.waitNow().Before(current.Deadline) {
+			return errExecutionChanged
 		}
 		current.Phase, current.PollID = "probing", pollID
 		journal.Revision = t.GraphState.Revision

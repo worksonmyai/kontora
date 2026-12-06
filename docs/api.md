@@ -609,7 +609,9 @@ A new release requires a pending, armed human or plugin wait. Omit `port` for a
 human wait, which always takes `released`. For a new plugin release, send an
 explicit outgoing `port` such as `"pass"` to the daemon listed in the ticket's
 `claimed_by`. Expired deadlines, changed definitions, unresolved journals or
-recovery prevent a new release.
+recovery prevent a new release. If the selected destination wait cannot start,
+for example because a required checkout is missing, the daemon returns `409`.
+It does not record a receipt or change the ticket.
 
 An identical retry with the same ticket and request ID returns the stored
 receipt. Reusing the request ID with a changed payload, including `port`,
@@ -647,8 +649,12 @@ applicable `reason`, `operator`, `repository`, `environment`, and `commit` field
 Malformed input returns `400`; missing tickets return `404`; state/evidence conflicts return `409`.
 An unavailable daemon release service returns `503`.
 
-The daemon persists acceptance before acknowledgement and each ticket's release evidence before enqueueing.
-Success does not guarantee immediate continuation. Dependencies, ownership, capacity and recovery still apply.
+A receipt confirms durable acceptance, not that a ticket advanced. A deployment
+receipt remains available even if a matching ticket's destination wait cannot
+start. A failed deployment destination check saves no ticket application and does
+not set `last_error`. If a saved application fails while its source is still
+current, the daemon attempts to record the failure in the ticket's `last_error`
+and retries after a delay.
 Receipts and application journals live under `<tickets_dir>/.workflow-events/`, outside
 logs and the reserved `.kontora` directory. They have no automatic expiry.
 Wait state, invocation/finalization journals and `<logs_dir>/<ticket>/workflow-probe.json`

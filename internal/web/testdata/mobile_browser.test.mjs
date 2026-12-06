@@ -10480,6 +10480,7 @@ for (const width of [390, 1280]) test(`audit32-assistant typing during creation 
       await composer.fill('Newer question typed while creating');
       gate.resolve();
       await expect.poll(() => fixture.mutations.filter(m => m.path.endsWith('/messages')).length).toBe(1);
+      await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).assistantSending)).toBe(false);
       const sent = fixture.mutations.find(m => m.path.endsWith('/messages'));
       assert.equal(sent.body.text, 'Captured outgoing question'); assert.equal(sent.body.autonomy, 'ask');
       await expect(composer).toHaveValue('Newer question typed while creating');
@@ -10502,6 +10503,7 @@ test('audit32-assistant changed default belongs to future chat not selected chat
     await page.getByLabel('Message the assistant', { exact: true }).fill('Use future preference');
     await pane.getByRole('button', { name: 'Send', exact: true }).click();
     await expect.poll(() => fixture.mutations.filter(m => m.path.endsWith('/messages')).length).toBe(1);
+    await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).assistantSending)).toBe(false);
     assert.equal(fixture.mutations.find(m => m.path === '/api/assistant/threads').body.autonomy, 'read');
     assert.equal(fixture.mutations.find(m => m.path.endsWith('/messages')).body.autonomy, 'read');
     assert.equal(fixture.assistantThreads.get(ordinaryThreadID).autonomy, 'ask');
@@ -10528,6 +10530,7 @@ for (const reset of ['delete', 'failed selection']) test(`audit32-assistant empt
     await page.getByLabel('Message the assistant', { exact: true }).fill('Use the displayed permission');
     await pane.getByRole('button', { name: 'Send', exact: true }).click();
     await expect.poll(() => fixture.mutations.filter(m => m.path.endsWith('/messages')).length).toBe(1);
+    await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).assistantSending)).toBe(false);
     const posts = fixture.mutations.filter(m => m.method === 'POST');
     assert.equal(posts.length, 2);
     for (const post of posts) assert.equal(post.body.autonomy, 'auto');
@@ -10734,14 +10737,23 @@ test('audit32-fixture Assistant creation missing threads and independent activit
       const id = created.value.id, path = `/api/assistant/threads/${id}/activity`;
       fixture.assistantThreads.get(id).running = true;
       const activity = fixture.holdRead(path);
-      await page.evaluate(({ path, id }) => {
-        window.__auditActivity = null; window.__auditDeltas = [];
-        const stream = new EventSource(`/api/assistant/threads/${id}/stream`);
-        stream.addEventListener('delta', e => window.__auditDeltas.push(JSON.parse(e.data)));
-        fetch(path + '?after=0').then(r => r.json()).then(v => { window.__auditActivity = v; });
-      }, { path, id });
-      await activity.started;
-      await page.evaluate(() => window.__fixtureSSE.at(-1).emit('delta', { gen: 1, text: 'independent delta' }));
+      const streamPath = `/api/assistant/threads/${id}/stream`;
+      const [streamResponse] = await Promise.all([
+        page.waitForResponse(base + streamPath),
+        page.evaluate(({ path, streamPath }) => {
+          window.__auditActivity = null; window.__auditDeltas = [];
+          const stream = new EventSource(streamPath);
+          stream.addEventListener('delta', e => window.__auditDeltas.push(JSON.parse(e.data)));
+          fetch(path + '?after=0').then(r => r.json()).then(v => { window.__auditActivity = v; });
+        }, { path, streamPath }),
+        activity.started,
+      ]);
+      assert.equal(streamResponse.status(), 200);
+      await page.evaluate(() => {
+        const stream = window.__fixtureSSE.at(-1);
+        stream.emit('delta', { gen: 1, text: 'independent delta' });
+        stream.close();
+      });
       assert.equal(await page.evaluate(() => window.__auditActivity), null);
       assert.equal(await page.evaluate(() => window.__auditDeltas[0].text), 'independent delta');
       fixture.assistantThreads.get(id).running = false;

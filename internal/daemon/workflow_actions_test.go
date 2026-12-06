@@ -117,10 +117,11 @@ func TestWorkflowRecoveryAcknowledgementReplay(t *testing.T) {
 }
 
 func TestWorkflowRestartAction(t *testing.T) {
-	for _, mode := range []string{"stopped workflow", "unresolved interruption", "terminal entry"} {
+	for _, mode := range []string{"stopped workflow", "unresolved interruption", "terminal entry", "legacy stage without graph state"} {
 		t.Run(mode, func(t *testing.T) {
 			f := workflowActionFixture(t)
 			interrupted := mode == "unresolved interruption"
+			legacy := mode == "legacy stage without graph state"
 			if mode == "terminal entry" {
 				f.h.cfg.Pipelines[f.tkt.Pipeline] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: "done", Nodes: []config.WorkflowNode{{ID: "done", Type: "end", Status: "done"}}}}
 			}
@@ -131,6 +132,10 @@ func TestWorkflowRestartAction(t *testing.T) {
 				state := f.tkt.GraphState.Clone()
 				state.Transitions = []ticket.GraphTransition{{From: "review-loop", Port: "exhausted", To: "stop", LoopCount: 3, Revision: 7}}
 				require.NoError(t, f.tkt.SetField("graph_state", state))
+				if legacy {
+					require.NoError(t, f.tkt.SetField("stage", "step1"))
+					require.NoError(t, f.tkt.DeleteField("graph_state"))
+				}
 				f.write(t)
 			}
 			before := f.h.readTask(f.tkt.ID + ".md")
@@ -142,6 +147,12 @@ func TestWorkflowRestartAction(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			if legacy {
+				assert.Equal(t, "step2", got.Stage)
+				assert.Equal(t, ticket.StatusTodo, got.Status)
+				assert.Empty(t, got.GraphState.PreviousExecutions)
+				return
+			}
 			assert.NotEqual(t, before.GraphState.ExecutionID, got.GraphState.ExecutionID)
 			assert.Empty(t, got.GraphState.LoopCounts)
 			if mode == "terminal entry" {

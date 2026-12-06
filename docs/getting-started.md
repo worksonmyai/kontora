@@ -45,6 +45,8 @@ The wizard writes four pipelines. It preselects `default` for new tickets.
 
 All four remain available regardless of your selection. Choose `plan-only` per ticket to get a plan in the ticket notes without implementation. None of the four pipelines asks the agent to push. A timeout limits duration, not spending.
 
+These are legacy pipelines: each one runs a fixed list of agent steps. To run your tests and send failures back to an agent, or to fix code only when a review asks for changes, use a [workflow graph](configuration.md#legacy-pipelines-and-graphs).
+
 The wizard's Claude arguments include `--dangerously-skip-permissions`. Kontora gives each ticket a separate checkout but does not restrict filesystem or network access. Configure agent permissions or an external sandbox before running on sensitive repositories. A `human_review` status does not prevent earlier steps from changing files or making network requests.
 
 The usual config path is `~/.config/kontora/config.yaml`. Existing files are not overwritten. To have an agent help edit one, give it the output of `kontora setup --agent`. See [config selection](configuration.md) if you use a custom path.

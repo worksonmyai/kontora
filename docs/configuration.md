@@ -2230,10 +2230,21 @@ full, or that is still queued when the daemon stops, is logged and dropped.
 Nothing is persisted and nothing is replayed, so this is not at-least-once
 delivery.
 
-The whole `notifications` block reloads live. Deliveries that start after a reload
-use the updated channels, timeout, attempts and backoff. Removing a channel
-or disabling notifications drops its queued events. Enabling notifications keeps
-the tracked ticket statuses, so the next transition can be delivered without a restart.
+The whole `notifications` block reloads live. Queued notifications on retained
+channels use the route and retry settings in effect when delivery starts. An
+active delivery keeps its original timeout, attempts and backoff.
+
+Changing a channel's destination, credential definition, settings, or Lua runtime
+replaces its route. An admitted attempt may finish, but the delivery does not
+retry. Kontora refuses an attempt still waiting for the Lua slot, even if the
+Lua runtime is unchanged. Kontora logs `notification stopped on reload` when a
+route change stops an active delivery. Changes to retry settings alone do not
+replace the route.
+
+Removing a channel or disabling notifications cancels its worker and drops its
+queued events. Re-adding the same channel name does not restore those events.
+Enabling notifications keeps the tracked ticket statuses, so the next transition
+can be delivered without a restart.
 
 If a new or changed channel's secret cannot be read, the daemon skips that
 channel and logs a warning. The rest of the reload still applies. The daemon
@@ -2360,9 +2371,13 @@ found in a Claude or Pi session record. It is `failure_pattern` for one matched
 against the agent's output log. On `kontora.agent.tokens` it is `input`, `output`,
 `cache_create`, or `cache_read`. A run is dropped whole if any one of its
 session records left its usage key unfilled; the counter never reports a
-partial figure. On `kontora.notifications.sent`, `result` is `ok` for a
-delivered notification, `failed` for one that ran out of attempts, and
-`dropped` for one the send queue had no room for.
+partial figure. On `kontora.notifications.sent`, `result` has four possible values:
+
+- `ok`: The notification was delivered.
+- `failed`: Delivery hit a non-retryable error, ran out of attempts, or was canceled after it started.
+- `dropped`: The event could not be queued or was discarded before delivery.
+- `stopped_on_reload`: A route change stopped an active delivery.
+
 On `kontora.lifecycle.events`, `result` is `ok` for a successful delivery,
 `error` when the consumer failed, and `dropped` when its queue was full.
 

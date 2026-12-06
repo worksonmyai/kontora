@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1270,6 +1271,69 @@ func TestNotificationsApplySwitchEnableDisableAndAdd(t *testing.T) {
 				assert.Equal(t, "done", body["to"])
 			}
 			assert.Never(t, func() bool { return len(requestsB()) > 1 }, 50*time.Millisecond, time.Millisecond)
+		})
+	}
+}
+
+func TestWebhookRetryAfterHeaderReload(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		value     string
+		wantLog   string
+		wantRetry bool
+	}{
+		{name: "case only", value: "ops", wantLog: "notification sent", wantRetry: true},
+		{name: "changed value", value: "platform", wantLog: "notification stopped on reload"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			requests := make(chan string, 2)
+			resume := make(chan struct{})
+			var attempts atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				first := attempts.Add(1) == 1
+				requests <- r.Header.Get("X-Team")
+				if first {
+					<-resume
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			}))
+			defer srv.Close()
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			cfg := h.defaultConfig("true", "true")
+			original := config.NotifyChannel{Type: config.NotifyWebhook, URL: srv.URL, Headers: map[string]string{"X-Team": "ops"}}
+			cfg.Notifications = config.Notifications{
+				Attempts: new(2), Backoff: config.Duration{Duration: time.Millisecond},
+				Channels: map[string]config.NotifyChannel{"hook": original},
+			}
+			logs := &syncBuffer{}
+			d := h.newDaemon(cfg, WithLogger(slog.New(slog.NewTextHandler(logs, nil))))
+			runNotificationBuilder(t, d, cfg)
+			d.notifier.Waiting("n-header", []string{notify.StatusWaiting}, []string{"hook"}, notify.Fields{})
+			select {
+			case got := <-requests:
+				assert.Equal(t, "ops", got)
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for the first webhook request")
+			}
+
+			next := *cfg
+			changed := original
+			changed.Headers = map[string]string{"x-team": tt.value}
+			next.Notifications.Channels = map[string]config.NotifyChannel{"hook": changed}
+			d.applyNotifications(&next, nil)
+			release()
+
+			require.Eventually(t, func() bool {
+				return strings.Contains(logs.String(), tt.wantLog)
+			}, time.Second, time.Millisecond, "got logs: %s", logs)
+			if tt.wantRetry {
+				require.Len(t, requests, 1)
+				assert.Equal(t, "ops", <-requests)
+			} else {
+				assert.Empty(t, requests)
+			}
 		})
 	}
 }

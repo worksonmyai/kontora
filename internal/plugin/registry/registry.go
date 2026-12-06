@@ -87,6 +87,15 @@ type entry struct {
 	retired bool
 }
 
+type NotificationRoute struct {
+	channel *pluginwire.Channel
+}
+
+type notification struct {
+	route *NotificationRoute
+	entry *entry
+}
+
 type Registry struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -101,7 +110,7 @@ type Registry struct {
 
 	mu                   sync.Mutex
 	entries              map[string]*entry
-	notifications        map[string]pluginwire.Channel
+	notifications        map[string]notification
 	notificationsChanged chan struct{}
 	failures             map[string]Status
 	// Key running calls by plugin name so removal cannot release the next generation early.
@@ -140,12 +149,15 @@ func (r *Registry) Replace(next map[string]Spec) bool {
 	if next == nil {
 		next = map[string]Spec{}
 	}
-	return r.ReplaceWithNotifications(next, nil)
+	return r.ReplaceWithNotifications(next, nil, nil)
 }
 
-// ReplaceWithNotifications takes ownership of runtimes and channel definitions.
-// A nil next map updates only the channels.
-func (r *Registry) ReplaceWithNotifications(next map[string]Spec, channels map[string]pluginwire.Channel) bool {
+// ReplaceWithNotifications takes ownership of the runtimes. A nil next map
+// updates only the channels. A route stays current only while its runtime entry
+// and immutable channel definition pointer stay the same.
+// publish runs under the registry mutex. Do not call the registry or wait for
+// work that needs its mutex.
+func (r *Registry) ReplaceWithNotifications(next map[string]Spec, channels map[string]*pluginwire.Channel, publish func(map[string]*NotificationRoute)) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -154,12 +166,29 @@ func (r *Registry) ReplaceWithNotifications(next map[string]Spec, channels map[s
 		}
 		return false
 	}
-	r.notifications = channels
+	changed := next != nil && r.replacePluginsLocked(next)
+	notifications := make(map[string]notification, len(channels))
+	routes := make(map[string]*NotificationRoute, len(channels))
+	for name, ch := range channels {
+		plugin, _ := splitPluginType(ch.Type)
+		e := r.entries[plugin]
+		current := r.notifications[name]
+		if current.route == nil || current.route.channel != ch || current.entry != e {
+			current = notification{route: &NotificationRoute{channel: ch}, entry: e}
+		}
+		notifications[name] = current
+		routes[name] = current.route
+	}
+	r.notifications = notifications
 	close(r.notificationsChanged)
 	r.notificationsChanged = make(chan struct{})
-	if next == nil {
-		return false
+	if publish != nil {
+		publish(routes)
 	}
+	return changed
+}
+
+func (r *Registry) replacePluginsLocked(next map[string]Spec) bool {
 	changed := len(r.failures) > 0
 	for name, old := range r.entries {
 		if _, ok := next[name]; !ok {

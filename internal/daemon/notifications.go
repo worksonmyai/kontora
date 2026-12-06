@@ -276,52 +276,77 @@ func (d *Daemon) applyNotifications(cfg *config.Config, plugins map[string]regis
 	defer n.state.mu.Unlock()
 
 	var channels []notify.Channel
-	pluginChannels := make(map[string]pluginwire.Channel)
+	pluginChannels := make(map[string]*pluginwire.Channel)
 	next := make(map[string]builtNotifyChannel)
-	if cfg.Notifications.Enabled == nil || *cfg.Notifications.Enabled {
-		for _, name := range slices.Sorted(maps.Keys(cfg.Notifications.Channels)) {
-			definition := cfg.Notifications.Channels[name]
-			built, ok := n.state.channels[name]
-			if !ok || !reflect.DeepEqual(built.definition, definition) {
-				definition.With = slices.Clone(definition.With)
-				ch, err := buildNotifyChannel(name, definition, d.plugins())
+	enabled := cfg.Notifications.Enabled == nil || *cfg.Notifications.Enabled
+	for _, name := range slices.Sorted(maps.Keys(cfg.Notifications.Channels)) {
+		definition := cfg.Notifications.Channels[name]
+		if definition.Type == config.NotifyWebhook {
+			definition.Headers = normalizeWebhookHeaders(definition.Headers)
+		}
+		built, ok := n.state.channels[name]
+		if !ok || !reflect.DeepEqual(built.definition, definition) {
+			if !enabled {
+				continue
+			}
+			definition.With = slices.Clone(definition.With)
+			if definition.Type != config.NotifyWebhook {
 				definition.Headers = maps.Clone(definition.Headers)
-				built = builtNotifyChannel{definition: definition, channel: ch}
-				if err != nil {
-					d.log.Warn("notification channel dropped", "channel", name, "err", err)
-				} else {
-					d.log.Info("notification channel ready", "channel", name, "type", definition.Type,
-						"secret_source", definition.SecretSource())
-				}
 			}
-			next[name] = built
-			if built.channel != nil {
-				channels = append(channels, built.channel)
-			}
-			if ch, ok := built.channel.(*pluginChannel); ok {
-				pluginChannels[name] = ch.channel
+			ch, err := buildNotifyChannel(name, definition, d.plugins())
+			built = builtNotifyChannel{definition: definition, channel: ch}
+			if err != nil {
+				d.log.Warn("notification channel dropped", "channel", name, "err", err)
+			} else {
+				d.log.Info("notification channel ready", "channel", name, "type", definition.Type,
+					"secret_source", definition.SecretSource())
 			}
 		}
-	} else {
-		for name, definition := range cfg.Notifications.Channels {
-			if built, ok := n.state.channels[name]; ok && reflect.DeepEqual(built.definition, definition) {
-				next[name] = built
-			}
+		next[name] = built
+		if !enabled || built.channel == nil {
+			continue
+		}
+		channels = append(channels, built.channel)
+		if ch, ok := built.channel.(pluginChannel); ok {
+			pluginChannels[name] = ch.channel
 		}
 	}
 	var attempts int
 	if a := cfg.Notifications.Attempts; a != nil {
 		attempts = *a
 	}
-	changed := r != nil && r.ReplaceWithNotifications(plugins, pluginChannels)
-	n.Apply(notify.Options{
-		Channels: channels,
-		Attempts: attempts,
-		Backoff:  cfg.Notifications.Backoff.Duration,
-		Timeout:  cfg.Notifications.Timeout.Duration,
-	})
-	n.state.channels = next
-	return changed
+	publish := func(routes map[string]*registry.NotificationRoute) {
+		for i, ch := range channels {
+			if plugin, ok := ch.(pluginChannel); ok {
+				plugin.route = routes[plugin.Name()]
+				channels[i] = plugin
+			}
+		}
+		n.Apply(notify.Options{
+			Channels: channels,
+			Attempts: attempts,
+			Backoff:  cfg.Notifications.Backoff.Duration,
+			Timeout:  cfg.Notifications.Timeout.Duration,
+		})
+		n.state.channels = next
+	}
+	if r != nil {
+		return r.ReplaceWithNotifications(plugins, pluginChannels, publish)
+	}
+	publish(nil)
+	return false
+}
+
+func normalizeWebhookHeaders(headers map[string]string) map[string]string {
+	if len(headers) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(headers))
+	// Keep the same overwrite order as the HTTP request builder.
+	for _, key := range slices.Sorted(maps.Keys(headers)) {
+		out[http.CanonicalHeaderKey(key)] = headers[key]
+	}
+	return out
 }
 
 func buildNotifyChannel(name string, c config.NotifyChannel, plugins registry.Caller) (notify.Channel, error) {
@@ -330,8 +355,8 @@ func buildNotifyChannel(name string, c config.NotifyChannel, plugins registry.Ca
 		return nil, err
 	}
 	if config.IsPluginType(c.Type) {
-		return &pluginChannel{
-			channel: pluginwire.Channel{Name: name, Type: c.Type, Settings: c.With, Secret: secret},
+		return pluginChannel{
+			channel: &pluginwire.Channel{Name: name, Type: c.Type, Settings: c.With, Secret: secret},
 			plugins: plugins,
 		}, nil
 	}

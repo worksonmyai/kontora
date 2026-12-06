@@ -12,7 +12,10 @@ import (
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
-var ErrUnavailable = errors.New("plugin unavailable")
+var (
+	ErrUnavailable              = errors.New("plugin unavailable")
+	ErrNotificationRouteChanged = errors.New("notification route changed")
+)
 
 type unavailableError struct {
 	name         string
@@ -139,24 +142,20 @@ func (r *Registry) handleEvent(ctx context.Context, name string, e event.Event, 
 }
 
 func (r *Registry) Deliver(ctx context.Context, channel pluginwire.Channel, event pluginwire.Event) error {
-	return r.deliver(ctx, channel, event, false)
+	return r.deliver(ctx, channel, event, nil)
 }
 
-// DeliverNotification selects the channel and runtime together, even after
-// waiting for a running call or retrying after a reload.
-func (r *Registry) DeliverNotification(ctx context.Context, name string, event pluginwire.Event) error {
-	return r.deliver(ctx, pluginwire.Channel{Name: name}, event, true)
+// DeliverNotification rechecks the route after waiting for the plugin slot,
+// before admitting the attempt.
+func (r *Registry) DeliverNotification(ctx context.Context, route *NotificationRoute, event pluginwire.Event) error {
+	return r.deliver(ctx, *route.channel, event, route)
 }
 
-func (r *Registry) deliver(ctx context.Context, channel pluginwire.Channel, event pluginwire.Event, configured bool) error {
+func (r *Registry) deliver(ctx context.Context, channel pluginwire.Channel, event pluginwire.Event, route *NotificationRoute) error {
 	ctx, cancel := withFallbackTimeout(ctx, 10*time.Second)
 	defer cancel()
 	name, _ := splitPluginType(channel.Type)
-	var notification *pluginwire.Channel
-	if configured {
-		notification = &channel
-	}
-	_, err := call(ctx, r, name, "deliver", notification, nil, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (struct{}, error) {
+	_, err := call(ctx, r, name, "deliver", route, nil, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (struct{}, error) {
 		_, kind := splitPluginType(channel.Type)
 		channel.Plugin = info
 		for _, desc := range e.Descriptor.ChannelTypes {
@@ -171,6 +170,9 @@ func (r *Registry) deliver(ctx context.Context, channel pluginwire.Channel, even
 		}
 		return struct{}{}, e.Runtime.Deliver(ctx, channel, event)
 	})
+	if errors.Is(err, ErrNotificationRouteChanged) {
+		return ErrNotificationRouteChanged
+	}
 	return redactSecret(err, channel.Secret)
 }
 
@@ -189,9 +191,9 @@ func withFallbackTimeout(ctx context.Context, fallback time.Duration) (context.C
 	return context.WithTimeout(ctx, fallback)
 }
 
-func call[T any](ctx context.Context, r *Registry, name, method string, notification *pluginwire.Channel, expected *entry, invoke func(context.Context, *entry, pluginwire.PluginContext) (T, error)) (result T, err error) {
+func call[T any](ctx context.Context, r *Registry, name, method string, route *NotificationRoute, expected *entry, invoke func(context.Context, *entry, pluginwire.PluginContext) (T, error)) (result T, err error) {
 	start := time.Now()
-	name, e, counts, err := r.dispatch(ctx, name, notification, expected)
+	name, e, counts, err := r.dispatch(ctx, name, route, expected)
 	if counts != nil {
 		defer r.drain.Done()
 	}
@@ -221,7 +223,7 @@ func call[T any](ctx context.Context, r *Registry, name, method string, notifica
 	return invoke(ctx, e, pluginwire.PluginContext{Name: name, Instance: r.instance, KontoraVersion: r.version, Settings: settings})
 }
 
-func (r *Registry) dispatch(ctx context.Context, name string, notification *pluginwire.Channel, expected *entry) (string, *entry, *counters, error) {
+func (r *Registry) dispatch(ctx context.Context, name string, route *NotificationRoute, expected *entry) (string, *entry, *counters, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var counts *counters
@@ -230,13 +232,10 @@ func (r *Registry) dispatch(ctx context.Context, name string, notification *plug
 			return name, nil, counts, &unavailableError{name: name, shuttingDown: true}
 		}
 		var changed <-chan struct{}
-		if notification != nil {
-			ch, ok := r.notifications[notification.Name]
-			if !ok {
-				return name, nil, counts, fmt.Errorf("notification channel %q is no longer a plugin channel: %w", notification.Name, ErrUnavailable)
+		if route != nil {
+			if r.notifications[route.channel.Name].route != route {
+				return name, nil, counts, ErrNotificationRouteChanged
 			}
-			*notification = ch
-			name, _ = splitPluginType(ch.Type)
 			changed = r.notificationsChanged
 		}
 		e := r.entries[name]
@@ -282,7 +281,7 @@ func (r *Registry) finish(name string, e *entry) {
 }
 
 func callOutcome(counts *counters, err error) string {
-	if errors.Is(err, ErrUnavailable) {
+	if errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotificationRouteChanged) {
 		return "unavailable"
 	}
 	counts.calls.Add(1)

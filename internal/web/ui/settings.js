@@ -656,7 +656,7 @@ export function kontoraSettings() {
       }
       // Sorted, so two bad channels always report in the same order.
       for (const name of this.settingsNotifChannelNames()) {
-        settingsNotifChannelErrors(name, n.channels[name], this.settingsNotifTypeSpec(name), (field, message) => add(['notifications', 'channels', name, ...field], message));
+        settingsNotifChannelErrors(name, n.channels[name], this.settingsNotifTypeSpec(n.channels[name].type), (field, message) => add(['notifications', 'channels', name, ...field], message));
       }
       for (const message of this._settingsNotifListErrors('notifications.default', n.default)) add(['notifications', 'default'], message);
       const knownStatuses = new Set([...SETTINGS_BUILTIN_STATUSES, 'archived', 'waiting', ...this.settingsConfig.statuses]);
@@ -1033,6 +1033,11 @@ export function kontoraSettings() {
       return Object.keys(this.settingsConfig?.pipelines || {}).sort();
     },
 
+    settingsPipelineCardNames() {
+      const appliedGraphs = (this.configCache?.pipeline_infos || []).filter(p => p.graph_definition).map(p => p.name);
+      return [...new Set([...this.settingsPipelineNames(), ...appliedGraphs])].sort();
+    },
+
     settingsEnvKeys() {
       return Object.keys(this.settingsConfig?.environment || {});
     },
@@ -1236,29 +1241,28 @@ export function kontoraSettings() {
       return this.settingsConfig.notifications.channels[name];
     },
 
-    settingsNotifIsPlugin(name) {
-      return this.settingsNotifChannel(name).type.includes('/');
-    },
-
-    settingsNotifTypeSpec(name) {
-      const type = settingsNotifType(this.settingsNotifChannel(name).type);
+    settingsNotifTypeSpec(type) {
+      type = settingsNotifType(type);
       if (!type.includes('/')) return SETTINGS_NOTIFY_TYPES.find(t => t.key === type);
       const plugin = this.configCache?.channel_types?.find(spec => spec.type === type);
       if (!plugin) return undefined;
       return {
         fields: [], optionalSecret: !plugin.secret,
         secret: plugin.secret ? 'This channel type requires a credential.' : 'A credential is optional for this channel type.',
-        blurb: `Provided by the ${plugin.plugin} plugin.`,
+        blurb: `Provided by the ${plugin.plugin} plugin.`, pluginFields: plugin.fields || [],
       };
     },
 
-    settingsNotifWithYAML(name) {
-      return this._settingsYAML.stringify(this.settingsNotifChannel(name).with ?? {}).trimEnd();
+    settingsNotifPluginFieldsText(type) {
+      const fields = this.settingsNotifTypeSpec(type)?.pluginFields;
+      if (!fields) return 'Field metadata is not available for this channel type.';
+      return fields.map(field => [field.name + ': ' + field.type, field.required ? 'required' : 'optional',
+        field.sensitive && 'sensitive', field.enum?.length && 'allowed: ' + field.enum.map(value => JSON.stringify(value)).join(', ')].filter(Boolean).join(' · ')).join('\n')
+        || 'This channel type has no settings fields.';
     },
 
-    settingsNotifHasField(name, field) {
-      const spec = this.settingsNotifTypeSpec(name);
-      return !!spec && spec.fields.includes(field);
+    settingsNotifHasField(type, field) {
+      return !!this.settingsNotifTypeSpec(type)?.fields.includes(field);
     },
 
     settingsNotifAddChannel() {
@@ -1281,13 +1285,13 @@ export function kontoraSettings() {
       this.settingsConfig.notifications.default = this.settingsConfig.notifications.default.filter(c => c !== name);
       delete this.settingsNewHeaderOpen[name];
       delete this.settingsNewHeaderKey[name];
+      delete this.settingsNotifSecretPick[name];
     },
 
-    settingsNotifSecretMode(name) {
-      const ch = this.settingsNotifChannel(name);
+    settingsNotifSecretMode(name, ch = this.settingsNotifChannel(name)) {
       if (ch.secret_file.trim()) return 'file';
       if (ch.secret_env.trim()) return 'env';
-      return this.settingsNotifSecretPick[name] || (this.settingsNotifTypeSpec(name)?.optionalSecret ? 'none' : 'env');
+      return this.settingsNotifSecretPick[name] || (this.settingsNotifTypeSpec(ch.type)?.optionalSecret ? 'none' : 'env');
     },
 
     // Clear the inactive credential field because config validation rejects both sources on one channel.
@@ -1300,8 +1304,8 @@ export function kontoraSettings() {
       this.settingsNotifSecretPick[name] = mode;
     },
 
-    settingsNotifHeaderKeys(name) {
-      return Object.keys(this.settingsNotifChannel(name).headers).sort();
+    settingsNotifHeaderKeys(channel) {
+      return Object.keys(channel.headers).sort();
     },
 
     settingsNotifAddHeader(name) {
@@ -1343,8 +1347,7 @@ export function kontoraSettings() {
 
     // The card header shows the built-in destination or configured type.
     // It never shows a credential. The config only names its source.
-    settingsNotifTarget(name) {
-      const ch = this.settingsNotifChannel(name);
+    settingsNotifTarget(ch) {
       const type = settingsNotifType(ch.type);
       switch (type) {
         case 'telegram': return ch.chat_id.trim() ? `chat ${ch.chat_id.trim()}` : 'no chat_id';
@@ -1357,8 +1360,7 @@ export function kontoraSettings() {
       }
     },
 
-    settingsNotifSecretLabel(name) {
-      const ch = this.settingsNotifChannel(name);
+    settingsNotifSecretLabel(ch) {
       if (ch.secret_env.trim()) return `secret from $${ch.secret_env.trim()}`;
       if (ch.secret_file.trim()) return `secret from ${ch.secret_file.trim()}`;
       return 'no secret';
@@ -1424,10 +1426,16 @@ export function kontoraSettings() {
       return value && !Array.isArray(value) ? value : null;
     },
 
+    settingsAppliedPipelineGraph(name) {
+      return this.configCache?.pipeline_infos?.find(p => p.name === name)?.graph_definition;
+    },
+
+    settingsPipelineShowsGraph(name) {
+      return !!(this.settingsAppliedPipelineGraph(name) || this.settingsPipelineGraph(name));
+    },
+
     settingsPipelineGraphText(name) {
-      if (!this.settingsPipelineGraph(name)) return '';
-      // The disk YAML can differ from the graph the daemon accepted.
-      const graph = this.configCache?.pipelines?.find(p => p.name === name)?.graph_definition;
+      const graph = this.settingsAppliedPipelineGraph(name);
       return graph ? 'Active graph\n' + this.workflowConfigText(graph) : 'No active graph for this pipeline.';
     },
 
@@ -1577,7 +1585,7 @@ export function kontoraSettings() {
         for (const key of Object.keys(cfg.notifications.channels[name])) {
           if (key === 'with') continue;
           if (key === 'headers') {
-            for (const header of this.settingsNotifHeaderKeys(name)) add('notifications', ['notifications', 'channels', name, 'headers', header], { label: 'HTTP header', entity: name + ' / ' + header, reveal: { channel: name } });
+            for (const header of this.settingsNotifHeaderKeys(cfg.notifications.channels[name])) add('notifications', ['notifications', 'channels', name, 'headers', header], { label: 'HTTP header', entity: name + ' / ' + header, reveal: { channel: name } });
           } else add('notifications', ['notifications', 'channels', name, key], { entity: name, reveal: { channel: name } });
         }
       }
@@ -1706,7 +1714,7 @@ export function kontoraSettings() {
       const channel = field.reveal?.channel;
       if (channel) {
         const key = field.key[3];
-        if (['chat_id', 'channel', 'url', 'method', 'headers'].includes(key) && !this.settingsNotifHasField(channel, key)) {
+        if (['chat_id', 'channel', 'url', 'method', 'headers'].includes(key) && !this.settingsNotifHasField(this.settingsNotifChannel(channel).type, key)) {
           targetID = this.settingsFieldID(['notifications', 'channels', channel, 'type']);
           this.settingsRevealMessage = 'Choose the matching channel type to use this setting. The current type has not changed.';
         } else if (['secret_env', 'secret_file'].includes(key) && this.settingsNotifSecretMode(channel) !== (key === 'secret_env' ? 'env' : 'file')) {
@@ -1946,14 +1954,7 @@ function settingsYAMLStringView(yaml, doc, mapAsMap = false) {
 function settingsDocumentModel(yaml, doc) {
   const raw = doc.toJS() || {};
   const strings = settingsYAMLStringView(yaml, doc) || {};
-  const withValues = new Map();
-  const notifications = settingsYAMLMapping(yaml, doc, doc.contents).get('notifications')?.value;
-  const channels = settingsYAMLMapping(yaml, doc, notifications).get('channels')?.value;
-  for (const [name, pair] of settingsYAMLMapping(yaml, doc, channels)) {
-    const withNode = settingsYAMLMapping(yaml, doc, pair.value).get('with')?.value;
-    if (withNode) withValues.set(name, withNode.toJS(doc));
-  }
-  return settingsModel(raw, strings, withValues);
+  return settingsModel(raw, strings);
 }
 
 function settingsYAMLLocation(doc, node) {
@@ -2140,7 +2141,7 @@ function settingsPerAgentValue(v) {
 
 // Editable text stays as strings so inputs can round-trip without coercion.
 // failure_patterns keeps its three-valued nil / [] / list shape.
-function settingsModel(raw, strings, withValues) {
+function settingsModel(raw, strings) {
   const str = v => (v === undefined || v === null ? '' : String(v));
   const model = {
     general: {},
@@ -2189,7 +2190,7 @@ function settingsModel(raw, strings, withValues) {
     },
   };
   for (const [name, ch] of Object.entries(strings.notifications?.channels || {})) {
-    model.notifications.channels[name] = settingsNotifChannelModel(ch, withValues.get(name));
+    model.notifications.channels[name] = settingsNotifChannelModel(ch);
   }
   for (const { key } of SETTINGS_GENERAL_FIELDS) {
     if (key === 'secondary_tickets_dirs') model.general[key] = (raw[key] || []).map(entry => typeof entry === 'string' ? entry : entry?.path).join('\n');
@@ -2464,7 +2465,7 @@ function settingsCopyYAMLComments(from, to) {
 }
 
 // Keep each type's form values so switching back does not lose typed input.
-function settingsNotifChannelModel(raw, withValue) {
+function settingsNotifChannelModel(raw) {
   const str = v => (v === undefined || v === null ? '' : String(v));
   const headers = Object.create(null);
   for (const [k, v] of Object.entries(raw?.headers || {})) headers[k] = str(v);
@@ -2477,7 +2478,6 @@ function settingsNotifChannelModel(raw, withValue) {
     url: str(raw?.url),
     method: str(raw?.method),
     headers,
-    with: withValue,
   };
 }
 

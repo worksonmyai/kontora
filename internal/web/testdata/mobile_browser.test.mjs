@@ -652,6 +652,85 @@ test('Settings Projects mobile Board keeps a basename found in the refreshed sna
   }, { config: { projects: [{ name, path: '/fixtures/previous-checkout' }] } });
 });
 
+for (const draft of ['graph', 'legacy', 'omitted']) test(`Settings plugin workflow shows the applied graph when the disk draft is ${draft}`, async t => {
+  const graph = id => ({ version: 2, entry: id, nodes: [{ id, type: 'end', status: 'done' }], edges: [] });
+  const diskPipeline = draft === 'graph' ? JSON.stringify(graph('disk-end')) : '[{stage: implement}]';
+  const rawConfig = draft === 'omitted' ? settingsRaw : settingsRaw.replace('pipelines:\n', `pipelines:\n  plugin-graph: ${diskPipeline}\n`);
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/pipelines');
+    const active = settingsView(page).getByText(/^Active graph/);
+    await expect(active).toBeVisible();
+    await expect(active).toContainText('Entry: applied-end');
+    await expect(active).not.toContainText('disk-end');
+    assert.deepEqual(fixture.mutations, []);
+  }, { rawConfig, config: { pipelines: ['standard', 'plugin-graph'],
+    pipeline_infos: [{ name: 'plugin-graph', graph_definition: graph('applied-end') }] } });
+});
+
+test('Settings plugin notification preview shows descriptor fields and preserves with on save', async t => {
+  const rawConfig = settingsRaw.replace('    telegram:\n', `    plugin:\n      type: example/post\n      secret_env: FIXTURE_PLUGIN_TOKEN\n      with:\n        destination: 'fixture-private-destination' # keep destination\n        token: fixture-private-token\n    telegram:\n`);
+  const channel_types = [{ type: 'example/post', plugin: 'example', secret: true, fields: [
+    { name: 'destination', type: 'string', required: true, enum: ['ops, mail', 'dev'] }, { name: 'token', type: 'string', sensitive: true },
+  ] }];
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/notifications');
+    const card = page.getByRole('region', { name: 'plugin notification channel' });
+    await card.getByLabel('Credential source').selectOption('file');
+    await card.getByRole('textbox', { name: 'plugin credential file' }).fill('/fixtures/plugin-token');
+    await expect(settingsView(page)).not.toContainText('fixture-private');
+    await expect(card.getByText(/destination: string.*required.*allowed: "ops, mail", "dev"/)).toBeVisible();
+    await expect(card.getByText(/token: string.*sensitive/)).toBeVisible();
+    await settingsButton(page, 'save & reload').click();
+    await page.waitForFunction(() => !Alpine.$data(document.body).settingsSaving);
+    assert.equal(settingsWrites(fixture).length, 1);
+    assert.equal(settingsWrites(fixture)[0].body.expected_content, rawConfig);
+    const before = yaml.parse(rawConfig).notifications.channels.plugin;
+    assert.deepEqual(yaml.parse(fixture.rawConfig).notifications.channels.plugin,
+      { type: before.type, secret_file: '/fixtures/plugin-token', with: before.with });
+    assert.match(fixture.rawConfig, /destination: 'fixture-private-destination' # keep destination/);
+  }, { rawConfig, config: { channel_types } });
+});
+
+test('Settings notification removal clears unsaved channel drafts before re-adding the same name', async t => {
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/notifications');
+    const card = page.getByRole('region', { name: 'scratch notification channel' });
+    const type = card.getByRole('combobox', { name: 'scratch channel type' });
+    const source = card.getByLabel('Credential source');
+    const header = card.getByRole('textbox', { name: 'scratch new header name' });
+    const add = async () => {
+      await settingsButton(page, 'add channel').click();
+      const name = page.getByRole('textbox', { name: 'New channel name' });
+      await name.fill('scratch');
+      await name.press('Enter');
+    };
+    await add();
+    await source.selectOption('file');
+    await type.selectOption('webhook');
+    await card.getByRole('button', { name: 'add header' }).click();
+    await header.fill('X-Saved-In-Draft');
+    await header.press('Enter');
+    const value = card.getByRole('textbox', { name: 'scratch X-Saved-In-Draft', exact: true });
+    await value.fill('draft value');
+    await expect(value).toBeVisible();
+    await card.getByRole('button', { name: 'add header' }).click();
+    await header.fill('X-Unsaved');
+    await card.getByRole('button', { name: 'Remove scratch' }).click();
+    await expect(card).toHaveCount(0);
+    assert.equal(await page.evaluate(() => Alpine.$data(document.body).settingsDirty()), false);
+    await add();
+    await expect(type).toHaveValue('telegram');
+    await expect(source).toHaveValue('env');
+    await type.selectOption('webhook');
+    await expect(value).toHaveCount(0);
+    await expect(header).toBeHidden();
+    await card.getByRole('button', { name: 'add header' }).click();
+    await expect(header).toHaveValue('');
+    assert.deepEqual(fixture.mutations, []);
+    assert.equal(fixture.rawConfig, settingsRaw);
+  }, { rawConfig: settingsRaw });
+});
+
 // Runs only against the embedded asset server and the deny-by-default fixture.
 describe('Settings configuration workflows', { concurrency: 2 }, () => {
   for (const width of [1440, 390]) for (const theme of themes) {
@@ -2900,6 +2979,140 @@ test('workflow release band toggles disarmed evidence and copies the inspected C
       `kontora release ${id} --execution-id exec --wait-id wait-one --revision 5 --request-id <unique-id> --reason <reason>`);
     assert.deepEqual(fixture.mutations, []);
   }, { records: [record], config: { pipeline_infos: [{ name: record.pipeline, graph_definition }] } });
+});
+
+function pluginWaitRecord() {
+  const graph_definition = { version: 2, entry: 'probe', nodes: [
+    { id: 'probe', type: 'wait', mode: 'example/check', timeout: '1m' }, { id: 'end', type: 'end', status: 'done' },
+  ], edges: [workflowEdge('probe', "pass, operator's review", 'end'), workflowEdge('probe', 'timeout', 'end')] };
+  const wait = { id: 'wait-one', node_id: 'probe', visit_id: 'exec.1', execution_id: 'exec', kind: 'example/check',
+    phase: 'pending', deadline: new Date(Date.parse(stamp) + 60_000).toISOString(), poll_count: 1, probe_summary: 'First probe' };
+  return ticket('kon-plugin-wait', 'Waiting for plugin', { status: 'paused', stage: 'probe', claimed_by: 'mbp', graph_definition,
+    plugin_release: { config_revision: 1, remaining_ms: 60_000 },
+    graph_execution: { execution_id: 'exec', revision: 1, visit_id: 'exec.1', current_node: 'probe', wait } });
+}
+
+for (const width of [390, 1280]) test(`workflow plugin wait keeps evidence through polls and drops stale CLI guidance / ${width}px`, async t => {
+  const mobile = width === 390;
+  const record = pluginWaitRecord();
+  const { graph_definition, graph_execution: { wait } } = record;
+  await withPage(t, width, 'dark', async (page, fixture) => {
+    await openTicket(page, record.id);
+    if (!mobile) await workflowTab(page).click();
+    const pane = mobile ? page.getByRole('region', { name: 'Workflow graph' }) : workflowInspector(workflowPane(page));
+    const summary = pane.getByText(mobile ? 'Wait details and probe evidence' : 'Wait evidence', { exact: true });
+    const recipe = pane.getByText(/^kontora release .*--port PORT/);
+    const server = fixture.records.get(`primary/${record.id}`);
+    const update = async (patch, ticketPatch = {}) => {
+      Object.assign(server, ticketPatch);
+      server.graph_execution = { ...server.graph_execution, revision: server.graph_execution.revision + 1, wait: { ...wait, ...patch } };
+      await page.evaluate(ticket => window.__fixtureSSE.filter(s => !s.closed && s.url === '/api/events')
+        .forEach(s => s.emit('ticket_updated', ticket)), server);
+    };
+
+    await summary.click();
+    await expect(pane.getByText(/First probe/)).toBeVisible();
+    await update({ poll_count: 2, probe_summary: 'Second probe' });
+    await expect(pane.getByText(/Second probe/)).toBeVisible();
+    await summary.click();
+    await update({ poll_count: 3, probe_summary: 'Third probe' });
+    await expect(pane.getByText(/Third probe/)).toBeHidden();
+    await summary.click();
+    await expect(pane.getByText(/Third probe/)).toBeVisible();
+    await expect(recipe).toContainText("--execution-id 'exec' --wait-id 'wait-one' --revision 3");
+    await expect(pane.getByText("'pass, operator'\\''s review'", { exact: true })).toBeVisible();
+    await expect(pane.getByText("'timeout'", { exact: true })).toBeVisible();
+    await expect(pane.getByText(/retry the same command unchanged/)).toBeVisible();
+    await expect(pane.getByText(/--url.*KONTORA_URL.*KONTORA_TOKEN.*--token/)).toBeVisible();
+    await expect(pane.getByRole('button', { name: 'Release wait', exact: true })).toHaveCount(0);
+    if (!mobile) {
+      await workflowNode(workflowPane(page), 'end').click();
+      await expect(recipe).toHaveCount(0);
+      await workflowNode(workflowPane(page), 'probe').click();
+      await expect(recipe).toBeVisible();
+      await expect(pane.getByText(/Third probe/)).toBeVisible();
+    }
+
+    await update({ id: 'wait-two', probe_summary: 'Replacement probe' });
+    await expect(recipe).toContainText("--wait-id 'wait-two' --revision 4");
+    await expect(pane.getByText(/Replacement probe/)).toBeHidden();
+    await update({ id: 'wait-two', disarmed: true });
+    await expect(recipe).toHaveCount(0);
+    await update({ id: 'wait-two' });
+    await expect(recipe).toBeVisible();
+    await update({ id: 'wait-two' }, { can_control: false });
+    await expect(recipe).toHaveCount(0);
+    if (!mobile) {
+      const deadline = new Date(Date.parse(stamp) + 1_000);
+      await update({ id: 'wait-two', deadline: deadline.toISOString() }, { can_control: true,
+        plugin_release: { config_revision: 1, remaining_ms: 1_000 } });
+      await expect(recipe).toBeVisible();
+      await page.clock.setFixedTime(new Date(Date.parse(stamp) + 300_000));
+      await expect(recipe).toBeVisible();
+      await page.clock.runFor(1_000);
+      await expect(recipe).toHaveCount(0);
+    }
+    assert.deepEqual(fixture.mutations, []);
+  }, { records: [record], beforeNavigation: async page => {
+    await page.clock.install();
+    await page.clock.setFixedTime(new Date(stamp));
+  }, config: { pipeline_infos: [{ name: record.pipeline, graph_definition }] } });
+});
+
+test('workflow plugin release waits for current config and detail after reload and reconnect', async t => {
+  const record = pluginWaitRecord();
+  const pipeline = { name: record.pipeline, graph_definition: record.graph_definition };
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await openTicket(page, record.id);
+    await workflowTab(page).click();
+    const recipe = workflowInspector(workflowPane(page)).getByText(/^kontora release .*--port PORT/);
+    const server = fixture.records.get(`primary/${record.id}`);
+    const emit = type => page.evaluate(type => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed)?.emit(type), type);
+    await expect(recipe).toContainText('--revision 1');
+
+    const config = fixture.holdRead('/api/config');
+    const detail = fixture.holdDetail('primary', record.id);
+    fixture.config.revision++;
+    fixture.config.pipeline_infos = [{ ...pipeline, graph_definition: { ...record.graph_definition, nodes: [
+      { ...record.graph_definition.nodes[0], timeout: '2m' }, record.graph_definition.nodes[1],
+    ] } }];
+    delete server.plugin_release;
+    await emit('config_reloaded');
+    await expect(recipe).toHaveCount(0);
+    await config.started;
+    await settleRead(page, config);
+    await detail.started;
+    await expect(recipe).toHaveCount(0);
+    await settleRead(page, detail);
+    await page.waitForFunction(() => !Alpine.$data(document.body).ticketsRefreshing);
+    await expect(recipe).toHaveCount(0);
+
+    server.plugin_release = { config_revision: fixture.config.revision, remaining_ms: 60_000 };
+    server.graph_execution.revision++;
+    await page.evaluate(ticket => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).emit('ticket_updated', ticket), server);
+    await expect(recipe).toContainText('--revision 2');
+    await page.evaluate(() => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).onerror());
+    await expect(recipe).toHaveCount(0);
+
+    const reconnectConfig = fixture.holdRead('/api/config');
+    const reconnectDetail = fixture.holdDetail('primary', record.id);
+    server.graph_execution.revision++;
+    await page.clock.runFor(3_000);
+    await reconnectConfig.started;
+    await expect(recipe).toHaveCount(0);
+    await settleRead(page, reconnectConfig, { status: 503 });
+    await reconnectDetail.started;
+    await expect(recipe).toHaveCount(0);
+    await settleRead(page, reconnectDetail, { status: 503 });
+    await page.waitForFunction(() => !Alpine.$data(document.body).ticketsRefreshing);
+    await expect(recipe).toHaveCount(0);
+    await emit('open');
+    await expect(recipe).toContainText('--revision 3');
+    assert.deepEqual(fixture.mutations, []);
+  }, { records: [record], beforeNavigation: async page => {
+    await page.clock.install();
+    await page.clock.setFixedTime(new Date(stamp));
+  }, config: { pipeline_infos: [pipeline] } });
 });
 
 test('workflow graph withholds execution path during a thin refresh and preserves selected Activity', { timeout: 30000 }, async t => {

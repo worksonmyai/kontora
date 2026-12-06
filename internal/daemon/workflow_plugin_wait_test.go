@@ -128,6 +128,66 @@ func TestArmPluginWait(t *testing.T) {
 	}
 }
 
+func TestPluginWaitReleaseProjection(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		changeTimeout bool
+		elapsed       time.Duration
+		want          time.Duration
+	}{
+		{name: "unchanged graph under new config", elapsed: 20 * time.Minute, want: 40 * time.Minute},
+		{name: "changed wait timeout before disarm", changeTimeout: true},
+		{name: "expired before reconciliation", elapsed: time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pluginWaitFixture(t, "", "return nil", nil)
+			clock := newWorkflowWaitTestClock()
+			d := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock))
+			parked := enterPluginWait(t, h, d, false)
+			info, err := d.GetTicket(parked.ID)
+			require.NoError(t, err)
+			require.Equal(t, &web.PluginReleaseInfo{ConfigRevision: d.GetConfig().Revision, RemainingMS: time.Hour.Milliseconds()}, info.PluginRelease)
+
+			next := *d.config()
+			next.RuntimeRevision = d.GetConfig().Revision + 1
+			if tc.changeTimeout {
+				graph := *next.Pipelines[parked.Pipeline].Graph
+				graph.Nodes = append([]config.WorkflowNode(nil), graph.Nodes...)
+				graph.Nodes[0].Timeout.Duration *= 2
+				next.Pipelines = map[string]config.PipelineDefinition{parked.Pipeline: {Graph: &graph}}
+			}
+			d.cfg.Store(&next)
+			clock.Advance(tc.elapsed)
+			info, err = d.GetTicket(parked.ID)
+			require.NoError(t, err)
+			require.Equal(t, parked.GraphState.Revision, info.GraphExecution.Revision)
+			require.False(t, info.GraphExecution.Wait.Disarmed)
+			var want *web.PluginReleaseInfo
+			if tc.want > 0 {
+				want = &web.PluginReleaseInfo{ConfigRevision: next.RuntimeRevision, RemainingMS: tc.want.Milliseconds()}
+			}
+			require.Equal(t, want, info.PluginRelease)
+			list := d.ListTickets(web.ListTicketsOptions{})
+			require.Len(t, list, 1)
+			require.Equal(t, want, list[0].PluginRelease)
+
+			if tc.changeTimeout {
+				events, unsubscribe := d.Subscribe()
+				defer unsubscribe()
+				d.reconcileWorkflowWaits(t.Context())
+				select {
+				case event := <-events:
+					require.Equal(t, "ticket_updated", event.Type)
+					require.True(t, event.Ticket.GraphExecution.Wait.Disarmed)
+					require.Nil(t, event.Ticket.PluginRelease)
+				default:
+					t.Fatal("disarm did not publish a ticket update")
+				}
+			}
+		})
+	}
+}
+
 func TestPluginWaitPollResults(t *testing.T) {
 	type reply struct {
 		result pluginwire.ProbeResult

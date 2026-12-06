@@ -32,6 +32,26 @@ const EXECUTION_HISTORY = `
       </details>
     </template>`;
 
+const PLUGIN_RELEASE_RECIPE = (when = 'true') => `
+    <template x-for="recipe in [${when} && workflowPluginReleaseRecipe()].filter(Boolean)" :key="recipe.key">
+      <div x-data="workflowPluginReleaseExpiry()" x-effect="setExpiry(recipe.expiresAt)">
+        <template x-if="!expired">
+          <div>
+            <p>Release from the CLI</p>
+            <pre class="${TRACE_TEXT}" x-text="recipe.command"></pre>
+            <p>Replace <code>PORT</code> with one quoted port as shown:</p>
+            <ul>
+              <template x-for="port in recipe.ports" :key="port">
+                <li><code class="${TRACE_TEXT}" x-text="port"></code></li>
+              </template>
+            </ul>
+            <p>Use a shell-quoted reason. Choose a unique request ID for each new release. If the result is uncertain, retry the same command unchanged.</p>
+            <p>For a remote board, set <code>--url</code> or <code>KONTORA_URL</code> to that daemon's base URL. Authenticate with <code>KONTORA_TOKEN</code> or <code>--token</code> if required.</p>
+          </div>
+        </template>
+      </div>
+    </template>`;
+
 export const DETAIL_WORKFLOW_TRACE = `
   <section aria-label="Workflow graph" class="detail-shared text-xs text-tx-3" data-workflow-trace>
     <p class="font-bold text-tx-2">Recorded execution</p>
@@ -45,8 +65,9 @@ export const DETAIL_WORKFLOW_TRACE = `
         <p x-show="selectedTicket?.graph_execution?.wait?.deadline" x-text="'Deadline: ' + selectedTicket?.graph_execution?.wait?.deadline"></p>
         <p x-show="selectedTicket?.graph_execution?.wait?.next" x-text="selectedTicket?.graph_execution?.wait?.next"></p>
         <p x-show="selectedTicket && selectedTicket.status !== 'archived' && !isSecondary(selectedTicket) && !workflowInspectedWait()" class="${TRACE_TEXT}" x-text="workflowReleaseInstructions(selectedTicket)"></p>
-        <details>
-          <summary>Wait details and probe evidence</summary>
+        ${PLUGIN_RELEASE_RECIPE()}
+        <details :open="workflowWaitEvidenceOpen()">
+          <summary @click="workflowClickWaitEvidence(selectedTicket?.graph_execution?.wait, $event)">Wait details and probe evidence</summary>
           <pre class="${TRACE_TEXT}" x-text="workflowWaitText(selectedTicket?.graph_execution?.wait)"></pre>
         </details>
       </div>
@@ -205,6 +226,7 @@ export const DETAIL_WORKFLOW = `
             <div class="workflow-inspector-records" x-show="!selectedTicket?._graphDetailPending">
               <p x-show="node.current && currentView !== 'archive' && !isSecondary(selectedTicket) && selectedTicket?.graph_execution?.wait?.kind !== 'human' && selectedTicket?.graph_execution?.wait"
                  x-text="workflowReleaseInstructions(selectedTicket)"></p>
+              ${PLUGIN_RELEASE_RECIPE('node.current')}
               <h4 class="side-label" x-show="node.visits.length" x-text="node.visits.length + (node.visits.length === 1 ? ' visit' : ' visits')"></h4>
               <template x-for="visit in node.visits" :key="visit.key">
                 <article class="workflow-visit">
@@ -220,8 +242,8 @@ export const DETAIL_WORKFLOW = `
                       </div>
                       <p x-show="a.reason" x-text="a.reason"></p>
                       <template x-if="a.evidence.length">
-                        <details class="workflow-wait-evidence" :open="!!(a.wait.disarmed && node.current && workflowWaitEvidenceOpen())">
-                          <summary>Wait evidence</summary>
+                        <details class="workflow-wait-evidence" :open="workflowWaitEvidenceOpen(a.wait)">
+                          <summary @click="workflowClickWaitEvidence(a.wait, $event)">Wait evidence</summary>
                           ${FACTS('a.evidence')}
                         </details>
                       </template>
@@ -244,8 +266,8 @@ export const DETAIL_WORKFLOW = `
     </div>
     <div class="workflow-recorded text-xs text-tx-3" x-show="!selectedTicket?._graphDetailPending">
       <p x-show="selectedTicket?.graph_execution" class="${TRACE_TEXT}" x-text="workflowCursorText(selectedTicket)"></p>
-      <details x-show="selectedTicket?.graph_execution?.wait && !graph.nodes.some(n => n.id === graph.current)">
-        <summary>Current wait evidence</summary>
+      <details x-show="selectedTicket?.graph_execution?.wait && !graph.nodes.some(n => n.id === graph.current)" :open="workflowWaitEvidenceOpen()">
+        <summary @click="workflowClickWaitEvidence(selectedTicket?.graph_execution?.wait, $event)">Current wait evidence</summary>
         <pre class="${TRACE_TEXT}" x-text="workflowWaitText(selectedTicket?.graph_execution?.wait)"></pre>
       </details>
       ${EXECUTION_HISTORY}

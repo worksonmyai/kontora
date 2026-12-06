@@ -667,7 +667,7 @@ func validateWaitWorkspaceProgress(t *ticket.Ticket, w *ticket.WorkflowWait) err
 	return nil
 }
 func (d *Daemon) pauseInvalidWorkflowWait(snapshot *ticket.Ticket, path, reason string) {
-	_ = d.withTicketMutationOrigin(notify.OriginDaemon, func(repo app.MutationRepository) error {
+	err := d.withTicketMutationOrigin(notify.OriginDaemon, func(repo app.MutationRepository) error {
 		st, err := repo.Get(snapshot.ID)
 		if err != nil {
 			return err
@@ -696,6 +696,9 @@ func (d *Daemon) pauseInvalidWorkflowWait(snapshot *ticket.Ticket, path, reason 
 		d.cancelWorkflowProbeLocked(t.ID)
 		return repo.Save(st)
 	})
+	if err == nil {
+		d.broadcastTicketUpdateLocking(snapshot.ID)
+	}
 }
 
 // Cleanup also runs inside recovery's mutex, so read durable reservations here.

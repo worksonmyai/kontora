@@ -117,12 +117,12 @@ func TestLocalRetryConditionJournal(t *testing.T) {
 			if tc.wantError != "" {
 				require.Error(t, err, out)
 				assert.Contains(t, out, tc.wantError)
-				assert.NotContains(t, out, "re-queued")
+				assert.NotContains(t, out, "retry accepted")
 				assert.Equal(t, before, after)
 				return
 			}
 			require.NoError(t, err, out)
-			assert.Contains(t, out, "re-queued")
+			assert.Contains(t, out, "retry accepted")
 			stored, err := ticket.ParseBytes(after)
 			require.NoError(t, err)
 			assert.Equal(t, ticket.StatusTodo, stored.Status)

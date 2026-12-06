@@ -219,17 +219,18 @@ func (d *Daemon) initializeExecution(cfg *config.Config, t *ticket.Ticket, now t
 
 func (d *Daemon) initializeClaim(cfg *config.Config, stored *app.StoredTicket, repo app.MutationRepository) error {
 	err := d.initializeExecution(cfg, stored.Ticket, time.Now())
-	if !errors.Is(err, errWorkflowNoSpawn) {
+	if !errors.Is(err, errWorkflowNoSpawn) && !errors.Is(err, errWorkflowControlOnly) {
 		return err
 	}
+	// Save the ticket before runTicket treats control-only admission as a success.
 	if saveErr := repo.Save(stored); saveErr != nil {
 		return saveErr
 	}
 	return err
 }
 
-func (d *Daemon) reportClaimFailure(t *ticket.Ticket, path string, err error) {
-	if errors.Is(err, errWorkflowNoSpawn) {
+func (d *Daemon) reportUnstartedClaim(t *ticket.Ticket, path string, err error) {
+	if errors.Is(err, errWorkflowNoSpawn) || errors.Is(err, errWorkflowControlOnly) {
 		d.broadcastTicketUpdateLocking(t.ID)
 	} else if !errors.Is(err, errExecutionChanged) {
 		d.pauseTicket(t, path, err.Error())
@@ -328,7 +329,7 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 	})
 	if err != nil {
 		cancel()
-		d.reportClaimFailure(before, ts.filePath, err)
+		d.reportUnstartedClaim(before, ts.filePath, err)
 		return nil, nil, nil, "", "", err
 	}
 	taskCtx = context.WithValue(taskCtx, executionContextKey{}, claim)

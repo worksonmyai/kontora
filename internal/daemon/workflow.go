@@ -28,7 +28,10 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
 
-var errWorkflowNoSpawn = errors.New("workflow admission did not select an executable node")
+var (
+	errWorkflowNoSpawn     = errors.New("workflow admission did not select an executable node")
+	errWorkflowControlOnly = errors.New("workflow admission reached a wait or end node")
+)
 
 type workflowExecutionKey struct{}
 
@@ -137,7 +140,10 @@ func (d *Daemon) initializeWorkflow(cfg *config.Config, t *ticket.Ticket, graph 
 		return err
 	}
 	if after.Next == nil && after.Condition == nil {
-		return errWorkflowNoSpawn
+		if after.Rejected {
+			return errWorkflowNoSpawn
+		}
+		return errWorkflowControlOnly
 	}
 	return nil
 }

@@ -17,11 +17,19 @@ func Pause(cfg *config.Config, taskID string) error {
 	return SetStatus(cfg, taskID, string(ticket.StatusPaused))
 }
 
-// Retry resets a ticket to todo with attempt=0 for re-processing.
+// Retry uses the verified local daemon only when live admission blocks a local write.
 func Retry(cfg *config.Config, taskID string) error {
 	repo := retryRepo{newLaunchMutationRepo(cfg, taskID), config.ExpandTilde(cfg.LogsDir)}
 	_, err := app.New(app.Static(cfg), repo, app.NoopRuntime{}).Retry(taskID)
-	return err
+	admission, ok := errors.AsType[*liveTicketMutation](err)
+	if !ok {
+		return err
+	}
+	client, clientErr := LocalClient(cfg)
+	if clientErr != nil {
+		return fmt.Errorf("daemon lock %q is held; cannot use the daemon API for board %q: %w", cfg.DaemonLockPath(), cfg.TicketsDir, clientErr)
+	}
+	return client.Retry(admission.id)
 }
 
 type retryRepo struct {

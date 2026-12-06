@@ -144,11 +144,16 @@ func TestDoctor_Plugins(t *testing.T) {
 		{"descriptor error", `return require('kontora').plugin {version='1'}`, []string{`✓ Plugin "my-ci" load`, `✗ Plugin "my-ci" descriptor`, "name is required"}, true, false},
 		{"plugin row", `return require('kontora').plugin {
   name='ci', version='1', settings={{name='repo', type='string', default='example/repo'}},
-  doctor=function(plugin) return {{level='ok', name='Repository', detail=plugin.settings.repo}} end,
-}`, []string{`✓ Plugin "my-ci" descriptor`, `✓ Plugin "my-ci": Repository`, "example/repo"}, false, true},
+  doctor=function(plugin)
+    return {{level='ok', name='Repository', detail=plugin.settings.repo .. ' on ' .. plugin.kontora_version}}
+  end,
+}`, []string{`✓ Plugin "my-ci" descriptor`, `✓ Plugin "my-ci": Repository`, "example/repo on v1.2.3"}, false, true},
 		{"plugin failure", `return require('kontora').plugin {
   name='ci', version='1', doctor=function() return {{level='fail', name='Health', detail='not ready'}} end,
 }`, []string{`✗ Plugin "my-ci": Health`, "not ready"}, true, true},
+		{"malformed row", `return require('kontora').plugin {
+  name='ci', version='1', doctor=function() return {{level='ok', name='Incomplete'}} end,
+}`, []string{`✗ Plugin "my-ci" doctor`, "doctor row 1: detail must be a string"}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -162,7 +167,7 @@ func TestDoctor_Plugins(t *testing.T) {
 			cfg = fmt.Appendf(cfg, "\nweb: {enabled: false}\nplugins_dir: %q\nplugins: {my-ci: {path: my-ci.lua}}\n", dir)
 			require.NoError(t, os.WriteFile(cfgPath, cfg, 0o600))
 			var out bytes.Buffer
-			err = DoctorWithOptions(cfgPath, &out, DoctorOptions{RunPluginDoctor: tc.runDoctor})
+			err = DoctorWithOptions(cfgPath, &out, DoctorOptions{RunPluginDoctor: tc.runDoctor, Version: "v1.2.3"})
 			if tc.fail {
 				require.Error(t, err, out.String())
 			} else {

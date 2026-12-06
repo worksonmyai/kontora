@@ -1107,7 +1107,7 @@ func cmdAction(action string) {
 // actionPastTense names what each verb did, for the confirmation line.
 var actionPastTense = map[string]string{
 	"pause":  "paused",
-	"retry":  "re-queued",
+	"retry":  "retry accepted",
 	"cancel": "cancelled",
 	"done":   "done",
 }
@@ -1751,9 +1751,7 @@ func cmdConfig() {
 	fs := newFlagSet("config")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
-	if err := fs.Parse(os.Args[2:]); err != nil {
-		log.Fatalf("parsing flags: %v", err)
-	}
+	parseConfigArgs(fs, os.Args[2:])
 
 	if rc := remoteClient(*urlFlag, *tokenFlag); rc != nil {
 		cfg, err := rc.Config()
@@ -1779,9 +1777,7 @@ func cmdConfigEdit() {
 	fs := newFlagSet("config edit")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
-	if err := fs.Parse(os.Args[3:]); err != nil {
-		log.Fatalf("parsing flags: %v", err)
-	}
+	parseConfigArgs(fs, os.Args[3:])
 
 	if rc := remoteClient(*urlFlag, *tokenFlag); rc != nil {
 		if err := remoteConfigEdit(rc); err != nil {
@@ -1799,6 +1795,16 @@ func cmdConfigEdit() {
 	}
 	if err := cli.EditFile(editor, *configPath); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func parseConfigArgs(fs *flag.FlagSet, args []string) {
+	if err := fs.Parse(args); err != nil {
+		log.Fatalf("parsing flags: %v", err)
+	}
+	if fs.NArg() != 0 {
+		fs.Usage()
+		log.Fatalf("unexpected argument %q", fs.Arg(0))
 	}
 }
 
@@ -1861,7 +1867,7 @@ func cmdDoctor() {
 
 	fs := newFlagSet("doctor")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
-	var opts cli.DoctorOptions
+	opts := cli.DoctorOptions{Version: version}
 	fs.BoolVar(&opts.RunPluginDoctor, "run-plugin-doctor", false, "run trusted plugin doctor callbacks with host access")
 	parseArgs(fs, os.Args[2:], 0)
 	if err := cli.DoctorWithOptions(*configPath, os.Stdout, opts); err != nil {
@@ -1936,7 +1942,9 @@ func flagAfterText(fs *flag.FlagSet, words []string) string {
 // command into remote mode.
 func addRemoteFlags(fs *flag.FlagSet) (url, token *string) {
 	url = fs.String("url", os.Getenv("KONTORA_URL"), "remote daemon URL (or KONTORA_URL); enables remote mode")
-	token = fs.String("token", os.Getenv("KONTORA_TOKEN"), "bearer token for the remote daemon (or KONTORA_TOKEN)")
+	// Keep the credential out of the default value printed in usage.
+	token = fs.String("token", "", "bearer token for the remote daemon (or KONTORA_TOKEN)")
+	*token = os.Getenv("KONTORA_TOKEN")
 	return url, token
 }
 

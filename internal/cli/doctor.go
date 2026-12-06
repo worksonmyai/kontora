@@ -32,6 +32,7 @@ import (
 type DoctorOptions struct {
 	// RunPluginDoctor opts in to running trusted callbacks with host access.
 	RunPluginDoctor bool
+	Version         string
 }
 
 // Doctor runs a series of checks against the kontora setup and prints
@@ -82,7 +83,7 @@ func DoctorWithOptions(configPath string, w io.Writer, opts DoctorOptions) error
 	checkWorkflows(cfg, check)
 	checkPlannotator(cfg, check)
 	checkNotifications(cfg, check)
-	checkPlugins(cfg, opts.RunPluginDoctor, check)
+	checkPlugins(cfg, opts, check)
 	checkLivePluginErrors(configPath, cfg, daemonRunning, check)
 	checkWebPort(cfg, daemonRunning, check)
 
@@ -324,12 +325,12 @@ func checkNotifications(cfg *config.Config, check checkFunc) {
 	}
 }
 
-func checkPlugins(cfg *config.Config, runDoctor bool, check checkFunc) {
+func checkPlugins(cfg *config.Config, opts DoctorOptions, check checkFunc) {
 	if cfg == nil || len(cfg.Plugins) == 0 {
 		return
 	}
 	var stateDir string
-	if runDoctor {
+	if opts.RunPluginDoctor {
 		var err error
 		stateDir, err = os.MkdirTemp("", "kontora-doctor-")
 		if err != nil {
@@ -391,7 +392,7 @@ func checkPlugins(cfg *config.Config, runDoctor bool, check checkFunc) {
 		if !slices.Contains(spec.Descriptor.Capabilities, "doctor") {
 			continue
 		}
-		if !runDoctor {
+		if !opts.RunPluginDoctor {
 			check("OK", fmt.Sprintf("Plugin %q doctor", name), "skipped (use --run-plugin-doctor for trusted scripts)")
 			continue
 		}
@@ -403,7 +404,7 @@ func checkPlugins(cfg *config.Config, runDoctor bool, check checkFunc) {
 	if len(callbacks) == 0 {
 		return
 	}
-	r := registry.New(ctx, cfg.InstanceName, "", "", nil, nil)
+	r := registry.New(ctx, cfg.InstanceName, opts.Version, "", nil, nil)
 	r.Replace(callbacks)
 	defer func() { _ = r.Close(ctx) }()
 	for _, name := range slices.Sorted(maps.Keys(callbacks)) {
@@ -414,13 +415,7 @@ func checkPlugins(cfg *config.Config, runDoctor bool, check checkFunc) {
 			continue
 		}
 		for _, row := range rows {
-			level := strings.ToUpper(row.Level)
-			switch level {
-			case "OK", "WARN", "FAIL":
-				check(level, fmt.Sprintf("Plugin %q: %s", name, row.Name), row.Detail)
-			default:
-				check("FAIL", label, fmt.Sprintf("row %q uses unknown level %q", row.Name, row.Level))
-			}
+			check(strings.ToUpper(row.Level), fmt.Sprintf("Plugin %q: %s", name, row.Name), row.Detail)
 		}
 	}
 }

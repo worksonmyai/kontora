@@ -172,11 +172,8 @@ func retryWorkflowWait(cfg *config.Config, t *ticket.Ticket) error {
 	if !w.Disarmed {
 		return fmt.Errorf("%w: workflow wait is already armed", ErrInvalidState)
 	}
-	// After the deadline, the scheduler can only advance a plugin wait to
-	// timeout, and only if the last completed probe succeeded.
-	if w.Phase == "pending" && ticket.IsPluginWaitKind(w.Kind) && !w.Deadline.IsZero() && !time.Now().Before(w.Deadline) &&
-		(w.ProbeError != "" || w.PollCount == 0) {
-		return fmt.Errorf("%w: plugin wait deadline has expired without a successful last probe; use workflow-restart", ErrInvalidState)
+	if w.PluginRetryBlockedByDeadline(time.Now()) {
+		return fmt.Errorf("%w: after the plugin wait deadline, retry requires the last recorded probe to have returned without error; workflow-restart starts at entry", ErrInvalidState)
 	}
 	state := t.GraphState.Clone()
 	state.Wait.Disarmed = false

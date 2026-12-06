@@ -187,6 +187,9 @@ func CallPlugin(ctx context.Context, w, stderr io.Writer, configPath, target, me
 		if settings != nil {
 			input.Settings = settings
 		}
+		if len(input.Settings) != 0 && !isPluginSettingsObject(input.Settings) {
+			return false, errors.New("--input settings must be a JSON object")
+		}
 		probe, err := r.Probe(ctx, input)
 		callErr = err
 		result = struct {
@@ -215,6 +218,9 @@ func CallPlugin(ctx context.Context, w, stderr io.Writer, configPath, target, me
 		}
 		if settings != nil {
 			input.Channel.Settings = settings
+		}
+		if len(input.Channel.Settings) != 0 && !isPluginSettingsObject(input.Channel.Settings) {
+			return false, errors.New("--input channel.settings must be a JSON object")
 		}
 		callErr = r.Deliver(ctx, input.Channel, input.Event)
 		result = struct{}{}
@@ -253,11 +259,16 @@ func selectPluginType(name, kind, field string) (string, error) {
 }
 
 func parsePluginSettings(flag, raw string) (json.RawMessage, error) {
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &object); err != nil || object == nil {
+	settings := json.RawMessage(raw)
+	if !isPluginSettingsObject(settings) {
 		return nil, fmt.Errorf("%s must be a JSON object", flag)
 	}
-	return json.RawMessage(raw), nil
+	return settings, nil
+}
+
+func isPluginSettingsObject(raw json.RawMessage) bool {
+	var object map[string]json.RawMessage
+	return json.Unmarshal(raw, &object) == nil && object != nil
 }
 
 func decodePluginInput(input string, dest any) error {

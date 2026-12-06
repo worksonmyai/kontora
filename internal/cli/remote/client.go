@@ -499,8 +499,10 @@ func (c *Client) postAction(path string) error {
 // Pause pauses a running or queued ticket.
 func (c *Client) Pause(id string) error { return c.postAction("/api/tickets/" + id + "/pause") }
 
-// Retry re-queues a non-running ticket.
-func (c *Client) Retry(id string) error { return c.postAction("/api/tickets/" + id + "/retry") }
+// Retry requests a requeue or rearm, depending on the ticket's execution state.
+func (c *Client) Retry(id string) error {
+	return c.postAction("/api/tickets/" + url.PathEscape(id) + "/retry")
+}
 
 func (c *Client) WorkflowRelease(id string, req web.WorkflowReleaseRequest) (*ticket.WorkflowReceipt, error) {
 	var receipt ticket.WorkflowReceipt

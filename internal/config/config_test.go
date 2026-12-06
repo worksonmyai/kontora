@@ -1892,6 +1892,13 @@ pipelines:
 	cfg, err := LoadReader(strings.NewReader(input))
 	require.NoError(t, err)
 	assert.Equal(t, "/tmp/tasks", cfg.TicketsDir)
+	for _, suffix := range []string{"---\ntickets_dir: /tmp/ignored\n", "---\n"} {
+		_, err := LoadReader(strings.NewReader(input + suffix))
+		require.ErrorContains(t, err, "expected one YAML document")
+		connection, err := ReadDaemonConnection(strings.NewReader(input + suffix))
+		require.NoError(t, err)
+		assert.Equal(t, cfg.TicketsDir, connection.TicketsDir)
+	}
 }
 
 func TestLoadProjects(t *testing.T) {

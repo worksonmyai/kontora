@@ -55,15 +55,21 @@ type (
 		config web.ConfigInfo
 		err    error
 	}
-	ticketCreatedMsg  struct{ ticket web.TicketInfo }
+	ticketCreatedMsg  struct{ err error }
 	customStatusesMsg struct{ statuses []string }
 
-	// Agent cycling messages
+	agentTarget struct {
+		id      string
+		viewSeq uint64
+	}
 	agentConfigMsg struct {
-		agents []string
-		err    error
+		target   agentTarget
+		selected web.TicketInfo
+		agents   []string
+		err      error
 	}
 	agentUpdatedMsg struct {
+		target agentTarget
 		ticket web.TicketInfo
 		err    error
 	}
@@ -78,7 +84,10 @@ type model struct {
 	width  int
 	height int
 
-	attachTarget string
+	attachTarget        string
+	detailViewSeq       uint64
+	createConfigPending bool
+
 	refreshSeq   int
 	detailRetry  bool
 	listFlight   bool
@@ -123,8 +132,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case customStatusesMsg:
 		m.list.customStatuses = msg.statuses
-		m.list.buildColumns()
-		m.list.clampCursor()
+		m.list.rebuildColumns()
 		return m, nil
 
 	case fetchTicketsMsg:
@@ -140,6 +148,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleTaskRefreshed(msg)
 
 	case taskDetailMsg:
+		if m.view == viewCreate {
+			return m, nil
+		}
 		return m.openDetail(web.TicketInfo(msg))
 
 	case fetchLogsRequest:
@@ -165,6 +176,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleTick()
 
 	case configMsg:
+		m.createConfigPending = false
+		if m.view != viewList {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.list.err = msg.err
 			return m, nil
@@ -174,6 +189,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.create.initCmd
 
 	case ticketCreatedMsg:
+		m.create.pending = false
+		if msg.err != nil {
+			m.create.err = msg.err
+			return m, nil
+		}
 		m.view = viewList
 		return m, m.fetchTasksCmd()
 
@@ -304,7 +324,8 @@ func (m model) handleListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case isKey(msg, "p"):
 		if sel := m.list.selected(); sel != nil {
-			return m, actionCmd(func() error { return m.source.PauseTicket(sel.ID) })
+			id := sel.ID
+			return m, actionCmd(func() error { return m.source.PauseTicket(id) })
 		}
 	case isKey(msg, "r"):
 		if sel := m.list.selected(); sel != nil {
@@ -312,7 +333,8 @@ func (m model) handleListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.list.err = errors.New("workflow is waiting; open detail for diagnostics and release instructions")
 				return m, nil
 			}
-			return m, actionCmd(func() error { return m.source.RetryTicket(sel.ID) })
+			id := sel.ID
+			return m, actionCmd(func() error { return m.source.RetryTicket(id) })
 		}
 	case isKey(msg, "s"):
 		if sel := m.list.selected(); sel != nil {
@@ -324,7 +346,8 @@ func (m model) handleListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.list.err = errors.New("pause first and wait for the agent to stop before changing stages")
 				return m, nil
 			}
-			return m, actionCmd(func() error { return m.source.SkipStage(sel.ID) })
+			id := sel.ID
+			return m, actionCmd(func() error { return m.source.SkipStage(id) })
 		}
 	case isKey(msg, "a"):
 		if sel := m.list.selected(); sel != nil {
@@ -336,6 +359,10 @@ func (m model) handleListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.list.err = errDaemonNotRunning
 			return m, nil
 		}
+		if m.createConfigPending {
+			return m, nil
+		}
+		m.createConfigPending = true
 		return m, m.fetchConfigCmd()
 
 	default:
@@ -348,6 +375,7 @@ func (m model) handleListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	id := m.detail.ticket.ID
 	if m.detail.choosingEntry {
 		switch {
 		case isKey(msg, "esc", "q"):
@@ -358,7 +386,7 @@ func (m model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if source, ok := m.source.(interface{ RestartWorkflow(string) error }); ok {
-				return m, actionCmd(func() error { return source.RestartWorkflow(m.detail.ticket.ID) })
+				return m, actionCmd(func() error { return source.RestartWorkflow(id) })
 			}
 			m.detail.err = errors.New("workflow restart is unavailable")
 		}
@@ -386,13 +414,13 @@ func (m model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.fetchTasksCmd()
 
 	case isKey(msg, "p"):
-		return m, actionCmd(func() error { return m.source.PauseTicket(m.detail.ticket.ID) })
+		return m, actionCmd(func() error { return m.source.PauseTicket(id) })
 	case isKey(msg, "r"):
 		if isWaiting(m.detail.ticket) && !m.detail.ticket.GraphExecution.Wait.Disarmed {
 			m.detail.err = errors.New("workflow is waiting; inspect diagnostics and release instructions in the ticket tab")
 			return m, nil
 		}
-		return m, actionCmd(func() error { return m.source.RetryTicket(m.detail.ticket.ID) })
+		return m, actionCmd(func() error { return m.source.RetryTicket(id) })
 	case isKey(msg, "s"):
 		if isGraph(m.detail.ticket) {
 			m.detail.err = errors.New("graph workflows do not support skip; restart at the configured entry instead")
@@ -402,32 +430,22 @@ func (m model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.detail.err = errors.New("pause first and wait for the agent to stop before changing stages")
 			return m, nil
 		}
-		return m, actionCmd(func() error { return m.source.SkipStage(m.detail.ticket.ID) })
+		return m, actionCmd(func() error { return m.source.SkipStage(id) })
 	case isKey(msg, "a"):
 		m.attachTarget = m.detail.ticket.ID
 		return m, tea.Quit
 
 	case isKey(msg, "g"):
-		if m.detail.ticket.IsRunning() {
+		if m.detail.agentPending || !canChangeAgent(m.detail.ticket) {
 			return m, nil
 		}
-		st := ticket.Status(m.detail.ticket.Status)
-		switch st {
-		case ticket.StatusOpen, ticket.StatusTodo, ticket.StatusPaused, ticket.StatusHumanReview:
-			// allowed
-		case ticket.StatusInProgress, ticket.StatusDone, ticket.StatusCancelled,
-			ticket.StatusArchived, ticket.StatusLegacyClosed:
-			return m, nil
-		}
-		if !m.source.Connected() {
-			m.detail.err = errDaemonNotRunning
-			return m, nil
-		}
+		target := agentTarget{id: id, viewSeq: m.detailViewSeq}
+		m.detail.agentPending = true
+		m.detail.err = nil
 		if len(m.detail.agents) == 0 {
-			return m, m.fetchConfigForAgentCmd()
+			return m, m.fetchConfigForAgentCmd(target, m.detail.ticket)
 		}
-		m.detail.agentIdx = (m.detail.agentIdx + 1) % len(m.detail.agents)
-		return m, m.setAgentCmd(m.detail.ticket.ID, m.detail.agents[m.detail.agentIdx])
+		return m, m.cycleAgentCmd(target, m.detail.agents, m.detail.ticket)
 
 	default:
 		var cmd tea.Cmd
@@ -440,6 +458,8 @@ func (m model) handleCreateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case isKey(msg, "ctrl+c"):
 		return m, tea.Quit
+	case m.create.pending:
+		return m, nil
 	case isKey(msg, "esc"):
 		m.view = viewList
 		return m, nil
@@ -449,6 +469,7 @@ func (m model) handleCreateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.create.err = nil
+		m.create.pending = true
 		return m, m.createTaskCmd(m.create.request())
 	default:
 		var cmd tea.Cmd
@@ -618,15 +639,13 @@ func (m model) fetchConfigCmd() tea.Cmd {
 func (m model) createTaskCmd(req web.CreateTicketRequest) tea.Cmd {
 	src := m.source
 	return func() tea.Msg {
-		info, err := src.CreateTicket(req)
-		if err != nil {
-			return errMsg{err: err}
-		}
-		return ticketCreatedMsg{ticket: info}
+		_, err := src.CreateTicket(req)
+		return ticketCreatedMsg{err: err}
 	}
 }
 
 func (m model) openDetail(info web.TicketInfo) (model, tea.Cmd) {
+	m.detailViewSeq++
 	m.detail = newDetailModel(info, m.width, m.height)
 	m.detail.readOnly = !m.source.Connected()
 	m.detail.diagnostic = m.source.Diagnostic()
@@ -745,64 +764,84 @@ func (m *model) countRunning() {
 	}
 }
 
+func canChangeAgent(info web.TicketInfo) bool {
+	if info.IsRunning() {
+		return false
+	}
+	switch ticket.Status(info.Status) {
+	case ticket.StatusInProgress, ticket.StatusDone, ticket.StatusCancelled,
+		ticket.StatusArchived, ticket.StatusLegacyClosed:
+		return false
+	case ticket.StatusOpen, ticket.StatusTodo, ticket.StatusPaused, ticket.StatusHumanReview:
+		return true
+	}
+	// Keep allowing agent changes for unrecognized statuses.
+	return true
+}
+
+func (m model) agentTargetCurrent(target agentTarget) bool {
+	return m.view == viewDetail && m.detailViewSeq == target.viewSeq && m.detail.ticket.ID == target.id
+}
+
 func (m model) handleAgentConfig(msg agentConfigMsg) (tea.Model, tea.Cmd) {
-	if m.view != viewDetail || m.detail.ticket.IsRunning() {
-		return m, nil
+	current := m.agentTargetCurrent(msg.target)
+	selected := msg.selected
+	if current {
+		selected = m.detail.ticket
+	} else if i := slices.IndexFunc(m.list.tickets, func(t web.TicketInfo) bool { return t.ID == msg.target.id }); i >= 0 {
+		selected = m.list.tickets[i]
 	}
-	if msg.err != nil {
-		m.detail.err = msg.err
-		return m, nil
-	}
-	// Build cycling list: "" (pipeline default) + all agents
-	m.detail.agents = append([]string{""}, msg.agents...)
-	// Find current agent in the list
-	m.detail.agentIdx = 0
-	if m.detail.ticket.AgentOverride {
-		for i, a := range m.detail.agents {
-			if a == m.detail.ticket.Agent {
-				m.detail.agentIdx = i
-				break
-			}
+	if msg.err != nil || !canChangeAgent(selected) {
+		if current {
+			m.detail.agentPending = false
+			m.detail.err = msg.err
 		}
+		return m, nil
 	}
-	// Advance to next
-	m.detail.agentIdx = (m.detail.agentIdx + 1) % len(m.detail.agents)
-	return m, m.setAgentCmd(m.detail.ticket.ID, m.detail.agents[m.detail.agentIdx])
+	agents := append([]string{""}, msg.agents...)
+	if current {
+		m.detail.agents = agents
+	}
+	return m, m.cycleAgentCmd(msg.target, agents, selected)
 }
 
 func (m model) handleAgentUpdated(msg agentUpdatedMsg) (tea.Model, tea.Cmd) {
-	if msg.err != nil {
+	var detailCmd tea.Cmd
+	if m.agentTargetCurrent(msg.target) {
+		m.detail.agentPending = false
 		m.detail.err = msg.err
+		if msg.err == nil && msg.ticket.ID == msg.target.id {
+			detailCmd = m.updateDetailTicket(msg.ticket)
+		}
+	}
+	if msg.err != nil {
 		return m, nil
 	}
-	cmd := m.updateDetailTicket(msg.ticket)
-	m.list.updateTicket(msg.ticket)
-	return m, cmd
+	return m, tea.Batch(detailCmd, m.fetchTasksCmd())
 }
 
-func (m model) fetchConfigForAgentCmd() tea.Cmd {
+func (m model) fetchConfigForAgentCmd(target agentTarget, selected web.TicketInfo) tea.Cmd {
 	src := m.source
 	return func() tea.Msg {
 		cfg, err := src.FetchConfig()
-		if err != nil {
-			return agentConfigMsg{err: err}
-		}
-		return agentConfigMsg{agents: cfg.Agents}
+		return agentConfigMsg{target: target, selected: selected, agents: cfg.Agents, err: err}
 	}
 }
 
-func (m model) setAgentCmd(id, agent string) tea.Cmd {
+func (m model) cycleAgentCmd(target agentTarget, agents []string, selected web.TicketInfo) tea.Cmd {
+	idx := 0
+	if selected.AgentOverride {
+		idx = max(0, slices.Index(agents, selected.Agent))
+	}
+	agent := agents[(idx+1)%len(agents)]
 	src := m.source
 	return func() tea.Msg {
-		err := src.UpdateTicket(id, web.UpdateTicketRequest{Agent: &agent})
+		err := src.UpdateTicket(target.id, web.UpdateTicketRequest{Agent: &agent})
 		if err != nil {
-			return agentUpdatedMsg{err: err}
+			return agentUpdatedMsg{target: target, err: err}
 		}
-		info, err := src.FetchTask(id)
-		if err != nil {
-			return agentUpdatedMsg{err: err}
-		}
-		return agentUpdatedMsg{ticket: info}
+		info, err := src.FetchTask(target.id)
+		return agentUpdatedMsg{target: target, ticket: info, err: err}
 	}
 }
 

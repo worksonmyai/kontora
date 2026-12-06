@@ -110,20 +110,20 @@ kontora ls --json --status paused
 ## If you are a stage agent
 
 When `KONTORA_TICKET_ID` is set, this process is the agent running that ticket's
-current stage. You cannot change that ticket's status: `done`, `cancel`, `move`,
-`pause`, `retry`, `skip`, `set-stage` and `schedule` aimed at it are refused, as
-is `archive`. Kontora owns the next status. For unsupervised execution, exit 0 when
-the stage's work is done and non-zero when it is not. Activated epic supervisors
+current stage. On your own ticket, `done`, `cancel`, `move`, `pause`, `retry`,
+`skip`, `set-stage`, `schedule`, `workflow-restart`, `workflow-recover`, and
+`release` are refused. `archive` and deployment `release` are also refused from
+stage-agent context because they are not scoped to one ticket. Kontora owns the
+next status. For unsupervised execution, exit 0 when the stage's work is done and
+non-zero when it is not. Activated epic supervisors
 and their children must also submit an explicit result; exit zero alone cannot
 advance supervised work. Graph agents require result v2, or v3 with `wake`, even outside epic supervision.
 See `kontora skills show cli 'kontora result'`.
 
-You cannot release your own wait or publish bulk deployment receipts from stage-agent context.
 Use `kontora wait` only when the invocation permits it; publication does not directly change ticket status.
 
 Record what you did with `note` and `summary` through the Handoff submission
-method below. Neither command has the lifecycle restriction. Every verb works
-normally against any other ticket.
+method below. Neither command has the lifecycle restriction.
 
 ## Handoff submission
 
@@ -711,8 +711,9 @@ clear the time the daemon moves an `open` ticket to `todo`. Needs a running
 daemon. Exactly one of the three flags is required.
 
 - `--at TIME` — an RFC 3339 instant or a local wall time such as
-  `"2099-09-01 09:00"`, stored normalized to UTC. A date with no time is
-  refused. An instant already in the past is refused.
+  `"2099-09-01 09:00"`, stored normalized to UTC. A date with no time, a local
+  time skipped by a daylight-saving transition, and an instant already in the
+  past are refused. Use an explicit offset to disambiguate a repeated hour.
 - `--after DURATION` — a duration from now (Go's units plus `d` and `w`, so
   `3d` and `1w2d3h` both work), resolved on this machine's clock.
 - `--clear` — remove the schedule. The ticket stays `open`.
@@ -990,6 +991,7 @@ kontora archive --days 30 --yes
 ## kontora logs
 
 `kontora logs [--stage NAME] TICKET_ID` — print the agent's plaintext log.
+An explicit `--stage` does not fall back to another stage's log.
 Without `--stage` it shows the most recent one. Paged only on a terminal.
 Graph logs retain `<node>.<visit-id>.<invocation-id>.log`, with older visit-log fallback.
 Probe output is `<logs_dir>/<ticket>/waits/<wait-id>/<poll-id>.log`; wait projections retain a log reference.
@@ -1018,7 +1020,7 @@ reason when the path is `-`. Local only: every path names a file on this
 machine.
 
 - `--stage NAME` — only this stage.
-- `--run N` — only this run number within the stage.
+- `--run N` — only this run number within the stage (0 or greater).
 - `--logs` — stage log paths instead of session files.
 - `--events` — activity sidecar paths instead of session files.
 - `--all` — all three for every run.

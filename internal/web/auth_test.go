@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -133,7 +134,7 @@ func TestAuth_HealthAndStaticPublic(t *testing.T) {
 func TestAuth_QueryTokenOnStaticSetsCookieAndRedirects(t *testing.T) {
 	srv := startAuthTestServer(t, &mockService{}, "secret")
 
-	req, err := http.NewRequest(http.MethodGet, "http://"+srv.Addr()+"/?token=secret", nil)
+	req, err := http.NewRequest(http.MethodGet, "http://"+srv.Addr()+"/board%20view?token=secret&view=active", nil)
 	require.NoError(t, err)
 	// Don't follow the redirect so we can inspect the cookie and Location.
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -147,17 +148,34 @@ func TestAuth_QueryTokenOnStaticSetsCookieAndRedirects(t *testing.T) {
 
 	var cookie *http.Cookie
 	for _, c := range resp.Cookies() {
-		if c.Name == tokenCookieName && c.Value == "secret" {
+		if c.Name == tokenCookieName {
 			cookie = c
 		}
 	}
 	require.NotNil(t, cookie, "expected kontora_token cookie to be set")
-	assert.Equal(t, int(tokenCookieMaxAge.Seconds()), cookie.MaxAge, "cookie should persist for a fixed lifetime, not be a session cookie")
+	assert.NotEqual(t, "secret", cookie.Value)
+	assert.Equal(t, int(tokenCookieMaxAge.Seconds()), cookie.MaxAge)
 	assert.True(t, cookie.HttpOnly)
 	assert.False(t, cookie.Secure, "plain HTTP must not mark the cookie Secure, or the browser drops it")
+	assert.Equal(t, http.SameSiteLaxMode, cookie.SameSite)
+	assert.Empty(t, cookie.Domain, "sign-in leaves the cookie host-only")
+	assert.Equal(t, "/board%20view?view=active", resp.Header.Get("Location"))
+	assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
 
-	loc := resp.Header.Get("Location")
-	assert.NotContains(t, loc, "token", "token must be stripped from the redirect target")
+	res := doAuthRequest(t, srv, "/api/tickets", func(r *http.Request) {
+		r.AddCookie(cookie)
+	})
+	assert.Equal(t, http.StatusOK, res.statusCode)
+}
+
+func TestBugHuntServerBrowserSessionLifetime(t *testing.T) {
+	srv := startAuthTestServer(t, &mockService{}, "secret")
+	other := startAuthTestServer(t, &mockService{}, "secret")
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	value := srv.browserSession(now)
+	assert.True(t, srv.validBrowserSession(value, now.Add(tokenCookieMaxAge-time.Second)))
+	assert.False(t, srv.validBrowserSession(value, now.Add(tokenCookieMaxAge)))
+	assert.False(t, other.validBrowserSession(value, now), "a new server instance requires sign-in even with the same shared token")
 }
 
 func TestTokenMatches(t *testing.T) {

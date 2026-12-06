@@ -30,6 +30,7 @@ func TestAssistantDelayedCallbacksCannotAffectLaterTurn(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, d.PostAssistantMessage(thread.ID, web.AssistantMessageRequest{Text: "first"}))
 	first := <-calls
+	firstNonce := assistantTestNonce(d, thread.ID)
 	first.Stream.Text("old answer")
 	finish <- struct{}{}
 	waitIdle(t, d, thread.ID)
@@ -43,12 +44,12 @@ func TestAssistantDelayedCallbacksCannotAffectLaterTurn(t *testing.T) {
 	first.Stream.Tool("late tool")
 	first.Stream.Seal()
 	_, err = d.AskAssistantGate(web.AssistantGateAskRequest{
-		Thread: thread.ID, Nonce: first.Env[assistantNonceEnv], Tool: "Bash", Input: map[string]any{"command": "kontora run kon-1234"},
+		Thread: thread.ID, Nonce: firstNonce, Tool: "Bash", Input: map[string]any{"command": "kontora run kon-1234"},
 	})
 	assert.ErrorIs(t, err, web.ErrAssistantGateDenied)
 	assert.Equal(t, before, d.assistant.live.Snapshot(thread.ID))
-	assert.True(t, d.assistant.nonceMatches(thread.ID, second.Env[assistantNonceEnv]))
-	assert.False(t, d.assistant.nonceMatches(thread.ID, first.Env[assistantNonceEnv]))
+	assert.NotEqual(t, firstNonce, assistantTestNonce(d, thread.ID))
+	assert.False(t, d.assistant.nonceMatches(thread.ID, firstNonce))
 	current, err := d.assistantStore(cfg).Load(thread.ID)
 	require.NoError(t, err)
 	assert.Zero(t, current.Writes)
@@ -74,10 +75,11 @@ func TestAssistantOldParkedHookCannotWriteIntoLaterTurn(t *testing.T) {
 	thread, err := d.CreateAssistantThread(web.CreateAssistantThreadRequest{Autonomy: config.AutonomyAsk})
 	require.NoError(t, err)
 	require.NoError(t, d.PostAssistantMessage(thread.ID, web.AssistantMessageRequest{Text: "first"}))
-	first := <-calls
+	<-calls
+	firstNonce := assistantTestNonce(d, thread.ID)
 	answer := make(chan web.AssistantGateAskResponse, 1)
 	go func() {
-		response, _ := d.AskAssistantGate(web.AssistantGateAskRequest{Thread: thread.ID, Nonce: first.Env[assistantNonceEnv], Tool: "Bash", Input: map[string]any{"command": "kontora run kon-1234"}})
+		response, _ := d.AskAssistantGate(web.AssistantGateAskRequest{Thread: thread.ID, Nonce: firstNonce, Tool: "Bash", Input: map[string]any{"command": "kontora run kon-1234"}})
 		answer <- response
 	}()
 	require.Eventually(t, func() bool { _, pending := d.assistant.gate.Pending(thread.ID); return pending }, time.Second, time.Millisecond)

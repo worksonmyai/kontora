@@ -245,7 +245,8 @@ func TestSkills(t *testing.T) {
 			args: []string{"show", "cli", "If you are a stage agent"},
 			want: []string{
 				"KONTORA_TICKET_ID", "Handoff submission", "exit 0", "non-zero",
-				"`done`, `cancel`, `move`", "`pause`, `retry`, `skip`, `set-stage`", "`archive`",
+				"`done`, `cancel`, `move`, `pause`, `retry`", "`skip`, `set-stage`, `schedule`",
+				"`workflow-restart`, `workflow-recover`", "`release` are refused", "`archive` and deployment `release`",
 			},
 			notWant: []string{"## Handoff submission"},
 		},

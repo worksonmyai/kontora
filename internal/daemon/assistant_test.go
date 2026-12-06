@@ -165,7 +165,7 @@ func TestAssistantTurnTapeAndResume(t *testing.T) {
 	require.NotEmpty(t, sessionID)
 	assert.Equal(t, "what is running", first.args[len(first.args)-1])
 	assert.Equal(t, thread.ID, first.env[assistantThreadEnv])
-	assert.NotEmpty(t, first.env[assistantNonceEnv])
+	assert.NotContains(t, first.env, assistantNonceEnv)
 	assert.Contains(t, strings.Join(first.args, " "), "--mode json", "the pane renders the reply from pi's deltas")
 
 	// The transcript is the agent's own session file, read as the same tape a
@@ -246,6 +246,7 @@ func TestAssistantClaudeTurnResumes(t *testing.T) {
 			require.NotEmpty(t, sessionID)
 			assert.NotContains(t, first.args, "-r")
 			assert.Contains(t, first.args, "--settings")
+			assert.NotEmpty(t, first.env[assistantNonceEnv])
 			joined := strings.Join(first.args, " ")
 			assert.Contains(t, joined, "--print --output-format stream-json --verbose")
 			assert.Contains(t, first.args, h.logsDir, "the run logs have to be readable from the tickets dir")
@@ -265,6 +266,12 @@ func TestAssistantClaudeTurnResumes(t *testing.T) {
 			assert.NotContains(t, second.args, "-r")
 		})
 	}
+}
+
+func assistantTestNonce(d *Daemon, id string) string {
+	d.assistant.mu.Lock()
+	defer d.assistant.mu.Unlock()
+	return d.assistant.nonces[id]
 }
 
 // gateHarness stands in for the agent's tool boundary: the stub spawner asks
@@ -292,7 +299,7 @@ func newGateHarness(t *testing.T, h *testHarness) *gateHarness {
 		}
 		resp, err := g.d.AskAssistantGate(web.AssistantGateAskRequest{
 			Thread: p.ThreadID,
-			Nonce:  p.Env[assistantNonceEnv],
+			Nonce:  assistantTestNonce(g.d, p.ThreadID),
 			Tool:   tool,
 			Input:  map[string]any{"command": g.command},
 		})
@@ -577,6 +584,59 @@ func TestAssistantThreadKeepsItsOwnAgent(t *testing.T) {
 	turn := stub.next(t)
 	waitIdle(t, d, fresh.ID)
 	assert.Contains(t, turn.args, "--settings", "the fresh thread runs claude")
+}
+
+func TestBugHuntAssistantSignsAsThreadAgentAfterRepointing(t *testing.T) {
+	h := newHarness(t)
+	stub := &stubTurns{turns: make(chan spawnedTurn, 2), session: piSessionJSONL}
+	d := h.newDaemon(h.assistantConfig("pi"), WithTurnSpawner(stub.spawn))
+	thread, err := d.CreateAssistantThread(web.CreateAssistantThreadRequest{})
+	require.NoError(t, err)
+	require.NoError(t, d.PostAssistantMessage(thread.ID, web.AssistantMessageRequest{Text: "first"}))
+	assert.Equal(t, thread.Agent, stub.next(t).env[config.AgentEnvVar])
+	waitIdle(t, d, thread.ID)
+
+	cfg := h.assistantConfig("pi")
+	cfg.Agents["other"] = config.Agent{Binary: "pi"}
+	cfg.Assistant.Agent = "other"
+	d.cfg.Store(cfg)
+	require.NoError(t, d.PostAssistantMessage(thread.ID, web.AssistantMessageRequest{Text: "continue"}))
+	assert.Equal(t, thread.Agent, stub.next(t).env[config.AgentEnvVar])
+	waitIdle(t, d, thread.ID)
+}
+
+func TestBugHuntAssistantConnectionUsesDaemonSettings(t *testing.T) {
+	h := newHarness(t)
+	cfg := h.assistantConfig("pi")
+	cfg.Environment = map[string]string{
+		assistantURLEnv:   "http://localhost:5000",
+		assistantTokenEnv: "fixture-default",
+	}
+	d := h.newDaemon(cfg)
+	thread := assistant.Thread{ID: "test123", Agent: cfg.Assistant.Agent}
+	agentCfg := cfg.Agents[thread.Agent]
+
+	env := d.assistantEnv(cfg, agentCfg, thread, "fixture-nonce")
+	assert.Empty(t, env[assistantURLEnv])
+	assert.Empty(t, env[assistantTokenEnv])
+	assert.NotContains(t, env, assistantNonceEnv)
+
+	d.webAddr.Store(new("0.0.0.0:8080"))
+	env = d.assistantEnv(cfg, agentCfg, thread, "fixture-nonce")
+	assert.Equal(t, "http://127.0.0.1:8080", env[assistantURLEnv])
+	assert.Empty(t, env[assistantTokenEnv], "a tokenless daemon does not borrow credentials")
+}
+
+func TestBugHuntAssistantPiDoesNotInheritNonce(t *testing.T) {
+	t.Setenv(assistantNonceEnv, "fixture-value")
+	t.Setenv("KONTORA_ASSISTANT_TEST_INHERITED", "kept")
+	_, err := defaultTurnSpawner(t.Context(), TurnParams{
+		Binary: "/bin/sh",
+		Args:   []string{"-c", `test -z "${KONTORA_ASSISTANT_NONCE+x}" && test "$KONTORA_ASSISTANT_TEST_INHERITED" = kept`},
+		Dir:    t.TempDir(),
+		Kind:   config.AgentKindPi,
+	})
+	require.NoError(t, err)
 }
 
 func TestAssistantTurnRecordsWhatTheGateAnswered(t *testing.T) {
@@ -1069,13 +1129,10 @@ func TestAssistantGateFile(t *testing.T) {
 		assistantURLEnv:    "http://127.0.0.1:8080",
 		assistantTokenEnv:  `tok"en`,
 		assistantThreadEnv: "abc123",
-		assistantNonceEnv:  "deadbeef",
 	}
 
 	t.Run("the pi extension carries the values rather than reading the environment", func(t *testing.T) {
-		// The agent's own tools can read the environment, and the nonce is what
-		// stops something else approving this turn's writes.
-		js := renderAssistantExtension(env)
+		js := renderAssistantExtension(env, "deadbeef")
 		assert.NotContains(t, js, "process.env")
 		assert.NotContains(t, js, "__KONTORA_")
 		assert.Contains(t, js, `"http://127.0.0.1:8080"`)
@@ -1083,17 +1140,18 @@ func TestAssistantGateFile(t *testing.T) {
 		assert.Contains(t, js, `"deadbeef"`)
 		assert.Contains(t, js, `tok\"en`, "a quote in the token must not end the literal")
 		assert.Contains(t, js, `pi.on("tool_call"`)
+		assert.Contains(t, js, `redirect: "error"`)
 	})
 
 	t.Run("a missing value renders as an empty literal, and the gate refuses", func(t *testing.T) {
-		js := renderAssistantExtension(nil)
+		js := renderAssistantExtension(nil, "")
 		assert.NotContains(t, js, "__KONTORA_")
 		assert.Contains(t, js, `const NONCE = "";`)
 	})
 
 	t.Run("the claude settings run the hidden gate verb through a quoted path", func(t *testing.T) {
 		d := newHarness(t).newDaemon(newHarness(t).assistantConfig("claude"))
-		path, err := d.writeAssistantGateFile(config.AgentKindClaude, env)
+		path, err := d.writeAssistantGateFile(config.AgentKindClaude, env, "deadbeef")
 		require.NoError(t, err)
 		defer os.Remove(path)
 
@@ -1125,7 +1183,7 @@ func TestAssistantGateFile(t *testing.T) {
 
 	t.Run("an agent kind with no gate is refused", func(t *testing.T) {
 		d := newHarness(t).newDaemon(newHarness(t).assistantConfig("pi"))
-		_, err := d.writeAssistantGateFile("aider", env)
+		_, err := d.writeAssistantGateFile("aider", env, "deadbeef")
 		assert.ErrorContains(t, err, "no tool gate")
 	})
 }

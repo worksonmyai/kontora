@@ -52,7 +52,7 @@ func classifyBash(command string) Decision {
 }
 
 func combineEffects(a, b Decision) Decision {
-	for _, d := range []Decision{DecisionDelete, DecisionUnknown, DecisionWrite} {
+	for _, d := range []Decision{DecisionConnectionOverride, DecisionDelete, DecisionUnknown, DecisionWrite} {
 		if a == d || b == d {
 			return d
 		}
@@ -64,31 +64,32 @@ func classifyCall(call *syntax.CallExpr) Decision {
 	if len(call.Args) < 2 {
 		return DecisionUnknown
 	}
-	fields := make([]string, len(call.Args))
+	// Only the installed command found on the trusted PATH gets verb-based approval.
+	if binary, ok := staticWord(call.Args[0]); !ok || binary != "kontora" {
+		return DecisionUnknown
+	}
+	fields := make([]string, len(call.Args)-1)
 	effect := DecisionRead
-	for i, word := range call.Args {
+	for i, word := range call.Args[1:] {
 		value, ok := staticWord(word)
+		if i > 0 && connectionFlag(value, ok) {
+			return DecisionConnectionOverride
+		}
 		if !ok {
 			effect = DecisionUnknown
+			continue
 		}
 		fields[i] = value
 	}
-	binary := fields[0]
-	if i := strings.LastIndexByte(binary, '/'); i >= 0 {
-		binary = binary[i+1:]
-	}
-	if binary != "kontora" {
-		return DecisionUnknown
-	}
-	switch verb := fields[1]; {
+	switch verb := fields[0]; {
 	case verb == "delete":
 		return DecisionDelete
 	case effect == DecisionUnknown:
 		return DecisionUnknown
-	case len(fields) == 3 && (fields[2] == "-h" || fields[2] == "--help"):
+	case len(fields) == 2 && (fields[1] == "-h" || fields[1] == "--help"):
 		// note, summary and new do not treat a help flag after a positional as help.
 		return DecisionRead
-	case verb == "config" && slices.Contains(fields[2:], "edit"):
+	case verb == "config" && slices.Contains(fields[1:], "edit"):
 		return DecisionWrite
 	case kontoraReadVerbs[verb]:
 		return DecisionRead
@@ -99,6 +100,16 @@ func classifyCall(call *syntax.CallExpr) Decision {
 	}
 }
 
+func connectionFlag(word string, literal bool) bool {
+	name, ok := strings.CutPrefix(word, "-")
+	if !ok {
+		return false
+	}
+	name, _, equals := strings.Cut(strings.TrimPrefix(name, "-"), "=")
+	// An equals sign fixes the flag name even if its value is dynamic.
+	return (literal || equals) && (name == "url" || name == "token")
+}
+
 func classifyRedirect(redir *syntax.Redirect) Decision {
 	if redir.N != nil && strings.Trim(redir.N.Value, "0123456789") != "" {
 		return DecisionUnknown
@@ -106,8 +117,17 @@ func classifyRedirect(redir *syntax.Redirect) Decision {
 	switch redir.Op {
 	case syntax.RdrIn, syntax.DplIn:
 		return DecisionRead
-	case syntax.RdrOut, syntax.AppOut, syntax.RdrInOut, syntax.DplOut, syntax.RdrClob,
-		syntax.RdrAll, syntax.AppAll:
+	case syntax.DplOut:
+		if target, ok := staticWord(redir.Word); ok && target == "1" && redir.N != nil && redir.N.Value == "2" {
+			return DecisionRead
+		}
+		return DecisionWrite
+	case syntax.RdrOut:
+		if target, ok := staticWord(redir.Word); ok && target == "/dev/null" {
+			return DecisionRead
+		}
+		return DecisionWrite
+	case syntax.AppOut, syntax.RdrInOut, syntax.RdrClob, syntax.RdrAll, syntax.AppAll:
 		return DecisionWrite
 	case syntax.AppClob, syntax.RdrAllClob, syntax.AppAllClob, syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
 		return DecisionUnknown
@@ -116,13 +136,12 @@ func classifyRedirect(redir *syntax.Redirect) Decision {
 	}
 }
 
-// staticWord decodes literal quoting without expanding words or executing code.
+// staticWord decodes literal quoting without executing code. On expansion it
+// returns only the literal prefix, which can still identify a flag name.
 func staticWord(word *syntax.Word) (string, bool) {
 	var out strings.Builder
-	if !literalParts(&out, word.Parts, false) {
-		return "", false
-	}
-	return out.String(), true
+	ok := literalParts(&out, word.Parts, false)
+	return out.String(), ok
 }
 
 func literalParts(out *strings.Builder, parts []syntax.WordPart, quoted bool) bool {

@@ -20,23 +20,21 @@ type Pending struct {
 	AskedAt time.Time `json:"asked_at"`
 }
 
-// parked is one call waiting on a person. done carries the answer exactly once
-// and is closed after, so a second Resolve, or a Resolve racing the timeout,
-// cannot write to a channel nobody is reading.
 type parked struct {
 	pending Pending
 	done    chan bool
-	once    sync.Once
+	order   uint64
 }
 
 // Gate holds the write-classified tool calls waiting on a person. The daemon
 // keeps one; each parked call blocks the agent's tool boundary until the UI
 // answers or the wait times out.
 type Gate struct {
-	mu      sync.Mutex
-	pending map[string]*parked
-	timeout time.Duration
-	nextID  func() string
+	mu        sync.Mutex
+	pending   map[string]*parked
+	timeout   time.Duration
+	nextID    func() string
+	nextOrder uint64
 }
 
 // NewGate returns a gate whose parked calls are denied after timeout. A
@@ -53,11 +51,13 @@ func NewGate(timeout time.Duration) *Gate {
 // to run the call, false to refuse it. The channel always yields, so the caller
 // blocked on it is never stranded.
 func (g *Gate) Park(c Call) (string, <-chan bool) {
+	g.mu.Lock()
+	g.nextOrder++
 	p := &parked{
 		pending: Pending{ID: g.nextID(), Call: c, AskedAt: time.Now()},
 		done:    make(chan bool, 1),
+		order:   g.nextOrder,
 	}
-	g.mu.Lock()
 	g.pending[p.pending.ID] = p
 	g.mu.Unlock()
 
@@ -65,28 +65,48 @@ func (g *Gate) Park(c Call) (string, <-chan bool) {
 		// A person who never answers is a refusal, not an open subprocess. The
 		// timer is not held: answering removes the entry, so a timer that fires
 		// after an answer names nothing and does nothing.
-		time.AfterFunc(g.timeout, func() { g.answer(p.pending.ID, false) })
+		time.AfterFunc(g.timeout, func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if g.pending[p.pending.ID] == p {
+				g.answerLocked(p, false)
+			}
+		})
 	}
 	return p.pending.ID, p.done
 }
 
-// Resolve answers a parked call. It reports false when the id names nothing,
-// which is what a second click on an already-answered card sends.
+// Resolve answers the visible call, not a queued or already-answered call.
 func (g *Gate) Resolve(id string, approve bool) bool {
-	return g.answer(id, approve)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p := g.pending[id]
+	if p == nil || p != g.firstLocked(p.pending.ThreadID) {
+		return false
+	}
+	g.answerLocked(p, approve)
+	return true
 }
 
-// Pending reports the call this thread is waiting on. Only one call is parked
-// per thread at a time, because the agent is blocked while it waits.
+// Pending reports the oldest parked call for a thread. Concurrent hooks must
+// not replace the approval card while a person is reading it.
 func (g *Gate) Pending(threadID string) (Pending, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, p := range g.pending {
-		if p.pending.ThreadID == threadID {
-			return p.pending, true
-		}
+	if p := g.firstLocked(threadID); p != nil {
+		return p.pending, true
 	}
 	return Pending{}, false
+}
+
+func (g *Gate) firstLocked(threadID string) *parked {
+	var first *parked
+	for _, p := range g.pending {
+		if p.pending.ThreadID == threadID && (first == nil || p.order < first.order) {
+			first = p
+		}
+	}
+	return first
 }
 
 // Clear refuses every call still parked for a thread. The daemon calls it when
@@ -94,31 +114,16 @@ func (g *Gate) Pending(threadID string) (Pending, bool) {
 // no longer running.
 func (g *Gate) Clear(threadID string) {
 	g.mu.Lock()
-	var ids []string
-	for id, p := range g.pending {
+	defer g.mu.Unlock()
+	for _, p := range g.pending {
 		if p.pending.ThreadID == threadID {
-			ids = append(ids, id)
+			g.answerLocked(p, false)
 		}
-	}
-	g.mu.Unlock()
-	for _, id := range ids {
-		g.answer(id, false)
 	}
 }
 
-func (g *Gate) answer(id string, approve bool) bool {
-	g.mu.Lock()
-	p, ok := g.pending[id]
-	if ok {
-		delete(g.pending, id)
-	}
-	g.mu.Unlock()
-	if !ok {
-		return false
-	}
-	p.once.Do(func() {
-		p.done <- approve
-		close(p.done)
-	})
-	return true
+func (g *Gate) answerLocked(p *parked, approve bool) {
+	delete(g.pending, p.pending.ID)
+	p.done <- approve
+	close(p.done)
 }

@@ -47,7 +47,7 @@ func TestCompanionAssistantToolsRoutesAndScopedSessions(t *testing.T) {
 					{"WebFetch", map[string]any{"url": "https://example.invalid"}},
 					{"Agent", nil}, {"AskUserQuestion", nil}, {"unknown_tool", nil},
 				} {
-					answer, err := d.AskAssistantGate(web.AssistantGateAskRequest{Thread: p.ThreadID, Nonce: p.Env[assistantNonceEnv], Tool: call.tool, Input: call.input})
+					answer, err := d.AskAssistantGate(web.AssistantGateAskRequest{Thread: p.ThreadID, Nonce: assistantTestNonce(d, p.ThreadID), Tool: call.tool, Input: call.input})
 					assert.NoError(t, err)
 					assert.False(t, answer.Allow, call.tool)
 					assert.NotEmpty(t, answer.Reason)

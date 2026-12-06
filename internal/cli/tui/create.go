@@ -41,6 +41,7 @@ type createModel struct {
 	width         int
 	height        int
 	err           error
+	pending       bool
 	initCmd       tea.Cmd
 	pipelineInfos []web.PipelineInfo
 }
@@ -154,7 +155,11 @@ func (m createModel) View() string {
 	}
 
 	b.WriteByte('\n')
-	b.WriteString(styledHints([]string{"tab next", "enter create", "esc cancel"}))
+	if m.pending {
+		b.WriteString(styleFaint.Render(" Creating ticket…"))
+	} else {
+		b.WriteString(styledHints([]string{"tab next", "enter create", "esc cancel"}))
+	}
 
 	return b.String()
 }

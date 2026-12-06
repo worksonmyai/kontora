@@ -94,18 +94,17 @@ func (l *LiveText) Append(threadID, delta string) {
 		return
 	}
 	l.with(threadID, func(e *livePartial) {
+		if e.truncated {
+			return
+		}
 		if e.gen == 0 {
 			// A delta with no content_block_start before it is still a block.
 			e.gen = 1
 		}
 		e.sealed = false
 		room := PartialMax - len(e.text)
-		if room <= 0 {
-			e.truncated = true
-			return
-		}
 		if len(delta) > room {
-			delta = delta[:room]
+			delta = utf8Prefix(delta, room)
 			e.truncated = true
 		}
 		e.text = append(e.text, delta...)

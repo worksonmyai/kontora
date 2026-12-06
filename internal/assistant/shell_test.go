@@ -26,7 +26,8 @@ func TestClassifyShell(t *testing.T) {
 		{"joined quotes", `kon'to'"ra" de'le'"te" kon-1 -f`, DecisionDelete},
 		{"escaped letters", `kon\tora de\lete kon-1 -f`, DecisionDelete},
 		{"line continuation", "kon\\\ntora de\\\nlete kon-1 -f", DecisionDelete},
-		{"quoted absolute path", `"/usr/local/bin/kontora" delete kon-1 -f`, DecisionDelete},
+		{"quoted absolute path", `"/usr/local/bin/kontora" delete kon-1 -f`, DecisionUnknown},
+		{"worktree build path", `./kontora ls`, DecisionUnknown},
 		{"quoted read", `'kontora' "view" 'kon-1'`, DecisionRead},
 		{"quoted write", `'kontora' "note" kon-1 'hello; | && > $(x)'`, DecisionWrite},
 		{"double quoted literal dollar", `kontora note kon-1 "\$(not executed)"`, DecisionWrite},
@@ -39,7 +40,10 @@ func TestClassifyShell(t *testing.T) {
 		{"stderr", `kontora ls 2> out`, DecisionWrite},
 		{"both outputs", `kontora ls &> out`, DecisionWrite},
 		{"append both outputs", `kontora ls &>> out`, DecisionWrite},
-		{"descriptor duplication", `kontora ls 2>&1`, DecisionWrite},
+		{"stderr merged into stdout", `kontora ls 2>&1`, DecisionRead},
+		{"discard stderr", `kontora ls 2>/dev/null`, DecisionRead},
+		{"discard stdout", `kontora ls > '/dev/null'`, DecisionRead},
+		{"merge stderr with file output", `kontora ls > out 2>&1`, DecisionWrite},
 		{"input", `kontora view kon-1 < input`, DecisionRead},
 		{"read write redirect", `kontora ls <> out`, DecisionWrite},
 		{"input write command", `kontora note kon-1 < input`, DecisionWrite},
@@ -107,6 +111,24 @@ func TestClassifyShell(t *testing.T) {
 	}
 }
 
+func TestBugHuntAssistantUsesDaemonConnection(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    Decision
+	}{
+		{`kontora view kon-1 --notes`, DecisionRead},
+		{`kontora note kon-1 < note.md`, DecisionWrite},
+		{`kontora ls --url http://localhost:8080`, DecisionConnectionOverride},
+		{`kontora config get max_concurrent_agents -url=http://localhost:8080`, DecisionConnectionOverride},
+		{`kontora view kon-1 --token ''`, DecisionConnectionOverride},
+		{`kontora ls -token=`, DecisionConnectionOverride},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			assert.Equal(t, tc.want, Classify("Bash", cmd(tc.command)))
+		})
+	}
+}
+
 func TestShellCommandBoundaries(t *testing.T) {
 	tests := []struct {
 		name, command string
@@ -164,9 +186,9 @@ func FuzzClassifyShell(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, command string) {
 		decision := Classify("Bash", cmd(command))
-		require.Contains(t, []Decision{DecisionRead, DecisionWrite, DecisionDelete, DecisionUnknown}, decision)
+		require.Contains(t, []Decision{DecisionRead, DecisionWrite, DecisionDelete, DecisionUnknown, DecisionConnectionOverride}, decision)
 		if strings.ContainsRune(command, '\r') {
-			assert.Contains(t, []Decision{DecisionDelete, DecisionUnknown}, decision)
+			assert.Contains(t, []Decision{DecisionDelete, DecisionUnknown, DecisionConnectionOverride}, decision)
 		}
 		if decision == DecisionDelete || decision == DecisionUnknown {
 			assert.Equal(t, VerdictPark, Resolve(config.AutonomyAuto, decision))
@@ -185,6 +207,10 @@ func FuzzQuotedDeletion(f *testing.F) {
 			`kon'tora' de"lete" ` + quoted + " -f 2>&1 | kontora ls",
 		} {
 			decision := Classify("Bash", cmd(command))
+			if connectionFlag(argument, true) {
+				assert.Equal(t, VerdictDeny, Resolve(config.AutonomyAuto, decision))
+				continue
+			}
 			assert.Equal(t, VerdictPark, Resolve(config.AutonomyAuto, decision))
 			if utf8.ValidString(argument) && !strings.ContainsRune(argument, 0) {
 				assert.Equal(t, DecisionDelete, decision)

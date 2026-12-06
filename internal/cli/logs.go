@@ -20,8 +20,8 @@ import (
 )
 
 // Logs prints the agent log for a ticket. If stage is empty, it shows the most
-// recent log file by modification time. Falls back to ticket history entries
-// when no log files exist.
+// recent log file by modification time, falling back to ticket history when
+// no log files exist. A named stage never substitutes another stage's log.
 func Logs(tasksDir, logsDir, taskID, stage string, w io.Writer) error {
 	tasksDir = config.ExpandTilde(tasksDir)
 	logsDir = config.ExpandTilde(logsDir)
@@ -30,21 +30,30 @@ func Logs(tasksDir, logsDir, taskID, stage string, w io.Writer) error {
 		return err
 	}
 
-	return LogsExact(tasksDir, logsDir, resolvedID, stage, w)
-}
-
-// LogsExact reads an already resolved ticket without scanning the ticket store.
-// Named-stage misses keep the CLI newest-log and history fallback.
-func LogsExact(tasksDir, logsDir, resolvedID, stage string, w io.Writer) error {
 	return LogsExactWithConfig(&config.Config{TicketsDir: tasksDir, LogsDir: logsDir}, resolvedID, stage, w)
 }
 
-// Like LogsExact, but selects the latest evaluation log when stage names a configured command condition.
+// LogsExact retains fallback selection for legacy daemon requests without stage_only.
+func LogsExact(tasksDir, logsDir, resolvedID, stage string, w io.Writer) error {
+	return logsExactWithConfig(&config.Config{TicketsDir: tasksDir, LogsDir: logsDir}, resolvedID, stage, w, true)
+}
+
+// LogsExactWithConfig reads an already resolved ticket, including evaluation
+// logs for configured conditions, without falling back when a stage is named.
 func LogsExactWithConfig(cfg *config.Config, resolvedID, stage string, w io.Writer) error {
+	return logsExactWithConfig(cfg, resolvedID, stage, w, false)
+}
+
+func logsExactWithConfig(cfg *config.Config, resolvedID, stage string, w io.Writer, legacyFallback bool) error {
 	tasksDir := config.ExpandTilde(cfg.TicketsDir)
 	logsDir := config.ExpandTilde(cfg.LogsDir)
 	logDir := filepath.Join(logsDir, resolvedID)
 	if stage != "" {
+		if !session.ValidLogStage(stage) {
+			return fmt.Errorf("invalid log stage %q", stage)
+		}
+		path := session.LogPath(logsDir, resolvedID, stage)
+		var graph bool
 		if t, err := ticket.ParseFile(filepath.Join(tasksDir, resolvedID+".md")); err == nil {
 			if data, condition, err := ReadConditionLog(logDir, cfg.Pipelines[t.Pipeline].Graph, stage); condition {
 				switch {
@@ -55,15 +64,20 @@ func LogsExactWithConfig(cfg *config.Config, resolvedID, stage string, w io.Writ
 				}
 				return err
 			}
-			if path, _, graph := GraphRunLog(t, logsDir, stage, -1); graph {
-				return printFile(logDir, path, w)
+			if graphPath, _, isGraph := GraphRunLog(t, logsDir, stage, -1); isGraph {
+				path, graph = graphPath, true
 			}
 		}
-		err := printFile(logDir, filepath.Join(logDir, stage+".log"), w)
-		if err == nil || !errors.Is(err, os.ErrNotExist) {
+		if path == "" {
+			return fmt.Errorf("no log found for stage %q: %w", stage, os.ErrNotExist)
+		}
+		err := printFile(logDir, path, w)
+		if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		// Stage-specific log not found — fall through to newest/history.
+		if !legacyFallback || graph {
+			return fmt.Errorf("no log found for stage %q: %w", stage, err)
+		}
 	}
 
 	entries, err := os.ReadDir(logDir)
@@ -99,10 +113,8 @@ func LogsExactWithConfig(cfg *config.Config, resolvedID, stage string, w io.Writ
 // <stage>.log for legacy runs, or <node>.<visit_id>.log for graph runs.
 // This is the permanent case for agents that write no session JSONL.
 //
-// Unlike Logs, a named stage with no log of its own is os.ErrNotExist rather
-// than the newest log in the directory: this response names the stage and run
-// it describes, so returning another stage's bytes would mislabel them. An
-// empty stage keeps the newest-log fallback.
+// A named stage with no activity of its own returns os.ErrNotExist. An empty
+// stage keeps the newest-log fallback.
 func StageActivity(tasksDir, logsDir, taskID, stage string, run int) (tape *logfmt.Tape, content string, err error) {
 	tasksDir = config.ExpandTilde(tasksDir)
 	resolvedID, err := resolveTaskID(tasksDir, taskID)

@@ -50,8 +50,8 @@ type detailModel struct {
 	logTargets    []logTarget
 	choosingEntry bool
 
-	agents   []string // available agents for cycling (empty = not yet fetched)
-	agentIdx int      // current index into agents (0 = pipeline default)
+	agents       []string // available agents for cycling (empty = not yet fetched)
+	agentPending bool
 
 	err        error
 	readOnly   bool

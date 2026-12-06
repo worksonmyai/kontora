@@ -33,7 +33,7 @@ Commands that take a `TICKET_ID` accept a unique prefix, except for `result`, wh
 | `TICKETS_DIR` | the same commands | Compatibility alias for the standalone `ticket` CLI. Read only when `KONTORA_TICKETS_DIR` is unset or blank. |
 | `KONTORA_AGENT` | `kontora note` | The configured name of the agent the run belongs to. The daemon exports it to the agents it spawns, so an agent's own note is signed with the name it runs as. `--author` outranks it. |
 | `KONTORA_STAGE` | agents and hooks | The stage the run belongs to. |
-| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; prevents an agent from changing its own lifecycle. |
+| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, `workflow-recover`, and `release` on that ticket. Stage agents also cannot run `archive` or publish deployment receipts with `release`. |
 | `KONTORA_RESULT_VERSION` | `result`, `wait` | Bound protocol: `1` for legacy supervised runs, `2` for graph agents, `3` for wake-enabled graph agents. |
 | `KONTORA_WAKE_MAX` | `result`, `wait` | Captured positive wake allowance for version 3. |
 | `KONTORA_CHECK_TIMEOUT` | `result`, `wait` | Captured positive probe timeout as a Go duration for version 3. |
@@ -317,7 +317,7 @@ Sets or clears the time the daemon moves an `open` ticket to `todo`. Requires a 
 
 | Flag | Description |
 |------|-------------|
-| `--at TIME` | An instant: RFC 3339 (`2099-09-01T09:00:00+02:00`) or a local wall time (`"2099-09-01 09:00"`), read in the calling machine's zone. A date with no time is refused, because which midnight it means depends on the reader's zone. Stored normalized to UTC. An instant already in the past is refused. |
+| `--at TIME` | An instant: RFC 3339 (`2099-09-01T09:00:00+02:00`) or a local wall time (`"2099-09-01 09:00"`), read in the calling machine's zone. A date with no time or a local time skipped by a daylight-saving transition is refused. Use an explicit offset to disambiguate a repeated hour. Stored normalized to UTC. An instant already in the past is refused. |
 | `--after DURATION` | A duration from now, e.g. `90m`, `24h`, `3d` or `2w`. Go's duration units plus `d` (24 hours) and `w` (168 hours); composite forms such as `1w2d3h` work. Resolved on the calling machine's clock. |
 | `--clear` | Remove the schedule. The ticket stays `open`. |
 
@@ -579,7 +579,7 @@ Each ticket the sweep archives records `archived_from` (the closed status it hel
 
 ### `kontora logs [--stage NAME] TICKET_ID`
 
-Prints the agent's log. Without `--stage` it shows the most recent one, falling back to the ticket's run history when there are no log files. Goes through the [pager](#environment-variables) when one is set and stdout is a terminal.
+Prints the agent's log. With `--stage`, a missing log does not fall back to another stage's log. Without `--stage` it shows the most recent one, falling back to the ticket's run history when there are no log files. Goes through the [pager](#environment-variables) when one is set and stdout is a terminal.
 
 Graph logs retain each invocation at `<node>.<visit-id>.<invocation-id>.log`,
 with fallback to older visit logs. Probe diagnostics use `waits/<wait-id>/<poll-id>.log`
@@ -607,7 +607,7 @@ row, in history order, then the files no row claims.
 | Flag | Description |
 |------|-------------|
 | `--stage NAME` | Only this stage, and the annotation runs that borrowed its name. |
-| `--run N` | Only this run number within the stage. Drops the stage log and the unattributed files, neither of which has a run number. |
+| `--run N` | Only this run number within the stage (0 or greater). Drops the stage log and the unattributed files, neither of which has a run number. |
 | `--logs` | Print the stage log paths in place of the session files. Combines with `--events`. |
 | `--events` | Print the activity sidecar paths in place of the session files. Combines with `--logs`. |
 | `--all` | Print all three for every run. |

@@ -55,11 +55,12 @@ Run logs: {{ .LogsDir }}
 Worktrees: {{ .WorktreesDir }}
 
 Use the ` + "`kontora`" + ` CLI for everything about the board. Read with
-` + "`kontora ls`, `kontora view <id>`, `kontora search`, `kontora logs`, `kontora activity`, `kontora changes`, `kontora stats`" + `.
+` + "`kontora ls`, `kontora view <id>`, `kontora logs`, `kontora activity`, `kontora changes`, `kontora stats`" + `.
 Change with ` + "`kontora new`, `kontora init`, `kontora run`, `kontora schedule`, `kontora move`, `kontora set-stage`, `kontora skip`, `kontora pause`, `kontora retry`, `kontora note`, `kontora dep`, `kontora link`" + `.
-KONTORA_URL and KONTORA_TOKEN are set, so those calls go through the running
-daemon and it sees every change immediately. Never edit a ticket markdown file
-directly: the daemon owns those files and a hand edit races it.
+Use the installed command as ` + "`kontora`" + ` with no URL or token overrides.
+It is already configured to reach the running daemon, which sees every change
+immediately. Never edit a ticket markdown file directly: the daemon owns
+those files and a hand edit races it.
 
 For note and summary text, use your file-writing tool to write files at unique scratch paths outside the repository.
 Replace TICKET_ID and the example paths below, then submit each file through stdin:

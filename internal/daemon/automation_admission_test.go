@@ -16,12 +16,12 @@ func TestAutoMissedSlotPreservesActiveRun(t *testing.T) {
 			def.Overlap = policy
 			def, err := d.UpdateAutomation(def.ID, def.Revision, def.Spec)
 			require.NoError(t, err)
-			first, err := d.RunAutomation(def.ID, "first")
+			first, err := d.RunAutomation(def.ID, "first", nil)
 			require.NoError(t, err)
 			_, err = d.automationStore.UpdateRun(def.ID, first.N, func(r *automation.Run) error { r.Phase = "running"; r.StartedAt = time.Now(); return nil })
 			require.NoError(t, err)
 			d.automationMu.Lock()
-			skipped, err := d.acceptAutomationLocked(def.ID, "schedule", "missed", now.Add(-5*time.Minute), def.Next.Add(time.Hour), now)
+			skipped, err := d.acceptAutomationLocked(def.ID, "schedule", "missed", now.Add(-5*time.Minute), def.Next.Add(time.Hour), now, nil)
 			execution := d.automationExecutions[def.ID]
 			d.automationMu.Unlock()
 			require.NoError(t, err)
@@ -41,9 +41,9 @@ func TestAutoQueuedReplacementRecovery(t *testing.T) {
 	def.Overlap = "replace"
 	def, err := d.UpdateAutomation(def.ID, def.Revision, def.Spec)
 	require.NoError(t, err)
-	first, err := d.RunAutomation(def.ID, "first")
+	first, err := d.RunAutomation(def.ID, "first", nil)
 	require.NoError(t, err)
-	second, err := d.RunAutomation(def.ID, "second")
+	second, err := d.RunAutomation(def.ID, "second", nil)
 	require.NoError(t, err)
 	saved, err := d.automationStore.GetRun(def.ID, first.N)
 	require.NoError(t, err)

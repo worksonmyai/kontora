@@ -688,11 +688,16 @@ export function kontoraTickets() {
       return this.outputTab() === 'session' || this.outputTab() === 'activity';
     },
 
+    hasLiveTerminal(ticket) {
+      return this.executionActive(ticket) && !this.isSecondary(ticket) &&
+        !ticket.graph_definition?.nodes?.some(node => node.id === ticket.stage && node.type === 'action');
+    },
+
     // Whether the live terminal should be attached right now. The desktop
     // reads the session tab; mobile has its own tab state and must not depend
     // on a desktop-only value.
     terminalWanted() {
-      return ['board', 'automations'].includes(this.currentView) && this.executionActive(this.outputSubject()) && this.outputTab() === 'session';
+      return ['board', 'automations'].includes(this.currentView) && this.hasLiveTerminal(this.outputSubject()) && this.outputTab() === 'session';
     },
 
     showTerminalTab() {

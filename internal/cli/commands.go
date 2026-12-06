@@ -168,7 +168,7 @@ var Commands = []Command{
 	}},
 	{Name: "review", Group: "Running work", Desc: "Open a ticket's diff in Plannotator on the daemon host", Config: true, Remote: true, TicketID: true},
 	{Name: "annotate", Group: "Running work", Desc: "Open a ticket's markdown in Plannotator on the daemon host", Config: true, Remote: true, TicketID: true},
-	{Name: "automation", Group: "Running work", Desc: "Manage and inspect scheduled agent automations", Subcommands: automationCommands()},
+	{Name: "automation", Group: "Running work", Desc: "Manage and inspect agent automations", Subcommands: automationCommands()},
 	{Name: "attach", Group: "Running work", Desc: "Attach to a running ticket or automation", Config: true, Store: true, Remote: true, TicketID: true, Flags: []Flag{
 		{Name: "rw", Desc: "Attach in read-write mode"},
 		{Name: "operator-token", Desc: "Operator credential (defaults to KONTORA_OPERATOR_TOKEN)", Value: "text"},
@@ -198,16 +198,17 @@ var Commands = []Command{
 		{Name: "list", Desc: "Show live plugin status and unconfigured bundled plugins", Config: true, Remote: true},
 		{Name: "describe", Desc: "Print a plugin descriptor", Args: "NAME|PATH", Config: true},
 		{Name: "check", Desc: "Check a Lua script and its descriptor", Args: "PATH"},
-		{Name: "call", Desc: "Run one probe, deliver, or doctor call locally", Args: "NAME|PATH METHOD", Config: true, Flags: []Flag{
-			{Name: "with", Desc: "Settings for the wait mode, channel, or doctor call", Value: "json"},
+		{Name: "call", Desc: "Run one probe, action, deliver, or doctor call locally", Args: "NAME|PATH METHOD", Config: true, Flags: []Flag{
+			{Name: "with", Desc: "Settings for the wait mode, action, channel, or doctor call", Value: "json"},
 			{Name: "plugin-with", Desc: "Override plugin-level settings", Value: "json"},
-			{Name: "input", Desc: "Probe input or delivery input (channel and event)", Value: "json"},
+			{Name: "input", Desc: "Probe, action, or delivery input", Value: "json"},
 			{Name: "state-dir", Desc: "Directory for state (default: a temporary directory)", Value: "path"},
 		}},
 		{Name: "reload", Desc: "Ask the daemon to reload its config and all configured scripts", Args: "NAME", Config: true, Remote: true},
 		{Name: "new", Desc: "Write a starter Lua plugin", Args: "PATH", Flags: []Flag{
 			{Name: "wait", Desc: "Write a wait plugin (default)"},
 			{Name: "channel", Desc: "Write a notification channel plugin"},
+			{Name: "action", Desc: "Write an action plugin"},
 		}},
 	}},
 	{Name: "fmt", Group: "Other", Desc: "Format stream-json from stdin"},
@@ -218,7 +219,7 @@ var Commands = []Command{
 
 func automationCommands() []Command {
 	name := Flag{Name: "name", Desc: "Display name", Value: "text"}
-	enabled := Flag{Name: "enabled", Desc: "Enable scheduling (default false)"}
+	enabled := Flag{Name: "enabled", Desc: "Enable automatic runs (default false)"}
 	schedule := Flag{Name: "schedule", Desc: "Numeric five-field cron or whole-minute interval", Value: "text"}
 	timezone := Flag{Name: "timezone", Desc: "IANA timezone (default UTC)", Value: "text"}
 	spec := []Flag{
@@ -238,7 +239,7 @@ func automationCommands() []Command {
 	for i := range updateSpec {
 		switch updateSpec[i].Name {
 		case "enabled":
-			updateSpec[i].Desc = "Enable scheduling; omitted preserves the current value"
+			updateSpec[i].Desc = "Enable automatic runs; omitted preserves the current value"
 		case "timezone":
 			updateSpec[i].Desc = "IANA timezone; omitted preserves the current value"
 		case "workspace":
@@ -261,16 +262,16 @@ func automationCommands() []Command {
 			{Name: "agent", Desc: "Exact agent filter", Value: "agent"},
 		}},
 		{Name: "view", Desc: "Show specification, revision, runs, and statistics", Args: "REF"},
-		{Name: "new", Desc: "Create an automation with scheduling disabled by default", Flags: append(append([]Flag{}, spec...), key, requestID)},
+		{Name: "new", Desc: "Create an automation with automatic runs disabled by default", Flags: append(append([]Flag{}, spec...), key, requestID)},
 		{Name: "update", Desc: "Update explicitly supplied fields; preserve omitted fields", Args: "REF", Flags: append(updateSpec, revision)},
-		{Name: "duplicate", Desc: "Copy an automation with scheduling disabled by default", Args: "REF", Flags: []Flag{name, key, enabled, requestID}},
+		{Name: "duplicate", Desc: "Copy an automation with automatic runs disabled by default", Args: "REF", Flags: []Flag{name, key, enabled, requestID}},
 		{Name: "delete", Desc: "Delete a definition and retain history and logs", Args: "REF", Flags: []Flag{
 			{Name: "yes", Desc: "Confirm deletion (required unless -f)"},
 			{Name: "f", Desc: "Confirm deletion (alternative to --yes)"}, revision,
 		}},
-		{Name: "pause", Desc: "Disable scheduling without cancelling accepted runs", Args: "REF", Flags: []Flag{revision}},
-		{Name: "resume", Desc: "Enable future scheduled runs", Args: "REF", Flags: []Flag{revision}},
-		{Name: "run", Desc: "Request a manual run, including while paused", Args: "REF", Flags: []Flag{requestID}},
+		{Name: "pause", Desc: "Disable automatic runs without cancelling accepted runs", Args: "REF", Flags: []Flag{revision}},
+		{Name: "resume", Desc: "Enable future automatic runs", Args: "REF", Flags: []Flag{revision}},
+		{Name: "run", Desc: "Request a manual run, including while paused", Args: "REF", Flags: []Flag{requestID, {Name: "input-file", Desc: "JSON input file ('-' for stdin)", Value: "path"}}},
 		{Name: "stop", Desc: "Request termination of an exact run", Args: "REF", Flags: []Flag{run}},
 		{Name: "runs", Desc: "Show a page of run history", Args: "REF", Flags: []Flag{
 			{Name: "offset", Desc: "History offset (default 0)", Value: "text"},

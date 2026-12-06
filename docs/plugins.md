@@ -124,6 +124,10 @@ Select `github-ci` for an existing ticket branch with commits ready to push. See
 
 The daemon watches the config and configured script files. Save the config or send `SIGHUP` to load a new entry. Use `kontora plugin reload NAME` for a plugin the daemon already knows; the command reloads the entire config. Changing `plugins_dir` requires a restart. Unchanged plugins keep their Lua globals. A running callback can finish on the old runtime, but a successful reload discards probe results from the previous config. Later probes can use the new script without a graph fingerprint change. An armed wait keeps its saved poll interval and deadline. If the new script needs a worktree or commit that the wait lacks, Kontora can disarm the wait.
 
+A successful reload updates [lifecycle event subscriptions](plugin-development.md#subscribe-to-lifecycle-events). If you remove a plugin's last subscription, the daemon cancels its event worker and discards its pending events. When a reload replaces a script, the replacement does not receive events queued for the old script. A failed reload keeps the previous subscriptions.
+
+`kontora plugin list` shows the running subscriptions under `events`. `events_dropped` counts events that arrived when that plugin's queue was full. The count survives reloads for the same plugin name and resets when the daemon restarts. Look for `lifecycle events dropped: queue full` or `lifecycle event failed` in the daemon log.
+
 | Symptom | What to check |
 |---------|---------------|
 | Script missing at startup | Check the `path` against `plugins_dir`, or omit `path` for a bundled script. `kontora doctor` reports script, load, descriptor and settings problems. |

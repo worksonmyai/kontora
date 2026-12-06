@@ -1,10 +1,13 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -12,19 +15,101 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket/store"
 )
 
-// Lock order is the board mutation lock, routing admission, then d.mu.
-// Callbacks must use the scoped repository, not public daemon methods.
+func lockWithContext(ctx context.Context, mu *sync.Mutex) error {
+	if ctx.Done() == nil {
+		mu.Lock()
+		return nil
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if mu.TryLock() {
+			if err := ctx.Err(); err != nil {
+				mu.Unlock()
+				return err
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
 func (d *Daemon) withTicketMutation(fn func(app.MutationRepository) error) error {
 	return d.withTicketMutationOrigin(notify.OriginRequest, fn)
 }
 
 func (d *Daemon) withTicketMutationOrigin(origin notify.Origin, fn func(app.MutationRepository) error) error {
+	return d.withTicketMutationScope(context.Background(), origin, fn)
+}
+
+func (d *Daemon) withTicketMutationContext(ctx context.Context, fn func(app.MutationRepository) error) error {
+	return d.withTicketMutationScope(ctx, notify.OriginRequest, fn)
+}
+
+// Lock order is the board mutation lock, routing admission, then d.mu.
+// Callbacks must use the scoped repository, not public daemon methods.
+func (d *Daemon) withTicketMutationScope(ctx context.Context, origin notify.Origin, fn func(app.MutationRepository) error) error {
 	dir := expandTilde(d.config().TicketsDir)
-	return ticket.WithOfflineWrite(dir, func() error {
-		d.mu.Lock()
+	return ticket.WithOfflineWriteContext(ctx, dir, func() error {
+		if err := lockWithContext(ctx, &d.mu); err != nil {
+			return err
+		}
 		defer d.mu.Unlock()
-		return fn(&daemonMutationRepository{d: d, disk: store.NewDiskRepo(dir), dir: dir, origin: origin})
+		return fn(&daemonMutationRepository{d: d, disk: store.NewDiskRepo(dir), dir: dir, origin: origin, ctx: ctx})
 	})
+}
+
+func (d *Daemon) buildService() *app.Service {
+	return d.buildServiceContext(context.Background(), nil)
+}
+
+func (d *Daemon) buildServiceContext(ctx context.Context, check func(app.MutationRepository) error) *app.Service {
+	repo := store.NewDaemonRepo(store.DaemonRepoCallbacks{
+		WithMutation: func(fn func(app.MutationRepository) error) error {
+			return d.withTicketMutationContext(ctx, func(scoped app.MutationRepository) error {
+				if check != nil {
+					if err := check(scoped); err != nil {
+						return err
+					}
+				}
+				return fn(scoped)
+			})
+		},
+		PathLookup: func(id string) (string, error) {
+			if err := lockWithContext(ctx, &d.mu); err != nil {
+				return "", err
+			}
+			defer d.mu.Unlock()
+			if ts := d.tickets[id]; ts != nil {
+				return ts.filePath, nil
+			}
+			return "", app.ErrNotFound
+		},
+	})
+	return app.New(d.config, &daemonServiceRepository{DaemonRepo: repo, d: d, ctx: ctx}, &daemonRuntime{d: d})
+}
+
+type daemonServiceRepository struct {
+	*store.DaemonRepo
+	d   *Daemon
+	ctx context.Context
+}
+
+func (r *daemonServiceRepository) List() ([]*app.StoredTicket, error) {
+	if err := lockWithContext(r.ctx, &r.d.mu); err != nil {
+		return nil, err
+	}
+	defer r.d.mu.Unlock()
+	result := make([]*app.StoredTicket, 0, len(r.d.tickets))
+	for _, ts := range r.d.tickets {
+		result = append(result, &app.StoredTicket{Ticket: ts.ticket.Clone(), FilePath: ts.filePath})
+	}
+	return result, nil
 }
 
 type daemonMutationRepository struct {
@@ -32,6 +117,8 @@ type daemonMutationRepository struct {
 	disk   *store.DiskRepo
 	dir    string
 	origin notify.Origin
+	ctx    context.Context
+	wrote  bool
 }
 
 func (r *daemonMutationRepository) Resolve(id string) (string, error) {
@@ -106,10 +193,17 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 	if err := ticket.RejectImportedOwnership(t); err != nil {
 		return err
 	}
+	// Once the first save succeeds, finish the mutation rather than interrupt a multi-ticket write.
+	if !r.wrote {
+		if err := r.ctx.Err(); err != nil {
+			return err
+		}
+	}
 	modTime, err := r.d.writeOrdinaryTicketFile(t, st.FilePath, r.origin)
 	if err != nil {
 		return err
 	}
+	r.wrote = true
 	var previous *ticket.Ticket
 	if cached, ok := r.d.tickets[t.ID]; ok {
 		previous = cached.ticket
@@ -126,7 +220,11 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 }
 
 func (d *Daemon) mutateTicket(id string, mutate func(*ticket.Ticket) error) error {
-	if err := d.withTicketMutation(func(repo app.MutationRepository) error {
+	return d.mutateTicketContext(context.Background(), id, mutate)
+}
+
+func (d *Daemon) mutateTicketContext(ctx context.Context, id string, mutate func(*ticket.Ticket) error) error {
+	if err := d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		st, err := repo.Get(id)
 		if err != nil {
 			return err

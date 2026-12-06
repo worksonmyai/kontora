@@ -256,7 +256,7 @@ func printWorkflowTrace(w io.Writer, execution *app.GraphExecutionView) {
 		fmt.Fprintln(w, "Transitions:")
 		for _, edge := range edges {
 			fmt.Fprintf(w, "  %s.%s -> %s (revision %d", edge.From, edge.Port, edge.To, edge.Revision)
-			if edge.Port == "repeat" || edge.Port == "exhausted" {
+			if edge.LoopCount > 0 {
 				fmt.Fprintf(w, ", loop count %d", edge.LoopCount)
 			}
 			fmt.Fprintln(w, ")")
@@ -273,6 +273,9 @@ func printWorkflowDefinition(w io.Writer, definition *app.GraphDefinitionView) {
 		}
 		if node.Type == "loop" {
 			fmt.Fprintf(w, " max %d", node.Max)
+		}
+		if node.Type == "action" {
+			fmt.Fprintf(w, " mode %s, timeout %s", node.Mode, node.Timeout)
 		}
 		if node.Status != "" {
 			fmt.Fprintf(w, " status %s", node.Status)

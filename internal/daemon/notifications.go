@@ -122,6 +122,10 @@ func (d *Daemon) notifyTarget(t *ticket.Ticket) notifyTarget {
 // transition would diff against a status nobody recorded.
 func (d *Daemon) observe(t *ticket.Ticket, origin notify.Origin) {
 	status := string(t.Status)
+	e := ticketLifecycleEvent(d.config(), t, config.ExpandTilde(t.Path))
+	e.To = status
+	e.ViaPlugin = d.pluginHostWrites.Load() > 0
+	d.events.Observe(e)
 	if !d.notifier.Live() {
 		d.notifier.Observe(notify.Observation{Origin: notify.OriginObserved, ID: t.ID, Status: status})
 		return
@@ -227,6 +231,7 @@ func validateNotifyFields(cfg *config.Config, statuses, channels []string) error
 // Both delete paths call it: the API removes the entry itself, so the watcher
 // event that follows finds nothing left to match. Caller holds d.mu.
 func (d *Daemon) forgetNotifyLocked(id string) {
+	d.events.Forget(id)
 	d.notifier.Forget(id)
 	delete(d.notifyWarned, id)
 	delete(d.waitAnnounced, id)

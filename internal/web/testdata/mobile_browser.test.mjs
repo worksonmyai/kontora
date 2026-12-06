@@ -2654,6 +2654,39 @@ const workflowNode = (pane, id) => pane.getByRole('button', { name: new RegExp(`
 const workflowInspector = pane => pane.getByRole('complementary', { name: 'Node inspector' });
 const workflowEdge = (node, port, to) => ({ from: { node, port }, to });
 
+for (const width of [390, 1280]) test(`running workflow action opens its log / ${width}px`, async t => {
+  const id = 'kon-action-log', stage = 'publish';
+  const record = ticket(id, 'Publish release notes', {
+    status: 'in_progress', execution_active: true, stage, started_at: stamp, stages: [],
+    graph_definition: { version: 2, entry: stage, nodes: [{ id: stage, type: 'action', mode: 'release/publish' }], edges: [] },
+    graph_execution: { execution_id: 'workflow', revision: 1, visit_id: 'workflow.1', current_node: stage },
+    history: [{ stage, invocation_id: 'previous', node_visit_id: 'workflow.0', completed_at: stamp }],
+  });
+  await withPage(t, width, 'dark', async (page, fixture) => {
+    const reads = [];
+    await page.route(`**/api/tickets/${id}/activity?*`, route => {
+      const query = new URL(route.request().url()).searchParams;
+      reads.push([query.get('stage'), query.get('run')]);
+      return route.fulfill({ json: { stage, run: 1, source: 'log', live: true, content: 'Publishing release notes' } });
+    });
+    await openTicket(page, id);
+    if (width < 768) {
+      const detail = page.locator('.mobile-detail');
+      await detail.getByRole('button', { name: 'Output', exact: true }).click();
+      const segments = detail.getByRole('group', { name: 'Output view' });
+      await expect(segments.getByRole('button', { name: 'Live', exact: true })).toBeDisabled();
+      await expect(segments.getByRole('button', { name: 'Activity', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    } else {
+      const tabs = page.locator('[data-ticket-tabs]');
+      await expect(tabs.getByRole('button', { name: 'Session', exact: true })).toBeHidden();
+      await expect(tabs.getByRole('button', { name: 'Activity', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    }
+    await expect(page.getByText('Publishing release notes', { exact: true }).filter({ visible: true })).toBeVisible();
+    assert.deepEqual(reads[0], [stage, '1']);
+    assert.equal(fixture.sockets.filter(url => url.pathname === `/ws/terminal/${id}`).length, 0);
+  }, { records: [record] });
+});
+
 for (const width of [390, 1280]) test(`workflow trace and human release / ${width}px`, { timeout: 45000 }, async t => {
   const id = 'kon-graph-release', mobile = width < 768;
   const parked = (node, revision) => ({

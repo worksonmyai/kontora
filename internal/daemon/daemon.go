@@ -32,6 +32,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/hook"
 	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/logfmt"
@@ -473,6 +474,7 @@ type Daemon struct {
 	// a recorder must see its own, not a dispatcher New would build.
 	notifier       Notifier
 	notifierPinned bool
+	events         *event.Bus
 
 	// queueDepth mirrors len(d.queue). It exists so the queue-depth gauge can
 	// be read from the exporter's collect path without taking d.mu:
@@ -483,9 +485,10 @@ type Daemon struct {
 	// config a reload loads. Set once at construction, read without a lock.
 	configOverride func(*config.Config)
 
-	startupPlugins configload.Plugins
-	pluginRuntime  atomic.Pointer[registry.Registry]
-	pluginOverride registry.Caller
+	startupPlugins   configload.Plugins
+	pluginRuntime    atomic.Pointer[registry.Registry]
+	pluginOverride   registry.Caller
+	pluginHostWrites atomic.Int64
 
 	// reloadMu serializes reloads from SIGHUP, the watcher, config saves, and
 	// manual plugin requests. It also protects config watch state and script paths.
@@ -579,6 +582,7 @@ type Daemon struct {
 	automationErr             error
 	automationRoot            string
 	automationWake            chan struct{}
+	automationEventRoutes     atomic.Pointer[automationEventRoutes]
 	automationExecutions      map[string]*automationExecution
 	automationJobs            []*automationDispatchJob
 	preferAutomation          bool
@@ -727,6 +731,7 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 	d.metrics = rec
 	d.notifierPinned = d.notifier != nil
 	d.initNotifications()
+	d.initEvents()
 	d.svc = d.buildService()
 	return d
 }
@@ -736,32 +741,6 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 // use it throughout. Otherwise a concurrent reload can leave it with half the
 // old values and half the new ones.
 func (d *Daemon) config() *config.Config { return d.cfg.Load() }
-
-func (d *Daemon) buildService() *app.Service {
-	repo := store.NewDaemonRepo(store.DaemonRepoCallbacks{
-		WithMutation: d.withTicketMutation,
-		PathLookup: func(id string) (string, error) {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			ts, ok := d.tickets[id]
-			if !ok {
-				return "", app.ErrNotFound
-			}
-			return ts.filePath, nil
-		},
-		ListTickets: func() []*app.StoredTicket {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			result := make([]*app.StoredTicket, 0, len(d.tickets))
-			for _, ts := range d.tickets {
-				result = append(result, &app.StoredTicket{Ticket: ts.ticket.Clone(), FilePath: ts.filePath})
-			}
-			return result
-		},
-	})
-	rt := &daemonRuntime{d: d}
-	return app.New(d.config, repo, rt)
-}
 
 // ticketLog returns a logger with the ticket ID pre-set.
 func (d *Daemon) ticketLog(ticketID string) *slog.Logger {
@@ -879,10 +858,13 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 
 	d.recoverWorkflowProbes()
-
 	stopAutomations := d.startAutomations(expandTilde(d.configuredTicketsDir))
 	defer stopAutomations()
 	d.recoverAutomationRuns()
+
+	d.applyEventConsumers(cfg)
+	d.events.Start(ctx)
+	defer d.events.Stop()
 
 	stopCompanion := d.startCompanion()
 	defer stopCompanion()
@@ -1491,7 +1473,7 @@ func ticketBase(t *ticket.Ticket) string {
 // removeWorktreeAt removes the git worktree at wtPath. Logs but does not
 // propagate errors — a failed cleanup should not block ticket completion.
 // Dirty worktrees are preserved (branch and directory kept intact).
-func (d *Daemon) removeWorktreeAt(log *slog.Logger, repoPath, wtPath string) {
+func (d *Daemon) removeWorktreeAt(log *slog.Logger, t *ticket.Ticket, repoPath, wtPath string) {
 	if d.workflowWorktreeReserved(repoPath, wtPath) {
 		log.Warn("worktree cleanup refused while a workflow wait reserves it")
 		return
@@ -1502,16 +1484,17 @@ func (d *Daemon) removeWorktreeAt(log *slog.Logger, repoPath, wtPath string) {
 			return
 		}
 	}
-	d.logRemoveResult(log, d.worktrees.RemoveAt(repoPath, wtPath))
+	removed, err := d.removeTicketWorktree(d.config(), t, repoPath, wtPath)
+	d.logRemoveResult(log, removed, err)
 }
 
-func (d *Daemon) logRemoveResult(log *slog.Logger, err error) {
+func (d *Daemon) logRemoveResult(log *slog.Logger, removed bool, err error) {
 	switch {
 	case errors.Is(err, worktree.ErrDirtyWorktree):
 		log.Warn("worktree has uncommitted changes, keeping it")
 	case err != nil:
 		log.Warn("worktree cleanup failed", "err", err)
-	default:
+	case removed:
 		log.Info("worktree removed")
 	}
 }
@@ -1571,7 +1554,7 @@ func (d *Daemon) cleanupWorktree(log *slog.Logger, t *ticket.Ticket) {
 		return
 	}
 	if wtPath != "" {
-		d.removeWorktreeAt(log, repoPath, wtPath)
+		d.removeWorktreeAt(log, t, repoPath, wtPath)
 	}
 }
 
@@ -2066,7 +2049,7 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 		d.recordValidatedRun(ctx, simpleStageName, agentName, current.Pipeline, run)
 		if current.Status == ticket.StatusDone {
 			if !current.IsAgentEpic() {
-				d.removeWorktreeAt(log, repoPath, wtPath)
+				d.removeWorktreeAt(log, current, repoPath, wtPath)
 			}
 		}
 	}
@@ -2099,7 +2082,7 @@ func (d *Daemon) simpleInterrupted(root, task context.Context, p exitGuardParams
 	}
 	if current, err := ticket.ParseFile(p.filePath); err == nil {
 		if isTerminalOverride(current.Status) && !d.claimedElsewhere(current) && (p.execution == nil || current.InvocationID == p.execution.Invocation.ID) {
-			d.removeWorktreeAt(p.log, p.repoPath, p.wtPath)
+			d.removeWorktreeAt(p.log, current, p.repoPath, p.wtPath)
 		}
 	}
 	p.log.Info("interrupted by user")
@@ -2139,7 +2122,7 @@ func (d *Daemon) readTicketForExit(p exitGuardParams) (*ticket.Ticket, bool) {
 	if !t2.IsRunning() && d.isUserOverride(t2.Status) {
 		p.log.Info("user override during execution", "status", t2.Status)
 		if isTerminalOverride(t2.Status) && !d.claimedElsewhere(t2) {
-			d.removeWorktreeAt(p.log, p.repoPath, p.wtPath)
+			d.removeWorktreeAt(p.log, t2, p.repoPath, p.wtPath)
 		}
 		d.mu.Lock()
 		d.tickets[p.ticketID] = newTicketState(t2, p.filePath)
@@ -2215,7 +2198,7 @@ func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParam
 		// User changed status (e.g. cancelled, done, paused, or open) while running. Clean up worktree if in a terminal override.
 		if t2, err := ticket.ParseFile(p.filePath); err == nil {
 			if isTerminalOverride(t2.Status) && !d.claimedElsewhere(t2) && (p.runData.Execution == nil || t2.InvocationID == p.runData.Execution.Invocation.ID) {
-				d.removeWorktreeAt(p.log, p.repoPath, p.wtPath)
+				d.removeWorktreeAt(p.log, t2, p.repoPath, p.wtPath)
 			}
 		}
 		p.log.Info("interrupted by user", "stage", p.stageName)
@@ -2367,7 +2350,7 @@ func recordStageEndHookFailure(t *ticket.Ticket, hookErr error) {
 func (d *Daemon) finishAgentExit(ctx context.Context, t *ticket.Ticket, p handleExitParams, kind pipeline.ActionKind, hookPaused bool) {
 	// Clean up worktree on terminal states.
 	if kind == pipeline.ActionComplete && !hookPaused {
-		d.removeWorktreeAt(p.log, p.repoPath, p.wtPath)
+		d.removeWorktreeAt(p.log, t, p.repoPath, p.wtPath)
 	}
 
 	d.mu.Lock()
@@ -2602,6 +2585,7 @@ type agentRun struct {
 	Reported      bool
 	ForcePause    bool
 	Verdict       string
+	ActionPort    string
 	WaitRequest   *session.WaitRequest
 	WaitState     *ticket.WorkflowWait
 	NextStep      string
@@ -3331,34 +3315,6 @@ func (d *Daemon) writeTicketFile(t *ticket.Ticket, path string, origin notify.Or
 		return err
 	})
 	return modTime, err
-}
-
-func (d *Daemon) createTicketFile(t *ticket.Ticket, path string, origin notify.Origin) error {
-	return ticket.WithOfflineWrite(expandTilde(d.config().TicketsDir), func() error {
-		if err := d.checkPendingTransfer(t.ID); err != nil {
-			return err
-		}
-		if err := ticket.RejectImportedOwnership(t); err != nil {
-			return err
-		}
-		if _, err := os.Lstat(filepath.Join(filepath.Dir(path), t.ID+".notes.json")); !errors.Is(err, os.ErrNotExist) {
-			if err == nil {
-				err = os.ErrExist
-			}
-			return err
-		}
-		data, err := t.Marshal()
-		if err != nil {
-			return err
-		}
-		d.recordSelfWrite(path, data)
-		if err := ticket.PublishNew(path, data, 0o644); err != nil {
-			d.forgetSelfWrite(path)
-			return err
-		}
-		d.observe(t, origin)
-		return nil
-	})
 }
 
 func (d *Daemon) writeOrdinaryTicketFile(t *ticket.Ticket, path string, origin notify.Origin) (time.Time, error) {

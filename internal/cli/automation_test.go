@@ -432,7 +432,7 @@ func TestRunAutomationRequest(t *testing.T) {
 				require.NoError(t, json.NewEncoder(w).Encode(automation.Run{AutomationID: automationTestID, N: 12, Phase: "queued"}))
 			}))
 			defer server.Close()
-			run, err := RunAutomationRequest(remote.New(server.URL, ""), tc.ref, tc.requestID, &diagnostic)
+			run, err := RunAutomationRequest(remote.New(server.URL, ""), tc.ref, tc.requestID, nil, &diagnostic)
 			switch {
 			case tc.invalid:
 				require.ErrorIs(t, err, automation.ErrValidation)
@@ -537,6 +537,16 @@ func TestWriteAutomation(t *testing.T) {
 	require.Contains(t, b.String(), "current_run: none\nlast_run: none\n")
 	require.Contains(t, b.String(), "created_at: unknown")
 	require.Contains(t, b.String(), "next: unknown")
+}
+
+func TestWriteAutomationTriggers(t *testing.T) {
+	row := automation.Definition{On: []automation.Trigger{
+		{Event: "status_changed", From: []string{"todo", "in_progress"}, To: []string{"closed"}, Project: "Backend"},
+		{Event: "status_changed", To: []string{"review"}},
+	}}
+	var b bytes.Buffer
+	require.NoError(t, WriteAutomation(&b, row))
+	require.Contains(t, b.String(), "on:\n  - event: status_changed\n    to: [closed]\n    from: [todo, in_progress]\n    project: Backend\n  - event: status_changed\n    to: [review]\n")
 }
 
 func TestWriteAutomations(t *testing.T) {

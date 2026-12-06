@@ -28,6 +28,7 @@ type automationMockService struct {
 	calls          []string
 	requestID, key string
 	input          automation.Spec
+	runInput       json.RawMessage
 	revision, n    uint64
 }
 
@@ -59,10 +60,10 @@ func (m *automationMockService) DeleteAutomation(id string, revision uint64) err
 	m.revision = revision
 	return m.err
 }
-func (m *automationMockService) RunAutomation(id, requestID string) (automation.Run, error) {
+func (m *automationMockService) RunAutomation(id, requestID string, input json.RawMessage) (automation.Run, error) {
 	m.calls = append(m.calls, "run:"+id)
-	m.requestID = requestID
-	return automation.Run{AutomationID: id, N: 1, Phase: "queued", Trigger: "manual"}, m.err
+	m.requestID, m.runInput = requestID, input
+	return automation.Run{AutomationID: id, N: 1, Phase: "queued", Trigger: "manual", Input: input}, m.err
 }
 func (m *automationMockService) StopAutomation(id string, n uint64) (automation.Run, error) {
 	m.calls = append(m.calls, "stop:"+id)
@@ -108,6 +109,7 @@ func automationJSON(t *testing.T, value any) string {
 func automationFixture() automation.Definition {
 	return automation.Definition{ID: "a1", Key: "daily-report", Revision: 7,
 		Name: "Daily report", Path: "/repo", Agent: "agent", Prompt: "Inspect the repository and report changes.", Schedule: "0 9 * * *", Timezone: "Europe/Berlin", Workspace: "worktree", Overlap: "skip", Timeout: "30m", Enabled: true,
+		On:   []automation.Trigger{{Event: "status_changed", From: []string{"todo"}, To: []string{"closed"}, Project: "app"}},
 		Next: time.Date(2030, 1, 2, 8, 0, 0, 0, time.UTC),
 	}
 }
@@ -157,6 +159,7 @@ func TestAutomationHandlersContract(t *testing.T) {
 				assert.Empty(t, w.Body.String())
 			case "run":
 				assert.Equal(t, "run-1", svc.requestID)
+				assert.Nil(t, svc.runInput)
 				var got map[string]any
 				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 				assert.Nil(t, got["cost"])
@@ -184,6 +187,25 @@ func TestAutomationHandlersContract(t *testing.T) {
 				assert.Equal(t, "text/plain; charset=utf-8", w.Header().Get("Content-Type"))
 				assert.Equal(t, "hello\n", w.Body.String())
 			}
+		})
+	}
+}
+
+func TestAutomationRunInput(t *testing.T) {
+	for _, input := range []string{`{"custom":{"arbitrary_field":9007199254740993},"empty":null}`, `[1, "two"]`, `"text"`, `true`, `0`, `null`} {
+		t.Run(input, func(t *testing.T) {
+			svc := &automationMockService{}
+			w := automationRequest(automationTestServer(t, svc, ""), http.MethodPost, "/api/automations/a1/run",
+				`{"request_id":"r","input":`+input+`}`, nil)
+			require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+			assert.Equal(t, []string{"run:a1"}, svc.calls)
+			assert.Equal(t, "r", svc.requestID)
+			assert.Equal(t, input, string(svc.runInput))
+			var got automation.Run
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+			var compact bytes.Buffer
+			require.NoError(t, json.Compact(&compact, []byte(input)))
+			assert.Equal(t, compact.String(), string(got.Input))
 		})
 	}
 }
@@ -219,6 +241,9 @@ func TestAutomationStrictRequests(t *testing.T) {
 		{"POST", "/api/automations/a1/run", `{"request_id":" "}`},
 		{"POST", "/api/automations/a1/run", `{"request_id":"` + strings.Repeat("x", 201) + `"}`},
 		{"POST", "/api/automations/a1/run", `{"request_id":"r","session":"arbitrary"}`},
+		{"POST", "/api/automations/a1/run", `{"request_id":"r","input":{"a":}}`},
+		{"POST", "/api/automations/a1/run", `{"request_id":"r","input":[1],"unexpected":true}`},
+		{"POST", "/api/automations", `{"request_id":"r","definition":{"on":[{"event":"status_changed","unexpected":true}]}}`},
 		{"POST", "/api/automations/a1/stop", `{"n":0}`},
 		{"POST", "/api/automations/a1/stop", `{"n":-1}`},
 		{"GET", "/api/automations/a1/runs/0/log", ""},
@@ -261,29 +286,38 @@ func TestAutomationBodyLimitWithoutContentLength(t *testing.T) {
 	spec.Prompt = "x" + strings.Repeat("\n", 65535)
 	escaped := automationJSON(t, map[string]any{"request_id": "r", "definition": spec})
 	require.Greater(t, len(escaped), 128<<10)
+	maxInput := `"` + strings.Repeat("x", automation.MaxInputSize-2) + `"`
+	maxRun := `{"request_id":"r","input":` + maxInput + `}`
 	for _, tc := range []struct {
-		name, body string
-		status     int
+		name, path, body string
+		status           int
 	}{
-		{"at limit", valid + strings.Repeat(" ", automationRequestMax-len(valid)), http.StatusCreated},
-		{"over limit", valid + strings.Repeat(" ", automationRequestMax+1-len(valid)), http.StatusBadRequest},
-		{"maximum escaped prompt", escaped, http.StatusCreated},
+		{"at limit", "/api/automations", valid + strings.Repeat(" ", automationRequestMax-len(valid)), http.StatusCreated},
+		{"over limit", "/api/automations", valid + strings.Repeat(" ", automationRequestMax+1-len(valid)), http.StatusBadRequest},
+		{"maximum escaped prompt", "/api/automations", escaped, http.StatusCreated},
+		{"at run limits", "/api/automations/a1/run", maxRun + strings.Repeat(" ", automationRequestMax-len(maxRun)), http.StatusAccepted},
+		{"over input limit", "/api/automations/a1/run", `{"request_id":"r","input":"` + strings.Repeat("x", automation.MaxInputSize-1) + `"}`, http.StatusBadRequest},
+		{"oversized run body", "/api/automations/a1/run", `{"request_id":"r","input":"` + strings.Repeat("x", automationRequestMax) + `"}`, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &automationMockService{}
 			srv := automationTestServer(t, svc, "")
-			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/automations", strings.NewReader(tc.body))
+			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080"+tc.path, strings.NewReader(tc.body))
 			r.ContentLength = -1
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			srv.httpSrv.Handler.ServeHTTP(w, r)
 			assert.Equal(t, tc.status, w.Code, w.Body.String())
-			if tc.status == http.StatusCreated {
+			switch tc.status {
+			case http.StatusCreated:
 				assert.Equal(t, []string{"create"}, svc.calls)
 				if tc.name == "maximum escaped prompt" {
 					assert.Equal(t, spec, svc.input)
 				}
-			} else {
+			case http.StatusAccepted:
+				assert.Equal(t, []string{"run:a1"}, svc.calls)
+				assert.Equal(t, maxInput, string(svc.runInput))
+			default:
 				assert.Empty(t, svc.calls)
 			}
 		})

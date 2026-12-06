@@ -28,6 +28,23 @@ func (c *Config) validateAutomations() error {
 		if err := spec.Validate(); err != nil {
 			return fmt.Errorf("automations.%s: %w", key, err)
 		}
+		for i, trigger := range spec.On {
+			if trigger.Project != "" {
+				if _, ok := c.Projects[trigger.Project]; !ok {
+					return fmt.Errorf("automations.%s.on[%d].project: unknown project %q", key, i, trigger.Project)
+				}
+			}
+			for _, filter := range []struct {
+				name     string
+				statuses []string
+			}{{"from", trigger.From}, {"to", trigger.To}} {
+				for _, status := range filter.statuses {
+					if !c.IsKnownStatus(status) {
+						return fmt.Errorf("automations.%s.on[%d].%s: unknown status %q", key, i, filter.name, status)
+					}
+				}
+			}
+		}
 		agent, ok := c.Agents[spec.Agent]
 		if !ok {
 			return fmt.Errorf("automations.%s: unknown agent %q", key, spec.Agent)

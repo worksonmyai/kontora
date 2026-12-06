@@ -96,7 +96,7 @@ func automationContracts(t *testing.T) []automationContract {
 		{
 			name: "run", method: "POST", path: path + "/run", status: http.StatusAccepted,
 			body: `{"request_id":"stable-run-id"}`, response: string(runJSON),
-			call: func(c *Client) (any, error) { return c.RunAutomation(id, "stable-run-id") }, want: run,
+			call: func(c *Client) (any, error) { return c.RunAutomation(id, "stable-run-id", nil) }, want: run,
 		},
 		{
 			name: "stop", method: "POST", path: path + "/stop", status: http.StatusAccepted,

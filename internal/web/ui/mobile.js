@@ -1157,13 +1157,12 @@ export function kontoraMobile() {
       if (!['open', 'todo'].includes(t.status) || (t.history || []).length > 0) return true;
       return this.selectedTicket?.id === t.id && (this.ticketCost?.tracked_runs || 0) > 0;
     },
-    // The first (non-ticket) detail tab: a live terminal while running, the
-    // stage-log history otherwise.
     mobileFirstTab() {
-      return this.executionActive(this.selectedTicket) ? 'terminal' : 'logs';
+      if (!this.executionActive(this.selectedTicket)) return 'logs';
+      return this.hasLiveTerminal(this.selectedTicket) ? 'terminal' : 'activity';
     },
     mobileFirstTabLabel() {
-      return this.executionActive(this.selectedTicket) ? 'Terminal' : 'Logs';
+      return { terminal: 'Terminal', activity: 'Activity', logs: 'Logs' }[this.mobileFirstTab()];
     },
 
     mobilePanel() {
@@ -1209,7 +1208,13 @@ export function kontoraMobile() {
     mobileSwitchTab(tab, { logStage = null } = {}) {
       if (!this.selectedTicket || !['ticket', 'notes', 'diff', 'terminal', 'activity', 'logs'].includes(tab) ||
           (this.isSecondary(this.selectedTicket) && ['terminal', 'logs'].includes(tab))) return;
-      if (tab === 'terminal' && !this.executionActive(this.selectedTicket)) tab = 'activity';
+      if (tab === 'terminal' && !this.hasLiveTerminal(this.selectedTicket)) {
+        if (this.executionActive(this.selectedTicket)) {
+          this._resetActivity();
+          this.terminalRW = false;
+        }
+        tab = 'activity';
+      }
       if (tab !== this.detailTab) this.rememberDetailView();
       if (tab !== 'ticket' && this.editing) this.mobileFinishDescriptionEdit();
       if (tab !== this.detailTab) {
@@ -1229,7 +1234,7 @@ export function kontoraMobile() {
       if (tab === 'terminal') {
         this.logViewContent = null;
         this.logViewStage = null;
-        if (this.executionActive(this.selectedTicket)) this.openTerminal();
+        this.openTerminal();
       } else {
         if (this.terminalOpen) this.closeTerminal();
         if (tab === 'logs') {

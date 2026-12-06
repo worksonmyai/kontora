@@ -1,18 +1,27 @@
 package ticket
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 var ErrManaged = errors.New("managed ticket requires its owning daemon")
 
-// The lock file stays in place so every process locks the same inode.
 func WithBoardMutation(dir string, fn func() error) error {
+	return WithBoardMutationContext(context.Background(), dir, fn)
+}
+
+// The lock file stays in place so every process locks the same inode.
+func WithBoardMutationContext(ctx context.Context, dir string, fn func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Join(dir, ".kontora"), 0o755); err != nil {
 		return err
 	}
@@ -21,11 +30,31 @@ func WithBoardMutation(dir string, fn func() error) error {
 		return err
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockBoardMutation(ctx, int(f.Fd())); err != nil {
 		return err
 	}
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN) //nolint:errcheck
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return fn()
+}
+
+func lockBoardMutation(ctx context.Context, fd int) error {
+	if ctx.Done() == nil {
+		return syscall.Flock(fd, syscall.LOCK_EX)
+	}
+	for {
+		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
 }
 
 func CheckBoardControl(dir string) error {
@@ -79,7 +108,18 @@ func CheckOrdinaryWrite(dir string) error {
 }
 
 func WithOfflineWrite(dir string, fn func() error) error {
-	return WithBoardMutation(dir, func() error { return WithOrdinaryRouting(dir, fn) })
+	return WithOfflineWriteContext(context.Background(), dir, fn)
+}
+
+func WithOfflineWriteContext(ctx context.Context, dir string, fn func() error) error {
+	return WithBoardMutationContext(ctx, dir, func() error {
+		return WithOrdinaryRouting(dir, func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return fn()
+		})
+	})
 }
 
 // WithOrdinaryRouting prevents authority acquisition during a local API mutation.
@@ -154,15 +194,19 @@ func RejectImportedOwnership(t *Ticket) error {
 }
 
 func CreateOffline(path string, data []byte) error {
-	return writeOffline(path, data, true)
+	return CreateOfflineContext(context.Background(), path, data)
+}
+
+func CreateOfflineContext(ctx context.Context, path string, data []byte) error {
+	return writeOffline(ctx, path, data, true)
 }
 
 func WriteOffline(path string, data []byte) error {
-	return writeOffline(path, data, false)
+	return writeOffline(context.Background(), path, data, false)
 }
 
-func writeOffline(path string, data []byte, create bool) error {
-	return WithOfflineWrite(filepath.Dir(path), func() error {
+func writeOffline(ctx context.Context, path string, data []byte, create bool) error {
+	return WithOfflineWriteContext(ctx, filepath.Dir(path), func() error {
 		t, err := ParseBytes(data)
 		if err != nil {
 			return err
@@ -178,6 +222,9 @@ func writeOffline(path string, data []byte, create bool) error {
 				if err == nil {
 					err = os.ErrExist
 				}
+				return err
+			}
+			if err := ctx.Err(); err != nil {
 				return err
 			}
 			return PublishNew(path, data, 0o644)

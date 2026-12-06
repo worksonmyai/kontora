@@ -3,6 +3,7 @@ package cli
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -163,7 +164,7 @@ func ResumeAutomation(client *remote.Client, id string, revision uint64) (automa
 	return client.ResumeAutomation(id, revision)
 }
 
-func RunAutomationRequest(client *remote.Client, ref, requestID string, diagnostics io.Writer) (automation.Run, error) {
+func RunAutomationRequest(client *remote.Client, ref, requestID string, input json.RawMessage, diagnostics io.Writer) (automation.Run, error) {
 	if requestID != "" && !automation.IsID(ref) {
 		return automation.Run{}, fmt.Errorf("%w: --request-id requires the original full automation ID", automation.ErrValidation)
 	}
@@ -178,7 +179,7 @@ func RunAutomationRequest(client *remote.Client, ref, requestID string, diagnost
 	if err := automationDiagnostic(diagnostics, "automation_id: %s\nrequest_id: %s\n", id, requestID); err != nil {
 		return automation.Run{}, err
 	}
-	return client.RunAutomation(id, requestID)
+	return client.RunAutomation(id, requestID, input)
 }
 
 type AutomationFilter struct {
@@ -318,6 +319,22 @@ func writeAutomationSpec(b *strings.Builder, spec automation.Spec, prefix string
 		fmt.Fprintf(b, "%s%s: %s\n", prefix, field.name, strings.ReplaceAll(field.value, "\n", "\n"+prefix+"  "))
 	}
 	fmt.Fprintf(b, "%senabled: %t\n", prefix, spec.Enabled)
+	if len(spec.On) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "%son:\n", prefix)
+	for _, trigger := range spec.On {
+		fmt.Fprintf(b, "%s  - event: %s\n", prefix, trigger.Event)
+		if len(trigger.To) != 0 {
+			fmt.Fprintf(b, "%s    to: [%s]\n", prefix, strings.Join(trigger.To, ", "))
+		}
+		if len(trigger.From) != 0 {
+			fmt.Fprintf(b, "%s    from: [%s]\n", prefix, strings.Join(trigger.From, ", "))
+		}
+		if trigger.Project != "" {
+			fmt.Fprintf(b, "%s    project: %s\n", prefix, trigger.Project)
+		}
+	}
 }
 
 func writeAutomationRun(b *strings.Builder, run automation.Run, prefix string) {

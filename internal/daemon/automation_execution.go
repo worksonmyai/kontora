@@ -402,7 +402,7 @@ func (d *Daemon) renderAutomationPrompt(run automation.Run) (string, error) {
 		if err != nil {
 			location = time.UTC
 		}
-		return prompt.AutomationRunContext{Number: r.N, N: r.N, InvocationID: r.InvocationID, Branch: r.Branch, Date: r.StartedAt.In(location).Format("2006-01-02"), Trigger: r.Trigger, ScheduledFor: r.ScheduledFor, AcceptedAt: r.AcceptedAt, StartedAt: r.StartedAt, CompletedAt: r.CompletedAt, Outcome: r.Outcome, Result: r.Result, ExitCode: r.ExitCode, Cost: r.Cost}
+		return prompt.AutomationRunContext{Number: r.N, N: r.N, InvocationID: r.InvocationID, Branch: r.Branch, Date: r.StartedAt.In(location).Format("2006-01-02"), Trigger: r.Trigger, ScheduledFor: r.ScheduledFor, AcceptedAt: r.AcceptedAt, StartedAt: r.StartedAt, CompletedAt: r.CompletedAt, Outcome: r.Outcome, Result: r.Result, ExitCode: r.ExitCode, Cost: r.Cost, InputJSON: string(r.Input)}
 	}
 	data := prompt.AutomationData{Automation: prompt.AutomationContext{ID: run.AutomationID, Key: run.Key, Name: run.Spec.Name, Prompt: run.Spec.Prompt, Path: run.Spec.Path, Agent: run.Spec.Agent, Model: run.Spec.Model, Schedule: run.Spec.Schedule, Timezone: run.Spec.Timezone, Workspace: run.Spec.Workspace, Overlap: run.Spec.Overlap, Timeout: run.Spec.Timeout, Enabled: run.Spec.Enabled}, Run: runContext(run)}
 	runs, err := d.automationStore.Runs(run.AutomationID)

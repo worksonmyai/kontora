@@ -150,6 +150,7 @@ reported `false` or `0` is a value; an omitted key is unavailable.
 |-------|-------|
 | `channel_types` | `{type, plugin, secret, fields}`. `secret` says whether the type requires a credential. |
 | `wait_modes` | `{mode, plugin, fields, ports, needs, default_poll, min_poll}`. `needs` may be absent. `ports` lists only the script's ports. The graph must also define an edge for `timeout`. |
+| `action_modes` | `{mode, plugin, fields, ports}`. `ports` lists the outcomes declared by the action. |
 
 `type` and `mode` are qualified names. `plugin` is the config key. Each `fields`
 entry lists `name`, `type`, and optional `required`, `enum`, and `sensitive`.
@@ -157,19 +158,25 @@ The arrays expose schemas, not configured values or credentials.
 
 `GET /api/plugins` returns an array of status objects. Each includes `name`,
 `bundled`, `status` (`loaded` or `error`), and the counters `calls`, `errors`,
-`timeouts`, and `state_resets`. An entry may include `path`, `channel_types`,
-`wait_modes`, `last_error`, and `failed_path`. After a failed reload, `path`
-can still point to the running script while `failed_path` identifies the draft.
+`timeouts`, `state_resets`, and `events_dropped`. An entry may include `path`,
+`channel_types`, `wait_modes`, `actions`, `events`, `last_error`, and `failed_path`.
+`actions` lists qualified action modes. `events` lists the running plugin's
+[lifecycle event subscriptions](plugin-development.md#subscribe-to-lifecycle-events),
+without the plugin name as a prefix. `events_dropped` counts events rejected by
+a full queue for that plugin name since the daemon started.
+
+After a failed reload, `path` can still point to the running script while
+`failed_path` identifies the draft.
 A failed edit at the same path does not set `failed_path`.
 The endpoint does not include unconfigured bundled scripts; the CLI adds them to `plugin list`.
 
 `POST /api/plugins/{name}/reload` takes no body. The name must appear in daemon
 status. A CLI-only `not_configured` entry does not qualify. The daemon reloads
 the full config and all configured scripts. Success returns `204`; an unknown
-name returns `404`; a rejected reload returns `409`
-and keeps the previous config and runtimes. Both endpoints return `503` if the
-plugin service is unavailable. After a transport failure, check plugin status
-before retrying: the reload can finish after the client disconnects.
+name returns `404`. The daemon returns `409` if it rejects the reload and keeps
+the previous config, runtimes, and event subscriptions. Both endpoints return
+`503` if the plugin service is unavailable. After a transport failure, check
+plugin status before retrying: the reload can finish after the client disconnects.
 
 ### Raw configuration
 
@@ -250,6 +257,7 @@ Other management and history routes return `503` when unavailable. Stateless pre
     "agent": "claude",
     "model": "",
     "schedule": "0 9 * * 1-5",
+    "on": [{"event":"status_changed","from":["human_review"],"to":["done"]}],
     "timezone": "Europe/Berlin",
     "workspace": "worktree",
     "overlap": "skip",
@@ -269,7 +277,9 @@ Only the fields shown inside `definition` are editable.
 Defaults are `timezone: UTC`, `workspace: worktree`, `overlap: skip`, `timeout: 30m`, and `enabled: false`.
 Use a configured agent and repository. A model override requires a supported agent.
 `workspace` is `worktree` or `repo`; `overlap` is `skip`, `queue`, or `replace`.
-See [schedules](automations.md#schedules) for numeric cron and whole-minute intervals.
+Set `schedule`, a nonempty `on` list, or both. See [schedules](automations.md#schedules) for numeric cron and whole-minute intervals.
+`on` accepts up to 16 [event triggers](automations.md#event-triggers). Each trigger has an `event`, optional `project`, and optional status lists `from` and `to`.
+Only `status_changed` accepts status filters.
 Read-only fields such as `id`, `revision`, `next`, and terminal targets are not accepted inside `definition`.
 
 Responses embed the specification and add:
@@ -294,7 +304,8 @@ Refetch and compare saved fields with the draft before retrying.
 Deletion removes the YAML entry and stops unfinished work. Historical runs and artifacts remain.
 
 `POST /api/automations/{id}/pause` and `/resume` accept `{"revision":7}` and return the updated definition with `200`.
-Pause changes `enabled`, not the current run. Resume selects a future schedule slot.
+Pause changes `enabled`, which disables schedules and event triggers without cancelling accepted runs.
+Resume selects a future schedule slot, if configured, and accepts new matching events.
 
 #### Schedule preview
 
@@ -317,8 +328,14 @@ Timestamps are after the current server time. Preview does not save a definition
 
 #### Runs and logs
 
-`POST /api/automations/{id}/run` accepts `{"request_id":"manual-run-1"}` and returns a Run with `202`.
-The request identity is nonblank and at most 200 bytes. Matching retries return the same run without another launch.
+`POST /api/automations/{id}/run` returns a Run with `202`. Send a nonblank `request_id` of at most 200 bytes and optional `input`:
+
+```json
+{"request_id":"manual-run-1","input":{"ref":"main","include_tests":true}}
+```
+
+`input` can be any JSON value and is limited to 64 KiB. The entire request body is still limited to 512 KiB.
+Matching retries return the same run without another launch. Reusing the request identity with changed input returns `409`.
 Manual requests work while paused and follow the saved overlap policy.
 A `202` response means accepted, not completed; overlap can produce a skipped run.
 
@@ -335,7 +352,8 @@ Run fields include:
 - `automation_id`, `key`, `n`, `revision`, and `invocation_id`.
 - `phase`: `queued`, `preparing`, `running`, `stopping`, `terminal`, or `recovery_required`.
 - `outcome`: empty until terminal, then `complete`, `failed`, or `skipped`.
-- `trigger`: `schedule` or `manual`; `scheduled_for`, `accepted_at`, `started_at`, and `completed_at` timestamps.
+- `trigger`: `schedule`, `manual`, `event`, or `plugin`; `scheduled_for`, `accepted_at`, `started_at`, and `completed_at` timestamps.
+- `input`: the JSON value supplied for the run, including the event for an event-triggered run. Omitted when absent.
 - Nullable `exit_code`, `observed_exit_code`, and decimal-string `cost`; `result` contains the summary or failure reason.
 
 Operator responses can also expose the frozen `spec`, workspace, branch, artifact paths, and exact terminal metadata.

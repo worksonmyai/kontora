@@ -258,12 +258,12 @@ func TestWorkflowConditionPaths(t *testing.T) {
 		change func(*WorkflowGraph)
 		want   string
 	}{
-		{"when at entry", func(g *WorkflowGraph) { g.Entry = "approved" }, `node "approved": condition requires an agent or check before it`},
+		{"when at entry", func(g *WorkflowGraph) { g.Entry = "approved" }, `node "approved": condition requires an executable node before it`},
 		{"when after entry wait", func(g *WorkflowGraph) {
 			g.Entry = "pause"
 			g.Nodes = append(g.Nodes, WorkflowNode{ID: "pause", Type: "wait", Mode: "human"})
 			g.Edges = append(g.Edges, WorkflowEdge{From: WorkflowPort{Node: "pause", Port: "released"}, To: "approved"})
-		}, `node "approved": condition requires an agent or check before it`},
+		}, `node "approved": condition requires an executable node before it`},
 		{"valid check codes", func(g *WorkflowGraph) {
 			g.Edges[2].To = "approved" // test.pass
 			g.Edges[4].To = "accept"   // review.complete

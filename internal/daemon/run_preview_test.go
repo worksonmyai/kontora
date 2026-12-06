@@ -225,6 +225,45 @@ func TestGetTicketRunPreviewWorkflow(t *testing.T) {
 	}
 }
 
+func TestGetTicketRunPreviewActionReload(t *testing.T) {
+	h := newHarness(t)
+	const id, node = "tst-action-preview", "publish"
+	definition := func(mode string) map[string]config.PipelineDefinition {
+		return map[string]config.PipelineDefinition{"graph": {Graph: &config.WorkflowGraph{
+			Version: 2, Entry: node,
+			Nodes: []config.WorkflowNode{{ID: node, Type: "action", Mode: mode}, {ID: "end", Type: "end", Status: "done"}},
+			Edges: []config.WorkflowEdge{{From: config.WorkflowPort{Node: node, Port: "complete"}, To: "end"}},
+		}}}
+	}
+	h.cfg.Pipelines = definition("release/publish")
+	d := h.newDaemon(h.cfg)
+	tk := parseRunPreviewTicket(t, h, id, "graph", map[string]any{"agent": "agent2"}, h.repoDir)
+	storeRunPreviewTicket(t, h, d, tk)
+
+	initial, err := d.GetTicket(id)
+	require.NoError(t, err)
+	require.NotNil(t, initial.RunPreview)
+	assert.Positive(t, initial.RunPreview.ConfigRevision)
+	for i, mode := range []string{"release/publish", "release/publish", "release/draft"} {
+		cfg := *h.cfg
+		cfg.Pipelines = definition(mode)
+		cfg.RuntimeRevision = initial.RunPreview.ConfigRevision + int64(i)
+		d.cfg.Store(&cfg)
+		info, err := d.GetTicket(id)
+		require.NoError(t, err)
+		preview := info.RunPreview
+		require.NotNil(t, preview)
+		assert.Empty(t, preview.Error)
+		assert.Equal(t, []string{node}, preview.Stages)
+		assert.Equal(t, "action", preview.Kind)
+		assert.Empty(t, preview.Agent)
+		assert.Equal(t, mode, preview.ActionMode)
+		assert.Equal(t, cfg.RuntimeRevision, preview.ConfigRevision)
+		assert.Contains(t, string(runPreviewJSON(t, info)["run_preview"]), `"config_revision":`)
+		assert.Contains(t, string(runPreviewJSON(t, info)["run_preview"]), `"action_mode":"`+mode+`"`)
+	}
+}
+
 func parseRunPreviewTicket(t *testing.T, h *testHarness, id, pipeline string, fields map[string]any, repo string) *ticket.Ticket {
 	t.Helper()
 	tk, err := ticket.ParseBytes([]byte(h.taskMD(id, "open", pipeline)))

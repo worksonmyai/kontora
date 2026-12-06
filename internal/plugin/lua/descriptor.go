@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	glua "github.com/yuin/gopher-lua"
 )
@@ -17,14 +18,16 @@ import (
 func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	ctx := v.L.Context()
 	d := declaration{ctx: ctx, table: t}
-	d.checkKeys("name", "version", "settings", "waits", "channels", "doctor")
+	d.checkKeys("name", "version", "settings", "waits", "channels", "actions", "on", "doctor")
 	desc := pluginwire.Descriptor{
 		Name: d.text("name"), Version: d.text("version"),
 		Settings: []pluginwire.Field{}, ChannelTypes: []pluginwire.ChannelTypeDescriptor{},
-		WaitModes: []pluginwire.WaitModeDescriptor{}, Capabilities: []string{},
+		WaitModes: []pluginwire.WaitModeDescriptor{}, Actions: []pluginwire.ActionDescriptor{}, Capabilities: []string{},
 	}
 	waits := arrayOf[*glua.LTable](&d, "waits")
 	channels := arrayOf[*glua.LTable](&d, "channels")
+	actions := arrayOf[*glua.LTable](&d, "actions")
+	on := field[*glua.LTable](&d, "on")
 	v.doctor = field[*glua.LFunction](&d, "doctor")
 	if d.err != nil {
 		return desc, d.err
@@ -49,7 +52,7 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 		if err := addTypeName(names, w.Mode); err != nil {
 			return desc, err
 		}
-		v.waits[w.Mode] = waitHandler{fn: fn, ports: slices.Clone(w.Ports)}
+		v.waits[w.Mode] = portHandler{fn: fn, ports: slices.Clone(w.Ports)}
 		desc.WaitModes = append(desc.WaitModes, w)
 	}
 	for _, t := range channels {
@@ -63,7 +66,38 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 		v.channels[c.Type] = fn
 		desc.ChannelTypes = append(desc.ChannelTypes, c)
 	}
-	return desc, nil
+	for _, t := range actions {
+		a, fn, err := describeAction(ctx, t)
+		if err != nil {
+			return desc, fmt.Errorf("action %q: %w", a.Name, err)
+		}
+		if err := addTypeName(names, a.Name); err != nil {
+			return desc, err
+		}
+		v.actions[a.Name] = portHandler{fn: fn, ports: slices.Clone(a.Ports)}
+		desc.Actions = append(desc.Actions, a)
+	}
+	if on != nil {
+		desc.Events, err = v.describeEvents(ctx, on)
+	}
+	return desc, err
+}
+
+func (v *vm) describeEvents(ctx context.Context, on *glua.LTable) ([]string, error) {
+	d := declaration{ctx: ctx, table: on}
+	d.checkKeys(string(event.TicketCreated), string(event.StatusChanged), string(event.WorktreeRemoved))
+	v.events = make(map[event.Kind]*glua.LFunction)
+	var kinds []string
+	for _, kind := range []event.Kind{event.StatusChanged, event.TicketCreated, event.WorktreeRemoved} {
+		if fn := field[*glua.LFunction](&d, string(kind)); fn != nil {
+			v.events[kind] = fn
+			kinds = append(kinds, string(kind))
+		}
+	}
+	if d.err != nil {
+		return nil, fmt.Errorf("on: %w", d.err)
+	}
+	return kinds, nil
 }
 
 func describeWait(ctx context.Context, t *glua.LTable) (pluginwire.WaitModeDescriptor, *glua.LFunction, error) {
@@ -116,6 +150,28 @@ func describeChannel(ctx context.Context, t *glua.LTable) (pluginwire.ChannelTyp
 	fields, err := d.settings()
 	c.Fields = fields
 	return c, deliver, err
+}
+
+func describeAction(ctx context.Context, t *glua.LTable) (pluginwire.ActionDescriptor, *glua.LFunction, error) {
+	d := declaration{ctx: ctx, table: t}
+	d.checkKeys("name", "doc", "ports", "settings", "run")
+	a := pluginwire.ActionDescriptor{Name: d.text("name"), Doc: d.text("doc"), Ports: stringList(&d, "ports")}
+	run := field[*glua.LFunction](&d, "run")
+	if d.err != nil {
+		return a, nil, d.err
+	}
+	if len(a.Ports) == 0 {
+		return a, nil, errors.New("requires at least one port")
+	}
+	if err := validatePorts(a.Ports); err != nil {
+		return a, nil, err
+	}
+	if run == nil {
+		return a, nil, errors.New("requires a run function")
+	}
+	fields, err := d.settings()
+	a.Fields = fields
+	return a, run, err
 }
 
 func addTypeName(names map[string]bool, name string) error {

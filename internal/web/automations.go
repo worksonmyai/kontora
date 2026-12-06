@@ -1,6 +1,10 @@
 package web
 
-import "github.com/worksonmyai/kontora/internal/automation"
+import (
+	"encoding/json"
+
+	"github.com/worksonmyai/kontora/internal/automation"
+)
 
 type AutomationService interface {
 	ListAutomations() ([]automation.Definition, error)
@@ -8,7 +12,7 @@ type AutomationService interface {
 	CreateAutomation(requestID, key string, input automation.Spec) (automation.Definition, error)
 	UpdateAutomation(id string, revision uint64, input automation.Spec) (automation.Definition, error)
 	DeleteAutomation(id string, revision uint64) error
-	RunAutomation(id, requestID string) (automation.Run, error)
+	RunAutomation(id, requestID string, input json.RawMessage) (automation.Run, error)
 	StopAutomation(id string, n uint64) (automation.Run, error)
 	AutomationRuns(id string) ([]automation.Run, error)
 	AutomationLog(id string, n uint64) ([]automation.LogLine, string, error)

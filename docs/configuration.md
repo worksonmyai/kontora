@@ -186,7 +186,7 @@ keeps names for unchanged paths. Changes require a restart. See
 
 ## Automations
 
-[Automations](automations.md) are scheduled agent runs without tickets or pipelines.
+[Automations](automations.md) run agents without tickets or pipelines. They start on a schedule, on an event, or on request.
 Manage them through YAML, the dashboard, `kontora automation`, or the [HTTP API](api.md#automations).
 CLI, dashboard, and API mutations write entries under `automations:` in the daemon's configuration file.
 
@@ -198,11 +198,11 @@ The credentials default to `KONTORA_TOKEN` and `KONTORA_OPERATOR_TOKEN`; HTTP an
 
 Use a full automation ID or exact configuration key. Display names and abbreviated IDs are not accepted.
 For retained history after deletion, use the original full ID, not a recreated key.
-Creation and duplication leave scheduling disabled unless `--enabled` is supplied. `--prompt-file -` reads a prompt from stdin.
+Creation and duplication disable automatic triggers unless `--enabled` is supplied. `--prompt-file -` reads a prompt from stdin.
 Updates preserve omitted fields; `--model ''` and `--enabled=false` apply explicit empty and false values.
 Update, delete, pause, and resume accept a positive `--revision`; otherwise they use the fetched revision.
 Stale revisions fail without automatic retries. Delete requires `--yes` or `-f`.
-Pause leaves accepted runs untouched, and manual runs remain available while paused.
+Pause leaves accepted runs untouched. Direct run requests remain available while paused.
 
 Creation, duplication, and manual runs accept `--request-id` for safe retries after uncertain responses.
 Manual retries with an explicit request ID require the original full automation ID, not a key.
@@ -235,12 +235,15 @@ automations:
 | `path` | Required repository path. Supports `~`. |
 | `agent` | Configured agent name. Defaults to `default_agent` when loading YAML. |
 | `model` | Optional model override. Requires an agent that supports model selection. |
-| `schedule` | Required numeric five-field cron or positive whole-minute duration. Minimum interval: `1m`. |
+| `schedule` | Numeric five-field cron or positive whole-minute duration. Minimum interval: `1m`. |
+| `on` | List of [lifecycle event triggers](automations.md#event-triggers). |
 | `timezone` | IANA timezone; defaults to `UTC`. `Local` is invalid. |
 | `workspace` | `worktree` (default) creates an isolated worktree; `repo` uses the checkout directly. |
 | `overlap` | `skip` (default), `queue` (one pending run), or `replace` (cancel before replacement). |
 | `timeout` | Positive duration; defaults to `30m`. |
-| `enabled` | Enable scheduled runs; defaults to `false`. Manual requests still work when disabled. |
+| `enabled` | Enable scheduled runs and event triggers. Defaults to `false`. Direct run requests still work when disabled. |
+
+Set `schedule`, at least one `on` trigger, or both.
 
 `90m` and `2h` are valid intervals. `30s` and `90s` are invalid.
 Cron accepts digits and `*`, `/`, `-`, `,`; names, seconds fields, and descriptors such as `@daily` are invalid.
@@ -908,6 +911,7 @@ pipelines:
 | `wait` | Built-in `mode: human` or `deployment`; deployment requires `environment`. Optional positive `timeout`. | `released`; also `timeout` when a timeout is configured |
 | `wait` | Plugin `mode: <plugin-key>/<mode>`. Set a positive `timeout`. Use `poll` to override the default and `with` to supply mode settings, including any required fields. See [plugin waits](#plugin-waits). | Each port declared by the plugin, plus `timeout` |
 | `check` | `command` runs in the worktree; `timeout` must be positive. | `pass` (exit zero), `fail` (nonzero) |
+| `action` | `mode: <plugin-key>/<action>` selects a [plugin action](#plugin-actions). Optional positive `timeout` defaults to `60s`. Use `with` for action settings. | Each port declared by the plugin |
 | `condition` | Exactly one of `when` (compare the latest result) or a nonblank `command`. Only `command` accepts an optional positive `timeout`; the default is `1m`. | `true`, `false` |
 | `loop` | Positive `max`, the total allowance of `repeat` transitions for this loop in one execution. | `repeat`, `exhausted` |
 | `end` | `status`: `done`, `human_review`, `paused`, or a declared custom parked status. | None |
@@ -936,12 +940,13 @@ value. A `null` value counts as omitted.
 `exit_code` requires a check result and integers from 0 to 255. `verdict`
 requires a successful agent result. Use nonblank strings without NUL. Each
 comparison value must match a verdict declared by an agent whose `complete`
-edge can reach the condition without passing through another agent or check.
+edge can reach the condition without passing through another executable node.
 An `in` list must be nonempty and contain no duplicates.
 
-Config validation rejects conditions reachable before the first agent or check.
-It checks producer compatibility along graph paths without another agent or
-check in between. It skips a loop's `exhausted` edge unless the loop could have
+Config validation rejects conditions reachable before the first executable node.
+An agent, check, or action is executable. An action replaces the previous result,
+but cannot supply a `verdict` or `exit_code` to a `when` condition. Validation
+checks producer compatibility on each path to the condition. It skips a loop's `exhausted` edge unless the loop could have
 repeated earlier on that path. Validation can reject a path that preflight
 never takes. If validation fails on reload, the daemon keeps its previous
 config. If validation fails on startup, the daemon does not start. Run
@@ -995,11 +1000,44 @@ Recovery does not promise exactly-once shell or hook
 effects, host-power-loss durability, or containment of arbitrary detached
 processes. A missing tmux window alone does not prove termination.
 
+### Plugin actions
+
+Use `type: action` in a version 2 graph. The `mode` names a configured plugin
+and one of its [actions](plugin-development.md#run-an-action). Put action
+settings in `with`, including any required fields. Set a positive `timeout` to
+override `60s`. Upgrade the daemon and CLI before adding action nodes.
+
+For example, if `ci/package` declares `uploaded` and `review`, add these nodes
+and edges to a graph with `package` as its entry or an edge leading to it:
+
+```yaml
+nodes:
+  - {id: package, type: action, mode: ci/package}
+  - {id: finish, type: end, status: done}
+  - {id: inspect, type: end, status: paused}
+edges:
+  - {from: {node: package, port: uploaded}, to: finish}
+  - {from: {node: package, port: review}, to: inspect}
+```
+
+Add exactly one edge per declared port. There is no automatic `timeout` edge.
+A callback error or timeout pauses the ticket at the action without taking an
+edge. An action runs in the daemon and uses one worker slot. It can change
+external state, so use only trusted scripts. Inspect the action's effects and
+confirm the prior execution stopped. If recovery is required, acknowledge it
+with `workflow-recover` using the execution ID and revision. Retry separately
+only if repeating the action is safe. If the daemon stops before it records that the
+action stopped, Kontora keeps the launch reserved. `workflow-recover` does not
+clear an unverified launch reservation.
+
+To simulate an action, supply `{"node":"package","port":"uploaded"}`. Preflight
+explores every port without running the plugin action.
+
 ### Command conditions
 
-A fresh execution cannot reach a command condition before running an agent or
-check. Before the first executable, validation follows only a loop's `repeat`
-edge. A loop or declared wait can come between the producer and the condition.
+A fresh execution cannot reach a command condition before running an agent,
+check, or action. Before the first executable node, validation follows only a
+loop's `repeat` edge. A loop or wait can come between the producer and condition.
 A command condition is a control node. It does not satisfy the executable node
 requirement for a cycle.
 
@@ -1070,7 +1108,8 @@ of the first 16 KiB at most. The prompt distinguishes unavailable, empty, and
 truncated output. Kontora never substitutes another attempt's visit log. A
 successful agent supplies the validated result summary and any declared verdict,
 not transcript text; an ordinary agent failure can identify the producer but
-has no accepted summary or verdict. Suspension, interruption, a rejected
+has no accepted summary or verdict. An accepted plugin action supplies its
+summary but no verdict or check output. Suspension, interruption, a rejected
 completion, and failed finalization do not create new evidence. If a `stage_end`
 hook fails with `on_failure: warn`, the handoff keeps the evidence and lists the
 failed hook.
@@ -1441,6 +1480,12 @@ hooks:
   worktree_created:
     - name: copy claude settings
       run: cp "$KONTORA_REPO_PATH/.claude/settings.local.json" .claude/ 2>/dev/null || true
+  status_changed:
+    - name: log completion
+      run: |
+        if [ "$KONTORA_TO_STATUS" = done ]; then
+          printf '%s moved from %s to done\n' "$KONTORA_TICKET_ID" "$KONTORA_FROM_STATUS"
+        fi
 
 projects:
   kontora:
@@ -1460,8 +1505,17 @@ projects:
 | Event | When it runs |
 |-------|--------------|
 | `worktree_created` | After the daemon creates a worktree, before the stage's agent starts. It does not run when a stage reuses a worktree that is already there, unless an earlier run left that worktree half-prepared (see [failure](#failure)). |
-| `stage_start` | Before each stage agent starts. |
-| `stage_end` | After each stage agent exits, before the pipeline decides what happens next. |
+| `stage_start` | Before a stage agent, graph check, or graph action starts. |
+| `stage_end` | When the daemon finalizes a stage agent, graph check, or graph action, before the pipeline decides what happens next. |
+| `ticket_created` | When the daemon first sees a new ticket, whether an API request or a file write created it. |
+| `status_changed` | When the daemon sees a ticket move to a different status, including from an edit to the ticket file. |
+| `worktree_removed` | After the daemon successfully removes a ticket's worktree. It does not run when cleanup keeps a dirty worktree or when you remove the worktree yourself. |
+
+`ticket_created`, `status_changed`, and `worktree_removed` run in the background.
+Startup scan and recovery do not run these hooks. The daemon keeps up to 64
+pending hook events in memory. When the queue is full, the daemon drops new
+hook events and logs a warning. A restart does not replay pending events.
+These three hook events do not change workflow definition fingerprints.
 
 An [annotation run](#plannotator), which rewrites the ticket rather than doing
 the stage's work, fires no stage hooks.
@@ -1469,13 +1523,14 @@ the stage's work, fires no stage hooks.
 `stage_start` also runs when a stage resumes after the daemon died mid-run, so a
 hook that must not run twice for one stage has to be written to tolerate it.
 
-A `stage_start` that completes is followed by a `stage_end`, including for a run
-that ends before the pipeline evaluates it — a runner failure, or an agent that
-hides an error behind a clean exit. Two things break the pair. A `stage_start`
-hook that fails under `pause` stops the stage before it starts, so no
-`stage_end` runs; and neither runs when the exit is not the daemon's to act on,
-which is when the ticket was cancelled, its status was changed by hand while the
-agent ran, or another instance claimed it.
+For stages that run an agent, `stage_end` can run even after a runner failure.
+It does not run if a `stage_start` hook stops the stage under `pause`, or if the
+daemon no longer owns the run. For example, the ticket may have been cancelled,
+moved by hand during the run, or claimed by another instance.
+
+For graph checks and actions, `stage_end` runs on normal finalization, including
+ordinary failures. It does not run during interruption recovery, including after
+a timeout.
 
 ### Fields
 
@@ -1484,32 +1539,36 @@ agent ran, or another instance claimed it.
 | `run` | yes | — | The command line, run as `/bin/sh -c`. |
 | `name` | no | — | Labels the hook in the logs and in the error a failure records. Without one the hook is `<event>[<index>]`. |
 | `timeout` | no | `5m` | How long the command may run before it is terminated. |
-| `on_failure` | no | per event | `pause` or `warn`. Defaults to `pause` for `worktree_created` and `stage_start`, `warn` for `stage_end`. |
+| `on_failure` | no | per event | `pause` or `warn` for `worktree_created`, `stage_start`, and `stage_end`. The first two default to `pause`; `stage_end` defaults to `warn`. Background hooks accept only `warn`. |
 
 ### Scope and order
 
 Hooks are defined at the top level and under a project entry. For a ticket whose
 repository path matches a project, both sets run for the same event, top-level
 first. A repository that matches no project runs the top-level hooks alone.
-Hooks within one set run in the order they are written, and the daemon waits for
-each before starting the next.
+Hooks for an event run one at a time in the order you list them. Background hooks
+do not delay ticket updates or stage execution.
 
 ### Environment
 
-Every hook runs with its working directory set to the ticket's worktree, and
-receives the daemon's own environment plus:
+`worktree_created`, `stage_start`, and `stage_end` run in the worktree.
+Background hooks run in the repository named by the ticket's `path`. If the
+ticket has no `path`, they run in `tickets_dir`.
+Every hook receives the daemon's environment plus:
 
 | Variable | Value |
 |----------|-------|
 | `KONTORA_EVENT` | The event that fired. |
 | `KONTORA_TICKET_ID` | The ticket's ID. |
 | `KONTORA_TICKET_FILE` | Path to the ticket's markdown file. |
-| `KONTORA_WORKTREE` | The worktree the hook runs in. |
+| `KONTORA_WORKTREE` | The worktree path, if known. For `worktree_removed`, it names the worktree that was removed. |
 | `KONTORA_REPO_PATH` | The repository the worktree was cut from. |
 | `KONTORA_BRANCH` | The ticket's branch. |
 | `KONTORA_STAGE` | The stage this run belongs to. |
 | `KONTORA_AGENT` | The configured name of the agent the stage runs. |
 | `KONTORA_PROJECT` | The `projects:` entry that matched, empty when none did. |
+| `KONTORA_FROM_STATUS` | Previous status for `status_changed`, empty otherwise. |
+| `KONTORA_TO_STATUS` | New status for `status_changed` or initial status for `ticket_created`, empty otherwise. |
 | `KONTORA_EXIT_CODE` | Runner exit status (synthesized for interactive Claude), unchanged by semantic reporting. Set for `stage_end` only. |
 | `KONTORA_RUN_OUTCOME` | Pre-hook semantic agent outcome for supervised execution. Later hook failures or epic child checks can still reject completion; this is not the final history outcome. |
 
@@ -1553,9 +1612,9 @@ whose agent did nothing wrong.
 
 ### Validation rules
 
-- The event name must be `worktree_created`, `stage_start`, or `stage_end`.
+- The event name must be one of the six events listed above.
 - `run` is required and must not be blank.
-- `on_failure`, when set, must be `pause` or `warn`.
+- `on_failure`, when set, must be `pause` or `warn`. Background hooks accept only `warn`.
 - `timeout` must not be negative.
 
 A hook runs arbitrary shell at the same trust level as `agents.<name>.binary`.
@@ -2141,6 +2200,7 @@ metrics off.
 | `kontora.agent.tokens` | counter | `{token}` | `stage`, `agent`, `kind` |
 | `kontora.queue.wait` | histogram | `s` | none |
 | `kontora.notifications.sent` | counter | `{notification}` | `channel`, `result` |
+| `kontora.lifecycle.events` | counter | `{event}` | `consumer`, `result` |
 | `kontora.plugin.calls` | counter | `{call}` | `plugin`, `method`, `result` |
 | `kontora.plugin.call.duration` | histogram | `s` | `plugin`, `method`, `result` |
 | `kontora.plugin.reloads` | counter | `{reload}` | `plugin`, `result` |
@@ -2158,9 +2218,12 @@ session records left its usage key unfilled; the counter never reports a
 partial figure. On `kontora.notifications.sent`, `result` is `ok` for a
 delivered notification, `failed` for one that ran out of attempts, and
 `dropped` for one the send queue had no room for.
+On `kontora.lifecycle.events`, `result` is `ok` for a successful delivery,
+`error` when the consumer failed, and `dropped` when its queue was full.
 
-For plugin calls, `method` is `probe`, `deliver`, or `doctor`; `result` is `ok`,
-`error`, `timeout`, or `unavailable`. Call duration includes time spent waiting
+For plugin calls, `method` is `probe`, `deliver`, `doctor`, `action`, or
+`on.<event>` (for example, `on.status_changed`). `result` is `ok`, `error`,
+`timeout`, or `unavailable`. Call duration includes time spent waiting
 for the plugin. Plugin reloads count runtime installs (`ok`) and failures (`error`) per plugin.
 
 A ticket that runs without a pipeline reports `pipeline=""` and `stage=default`,

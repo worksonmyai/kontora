@@ -51,15 +51,14 @@ func newWorkflowRecoveryFixture(t *testing.T) *resultFixture {
 }
 
 func TestWorkflowOrdinaryInvocationJournal(t *testing.T) {
-	for _, kind := range []string{"agent", "check"} {
+	for _, kind := range []string{"agent", "check", "action"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newWorkflowRecoveryFixture(t)
 			f.h.cfg.Pipelines[f.tkt.Pipeline].Graph.Nodes[0].Type = kind
 			params := RunnerParams{}
 			p := spawnAgentParams{cfg: f.h.cfg, ticketID: f.tkt.ID, filePath: f.path,
 				stageName: f.tkt.Stage, agentName: "agent1", graphState: f.tkt.GraphState.Clone()}
-			if kind == "check" {
-				// A check never launches this agent, so its CLI mode is irrelevant.
+			if kind != "agent" {
 				p.agentCfg = config.Agent{Binary: "pi", Args: []string{"--print"}}
 			}
 			rec, err := f.d.bindExecution(f.tkt, p, &params, "")
@@ -73,7 +72,7 @@ func TestWorkflowOrdinaryInvocationJournal(t *testing.T) {
 			assert.Empty(t, rec.Worktree, "binding precedes worktree preparation")
 			assert.Equal(t, kind, rec.NodeKind)
 			assert.True(t, params.RequireTermination)
-			assert.Equal(t, kind != "check", params.TerminalReported != nil)
+			assert.Equal(t, kind == "agent", params.TerminalReported != nil)
 			assert.Equal(t, f.tkt.InvocationID, rec.Invocation.ID)
 			assert.Equal(t, f.tkt.GraphState, rec.GraphBefore)
 			inv, err := session.InvocationFromEnv(func(key string) string { return params.Env[key] })
@@ -147,10 +146,22 @@ func TestWorkflowResultClassification(t *testing.T) {
 }
 
 func TestWorkflowRecoveryNeverRepeatsInterruptedEffects(t *testing.T) {
-	for _, phase := range []string{"bound", "running", "finalizing", "recovery_required"} {
-		t.Run(phase, func(t *testing.T) {
+	for _, tc := range []struct{ kind, phase string }{
+		{"agent", "bound"}, {"agent", "running"}, {"agent", "finalizing"}, {"agent", "recovery_required"}, {"action", "running"},
+	} {
+		t.Run(tc.kind+"/"+tc.phase, func(t *testing.T) {
 			f := newWorkflowRecoveryFixture(t)
-			f.rec.Phase = phase
+			f.rec.Phase = tc.phase
+			if tc.kind == "action" {
+				f.h.cfg.Pipelines[f.tkt.Pipeline].Graph.Nodes[0].Type = "action"
+				f.rec.NodeKind, f.rec.Template = "action", ""
+				f.rec.RunnerTermination = process.TerminationProcessGroupGone
+				f.d.journalRunner = true
+				f.d.windows.list = func(string) ([]string, error) {
+					t.Fatal("an in-process action did not start a tmux runner")
+					return nil, nil
+				}
+			}
 			require.NoError(t, saveExecution(f.h.cfg, f.rec))
 			_, err := session.PublishResult(f.rec.Invocation.ResultPath, session.Result{
 				Outcome: "complete", Summary: "done", Verdict: "approve",
@@ -167,6 +178,26 @@ func TestWorkflowRecoveryNeverRepeatsInterruptedEffects(t *testing.T) {
 			assert.Equal(t, "recovery_required", rec.Phase)
 			assert.Equal(t, ticket.StatusPaused, f.reconcile(t).Status)
 			assert.Zero(t, f.d.sem.used, "confirmed termination releases capacity, not the execution identity")
+		})
+	}
+}
+
+func TestWorkflowActionClaimTombstoneDoesNotProveStop(t *testing.T) {
+	for _, evidence := range []process.TerminationEvidence{process.TerminationNotStarted, process.TerminationUnknown} {
+		t.Run(fmt.Sprintf("evidence=%q", evidence), func(t *testing.T) {
+			f := newWorkflowRecoveryFixture(t)
+			f.d.journalRunner = true
+			require.NoError(t, f.d.recordUnlaunchedClaimLocked(f.tkt))
+			f.rec.NodeKind, f.rec.Template, f.rec.Phase = "action", "", "running"
+			f.rec.RunnerTermination = evidence
+			require.NoError(t, saveExecution(f.h.cfg, f.rec))
+			for range 2 {
+				got := f.reconcile(t)
+				require.Equal(t, ticket.StatusPaused, got.Status)
+				require.Contains(t, got.LastError, "termination is unconfirmed")
+				require.Equal(t, 1, f.d.sem.used)
+				require.False(t, f.d.ticketLaunchStopped(got))
+			}
 		})
 	}
 }

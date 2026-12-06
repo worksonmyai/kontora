@@ -157,8 +157,11 @@ func (inputs finalOutcomeInputs) advance(at finalOutcomeState, node WorkflowNode
 		} else if port := finalOutcomeConditionPort(node.When, at.result); port != "" {
 			follow(port)
 		}
-	case "wait":
+	case "wait", "action":
 		at.finalAgent = ""
+		if node.Type == "action" {
+			at.result = nil
+		}
 		for _, edge := range edges {
 			at.nodeID = edge.To
 			enqueue(at)

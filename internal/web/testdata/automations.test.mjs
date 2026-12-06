@@ -62,6 +62,56 @@ for (const schedule of ['', '   ']) {
   });
 }
 
+for (const kind of ['update', 'duplicate']) {
+  test(`${kind} preserves event triggers and saves without a schedule preview`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const state = previewState();
+    Object.assign(state, { automationsConfirmReplace: () => true, closeTerminal() {}, closeAgentPicker() {}, $nextTick() {} });
+    const on = [{ event: 'status_changed', from: ['todo'], to: ['closed', 'review'], project: 'app' }, { event: 'ticket_created' }];
+    const row = { ...state.automationsDraft, schedule: undefined, on, id: 'auto-a', key: 'report', revision: 4 };
+    state.automationsDraft.schedule = '';
+    state.automationsSchedulePreview();
+    assert.equal(state.automationsPreviewError, 'A schedule is required.');
+    if (kind === 'update') state.automationsAdopt(row);
+    else assert.equal(state.automationsNew(row, false), true);
+    assert.equal(state.automationsDraft.schedule, '');
+    assert.deepEqual(state.automationsDraft.on, on);
+    assert.notEqual(state.automationsDraft.on[0].to, on[0].to);
+    assert.equal(state.automationsTriggerLabel(on[0]), 'status_changed · from: todo · to: closed, review · project: app');
+    assert.equal(state.automationsTriggerLabel(on[1]), 'ticket_created');
+    assert.equal(state.automationsTimingLabel(row), 'Runs on events');
+    assert.equal(state.automationsPreviewError, '');
+    assert.equal(state.automationsPreviewLoading, false);
+    assert.equal(Boolean(state.automationsCanSave()), true);
+
+    const requests = [];
+    state.automationsRequest = async (path, options) => {
+      const body = JSON.parse(options.body);
+      requests.push({ path, method: options.method, body });
+      return { id: kind === 'update' ? 'auto-a' : 'auto-copy', revision: 5, ...body.definition };
+    };
+    t.mock.timers.tick(250);
+    assert.deepEqual(requests, [], 'event-only definitions do not request schedule preview');
+    await state.automationsSaveDraft();
+    assert.equal(requests.length, 1);
+    const [{ path, method, body }] = requests;
+    assert.equal(path, kind === 'update' ? '/auto-a' : '');
+    assert.equal(method, kind === 'update' ? 'PUT' : 'POST');
+    assert.deepEqual(body.definition.on, on);
+    assert.equal(body.definition.schedule, '');
+    assert.equal(body.definition.enabled, kind === 'update');
+  });
+}
+
+test('event triggers are displayed as read-only in the editor and detail', () => {
+  const html = readFileSync(new URL('../static/index.html', import.meta.url), 'utf8');
+  assert.match(html, /aria-label="Read-only event triggers"/);
+  assert.match(html, /x-for="\(trigger, index\) in automationsDraft\.on"/);
+  assert.match(html, /x-for="\(trigger, index\) in automationsRow\(\)\.on"/);
+  assert.match(html, /id="automation-schedule" :required="!automationsDraft\.on\?\.length"/);
+  assert.doesNotMatch(html, /x-model="automationsDraft\.on/);
+});
+
 test('obsolete preview success cannot authorize a newer draft or timezone', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const state = previewState(), old = deferred(), current = deferred();

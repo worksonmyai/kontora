@@ -86,11 +86,11 @@ func (d *Daemon) GetTicket(id string) (web.TicketInfo, error) {
 
 // CreateTicket creates a new ticket file and registers it in the daemon.
 func (d *Daemon) CreateTicket(req web.CreateTicketRequest) (web.TicketInfo, error) {
-	return d.createTicket(req)
+	return d.createTicket(context.Background(), req)
 }
 
-func (d *Daemon) createTicket(req web.CreateTicketRequest) (web.TicketInfo, error) {
-	release, admissionErr := d.ordinaryMutationAdmission("")
+func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) (web.TicketInfo, error) {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, "")
 	if admissionErr != nil {
 		return web.TicketInfo{}, admissionErr
 	}
@@ -141,7 +141,7 @@ func (d *Daemon) createTicket(req web.CreateTicketRequest) (web.TicketInfo, erro
 		NotifyChannels: req.NotifyChannels,
 		NoEdit:         true,
 	}
-	_, err = cli.New(cfg, opts)
+	_, err = cli.NewContext(ctx, cfg, opts)
 	if err != nil {
 		d.forgetSelfWrite(filePath)
 		return web.TicketInfo{}, fmt.Errorf("creating ticket: %w", mapAppError(err))
@@ -244,19 +244,46 @@ func (d *Daemon) UploadTicket(content []byte) (web.TicketInfo, error) {
 	}
 
 	filePath := filepath.Join(config.ExpandTilde(cfg.TicketsDir), t.ID+".md")
-	if err := d.createTicketFile(t, filePath, notify.OriginRequest); err != nil {
+	info, err := d.createTicketFile(t, filePath)
+	if err != nil {
 		return web.TicketInfo{}, fmt.Errorf("writing ticket file: %w", err)
 	}
-
-	d.mu.Lock()
-	ts := newTicketState(t, filePath)
-	d.tickets[t.ID] = ts
-	info := d.buildTicketInfo(cfg, ts, false)
-	d.broadcastTicketUpdate(t.ID)
-	d.signalSchedule()
-	d.mu.Unlock()
-
 	return info, nil
+}
+
+func (d *Daemon) createTicketFile(t *ticket.Ticket, path string) (web.TicketInfo, error) {
+	var info web.TicketInfo
+	err := d.withTicketMutation(func(_ app.MutationRepository) error {
+		if err := d.checkTransferAdmissionLocked(t.ID); err != nil {
+			return err
+		}
+		if err := ticket.RejectImportedOwnership(t); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(filepath.Join(filepath.Dir(path), t.ID+".notes.json")); !errors.Is(err, os.ErrNotExist) {
+			if err == nil {
+				err = os.ErrExist
+			}
+			return err
+		}
+		data, err := t.Marshal()
+		if err != nil {
+			return err
+		}
+		d.recordSelfWrite(path, data)
+		if err := ticket.PublishNew(path, data, 0o644); err != nil {
+			d.forgetSelfWrite(path)
+			return err
+		}
+		ts := newTicketState(t, path)
+		d.tickets[t.ID] = ts
+		d.observe(t, notify.OriginRequest)
+		info = d.buildTicketInfo(d.config(), ts, false)
+		d.broadcastTicketUpdate(t.ID)
+		d.signalSchedule()
+		return nil
+	})
+	return info, err
 }
 
 // Materialize root merges so DeleteField cannot expose inherited provenance or schedules.
@@ -434,9 +461,11 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 	}
 	var channelTypes []config.PluginChannelTypeInfo
 	var waitModes []config.PluginWaitModeInfo
+	var actionModes []config.PluginActionModeInfo
 	if catalog != nil {
 		channelTypes = catalog.ChannelTypes()
 		waitModes = catalog.WaitModes()
+		actionModes = catalog.ActionModes()
 	}
 	settings := &web.ConfigSettings{MaxConcurrentAgents: new(cfg.MaxConcurrentAgents)}
 	if cfg.AutoPickUp != nil {
@@ -472,6 +501,7 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		DefaultNotify:   cfg.Notifications.DefaultStatuses,
 		ChannelTypes:    channelTypes,
 		WaitModes:       waitModes,
+		ActionModes:     actionModes,
 	}
 }
 
@@ -502,6 +532,13 @@ func (d *Daemon) ReloadPlugin(ctx context.Context, name string) error {
 }
 
 func (d *Daemon) ordinaryMutationAdmission(id string) (func(), error) {
+	return d.ordinaryMutationAdmissionContext(context.Background(), id)
+}
+
+func (d *Daemon) ordinaryMutationAdmissionContext(ctx context.Context, id string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	release, err := ticket.LockOrdinaryRouting(expandTilde(d.config().TicketsDir))
 	if errors.Is(err, ticket.ErrManaged) {
 		return nil, fmt.Errorf("%w: %w", web.ErrInvalidState, err)
@@ -509,7 +546,7 @@ func (d *Daemon) ordinaryMutationAdmission(id string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := d.ordinaryMutationAllowed(id); err != nil {
+	if err := d.ordinaryMutationAllowedContext(ctx, id); err != nil {
 		release()
 		return nil, err
 	}
@@ -667,12 +704,16 @@ func (d *Daemon) guardDeletePath(filePath string) error {
 // Intentionally not using the shared app.Service: it needs to cancel the
 // running agent and re-read from disk to avoid racing with runTicket.
 func (d *Daemon) PauseTicket(id string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.pauseTicketRequest(context.Background(), id)
+}
+
+func (d *Daemon) pauseTicketRequest(ctx context.Context, id string) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
-	if err := d.mutateTicket(id, func(t *ticket.Ticket) error {
+	if err := d.mutateTicketContext(ctx, id, func(t *ticket.Ticket) error {
 		if t.IsPassiveEpic() {
 			return fmt.Errorf("%w: %s is an epic, its status is derived from its children", web.ErrInvalidState, id)
 		}
@@ -709,11 +750,11 @@ func (d *Daemon) RetryTicket(id string) error {
 		return admissionErr
 	}
 	defer release()
-	_, err := d.workflowRetryService(id, true).Retry(id)
+	_, err := d.workflowRetryService(context.Background(), id, true).Retry(id)
 	return mapAppError(err)
 }
 
-func (d *Daemon) prepareActiveEpicRun(cfg *config.Config, id string) (*app.PreparedExecutionSettings, error) {
+func (d *Daemon) prepareActiveEpicRun(svc *app.Service, cfg *config.Config, id string) (*app.PreparedExecutionSettings, error) {
 	initial, err := store.NewDiskRepo(cfg.TicketsDir).Get(id)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, web.ErrTicketNotFound
@@ -728,7 +769,7 @@ func (d *Daemon) prepareActiveEpicRun(cfg *config.Config, id string) (*app.Prepa
 	if !t.IsAgentEpic() || (t.Status != ticket.StatusOpen && t.Status != ticket.StatusTodo) {
 		return nil, nil
 	}
-	return d.svc.PrepareExecutionSettings(t)
+	return svc.PrepareExecutionSettings(t)
 }
 
 // RunTicket enqueues a ticket in open or todo status for processing, moving an
@@ -739,7 +780,11 @@ func (d *Daemon) prepareActiveEpicRun(cfg *config.Config, id string) (*app.Prepa
 // runs after commit against current state: an explicit run queues the ticket
 // whether or not auto_pick_up is on.
 func (d *Daemon) RunTicket(id string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.runTicketRequest(context.Background(), id)
+}
+
+func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
@@ -747,13 +792,14 @@ func (d *Daemon) RunTicket(id string) error {
 	initialCfg := d.config()
 	// Resolve Git identities outside the mutation lock. Validate the snapshot
 	// inside the lock before retargeting children.
-	prepared, err := d.prepareActiveEpicRun(initialCfg, id)
+	svc := d.buildServiceContext(ctx, nil)
+	prepared, err := d.prepareActiveEpicRun(svc, initialCfg, id)
 	if err != nil {
 		return mapAppError(err)
 	}
 	activateEpic := false
 	var retargeted []string
-	err = d.withTicketMutation(func(repo app.MutationRepository) error {
+	err = d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		st, err := repo.Get(id)
 		if err != nil {
 			return err
@@ -812,6 +858,9 @@ func (d *Daemon) RunTicket(id string) error {
 				return err
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if t.IsAgentEpic() {
 			retargeted, err = app.RetargetEpicChildren(repo, cfg, t)
 			if err != nil {
@@ -832,7 +881,7 @@ func (d *Daemon) RunTicket(id string) error {
 		return mapAppError(err)
 	}
 	if activateEpic {
-		_, err := d.svc.Init(id, app.InitRequest{Status: string(ticket.StatusTodo)})
+		_, err := svc.Init(id, app.InitRequest{Status: string(ticket.StatusTodo)})
 		return mapAppError(err)
 	}
 	(&daemonRuntime{d: d}).Enqueue(&ticket.Ticket{ID: id, Kontora: true})
@@ -894,12 +943,18 @@ func (d *Daemon) stageChangeService(id string) *app.Service {
 
 // MoveTicket sets a ticket's status to newStatus with transition validation.
 func (d *Daemon) MoveTicket(id string, newStatus string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.moveTicket(context.Background(), id, newStatus)
+}
+
+func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
-	d.mu.Lock()
+	if err := lockWithContext(ctx, &d.mu); err != nil {
+		return err
+	}
 	ts, known := d.tickets[id]
 	isEpic := known && ts.ticket.IsPassiveEpic()
 	hasWait := known && ts.ticket.GraphState != nil && ts.ticket.GraphState.Wait != nil
@@ -913,14 +968,17 @@ func (d *Daemon) MoveTicket(id string, newStatus string) error {
 
 	switch newStatus {
 	case "paused":
-		return d.PauseTicket(id)
+		return d.pauseTicketRequest(ctx, id)
 	case "todo", "in_progress":
 		// RunTicket handles open/todo tickets; RetryTicket handles paused/done/cancelled.
 		// The daemon itself transitions todo→in_progress when it spawns the agent.
-		if err := d.RunTicket(id); err == nil {
+		if err := d.runTicketRequest(ctx, id); err == nil {
 			return nil
 		}
-		_, err := d.workflowRetryService(id, false).Retry(id)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err := d.workflowRetryService(ctx, id, false).Retry(id)
 		return mapAppError(err)
 	default:
 		switch newStatus {
@@ -931,7 +989,7 @@ func (d *Daemon) MoveTicket(id string, newStatus string) error {
 				return fmt.Errorf("%w: unknown status %q", web.ErrInvalidState, newStatus)
 			}
 		}
-		_, err := d.svc.SetStatus(id, ticket.Status(newStatus))
+		_, err := d.buildServiceContext(ctx, nil).SetStatus(id, ticket.Status(newStatus))
 		return mapAppError(err)
 	}
 }
@@ -1025,7 +1083,11 @@ func (d *Daemon) RestoreTicket(id string) error {
 // local cli.Note path. An empty author signs as the configured one, so a note
 // from the web composer carries the name of the person running the daemon.
 func (d *Daemon) AddNote(id string, req web.AddNoteRequest) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.addNote(context.Background(), id, req)
+}
+
+func (d *Daemon) addNote(ctx context.Context, id string, req web.AddNoteRequest) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
@@ -1034,7 +1096,7 @@ func (d *Daemon) AddNote(id string, req web.AddNoteRequest) error {
 	if author == "" {
 		author = d.config().Author
 	}
-	return d.mutateNotes(id, func(t *ticket.Ticket) error {
+	return d.mutateTicketContext(ctx, id, func(t *ticket.Ticket) error {
 		_, err := t.AddNote(ticket.AddNoteOptions{
 			Text:     req.Text,
 			Author:   author,

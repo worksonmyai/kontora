@@ -145,7 +145,7 @@ test('a command condition shows its command and evaluation without a live attemp
   assert.equal(choose(later).statusLabel, 'took true');
 });
 
-for (const type of ['agent', 'check']) {
+for (const type of ['agent', 'check', 'action']) {
   test(`a re-entered ${type} shows the current visit before it has an attempt`, () => {
     const t = graphTicket();
     t.graph_definition = { ...definition, nodes: definition.nodes.map(n => n.id === 'work' ? { ...n, type } : n) };
@@ -165,7 +165,7 @@ for (const type of ['agent', 'check']) {
   });
 }
 
-for (const type of ['agent', 'check', 'condition', 'loop', 'wait', 'end']) {
+for (const type of ['agent', 'check', 'action', 'condition', 'loop', 'wait', 'end']) {
   test(`a running graph adds a live attempt only for executable nodes: ${type}`, () => {
     const t = graphTicket();
     t.history = [];
@@ -173,11 +173,30 @@ for (const type of ['agent', 'check', 'condition', 'loop', 'wait', 'end']) {
     t.graph_definition = { entry: 'work', nodes: [{ id: 'work', type, max: 2, status: 'done' }], edges: [] };
     const s = state(t);
     const [node] = s.workflowGraph(t).nodes;
-    const live = ['agent', 'check'].includes(type);
+    const live = ['agent', 'check', 'action'].includes(type);
     assert.deepEqual(node.visits.flatMap(v => v.attempts.map(a => a.key)), live ? ['live'] : []);
+    assert.deepEqual(s.runningRun(), live ? { stage: 'work', run: 0 } : null);
     assert.notEqual(node.statusLabel, 'evaluating');
   });
 }
+
+test('an action displays its mode, timeout, and configured ports', () => {
+  const t = graphTicket();
+  t.history = [];
+  t.stage = 'finish';
+  t.graph_definition = {
+    entry: 'work',
+    nodes: [{ id: 'work', type: 'action', mode: 'ci/publish', timeout: '1m0s' }, { id: 'finish', type: 'end', status: 'done' }],
+    edges: [{ from: { node: 'work', port: 'failed' }, to: 'finish' }],
+  };
+  t.graph_execution = { ...t.graph_execution, current_node: 'finish', transitions: [{ from: 'work', port: 'failed', to: 'finish' }] };
+  const graph = state(t).workflowGraph(t);
+  const node = graph.nodes.find(n => n.id === 'work');
+  assert.equal(node.typeLabel, 'action');
+  assert.match(node.description, /follows the port it returns/);
+  assert.deepEqual(node.config, [['timeout', '1m0s'], ['mode', 'ci/publish'], ['ports', 'failed → finish']]);
+  assert.equal(graph.edges[0].state, 'taken');
+});
 
 test('graph output navigation separates visits from retries and preserves artifact run indexes', () => {
   const s = state();

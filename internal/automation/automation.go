@@ -1,15 +1,20 @@
 package automation
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/worksonmyai/kontora/internal/event"
 )
 
 var (
@@ -20,17 +25,50 @@ var (
 )
 
 type Spec struct {
-	Name      string `json:"name" yaml:"name"`
-	Prompt    string `json:"prompt" yaml:"prompt"`
-	Path      string `json:"path" yaml:"path"`
-	Agent     string `json:"agent" yaml:"agent"`
-	Model     string `json:"model" yaml:"model"`
-	Schedule  string `json:"schedule" yaml:"schedule"`
-	Timezone  string `json:"timezone" yaml:"timezone"`
-	Workspace string `json:"workspace" yaml:"workspace"`
-	Overlap   string `json:"overlap" yaml:"overlap"`
-	Timeout   string `json:"timeout" yaml:"timeout"`
-	Enabled   bool   `json:"enabled" yaml:"enabled"`
+	Name      string    `json:"name" yaml:"name"`
+	Prompt    string    `json:"prompt" yaml:"prompt"`
+	Path      string    `json:"path" yaml:"path"`
+	Agent     string    `json:"agent" yaml:"agent"`
+	Model     string    `json:"model" yaml:"model"`
+	Schedule  string    `json:"schedule" yaml:"schedule"`
+	Timezone  string    `json:"timezone" yaml:"timezone"`
+	Workspace string    `json:"workspace" yaml:"workspace"`
+	Overlap   string    `json:"overlap" yaml:"overlap"`
+	Timeout   string    `json:"timeout" yaml:"timeout"`
+	Enabled   bool      `json:"enabled" yaml:"enabled"`
+	On        []Trigger `json:"on,omitempty" yaml:"on,omitempty"`
+}
+
+const (
+	MaxTriggers  = 16
+	MaxInputSize = 64 * 1024
+)
+
+type Trigger struct {
+	Event   string   `json:"event" yaml:"event"`
+	To      []string `json:"to,omitempty" yaml:"to,omitempty"`
+	From    []string `json:"from,omitempty" yaml:"from,omitempty"`
+	Project string   `json:"project,omitempty" yaml:"project,omitempty"`
+}
+
+func (t Trigger) validate() error {
+	kind := event.Kind(t.Event)
+	switch kind {
+	case event.TicketCreated, event.StatusChanged, event.WorktreeRemoved:
+	default:
+		return validation("unknown event %q", t.Event)
+	}
+	if (len(t.To) != 0 || len(t.From) != 0) && kind != event.StatusChanged {
+		return validation("to and from are only valid for %s", event.StatusChanged)
+	}
+	for _, statuses := range [][]string{t.To, t.From} {
+		for _, status := range statuses {
+			if !statusPattern.MatchString(status) {
+				return validation("invalid status filter %q", status)
+			}
+		}
+	}
+	return nil
 }
 
 func (s Spec) Normalize() Spec {
@@ -45,6 +83,39 @@ func (s Spec) Normalize() Spec {
 	}
 	if s.Timeout == "" {
 		s.Timeout = "30m"
+	}
+	if len(s.On) == 0 {
+		s.On = nil
+	} else {
+		on := slices.Clone(s.On)
+		for i := range on {
+			if len(on[i].To) == 0 {
+				on[i].To = nil
+			}
+			if len(on[i].From) == 0 {
+				on[i].From = nil
+			}
+		}
+		s.On = on
+	}
+	return s
+}
+
+func (s Spec) Equal(other Spec) bool {
+	return s.Name == other.Name && s.Prompt == other.Prompt && s.Path == other.Path &&
+		s.Agent == other.Agent && s.Model == other.Model && s.Schedule == other.Schedule &&
+		s.Timezone == other.Timezone && s.Workspace == other.Workspace && s.Overlap == other.Overlap &&
+		s.Timeout == other.Timeout && s.Enabled == other.Enabled &&
+		slices.EqualFunc(s.On, other.On, func(a, b Trigger) bool {
+			return a.Event == b.Event && a.Project == b.Project && slices.Equal(a.To, b.To) && slices.Equal(a.From, b.From)
+		})
+}
+
+func (s Spec) clone() Spec {
+	s.On = slices.Clone(s.On)
+	for i := range s.On {
+		s.On[i].To = slices.Clone(s.On[i].To)
+		s.On[i].From = slices.Clone(s.On[i].From)
 	}
 	return s
 }
@@ -73,6 +144,17 @@ func (s Spec) Validate() error {
 	if d, err := time.ParseDuration(s.Timeout); err != nil || d <= 0 {
 		return validation("timeout must be a positive duration")
 	}
+	if s.Schedule == "" && len(s.On) == 0 {
+		return validation("a schedule or on trigger is required")
+	}
+	if len(s.On) > MaxTriggers {
+		return validation("on accepts at most %d triggers", MaxTriggers)
+	}
+	for i, trigger := range s.On {
+		if err := trigger.validate(); err != nil {
+			return fmt.Errorf("on[%d]: %w", i, err)
+		}
+	}
 	_, err := Compile(s.Schedule, s.Timezone)
 	return err
 }
@@ -98,42 +180,60 @@ type Definition struct {
 	TrackedRuns   int         `json:"tracked_runs"`
 }
 
+type EventDefinition struct {
+	ID, Key  string
+	Revision uint64
+	On       []Trigger
+}
+
 type Admission struct {
 	SkipReason string
 	Supersede  []uint64
 	StopQueued []uint64
+	Input      json.RawMessage
 }
 
 type Run struct {
-	AutomationID     string    `json:"automation_id"`
-	Key              string    `json:"key"`
-	N                uint64    `json:"n"`
-	Revision         uint64    `json:"revision"`
-	InvocationID     string    `json:"invocation_id"`
-	Phase            string    `json:"phase"`
-	Outcome          string    `json:"outcome"`
-	Trigger          string    `json:"trigger"`
-	ScheduledFor     time.Time `json:"scheduled_for"`
-	AcceptedAt       time.Time `json:"accepted_at"`
-	StartedAt        time.Time `json:"started_at"`
-	CompletedAt      time.Time `json:"completed_at"`
-	ExitCode         *int      `json:"exit_code"`
-	ObservedExitCode *int      `json:"observed_exit_code"`
-	Result           string    `json:"result"`
-	Cost             *string   `json:"cost"`
-	Spec             Spec      `json:"spec"`
-	Session          string    `json:"session"`
-	Window           string    `json:"window"`
-	WindowID         string    `json:"window_id"`
-	SessionID        string    `json:"session_id"`
-	SessionDir       string    `json:"session_dir"`
-	Worktree         string    `json:"worktree"`
-	Branch           string    `json:"branch"`
-	BaseCommit       string    `json:"base_commit"`
-	LogPath          string    `json:"log_path"`
-	ResultPath       string    `json:"result_path"`
-	StopReason       string    `json:"stop_reason"`
-	Termination      string    `json:"termination"`
+	AutomationID     string          `json:"automation_id"`
+	Key              string          `json:"key"`
+	N                uint64          `json:"n"`
+	Revision         uint64          `json:"revision"`
+	InvocationID     string          `json:"invocation_id"`
+	Phase            string          `json:"phase"`
+	Outcome          string          `json:"outcome"`
+	Trigger          string          `json:"trigger"`
+	ScheduledFor     time.Time       `json:"scheduled_for"`
+	AcceptedAt       time.Time       `json:"accepted_at"`
+	StartedAt        time.Time       `json:"started_at"`
+	CompletedAt      time.Time       `json:"completed_at"`
+	ExitCode         *int            `json:"exit_code"`
+	ObservedExitCode *int            `json:"observed_exit_code"`
+	Result           string          `json:"result"`
+	Cost             *string         `json:"cost"`
+	Spec             Spec            `json:"spec"`
+	Session          string          `json:"session"`
+	Window           string          `json:"window"`
+	WindowID         string          `json:"window_id"`
+	SessionID        string          `json:"session_id"`
+	SessionDir       string          `json:"session_dir"`
+	Worktree         string          `json:"worktree"`
+	Branch           string          `json:"branch"`
+	BaseCommit       string          `json:"base_commit"`
+	LogPath          string          `json:"log_path"`
+	ResultPath       string          `json:"result_path"`
+	StopReason       string          `json:"stop_reason"`
+	Termination      string          `json:"termination"`
+	Input            json.RawMessage `json:"input,omitempty"`
+}
+
+func ValidateInput(input json.RawMessage) error {
+	if len(input) > MaxInputSize {
+		return validation("input exceeds 64 KiB")
+	}
+	if len(input) != 0 && (!utf8.Valid(input) || !json.Valid(input)) {
+		return validation("input must be valid JSON")
+	}
+	return nil
 }
 
 type LogLine struct {
@@ -143,7 +243,10 @@ type LogLine struct {
 	Text   string    `json:"text"`
 }
 
-var keyPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
+var (
+	keyPattern    = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
+	statusPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+)
 
 func ValidateKey(key string) error {
 	if len(key) > 100 || !keyPattern.MatchString(key) {
@@ -178,6 +281,8 @@ func validID(id string) bool {
 }
 func validInstant(t time.Time) bool { return !t.IsZero() && t.Year() >= 1 && t.Year() <= 9999 }
 func cloneRun(r Run) Run {
+	r.Spec = r.Spec.clone()
+	r.Input = bytes.Clone(r.Input)
 	if r.ExitCode != nil {
 		r.ExitCode = new(*r.ExitCode)
 	}

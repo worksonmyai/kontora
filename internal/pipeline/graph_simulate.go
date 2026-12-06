@@ -21,10 +21,12 @@ type GraphScenarioEvent struct {
 	ExitCode *int   `json:"exit_code,omitempty"`
 	Verdict  string `json:"verdict,omitempty"`
 	Wait     string `json:"wait,omitempty"`
+	Port     string `json:"port,omitempty"`
 
 	hasOutcomeOrVerdict bool
 	hasExitCode         bool
 	hasWait             bool
+	hasPort             bool
 }
 
 func (e *GraphScenarioEvent) UnmarshalJSON(data []byte) error {
@@ -34,6 +36,7 @@ func (e *GraphScenarioEvent) UnmarshalJSON(data []byte) error {
 		ExitCode json.RawMessage `json:"exit_code"`
 		Verdict  json.RawMessage `json:"verdict"`
 		Wait     json.RawMessage `json:"wait"`
+		Port     json.RawMessage `json:"port"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -45,6 +48,7 @@ func (e *GraphScenarioEvent) UnmarshalJSON(data []byte) error {
 		hasOutcomeOrVerdict: fields.Outcome != nil || fields.Verdict != nil,
 		hasExitCode:         fields.ExitCode != nil,
 		hasWait:             fields.Wait != nil,
+		hasPort:             fields.Port != nil,
 	}
 	for _, field := range []struct {
 		name string
@@ -55,6 +59,7 @@ func (e *GraphScenarioEvent) UnmarshalJSON(data []byte) error {
 		{"exit_code", fields.ExitCode, &event.ExitCode},
 		{"verdict", fields.Verdict, &event.Verdict},
 		{"wait", fields.Wait, &event.Wait},
+		{"port", fields.Port, &event.Port},
 	} {
 		if field.raw != nil {
 			if err := json.Unmarshal(field.raw, field.dest); err != nil {
@@ -121,6 +126,9 @@ func simulationStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScen
 	s := a.State
 	hasOutcomeOrVerdict := event.hasOutcomeOrVerdict || event.Outcome != "" || event.Verdict != ""
 	hasWait := event.hasWait || event.Wait != ""
+	if (event.hasPort || event.Port != "") && (a.Next == nil || a.Next.Type != "action") {
+		return a.pause("port is only valid at an action")
+	}
 	if a.Condition != nil {
 		if event.ExitCode == nil || hasOutcomeOrVerdict || hasWait {
 			return a.pause("command condition requires exit_code without outcome, verdict, or wait")
@@ -143,15 +151,12 @@ func simulationStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScen
 		}
 		return trimSimulationHistory(ReleaseGraphWait(graph, a.Stage, &state, event.Wait))
 	}
-	if hasWait {
-		return a.pause("wait is only valid at a declared wait")
-	}
-	if a.Next.Type == "check" && event.ExitCode == nil {
-		return a.pause("check completion requires exit_code")
+	if reason := event.completionError(a.Next.Type, hasOutcomeOrVerdict, hasWait); reason != "" {
+		return a.pause(reason)
 	}
 	completion := &GraphCompletion{
 		NodeID: a.Stage, VisitID: s.VisitID, InvocationID: fmt.Sprintf("run-%d", s.Revision),
-		Outcome: event.Outcome, Verdict: event.Verdict,
+		Outcome: event.Outcome, Verdict: event.Verdict, Port: event.Port,
 	}
 	if event.ExitCode != nil {
 		completion.ExitCode = *event.ExitCode
@@ -166,6 +171,19 @@ func simulationStep(graph *config.WorkflowGraph, a GraphAdvance, event GraphScen
 		}
 	}
 	return trimSimulationHistory(AdvanceGraph(graph, a.Stage, s, completion))
+}
+
+func (e GraphScenarioEvent) completionError(nodeType string, hasOutcomeOrVerdict, hasWait bool) string {
+	if nodeType == "action" && (e.Port == "" || hasOutcomeOrVerdict || e.hasExitCode || e.ExitCode != nil || hasWait) {
+		return "action requires port without outcome, verdict, exit_code, or wait"
+	}
+	if hasWait {
+		return "wait is only valid at a declared wait"
+	}
+	if nodeType == "check" && e.ExitCode == nil {
+		return "check completion requires exit_code"
+	}
+	return ""
 }
 
 // Recorded history does not affect routing. Keep edges in the report rather
@@ -384,6 +402,15 @@ func preflightEvents(graph *config.WorkflowGraph, a GraphAdvance, codes []int) [
 		events := []GraphScenarioEvent{{Node: a.Stage, Wait: "released"}}
 		if a.Wait.Timeout.Duration > 0 {
 			events = append(events, GraphScenarioEvent{Node: a.Stage, Wait: "timeout"})
+		}
+		return events
+	}
+	if a.Next.Type == "action" {
+		var events []GraphScenarioEvent
+		for _, edge := range graph.Edges {
+			if edge.From.Node == a.Stage {
+				events = append(events, GraphScenarioEvent{Node: a.Stage, Port: edge.From.Port})
+			}
 		}
 		return events
 	}

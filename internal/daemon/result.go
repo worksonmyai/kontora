@@ -236,7 +236,7 @@ func (d *Daemon) bindExecution(t *ticket.Ticket, p spawnAgentParams, params *Run
 	}
 	maps.Copy(params.Env, inv.Env())
 	params.RequireTermination = true
-	if rec.NodeKind != "check" {
+	if !graph || node.Type == "agent" {
 		params.TerminalReported = func() bool { return terminalReported(inv.ResultPath) }
 	}
 	return rec, nil
@@ -262,7 +262,7 @@ func executionGraphNode(t *ticket.Ticket, p spawnAgentParams) (config.WorkflowNo
 		return config.WorkflowNode{}, false, nil
 	}
 	node, ok := definition.Graph.Node(p.stageName)
-	if !ok || (node.Type != "agent" && node.Type != "check") {
+	if !ok || !node.Executable() {
 		return config.WorkflowNode{}, true, fmt.Errorf("workflow node %q is not executable", p.stageName)
 	}
 	return node, true, nil
@@ -327,7 +327,7 @@ func classifyExecution(rec *executionRecord, run *agentRun, failure string) {
 	}
 	run.Execution = rec
 	rec.RunnerTermination = run.Result.Termination
-	if rec.NodeKind == "check" {
+	if rec.NodeKind == "check" || rec.NodeKind == "action" {
 		return
 	}
 	if rec.Invocation.Version >= session.GraphResultVersion {
@@ -518,6 +518,10 @@ func appendRunHistory(t *ticket.Ticket, run agentRun, agent, stage string, index
 			return
 		}
 	}
+	_ = t.SetField("history", append(t.History, *newRunHistory(t, run, agent, stage, index)))
+}
+
+func newRunHistory(t *ticket.Ticket, run agentRun, agent, stage string, index int) *ticket.HistoryEntry {
 	started, ended := run.Result.StartedAt, run.Result.ExitedAt
 	if started.IsZero() && t.StartedAt != nil {
 		started = *t.StartedAt
@@ -528,10 +532,10 @@ func appendRunHistory(t *ticket.Ticket, run agentRun, agent, stage string, index
 	h := ticket.HistoryEntry{Stage: stage, Agent: agent, Run: index, Model: run.Model, Effort: run.Effort,
 		ExitCode: run.Result.ExitCode, StartedAt: &started, CompletedAt: &ended,
 		Summary: runSummary(t.Summary, run.FinalMessage), SessionKind: run.SessionKind, SessionRef: run.SessionRef, RawLogID: run.RawLogID,
-		RunOutcome: ticket.RunOutcome(run.Outcome), OutcomeReason: run.OutcomeReason, InvocationID: id}
+		RunOutcome: ticket.RunOutcome(run.Outcome), OutcomeReason: run.OutcomeReason, InvocationID: run.Execution.Invocation.ID}
 	h.Verdict, h.NextStep, h.Wait = run.Verdict, run.NextStep, run.WaitState.Clone()
 	setGraphHistoryProvenance(&h, run.Execution)
-	_ = t.SetField("history", append(t.History, h))
+	return &h
 }
 
 func setGraphHistoryProvenance(h *ticket.HistoryEntry, rec *executionRecord) {
@@ -719,7 +723,7 @@ func (d *Daemon) reconcileGraphExecutionLocked(cfg *config.Config, t *ticket.Tic
 		d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: hook termination is unconfirmed; inspect hook processes before Retry", true)
 		return true
 	}
-	if !d.confirmRecoveryTerminationLocked(t) {
+	if (!d.journalRunner && actionLaunchUnconfirmed(rec)) || !d.confirmRecoveryTerminationLocked(t) {
 		d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: runner termination is unconfirmed; inspect before Retry", true)
 		return true
 	}
@@ -835,7 +839,7 @@ func (d *Daemon) completeRecoveredExecutionLocked(t *ticket.Ticket, rec *executi
 			return
 		}
 		if rec.Phase == "transition" && t.Status == ticket.StatusDone && !t.IsAgentEpic() {
-			d.removeWorktreeAt(d.ticketLog(t.ID), rec.RepoPath, rec.Worktree)
+			d.removeWorktreeAt(d.ticketLog(t.ID), t, rec.RepoPath, rec.Worktree)
 		}
 		retireExecution(cfg, rec)
 	}
@@ -968,6 +972,14 @@ func (d *Daemon) pauseGraphRecoveryLocked(t *ticket.Ticket, path string, rec *ex
 	}
 	bind := current.InvocationID == "" || ((rec.Phase == "bound" || rec.Phase == "recovery_required") &&
 		rec.PreviousInvocationID != nil && current.InvocationID == *rec.PreviousInvocationID)
+	if rec.NodeKind == "action" {
+		switch {
+		case rec.Phase == "bound" || rec.Phase == "preparing":
+			rec.RunnerTermination = process.TerminationNotStarted
+		case actionLaunchUnconfirmed(rec):
+			rec.RunnerTermination = process.TerminationUnknown
+		}
+	}
 	rec.Phase = "recovery_required"
 	if err := saveExecution(d.config(), rec); err != nil {
 		d.reserveRecoveredExecutionLocked(t)

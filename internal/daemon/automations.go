@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -49,6 +51,9 @@ func (d *Daemon) startAutomations(primary string) func() {
 	if d.automationErr == nil {
 		d.automationErr = d.automationStore.Reconcile(d.config().Automations, time.Now())
 	}
+	if d.automationErr == nil {
+		d.automationErr = d.refreshAutomationEventRoutesLocked()
+	}
 	if d.automationErr != nil {
 		d.log.Error("automations unavailable", "err", d.automationErr)
 	}
@@ -58,6 +63,7 @@ func (d *Daemon) startAutomations(primary string) func() {
 		for _, execution := range d.automationExecutions {
 			execution.cancel()
 		}
+		d.automationEventRoutes.Store(nil)
 		if d.automationStore != nil {
 			_ = d.automationStore.Close()
 			d.automationStore = nil
@@ -132,79 +138,93 @@ func (d *Daemon) AutomationRuns(id string) ([]automation.Run, error) {
 	return d.automationStore.Runs(id)
 }
 
-func (d *Daemon) RunAutomation(id, requestID string) (automation.Run, error) {
+func (d *Daemon) RunAutomation(id, requestID string, input json.RawMessage) (automation.Run, error) {
 	d.automationMu.Lock()
 	defer d.automationMu.Unlock()
 	if err := d.automationAvailableLocked(); err != nil {
 		return automation.Run{}, err
 	}
-	run, err := d.acceptAutomationLocked(id, "manual", requestID, time.Time{}, time.Time{})
+	return d.runAutomationLocked(id, "manual", requestID, input)
+}
+
+func (d *Daemon) runPluginAutomation(ctx context.Context, key, requestID string, input json.RawMessage) (automation.Run, error) {
+	if err := lockWithContext(ctx, &d.automationMu); err != nil {
+		return automation.Run{}, err
+	}
+	defer d.automationMu.Unlock()
+	if err := d.automationAvailableLocked(); err != nil {
+		return automation.Run{}, err
+	}
+	id, err := d.automationStore.IDForKey(key)
+	if errors.Is(err, automation.ErrNotFound) {
+		return automation.Run{}, fmt.Errorf("%w: %q", err, key)
+	}
+	if err != nil {
+		return automation.Run{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return automation.Run{}, err
+	}
+	if requestID == "" {
+		requestID = "plugin:" + rand.Text()
+	}
+	defer d.enterHostWrite()()
+	return d.runAutomationLocked(id, "plugin", requestID, input)
+}
+
+func (d *Daemon) runAutomationLocked(id, trigger, requestID string, input json.RawMessage) (automation.Run, error) {
+	run, err := d.acceptAutomationLocked(id, trigger, requestID, time.Time{}, time.Time{}, time.Now(), input)
 	if err == nil {
 		d.automationChanged()
 	}
 	return run, err
 }
 
-func (d *Daemon) acceptAutomationLocked(id, trigger, requestID string, scheduledFor, next time.Time, at ...time.Time) (automation.Run, error) {
-	now := time.Now()
-	if len(at) > 0 {
-		now = at[0]
-	}
-	definition, err := d.automationStore.Get(id)
-	if err != nil {
-		run, _, receiptErr := d.automationStore.Allocate(id, trigger, requestID, scheduledFor, next, now)
-		return run, receiptErr
-	}
-	runs, err := d.automationStore.Runs(id)
-	if err != nil {
-		return automation.Run{}, err
-	}
-	var occupied *automation.Run
-	var pending []automation.Run
-	for _, previous := range runs {
-		if previous.Phase == "terminal" {
-			continue
+func (d *Daemon) acceptAutomationLocked(id, trigger, requestID string, scheduledFor, next, now time.Time, input json.RawMessage) (automation.Run, error) {
+	var occupied automation.Run
+	run, replay, err := d.automationStore.AllocateDeciding(id, trigger, requestID, scheduledFor, next, now, input, func(overlap string, unfinished []automation.Run) automation.Admission {
+		if trigger == "schedule" && now.Sub(scheduledFor) > time.Minute {
+			return automation.Admission{SkipReason: "scheduled slot missed during downtime"}
 		}
-		if execution := d.automationExecutions[id]; execution != nil && execution.run.N == previous.N || previous.Phase != "queued" {
-			prior := previous
-			occupied = &prior
-		} else {
-			pending = append(pending, previous)
-		}
-	}
-	if occupied == nil && len(pending) > 0 {
-		prior := pending[len(pending)-1]
-		occupied = &prior
-		pending = pending[:len(pending)-1]
-	}
-	decision := automation.Admission{}
-	if trigger == "schedule" && now.Sub(scheduledFor) > time.Minute {
-		decision.SkipReason = "scheduled slot missed during downtime"
-	} else if occupied != nil {
-		switch definition.Overlap {
-		case "skip":
-			decision.SkipReason = "an earlier run is unfinished"
-		case "queue":
-			if len(pending) > 0 {
-				decision.SkipReason = "overlap queue is full"
-			}
-		case "replace":
-			for _, previous := range pending {
-				decision.Supersede = append(decision.Supersede, previous.N)
-			}
-			if occupied.Phase == "queued" {
-				decision.StopQueued = append(decision.StopQueued, occupied.N)
+		var pending []automation.Run
+		for _, previous := range unfinished {
+			if execution := d.automationExecutions[id]; execution != nil && execution.run.N == previous.N || previous.Phase != "queued" {
+				occupied = previous
+			} else {
+				pending = append(pending, previous)
 			}
 		}
-	}
-	run, replay, err := d.automationStore.Allocate(id, trigger, requestID, scheduledFor, next, now, decision)
+		if occupied.N == 0 && len(pending) > 0 {
+			occupied = pending[len(pending)-1]
+			pending = pending[:len(pending)-1]
+		}
+		decision := automation.Admission{}
+		if occupied.N != 0 {
+			switch overlap {
+			case "skip":
+				decision.SkipReason = "an earlier run is unfinished"
+			case "queue":
+				if len(pending) > 0 {
+					decision.SkipReason = "overlap queue is full"
+				}
+			case "replace":
+				for _, previous := range pending {
+					decision.Supersede = append(decision.Supersede, previous.N)
+				}
+				if occupied.Phase == "queued" {
+					decision.StopQueued = append(decision.StopQueued, occupied.N)
+				}
+			}
+		}
+		return decision
+	})
 	if err != nil || replay || run.Phase == "terminal" {
 		return run, err
 	}
 	if run, err = d.freezeAutomationRun(run, d.config()); err != nil {
 		return run, err
 	}
-	if occupied == nil {
+	if occupied.N == 0 {
 		d.queueAutomationLocked(run)
 		return run, nil
 	}
@@ -254,11 +274,13 @@ func (d *Daemon) stopAutomationLocked(id string, n uint64, reason string) (autom
 	execution := d.automationExecutions[id]
 	if execution != nil && execution.run.N == n {
 		run, err = d.automationStore.UpdateRun(id, n, func(current *automation.Run) error {
-			current.StopReason = reason
-			current.Phase = "stopping"
+			if current.Phase != "terminal" {
+				current.StopReason = reason
+				current.Phase = "stopping"
+			}
 			return nil
 		})
-		if err == nil {
+		if err == nil && run.Phase != "terminal" {
 			execution.cancel()
 		}
 		return run, err
@@ -339,7 +361,7 @@ func (d *Daemon) automationTick(now time.Time) error {
 			if next.IsZero() {
 				continue
 			}
-			if _, err := d.acceptAutomationLocked(row.ID, "schedule", "schedule:"+row.Next.UTC().Format(time.RFC3339Nano), row.Next, next, now); err != nil {
+			if _, err := d.acceptAutomationLocked(row.ID, "schedule", "schedule:"+row.Next.UTC().Format(time.RFC3339Nano), row.Next, next, now, nil); err != nil {
 				return err
 			}
 			d.automationChanged()
@@ -395,6 +417,9 @@ func (d *Daemon) publishAutomationConfig(next *config.Config) error {
 					d.log.Warn("deleted automation still needs recovery", "automation", row.ID, "err", err)
 				}
 			}
+		}
+		if err := d.refreshAutomationEventRoutesLocked(); err != nil {
+			return err
 		}
 	}
 	d.mu.Lock()

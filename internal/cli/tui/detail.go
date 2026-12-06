@@ -194,8 +194,8 @@ func (m detailModel) View() string {
 	var b strings.Builder
 
 	// Header: ID + status + back hint
-	currentType, currentCommand := graphNode(m.ticket, m.ticket.Stage)
-	header := fmt.Sprintf(" %s · %s", m.ticket.ID, m.statusLabel(currentType, currentCommand))
+	current := graphNode(m.ticket, m.ticket.Stage)
+	header := fmt.Sprintf(" %s · %s", m.ticket.ID, m.statusLabel(current.Type, current.Command))
 	if !m.ticket.Kontora {
 		header += styleFaint.Render(" · not a kontora ticket")
 	}
@@ -237,7 +237,7 @@ func (m detailModel) View() string {
 		writeMeta(&b, "node", x.CurrentNode)
 		writeMeta(&b, "template", x.CurrentTemplate)
 		visit := x.VisitID
-		if currentType != "condition" {
+		if current.Type != "condition" {
 			visit = fmt.Sprintf("%s · attempt %d", visit, x.Attempt+1)
 		}
 		writeMeta(&b, "visit", visit)
@@ -268,7 +268,7 @@ func (m detailModel) View() string {
 	} else if m.ticket.StartedAt != nil {
 		writeMeta(&b, "started", cli.FormatTimestamp(m.ticket.StartedAt))
 	}
-	if m.ticket.Attempt > 0 && currentType != "condition" {
+	if m.ticket.Attempt > 0 && current.Type != "condition" {
 		writeMeta(&b, "attempt", fmt.Sprintf("%d", m.ticket.Attempt))
 	}
 	if m.ticket.LastError != "" {
@@ -358,15 +358,15 @@ func canSkipStage(t web.TicketInfo) bool {
 
 func isGraph(t web.TicketInfo) bool { return t.GraphDefinition != nil || t.GraphExecution != nil }
 
-func graphNode(info web.TicketInfo, id string) (nodeType, command string) {
+func graphNode(info web.TicketInfo, id string) app.GraphNodeView {
 	if info.GraphDefinition != nil {
 		for _, n := range info.GraphDefinition.Nodes {
 			if n.ID == id {
-				return n.Type, n.Command
+				return n
 			}
 		}
 	}
-	return "", ""
+	return app.GraphNodeView{}
 }
 
 func isWaiting(t web.TicketInfo) bool {
@@ -400,8 +400,7 @@ func (m *detailModel) setLogTargets(info web.TicketInfo) {
 			label: label,
 		})
 	}
-	nodeType, _ := graphNode(info, info.Stage)
-	if info.IsRunning() && info.Stage != "" && (nodeType == "agent" || nodeType == "check" || info.GraphDefinition == nil) {
+	if info.IsRunning() && info.Stage != "" && (graphNode(info, info.Stage).Executable() || info.GraphDefinition == nil) {
 		run := 0
 		for _, h := range info.History {
 			if h.Stage == info.Stage {
@@ -456,7 +455,7 @@ func (m detailModel) ticketContent() string {
 			switch n.Type {
 			case "agent":
 				fmt.Fprintf(&b, " template=%s", n.Template)
-			case "wait":
+			case "wait", "action":
 				fmt.Fprintf(&b, " · mode %s", n.Mode)
 				if n.Mode == "deployment" {
 					fmt.Fprintf(&b, " · environment %s", n.Environment)

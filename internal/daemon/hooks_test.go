@@ -16,6 +16,8 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/web"
+	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
 // appendHook returns a hook that appends line to the file at path. The line is
@@ -102,6 +104,61 @@ func TestHooksLifecycleOrder(t *testing.T) {
 	h.waitForWorktreeGone("tst-h01", 5*time.Second)
 	assert.Equal(t, []string{filepath.Join(evalDir(t, h.wtDir), h.repoName, "tst-h01")},
 		readLines(t, cwdFile))
+}
+
+func TestHooksLifecycleEvents(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.AutoPickUp = new(false)
+	orderLog := filepath.Join(t.TempDir(), "lifecycle.log")
+	line := `$KONTORA_EVENT|$KONTORA_TICKET_ID|$KONTORA_FROM_STATUS|$KONTORA_TO_STATUS|$(pwd -P)|$KONTORA_WORKTREE`
+	h.cfg.Hooks = config.Hooks{
+		config.HookTicketCreated: {appendHook("created", orderLog, line)},
+		config.HookStatusChanged: {
+			{Name: "failure", Run: "echo status-hook-failed; exit 17"},
+			appendHook("changed", orderLog, line),
+		},
+	}
+	h.cfg.Projects = map[string]config.Project{"repo": {Path: h.repoDir, Hooks: config.Hooks{
+		config.HookStatusChanged:   {appendHook("project", orderLog, `project|$KONTORA_PROJECT|$KONTORA_TICKET_ID`)},
+		config.HookWorktreeRemoved: {appendHook("removed", orderLog, line)},
+	}}}
+	h.writeTicket("tst-seeded.md", h.taskMD("tst-seeded", "todo", "one-stage"))
+	d := h.newDaemon(h.cfg)
+	stop := startDaemon(t, d)
+	defer stop()
+
+	repo := evalDir(t, h.repoDir)
+	created, err := d.CreateTicket(web.CreateTicketRequest{Title: "Created in API", Path: h.repoDir, Status: "open"})
+	require.NoError(t, err)
+	want := []string{"ticket_created|" + created.ID + "||open|" + repo + "|"}
+	require.Equal(t, want, waitForLines(t, orderLog, len(want)))
+
+	require.NoError(t, d.MoveTicket("tst-seeded", "done"))
+	want = append(want, "status_changed|tst-seeded|todo|done|"+repo+"|", "project|repo|tst-seeded")
+	require.Equal(t, want, waitForLines(t, orderLog, len(want)))
+	moved := h.readTask("tst-seeded.md")
+	require.Equal(t, ticket.StatusDone, moved.Status)
+	require.Empty(t, moved.LastError)
+	hookOutput, err := os.ReadFile(hookLogPath(h.cfg, moved.ID))
+	require.NoError(t, err)
+	require.Contains(t, string(hookOutput), "status-hook-failed")
+
+	const ext = "tst-external"
+	h.writeTicket(ext+".md", h.taskMD(ext, "todo", "one-stage"))
+	want = append(want, "ticket_created|"+ext+"||todo|"+repo+"|")
+	require.Equal(t, want, waitForLines(t, orderLog, len(want)))
+	wt, made, err := d.worktrees.Create(worktree.CreateOpts{
+		RepoPath: h.repoDir, RepoName: h.repoName, TaskID: ext, Branch: ticketBranch(h.cfg, h.readTask(ext+".md")),
+	})
+	require.NoError(t, err)
+	require.True(t, made)
+	wt = evalDir(t, wt)
+
+	h.writeTicket(ext+".md", h.taskMD(ext, "done", "one-stage"))
+	want = append(want, "status_changed|"+ext+"|todo|done|"+repo+"|", "project|repo|"+ext,
+		"worktree_removed|"+ext+"|||"+repo+"|"+wt)
+	require.Equal(t, want, waitForLines(t, orderLog, len(want)))
+	require.NoDirExists(t, wt)
 }
 
 // evalDir resolves the symlinks in dir, which macOS temp directories sit behind

@@ -102,6 +102,7 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	}
 	pluginsChanged := d.applyNotifications(next, specs)
 	d.mu.Lock()
+	d.applyEventConsumers(next)
 	d.scriptPaths = scriptPaths(plugins)
 	if specs != nil {
 		plugins = nil

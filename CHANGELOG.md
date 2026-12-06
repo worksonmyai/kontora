@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Run plugin actions in workflow graphs and route by the returned port. Interrupted actions pause for inspection.
+- Add asynchronous hooks and automation triggers for ticket creation, status changes, and worktree removal.
+- Let Lua plugins read and change Kontora state, run automations with input, and handle lifecycle events.
 - Reject graph conditions that can run without a compatible result. Verdict comparisons must use declared values, and exit-code comparisons must use integers from 0 to 255. An invalid config prevents startup. If a reload fails, the daemon keeps its previous config.
 
 ## [0.40.0](https://github.com/worksonmyai/kontora/compare/v0.39.0...v0.40.0) - 2026-12-05

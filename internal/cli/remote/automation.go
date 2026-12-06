@@ -1,7 +1,9 @@
 package remote
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -63,9 +65,22 @@ func (c *Client) ResumeAutomation(id string, revision uint64) (automation.Defini
 	return row, err
 }
 
-func (c *Client) RunAutomation(id, requestID string) (automation.Run, error) {
+func (c *Client) RunAutomation(id, requestID string, input json.RawMessage) (automation.Run, error) {
 	var run automation.Run
-	err := c.doJSON(http.MethodPost, automationPath(id)+"/run", map[string]string{"request_id": requestID}, &run)
+	body := struct {
+		RequestID string          `json:"request_id"`
+		Input     json.RawMessage `json:"input,omitempty"`
+	}{requestID, input}
+	var payload bytes.Buffer
+	enc := json.NewEncoder(&payload)
+	// Escaping HTML could expand a valid input beyond the daemon's size limit.
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(body); err != nil {
+		return run, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), unaryRequestTimeout)
+	defer cancel()
+	err := c.doJSONRequest(ctx, http.MethodPost, automationPath(id)+"/run", &payload, &run)
 	return run, err
 }
 

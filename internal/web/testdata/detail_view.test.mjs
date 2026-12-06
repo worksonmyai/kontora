@@ -6,6 +6,7 @@ import { kontoraBoard } from '../ui/board.js';
 import { kontoraDetail } from '../ui/detail.js';
 import { kontoraMobile } from '../ui/mobile.js';
 import { kontoraActivity } from '../ui/activity.js';
+import { kontoraTickets } from '../ui/tickets.js';
 
 function app() {
   const scroller = { scrollTop: 85, getClientRects: () => [1] };
@@ -26,6 +27,7 @@ function app() {
     _activityExplicit: true, logFollow: false, logViewStage: 'code',
     $nextTick: fn => { fn?.(); return Promise.resolve(); },
     mobileHasRun: t => !!t.history?.length, executionActive: t => t?.status === 'in_progress',
+    hasLiveTerminal: kontoraTickets().hasLiveTerminal,
     runningRun: () => null, editorCanEdit: () => false,
     mobileSwitchTab(mode) { this.detailTab = mode; calls.push(['mobile', mode]); },
     switchTab(mode) { this.activeTab = mode; calls.push(['desktop', mode]); },
@@ -203,6 +205,26 @@ for (const [label, mobile, kind, saved, expected, explicit] of [
   await selection;
   assert.equal(state.detailTab, expected);
   assert.equal(terminals, expected === 'terminal' ? 1 : 0);
+});
+
+for (const isMobile of [false, true]) test(`live session hands off to action Activity (${isMobile ? 'phone' : 'desktop'})`, () => {
+  const { state } = integratedApp();
+  const previous = { id: 'kon-test', status: 'in_progress', stage: 'code' };
+  const reads = [];
+  Object.assign(state, {
+    isMobile, activeTab: 'session', detailTab: 'terminal', terminalOpen: true, terminalRW: true,
+    selectedTicket: { ...previous, stage: 'publish', history: [{ stage: 'publish' }],
+      graph_definition: { nodes: [{ id: 'publish', type: 'action' }] } },
+    activityTarget: kontoraActivity().activityTarget,
+    closeTerminal() { this.terminalOpen = false; },
+    openTerminal() { assert.fail('an action cannot open a terminal'); },
+    fetchActivity(stage, run) { reads.push([stage, run]); },
+  });
+  state.reconcileOutput(previous);
+  assert.equal(state.outputTab(), 'activity');
+  assert.equal(state.terminalOpen, false);
+  assert.equal(state.terminalRW, false);
+  assert.deepEqual(reads, [['publish', 1]]);
 });
 
 for (const route of ['reopen', 'resize']) {

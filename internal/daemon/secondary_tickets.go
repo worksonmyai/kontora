@@ -997,6 +997,7 @@ func (d *Daemon) ClaimSecondaryTicket(source, id, revision string) (web.TicketIn
 	d.mu.Lock()
 	delete(d.transferBlocked, id)
 	d.tickets[id] = newTicketState(t, path)
+	d.events.Seed(id, string(t.Status))
 	if t.IsPassiveEpic() {
 		d.rederiveEpicLocked(id, "")
 	}

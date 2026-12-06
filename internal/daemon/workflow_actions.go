@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -12,7 +13,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
-	"github.com/worksonmyai/kontora/internal/ticket/store"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -42,50 +42,26 @@ func (d *Daemon) workflowActionTicket(repo app.MutationRepository, id string, re
 
 // workflowRetryService checks probe termination under the same lock as re-arming.
 // A move to todo is not an explicit authorization to re-arm a wait.
-func (d *Daemon) workflowRetryService(id string, rearmWait bool) *app.Service {
-	repo := store.NewDaemonRepo(store.DaemonRepoCallbacks{
-		PathLookup: func(id string) (string, error) {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			if ts := d.tickets[id]; ts != nil {
-				return ts.filePath, nil
-			}
-			return "", app.ErrNotFound
-		},
-		ListTickets: func() []*app.StoredTicket {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			out := make([]*app.StoredTicket, 0, len(d.tickets))
-			for _, ts := range d.tickets {
-				out = append(out, &app.StoredTicket{Ticket: ts.ticket.Clone(), FilePath: ts.filePath})
-			}
-			return out
-		},
-		WithMutation: func(fn func(app.MutationRepository) error) error {
-			return d.withTicketMutation(func(scoped app.MutationRepository) error {
-				st, err := scoped.Get(id)
-				if err != nil {
-					return err
-				}
-				if d.launchBlocksPickup(id) {
-					return fmt.Errorf("%w: ticket launch termination is unconfirmed; inspect its launch journal", app.ErrInvalidState)
-				}
-				if d.workflowProbeActiveLocked(id) {
-					return fmt.Errorf("%w: wait for the workflow probe to stop before retry", app.ErrInvalidState)
-				}
-				if workflowConditionJournalExists(d.config(), id) {
-					return fmt.Errorf("%w: cannot retry while a workflow condition journal exists", app.ErrInvalidState)
-				}
-				if state := st.Ticket.GraphState; state != nil && state.Wait != nil {
-					if !rearmWait {
-						return fmt.Errorf("%w: use retry to re-arm the workflow wait", app.ErrInvalidState)
-					}
-				}
-				return fn(scoped)
-			})
-		},
+func (d *Daemon) workflowRetryService(ctx context.Context, id string, rearmWait bool) *app.Service {
+	return d.buildServiceContext(ctx, func(scoped app.MutationRepository) error {
+		st, err := scoped.Get(id)
+		if err != nil {
+			return err
+		}
+		if d.launchBlocksPickup(id) {
+			return fmt.Errorf("%w: ticket launch termination is unconfirmed; inspect its launch journal", app.ErrInvalidState)
+		}
+		if d.workflowProbeActiveLocked(id) {
+			return fmt.Errorf("%w: wait for the workflow probe to stop before retry", app.ErrInvalidState)
+		}
+		if workflowConditionJournalExists(d.config(), id) {
+			return fmt.Errorf("%w: cannot retry while a workflow condition journal exists", app.ErrInvalidState)
+		}
+		if state := st.Ticket.GraphState; !rearmWait && state != nil && state.Wait != nil {
+			return fmt.Errorf("%w: use retry to re-arm the workflow wait", app.ErrInvalidState)
+		}
+		return nil
 	})
-	return app.New(d.config, repo, &daemonRuntime{d: d})
 }
 
 func (d *Daemon) WorkflowRestart(id string) error {

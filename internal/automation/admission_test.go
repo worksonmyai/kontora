@@ -47,6 +47,65 @@ func TestAllocationDispositionSurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestAllocateDecidingSerializesPromotion(t *testing.T) {
+	for _, promoteFirst := range []bool{false, true} {
+		name := "replace before promotion"
+		if promoteFirst {
+			name = "promote before replacement"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, id, now := openTestStore(t)
+			first, _, err := s.Allocate(id, "manual", "first", time.Time{}, time.Time{}, now)
+			require.NoError(t, err)
+			promote := func() error {
+				_, err := s.UpdateRun(id, first.N, func(r *Run) error {
+					if r.Phase != "queued" {
+						return ErrConflict
+					}
+					r.Phase, r.StartedAt = "preparing", now
+					return nil
+				})
+				return err
+			}
+			if promoteFirst {
+				require.NoError(t, promote())
+			}
+			promotion := make(chan error, 1)
+			second, replay, err := s.AllocateDeciding(id, "event", "event:replace", time.Time{}, time.Time{}, now, nil, func(_ string, unfinished []Run) Admission {
+				if !promoteFirst {
+					attempted := make(chan struct{})
+					go func() {
+						close(attempted)
+						promotion <- promote()
+					}()
+					<-attempted
+				}
+				if unfinished[0].Phase == "queued" {
+					return Admission{StopQueued: []uint64{unfinished[0].N}}
+				}
+				return Admission{}
+			})
+			require.NoError(t, err)
+			require.False(t, replay)
+			previous, err := s.GetRun(id, first.N)
+			require.NoError(t, err)
+			if promoteFirst {
+				require.Equal(t, "preparing", previous.Phase)
+			} else {
+				require.ErrorIs(t, <-promotion, ErrConflict)
+				require.Equal(t, "stopping", previous.Phase)
+			}
+			replayed, found, err := s.AllocateDeciding(id, "event", "event:replace", time.Time{}, time.Time{}, now, nil, func(string, []Run) Admission {
+				t.Fatal("receipt replay should not recompute overlap")
+				return Admission{}
+			})
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, second, replayed)
+		})
+	}
+}
+
 func TestAutomationIDNamespace(t *testing.T) {
 	for _, tc := range []struct {
 		id   string

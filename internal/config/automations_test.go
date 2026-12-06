@@ -38,6 +38,37 @@ func TestAutomationsDefaultsAndNoFilesystemValidation(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestAutomationEventFilters(t *testing.T) {
+	base := strings.Replace(automationBody, "    schedule: '0 3 * * *'\n", "", 1)
+	for _, tc := range []struct{ name, trigger, wantErr string }{
+		{"built-in and custom statuses", "event: status_changed\n        to: [needs_review, done]\n        from: [open]\n        project: repo-1", ""},
+		{"event without filters", "event: worktree_removed", ""},
+		{"unknown project", "event: ticket_created\n        project: missing", `on[0].project: unknown project "missing"`},
+		{"unknown destination", "event: status_changed\n        to: [misspelled]", `on[0].to: unknown status "misspelled"`},
+		{"unknown origin", "event: status_changed\n        from: [waiting]", `on[0].from: unknown status "waiting"`},
+		{"filter on another event", "event: ticket_created\n        to: [done]", `only valid for status_changed`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := base + "    on:\n      - " + tc.trigger + "\n"
+			yml := configWithAutomation(body) + "statuses: [needs_review]\nprojects:\n  repo-1:\n    path: ~/repo\n"
+			cfg, err := LoadReader(strings.NewReader(yml))
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			spec := cfg.Automations["nightly-report"]
+			require.Empty(t, spec.Schedule)
+			require.Len(t, spec.On, 1)
+			encoded, err := yaml.Marshal(cfg)
+			require.NoError(t, err)
+			roundtrip, err := LoadReader(strings.NewReader(string(encoded)))
+			require.NoError(t, err)
+			require.True(t, spec.Equal(roundtrip.Automations["nightly-report"]))
+		})
+	}
+}
+
 func TestAutomationsValidation(t *testing.T) {
 	cases := []struct{ name, body string }{
 		{"unknown agent", automationBody + "    agent: absent\n"},

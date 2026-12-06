@@ -11,12 +11,20 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/worksonmyai/kontora/internal/process"
 	glua "github.com/yuin/gopher-lua"
 )
 
-const maxExecStream = 1 << 20
+const (
+	maxExecStream        = 1 << 20
+	execGroupStopTimeout = time.Second
+	execCancelWait       = 2 * time.Second
+)
+
+type execCallKey struct{}
+type execCallState struct{ uncertain error }
 
 type execRequest struct {
 	args               []string
@@ -78,6 +86,9 @@ func execCommand(baseEnv []string) glua.LGFunction {
 		defer cancel()
 		got, err := awaitExec(ctx, request.run)
 		if err != nil {
+			if state, _ := ctx.Value(execCallKey{}).(*execCallState); state != nil && errors.Is(err, process.ErrTerminationUncertain) {
+				state.uncertain = err
+			}
 			L.RaiseError("k.exec: %s", err)
 		}
 		result := L.CreateTable(0, 3)
@@ -96,7 +107,7 @@ func awaitExec(ctx context.Context, run func(context.Context) (execResult, error
 		failure any
 	}
 	done := make(chan outcome, 1)
-	// Lookup and Start can block in the kernel. The worker still owns cleanup after cancellation.
+	// The worker owns cleanup, even if a blocked Start outlasts the cancellation wait.
 	go func() {
 		var out outcome
 		defer func() {
@@ -105,14 +116,28 @@ func awaitExec(ctx context.Context, run func(context.Context) (execResult, error
 		}()
 		out.result, out.err = run(ctx)
 	}()
-	select {
-	case out := <-done:
+	result := func(out outcome) (execResult, error) {
 		if out.failure != nil {
-			panic(out.failure)
+			return execResult{}, fmt.Errorf("%w: recovered command worker panic: %v", process.ErrTerminationUncertain, out.failure)
 		}
 		return out.result, out.err
+	}
+	select {
+	case out := <-done:
+		return result(out)
 	case <-ctx.Done():
-		return execResult{}, ctx.Err()
+		timer := time.NewTimer(execCancelWait)
+		defer timer.Stop()
+		select {
+		case out := <-done:
+			_, err := result(out)
+			if errors.Is(err, ctx.Err()) {
+				return execResult{}, err
+			}
+			return execResult{}, errors.Join(ctx.Err(), err)
+		case <-timer.C:
+			return execResult{}, errors.Join(ctx.Err(), process.ErrTerminationUncertain)
+		}
 	}
 }
 
@@ -229,6 +254,12 @@ func runExec(ctx context.Context, cmd *exec.Cmd, stdin string, stdoutTail int) (
 	}
 	observerErr := <-exited
 	waitErr := cmd.Wait()
+	if killErr == nil {
+		killErr = confirmExecGroupStopped(cmd.Process.Pid)
+	}
+	if killErr != nil {
+		killErr = errors.Join(process.ErrTerminationUncertain, killErr)
+	}
 	if err := errors.Join(drainErr, killErr, observerErr); err != nil {
 		return execResult{}, err
 	}
@@ -280,6 +311,23 @@ func stopExecGroup(pid int) error {
 		return nil
 	}
 	return fmt.Errorf("kill command process group: %w", err)
+}
+
+func confirmExecGroupStopped(pgid int) error {
+	deadline := time.Now().Add(execGroupStopTimeout)
+	for {
+		err := syscall.Kill(-pgid, 0)
+		if errors.Is(err, syscall.ESRCH) || execGroupEmpty(pgid) {
+			return nil
+		}
+		if err != nil && !errors.Is(err, syscall.EPERM) {
+			return fmt.Errorf("inspect command process group: %w", err)
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("command process group %d still has unconfirmed members after SIGKILL", pgid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 type execOutput struct {

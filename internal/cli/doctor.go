@@ -483,6 +483,14 @@ func (c doctorCatalog) WaitMode(name string) (*config.PluginWaitMode, error) {
 	return c.Catalog.WaitMode(name)
 }
 
+func (c doctorCatalog) ActionMode(name string) (*config.PluginActionMode, error) {
+	key, _, _ := strings.Cut(name, "/")
+	if _, ok := c.loaded[key]; !ok {
+		return nil, nil
+	}
+	return c.Catalog.ActionMode(name)
+}
+
 func checkLivePluginErrors(configPath string, cfg *config.Config, daemonRunning bool, check checkFunc) {
 	if cfg == nil {
 		// An invalid draft can be why the live registry has a reload error.

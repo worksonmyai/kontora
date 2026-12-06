@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	glua "github.com/yuin/gopher-lua"
 )
@@ -18,6 +19,8 @@ type (
 	PluginContext = pluginwire.PluginContext
 	ProbeInput    = pluginwire.ProbeInput
 	ProbeResult   = pluginwire.ProbeResult
+	ActionInput   = pluginwire.ActionInput
+	ActionResult  = pluginwire.ActionResult
 	Channel       = pluginwire.Channel
 	CallError     = pluginwire.CallError
 )
@@ -29,6 +32,7 @@ type raisedError struct {
 }
 
 func (p *Plugin) Probe(ctx context.Context, input ProbeInput) (ProbeResult, error) {
+	ctx = pluginwire.WithScope(ctx, pluginwire.Scope{Ticket: input.TicketID})
 	input.Settings = settingsOrEmpty(input.Settings)
 	input.Plugin.Settings = settingsOrEmpty(input.Plugin.Settings)
 	var result ProbeResult
@@ -37,7 +41,7 @@ func (p *Plugin) Probe(ctx context.Context, input ProbeInput) (ProbeResult, erro
 		if !ok {
 			return fmt.Errorf("unknown wait mode %q", input.Mode)
 		}
-		return v.invoke(wait.fn, []any{input}, func(value glua.LValue) error {
+		return v.invoke(wait.fn, []any{input}, 1, func(value glua.LValue) error {
 			var err error
 			result, err = v.probeResult(value, wait.ports)
 			return err
@@ -79,6 +83,68 @@ func (v *vm) probeResult(value glua.LValue, ports []string) (ProbeResult, error)
 	return ProbeResult{Port: result.Port, Summary: result.Summary, Output: result.Output, RetryAfter: after}, nil
 }
 
+func (p *Plugin) Action(ctx context.Context, input ActionInput) (ActionResult, error) {
+	ctx = pluginwire.WithScope(ctx, pluginwire.Scope{Ticket: input.TicketID})
+	execState := new(execCallState)
+	ctx = context.WithValue(ctx, execCallKey{}, execState)
+	input.Settings = settingsOrEmpty(input.Settings)
+	input.Plugin.Settings = settingsOrEmpty(input.Plugin.Settings)
+	var result ActionResult
+	err := p.call(ctx, "action", 60*time.Second, func(v *vm) error {
+		action, ok := v.actions[p.localType(input.Mode)]
+		if !ok {
+			return fmt.Errorf("unknown action mode %q", input.Mode)
+		}
+		return v.invoke(action.fn, []any{input}, glua.MultRet, func(value glua.LValue) error {
+			var err error
+			result, err = v.actionResult(value, action.ports)
+			return err
+		})
+	})
+	// Lua can catch host errors, but it cannot turn uncertain cleanup into success.
+	if execState.uncertain != nil {
+		return ActionResult{}, errors.Join(err, execState.uncertain)
+	}
+	if err != nil {
+		return ActionResult{}, err
+	}
+	return result, nil
+}
+
+func (v *vm) actionResult(value glua.LValue, ports []string) (ActionResult, error) {
+	if err := v.json.checkObject(value); err != nil {
+		return ActionResult{}, err
+	}
+	var result ActionResult
+	if err := v.json.decodeResult(v.L.Context(), value, &result); err != nil {
+		return ActionResult{}, err
+	}
+	if result.Port == "" {
+		return ActionResult{}, errors.New("action result requires a port")
+	}
+	if !slices.Contains(ports, result.Port) {
+		return ActionResult{}, fmt.Errorf("returned undeclared port %q", result.Port)
+	}
+	return result, nil
+}
+
+func (p *Plugin) HandleEvent(ctx context.Context, e event.Event) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return p.call(ctx, "on."+string(e.Kind), 0, func(v *vm) error {
+		fn := v.events[e.Kind]
+		if fn == nil {
+			return fmt.Errorf("no handler for event %q", e.Kind)
+		}
+		return v.invoke(fn, []any{e}, 1, func(value glua.LValue) error {
+			if value != glua.LNil {
+				return errors.New("event handler must return nil")
+			}
+			return nil
+		})
+	})
+}
+
 func (p *Plugin) Deliver(ctx context.Context, channel Channel, event pluginwire.Event) error {
 	channel.Settings = settingsOrEmpty(channel.Settings)
 	channel.Plugin.Settings = settingsOrEmpty(channel.Plugin.Settings)
@@ -87,7 +153,7 @@ func (p *Plugin) Deliver(ctx context.Context, channel Channel, event pluginwire.
 		if fn == nil {
 			return fmt.Errorf("unknown channel type %q", channel.Type)
 		}
-		return v.invoke(fn, []any{channel, event}, nil)
+		return v.invoke(fn, []any{channel, event}, glua.MultRet, nil)
 	})
 }
 
@@ -100,7 +166,7 @@ func (p *Plugin) Doctor(ctx context.Context, plugin PluginContext) ([]pluginwire
 		if v.doctor == nil {
 			return nil
 		}
-		return v.invoke(v.doctor, []any{plugin}, func(value glua.LValue) error {
+		return v.invoke(v.doctor, []any{plugin}, 1, func(value glua.LValue) error {
 			t, ok := value.(*glua.LTable)
 			if !ok {
 				return errors.New("doctor must return a list of rows")
@@ -208,7 +274,7 @@ func (p *Plugin) run(ctx context.Context, invoke func(*vm) error) error {
 	return err
 }
 
-func (v *vm) invoke(fn *glua.LFunction, args []any, read func(glua.LValue) error) error {
+func (v *vm) invoke(fn *glua.LFunction, args []any, returns int, read func(glua.LValue) error) error {
 	L := v.L
 	ctx := L.Context()
 	top := L.GetTop()
@@ -225,17 +291,16 @@ func (v *vm) invoke(fn *glua.LFunction, args []any, read func(glua.LValue) error
 		}
 		L.Push(value)
 	}
-	returns := 1
-	if read == nil {
-		returns = glua.MultRet
-	}
 	if err := L.PCall(len(args), returns, nil); err != nil {
 		return err
 	}
 	var err error
-	if read != nil {
+	switch {
+	case read != nil && L.GetTop() != top+1:
+		err = errors.New("handler must return exactly one result")
+	case read != nil:
 		err = read(L.Get(-1))
-	} else if L.GetTop() != top {
+	case L.GetTop() != top:
 		err = errors.New("deliver must not return a result")
 	}
 	if err != nil && fn.Proto != nil {

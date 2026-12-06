@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
@@ -68,6 +69,73 @@ func (r *Registry) probe(ctx context.Context, input pluginwire.ProbeInput, expec
 		}
 		return e.Runtime.Probe(ctx, input)
 	})
+}
+
+// PrepareAction binds the runtime generation. before runs after dispatch, with no registry lock held.
+func (r *Registry) PrepareAction(mode string) func(context.Context, pluginwire.ActionInput, func(context.Context) error) (pluginwire.ActionResult, error) {
+	name, _ := splitPluginType(mode)
+	r.mu.Lock()
+	expected := r.entries[name]
+	r.mu.Unlock()
+	return func(ctx context.Context, input pluginwire.ActionInput, before func(context.Context) error) (pluginwire.ActionResult, error) {
+		if expected == nil {
+			return pluginwire.ActionResult{}, &unavailableError{name: name}
+		}
+		return r.action(ctx, mode, input, expected, before)
+	}
+}
+
+func (r *Registry) Action(ctx context.Context, mode string, input pluginwire.ActionInput) (pluginwire.ActionResult, error) {
+	return r.action(ctx, mode, input, nil, nil)
+}
+
+func (r *Registry) action(ctx context.Context, mode string, input pluginwire.ActionInput, expected *entry, before func(context.Context) error) (pluginwire.ActionResult, error) {
+	ctx, cancel := withFallbackTimeout(ctx, 60*time.Second)
+	defer cancel()
+	name, kind := splitPluginType(mode)
+	return call(ctx, r, name, "action", nil, expected, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (result pluginwire.ActionResult, err error) {
+		input.Plugin, input.Mode = info, mode
+		for _, action := range e.Descriptor.Actions {
+			if action.Name == kind {
+				input.Settings, err = withDefaults(input.Settings, action.Fields)
+				if err != nil {
+					return result, err
+				}
+				break
+			}
+		}
+		if before != nil {
+			if err := before(ctx); err != nil {
+				return result, err
+			}
+		}
+		return e.Runtime.Action(ctx, input)
+	})
+}
+
+func (r *Registry) PrepareEventHandler(name string) func(context.Context, event.Event) error {
+	r.mu.Lock()
+	expected := r.entries[name]
+	r.mu.Unlock()
+	return func(ctx context.Context, e event.Event) error {
+		if expected == nil {
+			return &unavailableError{name: name}
+		}
+		return r.handleEvent(ctx, name, e, expected)
+	}
+}
+
+func (r *Registry) HandleEvent(ctx context.Context, name string, e event.Event) error {
+	return r.handleEvent(ctx, name, e, nil)
+}
+
+func (r *Registry) handleEvent(ctx context.Context, name string, e event.Event, expected *entry) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	_, err := call(ctx, r, name, "on."+string(e.Kind), nil, expected, func(ctx context.Context, entry *entry, _ pluginwire.PluginContext) (struct{}, error) {
+		return struct{}{}, entry.Runtime.HandleEvent(ctx, e)
+	})
+	return err
 }
 
 func (r *Registry) Deliver(ctx context.Context, channel pluginwire.Channel, event pluginwire.Event) error {
@@ -173,7 +241,7 @@ func (r *Registry) dispatch(ctx context.Context, name string, notification *plug
 		}
 		e := r.entries[name]
 		if expected != nil && e != expected {
-			return name, nil, counts, fmt.Errorf("plugin %q changed since the probe was scheduled: %w", name, ErrUnavailable)
+			return name, nil, counts, fmt.Errorf("plugin %q changed since the call was scheduled: %w", name, ErrUnavailable)
 		}
 		if e == nil {
 			return name, nil, counts, &unavailableError{name: name}

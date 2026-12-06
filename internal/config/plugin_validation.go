@@ -61,7 +61,7 @@ func (c *Config) pluginWaitPorts(node WorkflowNode) (workflowPortPolicy, error) 
 		return workflowPortPolicy{}, err
 	}
 	if mode == nil {
-		return workflowPortPolicy{required: []string{"timeout"}, descriptorDeferred: true}, nil
+		return workflowPortPolicy{required: []string{"timeout"}, descriptorDeferred: true, excluded: []string{"released"}}, nil
 	}
 	poll := mode.DefaultPoll
 	if node.Poll != nil {
@@ -77,14 +77,56 @@ func (c *Config) pluginWaitPorts(node WorkflowNode) (workflowPortPolicy, error) 
 	return workflowPortPolicy{required: ports}, nil
 }
 
-func validateSettings(raw json.RawMessage, fields []PluginField) error {
-	var values map[string]any
-	if len(raw) != 0 {
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.UseNumber()
-		if !json.Valid(raw) || dec.Decode(&values) != nil || values == nil {
-			return errSettingsMapping
+func (c *Config) pluginActionPorts(node WorkflowNode) (workflowPortPolicy, error) {
+	mode, err := c.catalog.ActionMode(node.Mode)
+	if err != nil {
+		return workflowPortPolicy{}, err
+	}
+	if mode == nil {
+		_, err := decodeJSONSettings(node.With)
+		return workflowPortPolicy{descriptorDeferred: true, excluded: []string{"timeout", "released"}}, err
+	}
+	if err := validateSettings(node.With, mode.Fields); err != nil {
+		return workflowPortPolicy{}, err
+	}
+	return workflowPortPolicy{required: mode.Ports}, nil
+}
+
+// PluginFields reports the descriptor fields for a plugin node, when available.
+func (n WorkflowNode) PluginFields(c Catalog) ([]PluginField, bool) {
+	if c == nil {
+		return nil, false
+	}
+	switch {
+	case n.Type == "action":
+		if mode, err := c.ActionMode(n.Mode); err == nil && mode != nil {
+			return mode.Fields, true
 		}
+	case n.Type == "wait" && IsPluginType(n.Mode):
+		if mode, err := c.WaitMode(n.Mode); err == nil && mode != nil {
+			return mode.Fields, true
+		}
+	}
+	return nil, false
+}
+
+func decodeJSONSettings(raw json.RawMessage) (map[string]any, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var values map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if !json.Valid(raw) || dec.Decode(&values) != nil || values == nil {
+		return nil, errSettingsMapping
+	}
+	return values, nil
+}
+
+func validateSettings(raw json.RawMessage, fields []PluginField) error {
+	values, err := decodeJSONSettings(raw)
+	if err != nil {
+		return err
 	}
 	byName := make(map[string]PluginField, len(fields))
 	for _, field := range fields {

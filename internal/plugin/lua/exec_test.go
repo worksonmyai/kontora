@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/process"
 )
 
 func TestExecCommand(t *testing.T) {
@@ -191,7 +192,7 @@ func TestExecCommandGroupCleanup(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("k.exec did not return after command completion or cancellation")
 			}
-			require.Eventually(t, func() bool { return syscall.Kill(pid, 0) == syscall.ESRCH }, time.Second, 10*time.Millisecond, "leader was not reaped")
+			require.ErrorIs(t, syscall.Kill(pid, 0), syscall.ESRCH, "leader must be reaped before returning")
 			require.NoError(t, os.WriteFile(releasePath, []byte("release"), 0o600))
 			require.Never(t, func() bool {
 				data, err := os.ReadFile(childPath)
@@ -250,7 +251,8 @@ func TestExecReturnsWhileStartupIsBlocked(t *testing.T) {
 	select {
 	case err := <-done:
 		require.ErrorIs(t, err, context.Canceled)
-	case <-time.After(time.Second):
+		require.ErrorIs(t, err, process.ErrTerminationUncertain)
+	case <-time.After(2 * execCancelWait):
 		t.Fatal("blocked command startup held the call after cancellation")
 	}
 }

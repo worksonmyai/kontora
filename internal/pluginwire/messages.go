@@ -8,6 +8,8 @@ type Descriptor struct {
 	Settings     []Field                 `json:"settings"`
 	ChannelTypes []ChannelTypeDescriptor `json:"channel_types"`
 	WaitModes    []WaitModeDescriptor    `json:"wait_modes"`
+	Actions      []ActionDescriptor      `json:"actions"`
+	Events       []string                `json:"events,omitempty"`
 	Capabilities []string                `json:"capabilities"`
 }
 
@@ -36,6 +38,13 @@ type WaitModeDescriptor struct {
 	DefaultPoll string   `json:"default_poll"`
 	MinPoll     string   `json:"min_poll"`
 	Fields      []Field  `json:"fields"`
+}
+
+type ActionDescriptor struct {
+	Name   string   `json:"name"`
+	Doc    string   `json:"doc,omitempty"`
+	Ports  []string `json:"ports"`
+	Fields []Field  `json:"fields"`
 }
 
 type Event struct {

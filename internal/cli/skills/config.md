@@ -42,7 +42,7 @@ See `kontora skills show cli "kontora config"` for the supported keys.
 | `system_prompt`, `resume_prompt`, `annotation_prompt` | built-in | Prompt overrides. See Prompts and summaries. |
 | `summary_model`, `summary_effort` | none | Model and effort of the ticket summary pass. See Prompts and summaries. |
 | `summary_prompt` | built-in | Instructions for the ticket summary pass. Graph pipelines can override it. |
-| `hooks` | none | Shell commands at worktree and stage events. See hooks. |
+| `hooks` | none | Shell commands at worktree, stage, and ticket events. See hooks. |
 | `automations` | none | Scheduled agent runs without tickets. See automations. |
 | `agents`, `stages`, `pipelines`, `projects` | none | See their sections. |
 | `notifications`, `web`, `assistant`, `plannotator`, `metrics` | see section | See their sections. |
@@ -223,9 +223,8 @@ See `kontora skills show config Compatibility` before adding `epic_child_pipelin
 
 ## hooks
 
-Hooks run shell commands at three events in a ticket's life. A typical use is
-to copy a gitignored file, such as `.env`, into a fresh worktree before the
-agent starts.
+Hooks run shell commands at events in a ticket's life. Use a hook to copy a
+gitignored file, such as `.env`, into a fresh worktree before the agent starts.
 
 ```yaml
 hooks:
@@ -245,24 +244,40 @@ projects:
 | Event | When it runs |
 |-------|--------------|
 | `worktree_created` | After the daemon creates a worktree, before the agent starts. It does not run for a worktree that a stage reuses, unless an earlier hook failure left that worktree half prepared. |
-| `stage_start` | Before each stage agent starts, including a resume after a daemon restart. Make it safe to run twice. |
-| `stage_end` | After each stage agent exits, before the pipeline chooses the next step. |
+| `stage_start` | Before a stage agent, graph check, or graph action starts. An agent resume after daemon restart can run the hook again. |
+| `stage_end` | When the daemon finalizes a stage agent, graph check, or graph action, before the pipeline chooses the next step. |
+| `ticket_created` | When the daemon first sees a new ticket. |
+| `status_changed` | When the daemon sees a new status on a ticket, including from a file edit. |
+| `worktree_removed` | After the daemon successfully removes a ticket's worktree. |
+
+For graph checks and actions, `stage_end` runs on normal finalization, including
+ordinary failures. It does not run during interruption recovery, including after
+a timeout.
+
+The last three events run in the background. Startup scan and recovery do not
+run these hooks. The daemon drops new hook events when 64 are pending and does
+not replay pending events on restart. These hooks do not affect workflow
+fingerprints.
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `run` | required | Command line for `/bin/sh -c`. It runs in the ticket's worktree. |
+| `run` | required | Command line for `/bin/sh -c`. |
 | `name` | `<event>[<index>]` | Label in the logs and in a recorded failure. |
 | `timeout` | `5m` | The command stops after this long. |
-| `on_failure` | `pause`, or `warn` for `stage_end` | `pause` pauses the ticket and skips the rest of the event's hooks. `warn` logs the failure and continues. |
+| `on_failure` | `warn` for `stage_end` and background hooks, `pause` otherwise | `pause` pauses the ticket and skips the rest of the event's hooks. `warn` logs the failure and continues. Background hooks accept only `warn`. |
 
 Top-level hooks run first, then the hooks of the project that matches the
 ticket's path. Hooks in one list run in order, one at a time. An annotation run
-fires no stage hooks.
+fires no stage hooks. Background hooks run in the ticket's repository, or in
+`tickets_dir` if the ticket has no repository path. Other hooks run in the worktree.
 
 Every hook gets the daemon's environment plus `KONTORA_EVENT`,
 `KONTORA_TICKET_ID`, `KONTORA_TICKET_FILE`, `KONTORA_WORKTREE`,
 `KONTORA_REPO_PATH`, `KONTORA_BRANCH`, `KONTORA_STAGE`, `KONTORA_AGENT`,
-`KONTORA_PROJECT` and `KONTORA_RUN_OUTCOME`. `stage_end` also gets
+`KONTORA_PROJECT` and `KONTORA_RUN_OUTCOME`. `status_changed` gets the old and
+new statuses in `KONTORA_FROM_STATUS` and `KONTORA_TO_STATUS`. `ticket_created`
+sets `KONTORA_TO_STATUS` to the initial status. `worktree_removed` sets
+`KONTORA_WORKTREE` to the removed path. `stage_end` also gets
 `KONTORA_EXIT_CODE`, the runner's exit status. An automation hook also gets
 `KONTORA_AUTOMATION_ID` and `KONTORA_RUN_NUMBER`. Its ticket variables are
 empty. The top-level `environment:` map does not apply to hooks. `run` is not a
@@ -277,10 +292,10 @@ agent binary: anyone who can edit the config can run commands as you.
 
 ## automations
 
-An automation runs an agent on a saved prompt, repository and schedule. It
+An automation runs an agent with a saved prompt and repository. It can start on
+a schedule, on an event, or on request, even with `auto_pick_up: false`. It
 creates no ticket and uses no pipeline, but it shares agent capacity with
-tickets. Schedules and manual runs also work with `auto_pick_up: false`. The
-CLI, the dashboard and the API all edit this block through the daemon. See
+tickets. The CLI, dashboard and API edit this block through the daemon. See
 `kontora skills show cli 'kontora automation'`.
 
 ```yaml
@@ -302,9 +317,14 @@ automations:
 ```
 
 The key is lowercase kebab-case. Kontora also assigns an ID: `aut-` plus 32
-lowercase hexadecimal characters. `name`, `prompt`, `path` and `schedule` are
-required. `agent` defaults to `default_agent`. `enabled` defaults to `false`, so
-a new definition does not run on its schedule until you enable it.
+lowercase hexadecimal characters. `name`, `prompt` and `path` are required.
+Set `schedule`, at least one `on` trigger, or both. `agent` defaults to
+`default_agent`. `enabled` controls schedules and event triggers and defaults
+to `false`. Direct run requests still work when disabled.
+
+`on` is a list of lifecycle event triggers. Set `event` to `ticket_created`,
+`status_changed`, or `worktree_removed`. Use `project` to match a configured
+project. Use `from` and `to` to filter `status_changed` by status.
 
 `schedule` is numeric five-field cron, such as `0 9 * * 1-5`, or a whole-minute
 interval, such as `90m` or `2h`. Seconds, named fields and descriptors such as
@@ -329,7 +349,7 @@ The prompt is a Go template with three contexts:
 | Context | Fields |
 |---------|--------|
 | `.Automation` | `ID`, `Key`, `Name`, `Path`, `Agent`, `Model`, `Schedule`, `Timezone`, `Workspace`, `Overlap`, `Timeout`, `Enabled` |
-| `.Run` | `Number`, `InvocationID`, `Branch`, `Date`, `Trigger`, `ScheduledFor`, `AcceptedAt`, `StartedAt`, `CompletedAt`, `Outcome`, `Result`, `ExitCode`, `Cost` |
+| `.Run` | `Number`, `InvocationID`, `Branch`, `Date`, `Trigger`, `ScheduledFor`, `AcceptedAt`, `StartedAt`, `CompletedAt`, `Outcome`, `Result`, `ExitCode`, `Cost`, `Input`, `InputJSON` |
 | `.LastRun` | The same fields for the previous executed run. Zero values before the first run. |
 
 `{{ file "NAME" }}` and `{{ fileOptional "NAME" }}` read from the run's working

@@ -1,6 +1,7 @@
 package prompt
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -41,6 +42,25 @@ type AutomationRunContext struct {
 	Result       string
 	ExitCode     *int
 	Cost         *string
+	Input        any
+	InputJSON    string // RenderAutomation decodes this into Input.
+}
+
+func (r *AutomationRunContext) decodeInput() error {
+	if r.InputJSON == "" {
+		return nil
+	}
+	if !json.Valid([]byte(r.InputJSON)) {
+		return errors.New("invalid input JSON")
+	}
+	dec := json.NewDecoder(strings.NewReader(r.InputJSON))
+	dec.UseNumber()
+	var input any
+	if err := dec.Decode(&input); err != nil {
+		return err
+	}
+	r.Input = input
+	return nil
 }
 
 type AutomationData struct {
@@ -82,6 +102,12 @@ func RenderAutomation(tmpl string, data AutomationData, workDir string) (string,
 	t, err := CompileAutomation(tmpl)
 	if err != nil {
 		return "", err
+	}
+	if err := data.Run.decodeInput(); err != nil {
+		return "", fmt.Errorf("automation run: %w", err)
+	}
+	if err := data.LastRun.decodeInput(); err != nil {
+		return "", fmt.Errorf("LastRun: %w", err)
 	}
 	t.Funcs(template.FuncMap{"file": fileHelper(workDir), "fileOptional": fileOptionalHelper(workDir)})
 	var buf strings.Builder

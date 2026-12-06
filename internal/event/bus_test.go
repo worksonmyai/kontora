@@ -1,0 +1,126 @@
+package event
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for consumer")
+		var zero T
+		return zero
+	}
+}
+
+func TestObserve(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		seed   string
+		status string
+		forget bool
+		kind   Kind
+		from   string
+	}{
+		{name: "startup seeds without publishing", seed: "todo"},
+		{name: "ticket appears", status: "todo", kind: TicketCreated},
+		{name: "status changes", seed: "todo", status: "done", kind: StatusChanged, from: "todo"},
+		{name: "status stays the same", seed: "todo", status: "todo"},
+		{name: "forgotten ticket reappears", seed: "todo", forget: true, status: "todo", kind: TicketCreated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := New(Options{})
+			defer b.Stop()
+			out := make(chan Event, 4)
+			b.SetConsumers([]Consumer{{Name: "test", Handle: func(_ context.Context, e Event) error { out <- e; return nil }}})
+			if tc.seed != "" {
+				b.Observe(Event{TicketID: "test-1", To: tc.seed})
+			}
+			b.Publish(Event{ID: "before-start", Kind: WorktreeRemoved})
+			b.Start(t.Context())
+			if tc.forget {
+				b.Forget("test-1")
+			}
+			if tc.status != "" {
+				b.Observe(Event{TicketID: "test-1", To: tc.status, Project: "acme", ViaPlugin: true})
+			}
+			b.Publish(Event{ID: "end", Kind: WorktreeRemoved})
+			if tc.kind != "" {
+				got := receive(t, out)
+				require.NotEmpty(t, got.ID)
+				require.False(t, got.At.IsZero())
+				require.Equal(t, Event{
+					ID: got.ID, At: got.At, Kind: tc.kind, TicketID: "test-1",
+					From: tc.from, To: tc.status, Project: "acme", ViaPlugin: true,
+				}, got)
+			}
+			require.Equal(t, "end", receive(t, out).ID)
+		})
+	}
+}
+
+func TestQueueOverflowAndReload(t *testing.T) {
+	var mu sync.Mutex
+	results := map[string]int64{}
+	b := New(Options{OnResult: func(name, result string, count int64) {
+		mu.Lock()
+		defer mu.Unlock()
+		results[name+":"+result] += count
+	}})
+	defer b.Stop()
+
+	entered := make(chan Event, 1)
+	release := make(chan struct{})
+	oldOut, newOut, fastOut := make(chan string, queueCapacity), make(chan string, 1), make(chan Event, 1)
+	slow := Consumer{Name: "slow", Handle: func(ctx context.Context, e Event) error {
+		if e.TicketID == "block" {
+			entered <- e
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return errors.New("test failure")
+		}
+		oldOut <- e.ID
+		return nil
+	}}
+	fast := Consumer{
+		Name:   "fast",
+		Accept: func(e Event) bool { return e.TicketID == "block" },
+		Handle: func(_ context.Context, e Event) error { fastOut <- e; return nil },
+	}
+	b.SetConsumers([]Consumer{slow, fast})
+	b.Start(t.Context())
+	b.Publish(Event{Kind: WorktreeRemoved, TicketID: "block"})
+	require.Equal(t, receive(t, entered), receive(t, fastOut))
+
+	for i := range queueCapacity + 2 {
+		b.Publish(Event{ID: fmt.Sprint(i), Kind: WorktreeRemoved})
+	}
+	require.EqualValues(t, 2, b.Dropped("slow"))
+	require.Zero(t, b.Dropped("fast"))
+
+	slow.Handle = func(_ context.Context, e Event) error { newOut <- e.ID; return nil }
+	b.SetConsumers([]Consumer{slow, fast})
+	close(release)
+	for i := range queueCapacity {
+		require.Equal(t, fmt.Sprint(i), receive(t, oldOut))
+	}
+	b.Publish(Event{ID: "after-reload", Kind: WorktreeRemoved})
+	require.Equal(t, "after-reload", receive(t, newOut))
+	b.SetConsumers([]Consumer{fast})
+	require.EqualValues(t, 2, b.Dropped("slow"))
+	b.Stop()
+	require.Equal(t, map[string]int64{"slow:dropped": 2, "slow:ok": 65, "slow:error": 1, "fast:ok": 1}, results)
+}

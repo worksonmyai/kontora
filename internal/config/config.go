@@ -648,6 +648,9 @@ const (
 	HookWorktreeCreated = "worktree_created"
 	HookStageStart      = "stage_start"
 	HookStageEnd        = "stage_end"
+	HookTicketCreated   = "ticket_created"
+	HookStatusChanged   = "status_changed"
+	HookWorktreeRemoved = "worktree_removed"
 )
 
 // What a hook's failure does to the ticket.
@@ -666,14 +669,24 @@ var hookOnFailureDefaults = map[string]string{
 	HookWorktreeCreated: HookOnFailurePause,
 	HookStageStart:      HookOnFailurePause,
 	HookStageEnd:        HookOnFailureWarn,
+	HookTicketCreated:   HookOnFailureWarn,
+	HookStatusChanged:   HookOnFailureWarn,
+	HookWorktreeRemoved: HookOnFailureWarn,
+}
+
+func isAsyncHook(event string) bool {
+	switch event {
+	case HookTicketCreated, HookStatusChanged, HookWorktreeRemoved:
+		return true
+	default:
+		return false
+	}
 }
 
 // Hooks maps a lifecycle event to the commands that run at it, in order.
 type Hooks map[string][]Hook
 
-// Hook is one shell command run at a lifecycle event. It is run by /bin/sh in
-// the ticket's worktree, so it holds a command line rather than a binary and
-// arguments.
+// Hook is one shell command run by /bin/sh at a lifecycle event.
 type Hook struct {
 	// Name labels the hook in logs and in the error a failure records. A hook
 	// without one is labelled "<event>[<index>]".
@@ -1241,8 +1254,7 @@ func (c *Config) validateHooks() error {
 	return nil
 }
 
-// hookEvents lists the events in the order they occur, for the error message.
-var hookEvents = []string{HookWorktreeCreated, HookStageStart, HookStageEnd}
+var hookEvents = []string{HookWorktreeCreated, HookStageStart, HookStageEnd, HookTicketCreated, HookStatusChanged, HookWorktreeRemoved}
 
 func validateHookSet(scope string, hooks Hooks) error {
 	for _, event := range slices.Sorted(maps.Keys(hooks)) {
@@ -1256,6 +1268,9 @@ func validateHookSet(scope string, hooks Hooks) error {
 			if h.OnFailure != HookOnFailurePause && h.OnFailure != HookOnFailureWarn {
 				return fmt.Errorf("%s %s[%d]: invalid on_failure %q (must be %s or %s)",
 					scope, event, i, h.OnFailure, HookOnFailurePause, HookOnFailureWarn)
+			}
+			if h.OnFailure == HookOnFailurePause && isAsyncHook(event) {
+				return fmt.Errorf("%s %s[%d]: on_failure must be %s for asynchronous hooks", scope, event, i, HookOnFailureWarn)
 			}
 			if h.Timeout.Duration < 0 {
 				return fmt.Errorf("%s %s[%d]: timeout %s must not be negative", scope, event, i, h.Timeout)

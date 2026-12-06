@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -190,6 +191,7 @@ func TestAutomationDefinitionMutations(t *testing.T) {
 	}{
 		{"partial update", "update", []string{"--enabled=false", "--model="}, false},
 		{"rename preserves values", "update", []string{"--name", "Renamed"}, false},
+		{"remove schedule", "update", []string{"--schedule="}, false},
 		{"stale update", "update", []string{"--enabled=false", "--model=", "--revision", "2"}, true},
 		{"duplicate defaults", "duplicate", []string{"--request-id", "copy"}, false},
 		{"duplicate overrides", "duplicate", []string{"--request-id", "copy", "--name", "Other", "--key", "other", "--enabled"}, false},
@@ -203,6 +205,7 @@ func TestAutomationDefinitionMutations(t *testing.T) {
 			spec.Timezone = "Europe/Berlin"
 			spec.Workspace = "repo"
 			spec.Overlap = "queue"
+			spec.On = []automation.Trigger{{Event: "status_changed", To: []string{"closed"}}}
 			current := automation.Definition{ID: testAutomationID, Key: "review", Revision: 5, Spec: spec}
 			var mu sync.Mutex
 			gets, writes := 0, 0
@@ -242,9 +245,12 @@ func TestAutomationDefinitionMutations(t *testing.T) {
 					assert.Equal(t, wantRevision, body.Revision)
 					if tc.sub == "update" {
 						want := current.Spec
-						if tc.name == "rename preserves values" {
+						switch tc.name {
+						case "rename preserves values":
 							want.Name = "Renamed"
-						} else {
+						case "remove schedule":
+							want.Schedule = ""
+						default:
 							want.Enabled = false
 							want.Model = ""
 						}
@@ -312,6 +318,64 @@ func TestAutomationNewStdin(t *testing.T) {
 			if requestID != "" {
 				assert.Equal(t, requestID, gotID)
 			}
+		})
+	}
+}
+
+func TestAutomationRunInputFile(t *testing.T) {
+	large := `"` + strings.Repeat("<", automation.MaxInputSize-2) + `"`
+	for _, tc := range []struct {
+		name, data, want, err string
+		stdin                 bool
+	}{
+		{name: "file", data: "\n  {\"number\":9007199254740993, \"text\":\"<data>\"}\n", want: `{"number":9007199254740993,"text":"<data>"}`},
+		{name: "stdin", data: "[true, null, 2]\n", want: `[true,null,2]`, stdin: true},
+		{name: "at limit", data: large, want: large},
+		{name: "empty", err: "must contain one JSON value", stdin: true},
+		{name: "malformed", data: "{", err: "must be valid JSON"},
+		{name: "two values", data: `{} []`, err: "must be valid JSON"},
+		{name: "over limit", data: large[:len(large)-1] + `<"`, err: "exceeds 64 KiB", stdin: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := make(chan struct{}, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls <- struct{}{}
+				assert.Empty(t, tc.err, "invalid input contacted the daemon")
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, "/api/automations/"+testAutomationID+"/run", r.URL.Path)
+				var body struct {
+					RequestID string          `json:"request_id"`
+					Input     json.RawMessage `json:"input"`
+				}
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				assert.Equal(t, "original", body.RequestID)
+				assert.Equal(t, tc.want, string(body.Input))
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(automation.Run{AutomationID: testAutomationID, N: 7, Input: body.Input})
+			}))
+			defer srv.Close()
+			path := "-"
+			var stdin io.Reader
+			if tc.stdin {
+				stdin = strings.NewReader(tc.data)
+			} else {
+				path = filepath.Join(t.TempDir(), "input.json")
+				require.NoError(t, os.WriteFile(path, []byte(tc.data), 0600))
+			}
+			out, diagnostics, err := runCLISeparated(t, nil, stdin, "automation", "run", testAutomationID,
+				"--url", srv.URL, "--request-id", "original", "--input-file", path, "--json")
+			if tc.err != "" {
+				require.Error(t, err)
+				assert.Contains(t, diagnostics, tc.err)
+				assert.Empty(t, out)
+				assert.Empty(t, calls)
+				return
+			}
+			require.NoError(t, err, diagnostics)
+			var run automation.Run
+			require.NoError(t, json.Unmarshal([]byte(out), &run))
+			assert.JSONEq(t, tc.want, string(run.Input))
+			assert.Len(t, calls, 1)
 		})
 	}
 }

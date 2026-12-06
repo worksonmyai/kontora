@@ -18,6 +18,7 @@ func workflowConfig() *config.Config {
 		Nodes: []config.WorkflowNode{
 			{ID: "write", Type: "agent", Stage: "code", Agent: "claude-sonnet"},
 			{ID: "test", Type: "check", Command: "true"},
+			{ID: "publish", Type: "action", Mode: "ci/package"},
 			{ID: "budget", Type: "loop", Max: 3},
 			{ID: "stop", Type: "end", Status: "paused"},
 		},
@@ -41,7 +42,7 @@ func workflowFixture(t *testing.T) (*config.Config, *memRepo, *spyRuntime, *Serv
 }
 
 func TestWorkflowRetryPreservesExecution(t *testing.T) {
-	for _, cursor := range []string{"write", "test"} {
+	for _, cursor := range []string{"write", "test", "publish"} {
 		t.Run(cursor, func(t *testing.T) {
 			_, repo, runtime, svc := workflowFixture(t)
 			require.NoError(t, repo.tickets["graph-1"].Ticket.SetField("stage", cursor))

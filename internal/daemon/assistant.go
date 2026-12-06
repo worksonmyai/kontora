@@ -913,6 +913,8 @@ func assistantGraph(graph *config.WorkflowGraph) string {
 			}
 		case "check":
 			detail += fmt.Sprintf(" command=%q timeout=%s", node.Command, node.Timeout.Duration)
+		case "action":
+			detail += fmt.Sprintf(" mode=%s timeout=%s", node.Mode, node.Timeout.Duration)
 		case "condition":
 			if node.CommandCondition() {
 				detail += fmt.Sprintf(" command=%q timeout=%s", node.Command, node.Timeout.Duration)

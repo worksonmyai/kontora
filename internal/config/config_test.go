@@ -2636,6 +2636,23 @@ func TestLoadInvalidHooks(t *testing.T) {
 	}
 }
 
+func TestAsyncHookFailurePolicy(t *testing.T) {
+	for _, event := range []string{HookTicketCreated, HookStatusChanged, HookWorktreeRemoved} {
+		t.Run(event, func(t *testing.T) {
+			cfg := &Config{Hooks: Hooks{event: {{Run: "true"}}}}
+			cfg.Hooks.applyDefaults()
+			require.Equal(t, HookOnFailureWarn, cfg.Hooks[event][0].OnFailure)
+			require.NoError(t, cfg.validateHooks())
+
+			cfg.Hooks[event][0].OnFailure = HookOnFailurePause
+			require.ErrorContains(t, cfg.validateHooks(), "hooks "+event+"[0]: on_failure must be warn")
+			cfg.Projects = map[string]Project{"myrepo": {Hooks: cfg.Hooks}}
+			cfg.Hooks = nil
+			require.ErrorContains(t, cfg.validateHooks(), `project "myrepo" hooks `+event+"[0]: on_failure must be warn")
+		})
+	}
+}
+
 func TestHooksFor(t *testing.T) {
 	home := t.TempDir()
 	cfg := &Config{

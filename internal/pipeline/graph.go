@@ -11,10 +11,10 @@ import (
 )
 
 type GraphCompletion struct {
-	NodeID, VisitID, InvocationID, Outcome, Verdict, Summary string
-	ExitCode                                                 int
-	HookWarnings                                             []string
-	Interrupted, InfrastructureError, TerminationUncertain   bool
+	NodeID, VisitID, InvocationID, Outcome, Verdict, Summary, Port string
+	ExitCode                                                       int
+	HookWarnings                                                   []string
+	Interrupted, InfrastructureError, TerminationUncertain         bool
 }
 
 type GraphConditionResult struct {
@@ -64,7 +64,7 @@ func AdvanceGraph(graph *config.WorkflowGraph, stage string, state *ticket.Graph
 		if reason := a.complete(graph, node, completion, entering); reason != "" {
 			return a.pause(reason)
 		}
-	} else if graphExecutable(node) && !entering {
+	} else if node.Executable() && !entering {
 		if a.State.Visit == 0 || a.State.LastResult != nil {
 			return a.pause("invalid executable visit state")
 		}
@@ -272,7 +272,7 @@ func (a *GraphAdvance) prepareCursor(graph *config.WorkflowGraph, completion *Gr
 
 func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.WorkflowNode, completion *GraphCompletion, entering bool) string {
 	s := a.State
-	if !graphExecutable(node) || entering || s.Visit == 0 || completion.NodeID != node.ID || completion.VisitID != s.VisitID || completion.InvocationID == "" {
+	if !node.Executable() || entering || s.Visit == 0 || completion.NodeID != node.ID || completion.VisitID != s.VisitID || completion.InvocationID == "" {
 		return "completion does not match the current node visit"
 	}
 	if s.LastResult != nil {
@@ -280,6 +280,16 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 	}
 	if reason := graphCompletionSafety(completion); reason != "" {
 		return reason
+	}
+	if node.Type == "action" {
+		if completion.Port == "" {
+			return "action completion requires a port"
+		}
+		if _, ok := graph.Target(node.ID, completion.Port); !ok {
+			return fmt.Sprintf("action returned unknown port %q", completion.Port)
+		}
+	} else if completion.Port != "" {
+		return "port is only valid for action completion"
 	}
 	exitCode := completion.ExitCode
 	s.LastResult = &ticket.GraphResult{
@@ -291,12 +301,15 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		return reason
 	}
 	port := "complete"
-	if node.Type == "check" {
+	switch {
+	case node.Type == "action":
+		port = completion.Port
+	case node.Type == "check":
 		port = "pass"
 		if exitCode != 0 {
 			port = "fail"
 		}
-	} else if exitCode != 0 || completion.Outcome == "failed" {
+	case exitCode != 0 || completion.Outcome == "failed":
 		port = "failed"
 	}
 	if !a.follow(graph, node.ID, port, 0) {
@@ -311,7 +324,7 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		switch {
 		case node.Type == "check":
 			handoff.Check = &ticket.GraphCheckHandoff{ExitCode: exitCode}
-		case port == "complete":
+		case node.Type == "action" || port == "complete":
 			handoff.Summary, handoff.Verdict = completion.Summary, completion.Verdict
 		}
 		s.Handoff = handoff
@@ -343,8 +356,8 @@ func (a GraphAdvance) traverse(graph *config.WorkflowGraph) GraphAdvance {
 		if !ok {
 			return a.pause("unknown graph cursor")
 		}
-		switch node.Type {
-		case "agent", "check":
+		switch {
+		case node.Executable():
 			if s.Visit == math.MaxUint64 {
 				return a.pause("graph visit overflow")
 			}
@@ -361,7 +374,7 @@ func (a GraphAdvance) traverse(graph *config.WorkflowGraph) GraphAdvance {
 			s.Continuation = false
 			a.Next = cloneWorkflowNode(node)
 			return a
-		case "wait":
+		case node.Type == "wait":
 			if s.Version != 2 {
 				return a.pause("declared wait requires graph state version 2")
 			}
@@ -371,7 +384,7 @@ func (a GraphAdvance) traverse(graph *config.WorkflowGraph) GraphAdvance {
 			a.Status = ticket.StatusPaused
 			a.Wait = cloneWorkflowNode(node)
 			return a
-		case "condition":
+		case node.Type == "condition":
 			if node.CommandCondition() {
 				a.Condition = cloneWorkflowNode(node)
 				return a
@@ -383,11 +396,11 @@ func (a GraphAdvance) traverse(graph *config.WorkflowGraph) GraphAdvance {
 			if !a.follow(graph, node.ID, port, 0) {
 				return a.pause("missing condition transition")
 			}
-		case "loop":
+		case node.Type == "loop":
 			if reason := a.advanceLoop(graph, node); reason != "" {
 				return a.pause(reason)
 			}
-		case "end":
+		case node.Type == "end":
 			status := ticket.Status(node.Status)
 			if status != ticket.StatusDone && status != ticket.StatusHumanReview && status != ticket.StatusPaused && !ticket.IsCustomRunningStatus(status) {
 				return a.pause("invalid end status")
@@ -448,10 +461,6 @@ func graphVisitID(s *ticket.GraphState) string {
 	return fmt.Sprintf("%s.%d", s.ExecutionID, s.Visit)
 }
 
-func graphExecutable(node config.WorkflowNode) bool {
-	return node.Type == "agent" || node.Type == "check"
-}
-
 func cloneWorkflowNode(node config.WorkflowNode) *config.WorkflowNode {
 	node.Verdicts = slices.Clone(node.Verdicts)
 	node.With = slices.Clone(node.With)
@@ -471,7 +480,7 @@ func validateGraphResult(graph *config.WorkflowGraph, s *ticket.GraphState) stri
 		return "missing or stale executable result identity"
 	}
 	producer, ok := graph.Node(r.NodeID)
-	if !ok || !graphExecutable(producer) {
+	if !ok || !producer.Executable() {
 		return "result producer is not executable"
 	}
 	if r.ExitCode == nil || (r.Outcome != "complete" && r.Outcome != "failed") {
@@ -480,6 +489,12 @@ func validateGraphResult(graph *config.WorkflowGraph, s *ticket.GraphState) stri
 	if producer.Type == "check" {
 		if r.Verdict != "" || (r.Outcome == "failed" && *r.ExitCode == 0) {
 			return "invalid check result"
+		}
+		return ""
+	}
+	if producer.Type == "action" {
+		if r.Outcome != "complete" || *r.ExitCode != 0 || r.Verdict != "" {
+			return "action result requires outcome complete, exit code 0, and no verdict"
 		}
 		return ""
 	}

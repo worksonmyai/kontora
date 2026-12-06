@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { boardLastActivity } from '../ui/board_filter_time.js';
 
 // Dependency-free DOM double: the lifecycle itself runs the SHIPPED Alpine
 // x-data directive and Sortable, not a hand-called imitation of x-init cleanup.
@@ -153,7 +154,9 @@ function harness() {
   ticks.length = 0;
   ctx.Alpine = window.Alpine;
   ctx.Alpine.magic('nextTick', () => (cb) => ticks.push(cb));
-  vm.runInContext(source('ui/board.js').replaceAll('export function ', 'function ') + '\n' + source('ui/epics.js').replace(/^import .*;\n/m, '').replaceAll('export function ', 'function '), ctx);
+  ctx.boardLastActivity = boardLastActivity;
+  const vmSource = file => source(file).replace(/^import .*;\n/gm, '').replaceAll('export function ', 'function ');
+  vm.runInContext(vmSource('ui/board.js') + '\n' + vmSource('ui/epics.js'), ctx);
   vm.runInContext(source('ui/activity.js').replace(/^import .*;\n/gm, '').replaceAll('export function ', 'function ').replaceAll('export const ', 'const '), ctx);
   const state = ctx.kontoraBoard();
   Object.assign(state, ctx.kontoraEpics(), ctx.kontoraActivity(), {

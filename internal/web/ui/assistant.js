@@ -1516,7 +1516,7 @@ export function kontoraAssistant() {
       if (ticket) {
         chips.push({ key: 'ticket', label: ticket.id, kind: 'ticket' });
       }
-      const query = (this.searchQuery || '').trim();
+      const query = [this.searchQuery, !this.isMobile && this.boardFilterTokens].filter(Boolean).join(' ').trim();
       if (query) chips.push({ key: 'filter', label: query, kind: 'filter' });
       if (this.isMobile && this.mobileFilterLabel) chips.push({ key: 'column', label: this.mobileFilterLabel(), kind: 'column' });
       this.assistantContext = chips;

@@ -19,6 +19,7 @@ export function kontoraApp() {
     // reactive read.
     _board: Object.create(null),
     _boardTotal: 0,
+    _boardColumnTotals: Object.create(null),
     _columns: null,
     _columnsSignature: '',
     // Global kontora status counts from the last recomputeBoard pass, used by
@@ -266,9 +267,6 @@ export function kontoraApp() {
     // Memo behind _projectIndex(), with the projects array it was built from.
     _projectByPath: null,
     _projectIndexSrc: null,
-    // Memo behind parseFilterQuery(), with the string it was parsed from.
-    _parsedQuery: null,
-    _parsedQuerySrc: null,
 
     _builtinColumns: [
       { key: 'open', statuses: ['open'], dropStatus: 'open', label: 'Open', color: 'bg-accent', tint: 'var(--st-open)', tip: 'Scheduled drafts can move to Queued when due. Other drafts wait for Run or Queue.', emptyText: 'Create a ticket to get started',

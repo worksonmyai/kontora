@@ -2978,8 +2978,7 @@ test("recomputeBoard applies the search query to the cached board", () => {
   assert.equal(state.filteredTicketCount(), 1);
 });
 
-// A typed value narrows by substring; the `=` form a sidebar click writes
-// matches the whole field.
+// Without `=`, a token matches substrings.
 const tok = (value, exact = false) => ({ value, exact });
 
 test("parseFilterQuery splits the box into tokens and free text", () => {
@@ -2988,8 +2987,7 @@ test("parseFilterQuery splits the box into tokens and free text", () => {
     { name: "a project token", q: "project:kontora", want: { text: "", project: [tok("kontora")], agent: [], epic: [] } },
     { name: "an agent token", q: "agent:Claude", want: { text: "", project: [], agent: [tok("claude")], epic: [] } },
     { name: "an exact token", q: "project:=kontora", want: { text: "", project: [tok("kontora", true)], agent: [], epic: [] } },
-    // A name with a space in it only survives the term split quoted, which is
-    // how the sidebar writes it.
+    // A name with a space needs quotes.
     { name: "a quoted value", q: 'project:="my notes"', want: { text: "", project: [tok("my notes", true)], agent: [], epic: [] } },
     { name: "quoted free text", q: '"two words"', want: { text: "two words", project: [], agent: [], epic: [] } },
     { name: "a token plus free text", q: "project:Kontora Fonts", want: { text: "fonts", project: [tok("kontora")], agent: [], epic: [] } },
@@ -3004,11 +3002,12 @@ test("parseFilterQuery splits the box into tokens and free text", () => {
     { name: "an epic token", q: "epic:kon-e7c1", want: { text: "", project: [], agent: [], epic: [tok("kon-e7c1")] } },
     { name: "a machine token", q: "machine:Stu", want: { text: "", project: [], agent: [], epic: [], machine: [tok("stu")] } },
     { name: "an exact machine token", q: 'machine:="Studio Box"', want: { text: "", project: [], agent: [], epic: [], machine: [tok("studio box", true)] } },
+    { name: "time and flag", q: 'active:now-6h..now is:scheduled', want: { text: '', project: [], agent: [], epic: [], active: [tok('now-6h..now')], is: [tok('scheduled')] } },
     { name: "an empty box", q: "  ", want: { text: "", project: [], agent: [], epic: [] } },
   ];
 
   for (const c of cases) {
-    assert.deepEqual(vmValue(state.parseFilterQuery(c.q)), { machine: [], ...c.want }, c.name);
+    assert.deepEqual(vmValue(state.parseFilterQuery(c.q)), { machine: [], active: [], is: [], ...c.want }, c.name);
   }
 
   // An unknown prefix is matched as the literal it looks like.
@@ -3120,50 +3119,41 @@ test("recomputeBoard narrows the board by project, agent and machine tokens", ()
       { name: 'studio-lab', local: false, paths: ['/other/studio-lab'], available: true, count: 1 },
       { name: 'frost', local: false, paths: ['/missing'], available: false, count: 0 },
     ], c.name);
-    const pressed = machines.filter(row => state.filterTokenActive('machine', row.name));
-    assert.deepEqual(Array.from(pressed, row => row.name),
-      c.q === 'machine:=STUDIO' ? ['Studio'] : c.q === 'machine:=mbp' ? ['MBP'] : [], c.name);
     state.ticketSources = [];
     assert.equal(state.machineRows().length, 0);
   }
 });
 
-test("a sidebar row writes its token into the filter box and takes it back out", () => {
+test('board facet selections OR within each key, AND across keys, and keep search text', () => {
   const state = loadKontoraState();
-  state.configCache = { projects: FILTER_PROJECTS, pipelines: [], agents: [] };
-  state.tickets = FILTER_TICKETS;
-
-  state.toggleFilterToken("project", "agento11y");
-  assert.equal(state.searchQuery, "project:=agento11y");
-  assert.equal(state.filterTokenActive("project", "agento11y"), true);
-  assert.equal(state.filterTokenActive("project", "kontora"), false);
-  assert.equal(state.filterTokenActive("agent", "agento11y"), false);
-
-  // Clicking the active row again clears the box, so the board comes back whole.
-  state.toggleFilterToken("project", "agento11y");
-  assert.equal(state.searchQuery, "");
-  assert.equal(state.filterTokenActive("project", "agento11y"), false);
+  state.configCache = { projects: [{ name: 'another project', path: '/another' }] };
+  state.tickets = [
+    { id: 'api', status: 'done', title: 'Update docs', path: '/api', merge_state: 'unmerged' },
+    { id: 'api-retry', status: 'in_progress', title: 'Update docs', path: '/api', attempt: 1 },
+    { id: 'api-sdk', status: 'done', title: 'Update docs', path: '/api-sdk', merge_state: 'unmerged' },
+    { id: 'another', status: 'cancelled', title: 'Update docs', path: '/another', attempt: 1 },
+    { id: 'irrelevant', status: 'cancelled', title: 'Update examples', path: '/api' },
+  ];
+  state.searchQuery = 'docs project:="another project"';
+  state.boardFilterEdit('project', 'api');
+  state.boardFilterEdit('is', 'retry');
+  state.boardFilterEdit('is', 'unmerged');
   state.recomputeBoard();
-  assert.equal(state.filteredTicketCount(), FILTER_ALL.length);
-
-  // Clicking another row replaces the query rather than adding to it.
-  state.toggleFilterToken("project", "kontora");
-  state.toggleFilterToken("agent", "claude");
-  assert.equal(state.searchQuery, "agent:=claude");
-
-  // The row selects the name it shows, not every name that contains it.
+  assert.equal(state.filteredTicketCount(), 3);
+  assert.deepEqual(bt(state, 'done').map(t => t.id), ['api']);
+  assert.equal(state.colNote('done'), '1 unmerged');
+  assert.equal(state.colCount('cancelled'), 1);
+  assert.equal(state.railCount('cancelled'), 2);
+  assert.equal(state.boardFilterBadge(), 3);
+  const counts = key => Object.fromEntries([...state.boardFilterRows(key)].map(row => [row.value, row.count]));
+  assert.deepEqual(counts('project'), { 'another project': 1, api: 2, 'api-sdk': 1 });
+  assert.deepEqual(counts('is'), { 'needs-input': 0, unmerged: 1, retry: 2, scheduled: 0 });
+  state.boardFilterEdit('is', 'unmerged');
   state.recomputeBoard();
-  assert.deepEqual(bt(state, "in_progress").map(t => t.id), ["kon-1"]);
-
-  // A name with a space in it is quoted, so the row it wrote is still the whole
-  // query and a second click empties the box.
-  state.toggleFilterToken("project", "my notes");
-  assert.equal(state.searchQuery, 'project:="my notes"');
-  assert.equal(state.filterTokenActive("project", "my notes"), true);
-  state.recomputeBoard();
-  assert.deepEqual(bt(state, "in_progress").map(t => t.id), ["kon-5"]);
-  state.toggleFilterToken("project", "my notes");
-  assert.equal(state.searchQuery, "");
+  assert.equal(state.filteredTicketCount(), 2);
+  assert.equal(state.colNote('done'), '');
+  assert.equal(state.searchQuery, 'docs');
+  assert.match(state.boardFilterTokens, /project:="another project"/);
 });
 
 test('project filters distinguish all, case variants, and quoted names', () => {
@@ -3175,9 +3165,10 @@ test('project filters distinguish all, case variants, and quoted names', () => {
   assert.deepEqual([...state.statsProjectOptions()], ['', ...projects.map(project => project.name)]);
   for (const [i, { name }] of projects.entries()) {
     const id = 'kon-' + i;
-    state.toggleFilterToken('project', name);
-    assert.deepEqual([...state.tickets].filter(ticket => state.ticketMatchesQuery(ticket, state.searchQuery)).map(ticket => ticket.id), [id]);
-    assert.equal(state.filterTokenActive('project', name), true);
+    state.boardFilterEdit('project', '');
+    state.boardFilterEdit('project', name);
+    assert.deepEqual([...state.tickets].filter(ticket => state.ticketMatchesQuery(ticket, state.boardQuery())).map(ticket => ticket.id), [id]);
+    assert.equal(state.boardFilterRows('project').find(row => row.value === name).checked, true);
     state.mobileProjectFilter = name;
     assert.deepEqual(Array.from(state.mobileMatchedRows('').values(), ticket => ticket.id), [id]);
     state.archiveSetFilter('project', name);
@@ -3191,52 +3182,42 @@ test('project filters distinguish all, case variants, and quoted names', () => {
   assert.equal(new URLSearchParams(state.statsQuery()).has('project'), false);
 });
 
-test("no sidebar row is active once the query says more than the row does", () => {
+test('activity ranges use the latest timestamp and local calendar boundaries', () => {
   const state = loadKontoraState();
+  const local = (day, hour = 0) => new Date(2026, 2, day, hour).getTime();
+  state.now = local(9, 12);
   const cases = [
-    { name: "the token alone", q: "project:=agento11y", want: true },
-    { name: "exact machine ignores case", q: "machine:=STUDIO", key: "machine", value: "Studio", want: true },
-    { name: "partial machine is not active", q: "machine:studio", key: "machine", value: "Studio", want: false },
-    { name: "a machine plus a project", q: "machine:=studio project:=agento11y", key: "machine", value: "Studio", want: false },
-    { name: "the token with free text", q: "project:=agento11y fonts", want: false },
-    { name: "the token with another key", q: "project:=agento11y agent:=claude", want: false },
-    { name: "the token repeated", q: "project:=agento11y project:=kontora", want: false },
-    { name: "a different value", q: "project:=kontora", want: false },
-    // A typed value narrows by substring, so it is not what the row writes.
-    { name: "the value typed without the = form", q: "project:agento11y", want: false },
-    { name: "an empty box", q: "", want: false },
+    ['1h', { updated_at: local(9, 11) }, true],
+    ['1h', { updated_at: local(9, 11) - 1 }, false],
+    ['3h', { updated_at: local(8), started_at: local(9, 9) }, true],
+    ['24h', { updated_at: local(7), finished_at: local(9) }, true],
+    ['today', { created_at: local(9) }, true],
+    ['today', { created_at: state.now + 1 }, false],
+    ['yesterday', { updated_at: local(8) }, true],
+    ['yesterday', { updated_at: local(9) - 1 }, true],
+    ['yesterday', { updated_at: local(9) }, false],
+    ['7d', {}, false],
+    ['now-6h..now', { updated_at: local(9, 6) }, true],
+    ['2026-03-08..2026-03-08', { updated_at: local(9) - 1 }, true],
+    ['2026-03-08..2026-03-08', { updated_at: local(9) }, false],
+    ['2026-03-09..2026-03-08', { updated_at: local(9, 18) }, true],
   ];
-
-  for (const c of cases) {
-    state.searchQuery = c.q;
-    assert.equal(state.filterTokenActive(c.key || "project", c.value || "agento11y"), c.want, c.name);
+  for (const [range, ticket, match] of cases) {
+    const stamps = Object.fromEntries(Object.entries(ticket).map(([key, at]) => [key, new Date(at).toISOString()]));
+    assert.equal(state.ticketMatchesQuery(stamps, 'active:' + range), match, range);
   }
-});
-
-test("sidebar machine, project and agent rows are wired to the filter tokens", () => {
-  const html = fs.readFileSync(htmlPath, "utf8");
-
-  // A row is a button, so it takes focus and a keypress, not only a click. The
-  // same row drives the archive's own filters while that view is open, so each
-  // binding is a conditional rather than a bare call.
-  assert.match(html, /<button[^>]*@click="currentView === 'archive' \? archiveToggleFacet\('project', p\.name\) : toggleFilterToken\('project', p\.name\)"/, "the project row is a button");
-  assert.match(html, /<button[^>]*@click="currentView === 'archive' \? archiveToggleFacet\('agent', a\) : toggleFilterToken\('agent', a\)"/, "the agent row is a button");
-
-  const machines = html.indexOf('data-machine-filters');
-  assert.ok(machines >= 0 && machines < html.indexOf('<!-- Projects. Clicking'));
-  assert.match(html, /<button[^>]*@click="toggleFilterToken\('machine', machine\.name\)"[^>]*:disabled="!machine\.available"/);
-  assert.match(html, /data-tip="[^"]*machine:name[^"]*machine:=name/);
-  assert.ok(html.includes(`x-show="(configCache?.projects || []).length > 0"`), "no projects, no section");
-  for (const wired of [
-    `archiveFacetActive('project', p.name) : filterTokenActive('project', p.name)) ? 'bg-surface-850`,
-    `:aria-pressed="currentView === 'archive' ? archiveFacetActive('project', p.name) : filterTokenActive('project', p.name)"`,
-    `archiveFacetActive('agent', a) : filterTokenActive('agent', a)) ? 'bg-surface-850`,
-    `:aria-pressed="currentView === 'archive' ? archiveFacetActive('agent', a) : filterTokenActive('agent', a)"`,
-    `x-text="currentView === 'archive' ? archiveFacetCount('agent', a) : agentRunningCount(a)"`,
-    `x-text="archiveFacetCount('project', p.name)"`,
-  ]) {
-    assert.ok(html.includes(wired), wired);
-  }
+  assert.equal(state.filterQueryEmpty(state.parseFilterQuery('active:2026-02-31..now')), true);
+  state.searchQuery = 'active:yesterday';
+  assert.equal(state.boardFilterTimeLabel(), 'Yesterday');
+  const ticket = { status: 'open', created_at: new Date(local(9, 11)).toISOString() };
+  state.tickets = [ticket];
+  state.boardFilterEdit('active', '1h');
+  state.recomputeBoard();
+  assert.equal(state.searchQuery, '');
+  assert.equal(state.filteredTicketCount(), 1);
+  state.now += 30_000;
+  state.recomputeBoard();
+  assert.equal(state.filteredTicketCount(), 0);
 });
 
 test("queueTicketUpdate coalesces a burst into a single recompute", () => {
@@ -4287,7 +4268,8 @@ test("a search query removes only the cards that stopped matching", () => {
   state.recomputeBoard();
 
   assert.deepEqual(built, []);
-  assert.deepEqual(board.ops, ["remove:kon-beta"]);
+  assert.deepEqual(board.ops, ["innerHTML:open", "remove:kon-beta", "innerHTML:human_review", "innerHTML:done"]);
+  assert.match(board.els['col-open'].innerHTML, /nothing matches these filters/);
   assert.deepEqual(board.ids("in_progress"), ["kon-alpha"]);
   assert.equal(board.uids("in_progress")[0], kept);
 });
@@ -4882,7 +4864,7 @@ test("one hidden-status rail keeps keyboard expansion and the per-column drop ho
   assert.match(rail, /x-for="col in collapsedColumns\(\)"/);
   assert.match(rail, /role="button" tabindex="0"/);
   assert.match(rail, /:aria-label="[^"]*col\.label/);
-  assert.match(rail, /x-text="colCount\(col\.key\)"/);
+  assert.match(rail, /x-text="railCount\(col\.key\)"/);
   assert.match(rail, /:id="'col-' \+ col\.key"[^>]*:data-drop-status="col\.dropStatus"[^>]*x-data="boardSortableOwner\(col\.key\)"/);
   assert.match(board, /class="col-head-label"[^>]*:data-tip="col\.tip"/);
   assert.match(board, /x-text="colNote\(col\.key\)"/);
@@ -4937,7 +4919,7 @@ test("index.html gates both empty-board panels on ticketBoardEmpty", () => {
   const html = htmlNoComments();
 
   const desktop = elementWithId(html, "board-empty-desktop");
-  assert.match(desktop, /x-show="!needsInputOnly && ticketBoardEmpty\(\)"/);
+  assert.match(desktop, /x-show="filterQueryEmpty\(boardQuery\(\)\) && ticketBoardEmpty\(\)"/);
   // The panel covers the board instead of replacing it: it is a sibling of
   // #board-cols inside the same board area, so Alpine keeps the column DOM and
   // its Sortable bindings mounted while the panel shows.
@@ -5450,6 +5432,7 @@ test('combined secondary statuses never count as primary execution', () => {
   assert.equal(state.colCount('archived'), 1);
   assert.equal(state._machineCounts.team, 3);
   assert.equal(state.boardTickets('external').length, 1);
+  state.isMobile = true;
   state.needsInputOnly = true;
   state.recomputeBoard();
   assert.equal(state.colCount('archived'), 0);
@@ -8036,7 +8019,7 @@ test("every change that re-derives the archive puts the window back", () => {
   const cases = [
     { name: "a pill", act: s => s.archiveSetFilter("status", "done") },
     { name: "the date range", act: s => s.archiveSetRange("30d") },
-    { name: "a sidebar facet", act: s => s.archiveToggleFacet("project", "web") },
+    { name: "the project filter", act: s => s.archiveSetFilter("project", "web") },
     { name: "a sort column", act: s => s.archiveSort("title") },
     { name: "the sort direction", act: s => s.archiveToggleSortDir() },
     { name: "clear all", act: s => s.archiveClearFilters() },
@@ -8124,28 +8107,6 @@ test("the archive's pill options are the values the rows actually carry", () => 
   assert.deepEqual([...state.archiveOptions("project")], ["", "api", "web"]);
   assert.deepEqual([...state.archiveOptions("agent")], ["all", "claude", "codex"]);
   assert.deepEqual([...state.archiveOptions("status")], ["all", "done", "superseded", "unknown"]);
-});
-
-test("the sidebar facets toggle the archive's own filters and count per name", () => {
-  const state = loadKontoraState();
-  state.archiveRows = [
-    archiveRow({ id: "kon-001", project: "web", agent: "claude" }),
-    archiveRow({ id: "kon-002", project: "web", agent: "codex" }),
-    archiveRow({ id: "kon-003", project: "api", agent: "claude" }),
-  ];
-
-  assert.equal(state.archiveFacetCount("project", "web"), 2);
-  assert.equal(state.archiveFacetCount("agent", "codex"), 1);
-
-  state.archiveToggleFacet("project", "web");
-  assert.equal(state.archiveProject, "web");
-  assert.ok(state.archiveFacetActive("project", "web"));
-  assert.deepEqual(state.archiveView().rows.map(r => r.id), ["kon-001", "kon-002"]);
-
-  // Clicking the active row clears it rather than reselecting it.
-  state.archiveToggleFacet("project", "web");
-  assert.equal(state.archiveProject, "");
-  assert.equal(state.archiveView().shown, 3);
 });
 
 test("clear all empties the box and every pill", () => {
@@ -12256,7 +12217,7 @@ test("the desktop filter keeps its slash hint and a separate command-palette but
   // The autocomplete dropdown and its handlers are gone.
   assert.doesNotMatch(filter, /searchOpen|suggestions|selectedIndex|updateSuggestions|applySuggestion|acceptSelection|moveSelection|flatIndex/);
   assert.match(filter, /class="desktop-board-search\b[^>]*\bflex-1\b[^>]*min-w-\[140px\][^>]*max-w-\[320px\]/);
-  assert.match(filter, /<input\b[^>]*id="board-filter"[^>]*x-model="searchQuery"[^>]*placeholder="Filter tickets"/);
+  assert.match(filter, /<input\b[^>]*id="board-filter"[^>]*x-model="searchQuery"[^>]*placeholder="Search tickets"/);
   assert.match(filter, /x-show="searchQuery" @click="clearSearch\(\)"/);
   assert.match(filter, /<kbd\b[^>]*x-show="!searchQuery"[^>]*>\/<\/kbd>/);
   assert.doesNotMatch(filter, /openPalette\(\)/);
@@ -17191,8 +17152,9 @@ test("waitingLabel names the tool, and falls back to it when there is no questio
   assert.equal(state.waitingFor({ id: "x" }), "");
 });
 
-test('Needs input counts search and source matches before applying the toggle', () => {
+test('Phone Needs input counts search and source matches before applying the toggle', () => {
   const state = loadKontoraState();
+  state.isMobile = true;
   state.configCache = { custom_statuses: ['waiting_external'] };
   state.tickets = [waitingTicket({ status: 'waiting_external', execution_active: true }),
     waitingTicket({ id: 'epic', kind: 'epic', epic_execution: 'agent' }),
@@ -19694,7 +19656,7 @@ test("a sibling finishing changes the card signature of every other child", () =
 
 test("the epics rail row opens the page and draws one block per child", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
-  const section = html.match(/<div class="p-2\.5 pt-2" x-show="!needsInputOnly && epics\.length > 0">[\s\S]*?<\/div>\n      <\/div>/);
+  const section = html.match(/<div class="p-2\.5 pt-2" x-show="epics\.length > 0">[\s\S]*?<\/div>\n      <\/div>/);
   assert.ok(section, "the rail must carry an epics section");
   const rail = section[0];
 

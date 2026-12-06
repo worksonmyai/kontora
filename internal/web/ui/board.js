@@ -1,3 +1,5 @@
+import { boardLastActivity } from './board_filter_time.js';
+
 // How long the first key of a two-key shortcut stays armed.
 const KEY_SEQ_MS = 800;
 
@@ -179,7 +181,7 @@ export function kontoraBoard() {
     // the filter narrowing it, which is what "these tickets" refers to.
     boardPageContext() {
       const lines = ['View: ' + this.currentView];
-      const parsed = this.parseFilterQuery(this.searchQuery);
+      const parsed = this.boardQuery();
       if (!this.filterQueryEmpty(parsed)) {
         const parts = [];
         if (parsed.text) parts.push('text "' + parsed.text + '"');
@@ -215,9 +217,10 @@ export function kontoraBoard() {
     },
 
     // Keep .empty-state so Sortable ignores both placeholders.
-    _emptyStateHTML(col, loading = false) {
+    _emptyStateHTML(col, loading = false, filtering = false) {
+      const message = filtering ? 'nothing matches these filters' : col.emptyText.toLowerCase();
       return '<div class="empty-state font-mono text-center text-[12px] text-surface-600 border border-dashed border-surface-700/60 rounded-lg py-7 px-4 mt-1">'
-        + this._escapeHtml(loading ? 'Loading archived tickets…' : '∅ ' + col.emptyText.toLowerCase()) + '</div>';
+        + this._escapeHtml(loading ? 'Loading archived tickets…' : '∅ ' + message) + '</div>';
     },
 
     showInProgress() {
@@ -574,7 +577,8 @@ export function kontoraBoard() {
       if (!before || !after || before.status !== after.status || this.executionActive(before) !== this.executionActive(after) || before.epic_execution !== after.epic_execution) return true;
       var col = this._columnForStatus(after.status);
       if (!col) return true;
-      return this._cardSig(before, col) !== this._cardSig(after, col);
+      return this._cardSig(before, col) !== this._cardSig(after, col) ||
+        (this.boardQuery().active.length > 0 && boardLastActivity(before) !== boardLastActivity(after));
     },
 
     // Mark the column that holds a status as needing a patch on the next render.
@@ -611,8 +615,11 @@ export function kontoraBoard() {
       var prev = this._rendered[key];
       if (!list.length) {
         const loading = key === 'archived' && this.ticketsRefreshing && this.secondaryArchivedCount(this.sourceFilter) > 0;
-        if (dirty || !prev || !prev.empty || prev.loading !== loading) el.innerHTML = this._emptyStateHTML(col, loading);
-        this._rendered[key] = { empty: true, ids: [], sigs: {}, loading };
+        const filtering = !this.filterQueryEmpty(this.boardQuery());
+        if (dirty || !prev || !prev.empty || prev.loading !== loading || prev.filtering !== filtering) {
+          el.innerHTML = this._emptyStateHTML(col, loading, filtering);
+        }
+        this._rendered[key] = { empty: true, ids: [], sigs: {}, loading, filtering };
         return;
       }
       // Null-prototype so a ticket id like "constructor" cannot read a stale
@@ -835,7 +842,7 @@ export function kontoraBoard() {
         if (machine) {
           e.stopPropagation();
           self._closeCardMenu();
-          self.toggleFilterToken('machine', machine.dataset.machine);
+          self.boardFilterEdit('machine', machine.dataset.machine);
           return;
         }
         var card = e.target.closest('.kt-card');
@@ -907,6 +914,12 @@ export function kontoraBoard() {
       };
       const keydown = function (e) {
         if (e.defaultPrevented || self.interactionOwner?.()) { self._keySeq = ''; return; }
+        if (e.key === 'Escape' && self.boardFilterMenu) {
+          e.preventDefault();
+          e.stopPropagation();
+          self.boardFilterCloseMenu(true);
+          return;
+        }
         if (e.key === 'Escape' && self._openMenuId) {
           e.preventDefault();
           e.stopPropagation();
@@ -942,6 +955,13 @@ export function kontoraBoard() {
       }
       var key = (e.key || '').toLowerCase();
       var now = Date.now();
+      if (key === 'f' && !e.isComposing && !this.isMobile && !this.loading &&
+          this.currentView === 'board' && !this.selectedTicket && !this.selectedEpic) {
+        this._keySeq = '';
+        e.preventDefault();
+        if (!e.repeat) this.boardFilterToggleBar();
+        return;
+      }
       if (key === '/' && this.currentView !== 'settings' && !this.isMobile) {
         var filter = document.getElementById('board-filter');
         if (filter?.getClientRects().length) { this._keySeq = ''; e.preventDefault(); filter.focus(); filter.select(); return; }
@@ -1225,8 +1245,9 @@ export function kontoraBoard() {
     recomputeBoard() {
       var cols = this._deriveColumns();
       // Parsed once for the whole pass rather than per ticket.
-      var query = this.parseFilterQuery(this.searchQuery);
-      var filtering = !this.filterQueryEmpty(query);
+      const query = this.prepareFilterQuery(this.boardQuery());
+      const filtering = !this.filterQueryEmpty(query);
+      const columnTotals = Object.create(null);
       // status -> column key. Each status maps to exactly one column.
       var colOf = Object.create(null);
       var board = Object.create(null);
@@ -1239,8 +1260,7 @@ export function kontoraBoard() {
       // needsInput is camelCase on purpose: the loop below writes any key a
       // ticket's status names, and "waiting" is a legal status.
       var counts = { in_progress: 0, paused: 0, todo: 0, done: 0, needsInput: 0 };
-      // Per-agent running tally for the sidebar, filled in this same pass so
-      // agentRunningCount doesn't filter the whole ticket array per agent row.
+      // Agent pickers use the global running tally, even on a filtered board.
       var running = Object.create(null);
       var machineCounts = Object.assign(Object.create(null), this.secondaryArchivedCounts);
       // Passive status rollups are not processes and stay sidebar-only.
@@ -1271,9 +1291,10 @@ export function kontoraBoard() {
         var source = this.isSecondary(t) ? t.source : 'primary';
         machineCounts[source] = (machineCounts[source] || 0) + 1;
         if (this.sourceFilter && source !== this.sourceFilter) continue;
+        columnTotals[key] = (columnTotals[key] || 0) + 1;
         if (filtering && !this.ticketMatchesQuery(t, query)) continue;
         if (needsInput) needsInputCount++;
-        if (this.needsInputOnly && !needsInput) continue;
+        if (this.isMobile && this.needsInputOnly && !needsInput) continue;
         board[key].push(t);
       }
       var total = 0;
@@ -1284,6 +1305,7 @@ export function kontoraBoard() {
         total += list.length;
       });
       this._board = board;
+      this._boardColumnTotals = columnTotals;
       this.mobileBoardChanged();
       this._boardTotal = total;
       this.needsInputCount = needsInputCount;
@@ -1324,8 +1346,11 @@ export function kontoraBoard() {
 
     colCount(key) {
       const loaded = this.boardTickets(key).length;
-      if (key !== 'archived' || this.needsInputOnly || !this.filterQueryEmpty(this.parseFilterQuery(this.searchQuery))) return loaded;
+      if (key !== 'archived' || (this.isMobile && this.needsInputOnly) || !this.filterQueryEmpty(this.boardQuery())) return loaded;
       return loaded + this.secondaryArchivedCount(this.sourceFilter);
+    },
+    railCount(key) {
+      return (this._boardColumnTotals[key] || 0) + (key === 'archived' ? this.secondaryArchivedCount(this.sourceFilter) : 0);
     },
     boardTickets(key) {
       return this._board[key] || [];
@@ -1356,6 +1381,7 @@ export function kontoraBoard() {
 
     clearSearch() {
       this.searchQuery = '';
+      this.boardFilterWriteURL();
     },
   };
 }

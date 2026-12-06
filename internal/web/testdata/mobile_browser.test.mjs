@@ -499,9 +499,9 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
         try {
           const page = await observer.preparePage();
           await observer.navigate(page);
-          const sidebarProject = name => page.locator('aside[data-assistant-sidebar]').getByTitle(name, { exact: true });
           const boardProject = phoneFilters(page).getByRole('combobox', { name: 'Project', exact: true });
-          const boardSearch = page.getByRole('textbox', { name: 'Filter tickets', exact: true });
+          const boardSearch = page.getByRole('textbox', { name: 'Search tickets', exact: true });
+          const boardProjectRow = name => page.getByRole('checkbox').and(page.getByTitle(name, { exact: true }));
           const typedProject = `project:=${JSON.stringify(originalProject)}`;
           const boardRow = id => mobile ? phoneRow(page, id) : page.locator(`#board-cols [data-ticket-id=${JSON.stringify(id)}]`);
           const archiveRow = page.getByRole('region', { name: 'Archived tickets', exact: true }).getByTitle('Archived fixture', { exact: true });
@@ -510,7 +510,7 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
           const archiveSelect = page.getByRole('combobox', { name: 'Filter by project', exact: true });
           const archiveProject = name => mobile
             ? page.getByRole('dialog', { name: 'Project', exact: true }).getByRole('button', { name, exact: true })
-            : sidebarProject(name);
+            : projectOption(archiveSelect, name);
           const stats = page.locator('#stats-view');
           const statsProject = stats.getByRole('combobox', { name: 'Project', exact: true });
           const projectOption = (control, name) => control.locator(`option[value=${JSON.stringify(name)}]`);
@@ -524,14 +524,15 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
               await phoneFilterButton(page).click();
               await boardProject.selectOption(originalProject);
             } else {
-              await expect(sidebarProject(originalProject)).toBeVisible();
               await boardSearch.fill(typedProject);
               await expect(boardRow(longID)).toBeHidden();
             }
           } else if (view === 'Archive') {
             await expect(archiveRow).toBeVisible();
-            if (mobile) await archiveChip('Project').click();
-            await archiveProject(originalProject).click();
+            if (mobile) {
+              await archiveChip('Project').click();
+              await archiveProject(originalProject).click();
+            } else await archiveSelect.selectOption(originalProject);
             if (mobile) await expect(archiveChip('Project: ' + originalProject)).toBeVisible();
             else await expect(archiveSelect).toHaveValue(originalProject);
           } else if (view === 'Stats') {
@@ -570,11 +571,13 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
               await boardProject.selectOption(renamedProject);
               await phoneFilters(page).getByRole('button', { name: 'Close', exact: true }).click();
             } else {
-              await expect(sidebarProject(originalProject)).toHaveCount(0);
               await expect(boardSearch).toHaveValue(typedProject);
               await expect(boardRow('kon-draft')).toBeHidden();
               await boardSearch.fill('');
-              await sidebarProject(renamedProject).click();
+              await boardFilterToggle(page).click();
+              await openBoardFacet(page, 'Project');
+              await expect(boardProjectRow(originalProject)).toHaveCount(0);
+              await boardProjectRow(renamedProject).click();
             }
             await expect(boardRow('kon-draft')).toBeVisible();
             await expect(boardRow(longID)).toBeHidden();
@@ -585,14 +588,14 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
               await archiveChip('Project').click();
             } else await expect(archiveSelect).toHaveValue('');
             await expect(archiveProject(originalProject)).toHaveCount(0);
-            await expect(archiveProject(renamedProject)).toBeVisible();
-            await archiveProject(renamedProject).click();
+            if (mobile) await archiveProject(renamedProject).click();
+            else await archiveSelect.selectOption(renamedProject);
             await expect(archiveRow).toBeVisible();
             await expect(page.getByRole('region', { name: 'Archived tickets', exact: true }).getByText(renamedProject, { exact: true })).toBeVisible();
             if (!mobile) {
               await expect(archiveSelect).toHaveValue(renamedProject);
               await archiveSelect.selectOption({ value: '' });
-              await expect(archiveProject(renamedProject)).toHaveAttribute('aria-pressed', 'false');
+              await expect(archiveSelect).toHaveValue('');
             }
           } else if (view === 'Stats') {
             await expect(projectOption(statsProject, originalProject)).toHaveCount(0);
@@ -2220,51 +2223,132 @@ async function mobileCapture(page, width, theme, state) {
   assert.equal(png.subarray(1, 4).toString(), 'PNG');
   assert.ok(png.length > 1000, `Empty capture: ${state}`);
 }
-test('machine filter survives reload and forgets cleared selections', async t => {
-  const localName = 'Test Mac';
+const boardFilterToggle = page => page.getByRole('button', { name: 'Filter', exact: true });
+const boardFilterBar = page => page.getByRole('group', { name: 'Board filters', exact: true });
+const boardFilterAdd = page => boardFilterBar(page).getByRole('button', { name: 'Add filter', exact: true });
+
+async function openBoardFacet(page, name) {
+  await boardFilterAdd(page).click();
+  await page.getByRole('button', { name, exact: true }).click();
+}
+
+test('board filters persist in the URL, including search and a hidden bar', async t => {
   const local = ticket('kon-local-filter', 'Local fixture');
   const remote = ticket('kon-remote-filter', 'Remote fixture', { source });
   await withPage(t, 1280, 'dark', async page => {
-    const search = page.getByRole('textbox', { name: 'Filter tickets', exact: true });
-    const machines = page.locator('[data-machine-filters]');
-    const localButton = machines.getByRole('button', { name: /^Test Mac\b/ });
-    const remoteButton = machines.getByRole('button', { name: /^studio\b/ });
+    const search = page.getByRole('textbox', { name: 'Search tickets', exact: true });
+    const bar = boardFilterBar(page);
+    const toggle = boardFilterToggle(page);
     const titles = page.locator('#board-cols .card-title');
-    const reload = async () => {
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await ready(page);
-    };
-
-    await localButton.click();
-    await reload();
-    await expect(search).toHaveValue('machine:="Test Mac"');
-    await expect(localButton).toHaveAttribute('aria-pressed', 'true');
+    const params = () => new URL(page.url()).searchParams;
+    await search.focus();
+    await page.keyboard.press('f');
+    await expect(search).toHaveValue('f');
+    await expect(bar).toBeHidden();
+    await search.fill('');
+    await toggle.focus();
+    await page.keyboard.press('f');
+    await expect(bar).toBeVisible();
+    await openBoardFacet(page, 'Machine');
+    const localRow = page.getByRole('checkbox', { name: /^Test Mac\b/ });
+    const remoteRow = page.getByRole('checkbox', { name: /^studio\b/ });
+    await localRow.click();
+    await expect(localRow).toHaveAttribute('aria-checked', 'true');
     await expect(titles).toHaveText([local.title]);
-
-    await remoteButton.click();
-    await reload();
-    await expect(search).toHaveValue('machine:=' + sourceName);
-    await expect(remoteButton).toHaveAttribute('aria-pressed', 'true');
-    await expect(titles).toHaveText([remote.title]);
-
-    await remoteButton.click();
-    await reload();
-    await expect(search).toHaveValue('');
+    await remoteRow.click();
     await expect(titles).toHaveCount(2);
-
-    await remoteButton.click();
-    await search.fill(`machine:=${sourceName} Remote`);
+    await expect(remoteRow).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+    await expect(boardFilterAdd(page)).toBeFocused();
+    await search.fill('Remote');
     await expect(titles).toHaveText([remote.title]);
-    await reload();
-    await expect(search).toHaveValue('');
+    await toggle.click();
+    await expect(bar).toBeHidden();
+    assert.equal(params().get('filters'), 'machine:="test mac" machine:=studio');
+    assert.equal(params().get('q'), 'Remote');
+    assert.equal(params().has('filterBar'), false);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await ready(page);
+    await expect(titles).toHaveText([remote.title]);
+    await expect(search).toHaveValue('Remote');
+    await expect(bar).toBeHidden();
+    await expect(toggle).toHaveText('Filter 1', { useInnerText: true });
+    await toggle.click();
+    const pill = bar.getByRole('button', { name: 'machine Test Mac +1' });
+    await pill.click();
+    await expect(localRow).toHaveAttribute('aria-checked', 'true');
+    await expect(remoteRow).toHaveAttribute('aria-checked', 'true');
+    const popup = page.getByRole('group', { name: 'Filter options', exact: true });
+    assert.ok((await popup.boundingBox()).y > (await pill.boundingBox()).y + (await pill.boundingBox()).height);
+    if (captureDirectory) await mobileCapture(page, 1280, 'dark', 'board-filters-machine');
+    await bar.getByRole('button', { name: 'Clear board filters' }).click();
+    assert.equal(params().has('filters'), false);
+    assert.equal(params().get('filterBar'), '1');
+    await expect(search).toHaveValue('Remote');
+    await page.getByRole('button', { name: 'Clear search' }).click();
     await expect(titles).toHaveCount(2);
+    assert.equal(params().has('q'), false);
 
-    await remoteButton.click();
-    await page.route('**/api/ticket-sources', route => route.fulfill({ json: [] }));
-    await reload();
-    await expect(search).toHaveValue('');
-    await expect(titles).toHaveText([local.title]);
-  }, { sidebar: true, onlyRecords: true, config: { instance_name: localName }, records: [local, remote] });
+    await search.fill('Remote machine:=studio');
+    const typedPill = bar.getByRole('button', { name: 'machine studio', exact: true });
+    await typedPill.click();
+    await expect(remoteRow).toHaveAttribute('aria-checked', 'true');
+    await remoteRow.focus();
+    await page.keyboard.press('f');
+    await expect(bar).toBeHidden();
+    await expect(toggle).toBeFocused();
+    await toggle.click();
+    await bar.getByRole('button', { name: 'Clear board filters' }).click();
+    await expect(search).toHaveValue('Remote');
+    assert.equal(params().get('q'), 'Remote');
+  }, { sidebar: true, onlyRecords: true, config: { instance_name: 'Test Mac' }, records: [local, remote] });
+});
+
+test('board filters apply custom activity ranges and restore saved views', async t => {
+  const recent = ticket('kon-recent', 'Recent fixture', { updated_at: '2026-12-03T11:00:00Z' });
+  const old = ticket('kon-old', 'Old fixture', { updated_at: '2026-12-01T11:00:00Z' });
+  await withPage(t, 900, 'light', async page => {
+    await boardFilterToggle(page).click();
+    const bar = boardFilterBar(page);
+    const titles = page.locator('#board-cols .card-title');
+    await bar.getByRole('button', { name: 'Any time' }).click();
+    const timeMenu = page.getByRole('group', { name: 'Last activity' });
+    await timeMenu.getByRole('button', { name: 'Custom range' }).click();
+    await expect(timeMenu.getByRole('button', { name: 'Next month' })).toBeDisabled();
+    await expect(timeMenu.getByRole('button', { name: '2026-12-07' })).toBeDisabled();
+    const from = timeMenu.getByRole('textbox', { name: 'from' });
+    const to = timeMenu.getByRole('textbox', { name: 'to' });
+    const apply = timeMenu.getByRole('button', { name: 'Apply range' });
+    await from.fill('2026-02-31');
+    await apply.click();
+    await expect(timeMenu.getByRole('alert')).toHaveText('Try now-6h, now or 2026-12-01');
+    await expect(titles).toHaveCount(2);
+    await timeMenu.getByRole('button', { name: '2026-12-06' }).click();
+    await timeMenu.getByRole('button', { name: '2026-12-03' }).click();
+    await expect(from).toHaveValue('2026-12-03');
+    await expect(to).toHaveValue('2026-12-06');
+    await expect(titles).toHaveCount(2);
+    if (captureDirectory) await mobileCapture(page, 900, 'light', 'board-filters-custom');
+    await apply.click();
+    await expect(timeMenu).toBeHidden();
+    await expect(titles).toHaveText([recent.title]);
+    await expect(page.getByText('∅ nothing matches these filters').first()).toBeVisible();
+    const view = bar.getByRole('button', { name: 'Views', exact: true });
+    await view.click();
+    await page.getByRole('button', { name: 'Save current filters' }).click();
+    await bar.getByRole('button', { name: 'Clear board filters' }).click();
+    await expect(titles).toHaveCount(2);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await ready(page);
+    await view.click();
+    await page.getByRole('group', { name: 'Saved views' }).getByTitle('active:2026-12-03..2026-12-06').click();
+    await expect(titles).toHaveText([recent.title]);
+    await openTicket(page, recent.id);
+    await page.goBack();
+    await expect(page.locator('[data-ticket-detail]')).toHaveCount(0);
+    await expect(titles).toHaveText([recent.title]);
+    assert.equal(new URL(page.url()).searchParams.get('filters'), 'active:2026-12-03..2026-12-06');
+  }, { onlyRecords: true, records: [recent, old], beforeNavigation: page => page.clock.setFixedTime(new Date('2026-12-06T12:00:00Z')) });
 });
 
 const remoteBoardRunning = { status: 'in_progress', execution_active: true, stage: 'code', started_at: '2026-10-01T09:30:00Z' };
@@ -2402,10 +2486,10 @@ for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'deskt
         const sourceChip = remote.getByRole('button', { name: `Filter by machine ${sourceName}`, exact: true });
         await expect(sourceChip).toHaveAttribute('title', new RegExp(sourcePath));
         await sourceChip.click();
-        await expect(page.locator('#board-filter')).toHaveValue(`machine:=${sourceName}`);
+        assert.equal(new URL(page.url()).searchParams.get('filters'), `machine:=${sourceName}`);
         await expect(local).toHaveCount(0);
         await remote.locator(title).click();
-        await page.waitForURL(`**/#/s/${source}/t/${remoteBoardSecondary.id}`);
+        await page.waitForURL(url => url.hash === `#/s/${source}/t/${remoteBoardSecondary.id}`);
         await expect(remote).toHaveClass(/\bis-selected\b/);
         await expectRemoteStyles();
       }
@@ -6202,20 +6286,21 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           await search.fill('');
           await page.setViewportSize({ width: 1280, height: 900 });
           await page.getByRole('button', { name: 'Show sidebar', exact: true }).click();
-          const filters = page.locator('[data-machine-filters]');
-          const machines = filters.getByRole('button');
-          await expect(machines).toHaveText([/^mbp\s+this machine\s+\d+$/, /^studio\s+1$/, /^frost\s+offline$/], { useInnerText: true });
-          await expect(machines.last()).toBeDisabled();
+          await boardFilterToggle(page).click();
+          await openBoardFacet(page, 'Machine');
+          const machines = page.getByRole('group', { name: 'Filter options' }).getByRole('checkbox');
+          await expect(machines).toHaveText([/^frost\s+offline$/, /^mbp\s+\d+$/, /^studio\s+1$/], { useInnerText: true });
+          await expect(machines.first()).toBeDisabled();
+          await page.keyboard.press('Escape');
           const card = page.locator(`[data-ticket-id="${source}/kon-draft"]`);
           const chip = card.getByRole('button', { name: `Filter by machine ${sourceName}`, exact: true });
           await expect(chip).toHaveText(sourceName);
           await expect(chip).toHaveAttribute('title', new RegExp(sourcePath));
           await expect(page.locator('[data-ticket-id="kon-draft"] .machine-tag')).toHaveCount(0);
           await chip.click();
-          await expect(page.getByRole('textbox', { name: 'Filter tickets', exact: true })).toHaveValue('machine:=' + sourceName);
+          await expect(boardFilterBar(page).getByRole('button', { name: 'machine ' + sourceName })).toBeVisible();
           await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toHaveCount(0);
           await expect(page.locator('#board-cols .kt-card')).toHaveCount(1);
-          await expect(machines.nth(1)).toHaveAttribute('aria-pressed', 'true');
           await card.locator('.card-title').click();
           const breadcrumb = page.getByRole('navigation', { name: 'Breadcrumb' }).locator('.machine-tag');
           await expect(breadcrumb).toHaveText(sourceName);
@@ -6743,7 +6828,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           for (const name of [width < 768 ? 'More' : 'Cycle theme', 'Assistant', 'New ticket']) {
             await inViewport(page.getByRole('button', { name, exact: true }).filter({ visible: true }));
           }
-          await inViewport(width < 768 ? phoneSearch(page) : page.getByRole('textbox', { name: 'Filter tickets', exact: true }));
+          await inViewport(width < 768 ? phoneSearch(page) : page.getByRole('textbox', { name: 'Search tickets', exact: true }));
           await expectTheme(page, theme);
           await noPageOverflow(page);
           for (const path of ['/api/config', '/api/tickets', '/api/ticket-sources', `/api/sources/${source}/tickets`, '/api/events']) {
@@ -9655,8 +9740,9 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
     const wait = { execution_active: true, waiting_for_input: true, waiting_question: 'Which fixture should I use?' };
     await withPage(t, width, theme, async (page, fixture) => {
       const phone = width < 768;
-      const toggle = phone ? phoneTile(page, 'input') : page.getByRole('button', { name: /^Needs input \d$/, exact: true });
-      const query = phone ? phoneSearch(page) : page.getByRole('textbox', { name: 'Filter tickets' });
+      const toggle = phone ? phoneTile(page, 'input') : boardFilterToggle(page);
+      const query = phone ? phoneSearch(page) : page.getByRole('textbox', { name: 'Search tickets' });
+      const needsInput = page.getByRole('checkbox', { name: /^Needs input\b/ });
       if (phone) {
         await expect(toggle).toHaveAccessibleName('2 Needs input');
         await toggle.tap();
@@ -9665,16 +9751,20 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await query.fill('Question worker');
         await expect(phoneRowTitles(page)).toHaveText(['Question worker']);
       } else {
-        await expect(toggle).toHaveText('Needs input 2');
+        await toggle.click();
+        await boardFilterAdd(page).click();
+        await expect(needsInput.locator('.board-filter-count')).toHaveText('2');
+        await query.click();
         await query.fill('Question worker');
-        await expect(toggle).toHaveText('Needs input 1');
-        await toggle.focus();
-        await page.keyboard.press('Space');
-        await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+        await boardFilterAdd(page).click();
+        await expect(needsInput.locator('.board-filter-count')).toHaveText('1');
+        await needsInput.press('Space');
+        await expect(needsInput).toHaveAttribute('aria-checked', 'true');
+        await page.keyboard.press('Escape');
       }
       const card = phone ? phoneRow(page, 'kon-question') : page.locator('[data-ticket-id="kon-question"]');
       await card.click();
-      await page.waitForURL('**/#/t/kon-question');
+      await page.waitForURL(url => url.hash === '#/t/kon-question');
       if (phone) await detailPanel(page, 'Output');
       const question = (phone ? mobileDetail(page) : page).getByText(wait.waiting_question, { exact: true }).filter({ visible: true });
       await expect(question).toBeVisible();
@@ -9697,7 +9787,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await page.evaluate(() => Alpine.$data(document.body).fetchTasks());
         await expect(question).toHaveCount(0);
         await backToBoard(page);
-        await expect(toggle).toHaveText('Needs input 0');
+        await expect(page.locator('.desktop-header-actions')).toContainText('0 matched');
       }
       await expect(page.getByText('No agents need input among tickets matching your filters.', { exact: true })).toBeVisible();
       if (phone) {
@@ -9713,10 +9803,11 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await page.keyboard.press('Enter');
         await expect(exit).toBeHidden();
         await expect(toggle).toBeFocused();
-        await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+        await expect(toggle).toHaveText('Filter', { useInnerText: true });
         await expect(query).toHaveValue('Question worker');
         await query.fill('');
-        await expect(toggle).toHaveText('Needs input 1');
+        await boardFilterAdd(page).click();
+        await expect(needsInput.locator('.board-filter-count')).toHaveText('1');
       }
       await noPageOverflow(page);
       assert.deepEqual(fixture.mutations, []);
@@ -9728,24 +9819,20 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
     ] });
   });
 
-  test('Needs input stays applied in the phone list when toggled on desktop', async t => {
+  test('desktop board filters stay applied on return from the phone layout', async t => {
     await withPage(t, 900, 'dark', async page => {
-      const toggle = page.getByRole('button', { name: 'Needs input 1', exact: true });
-      const titles = phoneRowTitles(page);
+      const toggle = boardFilterToggle(page);
       await toggle.click();
-      await page.setViewportSize({ width: 390, height: 900 });
-      await expect(phoneFilterSummary(page)).toHaveText('Default · Needs input');
-      await expect(titles).toHaveText(['Resize question worker']);
-      await page.setViewportSize({ width: 900, height: 900 });
-      await expect(phoneFilterSummary(page)).toBeHidden();
-      await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-      await toggle.click();
-      await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+      await boardFilterAdd(page).click();
+      await page.getByRole('checkbox', { name: /^Needs input\b/ }).click();
+      await expect(page.locator('#board-cols .card-title')).toHaveText(['Resize question worker']);
       await page.setViewportSize({ width: 390, height: 900 });
       await expect(phoneFilterSummary(page)).toBeHidden();
       await expect(phoneTile(page, 'input')).toHaveAccessibleName('1 Needs input');
-      await expect(titles).toHaveCount(2);
-      await expect(titles.first()).toHaveText('Resize question worker');
+      await expect(phoneRowTitles(page)).toHaveCount(2);
+      await page.setViewportSize({ width: 900, height: 900 });
+      await expect(toggle).toHaveText('Filter 1', { useInnerText: true });
+      await expect(page.locator('#board-cols .card-title')).toHaveText(['Resize question worker']);
     }, { onlyRecords: true, records: [
       ticket('kon-draft', 'Resize draft'),
       ticket('kon-question', 'Resize question worker', { status: 'in_progress', waiting_for_input: true }),
@@ -13188,10 +13275,10 @@ test('phone Ticket tab links to its parent from a deep link', async t => {
 test('desktop board header controls are 30px and slash focuses the filter', async t => {
   await withPage(t, 1800, 'dark', async page => {
     const header = page.locator('.desktop-header:visible');
-    const filter = header.getByRole('textbox', { name: 'Filter tickets', exact: true });
+    const filter = header.getByRole('textbox', { name: 'Search tickets', exact: true });
     await expect(filter).toBeVisible();
     assert.equal((await header.boundingBox()).height, 52);
-    for (const name of ['Open command palette', /^Needs input \d+$/, /^\d+ running$/, 'Assistant', 'Cycle theme', 'Upload', 'New ticket']) {
+    for (const name of ['Open command palette', 'Filter', /^\d+ running$/, 'Assistant', 'Cycle theme', 'Upload', 'New ticket']) {
       const button = header.getByRole('button', { name, exact: typeof name === 'string' });
       await expect(button).toBeVisible();
       assert.equal((await button.boundingBox()).height, 30, String(name));

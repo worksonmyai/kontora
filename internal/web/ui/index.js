@@ -15,6 +15,7 @@ import { kontoraArchive, archiveDerive } from './archive.js';
 import { kontoraAssistant, assistantStream } from './assistant.js';
 import { kontoraAssistantMarkup } from './assistant_markup.js';
 import { kontoraBoard } from './board.js';
+import { kontoraBoardFilters } from './board_filters.js';
 import { kontoraCreate } from './create.js';
 import { kontoraCompanion } from './companion.js';
 import { kontoraDetail } from './detail.js';
@@ -71,6 +72,7 @@ function kontora() {
     kontoraDetailMarkup(),
     kontoraLifecycle(),
     kontoraBoard(),
+    kontoraBoardFilters(),
     kontoraFilter(),
     kontoraTerminal(),
     kontoraPalette(),

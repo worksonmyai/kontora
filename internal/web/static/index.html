@@ -378,7 +378,67 @@
     }
     button.machine-tag:hover { background: hsl(var(--pipe-h) / 0.18); }
     :is(.machine-tag, .remote-owner-tag) svg { width: 10px; height: 10px; flex-shrink: 0; stroke-width: 2.2; }
-    .machine-row-icon { color: hsl(var(--pipe-h, 240 10% 55%)); }
+
+    .board-filter-toggle { border-color: rgb(var(--edge-input)); color: rgb(var(--tx-3)); }
+    .board-filter-toggle:is(:hover, .is-open) { border-color: rgb(var(--edge-hover)); color: rgb(var(--tx-2)); }
+    .board-filter-toggle.is-open { background: rgb(var(--surface-900)); }
+    .board-filter-toggle.is-active { border-color: rgb(var(--accent)); color: rgb(var(--accent)); }
+    :is(.board-filter-pill, .board-filter-add, .board-filter-ghost) {
+      display: inline-flex; align-items: center; gap: 7px; height: 28px;
+      border-radius: 7px; font-size: 12px; white-space: nowrap;
+    }
+    .board-filter-pill { border: 1px solid rgb(var(--edge-card)); color: rgb(var(--tx-2)); background: rgb(var(--surface-900)); }
+    .board-filter-pill.is-active { background: rgba(var(--accent), .12); border-color: rgba(var(--accent), .38); color: rgb(var(--accent-bright)); }
+    .board-filter-add { padding: 0 10px; gap: 6px; border: 1px dashed rgb(var(--edge-input)); color: rgb(var(--tx-3)); }
+    .board-filter-add:is(:hover, [aria-expanded="true"]) { border-color: rgb(var(--edge-hover)); color: rgb(var(--tx-hi)); }
+    .board-filter-ghost { padding: 0 8px; gap: 6px; color: rgb(var(--tx-3)); }
+    .board-filter-ghost:hover { background: rgb(var(--surface-900)); color: rgb(var(--tx-hi)); }
+    .board-filter-key, .board-filter-count, .board-filter-date-label, .board-filter-calendar-grid { font-family: 'JetBrains Mono', monospace; }
+    .board-filter-key { font-size: 10px; text-transform: uppercase; letter-spacing: .1em; color: rgb(var(--tx-4)); }
+    .board-filter-popup {
+      position: absolute; width: 240px; max-width: calc(100vw - 16px); max-height: var(--filter-popup-height, 60vh);
+      overflow: auto; overscroll-behavior: contain; border-radius: 9px;
+      border: 1px solid rgb(var(--surface-700)); background: rgb(var(--surface-900));
+      box-shadow: 0 12px 30px -10px rgba(0,0,0,.6);
+    }
+    .board-filter-popup[data-panel="views"] { width: 250px; }
+    .board-filter-popup[data-panel="time"] { width: 210px; border-radius: 10px; box-shadow: 0 18px 40px -12px rgba(0,0,0,.5); }
+    .board-filter-popup[data-panel="time"].is-custom { width: 510px; }
+    .board-filter-rows, .board-filter-presets { display: flex; flex-direction: column; gap: 1px; padding: 6px; }
+    .board-filter-row {
+      width: 100%; min-height: 28px; display: flex; align-items: center; gap: 8px;
+      text-align: left; padding: 0 8px; border-radius: 6px; font-size: 12.5px; color: rgb(var(--tx-2));
+    }
+    .board-filter-row.is-zero { color: rgb(var(--tx-4)); }
+    .board-filter-row:disabled { opacity: .5; }
+    .board-filter-row:is(:hover:not(:disabled), .is-selected, [aria-checked="true"], [aria-pressed="true"]) { background: rgb(var(--surface-850)); color: rgb(var(--tx-hi)); }
+    .board-filter-value { font-size: 12px; }
+    .board-filter-back { min-height: 26px; color: rgb(var(--tx-4)); }
+    .board-filter-divider { flex: none; height: 1px; margin: 4px 2px; background: rgba(var(--surface-700), .6); }
+    .board-filter-facet-icon { width: 12px; display: grid; place-items: center; color: rgb(var(--tx-4)); }
+    .board-filter-facet-icon[data-kind="project"]::before { content: ''; width: 6px; height: 6px; border: 1px solid currentColor; border-radius: 50%; }
+    .board-filter-facet-icon[data-kind="epic"]::before { content: ''; width: 3px; height: 11px; background: currentColor; border-radius: 2px; }
+    .board-filter-checkbox { flex: none; width: 12px; height: 12px; border: 1px solid rgb(var(--edge-hover)); border-radius: 3px; display: grid; place-items: center; font: bold 8px/1 sans-serif; }
+    [aria-checked="true"] > .board-filter-checkbox { border-color: rgb(var(--accent)); background: rgb(var(--accent)); color: rgb(var(--accent-fg)); }
+    .board-filter-count { margin-left: auto; display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: rgb(var(--tx-log)); }
+    .board-filter-review-dot { width: 5px; height: 5px; border-radius: 50%; background: hsl(var(--st-review)); }
+    .board-filter-checkmark { margin-left: auto; color: rgb(var(--accent)); font: bold 11px/1 sans-serif; }
+    .board-filter-time { display: flex; }
+    .board-filter-presets { flex: 0 1 210px; min-width: 135px; }
+    .board-filter-calendar { flex: 0 1 300px; min-width: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px; border-right: 1px solid rgba(var(--surface-700), .6); }
+    .board-filter-date-label { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: rgb(var(--tx-4)); font-size: 10px; }
+    .board-filter-date-label input { height: 28px; padding: 0 8px; border: 1px solid rgb(var(--edge-input)); border-radius: 7px; background: rgb(var(--surface-900)); color: rgb(var(--tx)); font-size: 11.5px; }
+    .board-filter-month { width: 22px; height: 22px; border-radius: 6px; color: rgb(var(--tx-2)); }
+    .board-filter-month:disabled { opacity: .35; }
+    :is(.board-filter-month, .board-filter-day):hover:not(:disabled) { background: rgb(var(--surface-850)); }
+    .board-filter-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px 0; text-align: center; }
+    .board-filter-day { width: 100%; height: 28px; border: 1px solid transparent; border-radius: 6px; color: rgb(var(--tx-2)); font-size: 11px; }
+    .board-filter-day:disabled { color: rgb(var(--tx-faint)); }
+    .board-filter-day.is-today { border-color: rgba(var(--accent), .5); }
+    .board-filter-day.is-between, .board-filter-day.is-between:hover { border-radius: 0; background: rgba(var(--accent), .14); color: rgb(var(--accent-bright)); }
+    .board-filter-day:is(.is-start, .is-end), .board-filter-day:is(.is-start, .is-end):hover { background: rgb(var(--accent)); color: rgb(var(--accent-fg)); }
+    .board-filter-day.is-span.is-start { border-radius: 6px 0 0 6px; }
+    .board-filter-day.is-span.is-end { border-radius: 0 6px 6px 0; }
 
     /* Colored mono [tag] prefix in card/detail titles. Colored via its own
        data-pipe-color attribute so it is independent of the pipeline badge. */
@@ -1691,10 +1751,11 @@
             <svg class="absolute left-[10px] w-3.5 h-3.5 text-tx-4 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
             </svg>
-            <input id="board-filter" type="text" x-model="searchQuery" @keydown.escape="$el.blur()"
-                   placeholder="Filter tickets" aria-label="Filter tickets"
+            <input id="board-filter" type="text" x-model="searchQuery" @input.debounce.400ms="boardFilterWriteURL()"
+                   @change="boardFilterWriteURL()" @keydown.escape="$el.blur()"
+                   placeholder="Search tickets" aria-label="Search tickets"
                    class="w-full h-[30px] pl-[32px] pr-[32px] text-[13px] font-sans rounded-[7px] bg-surface-900 border border-edge-input text-tx placeholder:text-tx-4 focus:outline-none focus:border-accent transition-colors"
-                   data-tip="Filter by title, ticket ID, repository folder name, or pipeline. Use project:name, agent:name, or machine:name for partial matches. Use project:=name, agent:=name, or machine:=name for exact matches.">
+                   data-tip="Search by title, ticket ID, repository folder name, or pipeline. Use project:name for partial matches or project:=name for exact matches. Other keys: agent, machine, epic, active and is.">
             <button type="button" x-show="searchQuery" @click="clearSearch()" aria-label="Clear search" class="absolute right-2 text-tx-4 hover:text-tx-2">
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
@@ -1703,20 +1764,21 @@
             <kbd x-show="!searchQuery" aria-hidden="true" class="absolute right-[7px] h-[18px] min-w-[18px] px-1 flex items-center justify-center border border-edge-input rounded-[4px] bg-surface-800 text-tx-4 font-mono text-[10px] pointer-events-none">/</kbd>
           </div>
         </div>
+        <button type="button" x-ref="desktopBoardFilter" x-show="currentView === 'board' && !loading" @click="boardFilterToggleBar()"
+                aria-label="Filter" :aria-expanded="boardFilterBarOpen" aria-controls="board-filter-bar" aria-keyshortcuts="F"
+                :aria-description="boardFilterBadge() ? boardFilterBadge() + ' active' : null"
+                class="board-filter-toggle h-[30px] pl-[10px] pr-[6px] shrink-0 flex items-center gap-2 whitespace-nowrap rounded-[7px] border font-sans text-[13px] transition-colors"
+                :class="{ 'is-open': boardFilterBarOpen, 'is-active': boardFilterBadge() }">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M7 12h10M10 18h4"/></svg>
+          Filter
+          <span x-show="boardFilterBadge()" class="min-w-[18px] h-[18px] px-[5px] rounded-[4px] bg-surface-800 font-mono text-[10.5px] num flex items-center justify-center" x-text="boardFilterBadge()"></span>
+          <kbd x-show="!boardFilterBadge() && !boardFilterBarOpen" aria-hidden="true" class="h-[18px] min-w-[18px] px-1 flex items-center justify-center border border-edge-input rounded-[4px] bg-surface-800 text-tx-4 font-mono text-[10px]">F</kbd>
+        </button>
         <button type="button" @click="openPalette()" aria-label="Open command palette" data-tip-t="Command palette"
                 class="h-[30px] px-[9px] shrink-0 flex items-center rounded-[7px] border border-edge-input text-tx-3 font-mono text-[11px] hover:text-tx-2 hover:border-edge-hover transition-colors"
                 x-text="isMac ? '⌘K' : 'Ctrl K'"></button>
       </div>
     </template>
-    <button type="button" x-ref="desktopNeedsInputToggle" x-show="currentView === 'board' && !selectedTicket && !selectedEpic"
-            @click="toggleNeedsInput()" :aria-pressed="needsInputOnly" data-tip="Show only tickets whose agent is waiting on you"
-            class="h-[30px] pl-[10px] pr-[6px] shrink-0 flex items-center gap-2 whitespace-nowrap rounded-[7px] border font-sans text-[13px] transition-colors"
-            :class="needsInputOnly ? 'border-accent text-accent' : 'border-edge-input text-tx-3 hover:text-tx-2 hover:border-edge-hover'">
-      Needs input
-      <span class="min-w-[18px] h-[18px] px-[5px] rounded-[4px] bg-surface-800 font-mono text-[10.5px] num flex items-center justify-center"
-            :class="needsInputOnly ? 'text-accent' : 'text-tx-4'" x-text="needsInputCount"></span>
-    </button>
-
     <template x-if="boardDetailOpen()">
       <nav aria-label="Breadcrumb" class="flex items-center gap-2 min-w-0">
         <button type="button" @click="closeDetail()"
@@ -1775,7 +1837,7 @@
     </template>
 
     <div class="desktop-header-actions flex items-center gap-2 ml-auto">
-      <template x-if="currentView === 'board' && !selectedTicket && !selectedEpic && searchQuery && searchQuery.trim()">
+      <template x-if="currentView === 'board' && !selectedTicket && !selectedEpic && (boardFilterBadge() || searchQuery.trim())">
         <span class="font-mono text-[11px] text-tx-log mx-1">
           <span class="text-tx-3" x-text="filteredTicketCount()"></span> matched
         </span>
@@ -2131,7 +2193,7 @@
       </nav>
 
       <!-- The meter is capped; the count carries the true child total. -->
-      <div class="p-2.5 pt-2" x-show="!needsInputOnly && epics.length > 0">
+      <div class="p-2.5 pt-2" x-show="epics.length > 0">
         <div class="font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">epics</div>
         <div class="flex flex-col gap-0.5">
           <template x-for="e in epics" :key="e.id">
@@ -2166,68 +2228,6 @@
         </div>
       </div>
 
-      <div class="p-2.5 pt-2" x-show="currentView !== 'archive' && ticketSources.some(source => source.id !== 'primary')" data-machine-filters>
-        <div class="font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">machines</div>
-        <div class="flex flex-col">
-          <template x-for="machine in machineRows()" :key="machine.name">
-            <button type="button" @click="toggleFilterToken('machine', machine.name)"
-                    class="flex items-center gap-2 h-[26px] px-2 w-full text-left text-[11.5px] rounded-[6px] min-w-0 transition-colors"
-                    :class="filterTokenActive('machine', machine.name) ? 'bg-surface-850 text-tx' : (machine.available ? 'text-tx-2 hover:bg-surface-900' : 'text-tx-2')"
-                    :aria-pressed="filterTokenActive('machine', machine.name)" :disabled="!machine.available" :title="machine.paths.join('\n')">
-              <span class="machine-row-icon shrink-0" :data-pipe-color="machine.hue" x-html="machineIcon()"></span>
-              <span class="font-mono truncate" x-text="machine.name"></span>
-              <span x-show="machine.local && machine.name !== 'this machine'" class="font-mono text-[10px] text-tx-4 shrink-0">this machine</span>
-              <span x-show="machine.available" class="ml-auto font-mono num text-[10.5px] text-tx-log shrink-0" x-text="machine.count"></span>
-              <span x-show="!machine.available" class="ml-auto font-mono text-[10.5px] text-warn shrink-0">offline</span>
-            </button>
-          </template>
-        </div>
-      </div>
-
-      <!-- Projects. Clicking a row puts a project:=<name> token in the filter
-           box, which selects that name and not every name containing it;
-           clicking the row that is already the whole query empties the box. -->
-      <div class="p-2.5 pt-2" x-show="(configCache?.projects || []).length > 0">
-        <div class="font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">projects</div>
-        <div class="flex flex-col">
-          <template x-for="p in (configCache?.projects || [])" :key="p.name">
-            <button type="button" @click="currentView === 'archive' ? archiveToggleFacet('project', p.name) : toggleFilterToken('project', p.name)"
-                    class="flex items-center gap-2 h-[26px] px-2 w-full text-left text-[11.5px] rounded-[6px] min-w-0 transition-colors"
-                    :class="(currentView === 'archive' ? archiveFacetActive('project', p.name) : filterTokenActive('project', p.name)) ? 'bg-surface-850 text-tx' : 'text-tx-2 hover:bg-surface-900'"
-                    :aria-pressed="currentView === 'archive' ? archiveFacetActive('project', p.name) : filterTokenActive('project', p.name)"
-                    :title="p.name">
-              <span class="w-1.5 h-1.5 rounded-full shrink-0"
-                    :data-pipe-color="pipelineColorByName(p.name)"
-                    style="background: hsl(var(--pipe-h, 240 10% 55%))"></span>
-              <span class="font-mono truncate flex-1" x-text="p.name"></span>
-              <span x-show="currentView === 'archive'" class="font-mono num text-[10.5px] text-tx-log shrink-0"
-                    x-text="archiveFacetCount('project', p.name)"></span>
-            </button>
-          </template>
-        </div>
-      </div>
-
-      <!-- Agents. The same rows, writing an agent: token. -->
-      <div class="p-2.5 pt-2" x-show="(configCache?.agents || []).length > 0">
-        <div class="font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">agents</div>
-        <div class="flex flex-col">
-          <template x-for="a in (configCache?.agents || [])" :key="a">
-            <button type="button" @click="currentView === 'archive' ? archiveToggleFacet('agent', a) : toggleFilterToken('agent', a)"
-                    class="flex items-center gap-2 h-[26px] px-2 w-full text-left text-[11.5px] rounded-[6px] min-w-0 transition-colors"
-                    :class="(currentView === 'archive' ? archiveFacetActive('agent', a) : filterTokenActive('agent', a)) ? 'bg-surface-850 text-tx' : 'text-tx-2 hover:bg-surface-900'"
-                    :aria-pressed="currentView === 'archive' ? archiveFacetActive('agent', a) : filterTokenActive('agent', a)"
-                    :title="a">
-              <span class="w-1.5 h-1.5 rounded-full shrink-0"
-                    :style="agentRunningCount(a) > 0 ? 'background: hsl(var(--st-progress)); box-shadow: 0 0 0 2px hsl(var(--st-progress) / 0.2)' : 'background: rgba(var(--surface-600), 1)'"></span>
-              <span class="font-mono truncate flex-1" x-text="a"></span>
-              <span x-show="currentView === 'archive' || agentRunningCount(a) > 0" class="font-mono num text-[10.5px] shrink-0"
-                    :class="currentView === 'archive' ? 'text-tx-log' : 'text-st-progress'"
-                    x-text="currentView === 'archive' ? archiveFacetCount('agent', a) : agentRunningCount(a)"></span>
-            </button>
-          </template>
-        </div>
-      </div>
-
       <div class="mt-auto px-[18px] pt-2.5 pb-3 border-t border-surface-700/50 font-mono text-[10px] text-tx-log leading-[1.7]">
         <div class="flex items-center gap-[7px] min-w-0"><span class="w-1.5 h-1.5 rounded-full bg-ok shrink-0" aria-hidden="true"></span><span class="truncate" x-text="window.location.host"></span></div>
         <div class="pl-[13px] text-tx-4">go 1.26 · keep forever</div>
@@ -2255,9 +2255,151 @@
     <div :inert="!!selectedTicket || !!selectedEpic" :class="ticketsLastLoaded === null && ticketsLoadError ? 'board-list-unavailable' : ''"
          class="relative flex flex-col flex-1 min-w-0 min-h-0 bg-surface-frame">
 
+    <div id="board-filter-bar" x-show="boardFilterBarOpen" x-cloak role="group" aria-label="Board filters"
+         class="relative z-20 flex items-center gap-2 flex-wrap px-4 pt-3"
+         @click.outside.capture="boardFilterCloseMenu()">
+      <button type="button" class="board-filter-pill px-[9px]" :class="{ 'is-active': boardFilterTime() }"
+              :aria-expanded="boardFilterMenu === 'time'" @click="boardFilterToggleMenu('time', $el)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+        <span x-text="boardFilterTimeLabel()"></span>
+        <svg width="9" height="9" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.6" fill="none" class="opacity-70" aria-hidden="true"><path d="M3 4.5 6 8l3-3.5"/></svg>
+      </button>
+      <template x-for="pill in boardFilterPills()" :key="pill.id">
+        <div class="board-filter-pill is-active !gap-0 max-w-[260px]">
+          <button type="button" class="flex items-center gap-[7px] h-full min-w-0 pl-[10px] pr-1" :title="pill.title"
+                  :aria-expanded="pill.key === 'is' ? boardFilterMenu === 'add' : boardFilterMenu === 'facet' && boardFilterValueKey === pill.key"
+                  @click="pill.key === 'is' ? boardFilterToggleMenu('add', $el) : boardFilterToggleMenu('facet', $el, pill.key)">
+            <span class="board-filter-key" x-text="pill.key"></span><span class="truncate" x-text="pill.name"></span>
+          </button>
+          <button type="button" :aria-label="'Remove ' + (pill.key === 'is' ? pill.name : pill.label) + ' filter'"
+                  class="h-full w-6 shrink-0 grid place-items-center opacity-70 hover:opacity-100" @click="boardFilterRemovePill(pill)">
+            <svg width="10" height="10" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.6" fill="none" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </template>
+      <button type="button" x-ref="boardFilterAdd" class="board-filter-add" :aria-expanded="boardFilterMenu === 'add'"
+              @click="boardFilterToggleMenu('add', $el)">
+        <svg width="11" height="11" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        Add filter
+      </button>
+      <div class="flex-1"></div>
+      <button type="button" class="board-filter-ghost" :aria-expanded="boardFilterMenu === 'views'"
+              @click="boardFilterToggleMenu('views', $el)">
+        <svg width="11" height="11" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round" aria-hidden="true"><path d="M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4z"/></svg>
+        Views
+      </button>
+      <button type="button" x-show="boardFilterBadge()" class="board-filter-ghost font-mono !text-[11.5px]" aria-label="Clear board filters"
+              @click="boardFilterClear()">clear</button>
+
+      <template x-if="boardFilterMenu">
+        <div x-ref="boardFilterPopup" class="board-filter-popup" role="group" style="visibility:hidden" x-init="boardFilterPlace($el)"
+             :aria-label="boardFilterMenu === 'time' ? 'Last activity' : boardFilterMenu === 'views' ? 'Saved views' : 'Filter options'"
+             :data-panel="boardFilterMenu" :class="{ 'is-custom': boardFilterCustomOpen }"
+             x-effect="boardFilterMenu; boardFilterCustomOpen; boardFilterEffective(); $nextTick(() => boardFilterPlace($el))"
+             @resize.window="boardFilterPlace($el)">
+          <template x-if="boardFilterMenu === 'time'">
+            <div class="board-filter-time">
+              <template x-if="boardFilterCustomOpen">
+                <form class="board-filter-calendar" @submit.prevent="boardFilterApplyDraft()">
+                  <div class="grid grid-cols-2 gap-2">
+                    <label class="board-filter-date-label">from<input type="text" x-model="boardFilterDraftFrom" @input="boardFilterEditDraft()" autocomplete="off" spellcheck="false" placeholder="now-6h" :aria-invalid="!!boardFilterDraftError"></label>
+                    <label class="board-filter-date-label">to<input type="text" x-model="boardFilterDraftTo" @input="boardFilterEditDraft()" autocomplete="off" spellcheck="false" placeholder="now" :aria-invalid="!!boardFilterDraftError"></label>
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <button type="button" class="board-filter-month" aria-label="Previous month" @click="boardFilterMoveMonth(-1)">‹</button>
+                    <span class="text-[12.5px] font-semibold text-tx-hi" x-text="boardFilterCalendarLabel()"></span>
+                    <button type="button" class="board-filter-month" aria-label="Next month" :disabled="!boardFilterCanAdvanceMonth()" @click="boardFilterMoveMonth(1)">›</button>
+                  </div>
+                  <div class="board-filter-calendar-grid">
+                    <template x-for="day in boardFilterWeekdays" :key="day"><span class="text-[10px] text-tx-4 pb-1" x-text="day"></span></template>
+                    <template x-for="day in boardFilterDays()" :key="day.id">
+                      <div>
+                        <button x-show="day.iso" type="button" class="board-filter-day" :aria-label="day.iso" :disabled="day.disabled"
+                                :aria-current="day.today ? 'date' : null" :aria-pressed="!!(day.start || day.end || day.between)"
+                                :class="{ 'is-today': day.today, 'is-start': day.start, 'is-end': day.end, 'is-span': day.span, 'is-between': day.between }"
+                                @click="boardFilterPickDay(day.iso)" x-text="day.label"></button>
+                      </div>
+                    </template>
+                  </div>
+                  <p x-show="boardFilterDraftError" role="alert" class="font-mono text-[10.5px] text-err" x-text="boardFilterDraftError"></p>
+                  <button type="submit" class="h-7 rounded-[7px] bg-accent text-accent-fg text-[12.5px] font-semibold hover:bg-accent-bright">Apply range</button>
+                </form>
+              </template>
+              <div class="board-filter-presets">
+                <template x-for="preset in boardFilterPresets" :key="preset.key">
+                  <button type="button" class="board-filter-row" :aria-pressed="boardFilterTime() === preset.key" @click="boardFilterPickTime(preset.key)">
+                    <span x-text="preset.label"></span><span class="board-filter-checkmark" x-show="boardFilterTime() === preset.key" aria-hidden="true">&#10003;</span>
+                  </button>
+                </template>
+                <div class="board-filter-divider"></div>
+                <button type="button" class="board-filter-row" :aria-expanded="boardFilterCustomOpen" :class="{ 'is-selected': boardFilterCustomOpen }"
+                        @click="boardFilterToggleCustom()">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>
+                  <span class="truncate" x-text="boardFilterTime().includes('..') ? boardFilterTimeLabel() : 'Custom range'"></span>
+                  <span class="ml-auto text-tx-4" aria-hidden="true">‹</span>
+                </button>
+              </div>
+            </div>
+          </template>
+
+          <template x-if="(boardFilterMenu === 'add' || boardFilterMenu === 'facet') && boardFilterValueKey">
+            <div class="board-filter-rows">
+              <button x-show="boardFilterMenu === 'add'" type="button" class="board-filter-row board-filter-back" @click="boardFilterShowValues('')">
+                <span aria-hidden="true">‹</span><span class="board-filter-key" x-text="boardFilterValueKey"></span>
+              </button>
+              <template x-for="row in boardFilterRows(boardFilterValueKey)" :key="row.id">
+                <button type="button" role="checkbox" class="board-filter-row board-filter-value" :aria-checked="row.checked"
+                        :class="{ 'is-zero': !row.count, 'font-mono': boardFilterValueKey !== 'epic' }"
+                        :disabled="!row.available && !row.checked" :title="row.label" @click="boardFilterToggleRow(row)">
+                  <span class="board-filter-checkbox" aria-hidden="true"><span x-show="row.checked">&#10003;</span></span>
+                  <span class="truncate" x-text="row.label"></span>
+                  <span class="board-filter-count" x-text="row.available ? row.count : 'offline'"></span>
+                </button>
+              </template>
+              <p x-show="!boardFilterRows(boardFilterValueKey).length" class="px-2 py-1 text-[12px] text-tx-3">No values</p>
+            </div>
+          </template>
+
+          <template x-if="boardFilterMenu === 'add' && !boardFilterValueKey">
+            <div class="board-filter-rows">
+              <template x-for="facet in boardFilterFacets" :key="facet.key">
+                <button type="button" class="board-filter-row" @click="boardFilterShowValues(facet.key)">
+                  <span class="board-filter-facet-icon" :data-kind="facet.key" x-html="facet.key === 'machine' ? machineIcon() : ''" aria-hidden="true"></span>
+                  <span x-text="facet.label"></span><span class="ml-auto text-tx-4" aria-hidden="true">›</span>
+                </button>
+              </template>
+              <div class="board-filter-divider"></div>
+              <template x-for="flag in boardFilterRows('is')" :key="flag.id">
+                <button type="button" role="checkbox" class="board-filter-row" :aria-checked="flag.checked"
+                        @click="boardFilterEdit('is', flag.value)">
+                  <span class="board-filter-checkbox" aria-hidden="true"><span x-show="flag.checked">&#10003;</span></span>
+                  <span x-text="flag.label"></span>
+                  <span class="board-filter-count"><span x-show="flag.value === 'needs-input'" class="board-filter-review-dot" aria-hidden="true"></span><span x-text="flag.count"></span></span>
+                </button>
+              </template>
+            </div>
+          </template>
+
+          <template x-if="boardFilterMenu === 'views'">
+            <div class="board-filter-rows">
+              <p x-show="!boardFilterSavedViews.length" class="px-2 py-1 text-[12px] text-tx-3">No saved views</p>
+              <template x-for="view in boardFilterSavedViews" :key="view.query">
+                <button type="button" class="board-filter-row" :title="view.query" :aria-pressed="boardFilterViewSelected(view)" @click="boardFilterApplyView(view)">
+                  <span x-text="view.name" class="truncate"></span><span class="board-filter-checkmark" x-show="boardFilterViewSelected(view)" aria-hidden="true">&#10003;</span>
+                </button>
+              </template>
+              <div class="board-filter-divider"></div>
+              <button type="button" class="board-filter-row" :disabled="!boardFilterBadge() || boardFilterSavedViews.some(view => boardFilterViewSelected(view))"
+                      @click="boardFilterSaveView()">Save current filters</button>
+            </div>
+          </template>
+        </div>
+      </template>
+    </div>
+
     <!-- Keep #board-cols mounted so the Sortable bindings survive the first ticket arriving. -->
-    <div id="board-empty-desktop" x-show="!needsInputOnly && ticketBoardEmpty()" x-cloak
-         class="absolute inset-0 z-20 flex items-center justify-center p-6 bg-surface-frame">
+    <div id="board-empty-desktop" x-show="filterQueryEmpty(boardQuery()) && ticketBoardEmpty()" x-cloak
+         class="absolute inset-0 z-10 flex items-center justify-center p-6 bg-surface-frame">
       <div class="w-full max-w-[460px] rounded-xl border border-edge-card bg-surface-900 p-6 flex flex-col gap-4">
         <div>
           <h2 class="text-base font-semibold text-tx-hi m-0 mb-1.5">The board is empty</h2>
@@ -2284,9 +2426,9 @@
       </div>
     </div>
 
-    <div x-show="needsInputOnly && !needsInputCount" class="px-4 py-2 text-sm text-tx-3">
+    <div x-show="boardFilterOnlyNeedsInput() && !needsInputCount" class="px-4 py-2 text-sm text-tx-3">
       <span role="status">No agents need input among tickets matching your filters.</span>
-      <button type="button" class="text-accent underline" @click="toggleNeedsInput(); $refs.desktopNeedsInputToggle.focus()">Turn off Needs input filter</button>
+      <button type="button" class="text-accent underline" @click="boardFilterRemoveNeedsInput()">Turn off Needs input filter</button>
     </div>
 
     <!-- Kanban board -->
@@ -2360,7 +2502,7 @@
                  @keydown.enter.prevent="expandBoardColumn(col.key, { focus: true })" @keydown.space.prevent="expandBoardColumn(col.key, { focus: true })"
                  :aria-label="'Expand ' + col.label + ' column'">
               <span class="w-[7px] h-[7px] rounded-[2px] shrink-0 relative z-[1] pointer-events-none" :style="'background: ' + railSwatch(col)" aria-hidden="true"></span>
-              <span class="font-mono text-[10px] font-bold tracking-[.12em] text-tx-3 uppercase [writing-mode:vertical-rl] relative z-[1] pointer-events-none"><span x-text="col.label"></span> <span class="font-normal text-tx-4 num" x-text="colCount(col.key)"></span></span>
+              <span class="font-mono text-[10px] font-bold tracking-[.12em] text-tx-3 uppercase [writing-mode:vertical-rl] relative z-[1] pointer-events-none"><span x-text="col.label"></span> <span class="font-normal text-tx-4 num" x-text="railCount(col.key)"></span></span>
               <!-- The rail item can still receive a Sortable drop. -->
               <div class="absolute inset-0" :id="'col-' + col.key" :data-drop-status="col.dropStatus" x-data="boardSortableOwner(col.key)"></div>
             </div>

@@ -1080,6 +1080,7 @@ export function kontoraDetail() {
       } else {
         adapter.current = to;
         if (adapter.motion) adapter.motion.target = to;
+        this.boardFilterRestoreURL();
         this._rememberMobileList(to, mobileLists.get(to.entry));
         this.writeHash({ replace: true });
       }

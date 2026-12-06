@@ -293,16 +293,11 @@ test('dirty Settings blocks mobile New before draft cleanup and keeps its exact 
 
 test('phone shortcuts retain the existing exact-match grammar and source identity', () => {
   const { state } = harness();
-  state.toggleFilterToken('project', 'My project');
-  assert.equal(state.searchQuery, 'project:="My project"');
-  assert.equal(state.filterTokenActive('project', 'My project'), true);
-  state.toggleFilterToken('agent', 'coder');
   const ticket = { id: 'same-id', source: 'secondary', path: '/repo', agent: 'coder' };
-  assert.equal(state.ticketMatchesQuery(ticket, state.searchQuery), true);
+  assert.equal(state.ticketMatchesQuery(ticket, 'agent:=coder'), true);
+  assert.equal(state.ticketMatchesQuery(ticket, 'agent:=code'), false);
   assert.equal(ticket.source, 'secondary');
   assert.equal(state.sourceFilter, 'secondary');
-  state.toggleFilterToken('agent', 'coder');
-  assert.equal(state.searchQuery, '');
   state.tickets = [ticket];
   state.automations = [{ id: 'auto-a' }, { id: 'auto-b' }];
   state.archiveRows = [{ id: 'archived' }];

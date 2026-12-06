@@ -78,17 +78,57 @@ func TestWorkflowWaitControlsCannotBypassAuthority(t *testing.T) {
 	}
 }
 
-func TestWorkflowWaitRetryRequiresRecovery(t *testing.T) {
-	for _, phase := range []string{"probing", "recovery_required", "unknown"} {
-		t.Run(phase, func(t *testing.T) {
+func TestWorkflowWaitRetryRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		phase    string
+		disarmed bool
+		want     string
+	}{
+		{"probing", true, "workflow-recover"},
+		{"recovery_required", true, "workflow-recover"},
+		{"unknown", true, "workflow-recover"},
+		{"pending", false, "workflow wait is already armed"},
+		{"ready", false, "workflow wait is already armed"},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
 			_, repo, runtime, svc := workflowWaitFixture(t)
 			state := repo.tickets["graph-1"].Ticket.GraphState.Clone()
-			state.Wait.Phase, state.Wait.Disarmed = phase, true
+			state.Wait.Phase, state.Wait.Disarmed = tc.phase, tc.disarmed
 			require.NoError(t, repo.tickets["graph-1"].Ticket.SetField("graph_state", state))
 			_, err := svc.Retry("graph-1")
 			require.ErrorIs(t, err, ErrInvalidState)
-			assert.ErrorContains(t, err, "workflow-recover")
+			assert.ErrorContains(t, err, tc.want)
+			assert.Equal(t, state, repo.tickets["graph-1"].Ticket.GraphState)
 			assert.Empty(t, repo.saved)
+			assert.Empty(t, runtime.enqueued)
+		})
+	}
+}
+
+func TestWorkflowWaitRetryInterruptedContinuation(t *testing.T) {
+	for _, kind := range []string{"timer", "check"} {
+		t.Run(kind, func(t *testing.T) {
+			_, repo, runtime, svc := workflowWaitFixture(t)
+			tkt := repo.tickets["graph-1"].Ticket
+			state := tkt.GraphState.Clone()
+			state.Wait.Kind, state.Wait.Phase = kind, "ready"
+			require.NoError(t, tkt.SetField("graph_state", state))
+			require.NoError(t, tkt.SetField("invocation_id", "interrupted-continuation"))
+
+			_, err := svc.Retry(tkt.ID)
+			require.ErrorIs(t, err, ErrInvalidState)
+			require.ErrorContains(t, err, "workflow-recover")
+			assert.Empty(t, repo.saved)
+			assert.Empty(t, runtime.enqueued)
+
+			_, err = svc.SetStatus(tkt.ID, ticket.StatusPaused)
+			require.NoError(t, err)
+			paused := repo.tickets[tkt.ID].Ticket
+			require.True(t, paused.GraphState.Wait.Disarmed)
+			require.Equal(t, "interrupted-continuation", paused.InvocationID)
+			_, err = svc.Retry(tkt.ID)
+			require.ErrorIs(t, err, ErrInvalidState)
+			require.ErrorContains(t, err, "workflow-recover")
 			assert.Empty(t, runtime.enqueued)
 		})
 	}

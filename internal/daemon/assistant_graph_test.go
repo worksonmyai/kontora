@@ -17,7 +17,7 @@ func TestAssistantBoardDescribesGraph(t *testing.T) {
 	graph := &config.WorkflowGraph{
 		Version: 2, Entry: "review-a",
 		Nodes: []config.WorkflowNode{
-			{ID: "review-a", Type: "agent", Stage: "review", Agent: "claude", Verdicts: []string{"changes", "approved"}},
+			{ID: "review-a", Type: "agent", Stage: "review", Agent: "claude", Verdicts: []string{"changes", "approved"}, Handoff: config.WorkflowHandoffPrevious, Wake: &config.WorkflowWake{Max: 3}},
 			{ID: "decide", Type: "condition", When: &config.WorkflowCondition{Field: "verdict", Equals: "approved"}},
 			{ID: "failed", Type: "condition", When: &config.WorkflowCondition{Field: "exit_code", NotEquals: 0}},
 			{ID: "repairable", Type: "condition", When: &config.WorkflowCondition{Field: "exit_code", In: []any{1, 2}}},
@@ -27,6 +27,9 @@ func TestAssistantBoardDescribesGraph(t *testing.T) {
 			{ID: "budget", Type: "loop", Max: 2},
 			{ID: "tests", Type: "check", Command: "go test ./...", Timeout: config.Duration{Duration: time.Minute}},
 			{ID: "finished", Type: "end", Status: "human_review"},
+			{ID: "deploy", Type: "wait", Mode: "deployment", Environment: "staging", Timeout: config.Duration{Duration: time.Hour}},
+			{ID: "approval", Type: "wait", Mode: "human"},
+			{ID: "ci", Type: "wait", Mode: "github/checks", Timeout: config.Duration{Duration: time.Hour}, Poll: &config.Duration{Duration: time.Minute}},
 		},
 		Edges: []config.WorkflowEdge{
 			{From: config.WorkflowPort{Node: "review-a", Port: "complete"}, To: "decide"},
@@ -42,7 +45,10 @@ func TestAssistantBoardDescribesGraph(t *testing.T) {
 	require.Len(t, lines, 1)
 	for _, want := range []string{
 		"graph (graph v2 entry=review-a; nodes (unordered):",
-		`review-a [agent stage=review agent=claude verdicts=["approved" "changes"]]`,
+		`review-a [agent stage=review agent=claude verdicts=["approved" "changes"] handoff=previous wake.max=3]`,
+		`deploy [wait mode=deployment timeout=1h0m0s environment="staging"]`,
+		"approval [wait mode=human timeout=none]",
+		"ci [wait mode=github/checks timeout=1h0m0s poll=1m0s]",
 		`decide [condition verdict equals "approved"]`,
 		"failed [condition exit_code not_equals 0]",
 		"repairable [condition exit_code in [1, 2]]",

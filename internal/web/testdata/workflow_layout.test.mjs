@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { layoutWorkflowGraph } from '../ui/workflow_layout.js';
+import { buildWorkflowGraph } from '../ui/workflow_graph.js';
 
 const nodesOf = rows => rows.map(([id, type, extra]) => ({ id, type, ...extra }));
 const edgesOf = rows => rows.map(([from, port, to, state = 'idle', count = 0]) => ({ from, to, port, state, count, label: port }));
@@ -97,7 +98,11 @@ test('follows recorded non-failure ports and ranks a merge after its longest dep
     ['gate', 'true', 'long-branch', 'taken', 1], ['gate', 'false', 'main', 'taken', 2],
     ['long-branch', 'complete', 'prepare'], ['prepare', 'pass', 'join'], ['main', 'complete', 'join', 'taken'],
   ]);
-  const layout = layoutWorkflowGraph('entry', nodes, edges);
+  const definition = { entry: 'entry', nodes, edges: edges.map(e => ({ from: { node: e.from, port: e.port }, to: e.to })) };
+  const transitions = edges.flatMap(({ from, port, to, state, count }) =>
+    Array.from({ length: state === 'idle' ? 0 : count || 1 }, () => ({ from, port, to })));
+  const layout = buildWorkflowGraph(definition, { current_node: 'join', transitions }, [], {});
+  assert.equal(layout.edges.find(e => e.port === 'false').state, 'taken');
   const n = byId(layout);
   for (const id of ['gate', 'main', 'join']) assert.equal(n[id].x, n.entry.x);
   assert.notEqual(n.fix.x, n.entry.x);

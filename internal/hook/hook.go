@@ -75,14 +75,14 @@ func (c Context) env() []string {
 
 // Run executes specs in order, appending the combined output of each to out. It
 // stops at the first Fatal spec that fails and returns its error; the failure of
-// a non-fatal spec is reported through onWarn and the sequence continues. A
-// cancelled ctx stops the sequence whatever the policy, and its error is
+// a non-fatal spec is reported by label through onWarn and the sequence continues.
+// A cancelled ctx stops the sequence whatever the policy, and its error is
 // returned so the caller can tell a cancellation from a hook that went wrong.
-func Run(ctx context.Context, specs []Spec, hc Context, out io.Writer, onWarn func(Spec, error)) error {
+func Run(ctx context.Context, specs []Spec, hc Context, out io.Writer, onWarn func(string, error)) error {
 	return run(ctx, specs, hc, out, onWarn, runOne)
 }
 
-func run(ctx context.Context, specs []Spec, hc Context, out io.Writer, onWarn func(Spec, error), execute func(context.Context, Spec, Context, []string, io.Writer, string) error) error {
+func run(ctx context.Context, specs []Spec, hc Context, out io.Writer, onWarn func(string, error), execute func(context.Context, Spec, Context, []string, io.Writer, string) error) error {
 	env := hc.env()
 	for i, spec := range specs {
 		if err := ctx.Err(); err != nil {
@@ -98,7 +98,7 @@ func run(ctx context.Context, specs []Spec, hc Context, out io.Writer, onWarn fu
 			return err
 		}
 		if onWarn != nil {
-			onWarn(spec, err)
+			onWarn(name, err)
 		}
 	}
 	return nil

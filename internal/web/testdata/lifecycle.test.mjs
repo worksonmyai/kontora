@@ -41,6 +41,32 @@ test('destinations are configured, not inferred from observed board columns', ()
   assert.equal(a.lifecycleDestinations({ source: 'secondary', id: 'a' }).length, 0);
 });
 
+test('wait authority limits move destinations even after release queues a continuation', () => {
+  for (const [status, wait, destinations] of [
+    ['paused', { id: 'wait-1' }, ['cancelled']],
+    ['todo', undefined, ['paused', 'cancelled']],
+  ]) {
+    const a = app();
+    const t = Object.assign(a.tickets[0], { status, graph_execution: { wait_authority: true, wait } });
+    assert.deepEqual(a.lifecycleDestinations('a').map(d => d.status), destinations);
+    assert.equal(a._lifecycleAllowed(t, a.lifecycleCommand('a', 'move:done')), false);
+    assert.equal(a._lifecycleAllowed(t, a.lifecycleCommand('a', 'start')), false);
+    assert.deepEqual(a.lifecycleActions('a'), []);
+  }
+});
+
+test('graph ends offer restart but not retry or Plannotator review', () => {
+  const a = app();
+  const t = Object.assign(a.tickets[0], { graph_definition: {}, graph_execution: { at_end: true } });
+  assert.deepEqual(a.lifecycleActions('a'), []);
+  assert.equal(a._lifecycleAllowed(t, a.lifecycleCommand('a', 'retry')), false);
+  assert.equal(a._lifecycleAllowed(t, a.lifecycleCommand('a', 'move:todo')), false);
+  assert.equal(a._lifecycleAllowed(t, a.lifecycleCommand('a', 'workflow-restart')), true);
+  t.status = 'human_review';
+  assert.equal(a._lifecycleAllowed(t, a.lifecycleCommand('a', 'review')), false);
+  assert.equal(a._lifecycleAllowed({ ...t, graph_definition: null, graph_execution: null }, a.lifecycleCommand('a', 'review')), true);
+});
+
 test('secondary status moves update only the source-qualified ticket', async () => {
   const a = app();
   const remote = { id: 'a', source: 'other', status: 'human_review', can_control: false, move_statuses: ['open', 'done', 'cancelled'] };
@@ -70,7 +96,8 @@ test('lifecycle labels distinguish immediate runs, setup, and the retry stage', 
     [{ status: 'open' }, true, 'start', 'Run…'],
     [{ kind: 'epic' }, true, 'start', 'Start epic…'],
     [{ stage: 'review' }, false, 'retry', 'Run again from review'],
-    [{ stage: 'approval', graph_execution: { wait: { id: 'wait-1', disarmed: true } } }, false, 'retry', 'Rearm wait'],
+    [{ stage: 'approval', graph_execution: { wait: { id: 'wait-1', phase: 'pending', disarmed: true } } }, false, 'retry', 'Rearm wait'],
+    [{ stage: 'work', graph_execution: { wait: { id: 'wait-1', phase: 'ready', disarmed: true } } }, false, 'retry', 'Resume visit'],
     [{ stage: '' }, false, 'retry', 'Run again'],
     [{ kontora: false }, true, 'initialize', 'Set up and run…'],
   ]) {

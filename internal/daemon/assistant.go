@@ -24,6 +24,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/session"
+	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -904,6 +905,12 @@ func assistantGraph(graph *config.WorkflowGraph) string {
 				slices.Sort(verdicts)
 				detail += fmt.Sprintf(" verdicts=%q", verdicts)
 			}
+			if node.Handoff == config.WorkflowHandoffPrevious {
+				detail += " handoff=previous"
+			}
+			if node.Wake != nil {
+				detail += fmt.Sprintf(" wake.max=%d", node.Wake.Max)
+			}
 		case "check":
 			detail += fmt.Sprintf(" command=%q timeout=%s", node.Command, node.Timeout.Duration)
 		case "condition":
@@ -920,6 +927,21 @@ func assistantGraph(graph *config.WorkflowGraph) string {
 				} else if len(values) == 1 {
 					detail += fmt.Sprintf(" %s %s %s", node.When.Field, operator, assistantConditionOperand(values[0]))
 				}
+			}
+		case "wait":
+			timeout := "none"
+			if node.Timeout.Duration > 0 {
+				timeout = node.Timeout.String()
+			}
+			detail += fmt.Sprintf(" mode=%s timeout=%s", node.Mode, timeout)
+			if node.Mode == "deployment" {
+				detail += fmt.Sprintf(" environment=%q", node.Environment)
+			} else if ticket.IsPluginWaitKind(node.Mode) {
+				poll := "default"
+				if node.Poll != nil {
+					poll = node.Poll.String()
+				}
+				detail += " poll=" + poll
 			}
 		case "loop":
 			detail += fmt.Sprintf(" max=%d", node.Max)

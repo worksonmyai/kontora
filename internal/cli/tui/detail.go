@@ -11,6 +11,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -451,12 +452,21 @@ func (m detailModel) ticketContent() string {
 	if d := m.ticket.GraphDefinition; d != nil {
 		fmt.Fprintf(&b, "entry: %s\n", d.Entry)
 		for _, n := range d.Nodes {
-			fmt.Fprintf(&b, "%s [%s] template=%s", n.ID, n.Type, n.Template)
-			if n.Mode != "" {
-				fmt.Fprintf(&b, " · mode %s · environment %s", n.Mode, n.Environment)
-			}
-			if n.Type == "condition" && n.Command != "" {
-				fmt.Fprintf(&b, " · command %s", n.Command)
+			fmt.Fprintf(&b, "%s [%s]", n.ID, n.Type)
+			switch n.Type {
+			case "agent":
+				fmt.Fprintf(&b, " template=%s", n.Template)
+			case "wait":
+				fmt.Fprintf(&b, " · mode %s", n.Mode)
+				if n.Mode == "deployment" {
+					fmt.Fprintf(&b, " · environment %s", n.Environment)
+				}
+			case "condition":
+				if n.Command != "" {
+					fmt.Fprintf(&b, " · command %s", n.Command)
+				} else if n.When != nil {
+					fmt.Fprintf(&b, " · when %s", workflowWhen(n.When))
+				}
 			}
 			if n.Timeout != "" {
 				fmt.Fprintf(&b, " · timeout %s", n.Timeout)
@@ -487,6 +497,8 @@ func (m detailModel) ticketContent() string {
 				fmt.Fprintf(&b, "release: kontora release %s --execution-id %s --wait-id %s --revision %d --request-id <unique-id> --reason <reason>\n", m.ticket.ID, x.ExecutionID, x.Wait.ID, x.Revision)
 			} else if x.Wait.Kind == "deployment" {
 				fmt.Fprintf(&b, "release: kontora release --repo %s --environment %s --rev <actual-full-deployed-commit> --event-id <unique-id>\n", cli.QuoteShellArg(x.Wait.Worktree), cli.QuoteShellArg(x.Wait.Environment))
+			} else if command, ports := cli.PluginWaitRelease(m.ticket.ID, m.ticket.GraphDefinition, x); len(command) > 0 {
+				fmt.Fprintf(&b, "release template:\n  %s\nports:     %s\n%s\n", strings.Join(command, " \\\n  "), strings.Join(ports, ", "), cli.PluginWaitReleaseInstructions)
 			}
 		}
 		for i := range x.WaitHistory {
@@ -516,6 +528,27 @@ func (m detailModel) ticketContent() string {
 		}
 	}
 	return b.String()
+}
+
+func workflowWhen(when *app.GraphConditionView) string {
+	operand := func(v any) string {
+		if s, ok := v.(string); ok {
+			return fmt.Sprintf("%q", s)
+		}
+		return fmt.Sprint(v)
+	}
+	switch {
+	case len(when.In) > 0:
+		values := make([]string, 0, len(when.In))
+		for _, v := range when.In {
+			values = append(values, operand(v))
+		}
+		return when.Field + " in [" + strings.Join(values, ", ") + "]"
+	case when.NotEquals != nil:
+		return when.Field + " != " + operand(when.NotEquals)
+	default:
+		return when.Field + " = " + operand(when.Equals)
+	}
 }
 
 func writeTransition(b *strings.Builder, e ticket.GraphTransition) {

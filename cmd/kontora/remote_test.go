@@ -24,6 +24,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/testutil"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -706,6 +707,61 @@ func TestRemoteDispatch_View(t *testing.T) {
 			assert.Equal(t, tt.want, out)
 		})
 	}
+}
+
+func TestRemoteViewPluginReleaseTemplate(t *testing.T) {
+	const id = "-plugin-wait"
+	const token = "remote-view-secret"
+	info := web.TicketInfo{
+		ID: id, Status: "paused",
+		GraphDefinition: &app.GraphDefinitionView{Edges: []app.GraphEdgeView{
+			{From: app.GraphPortView{Node: "ci", Port: "pass"}, To: "finish"},
+		}},
+		GraphExecution: &app.GraphExecutionView{ExecutionID: "exec", Revision: 7,
+			Wait: &ticket.WorkflowWait{ID: "wait", NodeID: "ci", Kind: "github/checks", Phase: "pending"}},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/tickets":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tickets": []web.TicketInfo{info}})
+		case "GET /api/tickets/archived":
+			_, _ = io.WriteString(w, `[]`)
+		case "GET /api/tickets/" + id:
+			_ = json.NewEncoder(w).Encode(info)
+		case "POST /api/tickets/" + id + "/workflow-release":
+			var req web.WorkflowReleaseRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			assert.Equal(t, web.WorkflowReleaseRequest{ExecutionID: "exec", WaitID: "wait", Revision: 7,
+				RequestID: "approval-1", Reason: "Approved after review", Port: "pass"}, req)
+			_, _ = io.WriteString(w, `{"id":"accepted-receipt"}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	out, err := runCLI(t, nil, "view", "--url", srv.URL, "--token", token, "--", id)
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, token)
+	assert.Contains(t, out, "Replace URL with the daemon URL used for kontora view.")
+	assert.Contains(t, out, "Use the same authentication options as kontora view.")
+	var template string
+	for line := range strings.SplitSeq(out, "\n") {
+		if command, ok := strings.CutPrefix(line, "release template: "); ok {
+			template = command
+			break
+		}
+	}
+	require.Contains(t, template, "--url URL")
+	command := strings.NewReplacer("URL", cli.QuoteShellArg(srv.URL), "REQUEST", "approval-1",
+		"REASON", "'Approved after review'", "PORT", "pass").Replace(template)
+	cmd := exec.Command("sh", "-c", "kontora() { \"$0\" \"$@\"; }\n"+command, buildKontora(t))
+	cmd.Env = cliTestEnv(t, []string{"KONTORA_TOKEN=" + token})
+	result, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(result))
+	assert.Equal(t, "accepted-receipt", strings.TrimSpace(string(result)))
 }
 
 func TestViewFlagErrors(t *testing.T) {

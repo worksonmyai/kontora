@@ -3368,10 +3368,13 @@ test("the detail header picks one state action and leaves secondary actions in t
     ['queued', { status: 'todo' }, { id: 'move:open', label: 'Unqueue' }, [skip, { id: 'start', label: 'Run now' }]],
     ['queued for later', { status: 'todo', scheduled_at: '2026-05-19T12:00:00Z' },
       { id: 'move:open', label: 'Unqueue' }, [skip, { id: 'start', label: 'Run now' }]],
+    ['queued continuation', { status: 'todo', graph_definition: {}, graph_execution: { wait_authority: true } }, null, []],
     ['running', { status: 'in_progress' }, { id: 'pause', label: 'Pause' }, []],
     ['running supervisor', { status: 'in_progress', kind: 'epic', epic_execution: 'agent' }, { id: 'pause', label: 'Pause supervisor' }, []],
     ['paused', { status: 'paused' }, retry, [skip]],
     ['review', { status: 'human_review' }, { id: 'review', label: 'Review diff in Plannotator' }, [skip, retry]],
+    ['graph review end', { status: 'human_review', graph_definition: {}, graph_execution: { at_end: true } }, null, []],
+    ['graph paused end', { status: 'paused', graph_definition: {}, graph_execution: { at_end: true } }, null, []],
     ['done', { status: 'done' }, retry, [skip]],
     ['cancelled', { status: 'cancelled' }, retry, [skip]],
     ['custom status', { status: 'waiting' }, retry, [skip]],
@@ -3387,6 +3390,31 @@ test("the detail header picks one state action and leaves secondary actions in t
     state.tickets = ticket ? [ticket] : [];
     assert.deepEqual(vmValue(state.detailPrimaryAction(ticket)), primary, name);
     assert.deepEqual(vmValue(state.detailMenuActions(ticket)), menu, name);
+  }
+});
+
+test("queued continuations hide Run on board, palette, and mobile surfaces", () => {
+  const state = loadKontoraState();
+  const ticket = { id: 'kon-continuation', status: 'todo', kontora: true };
+  state.tickets = [ticket];
+  const hasRun = () => [
+    /data-act="run"/.test(state._cardMenuHTML(ticket)),
+    state.paletteMoves(ticket).some(command => command.id === 'start'),
+    state.mobileSheetActions(ticket).some(action => action.label === 'Run'),
+  ];
+  assert.deepEqual(hasRun(), [true, true, true]);
+  ticket.graph_execution = { wait_authority: true };
+  assert.deepEqual(hasRun(), [false, false, false]);
+  assert.match(state._cardMenuHTML(ticket), /data-status="paused"/);
+});
+
+test("Set status leaves out Queued at a paused workflow end", () => {
+  const state = loadKontoraState();
+  const ticket = { id: 'kon-end', status: 'paused', kontora: true, graph_execution: { at_end: true } };
+  state.tickets = [ticket];
+  for (const destinations of [state.lifecycleDestinations(ticket), state.mobileMoveDestinations(ticket)]) {
+    assert.ok(destinations.some(d => d.status === 'cancelled'));
+    assert.ok(!destinations.some(d => d.status === 'todo'));
   }
 });
 
@@ -4341,6 +4369,31 @@ test("renderColumn clears a card dropped onto a collapsed rail", () => {
 
   assert.equal(board.els["col-cancelled"].innerHTML, "");
   assert.deepEqual(board.ids("cancelled"), []);
+});
+
+test("Sortable rejects forbidden workflow drops before moving the card", () => {
+  const waiting = { id: 'kon-wait', status: 'paused', kontora: true, graph_execution: { wait_authority: true, wait: { id: 'wait' } } };
+  const ended = { id: 'kon-end', status: 'paused', kontora: true, graph_execution: { at_end: true } };
+  const ordinary = { id: 'kon-plain', status: 'paused', kontora: true };
+  let opts;
+  const { board, state } = renderedBoard([waiting, ended, ordinary], {
+    Sortable: class { constructor(el, options) { opts = options; } option() {} },
+  });
+  const list = board.els['col-in_progress'];
+  const from = { id: 'col-in_progress', dataset: { dropStatus: 'todo' }, closest: () => null };
+  state.initSortable(list);
+  for (const [ticket, rejected, allowed] of [
+    [waiting, ['done', 'open', 'human_review', 'todo'], ['cancelled']],
+    [ended, ['todo'], ['done', 'cancelled']],
+    [ordinary, [], ['todo', 'done', 'cancelled']],
+  ]) {
+    const card = list.children.find(card => card.dataset.ticketId === ticket.id);
+    opts.onStart({ from, item: card });
+    const accepts = status => opts.group.put({ el: { dataset: { dropStatus: status } } }, { el: from }, card);
+    for (const status of rejected) assert.equal(accepts(status), false, `${ticket.id} into ${status}`);
+    for (const status of allowed) assert.equal(accepts(status), true, `${ticket.id} into ${status}`);
+    opts.onEnd({ from, to: from, item: card });
+  }
 });
 
 test("a drag that only opens the init modal puts the card back", async () => {

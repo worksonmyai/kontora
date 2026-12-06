@@ -190,6 +190,7 @@ type GraphHandoff struct {
 	InvocationID       string             `yaml:"invocation_id" json:"invocation_id"`
 	DestinationVisitID string             `yaml:"destination_visit_id,omitempty" json:"destination_visit_id,omitempty"`
 	Check              *GraphCheckHandoff `yaml:"check,omitempty" json:"check,omitempty"`
+	HookWarnings       []string           `yaml:"hook_warnings,omitempty" json:"hook_warnings,omitempty"`
 	Summary            string             `yaml:"summary,omitempty" json:"summary,omitempty"`
 	Verdict            string             `yaml:"verdict,omitempty" json:"verdict,omitempty"`
 }
@@ -207,6 +208,7 @@ func (h *GraphHandoff) Clone() *GraphHandoff {
 		return nil
 	}
 	out := *h
+	out.HookWarnings = slices.Clone(h.HookWarnings)
 	if h.Check != nil {
 		check := *h.Check
 		out.Check = &check

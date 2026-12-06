@@ -12913,6 +12913,46 @@ test('desktop Run confirmation wraps a long blocker and setup Cancel returns foc
     chains: { 'kon-draft': { id: 'kon-draft', verdict: 'blocked', nodes: [{ ...deps[0], direction: 'upstream', holds_chain: true }] } } });
 });
 
+test('desktop board never accepts a waiting card over Done', async t => {
+  await withPage(t, 1920, 'dark', async (page, fixture) => {
+    const card = page.locator('#col-in_progress [data-ticket-id="kon-draft"]');
+    const done = page.locator('#col-done');
+    await expect(card).toBeVisible();
+    const start = await card.boundingBox(), end = await done.boundingBox();
+    assert.ok(start && end);
+    await page.mouse.move(start.x + start.width / 2, start.y + 35);
+    await page.mouse.down();
+    try {
+      await page.mouse.move(start.x + start.width / 2 + 12, start.y + 20, { steps: 5 });
+      await page.waitForFunction(() => Alpine.$data(document.body)._dragging);
+      await page.mouse.move(end.x + end.width / 2, end.y + end.height - 64, { steps: 30 });
+      await page.mouse.move(end.x + end.width / 2 + 1, end.y + end.height - 64);
+      await expect(card).toBeAttached();
+      await expect(done.locator('[data-ticket-id="kon-draft"]')).toHaveCount(0);
+    } finally { await page.mouse.up(); }
+    await page.waitForFunction(() => !Alpine.$data(document.body)._dragging);
+    assert.deepEqual(fixture.mutations, []);
+  }, { ticket: { status: 'paused', graph_execution: { wait_authority: true, wait: { id: 'wait', kind: 'timer', phase: 'pending' } } } });
+});
+
+test('desktop legacy review keeps the disabled Reviewing action while Plannotator runs', async t => {
+  await withPage(t, 1280, 'dark', async page => {
+    await openTicket(page, 'kon-draft');
+    const header = page.getByRole('banner');
+    const review = header.getByRole('button', { name: 'Review diff in Plannotator', exact: true });
+    const reviewing = header.getByRole('button', { name: 'Reviewing…', exact: true });
+    const emit = event => page.evaluate(name => window.__fixtureSSE.filter(s => !s.closed && s.url === '/api/events')
+      .forEach(s => s.emit(name, { ticket_id: 'kon-draft' })), event);
+    await expect(review).toBeEnabled();
+    await emit('plannotator_started');
+    await expect(reviewing).toBeVisible();
+    await expect(reviewing).toBeDisabled();
+    await expect(header.getByRole('button', { name: /^Run again/ })).toHaveCount(0);
+    await emit('plannotator_finished');
+    await expect(review).toBeEnabled();
+  }, { ticket: { status: 'human_review' } });
+});
+
 test('desktop queued detail can request Run now without unqueueing', async t => {
   await withPage(t, 1280, 'dark', async (page, fixture) => {
     await openTicket(page, 'kon-draft');

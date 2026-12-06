@@ -47,7 +47,7 @@ func View(cfg *config.Config, taskID string, w io.Writer) error {
 		}
 	}
 	view := app.BuildView(cfg, t, true)
-	PrintWorkflow(w, view.GraphDefinition, view.GraphExecution)
+	PrintWorkflow(w, t.ID, view.GraphDefinition, view.GraphExecution)
 	if t.Path != "" {
 		fmt.Fprintf(w, "path:      %s\n", t.Path)
 	}

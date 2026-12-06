@@ -74,8 +74,9 @@ func TestPreflightGraphCommandCondition(t *testing.T) {
 	report := PreflightGraph(commandConditionSimulationGraph(), GraphPreflightLimit)
 	require.False(t, report.Inconclusive)
 	require.Equal(t, 8, report.Explored) // Entry, three check results, then two exits for each of the two failing checks.
-	require.Len(t, report.Diagnostics, 1)
-	diagnostic := report.Diagnostics[0]
+	diagnostics := preflightRejections(report)
+	require.Len(t, diagnostics, 1)
+	diagnostic := diagnostics[0]
 	require.Equal(t, "needs-verdict", diagnostic.Node)
 	require.NotNil(t, diagnostic.Producer)
 	require.Equal(t, "check", diagnostic.Producer.NodeID)
@@ -106,9 +107,10 @@ func TestPreflightMixedProducersCrossWait(t *testing.T) {
 	}
 	report := PreflightGraph(graph, GraphPreflightLimit)
 	require.False(t, report.Inconclusive)
-	require.Len(t, report.Diagnostics, 3)
+	diagnostics := preflightRejections(report)
+	require.Len(t, diagnostics, 3)
 	var got [][]string
-	for _, diagnostic := range report.Diagnostics {
+	for _, diagnostic := range diagnostics {
 		require.NotNil(t, diagnostic.Producer)
 		require.NotEmpty(t, diagnostic.Path)
 		require.Equal(t, graph.Entry, diagnostic.Path[0].From)
@@ -158,13 +160,15 @@ func TestPreflightExitCodeDomainAndCap(t *testing.T) {
 		graph.Nodes[1].When.Equals = code
 		report := PreflightGraph(graph, GraphPreflightLimit)
 		require.False(t, report.Inconclusive)
+		diagnostics := preflightRejections(report)
 		if code < 0 || code > 255 {
-			require.Empty(t, report.Diagnostics, "out-of-range comparison %d must not create a path", code)
+			require.Empty(t, diagnostics, "out-of-range comparison %d must not create a path", code)
+			require.Equal(t, []GraphPreflightDiagnostic{{Node: "check-code", Reason: `condition branch never taken: "true"`}}, report.Diagnostics)
 			continue
 		}
-		require.Len(t, report.Diagnostics, 1)
-		require.Equal(t, code, *report.Diagnostics[0].Producer.ExitCode)
-		require.Equal(t, "true", report.Diagnostics[0].Path[1].Port)
+		require.Len(t, diagnostics, 1)
+		require.Equal(t, code, *diagnostics[0].Producer.ExitCode)
+		require.Equal(t, "true", diagnostics[0].Path[1].Port)
 	}
 	for _, tc := range []struct {
 		name  string
@@ -245,9 +249,10 @@ func TestPreflightExitCodeConsumersAcrossControls(t *testing.T) {
 	}}
 	report := PreflightGraph(graph, GraphPreflightLimit)
 	require.False(t, report.Inconclusive)
-	require.Len(t, report.Diagnostics, 2)
+	diagnostics := preflightRejections(report)
+	require.Len(t, diagnostics, 2)
 	codes := make(map[string]int)
-	for _, diagnostic := range report.Diagnostics {
+	for _, diagnostic := range diagnostics {
 		require.NotNil(t, diagnostic.Producer)
 		require.Equal(t, "check", diagnostic.Producer.NodeID)
 		require.NotNil(t, diagnostic.Producer.ExitCode)
@@ -289,12 +294,55 @@ func TestPreflightVerdictResultSize(t *testing.T) {
 			if tc.extra == 0 {
 				require.NoError(t, err)
 				require.Equal(t, verdict, result.Verdict)
-				require.Len(t, report.Diagnostics, 1)
-				require.Equal(t, "needs-code", report.Diagnostics[0].Node)
-				require.Equal(t, "true", report.Diagnostics[0].Path[1].Port)
+				diagnostics := preflightRejections(report)
+				require.Len(t, diagnostics, 1)
+				require.Equal(t, "needs-code", diagnostics[0].Node)
+				require.Equal(t, "true", diagnostics[0].Path[1].Port)
 			} else {
 				require.ErrorContains(t, err, "result exceeds")
-				require.Empty(t, report.Diagnostics, "an unreportable verdict must not create a witness")
+				require.Equal(t, []GraphPreflightDiagnostic{{Node: "choose", Reason: `condition branch never taken: "true"`}}, report.Diagnostics)
+			}
+		})
+	}
+}
+
+func preflightRejections(result GraphPreflightResult) []GraphPreflightDiagnostic {
+	var diagnostics []GraphPreflightDiagnostic
+	for _, diagnostic := range result.Diagnostics {
+		if diagnostic.Path != nil {
+			diagnostics = append(diagnostics, diagnostic)
+		}
+	}
+	return diagnostics
+}
+
+func TestPreflightConditionBranchCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		verdicts []string
+		limit    int
+		missing  string
+	}{
+		{"both branches", []string{"approve", "revise"}, GraphPreflightLimit, ""},
+		{"only true", []string{"approve"}, GraphPreflightLimit, "false"},
+		{"only false", []string{"revise"}, GraphPreflightLimit, "true"},
+		{"capped", []string{"approve", "revise"}, 3, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			graph := &config.WorkflowGraph{Version: 2, Entry: "review", Nodes: []config.WorkflowNode{
+				{ID: "review", Type: "agent", Verdicts: tc.verdicts},
+				{ID: "choose", Type: "condition", When: &config.WorkflowCondition{Field: "verdict", Equals: "approve"}},
+				{ID: "end", Type: "end", Status: "done"},
+			}, Edges: []config.WorkflowEdge{
+				graphEdge("review", "complete", "choose"), graphEdge("review", "failed", "end"),
+				graphEdge("choose", "true", "end"), graphEdge("choose", "false", "end"),
+			}}
+			result := PreflightGraph(graph, tc.limit)
+			require.Equal(t, tc.name == "capped", result.Inconclusive)
+			if tc.missing == "" {
+				require.Empty(t, result.Diagnostics)
+			} else {
+				require.Equal(t, []GraphPreflightDiagnostic{{Node: "choose", Reason: fmt.Sprintf("condition branch never taken: %q", tc.missing)}}, result.Diagnostics)
 			}
 		})
 	}

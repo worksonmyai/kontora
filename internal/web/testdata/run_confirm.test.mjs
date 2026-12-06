@@ -73,6 +73,16 @@ test('blocker references preserve source and ignore another ticket’s chain', (
   assert.equal(app.relationKnown(blocker.ref), false);
 });
 
+test('Run confirmation describes what Retry does for a disarmed blocker wait', () => {
+  const ref = { ...holder, status: 'paused' };
+  const blocker = { ...ref, kontora: true, graph_execution: { wait_authority: true, wait: { kind: 'timer', phase: 'pending', disarmed: true } } };
+  const app = setup({}, { nodes: [ref], tickets: [blocker] });
+  app.runConfirmPreview = { blocker: { id: ref.id, ref } };
+  assert.equal(app.runConfirmView().blocker.action, 'Rearm wait for prereq');
+  blocker.graph_execution.wait.phase = 'ready';
+  assert.equal(app.runConfirmView().blocker.action, 'Resume visit for prereq');
+});
+
 test('run preview shows daemon selection and never enables a broken pipeline', async t => {
   const cases = [
     ['legacy', savedPreview, ''],

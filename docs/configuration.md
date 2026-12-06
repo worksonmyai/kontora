@@ -918,10 +918,20 @@ value. A `null` value counts as omitted.
 - `when: {field: verdict, not_equals: approved}` takes `true` if the verdict differs from `approved`.
 - `when: {field: exit_code, in: [1, 2]}` takes `true` if the check exits with code 1 or 2.
 
-`exit_code` requires a check result and integer comparison values. `verdict`
-requires a successful agent result with a declared verdict. Use nonblank strings
-for `verdict` comparisons. For `not_equals` and `in`, those strings cannot
-contain NUL characters. An `in` list must be nonempty and cannot contain duplicates.
+`exit_code` requires a check result and integers from 0 to 255. `verdict`
+requires a successful agent result. Use nonblank strings without NUL. Each
+comparison value must match a verdict declared by an agent whose `complete`
+edge can reach the condition without passing through another agent or check.
+An `in` list must be nonempty and contain no duplicates.
+
+Config validation rejects conditions reachable before the first agent or check.
+It checks producer compatibility along graph paths without another agent or
+check in between. It skips a loop's `exhausted` edge unless the loop could have
+repeated earlier on that path. Validation can reject a path that preflight
+never takes. If validation fails on reload, the daemon keeps its previous
+config. If validation fails on startup, the daemon does not start. Run
+[`kontora doctor`](cli.md#kontora-doctor) to check for condition branches that
+preflight never takes.
 
 Quote `"true"` and `"false"` port names in YAML.
 
@@ -1045,7 +1055,9 @@ truncated output. Kontora never substitutes another attempt's visit log. A
 successful agent supplies the validated result summary and any declared verdict,
 not transcript text; an ordinary agent failure can identify the producer but
 has no accepted summary or verdict. Suspension, interruption, a rejected
-completion, and failed finalization do not create new evidence.
+completion, and failed finalization do not create new evidence. If a `stage_end`
+hook fails with `on_failure: warn`, the handoff keeps the evidence and lists the
+failed hook.
 
 The evidence is frozen for the destination visit. Retry and same-visit wakes
 reuse it, even if the log changes or disappears. A new visit gets only its own

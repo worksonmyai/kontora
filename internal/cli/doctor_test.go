@@ -81,6 +81,55 @@ func TestDoctor_ValidConfig(t *testing.T) {
 	assert.Contains(t, out, "All checks passed")
 }
 
+func TestDoctor_WorkflowPreflight(t *testing.T) {
+	noTicketsDirEnv(t)
+	for _, tc := range []struct {
+		name, when, want string
+		invalid          bool
+	}{
+		{"warnings", "field: verdict, equals: approved", `condition branch never taken: "false"`, false},
+		{"typo verdict", "field: verdict, equals: aprove", `no reaching agent declares verdict "aprove"`, true},
+		{"out of range", "field: exit_code, equals: 300", "outside 0..255", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			data := fmt.Sprintf(`agents:
+  true: {binary: "true"}
+stages:
+  review: {prompt: review}
+pipelines:
+  deploy:
+    version: 2
+    entry: deployed
+    nodes:
+      - {id: deployed, type: wait, mode: deployment, environment: test}
+      - {id: review, type: agent, stage: review, agent: "true", verdicts: [approved]}
+      - {id: decision, type: condition, when: {%s}}
+      - {id: end, type: end, status: done}
+    edges:
+      - {from: {node: deployed, port: released}, to: review}
+      - {from: {node: review, port: complete}, to: decision}
+      - {from: {node: review, port: failed}, to: end}
+      - {from: {node: decision, port: 'true'}, to: end}
+      - {from: {node: decision, port: 'false'}, to: end}
+web: {enabled: false}
+`, tc.when)
+			require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+			var buf bytes.Buffer
+			err := Doctor(path, &buf)
+			out := buf.String()
+			assert.Contains(t, out, tc.want)
+			if tc.invalid {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err, out)
+				assert.Regexp(t, `! Pipeline "deploy"\s+deployment wait "deployed"`, out)
+				assert.Regexp(t, `! Pipeline "deploy"\s+node "decision"`, out)
+			}
+		})
+	}
+}
+
 func TestDoctor_Plugins(t *testing.T) {
 	noTicketsDirEnv(t)
 	for _, tc := range []struct {

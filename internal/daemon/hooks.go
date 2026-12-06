@@ -28,10 +28,10 @@ func (d *Daemon) runHooks(ctx context.Context, cfg *config.Config, log *slog.Log
 	return err
 }
 
-func (d *Daemon) runHooksWithWarnings(ctx context.Context, cfg *config.Config, log *slog.Logger, hc hook.Context) (warned bool, hookErr error) {
+func (d *Daemon) runHooksWithWarnings(ctx context.Context, cfg *config.Config, log *slog.Logger, hc hook.Context) ([]string, error) {
 	hooks := cfg.HooksFor(hc.RepoPath, hc.Event)
 	if len(hooks) == 0 {
-		return false, nil
+		return nil, nil
 	}
 	rec := workflowExecutionFrom(ctx)
 	if rec != nil {
@@ -40,7 +40,7 @@ func (d *Daemon) runHooksWithWarnings(ctx context.Context, cfg *config.Config, l
 		rec.HookTermination = "pending"
 		if err := saveExecution(cfg, rec); err != nil {
 			rec.HookTermination = previous
-			return false, fmt.Errorf("journal hook start: %w", err)
+			return nil, fmt.Errorf("journal hook start: %w", err)
 		}
 		hc.RequireTermination = true
 	}
@@ -60,8 +60,9 @@ func (d *Daemon) runHooksWithWarnings(ctx context.Context, cfg *config.Config, l
 	defer closeOut()
 
 	log.Info("running hooks", "event", hc.Event, "count", len(specs))
-	err := hook.Run(ctx, specs, hc, out, func(_ hook.Spec, warn error) {
-		warned = true
+	var warnings []string
+	err := hook.Run(ctx, specs, hc, out, func(name string, warn error) {
+		warnings = append(warnings, name)
 		log.Warn("hook failed, continuing", "event", hc.Event, "err", warn)
 	})
 	if rec != nil {
@@ -79,7 +80,7 @@ func (d *Daemon) runHooksWithWarnings(ctx context.Context, cfg *config.Config, l
 	if err != nil && ctx.Err() == nil {
 		log.Error("hook failed", "event", hc.Event, "err", err)
 	}
-	return warned, err
+	return warnings, err
 }
 
 // runWorktreeCreatedHooks fires the worktree_created event for the worktree the

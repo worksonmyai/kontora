@@ -319,13 +319,17 @@ The config fails to load when any of these does not hold:
   or `nono run -- claude`.
 - `default_pipeline`, when set, names a pipeline that exists.
 - No agent and no pipeline is named `none`. That word is the opt-out sentinel.
-- Every pipeline has at least one step.
-- Every pipeline step names a stage and an agent that exist.
-- Every pipeline step sets both `on_success` and `on_failure`. Neither has a
-  default, so a step that omits one does not load.
-- The first step of a pipeline does not use `on_failure: back`.
-- The last step of a pipeline does not use `on_success: next`.
-- A stage appears at most once in the same pipeline.
+- Every legacy pipeline has at least one step.
+- Every legacy pipeline step names a stage and an agent that exist.
+- Every legacy pipeline step sets both `on_success` and `on_failure`. Neither
+  has a default, so a step that omits one does not load.
+- The first step of a legacy pipeline does not use `on_failure: back`.
+- The last step of a legacy pipeline does not use `on_success: next`.
+- A stage appears at most once in the same legacy pipeline.
+- A `version: 2` graph pipeline follows the rules in
+  `kontora skills show pipelines 'Workflow graphs'`.
+  `kontora workflow-simulate --config FILE --pipeline NAME --preflight` checks
+  one graph.
 - Every project has a `path`, and no two projects normalize to the same
   directory.
 - A project's `pipeline` and `epic_child_pipeline`, when set, name configured
@@ -349,16 +353,20 @@ The config fails to load when any of these does not hold:
   neither `claude` nor `pi`. Those two are the only CLIs Kontora passes
   `--model` to.
 - Every `hooks` key, at the top level and inside a project, is one of
-  `worktree_created`, `stage_start`, `stage_end`. Every hook has a non-blank
-  `run`; its `on_failure`, when set, is `pause` or `warn`; its `timeout` is not
-  negative.
+  `worktree_created`, `stage_start`, `stage_end`, `ticket_created`,
+  `status_changed`, `worktree_removed`. Every hook has a non-blank `run`; its
+  `on_failure`, when set, is `pause` or `warn`; its `timeout` is not negative.
+  The last three events run asynchronously, so their hooks accept only
+  `on_failure: warn`.
 
 Unknown YAML keys are rejected. A typo fails the whole load, so a field you
 invent will not be ignored. Keep the settings the user already has, and do not
 drop a block you do not recognize without asking.
 
 Do not put secrets in the config. For the web token, tell the user to pass
-`KONTORA_WEB_TOKEN` to `kontora start` instead of writing `web.token`.
+`KONTORA_WEB_TOKEN` to `kontora start` instead of writing `web.token`. Local
+commands that need the daemon, such as `kontora run`, then read the same value
+from `KONTORA_TOKEN`.
 
 ## Apply procedure
 

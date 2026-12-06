@@ -177,7 +177,7 @@ var Commands = []Command{
 		{Name: "address", Desc: "Web server listen address", Value: "text"},
 		{Name: "port", Desc: "Web server port", Value: "text"},
 	}},
-	{Name: "setup", Group: "Getting started", Desc: "Create the configuration file", Config: true, Flags: []Flag{
+	{Name: "setup", Group: "Getting started", Desc: "Create the config, or brief a coding agent with --agent", Config: true, Flags: []Flag{
 		{Name: "agent", Desc: "Print setup instructions for a coding agent"},
 		{Name: "recipe", Desc: SetupRecipeHelp, Value: "name"},
 	}},

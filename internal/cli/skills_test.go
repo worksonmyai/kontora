@@ -122,7 +122,7 @@ func TestSkills(t *testing.T) {
 	}{
 		{
 			name: "no arguments lists the topics",
-			want: []string{"cli", "tickets", "pipelines", "config", "plugins"},
+			want: []string{"cli", "tickets", "pipelines", "config", "plugins", "kontora setup --agent"},
 		},
 		{
 			name:    "list omits the disabled orchestrator topic",

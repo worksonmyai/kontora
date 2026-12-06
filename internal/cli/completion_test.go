@@ -25,7 +25,7 @@ func TestCompletion(t *testing.T) {
 			name:  "fish setup and its boolean --agent flag",
 			shell: "fish",
 			want: []string{
-				"-a setup -d 'Create the configuration file'",
+				"-a setup -d 'Create the config, or brief a coding agent with --agent'",
 				"'__kontora_command setup' -l agent",
 				"'__kontora_command setup' -l config",
 			},

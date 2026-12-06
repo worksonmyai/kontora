@@ -55,3 +55,30 @@ func TestDocumentedConfigs(t *testing.T) {
 		})
 	}
 }
+
+// Agents copy these lists from the reference into configs, so a stale list
+// produces a config that fails to load or a pattern set that drops a default.
+func TestReferenceListsMatchConfig(t *testing.T) {
+	hookEvents := []string{
+		config.HookWorktreeCreated, config.HookStageStart, config.HookStageEnd,
+		config.HookTicketCreated, config.HookStatusChanged, config.HookWorktreeRemoved,
+	}
+	for _, tc := range []struct {
+		name string
+		path string
+		want []string
+	}{
+		{"default failure patterns in the config reference", "../cli/skills/config.md", config.DefaultFailurePatterns},
+		{"default failure patterns in the web docs", "../../docs/configuration.md", config.DefaultFailurePatterns},
+		{"hook events in the config reference", "../cli/skills/config.md", hookEvents},
+		{"hook events in the setup brief", "../cli/setup_agent_prompt.md", hookEvents},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := os.ReadFile(tc.path)
+			require.NoError(t, err)
+			for _, want := range tc.want {
+				assert.Contains(t, string(data), want)
+			}
+		})
+	}
+}

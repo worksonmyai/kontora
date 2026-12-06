@@ -67,18 +67,21 @@ func TestPrintStatsOutcomes(t *testing.T) {
 func TestLocalClient(t *testing.T) {
 	board, other := t.TempDir(), t.TempDir()
 	for _, tc := range []struct {
-		name, host, advertised string
-		disabled, ipv6, closed bool
-		status                 int
-		body, cause            string
-		wantError              []string
+		name, host, advertised          string
+		disabled, ipv6, closed, noToken bool
+		env                             string
+		status                          int
+		body, cause                     string
+		wantError                       []string
 	}{
 		{name: "web disabled", host: "127.0.0.1", disabled: true, wantError: []string{"web.enabled is false"}},
 		{name: "IPv4 wildcard", host: "0.0.0.0"},
 		{name: "IPv6 wildcard", host: "::", ipv6: true},
 		{name: "bracketed IPv6 wildcard", host: "[::]", ipv6: true},
 		{name: "other board", host: "127.0.0.1", advertised: other, wantError: []string{"does not match requested board", board, other}},
-		{name: "unauthorized", host: "127.0.0.1", status: http.StatusUnauthorized, body: `{"error":"unauthorized: set KONTORA_TOKEN"}`, wantError: []string{"returned HTTP 401", "Set web.token in the local config and retry", "--url with --token", "Explicit remote mode does not check local tickets_dir"}},
+		{name: "unauthorized", host: "127.0.0.1", noToken: true, status: http.StatusUnauthorized, body: `{"error":"unauthorized: set KONTORA_TOKEN"}`, wantError: []string{"returned HTTP 401", "Set KONTORA_TOKEN to the daemon's token, or set web.token in the local config, and retry", "--url with --token", "Explicit remote mode does not check local tickets_dir"}},
+		{name: "KONTORA_TOKEN without web.token", host: "127.0.0.1", noToken: true, env: "env-token"},
+		{name: "web.token wins over KONTORA_TOKEN", host: "127.0.0.1", env: "env-token"},
 		{name: "not found", host: "127.0.0.1", status: http.StatusNotFound, cause: "HTTP 404"},
 		{name: "invalid config response", host: "127.0.0.1", body: "{", cause: "unexpected EOF"},
 		{name: "connection refused", host: "127.0.0.1", closed: true, cause: "connection refused"},
@@ -88,15 +91,23 @@ func TestLocalClient(t *testing.T) {
 			if advertised == "" {
 				advertised = board
 			}
+			t.Setenv(localTokenEnv, tc.env)
+			token := "local-token"
+			if tc.noToken {
+				token = ""
+			}
+			wantAuth := ""
+			switch {
+			case token != "":
+				wantAuth = "Bearer " + token
+			case tc.env != "":
+				wantAuth = "Bearer " + tc.env
+			}
 			var connections, requests atomic.Int32
 			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
 				assert.Equal(t, "GET /api/config", r.Method+" "+r.URL.Path)
-				if tc.status == http.StatusUnauthorized {
-					assert.Empty(t, r.Header.Get("Authorization"))
-				} else {
-					assert.Equal(t, "Bearer local-token", r.Header.Get("Authorization"))
-				}
+				assert.Equal(t, wantAuth, r.Header.Get("Authorization"))
 				if tc.status != 0 {
 					w.WriteHeader(tc.status)
 				}
@@ -128,10 +139,6 @@ func TestLocalClient(t *testing.T) {
 			if tc.closed {
 				srv.Close()
 			}
-			token := "local-token"
-			if tc.status == http.StatusUnauthorized {
-				token = ""
-			}
 			cfg := &config.Config{TicketsDir: board, Web: config.Web{
 				Host: tc.host, Port: port, Token: token, Enabled: new(!tc.disabled),
 			}}
@@ -141,6 +148,11 @@ func TestLocalClient(t *testing.T) {
 				require.ErrorContains(t, err, "cannot verify daemon board: GET "+srv.URL+"/api/config: ")
 				assert.ErrorContains(t, err, tc.cause)
 				assert.Equal(t, 1, strings.Count(err.Error(), address))
+				if tc.closed {
+					assert.ErrorContains(t, err, "Is the daemon running? Start it with `kontora start`")
+				} else {
+					assert.NotContains(t, err.Error(), "kontora start")
+				}
 				assert.Nil(t, client)
 			case len(tc.wantError) > 0:
 				require.Error(t, err)
@@ -160,7 +172,7 @@ func TestLocalClient(t *testing.T) {
 			assert.EqualValues(t, 1, requests.Load())
 			if tc.advertised != "" || tc.status == http.StatusUnauthorized {
 				assert.ErrorContains(t, err, srv.URL)
-				assert.NotContains(t, err.Error(), "KONTORA_TOKEN")
+				assert.NotContains(t, err.Error(), "unauthorized:")
 			}
 		})
 	}

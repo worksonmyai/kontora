@@ -300,7 +300,8 @@ Remote mode does not check local `tickets_dir`. Paths in `--path` name
 directories on the daemon host.
 
 Without a URL, commands that need the daemon, such as `run` and `changes`,
-require `web.enabled` and connect over loopback. They use `web.token` if set.
+require `web.enabled` and connect over loopback. They send `web.token`, or
+`KONTORA_TOKEN` when `web.token` is empty.
 Before acting, they check `/api/config` for the same ticket directory. A symlink
 to the same directory counts as a match. If verification fails, the command
 exits instead of falling back to ticket files.
@@ -766,8 +767,11 @@ See `kontora skills show pipelines 'Workflow graphs'` for recovery limits.
 ## kontora release
 
 Both forms require the daemon and print the receipt ID. No offline fallback exists.
-Inspect current detail through `GET /api/tickets/{id}` or the TUI before releasing a human or plugin wait.
-Use `graph_execution.execution_id`, `graph_execution.wait.id` and `graph_execution.revision` from that state:
+Inspect the current state before releasing a human or plugin wait.
+`kontora view TICKET_ID` prints a `release:` line, or a `release template:` line
+for a plugin wait, with the current IDs and revision filled in. The same state
+is in `GET /api/tickets/{id}` and the TUI as `graph_execution.execution_id`,
+`graph_execution.wait.id` and `graph_execution.revision`:
 
 ```sh
 kontora release --execution-id EXECUTION_ID --wait-id WAIT_ID --revision N \

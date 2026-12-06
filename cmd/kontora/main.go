@@ -489,7 +489,7 @@ func cmdNew() {
 	repoPath := fs.String("path", "", "repository path (defaults to the parent epic's path, otherwise current git root; required in remote mode)")
 	pipeline := fs.String("pipeline", "", "pipeline name, or \"none\" to skip the project default")
 	agent := fs.String("agent", "", "agent name, or \"none\" to skip the project default")
-	branch := fs.String("branch", "", "work branch name (defaults to <branch_prefix>/<id>)")
+	branch := fs.String("branch", "", "work branch name (defaults to <branch_prefix>/<title-slug>-<id>, or <branch_prefix>/<id> when branch_naming.mode is off)")
 	baseBranch := fs.String("base-branch", "", "branch the work branch starts from (defaults to the repo default branch)")
 	status := fs.String("status", "", "initial status, open or todo (defaults to todo)")
 	kind := fs.String("kind", "", "\"epic\" for a ticket that groups others through their parent")

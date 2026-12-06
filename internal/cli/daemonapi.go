@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -29,13 +31,22 @@ func LocalClient(cfg *config.Config) (*remote.Client, error) {
 	return client, err
 }
 
+// localTokenEnv names the client token that local mode sends when web.token is
+// empty. Remote mode reads the same variable through --token.
+const localTokenEnv = "KONTORA_TOKEN"
+
 // LocalClientWithConfig also returns the response that verified the board.
 func LocalClientWithConfig(cfg *config.Config) (*remote.Client, web.ConfigInfo, error) {
 	const remoteWarning = "Use --url with --token only if you intend to use the daemon's board. Explicit remote mode does not check local tickets_dir."
 	if cfg.Web.Enabled != nil && !*cfg.Web.Enabled {
 		return nil, web.ConfigInfo{}, fmt.Errorf("local daemon API disabled: web.enabled is false")
 	}
-	client, err := remote.NewLocal(cfg.Web.Host, cfg.Web.Port, cfg.Web.Token)
+	token := cfg.Web.Token
+	if token == "" {
+		// A daemon started with KONTORA_WEB_TOKEN keeps its token out of the config.
+		token = os.Getenv(localTokenEnv)
+	}
+	client, err := remote.NewLocal(cfg.Web.Host, cfg.Web.Port, token)
 	if err != nil {
 		address := net.JoinHostPort(web.UnbracketHost(cfg.Web.Host), strconv.Itoa(cfg.Web.Port))
 		return nil, web.ConfigInfo{}, fmt.Errorf("web.host %q: %w. %s Example: --url http://%s with --token", cfg.Web.Host, err, remoteWarning, address)
@@ -45,10 +56,14 @@ func LocalClientWithConfig(cfg *config.Config) (*remote.Client, web.ConfigInfo, 
 	identity, err := remote.VerifyBoard(ctx, client, cfg.TicketsDir)
 	if err != nil {
 		if remote.IsUnauthorized(err) {
-			return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401. Set web.token in the local config and retry. %s", client.Base(), remoteWarning)
+			return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401. Set %s to the daemon's token, or set web.token in the local config, and retry. %s", client.Base(), localTokenEnv, remoteWarning)
 		}
 		if probe, ok := errors.AsType[*remote.BoardProbeError](err); ok {
-			return nil, web.ConfigInfo{}, fmt.Errorf("cannot verify daemon board: GET %s/api/config: %w", client.Base(), probe.Cause())
+			hint := ""
+			if errors.Is(probe, syscall.ECONNREFUSED) {
+				hint = ". Is the daemon running? Start it with `kontora start`"
+			}
+			return nil, web.ConfigInfo{}, fmt.Errorf("cannot verify daemon board: GET %s/api/config: %w%s", client.Base(), probe.Cause(), hint)
 		}
 		return nil, web.ConfigInfo{}, fmt.Errorf("%s: %w", client.Base(), err)
 	}

@@ -75,7 +75,8 @@ Unavailable `KONTORA_LAST_*` values are empty strings.
 ## Local daemon connections
 
 Without a remote URL, commands that need the daemon require `web.enabled` and
-connect over loopback. They use `web.token` if set. On the initial connection,
+connect over loopback. They send `web.token`, or `KONTORA_TOKEN` when
+`web.token` is empty. On the initial connection,
 the CLI checks `/api/config` to verify that the daemon serves the requested
 `tickets_dir`. If verification fails, the command exits instead of falling
 back to ticket files.

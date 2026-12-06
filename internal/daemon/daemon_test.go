@@ -792,10 +792,13 @@ func TestMoveTicketToOpenKillsAgent(t *testing.T) {
 
 func TestExternalSetDone(t *testing.T) {
 	h := newHarness(t)
-	cfg := h.defaultConfig("sleep", "sleep")
-	cfg.Agents["agent1"] = config.Agent{Binary: "sleep", Args: []string{"10"}}
-	cfg.Stages["step1"] = config.Stage{Prompt: ""}
-	d := h.newDaemon(cfg)
+	started := make(chan struct{})
+	d := h.newDaemon(h.defaultConfig("echo", "echo"), WithRunner(func(ctx context.Context, _ RunnerParams) (process.Result, error) {
+		now := time.Now()
+		close(started)
+		<-ctx.Done()
+		return process.Result{StartedAt: now, ExitedAt: time.Now(), ExitCode: -1, Termination: process.TerminationProcessGroupGone}, ctx.Err()
+	}))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -803,22 +806,20 @@ func TestExternalSetDone(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- d.Run(ctx) }()
 
-	time.Sleep(200 * time.Millisecond)
+	path := h.writeTicket("tst-done.md", h.taskMD("tst-done", "todo", "one-stage"))
+	// The daemon writes the in_progress status before it finishes spawn setup.
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("agent did not start")
+	}
 
-	h.writeTicket("tst-done.md", h.taskMD("tst-done", "todo", "one-stage"))
-
-	// Wait for it to start running.
-	h.waitForStatus("tst-done.md", ticket.StatusInProgress, 5*time.Second)
-
-	// Externally set status to done.
-	time.Sleep(100 * time.Millisecond)
-	doneContent := strings.Replace(
-		h.taskMD("tst-done", "todo", "one-stage"),
-		"status: todo",
-		"status: done",
-		1,
-	)
-	path := h.writeTicket("tst-done.md", doneContent)
+	running := h.readTask("tst-done.md")
+	require.Equal(t, ticket.StatusInProgress, running.Status)
+	require.NoError(t, running.SetField("status", string(ticket.StatusDone)))
+	data, err := running.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o644))
 	d.handleFileChanged(path)
 
 	// Wait for agent to be killed — the ticket should stay done.

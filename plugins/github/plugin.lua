@@ -236,18 +236,21 @@ local function failure_output(input, repo, failed, budget)
     if type(check.job) == "string" and check.job:match("^%d+$") then jobs[#jobs + 1] = check end
   end
 
-  -- Log requests are optional. Limit the time they add to a known failure.
   local log_deadline = os.time() + 5
   for i, check in ipairs(jobs) do
     local remaining = log_deadline - os.time()
-    if remaining <= 0 then break end
+    local call_remaining = k.remaining_time()
+    -- k.exec can wait two seconds for cleanup after a timeout.
+    if call_remaining then remaining = math.min(remaining, call_remaining - 3) end
+    local timeout_ms = math.floor(remaining * 1000)
+    if timeout_ms <= 0 then break end
     local header = "\n\nFailed steps: " .. check.name .. "\n"
     local share = math.floor((budget - #output) / (#jobs - i + 1)) - #header
     if share > 0 then
       local options = gh_options(input.plugin, input.worktree, "run", "view", "--repo", repo.host .. "/" .. repo.name,
         "--job", check.job, "--log-failed")
       options.stdout_tail = share
-      options.timeout = remaining .. "s"
+      options.timeout = string.format("%dms", timeout_ms)
       local ok, result = pcall(k.exec, options)
       local logs = ok and result.code == 0 and result.stdout or "GitHub Actions logs unavailable."
       if logs ~= "" and #logs <= share then output = output .. header .. logs end

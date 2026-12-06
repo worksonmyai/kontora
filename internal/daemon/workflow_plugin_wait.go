@@ -102,8 +102,10 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 			paused = true
 			return repo.Save(st)
 		}
+		// Convert the wait clock deadline to a real context timeout.
+		remaining := w.Deadline.Sub(d.waitNow())
 		pollCtx, cancel := context.WithCancel(ctx)
-		callCtx, cancelCall := context.WithCancel(pollCtx)
+		callCtx, cancelCall := context.WithTimeout(pollCtx, min(remaining, registry.ProbeBudget))
 		d.workflowPluginPolls[t.ID] = &pluginWaitPoll{waitID: w.ID, cancel: cancel, callCtx: callCtx, cancelCall: cancelCall}
 		input := pluginwire.ProbeInput{
 			Mode: w.Kind, Settings: node.With, WaitID: w.ID, TicketID: t.ID, NodeID: w.NodeID,

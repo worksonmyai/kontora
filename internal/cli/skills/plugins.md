@@ -157,6 +157,8 @@ loads:
 - `k.log.debug`, `k.log.info`, `k.log.warn` and `k.log.error(message, attrs)`.
   The daemon writes them to the plugin log. `plugin call` writes them to stderr.
 - `k.duration(text)` returns the seconds in a duration such as `"2m"`.
+- `k.remaining_time()` returns fractional seconds left before the callback
+  deadline, or `nil` if there is no deadline. Leave time to return the result.
 - `k.permanent(message)` and `k.retry_after(delay, message)` build values for
   `error(...)`. `k.retry_after` sets a minimum delay before the next attempt.
 - `k.http.request { url, method, headers, body, timeout }` returns
@@ -180,8 +182,9 @@ loads:
 The runtime is Lua 5.1 with restricted `base`, `string`, `table`, `math` and
 `coroutine` libraries. `os` has only `time`, `date`, `clock`, `difftime` and
 `getenv`. There is no `io` library, and `require` accepts only `"kontora"`.
-Calls to one plugin run one at a time. A probe has up to 60 seconds, an action
-has its node's `timeout`, and an event handler has 30 seconds. Kontora discards
+Calls to one plugin run one at a time. A probe has up to 60 seconds, subject
+to the workflow wait deadline. An action has its node's `timeout`, and an
+event handler has 30 seconds. Kontora discards
 Lua globals after a callback times out, is canceled or panics, so keep data
 that must survive in `k.state`.
 

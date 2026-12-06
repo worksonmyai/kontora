@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -203,6 +204,50 @@ func TestProbe(t *testing.T) {
 			}
 			assert.LessOrEqual(t, len(got.Summary)+1+len(got.Output), 16*1024)
 			assert.True(t, utf8.ValidString(got.Output))
+		})
+	}
+}
+
+func TestOptionalLogBudget(t *testing.T) {
+	actions := fmt.Sprintf(`{"name":"lint","status":"completed","conclusion":"failure","details_url":%q,"app":"github-actions","job":"456"}`, checkURL)
+	status := `{"context":"integration","state":"error"}`
+	logCommand := ghArgs("run", "view", "--repo", "github.com/owner/repo", "--job", "456", "--log-failed")
+	for _, tc := range []struct {
+		name        string
+		timeout     time.Duration
+		requestLogs bool
+	}{
+		{name: "skip near deadline", timeout: 2 * time.Second},
+		{name: "slow request ends before deadline", timeout: 4 * time.Second, requestLogs: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, log := fakeGH(t, map[string]ghResponse{
+				checkPage(1):  {stdout: page(actions)},
+				statusPage(1): {stdout: page(status)},
+				logCommand:    {hang: tc.requestLogs, stdout: "LOG END"},
+			})
+			p := loadGitHub(t, bin, t.TempDir())
+			input := lua.ProbeInput{
+				Mode: "github/checks", Commit: commit, Worktree: t.TempDir(),
+				Settings: json.RawMessage(`{"repo":"github.com/owner/repo"}`),
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+			defer cancel()
+			got, err := p.Probe(ctx, input)
+			require.NoError(t, err)
+			assert.Equal(t, "fail", got.Port)
+			assert.Equal(t, "2 of 2 checks failed", got.Summary)
+
+			calls, err := os.ReadFile(log)
+			require.NoError(t, err)
+			want := "- lint (failure) " + checkURL + "\n- integration (error)"
+			if tc.requestLogs {
+				assert.Contains(t, string(calls), logCommand)
+				want += "\n\nFailed steps: lint\nGitHub Actions logs unavailable."
+			} else {
+				assert.NotContains(t, string(calls), logCommand)
+			}
+			assert.Equal(t, want, got.Output)
 		})
 	}
 }
@@ -411,6 +456,7 @@ func page(items ...string) string { return "[" + strings.Join(items, ",") + "]" 
 type ghResponse struct {
 	stdout, stderr, stdoutFile string
 	code                       int
+	hang                       bool
 }
 
 func fakeGH(t *testing.T, responses map[string]ghResponse) (dir, log string) {
@@ -426,6 +472,10 @@ func fakeGH(t *testing.T, responses map[string]ghResponse) (dir, log string) {
 			pattern += quote(ghArgs("")) + "*"
 		}
 		fmt.Fprintf(&script, "%s)\n", pattern)
+		if response.hang {
+			script.WriteString("exec /bin/sleep 30;;\n")
+			continue
+		}
 		switch {
 		case response.stdoutFile != "":
 			fmt.Fprintf(&script, "/bin/cat %s\n", quote(response.stdoutFile))

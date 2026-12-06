@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -379,6 +380,35 @@ func TestPluginWaitWithLua(t *testing.T) {
 	}
 }
 
+func TestPluginWaitLuaProbeBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		remaining time.Duration
+		budget    time.Duration
+	}{
+		{name: "probe cap", remaining: time.Hour, budget: time.Minute},
+		{name: "workflow deadline", remaining: 5 * time.Second, budget: 5 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pluginWaitFixture(t, "", `return {summary = tostring(k.remaining_time())}`, nil)
+			clock := newWorkflowWaitTestClock()
+			d := startPluginWaitTestDaemon(t, h, WithWorkflowWaitClock(clock))
+			parked := enterPluginWait(t, h, d, false)
+			clock.Advance(parked.GraphState.Wait.Deadline.Sub(clock.Now()) - tc.remaining)
+			d.reconcileWorkflowWaits(t.Context())
+			d.background.Wait()
+
+			w := h.readTask(parked.ID + ".md").GraphState.Wait
+			require.NotNil(t, w)
+			require.Empty(t, w.ProbeError)
+			remaining, err := strconv.ParseFloat(w.ProbeSummary, 64)
+			require.NoError(t, err)
+			require.Greater(t, remaining, (tc.budget - 2*time.Second).Seconds())
+			require.LessOrEqual(t, remaining, tc.budget.Seconds())
+		})
+	}
+}
+
 func TestGitHubWaitProbeRetry(t *testing.T) {
 	h := newHarness(t)
 	h.cfg.AutoPickUp = new(false)
@@ -690,6 +720,25 @@ func TestPluginWaitDeadlineDoesNotDropCompletedProbe(t *testing.T) {
 	require.Equal(t, "repair", got.Stage)
 	require.Equal(t, "fail", got.GraphState.Wake.Reason)
 	require.Equal(t, "on-time result", got.GraphState.Wake.Output)
+}
+
+func TestPluginWaitRejectsProbeCompletedAtDeadline(t *testing.T) {
+	h := pluginWaitFixture(t, "", "return nil", nil)
+	clock := newWorkflowWaitTestClock()
+	fake := &fakePluginRegistry{probe: func(context.Context, pluginwire.ProbeInput) (pluginwire.ProbeResult, error) {
+		clock.Advance(time.Second)
+		return pluginwire.ProbeResult{Port: "fail"}, nil
+	}}
+	d := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithPluginRegistry(fake))
+	parked := enterPluginWait(t, h, d, false)
+	clock.Advance(parked.GraphState.Wait.Deadline.Sub(clock.Now()) - time.Second)
+	d.reconcileWorkflowWaits(t.Context())
+	d.background.Wait()
+
+	got := h.readTask(parked.ID + ".md")
+	require.Equal(t, parked.Stage, got.Stage)
+	require.True(t, got.GraphState.Wait.Disarmed)
+	require.Contains(t, got.LastError, "without a completed probe")
 }
 
 func TestPluginWaitEntryClaimsTicket(t *testing.T) {

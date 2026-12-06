@@ -181,6 +181,7 @@ The functions below work inside `probe`, `run`, `deliver`, `doctor`, and `on` ha
 | `k.json.encode(value)`, `k.json.decode(text)` | Convert JSON values to and from Lua. An empty table encodes as `{}`. Use `k.json.array(t)` to mark a dense list, including an empty one. JSON `null` decodes to `k.json.null`, which is distinct from `nil`. |
 | `k.log.debug/info/warn/error(message, attrs)` | Pass a message string. Optional `attrs` is a table with string keys. `print(...)` writes an info message. |
 | `k.duration(text)` | Parse a duration such as `"2m"` and return seconds as a number. |
+| `k.remaining_time()` | Return the seconds left before the callback deadline, including fractions, or `nil` if there is no deadline. Leave time to return the result when timing optional work. |
 | `k.permanent(message)`, `k.retry_after(delay, message)` | Create error values to pass to `error(...)`. |
 
 The daemon writes callback messages to the [plugin log](plugins.md#reload-and-troubleshoot). `plugin call` writes them to stderr. `kontora doctor --run-plugin-doctor` reports diagnostic rows and discards callback log messages.

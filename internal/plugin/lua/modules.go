@@ -34,6 +34,14 @@ func (v *vm) registerBaseModules(k *glua.LTable) {
 		L.Push(glua.LNumber(d.Seconds()))
 		return 1
 	}))
+	k.RawSetString("remaining_time", v.callOnly("k.remaining_time", func(L *glua.LState) int {
+		if deadline, ok := L.Context().Deadline(); ok {
+			L.Push(glua.LNumber(max(0, time.Until(deadline).Seconds())))
+		} else {
+			L.Push(glua.LNil)
+		}
+		return 1
+	}))
 	v.L.SetGlobal("print", v.callOnly("print", v.print))
 }
 

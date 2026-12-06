@@ -12,6 +12,9 @@ import (
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
+// ProbeBudget is the default timeout for a probe.
+const ProbeBudget = 60 * time.Second
+
 var (
 	ErrUnavailable              = errors.New("plugin unavailable")
 	ErrNotificationRouteChanged = errors.New("notification route changed")
@@ -56,7 +59,7 @@ func (r *Registry) Probe(ctx context.Context, input pluginwire.ProbeInput) (plug
 }
 
 func (r *Registry) probe(ctx context.Context, input pluginwire.ProbeInput, expected *entry) (pluginwire.ProbeResult, error) {
-	ctx, cancel := withFallbackTimeout(ctx, 60*time.Second)
+	ctx, cancel := withFallbackTimeout(ctx, ProbeBudget)
 	defer cancel()
 	name, mode := splitPluginType(input.Mode)
 	return call(ctx, r, name, "probe", nil, expected, func(ctx context.Context, e *entry, info pluginwire.PluginContext) (result pluginwire.ProbeResult, err error) {

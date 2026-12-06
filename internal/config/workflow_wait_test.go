@@ -41,7 +41,7 @@ func TestWorkflowWaitConfiguration(t *testing.T) {
 		{"negative max", "max: 12", "max: -1", "wake.max must be positive"},
 		{"negative check timeout", "wake: {max: 12}", "wake: {max: 12, check_timeout: -1s}", "check_timeout must be positive"},
 		{"bad check timeout", "wake: {max: 12}", "wake: {max: 12, check_timeout: later}", "invalid duration"},
-		{"unknown wake field", "wake: {max: 12}", "wake: {max: 12, surprise: 1}", "field surprise"},
+		{"unknown wake field", "wake: {max: 12}", "wake: {max: 12, surprise: 1}", `field "surprise"`},
 		{"duplicate wake field", "wake: {max: 12}", "wake: {max: 12, max: 3}", "duplicate field"},
 		{"wake on wait", "type: wait, mode:", "type: wait, wake: {max: 1}, mode:", "not supported"},
 		{"agent mode", "type: agent, stage:", "type: agent, mode: human, stage:", "not supported"},

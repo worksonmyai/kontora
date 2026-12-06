@@ -124,11 +124,18 @@ func TestWorkflowValidation(t *testing.T) {
 		{"graph summary prompt", "version: 2", "version: 2\n    summary_prompt: Write three bullets.", ""},
 		{"graph summary prompt template", "version: 2", "version: 2\n    summary_prompt: '{{ .Ticket.Title }}'", "summary_prompt is plain text"},
 		{"oversized graph summary prompt", "version: 2", "version: 2\n    summary_prompt: " + strings.Repeat("é", 2049), "summary_prompt must not exceed 4 KiB"},
-		{"unknown graph field", "version: 2", "version: 2\n    surprise: true", "field surprise"},
-		{"unknown node field", "id: implement, type: agent", "id: implement, type: agent, surprise: true", "field surprise"},
-		{"unknown condition field", "field: verdict, equals: approve", "field: verdict, equals: approve, surprise: true", "field surprise"},
-		{"unknown edge field", "to: test}", "to: test, surprise: true}", "field surprise"},
-		{"unknown port field", "node: implement, port: complete", "node: implement, port: complete, surprise: true", "field surprise"},
+		{"unknown graph field", "version: 2", "version: 2\n    surprise: true", `line 11, column 5: field "surprise"`},
+		{"unknown node field", "id: implement, type: agent", "id: implement, type: agent, surprise: true", `line 13, column 38: field "surprise"`},
+		{"typo in node type key", "id: implement, type: agent", "id: implement, tpye: agent", `line 13, column 25: field "tpye"`},
+		{"unknown condition field", "field: verdict, equals: approve", "field: verdict, equals: approve, surprise: true", `line 16, column 81: field "surprise"`},
+		{"unknown wake field", "type: agent, stage: code", "type: agent, wake: {max: 2, surprise: true}, stage: code", `line 13, column 53: field "surprise"`},
+		{"unknown edge field", "to: test}", "to: test, surprise: true}", `line 21, column 61: field "surprise"`},
+		{"empty edge field", "to: test}", "to: test, '': true}", `line 21, column 61: field ""`},
+		{"unknown port field", "node: implement, port: complete", "node: implement, port: complete, surprise: true", `line 21, column 50: field "surprise"`},
+		{"null-tagged graph", "  work:\n    version", "  work: !!null\n    version", `line 9, column 9: a mapping cannot use the null tag`},
+		{"null-tagged node", "{id: stop, type: end, status: paused}", "!!null {id: stop, type: end, status: paused, stauts: done}", `line 19, column 9: a mapping cannot use the null tag`},
+		{"null-tagged edge", "{from: {node: implement, port: complete}, to: test}", "!!null {from: {node: implement, port: complete}, to: test, too: review}", `line 21, column 9: a mapping cannot use the null tag`},
+		{"null-tagged port", "{node: implement, port: complete}", "!!null {node: implement, port: complete, prot: failed}", `line 21, column 16: a mapping cannot use the null tag`},
 		{"agent command even empty", "type: agent, stage: code", "type: agent, command: '', stage: code", "not supported"},
 		{"review final outcome", "stage: review, agent:", "stage: review, final_outcome: true, agent:", ""},
 		{"nonterminal agent final outcome", "stage: code, agent:", "stage: code, final_outcome: true, agent:", "final_outcome requires a path"},
@@ -237,6 +244,18 @@ func TestWorkflowValidation(t *testing.T) {
 				require.ErrorContains(t, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestWorkflowYAMLCollectsFieldErrors(t *testing.T) {
+	input := strings.Replace(workflowConfig, "to: test}", "to: test, extra: true, another: 3}", 1)
+	input += "top_level_extra: true\nanother_top_level_extra: true\n"
+	_, err := LoadReader(strings.NewReader(input))
+	var typeErr *yaml.TypeError
+	require.ErrorAs(t, err, &typeErr)
+	require.Len(t, typeErr.Errors, 4)
+	for _, field := range []string{`field "extra"`, `field "another"`, "field top_level_extra", "field another_top_level_extra"} {
+		assert.ErrorContains(t, err, field)
 	}
 }
 

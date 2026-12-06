@@ -56,7 +56,7 @@ func TestWorkflowSimulateRecipe(t *testing.T) {
 		{name: "missing input", events: []string{implement}, final: "Final: tests (missing input, status=todo)"},
 		{name: "wrong node", events: []string{implement, approve}, final: `Final: tests (rejected, status=paused): event 2: expected node "tests", got "review"`, rejected: true},
 		{name: "undeclared verdict", events: []string{implement, pass, `{"node":"review","verdict":"other"}`}, final: "event 3: undeclared agent verdict", rejected: true},
-		{name: "invalid wait outcome", events: []string{implement, pass, approve, `{"node":"release","wait":"approved"}`}, final: "event 4: invalid declared wait release port", rejected: true},
+		{name: "invalid wait outcome", events: []string{implement, pass, approve, `{"node":"release","wait":"approved"}`}, final: `event 4: wait "release": unknown port "approved"; available ports: "released", "timeout"`, rejected: true},
 		{name: "wait with null outcome", events: []string{implement, pass, approve, `{"node":"release","wait":"released","outcome":null}`}, final: "event 4: expected a wait outcome (released or timeout) without completion fields", rejected: true},
 		{name: "wait with empty outcome", events: []string{implement, pass, approve, `{"node":"release","wait":"released","outcome":""}`}, final: "event 4: expected a wait outcome (released or timeout) without completion fields", rejected: true},
 		{name: "wait with null verdict", events: []string{implement, pass, approve, `{"node":"release","wait":"released","verdict":null}`}, final: "event 4: expected a wait outcome (released or timeout) without completion fields", rejected: true},
@@ -160,6 +160,57 @@ pipelines:
 	require.Len(t, entries, 2, "no runtime artifacts or command side effects")
 }
 
+func TestWorkflowSimulateCheckoutPreflight(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ci.lua"), []byte(`
+local function wait(mode, needs)
+  return {mode=mode, ports={'ready'}, default_poll='1m', needs=needs,
+    probe=function() error('preflight must not run a probe') end}
+end
+return require('kontora').plugin {name='ci', waits={
+  wait('build', {'commit'}), wait('artifact', {'worktree'}), wait('receipt', nil),
+}}
+`), 0o600))
+	for _, tc := range []struct {
+		mode string
+		warn bool
+	}{
+		{"build", true}, {"artifact", true}, {"receipt", false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			data := fmt.Sprintf(`agents: {test: {binary: "true"}}
+plugins_dir: %q
+plugins: {ci: {path: ci.lua}}
+pipelines:
+  deploy:
+    version: 2
+    entry: approval
+    nodes:
+      - {id: approval, type: wait, mode: human}
+      - {id: evidence, type: wait, mode: ci/%s, timeout: 1h}
+      - {id: end, type: end, status: done}
+    edges:
+      - {from: {node: approval, port: released}, to: evidence}
+      - {from: {node: evidence, port: ready}, to: end}
+      - {from: {node: evidence, port: timeout}, to: end}
+`, dir, tc.mode)
+			require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+			stdout, stderr, err := runCLISeparated(t, []string{"PATH=" + dir}, nil, "workflow-simulate", "--config", path, "--pipeline", "deploy", "--preflight")
+			require.NoError(t, err, stderr)
+			assert.Empty(t, stderr)
+			if tc.warn {
+				assert.Contains(t, stdout, `Warning at "evidence":`)
+				assert.Contains(t, stdout, `requires an existing checkout`)
+				assert.Contains(t, stdout, `Witness (entry "approval"):`)
+				assert.Contains(t, stdout, `approval --released--> evidence`)
+			} else {
+				assert.NotContains(t, stdout, "Warning")
+			}
+		})
+	}
+}
+
 func TestWorkflowSimulateCommandCondition(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
@@ -257,7 +308,12 @@ func TestWorkflowSimulateInvalidInput(t *testing.T) {
 		{name: "no explicit config", args: []string{"--pipeline=mixed", "--preflight"}, want: "both --config FILE and --pipeline NAME"},
 		{name: "no explicit pipeline", args: []string{"--config=missing.yaml", "--preflight"}, want: "both --config FILE and --pipeline NAME"},
 		{name: "legacy recipe", args: []string{"--recipe=plan-only", "--preflight"}, want: "unknown graph recipe"},
-		{name: "unknown field", input: `[{"node":"implement","command":"exit 2"}]`, want: `unknown field "command"`},
+		{name: "unknown field", input: `[{"node":"implement","command":"exit 2"}]`, want: `event 1: unknown field "command"`},
+		{name: "duplicate node", input: `[{"node":"implement"},{"node":"other","node":"tests","exit_code":0}]`, want: `event 2: duplicate field "node"`},
+		{name: "duplicate wait", input: `[{"node":"release","wait":"timeout","wait":"released"}]`, want: `event 1: duplicate field "wait"`},
+		{name: "duplicate wait with different case", input: `[{"node":"release","wait":"timeout","WAIT":"released"}]`, want: `event 1: duplicate field "WAIT": matches earlier field "wait" (case-insensitive)`},
+		{name: "null event", input: `[{"node":"implement"},null]`, want: `event 2: expected a JSON object`},
+		{name: "malformed event", input: `[{"node":"implement"},{"node":}]`, want: `event 2: invalid character`},
 		{name: "trailing input", input: `[] []`, want: "unexpected data after scenario array"},
 		{name: "null input", input: `null`, want: "expected a JSON array"},
 	} {

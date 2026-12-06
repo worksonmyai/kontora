@@ -123,7 +123,8 @@ web: {enabled: false}
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err, out)
-				assert.Regexp(t, `! Pipeline "deploy"\s+deployment wait "deployed"`, out)
+				assert.Regexp(t, `! Pipeline "deploy"\s+node "deployed": wait mode "deployment" requires an existing checkout`, out)
+				assert.Contains(t, out, `Witness (entry "deployed"):`)
 				assert.Regexp(t, `! Pipeline "deploy"\s+node "decision"`, out)
 			}
 		})
@@ -138,17 +139,24 @@ func TestDoctor_Plugins(t *testing.T) {
 		want      []string
 		fail      bool
 		runDoctor bool
+		extra     string
 	}{
-		{"missing", "", []string{`✗ Plugin "my-ci" script`, "my-ci.lua"}, true, false},
-		{"syntax error", "\nlocal = 1", []string{`✓ Plugin "my-ci" script`, `✗ Plugin "my-ci" load`, "my-ci.lua:2:"}, true, false},
-		{"descriptor error", `return require('kontora').plugin {version='1'}`, []string{`✓ Plugin "my-ci" load`, `✗ Plugin "my-ci" descriptor`, "name is required"}, true, false},
+		{"missing", "", []string{`✗ Plugin "my-ci" script`, "my-ci.lua"}, true, false, ""},
+		{"syntax error", "\nlocal = 1", []string{`✓ Plugin "my-ci" script`, `✗ Plugin "my-ci" load`, "my-ci.lua:2:"}, true, false, ""},
+		{"descriptor error", `return require('kontora').plugin {version='1'}`, []string{`✓ Plugin "my-ci" load`, `✗ Plugin "my-ci" descriptor`, "name is required"}, true, false, ""},
 		{"plugin row", `return require('kontora').plugin {
   name='ci', version='1', settings={{name='repo', type='string', default='example/repo'}},
   doctor=function(plugin) return {{level='ok', name='Repository', detail=plugin.settings.repo}} end,
-}`, []string{`✓ Plugin "my-ci" descriptor`, `✓ Plugin "my-ci": Repository`, "example/repo"}, false, true},
+}`, []string{`✓ Plugin "my-ci" descriptor`, `✓ Plugin "my-ci": Repository`, "example/repo"}, false, true, ""},
 		{"plugin failure", `return require('kontora').plugin {
   name='ci', version='1', doctor=function() return {{level='fail', name='Health', detail='not ready'}} end,
-}`, []string{`✗ Plugin "my-ci": Health`, "not ready"}, true, true},
+}`, []string{`✗ Plugin "my-ci": Health`, "not ready"}, true, true, ""},
+		{"negative concurrency", `return require('kontora').plugin {
+  name='ci', version='1', doctor=function() error('INVALID_CONFIG_CALLBACK_RAN') end,
+}`, []string{`✓ Plugin "my-ci" descriptor`, "max_concurrent_agents must not be negative"}, true, true, "max_concurrent_agents: -1\n"},
+		{"invalid default agent", `return require('kontora').plugin {
+  name='ci', version='1', doctor=function() error('INVALID_CONFIG_CALLBACK_RAN') end,
+}`, []string{`✓ Plugin "my-ci" descriptor`, `default_agent "missing": not found in agents`}, true, true, "default_agent: missing\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -159,7 +167,7 @@ func TestDoctor_Plugins(t *testing.T) {
 			cfgPath := writeValidConfig(t, dir)
 			cfg, err := os.ReadFile(cfgPath)
 			require.NoError(t, err)
-			cfg = fmt.Appendf(cfg, "\nweb: {enabled: false}\nplugins_dir: %q\nplugins: {my-ci: {path: my-ci.lua}}\n", dir)
+			cfg = fmt.Appendf(cfg, "\nweb: {enabled: false}\nplugins_dir: %q\nplugins: {my-ci: {path: my-ci.lua}}\n%s", dir, tc.extra)
 			require.NoError(t, os.WriteFile(cfgPath, cfg, 0o600))
 			var out bytes.Buffer
 			err = DoctorWithOptions(cfgPath, &out, DoctorOptions{RunPluginDoctor: tc.runDoctor})
@@ -171,8 +179,45 @@ func TestDoctor_Plugins(t *testing.T) {
 			for _, want := range tc.want {
 				require.Contains(t, out.String(), want)
 			}
+			assert.NotContains(t, out.String(), "INVALID_CONFIG_CALLBACK_RAN")
 		})
 	}
+}
+
+func TestDoctor_ChecksPluginPortsBeforeReachability(t *testing.T) {
+	noTicketsDirEnv(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	data := fmt.Sprintf(`agents: {test: {binary: "true"}}
+plugins_dir: %q
+plugins:
+  ci: {path: ci.lua}
+  broken: {path: broken.lua}
+pipelines:
+  deploy:
+    version: 2
+    entry: pending
+    nodes:
+      - {id: pending, type: wait, mode: ci/build, timeout: 1h}
+      - {id: complete, type: end, status: done}
+      - {id: expired, type: end, status: paused}
+    edges:
+      - {from: {node: pending, port: raedy}, to: expired}
+      - {from: {node: pending, port: timeout}, to: expired}
+web: {enabled: false}
+`, dir)
+	require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.lua"), []byte(`local = 1`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ci.lua"), []byte(`return require('kontora').plugin {
+  name='ci', version='1',
+  waits={{mode='build', ports={'ready'}, default_poll='1m', probe=function() return {state='pending'} end}},
+}`), 0o600))
+
+	var out bytes.Buffer
+	require.Error(t, Doctor(path, &out))
+	assert.Contains(t, out.String(), `node "pending": unknown port "raedy"`)
+	assert.Contains(t, out.String(), `✗ Plugin "broken" load`)
+	assert.NotContains(t, out.String(), "unreachable node")
 }
 
 func TestDoctor_PluginFailuresAreIndependent(t *testing.T) {
@@ -181,6 +226,7 @@ func TestDoctor_PluginFailuresAreIndependent(t *testing.T) {
 	cfgPath := writeValidConfig(t, dir)
 	cfg, err := os.ReadFile(cfgPath)
 	require.NoError(t, err)
+	cfg = bytes.Replace(cfg, []byte(`binary: "true"`), []byte("binary: kontora-doctor-missing-agent"), 1)
 	cfg = fmt.Appendf(cfg, `
 web: {enabled: false}
 plugins_dir: %q
@@ -194,6 +240,17 @@ notifications:
     deferred: {type: broken/missing}
     invalid: {type: healthy/missing}
 `, dir)
+	cfg = bytes.Replace(cfg, []byte("pipelines:\n"), []byte(`pipelines:
+  deploy:
+    version: 2
+    entry: pending
+    nodes:
+      - {id: pending, type: wait, mode: healthy/build, timeout: 1h}
+      - {id: end, type: end, status: done}
+    edges:
+      - {from: {node: pending, port: ready}, to: end}
+      - {from: {node: pending, port: timeout}, to: end}
+`), 1)
 	require.NoError(t, os.WriteFile(cfgPath, cfg, 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.lua"), []byte(`return require('kontora').plugin {version='1'}`), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "required.lua"), []byte(`return require('kontora').plugin {
@@ -202,6 +259,7 @@ notifications:
 }`), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "healthy.lua"), []byte(`return require('kontora').plugin {
   name='ci', version='1', doctor=function() return {{level='ok', name='Health', detail='healthy callback ran'}} end,
+  waits={{mode='build', ports={'ready'}, default_poll='1m', needs={'commit'}, probe=function() error('unexpected probe') end}},
 }`), 0o600))
 
 	for _, tc := range []struct {
@@ -219,6 +277,8 @@ notifications:
 			assert.Regexp(t, `✗ Plugin "missing-setting" settings\s+with\.repo is required`, text)
 			assert.Regexp(t, `✗ Plugin "wrong-setting" settings\s+with\.repo must have type string`, text)
 			assert.Contains(t, text, `unknown channel type "healthy/missing"`)
+			assert.Contains(t, text, `✗ Agent "true" (kontora-doctor-missing-agent)`)
+			assert.Contains(t, text, `node "pending": wait mode "healthy/build" requires an existing checkout`)
 			assert.NotContains(t, text, "INVALID_SETTINGS_CALLBACK_RAN")
 			if tc.run {
 				assert.Contains(t, text, `✓ Plugin "healthy": Health`)

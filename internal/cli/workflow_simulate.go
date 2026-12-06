@@ -1,13 +1,13 @@
 package cli
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"slices"
-	"strings"
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
@@ -26,48 +26,50 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 	if opts.Preflight == (opts.Scenario != "") {
 		return fmt.Errorf("select exactly one of --scenario FILE and --preflight")
 	}
-	graph, err := simulationGraph(opts)
+	graph, catalog, err := simulationGraph(opts)
 	if err != nil {
 		return err
 	}
-	var report strings.Builder
+	report := bufio.NewWriter(out)
 	var resultErr error
 	if opts.Preflight {
 		if slices.ContainsFunc(graph.Nodes, config.WorkflowNode.CommandCondition) {
-			report.WriteString("Preflight uses only synthetic exit codes 0 and 1 for command conditions.\n")
+			fmt.Fprintln(report, "Preflight uses only synthetic exit codes 0 and 1 for command conditions.")
 		}
-		result := pipeline.PreflightGraph(graph, pipeline.GraphPreflightLimit)
+		result := pipeline.PreflightGraph(graph, catalog, pipeline.GraphPreflightLimit)
 		var rejected bool
 		for _, d := range result.Diagnostics {
-			if d.Path == nil {
-				fmt.Fprintf(&report, "Warning at %q: %s\n", d.Node, d.Reason)
-				continue
-			}
-			rejected = true
-			fmt.Fprintf(&report, "Rejected at %q: %s\n", d.Node, d.Reason)
-			if p := d.Producer; p != nil {
-				fmt.Fprintf(&report, "  Producer %q: %s, exit_code=%d", p.NodeID, p.Outcome, *p.ExitCode)
-				if p.Verdict != "" {
-					fmt.Fprintf(&report, ", verdict=%q", p.Verdict)
-				}
-				report.WriteByte('\n')
+			if d.Warning {
+				fmt.Fprintf(report, "Warning at %q: %s\n", d.Node, d.Reason)
 			} else {
-				report.WriteString("  No preceding executable result\n")
+				rejected = true
+				fmt.Fprintf(report, "Rejected at %q: %s\n", d.Node, d.Reason)
+				if p := d.Producer; p != nil {
+					fmt.Fprintf(report, "  Producer %q: %s, exit_code=%d", p.NodeID, p.Outcome, *p.ExitCode)
+					if p.Verdict != "" {
+						fmt.Fprintf(report, ", verdict=%q", p.Verdict)
+					}
+					fmt.Fprintln(report)
+				} else {
+					fmt.Fprintln(report, "  No preceding executable result")
+				}
 			}
-			fmt.Fprintf(&report, "  Witness (entry %q):\n", graph.Entry)
-			writeSimulationEdges(&report, d.Path)
+			writeSimulationWitness(report, graph.Entry, d.Path())
+			if err := report.Flush(); err != nil {
+				return err
+			}
 		}
 		switch {
 		case result.Inconclusive:
-			fmt.Fprintf(&report, "Preflight inconclusive: exploration cap reached (%d interpreter steps).\n", result.Explored)
+			fmt.Fprintf(report, "Preflight inconclusive: exploration cap reached (%d interpreter steps).\n", result.Explored)
 			resultErr = errors.New("preflight inconclusive")
 		case len(result.Diagnostics) != 0:
-			fmt.Fprintf(&report, "Preflight found %d diagnostic(s) in %d interpreter steps.\n", len(result.Diagnostics), result.Explored)
+			fmt.Fprintf(report, "Preflight found %d diagnostic(s) in %d interpreter steps.\n", len(result.Diagnostics), result.Explored)
 			if rejected {
 				resultErr = errors.New("preflight found rejected paths")
 			}
 		default:
-			fmt.Fprintf(&report, "Preflight found no rejected paths in %d interpreter steps.\n", result.Explored)
+			fmt.Fprintf(report, "Preflight found no rejected paths in %d interpreter steps.\n", result.Explored)
 		}
 	} else {
 		events, err := readWorkflowScenario(opts.Scenario)
@@ -75,30 +77,30 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 			return fmt.Errorf("reading scenario: %w", err)
 		}
 		result := pipeline.SimulateGraph(graph, events)
-		fmt.Fprintf(&report, "Entry: %s\n", graph.Entry)
-		writeSimulationEdges(&report, result.Transitions)
-		fmt.Fprintf(&report, "Final: %s (%s, status=%s)", result.Cursor, result.Stop, result.Status)
+		fmt.Fprintf(report, "Entry: %s\n", graph.Entry)
+		writeSimulationEdges(report, result.Transitions)
+		fmt.Fprintf(report, "Final: %s (%s, status=%s)", result.Cursor, result.Stop, result.Status)
 		if result.Reason != "" {
-			fmt.Fprintf(&report, ": %s", result.Reason)
+			fmt.Fprintf(report, ": %s", result.Reason)
 		}
-		report.WriteByte('\n')
+		fmt.Fprintln(report)
 		if result.Stop == "rejected" {
 			resultErr = errors.New("scenario transition rejected")
 		}
 	}
-	if _, err := io.WriteString(out, report.String()); err != nil {
+	if err := report.Flush(); err != nil {
 		return err
 	}
 	return resultErr
 }
 
-func simulationGraph(opts WorkflowSimulationOptions) (*config.WorkflowGraph, error) {
+func simulationGraph(opts WorkflowSimulationOptions) (*config.WorkflowGraph, config.Catalog, error) {
 	if opts.Recipe != "" {
 		if opts.Config != "" || opts.Pipeline != "" {
-			return nil, fmt.Errorf("--recipe cannot be combined with --config or --pipeline")
+			return nil, nil, fmt.Errorf("--recipe cannot be combined with --config or --pipeline")
 		}
 		if opts.Recipe != graphRecipeName {
-			return nil, fmt.Errorf("unknown graph recipe %q (choose %s)", opts.Recipe, graphRecipeName)
+			return nil, nil, fmt.Errorf("unknown graph recipe %q (choose %s)", opts.Recipe, graphRecipeName)
 		}
 		const agent = "synthetic-agent"
 		recipe, graph := graphRecipe(agent)
@@ -112,34 +114,41 @@ func simulationGraph(opts WorkflowSimulationOptions) (*config.WorkflowGraph, err
 			cfg.Stages[step.name] = config.Stage{Prompt: step.prompt}
 		}
 		if err := (configload.Loader{}).Validate(&cfg); err != nil {
-			return nil, fmt.Errorf("validating graph recipe: %w", err)
+			return nil, nil, fmt.Errorf("validating graph recipe: %w", err)
 		}
-		return graph, nil
+		return graph, nil, nil
 	}
 	if opts.Config == "" || opts.Pipeline == "" {
-		return nil, fmt.Errorf("select either --recipe NAME or both --config FILE and --pipeline NAME")
+		return nil, nil, fmt.Errorf("select either --recipe NAME or both --config FILE and --pipeline NAME")
 	}
 	cfg, err := configload.Load(opts.Config)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	definition, ok := cfg.Pipelines[opts.Pipeline]
 	if !ok {
-		return nil, fmt.Errorf("unknown pipeline %q", opts.Pipeline)
+		return nil, nil, fmt.Errorf("unknown pipeline %q", opts.Pipeline)
 	}
 	if !definition.IsGraph() {
-		return nil, fmt.Errorf("pipeline %q is not a graph", opts.Pipeline)
+		return nil, nil, fmt.Errorf("pipeline %q is not a graph", opts.Pipeline)
 	}
-	return definition.Graph, nil
+	return definition.Graph, cfg.PluginCatalog(), nil
 }
 
-func writeSimulationEdges(w *strings.Builder, edges []ticket.GraphTransition) {
+func writeSimulationWitness(w io.Writer, entry string, path []ticket.GraphTransition) {
+	if path != nil {
+		fmt.Fprintf(w, "  Witness (entry %q):\n", entry)
+		writeSimulationEdges(w, path)
+	}
+}
+
+func writeSimulationEdges(w io.Writer, edges []ticket.GraphTransition) {
 	for _, edge := range edges {
 		fmt.Fprintf(w, "  %s --%s--> %s", edge.From, edge.Port, edge.To)
 		if edge.LoopCount != 0 {
 			fmt.Fprintf(w, " (loop count %d)", edge.LoopCount)
 		}
-		w.WriteByte('\n')
+		fmt.Fprintln(w)
 	}
 }
 
@@ -150,12 +159,23 @@ func readWorkflowScenario(path string) ([]pipeline.GraphScenarioEvent, error) {
 	}
 	defer f.Close()
 	dec := json.NewDecoder(f)
-	var events []pipeline.GraphScenarioEvent
-	if err := dec.Decode(&events); err != nil {
+	start, err := dec.Token()
+	if err != nil {
 		return nil, err
 	}
-	if events == nil {
+	if start != json.Delim('[') {
 		return nil, fmt.Errorf("expected a JSON array of events")
+	}
+	var events []pipeline.GraphScenarioEvent
+	for dec.More() {
+		var event pipeline.GraphScenarioEvent
+		if err := dec.Decode(&event); err != nil {
+			return nil, fmt.Errorf("event %d: %w", len(events)+1, err)
+		}
+		events = append(events, event)
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
 	}
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
 		if err != nil {

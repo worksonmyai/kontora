@@ -2,6 +2,25 @@
 
 Kontora is a **styling-only** design system: tokens, fonts and a compiled Tailwind build. It ships no importable components: `window.Kontora` is an empty namespace. Build the markup yourself and dress it with the vocabulary below.
 
+## Screen design
+
+- Start with a Kontora screen for a similar task. Reuse its controls, labels,
+  and tokens. Use spacing and type to group content before adding borders or cards.
+- Put the action beside the state that prompts it. On the phone board,
+  **Needs input** appears above **In progress** so users can reach **Reply**
+  without looking through running tickets.
+- Highlight state that changes the next action. In the **Done** column,
+  **Unmerged** shows which branches still need merging. The column heading
+  already says **Done**.
+- Label running and waiting states so users can tell them apart without color
+  or motion. Use motion to show work in progress or clarify a transition.
+  Respect reduced-motion preferences.
+- Explain choices, consequences, and recovery steps. Cut copy that repeats a
+  heading or control. Name the machine if the user needs to know where a
+  ticket will run.
+- Walk through the task on the layouts the change affects. Use behavior tests
+  to check actions and screenshots to check appearance.
+
 ## Setup
 
 No provider and no wrapper. Import `styles.css` once; everything else follows.

@@ -27,6 +27,8 @@ Single test: `go test ./internal/pipeline/... -run TestEvaluate/advance_on_exit_
 
 ### Web UI checks
 
+Use the [screen design guidelines](.design-sync/conventions.md#screen-design) when changing the web UI.
+
 ```bash
 go test ./internal/web                   # Go and JavaScript tests; Node.js on PATH
 make test-browser-install                # Install pinned Playwright and browsers if missing

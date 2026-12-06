@@ -319,7 +319,7 @@ func TestPluginWaitWithLua(t *testing.T) {
 	}
 }
 
-func TestGitHubWaitPassesFailedCheckToNextPrompt(t *testing.T) {
+func TestGitHubWaitProbeRetry(t *testing.T) {
 	h := newHarness(t)
 	h.cfg.AutoPickUp = new(false)
 	h.cfg.PluginsDir = t.TempDir()
@@ -329,15 +329,16 @@ func TestGitHubWaitPassesFailedCheckToNextPrompt(t *testing.T) {
 	script := fmt.Sprintf(`#!/bin/sh
 case "$*" in
   'api --hostname github.com repos/owner/repo/commits/%s/check-runs?'*)
-    printf '%%s' '[{"name":"go-lint","status":"completed","conclusion":"failure","details_url":"%s"}]';;
+    /bin/cat "$0.response";;
   'api --hostname github.com repos/owner/repo/commits/%s/statuses?'*)
     printf '[]';;
   *) printf 'Unexpected gh command: %%s\n' "$*" >&2; exit 99;;
 esac
-`, commit, checkURL, commit)
+`, commit, commit)
 	require.NoError(t, os.WriteFile(gh, []byte(script), 0o700))
+	require.NoError(t, os.WriteFile(gh+".response", []byte(`{}`), 0o600))
 	h.cfg.Plugins = map[string]config.Plugin{"github": {With: []byte(fmt.Sprintf(`{"gh":%q}`, gh))}}
-	configurePluginWait(h, "github/checks", `{"repo":"github.com/owner/repo"}`, nil)
+	configurePluginWait(h, "github/checks", `{"repo":"github.com/owner/repo","no_checks":"pass"}`, nil)
 	clock := newWorkflowWaitTestClock()
 	var prompt string
 	d := startPluginWaitTestDaemon(t, h, WithWorkflowWaitClock(clock), WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
@@ -353,6 +354,22 @@ esac
 	d.reconcileWorkflowWaits(t.Context())
 	d.background.Wait()
 	got := h.readTask(parked.ID + ".md")
+	require.Nil(t, got.GraphState.Wake)
+	pending := workflowWait(got)
+	require.NotNil(t, pending)
+	require.Equal(t, wait.ID, pending.ID)
+	require.Equal(t, "pending", pending.Phase)
+	require.False(t, pending.Disarmed)
+	require.Equal(t, 1, pending.PollCount)
+	require.Contains(t, pending.ProbeError, "Expected an array in projected output from gh api check-runs page 1")
+	require.Equal(t, clock.Now().Add(wait.Poll), pending.NextPoll)
+
+	valid := fmt.Sprintf(`[{"name":"go-lint","status":"completed","conclusion":"failure","details_url":%q}]`, checkURL)
+	require.NoError(t, os.WriteFile(gh+".response", []byte(valid), 0o600))
+	clock.Advance(wait.Poll)
+	d.reconcileWorkflowWaits(t.Context())
+	d.background.Wait()
+	got = h.readTask(parked.ID + ".md")
 	require.Equal(t, "repair", got.Stage)
 	require.Equal(t, "fail", got.GraphState.Wake.Reason)
 	d.runTicket(t.Context(), got.ID)

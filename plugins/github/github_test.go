@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -57,6 +58,7 @@ func TestProbe(t *testing.T) {
 	logCommand := ghArgs("run", "view", "--repo", "github.com/owner/repo", "--job", "456", "--log-failed")
 	const failureListLimit = "... 2 more failed checks omitted"
 	longURL := "https://ci.example/" + strings.Repeat("a", 8000)
+	const noChecksPass = `,"no_checks":"pass"`
 	for _, tc := range []struct {
 		name                   string
 		runs, statuses         []string
@@ -84,6 +86,43 @@ func TestProbe(t *testing.T) {
 		{name: "unknown SHA response on commit lookup", extra: map[string]ghResponse{
 			statusPage(1): notFound, apiArgs("", "--silent"): {}, apiArgs("/commits/"+commit, "--silent"): unknownSHA,
 		}, settings: `,"no_checks":"fail"`, port: "fail", summary: "No checks for " + commit},
+		{name: "malformed projected JSON", settings: noChecksPass, extra: map[string]ghResponse{
+			checkPage(1): {stdout: `[{`},
+		}, wantErr: "Invalid JSON from gh api check-runs page 1"},
+		{name: "projected runs object", settings: noChecksPass, extra: map[string]ghResponse{
+			checkPage(1): {stdout: `{"check_runs":[]}`},
+		}, wantErr: "Expected an array in projected output from gh api check-runs page 1"},
+		{name: "projected statuses object", settings: noChecksPass, extra: map[string]ghResponse{
+			statusPage(1): {stdout: `{}`},
+		}, wantErr: "Expected an array in projected output from gh api statuses page 1"},
+		{name: "malformed raw check runs on later page", settings: noChecksPass, runs: slices.Repeat([]string{passed}, 100), extra: map[string]ghResponse{
+			checkPage(2): {stderr: "Expected check_runs to be an array", code: 1},
+		}, wantErr: "gh api check-runs page 2 exited with code 1: Expected check_runs to be an array"},
+		{name: "malformed raw statuses", settings: noChecksPass, extra: map[string]ghResponse{
+			statusPage(1): {stderr: "Expected a top-level array", code: 1},
+		}, wantErr: "gh api statuses page 1 exited with code 1: Expected a top-level array"},
+		{name: "null run row", settings: noChecksPass, runs: []string{`null`}, wantErr: "Expected an object from gh api check-runs page 1 row 1"},
+		{name: "array status row", settings: noChecksPass, statuses: []string{`[]`}, wantErr: "Expected an object from gh api statuses page 1 row 1"},
+		{name: "blank run name", settings: noChecksPass, runs: []string{`{"name":" ","status":"completed","conclusion":"success"}`}, wantErr: "Invalid name"},
+		{name: "unknown run status", settings: noChecksPass, runs: []string{`{"name":"build","status":"unknown"}`}, wantErr: "Invalid status"},
+		{name: "completed run without conclusion", settings: noChecksPass, runs: []string{`{"name":"build","status":"completed","conclusion":null}`}, wantErr: "Invalid conclusion"},
+		{name: "ignored run with invalid conclusion", settings: noChecksPass + `,"ignore":["test"]`, runs: []string{`{"name":"test","status":"completed","conclusion":"unknown"}`}, wantErr: "Invalid conclusion"},
+		{name: "running check with completed conclusion", settings: noChecksPass, runs: []string{`{"name":"build","status":"in_progress","conclusion":"success"}`}, wantErr: "Invalid conclusion"},
+		{name: "ignored running check with empty conclusion", settings: `,"ignore":["test"],"no_checks":"fail"`, runs: []string{`{"name":"test","status":"in_progress","conclusion":""}`}, wantErr: "Invalid conclusion from gh api check-runs page 1 row 1"},
+		{name: "non-string context", settings: noChecksPass, statuses: []string{`{"context":1,"state":"success"}`}, wantErr: "Invalid context"},
+		{name: "missing commit status state", settings: noChecksPass, statuses: []string{`{"context":"integration"}`}, wantErr: "Invalid state"},
+		{name: "older invalid status still rejected", settings: noChecksPass, statuses: slices.Repeat([]string{`{"context":"integration","state":"success"}`}, 100), extra: map[string]ghResponse{
+			statusPage(2): {stdout: page(`{"context":"integration","state":"unknown"}`)},
+		}, wantErr: "Invalid state from gh api statuses page 2 row 1"},
+		{name: "unknown commit on later check run page", settings: noChecksPass + `,"ignore":["test"]`, runs: slices.Repeat([]string{passed}, 100), extra: map[string]ghResponse{
+			checkPage(2): unknownSHA,
+		}, wantErr: "gh api check-runs page 2: GitHub reported the commit missing, but an earlier response in this probe returned valid checks"},
+		{name: "unknown commit on statuses endpoint", settings: noChecksPass + `,"ignore":["test"]`, runs: []string{passed}, extra: map[string]ghResponse{
+			statusPage(1): notFound, apiArgs("", "--silent"): {}, apiArgs("/commits/"+commit, "--silent"): notFound,
+		}, wantErr: "gh api statuses page 1: GitHub reported the commit missing, but an earlier response in this probe returned valid checks"},
+		{name: "unknown commit on later statuses page", settings: noChecksPass, statuses: slices.Repeat([]string{otherFailure}, 100), extra: map[string]ghResponse{
+			statusPage(2): unknownSHA,
+		}, wantErr: "gh api statuses page 2: GitHub reported the commit missing, but an earlier response in this probe returned valid checks"},
 		{name: "other validation errors are temporary", extra: map[string]ghResponse{
 			checkPage(1): {stderr: "gh: Validation Failed (HTTP 422)", code: 1},
 		}, wantErr: "Validation Failed"},
@@ -92,13 +131,13 @@ func TestProbe(t *testing.T) {
 		}, wantErr: "gh api repository owner/repo exited with code 1: gh: Not Found (HTTP 404)", permanent: true},
 		{name: "endpoint 404 for a known commit", extra: map[string]ghResponse{
 			checkPage(1): notFound, apiArgs("", "--silent"): {}, apiArgs("/commits/"+commit, "--silent"): {},
-		}, wantErr: "gh api check-runs exited with code 1"},
+		}, wantErr: "gh api check-runs page 1 exited with code 1"},
 		{name: "repository access denied", extra: map[string]ghResponse{
 			checkPage(1): denied, apiArgs("", "--silent"): denied,
 		}, wantErr: "gh api repository owner/repo exited with code 1: gh: Resource protected by organization SAML enforcement.", permanent: true},
 		{name: "only check endpoint access denied", extra: map[string]ghResponse{
 			checkPage(1): denied, apiArgs("", "--silent"): {},
-		}, wantErr: "gh api check-runs exited with code 1: gh: Resource protected by organization SAML enforcement."},
+		}, wantErr: "gh api check-runs page 1 exited with code 1: gh: Resource protected by organization SAML enforcement."},
 		{name: "repository visibility lookup rate limited", extra: map[string]ghResponse{
 			checkPage(1): notFound, apiArgs("", "--silent"): {stderr: "gh: You have exceeded a secondary rate limit. (HTTP 403)", code: 1},
 		}, wantErr: "secondary rate limit"},
@@ -148,6 +187,7 @@ func TestProbe(t *testing.T) {
 				var callErr *lua.CallError
 				require.ErrorAs(t, err, &callErr)
 				assert.Equal(t, tc.permanent, callErr.Permanent)
+				assert.Empty(t, got.Port)
 				return
 			}
 			require.NoError(t, err)
@@ -163,6 +203,65 @@ func TestProbe(t *testing.T) {
 			}
 			assert.LessOrEqual(t, len(got.Summary)+1+len(got.Output), 16*1024)
 			assert.True(t, utf8.ValidString(got.Output))
+		})
+	}
+}
+
+func TestPageProjections(t *testing.T) {
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Skip("jq is required to test the gh --jq expressions")
+	}
+	bin, log := fakeGH(t, map[string]ghResponse{
+		checkPage(1):  {stdout: "[]"},
+		statusPage(1): {stdout: "[]"},
+	})
+	p := loadGitHub(t, bin, t.TempDir())
+	_, err = p.Probe(t.Context(), lua.ProbeInput{
+		Mode: "github/checks", Commit: commit, Worktree: t.TempDir(),
+		Settings: json.RawMessage(`{"repo":"github.com/owner/repo"}`),
+	})
+	require.NoError(t, err)
+	calls, err := os.ReadFile(log)
+	require.NoError(t, err)
+	projections := map[string]string{}
+	for call := range strings.SplitSeq(strings.TrimSpace(string(calls)), "\n") {
+		prefix, filter, ok := strings.Cut(call, ghArgs("--jq", ""))
+		require.True(t, ok, "missing --jq in %q", call)
+		projections[prefix+ghArgs("--jq")] = filter
+	}
+
+	for _, tc := range []struct {
+		name, command, raw, projected, wantErr string
+	}{
+		{name: "array check runs page", command: checkPage(1), raw: `[]`, wantErr: "Expected check_runs to be an array"},
+		{name: "missing check_runs", command: checkPage(1), raw: `{}`, wantErr: "Expected check_runs to be an array"},
+		{name: "null check_runs", command: checkPage(1), raw: `{"check_runs":null}`, wantErr: "Expected check_runs to be an array"},
+		{name: "object check_runs", command: checkPage(1), raw: `{"check_runs":{}}`, wantErr: "Expected check_runs to be an array"},
+		{name: "null run row", command: checkPage(1), raw: `{"check_runs":[null]}`, wantErr: "Expected an object row"},
+		{name: "empty check_runs", command: checkPage(1), raw: `{"total_count":0,"check_runs":[]}`, projected: `[]`},
+		{name: "check run", command: checkPage(1), raw: `{"check_runs":[{"id":456,"name":"lint","status":"completed","conclusion":"failure","app":{"slug":"github-actions"}}]}`,
+			projected: `[{"name":"lint","status":"completed","conclusion":"failure","html_url":null,"details_url":null,"app":"github-actions","job":"456"}]`},
+		{name: "object statuses", command: statusPage(1), raw: `{}`, wantErr: "Expected a top-level array"},
+		{name: "null statuses", command: statusPage(1), raw: `null`, wantErr: "Expected a top-level array"},
+		{name: "array status row", command: statusPage(1), raw: `[[]]`, wantErr: "Expected an object row"},
+		{name: "empty statuses", command: statusPage(1), raw: `[]`, projected: `[]`},
+		{name: "commit status", command: statusPage(1), raw: `[{"id":9,"context":"integration","state":"success"}]`,
+			projected: `[{"context":"integration","state":"success","target_url":null}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			filter := projections[tc.command]
+			require.NotEmpty(t, filter)
+			cmd := exec.CommandContext(t.Context(), jq, "-c", filter)
+			cmd.Stdin = strings.NewReader(tc.raw)
+			output, err := cmd.CombinedOutput()
+			if tc.wantErr != "" {
+				require.Error(t, err, "%s", output)
+				require.Contains(t, string(output), tc.wantErr)
+				return
+			}
+			require.NoError(t, err, "%s", output)
+			require.JSONEq(t, tc.projected, string(output))
 		})
 	}
 }
@@ -206,8 +305,8 @@ func TestRepositoryDiscoveryCache(t *testing.T) {
 	calls, err := os.ReadFile(log)
 	require.NoError(t, err)
 	assert.Equal(t, 2, strings.Count(string(calls), view+"\n"))
-	assert.Equal(t, 2, strings.Count(string(calls), checkPage(1)+"\n"))
-	assert.Equal(t, 1, strings.Count(string(calls), otherRuns+"\n"))
+	assert.Equal(t, 2, strings.Count(string(calls), checkPage(1)+ghArgs("")))
+	assert.Equal(t, 1, strings.Count(string(calls), otherRuns+ghArgs("")))
 }
 
 func TestRepositorySelection(t *testing.T) {
@@ -290,12 +389,11 @@ func TestDoctor(t *testing.T) {
 }
 
 func checkPage(n int) string {
-	return apiArgs(fmt.Sprintf("/commits/%s/check-runs?per_page=100&page=%d&filter=latest", commit, n),
-		"--jq", ".check_runs | map({name,status,conclusion,html_url,details_url,app:.app.slug,job:(.id | tostring)})")
+	return apiArgs(fmt.Sprintf("/commits/%s/check-runs?per_page=100&page=%d&filter=latest", commit, n), "--jq")
 }
 
 func statusPage(n int) string {
-	return apiArgs(fmt.Sprintf("/commits/%s/statuses?per_page=100&page=%d", commit, n), "--jq", "map({context,state,target_url})")
+	return apiArgs(fmt.Sprintf("/commits/%s/statuses?per_page=100&page=%d", commit, n), "--jq")
 }
 
 func apiArgs(path string, args ...string) string {
@@ -323,7 +421,11 @@ func fakeGH(t *testing.T, responses map[string]ghResponse) (dir, log string) {
 	var script strings.Builder
 	fmt.Fprintf(&script, "#!/bin/sh\nargs=$(printf '\\037%%s' \"$@\")\nprintf '%%s\\n' \"$args\" >> %s\ncase \"$args\" in\n", quote(log))
 	for command, response := range responses {
-		fmt.Fprintf(&script, "%s)\n", quote(command))
+		pattern := quote(command)
+		if strings.HasSuffix(command, ghArgs("--jq")) {
+			pattern += quote(ghArgs("")) + "*"
+		}
+		fmt.Fprintf(&script, "%s)\n", pattern)
 		switch {
 		case response.stdoutFile != "":
 			fmt.Fprintf(&script, "/bin/cat %s\n", quote(response.stdoutFile))

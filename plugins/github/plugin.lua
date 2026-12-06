@@ -114,51 +114,94 @@ end
 
 local page_size = 100
 
-local function each_page(input, repo, path, endpoint, query, project, add)
-  local page = 1
-  while true do
-    -- Keep the projection in gh: k.exec captures only the first 1 MiB of stdout by default.
-    local result = api(input, repo, path .. endpoint .. "?per_page=" .. page_size .. "&page=" .. page .. query,
-      "--jq", project)
-    if result.code ~= 0 then
-      if commit_is_missing(input, repo, path, result) then return false end
-      error(command_error("gh api " .. endpoint:sub(2), result))
-    end
-    local items = k.json.decode(result.stdout)
-    if type(items) ~= "table" then error("Expected a list from gh api " .. endpoint:sub(2)) end
-    for _, item in ipairs(items) do add(item) end
-    if #items < page_size then return true end
-    page = page + 1
-  end
+local function project_rows(fields, array_error)
+  return 'if type == "array" then map(if type == "object" then ' .. fields
+    .. ' else error("Expected an object row") end) else error("' .. array_error .. '") end'
+end
+
+local run_projection = '(if type == "object" then .check_runs else null end) | '
+  .. project_rows("{name,status,conclusion,html_url,details_url,app:.app.slug,job:(.id | tostring)}",
+    "Expected check_runs to be an array")
+local status_projection = project_rows("{context,state,target_url}", "Expected a top-level array")
+
+local run_statuses = {queued = true, in_progress = true, completed = true, waiting = true, requested = true, pending = true}
+local conclusions = {
+  action_required = true, cancelled = true, failure = true, neutral = true, skipped = true,
+  stale = true, startup_failure = true, success = true, timed_out = true,
+}
+local status_states = {error = true, failure = true, pending = true, success = true}
+
+local function valid_label(value)
+  return type(value) == "string" and value:match("%S")
 end
 
 local function read_checks(input, repo)
   local checks = {}
   local path = "/commits/" .. input.commit
-  local runs = each_page(input, repo, path, "/check-runs", "&filter=latest",
-    ".check_runs | map({name,status,conclusion,html_url,details_url,app:.app.slug,job:(.id | tostring)})",
-    function(run)
-      checks[#checks + 1] = {
-        name = run.name,
-        state = run.conclusion,
-        running = run.status ~= "completed",
-        url = type(run.details_url) == "string" and run.details_url or run.html_url,
-        job = run.app == "github-actions" and run.job or nil,
-      }
-    end)
-  if not runs then return {} end
+  local array_marker = getmetatable(k.json.array({}))
+
+  local function collect(endpoint, query, project, parse)
+    local page = 1
+    while true do
+      -- Keep the projection in gh: k.exec captures only the first 1 MiB of stdout by default.
+      local result = api(input, repo, path .. endpoint .. "?per_page=" .. page_size .. "&page=" .. page .. query,
+        "--jq", project)
+      local source = "gh api " .. endpoint:sub(2) .. " page " .. page
+      if result.code ~= 0 then
+        if commit_is_missing(input, repo, path, result) then
+          if #checks > 0 then
+            error(source .. ": GitHub reported the commit missing, but an earlier response in this probe returned valid checks.")
+          end
+          return false
+        end
+        error(command_error(source, result))
+      end
+      local ok, items = pcall(k.json.decode, result.stdout)
+      if not ok then error("Invalid JSON from " .. source) end
+      if getmetatable(items) ~= array_marker then error("Expected an array in projected output from " .. source) end
+      for i, item in ipairs(items) do
+        local row = source .. " row " .. i
+        if type(item) ~= "table" or getmetatable(item) == array_marker then error("Expected an object from " .. row) end
+        local check = parse(item, row)
+        if check then checks[#checks + 1] = check end
+      end
+      if #items < page_size then return true end
+      page = page + 1
+    end
+  end
+
+  local runs = collect("/check-runs", "&filter=latest", run_projection, function(run, row)
+    if not valid_label(run.name) then error("Invalid name from " .. row) end
+    if not run_statuses[run.status] then error("Invalid status from " .. row) end
+    local running = run.status ~= "completed"
+    local conclusion = run.conclusion
+    if running then
+      if conclusion ~= nil and conclusion ~= k.json.null then
+        error("Invalid conclusion from " .. row)
+      end
+    elseif not conclusions[conclusion] then
+      error("Invalid conclusion from " .. row)
+    end
+    return {
+      name = run.name,
+      state = conclusion,
+      running = running,
+      url = type(run.details_url) == "string" and run.details_url or run.html_url,
+      job = run.app == "github-actions" and run.job or nil,
+    }
+  end)
+  if not runs then return checks end
 
   local seen = {}
-  local statuses = each_page(input, repo, path, "/statuses", "", "map({context,state,target_url})", function(status)
+  collect("/statuses", "", status_projection, function(status, row)
+    if not valid_label(status.context) then error("Invalid context from " .. row) end
+    if not status_states[status.state] then error("Invalid state from " .. row) end
     -- GitHub returns newest statuses first. Older reports for the same context are superseded.
     if not seen[status.context] then
       seen[status.context] = true
-      checks[#checks + 1] = {
-        name = status.context, state = status.state, running = status.state == "pending", url = status.target_url,
-      }
+      return {name = status.context, state = status.state, running = status.state == "pending", url = status.target_url}
     end
   end)
-  if not statuses then return {} end
   return checks
 end
 
@@ -272,7 +315,9 @@ return k.plugin {
         doc = "GitHub repository in [HOST/]OWNER/REPO format. If unset, gh repo view selects a repository from the worktree. Kontora caches the result for this wait. Set repo if you push elsewhere."},
       {name = "ignore", type = "string_list", doc = "Exclude check run names and commit status contexts by exact, case-sensitive match."},
       {name = "no_checks", type = "string", enum = {"wait", "pass", "fail"}, default = "wait",
-        doc = "What to do when GitHub reports no checks, including for an unknown commit. If GitHub reports checks and all are ignored, the wait passes."},
+        doc = "What to do if the result is valid and empty, or GitHub reports the frozen commit missing before returning any valid rows."
+          .. " If GitHub reports the commit missing after a valid row, the probe retries."
+          .. " If all rows in a valid nonempty result are ignored, the wait passes."},
     },
     probe = probe,
   }},

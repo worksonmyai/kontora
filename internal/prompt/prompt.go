@@ -158,6 +158,9 @@ func PreviousHandoff(h *ticket.GraphHandoff) string {
 	} else {
 		buf.WriteString("No accepted summary or verdict.\n")
 	}
+	for _, name := range h.HookWarnings {
+		fmt.Fprintf(&buf, "stage_end hook %q failed after this node\n", name)
+	}
 	return buf.String()
 }
 

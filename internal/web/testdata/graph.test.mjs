@@ -145,6 +145,26 @@ test('a command condition shows its command and evaluation without a live attemp
   assert.equal(choose(later).statusLabel, 'took true');
 });
 
+for (const type of ['agent', 'check']) {
+  test(`a re-entered ${type} shows the current visit before it has an attempt`, () => {
+    const t = graphTicket();
+    t.graph_definition = { ...definition, nodes: definition.nodes.map(n => n.id === 'work' ? { ...n, type } : n) };
+    t.history = history.map(row => ({ ...row, run_outcome: 'complete' }));
+    t.graph_execution = { ...t.graph_execution, visit_id: 'exec.3', visit: 3 };
+    for (const [status, execution_active, stateLabel, statusLabel] of [
+      ['todo', false, 'reached', 'at cursor'],
+      ['paused', false, 'reached', 'paused'],
+      ['in_progress', true, 'current', '3 visits'],
+    ]) {
+      Object.assign(t, { status, execution_active });
+      const node = state(t).workflowGraph(t).nodes.find(n => n.id === 'work');
+      assert.equal(node.state, stateLabel);
+      assert.equal(node.statusLabel, statusLabel);
+      assert.equal(node.visits.length, execution_active ? 3 : 2);
+    }
+  });
+}
+
 for (const type of ['agent', 'check', 'condition', 'loop', 'wait', 'end']) {
   test(`a running graph adds a live attempt only for executable nodes: ${type}`, () => {
     const t = graphTicket();

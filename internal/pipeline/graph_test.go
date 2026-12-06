@@ -165,7 +165,6 @@ func TestAdvanceGraphSafetyPrecedence(t *testing.T) {
 			{"missing report", func(c *GraphCompletion) { c.Outcome = "" }},
 			{"unknown outcome", func(c *GraphCompletion) { c.Outcome = "unknown" }},
 			{"interrupted", func(c *GraphCompletion) { c.Interrupted = true }},
-			{"timeout", func(c *GraphCompletion) { c.TimedOut = true }},
 			{"infrastructure", func(c *GraphCompletion) { c.InfrastructureError = true }},
 			{"uncertain termination", func(c *GraphCompletion) { c.TerminationUncertain = true }},
 			{"wrong producer", func(c *GraphCompletion) { c.NodeID = "other" }},

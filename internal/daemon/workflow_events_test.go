@@ -18,6 +18,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
+	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 	"github.com/worksonmyai/kontora/internal/worktree"
@@ -190,26 +191,61 @@ func TestWorkflowManualRelease(t *testing.T) {
 }
 
 func TestWorkflowHandoffAcrossDeclaredWait(t *testing.T) {
-	for _, port := range []string{"released", "timeout"} {
-		t.Run(port, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, port, wakeReason string
+		toCheck                      bool
+		hookWarnings                 []string
+	}{
+		{name: "release", mode: "human", port: "released", wakeReason: "released"},
+		{name: "human timeout", mode: "human", port: "timeout", wakeReason: "deadline"},
+		{name: "deployment timeout", mode: "deployment", port: "timeout", wakeReason: "deadline"},
+		{name: "timeout to check", mode: "human", port: "timeout", toCheck: true},
+		{name: "stage end warnings", mode: "human", port: "released", wakeReason: "released", hookWarnings: []string{"notify", "stage_end[2]"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
+			if tc.hookWarnings != nil {
+				h.cfg.Hooks = config.Hooks{config.HookStageEnd: {
+					{Name: "notify", Run: "exit 3"},
+					{Name: "ok", Run: "exit 0"},
+					{Run: "exit 4"},
+				}}
+			}
 			edge := func(from, port, to string) config.WorkflowEdge {
 				return config.WorkflowEdge{From: config.WorkflowPort{Node: from, Port: port}, To: to}
 			}
-			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: "tests", Nodes: []config.WorkflowNode{
+			wait := config.WorkflowNode{ID: "gate", Type: "wait", Mode: tc.mode, Timeout: config.Duration{Duration: time.Hour}}
+			if tc.mode == "deployment" {
+				wait.Environment = "staging"
+			}
+			destination := "repair"
+			graph := &config.WorkflowGraph{Version: 2, Entry: "tests", Nodes: []config.WorkflowNode{
 				{ID: "tests", Type: "check", Command: "true", Timeout: config.Duration{Duration: time.Minute}},
-				{ID: "gate", Type: "wait", Mode: "human", Timeout: config.Duration{Duration: time.Hour}},
+				wait,
 				{ID: "repair", Type: "agent", Stage: "step1", Agent: "agent1", Handoff: config.WorkflowHandoffPrevious},
 				{ID: "stop", Type: "end", Status: "paused"},
 			}, Edges: []config.WorkflowEdge{
-				edge("tests", "pass", "stop"), edge("tests", "fail", "gate"),
-				edge("gate", "released", "repair"), edge("gate", "timeout", "repair"),
+				edge("tests", "pass", "stop"), edge("tests", "fail", "gate"), edge("gate", "released", "repair"),
 				edge("repair", "complete", "stop"), edge("repair", "failed", "stop"),
-			}}}
+			}}
+			if tc.toCheck {
+				destination = "verify"
+				graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: destination, Type: "check", Command: "true", Timeout: config.Duration{Duration: time.Minute}})
+				graph.Edges = append(graph.Edges, edge(destination, "pass", "stop"), edge(destination, "fail", "stop"))
+			}
+			graph.Edges = append(graph.Edges, edge("gate", "timeout", destination))
+			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: graph}
 			h.cfg = loadWorkflowTestConfig(t, h.cfg)
 			clock := newWorkflowWaitTestClock()
-			var checkLog string
+			var checkLog, repairPrompt string
 			d := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+				switch p.Env["KONTORA_STAGE"] {
+				case "repair":
+					repairPrompt = strings.Join(p.Args, "\n")
+					return workflowWaitTestResult(clock, 0), publishWorkflowWaitTestResult(p, session.Result{Outcome: "complete", Summary: "repaired"})
+				case "verify":
+					return workflowWaitTestResult(clock, 0), nil
+				}
 				checkLog = p.LogFile
 				return workflowWaitTestResult(clock, 1), os.WriteFile(checkLog, []byte("before wait"), 0o600)
 			}))
@@ -224,9 +260,11 @@ func TestWorkflowHandoffAcrossDeclaredWait(t *testing.T) {
 			pending := parked.GraphState.Handoff
 			require.NotNil(t, pending)
 			require.Empty(t, pending.DestinationVisitID)
+			require.NotNil(t, pending.Check)
 			require.Equal(t, "before wait", pending.Check.Output)
+			require.Equal(t, tc.hookWarnings, pending.HookWarnings)
 			require.NoError(t, os.Remove(checkLog))
-			if port == "released" {
+			if tc.port == "released" {
 				req := eventHumanRequest(&resultFixture{tkt: parked})
 				_, err := d.WorkflowRelease(id, req)
 				require.NoError(t, err)
@@ -239,11 +277,30 @@ func TestWorkflowHandoffAcrossDeclaredWait(t *testing.T) {
 			}
 			ready := h.readTask(name)
 			require.Equal(t, ticket.StatusTodo, ready.Status)
-			require.Equal(t, "repair", ready.Stage)
-			require.Equal(t, port, ready.GraphState.Transitions[len(ready.GraphState.Transitions)-1].Port)
+			require.Equal(t, destination, ready.Stage)
+			require.Equal(t, tc.port, ready.GraphState.Transitions[len(ready.GraphState.Transitions)-1].Port)
+			if tc.toCheck {
+				require.Nil(t, ready.GraphState.Wake)
+				require.Nil(t, ready.GraphState.Handoff)
+				d.runTicket(ctx, id)
+				finished := h.readTask(name)
+				require.Equal(t, "stop", finished.Stage)
+				require.Len(t, finished.History, 2)
+				require.Equal(t, destination, finished.History[1].Stage)
+				require.Nil(t, finished.History[1].Wake)
+				return
+			}
+			require.NotNil(t, ready.GraphState.Wake)
+			require.Equal(t, tc.wakeReason, ready.GraphState.Wake.Reason)
+			require.Equal(t, parked.GraphState.Wait.ID, ready.GraphState.Wake.WaitID)
 			expected := pending.Clone()
 			expected.DestinationVisitID = ready.GraphState.VisitID
 			require.Equal(t, expected, ready.GraphState.Handoff)
+			if tc.hookWarnings != nil {
+				d.runTicket(ctx, id)
+				require.Contains(t, repairPrompt, `Output excerpt: "before wait"`)
+				require.Contains(t, repairPrompt, `stage_end hook "notify" failed after this node`)
+			}
 		})
 	}
 }

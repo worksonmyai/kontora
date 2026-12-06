@@ -1128,8 +1128,10 @@ export function kontoraBoard() {
       return mountSortableResource(el, {
         group: { name: 'kanban', put: (to, _from, card) => {
           const status = to.el.dataset.dropStatus;
-          const allowed = card?.dataset.sourceDrops;
-          return !!status && (allowed === undefined || allowed.split(' ').includes(status));
+          const sourceDrops = card?.dataset.sourceDrops;
+          const workflowDrops = card?._workflowDragStatuses;
+          return !!status && (sourceDrops === undefined || sourceDrops.split(' ').includes(status)) &&
+            (workflowDrops === undefined || workflowDrops.includes(status));
         } },
         animation: 150,
         ghostClass: 'sortable-ghost',
@@ -1137,7 +1139,11 @@ export function kontoraBoard() {
         filter: '.empty-state, .col-divider, [data-no-drag], .card-menu-btn, .card-menu',
         preventOnFilter: false,
         onStart: function(evt) {
-          evt.item._lifecycleDragState = self.lifecycleCommand?.(evt.item.dataset.ticketId, 'move:open')?.expected;
+          const ticket = self.lifecycleResolve?.(evt.item.dataset.ticketId);
+          evt.item._lifecycleDragState = self._lifecycleState?.(ticket);
+          evt.item._workflowDragStatuses = (ticket?.graph_execution?.wait_authority || ticket?.graph_execution?.at_end) &&
+            !self.isSecondary(ticket)
+            ? self._lifecycleMoveStatuses(ticket) : undefined;
           tuneAnimations();
           // Sortable owns the card nodes until the drop: a reconcile that runs
           // in between can move or replace the node under the cursor. Updates

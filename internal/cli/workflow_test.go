@@ -137,7 +137,7 @@ func TestWorkflowDefinitionHasNoPositionalProgress(t *testing.T) {
 	cfg := cliWorkflowConfig()
 	view := app.BuildView(cfg, &ticket.Ticket{Pipeline: "graph"}, true)
 	var out bytes.Buffer
-	PrintWorkflow(&out, view.GraphDefinition, view.GraphExecution)
+	PrintWorkflow(&out, "graph-1", view.GraphDefinition, view.GraphExecution)
 	assert.Contains(t, out.String(), "execution: not started")
 	assert.Contains(t, out.String(), "write (agent) template code")
 	assert.Contains(t, out.String(), "budget.repeat -> write")
@@ -153,7 +153,7 @@ func TestWorkflowWaitDisplay(t *testing.T) {
 			if ticket.IsPluginWaitKind(tc.kind) {
 				wait.ProbeError = "plugin unavailable"
 			}
-			PrintWorkflow(&out, nil, &app.GraphExecutionView{ExecutionID: "exec", Revision: 7, WakeCount: 1, Wait: wait})
+			PrintWorkflow(&out, "graph-1", nil, &app.GraphExecutionView{ExecutionID: "exec", Revision: 7, WakeCount: 1, Wait: wait})
 			if wait.ProbeError != "" {
 				assert.Contains(t, out.String(), "probe error: plugin unavailable")
 				assert.NotContains(t, out.String(), "kontora release")
@@ -165,6 +165,37 @@ func TestWorkflowWaitDisplay(t *testing.T) {
 			}
 			for _, want := range []string{"Waiting:", tc.want, "2030-01-01T00:00:00Z", "Read evidence", "probe output", "truncated", "wakes:     1"} {
 				assert.Contains(t, out.String(), want)
+			}
+		})
+	}
+}
+
+func TestWorkflowPluginReleaseDisplay(t *testing.T) {
+	def := &app.GraphDefinitionView{}
+	for _, port := range []string{"pass", "fail", "timeout"} {
+		def.Edges = append(def.Edges, app.GraphEdgeView{From: app.GraphPortView{Node: "ci", Port: port}})
+	}
+	def.Edges = append(def.Edges, app.GraphEdgeView{From: app.GraphPortView{Node: "other", Port: "released"}})
+	for _, tc := range []struct {
+		name, phase string
+		disarmed    bool
+		wantHint    bool
+	}{
+		{"armed", "pending", false, true},
+		{"disarmed", "pending", true, false},
+		{"probing", "probing", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			wait := &ticket.WorkflowWait{ID: "wait", NodeID: "ci", Kind: "github/checks", Phase: tc.phase, Disarmed: tc.disarmed}
+			PrintWorkflow(&out, "graph-1", def, &app.GraphExecutionView{ExecutionID: "exec", Revision: 7, Wait: wait})
+			if tc.wantHint {
+				assert.Contains(t, out.String(), "release template: kontora release --execution-id 'exec' --wait-id 'wait' --revision 7 --request-id REQUEST --reason REASON --port PORT -- 'graph-1'")
+				assert.Contains(t, out.String(), "ports:     pass, fail, timeout\n")
+				assert.Contains(t, out.String(), "Choose a listed port for PORT.\nReplace REQUEST with a unique request ID.\nReplace REASON with a shell-quoted reason.")
+				assert.NotContains(t, out.String(), "--url")
+			} else {
+				assert.NotContains(t, out.String(), "kontora release")
 			}
 		})
 	}
@@ -183,7 +214,7 @@ func TestWorkflowPluginProbeDisplay(t *testing.T) {
 			var out bytes.Buffer
 			wait := &ticket.WorkflowWait{Kind: "ci/checks", Phase: "pending", Deadline: poll.Add(time.Minute), NextPoll: poll,
 				ProbeSummary: tc.summary, Output: tc.combined, PollCount: 2}
-			PrintWorkflow(&out, nil, &app.GraphExecutionView{Wait: wait})
+			PrintWorkflow(&out, "graph-1", nil, &app.GraphExecutionView{Wait: wait})
 			got := out.String()
 			assert.Contains(t, got, "next poll: 2030-01-01T00:00:00Z (completed polls 2)")
 			if tc.summary == "" {
@@ -208,7 +239,7 @@ func TestWorkflowLoopLimitDisplay(t *testing.T) {
 	}{{"saved limit", 3, "3"}, {"missing snapshot", 0, "unknown"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			PrintWorkflow(&out, nil, &app.GraphExecutionView{Loops: []app.GraphLoopView{{NodeID: "budget", Used: 2, Max: tc.max}}})
+			PrintWorkflow(&out, "graph-1", nil, &app.GraphExecutionView{Loops: []app.GraphLoopView{{NodeID: "budget", Used: 2, Max: tc.max}}})
 			assert.Contains(t, out.String(), "budget 2/"+tc.limit)
 		})
 	}

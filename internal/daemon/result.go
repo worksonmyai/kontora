@@ -772,7 +772,7 @@ func (d *Daemon) finishRecoveredExecutionLocked(t *ticket.Ticket, path string, r
 	}
 	if rec.GraphBefore != nil && (rec.Phase != "transition" || rec.Transition == nil || rec.Transition.GraphState == nil ||
 		(!executionMatches(t, rec) && !preparingExecutionMatches(t, rec))) {
-		d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: interrupted node or changed execution; inspect before Retry", false)
+		d.pauseGraphRecoveryLocked(t, path, rec, interruptedWorkflowRecoveryReason(t, rec), false)
 		return true
 	}
 	if !executionMatches(t, rec) && !preparingExecutionMatches(t, rec) {
@@ -923,6 +923,20 @@ func (d *Daemon) applyRecoveredExecutionLocked(t *ticket.Ticket, rec *executionR
 		_ = t.SetField("last_error", "invocation recovery: invalid finalization phase")
 	}
 	return true
+}
+
+func interruptedWorkflowRecoveryReason(t *ticket.Ticket, rec *executionRecord) string {
+	inv := rec.Invocation
+	if rec.Phase == "recovery_required" && t.InvocationID == inv.ID {
+		for i, h := range t.History {
+			if !t.IsImportedHistory(i) && h.RunOutcome == ticket.RunOutcomeFailed && h.OutcomeReason != "" &&
+				h.InvocationID == inv.ID && h.WorkflowExecutionID == inv.WorkflowExecutionID &&
+				h.NodeVisitID == inv.NodeVisitID && h.DefinitionFingerprint == inv.DefinitionFingerprint {
+				return h.OutcomeReason
+			}
+		}
+	}
+	return "workflow recovery: interrupted node or changed execution; inspect before Retry"
 }
 
 // Keep the binding and journal: Retry must not silently repeat an interrupted node.

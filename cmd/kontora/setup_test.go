@@ -258,6 +258,8 @@ func testGraphPreview(t *testing.T, fragment, base string, stages []string) {
 	assert.Equal(t, "exit 2", check.Command)
 	assert.Contains(t, fragment, "1 only for repairable test failures")
 	assert.Contains(t, fragment, "Use the same command in place of YOUR_TEST_COMMAND")
+	assert.Contains(t, fragment, "# Add handoff: previous to repair to pass the failed check's exit code.\n")
+	assert.Contains(t, fragment, "# Kontora also passes the invocation log reference and an output excerpt when available.\n")
 	repair := cfg.Stages[stages[1]].Prompt
 	assert.Contains(t, repair, "Use **Workflow predecessor evidence** if supplied.")
 	assert.Contains(t, repair, "If the command is not configured, report what you need to continue.")

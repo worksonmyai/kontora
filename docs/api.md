@@ -60,8 +60,8 @@ When the web server is enabled, the following endpoints are exposed:
 | `PUT /api/tickets/{id}/children` | Set an epic's display order (`{"children":["CHILD_ID"]}`). Does not change membership or execution order. |
 | `PUT /api/tickets/{id}` | Update an editable ticket's description, full body or frontmatter fields (`description`, `body`, `pipeline`, `path`, `agent`, `branch`, `base_branch`, `notify`, `notify_channels`). An absent notify key leaves that field unchanged. `notify: []` stores persistent Off; `notify_channels: []` removes the route override. Unknown statuses or channels return 400. See [notifications](tickets.md#notifications). |
 | `POST /api/tickets/upload` | Import tickets from raw `.md` file content (multipart form). Requires `X-Kontora-Confirm: upload-tickets`. Every uploaded ticket arrives as an `open` draft: the status is clamped and any `scheduled_at` is dropped. |
-| `POST /api/tickets/{id}/plannotator-review` | Open the ticket's branch diff in Plannotator. Only in `human_review`. Submitted feedback routes the ticket to the built-in rework stage. See [plannotator](configuration.md#plannotator). |
-| `POST /api/tickets/{id}/plannotator-annotate` | Open the ticket's own markdown in Plannotator. Only in `open`. Submitted annotations set `kontora: true` and schedule a run that rewrites the ticket. |
+| `POST /api/tickets/{id}/plannotator-review` | Open the ticket's branch diff in Plannotator. Requires a non-graph ticket in `human_review`. Submitted feedback routes the ticket to the built-in rework stage. See [plannotator](configuration.md#plannotator). |
+| `POST /api/tickets/{id}/plannotator-annotate` | Open the ticket's own markdown in Plannotator. Requires a non-graph ticket in `open`. Submitted annotations set `kontora: true` and schedule a run that rewrites the ticket. |
 | `GET /api/assistant` | Whether the [assistant](configuration.md#assistant) is configured: `enabled`, and when it is, `agent`, `kind`, `model`, `autonomy` and `workdir`. `enabled: false` carries a `hint` naming what to set, which is what the pane shows in place of its composer. |
 | `GET /api/assistant/companion` | Companion health, revision, current attention and recent changes. Available without `assistant.agent`. |
 | `PATCH /api/assistant/companion` | Record an explicit caught-up checkpoint (`{"revision": 12}`). |
@@ -1076,10 +1076,15 @@ The backend resolves current defaults rather than trusting a preview snapshot.
 Existing assignments are not migrated when config or membership changes. Changing
 `path` in ticket details preserves the stored pipeline; retarget it explicitly.
 
-For graph tickets, annotation requests are refused. Diff review remains
-available, but feedback cannot launch automatic rework.
+Plannotator refuses annotation and diff review for graph tickets with HTTP 409.
 
-Both Plannotator endpoints return 202 once the session is accepted, and report its outcome over `GET /api/events` as a `plannotator_finished` event. They return 404 for an unknown ticket, 409 when a Plannotator process is already open for the ticket or its status does not allow the requested pass, and 500 when the `plannotator` binary is not installed. `GET /api/tickets` and `GET /api/tickets/{id}` carry `can_annotate`, which answers the same status rules the annotate endpoint enforces.
+Both Plannotator endpoints return 202 when they accept a session. They report the
+outcome as a `plannotator_finished` event on `GET /api/events`. They return 404
+for an unknown ticket and 500 if the `plannotator` binary is not installed. They
+also return 409 if the ticket's status does not allow the requested action or
+if a Plannotator session is already open for the ticket. `GET /api/tickets` and
+`GET /api/tickets/{id}` include `can_annotate`, which follows the same eligibility
+rules as the annotation endpoint.
 
 ## Live agent questions
 

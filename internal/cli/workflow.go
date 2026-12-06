@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,7 +79,16 @@ func ParseWorkflowRecovery(executionID, revision string) (uint64, error) {
 
 // PrintWorkflow renders shared projections without treating definition order as
 // progress. Transitions are the actual selected edges, including repetitions.
-func PrintWorkflow(w io.Writer, definition *app.GraphDefinitionView, execution *app.GraphExecutionView) {
+func PrintWorkflow(w io.Writer, id string, definition *app.GraphDefinitionView, execution *app.GraphExecutionView) {
+	printWorkflow(w, id, definition, execution, false)
+}
+
+// PrintRemoteWorkflow includes a URL placeholder in plugin release templates.
+func PrintRemoteWorkflow(w io.Writer, id string, definition *app.GraphDefinitionView, execution *app.GraphExecutionView) {
+	printWorkflow(w, id, definition, execution, true)
+}
+
+func printWorkflow(w io.Writer, id string, definition *app.GraphDefinitionView, execution *app.GraphExecutionView, remoteView bool) {
 	if definition == nil && execution == nil {
 		return
 	}
@@ -101,7 +111,7 @@ func PrintWorkflow(w io.Writer, definition *app.GraphDefinitionView, execution *
 	if execution.HasAttempt() {
 		fmt.Fprintf(w, "attempt:   %d (within this visit)\n", execution.Attempt+1)
 	}
-	printWorkflowWait(w, definition, execution)
+	printWorkflowWait(w, id, definition, execution, remoteView)
 	printWorkflowTrace(w, execution)
 }
 
@@ -110,7 +120,38 @@ func QuoteShellArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func printWorkflowWait(w io.Writer, definition *app.GraphDefinitionView, execution *app.GraphExecutionView) {
+// PluginWaitRelease groups each option with its value so the TUI can wrap
+// the template at 60 columns without clipping UUIDs.
+func PluginWaitRelease(id string, definition *app.GraphDefinitionView, execution *app.GraphExecutionView) (command []string, ports []string) {
+	wait := execution.Wait
+	if definition == nil || wait == nil || wait.Phase != "pending" || wait.Disarmed || !ticket.IsPluginWaitKind(wait.Kind) {
+		return nil, nil
+	}
+	for _, edge := range definition.Edges {
+		if edge.From.Node == wait.NodeID {
+			ports = append(ports, edge.From.Port)
+		}
+	}
+	if len(ports) == 0 {
+		return nil, nil
+	}
+	return []string{
+		"kontora release",
+		"--execution-id " + QuoteShellArg(execution.ExecutionID),
+		"--wait-id " + QuoteShellArg(wait.ID),
+		fmt.Sprintf("--revision %d", execution.Revision),
+		"--request-id REQUEST",
+		"--reason REASON",
+		"--port PORT",
+		"-- " + QuoteShellArg(id),
+	}, ports
+}
+
+const PluginWaitReleaseInstructions = "Choose a listed port for PORT.\n" +
+	"Replace REQUEST with a unique request ID.\n" +
+	"Replace REASON with a shell-quoted reason."
+
+func printWorkflowWait(w io.Writer, id string, definition *app.GraphDefinitionView, execution *app.GraphExecutionView, remoteView bool) {
 	if wait := execution.Wait; wait != nil {
 		fmt.Fprintf(w, "Waiting:   %s (%s, wait %s)\n", wait.Kind, wait.Phase, wait.ID)
 		if wait.Disarmed {
@@ -172,6 +213,16 @@ func printWorkflowWait(w io.Writer, definition *app.GraphDefinitionView, executi
 		}
 		if wait.Kind == "deployment" {
 			fmt.Fprintf(w, "release:   kontora release --repo REPO --environment %s --rev DEPLOYED_FULL_COMMIT --event-id EVENT_ID (required commit %s)\n", QuoteShellArg(wait.Environment), wait.RequiredCommit)
+		}
+		if command, ports := PluginWaitRelease(id, definition, execution); len(command) > 0 {
+			if remoteView {
+				command = slices.Insert(command, 1, "--url URL")
+			}
+			fmt.Fprintf(w, "release template: %s\nports:     %s\n%s\n", strings.Join(command, " "), strings.Join(ports, ", "), PluginWaitReleaseInstructions)
+			if remoteView {
+				fmt.Fprintln(w, "Replace URL with the daemon URL used for kontora view.")
+				fmt.Fprintln(w, "Use the same authentication options as kontora view.")
+			}
 		}
 	}
 	if execution.Wake != nil {

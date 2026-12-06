@@ -410,12 +410,17 @@ For a human or plugin wait, inspect current detail through `GET /api/tickets/{id
 
 ```sh
 kontora release --execution-id EXECUTION_ID --wait-id WAIT_ID --revision N \
-  --request-id APPROVAL_ID --reason "Approved" TICKET_ID
+  --request-id APPROVAL_ID --reason "Approved" -- TICKET_ID
 ```
 
-All five flags are required. For a plugin wait, also pass `--port PORT`, such as
-`--port pass` for `github/checks`. Use a port with an outgoing edge and send the
-request to the daemon that holds the ticket's claim. Omit `--port` for human waits.
+All five flags are required. Keep `--` before a ticket ID that starts with `-`.
+For a plugin wait, also pass `--port PORT` before `--`, such as `--port pass` for
+`github/checks`. The release template lists ports with outgoing edges. Omit
+`--port` for human waits.
+
+Send the request to the daemon that holds the ticket's claim. If you copied the
+template from a remote `kontora view`, use the same daemon URL and authentication
+options.
 
 Use the original full ticket ID for retries. Identical retries return the stored
 receipt; changing the port or any other request field under the same ID conflicts.
@@ -1090,14 +1095,18 @@ Preflight explores agent verdicts that can fit in a result file and ordinary
 agent failures. It explores representative check exits in `0..255`, both
 command condition exits `0` and `1`, and declared release and timeout paths.
 Preflight reports incompatible condition inputs with the preceding result (if any)
-and a witness path from entry. It exits nonzero for a rejected path or if more
-work remains after 4,096 interpreter steps (**inconclusive**). Preflight checks
+and a witness path from entry. It warns if a reached condition never takes one
+of its branches. It exits nonzero for a rejected path or if more work remains
+after 4,096 interpreter steps (**inconclusive**). Preflight checks
 the route through the graph. It does not test commands, prompts, runtime failures,
 agent suspension, or release authority. It does not change which configs the daemon accepts.
 
 ### `kontora doctor`
 
 Checks the config, required tools (`git`, `tmux`), agent binaries, project repositories, Plannotator, plugin descriptors, and the web port. It also reports plugin reload errors if the local daemon's web API is available. Exits non-zero when a hard prerequisite fails. Missing directories and an occupied port are warnings. Local only.
+
+Doctor runs graph preflight and warns about deployment waits that can run before
+any executable creates a worktree.
 
 Pass `--run-plugin-doctor` only if you trust the config and its scripts. The flag lets plugin callbacks run local commands and make HTTP requests. Temporary `k.state` keeps plugin state separate from the daemon's state. It does not isolate other effects.
 

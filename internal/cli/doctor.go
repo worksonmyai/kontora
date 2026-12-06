@@ -20,6 +20,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
+	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/plugin/bundled"
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
@@ -78,6 +79,7 @@ func DoctorWithOptions(configPath string, w io.Writer, opts DoctorOptions) error
 	checkTools(check)
 	checkAgents(cfg, check)
 	checkProjects(cfg, check)
+	checkWorkflows(cfg, check)
 	checkPlannotator(cfg, check)
 	checkNotifications(cfg, check)
 	checkPlugins(cfg, opts.RunPluginDoctor, check)
@@ -101,6 +103,29 @@ func DoctorWithOptions(configPath string, w io.Writer, opts DoctorOptions) error
 
 // checkFunc records one check result under a level of "OK", "WARN" or "FAIL".
 type checkFunc func(level, name, detail string)
+
+func checkWorkflows(cfg *config.Config, check checkFunc) {
+	if cfg == nil {
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Pipelines)) {
+		graph := cfg.Pipelines[name].Graph
+		if graph == nil {
+			continue
+		}
+		label := fmt.Sprintf("Pipeline %q", name)
+		for _, wait := range graph.EntryDeploymentWaits() {
+			check("WARN", label, fmt.Sprintf("deployment wait %q can run before any executable and requires an existing worktree", wait))
+		}
+		result := pipeline.PreflightGraph(graph, pipeline.GraphPreflightLimit)
+		for _, diagnostic := range result.Diagnostics {
+			check("WARN", label, fmt.Sprintf("node %q: %s", diagnostic.Node, diagnostic.Reason))
+		}
+		if result.Inconclusive {
+			check("WARN", label, fmt.Sprintf("preflight inconclusive after %d interpreter steps", result.Explored))
+		}
+	}
+}
 
 // checkDaemon reports whether a daemon holds the lock beside the config, and
 // returns that answer for the checks that read it. A stopped daemon is the

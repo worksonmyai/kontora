@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,15 +12,18 @@ import (
 	"unicode/utf8"
 )
 
-// Reject duplicate and case-folded keys before decoding the release identity.
+// Reject duplicate and case-folded keys before decoding the workflow identity.
 func decodeWorkflowRelease(w http.ResponseWriter, r *http.Request, out any, required []string, optionalText ...string) error {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return errors.New("request body exceeds 64 KiB")
+	}
 	if err != nil || !utf8.Valid(data) {
-		return fmt.Errorf("invalid release JSON")
+		return fmt.Errorf("invalid workflow JSON")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return fmt.Errorf("expected a release object")
+		return fmt.Errorf("expected a workflow object")
 	}
 	allowed := make(map[string]bool, len(required)+len(optionalText))
 	for _, field := range required {
@@ -34,32 +38,32 @@ func decodeWorkflowRelease(w http.ResponseWriter, r *http.Request, out any, requ
 		key, ok := token.(string)
 		isRequired, known := allowed[key]
 		if err != nil || !ok || !known || seen[key] {
-			return fmt.Errorf("unknown or duplicate release field")
+			return fmt.Errorf("unknown or duplicate workflow field")
 		}
 		seen[key] = true
 		var raw json.RawMessage
 		if err := decoder.Decode(&raw); err != nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			return fmt.Errorf("invalid release field %s", key)
+			return fmt.Errorf("invalid workflow field %s", key)
 		}
 		if len(raw) > 0 && raw[0] == '"' {
 			var value string
 			if json.Unmarshal(raw, &value) != nil || strings.ContainsRune(value, 0) || !workflowReleaseUnicode(raw) || (!isRequired && value == "") {
-				return fmt.Errorf("invalid release field %s", key)
+				return fmt.Errorf("invalid workflow field %s", key)
 			}
 		} else if !isRequired {
-			return fmt.Errorf("invalid release field %s", key)
+			return fmt.Errorf("invalid workflow field %s", key)
 		}
 	}
 	if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
-		return fmt.Errorf("expected a release object")
+		return fmt.Errorf("expected a workflow object")
 	}
 	for _, field := range required {
 		if !seen[field] {
-			return fmt.Errorf("missing release field %s", field)
+			return fmt.Errorf("missing workflow field %s", field)
 		}
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return fmt.Errorf("expected one release object")
+		return fmt.Errorf("expected one workflow object")
 	}
 	return json.Unmarshal(data, out)
 }
@@ -149,18 +153,16 @@ func (s *Server) handleWorkflowRestart(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWorkflowRecover(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ExecutionID string  `json:"execution_id"`
-		Revision    *uint64 `json:"revision"`
+		ExecutionID string `json:"execution_id"`
+		Revision    uint64 `json:"revision"`
 	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&body); err != nil || body.ExecutionID == "" || body.Revision == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "execution_id and revision are required"})
+	if err := decodeWorkflowRelease(w, r, &body, []string{"execution_id", "revision"}); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected one JSON object"})
+	if body.ExecutionID == "" {
+		writeJSONError(w, http.StatusBadRequest, "execution_id must not be empty")
 		return
 	}
-	s.handleAction(w, r, func(id string) error { return s.svc.WorkflowRecover(id, body.ExecutionID, *body.Revision) })
+	s.handleAction(w, r, func(id string) error { return s.svc.WorkflowRecover(id, body.ExecutionID, body.Revision) })
 }

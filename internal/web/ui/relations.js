@@ -91,8 +91,9 @@ export function kontoraRelations() {
       if (ticket?.status !== holder.status) return null;
       var command = this.lifecycleFromEndpoint(holder, endpoint);
       if (!this._lifecycleAllowed(ticket, command)) return null;
-      return { id: holder.id, ref: holder, endpoint, label: command.label === 'Rearm wait'
-        ? 'Rearm wait for ' + holder.id : 'Run ' + holder.id + (endpoint === 'run' ? '…' : ' again') };
+      const waitRetry = endpoint === 'retry' && this.workflowWaitRetry(ticket);
+      if (waitRetry) return { id: holder.id, ref: holder, endpoint, wait: true, label: waitRetry.label + ' for ' + holder.id };
+      return { id: holder.id, ref: holder, endpoint, label: 'Run ' + holder.id + (endpoint === 'run' ? '…' : ' again') };
     },
 
     resumeChainHolder() {

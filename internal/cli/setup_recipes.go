@@ -146,6 +146,8 @@ func WriteSetupRecipe(name string, w io.Writer) error {
 		if err != nil {
 			return err
 		}
+		b.WriteString("# Add handoff: previous to repair to pass the failed check's exit code.\n" +
+			"# Kontora also passes the invocation log reference and an output excerpt when available.\n")
 		_, err = io.WriteString(w, b.String())
 		return err
 	}

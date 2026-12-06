@@ -37,7 +37,13 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 			report.WriteString("Preflight uses only synthetic exit codes 0 and 1 for command conditions.\n")
 		}
 		result := pipeline.PreflightGraph(graph, pipeline.GraphPreflightLimit)
+		var rejected bool
 		for _, d := range result.Diagnostics {
+			if d.Path == nil {
+				fmt.Fprintf(&report, "Warning at %q: %s\n", d.Node, d.Reason)
+				continue
+			}
+			rejected = true
 			fmt.Fprintf(&report, "Rejected at %q: %s\n", d.Node, d.Reason)
 			if p := d.Producer; p != nil {
 				fmt.Fprintf(&report, "  Producer %q: %s, exit_code=%d", p.NodeID, p.Outcome, *p.ExitCode)
@@ -57,7 +63,9 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 			resultErr = errors.New("preflight inconclusive")
 		case len(result.Diagnostics) != 0:
 			fmt.Fprintf(&report, "Preflight found %d diagnostic(s) in %d interpreter steps.\n", len(result.Diagnostics), result.Explored)
-			resultErr = errors.New("preflight found rejected paths")
+			if rejected {
+				resultErr = errors.New("preflight found rejected paths")
+			}
 		default:
 			fmt.Fprintf(&report, "Preflight found no rejected paths in %d interpreter steps.\n", result.Explored)
 		}

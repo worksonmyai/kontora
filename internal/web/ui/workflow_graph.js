@@ -1,6 +1,6 @@
 import { layoutWorkflowGraph } from './workflow_layout.js';
 
-const failurePorts = new Set(['fail', 'failed', 'false', 'exhausted', 'timeout']);
+const failurePorts = new Set(['fail', 'failed', 'exhausted', 'timeout']);
 const edgeKey = ({ from, port, to }) => JSON.stringify([from, port, to]);
 const types = { agent: 'agent', check: 'check', condition: 'if', loop: 'loop', wait: 'wait', end: 'end' };
 const descriptions = {
@@ -233,18 +233,21 @@ export function buildWorkflowGraph(definition, execution, runs, { now, running, 
     const lastEdge = decisions.at(-1);
     const used = loop?.used ?? 0, max = loop ? loop.max || '?' : node.max;
     const usedLabel = `${used} of ${max} used`;
-    const nodeVisits = [...(visits.get(node.id)?.values() || [])];
+    const visitsByID = visits.get(node.id);
+    const atExecutable = current && !running && ['agent', 'check'].includes(node.type) && !visitsByID?.get(execution.visit_id)?.attempts.length;
+    const nodeVisits = [...(visitsByID?.values() || [])];
     for (const visit of nodeVisits) visit.attempts.sort((a, b) => a.number - b.number);
     const attempts = nodeVisits.flatMap(v => v.attempts);
     const last = attempts.at(-1);
     const routeState = lastEdge ? (failurePorts.has(lastEdge.port) ? 'failed' : 'done') : null;
     const sink = node.type === 'end' && node.status === 'paused';
     const visited = reached.has(node.id) || !!nodeVisits.length || !!loop?.used;
-    const state = waiting ? (wait.disarmed ? 'disarmed' : 'current') : evaluating ? 'current' : atCommandCondition ? 'reached' :
+    const state = waiting ? (wait.disarmed ? 'disarmed' : 'current') : evaluating ? 'current' : (atCommandCondition || atExecutable) ? 'reached' :
       loop?.exhausted ? 'failed' : node.type === 'end' && visited ? (sink ? 'failed' : 'done') :
       (last?.state !== 'idle' && last?.state) || routeState || (visited ? 'reached' : 'idle');
     const status = waiting ? (wait.disarmed ? 'disarmed' : wait.phase === 'pending' ? 'waiting' : wait.phase || 'waiting') :
       evaluating ? 'evaluating' : atCommandCondition ? (paused ? 'paused · no edge taken' : 'at cursor') :
+      atExecutable ? (paused ? 'paused' : 'at cursor') :
       node.type === 'loop' && visited ? (loop?.exhausted ? 'exhausted' : usedLabel) :
       node.type === 'condition' && lastEdge ? 'took ' + lastEdge.port :
       nodeVisits.length > 1 ? nodeVisits.length + ' visits' : last?.verdict || last?.outcome.replaceAll('_', ' ') || (visited ? current && node.type !== 'end' ? 'at cursor' : 'reached' : 'not reached');

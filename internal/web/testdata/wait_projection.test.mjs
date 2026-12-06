@@ -25,7 +25,18 @@ test('paused plus durable wait projects Waiting without inventing a status', () 
   for (const fragment of ['Waiting: human', 'polls: 3', 'deadline: 2026-', 'Review sign-off', '<script>not HTML</script>', 'Historical wait: timer', 'receipt: receipt']) assert.ok(text.includes(fragment), fragment);
   assert.match(s.workflowReleaseInstructions(t), /kontora release ticket --execution-id exec --wait-id wait --revision 7 --request-id/);
   t.graph_execution.wait.disarmed = true;
-  assert.match(s.workflowReleaseInstructions(t), /retry does not release/);
+  assert.match(s.workflowReleaseInstructions(t), /Retry does not release/);
+});
+
+test('disarmed timer and check waits distinguish a ready visit from a pending wait', () => {
+  const s = state();
+  for (const kind of ['timer', 'check']) {
+    const t = waiting();
+    const wait = Object.assign(t.graph_execution.wait, { kind, disarmed: true });
+    assert.match(s.workflowReleaseInstructions(t), /Rearm wait.*Retry does not release/);
+    wait.phase = 'ready';
+    assert.equal(s.workflowReleaseInstructions(t), 'Resume visit. Retry queues this visit now.');
+  }
 });
 
 test('historical waiting and continuation retain provenance', () => {

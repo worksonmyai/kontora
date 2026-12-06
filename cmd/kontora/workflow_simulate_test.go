@@ -130,7 +130,7 @@ pipelines:
     entry: tests
     nodes:
       - {id: tests, type: check, command: %q, timeout: 1m}
-      - {id: decision, type: condition, when: {field: verdict, equals: approved}}
+      - {id: decision, type: condition, when: {field: exit_code, equals: 0}}
       - {id: ok, type: end, status: done}
       - {id: no, type: end, status: paused}
     edges:
@@ -143,11 +143,9 @@ pipelines:
 	// Ambient config and the configured daemon must not override explicit offline inputs.
 	env := []string{"KONTORA_URL=" + server.URL, config.PathEnvVar + "=" + filepath.Join(dir, "missing.yaml")}
 	stdout, stderr, err := runCLISeparated(t, env, nil, "workflow-simulate", "--config", path, "--pipeline", "mixed", "--preflight")
-	require.Error(t, err)
-	assert.Contains(t, stderr, "preflight found rejected paths")
-	assert.Contains(t, stdout, `Rejected at "decision": condition requires a successful declared agent verdict`)
-	assert.Contains(t, stdout, `Producer "tests": complete, exit_code=0`)
-	assert.Contains(t, stdout, "tests --pass--> decision")
+	require.NoError(t, err, stderr)
+	assert.Contains(t, stdout, `Warning at "decision": condition branch never taken: "false"`)
+	assert.NotContains(t, stdout, "Witness")
 
 	scenario := filepath.Join(dir, "scenario.json")
 	require.NoError(t, os.WriteFile(scenario, []byte(`[{"node":"tests","exit_code":2}]`), 0o644))

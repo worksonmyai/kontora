@@ -5454,6 +5454,10 @@ test('combined secondary statuses never count as primary execution', () => {
   state.recomputeBoard();
   assert.equal(state.colCount('archived'), 0);
   state.needsInputOnly = false;
+  state.todayOnly = true;
+  state.recomputeBoard();
+  assert.equal(state.colCount('archived'), 0);
+  state.todayOnly = false;
   state.searchQuery = 'archived title';
   state.recomputeBoard();
   assert.equal(state.colCount('archived'), 0);
@@ -10810,7 +10814,7 @@ for (const visualViewport of [false, true]) {
     assert.deepEqual(dom.document.listeners.map(l => l.name), ['keydown', 'focusin', 'focusout']);
     assert.ok(dom.document.listeners.every(l => l.options === true));
     assert.equal(dom.viewport?.listeners.length || 0, visualViewport ? 2 : 0);
-    const watchKeys = ['currentView', 'mobileAgentFilter', 'mobileProjectFilter', 'mobileStatusFilter', 'needsInputOnly', 'searchQuery', 'selectedEpic', 'selectedTicket', 'sheet', 'sourceFilter'];
+    const watchKeys = ['currentView', 'mobileAgentFilter', 'mobileProjectFilter', 'mobileStatusFilter', 'needsInputOnly', 'searchQuery', 'selectedEpic', 'selectedTicket', 'sheet', 'sourceFilter', 'todayOnly'];
     assert.deepEqual([...watches.keys()].filter(key => key !== '_board').sort(), watchKeys);
     const registeredWatches = watches.size;
     assert.equal(state.isMobile, true);
@@ -17214,6 +17218,95 @@ test('Needs input counts search and source matches before applying the toggle', 
   assert.equal(state.globalNeedsInputCount, 2, 'the mobile tab badge ignores filters');
   assert.equal(state.filteredTicketCount(), 0);
   assert.deepEqual({ ...state._statusCounts }, global);
+});
+
+// Tickets around local midnight: two created, run or finished today, one
+// still running from yesterday, and one whose only recent change is its file
+// mtime, which must not count.
+function todayTickets(state) {
+  const midnight = state.todayStart();
+  const at = ms => new Date(midnight + ms).toISOString();
+  const yesterday = at(-3600e3);
+  return [
+    { id: 'kon-new', title: 'Created today', status: 'open', kontora: true, created_at: at(3600e3) },
+    { id: 'kon-old', title: 'Edited today', status: 'open', kontora: true, created_at: yesterday, updated_at: at(7200e3) },
+    { id: 'kon-ran', title: 'Finished today', status: 'done', kontora: true, created_at: yesterday, finished_at: at(60e3) },
+    { id: 'kon-run', title: 'Running since yesterday', status: 'in_progress', kontora: true, created_at: yesterday, started_at: yesterday, execution_active: true },
+  ];
+}
+
+test('Today keeps tickets created, run or finished since local midnight', (t) => {
+  const state = loadKontoraState();
+  state.tickets = todayTickets(state);
+  t.after(() => state.setTodayOnly(false));
+  state.recomputeBoard();
+  assert.equal(state.todayCount, 3, 'a bumped updated_at alone is not today');
+  assert.equal(state.filteredTicketCount(), 4);
+  assert.equal(state.boardTodayHidden('open'), 0, 'nothing is hidden while the toggle is off');
+
+  state.toggleToday();
+  assert.deepEqual(bt(state, 'open').map(t => t.id), ['kon-new']);
+  assert.deepEqual(bt(state, 'in_progress').map(t => t.id), ['kon-run']);
+  assert.deepEqual(bt(state, 'done').map(t => t.id), ['kon-ran']);
+  assert.equal(state.boardTodayHidden('open'), 1);
+  assert.equal(state.filteredTicketCount(), 3);
+
+  state.searchQuery = 'kon-ran';
+  state.recomputeBoard();
+  assert.equal(state.todayCount, 1, 'the count follows the search box');
+
+  state.searchQuery = '';
+  state.toggleToday();
+  assert.equal(state.todayOnly, false);
+  assert.equal(state.filteredTicketCount(), 4);
+});
+
+test('the phone Today | All switch narrows the list, and Clear filters goes back to All', (t) => {
+  const state = loadKontoraState();
+  state.tickets = todayTickets(state);
+  state.recomputeBoard();
+  // Toggling on arms a real midnight timer; turn it off whatever happens.
+  t.after(() => state.setTodayOnly(false));
+  state.setTodayOnly(true);
+  assert.deepEqual([...state.mobileMatchedRows('').map(t => t.id)].sort(), ['kon-new', 'kon-ran', 'kon-run']);
+  assert.equal(state.mobileHomeFiltered(), true);
+  assert.match(state.mobileFilterSummary(), /Today/);
+  state.setTodayOnly(true);
+  assert.equal(state.todayOnly, true, 'picking Today again keeps it on');
+  state.mobileClearFilters();
+  assert.equal(state.todayOnly, false);
+  assert.equal(state.mobileMatchedRows('').length, 4);
+});
+
+test('T toggles Today on the desktop board, and c then t still cycles the theme', (t) => {
+  const state = loadKontoraState();
+  state.currentView = 'board';
+  state.isMobile = false;
+  let themes = 0;
+  state.toggleTheme = () => { themes++; };
+  t.after(() => state.setTodayOnly(false));
+  const press = key => state._handleKeySequence({ key, target: { tagName: 'BODY' }, preventDefault() {} });
+  press('t');
+  assert.equal(state.todayOnly, true);
+  press('c');
+  press('t');
+  assert.equal(themes, 1);
+  assert.equal(state.todayOnly, true, 'the theme sequence does not also toggle Today');
+  state._handleKeySequence({ key: 't', target: { tagName: 'INPUT' }, preventDefault() {} });
+  assert.equal(state.todayOnly, true, 'typing in a field is left alone');
+  press('t');
+  assert.equal(state.todayOnly, false);
+  state.selectedTicket = { id: 'kon-1' };
+  press('t');
+  assert.equal(state.todayOnly, false, 'an open ticket page has no board to filter');
+});
+
+test('the Today toggle sits beside Needs input, and the phone home has a Today | All switch', () => {
+  const html = indexMarkup();
+  assert.match(html, /x-text="needsInputCount"><\/span>\s*<\/button>\s*<button type="button" x-ref="desktopTodayToggle"/);
+  assert.match(html, /@click="toggleToday\(\)" :aria-pressed="todayOnly" aria-keyshortcuts="t"/);
+  assert.match(html, /x-show="boardTodayHidden\(col\.key\)" x-cloak @click="toggleToday\(\)"/);
+  assert.match(html, /aria-label="Show tickets from">[\s\S]*?:aria-pressed="todayOnly" @click="setTodayOnly\(true\)"[\s\S]*?:aria-pressed="!todayOnly" @click="setTodayOnly\(false\)"/);
 });
 
 for (const editing of [true, false]) test(`omitted live wait fields clear on primary snapshot while editing=${editing}`, async () => {

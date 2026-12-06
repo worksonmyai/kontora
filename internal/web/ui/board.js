@@ -964,6 +964,15 @@ export function kontoraBoard() {
         this.toggleTheme();
         return;
       }
+      // A bare "t" toggles the Today filter on the desktop board. It comes after
+      // the "c t" check, so the theme sequence still wins.
+      if (key === 't' && this.currentView === 'board' && !this.isMobile && !this.selectedTicket &&
+          !this.selectedEpic && !this.paletteOpen && !e.repeat) {
+        this._keySeq = '';
+        e.preventDefault();
+        this.toggleToday();
+        return;
+      }
       this._keySeq = key === 'c' ? 'c' : '';
       this._keySeqAt = now;
     },
@@ -1249,6 +1258,9 @@ export function kontoraBoard() {
       var epics = [];
       var needsInputCount = 0;
       var globalNeedsInputCount = 0;
+      var todayStart = this.todayStart();
+      var todayCount = 0;
+      var todayHidden = Object.create(null);
       var entries = this.allBoardTickets();
       for (var i = 0; i < entries.length; i++) {
         var t = entries[i];
@@ -1273,7 +1285,10 @@ export function kontoraBoard() {
         if (this.sourceFilter && source !== this.sourceFilter) continue;
         if (filtering && !this.ticketMatchesQuery(t, query)) continue;
         if (needsInput) needsInputCount++;
+        var today = this.ticketTouchedToday(t, todayStart);
+        if (today) todayCount++;
         if (this.needsInputOnly && !needsInput) continue;
+        if (this.todayOnly && !today) { todayHidden[key] = (todayHidden[key] || 0) + 1; continue; }
         board[key].push(t);
       }
       var total = 0;
@@ -1288,6 +1303,8 @@ export function kontoraBoard() {
       this._boardTotal = total;
       this.needsInputCount = needsInputCount;
       this.globalNeedsInputCount = globalNeedsInputCount;
+      this.todayCount = todayCount;
+      this._todayHidden = todayHidden;
       this._statusCounts = counts;
       this._agentRunning = running;
       this._machineCounts = machineCounts;
@@ -1324,7 +1341,7 @@ export function kontoraBoard() {
 
     colCount(key) {
       const loaded = this.boardTickets(key).length;
-      if (key !== 'archived' || this.needsInputOnly || !this.filterQueryEmpty(this.parseFilterQuery(this.searchQuery))) return loaded;
+      if (key !== 'archived' || this.needsInputOnly || this.todayOnly || !this.filterQueryEmpty(this.parseFilterQuery(this.searchQuery))) return loaded;
       return loaded + this.secondaryArchivedCount(this.sourceFilter);
     },
     boardTickets(key) {
@@ -1352,6 +1369,54 @@ export function kontoraBoard() {
     toggleNeedsInput() {
       this.needsInputOnly = !this.needsInputOnly;
       this.recomputeBoard();
+    },
+
+    // Local midnight, so "today" is the viewer's day rather than the daemon's
+    // or UTC's.
+    todayStart(now = Date.now()) {
+      var d = new Date(now);
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    },
+
+    // A ticket belongs to today when it was created, started a stage, or
+    // finished a run since midnight, or is running or waiting on you now. The
+    // file mtime (updated_at) is left out on purpose: a note, a link or an
+    // iCloud sync bumps it without anything having happened to the work.
+    ticketTouchedToday(ticket, since = this.todayStart()) {
+      if (!ticket) return false;
+      if (this.executionActive(ticket) || this.needsLiveInput(ticket)) return true;
+      return ['created_at', 'started_at', 'finished_at'].some(key => (Date.parse(ticket[key]) || 0) >= since);
+    },
+
+    // How many of a column's tickets the Today filter is hiding right now.
+    boardTodayHidden(key) {
+      return this.todayOnly ? this._todayHidden[key] || 0 : 0;
+    },
+
+    toggleToday() {
+      this.todayOnly = !this.todayOnly;
+      this._armTodayRollover();
+      this.recomputeBoard();
+    },
+
+    setTodayOnly(on) {
+      if (this.todayOnly !== !!on) this.toggleToday();
+    },
+
+    // While the filter is on, re-run it just after the next local midnight, so
+    // a board left open overnight does not keep showing yesterday as today.
+    _armTodayRollover() {
+      clearTimeout(this._todayTimer);
+      this._todayTimer = null;
+      if (!this.todayOnly) return;
+      var d = new Date();
+      var next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+      this._todayTimer = setTimeout(() => {
+        this._todayTimer = null;
+        if (this._appDestroyed || !this.todayOnly) return;
+        this._armTodayRollover();
+        this.recomputeBoard();
+      }, Math.max(1000, next - Date.now() + 1000));
     },
 
     clearSearch() {

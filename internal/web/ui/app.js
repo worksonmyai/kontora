@@ -136,6 +136,12 @@ export function kontoraApp() {
     searchQuery: '',
     needsInputOnly: false,
     needsInputCount: 0,
+    // The board and the phone list narrowed to tickets created, run or
+    // finished since local midnight. todayCount ignores both toggles, the same
+    // way needsInputCount does; _todayHidden is per column, for "N earlier".
+    todayOnly: false,
+    todayCount: 0,
+    _todayHidden: {},
     globalNeedsInputCount: 0,
     // Command palette (⌘K), desktop only. paletteGroups is the rendered model,
     // rebuilt by recomputePalette() at the mutation points — open, query, scope,
@@ -331,6 +337,8 @@ export function kontoraApp() {
       if (this._searchRaf !== null) cancelAnimationFrame(this._searchRaf);
       this._boardRaf = null;
       this._searchRaf = null;
+      clearTimeout(this._todayTimer);
+      this._todayTimer = null;
       this._invalidateStageLogs();
       this._invalidateRawLog();
       this.destroyMobile();

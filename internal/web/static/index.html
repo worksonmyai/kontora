@@ -1716,6 +1716,15 @@
       <span class="min-w-[18px] h-[18px] px-[5px] rounded-[4px] bg-surface-800 font-mono text-[10.5px] num flex items-center justify-center"
             :class="needsInputOnly ? 'text-accent' : 'text-tx-4'" x-text="needsInputCount"></span>
     </button>
+    <button type="button" x-ref="desktopTodayToggle" x-show="currentView === 'board' && !selectedTicket && !selectedEpic"
+            @click="toggleToday()" :aria-pressed="todayOnly" aria-keyshortcuts="t"
+            data-tip="Show only tickets created, run or finished today. Shortcut: T"
+            class="h-[30px] pl-[10px] pr-[6px] shrink-0 flex items-center gap-2 whitespace-nowrap rounded-[7px] border font-sans text-[13px] transition-colors"
+            :class="todayOnly ? 'border-accent text-accent' : 'border-edge-input text-tx-3 hover:text-tx-2 hover:border-edge-hover'">
+      Today
+      <span class="min-w-[18px] h-[18px] px-[5px] rounded-[4px] bg-surface-800 font-mono text-[10.5px] num flex items-center justify-center"
+            :class="todayOnly ? 'text-accent' : 'text-tx-4'" x-text="todayCount"></span>
+    </button>
 
     <template x-if="boardDetailOpen()">
       <nav aria-label="Breadcrumb" class="flex items-center gap-2 min-w-0">
@@ -2289,6 +2298,11 @@
       <button type="button" class="text-accent underline" @click="toggleNeedsInput(); $refs.desktopNeedsInputToggle.focus()">Turn off Needs input filter</button>
     </div>
 
+    <div x-show="todayOnly && !needsInputOnly && !ticketBoardEmpty() && !filteredTicketCount()" class="px-4 py-2 text-sm text-tx-3">
+      <span role="status">Nothing was created, run or finished today among tickets matching your filters.</span>
+      <button type="button" class="text-accent underline" @click="toggleToday(); $refs.desktopTodayToggle.focus()">Show all tickets</button>
+    </div>
+
     <!-- Kanban board -->
     <div x-data="boardOverflowOwner('x')"
          class="board-scroll flex-1 overflow-x-auto overflow-y-hidden"
@@ -2301,6 +2315,7 @@
             <div class="col-head" tabindex="-1" role="group" :aria-label="col.label + ' column'" :data-status="col.key">
               <span class="col-head-label" :data-tip="col.tip" x-text="col.label"></span>
               <span class="col-head-count num" x-text="colCount(col.key)"></span>
+              <span x-show="boardTodayHidden(col.key)" class="col-head-count num" x-text="'of ' + (boardTickets(col.key).length + boardTodayHidden(col.key))"></span>
               <button x-show="col.key === 'open' && colHover"
                       x-transition:enter="transition-opacity duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100"
                       x-transition:leave="transition-opacity duration-100" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0"
@@ -2350,6 +2365,9 @@
                 <!-- Cards are injected by renderColumn() in ui/board.js. -->
               </div>
             </div>
+            <button type="button" x-show="boardTodayHidden(col.key)" x-cloak @click="toggleToday()"
+                    class="mt-2 shrink-0 h-[32px] rounded-[9px] border border-dashed border-edge-card font-sans text-[12px] text-tx-3 hover:text-tx-2 hover:border-edge-hover transition-colors"
+                    x-text="boardTodayHidden(col.key) + ' earlier · show all'"></button>
           </div>
         </template>
         <div x-show="collapsedColumns().length" x-cloak class="hidden-rail no-scrollbar" role="group" aria-label="Hidden statuses">
@@ -6023,6 +6041,10 @@
             <span aria-hidden="true" x-html="mobileListIcon('search')"></span>
             <input type="search" x-model="searchQuery" placeholder="Search tickets" aria-label="Search tickets" class="mobile-ticket-search"/>
           </label>
+          <div class="mobile-ios-segments-control" role="group" aria-label="Show tickets from">
+            <button type="button" data-mobile-scope="today" :aria-pressed="todayOnly" @click="setTodayOnly(true)" x-text="mobileTicketCountKnown() ? 'Today · ' + mobileTicketList().rows.filter(ticket => ticketTouchedToday(ticket)).length : 'Today'"></button>
+            <button type="button" data-mobile-scope="all" :aria-pressed="!todayOnly" @click="setTodayOnly(false)">All</button>
+          </div>
           <div class="mobile-filter-tools" x-show="mobileHomeFiltered() || mobileProjectFilter || mobileAgentFilter || sourceFilter || mobileIncompleteCount() || ticketBoardEmpty()">
             <span x-text="mobileFilterSummary()" class="mobile-filter-summary"></span>
             <span role="status" x-show="mobileTicketCountKnown()" x-text="mobileIncompleteCount() || mobileTicketList().rows.length + ' tickets'"></span>

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"time"
 )
 
 // Rates are OpenRouter's USD-per-token prices. An empty field means that the
@@ -224,10 +225,14 @@ func anthropicAlias(name string) (string, bool) {
 		return "", false
 	}
 
-	// Anthropic's direct API uses claude-opus-4-6 while OpenRouter uses
-	// anthropic/claude-opus-4.6. Replace only the first numeric separator so
-	// any date suffix remains untouched.
-	changed := false
+	model, changed := strings.CutSuffix(model, "[1m]")
+	if i := strings.LastIndexByte(model, '-'); i >= 0 && len(model)-i-1 == len("YYYYMMDD") {
+		if _, err := time.Parse("20060102", model[i+1:]); err == nil {
+			model, changed = model[:i], true
+		}
+	}
+	// Strip edition dates before converting the direct API's minor-version
+	// separator, so claude-sonnet-4-YYYYMMDD stays on major version 4.
 	for i := 1; i+1 < len(model); i++ {
 		if model[i] == '-' && model[i-1] >= '0' && model[i-1] <= '9' &&
 			model[i+1] >= '0' && model[i+1] <= '9' {

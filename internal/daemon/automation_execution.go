@@ -17,7 +17,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/prompt"
 	"github.com/worksonmyai/kontora/internal/session"
-	"github.com/worksonmyai/kontora/internal/stats"
 	"github.com/worksonmyai/kontora/internal/tmux"
 )
 
@@ -382,14 +381,14 @@ func (d *Daemon) failAutomationRun(run automation.Run, cause error, uncertain bo
 }
 
 func automationRunCost(path, model string) *string {
-	metadata, err := stats.ReadSidecarMetadata(path)
+	metadata, err := readTapeMetadata(path)
 	if err != nil {
 		return nil
 	}
 	if metadata.Model != "" {
 		model = metadata.Model
 	}
-	_, amount, priced := calculateRunCost(model, metadata.Usage, pricing.Resolve)
+	_, amount, priced := calculateMetadataCost(model, metadata, pricing.Resolve)
 	if !priced {
 		return nil
 	}

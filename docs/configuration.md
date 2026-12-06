@@ -2350,9 +2350,14 @@ that resumes an interrupted session and then falls back to a fresh one is one
 run, not two. Token spend is counted per invocation, because each invocation is
 a separate real spend. An annotation run continues the session its stage
 finished, and records only the tokens it adds to it rather than the session's
-running totals. A run that recovers a session the daemon died in reports that
-session's totals whole, because the invocation that spent them never got to
-report anything.
+running totals. A resumed run reports the full session after a crash. On a
+clean shutdown, the daemon does not report tokens for an interrupted session
+with a saved resume record. The resumed run reports them instead.
+
+Claude usage includes recorded subagent calls. Claude does not record token
+usage for every compaction call, so the daemon does not estimate it from
+context size. Older Claude usage files could count responses more than once;
+the daemon does not use those totals for cost or stats.
 
 `kontora.queue.wait` measures a ticket from the moment it is enqueued to the
 moment its run starts, so it includes the wait for a free concurrency slot.

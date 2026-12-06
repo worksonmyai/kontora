@@ -3048,6 +3048,46 @@ stage: step1
 		assert.Len(t, got.Tape.Events, 3)
 	})
 
+	t.Run("the cursor replaces revised usage and a shifted subagent section", func(t *testing.T) {
+		h := newHarness(t)
+		const id = "tst-lv-usage"
+		d := liveTicket(t, h, id)
+		path := plantClaudeRun(t, d, id, "sess-usage", []string{
+			`{"type":"assistant","message":{"model":"claude-opus-4-6","usage":{"output_tokens":2},"content":[{"type":"text","text":"parent"}]}}`,
+		})
+		child := filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents", "agent-01.jsonl")
+		appendFile(t, child, `{"type":"assistant","message":{"id":"b","model":"claude-haiku-4-5","usage":{"output_tokens":3},"content":[{"type":"text","text":"delegated"}]}}`+"\n")
+
+		q := web.ActivityQuery{ID: id, Stage: "step1"}
+		first, err := d.GetActivity(q)
+		require.NoError(t, err)
+		require.NotEmpty(t, first.ETag)
+		require.NotNil(t, first.Tape)
+		require.Len(t, first.Tape.Events, 5)
+		// The browser sees no pending tools, so it sends the full row count.
+		// The server must not retain child rows when the parent's length changes.
+		q.After, q.IfNoneMatch = len(first.Tape.Events), first.ETag
+		appendFile(t, child, `{"type":"assistant","message":{"id":"b","usage":{"output_tokens":5},"content":[{"type":"thinking"}]}}`+"\n")
+		childDelta, err := d.GetActivity(q)
+		require.NoError(t, err)
+		require.NotNil(t, childDelta.Tape)
+		require.Zero(t, childDelta.Offset)
+		assert.NotEqual(t, first.ETag, childDelta.ETag)
+		assert.Equal(t, 7, childDelta.Tape.Totals.Output)
+
+		q.After, q.IfNoneMatch = len(childDelta.Tape.Events), childDelta.ETag
+		appendFile(t, path, `{"type":"assistant","message":{"usage":{"output_tokens":6},"content":[{"type":"text","text":"parent again"}]}}`+"\n")
+		parentDelta, err := d.GetActivity(q)
+		require.NoError(t, err)
+		require.NotNil(t, parentDelta.Tape)
+		require.Zero(t, parentDelta.Offset)
+		assert.Equal(t, 13, parentDelta.Tape.Totals.Output)
+		require.Len(t, parentDelta.Tape.Events, 6)
+		assert.Equal(t, "parent again", parentDelta.Tape.Events[2].Text)
+		assert.Equal(t, "[Subagent agent-01]", parentDelta.Tape.Events[3].Text)
+		assert.Equal(t, &logfmt.Usage{Output: 5}, parentDelta.Tape.Events[5].Usage)
+	})
+
 	t.Run("a completed run returns the full sidecar regardless of the live cursor", func(t *testing.T) {
 		h := newHarness(t)
 		id := "tst-late"
@@ -3207,7 +3247,7 @@ created: 2026-01-01T00:00:00Z
 	// at all. agent2's run has a tape whose session records carried no usage
 	// keys, so it declares its counts partial.
 	writeSidecar(t, h.logsDir, "kon-s1", "step1", 0, logfmt.Tape{
-		Version: logfmt.TapeVersion, Agent: "claude", Model: "sonnet-4.6",
+		Version: logfmt.TapeVersion, Agent: "claude", UsageRevision: logfmt.ClaudeUsageRevision, Model: "sonnet-4.6",
 		Totals: logfmt.Usage{Input: 1000, Output: 200, CacheCreate: 50, CacheRead: 250},
 	})
 	writeSidecar(t, h.logsDir, "kon-s2", "step1", 0, logfmt.Tape{
@@ -3400,11 +3440,11 @@ func TestDaemon_GetStatsRunIndex(t *testing.T) {
 	// two totals are disjoint because that is what the writer produces: a
 	// sidecar carries what its own invocation added, not the session's totals.
 	writeSidecar(t, h.logsDir, "kon-r2", "step1", 0, logfmt.Tape{
-		Version: logfmt.TapeVersion, Agent: "claude", Model: "sonnet-4.6",
+		Version: logfmt.TapeVersion, Agent: "claude", UsageRevision: logfmt.ClaudeUsageRevision, Model: "sonnet-4.6",
 		Totals: logfmt.Usage{Input: 200, Output: 60, CacheCreate: 10, CacheRead: 90},
 	})
 	writeSidecar(t, h.logsDir, "kon-r2", "step1", 1, logfmt.Tape{
-		Version: logfmt.TapeVersion, Agent: "claude", Model: "sonnet-4.6",
+		Version: logfmt.TapeVersion, Agent: "claude", UsageRevision: logfmt.ClaudeUsageRevision, Model: "sonnet-4.6",
 		Totals: logfmt.Usage{Input: 800, Output: 100, CacheCreate: 20, CacheRead: 180},
 	})
 
@@ -3456,7 +3496,7 @@ completed_at: %s
 		now.AddDate(0, 0, -2).Format(time.RFC3339),
 		now.AddDate(0, 0, -2).Add(20*time.Minute).Format(time.RFC3339)))
 	writeSidecar(t, h.logsDir, "kon-p1", simpleStageName, 0, logfmt.Tape{
-		Version: logfmt.TapeVersion, Agent: "claude", Model: "sonnet-4.6",
+		Version: logfmt.TapeVersion, Agent: "claude", UsageRevision: logfmt.ClaudeUsageRevision, Model: "sonnet-4.6",
 		Totals: logfmt.Usage{Input: 500, Output: 90, CacheCreate: 25, CacheRead: 175},
 	})
 

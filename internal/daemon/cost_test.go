@@ -95,7 +95,7 @@ func TestGetTicketCostUnpricedAndZeroRuns(t *testing.T) {
 		{name: "partial usage", stage: "code", sidecar: `{"version":1,"model":"claude-haiku-4-5","totals":{"input":1,"output":0,"cache_create":0,"cache_read":0},"partial":["usage"],"events":[]}`},
 		{name: "malformed sidecar", stage: "code", model: "claude-haiku-4-5", sidecar: `{"model":`},
 		{name: "malformed version", stage: "code", sidecar: `{"version":"one","model":"claude-haiku-4-5","totals":{"input":1,"output":0,"cache_create":0,"cache_read":0},"events":[]}`},
-		{name: "unsupported version", stage: "code", sidecar: `{"version":2,"model":"claude-haiku-4-5","totals":{"input":1,"output":0,"cache_create":0,"cache_read":0},"events":[]}`},
+		{name: "unsupported version", stage: "code", sidecar: `{"version":3,"model":"claude-haiku-4-5","totals":{"input":1,"output":0,"cache_create":0,"cache_read":0},"events":[]}`},
 		{name: "unresolved model", stage: "code", sidecar: completeCostSidecar("future/model", 1, 0, 0, 0)},
 		{name: "negative input", stage: "code", sidecar: completeCostSidecar("claude-haiku-4-5", -1, 0, 0, 0)},
 		{name: "negative output", stage: "code", sidecar: completeCostSidecar("claude-haiku-4-5", 0, -1, 0, 0)},

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -2830,20 +2831,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	if bindErr != nil {
 		return agentAttempt{run: agentRun{Execution: execution}, pauseReason: "persist invocation: " + bindErr.Error()}
 	}
-	// An annotation run continues the session the stage already finished, and
-	// Claude's --resume and pi's --session <path> both append to that same
-	// JSONL, so the totals read once it returns carry the tokens the stage
-	// already reported. Take what is in the file now and report only what this
-	// run adds. It is read here, rather than remembered from the last run,
-	// because the run that reported them can have been a previous daemon's.
-	//
-	// A crash-recovery resume is the opposite case: the invocation that spent
-	// those tokens died before anything could report them, so continuing it
-	// reports the file's totals whole.
-	scope := runScope{startedAt: time.Now()}
-	if rec != nil && p.annotation {
-		scope.prior = sessionUsageTotals(params)
-	}
+	scope := newRunScope(params, rec, p.annotation)
 	capture, rawID := captureRunnerParams(p.log, p.cfg.LogsDir, p.ticketID, p.stageName, params, p.boundExecution != nil)
 	// Confirmed stops clear live-run state even after errors or cancellation.
 	// Uncertain termination retains the execution record.
@@ -2867,16 +2855,10 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	// shutdown removes the marker on its way out, and the poller then clears the
 	// state while log materialization can take seconds.
 	openQuestion, hadOpenQuestion := d.pendingWait(p.ticketID)
-	// Retire the resume record after the agent ends while the daemon stays up.
-	// Shutdown or uncertain termination can leave the record on disk.
-	if p.ctx.Err() == nil && wroteResume {
-		// Promoted on any exit code: a stage that failed still holds the
-		// conversation about this ticket.
-		d.promoteResumeRecord(p)
-	}
+	resumeOnShutdown := d.finishResumeRecord(p, wroteResume)
 	if runnerErr != nil && taskCtx.Err() == nil {
 		usage, complete := d.materializeAgentLogs(p.log, params, eventsFile, scope)
-		d.recordTokens(taskCtx, p.stageName, p.agentName, usage, complete)
+		d.recordTokens(taskCtx, p.stageName, p.agentName, usage, complete && !resumeOnShutdown)
 		errAttrs := []any{"stage", p.stageName, "err", runnerErr}
 		if tail := tailFile(params.LogFile); tail != "" {
 			errAttrs = append(errAttrs, "output", tail)
@@ -2902,7 +2884,9 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	}
 
 	usage, usageComplete := d.materializeAgentLogs(p.log, params, eventsFile, scope)
-	d.recordTokens(taskCtx, p.stageName, p.agentName, usage, usageComplete)
+	// The retained session will be counted on recovery, not on both sides
+	// of a graceful restart. Still materialize its logs for inspection.
+	d.recordTokens(taskCtx, p.stageName, p.agentName, usage, usageComplete && !resumeOnShutdown)
 
 	sessionKind, sessionRef := runSessionRef(p.cfg, p.ticketID, params, scope.startedAt)
 	run := agentRun{
@@ -2931,6 +2915,19 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	p.log.Info("agent exited", attrs...)
 
 	return d.validateAgentAttempt(taskCtx, p, logDetectionParams(params, capture), logStart, scope.startedAt, run)
+}
+
+// finishResumeRecord reports whether recovery will own the accounting for this session.
+func (d *Daemon) finishResumeRecord(p spawnAgentParams, wroteResume bool) bool {
+	if !wroteResume {
+		return false
+	}
+	if p.ctx.Err() != nil {
+		return true
+	}
+	// Failed stages can still have a session that a later annotation needs.
+	d.promoteResumeRecord(p)
+	return false
 }
 
 func (d *Daemon) validateAgentAttempt(taskCtx context.Context, p spawnAgentParams, params RunnerParams, logStart int64, startedAt time.Time, run agentRun) agentAttempt {
@@ -3664,7 +3661,11 @@ func sessionTape(path string, isPi bool) (logfmt.Tape, error) {
 	if isPi {
 		tape, err = logfmt.EventsPi(src)
 	} else {
-		tape, err = logfmt.Events(src)
+		subagents, listErr := session.ClaudeSubagentFiles(path)
+		if listErr != nil {
+			return logfmt.Tape{}, fmt.Errorf("list subagent transcripts: %w", listErr)
+		}
+		tape, err = session.ReadClaudeTape(src, subagents)
 	}
 	if err != nil {
 		return logfmt.Tape{}, fmt.Errorf("parse session JSONL: %w", err)
@@ -3677,8 +3678,10 @@ func sessionTape(path string, isPi bool) (logfmt.Tape, error) {
 // prior is what the file already held when it started, which a run resuming
 // that session must not report as its own spend.
 type runScope struct {
-	startedAt time.Time
-	prior     logfmt.Usage
+	startedAt     time.Time
+	piSessionPath string // exact file passed to --session on resume
+	prior         logfmt.Usage
+	priorModels   map[string]logfmt.Usage
 }
 
 // materializeAgentLogs materializes session logs for agents that write
@@ -3692,11 +3695,28 @@ type runScope struct {
 // A sidecar failure only warns: the plaintext log is the contract every
 // existing reader depends on and must never be lost because the sidecar
 // could not be written.
+func newRunScope(params RunnerParams, rec *resumeRecord, annotation bool) runScope {
+	scope := runScope{startedAt: time.Now()}
+	if rec != nil {
+		// A different pi session can be newer than the file we resumed.
+		scope.piSessionPath = rec.SessionPath
+		if annotation {
+			// The stage already reported its spend. Recovery, unlike annotation,
+			// reports uncounted spend from before the interruption too.
+			scope.prior, scope.priorModels = sessionUsageTotals(params, scope.piSessionPath)
+		}
+	}
+	return scope
+}
+
 func (d *Daemon) materializeAgentLogs(log *slog.Logger, params RunnerParams, eventsFile string, scope runScope) (logfmt.Usage, bool) {
 	if params.SessionID == "" && params.SessionDir == "" {
 		return logfmt.Usage{}, false
 	}
-	path, isPi := sessionFile(params, scope.startedAt)
+	path, isPi := scope.piSessionPath, true
+	if path == "" {
+		path, isPi = sessionFile(params, scope.startedAt)
+	}
 	if path == "" {
 		log.Warn("session JSONL not found", "session_id", params.SessionID, "session_dir", params.SessionDir)
 		return logfmt.Usage{}, false
@@ -3710,7 +3730,7 @@ func (d *Daemon) materializeAgentLogs(log *slog.Logger, params RunnerParams, eve
 	if eventsFile == "" {
 		return logfmt.Usage{}, false
 	}
-	tape, err := materializeSessionEvents(path, isPi, eventsFile, scope.prior)
+	tape, err := materializeSessionEvents(path, isPi, eventsFile, scope.prior, scope.priorModels)
 	if err != nil {
 		log.Warn("session events materialization failed", "session_file", path, "events_file", eventsFile, "err", err)
 		return logfmt.Usage{}, false
@@ -3732,16 +3752,19 @@ func (d *Daemon) materializeAgentLogs(log *slog.Logger, params RunnerParams, eve
 // floor, because the file it is asking about is by definition the earlier run's.
 // An unreadable or missing session gives zero, which is the same answer a fresh
 // session gives.
-func sessionUsageTotals(params RunnerParams) logfmt.Usage {
-	path, isPi := sessionFile(params, time.Time{})
+func sessionUsageTotals(params RunnerParams, piPath string) (logfmt.Usage, map[string]logfmt.Usage) {
+	path, isPi := piPath, true
 	if path == "" {
-		return logfmt.Usage{}
+		path, isPi = sessionFile(params, time.Time{})
+	}
+	if path == "" {
+		return logfmt.Usage{}, nil
 	}
 	tape, err := sessionTape(path, isPi)
 	if err != nil {
-		return logfmt.Usage{}
+		return logfmt.Usage{}, nil
 	}
-	return tape.Totals
+	return tape.Totals, tape.ModelUsage
 }
 
 // usageSince subtracts what a resumed session already held from the totals read
@@ -3764,11 +3787,9 @@ func usageSince(prior, total logfmt.Usage) logfmt.Usage {
 }
 
 // recordTokens reports one agent invocation's token spend. Per invocation, not
-// per stage run: every invocation is a real spend of its own. Callers that
-// resume a session must pass what that invocation added rather than the file's
-// totals. Claude's --resume and pi's --session <path> both append to the
-// recorded session's JSONL, so those totals carry every earlier run in the
-// same file.
+// per stage run: every invocation is a real spend of its own. A resumed
+// session can carry several invocations' usage in the same JSONL; pass only
+// spend that has not already been reported.
 func (d *Daemon) recordTokens(ctx context.Context, stage, agent string, usage logfmt.Usage, complete bool) {
 	if !complete {
 		return
@@ -3805,12 +3826,36 @@ func materializeSessionLog(path string, isPi bool, logFile string) error {
 	if isPi {
 		err = logfmt.FmtPi(src, dst)
 	} else {
-		err = logfmt.Fmt(src, dst)
+		err = formatClaudeSessionLog(path, src, dst)
 	}
 	if err := errors.Join(err, dst.Close()); err != nil {
 		return fmt.Errorf("format session JSONL: %w", err)
 	}
 	return os.Rename(dst.Name(), logFile)
+}
+
+func formatClaudeSessionLog(path string, src io.Reader, dst io.Writer) error {
+	if err := logfmt.Fmt(src, dst); err != nil {
+		return err
+	}
+	subagents, err := session.ClaudeSubagentFiles(path)
+	if err != nil {
+		return err
+	}
+	for _, child := range subagents {
+		f, err := os.Open(child)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(dst, "\n[Subagent %s]\n", session.ClaudeSubagentName(child))
+		if err == nil {
+			err = logfmt.Fmt(f, dst)
+		}
+		if err = errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // materializeSessionEvents parses the session JSONL at path into a structured
@@ -3823,12 +3868,31 @@ func materializeSessionLog(path string, isPi bool, logFile string) error {
 // row, so a resumed session written whole would count the earlier run twice.
 // The events stay whole: the transcript is the conversation, and half of one
 // would read as a run that started mid-sentence.
-func materializeSessionEvents(path string, isPi bool, eventsFile string, prior logfmt.Usage) (logfmt.Tape, error) {
+func materializeSessionEvents(path string, isPi bool, eventsFile string, prior logfmt.Usage, priorModels ...map[string]logfmt.Usage) (logfmt.Tape, error) {
 	tape, err := sessionTape(path, isPi)
 	if err != nil {
 		return logfmt.Tape{}, err
 	}
 	tape.Totals = usageSince(prior, tape.Totals)
+	if len(priorModels) != 0 && len(priorModels[0]) != 0 && tape.ModelUsage != nil {
+		// Clamping by model keeps a correction to an older model's usage
+		// from hiding new spend by another model.
+		tape.Totals = logfmt.Usage{}
+		for model, total := range tape.ModelUsage {
+			delta := usageSince(priorModels[0][model], total)
+			if delta == (logfmt.Usage{}) {
+				delete(tape.ModelUsage, model)
+				continue
+			}
+			tape.ModelUsage[model] = delta
+			tape.Totals.Input += delta.Input
+			tape.Totals.Output += delta.Output
+			tape.Totals.CacheCreate += delta.CacheCreate
+			tape.Totals.CacheRead += delta.CacheRead
+		}
+	} else if prior != (logfmt.Usage{}) {
+		tape.ModelUsage = nil
+	}
 
 	data, err := json.Marshal(tape)
 	if err != nil {
@@ -3877,7 +3941,7 @@ func finalAssistantMessage(log *slog.Logger, params RunnerParams, startedAt time
 	if isPi {
 		text, err = logfmt.LastAssistantTextPi(f)
 	} else {
-		text, err = logfmt.LastAssistantText(f)
+		text, err = logfmt.LastAssistantTextSince(f, startedAt)
 	}
 	if err != nil {
 		log.Warn("final assistant message extraction failed", "session_file", path, "err", err)
@@ -3898,7 +3962,7 @@ func (d *Daemon) detectAgentError(agentCfg config.Agent, params RunnerParams, lo
 		if isPi {
 			reason, detected = scanPiSessionError(path, startedAt)
 		} else {
-			reason, detected = scanClaudeSessionError(path)
+			reason, detected = scanClaudeSessionError(path, startedAt)
 		}
 		if detected {
 			return reason, metrics.ErrorKindSessionAPI, true

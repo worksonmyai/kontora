@@ -73,11 +73,26 @@ function visitDuration(attempts) {
 }
 
 function measuredCost(items) {
-  return items.some(a => a.usd != null) ? items.reduce((sum, a) => sum + (a.usd ?? 0), 0) : null;
+  const tracked = items.filter(a => a.usd !== undefined);
+  if (!tracked.length) return '';
+  const amounts = tracked.map(a => /^(\d+)(?:\.(\d+))?$/.exec(a.usd)).filter(Boolean);
+  if (!amounts.length) return 'unknown';
+  const suffix = amounts.length < tracked.length ? '+' : '';
+
+  // Sum the API's decimal amounts exactly, then round the subtotal for display.
+  const scale = amounts.reduce((max, [, , fraction = '']) => Math.max(max, fraction.length), 4);
+  const units = amounts.reduce((sum, [, whole, fraction = '']) => sum + BigInt(whole + fraction.padEnd(scale, '0')), 0n);
+  const subCentStep = 10n ** BigInt(scale - 4);
+  if (units > 0n && units < subCentStep) return '<$0.0001' + suffix;
+  const subCent = units > 0n && units < 100n * subCentStep;
+  const places = subCent ? 4 : 2;
+  const step = subCent ? subCentStep : 100n * subCentStep;
+  const rounded = String((units + step / 2n) / step).padStart(places + 1, '0');
+  return '$' + rounded.slice(0, -places) + '.' + rounded.slice(-places) + suffix;
 }
 
-function metrics(seconds, usd) {
-  return [seconds > 0 && workflowDuration(seconds), usd != null && '$' + usd.toFixed(2)].filter(Boolean).join(' · ');
+function metrics(seconds, attempts) {
+  return [seconds > 0 && workflowDuration(seconds), measuredCost(attempts)].filter(Boolean).join(' · ');
 }
 
 function resultLabel(result, attempt) {
@@ -116,11 +131,11 @@ function recordedVisits(execution, runs, liveExecutable, runCost, now, routing) 
     const h = row.history;
     const a = h.visit_attempt || 1;
     const seconds = (time(h.completed_at) - time(h.started_at)) / 1000;
-    const usd = !row.imported ? runCost(row.historyIndex)?.cost_usd : null;
     addVisit(groups, h.stage, h.node_visit_id, h.node_visit_id).attempts.push({
       key: row.key, row, number: a, continuation: h.continuation, outcome: h.run_outcome || 'unverified',
       state: attemptState(h.run_outcome), result: resultLabel(h, a), verdict: h.verdict, reason: h.outcome_reason || h.summary,
-      seconds: seconds > 0 ? seconds : 0, usd: usd != null && Number.isFinite(Number(usd)) ? Number(usd) : null,
+      // A null estimate is unpriced; an absent cost row is not tracked here.
+      seconds: seconds > 0 ? seconds : 0, usd: row.imported ? undefined : runCost?.(row.historyIndex)?.cost_usd,
     });
   }
   if (liveExecutable && execution.visit_id) {
@@ -257,14 +272,14 @@ export function buildWorkflowGraph(definition, execution, runs, { now, running, 
     const details = waiting ? [wait.kind, workflowDeadline(wait, now, true)].filter(Boolean).join(' · ') :
       node.type === 'loop' ? usedLabel : node.type === 'condition' ? (node.command || conditionLabel(node)) : node.type === 'end' ? (!sink ? node.status : '') :
       [nodeVisits.length > 1 ? nodeVisits.length + ' visits' : last?.verdict,
-        metrics(last?.verdict && nodeVisits.length === 1 ? 0 : visitDuration(attempts), measuredCost(attempts))].filter(Boolean).join(' · ');
+        metrics(last?.verdict && nodeVisits.length === 1 ? 0 : visitDuration(attempts), attempts)].filter(Boolean).join(' · ');
     return { ...node, typeLabel: types[node.type] || node.type, state, statusLabel: status,
       sub: details, counter: `${used}/${max}`, current, sink, exits: collapsed.get(node.id) || [],
       config: configRows(node, ports.get(node.id) || [], waiting ? wait : last?.wait),
       description: description(node, waiting && releaseAvailable),
       visits: nodeVisits.map(visit => ({ ...visit,
-        meta: metrics(visitDuration(visit.attempts), measuredCost(visit.attempts)),
-        attempts: visit.attempts.map(a => ({ ...a, meta: metrics(a.seconds, a.usd), evidence: workflowWaitFacts(a.wait) })),
+        meta: metrics(visitDuration(visit.attempts), visit.attempts),
+        attempts: visit.attempts.map(a => ({ ...a, meta: metrics(a.seconds, [a]), evidence: workflowWaitFacts(a.wait) })),
       })),
       decisions: ['condition', 'loop'].includes(node.type) ? decisions.map((e, i) => ({
         key: i, revision: e.revision, port: e.port, to: e.to, tone: failurePorts.has(e.port) ? 'failed' : 'done',

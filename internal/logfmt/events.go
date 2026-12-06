@@ -3,7 +3,9 @@ package logfmt
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +15,10 @@ import (
 // TapeVersion is the schema version of a Tape. Bump it when a field changes
 // meaning; readers of an older sidecar can then refuse it.
 const TapeVersion = 1
+
+// ClaudeUsageRevision separates corrected totals from older Claude tapes
+// without changing the sidecar schema or expiring Pi's measured usage.
+const ClaudeUsageRevision = 1
 
 const (
 	// MaxResultBytes bounds one stored tool result.
@@ -87,15 +93,27 @@ type Event struct {
 
 // Tape is the structured form of one agent run.
 type Tape struct {
-	Version int    `json:"version"`
-	Agent   string `json:"agent"`
-	Model   string `json:"model,omitempty"`
-	Totals  Usage  `json:"totals"`
+	Version       int              `json:"version"`
+	Agent         string           `json:"agent"`
+	Model         string           `json:"model,omitempty"`
+	Totals        Usage            `json:"totals"`
+	ModelUsage    map[string]Usage `json:"model_usage,omitempty"` // empty key: model not recorded
+	UsageRevision int              `json:"usage_revision,omitempty"`
 	// Partial names the dimensions this run's session file left unfilled. An
 	// empty list means every dimension is trustworthy.
 	Partial   []string `json:"partial,omitempty"`
 	Truncated bool     `json:"truncated,omitempty"`
 	Events    []Event  `json:"events"`
+
+	// A later split message record can correct an earlier row's usage. Also,
+	// appending to the main transcript shifts the appended subagent section.
+	unstableRow *int
+}
+
+func (t *Tape) markUnstable(i int) {
+	if t.unstableRow == nil || i < *t.unstableRow {
+		t.unstableRow = new(i)
+	}
 }
 
 // StableCount is the number of leading events that can no longer change. A tool
@@ -108,7 +126,8 @@ type Tape struct {
 // the ones already there.
 func (t Tape) StableCount() int {
 	for i, e := range t.Events {
-		if e.Kind == "tool" && e.ResultState == "" && e.Summary == "" && e.Result == "" {
+		if (t.unstableRow != nil && i >= *t.unstableRow) ||
+			(e.Kind == "tool" && e.ResultState == "" && e.Summary == "" && e.Result == "") {
 			return i
 		}
 	}
@@ -122,6 +141,9 @@ func (t Tape) StableCount() int {
 func (t *Tape) SliceAt(after int) int {
 	off := max(0, min(after, t.StableCount()))
 	t.Events = t.Events[off:]
+	if t.unstableRow != nil {
+		t.unstableRow = new(*t.unstableRow - off)
+	}
 	return off
 }
 
@@ -130,8 +152,63 @@ func (t *Tape) SliceAt(after int) int {
 // formatToolResultSummary, so Arg and Summary match the plaintext byte for
 // byte. Keep Fmt's plaintext transcript format stable for existing log readers.
 func Events(r io.Reader) (Tape, error) {
-	tape := Tape{Version: TapeVersion, Agent: "claude", Events: []Event{}}
-	b := tapeBuilder{tape: &tape}
+	c := NewClaudeTape()
+	err := c.Read(r, "")
+	return c.Tape(), err
+}
+
+// ClaudeTape reads the main transcript and then each delegated transcript into
+// a single bounded tape. Message IDs identify provider responses even when
+// their records are split across separate lines.
+type ClaudeTape struct {
+	builder  tapeBuilder
+	messages map[string]*claudeUsage
+}
+
+type claudeUsage struct {
+	model string
+	usage *Usage
+	row   int
+}
+
+func NewClaudeTape() *ClaudeTape {
+	return &ClaudeTape{
+		builder:  tapeBuilder{tape: &Tape{Version: TapeVersion, Agent: "claude", UsageRevision: ClaudeUsageRevision, Events: []Event{}}},
+		messages: make(map[string]*claudeUsage),
+	}
+}
+
+// Tape snapshots the last reported count in each usage category for each message.
+func (c *ClaudeTape) Tape() Tape {
+	tape := *c.builder.tape
+	tape.ModelUsage = maps.Clone(tape.ModelUsage)
+	missingUsage := false
+	for _, m := range c.messages {
+		if m.usage == nil {
+			missingUsage = true
+			continue
+		}
+		tape.addUsage(m.model, *m.usage)
+	}
+	if missingUsage {
+		tape.Partial = append(slices.Clone(tape.Partial), PartialUsage)
+	}
+	return tape
+}
+
+func (c *ClaudeTape) Read(r io.Reader, subagent string) error {
+	b := &c.builder
+	tape := b.tape
+	if subagent != "" {
+		mainModel := tape.Model
+		defer func() { tape.Model = mainModel }()
+		tape.Model = ""
+		// The previous response's parent/child boundary can be earlier than
+		// this one after a parent append. Without that old boundary a cursor
+		// at the new split could retain child rows where parent rows now belong.
+		tape.markUnstable(0)
+		b.append(Event{Kind: "text", Text: fmt.Sprintf("[Subagent %s]", subagent)})
+	}
 
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, maxScanBuf), maxScanBuf)
@@ -159,10 +236,25 @@ func Events(r io.Reader) (Tape, error) {
 			// Session JSONL carries no system/init entry, so the model is only
 			// visible on the assistant message itself.
 			b.model(ev.Message.Model, ev.Timestamp)
-			usage := ev.Message.Usage.total()
-			tape.Totals.add(usage)
-			pending := &usage
-
+			model := tape.Model
+			var pending *Usage
+			var message *claudeUsage
+			if id := ev.Message.ID; id != "" && ev.Message.Model != "<synthetic>" {
+				message = c.messages[id]
+				if message == nil {
+					message = &claudeUsage{model: model, row: -1}
+					c.messages[id] = message
+				} else if ev.Message.Model != "" {
+					message.model = model
+				}
+				message.usage = ev.Message.Usage.apply(message.usage)
+			} else if ev.Message.Model != "<synthetic>" {
+				pending = ev.Message.Usage.apply(nil)
+				if pending != nil {
+					tape.addUsage(model, *pending)
+				}
+			}
+			first := len(tape.Events)
 			for _, block := range ev.Message.Content {
 				switch block.Type {
 				case "text":
@@ -176,6 +268,15 @@ func Events(r io.Reader) (Tape, error) {
 					if idx >= 0 && block.ID != "" {
 						byToolID[block.ID] = idx
 					}
+				}
+			}
+			if message != nil {
+				if message.row < 0 && len(tape.Events) > first {
+					message.row = first
+					tape.markUnstable(first)
+				}
+				if message.row >= 0 {
+					tape.Events[message.row].Usage = message.usage
 				}
 			}
 		case "user":
@@ -193,11 +294,24 @@ func Events(r io.Reader) (Tape, error) {
 				if !ok {
 					idx = -1
 				}
-				b.result(idx, toolNameAt(&tape, idx), extractToolResultText(block.Content), block.IsError)
+				b.result(idx, toolNameAt(tape, idx), extractToolResultText(block.Content), block.IsError)
 			}
 		}
 	}
-	return tape, scanner.Err()
+	return scanner.Err()
+}
+
+func (t *Tape) addUsage(model string, u Usage) {
+	t.Totals.add(u)
+	if u == (Usage{}) {
+		return
+	}
+	if t.ModelUsage == nil {
+		t.ModelUsage = make(map[string]Usage)
+	}
+	prior := t.ModelUsage[model]
+	prior.add(u)
+	t.ModelUsage[model] = prior
 }
 
 // EventsPi reads pi session JSONL from r and returns it as a Tape. Timestamps,
@@ -245,10 +359,12 @@ func EventsPi(r io.Reader) (Tape, error) {
 			if usage == nil {
 				noUsage = true
 			}
-			tape.Totals.add(usage.total())
+			// These records can come from an extension and carry no model ID.
+			tape.addUsage(ev.ModelID, usage.total())
 		case "message":
 			switch ev.Message.Role {
 			case "assistant":
+				b.model(ev.Message.Model, ts)
 				// A record with no readable usage leaves pending nil rather than
 				// a zero count, so the event carries no figure at all.
 				var pending *Usage
@@ -256,7 +372,7 @@ func EventsPi(r io.Reader) (Tape, error) {
 					noUsage = true
 				} else {
 					usage := u.total()
-					tape.Totals.add(usage)
+					tape.addUsage(tape.Model, usage)
 					pending = &usage
 				}
 
@@ -388,7 +504,7 @@ func (b *tapeBuilder) append(e Event) int {
 // model records the run's model and emits a banner whenever it changes,
 // mirroring the "[model]" lines Fmt writes.
 func (b *tapeBuilder) model(name string, ts *time.Time) {
-	if name == "" || name == b.tape.Model {
+	if name == "" || name == "<synthetic>" || name == b.tape.Model {
 		return
 	}
 	b.tape.Model = name

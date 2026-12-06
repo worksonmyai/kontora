@@ -13,11 +13,14 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/worksonmyai/kontora/internal/logfmt"
 )
 
 // The agent runtimes whose session files Kontora can locate. The values equal
@@ -135,6 +138,59 @@ func ClaudeFiles(configDir, sessionID string) (matches []string, pattern string,
 	pattern = filepath.Join(configDir, "projects", "*", sessionID+".jsonl")
 	matches, err = filepath.Glob(pattern)
 	return matches, pattern, err
+}
+
+// ClaudeSubagentFiles returns the delegated transcripts belonging to one main
+// session, in filename order. Other sessions in the project are not included.
+func ClaudeSubagentFiles(path string) ([]string, error) {
+	stem, ok := strings.CutSuffix(path, ".jsonl")
+	if !ok {
+		return nil, nil
+	}
+	dir := filepath.Join(stem, "subagents")
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.Type().IsRegular() && strings.HasPrefix(name, "agent-") && strings.HasSuffix(name, ".jsonl") {
+			files = append(files, filepath.Join(dir, name))
+		}
+	}
+	return files, nil
+}
+
+func ClaudeSubagentName(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), ".jsonl")
+}
+
+// ReadClaudeTape keeps each transcript's tool pairing local to that file and
+// shares provider-message accounting across the main and delegated sessions.
+func ReadClaudeTape(main io.Reader, subagents []string) (logfmt.Tape, error) {
+	if len(subagents) == 0 {
+		return logfmt.Events(main)
+	}
+	c := logfmt.NewClaudeTape()
+	if err := c.Read(main, ""); err != nil {
+		return logfmt.Tape{}, err
+	}
+	for _, path := range subagents {
+		f, err := os.Open(path)
+		if err != nil {
+			return logfmt.Tape{}, err
+		}
+		err = c.Read(f, ClaudeSubagentName(path))
+		f.Close()
+		if err != nil {
+			return logfmt.Tape{}, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	return c.Tape(), nil
 }
 
 // ClaudeConfigDir reports where Claude keeps its projects directory, given the

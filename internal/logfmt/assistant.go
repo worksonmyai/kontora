@@ -12,6 +12,7 @@ import (
 // JSONL. Newlines join adjacent text blocks, but each record and each non-text
 // block is a boundary. A visitor returning false stops the scan.
 // Dated records before since are skipped; undated records remain readable.
+// Claude API error records are handled structurally, not as pattern text.
 func ScanAssistantText(r io.Reader, isPi bool, since time.Time, visit func(string) bool) error {
 	// Use a record reader rather than the display scanner: a large tool result
 	// must not prevent later records from reaching the visitor.
@@ -34,9 +35,10 @@ func assistantContent(line []byte, isPi bool, since time.Time) json.RawMessage {
 	// Read only the envelope first. Decoding the content of a user or tool
 	// result would make a second copy of text the matcher will never use.
 	var entry struct {
-		Type      string          `json:"type"`
-		Timestamp json.RawMessage `json:"timestamp"`
-		Message   struct {
+		Type              string          `json:"type"`
+		Timestamp         json.RawMessage `json:"timestamp"`
+		IsAPIErrorMessage bool            `json:"isApiErrorMessage"`
+		Message           struct {
 			Role      string          `json:"role"`
 			Timestamp json.RawMessage `json:"timestamp"`
 		} `json:"message"`
@@ -49,7 +51,7 @@ func assistantContent(line []byte, isPi bool, since time.Time) json.RawMessage {
 		if entry.Type != "message" || entry.Message.Role != "assistant" {
 			return nil
 		}
-	} else if entry.Type != "assistant" || (entry.Message.Role != "" && entry.Message.Role != "assistant") {
+	} else if entry.Type != "assistant" || entry.IsAPIErrorMessage || (entry.Message.Role != "" && entry.Message.Role != "assistant") {
 		return nil
 	}
 	if !since.IsZero() {

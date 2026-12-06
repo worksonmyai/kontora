@@ -54,14 +54,15 @@ type executionRecord struct {
 }
 
 type executionTransition struct {
-	Status      ticket.Status       `json:"status"`
-	Stage       string              `json:"stage"`
-	Attempt     int                 `json:"attempt"`
-	CompletedAt *time.Time          `json:"completed_at,omitempty"`
-	LastError   string              `json:"last_error"`
-	Summary     string              `json:"summary"`
-	History     ticket.HistoryEntry `json:"history"`
-	GraphState  *ticket.GraphState  `json:"graph_state,omitempty"`
+	Status       ticket.Status       `json:"status"`
+	Stage        string              `json:"stage"`
+	Attempt      int                 `json:"attempt"`
+	CompletedAt  *time.Time          `json:"completed_at,omitempty"`
+	LastError    string              `json:"last_error"`
+	Summary      string              `json:"summary"`
+	FinalSummary string              `json:"final_summary,omitempty"`
+	History      ticket.HistoryEntry `json:"history"`
+	GraphState   *ticket.GraphState  `json:"graph_state,omitempty"`
 }
 
 func executionPath(cfg *config.Config, id string) string {
@@ -496,7 +497,7 @@ func persistTransition(cfg *config.Config, rec *executionRecord, t *ticket.Ticke
 		return fmt.Errorf("graph finalization has no graph state")
 	}
 	rec.Transition = &executionTransition{Status: t.Status, Stage: t.Stage, Attempt: t.Attempt,
-		CompletedAt: t.CompletedAt, LastError: t.LastError, Summary: t.Summary, History: row, GraphState: t.GraphState.Clone()}
+		CompletedAt: t.CompletedAt, LastError: t.LastError, Summary: t.Summary, FinalSummary: t.FinalSummary, History: row, GraphState: t.GraphState.Clone()}
 	rec.Phase = "transition"
 	return saveExecution(cfg, rec)
 }
@@ -864,6 +865,9 @@ func (d *Daemon) applyRecoveredExecutionLocked(t *ticket.Ticket, rec *executionR
 		}
 		_ = t.SetField("last_error", tr.LastError)
 		_ = t.SetField("summary", tr.Summary)
+		if tr.FinalSummary != "" {
+			_ = t.SetField("final_summary", tr.FinalSummary)
+		}
 		if rec.GraphBefore != nil {
 			if err := t.SetField("graph_state", tr.GraphState.Clone()); err != nil {
 				*t = *before

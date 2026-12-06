@@ -119,6 +119,7 @@ pipelines:
 | `on_failure` | yes | `retry`, `back`, `pause`, `human_review`, or a custom status. |
 | `max_retries` | no | Retry attempts, default 0. Only read when `on_failure: retry`. |
 | `running_status` | no | Actual status while the agent runs: `in_progress` by default, or a declared eligible custom status. |
+| `final_outcome` | no | Set to `true` to save this run's summary as `final_summary` on terminal success. Cannot be used with `on_success: next`. |
 
 `on_success: next` advances to the next step and sets the ticket back to `todo`
 so the scheduler picks it up again. `on_failure: back` returns to the previous
@@ -150,6 +151,9 @@ See `kontora skills show pipelines Compatibility` before enabling `running_statu
 ## Workflow graphs
 
 Author graphs in YAML. Do not edit them through a legacy stage-list editor.
+Set `summary_prompt` next to `entry` to override the top-level instructions for
+this graph's background summary pass. A blank value inherits the top-level value.
+
 This complete configuration checks tests and permits two repair passes before
 parking. Execution is sequential, not parallel fan-out or join.
 
@@ -192,6 +196,13 @@ and select `done`, `human_review`, `paused`, or a declared custom parked status.
 Checks require a nonempty command and positive timeout. For wait nodes, see
 `kontora skills show pipelines 'Durable waits'` and `kontora skills show pipelines 'Plugin waits'`.
 
+Only an `agent` node can set `final_outcome: true`. At least one valid `complete`
+result must be able to reach a non-paused `end`. The path can be direct or
+pass through only `when` conditions and `loop` nodes. Kontora writes
+`final_summary` only if this run ends the workflow successfully. Kontora uses
+`kontora summary` text first, the agent's final message next, and the required
+`complete` result summary last.
+
 A condition takes exactly one of `when` or `command`. A `when` condition reads
 only the latest executable result on the current path. It never falls back to
 an earlier result. A missing, stale, or incompatible result pauses execution.
@@ -218,8 +229,9 @@ refused. Legacy policies and `running_status` are not graph-node fields.
 
 The ticket's `stage` is the node ID. `graph_state` holds execution identity,
 revision, fingerprint, visit identity, loop counts, last result and transition
-trace. Changed effective definitions pause an existing execution. Do not edit
-or clear graph state to bypass recovery.
+trace. Changed effective definitions pause an existing execution. `summary_prompt`
+and `final_outcome` do not affect the fingerprint. Do not edit or clear graph
+state to bypass recovery.
 
 Graph agent nodes require version 2 results, or version 3 with `wake`, even
 outside epic supervision. If an agent node declares `verdicts`, a complete

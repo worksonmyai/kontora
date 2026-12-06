@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/worksonmyai/kontora/internal/session"
 
 	"gopkg.in/yaml.v3"
 )
@@ -75,7 +79,7 @@ func validateLegacyNodeFields(node *yaml.Node, seen map[*yaml.Node]bool) error {
 				continue
 			}
 			switch key.Value {
-			case "stage", "agent", "on_success", "on_failure", "max_retries", "running_status":
+			case "stage", "agent", "on_success", "on_failure", "max_retries", "running_status", "final_outcome":
 			default:
 				return fmt.Errorf("line %d: field %s not found in type config.PipelineStep", key.Line, key.Value)
 			}
@@ -85,29 +89,31 @@ func validateLegacyNodeFields(node *yaml.Node, seen map[*yaml.Node]bool) error {
 }
 
 type WorkflowGraph struct {
-	Version int            `yaml:"version"`
-	Entry   string         `yaml:"entry"`
-	Nodes   []WorkflowNode `yaml:"nodes"`
-	Edges   []WorkflowEdge `yaml:"edges"`
+	Version       int            `yaml:"version"`
+	Entry         string         `yaml:"entry"`
+	Nodes         []WorkflowNode `yaml:"nodes"`
+	Edges         []WorkflowEdge `yaml:"edges"`
+	SummaryPrompt string         `yaml:"summary_prompt,omitempty" json:",omitempty"`
 }
 
 type WorkflowNode struct {
-	ID          string             `yaml:"id"`
-	Type        string             `yaml:"type"`
-	Stage       string             `yaml:"stage,omitempty"`
-	Agent       string             `yaml:"agent,omitempty"`
-	Verdicts    []string           `yaml:"verdicts,omitempty"`
-	Command     string             `yaml:"command,omitempty"`
-	Timeout     Duration           `yaml:"timeout,omitempty"`
-	When        *WorkflowCondition `yaml:"when,omitempty"`
-	Max         int                `yaml:"max,omitempty"`
-	Status      string             `yaml:"status,omitempty"`
-	Wake        *WorkflowWake      `yaml:"wake,omitempty" json:"wake,omitempty"`
-	Handoff     string             `yaml:"handoff,omitempty" json:"handoff,omitempty"`
-	Mode        string             `yaml:"mode,omitempty" json:"mode,omitempty"`
-	Environment string             `yaml:"environment,omitempty" json:"environment,omitempty"`
-	Poll        *Duration          `yaml:"poll,omitempty" json:"poll,omitempty"`
-	With        json.RawMessage    `yaml:"-" json:"with,omitempty"`
+	ID           string             `yaml:"id"`
+	Type         string             `yaml:"type"`
+	Stage        string             `yaml:"stage,omitempty"`
+	Agent        string             `yaml:"agent,omitempty"`
+	Verdicts     []string           `yaml:"verdicts,omitempty"`
+	Command      string             `yaml:"command,omitempty"`
+	Timeout      Duration           `yaml:"timeout,omitempty"`
+	When         *WorkflowCondition `yaml:"when,omitempty"`
+	Max          int                `yaml:"max,omitempty"`
+	Status       string             `yaml:"status,omitempty"`
+	Wake         *WorkflowWake      `yaml:"wake,omitempty" json:"wake,omitempty"`
+	Handoff      string             `yaml:"handoff,omitempty" json:"handoff,omitempty"`
+	Mode         string             `yaml:"mode,omitempty" json:"mode,omitempty"`
+	Environment  string             `yaml:"environment,omitempty" json:"environment,omitempty"`
+	Poll         *Duration          `yaml:"poll,omitempty" json:"poll,omitempty"`
+	With         json.RawMessage    `yaml:"-" json:"with,omitempty"`
+	FinalOutcome bool               `yaml:"final_outcome,omitempty" json:",omitempty"`
 }
 
 func (n WorkflowNode) CommandCondition() bool {
@@ -192,7 +198,7 @@ func (n *WorkflowNode) UnmarshalYAML(value *yaml.Node) error {
 	var fields []string
 	switch n.Type {
 	case "agent":
-		fields = []string{"stage", "agent", "verdicts", "wake", "handoff"}
+		fields = []string{"stage", "agent", "verdicts", "wake", "handoff", "final_outcome"}
 	case "wait":
 		fields = []string{"mode", "timeout"}
 		if IsPluginType(n.Mode) {
@@ -385,10 +391,11 @@ func (g WorkflowGraph) Target(id, port string) (string, bool) {
 }
 
 type ResolvedNode struct {
-	ID       string
-	Kind     string
-	Template string
-	Agent    string
+	ID           string
+	Kind         string
+	Template     string
+	Agent        string
+	FinalOutcome bool
 }
 
 func (p PipelineDefinition) Resolve(nodeID, override string) (ResolvedNode, error) {
@@ -400,6 +407,7 @@ func (p PipelineDefinition) Resolve(nodeID, override string) (ResolvedNode, erro
 		resolved := ResolvedNode{ID: node.ID, Kind: node.Type}
 		if node.Type == "agent" {
 			resolved.Template, resolved.Agent = node.Stage, node.Agent
+			resolved.FinalOutcome = node.FinalOutcome
 			if override != "" {
 				resolved.Agent = override
 			}
@@ -412,7 +420,7 @@ func (p PipelineDefinition) Resolve(nodeID, override string) (ResolvedNode, erro
 			if override != "" {
 				agent = override
 			}
-			return ResolvedNode{ID: nodeID, Kind: "agent", Template: step.Stage, Agent: agent}, nil
+			return ResolvedNode{ID: nodeID, Kind: "agent", Template: step.Stage, Agent: agent, FinalOutcome: step.FinalOutcome}, nil
 		}
 	}
 	return ResolvedNode{}, fmt.Errorf("unknown pipeline stage %q", nodeID)
@@ -441,6 +449,9 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 	if g.Version != 2 {
 		return fmt.Errorf("unsupported workflow version %d (must be 2)", g.Version)
 	}
+	if err := validateSummaryPrompt(g.SummaryPrompt); err != nil {
+		return err
+	}
 	if len(g.Nodes) == 0 {
 		return fmt.Errorf("workflow must have at least one node")
 	}
@@ -464,6 +475,11 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 	if err != nil {
 		return err
 	}
+	for _, node := range g.Nodes {
+		if node.FinalOutcome && !finalOutcomeReachesEnd(g.Entry, node, nodes, adjacent) {
+			return fmt.Errorf("node %q: final_outcome requires a path from an accepted complete result to a non-paused end through only when conditions and loops", node.ID)
+		}
+	}
 	if err := validateWorkflowReachability(g, adjacent); err != nil {
 		return err
 	}
@@ -471,6 +487,112 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 		return err
 	}
 	return validateWorkflowConditionEntry(g.Entry, nodes, adjacent)
+}
+
+func finalOutcomeReachesEnd(entry string, agent WorkflowNode, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge) bool {
+	for _, verdict := range agent.Verdicts {
+		if !utf8.ValidString(verdict) {
+			return false
+		}
+	}
+	var complete string
+	for _, edge := range adjacent[agent.ID] {
+		if edge.From.Port == "complete" {
+			complete = edge.To
+			break
+		}
+	}
+	verdicts := agent.Verdicts
+	if len(verdicts) == 0 {
+		verdicts = []string{""}
+	}
+	loopPorts := make(map[WorkflowPort]bool)
+	canFollowLoop := func(node WorkflowNode, edge WorkflowEdge) bool {
+		allowed, seen := loopPorts[edge.From]
+		if !seen {
+			allowed = finalOutcomeLoopPort(entry, agent.ID, node, edge, adjacent)
+			loopPorts[edge.From] = allowed
+		}
+		return allowed
+	}
+	for _, verdict := range verdicts {
+		if !session.GraphVerdictFitsResult(verdict) {
+			continue
+		}
+		visited := make(map[string]bool)
+		var visit func(string) bool
+		visit = func(id string) bool {
+			if visited[id] {
+				return false
+			}
+			visited[id] = true
+			node := nodes[id]
+			switch node.Type {
+			case "end":
+				return node.Status != "paused"
+			case "condition":
+				if node.When == nil || node.When.Field != "verdict" || verdict == "" {
+					return false
+				}
+				operator, values := node.When.Comparison()
+				matched := slices.Contains(values, any(verdict))
+				port := strconv.FormatBool(matched != (operator == "not_equals"))
+				for _, edge := range adjacent[id] {
+					if edge.From.Port == port {
+						return visit(edge.To)
+					}
+				}
+			case "loop":
+				for _, edge := range adjacent[id] {
+					if canFollowLoop(node, edge) && visit(edge.To) {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		if visit(complete) {
+			return true
+		}
+	}
+	return false
+}
+
+func finalOutcomeLoopPort(entry, agent string, loop WorkflowNode, edge WorkflowEdge, adjacent map[string][]WorkflowEdge) bool {
+	if edge.From.Port == "repeat" {
+		// To have repeats left, the prefix cannot have exhausted this loop.
+		return workflowReaches(entry, agent, adjacent, func(e WorkflowEdge) bool {
+			return e.From.Node == loop.ID && (e.From.Port == "exhausted" || loop.Max == 1)
+		})
+	}
+	// To exhaust, a repeat must allow a return to the loop and precede this agent visit.
+	for _, repeat := range adjacent[loop.ID] {
+		if repeat.From.Port == "repeat" {
+			return workflowReaches(repeat.To, loop.ID, adjacent, nil) && workflowReaches(repeat.To, agent, adjacent, nil)
+		}
+	}
+	return false
+}
+
+func workflowReaches(start, target string, adjacent map[string][]WorkflowEdge, skip func(WorkflowEdge) bool) bool {
+	visited := make(map[string]bool)
+	var visit func(string) bool
+	visit = func(id string) bool {
+		if id == target {
+			return true
+		}
+		if visited[id] {
+			return false
+		}
+		visited[id] = true
+		for _, edge := range adjacent[id] {
+			if (skip == nil || !skip(edge)) && visit(edge.To) {
+				return true
+			}
+		}
+		return false
+	}
+	return visit(start)
 }
 
 func validateWorkflowConditionEntry(entry string, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge) error {
@@ -639,6 +761,9 @@ func executableWorkflowNode(node WorkflowNode) bool {
 
 func validateWorkflowNodeFields(node WorkflowNode) error {
 	// In-memory definitions need the same kind restrictions as decoded YAML.
+	if node.FinalOutcome && node.Type != "agent" {
+		return fmt.Errorf("field final_outcome is not supported for type %q", node.Type)
+	}
 	if node.Type != "agent" && (node.Stage != "" || node.Agent != "" || len(node.Verdicts) != 0 || node.Wake != nil || node.Handoff != "") ||
 		node.Type != "check" && node.Type != "condition" && node.Command != "" ||
 		node.Type != "check" && node.Type != "wait" && node.Type != "condition" && node.Timeout.Duration != 0 ||

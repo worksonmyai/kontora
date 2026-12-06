@@ -85,8 +85,23 @@ func TestWorkflowHandoffFingerprintEncoding(t *testing.T) {
 	data, err = json.Marshal(node)
 	require.NoError(t, err)
 	require.Contains(t, string(data), `"handoff":"previous"`)
+	node.FinalOutcome = true
+	data, err = json.Marshal(node)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"FinalOutcome":true`)
 	require.ErrorContains(t, (&Config{}).validateWorkflowNode(WorkflowNode{Type: "check", Handoff: WorkflowHandoffPrevious}), "not supported")
 	require.ErrorContains(t, (&Config{}).validateWorkflowNode(WorkflowNode{Type: "agent", Handoff: "all"}), "handoff must be previous")
+}
+
+func TestWorkflowGraphFingerprintEncoding(t *testing.T) {
+	graph := WorkflowGraph{Version: 2, Entry: "end"}
+	data, err := json.Marshal(graph)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"Version":2,"Entry":"end","Nodes":null,"Edges":null}`, string(data))
+	graph.SummaryPrompt = "List the changes."
+	data, err = json.Marshal(graph)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"SummaryPrompt":"List the changes."`)
 }
 
 func TestWorkflowConditionFingerprintEncoding(t *testing.T) {
@@ -105,12 +120,18 @@ func TestWorkflowValidation(t *testing.T) {
 		{"missing version", "version: 2", "", "unsupported workflow version"},
 		{"entry", "entry: implement", "entry: missing", "unknown node"},
 		{"duplicate nodes list", "entry: implement", "entry: implement\n    nodes: []", "duplicate field"},
+		{"graph summary prompt", "version: 2", "version: 2\n    summary_prompt: Write three bullets.", ""},
+		{"graph summary prompt template", "version: 2", "version: 2\n    summary_prompt: '{{ .Ticket.Title }}'", "summary_prompt is plain text"},
+		{"oversized graph summary prompt", "version: 2", "version: 2\n    summary_prompt: " + strings.Repeat("é", 2049), "summary_prompt must not exceed 4 KiB"},
 		{"unknown graph field", "version: 2", "version: 2\n    surprise: true", "field surprise"},
 		{"unknown node field", "id: implement, type: agent", "id: implement, type: agent, surprise: true", "field surprise"},
 		{"unknown condition field", "field: verdict, equals: approve", "field: verdict, equals: approve, surprise: true", "field surprise"},
 		{"unknown edge field", "to: test}", "to: test, surprise: true}", "field surprise"},
 		{"unknown port field", "node: implement, port: complete", "node: implement, port: complete, surprise: true", "field surprise"},
 		{"agent command even empty", "type: agent, stage: code", "type: agent, command: '', stage: code", "not supported"},
+		{"review final outcome", "stage: review, agent:", "stage: review, final_outcome: true, agent:", ""},
+		{"nonterminal agent final outcome", "stage: code, agent:", "stage: code, final_outcome: true, agent:", "final_outcome requires a path"},
+		{"check final outcome", "type: check, command:", "type: check, final_outcome: false, command:", `field "final_outcome" is not supported`},
 		{"agent previous handoff", "type: agent, stage: code", "type: agent, handoff: previous, stage: code", ""},
 		{"agent unknown handoff", "type: agent, stage: code", "type: agent, handoff: all, stage: code", "handoff must be previous"},
 		{"agent empty handoff", "type: agent, stage: code", "type: agent, handoff: '', stage: code", "handoff must be previous"},
@@ -237,9 +258,10 @@ func TestWorkflowEndOnly(t *testing.T) {
 }
 
 func TestPipelineResolve(t *testing.T) {
-	cfg, err := LoadReader(strings.NewReader(workflowConfig))
+	input := strings.Replace(workflowConfig, "stage: review, agent:", "stage: review, final_outcome: true, agent:", 1)
+	cfg, err := LoadReader(strings.NewReader(input))
 	require.NoError(t, err)
-	legacy := PipelineDefinition{Legacy: Pipeline{{Stage: "code", Agent: "claude"}}}
+	legacy := PipelineDefinition{Legacy: Pipeline{{Stage: "code", Agent: "claude", FinalOutcome: true}}}
 	for _, tc := range []struct {
 		name       string
 		definition PipelineDefinition
@@ -247,10 +269,10 @@ func TestPipelineResolve(t *testing.T) {
 		override   string
 		want       ResolvedNode
 	}{
-		{"legacy", legacy, "code", "", ResolvedNode{"code", "agent", "code", "claude"}},
-		{"legacy override", legacy, "code", "pi", ResolvedNode{"code", "agent", "code", "pi"}},
-		{"graph agent", cfg.Pipelines["work"], "implement", "", ResolvedNode{"implement", "agent", "code", "claude"}},
-		{"graph agent override", cfg.Pipelines["work"], "implement", "pi", ResolvedNode{"implement", "agent", "code", "pi"}},
+		{"legacy", legacy, "code", "", ResolvedNode{ID: "code", Kind: "agent", Template: "code", Agent: "claude", FinalOutcome: true}},
+		{"legacy override", legacy, "code", "pi", ResolvedNode{ID: "code", Kind: "agent", Template: "code", Agent: "pi", FinalOutcome: true}},
+		{"graph agent", cfg.Pipelines["work"], "implement", "", ResolvedNode{ID: "implement", Kind: "agent", Template: "code", Agent: "claude"}},
+		{"graph agent override", cfg.Pipelines["work"], "review", "pi", ResolvedNode{ID: "review", Kind: "agent", Template: "review", Agent: "pi", FinalOutcome: true}},
 		{"check ignores override", cfg.Pipelines["work"], "test", "pi", ResolvedNode{ID: "test", Kind: "check"}},
 		{"condition ignores override", cfg.Pipelines["work"], "approved", "pi", ResolvedNode{ID: "approved", Kind: "condition"}},
 		{"loop ignores override", cfg.Pipelines["work"], "revise", "pi", ResolvedNode{ID: "revise", Kind: "loop"}},
@@ -306,6 +328,73 @@ func TestWorkflowDefinitionValidation(t *testing.T) {
 			c.Pipelines["work"] = p
 		}, "both legacy stages and a graph"},
 		{"repeated template", func(c *Config) { c.Pipelines["work"].Graph.Nodes[2].Stage = "code" }, ""},
+		{"final outcome can end directly without a verdict", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[0].FinalOutcome = true
+			g.Edges[0].To, g.Edges[1].To = "accept", "test"
+		}, ""},
+		{"final outcome cannot take the false branch with the only declared verdict", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[2].FinalOutcome, g.Nodes[2].Verdicts = true, []string{"approve"}
+			g.Edges[6].To, g.Edges[7].To = g.Edges[7].To, g.Edges[6].To
+		}, "final_outcome requires a path"},
+		{"final outcome can take the false branch with another declared verdict", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[2].FinalOutcome = true
+			g.Edges[6].To, g.Edges[7].To = g.Edges[7].To, g.Edges[6].To
+		}, ""},
+		{"final outcome honors not_equals", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[2].FinalOutcome, g.Nodes[2].Verdicts = true, []string{"approve"}
+			g.Nodes[3].When = &WorkflowCondition{Field: "verdict", NotEquals: "approve"}
+		}, "final_outcome requires a path"},
+		{"final outcome honors in", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[2].FinalOutcome = true
+			g.Nodes[3].When = &WorkflowCondition{Field: "verdict", In: []any{"changes"}}
+		}, ""},
+		{"final outcome uses the same verdict for successive conditions", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[2].FinalOutcome = true
+			g.Nodes = append(g.Nodes, WorkflowNode{ID: "changed", Type: "condition", When: &WorkflowCondition{Field: "verdict", In: []any{"changes"}}})
+			g.Edges[6].To = "changed"
+			g.Edges = append(g.Edges,
+				WorkflowEdge{From: WorkflowPort{Node: "changed", Port: "true"}, To: "accept"},
+				WorkflowEdge{From: WorkflowPort{Node: "changed", Port: "false"}, To: "stop"})
+		}, "final_outcome requires a path"},
+		{"final outcome cannot use an agent exit code", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[2].FinalOutcome = true
+			g.Nodes[3].When = &WorkflowCondition{Field: "exit_code", Equals: 0}
+		}, "final_outcome requires a path"},
+		{"final outcome cannot compare an absent verdict", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[2].FinalOutcome, g.Nodes[2].Verdicts = true, nil
+		}, "final_outcome requires a path"},
+		{"final outcome cannot use a verdict that exceeds the result limit", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[2].FinalOutcome = true
+			g.Nodes[2].Verdicts[0] = strings.Repeat("a", 32*1024)
+			g.Nodes[3].When.Equals = g.Nodes[2].Verdicts[0]
+		}, "final_outcome requires a path"},
+		{"final outcome can take a loop repeat edge", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[2].FinalOutcome, g.Nodes[2].Verdicts = true, []string{"approve"}
+			g.Nodes[3].When = &WorkflowCondition{Field: "verdict", NotEquals: "approve"}
+			g.Edges[8].To = "accept"
+		}, ""},
+		{"final outcome can take a loop exhausted edge after repeats", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[2].FinalOutcome, g.Nodes[2].Verdicts = true, []string{"approve"}
+			g.Nodes[3].When = &WorkflowCondition{Field: "verdict", NotEquals: "approve"}
+			g.Edges[9].To = "accept"
+		}, ""},
+		{"final outcome cannot take an exhausted edge on a one-way loop", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[2].FinalOutcome, g.Nodes[2].Verdicts = true, []string{"approve"}
+			g.Nodes[3].When = &WorkflowCondition{Field: "verdict", NotEquals: "approve"}
+			g.Edges[8].To, g.Edges[9].To = "stop", "accept"
+		}, "final_outcome requires a path"},
 		{"multiple finite loops", func(c *Config) {
 			g := c.Pipelines["work"].Graph
 			g.Nodes = append(g.Nodes, WorkflowNode{ID: "retry-test", Type: "loop", Max: 2})
@@ -351,6 +440,8 @@ func TestWorkflowAndLegacyCoexist(t *testing.T) {
 func TestLegacyPipelineUnionStrictness(t *testing.T) {
 	const prefix = "agents: {claude: {binary: claude}}\nstages: {code: {prompt: code}}\npipelines:\n"
 	for _, tc := range []struct{ name, pipelines, want string }{
+		{"final outcome", "  work: [{stage: code, agent: claude, on_success: done, on_failure: pause, final_outcome: true}]", ""},
+		{"final outcome with next", "  work: [{stage: code, agent: claude, on_success: next, on_failure: pause, final_outcome: true}]", "final_outcome"},
 		{"unknown field", "  work: [{stage: code, agent: claude, on_success: done, on_failure: pause, surprise: true}]", "field surprise"},
 		{"duplicate field", "  work: [{stage: code, stage: code, agent: claude, on_success: done, on_failure: pause}]", "already defined"},
 		{"duplicate pipeline", "  work: []\n  work: []", "already defined"},

@@ -105,7 +105,7 @@ Written by the daemon as a ticket progresses. Never set them by hand.
 | `history` | One record per completed stage run. |
 | `last_error` | Message from the last failed stage run. |
 | `summary` | Summary of the run that ended most recently. Cleared when a new stage starts. |
-| `final_summary` | Summary of the whole ticket, written after the pipeline ends successfully. |
+| `final_summary` | Summary of the whole ticket. A successful terminal run with `final_outcome: true` can supply it directly. Otherwise, a background pass can write it after a successful pipeline exit or successful Plannotator rework on a legacy pipeline. The background pass uses `summary_prompt` if set. |
 | `claimed_by` | The daemon `instance_name` that last picked the ticket up. |
 
 ## Status lifecycle

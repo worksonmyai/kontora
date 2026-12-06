@@ -1900,6 +1900,7 @@ func (d *Daemon) runTicket(ctx context.Context, ticketID string) {
 		agentCfg:     agentCfg,
 		stageCfg:     stageCfg,
 		isPipeline:   true,
+		finalOutcome: resolved.FinalOutcome,
 	})
 	if !spawnOK {
 		return
@@ -1921,6 +1922,7 @@ func (d *Daemon) runTicket(ctx context.Context, ticketID string) {
 		sessionKind:  run.SessionKind,
 		sessionRef:   run.SessionRef,
 		pipelineCfg:  definition.Legacy,
+		finalOutcome: resolved.FinalOutcome,
 		repoPath:     repoPath,
 		wtPath:       wtPath,
 		branch:       branch,
@@ -2190,14 +2192,15 @@ type handleExitParams struct {
 	// model and effort are what the run passed the agent, and sessionKind and
 	// sessionRef locate the session JSONL it wrote. All four are recorded on
 	// its history entry.
-	model       string
-	effort      string
-	sessionKind string
-	sessionRef  string
-	pipelineCfg config.Pipeline
-	repoPath    string
-	wtPath      string
-	branch      string
+	model        string
+	effort       string
+	sessionKind  string
+	sessionRef   string
+	pipelineCfg  config.Pipeline
+	finalOutcome bool
+	repoPath     string
+	wtPath       string
+	branch       string
 }
 
 func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParams) {
@@ -2321,6 +2324,8 @@ func (d *Daemon) handleAgentExit(ctx, taskCtx context.Context, p handleExitParam
 		_ = current.SetField("summary", summary)
 		if hookPaused {
 			recordStageEndHookFailure(current, hookErr)
+		} else if p.finalOutcome && legacyTerminalSuccess(exitAction.Kind, p.runData) {
+			return writeFinalOutcome(current, summary, p.runData)
 		}
 		return nil
 	}, finish)
@@ -2392,27 +2397,16 @@ func (d *Daemon) finishAgentExit(ctx context.Context, t *ticket.Ticket, p handle
 	d.broadcastTicketUpdate(p.ticketID)
 	d.mu.Unlock()
 
-	if !hookPaused {
-		d.startFinalSummary(ctx, t, p, kind)
+	if !hookPaused && legacyTerminalSuccess(kind, p.runData) {
+		d.startFinalSummary(ctx, t, p)
 	}
 }
 
-// startFinalSummary generates the ticket's final summary when the exit ended
-// the pipeline with the stage's work accepted. A pipeline can finish either
-// way: on_success: done completes the ticket, and any other on_success value
-// parks it in that status.
-//
-// The pass runs on the daemon's context and off the ticket's goroutine,
-// because the ticket is finished: it must hold neither a concurrency slot nor
-// its running entry while an agent writes prose about it. Only daemon shutdown
-// stops it.
-func (d *Daemon) startFinalSummary(ctx context.Context, t *ticket.Ticket, p handleExitParams, kind pipeline.ActionKind) {
-	if t.HasOwnershipMetadata() || ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)) != nil {
-		return
-	}
-	terminalSuccess := kind == pipeline.ActionComplete ||
-		(kind == pipeline.ActionPark && p.result.ExitCode == 0)
-	if !terminalSuccess {
+// startFinalSummary runs after a successful terminal exit. It uses the daemon's
+// context so it holds neither the ticket's concurrency slot nor its running entry.
+func (d *Daemon) startFinalSummary(ctx context.Context, t *ticket.Ticket, p handleExitParams) {
+	if t.FinalSummary != "" ||
+		t.HasOwnershipMetadata() || ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)) != nil {
 		return
 	}
 	params := finalSummaryParams{
@@ -2546,12 +2540,13 @@ type spawnAgentParams struct {
 	// repoPath and branch describe the worktree wtPath was cut for. They reach
 	// the stage hooks only, and an annotation run, which runs no stage hooks,
 	// leaves them empty.
-	repoPath   string
-	branch     string
-	rendered   string
-	agentCfg   config.Agent
-	stageCfg   config.Stage
-	isPipeline bool
+	repoPath     string
+	branch       string
+	rendered     string
+	agentCfg     config.Agent
+	stageCfg     config.Stage
+	isPipeline   bool
+	finalOutcome bool
 	// annotation marks the run a submitted set of Plannotator annotations
 	// schedules. Such a run continues the session the stage's last run left behind
 	// rather than a crash-recovery record.
@@ -2770,6 +2765,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 		p.log.Info("resuming agent session", "stage", p.stageName, "agent", rec.Agent,
 			"session_id", rec.SessionID, "annotation", p.annotation)
 	}
+	rendered = withFinalOutcomeInstructions(rendered, p.finalOutcome)
 
 	epicID, scopeErr := d.invocationScope(t, p)
 	if scopeErr != nil {
@@ -3004,8 +3000,11 @@ func (d *Daemon) buildResumePrompt(t *ticket.Ticket, p spawnAgentParams) (string
 // on the ticket during the run, else the agent's final assistant message,
 // capped for frontmatter.
 func runSummary(agentWritten, finalMessage string) string {
-	if agentWritten == "" {
+	if strings.TrimSpace(agentWritten) == "" {
 		agentWritten = finalMessage
+	}
+	if strings.TrimSpace(agentWritten) == "" {
+		return ""
 	}
 	return truncateSummary(agentWritten)
 }

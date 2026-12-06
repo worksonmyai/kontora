@@ -40,6 +40,7 @@ Read `kontora config` for what a particular board actually runs.
 | `pager` | none | Pager for `view`, `logs` and `activity` on a terminal. `$KONTORA_PAGER`, `$TICKET_PAGER` and `$PAGER` win over it. |
 | `system_prompt`, `resume_prompt`, `annotation_prompt` | built-in | Prompt overrides. See Prompts and summaries. |
 | `summary_model`, `summary_effort` | none | Model and effort of the ticket summary pass. See Prompts and summaries. |
+| `summary_prompt` | built-in | Instructions for the ticket summary pass. Graph pipelines can override it. |
 | `hooks` | none | Shell commands at worktree and stage events. See hooks. |
 | `automations` | none | Scheduled agent runs without tickets. See automations. |
 | `agents`, `stages`, `pipelines`, `projects` | none | See their sections. |
@@ -510,6 +511,12 @@ See `kontora skills show config Compatibility` before enabling `running_status`.
 | `annotation_prompt` | built-in | Prompt of the run that rewrites a ticket from Plannotator annotations. Same template fields as a stage prompt. |
 | `summary_model` | none | Model of the pass that writes `final_summary`, resolved for the agent that ran the last stage. One value or a per-agent map, as for a stage `model`. |
 | `summary_effort` | none | Reasoning effort of the same pass, in the same two forms. |
+| `summary_prompt` | built-in | Replaces the pass's writing instructions. The ticket and run data stay delimited, and Kontora still requests summary text only. |
+
+`summary_prompt` is plain text, accepts up to 4 KiB, and cannot contain `{{`.
+Blank values count as unset. A graph pipeline's nonblank `summary_prompt`
+overrides the top-level value. A successful terminal run with
+`final_outcome: true` and summary text skips the pass.
 
 ## web
 
@@ -689,7 +696,7 @@ reloads them too. `agents`,
 `stages`, `pipelines`, `projects`, `automations`, `statuses`, `environment`, `hooks`,
 `auto_pick_up`, `default_agent`, `default_pipeline`, the branch settings,
 `author`, `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`,
-`summary_effort`, `notifications`, `plugins`, and `assistant` all reload live.
+`summary_effort`, `summary_prompt`, `notifications`, `plugins`, and `assistant` all reload live.
 The `plannotator` block reloads live except for `plannotator.reviews_dir`.
 The CLI reads `editor` and `pager` on the next command.
 Run settings apply to the next run, never to one already going.

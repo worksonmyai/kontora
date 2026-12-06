@@ -39,6 +39,7 @@ func workflowExecutionFrom(ctx context.Context) *executionRecord {
 
 func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.WorkflowGraph) (string, error) {
 	normalized := *graph
+	normalized.SummaryPrompt = ""
 	normalized.Nodes = slices.Clone(graph.Nodes)
 	normalized.Edges = slices.Clone(graph.Edges)
 	slices.SortFunc(normalized.Nodes, func(a, b config.WorkflowNode) int { return strings.Compare(a.ID, b.ID) })
@@ -49,6 +50,7 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 	agents := make(map[string]config.Agent)
 	for i := range normalized.Nodes {
 		node := &normalized.Nodes[i]
+		node.FinalOutcome = false
 		node.Verdicts = slices.Clone(node.Verdicts)
 		slices.Sort(node.Verdicts)
 		if node.When != nil && len(node.When.In) > 1 {
@@ -291,7 +293,7 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 	}
 	p := spawnAgentParams{cfg: cfg, ctx: root, log: log, ticketID: t.ID, filePath: path,
 		agentName: resolved.Agent, pipelineName: t.Pipeline, stageName: node.ID, run: stageRunIndex(t, node.ID),
-		branch: t.Branch, graphState: t.GraphState.Clone(), isPipeline: true}
+		branch: t.Branch, graphState: t.GraphState.Clone(), isPipeline: true, finalOutcome: resolved.FinalOutcome}
 	if node.Type == "agent" {
 		p.agentCfg = cfg.Agents[resolved.Agent]
 		p.stageCfg = cfg.Stages[resolved.Template]
@@ -503,7 +505,9 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 			return err
 		}
 		_ = current.SetField("attempt", 0)
-		_ = current.SetField("summary", runSummary(current.Summary, run.FinalMessage))
+		if err := setGraphExitSummary(current, node, run); err != nil {
+			return err
+		}
 		if after.Status == ticket.StatusDone {
 			return current.SetField("completed_at", time.Now())
 		}
@@ -514,6 +518,15 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		return
 	}
 	d.completeFinalization(rec, saved)
+}
+
+func setGraphExitSummary(t *ticket.Ticket, node config.WorkflowNode, run agentRun) error {
+	summary := runSummary(t.Summary, run.FinalMessage)
+	_ = t.SetField("summary", summary)
+	if node.FinalOutcome && graphTerminalSuccess(node, t.Status, run) {
+		return writeFinalOutcome(t, summary, run)
+	}
+	return nil
 }
 
 func freezeWorkflowCheckLog(cfg *config.Config, log *slog.Logger, t *ticket.Ticket, node config.WorkflowNode, run agentRun) *ticket.GraphCheckHandoff {
@@ -589,12 +602,8 @@ func (d *Daemon) finishWorkflowExit(root context.Context, saved *ticket.Ticket, 
 		}
 		d.mu.Unlock()
 	}
-	if node.Type == "agent" && run.Outcome == "complete" && !run.ForcePause && saved.Status != ticket.StatusTodo && saved.Status != ticket.StatusPaused {
-		kind := pipeline.ActionPark
-		if saved.Status == ticket.StatusDone {
-			kind = pipeline.ActionComplete
-		}
+	if graphTerminalSuccess(node, saved.Status, run) {
 		d.startFinalSummary(root, saved, handleExitParams{cfg: p.cfg, log: p.log, ticketID: p.ticketID,
-			filePath: p.filePath, agentName: p.agentName, repoPath: p.repoPath, result: run.Result}, kind)
+			filePath: p.filePath, agentName: p.agentName, repoPath: p.repoPath})
 	}
 }

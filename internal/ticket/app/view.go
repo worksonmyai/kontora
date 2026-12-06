@@ -132,22 +132,23 @@ type GraphDefinitionView struct {
 }
 
 type GraphNodeView struct {
-	ID          string              `json:"id"`
-	Type        string              `json:"type"`
-	Template    string              `json:"template,omitempty"`
-	Agent       string              `json:"agent,omitempty"`
-	Verdicts    []string            `json:"verdicts,omitempty"`
-	Command     string              `json:"command,omitempty"`
-	Timeout     string              `json:"timeout,omitempty"`
-	When        *GraphConditionView `json:"when,omitempty"`
-	Max         int                 `json:"max,omitempty"`
-	Status      string              `json:"status,omitempty"`
-	Wake        *GraphWakeView      `json:"wake,omitempty"`
-	Mode        string              `json:"mode,omitempty"`
-	Poll        string              `json:"poll,omitempty"`
-	With        json.RawMessage     `json:"with,omitempty"`
-	Environment string              `json:"environment,omitempty"`
-	Handoff     string              `json:"handoff,omitempty"`
+	ID           string              `json:"id"`
+	Type         string              `json:"type"`
+	Template     string              `json:"template,omitempty"`
+	Agent        string              `json:"agent,omitempty"`
+	Verdicts     []string            `json:"verdicts,omitempty"`
+	Command      string              `json:"command,omitempty"`
+	Timeout      string              `json:"timeout,omitempty"`
+	When         *GraphConditionView `json:"when,omitempty"`
+	Max          int                 `json:"max,omitempty"`
+	Status       string              `json:"status,omitempty"`
+	Wake         *GraphWakeView      `json:"wake,omitempty"`
+	Mode         string              `json:"mode,omitempty"`
+	Poll         string              `json:"poll,omitempty"`
+	With         json.RawMessage     `json:"with,omitempty"`
+	Environment  string              `json:"environment,omitempty"`
+	Handoff      string              `json:"handoff,omitempty"`
+	FinalOutcome bool                `json:"final_outcome,omitempty"`
 }
 
 type GraphWakeView struct {
@@ -248,7 +249,7 @@ func BuildGraphDefinitionWithCatalog(graph *config.WorkflowGraph, catalog config
 	for _, n := range graph.Nodes {
 		node := GraphNodeView{ID: n.ID, Type: n.Type, Template: n.Stage, Agent: n.Agent,
 			Verdicts: slices.Clone(n.Verdicts), Command: n.Command, Max: n.Max, Status: n.Status,
-			Mode: n.Mode, Environment: n.Environment, Handoff: n.Handoff}
+			Mode: n.Mode, Environment: n.Environment, Handoff: n.Handoff, FinalOutcome: n.FinalOutcome}
 		if n.Type == "wait" && ticket.IsPluginWaitKind(n.Mode) {
 			node.With = projectPluginWaitSettings(n, catalog)
 		}

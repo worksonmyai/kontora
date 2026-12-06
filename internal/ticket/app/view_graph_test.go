@@ -16,7 +16,7 @@ func graphViewFixture() (*config.Config, *ticket.Ticket) {
 	graph := &config.WorkflowGraph{Version: 2, Entry: "work", Nodes: []config.WorkflowNode{
 		{ID: "unused", Type: "agent", Stage: "code", Agent: "other"},
 		{ID: "stop", Type: "end", Status: "paused"},
-		{ID: "work", Type: "agent", Stage: "code", Agent: "coder", Verdicts: []string{"ready"}},
+		{ID: "work", Type: "agent", Stage: "code", Agent: "coder", Verdicts: []string{"ready"}, FinalOutcome: true},
 		{ID: "again", Type: "loop", Max: 2},
 	}, Edges: []config.WorkflowEdge{{From: config.WorkflowPort{Node: "again", Port: "repeat"}, To: "work"}, {From: config.WorkflowPort{Node: "again", Port: "exhausted"}, To: "stop"}}}
 	cfg := &config.Config{Pipelines: map[string]config.PipelineDefinition{"graph": {Graph: graph}}}
@@ -41,6 +41,8 @@ func TestBuildView_GraphTopologyAndExecution(t *testing.T) {
 			require.NotNil(t, v.GraphExecution)
 			assert.Empty(t, v.Stages, "graph node order is not a legacy stage sequence")
 			assert.Equal(t, "unused", v.GraphDefinition.Nodes[0].ID)
+			assert.False(t, v.GraphDefinition.Nodes[0].FinalOutcome)
+			assert.True(t, v.GraphDefinition.Nodes[2].FinalOutcome)
 			assert.Equal(t, "work", v.GraphDefinition.Entry)
 			assert.Equal(t, "coder", v.Agent)
 			assert.Empty(t, v.GraphExecution.CurrentTemplate, "the current visit has no saved template yet")

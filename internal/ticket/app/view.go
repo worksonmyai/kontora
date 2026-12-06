@@ -150,6 +150,10 @@ type GraphNodeView struct {
 	Handoff     string              `json:"handoff,omitempty"`
 }
 
+func (n GraphNodeView) Executable() bool {
+	return (config.WorkflowNode{Type: n.Type}).Executable()
+}
+
 type GraphWakeView struct {
 	Max          int    `json:"max"`
 	CheckTimeout string `json:"check_timeout"`
@@ -240,7 +244,7 @@ func BuildGraphDefinition(graph *config.WorkflowGraph) *GraphDefinitionView {
 	return BuildGraphDefinitionWithCatalog(graph, nil)
 }
 
-// BuildGraphDefinitionWithCatalog masks plugin wait settings unless the descriptor marks them public.
+// BuildGraphDefinitionWithCatalog masks plugin node settings unless the descriptor marks them public.
 func BuildGraphDefinitionWithCatalog(graph *config.WorkflowGraph, catalog config.Catalog) *GraphDefinitionView {
 	if graph == nil {
 		return nil
@@ -251,8 +255,8 @@ func BuildGraphDefinitionWithCatalog(graph *config.WorkflowGraph, catalog config
 		node := GraphNodeView{ID: n.ID, Type: n.Type, Template: n.Stage, Agent: n.Agent,
 			Verdicts: slices.Clone(n.Verdicts), Command: n.Command, Max: n.Max, Status: n.Status,
 			Mode: n.Mode, Environment: n.Environment, Handoff: n.Handoff}
-		if n.Type == "wait" && ticket.IsPluginWaitKind(n.Mode) {
-			node.With = projectPluginWaitSettings(n, catalog)
+		if n.Type == "action" || (n.Type == "wait" && ticket.IsPluginWaitKind(n.Mode)) {
+			node.With = projectPluginNodeSettings(n, catalog)
 		}
 		if n.Poll != nil {
 			node.Poll = n.Poll.String()
@@ -275,7 +279,7 @@ func BuildGraphDefinitionWithCatalog(graph *config.WorkflowGraph, catalog config
 	return v
 }
 
-func projectPluginWaitSettings(node config.WorkflowNode, catalog config.Catalog) json.RawMessage {
+func projectPluginNodeSettings(node config.WorkflowNode, catalog config.Catalog) json.RawMessage {
 	if len(node.With) == 0 {
 		return nil
 	}
@@ -283,13 +287,10 @@ func projectPluginWaitSettings(node config.WorkflowNode, catalog config.Catalog)
 	if json.Unmarshal(node.With, &values) != nil || values == nil {
 		return nil
 	}
-	public := make(map[string]bool)
-	if catalog != nil {
-		if mode, err := catalog.WaitMode(node.Mode); err == nil && mode != nil {
-			for _, field := range mode.Fields {
-				public[field.Name] = !field.Sensitive
-			}
-		}
+	fields, _ := node.PluginFields(catalog)
+	public := make(map[string]bool, len(fields))
+	for _, field := range fields {
+		public[field.Name] = !field.Sensitive
 	}
 	for name := range values {
 		if !public[name] {

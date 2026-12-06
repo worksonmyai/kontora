@@ -58,6 +58,48 @@ func newRegistry(t *testing.T, logsDir string, rec *metrics.Recorder) *Registry 
 	return r
 }
 
+func TestActionDispatch(t *testing.T) {
+	const script = `
+local k = require('kontora')
+return k.plugin {
+  name = 'script',
+  settings = {{name='prefix', type='string', default='unset'}},
+  actions = {{name='report', ports={'done'},
+    settings = {{name='suffix', type='string', default='!'}},
+    run = function(i)
+      assert(i.mode == 'ci/report')
+      assert(i.plugin.name == 'ci' and i.plugin.instance == 'studio' and i.plugin.kontora_version == 'dev')
+      return {port='done', summary=i.plugin.settings.prefix .. i.invocation_id .. i.settings.suffix}
+    end}},
+}
+`
+	r := newRegistry(t, "", nil)
+	var caller Caller = r
+	r.Replace(map[string]Spec{"ci": loadSpec(t, script, "ci.lua", `{"prefix":"invocation "}`)})
+	for _, tc := range []struct{ name, settings, want string }{
+		{"default", ``, "invocation ident!"},
+		{"override", `{"suffix":"?"}`, "invocation ident?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := caller.Action(t.Context(), "ci/report", pluginwire.ActionInput{
+				Mode: "ignored", Plugin: pluginwire.PluginContext{Name: "ignored"},
+				Settings: json.RawMessage(tc.settings), InvocationID: "ident",
+			})
+			require.NoError(t, err)
+			require.Equal(t, pluginwire.ActionResult{Port: "done", Summary: tc.want}, got)
+		})
+	}
+	_, err := caller.Action(t.Context(), "missing/report", pluginwire.ActionInput{})
+	require.ErrorIs(t, err, ErrUnavailable)
+	_, err = caller.Action(t.Context(), "ci/missing", pluginwire.ActionInput{})
+	require.ErrorContains(t, err, `unknown action mode "ci/missing"`)
+	_, err = caller.Action(t.Context(), "ci/report", pluginwire.ActionInput{Settings: json.RawMessage(`[]`)})
+	require.ErrorContains(t, err, "plugin settings must be a JSON object")
+	require.Equal(t, []Status{{Name: "ci", Path: "ci.lua", State: "loaded", Calls: 4, Errors: 2, Actions: []string{"ci/report"}}}, caller.List())
+	r.Replace(map[string]Spec{"ci": loadSpec(t, testScript, "ci.lua", "")})
+	require.Empty(t, caller.List()[0].Actions)
+}
+
 func TestCallsAndStatus(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))

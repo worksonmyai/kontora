@@ -1,24 +1,24 @@
 # Automations
 
-An automation runs an agent with a saved prompt, repository, and schedule. Each run has its own identity, terminal, and log.
-Automations do not create tickets or inherit ticket pipelines. They share the daemon's agent capacity with tickets.
-Enabled schedules and manual runs work with `auto_pick_up: false`.
+An automation runs an agent with a saved prompt and repository. It can start on a schedule, on an event, or on request.
+Each run has its own identity, terminal, and log. It does not create a ticket or inherit a ticket pipeline.
+Automations share the daemon's agent capacity with tickets. They work with `auto_pick_up: false`.
 
 ## Creating and controlling an automation
 
 Open Automations in the dashboard, use `kontora automation`, or edit `automations:` in the daemon's YAML configuration.
 The CLI, dashboard, and [HTTP API](api.md#automations) write the same configuration file through the daemon.
-Omitting `enabled` in YAML or API requests leaves scheduling disabled. The CLI also defaults to disabled.
-Review the dashboard's Enabled setting, schedule preview, and agent permissions before saving unattended runs.
+Omitting `enabled` in YAML or API requests leaves automatic runs disabled. The CLI also defaults to disabled.
+Review the schedule preview, event triggers, and agent permissions before enabling automatic runs.
 
 The dashboard list (`#/automations`) supports state and text filters.
 Detail (`#/automations/<id>`) shows run history, the prompt, and the current terminal.
 Use `#/automations/new` to create a definition or `#/automations/<id>/edit` to edit one.
 Duplicate creates a separate definition. Delete removes the configuration entry and stops unfinished work; historical runs and logs remain.
 
-Pause disables future scheduled runs. It does not cancel accepted runs.
+Pause disables scheduled runs and event triggers. It does not cancel accepted runs.
 Run now also works while paused. Stop targets a specific run, including a queued run.
-Resume selects a future schedule slot instead of replaying paused time.
+Resume does not replay missed schedule slots or events.
 Use `kontora attach <automation-id>` for the current terminal. Attachment is read-only unless you select read-write mode.
 
 Prompts do not enforce permissions. For example, “do not edit files” does not make an agent read-only.
@@ -49,8 +49,8 @@ kontora automation resume morning-report
 kontora automation pause morning-report
 ```
 
-Creation and duplication default to disabled scheduling. `--enabled` enables scheduling; `--enabled=false` sets false explicitly.
-`--prompt-file -` reads stdin. Updates preserve omitted fields and accept every specification field except the immutable key.
+Creation and duplication disable automatic runs by default. `--enabled` enables them; `--enabled=false` sets false explicitly.
+`--prompt-file -` reads stdin. Updates preserve omitted fields, including event triggers. The CLI cannot change event triggers.
 Update, delete, pause, and resume use revision checks. `--revision N` supplies a positive expected revision; otherwise the CLI uses the fetched revision.
 A conflict fails without an automatic retry. Inspect the current definition before repeating a mutation.
 
@@ -71,7 +71,9 @@ Delete requires `--yes` or `-f` and retains history and logs.
 
 Creation, duplication, and manual runs accept `--request-id ID`. If omitted, the CLI generates one identity and prints it to stderr before sending.
 Manual runs also print the resolved full automation ID. Keep both values after an uncertain response; mutations do not retry automatically.
-To retry a manual run, use the original full ID and request ID together. An explicit request ID is rejected with a key.
+To supply input for a manual run, use `--input-file ./input.json`. Use `--input-file -` to read standard input instead.
+The file must contain one JSON value and be at most 64 KiB. The dashboard's Run now action sends no input.
+To retry a manual run, use the original full ID, request ID, and input. An explicit request ID is rejected with a key.
 For duplicate retries, keep the source inputs unchanged. Changed inputs with the same request ID remain a conflict.
 
 Every noninteractive child accepts `--json`, with API objects on stdout and diagnostics on stderr.
@@ -103,7 +105,8 @@ automations:
 ```
 
 The map key is a lowercase kebab-case name, such as `morning-report`. The server assigns a separate ID: `aut-` followed by 32 lowercase hexadecimal characters.
-Required fields are `name`, `prompt`, `path`, and `schedule`. `agent` defaults to `default_agent` when loading YAML.
+Required fields are `name`, `prompt`, and `path`. Set `schedule`, at least one `on` trigger, or both.
+`agent` defaults to `default_agent` when loading YAML.
 A model override requires an agent that supports model selection.
 Defaults are `timezone: UTC`, `workspace: worktree`, `overlap: skip`, and `timeout: 30m`.
 The timeout must be a positive duration.
@@ -134,7 +137,7 @@ Cron follows timezone clock changes. A nonexistent local time has no run; repeat
 Intervals use elapsed time rather than local wall time.
 Preview returns four future timestamps without changing configuration.
 
-Creating, enabling, or rescheduling a definition selects a future slot.
+For definitions with a schedule, creating, enabling, or rescheduling selects a future slot.
 Other edits preserve the schedule cursor. Cursor advancement does not change the definition's editable revision.
 Recorded schedule receipts prevent the same slot from running twice after a retry or restart.
 A slot more than one minute late is recorded as skipped. The daemon advances to a future slot without replaying every missed interval.
@@ -142,9 +145,49 @@ The schedule controls acceptance, not the exact launch time: a run can wait for 
 
 For a one-time ticket delay, use [`scheduled_at`](tickets.md#scheduled-pickup) instead. It promotes an existing ticket to `todo`.
 
+## Event triggers
+
+Use `on` to start an enabled automation when Kontora observes a ticket lifecycle event. A schedule is optional. In this example, `path` sets the repository for the run.
+It does not filter events, so the report runs for matching tickets from any project.
+
+```yaml
+automations:
+  ticket-report:
+    name: Report on completed tickets
+    prompt: |
+      {{ if eq .Run.Trigger "event" }}
+      Summarize the changes for ticket {{ .Run.Input.ticket_id }}.
+      {{ else }}
+      Summarize recent changes in the repository.
+      {{ end }}
+    path: ~/projects/app
+    agent: claude
+    on:
+      - event: status_changed
+        from: [in_progress, human_review]
+        to: [done]
+    enabled: true
+```
+
+Each definition accepts up to 16 triggers:
+
+| `event` | When it matches |
+|---------|-----------------|
+| `ticket_created` | Kontora first observes a ticket after startup. Existing tickets do not trigger runs during startup. |
+| `status_changed` | Kontora observes a change to a ticket's status. |
+| `worktree_removed` | Kontora removes a ticket's worktree. |
+
+Use `from` and `to` only with `status_changed`. Each is a list of known statuses and matches any status in that list.
+Omitting a list leaves that side of the change unrestricted. Set `project` to match only events from one configured project.
+A matching event starts at most one run per definition, even when several triggers match.
+Event delivery is best effort. A full event queue can drop events, and the daemon does not replay past events after restart or resume.
+
+Edit triggers in the daemon's YAML configuration or through the [API](api.md#definitions-and-creation).
+The dashboard displays triggers without editing them. Dashboard and CLI updates and duplication preserve existing triggers.
+
 ## Overlap
 
-The overlap policy applies to unfinished runs from the same automation. It covers manual and scheduled requests.
+The overlap policy applies to unfinished runs from the same automation, regardless of what started the run.
 Only one run executes at a time:
 
 | Policy | New request while a run is unfinished |
@@ -169,10 +212,15 @@ Prompts use Go templates with these contexts:
 | Context | Available fields |
 |---------|------------------|
 | `.Automation` | `ID`, `Key`, `Name`, `Path`, `Agent`, `Model`, `Schedule`, `Timezone`, `Workspace`, `Overlap`, `Timeout`, `Enabled` |
-| `.Run` | `Number` (also `N`), `InvocationID`, `Branch`, `Date`, `Trigger`, `ScheduledFor`, `AcceptedAt`, `StartedAt`, `CompletedAt`, `Outcome`, `Result`, `ExitCode`, `Cost` |
+| `.Run` | `Number` (also `N`), `InvocationID`, `Branch`, `Date`, `Trigger`, `ScheduledFor`, `AcceptedAt`, `StartedAt`, `CompletedAt`, `Outcome`, `Result`, `ExitCode`, `Cost`, `Input`, `InputJSON` |
 | `.LastRun` | The same run fields for the previous executed terminal run, excluding skipped runs. Zero values before the first execution. |
 
 `{{ file "context.md" }}` reads from the run's working directory.
+`.Run.Input` is the decoded JSON value. Go templates compare JSON numbers (`json.Number`) as strings.
+For example, use `{{ if eq .Run.Input.retries "2" }}` to match the JSON number `2`.
+`.Run.InputJSON` is the JSON text, or an empty string when the run has no input.
+For an event run, the input contains event fields such as `id`, `kind`, `ticket_id`, `from`, `to`, `project`, and `at`.
+Scheduled runs have no input. Manual and plugin runs can supply input.
 Ticket and epic template contexts are not available.
 A run freezes its definition, agent command, environment, hooks, timeout, and workspace paths when accepted.
 Later configuration changes apply to new runs.
@@ -190,7 +238,8 @@ Phases are `queued`, `preparing`, `running`, `stopping`, `terminal`, and `recove
 Only terminal runs have an outcome: `complete`, `failed`, or `skipped`.
 Stopping is a request, not proof that the process stopped.
 
-History shows manual or scheduled triggers, timestamps, logical and observed exit codes, result text, and estimated cost.
+History shows what triggered each run, timestamps, logical and observed exit codes, result text, and estimated cost.
+The API and CLI JSON output also expose retained run input. Do not put secrets in input.
 Cost is nullable. Missing usage or pricing is unknown, not zero.
 Definition statistics report priced and tracked runs so partial spend coverage remains visible.
 
@@ -218,7 +267,7 @@ A daemon without a configuration path falls back to its primary ticket directory
 One local daemon owns a scope's lock. A separate lock protects the automation log namespace from another owner.
 Lock contention or invalid snapshots makes Automations unavailable without disabling ordinary tickets.
 State directories use `0700`; snapshots, lock files, and run artifacts use private file permissions.
-Frozen prompts remain plaintext inside private state and artifacts.
+Frozen prompts and run input remain plaintext in private state. Run artifacts can also contain rendered prompts.
 
 Run artifacts are under `<logs_dir>/automations/<key>/<n>/`.
 The composed log is `<logs_dir>/automations/<key>/<n>.log`.

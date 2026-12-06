@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -375,6 +376,44 @@ func TestSecondaryClaim(t *testing.T) {
 			d.mu.Unlock()
 		})
 	}
+}
+
+func TestSecondaryClaimSeedsLifecycleWithoutCreatingTicket(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: dir}}
+	const id = "tst-claim"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, id+".md"), []byte(h.taskMD(id, "human_review", "one-stage")), 0o644))
+	d := h.newDaemon(h.cfg)
+	// No primary watcher: this models the watcher skipping the still-blocked destination.
+	stop, err := d.startSecondary(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	var events []event.Event
+	d.events.SetConsumers([]event.Consumer{{
+		Name: "capture",
+		Accept: func(e event.Event) bool {
+			if e.TicketID == id {
+				events = append(events, e)
+			}
+			return false
+		},
+	}})
+	d.events.Start(t.Context())
+	t.Cleanup(d.events.Stop)
+	source := d.ListTicketSources()[0].ID
+	info, err := d.GetSecondaryTicket(source, id)
+	require.NoError(t, err)
+	claimed, err := d.ClaimSecondaryTicket(source, id, info.Revision)
+	require.NoError(t, err)
+	require.Equal(t, "open", claimed.Status)
+	require.Empty(t, events)
+
+	require.NoError(t, d.MoveTicket(id, "done"))
+	require.Len(t, events, 1)
+	require.Equal(t, event.StatusChanged, events[0].Kind)
+	require.Equal(t, "open", events[0].From)
+	require.Equal(t, "done", events[0].To)
 }
 
 func TestSecondaryAssistantRefusal(t *testing.T) {

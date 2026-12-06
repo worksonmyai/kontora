@@ -19,7 +19,7 @@ func TestScheduleValidation(t *testing.T) {
 	for _, value := range []string{"* * * * *", "0 */6 * * *", "0 9 * * 1-5", "1,2,3 4 1-10/2 * 0", "1m", "30m", "6h", "1.5h", "0.5h", "1.5h30m", "1.0m", "60s"} {
 		t.Run(value, func(t *testing.T) { _, err := Compile(value, "UTC"); require.NoError(t, err) })
 	}
-	for _, value := range []string{"", "@hourly", "@every 1m", "0 0 0 * * *", "0 9 * * MON", "0 9 ? * *", "TZ=UTC 0 9 * * *", "CRON_TZ=UTC 0 9 * * *", "60 * * * *", "0 24 * * *", "0 0 31 2 *", "0s", "-1m", "59s", "90s", "1.5m", "1.01m", "1e3m"} {
+	for _, value := range []string{" ", "@hourly", "@every 1m", "0 0 0 * * *", "0 9 * * MON", "0 9 ? * *", "TZ=UTC 0 9 * * *", "CRON_TZ=UTC 0 9 * * *", "60 * * * *", "0 24 * * *", "0 0 31 2 *", "0s", "-1m", "59s", "90s", "1.5m", "1.01m", "1e3m"} {
 		t.Run(value, func(t *testing.T) { _, err := Compile(value, "UTC"); require.ErrorIs(t, err, ErrValidation) })
 	}
 	for _, zone := range []string{"Local", "localtime", "../UTC", "/etc/localtime", "Bad/Timezone", "UTC\x00"} {
@@ -28,6 +28,18 @@ func TestScheduleValidation(t *testing.T) {
 	}
 	_, err := Compile("0 9 * * *", "")
 	require.NoError(t, err)
+}
+
+func TestOptionalSchedule(t *testing.T) {
+	now := instant("2024-01-01T09:00:00Z")
+	schedule, err := Compile("", "Europe/Berlin")
+	require.NoError(t, err)
+	require.Nil(t, schedule)
+	require.True(t, schedule.Next(now).IsZero())
+	_, err = Compile("", "Invalid/Zone")
+	require.ErrorIs(t, err, ErrValidation)
+	_, err = Preview("", "UTC", now, 4)
+	require.ErrorIs(t, err, ErrValidation)
 }
 
 func TestScheduleOccurrences(t *testing.T) {

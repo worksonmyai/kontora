@@ -92,11 +92,11 @@ func TestAutomationOverlap(t *testing.T) {
 				spec.Overlap = overlap
 				def, err := d.UpdateAutomation(def.ID, def.Revision, spec)
 				require.NoError(t, err)
-				first, err := d.RunAutomation(def.ID, "first")
+				first, err := d.RunAutomation(def.ID, "first", nil)
 				require.NoError(t, err)
 				var second automation.Run
 				if trigger == "manual" {
-					second, err = d.RunAutomation(def.ID, "second")
+					second, err = d.RunAutomation(def.ID, "second", nil)
 				} else {
 					now = def.Next
 					require.NoError(t, d.automationTick(now))
@@ -149,11 +149,11 @@ func TestAutomationOverlapQueueBounds(t *testing.T) {
 			spec.Overlap = overlap
 			def, err := d.UpdateAutomation(def.ID, def.Revision, spec)
 			require.NoError(t, err)
-			first, err := d.RunAutomation(def.ID, "first")
+			first, err := d.RunAutomation(def.ID, "first", nil)
 			require.NoError(t, err)
-			second, err := d.RunAutomation(def.ID, "second")
+			second, err := d.RunAutomation(def.ID, "second", nil)
 			require.NoError(t, err)
-			third, err := d.RunAutomation(def.ID, "third")
+			third, err := d.RunAutomation(def.ID, "third", nil)
 			require.NoError(t, err)
 			runs, err := d.AutomationRuns(def.ID)
 			require.NoError(t, err)
@@ -188,9 +188,9 @@ func TestAutomationOverlapQueueBounds(t *testing.T) {
 
 func TestAutomationManualReceiptsAndFrozenSpec(t *testing.T) {
 	h, d, def, _ := automationFixture(t)
-	first, err := d.RunAutomation(def.ID, "same-request")
+	first, err := d.RunAutomation(def.ID, "same-request", nil)
 	require.NoError(t, err)
-	replay, err := d.RunAutomation(def.ID, "same-request")
+	replay, err := d.RunAutomation(def.ID, "same-request", nil)
 	require.NoError(t, err)
 	assert.Equal(t, first, replay)
 	assert.Len(t, d.automationJobs, 1)
@@ -199,11 +199,11 @@ func TestAutomationManualReceiptsAndFrozenSpec(t *testing.T) {
 	spec.Enabled = false
 	def, err = d.UpdateAutomation(def.ID, def.Revision, spec)
 	require.NoError(t, err)
-	replay, err = d.RunAutomation(def.ID, "same-request")
+	replay, err = d.RunAutomation(def.ID, "same-request", nil)
 	require.NoError(t, err)
 	assert.Equal(t, first, replay)
 	assert.NotEqual(t, spec, replay.Spec)
-	next, err := d.RunAutomation(def.ID, "different-request")
+	next, err := d.RunAutomation(def.ID, "different-request", nil)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), next.N)
 	assert.Equal(t, spec, next.Spec)
@@ -213,7 +213,7 @@ func TestAutomationManualReceiptsAndFrozenSpec(t *testing.T) {
 	automationClose(t, d)
 	closeStore := d.startAutomations(h.tasksDir)
 	defer closeStore()
-	replay, err = d.RunAutomation(def.ID, "same-request")
+	replay, err = d.RunAutomation(def.ID, "same-request", nil)
 	require.NoError(t, err)
 	assert.Equal(t, first.N, replay.N)
 	assert.Equal(t, first.InvocationID, replay.InvocationID)
@@ -269,7 +269,7 @@ func TestAutomationScheduleDisposition(t *testing.T) {
 
 func TestAutomationStopBeforeLaunch(t *testing.T) {
 	h, d, def, _ := automationFixture(t)
-	first, err := d.RunAutomation(def.ID, "run")
+	first, err := d.RunAutomation(def.ID, "run", nil)
 	require.NoError(t, err)
 	stopped, err := d.StopAutomation(def.ID, first.N)
 	require.NoError(t, err)
@@ -300,7 +300,7 @@ func TestAutomationExecution(t *testing.T) {
 			cfg := *d.config()
 			cfg.Agents = map[string]config.Agent{"agent1": {Binary: "/bin/sh", Args: []string{"-c", tc.script}}}
 			d.cfg.Store(&cfg)
-			run, err := d.RunAutomation(def.ID, "run")
+			run, err := d.RunAutomation(def.ID, "run", nil)
 			require.NoError(t, err)
 			assert.True(t, automationTakeJob(t, d).run(context.Background()))
 			run, err = d.automationStore.GetRun(def.ID, run.N)
@@ -353,7 +353,7 @@ func TestAutomationExecutionCancellation(t *testing.T) {
 				<-ctx.Done()
 				return process.Result{ExitCode: 143, Termination: process.TerminationProcessGroupGone}, ctx.Err()
 			}
-			run, err := d.RunAutomation(def.ID, "run")
+			run, err := d.RunAutomation(def.ID, "run", nil)
 			require.NoError(t, err)
 			done := make(chan bool, 1)
 			job := automationTakeJob(t, d)
@@ -410,7 +410,7 @@ func TestAutomationPromptContext(t *testing.T) {
 	_, err = d.skipAutomationLocked(skipped, "overlap")
 	require.NoError(t, err)
 	spec := def.Spec
-	spec.Prompt = `{{ .Automation.Key }}|{{ .Run.Number }}|{{ .Run.Trigger }}|{{ .Run.Branch }}|{{ .LastRun.Result }}|{{ file "context.txt" }}`
+	spec.Prompt = `{{ .Automation.Key }}|{{ .Run.Number }}|{{ .Run.Trigger }}|{{ .Run.Branch }}|{{ .LastRun.Result }}|{{ file "context.txt" }}|{{ .Run.Input.ticket_id }}|{{ .Run.InputJSON }}`
 	spec.Workspace = "repo"
 	def, err = d.UpdateAutomation(def.ID, def.Revision, spec)
 	require.NoError(t, err)
@@ -419,14 +419,14 @@ func TestAutomationPromptContext(t *testing.T) {
 		captured <- p
 		return process.Result{ExitCode: 0, Termination: process.TerminationProcessGroupGone}, nil
 	}
-	run, err := d.RunAutomation(def.ID, "current")
+	run, err := d.RunAutomation(def.ID, "current", []byte(`{"ticket_id":"tst-input"}`))
 	require.NoError(t, err)
 	assert.True(t, automationTakeJob(t, d).run(context.Background()))
 	p := <-captured
 	require.NotEmpty(t, p.Args)
 	saved, err := d.automationStore.GetRun(def.ID, run.N)
 	require.NoError(t, err)
-	assert.Contains(t, p.Args[len(p.Args)-1], fmt.Sprintf("daily-report|3|manual|%s|Previous report|repository context", saved.Branch))
+	assert.Contains(t, p.Args[len(p.Args)-1], fmt.Sprintf(`daily-report|3|manual|%s|Previous report|repository context|tst-input|{"ticket_id":"tst-input"}`, saved.Branch))
 	assert.Contains(t, p.Args[len(p.Args)-1], "kontora result --input-file")
 	assert.Contains(t, p.Args[len(p.Args)-1], def.ID)
 	repo, err := filepath.EvalSymlinks(h.repoDir)
@@ -457,7 +457,7 @@ func TestAutomationPromptRenderFailure(t *testing.T) {
 				called = true
 				return process.Result{}, nil
 			}
-			run, err := d.RunAutomation(def.ID, "run")
+			run, err := d.RunAutomation(def.ID, "run", nil)
 			require.NoError(t, err)
 			assert.True(t, automationTakeJob(t, d).run(context.Background()))
 			run, err = d.automationStore.GetRun(def.ID, run.N)
@@ -473,7 +473,7 @@ func TestAutomationPromptRenderFailure(t *testing.T) {
 
 func TestAutomationRecoveryBlocksOverlap(t *testing.T) {
 	h, d, def, _ := automationFixture(t)
-	first, err := d.RunAutomation(def.ID, "first")
+	first, err := d.RunAutomation(def.ID, "first", nil)
 	require.NoError(t, err)
 	_, err = d.automationStore.UpdateRun(def.ID, first.N, func(r *automation.Run) error { r.Phase = "running"; r.StartedAt = time.Now(); return nil })
 	require.NoError(t, err)
@@ -486,7 +486,7 @@ func TestAutomationRecoveryBlocksOverlap(t *testing.T) {
 	assert.Equal(t, "recovery_required", first.Phase)
 	assert.Empty(t, first.Outcome)
 	assert.Contains(t, first.Result, "termination recovery")
-	next, err := d.RunAutomation(def.ID, "next")
+	next, err := d.RunAutomation(def.ID, "next", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "terminal", next.Phase)
 	assert.Equal(t, "skipped", next.Outcome)
@@ -518,7 +518,7 @@ func TestAutomationDaemonLifecycle(t *testing.T) {
 		}
 	})
 	require.Eventually(t, func() bool { _, err := d.ListAutomations(); return err == nil }, 5*time.Second, 10*time.Millisecond)
-	run, err := d.RunAutomation(def.ID, "lifecycle")
+	run, err := d.RunAutomation(def.ID, "lifecycle", nil)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		runs, e := d.AutomationRuns(def.ID)

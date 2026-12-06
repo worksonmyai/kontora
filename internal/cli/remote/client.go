@@ -184,6 +184,10 @@ func (c *Client) doJSONContext(ctx context.Context, method, path string, reqBody
 		}
 		rdr = bytes.NewReader(b)
 	}
+	return c.doJSONRequest(ctx, method, path, rdr, out)
+}
+
+func (c *Client) doJSONRequest(ctx context.Context, method, path string, rdr io.Reader, out any) error {
 	req, err := c.newRequest(ctx, method, path, rdr)
 	if err != nil {
 		return err

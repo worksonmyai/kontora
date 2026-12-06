@@ -2,10 +2,13 @@ import { layoutWorkflowGraph } from './workflow_layout.js';
 
 const failurePorts = new Set(['fail', 'failed', 'exhausted', 'timeout']);
 const edgeKey = ({ from, port, to }) => JSON.stringify([from, port, to]);
-const types = { agent: 'agent', check: 'check', condition: 'if', loop: 'loop', wait: 'wait', end: 'end' };
+const types = { agent: 'agent', check: 'check', action: 'action', condition: 'if', loop: 'loop', wait: 'wait', end: 'end' };
+const executable = new Set(['agent', 'check', 'action']);
+export const workflowExecutable = type => executable.has(type);
 const descriptions = {
   agent: 'Runs the configured agent in the ticket worktree.',
   check: 'Runs the configured command. Exit code 0 passes; any other exit code fails.',
+  action: 'Runs the configured plugin action and follows the port it returns. Errors and timeouts pause without taking an edge.',
   condition: 'Compares one field from the last executable result.',
   loop: 'Allows a set number of repeats per execution. Restarting at entry resets the count.',
 };
@@ -197,7 +200,7 @@ export function buildWorkflowGraph(definition, execution, runs, { now, running, 
     if (!routing.has(e.from)) routing.set(e.from, []);
     routing.get(e.from).push(e);
   }
-  const liveExecutable = running && ['agent', 'check'].includes(byID.get(execution?.current_node)?.type);
+  const liveExecutable = running && workflowExecutable(byID.get(execution?.current_node)?.type);
   const visits = recordedVisits(execution, runs, liveExecutable, runCost, now, routing);
   const collapsed = new Map();
   const edges = [], visibleEdges = new Set();
@@ -206,8 +209,8 @@ export function buildWorkflowGraph(definition, execution, runs, { now, running, 
     const edge = { from: e.from.node, port: e.from.port, to: e.to };
     const count = counts.get(edgeKey(edge)) || 0;
     const next = edge.from === execution?.current_node && wait?.node_id === edge.from && !wait.disarmed && wait.phase === 'pending';
-    const state = count ? failurePorts.has(edge.port) ? 'fail' : 'taken' : next ? 'next' : 'idle';
     const source = byID.get(edge.from), target = byID.get(edge.to);
+    const state = count ? (source?.type !== 'action' && failurePorts.has(edge.port) ? 'fail' : 'taken') : next ? 'next' : 'idle';
     if (!ports.has(edge.from)) ports.set(edge.from, []);
     ports.get(edge.from).push(edge);
     if (!source || !target) continue;
@@ -234,12 +237,12 @@ export function buildWorkflowGraph(definition, execution, runs, { now, running, 
     const used = loop?.used ?? 0, max = loop ? loop.max || '?' : node.max;
     const usedLabel = `${used} of ${max} used`;
     const visitsByID = visits.get(node.id);
-    const atExecutable = current && !running && ['agent', 'check'].includes(node.type) && !visitsByID?.get(execution.visit_id)?.attempts.length;
+    const atExecutable = current && !running && workflowExecutable(node.type) && !visitsByID?.get(execution.visit_id)?.attempts.length;
     const nodeVisits = [...(visitsByID?.values() || [])];
     for (const visit of nodeVisits) visit.attempts.sort((a, b) => a.number - b.number);
     const attempts = nodeVisits.flatMap(v => v.attempts);
     const last = attempts.at(-1);
-    const routeState = lastEdge ? (failurePorts.has(lastEdge.port) ? 'failed' : 'done') : null;
+    const routeState = lastEdge ? (node.type !== 'action' && failurePorts.has(lastEdge.port) ? 'failed' : 'done') : null;
     const sink = node.type === 'end' && node.status === 'paused';
     const visited = reached.has(node.id) || !!nodeVisits.length || !!loop?.used;
     const state = waiting ? (wait.disarmed ? 'disarmed' : 'current') : evaluating ? 'current' : (atCommandCondition || atExecutable) ? 'reached' :

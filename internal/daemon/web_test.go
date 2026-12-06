@@ -20,7 +20,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/cli/remote"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/logfmt"
-	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/stats"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -43,7 +42,8 @@ func TestDaemon_NewTicketPublicationRefusesCollisions(t *testing.T) {
 				}
 				tk, err := ticket.ParseBytes([]byte(h.taskMD(id, "open", "one-stage")))
 				require.NoError(t, err)
-				require.Error(t, d.createTicketFile(tk, path, notify.OriginRequest))
+				_, err = d.createTicketFile(tk, path)
+				require.Error(t, err)
 				if symlink {
 					target, err := os.Readlink(collision)
 					require.NoError(t, err)

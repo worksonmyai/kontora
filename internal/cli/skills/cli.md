@@ -1036,10 +1036,9 @@ kontora stats --range 1w --project myrepo
 
 ## kontora automation
 
-`kontora automation COMMAND [flags]` manages scheduled agents without tickets.
-An automation runs an agent on a saved prompt, repository and schedule. See
-`kontora skills show config automations` for the YAML, schedule syntax, overlap
-policies, workspaces and prompt data.
+`kontora automation COMMAND [flags]` manages agent automations without tickets.
+An automation runs an agent with a saved prompt and repository. It can start on a schedule, on an event, or on request.
+See `kontora skills show config automations` for the YAML, schedule syntax, overlap policies, workspaces, and prompt data.
 All operations use the daemon API, including local reads and schedule preview.
 There is no offline fallback to runtime storage. An explicit `--url` works without
 local configuration. Parent and child `-h` work offline.
@@ -1076,12 +1075,12 @@ and last outcome.
 ## kontora automation view
 
 `kontora automation view REF [flags]` shows the complete specification, prompt,
-revision, schedule, current and last runs, statistics, and cost coverage.
+revision, schedule, event triggers, current and last runs, statistics, and cost coverage.
 
 ## kontora automation new
 
-`kontora automation new [flags]` creates a definition in the daemon's YAML.
-Scheduling defaults to disabled.
+`kontora automation new [flags]` creates a scheduled definition in the daemon's YAML.
+Automatic runs default to disabled.
 
 - `--name NAME` — required display name.
 - `--prompt-file FILE` — required local prompt template file; `-` reads stdin.
@@ -1094,7 +1093,7 @@ Scheduling defaults to disabled.
 - `--workspace MODE` — `worktree` (default) or `repo`.
 - `--overlap POLICY` — `skip` (default), `queue`, or `replace`.
 - `--timeout DURATION` — positive duration, default `30m`.
-- `--enabled` — enable scheduling, default false. `--enabled=false` sets false explicitly.
+- `--enabled` — enable automatic runs, default false. `--enabled=false` sets false explicitly.
 - `--request-id ID` — stable request identity, generated once when omitted.
 
 ```sh
@@ -1116,7 +1115,8 @@ Accepts every specification flag from `new` except the immutable `--key`:
 `--timezone`, `--workspace`, `--overlap`, `--timeout`, and `--enabled`.
 At least one field is required. The CLI fetches the definition, preserves omitted
 fields, and submits the complete specification. `--model ''` clears the override;
-`--enabled=false` disables scheduling. `--prompt-file -` reads stdin.
+`--enabled=false` disables automatic runs. `--prompt-file -` reads stdin.
+Update preserves event triggers. Use `--schedule ''` to remove a schedule if event triggers are already set.
 Update does not accept `--request-id`.
 
 `--revision N` supplies a positive expected revision. Otherwise the CLI uses the
@@ -1127,7 +1127,7 @@ repeating a change.
 ## kontora automation duplicate
 
 `kontora automation duplicate REF [flags]` copies the specification into a new,
-disabled definition. Accepts `--name NAME`, `--key KEY`, `--enabled`, and
+disabled definition. The copy keeps the event triggers. Accepts `--name NAME`, `--key KEY`, `--enabled`, and
 `--request-id ID`. The default name is `<name> (copy)`; the server derives the key
 when omitted. Retry with unchanged source inputs and the same request ID.
 Changed inputs under the same request ID remain a conflict.
@@ -1141,23 +1141,26 @@ JSON confirmation contains the resolved `id` and `deleted` status.
 
 ## kontora automation pause
 
-`kontora automation pause REF [flags]` disables future scheduled runs without
+`kontora automation pause REF [flags]` disables schedules and event triggers without
 cancelling accepted runs. Manual runs remain available while paused.
 Accepts `--revision N`.
 
 ## kontora automation resume
 
-`kontora automation resume REF [flags]` enables future scheduling without
-replaying paused time. Accepts `--revision N`.
+`kontora automation resume REF [flags]` enables schedules and event triggers without
+replaying missed slots or events. Accepts `--revision N`.
 
 ## kontora automation run
 
 `kontora automation run REF [flags]` requests a manual run, including while paused.
-Accepts `--request-id ID`. The response's phase, outcome, and result describe the
-accepted request, not proof of completion. Overlap policy can queue or skip it.
+Accepts `--request-id ID` and `--input-file FILE`. The file must contain one JSON
+value and be at most 64 KiB. Use `--input-file -` to read stdin.
+The response describes the accepted request, not proof of completion.
+The overlap policy can queue or skip the request.
 
 Manual runs print the resolved full automation ID and request ID to stderr before
-sending. After an uncertain response, retry with that original identity pair.
+sending. After an uncertain response, retry with that original identity pair
+and the same input.
 An explicit `--request-id` requires the original full automation ID, never a key.
 A recreated key could otherwise launch a different definition.
 
@@ -1342,8 +1345,8 @@ The other subcommands run locally:
 |---------|--------------|
 | `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if `min_poll` is below 10 seconds. |
-| `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `deliver`, or `doctor`. |
-| `kontora plugin new [--wait\|--channel] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
+| `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor`. |
+| `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
 
 For `describe` and `call`, use a configured name, a bundled name, or a script
 path. A configured name takes priority over a file with the same name. Use
@@ -1353,21 +1356,23 @@ Only call scripts you trust. Callbacks can use host modules, including commands
 and HTTP. State is temporary unless you pass `--state-dir PATH`.
 
 For `call`, `--plugin-with JSON` replaces the configured plugin-level settings.
-Descriptor defaults still apply. Use `--with JSON` for wait or channel settings.
+Descriptor defaults still apply. Use `--with JSON` for wait, action, or channel settings.
 With `doctor`, use either `--plugin-with` or its alias `--with`.
 
-`--input JSON` takes probe fields or a delivery object with
-`channel` and `event`. If the script provides more than one type for the method,
-set `mode` or `channel.type` in `--input`.
+`--input JSON` takes probe fields such as `commit`, action fields such as
+`invocation_id`, or a delivery object with `channel` and `event`. For `probe`
+and `action`, set `mode` if the script declares more than one choice for that
+method. For `deliver`, set `channel.type` if the script declares more than one
+channel. An action returns a declared `port` and can include `summary` and `output`.
 
 A callback error prints a JSON error and exits 1. Argument and script-load
 errors go to stderr without a JSON result. A `fail` row from `plugin call ... doctor`
 is a result, not a call error. Lua `print` and `k.log` output go to stderr.
 
 ```sh
-kontora plugin new --wait ./example.lua
-kontora plugin check ./example.lua
-kontora plugin call ./example.lua probe
+kontora plugin new --action ./example-action.lua
+kontora plugin check ./example-action.lua
+kontora plugin call ./example-action.lua action
 ```
 
 See `kontora skills show plugins` for setup, local authoring examples, and links

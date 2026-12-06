@@ -3,6 +3,7 @@
 package hook
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,11 +26,12 @@ type Spec struct {
 	Fatal bool
 }
 
-// Context is what a hook is told about the run it belongs to. Every field is
-// passed as KONTORA_<FIELD>, with ExitCode omitted while nil so that only a
-// post-run event sets KONTORA_EXIT_CODE.
+// Context supplies the hook environment and working directory.
 type Context struct {
 	Event      string
+	From       string
+	To         string
+	Dir        string // overrides Worktree as the working directory
 	TicketID   string
 	TicketFile string
 	Worktree   string
@@ -38,7 +40,7 @@ type Context struct {
 	Stage      string
 	Agent      string
 	Project    string
-	ExitCode   *int
+	ExitCode   *int // Nil omits KONTORA_EXIT_CODE.
 	// RunOutcome is the pre-hook agent outcome; later validation may reject it.
 	RunOutcome   string
 	AutomationID string
@@ -59,6 +61,8 @@ func (c Context) env() []string {
 		"KONTORA_STAGE=" + c.Stage,
 		"KONTORA_AGENT=" + c.Agent,
 		"KONTORA_PROJECT=" + c.Project,
+		"KONTORA_FROM_STATUS=" + c.From,
+		"KONTORA_TO_STATUS=" + c.To,
 		"KONTORA_RUN_OUTCOME=" + c.RunOutcome,
 	}
 	env = append(env, "KONTORA_AUTOMATION_ID="+c.AutomationID)
@@ -123,7 +127,7 @@ func runOne(ctx context.Context, spec Spec, hc Context, env []string, out io.Wri
 	result, err := process.Run(runCtx, process.RunParams{
 		Binary:             "/bin/sh",
 		Args:               []string{"-c", spec.Run},
-		Dir:                hc.Worktree,
+		Dir:                cmp.Or(hc.Dir, hc.Worktree),
 		Stdout:             out,
 		Stderr:             out,
 		Env:                env,

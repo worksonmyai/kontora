@@ -182,6 +182,12 @@ func TestWorkflowAdmissionFingerprintChanges(t *testing.T) {
 		{name: "project hook", change: func(c *config.Config, _ *ticket.Ticket, _ *config.WorkflowGraph) {
 			c.Projects["repo"].Hooks[config.HookStageStart][0].Run = "echo changed"
 		}},
+		{name: "asynchronous hooks", unchanged: true, change: func(c *config.Config, _ *ticket.Ticket, _ *config.WorkflowGraph) {
+			for _, event := range []string{config.HookTicketCreated, config.HookStatusChanged, config.HookWorktreeRemoved} {
+				c.Hooks[event] = []config.Hook{{Run: "echo global"}}
+				c.Projects["repo"].Hooks[event] = []config.Hook{{Run: "echo project"}}
+			}
+		}},
 		{name: "global system prompt", change: func(c *config.Config, _ *ticket.Ticket, _ *config.WorkflowGraph) {
 			c.SystemPrompt = "new system prompt"
 		}},

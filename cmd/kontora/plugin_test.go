@@ -122,6 +122,7 @@ func TestPluginTemplates(t *testing.T) {
 		{"wait", "--wait", "probe", "", `{"port":"pass","summary":"example check passed"}`},
 		{"default", "", "probe", "", `{"port":"pass","summary":"example check passed"}`},
 		{"channel", "--channel", "deliver", `{"event":{"text":"hello from the template"}}`, `{}`},
+		{"action", "--action", "action", "", `{"port":"done","summary":"example action completed"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "script.lua")
@@ -156,13 +157,15 @@ func TestPluginTemplates(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, entries, 1, "failed publication should remove staging files")
 	})
-	t.Run("conflicting flags", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "conflict.lua")
-		out, err := runCLI(t, nil, "plugin", "new", "--channel", "--wait", path)
-		requirePluginExit1(t, err, out)
-		require.Contains(t, out, "use either")
-		require.NoFileExists(t, path)
-	})
+	for _, flags := range [][]string{{"--wait", "--channel"}, {"--action", "--wait"}, {"--channel", "--action"}} {
+		t.Run("conflicting flags "+fmt.Sprint(flags), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "conflict.lua")
+			out, err := runCLI(t, nil, append([]string{"plugin", "new", path}, flags...)...)
+			requirePluginExit1(t, err, out)
+			require.Contains(t, out, "use only one of --wait, --channel, or --action")
+			require.NoFileExists(t, path)
+		})
+	}
 }
 
 func TestPluginLocalTargetResolution(t *testing.T) {
@@ -306,6 +309,14 @@ return k.plugin {
     {type='one', deliver=function() k.log.info('one called') end},
     {type='two', deliver=function() k.log.info('two called') end},
   },
+  settings={{name='prefix', type='string', default='unset'}},
+  actions={
+    {name='report', ports={'done'}, settings={{name='label', type='string', default='default'}},
+      run=function(i)
+        return {port='done', summary=i.plugin.settings.prefix .. i.settings.label, output=i.mode .. ':' .. i.invocation_id}
+      end},
+    {name='broken', ports={'done'}, run=function() return {port='unknown'} end},
+  },
   doctor=function(plugin) return {{level='ok', name='identity', detail=plugin.name}} end,
 }`
 	require.NoError(t, os.WriteFile(multiple, []byte(script), 0o600))
@@ -318,6 +329,10 @@ return k.plugin {
 		{"zero channel types", noTypes, "deliver", `{"channel":{"type":"missing"}}`, "defines no channel types; cannot run deliver"},
 		{"ambiguous wait mode", multiple, "probe", "", "set mode in --input"},
 		{"ambiguous channel type", multiple, "deliver", "", "set channel.type in --input"},
+		{"zero actions", noTypes, "action", "", "defines no actions; cannot run action"},
+		{"ambiguous action", multiple, "action", "", "set mode in --input"},
+		{"unknown action input field", multiple, "action", `{"mode":"report","poll_count":1}`, `unknown field "poll_count"`},
+		{"action wrong namespace", multiple, "action", `{"mode":"other/report"}`, `must select a type of plugin "org/ci"`},
 		{"wrong namespace", multiple, "deliver", `{"channel":{"type":"other/two"}}`, `must select a type of plugin "org/ci"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -334,6 +349,16 @@ return k.plugin {
 	require.NoError(t, err, stderr)
 	require.JSONEq(t, `{}`, stdout)
 	require.Contains(t, stderr, "two called")
+	stdout, stderr, err = runCLISeparated(t, nil, nil, "plugin", "call", multiple, "action",
+		"--input", `{"mode":"org/ci/report","invocation_id":"local-1","settings":{"label":"ignored"}}`,
+		"--plugin-with", `{"prefix":"test "}`, "--with", `{"label":"report"}`)
+	require.NoError(t, err, stderr)
+	require.JSONEq(t, `{"port":"done","summary":"test report","output":"org/ci/report:local-1"}`, stdout)
+	stdout, stderr, err = runCLISeparated(t, nil, nil, "plugin", "call", multiple, "action", "--input", `{"mode":"broken"}`)
+	requirePluginExit1(t, err, stdout+stderr)
+	require.Empty(t, stderr)
+	require.Contains(t, stdout, `"error":`)
+	require.Contains(t, stdout, `returned undeclared port \"unknown\"`)
 	stdout, stderr, err = runCLISeparated(t, nil, nil, "plugin", "call", multiple, "doctor")
 	require.NoError(t, err, stderr)
 	require.JSONEq(t, `[{"level":"ok","name":"identity","detail":"org/ci"}]`, stdout)

@@ -19,6 +19,8 @@ import (
 type automationFlags struct {
 	spec                         automation.Spec
 	key, promptFile, requestID   string
+	inputFile                    string
+	input                        json.RawMessage
 	state, query, project, agent string
 	revision, run                uint64
 	offset, limit                int
@@ -97,10 +99,40 @@ func cmdAutomation() {
 		}
 		opts.spec.Prompt = body
 	}
+	if opts.set["input-file"] {
+		input, err := readAutomationInput(opts.inputFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		opts.input = input
+	}
 	rc := daemonClient(*configPath, *urlFlag, *tokenFlag).WithOperatorToken(*operator)
 	if err := executeAutomation(rc, sub, ref, opts, os.Stdout, os.Stderr); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func readAutomationInput(path string) (json.RawMessage, error) {
+	var src io.Reader = os.Stdin
+	if path != "-" {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("--input-file: %w", err)
+		}
+		defer f.Close()
+		src = f
+	}
+	input, err := io.ReadAll(io.LimitReader(src, automation.MaxInputSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading --input-file: %w", err)
+	}
+	if len(input) == 0 {
+		return nil, errors.New("--input-file must contain one JSON value")
+	}
+	if err := automation.ValidateInput(input); err != nil {
+		return nil, fmt.Errorf("--input-file: %w", err)
+	}
+	return input, nil
 }
 
 func (opts *automationFlags) addFlags(fs *flag.FlagSet, sub string) {
@@ -130,7 +162,7 @@ func (opts *automationFlags) addFlags(fs *flag.FlagSet, sub string) {
 		fs.StringVar(&opts.spec.Name, "name", "", "name for the copy")
 	}
 	if sub == "new" || sub == "update" || sub == "duplicate" {
-		fs.BoolVar(&opts.spec.Enabled, "enabled", false, "enable scheduled runs")
+		fs.BoolVar(&opts.spec.Enabled, "enabled", false, "enable automatic runs")
 	}
 	if sub == "new" || sub == "duplicate" || sub == "run" {
 		fs.StringVar(&opts.requestID, "request-id", "", "retry identity (generated when omitted)")
@@ -147,6 +179,8 @@ func (opts *automationFlags) addFlags(fs *flag.FlagSet, sub string) {
 		fs.StringVar(&opts.query, "query", "", "case-insensitive substring")
 		fs.StringVar(&opts.project, "project", "", "exact project")
 		fs.StringVar(&opts.agent, "agent", "", "exact agent")
+	case "run":
+		fs.StringVar(&opts.inputFile, "input-file", "", "JSON input file ('-' for stdin)")
 	case "delete":
 		fs.BoolVar(&opts.yes, "yes", false, "confirm deletion (required)")
 		fs.BoolVar(&opts.force, "f", false, "confirm deletion (required)")
@@ -254,7 +288,7 @@ func executeAutomation(c *remote.Client, sub, ref string, opts automationFlags, 
 	case "new":
 		return definition(cli.NewAutomation(c, opts.key, opts.requestID, opts.spec, diagnostics))
 	case "run":
-		row, err := cli.RunAutomationRequest(c, ref, opts.requestID, diagnostics)
+		row, err := cli.RunAutomationRequest(c, ref, opts.requestID, opts.input, diagnostics)
 		if err != nil {
 			return err
 		}

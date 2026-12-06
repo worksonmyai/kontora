@@ -420,7 +420,7 @@ func TestAutomationCommandMetadata(t *testing.T) {
 		"update":    {"name", "prompt-file", "path", "agent", "model", "schedule", "timezone", "workspace", "overlap", "timeout", "enabled", "revision"},
 		"duplicate": {"name", "key", "enabled", "request-id"},
 		"delete":    {"yes", "f", "revision"}, "pause": {"revision"}, "resume": {"revision"},
-		"run": {"request-id"}, "stop": {"run"}, "runs": {"offset", "limit"},
+		"run": {"request-id", "input-file"}, "stop": {"run"}, "runs": {"offset", "limit"},
 		"logs": {"run", "raw"}, "preview": {"schedule", "timezone"}, "terminal": {"run"}, "attach": {"run", "rw"},
 	}
 	require.Len(t, parent.Subcommands, len(expected))
@@ -574,6 +574,7 @@ func TestAutomationCompletionRuntime(t *testing.T) {
 				{"plugin children", []string{"plugin", ""}, []string{"list", "describe", "check", "call", "reload", "new"}, nil},
 				{"plugin call flags", []string{"plugin", "call", "ci.lua", "probe", "--"}, []string{"--with", "--plugin-with", "--input", "--state-dir", "--config"}, []string{"--url", "--wait"}},
 				{"plugin reload flags", []string{"plugin", "reload", "ci", "--"}, []string{"--config", "--url", "--token"}, []string{"--input"}},
+				{"plugin new flags", []string{"plugin", "new", "--"}, []string{"--wait", "--channel", "--action"}, []string{"--with", "--config"}},
 				{"skills children", []string{"skills", ""}, []string{"list", "show"}, nil},
 				{"completion children", []string{"completion", ""}, []string{"bash", "fish", "zsh"}, nil},
 			}

@@ -111,8 +111,10 @@ func TestStoreReceiptsAndCursorTransaction(t *testing.T) {
 	require.Equal(t, next, d2.Next)
 	_, _, err = s.Allocate(id, "schedule", "slot", d.Next.Add(time.Minute), next, now)
 	require.ErrorIs(t, err, ErrConflict)
-	_, _, err = s.Allocate(id, "manual", "slot", time.Time{}, time.Time{}, now)
-	require.ErrorIs(t, err, ErrConflict)
+	manual, found, err := s.Allocate(id, "manual", "slot", time.Time{}, time.Time{}, now)
+	require.NoError(t, err)
+	require.False(t, found)
+	require.NotEqual(t, r.N, manual.N)
 	_, _, err = s.Allocate(id, "manual", "manual", time.Time{}, next.Add(time.Minute), now)
 	require.ErrorIs(t, err, ErrValidation)
 	_, _, err = s.Allocate(id, "manual", "manual", time.Time{}, time.Time{}, now)
@@ -131,7 +133,7 @@ func TestStoreReceiptsAndCursorTransaction(t *testing.T) {
 	require.Equal(t, implicit, implicit2)
 	runs, err := s.Runs(id)
 	require.NoError(t, err)
-	require.Len(t, runs, 3)
+	require.Len(t, runs, 4)
 	require.Greater(t, runs[0].N, runs[1].N)
 }
 

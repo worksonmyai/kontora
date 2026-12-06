@@ -88,7 +88,7 @@ func TestLoadRestricted(t *testing.T) {
 		{"dofile", `dofile("ignored")`, "attempt to call a non-function"},
 		{"loadfile", `loadfile("ignored")`, "attempt to call a non-function"},
 		{"require", `require("ignored")`, `require supports only "kontora"; got "ignored"`},
-		{"http", `k.http.request {}`, "k.http.request is only available during a call to probe, deliver, or doctor, not during plugin load"},
+		{"http", `k.http.request {}`, "k.http.request is only available during a call, not during plugin load"},
 		{"exec", `k.exec {}`, "k.exec is only available during a call"},
 		{"state get", `k.state.get("ignored")`, "k.state.get is only available during a call"},
 		{"state set", `k.state.set("ignored", true)`, "k.state.set is only available during a call"},

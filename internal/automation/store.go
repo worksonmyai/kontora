@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -186,98 +188,106 @@ func readSnapshot(path string) ([]byte, error) {
 	}
 	return io.ReadAll(f)
 }
-func uniqueJSON(dec *json.Decoder) error {
-	token, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '{':
-		seen := map[string]bool{}
-		for dec.More() {
-			key, err := dec.Token()
-			if err != nil {
-				return err
-			}
-			name, ok := key.(string)
-			if !ok || seen[name] {
-				return errors.New("duplicate JSON key")
-			}
-			seen[name] = true
-			if err := uniqueJSON(dec); err != nil {
-				return err
-			}
-		}
-	case '[':
-		for dec.More() {
-			if err := uniqueJSON(dec); err != nil {
-				return err
-			}
-		}
-	default:
-		return errors.New("unexpected JSON delimiter")
-	}
-	_, err = dec.Token()
-	return err
-}
 func decodeSnapshot(data []byte, state *snapshot) error {
 	if !utf8.Valid(data) {
 		return errors.New("invalid snapshot UTF-8")
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if err := uniqueJSON(dec); err != nil {
-		return err
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("trailing snapshot data")
-	}
-	dec = json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(state); err != nil {
+	if err := json.Unmarshal(data, state); err != nil {
 		return err
 	}
 	if err := strictShape(data, reflect.TypeFor[snapshot]()); err != nil {
 		return err
 	}
+	for key, run := range state.Runs {
+		if len(run.Input) != 0 {
+			run.Input = restoreSnapshotInput(run.Input)
+			state.Runs[key] = run
+		}
+	}
 	return validateSnapshot(*state)
 }
 
+func snapshotObject(data []byte) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	start, err := dec.Token()
+	if err != nil || start != json.Delim('{') {
+		return nil, errors.New("expected snapshot object")
+	}
+	fields := map[string]json.RawMessage{}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, ok := key.(string)
+		if !ok || fields[name] != nil {
+			return nil, errors.New("duplicate JSON key")
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		fields[name] = value
+	}
+	_, err = dec.Token()
+	return fields, err
+}
+
 func strictShape(data []byte, typ reflect.Type) error {
+	if typ == reflect.TypeFor[json.RawMessage]() {
+		return nil
+	}
+	isNull := bytes.Equal(bytes.TrimSpace(data), []byte("null"))
 	if typ.Kind() == reflect.Pointer {
-		if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		if isNull {
 			return nil
 		}
 		return strictShape(data, typ.Elem())
 	}
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+	if isNull {
 		return errors.New("null snapshot field")
 	}
 	if typ == reflect.TypeFor[time.Time]() {
 		return nil
 	}
 	if typ.Kind() == reflect.Struct {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(data, &fields); err != nil {
+		fields, err := snapshotObject(data)
+		if err != nil {
 			return err
 		}
-		if len(fields) != typ.NumField() {
-			return errors.New("missing or unknown snapshot field")
-		}
 		for field := range typ.Fields() {
-			value, ok := fields[field.Tag.Get("json")]
+			name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+			value, ok := fields[name]
 			if !ok {
-				return errors.New("missing snapshot field")
+				if options == "omitempty" {
+					continue
+				}
+				return fmt.Errorf("missing snapshot field %q", name)
 			}
+			delete(fields, name)
 			if err := strictShape(value, field.Type); err != nil {
 				return err
 			}
 		}
-	} else if typ.Kind() == reflect.Map {
-		var values map[string]json.RawMessage
+		if len(fields) != 0 {
+			return errors.New("unknown snapshot field")
+		}
+		return nil
+	}
+	if typ.Kind() == reflect.Map {
+		values, err := snapshotObject(data)
+		if err != nil {
+			return err
+		}
+		for _, value := range values {
+			if err := strictShape(value, typ.Elem()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if typ.Kind() == reflect.Slice {
+		var values []json.RawMessage
 		if err := json.Unmarshal(data, &values); err != nil {
 			return err
 		}
@@ -295,11 +305,14 @@ func validateRun(r Run) error {
 	if !validID(r.AutomationID) || ValidateKey(r.Key) != nil || r.N == 0 || r.Revision == 0 || r.InvocationID == "" || !validInstant(r.AcceptedAt) || r.Spec.Validate() != nil {
 		return validation("invalid run identity or frozen spec")
 	}
-	if r.Trigger != "manual" && r.Trigger != "schedule" {
+	if !validRunTrigger(r.Trigger) {
 		return validation("invalid run trigger")
 	}
-	if r.Trigger == "schedule" && !validInstant(r.ScheduledFor) {
-		return validation("scheduled run needs scheduled_for")
+	if r.Trigger == "schedule" && (r.Spec.Schedule == "" || !validInstant(r.ScheduledFor)) {
+		return validation("scheduled run needs a schedule and scheduled_for")
+	}
+	if err := ValidateInput(r.Input); err != nil {
+		return err
 	}
 	switch r.Phase {
 	case "queued", "preparing", "running", "stopping", "recovery_required":
@@ -329,8 +342,17 @@ func validateRun(r Run) error {
 	}
 	return nil
 }
+func validRunTrigger(trigger string) bool {
+	return trigger == "manual" || trigger == "schedule" || trigger == "event" || trigger == "plugin"
+}
+
 func validStoredDefinition(d storedDefinition) bool {
-	return validID(d.ID) && ValidateKey(d.Key) == nil && d.Revision > 0 && validInstant(d.CreatedAt) && d.Spec.Validate() == nil && d.Spec == d.Spec.Normalize() && validInstant(d.Next)
+	validNext := d.Next.IsZero()
+	if d.Spec.Schedule != "" {
+		validNext = validInstant(d.Next)
+	}
+	return validID(d.ID) && ValidateKey(d.Key) == nil && d.Revision > 0 && validInstant(d.CreatedAt) &&
+		d.Spec.Validate() == nil && d.Spec.Equal(d.Spec.Normalize()) && validNext
 }
 
 func validateSnapshot(st snapshot) error {
@@ -377,13 +399,14 @@ func validateReceipts(st snapshot) error {
 		if !ok || r.Trigger != receipt.Trigger || !r.ScheduledFor.Equal(receipt.ScheduledFor) || seen[runID] {
 			return errors.New("invalid allocation receipt")
 		}
-		prefix := receipt.AutomationID + "/request/"
-		if requestID, ok := strings.CutPrefix(key, prefix); ok {
-			if requestID == "" || !textValid(requestID, 200, false) {
-				return errors.New("invalid request receipt")
+		canonical, ok := canonicalReceiptKey(key, receipt)
+		if !ok {
+			return errors.New("invalid receipt key")
+		}
+		if canonical != key {
+			if _, duplicate := st.Receipts[canonical]; duplicate {
+				return errors.New("duplicate legacy and namespaced receipts")
 			}
-		} else if receipt.Trigger != "schedule" || key != receipt.AutomationID+"/schedule/"+receipt.ScheduledFor.UTC().Format(time.RFC3339Nano) {
-			return errors.New("invalid scheduled receipt")
 		}
 		seen[runID] = true
 	}
@@ -391,6 +414,37 @@ func validateReceipts(st snapshot) error {
 		return errors.New("missing allocation receipt")
 	}
 	return nil
+}
+
+func requestReceiptPrefix(id, trigger string) string {
+	switch trigger {
+	case "schedule":
+		return id + "/schedule-request/"
+	case "event":
+		return id + "/event/"
+	default:
+		return id + "/caller/"
+	}
+}
+
+func scheduledReceiptKey(id string, at time.Time) string {
+	return id + "/schedule/" + at.UTC().Format(time.RFC3339Nano)
+}
+
+func canonicalReceiptKey(key string, r receipt) (string, bool) {
+	if r.Trigger == "schedule" && key == scheduledReceiptKey(r.AutomationID, r.ScheduledFor) {
+		return key, true
+	}
+	prefix := requestReceiptPrefix(r.AutomationID, r.Trigger)
+	if requestID, ok := strings.CutPrefix(key, prefix); ok {
+		return key, requestID != "" && textValid(requestID, 200, false)
+	}
+	// Version 2 originally used a shared request namespace for all triggers.
+	requestID, ok := strings.CutPrefix(key, r.AutomationID+"/request/")
+	if !ok || requestID == "" || !textValid(requestID, 200, false) {
+		return "", false
+	}
+	return prefix + requestID, true
 }
 
 func (s *Store) available() error {
@@ -410,10 +464,7 @@ func (s *Store) available() error {
 func (s *Store) copyState() snapshot {
 	st := s.state
 	st.Definitions = maps.Clone(s.state.Definitions)
-	st.Runs = make(map[string]Run, len(s.state.Runs))
-	for k, v := range s.state.Runs {
-		st.Runs[k] = cloneRun(v)
-	}
+	st.Runs = maps.Clone(s.state.Runs)
 	st.Counters = maps.Clone(s.state.Counters)
 	st.Receipts = maps.Clone(s.state.Receipts)
 	return st
@@ -437,7 +488,7 @@ func (s *Store) Reconcile(specs map[string]Spec, now time.Time) error {
 		if err := spec.Validate(); err != nil {
 			return fmt.Errorf("%s: %w", key, err)
 		}
-		normalized[key] = spec
+		normalized[key] = spec.clone()
 	}
 	st := s.copyState()
 	live := map[string]string{}
@@ -476,7 +527,7 @@ func (s *Store) Reconcile(specs map[string]Spec, now time.Time) error {
 			continue
 		}
 		d := st.Definitions[id]
-		if d.Spec == spec {
+		if d.Spec.Equal(spec) {
 			continue
 		}
 		if d.Revision == math.MaxUint64 {
@@ -525,6 +576,36 @@ func (s *Store) Get(id string) (Definition, error) {
 	}
 	return s.definition(d, time.Now()), nil
 }
+func (s *Store) IDForKey(key string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.available(); err != nil {
+		return "", err
+	}
+	for _, d := range s.state.Definitions {
+		if !d.Deleted && d.Key == key {
+			return d.ID, nil
+		}
+	}
+	return "", ErrNotFound
+}
+
+func (s *Store) EventDefinitions() ([]EventDefinition, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.available(); err != nil {
+		return nil, err
+	}
+	var rows []EventDefinition
+	for _, d := range s.state.Definitions {
+		if !d.Deleted && d.Spec.Enabled && len(d.Spec.On) > 0 {
+			rows = append(rows, EventDefinition{ID: d.ID, Key: d.Key, Revision: d.Revision, On: d.Spec.clone().On})
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Key < rows[j].Key })
+	return rows, nil
+}
+
 func (s *Store) runs(id string) []Run {
 	out := []Run{}
 	for _, r := range s.state.Runs {
@@ -586,29 +667,48 @@ func (s *Store) GetRun(id string, n uint64) (Run, error) {
 }
 
 func (s *Store) Allocate(id, trigger, requestID string, scheduledFor, next, now time.Time, admissions ...Admission) (Run, bool, error) {
+	if len(admissions) > 1 {
+		return Run{}, false, validation("at most one admission is allowed")
+	}
+	decision := Admission{}
+	if len(admissions) == 1 {
+		decision = admissions[0]
+	}
+	return s.allocate(id, trigger, requestID, scheduledFor, next, now, decision, nil)
+}
+
+// AllocateDeciding computes overlap changes inside the allocation transaction.
+// decide receives unfinished runs newest first and must not call the store.
+func (s *Store) AllocateDeciding(id, trigger, requestID string, scheduledFor, next, now time.Time, input json.RawMessage, decide func(string, []Run) Admission) (Run, bool, error) {
+	return s.allocate(id, trigger, requestID, scheduledFor, next, now, Admission{Input: input}, decide)
+}
+
+func (s *Store) allocate(id, trigger, requestID string, scheduledFor, next, now time.Time, decision Admission, decide func(string, []Run) Admission) (Run, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.available(); err != nil {
 		return Run{}, false, err
 	}
-	if trigger != "manual" && trigger != "schedule" {
+	if !validRunTrigger(trigger) {
 		return Run{}, false, validation("invalid trigger")
 	}
-	if !textValid(requestID, 200, false) || (trigger == "manual" && requestID == "") {
+	if !textValid(requestID, 200, false) || (trigger != "schedule" && requestID == "") {
 		return Run{}, false, validation("request ID is required (max 200 bytes)")
 	}
 	if trigger == "schedule" && !validInstant(scheduledFor) {
 		return Run{}, false, validation("scheduled_for is required")
 	}
-	receiptKey := id + "/request/" + requestID
-	if requestID == "" {
-		receiptKey = id + "/schedule/" + scheduledFor.UTC().Format(time.RFC3339Nano)
+	if err := ValidateInput(decision.Input); err != nil {
+		return Run{}, false, err
 	}
-	if receipt, ok := s.state.Receipts[receiptKey]; ok {
-		if receipt.Trigger != trigger || !receipt.ScheduledFor.Equal(scheduledFor) {
+	input := compactInput(decision.Input)
+	receiptKey, prior, found := lookupAllocationReceipt(s.state.Receipts, id, trigger, requestID, scheduledFor)
+	if found {
+		run := s.state.Runs[runKey(id, prior.N)]
+		if prior.Trigger != trigger || !prior.ScheduledFor.Equal(scheduledFor) || !equalInput(run.Input, input) {
 			return Run{}, false, ErrConflict
 		}
-		return cloneRun(s.state.Runs[runKey(id, receipt.N)]), true, nil
+		return cloneRun(run), true, nil
 	}
 	d, ok := s.state.Definitions[id]
 	if !ok || d.Deleted {
@@ -617,20 +717,19 @@ func (s *Store) Allocate(id, trigger, requestID string, scheduledFor, next, now 
 	if !validInstant(now) {
 		return Run{}, false, validation("now is out of range")
 	}
+	if trigger == "schedule" && d.Spec.Schedule == "" {
+		return Run{}, false, validation("automation has no schedule")
+	}
 	if !next.IsZero() && (!validInstant(next) || next.Before(d.Next) || trigger != "schedule") {
 		return Run{}, false, validation("invalid next cursor")
 	}
 	if s.state.Counters[d.Key] == math.MaxUint64 {
 		return Run{}, false, ErrConflict
 	}
-	if len(admissions) > 1 {
-		return Run{}, false, validation("one admission decision is required")
+	if decide != nil {
+		decision = decide(d.Spec.Overlap, s.unfinishedRunsLocked(id))
 	}
-	decision := Admission{}
-	if len(admissions) == 1 {
-		decision = admissions[0]
-	}
-	r := Run{AutomationID: id, Key: d.Key, N: s.state.Counters[d.Key] + 1, Revision: 1, InvocationID: "inv-" + newID(), Phase: "queued", Trigger: trigger, ScheduledFor: scheduledFor.UTC(), AcceptedAt: now.UTC(), Spec: d.Spec}
+	r := Run{AutomationID: id, Key: d.Key, N: s.state.Counters[d.Key] + 1, Revision: 1, InvocationID: "inv-" + newID(), Phase: "queued", Trigger: trigger, ScheduledFor: scheduledFor.UTC(), AcceptedAt: now.UTC(), Spec: d.Spec, Input: input}
 	if decision.SkipReason != "" {
 		r.Phase, r.Outcome, r.Result, r.CompletedAt = "terminal", "skipped", decision.SkipReason, now.UTC()
 	}
@@ -649,6 +748,33 @@ func (s *Store) Allocate(id, trigger, requestID string, scheduledFor, next, now 
 		return Run{}, false, err
 	}
 	return cloneRun(r), false, nil
+}
+
+func (s *Store) unfinishedRunsLocked(id string) []Run {
+	var unfinished []Run
+	for _, run := range s.state.Runs {
+		if run.AutomationID == id && run.Phase != "terminal" {
+			unfinished = append(unfinished, cloneRun(run))
+		}
+	}
+	sort.Slice(unfinished, func(i, j int) bool { return unfinished[i].N > unfinished[j].N })
+	return unfinished
+}
+
+func lookupAllocationReceipt(receipts map[string]receipt, id, trigger, requestID string, scheduledFor time.Time) (string, receipt, bool) {
+	if requestID == "" {
+		key := scheduledReceiptKey(id, scheduledFor)
+		prior, found := receipts[key]
+		return key, prior, found
+	}
+	prefix := requestReceiptPrefix(id, trigger)
+	key := prefix + requestID
+	prior, found := receipts[key]
+	if !found {
+		prior, found = receipts[id+"/request/"+requestID]
+		found = found && requestReceiptPrefix(id, prior.Trigger) == prefix
+	}
+	return key, prior, found
 }
 
 func applyAdmission(st snapshot, id string, decision Admission, now time.Time) error {
@@ -695,7 +821,7 @@ func (s *Store) UpdateRun(id string, n uint64, fn func(*Run) error) (Run, error)
 	if err := fn(&r); err != nil {
 		return Run{}, err
 	}
-	if r.AutomationID != old.AutomationID || r.Key != old.Key || r.N != old.N || r.Revision != old.Revision || r.InvocationID != old.InvocationID || r.Spec != old.Spec || r.Trigger != old.Trigger || !r.AcceptedAt.Equal(old.AcceptedAt) || !r.ScheduledFor.Equal(old.ScheduledFor) {
+	if r.AutomationID != old.AutomationID || r.Key != old.Key || r.N != old.N || r.Revision != old.Revision || r.InvocationID != old.InvocationID || !r.Spec.Equal(old.Spec) || !bytes.Equal(r.Input, old.Input) || r.Trigger != old.Trigger || !r.AcceptedAt.Equal(old.AcceptedAt) || !r.ScheduledFor.Equal(old.ScheduledFor) {
 		return Run{}, ErrConflict
 	}
 	if old.Phase == "terminal" && (r.Phase != "terminal" || r.Outcome != old.Outcome) {
@@ -723,7 +849,7 @@ func (s *Store) SetNext(id string, next time.Time) error {
 	if !ok || d.Deleted {
 		return ErrNotFound
 	}
-	if !validInstant(next) {
+	if d.Spec.Schedule == "" || !validInstant(next) {
 		return validation("invalid next cursor")
 	}
 	if next.Before(d.Next) {
@@ -757,8 +883,8 @@ func parseCost(value string) (*big.Rat, bool) {
 	return n, ok && n.Sign() >= 0
 }
 func (s *Store) definition(stored storedDefinition, now time.Time) Definition {
-	d := Definition{Spec: stored.Spec, ID: stored.ID, Key: stored.Key, Revision: stored.Revision, CreatedAt: stored.CreatedAt, Next: stored.Next, NextRuns: []time.Time{}, ScheduleHuman: Human(stored.Spec.Schedule)}
-	if schedule, err := Compile(d.Schedule, d.Timezone); err == nil {
+	d := Definition{Spec: stored.Spec.clone(), ID: stored.ID, Key: stored.Key, Revision: stored.Revision, CreatedAt: stored.CreatedAt, Next: stored.Next, NextRuns: []time.Time{}, ScheduleHuman: Human(stored.Spec.Schedule)}
+	if schedule, err := Compile(d.Schedule, d.Timezone); err == nil && schedule != nil {
 		next := d.Next
 		if !d.Enabled && next.Before(now) {
 			next = schedule.Next(now)
@@ -829,7 +955,15 @@ func (s *Store) save(st snapshot) error {
 	if err := validateSnapshot(st); err != nil {
 		return fmt.Errorf("%w: %v", ErrValidation, err)
 	}
-	data, err := json.Marshal(st)
+	opts := json.DefaultOptionsV1()
+	for _, run := range st.Runs {
+		if len(run.Input) != 0 {
+			// Keep raw input within the admission limit, including U+2028 and U+2029.
+			opts = jsonv2.JoinOptions(opts, jsontext.PreserveRawStrings(true), jsontext.EscapeForHTML(false), jsontext.EscapeForJS(false))
+			break
+		}
+	}
+	data, err := jsonv2.Marshal(st, opts)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrValidation, err)
 	}

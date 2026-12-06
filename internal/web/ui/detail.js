@@ -210,9 +210,10 @@ export function kontoraDetail() {
       } else if (this.executionActive(this.selectedTicket) &&
           (this.selectedTicket.kind !== 'epic' || this.epicIsAgent(this.selectedTicket))) {
         if (!this.isMobile || this.selectedTicket.kind === 'epic') {
-          this.activeTab = 'session';
-          this.detailTab = 'terminal';
-          this.openTerminal();
+          const live = this.hasLiveTerminal(this.selectedTicket);
+          this.activeTab = live ? 'session' : 'activity';
+          this.detailTab = live ? 'terminal' : 'activity';
+          this.switchTab(this.activeTab);
         }
       } else {
         this.activeTab = 'ticket';
@@ -571,9 +572,14 @@ export function kontoraDetail() {
         this.flushEditSave();
         this.editingBody = false;
       }
-      // The live session only exists while a stage runs. Asking for it on a
-      // finished ticket lands on that stage's transcript instead.
-      if (tab === 'session' && !this.executionActive(this.selectedTicket)) tab = 'activity';
+      if (tab === 'session' && !this.hasLiveTerminal(this.selectedTicket)) {
+        if (this.executionActive(this.selectedTicket)) {
+          this.closeTerminal();
+          this.terminalRW = false;
+          this._resetActivity();
+        }
+        tab = 'activity';
+      }
       var changed = tab !== this.activeTab;
       if (changed) {
         this.rememberDetailView();
@@ -585,7 +591,7 @@ export function kontoraDetail() {
       // content is x-show, so the container survives, and output that arrives
       // while it is hidden is already in the buffer on return. Only the fit is
       // owed, because a hidden container measures zero.
-      if (tab === 'session' && this.executionActive(this.selectedTicket)) {
+      if (tab === 'session') {
         if (this.terminalOpen) {
           var self = this;
           requestAnimationFrame(function() { self.refitTerminal(); });
@@ -1919,6 +1925,7 @@ export function kontoraDetail() {
     clickStage(stage) {
       if (!this.selectedTicket) return;
       if (stage === this.selectedTicket.stage && this.executionActive(this.selectedTicket)) {
+        if (!this.hasLiveTerminal(this.selectedTicket)) return this.mobileSwitchTab('terminal');
         this._invalidateStageLogs();
         this._invalidateRawLog();
         this.logViewContent = null;

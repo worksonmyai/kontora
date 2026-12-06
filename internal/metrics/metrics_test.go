@@ -557,3 +557,21 @@ func TestNotification(t *testing.T) {
 	}
 	assert.Equal(t, map[string]int64{"tg/ok": 2, "mm/failed": 1}, got)
 }
+
+func TestLifecycleEvents(t *testing.T) {
+	rec, collect := newTestRecorder(t)
+	ctx := context.Background()
+	rec.LifecycleEvents(ctx, "hooks", "ok", 1)
+	rec.LifecycleEvents(ctx, "hooks", "error", 1)
+	rec.LifecycleEvents(ctx, "hooks", "dropped", 3)
+
+	m := collect()["kontora.lifecycle.events"]
+	assert.Equal(t, "{event}", m.Unit)
+	got := map[string]int64{}
+	for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+		consumer, _ := dp.Attributes.Value("consumer")
+		result, _ := dp.Attributes.Value("result")
+		got[consumer.AsString()+"/"+result.AsString()] = dp.Value
+	}
+	assert.Equal(t, map[string]int64{"hooks/ok": 1, "hooks/error": 1, "hooks/dropped": 3}, got)
+}

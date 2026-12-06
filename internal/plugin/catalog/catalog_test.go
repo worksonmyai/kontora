@@ -11,6 +11,44 @@ import (
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
+func TestActionCatalog(t *testing.T) {
+	resolve := Resolver(t.Context(), func(_ context.Context, name, _ string) (pluginwire.Descriptor, error) {
+		d := pluginwire.Descriptor{Name: "script-name"}
+		if name != "empty" {
+			d.Actions = []pluginwire.ActionDescriptor{
+				{Name: "report", Ports: []string{"done", "skip"}, Fields: []pluginwire.Field{
+					{Name: "label", Type: "string", Required: true, Sensitive: true, Enum: []string{"a", "b"}},
+				}},
+				{Name: "archive", Ports: []string{"done"}},
+			}
+		}
+		return d, nil
+	})
+	catalog, err := resolve(&config.Config{Plugins: map[string]config.Plugin{"z-ci": {}, "a-ci": {}, "empty": {}}})
+	require.NoError(t, err)
+	mode, err := catalog.ActionMode("a-ci/report")
+	require.NoError(t, err)
+	require.Equal(t, &config.PluginActionMode{
+		Fields: []config.PluginField{{Name: "label", Type: "string", Required: true, Sensitive: true, Enum: []string{"a", "b"}}},
+		Ports:  []string{"done", "skip"},
+	}, mode)
+	available := catalog.ActionModes()
+	var names []string
+	for _, action := range available {
+		names = append(names, action.Mode)
+	}
+	require.Equal(t, []string{"a-ci/archive", "a-ci/report", "z-ci/archive", "z-ci/report"}, names)
+	require.Equal(t, config.PluginActionModeInfo{Mode: "a-ci/report", Plugin: "a-ci", Fields: mode.Fields, Ports: mode.Ports}, available[1])
+	for _, tc := range []struct{ name, want string }{
+		{"script-name/report", `plugin "script-name" is not configured`},
+		{"empty/report", `plugin "empty" declares none`},
+		{"a-ci/unknown", `unknown action mode "a-ci/unknown" (available: a-ci/archive, a-ci/report)`},
+	} {
+		_, err := catalog.ActionMode(tc.name)
+		require.ErrorContains(t, err, tc.want)
+	}
+}
+
 func TestResolve(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Chdir(t.TempDir())

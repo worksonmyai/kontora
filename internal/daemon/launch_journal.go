@@ -197,6 +197,37 @@ func (d *Daemon) runTicketLaunch(ctx context.Context, t *ticket.Ticket, path str
 	return d.finishTicketLaunch(j, r, captured, result, runErr, debug)
 }
 
+func (d *Daemon) recordActionLaunch(t *ticket.Ticket, checkout string) (*launchjournal.Journal, launchjournal.Record, error) {
+	j, err := d.ticketLaunchJournal()
+	if err != nil {
+		return nil, launchjournal.Record{}, err
+	}
+	common, branch, checkout, err := d.ticketLaunchResources(t, checkout, false)
+	if err != nil {
+		return nil, launchjournal.Record{}, err
+	}
+	r := launchjournal.Record{TicketID: t.ID, Generation: newSessionID(), State: launchjournal.Intent,
+		Repository: common, Branch: branch, Worktree: checkout, Started: executionOf(t).started, Invocation: t.InvocationID}
+	if err := d.persistLaunchIntent(j, r); err != nil {
+		return nil, launchjournal.Record{}, err
+	}
+	return j, r, nil
+}
+
+func (d *Daemon) stopActionLaunch(j *launchjournal.Journal, intent launchjournal.Record) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, err := d.readLaunchAuthority(intent.TicketID); err != nil {
+		return errors.Join(process.ErrTerminationUncertain, err)
+	}
+	stopped := intent
+	stopped.State = launchjournal.Stopped
+	if err := j.Replace(&intent, stopped); err != nil {
+		return errors.Join(process.ErrTerminationUncertain, fmt.Errorf("persist action launch stop: %w", err))
+	}
+	return nil
+}
+
 func (d *Daemon) persistLaunchIntent(j *launchjournal.Journal, r launchjournal.Record) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -638,15 +669,28 @@ func (d *Daemon) ticketLaunchStopped(t *ticket.Ticket) bool {
 		if r.State != launchjournal.Stopped {
 			return false
 		}
-		started := executionOf(t).started
-		if r.ClaimStarted == started || r.Poll == "" && r.Evaluation == "" && r.Started == started && r.Invocation == t.InvocationID {
+		if r.Poll == "" && r.Evaluation == "" && r.Started == executionOf(t).started && r.Invocation == t.InvocationID {
 			return true
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
+	claimStopped := err == nil && r.ClaimStarted == executionOf(t).started
 	rec, err := loadExecution(d.config(), t.ID)
-	if err != nil || rec.Instance != d.instanceName || !executionMatches(t, rec) && !committedExecutionMatches(t, rec) {
+	if err != nil || rec.Instance != d.instanceName {
+		return claimStopped
+	}
+	// A claim tombstone predates dispatch. Older action journals also marked a running action not started.
+	if actionLaunchUnconfirmed(rec) {
+		return false
+	}
+	if claimStopped {
+		return true
+	}
+	// An interrupted action's binding remains valid after pausing.
+	pausedAction := rec.NodeKind == "action" && rec.Phase == "recovery_required" && t.Status == ticket.StatusPaused &&
+		t.InvocationID == rec.Invocation.ID && executionLifecycleMatches(t, rec)
+	if !executionMatches(t, rec) && !committedExecutionMatches(t, rec) && !pausedAction {
 		return false
 	}
 	switch rec.RunnerTermination {
@@ -656,6 +700,11 @@ func (d *Daemon) ticketLaunchStopped(t *ticket.Ticket) bool {
 		return false
 	}
 	return false
+}
+
+func actionLaunchUnconfirmed(rec *executionRecord) bool {
+	return rec.NodeKind == "action" && (rec.Phase == "running" && rec.RunnerTermination != process.TerminationProcessGroupGone ||
+		rec.Phase == "recovery_required" && rec.RunnerTermination == process.TerminationUnknown)
 }
 
 func (d *Daemon) launchBranchHolder(key string) (string, bool) {

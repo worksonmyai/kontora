@@ -52,6 +52,18 @@ func TestGraphDetailActualExecutionAndVisitNavigation(t *testing.T) {
 	assert.Contains(t, m.selectedLogTarget().label, "visit exec.2 · attempt 1")
 }
 
+func TestGraphTUIShowsLiveActionLogTarget(t *testing.T) {
+	info := tuiGraphTicket()
+	info.Status, info.ExecutionActive = "in_progress", true
+	info.GraphDefinition.Nodes[1] = app.GraphNodeView{ID: "work", Type: "action", Mode: "ci/package", Timeout: "1m0s"}
+	m := newDetailModel(info, 160, 60)
+	require.Len(t, m.logTargets, 4)
+	target := m.logTargets[3]
+	assert.Equal(t, "work", target.stage)
+	assert.Contains(t, target.label, "· live")
+	assert.Contains(t, m.ticketContent(), "work [action] · mode ci/package · timeout 1m0s")
+}
+
 type graphSource struct {
 	mockSource
 	calls    []int

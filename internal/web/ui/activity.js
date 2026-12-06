@@ -2,6 +2,7 @@ import { runSeconds } from './format.js';
 import { statsCompact } from './stats.js';
 import { resourceOwner } from './board.js';
 import { stableTapeCount, toolResultRecorded } from './tape.js';
+import { workflowExecutable } from './workflow_graph.js';
 
 const confirmedRead = event => event?.kind === 'tool' && event.tool?.toLowerCase() === 'read' && event.result_state === 'ok';
 
@@ -36,7 +37,7 @@ export function kontoraActivity() {
     runningRun() {
       var t = this.outputSubject();
       if (!this.executionActive(t) || !t.stage || t._graphDetailPending) return null;
-      if (t.graph_definition && !(t.graph_definition.nodes || []).some(n => n.id === t.stage && ['agent', 'check'].includes(n.type))) return null;
+      if (t.graph_definition && !(t.graph_definition.nodes || []).some(n => n.id === t.stage && workflowExecutable(n.type))) return null;
       var run = 0;
       (t.history || []).forEach(function (h) { if (h.stage === t.stage) run++; });
       return { stage: t.stage, run: run };
@@ -323,6 +324,9 @@ export function kontoraActivity() {
             this._loadActivity(this.activityStage, this.activityRun, { merge: !!this.activity });
           }
         }
+      } else if (!this.selectedEpic && this.outputTab() === 'session' && !this.hasLiveTerminal(t)) {
+        if (this.isMobile) this.mobileSwitchTab('terminal');
+        else this.switchTab('session');
       } else if (openTerminal && this.outputTab() === 'session' && !this.terminalOpen) {
         this.openTerminal();
       } else if (this.outputTab() === 'activity' && !this._activityExplicit && !t._graphDetailPending) {
@@ -822,7 +826,7 @@ export function kontoraActivity() {
       if (!graph) (t.stages || []).forEach(add);
       (t.history || []).forEach(function (h) { add(h.stage); });
       if (graph) {
-        if ((t.graph_definition?.nodes || []).some(n => n.id === t.stage && ['agent', 'check'].includes(n.type))) add(t.stage);
+        if ((t.graph_definition?.nodes || []).some(n => n.id === t.stage && workflowExecutable(n.type))) add(t.stage);
       } else (cost?.stages || []).forEach(function (stageCost) { add(stageCost.name); });
 
       const previewStart = !this.isMobile && !active && !t.graph_execution &&

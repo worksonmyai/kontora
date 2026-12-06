@@ -26,7 +26,7 @@ func ShowConfig(cfg *config.Config, w io.Writer) error {
 	}
 	redacted.Notifications.Channels = redactNotifyChannels(cfg.Notifications.Channels, cfg.PluginCatalog())
 	redacted.Plugins = redactPlugins(cfg.Plugins, cfg.PluginCatalog())
-	redacted.Pipelines = redactPluginWaits(cfg.Pipelines, cfg.PluginCatalog())
+	redacted.Pipelines = redactPluginNodes(cfg.Pipelines, cfg.PluginCatalog())
 	cfg = &redacted
 
 	enc := yaml.NewEncoder(w)
@@ -88,7 +88,7 @@ func redactPlugins(plugins map[string]config.Plugin, catalog config.Catalog) map
 	return out
 }
 
-func redactPluginWaits(pipelines map[string]config.PipelineDefinition, catalog config.Catalog) map[string]config.PipelineDefinition {
+func redactPluginNodes(pipelines map[string]config.PipelineDefinition, catalog config.Catalog) map[string]config.PipelineDefinition {
 	out := maps.Clone(pipelines)
 	for name, pipeline := range out {
 		if !pipeline.IsGraph() {
@@ -96,21 +96,14 @@ func redactPluginWaits(pipelines map[string]config.PipelineDefinition, catalog c
 		}
 		var nodes []config.WorkflowNode
 		for i, node := range pipeline.Graph.Nodes {
-			if node.Type != "wait" || !config.IsPluginType(node.Mode) || len(node.With) == 0 {
+			if len(node.With) == 0 {
 				continue
 			}
 			if nodes == nil {
 				nodes = slices.Clone(pipeline.Graph.Nodes)
 			}
-			var mode *config.PluginWaitMode
-			if catalog != nil {
-				mode, _ = catalog.WaitMode(node.Mode)
-			}
-			if mode == nil {
-				node.With = redactSettings(node.With, nil, true)
-			} else {
-				node.With = redactSettings(node.With, mode.Fields, false)
-			}
+			fields, known := node.PluginFields(catalog)
+			node.With = redactSettings(node.With, fields, !known)
 			nodes[i] = node
 		}
 		if nodes != nil {

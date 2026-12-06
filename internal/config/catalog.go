@@ -17,6 +17,8 @@ type Catalog interface {
 	ChannelTypes() []PluginChannelTypeInfo
 	WaitMode(name string) (*PluginWaitMode, error)
 	WaitModes() []PluginWaitModeInfo
+	ActionMode(name string) (*PluginActionMode, error)
+	ActionModes() []PluginActionModeInfo
 }
 
 type PluginSettings struct {
@@ -51,6 +53,18 @@ type PluginWaitModeInfo struct {
 	Needs       []string      `json:"needs,omitempty"`
 	DefaultPoll string        `json:"default_poll"`
 	MinPoll     string        `json:"min_poll"`
+}
+
+type PluginActionMode struct {
+	Fields []PluginField
+	Ports  []string
+}
+
+type PluginActionModeInfo struct {
+	Mode   string        `json:"mode"`
+	Plugin string        `json:"plugin"`
+	Fields []PluginField `json:"fields"`
+	Ports  []string      `json:"ports"`
 }
 
 type PluginField struct {

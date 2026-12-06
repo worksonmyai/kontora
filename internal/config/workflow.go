@@ -110,6 +110,10 @@ type WorkflowNode struct {
 	With        json.RawMessage    `yaml:"-" json:"with,omitempty"`
 }
 
+func (n WorkflowNode) Executable() bool {
+	return n.Type == "agent" || n.Type == "check" || n.Type == "action"
+}
+
 func (n WorkflowNode) CommandCondition() bool {
 	return n.Type == "condition" && n.Command != ""
 }
@@ -202,6 +206,8 @@ func (n *WorkflowNode) UnmarshalYAML(value *yaml.Node) error {
 		}
 	case "check":
 		fields = []string{"command", "timeout"}
+	case "action":
+		fields = []string{"mode", "timeout", "with"}
 	case "condition":
 		fields = []string{"when", "command", "timeout"}
 	case "loop":
@@ -227,6 +233,9 @@ func (n *WorkflowNode) UnmarshalYAML(value *yaml.Node) error {
 		}
 		if key == "timeout" && n.Type == "wait" && IsPluginType(n.Mode) && n.Timeout.Duration == 0 {
 			return fmt.Errorf("node %q: timeout must be positive for plugin wait modes", n.ID)
+		}
+		if key == "timeout" && n.Type == "action" && n.Timeout.Duration <= 0 {
+			return fmt.Errorf("node %q: timeout must be positive", n.ID)
 		}
 		if key == "handoff" && n.Handoff != WorkflowHandoffPrevious {
 			return fmt.Errorf("node %q: handoff must be previous when configured", n.ID)
@@ -445,11 +454,12 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 		return fmt.Errorf("workflow must have at least one node")
 	}
 	for i := range g.Nodes {
-		if wake := g.Nodes[i].Wake; wake != nil && wake.CheckTimeout.Duration == 0 {
-			wake.CheckTimeout.Duration = time.Minute
+		node := &g.Nodes[i]
+		if node.Wake != nil && node.Wake.CheckTimeout.Duration == 0 {
+			node.Wake.CheckTimeout.Duration = time.Minute
 		}
-		if g.Nodes[i].CommandCondition() && g.Nodes[i].Timeout.Duration == 0 {
-			g.Nodes[i].Timeout.Duration = time.Minute
+		if (node.CommandCondition() || node.Type == "action") && node.Timeout.Duration == 0 {
+			node.Timeout.Duration = time.Minute
 		}
 	}
 	ports := make(map[string]workflowPortPolicy, len(g.Nodes))
@@ -480,7 +490,7 @@ func validateWorkflowConditionProducers(g *WorkflowGraph, nodes map[string]Workf
 	declared := make(map[string]map[string]bool)
 	err := walkWorkflowResultPaths(g.Entry, nodes, adjacent, func(node WorkflowNode, from WorkflowPort) error {
 		if from.Node == "" {
-			return fmt.Errorf("node %q: condition requires an agent or check before it", node.ID)
+			return fmt.Errorf("node %q: condition requires an executable node before it", node.ID)
 		}
 		if node.When == nil {
 			return nil
@@ -489,7 +499,7 @@ func validateWorkflowConditionProducers(g *WorkflowGraph, nodes map[string]Workf
 		switch node.When.Field {
 		case "exit_code":
 			if producer.Type != "check" {
-				return fmt.Errorf("node %q: exit_code requires a check, reached from agent %q", node.ID, producer.ID)
+				return fmt.Errorf("node %q: exit_code requires a check, reached from %s %q", node.ID, producer.Type, producer.ID)
 			}
 		case "verdict":
 			if producer.Type != "agent" || len(producer.Verdicts) == 0 || from.Port != "complete" {
@@ -530,7 +540,7 @@ func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjace
 	reached := make(map[point]map[string]bool)
 	var pending []point
 	enqueue := func(p point, prior map[string]bool, repeat string) {
-		if executableWorkflowNode(nodes[p.node]) {
+		if nodes[p.node].Executable() {
 			p.from = WorkflowPort{}
 		}
 		loops, seen := reached[p]
@@ -568,7 +578,7 @@ func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjace
 		loops := reached[p]
 		for _, edge := range adjacent[p.node] {
 			next := point{edge.To, p.from}
-			if executableWorkflowNode(node) {
+			if node.Executable() {
 				next.from = edge.From
 			}
 			var repeat string
@@ -601,7 +611,7 @@ func (g WorkflowGraph) EntryDeploymentWaits() []string {
 	var walk func(string)
 	walk = func(id string) {
 		node := nodes[id]
-		if seen[id] || executableWorkflowNode(node) || node.Type == "end" {
+		if seen[id] || node.Executable() || node.Type == "end" {
 			return
 		}
 		seen[id] = true
@@ -632,15 +642,20 @@ func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workfl
 		if err := c.validateWorkflowNode(node); err != nil {
 			return nil, fmt.Errorf("node %q: %w", node.ID, err)
 		}
-		if node.Type == "wait" && IsPluginType(node.Mode) {
-			policy, err := c.pluginWaitPorts(node)
-			if err != nil {
-				return nil, fmt.Errorf("node %q: %w", node.ID, err)
-			}
-			ports[node.ID] = policy
-		} else {
-			ports[node.ID] = workflowPortPolicy{required: workflowNodePorts(node)}
+		var policy workflowPortPolicy
+		var err error
+		switch {
+		case node.Type == "action":
+			policy, err = c.pluginActionPorts(node)
+		case node.Type == "wait" && IsPluginType(node.Mode):
+			policy, err = c.pluginWaitPorts(node)
+		default:
+			policy.required = workflowNodePorts(node)
 		}
+		if err != nil {
+			return nil, fmt.Errorf("node %q: %w", node.ID, err)
+		}
+		ports[node.ID] = policy
 	}
 	return nodes, nil
 }
@@ -648,11 +663,12 @@ func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workfl
 type workflowPortPolicy struct {
 	required           []string
 	descriptorDeferred bool
+	excluded           []string
 }
 
 func (p workflowPortPolicy) allows(port string) bool {
 	if p.descriptorDeferred {
-		return port != "" && port != "released"
+		return port != "" && !slices.Contains(p.excluded, port)
 	}
 	return slices.Contains(p.required, port)
 }
@@ -682,6 +698,9 @@ func validateWorkflowEdges(g *WorkflowGraph, nodes map[string]WorkflowNode, port
 			if _, ok := edges[WorkflowPort{Node: node.ID, Port: port}]; !ok {
 				return nil, fmt.Errorf("node %q port %q: missing destination", node.ID, port)
 			}
+		}
+		if node.Type == "action" && len(adjacent[node.ID]) == 0 {
+			return nil, fmt.Errorf("node %q: action requires at least one outgoing edge", node.ID)
 		}
 	}
 	return adjacent, nil
@@ -729,7 +748,7 @@ func validateWorkflowCycles(g *WorkflowGraph, nodes map[string]WorkflowNode, adj
 			colors[id] = 1
 			for _, edge := range adjacent[id] {
 				if controlOnly {
-					if executableWorkflowNode(nodes[id]) || executableWorkflowNode(nodes[edge.To]) {
+					if nodes[id].Executable() || nodes[edge.To].Executable() {
 						continue
 					}
 				} else if nodes[id].Type == "loop" && edge.From.Port == "repeat" {
@@ -754,16 +773,13 @@ func validateWorkflowCycles(g *WorkflowGraph, nodes map[string]WorkflowNode, adj
 	return nil
 }
 
-func executableWorkflowNode(node WorkflowNode) bool {
-	return node.Type == "agent" || node.Type == "check"
-}
-
 func validateWorkflowNodeFields(node WorkflowNode) error {
 	// In-memory definitions need the same kind restrictions as decoded YAML.
 	if node.Type != "agent" && (node.Stage != "" || node.Agent != "" || len(node.Verdicts) != 0 || node.Wake != nil || node.Handoff != "") ||
 		node.Type != "check" && node.Type != "condition" && node.Command != "" ||
-		node.Type != "check" && node.Type != "wait" && node.Type != "condition" && node.Timeout.Duration != 0 ||
-		node.Type != "wait" && (node.Mode != "" || node.Environment != "" || node.Poll != nil || len(node.With) != 0) ||
+		node.Type != "check" && node.Type != "wait" && node.Type != "condition" && node.Type != "action" && node.Timeout.Duration != 0 ||
+		node.Type != "wait" && node.Type != "action" && (node.Mode != "" || len(node.With) != 0) ||
+		node.Type != "wait" && (node.Environment != "" || node.Poll != nil) ||
 		node.Type != "condition" && node.When != nil || node.Type != "loop" && node.Max != 0 ||
 		node.Type != "end" && node.Status != "" {
 		return fmt.Errorf("fields are not supported for type %q", node.Type)
@@ -798,6 +814,14 @@ func (c *Config) validateWorkflowNode(node WorkflowNode) error {
 		if node.Timeout.Duration <= 0 {
 			return fmt.Errorf("timeout must be positive")
 		}
+	case "action":
+		if !IsPluginType(node.Mode) {
+			return fmt.Errorf("action mode must be <plugin-key>/<mode>")
+		}
+		if node.Timeout.Duration <= 0 {
+			return fmt.Errorf("timeout must be positive")
+		}
+		return c.checkPluginType(node.Mode)
 	case "condition":
 		return validateWorkflowCondition(node)
 	case "loop":

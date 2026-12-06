@@ -132,13 +132,14 @@ func (d *Daemon) runWorktreeCreatedHooks(taskCtx context.Context, cfg *config.Co
 		return false
 	}
 	reason := hookErr.Error()
+	var removed bool
 	var err error
 	if d.workflowWorktreeReserved(hc.RepoPath, hc.Worktree) {
 		err = fmt.Errorf("worktree is reserved by a workflow wait")
 	} else if err = d.GuardTicketLaunch(hc.TicketID, "", "", launchWorktreePath(hc.Worktree)); err == nil {
-		err = d.worktrees.RemoveAt(hc.RepoPath, hc.Worktree)
+		removed, err = d.removeTicketWorktree(cfg, t, hc.RepoPath, hc.Worktree)
 	}
-	d.logRemoveResult(log, err)
+	d.logRemoveResult(log, removed, err)
 	if err == nil {
 		d.clearWorktreeUnprepared(cfg, log, hc.TicketID)
 	} else {

@@ -38,6 +38,27 @@ type ProbeResult struct {
 	RetryAfter time.Duration
 }
 
+type ActionInput struct {
+	Plugin       PluginContext   `json:"plugin"`
+	Mode         string          `json:"mode"`
+	Settings     json.RawMessage `json:"settings"`
+	TicketID     string          `json:"ticket_id"`
+	NodeID       string          `json:"node_id"`
+	ExecutionID  string          `json:"execution_id"`
+	VisitID      string          `json:"visit_id"`
+	InvocationID string          `json:"invocation_id"`
+	Worktree     string          `json:"worktree,omitempty"`
+	RepoPath     string          `json:"repo_path,omitempty"`
+	Branch       string          `json:"branch,omitempty"`
+	BaseBranch   string          `json:"base_branch,omitempty"`
+}
+
+type ActionResult struct {
+	Port    string `json:"port"`
+	Summary string `json:"summary,omitempty"`
+	Output  string `json:"output,omitempty"`
+}
+
 type Channel struct {
 	Plugin   PluginContext   `json:"plugin"`
 	Name     string          `json:"name"`

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	glua "github.com/yuin/gopher-lua"
 	"github.com/yuin/gopher-lua/parse"
@@ -29,6 +30,7 @@ type Options struct {
 	SourcePath      string
 	StateDir        string
 	HTTPClient      *http.Client
+	Host            pluginwire.Host
 	Env             []string // nil uses os.Environ()
 	Logger          *slog.Logger
 	CallStackSize   int
@@ -54,13 +56,15 @@ type vm struct {
 	logSlot  chan struct{}
 	inCall   bool
 	panicked error
-	waits    map[string]waitHandler
+	waits    map[string]portHandler
+	actions  map[string]portHandler
+	events   map[event.Kind]*glua.LFunction
 	channels map[string]*glua.LFunction
 	doctor   *glua.LFunction
 	json     jsonValues
 }
 
-type waitHandler struct {
+type portHandler struct {
 	fn    *glua.LFunction
 	ports []string
 }
@@ -220,6 +224,7 @@ func (p *Plugin) start(ctx context.Context) (_ *vm, desc pluginwire.Descriptor, 
 		return nil, desc, fmt.Errorf("%s %w", location, err)
 	}
 	k := v.openLibraries(p.opts)
+	v.registerDaemonHostModules(k, p)
 	k.RawSetString("plugin", L.NewFunction(func(L *glua.LState) int {
 		if v.inCall {
 			L.RaiseError("k.plugin is only available during load")
@@ -284,7 +289,10 @@ func newVM(opts Options) *vm {
 		SkipOpenLibs: true, CallStackSize: stackSize, RegistrySize: min(1024, max(128, registryMax)),
 		RegistryMaxSize: registryMax, RegistryGrowStep: 256,
 	})
-	v := &vm{L: L, logger: opts.Logger, waits: make(map[string]waitHandler), channels: make(map[string]*glua.LFunction)}
+	v := &vm{
+		L: L, logger: opts.Logger,
+		waits: make(map[string]portHandler), actions: make(map[string]portHandler), channels: make(map[string]*glua.LFunction),
+	}
 	L.SetCoroutineContextInheritance(true)
 	L.SetPanicHandler(func(active *glua.LState, err error) {
 		if v.panicked != nil {
@@ -335,7 +343,7 @@ func (v *vm) openLibraries(opts Options) *glua.LTable {
 func (v *vm) callOnly(name string, fn glua.LGFunction) *glua.LFunction {
 	return v.L.NewFunction(func(L *glua.LState) int {
 		if !v.inCall {
-			L.RaiseError("%s is only available during a call to probe, deliver, or doctor, not during plugin load", name)
+			L.RaiseError("%s is only available during a call, not during plugin load", name)
 		}
 		if err := L.Context().Err(); err != nil {
 			L.RaiseError("%s", err)
@@ -389,6 +397,11 @@ func (p *Plugin) Attach(logger *slog.Logger, onReset func()) {
 	p.opts.Logger = logger
 	p.vm.logger = logger
 	p.onReset = onReset
+}
+
+// SetHost must run before the first call.
+func (p *Plugin) SetHost(host pluginwire.Host) {
+	p.opts.Host = host
 }
 
 func (p *Plugin) reset() {

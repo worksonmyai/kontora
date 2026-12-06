@@ -350,7 +350,8 @@ func (m *Manager) Remove(repoPath, branch string) error {
 		if err := checkWorktreeOwnership(repoPath, wtPath, leases); err != nil {
 			return err
 		}
-		return m.removeAt(repoPath, wtPath)
+		_, err = m.removeAt(repoPath, wtPath)
+		return err
 	})
 }
 
@@ -359,33 +360,44 @@ func (m *Manager) Remove(repoPath, branch string) error {
 // path. No-op when wtPath is empty. Returns ErrDirtyWorktree when the worktree
 // has uncommitted changes.
 func (m *Manager) RemoveAt(repoPath, wtPath string) error {
+	_, err := m.RemoveAtResult(repoPath, wtPath)
+	return err
+}
+
+// RemoveAtResult distinguishes an actual removal from a successful no-op.
+func (m *Manager) RemoveAtResult(repoPath, wtPath string) (bool, error) {
 	if wtPath == "" {
-		return nil
+		return false, nil
 	}
-	return withBranchOwnership(repoPath, func(_ string, leases map[string]BranchOwnership) error {
+	var removed bool
+	err := withBranchOwnership(repoPath, func(_ string, leases map[string]BranchOwnership) error {
 		if err := checkWorktreeOwnership(repoPath, wtPath, leases); err != nil {
 			return err
 		}
-		return m.removeAt(repoPath, wtPath)
+		var err error
+		removed, err = m.removeAt(repoPath, wtPath)
+		return err
 	})
+	return removed, err
 }
 
-func (m *Manager) removeAt(repoPath, wtPath string) error {
+func (m *Manager) removeAt(repoPath, wtPath string) (bool, error) {
 	if dirty, err := isDirty(wtPath); err != nil {
-		return fmt.Errorf("checking worktree status: %w", err)
+		return false, fmt.Errorf("checking worktree status: %w", err)
 	} else if dirty {
-		return ErrDirtyWorktree
+		return false, ErrDirtyWorktree
 	}
 
 	cmd := exec.Command("git", "worktree", "remove", wtPath)
 	cmd.Dir = repoPath
 	if out, err := cmd.CombinedOutput(); err != nil {
-		if !isAlreadyGone(string(out)) {
-			return fmt.Errorf("git worktree remove: %s: %w", strings.TrimSpace(string(out)), err)
+		if isAlreadyGone(string(out)) {
+			return false, nil
 		}
+		return false, fmt.Errorf("git worktree remove: %s: %w", strings.TrimSpace(string(out)), err)
 	}
 
-	return nil
+	return true, nil
 }
 
 // isDirty returns true if the worktree has any modified, staged, or untracked files.

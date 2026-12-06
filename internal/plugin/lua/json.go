@@ -74,9 +74,15 @@ func (j jsonValues) markArray(t *glua.LTable) *glua.LTable {
 	return t
 }
 
-func (j jsonValues) decode(ctx context.Context, data []byte) (glua.LValue, error) {
+func unmarshalLuaJSON(data []byte) (any, error) {
 	var value any
-	if err := jsonv2.Unmarshal(data, &value, decodeLuaNumbers); err != nil {
+	err := jsonv2.Unmarshal(data, &value, decodeLuaNumbers)
+	return value, err
+}
+
+func (j jsonValues) decode(ctx context.Context, data []byte) (glua.LValue, error) {
+	value, err := unmarshalLuaJSON(data)
+	if err != nil {
 		return nil, err
 	}
 	return j.fromGo(ctx, value, jsonDepth)

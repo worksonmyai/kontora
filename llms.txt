@@ -17,7 +17,7 @@ kontora skills show cli "kontora new"
 
 `kontora skills show TOPIC SECTION` prints one section. Topics include `cli`, `config`, `tickets`, `pipelines`, and `plugins`. Use `kontora COMMAND -h` for command help. Put flags before positional arguments.
 
-For Lua plugins that add notification channels or workflow waits, read `kontora skills show plugins`. It covers bundled plugins, local testing, and how to write a script.
+Run `kontora skills show plugins` for Lua notification channels, workflow waits and actions, lifecycle handlers, and the daemon host API. Run `kontora skills show config` for lifecycle hooks and automation event triggers.
 
 If the binary lacks `skills`, report its version and use command help. Web documentation can describe a newer version.
 

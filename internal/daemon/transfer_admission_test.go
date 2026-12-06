@@ -111,7 +111,8 @@ func TestNewTicketPublicationWaitsForTransferMutationLock(t *testing.T) {
 	require.NoError(t, ticket.WithBoardMutation(h.tasksDir, func() error {
 		go func() {
 			close(started)
-			finished <- d.createTicketFile(tk, path, notify.OriginRequest)
+			_, err := d.createTicketFile(tk, path)
+			finished <- err
 		}()
 		<-started
 		select {

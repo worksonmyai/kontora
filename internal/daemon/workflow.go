@@ -63,7 +63,12 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 			node.When = &when
 		}
 	}
+	actionPlugins := make(map[string]config.Plugin)
 	for _, node := range normalized.Nodes {
+		if node.Type == "action" {
+			name, _, _ := strings.CutLast(node.Mode, "/")
+			actionPlugins[name] = cfg.Plugins[name]
+		}
 		if node.Type != "agent" {
 			continue
 		}
@@ -83,15 +88,16 @@ func workflowFingerprint(cfg *config.Config, t *ticket.Ticket, graph *config.Wor
 		hooks[event] = cfg.HooksFor(t.Path, event)
 	}
 	data, err := json.Marshal(struct {
-		Graph        config.WorkflowGraph
-		Stages       map[string]config.Stage
-		Agents       map[string]config.Agent
-		Override     string
-		Hooks        map[string][]config.Hook
-		SystemPrompt string
-		ResumePrompt string
-		Environment  map[string]string
-	}{normalized, stages, agents, t.Agent, hooks, cfg.SystemPrompt, cfg.ResumePrompt, cfg.Environment})
+		Graph         config.WorkflowGraph
+		Stages        map[string]config.Stage
+		Agents        map[string]config.Agent
+		Override      string
+		Hooks         map[string][]config.Hook
+		SystemPrompt  string
+		ResumePrompt  string
+		Environment   map[string]string
+		ActionPlugins map[string]config.Plugin `json:",omitempty"`
+	}{normalized, stages, agents, t.Agent, hooks, cfg.SystemPrompt, cfg.ResumePrompt, cfg.Environment, actionPlugins})
 	if err != nil {
 		return "", err
 	}
@@ -273,7 +279,7 @@ func (d *Daemon) runGraphTicket(root, task context.Context, cfg *config.Config, 
 		d.pauseExecution(task, t, path, "workflow admission selected an invalid node")
 	case node.CommandCondition():
 		d.runGraphCondition(root, task, cfg, log, t, path, node)
-	case node.Type == "agent" || node.Type == "check":
+	case node.Executable():
 		d.runGraphExecutable(root, task, cfg, log, t, path, node)
 	default:
 		d.pauseExecution(task, t, path, "workflow admission selected an invalid executable node")
@@ -285,6 +291,14 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 	if err != nil {
 		d.pauseExecution(task, t, path, err.Error())
 		return
+	}
+	var action actionCall
+	if node.Type == "action" {
+		action, err = d.prepareAction(cfg, node.Mode)
+		if err != nil {
+			d.pauseExecution(task, t, path, err.Error())
+			return
+		}
 	}
 	p := spawnAgentParams{cfg: cfg, ctx: root, log: log, ticketID: t.ID, filePath: path,
 		agentName: resolved.Agent, pipelineName: t.Pipeline, stageName: node.ID, run: stageRunIndex(t, node.ID),
@@ -348,9 +362,12 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 		finishFailure("workflow interrupted before launch")
 		return
 	}
-	if node.Type == "check" {
+	switch node.Type {
+	case "check":
 		run = d.runCheckNode(task, cfg, t, node, rec, path, wtPath)
-	} else {
+	case "action":
+		run = d.runActionNode(task, cfg, t, node, rec, path, repoPath, wtPath, action)
+	default:
 		binary, lookupErr := d.agentLookup(p.agentCfg.Binary)
 		if lookupErr != nil {
 			finishFailure("workflow agent unavailable: " + lookupErr.Error())
@@ -383,6 +400,9 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 		}
 	}
 	if ordinaryReservationRetained(task) {
+		if node.Type == "action" {
+			rec.PendingHistory = newRunHistory(t, run, p.agentName, p.stageName, p.run)
+		}
 		d.pauseUncertainWorkflow(task, cfg, t, path, rec)
 		return
 	}
@@ -423,6 +443,10 @@ func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Confi
 		}
 		run.OutcomeReason = fmt.Sprintf("node %s timed out after %s; inspect execution before recovery acknowledgement", node.ID, timeout)
 	}
+	if node.Type == "action" {
+		// An operator pause can already have made the execution patch ineligible.
+		rec.PendingHistory = newRunHistory(t, run, p.agentName, p.stageName, p.run)
+	}
 	rec.Phase = "recovery_required"
 	if err := saveExecution(cfg, rec); err != nil {
 		d.retainFinalizationReservation(ctx, t)
@@ -460,9 +484,7 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		hookWarnings, hookErr = d.runHooksWithWarnings(task, cfg, log, hook.Context{Event: config.HookStageEnd,
 			TicketID: t.ID, TicketFile: path, Worktree: p.wtPath, RepoPath: p.repoPath, Branch: t.Branch,
 			Stage: node.ID, Agent: p.agentName, ExitCode: new(run.Result.ExitCode), RunOutcome: run.Outcome})
-		if hookErr != nil {
-			run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", hookErr.Error()
-		}
+		applyGraphEndHookError(log, node, &run, hookErr)
 	}
 	if ordinaryReservationRetained(task) {
 		d.pauseUncertainWorkflow(task, cfg, t, path, rec)
@@ -473,13 +495,18 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		return
 	}
 	completion := &pipeline.GraphCompletion{NodeID: node.ID, VisitID: t.GraphState.VisitID,
-		InvocationID: rec.Invocation.ID, Outcome: run.Outcome, Verdict: run.Verdict, ExitCode: run.Result.ExitCode,
+		InvocationID: rec.Invocation.ID, Outcome: run.Outcome, Verdict: run.Verdict, Port: run.ActionPort, ExitCode: run.Result.ExitCode,
 		InfrastructureError: run.ForcePause, Interrupted: run.Result.Interruption != nil || task.Err() != nil,
 		HookWarnings: hookWarnings}
 	// For a successful graph agent, classifyGraphExecution sets OutcomeReason
 	// to the validated result summary, not the transcript's final message.
-	if node.Type == "agent" && run.Outcome == "complete" && run.Reported {
-		completion.Summary = run.OutcomeReason
+	if run.Outcome == "complete" {
+		switch {
+		case node.Type == "agent" && run.Reported:
+			completion.Summary = run.OutcomeReason
+		case node.Type == "action":
+			completion.Summary = run.OutcomeReason
+		}
 	}
 	var after pipeline.GraphAdvance
 	if run.Outcome == "waiting" && !run.ForcePause {
@@ -518,6 +545,17 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		return
 	}
 	d.completeFinalization(rec, saved)
+}
+
+func applyGraphEndHookError(log *slog.Logger, node config.WorkflowNode, run *agentRun, err error) {
+	if err == nil {
+		return
+	}
+	if node.Type == "action" && run.ForcePause && run.OutcomeReason != "" {
+		log.Warn("stage_end hooks failed after a failed action", "stage", node.ID, "err", err)
+		return
+	}
+	run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", err.Error()
 }
 
 func freezeWorkflowCheckLog(cfg *config.Config, log *slog.Logger, t *ticket.Ticket, node config.WorkflowNode, run agentRun) *ticket.GraphCheckHandoff {
@@ -583,7 +621,7 @@ func readGraphHandoffOutput(path string) (output string, available, truncated bo
 
 func (d *Daemon) finishWorkflowExit(root context.Context, saved *ticket.Ticket, p spawnAgentParams, node config.WorkflowNode, run agentRun) {
 	if saved.Status == ticket.StatusDone {
-		d.removeWorktreeAt(p.log, p.repoPath, p.wtPath)
+		d.removeWorktreeAt(p.log, saved, p.repoPath, p.wtPath)
 	}
 	if saved.Status == ticket.StatusTodo && root.Err() == nil {
 		d.mu.Lock()

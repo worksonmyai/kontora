@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -63,6 +64,10 @@ type NewOpts struct {
 
 // New creates a ticket file and optionally opens it in $EDITOR.
 func New(cfg *config.Config, opts NewOpts) (string, error) {
+	return NewContext(context.Background(), cfg, opts)
+}
+
+func NewContext(ctx context.Context, cfg *config.Config, opts NewOpts) (string, error) {
 	if opts.Title == "" {
 		return "", fmt.Errorf("title is required")
 	}
@@ -147,7 +152,7 @@ func New(cfg *config.Config, opts NewOpts) (string, error) {
 		return "", fmt.Errorf("creating tickets dir: %w", err)
 	}
 	path := filepath.Join(dir, id+".md")
-	if err := ticket.CreateOffline(path, []byte(content)); err != nil {
+	if err := ticket.CreateOfflineContext(ctx, path, []byte(content)); err != nil {
 		return "", fmt.Errorf("writing ticket file: %w", err)
 	}
 

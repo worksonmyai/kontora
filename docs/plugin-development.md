@@ -1,6 +1,6 @@
 # Plugin development
 
-A Kontora plugin is one Lua 5.1 script. It can define notification channel types, polling wait modes, and an optional diagnostic callback. See [Plugins](plugins.md) for configuration and bundled examples.
+A Kontora plugin is one Lua 5.1 script. It can define notification channels, polling waits, workflow actions, lifecycle event handlers, and a diagnostic callback. See [Plugins](plugins.md) for configuration and bundled examples.
 
 ## Start a script
 
@@ -10,7 +10,7 @@ kontora plugin check ./my-ci.lua
 kontora plugin describe ./my-ci.lua
 ```
 
-`new` defaults to the wait template. Use `--channel` for a notification template. The parent directory must exist. `new` refuses to overwrite an existing file. `check` loads the script, validates its descriptor, and warns about `min_poll` values below `10s`. `describe` prints the descriptor as JSON. Both commands execute the script's top level without calling handlers.
+`new` defaults to the wait template. Use `--channel` for a notification template or `--action` for an action template. The parent directory must exist. `new` refuses to overwrite an existing file. `check` loads the script, validates its descriptor, and warns about `min_poll` values below `10s`. `describe` prints the descriptor as JSON. Both commands execute the script's top level without calling handlers.
 
 For the installed binary's authoring guide and starter examples, run `kontora skills show plugins 'Develop a plugin'`.
 
@@ -45,13 +45,15 @@ return k.plugin {
 | `settings` | Optional list of field declarations for the plugin's `with` map. |
 | `waits` | Optional list of wait mode declarations. |
 | `channels` | Optional list of channel type declarations. |
+| `actions` | Optional list of action declarations. |
+| `on` | Optional table that maps lifecycle event names to handler functions. |
 | `doctor` | Optional `function(plugin)` that returns diagnostic rows. |
 
-Use nonempty names without `/` for `mode` and `type`. Names must be unique across both lists. If you configure this script under `plugins.ci`, the mode is `ci/build` even though the script declares `name = "my-ci"`.
+Use nonempty names without `/` for wait `mode`, channel `type`, and action `name`. Names must be unique across all three lists. If you configure this script under `plugins.ci`, the mode is `ci/build` even though the script declares `name = "my-ci"`.
 
 ### Settings fields
 
-Each `settings` list describes the `with` map at that level. In the JSON descriptor, wait and channel settings are listed under `fields`.
+Each `settings` list describes the `with` map at that level. In the JSON descriptor, each wait, channel, and action lists its settings under `fields`.
 
 | Field key | Value |
 |-----------|-------|
@@ -76,7 +78,7 @@ Each `settings` list describes the `with` map at that level. In the JSON descrip
 | `settings` | Optional field declarations for the wait node's `with` map. |
 | `probe` | Required `function(input)`. The function reads external state and returns the next action. |
 
-Every callback receives plugin context: `{name, instance, kontora_version, settings}`. The name is the config key, or the declared name when calling a script by path. For a probe this table is `input.plugin`. The input also has:
+A probe receives plugin context in `input.plugin`: `{name, instance, kontora_version, settings}`. The name is the config key, or the declared name when calling a script by path. The input also has:
 
 - `mode` (qualified), `settings` (node settings with defaults), `wait_id`, `ticket_id`, `node_id`, `execution_id` and `poll_count` (prior completed attempts).
 - `entered_at` and `deadline` as timestamp strings.
@@ -87,6 +89,62 @@ Return `nil` or omit `port` to keep polling. A result table accepts only `port`,
 `plugin call` prints nonempty `summary` and `output` as separate fields. The daemon puts the first line of `summary` before `output` and limits the combined text to 16 KiB. If the daemon takes a port automatically and continues to an agent, the combined text is available as `{{ .Wake.Output }}`. Manual release does not forward probe output.
 
 A probe must be safe to repeat and must not change the system it checks. For example, read a build result without triggering or acknowledging a build. A local cache is fine if a repeated probe still gives a valid result. If the daemon stops before saving an answer, the next daemon may repeat the probe.
+
+### Run an action
+
+| Action key | Value |
+|------------|-------|
+| `name` | Required local action name. A script configured under `plugins.ci` with `name = "report"` in its action declaration provides the mode `ci/report`. |
+| `doc` | Optional description string. |
+| `ports` | At least one outcome name. Names must be nonempty and unique. `released` and `timeout` are reserved. |
+| `settings` | Optional field declarations for the action node's `with` map. |
+| `run` | Required `function(input)`. |
+
+`input.plugin` contains plugin context. `input.mode` is the qualified action name. `input.settings` contains the action settings with defaults.
+
+- `ticket_id`, `node_id`, `execution_id`, `visit_id`, and `invocation_id` identify the workflow and the call.
+- `worktree`, `repo_path`, `branch`, and `base_branch` describe the ticket checkout when available. `repo_path` is the source repository path with `~` expanded.
+
+Return exactly one table. Set `port` to a declared outcome. The only other fields are optional strings `summary` and `output`. `nil`, an undeclared port, and extra fields are errors. Raise an error if the action cannot report an outcome.
+
+`run` can change external state. If you retry an action, it can perform the same operation again. Use `visit_id` to identify the same visit across retries. Check whether an interrupted call already changed the external system before retrying.
+
+### Subscribe to lifecycle events
+
+Add an `on` table to the plugin declaration. For example:
+
+```lua
+local k = require("kontora")
+
+return k.plugin {
+  name = "review-log",
+  on = {
+    status_changed = function(e)
+      k.log.info("Ticket status changed", {
+        ticket_id = e.ticket_id, from = e.from, to = e.to,
+      })
+    end,
+  },
+}
+```
+
+| Event | When Kontora publishes it |
+|-------|---------------------------|
+| `ticket_created` | Kontora first observes a new ticket. `from` is empty and `to` is the initial status. Tickets found at startup do not emit creation events. |
+| `status_changed` | Kontora observes a change to an existing ticket's status. `from` and `to` are the previous and new status. |
+| `worktree_removed` | Kontora removes a ticket worktree. `worktree` is the path it removed. `from` and `to` are empty. |
+
+Each handler receives one event table without a `plugin` context:
+
+- `id` is the event ID. `kind` is one of the event names above. `at` is a UTC timestamp string.
+- `ticket_id`, `title`, `project`, `repo_path`, `pipeline`, `stage`, `branch`, and `worktree` describe the ticket. `from` and `to` describe its status. String fields without a value are empty strings.
+- `via_plugin` is always `false` for events delivered to plugins.
+
+Return no value or `nil`. If the handler raises an error, Kontora logs the failure without retrying. Each plugin processes its events in order. Its queue holds up to 64 pending events. If the queue is full, Kontora drops the incoming event. Kontora does not save or replay events after a restart. Do not use a handler for work that must happen on every event.
+
+To prevent loops, Kontora sends events published during a [plugin host write](#work-with-tickets-and-automations) to matching hooks and automations only. An unrelated event published at the same time can also be suppressed. The rule does not cover `kontora` commands started with `k.exec`, and an automation agent or a hook that changes status can still cause a loop.
+
+`kontora plugin describe` lists the subscribed event names in `events`. `kontora plugin call` does not invoke event handlers. Test handlers with a scratch daemon and ticket store.
 
 ### Deliver a notification
 
@@ -110,11 +168,11 @@ A probe must be safe to repeat and must not change the system it checks. For exa
 - `error(k.retry_after("30s", "message"))` reports a temporary error with a minimum delay before retry.
 - `error(k.permanent("message"))` pauses a wait or stops retries for the notification. A permanent error does not take a wait's `fail` port. Return that port for a completed check with a failed outcome.
 
-Lua errors include the script location. Do not put credentials in errors, logs, probe output, or diagnostic rows.
+Lua errors include the script location. Do not put credentials in errors, logs, callback results, or diagnostic rows.
 
 ## Host functions
 
-The functions below work only inside `probe`, `deliver`, or `doctor`. They reject calls at script load time. `k.plugin` itself is available only during load.
+The functions below work inside `probe`, `run`, `deliver`, `doctor`, and `on` handlers. They reject calls at script load time. `k.plugin` itself is available only during load.
 
 | Function | Contract |
 |----------|----------|
@@ -147,6 +205,24 @@ State is local to the daemon host and separate for each config key. For ordinary
 - `k.state.set(key, value)` saves a JSON value. `k.state.delete(key)` removes it.
 - `k.state.update(key, fn)` reads the current value and calls `fn(current)`. Return the new value to save it, or `nil` to leave it unchanged. Kontora may rerun `fn` if another writer changed the key. Keep the function free of side effects.
 
+### Work with tickets and automations
+
+These functions need a daemon-backed callback. They raise an error during script load, `kontora plugin call`, and local doctor callbacks.
+
+| Function | Contract |
+|----------|----------|
+| `k.tickets.get(id)` | Return the ticket details for the full ID. |
+| `k.tickets.list(options)` | Return an array of tickets. Omit `options` for board tickets only. Set `include_hidden = true` to include tickets such as archived tickets. |
+| `k.tickets.create(request)` | Create a ticket and return its details. Pass a table with `title` and `path`. See `POST /api/tickets` in [Web API](api.md) for optional fields. |
+| `k.tickets.note(id, body)` | Add a note with author `plugin:<name>`, where `<name>` is the plugin's config key. |
+| `k.tickets.move(id, status)` | Change a ticket's status. |
+| `k.tickets.run(id)` | Queue a ticket to run. |
+| `k.automations.run(key, options)` | Start an automation by its config key and return the run with trigger `plugin`. The optional `options` table accepts a string `request_id` and a JSON-compatible `input`. The automation prompt can read the input as `.Run.Input`. |
+
+`note`, `move`, and `run` on `k.tickets` return no values. Host failures raise Lua errors. Use a full ticket ID for every `id` argument. A probe or action cannot move or run its own ticket.
+
+Kontora can call a probe more than once. Put ticket writes in an action or event handler. If a probe starts an automation, reuse the same `request_id` and `input` for each attempt to start the same run.
+
 ## Test a callback locally
 
 Download [`build-status.lua`](examples/plugins/build-status.lua) to your working directory. It polls a build API with a read-only `GET`. Use an absolute base URL starting with `http://` or `https://`, without a query or fragment. Use ASCII letters, digits, underscores, or hyphens in job names. The API must return a compact JSON status response under 4 MiB, including any `detail` field. Serve `{"state":"passed"}` at `/builds/linux/abc123` for this test:
@@ -158,6 +234,15 @@ kontora plugin call ./build-status.lua probe --plugin-with '{"api_url":"http://1
 
 The second command prints a JSON result with `"port": "pass"`. A `404` is a temporary error that reports the HTTP status. In a repository checkout, run `go test ./cmd/kontora -run '^TestDocumentedPluginExample$'` to try the script without starting a separate HTTP server.
 
+To try an action that does not change anything:
+
+```sh
+kontora plugin new --action ./example-action.lua
+kontora plugin call ./example-action.lua action
+```
+
+The starter returns `{"port":"done","summary":"example action completed"}`. If the script declares multiple actions, set `mode` in `--input`.
+
 See the [`plugin call` reference](cli.md#kontora-plugin) for flags and output. A local call applies defaults but does not validate the full config schema or discover worktree evidence. Supply fields such as `commit` via `--input`. Validate the actual config before enabling a script.
 
 ## Runtime limits and trust
@@ -165,6 +250,6 @@ See the [`plugin call` reference](cli.md#kontora-plugin) for flags and output. A
 - Kontora runs plugins inside the daemon, with gopher-lua (Lua 5.1). There is no separate process or security sandbox. Trust plugins as you would a shell hook. `plugin call` also gives the script host access and can make real requests or run programs.
 - The runtime opens restricted base, `string`, `table`, `math`, and `coroutine` libraries. `os` only exposes `time`, `date`, `clock`, `difftime`, and `getenv`. There is no `io`, `package`, `debug`, `dofile`, `loadfile`, or `collectgarbage`. `require` only accepts `"kontora"`.
 - Config loads can run the script's top level to read the descriptor. Load has a 1-second deadline and cannot use the host functions. Keep the descriptor deterministic: a runtime reset checks it against the original.
-- Calls run one at a time per plugin, including across reloads. Different plugins can run in parallel. Time spent waiting for a turn counts against the deadline. Probes have up to 60 seconds, subject to the workflow wait deadline. Doctor callbacks and local delivery calls have 10 seconds. Daemon deliveries use the notification attempt timeout.
+- Calls run one at a time per plugin, including across reloads. Different plugins can run in parallel. Time spent waiting for a turn counts against the deadline. Probes have up to 60 seconds, subject to the workflow wait deadline. Actions use the workflow node timeout, or 60 seconds for `plugin call`. Event handlers have 30 seconds. Doctor callbacks and local delivery calls have 10 seconds. Daemon deliveries use the notification attempt timeout.
 - Globals persist between calls. Kontora discards the Lua state if an active callback is canceled, hits its deadline, or recovers from a Go panic. The next call recreates it from the loaded script. A timeout while waiting for a turn or a shorter HTTP or command timeout does not reset the state by itself. Use `k.state` for data that must survive a reset.
 - The runtime limits stack and registry sizes. There is no Lua heap limit. A script that exhausts memory can stop the daemon.

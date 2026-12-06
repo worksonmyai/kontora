@@ -229,3 +229,5 @@ func (remoteCatalog) ChannelType(string) (*config.PluginChannelType, error) { re
 func (remoteCatalog) ChannelTypes() []config.PluginChannelTypeInfo          { return nil }
 func (remoteCatalog) WaitMode(string) (*config.PluginWaitMode, error)       { return nil, nil }
 func (remoteCatalog) WaitModes() []config.PluginWaitModeInfo                { return nil }
+func (remoteCatalog) ActionMode(string) (*config.PluginActionMode, error)   { return nil, nil }
+func (remoteCatalog) ActionModes() []config.PluginActionModeInfo            { return nil }

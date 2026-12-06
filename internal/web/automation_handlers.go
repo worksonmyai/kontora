@@ -158,7 +158,8 @@ func (s *Server) handleRunAutomation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		RequestID string `json:"request_id"`
+		RequestID string          `json:"request_id"`
+		Input     json.RawMessage `json:"input"`
 	}
 	if err := decodeAutomationJSON(w, r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -168,7 +169,11 @@ func (s *Server) handleRunAutomation(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "request_id is required (at most 200 bytes)")
 		return
 	}
-	run, err := svc.RunAutomation(r.PathValue("id"), req.RequestID)
+	if err := automation.ValidateInput(req.Input); err != nil {
+		writeAutomationError(w, err)
+		return
+	}
+	run, err := svc.RunAutomation(r.PathValue("id"), req.RequestID, req.Input)
 	if err != nil {
 		writeAutomationError(w, err)
 		return

@@ -36,7 +36,11 @@ func (d *Daemon) buildRunPreview(cfg *config.Config, t *ticket.Ticket, filePath 
 	if err != nil {
 		preview.Stages = preview.Stages[:0]
 		preview.Agent = ""
+		preview.ActionMode = ""
 		preview.Error = err.Error()
+	} else if preview.Kind == "action" {
+		// Reloads can replace the plugin implementation without changing the mode.
+		preview.ConfigRevision = d.configRevision(cfg)
 	}
 	return preview
 }
@@ -121,8 +125,11 @@ func previewGraphRun(cfg *config.Config, t *ticket.Ticket, definition config.Pip
 		if err != nil {
 			return err
 		}
-		if resolved.Kind == "check" {
-			preview.Kind = "check"
+		if resolved.Kind == "check" || resolved.Kind == "action" {
+			preview.Kind = resolved.Kind
+		}
+		if resolved.Kind == "action" {
+			preview.ActionMode = after.Next.Mode
 		}
 		preview.Agent = resolved.Agent
 	case after.Condition != nil:

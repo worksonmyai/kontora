@@ -14,7 +14,7 @@ import (
 type pluginMockService struct{ mockService }
 
 func (*pluginMockService) ListPlugins() []registry.Status {
-	return []registry.Status{{Name: "my ci", Path: "/plugins/my-ci.lua", State: "error", LastError: "/plugins/my-ci.lua:12: syntax error", Calls: 8, Errors: 2, Timeouts: 1, StateResets: 1, WaitModes: []string{"my ci/build"}}, {Name: "slack", Bundled: true, State: "loaded", ChannelTypes: []string{"slack/post"}}}
+	return []registry.Status{{Name: "my ci", Path: "/plugins/my-ci.lua", State: "error", LastError: "/plugins/my-ci.lua:12: syntax error", Calls: 8, Errors: 2, Timeouts: 1, StateResets: 1, WaitModes: []string{"my ci/build"}, Actions: []string{"my ci/report"}, Events: []string{"status_changed"}, EventsDropped: 3}, {Name: "slack", Bundled: true, State: "loaded", ChannelTypes: []string{"slack/post"}}}
 }
 
 func (*pluginMockService) ReloadPlugin(_ context.Context, name string) error {
@@ -32,8 +32,8 @@ func TestPluginHandlers(t *testing.T) {
 		body         string
 	}{
 		{"GET", "/api/plugins", 200, `[
-			{"name":"my ci","path":"/plugins/my-ci.lua","bundled":false,"status":"error","last_error":"/plugins/my-ci.lua:12: syntax error","calls":8,"errors":2,"timeouts":1,"state_resets":1,"wait_modes":["my ci/build"]},
-			{"name":"slack","bundled":true,"status":"loaded","calls":0,"errors":0,"timeouts":0,"state_resets":0,"channel_types":["slack/post"]}]`},
+			{"name":"my ci","path":"/plugins/my-ci.lua","bundled":false,"status":"error","last_error":"/plugins/my-ci.lua:12: syntax error","calls":8,"errors":2,"timeouts":1,"state_resets":1,"wait_modes":["my ci/build"],"actions":["my ci/report"],"events":["status_changed"],"events_dropped":3},
+			{"name":"slack","bundled":true,"status":"loaded","calls":0,"errors":0,"timeouts":0,"state_resets":0,"channel_types":["slack/post"],"events_dropped":0}]`},
 		{"POST", "/api/plugins/my%20ci/reload", 204, ""},
 		{"POST", "/api/plugins/unknown/reload", 404, `{"error":"plugin not found"}`},
 	} {

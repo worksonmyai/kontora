@@ -114,7 +114,7 @@ type PluginCallOptions struct {
 
 func (opts PluginCallOptions) settings(method string) (settings, pluginSettings json.RawMessage, err error) {
 	switch method {
-	case "probe", "deliver":
+	case "probe", "action", "deliver":
 	case "doctor":
 		if opts.Input != "" {
 			return nil, nil, errors.New("doctor takes --plugin-with (or --with), not --input")
@@ -123,7 +123,7 @@ func (opts PluginCallOptions) settings(method string) (settings, pluginSettings 
 			return nil, nil, errors.New("doctor accepts either --plugin-with or --with, not both")
 		}
 	default:
-		return nil, nil, fmt.Errorf("unknown plugin method %q; use probe, deliver, or doctor", method)
+		return nil, nil, fmt.Errorf("unknown plugin method %q; use probe, action, deliver, or doctor", method)
 	}
 	if opts.With != nil && *opts.With != "" {
 		settings, err = parsePluginSettings("--with", *opts.With)
@@ -195,6 +195,12 @@ func CallPlugin(ctx context.Context, w, stderr io.Writer, configPath, target, me
 			Output     string `json:"output,omitempty"`
 			RetryAfter string `json:"retry_after,omitempty"`
 		}{probe.Port, probe.Summary, probe.Output, durationString(probe.RetryAfter)}
+	case "action":
+		input, err := pluginActionInput(name, opts.Input, settings, descriptor.Actions)
+		if err != nil {
+			return false, err
+		}
+		result, callErr = r.Action(ctx, input.Mode, input)
 	case "deliver":
 		var input struct {
 			Channel pluginwire.Channel `json:"channel"`
@@ -237,6 +243,25 @@ func CallPlugin(ctx context.Context, w, stderr io.Writer, configPath, target, me
 		return true, writePluginJSON(w, output)
 	}
 	return false, writePluginJSON(w, result)
+}
+
+func pluginActionInput(name, raw string, settings json.RawMessage, actions []pluginwire.ActionDescriptor) (pluginwire.ActionInput, error) {
+	var input pluginwire.ActionInput
+	if err := decodePluginInput(raw, &input); err != nil {
+		return input, err
+	}
+	if len(actions) == 0 {
+		return input, errors.New("this script defines no actions; cannot run action")
+	}
+	if input.Mode == "" && len(actions) == 1 {
+		input.Mode = actions[0].Name
+	}
+	if settings != nil {
+		input.Settings = settings
+	}
+	mode, err := selectPluginType(name, input.Mode, "mode")
+	input.Mode = mode
+	return input, err
 }
 
 func selectPluginType(name, kind, field string) (string, error) {
@@ -294,14 +319,24 @@ var waitPluginTemplate []byte
 //go:embed plugin_template/channel.lua
 var channelPluginTemplate []byte
 
-func NewPlugin(path string, channel bool) error {
+//go:embed plugin_template/action.lua
+var actionPluginTemplate []byte
+
+func NewPlugin(path, kind string) error {
 	path = config.ExpandTilde(path)
 	if filepath.Ext(path) != ".lua" {
 		return errors.New("plugin path must end in .lua")
 	}
-	data := waitPluginTemplate
-	if channel {
+	var data []byte
+	switch kind {
+	case "wait":
+		data = waitPluginTemplate
+	case "channel":
 		data = channelPluginTemplate
+	case "action":
+		data = actionPluginTemplate
+	default:
+		return fmt.Errorf("unknown plugin template %q", kind)
 	}
 	parent, _ := filepath.Split(path)
 	if parent == "" {

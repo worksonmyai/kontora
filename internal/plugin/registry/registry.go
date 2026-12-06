@@ -12,41 +12,53 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/metrics"
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
+// Caller callbacks may call back into the daemon. Do not invoke them under a
+// daemon state lock or the board lock. A host method must not call a plugin synchronously.
 type Caller interface {
 	Probe(context.Context, pluginwire.ProbeInput) (pluginwire.ProbeResult, error)
+	Action(context.Context, string, pluginwire.ActionInput) (pluginwire.ActionResult, error)
 	Deliver(context.Context, pluginwire.Channel, pluginwire.Event) error
+	HandleEvent(context.Context, string, event.Event) error
 	Doctor(context.Context, string) ([]pluginwire.DoctorRow, error)
 	List() []Status
 }
 
 type Status struct {
-	Name         string   `json:"name"`
-	Path         string   `json:"path,omitempty"`
-	Bundled      bool     `json:"bundled"`
-	State        string   `json:"status"`
-	LastError    string   `json:"last_error,omitempty"`
-	FailedPath   string   `json:"failed_path,omitempty"`
-	Calls        int64    `json:"calls"`
-	Errors       int64    `json:"errors"`
-	Timeouts     int64    `json:"timeouts"`
-	StateResets  int64    `json:"state_resets"`
-	ChannelTypes []string `json:"channel_types,omitempty"`
-	WaitModes    []string `json:"wait_modes,omitempty"`
+	Name          string   `json:"name"`
+	Path          string   `json:"path,omitempty"`
+	Bundled       bool     `json:"bundled"`
+	State         string   `json:"status"`
+	LastError     string   `json:"last_error,omitempty"`
+	FailedPath    string   `json:"failed_path,omitempty"`
+	Calls         int64    `json:"calls"`
+	Errors        int64    `json:"errors"`
+	Timeouts      int64    `json:"timeouts"`
+	StateResets   int64    `json:"state_resets"`
+	ChannelTypes  []string `json:"channel_types,omitempty"`
+	WaitModes     []string `json:"wait_modes,omitempty"`
+	Actions       []string `json:"actions,omitempty"`
+	Events        []string `json:"events,omitempty"`
+	EventsDropped int64    `json:"events_dropped"`
 }
 
 // SetTypes qualifies the descriptor's types with the registry key, not its declared name.
 func (s *Status) SetTypes(d pluginwire.Descriptor) {
-	s.ChannelTypes, s.WaitModes = nil, nil
+	s.ChannelTypes, s.WaitModes, s.Actions = nil, nil, nil
+	s.Events = slices.Clone(d.Events)
 	for _, ch := range d.ChannelTypes {
 		s.ChannelTypes = append(s.ChannelTypes, s.Name+"/"+ch.Type)
 	}
 	for _, mode := range d.WaitModes {
 		s.WaitModes = append(s.WaitModes, s.Name+"/"+mode.Mode)
+	}
+	for _, action := range d.Actions {
+		s.Actions = append(s.Actions, s.Name+"/"+action.Name)
 	}
 }
 
@@ -84,6 +96,9 @@ type Registry struct {
 	log      *slog.Logger
 	metrics  *metrics.Recorder
 
+	hostFactory    func(string) pluginwire.Host
+	eventDropCount func(string) int64
+
 	mu                   sync.Mutex
 	entries              map[string]*entry
 	notifications        map[string]pluginwire.Channel
@@ -105,6 +120,19 @@ func New(ctx context.Context, instance, version, logsDir string, log *slog.Logge
 		entries: make(map[string]*entry), notificationsChanged: make(chan struct{}),
 		running: make(map[string]chan struct{}), done: make(chan struct{}),
 	}
+}
+
+// SetHostFactory sets the host for runtimes installed by later calls to Replace.
+func (r *Registry) SetHostFactory(factory func(string) pluginwire.Host) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hostFactory = factory
+}
+
+func (r *Registry) SetEventDropCount(count func(string) int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.eventDropCount = count
 }
 
 // Replace takes ownership of all candidates, including runtimes it does not install.
@@ -151,6 +179,9 @@ func (r *Registry) ReplaceWithNotifications(next map[string]Spec, channels map[s
 		if old != nil {
 			counts = old.counts
 			r.retire(old)
+		}
+		if r.hostFactory != nil {
+			spec.Runtime.SetHost(r.hostFactory(name))
 		}
 		spec.Runtime.Attach(r.logger(name), func() { counts.resets.Add(1) })
 		r.drain.Add(1)
@@ -216,6 +247,9 @@ func (r *Registry) List() []Status {
 		status.Errors = e.counts.errors.Load()
 		status.Timeouts = e.counts.timeouts.Load()
 		status.StateResets = e.counts.resets.Load()
+		if r.eventDropCount != nil {
+			status.EventsDropped = r.eventDropCount(name)
+		}
 		statuses[name] = status
 	}
 	result := make([]Status, 0, len(statuses))

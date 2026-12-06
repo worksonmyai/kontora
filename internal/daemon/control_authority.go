@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -30,10 +31,16 @@ func discoverControlAuthority(dir string) error {
 }
 
 func (d *Daemon) ordinaryMutationAllowed(id string) error {
+	return d.ordinaryMutationAllowedContext(context.Background(), id)
+}
+
+func (d *Daemon) ordinaryMutationAllowedContext(ctx context.Context, id string) error {
 	if err := ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)); err != nil {
 		return fmt.Errorf("%w: %w", web.ErrInvalidState, err)
 	}
-	d.mu.Lock()
+	if err := lockWithContext(ctx, &d.mu); err != nil {
+		return err
+	}
 	defer d.mu.Unlock()
 	if err := d.checkTransferAdmissionLocked(id); err != nil {
 		return mapAppError(err)

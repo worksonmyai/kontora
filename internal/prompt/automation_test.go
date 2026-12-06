@@ -22,6 +22,31 @@ func TestAutomationPromptContextsAndFile(t *testing.T) {
 	require.Equal(t, "Report ~/repo #12 auto/report-12 2024-01-02 2024-01-01 done notes", result)
 }
 
+func TestAutomationPromptRunInput(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct{ name, raw, template, want string }{
+		{"object", `{"job":{"id":9007199254740993},"items":["one","two"]}`, `{{ .Run.Input.job.id }} {{ index .Run.Input.items 1 }} {{ .Run.InputJSON }}`, `9007199254740993 two {"job":{"id":9007199254740993},"items":["one","two"]}`},
+		{"array", `["done",true]`, `{{ index .Run.Input 0 }} {{ index .Run.Input 1 }}`, `done true`},
+		{"quoted number comparison", `{"retries":2}`, `{{ if eq .Run.Input.retries "2" }}match{{ end }}`, `match`},
+		{"null", `null`, `{{ with .Run.Input }}unexpected{{ else }}null{{ end }} {{ .Run.InputJSON }}`, `null null`},
+		{"absent", ``, `{{ if .Run.Input }}unexpected{{ else }}no input{{ end }}{{ .Run.InputJSON }}`, `no input`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := AutomationData{Run: AutomationRunContext{InputJSON: tc.raw}}
+			got, err := RenderAutomation(tc.template, data, dir)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+	data := AutomationData{LastRun: AutomationRunContext{InputJSON: `{"to":"done"}`}}
+	got, err := RenderAutomation(`{{ .LastRun.Input.to }} {{ .LastRun.InputJSON }}`, data, dir)
+	require.NoError(t, err)
+	require.Equal(t, `done {"to":"done"}`, got)
+	data.Run.InputJSON = `{} true`
+	_, err = RenderAutomation(`{{ .Run.Input }}`, data, dir)
+	require.ErrorContains(t, err, "automation run: invalid input JSON")
+}
+
 func TestCompileAutomationDoesNotExecute(t *testing.T) {
 	for _, text := range []string{`{{ file "/does/not/exist" }}`, `{{ .LastRun.StartedAt.Format "2006" }}`, `{{ index (slice "x" 20) 0 }}`} {
 		_, err := CompileAutomation(text)

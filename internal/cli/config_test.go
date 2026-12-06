@@ -62,9 +62,11 @@ pipelines:
     entry: check
     nodes:
       - {id: check, type: wait, mode: probe/status, timeout: 1h, with: {private: wait-secret, public: "wait\Nlabel\x7f"}}
+      - {id: publish, type: action, mode: probe/publish, with: {private: action-secret, public: "action\Nlabel\x7f"}}
       - {id: end, type: end, status: done}
     edges:
-      - {from: {node: check, port: timeout}, to: end}
+      - {from: {node: check, port: timeout}, to: publish}
+      - {from: {node: publish, port: success}, to: end}
 `
 	fields := []pluginwire.Field{{Name: "private", Type: "string", Sensitive: true}, {Name: "public", Type: "string"}}
 	describe := func(context.Context, string, string) (pluginwire.Descriptor, error) {
@@ -72,6 +74,7 @@ pipelines:
 			Settings:     fields,
 			ChannelTypes: []pluginwire.ChannelTypeDescriptor{{Type: "notify", Fields: fields}},
 			WaitModes:    []pluginwire.WaitModeDescriptor{{Mode: "status", DefaultPoll: "1m", MinPoll: "30s", Fields: fields}},
+			Actions:      []pluginwire.ActionDescriptor{{Name: "publish", Ports: []string{"success"}, Fields: fields}},
 		}, nil
 	}
 	resolver := config.WithCatalogResolver(catalog.Resolver(t.Context(), describe))
@@ -83,15 +86,16 @@ pipelines:
 	require.NoError(t, err)
 	for scope, raw := range map[string][]byte{
 		"plugin": reloaded.Plugins["probe"].With, "channel": reloaded.Notifications.Channels["ci"].With,
-		"wait": reloaded.Pipelines["work"].Graph.Nodes[0].With,
+		"wait": reloaded.Pipelines["work"].Graph.Nodes[0].With, "action": reloaded.Pipelines["work"].Graph.Nodes[1].With,
 	} {
 		require.NotContains(t, out.String(), scope+"-secret")
 		require.Contains(t, string(raw), scope+"\u0085label\u007f")
 	}
-	require.Equal(t, 3, strings.Count(out.String(), RedactedToken))
+	require.Equal(t, 4, strings.Count(out.String(), RedactedToken))
 	require.Contains(t, string(cfg.Plugins["probe"].With), "plugin-secret")
 	require.Contains(t, string(cfg.Notifications.Channels["ci"].With), "channel-secret")
 	require.Contains(t, string(cfg.Pipelines["work"].Graph.Nodes[0].With), "wait-secret")
+	require.Contains(t, string(cfg.Pipelines["work"].Graph.Nodes[1].With), "action-secret")
 }
 
 func TestShowConfig(t *testing.T) {

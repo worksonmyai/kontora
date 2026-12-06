@@ -4,7 +4,19 @@ import { termState } from './terminal.js';
 
 const automationsFields = ['name', 'prompt', 'path', 'agent', 'model', 'schedule', 'timezone', 'workspace', 'overlap', 'timeout', 'enabled'];
 const automationsBlank = () => ({ name: '', prompt: '', path: '', agent: '', model: '', schedule: '0 9 * * 1-5', timezone: 'UTC', workspace: 'worktree', overlap: 'skip', timeout: '30m', enabled: true });
-const automationsSpec = draft => Object.fromEntries(automationsFields.map(key => [key, draft[key]]));
+const automationsSpec = draft => {
+  const spec = Object.fromEntries(automationsFields.map(key => [key, draft[key]]));
+  if (draft.on?.length) {
+    spec.on = draft.on.map(trigger => {
+      const copy = { ...trigger };
+      if (copy.to) copy.to = copy.to.slice();
+      if (copy.from) copy.from = copy.from.slice();
+      return copy;
+    });
+    if (!spec.schedule?.trim()) spec.schedule = '';
+  }
+  return spec;
+};
 const automationsID = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
 
 export function kontoraAutomations() {
@@ -164,9 +176,17 @@ export function kontoraAutomations() {
       return 'Next run ' + this.automationsRelative(next);
     },
     automationsMobileSchedule(row) {
+      if (row.on?.length && !row.schedule) return 'Runs on events';
       const label = row.schedule_human?.trim();
       // For complex schedules the API's human label is the raw expression.
       return label && label !== row.schedule?.trim().replace(/\s+/g, ' ') ? label : 'View schedule in details';
+    },
+    automationsTimingLabel(row) {
+      return row.schedule_human || row.schedule || (row.on?.length ? 'Runs on events' : '');
+    },
+    automationsTriggerLabel(trigger) {
+      return [trigger.event, trigger.from?.length && 'from: ' + trigger.from.join(', '),
+        trigger.to?.length && 'to: ' + trigger.to.join(', '), trigger.project && 'project: ' + trigger.project].filter(Boolean).join(' · ');
     },
     automationsMobileLast(row) {
       const run = row.last_run;
@@ -430,19 +450,16 @@ export function kontoraAutomations() {
       this.automationsPreviewLoading = false;
       this.automationsPreview = [];
     },
-    automationsScheduleError() {
-      // Only presence is local policy; preview owns the schedule grammar.
-      return this.automationsDraft.schedule.trim() ? '' : 'A schedule is required.';
-    },
     automationsSchedulePreview(force = false) {
       if (!this.automationsEditing) return;
-      const key = JSON.stringify({ schedule: this.automationsDraft.schedule, timezone: this.automationsDraft.timezone });
-      if (!force && key === this.automationsPreviewKey) return;
+      const { schedule, timezone, on } = this.automationsDraft;
+      const key = schedule?.trim() ? JSON.stringify({ schedule, timezone }) : '';
+      if (key && !force && key === this.automationsPreviewKey) return;
       this.automationsCancelPreview();
       this.automationsPreviewKey = key;
       this.automationsPreviewHuman = '';
-      this.automationsPreviewError = this.automationsScheduleError();
-      if (this.automationsPreviewError) return;
+      this.automationsPreviewError = !key && !on?.length ? 'A schedule is required.' : '';
+      if (!key) return;
       const seq = this.automationsPreviewSeq;
       this.automationsPreviewLoading = true;
       this.automationsPreviewTimer = setTimeout(async () => {
@@ -474,11 +491,11 @@ export function kontoraAutomations() {
           : /^ {4}enabled: false$/.test(text) ? 'text-st-paused' : /^ {6}/.test(text) ? 'text-tx-2' : 'text-tx-3' }));
     },
     automationsCanSave() {
-      // An uncertain create reconciles its captured receipt, not the edited
-      // draft. Ordinary creates and updates always need the matching preview.
+      // An uncertain create reconciles the captured receipt even if the draft changed.
+      const draft = this.automationsDraft;
       return this.automationsAvailable && !this.automationsPending && !this.automationsConflict && !this.automationsToggling[this.automationsSelected]
-        && (this.automationsCreate || (this.automationsDraft.name.trim() && this.automationsDraft.path.trim() && this.automationsDraft.agent.trim() && this.automationsDraft.prompt.trim()
-          && this.automationsPreviewValidKey === JSON.stringify({ schedule: this.automationsDraft.schedule, timezone: this.automationsDraft.timezone })));
+        && (this.automationsCreate || (draft.name.trim() && draft.path.trim() && draft.agent.trim() && draft.prompt.trim()
+          && (draft.schedule?.trim() ? this.automationsPreviewValidKey === JSON.stringify({ schedule: draft.schedule, timezone: draft.timezone }) : !!draft.on?.length)));
     },
     async automationsSaveDraft(runNow = false) {
       if (!this.automationsCanSave()) return;
@@ -518,9 +535,9 @@ export function kontoraAutomations() {
         const saved = await this.automationsRequest('/' + encodeURIComponent(row.id) + (row.enabled ? '/pause' : '/resume'), this.automationsJSON('POST', { revision: row.revision }));
         this.automationsUpsert(saved);
         if (this.automationsEditing && this.automationsSelected === row.id && this.automationsDraft.revision !== saved.revision) {
-          this.automationsConflict = 'The schedule state changed. Your draft is preserved. Reload the saved version before saving.';
+          this.automationsConflict = 'The automation state changed. Your draft is preserved. Reload the saved version before saving.';
         }
-        this.automationsNotify(row.id + ' schedule ' + (saved.enabled ? 'resumed' : 'paused'));
+        this.automationsNotify(row.id + (saved.on?.length ? ' automatic runs ' : ' schedule ') + (saved.enabled ? 'resumed' : 'paused'));
       } catch (error) { this.automationsError = error.message; }
       finally { delete this.automationsToggling[row.id]; }
     },

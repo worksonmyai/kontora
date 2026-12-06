@@ -4,6 +4,8 @@ import '../ui/index.js';
 
 const holder = { id: 'prereq', direction: 'upstream', holds_chain: true, status: 'open' };
 const savedPreview = { stages: ['code', 'push'], agent: 'stage-agent', branch: 'feature', repo: '/repo' };
+const actionPreview = { ...savedPreview, kind: 'action', stages: ['publish'], agent: undefined,
+  action_mode: 'release/publish', config_revision: 10 };
 
 globalThis.window = { innerWidth: 1280, matchMedia: () => ({ matches: false }) };
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
@@ -87,6 +89,7 @@ test('run preview shows daemon selection and never enables a broken pipeline', a
   const cases = [
     ['legacy', savedPreview, ''],
     ['check', { ...savedPreview, kind: 'check', stages: ['resume-check'], agent: undefined }, 'Workflow graph · check (no agent)'],
+    ['action', actionPreview, 'Workflow graph · plugin action release/publish (no agent)'],
     ['condition', { ...savedPreview, kind: 'condition', stages: ['choose'], agent: undefined }, 'Workflow graph · next: command condition'],
     ['rework', { ...savedPreview, kind: 'rework', stages: ['rework'], agent: 'review-agent' }, 'Plannotator rework'],
     ['missing pipeline', { error: 'unknown pipeline' }, ''],
@@ -160,6 +163,30 @@ test('Confirm waits for pending changes and reports why a reviewed run was not s
       assert.equal(app.runConfirmOpen, true);
       assert.match(app.runConfirmView().error, /ticket changed/i);
       assert.deepEqual(writes(requests), []);
+    });
+  }
+});
+
+test('Confirm refuses an action reloaded under the same node ID', async t => {
+  for (const [name, change] of [
+    ['mode', { action_mode: 'release/draft' }],
+    ['configuration revision with the same mode', { config_revision: 11 }],
+    ['unchanged action', {}],
+  ]) {
+    await t.test(name, async st => {
+      const app = setup({ run_preview: actionPreview });
+      const requests = stubFetch(st, app, (ticket, method) => method === 'POST' ? { ...ticket, status: 'todo' } : ticket);
+      await app.openRunConfirm(app.selectedTicket);
+      app.tickets[0].run_preview = { ...actionPreview, ...change };
+      const result = await app.confirmRun();
+      if (Object.keys(change).length) {
+        assert.equal(result.outcome, 'obsolete');
+        assert.match(app.runConfirmView().error, /ticket changed/i);
+        assert.deepEqual(writes(requests), []);
+      } else {
+        assert.equal(result.outcome, 'success');
+        assert.deepEqual(writes(requests), [{ url: '/api/tickets/subject/run', method: 'POST', body: undefined }]);
+      }
     });
   }
 });

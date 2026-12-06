@@ -165,7 +165,7 @@ func TestWorkflowWaitBranchAndCleanupReservation(t *testing.T) {
 			refused := h.readTask("tst-conflict.md")
 			require.Equal(t, ticket.StatusPaused, refused.Status)
 			require.Contains(t, refused.LastError, "in use")
-			d.removeWorktreeAt(d.ticketLog(other.ID), h.repoDir, w.Worktree)
+			d.removeWorktreeAt(d.ticketLog(other.ID), other, h.repoDir, w.Worktree)
 			d.cleanupWorktree(d.ticketLog(other.ID), refused)
 			require.DirExists(t, w.Worktree)
 			require.Equal(t, waiting.GraphState, h.readTask("tst-wait.md").GraphState)

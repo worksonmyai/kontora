@@ -41,6 +41,8 @@ func (d *Daemon) startPlugins(ctx context.Context, cfg *config.Config, plugins c
 		}
 	}
 	r := registry.New(ctx, d.instanceName, d.version, expandTilde(cfg.LogsDir), d.log, d.metrics)
+	r.SetHostFactory(d.pluginHost)
+	r.SetEventDropCount(func(name string) int64 { return d.events.Dropped("plugin:" + name) })
 	d.scriptPaths = scriptPaths(plugins)
 	r.Replace(pluginSpecs(cfg, plugins))
 	d.pluginRuntime.Store(r)
@@ -56,6 +58,11 @@ func (d *Daemon) startPlugins(ctx context.Context, cfg *config.Config, plugins c
 		stop()
 		closeRegistry()
 	}, nil
+}
+
+func (d *Daemon) enterHostWrite() func() {
+	d.pluginHostWrites.Add(1)
+	return func() { d.pluginHostWrites.Add(-1) }
 }
 
 func pluginSpecs(cfg *config.Config, plugins configload.Plugins) map[string]registry.Spec {

@@ -93,7 +93,7 @@ func retryWorkflow(cfg *config.Config, t *ticket.Ticket) error {
 		cursor = definition.Graph.Entry
 	}
 	node, ok := definition.Graph.Node(cursor)
-	if !ok || (node.Type != "agent" && node.Type != "check" && !node.CommandCondition()) {
+	if !ok || (!node.Executable() && !node.CommandCondition()) {
 		return fmt.Errorf("%w: retry requires an executable graph node or command condition; use workflow-restart", ErrInvalidState)
 	}
 	if t.GraphState == nil {

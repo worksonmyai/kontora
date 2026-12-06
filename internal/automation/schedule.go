@@ -15,6 +15,7 @@ type Schedule struct {
 	location *time.Location
 }
 
+// Compile validates the timezone even when an empty schedule returns nil.
 func Compile(schedule, timezone string) (*Schedule, error) {
 	if timezone == "" {
 		timezone = "UTC"
@@ -25,6 +26,9 @@ func Compile(schedule, timezone string) (*Schedule, error) {
 	loc, err := time.LoadLocation(timezone)
 	if err != nil {
 		return nil, validation("invalid IANA timezone: %v", err)
+	}
+	if schedule == "" {
+		return nil, nil
 	}
 	if strings.TrimSpace(schedule) == "" {
 		return nil, validation("a schedule is required")
@@ -61,6 +65,9 @@ func Compile(schedule, timezone string) (*Schedule, error) {
 }
 
 func (s *Schedule) Next(after time.Time) time.Time {
+	if s == nil {
+		return time.Time{}
+	}
 	if s.interval != 0 {
 		return after.Add(s.interval).In(s.location)
 	}
@@ -77,6 +84,9 @@ func Preview(schedule, timezone string, after time.Time, count int) ([]time.Time
 	s, err := Compile(schedule, timezone)
 	if err != nil {
 		return nil, err
+	}
+	if s == nil {
+		return nil, validation("a schedule is required")
 	}
 	out := make([]time.Time, 0, count)
 	for range count {

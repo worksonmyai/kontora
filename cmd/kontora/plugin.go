@@ -32,14 +32,14 @@ func cmdPlugin() {
 		url, token = addRemoteFlags(fs)
 	}
 	opts := cli.PluginCallOptions{Version: version}
-	var wait, channel bool
+	var wait, channel, action bool
 	arity := 1
 	switch sub {
 	case "list":
 		arity = 0
 	case "call":
 		arity = 2
-		fs.Func("with", "wait or channel settings (`JSON` object); alias for --plugin-with with doctor", func(value string) error {
+		fs.Func("with", "wait, action, or channel settings (`JSON` object); alias for --plugin-with with doctor", func(value string) error {
 			opts.With = new(value)
 			return nil
 		})
@@ -47,11 +47,12 @@ func cmdPlugin() {
 			opts.PluginWith = new(value)
 			return nil
 		})
-		fs.StringVar(&opts.Input, "input", "", "probe input or delivery input (channel and event) as a JSON object")
+		fs.StringVar(&opts.Input, "input", "", "probe, action, or delivery input as a JSON object")
 		fs.StringVar(&opts.StateDir, "state-dir", "", "directory for plugin state (default: a temporary directory)")
 	case "new":
 		fs.BoolVar(&wait, "wait", false, "write a wait plugin (default)")
 		fs.BoolVar(&channel, "channel", false, "write a notification channel plugin")
+		fs.BoolVar(&action, "action", false, "write an action plugin")
 	}
 	args := parseArgs(fs, os.Args[3:], arity)
 	if len(args) != arity {
@@ -90,10 +91,16 @@ func cmdPlugin() {
 			os.Exit(1)
 		}
 	case "new":
-		if wait && channel {
-			log.Fatal("use either --wait or --channel")
+		kind := "wait"
+		switch {
+		case wait && (channel || action), channel && action:
+			log.Fatal("use only one of --wait, --channel, or --action")
+		case channel:
+			kind = "channel"
+		case action:
+			kind = "action"
 		}
-		err = cli.NewPlugin(args[0], channel)
+		err = cli.NewPlugin(args[0], kind)
 	}
 	if err != nil {
 		log.Fatal(err)

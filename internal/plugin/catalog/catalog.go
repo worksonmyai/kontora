@@ -42,6 +42,7 @@ type entry struct {
 	settings config.PluginSettings
 	channels map[string]config.PluginChannelType
 	waits    map[string]config.PluginWaitMode
+	actions  map[string]config.PluginActionMode
 }
 
 type catalog map[string]entry
@@ -142,6 +143,7 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 		settings: config.PluginSettings{Fields: fields(d.Settings)},
 		channels: make(map[string]config.PluginChannelType, len(d.ChannelTypes)),
 		waits:    make(map[string]config.PluginWaitMode, len(d.WaitModes)),
+		actions:  make(map[string]config.PluginActionMode, len(d.Actions)),
 	}
 	for _, ch := range d.ChannelTypes {
 		p.channels[ch.Type] = config.PluginChannelType{Fields: fields(ch.Fields), Secret: ch.Secret}
@@ -162,6 +164,9 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 			Fields: fields(mode.Fields), Ports: slices.Clone(mode.Ports), Needs: slices.Clone(mode.Needs),
 			DefaultPoll: defaultPoll, MinPoll: minPoll,
 		}
+	}
+	for _, action := range d.Actions {
+		p.actions[action.Name] = config.PluginActionMode{Fields: fields(action.Fields), Ports: slices.Clone(action.Ports)}
 	}
 	return p, nil
 }
@@ -233,6 +238,32 @@ func (c catalog) WaitMode(name string) (*config.PluginWaitMode, error) {
 		return &mode, nil
 	}
 	return nil, unknownType(name, key, "wait mode", slices.Sorted(maps.Keys(p.waits)))
+}
+
+func (c catalog) ActionModes() []config.PluginActionModeInfo {
+	var result []config.PluginActionModeInfo
+	for _, key := range slices.Sorted(maps.Keys(c)) {
+		actions := c[key].actions
+		for _, name := range slices.Sorted(maps.Keys(actions)) {
+			action := actions[name]
+			result = append(result, config.PluginActionModeInfo{
+				Mode: key + "/" + name, Plugin: key, Fields: action.Fields, Ports: action.Ports,
+			})
+		}
+	}
+	return result
+}
+
+func (c catalog) ActionMode(name string) (*config.PluginActionMode, error) {
+	key, kind, _ := strings.Cut(name, "/")
+	p, ok := c[key]
+	if !ok {
+		return nil, fmt.Errorf("%q: plugin %q is not configured", name, key)
+	}
+	if mode, ok := p.actions[kind]; ok {
+		return &mode, nil
+	}
+	return nil, unknownType(name, key, "action mode", slices.Sorted(maps.Keys(p.actions)))
 }
 
 func unknownType(name, key, kind string, available []string) error {

@@ -189,8 +189,10 @@ pipelines:
 are `complete`/`failed`; check ports are `pass`/`fail`; condition ports are
 `"true"`/`"false"`; loop ports are `repeat`/`exhausted`. End nodes have no ports
 and select `done`, `human_review`, `paused`, or a declared custom parked status.
-Checks require a nonempty command and positive timeout. For wait nodes, see
-`kontora skills show pipelines 'Durable waits'` and `kontora skills show pipelines 'Plugin waits'`.
+Checks require a nonempty command and positive timeout. An action takes one of
+its plugin's declared ports. See `kontora skills show pipelines 'Plugin actions'`.
+For waits, see `kontora skills show pipelines 'Durable waits'` and
+`kontora skills show pipelines 'Plugin waits'`.
 
 A condition takes exactly one of `when` or `command`. A `when` condition reads
 only the latest executable result on the current path. It never falls back to
@@ -206,8 +208,9 @@ value. A `null` value counts as omitted. For example:
 `exit_code` requires a check result and integers from 0 to 255. A `verdict`
 condition requires a successful agent result. Use nonblank strings without NUL.
 Each operand must match a verdict declared by an agent whose `complete` edge
-can reach the condition without passing through another agent or check. An `in`
-list must be nonempty and contain no duplicates.
+can reach the condition without passing through another executable node. An `in`
+list must be nonempty and contain no duplicates. An action replaces the previous
+executable result, but cannot supply a verdict or exit code to a `when` condition.
 
 IDs use lowercase letters, digits, `_` and `-`. Reserved IDs are `default`,
 `annotation`, `rework`, and names ending in `-annotation`. Distinct agent node IDs
@@ -298,7 +301,8 @@ kontora workflow-simulate --recipe implement-test-review --preflight
 
 The scenario should end at `handoff` without starting anything. Preflight checks
 reachable condition inputs using representative shell exit codes, agent verdicts
-that fit in a result file, ordinary agent failures, and declared wait outcomes.
+that fit in a result file, ordinary agent failures, declared wait outcomes,
+and plugin action ports.
 It keeps the preceding result through waits and reports witnesses for incompatible
 inputs. It warns when a reached condition never takes one of its branches.
 If work remains when the step budget is exhausted, preflight reports
@@ -319,6 +323,35 @@ kontora workflow-simulate --config /path/to/config.yaml --pipeline implement-tes
 Verify the real test command separately; neither mode runs it. Create a draft
 with `kontora new --status open --pipeline implement-test-review "TITLE"`.
 
+## Plugin actions
+
+Use `type: action` in a version 2 graph. The `mode` is the configured plugin key
+and declared action name, separated by `/`. Put any required settings in `with`.
+Omit `timeout` for `60s`, or set a positive duration.
+
+For example, if `ci/package` declares `uploaded` and `review`:
+
+```yaml
+nodes:
+  - {id: package, type: action, mode: ci/package}
+  - {id: finish, type: end, status: done}
+  - {id: inspect, type: end, status: paused}
+edges:
+  - {from: {node: package, port: uploaded}, to: finish}
+  - {from: {node: package, port: review}, to: inspect}
+```
+
+Add one edge for each declared port. There is no automatic `timeout` edge.
+The callback uses one worker slot and can change external state. If it errors
+or times out, the ticket pauses without taking an edge. Inspect the action's
+effects and confirm the prior execution stopped. If recovery is required,
+acknowledge it with `workflow-recover` using the execution ID and revision.
+Retry separately only if repeating the action is safe. A later agent with
+`handoff: previous` can receive the accepted action summary.
+
+Supply `{"node":"package","port":"uploaded"}` in a simulation. Preflight explores
+each action port. Neither mode calls the action.
+
 ## Command conditions
 
 For example, route to review if `CHANGELOG.md` is nonempty:
@@ -327,10 +360,10 @@ For example, route to review if `CHANGELOG.md` is nonempty:
 - {id: has-notes, type: condition, command: "test -s CHANGELOG.md", timeout: 15s}
 ```
 
-A fresh execution cannot reach a command condition before running an agent or
-check. Before the first executable, validation follows only a loop's `repeat`
-edge. A command condition is a control node. It does not satisfy the executable
-requirement for cycles.
+A fresh execution cannot reach a command condition before running an agent,
+check, or action. Before the first executable node, validation follows only a
+loop's `repeat` edge. A command condition is a control node. It does not satisfy
+the executable requirement for cycles.
 
 Add one `"true"` edge and one `"false"` edge. On a `condition` node, `timeout` is
 valid only with `command`. Omit it for `1m`, or set a positive duration.
@@ -350,7 +383,7 @@ release. The evaluation adds no run history row. When evaluation itself takes
 the graph to an `end`, it does not start a final summary. Output goes to
 `<logs_dir>/<id>/conditions/<node>.<evaluation_id>.log`.
 
-Retry reruns the condition, not the agent or check. A workflow restart can reach
+Retry reruns the condition, not the preceding executable. A workflow restart can reach
 it again. After a daemon restart, the daemon requeues an interrupted evaluation
 once it confirms termination. The daemon refuses Retry while a condition journal
 exists at `<logs_dir>/<id>/workflow-condition.json`. Use `workflow-recover` only
@@ -487,7 +520,7 @@ To write a wait mode, see `kontora skills show plugins 'Develop a plugin'`.
 
 For legacy pipelines, one run is one agent process for one stage of one ticket,
 started in the ticket's git worktree, in a detached tmux window. Graph executable
-runs can be agent calls or shell checks. Both retries and intentional visits
+runs can be agent calls, shell checks, or plugin actions. Both retries and intentional visits
 produce history rows; the run number counts rows within the node or stage,
 not failures.
 
@@ -660,6 +693,7 @@ or prove reported completion. See `kontora skills show pipelines Compatibility` 
 - Graph conditions: Upgrade the daemon and every CLI that reads the config before
   adding command conditions. Older versions reject `command` on `condition` nodes.
   Versions that support only `equals` also reject `not_equals` and `in`.
+- Plugin actions: Upgrade the daemon and every CLI that reads the config before adding an `action` node.
 - Durable waits: Upgrade all sharing clients and daemons before wait configuration, result v3 or graph-state v2.
   Fingerprints stay unchanged for workflows without waits.
   Version 1 graph state, version 1 and 2 results, and existing recovery contracts remain compatible.

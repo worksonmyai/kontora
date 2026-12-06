@@ -3,17 +3,22 @@ const runKinds = {
   rework: 'Plannotator rework',
   graph: 'Workflow graph',
   check: 'Workflow graph · check (no agent)',
+  action: 'Workflow graph · plugin action (no agent)',
   condition: 'Workflow graph · next: command condition',
   wait: 'Workflow graph · wait',
   end: 'Workflow graph · finish without an agent',
 };
 
 export function runPreviewKind(preview) {
-  return preview && !preview.error ? runKinds[preview.kind] || (preview.stages?.length ? '' : 'Single run, no stages') : '';
+  if (!preview || preview.error) return '';
+  if (preview.kind === 'action' && preview.action_mode) return `Workflow graph · plugin action ${preview.action_mode} (no agent)`;
+  return runKinds[preview.kind] || (preview.stages?.length ? '' : 'Single run, no stages');
 }
 
 export function runReviewKey(ticket) {
-  return JSON.stringify([ticket.run_preview, ticket.pipeline || '', ticket.stage || '',
+  const preview = ticket.run_preview;
+  return JSON.stringify([preview && [preview.stages, preview.agent, preview.branch, preview.repo,
+    preview.error, preview.kind, preview.action_mode, preview.config_revision], ticket.pipeline || '', ticket.stage || '',
     ticket.path || '', ticket.branch || '', ticket.base_branch || '',
     ticket.agent_override ? ticket.agent : '', [...(ticket.blockers || [])].sort()]);
 }

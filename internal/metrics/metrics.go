@@ -111,6 +111,7 @@ type Recorder struct {
 	agentTokens      metric.Int64Counter
 	queueWait        metric.Float64Histogram
 	notifications    metric.Int64Counter
+	lifecycleEvents  metric.Int64Counter
 	pluginCalls      metric.Int64Counter
 	pluginDuration   metric.Float64Histogram
 	pluginReloads    metric.Int64Counter
@@ -201,6 +202,10 @@ func NewWithProvider(mp metric.MeterProvider) (*Recorder, error) {
 	r.notifications, e = m.Int64Counter("kontora.notifications.sent",
 		metric.WithDescription("Ticket status notifications, by channel and outcome"),
 		metric.WithUnit("{notification}"))
+	join(e)
+
+	r.lifecycleEvents, e = m.Int64Counter("kontora.lifecycle.events",
+		metric.WithDescription("Lifecycle event deliveries by consumer and result"), metric.WithUnit("{event}"))
 	join(e)
 
 	r.pluginCalls, e = m.Int64Counter("kontora.plugin.calls",
@@ -333,6 +338,15 @@ func (r *Recorder) Notification(ctx context.Context, channel, result string) {
 	r.notifications.Add(ctx, 1, metric.WithAttributes(
 		attribute.String("channel", channel),
 		attribute.String("result", result),
+	))
+}
+
+func (r *Recorder) LifecycleEvents(ctx context.Context, consumer, result string, count int64) {
+	if r == nil {
+		return
+	}
+	r.lifecycleEvents.Add(ctx, count, metric.WithAttributes(
+		attribute.String("consumer", consumer), attribute.String("result", result),
 	))
 }
 

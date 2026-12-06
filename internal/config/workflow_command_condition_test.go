@@ -79,16 +79,16 @@ func TestWorkflowCommandConditionEntry(t *testing.T) {
 		change      func(*WorkflowGraph)
 		want        string
 	}{
-		{name: "direct command entry", entry: "approved", want: "condition requires an agent or check before it"},
+		{name: "direct command entry", entry: "approved", want: "condition requires an executable node before it"},
 		{name: "wait before command at entry", entry: "gate", change: func(g *WorkflowGraph) {
 			g.Nodes = append(g.Nodes, WorkflowNode{ID: "gate", Type: "wait", Mode: "human"})
 			g.Edges = append(g.Edges, WorkflowEdge{From: WorkflowPort{Node: "gate", Port: "released"}, To: "approved"})
-		}, want: "condition requires an agent or check before it"},
+		}, want: "condition requires an executable node before it"},
 		{name: "entry loop repeats through command before producer", entry: "revise", change: func(g *WorkflowGraph) {
 			g.Edges[4].To = "accept"    // review.complete
 			g.Edges[7].To = "implement" // approved.false
 			g.Edges[8].To = "approved"  // revise.repeat
-		}, want: "condition requires an agent or check before it"},
+		}, want: "condition requires an executable node before it"},
 		{name: "entry loop repeats through an agent before exhaustion", entry: "revise", change: func(g *WorkflowGraph) {
 			g.Edges[7].To = "stop"     // approved.false
 			g.Edges[9].To = "approved" // revise.exhausted

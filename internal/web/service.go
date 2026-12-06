@@ -622,6 +622,7 @@ type ConfigInfo struct {
 	DefaultNotify   []string                       `json:"default_notify,omitzero"`
 	ChannelTypes    []config.PluginChannelTypeInfo `json:"channel_types,omitempty"`
 	WaitModes       []config.PluginWaitModeInfo    `json:"wait_modes,omitempty"`
+	ActionModes     []config.PluginActionModeInfo  `json:"action_modes,omitempty"`
 }
 
 type TicketInfo struct {
@@ -748,12 +749,14 @@ type TicketInfo struct {
 // configured suffix for a legacy pipeline or the next node for a graph.
 // Agent is omitted when the first action does not use one.
 type RunPreview struct {
-	Stages []string `json:"stages"`
-	Agent  string   `json:"agent,omitempty"`
-	Branch string   `json:"branch"`
-	Repo   string   `json:"repo"`
-	Error  string   `json:"error,omitempty"`
-	Kind   string   `json:"kind,omitempty"`
+	Stages         []string `json:"stages"`
+	Agent          string   `json:"agent,omitempty"`
+	Branch         string   `json:"branch"`
+	Repo           string   `json:"repo"`
+	Error          string   `json:"error,omitempty"`
+	Kind           string   `json:"kind,omitempty"`
+	ActionMode     string   `json:"action_mode,omitempty"`
+	ConfigRevision int64    `json:"config_revision,omitempty"`
 }
 
 // IsRunning also accepts legacy daemon responses without execution_active.

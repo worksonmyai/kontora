@@ -59,6 +59,11 @@ func TestAutomationLaunchFreezesSelectedConfiguration(t *testing.T) {
 	cfg.Agents["unselected"] = config.Agent{Binary: "pi", Environment: map[string]string{"SECRET": "unrelated-agent-secret"}}
 	cfg.Hooks = config.Hooks{config.HookStageStart: {{Run: `printf '%s|%s|%s|%s|%s' "$LAUNCH_VALUE" "$KONTORA_AUTOMATION_ID" "$KONTORA_TICKET_ID" "$KONTORA_RESULT_FILE" "$KONTORA_STAGE" > ` + marker}}}
 	cfg.Projects = map[string]config.Project{"frozen-project": {Path: h.repoDir, Hooks: config.Hooks{config.HookStageStart: {{Run: `printf '|project' >> ` + marker}}}}}
+	asyncEvents := []string{config.HookTicketCreated, config.HookStatusChanged, config.HookWorktreeRemoved}
+	for _, event := range asyncEvents {
+		cfg.Hooks[event] = []config.Hook{{Run: "exit 8"}}
+		cfg.Projects["frozen-project"].Hooks[event] = []config.Hook{{Run: "exit 9"}}
+	}
 	d.agentLookup = func(string) (string, error) { return "/bin/true", nil }
 	t.Setenv("KONTORA_RESULT_FILE", "/not/this/run")
 	t.Setenv("KONTORA_MANAGED_NONCE", "inherited-credential")
@@ -72,6 +77,9 @@ func TestAutomationLaunchFreezesSelectedConfiguration(t *testing.T) {
 	require.Equal(t, "/bin/true", launch.Executable)
 	require.Equal(t, "frozen-project", launch.Project)
 	require.Len(t, launch.Hooks[config.HookStageStart], 2)
+	for _, event := range asyncEvents {
+		require.NotContains(t, launch.Hooks, event)
+	}
 	raw, err := os.ReadFile(filepath.Join(launch.Paths.Dir, "launch.json"))
 	require.NoError(t, err)
 	for _, secret := range []string{"unrelated-web-secret", "unrelated-agent-secret", "wrong-credential", "inherited-credential", "inherited-checkpoint"} {

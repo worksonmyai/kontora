@@ -337,6 +337,44 @@ func TestWriteSetupConfig_Validation(t *testing.T) {
 	}
 }
 
+func TestBugHuntO3SetupDoesNotReplaceNewConfig(t *testing.T) {
+	for _, symlink := range []bool{false, true} {
+		t.Run(fmt.Sprintf("symlink=%t", symlink), func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.yaml")
+			target := filepath.Join(dir, "missing.yaml")
+			if symlink {
+				require.NoError(t, os.Symlink(target, path))
+			} else {
+				require.NoError(t, os.WriteFile(path, []byte("# newly created\n"), 0o600))
+			}
+
+			ans := &SetupAnswers{
+				Agents:              map[string]agentArgs{"claude": {Binary: "claude"}},
+				TicketsDir:          filepath.Join(dir, "tickets"),
+				LogsDir:             filepath.Join(dir, "logs"),
+				WorktreesDir:        filepath.Join(dir, "worktrees"),
+				MaxConcurrentAgents: 3,
+				WebPort:             8080,
+			}
+			var out bytes.Buffer
+			require.ErrorIs(t, writeSetupConfig(path, ans, &out), os.ErrExist)
+			assert.Empty(t, out.String())
+			if symlink {
+				got, err := os.Readlink(path)
+				require.NoError(t, err)
+				assert.Equal(t, target, got)
+				_, err = os.Stat(target)
+				require.ErrorIs(t, err, os.ErrNotExist)
+			} else {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, "# newly created\n", string(data))
+			}
+		})
+	}
+}
+
 func TestSetupNextSteps(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

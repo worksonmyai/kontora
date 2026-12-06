@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	controlstore "github.com/worksonmyai/kontora/internal/orchestrator/store"
 )
 
 // noTicketsDirEnv keeps a developer's exported TICKETS_DIR out of Doctor, which
@@ -79,6 +80,47 @@ func TestDoctor_ValidConfig(t *testing.T) {
 	assert.Contains(t, out, "git")
 	assert.Contains(t, out, "tmux")
 	assert.Contains(t, out, "All checks passed")
+}
+
+func TestBugHuntO1DoctorSecondaryAliases(t *testing.T) {
+	noTicketsDirEnv(t)
+	dir := t.TempDir()
+	primary := t.TempDir()
+	other := t.TempDir()
+	alias := filepath.Join(dir, "other-link")
+	require.NoError(t, os.Symlink(other, alias))
+	path := filepath.Join(dir, "config.yaml")
+	content := fmt.Sprintf("agents: {local: {binary: true}}\nweb: {enabled: false}\ntickets_dir: %q\nsecondary_tickets_dirs: [%q, %q]\n", primary, other, alias)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	var out bytes.Buffer
+	require.Error(t, Doctor(path, &out))
+	assert.Contains(t, out.String(), "aliases secondary_tickets_dirs[0]")
+
+	// The same aliases are ignored when both point to the effective primary.
+	t.Setenv(config.TicketsDirEnvVar, other)
+	out.Reset()
+	require.NoError(t, Doctor(path, &out))
+	assert.Contains(t, out.String(), "All checks passed")
+}
+
+func TestBugHuntO1DoctorBoardAuthorityReadOnly(t *testing.T) {
+	noTicketsDirEnv(t)
+	dir := t.TempDir()
+	primary := t.TempDir()
+	stateDir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := fmt.Sprintf("agents: {local: {binary: true}}\nweb: {enabled: false}\ntickets_dir: %q\n", primary)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	board, err := controlstore.AcquireBoard(primary, controlstore.Authority{BoardID: "doctor-board", OwnerID: "doctor-owner", StateDir: stateDir})
+	require.NoError(t, err)
+	require.NoError(t, board.Close())
+	require.NoError(t, os.RemoveAll(stateDir))
+
+	var out bytes.Buffer
+	require.Error(t, Doctor(path, &out))
+	assert.Contains(t, out.String(), "board doctor-board has durable orchestrator authority")
+	_, err = os.Stat(stateDir)
+	assert.ErrorIs(t, err, os.ErrNotExist, "doctor must not open the authority store")
 }
 
 func TestDoctor_WorkflowPreflight(t *testing.T) {

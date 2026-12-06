@@ -95,8 +95,9 @@ func (m PerAgent) For(agentName string, a Agent) string {
 }
 
 type Config struct {
-	lockPath string
-	catalog  Catalog
+	lockPath                  string
+	catalog                   Catalog
+	assistantWorkdirDefaulted bool
 
 	TicketsDir                   string                        `yaml:"tickets_dir"`
 	SecondaryTicketsDirs         []SecondaryTicketsDir         `yaml:"secondary_tickets_dirs"`
@@ -876,7 +877,7 @@ const LegacyTicketsDirEnvVar = "TICKETS_DIR"
 func (c *Config) ApplyEnvOverrides() string {
 	for _, name := range []string{TicketsDirEnvVar, LegacyTicketsDirEnvVar} {
 		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
-			c.TicketsDir = ExpandTilde(v)
+			c.SetEffectiveTicketsDir(ExpandTilde(v))
 			return name
 		}
 	}
@@ -888,7 +889,17 @@ func (c *Config) ApplyEnvOverrides() string {
 // can pass an unset flag straight through.
 func (c *Config) SetTicketsDir(dir string) {
 	if v := strings.TrimSpace(dir); v != "" {
-		c.TicketsDir = ExpandTilde(v)
+		c.SetEffectiveTicketsDir(ExpandTilde(v))
+	}
+}
+
+// SetEffectiveTicketsDir assigns a resolved board directory without altering the
+// path. An explicitly configured Assistant workdir is independent of the board.
+func (c *Config) SetEffectiveTicketsDir(dir string) {
+	c.TicketsDir = dir
+	if c.assistantWorkdirDefaulted || c.Assistant.Workdir == "" {
+		c.Assistant.Workdir = dir
+		c.assistantWorkdirDefaulted = true
 	}
 }
 
@@ -1007,6 +1018,7 @@ func (c *Config) applyServiceDefaults() {
 
 	if c.Assistant.Workdir == "" {
 		c.Assistant.Workdir = c.TicketsDir
+		c.assistantWorkdirDefaulted = true
 	}
 	if c.Assistant.Autonomy == "" {
 		c.Assistant.Autonomy = AutonomyAsk
@@ -1084,7 +1096,7 @@ var builtinStatuses = map[string]bool{
 }
 
 var reservedKeywords = map[string]bool{
-	"next": true, "retry": true, "back": true,
+	"next": true, "retry": true, "back": true, "pause": true,
 }
 
 // IsCustomStatus returns true if s is a user-defined custom status.
@@ -1156,8 +1168,18 @@ func (c *Config) Validate() error {
 	if err := validateBranchNamingMode(c.BranchNaming.Mode); err != nil {
 		return err
 	}
+	if err := c.Web.ValidateConnection(); err != nil {
+		return err
+	}
 	if err := ValidateWebTheme(cmp.Or(c.Web.Theme, WebThemeSystem)); err != nil {
 		return err
+	}
+	// These delimiters would break a note's Markdown byline (ticket.validNoteAuthor).
+	if strings.ContainsAny(c.Author, "·\n\r") || strings.Contains(c.Author, "**") {
+		return errors.New("author must not contain ·, a newline, or **")
+	}
+	if c.Plannotator.Timeout.Duration < 0 {
+		return fmt.Errorf("plannotator.timeout %s must not be negative", c.Plannotator.Timeout)
 	}
 
 	if _, ok := c.Agents[c.DefaultAgent]; !ok {
@@ -1177,6 +1199,52 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("tmux_session %q: must be 1-64 characters from [A-Za-z0-9_-] and must not start with %q", c.TmuxSession, "-")
 	}
 
+	if err := c.validateAgents(); err != nil {
+		return err
+	}
+
+	for _, validate := range []func() error{c.validatePluginSettings, c.validateMetrics, c.validateNotifications, c.validateAssistant, c.validateStages, c.validateSummaryAgentKeys} {
+		if err := validate(); err != nil {
+			return err
+		}
+	}
+
+	// Validate custom statuses.
+	seen := make(map[string]bool, len(c.Statuses))
+	for _, s := range c.Statuses {
+		if !validStatusNameRe.MatchString(s) {
+			return fmt.Errorf("custom status %q: must match [a-z][a-z0-9_]*", s)
+		}
+		if builtinStatuses[s] {
+			return fmt.Errorf("custom status %q: clashes with built-in status", s)
+		}
+		if reservedKeywords[s] {
+			return fmt.Errorf("custom status %q: clashes with reserved keyword", s)
+		}
+		if s == notify.StatusWaiting {
+			return fmt.Errorf("custom status %q: reserved for waiting notifications", s)
+		}
+		if seen[s] {
+			return fmt.Errorf("custom status %q: duplicate", s)
+		}
+		seen[s] = true
+	}
+
+	if err := c.validatePipelines(); err != nil {
+		return err
+	}
+
+	if err := c.validateHooks(); err != nil {
+		return err
+	}
+
+	if err := c.validateAutomations(); err != nil {
+		return err
+	}
+	return c.validateProjects()
+}
+
+func (c *Config) validateAgents() error {
 	// Agents in name order so two invalid ones always produce the same error.
 	for _, name := range slices.Sorted(maps.Keys(c.Agents)) {
 		agent := c.Agents[name]
@@ -1201,43 +1269,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("agent %q: sets checkpoint_compaction_tokens, which only pi and claude accept", name)
 		}
 	}
-
-	for _, validate := range []func() error{c.validatePluginSettings, c.validateMetrics, c.validateNotifications, c.validateAssistant, c.validateAgentKeyedFields} {
-		if err := validate(); err != nil {
-			return err
-		}
-	}
-
-	// Validate custom statuses.
-	seen := make(map[string]bool, len(c.Statuses))
-	for _, s := range c.Statuses {
-		if !validStatusNameRe.MatchString(s) {
-			return fmt.Errorf("custom status %q: must match [a-z][a-z0-9_]*", s)
-		}
-		if builtinStatuses[s] {
-			return fmt.Errorf("custom status %q: clashes with built-in status", s)
-		}
-		if reservedKeywords[s] {
-			return fmt.Errorf("custom status %q: clashes with reserved keyword", s)
-		}
-		if seen[s] {
-			return fmt.Errorf("custom status %q: duplicate", s)
-		}
-		seen[s] = true
-	}
-
-	if err := c.validatePipelines(); err != nil {
-		return err
-	}
-
-	if err := c.validateHooks(); err != nil {
-		return err
-	}
-
-	if err := c.validateAutomations(); err != nil {
-		return err
-	}
-	return c.validateProjects()
+	return nil
 }
 
 // validateHooks checks both scopes, projects in name order so the error always
@@ -1387,12 +1419,20 @@ func (c *Config) validatePipelines() error {
 	return nil
 }
 
-// validateAgentKeyedFields checks every agent-keyed map for keys that name
-// nothing. Stages are checked in name order so the error always names the same
-// stage, whatever order the YAML map decoded in.
-func (c *Config) validateAgentKeyedFields() error {
+// Standalone runs and annotation runs use these names as storage keys.
+func reservedStageKey(name string) bool {
+	return name == "default" || name == "annotation" || strings.HasSuffix(name, "-annotation")
+}
+
+func (c *Config) validateStages() error {
 	for _, name := range slices.Sorted(maps.Keys(c.Stages)) {
 		stage := c.Stages[name]
+		if reservedStageKey(name) {
+			return fmt.Errorf("stage %q: name is reserved", name)
+		}
+		if stage.Timeout.Duration < 0 {
+			return fmt.Errorf("stage %q: timeout %s must not be negative", name, stage.Timeout)
+		}
 		if err := c.validateAgentKeys("model", stage.Model); err != nil {
 			return fmt.Errorf("stage %q: %w", name, err)
 		}
@@ -1400,6 +1440,10 @@ func (c *Config) validateAgentKeyedFields() error {
 			return fmt.Errorf("stage %q: %w", name, err)
 		}
 	}
+	return nil
+}
+
+func (c *Config) validateSummaryAgentKeys() error {
 	if err := c.validateAgentKeys("model", c.SummaryModel); err != nil {
 		return fmt.Errorf("summary_model: %w", err)
 	}

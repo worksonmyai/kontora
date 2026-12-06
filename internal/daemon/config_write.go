@@ -165,28 +165,24 @@ func themeYAML(content []byte, theme string) ([]byte, error) {
 		return nil, errors.New("use a top-level YAML mapping without an anchor")
 	}
 	root := doc.Content[0]
-	var webNode *yaml.Node
-	rootMerge := false
-	for i := 0; i < len(root.Content); i += 2 {
-		key, value := root.Content[i], root.Content[i+1]
-		switch {
-		case key.ShortTag() == "!!merge":
-			rootMerge = true
-		case key.Value == "web":
-			isNull := value.Kind == yaml.ScalarNode && value.ShortTag() == "!!null"
-			if webNode != nil || yamlShared(key) || value.Anchor != "" || (value.Kind != yaml.MappingNode && !isNull) {
-				return nil, errors.New("define `web` once as a mapping without anchors or aliases on the key or value")
-			}
-			webNode = value
-		}
+	webKey, webNode, err := findThemeWebNode(root)
+	if err != nil {
+		return nil, err
 	}
+	var patched []byte
 	if webNode == nil {
-		if rootMerge {
-			return nil, errors.New("edit `config.yaml` directly; if a YAML merge supplies `web`, copy all inherited web settings before defining `web` directly")
+		newline := themeYAMLNewline(content)
+		if bytes.HasSuffix(content, []byte("\n")) {
+			patched = []byte(string(content) + "web:" + newline + "  theme: " + theme + newline)
+		} else {
+			patched = []byte(string(content) + newline + "web:" + newline + "  theme: " + theme)
 		}
 		webNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "web"}, webNode)
 	} else if webNode.Kind == yaml.ScalarNode {
+		if webNode.Value == "" {
+			patched = insertThemeLine(content, webKey.Line, webKey.Column+1, theme)
+		}
 		webNode.Kind, webNode.Tag, webNode.Value, webNode.Style = yaml.MappingNode, "!!map", "", 0
 	}
 	var current *yaml.Node
@@ -203,7 +199,17 @@ func themeYAML(content []byte, theme string) ([]byte, error) {
 		}
 	}
 	if current == nil {
-		webNode.Content = append(webNode.Content,
+		index := len(webNode.Content)
+		if webKey != nil && webNode.Style == 0 && index != 0 {
+			first := webNode.Content[0]
+			if first.Line > webKey.Line {
+				patched = insertThemeLine(content, webKey.Line, first.Column-1, theme)
+				if patched != nil {
+					index = 0
+				}
+			}
+		}
+		webNode.Content = slices.Insert(webNode.Content, index,
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "theme"},
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: theme},
 		)
@@ -211,10 +217,105 @@ func themeYAML(content []byte, theme string) ([]byte, error) {
 		if current.ShortTag() == "!!str" && current.Value == theme {
 			return content, nil
 		}
+		patched = patchThemeScalar(content, current, theme)
 		current.Tag = "!!str"
 		current.Value = theme
 	}
+	// Never infer YAML structure from a splice. Fall back to the existing
+	// round trip if a layout (such as flow insertion) cannot be patched safely.
+	if patched != nil {
+		if parsed, err := parseConfigYAML(patched); err == nil && sameThemeYAMLTree(doc, parsed) {
+			return patched, nil
+		}
+	}
 	return yaml.Marshal(doc)
+}
+
+func findThemeWebNode(root *yaml.Node) (*yaml.Node, *yaml.Node, error) {
+	var webKey, webNode *yaml.Node
+	rootMerge := false
+	for i := 0; i < len(root.Content); i += 2 {
+		key, value := root.Content[i], root.Content[i+1]
+		switch {
+		case key.ShortTag() == "!!merge":
+			rootMerge = true
+		case key.Value == "web":
+			isNull := value.Kind == yaml.ScalarNode && value.ShortTag() == "!!null"
+			if webNode != nil || yamlShared(key) || value.Anchor != "" || (value.Kind != yaml.MappingNode && !isNull) {
+				return nil, nil, errors.New("define `web` once as a mapping without anchors or aliases on the key or value")
+			}
+			webKey, webNode = key, value
+		}
+	}
+	if webNode == nil && rootMerge {
+		return nil, nil, errors.New("edit `config.yaml` directly; if a YAML merge supplies `web`, copy all inherited web settings before defining `web` directly")
+	}
+	return webKey, webNode, nil
+}
+
+func themeYAMLNewline(content []byte) string {
+	if bytes.Contains(content, []byte("\r\n")) {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+func insertThemeLine(content []byte, after, indent int, theme string) []byte {
+	lines := strings.SplitAfter(string(content), "\n")
+	if after < 1 || after >= len(lines) || indent < 1 {
+		return nil
+	}
+	line := strings.Repeat(" ", indent) + "theme: " + theme + themeYAMLNewline(content)
+	return []byte(strings.Join(slices.Insert(lines, after, line), ""))
+}
+
+func patchThemeScalar(content []byte, scalar *yaml.Node, theme string) []byte {
+	if config.ValidateWebTheme(scalar.Value) != nil {
+		return nil
+	}
+	var quote string
+	switch scalar.Style {
+	case 0:
+	case yaml.SingleQuotedStyle:
+		quote = "'"
+	case yaml.DoubleQuotedStyle:
+		quote = `"`
+	case yaml.TaggedStyle, yaml.LiteralStyle, yaml.FoldedStyle, yaml.FlowStyle:
+		return nil
+	default:
+		// Combined styles also fall back to marshaling.
+		return nil
+	}
+	lines := strings.SplitAfter(string(content), "\n")
+	if scalar.Line < 1 || scalar.Line > len(lines) || scalar.Column < 1 {
+		return nil
+	}
+	line := lines[scalar.Line-1]
+	token := quote + scalar.Value + quote
+	column := 1
+	for offset := range line {
+		if column == scalar.Column {
+			if !strings.HasPrefix(line[offset:], token) {
+				return nil
+			}
+			lines[scalar.Line-1] = line[:offset] + quote + theme + quote + line[offset+len(token):]
+			return []byte(strings.Join(lines, ""))
+		}
+		column++
+	}
+	return nil
+}
+
+func sameThemeYAMLTree(a, b *yaml.Node) bool {
+	if a.Kind != b.Kind || a.Tag != b.Tag || a.Style != b.Style || a.Value != b.Value || a.Anchor != b.Anchor || len(a.Content) != len(b.Content) {
+		return false
+	}
+	for i, child := range a.Content {
+		if !sameThemeYAMLTree(child, b.Content[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func automationYAML(content []byte, key string, spec *automation.Spec) ([]byte, error) {

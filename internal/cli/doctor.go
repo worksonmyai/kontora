@@ -20,6 +20,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
+	controlstore "github.com/worksonmyai/kontora/internal/orchestrator/store"
 	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/plugin/bundled"
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
@@ -76,6 +77,7 @@ func DoctorWithOptions(configPath string, w io.Writer, opts DoctorOptions) error
 	daemonRunning := checkDaemon(configPath, check)
 
 	checkDirs(cfg, ticketsDirEnv, ticketsDirFile, check)
+	checkBoardSources(cfg, check)
 	checkTools(check)
 	checkAgents(cfg, check)
 	checkProjects(cfg, check)
@@ -201,6 +203,24 @@ func checkDirs(cfg *config.Config, ticketsDirEnv, ticketsDirFile string, check c
 		check("WARN", "Tickets dir conflict", fmt.Sprintf(
 			"$%s points at %s, but the config says %s. Every command reads the first; a daemon that cannot see the variable reads the second.",
 			ticketsDirEnv, config.ExpandTilde(cfg.TicketsDir), ticketsDirFile))
+	}
+}
+
+func checkBoardSources(cfg *config.Config, check checkFunc) {
+	if cfg == nil {
+		return
+	}
+	if _, err := cfg.SecondarySources(); err != nil {
+		check("FAIL", "Secondary tickets dirs", err.Error())
+	}
+	// Discover without opening the authority store: even valid authority
+	// prevents daemon startup, and doctor need not acquire locks or recover it.
+	authority, err := controlstore.Discover(config.ExpandTilde(cfg.TicketsDir))
+	switch {
+	case err == nil:
+		check("FAIL", "Board authority", fmt.Sprintf("board %s has durable orchestrator authority; managed execution is disabled", authority.BoardID))
+	case !errors.Is(err, os.ErrNotExist):
+		check("FAIL", "Board authority", err.Error())
 	}
 }
 

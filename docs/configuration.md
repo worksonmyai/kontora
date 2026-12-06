@@ -392,7 +392,7 @@ pipelines:
 | `instance_name` | no | `os.Hostname()` | Identifies this daemon when several run against one synced `tickets_dir`. Written to a ticket's `claimed_by` on pickup so daemons don't steal or kill each other's work (see [multi-machine tickets](tickets.md#running-on-multiple-machines)). Falls back to `default` if the hostname can't be read. Two machines that share a hostname must set this explicitly, or the protection can't tell them apart. |
 | `author` | no | the OS user | The name a note written by a person is signed with: the web composer's, and a bare `kontora note`. An agent's own note is signed with `$KONTORA_AGENT` instead, and Kontora's own with `kontora` (see [notes](tickets.md#notes)). Cannot contain `·`, a newline or `**`. |
 | `tmux_session` | no | `kontora` | The tmux session where the daemon creates agent windows. Use 1 to 64 characters from `A-Z a-z 0-9 _ -`. The name cannot start with `-`. Use a distinct session for each daemon to keep the launch windows separate. Recovery and attachment use the saved window identity. |
-| `statuses` | no | — | Extra statuses beyond the built-ins. Steps can park tickets via `on_success`/`on_failure`, or run agents there via `running_status`. |
+| `statuses` | no | — | Extra statuses beyond the built-ins. Steps can park tickets via `on_success`/`on_failure`, or run agents there via `running_status`. `next`, `retry`, `back`, `pause`, and the notification pseudo-status `waiting` are reserved. |
 | `projects` | no | — | Per-repository pipeline, agent, and branch naming defaults (see [projects](#projects)). |
 | `environment` | no | — | Map of environment variables to set for all agent processes. |
 | `hooks` | no | — | Commands run at a ticket's lifecycle events (see [hooks](#hooks)). |
@@ -468,7 +468,7 @@ web:
 |-------|----------|---------|-------------|
 | `enabled` | no | `true` | Start the web server when the daemon runs. |
 | `host` | no | `127.0.0.1` | Bind address. Set to a tailnet IP to allow remote access. |
-| `port` | no | `8080` | Listen port. |
+| `port` | no | `8080` | Listen port from 1 to 65535. `0` selects the default. |
 | `theme` | no | `system` | Dashboard theme preference. Accepts `system`, `light`, or `dark` (lowercase). Reloads live. |
 | `allowed_hosts` | no | `[]` | Extra `Host` header values the server answers. |
 | `token` | no | `""` | Shared bearer token. When set, `/api/*` and `/ws/*` require it (via `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query param); empty leaves the API open. `GET /health` and the static UI stay public. |
@@ -492,7 +492,7 @@ supply it with `--token` or `KONTORA_TOKEN`.
 The dashboard saves the theme preference to `web.theme` in `config.yaml`, so
 it is shared by all browsers connected to the daemon. With `system`, each
 browser follows its own device appearance without changing the file. The
-dashboard ignores old browser-local theme choices.
+dashboard ignores old browser-local theme choices. Theme saves preserve the surrounding formatting for ordinary block-style edits; more complex YAML layouts may be re-emitted.
 
 ### Host and origin checks
 
@@ -735,7 +735,7 @@ an OS publication boundary or independent proof that an agent's claims are true.
 
 ## stages
 
-Map of stage name to its prompt template, timeout, model, and reasoning effort. A stage defines *what* an agent should do at a pipeline step.
+Map of stage name to its prompt template, timeout, model, and reasoning effort. A stage defines *what* an agent should do at a pipeline step. `default`, `annotation`, and names ending in `-annotation` are reserved for internal runs. You can still override `stages.rework`.
 
 ```yaml
 stages:
@@ -765,7 +765,7 @@ stages:
 | Field | Required | Description |
 |-------|----------|-------------|
 | `prompt` | yes | Go template rendered before passing to the agent. |
-| `timeout` | no | Maximum duration for the agent (e.g., `10m`, `1h30m`). |
+| `timeout` | no | Maximum duration for the agent (e.g., `10m`, `1h30m`). Must not be negative. `0s` disables the stage timeout. |
 | `model` | no | Model this stage runs on, passed to the agent as `--model`. Either one pattern, or a map from agent name or agent kind (`claude`, `pi`) to a pattern. It replaces any `--model` in the agent's own `args`. Only `claude` and `pi` take the flag: a stage that resolves a model for any other agent fails to load, or pauses the ticket when the ticket's own `agent` field picks that agent. |
 | `effort` | no | Reasoning effort this stage runs on, passed as `--effort` to `claude` and `--thinking` to `pi`. Same two forms and the same agent-name-over-kind rule as `model`, and the same failure for an agent that takes no flag for it. It overrides the agent's own `effort`. |
 
@@ -1746,7 +1746,7 @@ plannotator:
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
 | `binary` | no | `plannotator` | The binary to spawn. Resolved on the daemon's `PATH`, or used as-is when absolute. |
-| `timeout` | no | `30m` | How long a session may stay open before it is cancelled. |
+| `timeout` | no | `30m` | How long a session may stay open before it is cancelled. Must not be negative. `0s` selects the default. |
 | `reviews_dir` | no | `~/.kontora/plannotator-reviews` | Where captured feedback waits for the agent that consumes it. Requires a daemon restart. |
 
 Graph annotations and Plannotator rework are deferred and refused, even when
@@ -1875,7 +1875,7 @@ assistant:
 | `agent` | no | none | Which `agents:` entry runs model turns. Empty disables chat, but an enabled companion inbox still works. |
 | `model` | no | the agent's own | Applied the way a stage's `model` is. |
 | `effort` | no | the agent's own | Reasoning effort. Rejected for an agent whose CLI takes no flag for it. |
-| `workdir` | no | `tickets_dir` | The working directory every turn runs in. |
+| `workdir` | no | the effective `tickets_dir` | Working directory for every turn, fixed when the chat opens. If omitted, it follows ticket directory environment and command-line overrides. |
 | `timeout` | no | `10m` | Bounds one turn. |
 | `autonomy` | no | `ask` | The mode a new chat starts in. |
 | `prompt` | no | built-in | Replaces the ordinary chat brief, mode paragraph included. Does not replace the companion brief. |

@@ -771,6 +771,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	startup := *d.config()
 	cfg := &startup
 
+	if err := cfg.Web.ValidateConnection(); err != nil {
+		return err
+	}
 	tasksDir := expandTilde(cfg.TicketsDir)
 	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
 		return fmt.Errorf("creating tickets dir: %w", err)
@@ -780,7 +783,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("resolving tickets dir: %w", err)
 	}
-	cfg.TicketsDir = tasksDir
+	cfg.SetEffectiveTicketsDir(tasksDir)
 	d.cfg.Store(cfg)
 	if err := discoverControlAuthority(tasksDir); err != nil {
 		return err

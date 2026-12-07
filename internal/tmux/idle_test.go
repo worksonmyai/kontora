@@ -29,9 +29,11 @@ type stubTmux struct {
 	exited     bool
 	noWindow   bool
 	inspectErr error
-	killErr    error
-	waitErr    error
-	stopErr    error
+	// inspectErrTimes limits inspectErr to that many queries; 0 fails every one.
+	inspectErrTimes int
+	killErr         error
+	waitErr         error
+	stopErr         error
 }
 
 func newStubTmux(channels ...string) *stubTmux {
@@ -73,7 +75,13 @@ func (s *stubTmux) WaitWindowExit(context.Context, time.Duration) error {
 func (s *stubTmux) InspectWindow() (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.noWindow, s.inspectErr
+	err := s.inspectErr
+	if s.inspectErrTimes > 0 {
+		if s.inspectErrTimes--; s.inspectErrTimes == 0 {
+			s.inspectErr = nil
+		}
+	}
+	return !s.noWindow, err
 }
 
 func (s *stubTmux) WaitFor(ctx context.Context, channel string) error {

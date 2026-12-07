@@ -22,8 +22,10 @@ func TestIdleLoopTermination(t *testing.T) {
 		waitErr          error
 		stopErr          error
 		inspectErr       error
+		inspectErrTimes  int
 		cancel           bool
 		hook             bool
+		hookAfter        time.Duration
 		cancelInDecision bool
 		wantErr          error
 		wantUncertain    bool
@@ -35,6 +37,8 @@ func TestIdleLoopTermination(t *testing.T) {
 		{name: "cancel window remains", cancel: true, stopErr: errWindowExitTimeout, wantErr: errWindowExitTimeout, wantUncertain: true, wantCode: -1},
 		{name: "poll query failure is not window gone", inspectErr: queryFailure, wantErr: queryFailure, wantUncertain: true, wantCode: -1},
 		{name: "hook query failure is not window gone", hook: true, inspectErr: queryFailure, wantErr: queryFailure, wantUncertain: true, wantCode: -1},
+		{name: "poll query recovers before idle", hookAfter: 500 * time.Millisecond, inspectErr: queryFailure, inspectErrTimes: 2, wantCode: 0},
+		{name: "hook query recovers", hook: true, inspectErr: queryFailure, inspectErrTimes: 2, wantCode: 0},
 		{name: "cancel during decision", hook: true, cancelInDecision: true, wantErr: context.Canceled, wantCode: -1},
 		{name: "finish query failure still fails after verified stop", hook: true, waitErr: queryFailure, wantErr: queryFailure, wantCode: -1},
 		{name: "ignored exit fails after verified stop", hook: true, waitErr: errWindowExitTimeout, wantErr: errWindowExitTimeout, wantCode: -1},
@@ -43,9 +47,9 @@ func TestIdleLoopTermination(t *testing.T) {
 		{name: "ignored exit with failed stop query", hook: true, waitErr: errWindowExitTimeout, stopErr: queryFailure, wantErr: queryFailure, wantUncertain: true, wantCode: -1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			p := RunParams{IdleChannel: "idle-termination", MinDuration: -1}
+			p := RunParams{IdleChannel: "idle-termination", MinDuration: -1, InspectRetryWindow: 300 * time.Millisecond}
 			tm := newStubTmux()
-			tm.killErr, tm.waitErr, tm.stopErr, tm.inspectErr = tt.killErr, tt.waitErr, tt.stopErr, tt.inspectErr
+			tm.killErr, tm.waitErr, tm.stopErr, tm.inspectErr, tm.inspectErrTimes = tt.killErr, tt.waitErr, tt.stopErr, tt.inspectErr, tt.inspectErrTimes
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			if tt.cancel {
@@ -53,6 +57,13 @@ func TestIdleLoopTermination(t *testing.T) {
 			}
 			if tt.hook {
 				tm.latch(p.IdleChannel)
+			}
+			if tt.hookAfter > 0 {
+				tm.waits[p.IdleChannel] = make(chan struct{})
+				go func() {
+					time.Sleep(tt.hookAfter)
+					tm.signal(t, p.IdleChannel)
+				}()
 			}
 			if tt.cancelInDecision {
 				p.OnIdle = func(context.Context, IdleEvent) IdleDecision {
@@ -94,12 +105,15 @@ func TestRunExitFileTermination(t *testing.T) {
 		wantUncertain      bool
 		wantGone           bool
 		cancelDuringWait   bool
+		wantCode           int
 	}{
 		{name: "unrelated live window retains existing behavior", mode: "live"},
 		{name: "required waits for window disappearance", mode: "delayed", requireTermination: true, wantGone: true},
 		{name: "required rejects live window after exit file", mode: "live", requireTermination: true, wantUncertain: true},
 		{name: "required rejects inspection failure after exit file", mode: "error", requireTermination: true, wantUncertain: true},
-		{name: "cancellation during required confirmation is not success", mode: "delayed", requireTermination: true, wantGone: true, cancelDuringWait: true},
+		{name: "cancellation during required confirmation is not success", mode: "delayed", requireTermination: true, wantGone: true, cancelDuringWait: true, wantCode: -1},
+		{name: "transient query failures keep polling for the exit file", mode: "flaky"},
+		{name: "persistent query failure ends polling", mode: "down", wantUncertain: true, wantCode: -1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -109,7 +123,11 @@ if [ "$1" = -u ]; then shift; fi
 case "$1" in
 new-window)
   for script; do :; done
-  /bin/sh "$script"
+  case "$TEST_TMUX_MODE" in
+    flaky) (sleep 0.5; /bin/sh "$script") >/dev/null 2>&1 & ;;
+    down) ;;
+    *) /bin/sh "$script" ;;
+  esac
   ;;
 kill-window) exit 0 ;;
 list-windows)
@@ -118,7 +136,8 @@ list-windows)
   count=$((count + 1))
   echo "$count" > "$TEST_TMUX_STATE"
   case "$TEST_TMUX_MODE" in
-    error) echo 'query rejected' >&2; exit 1 ;;
+    error|down) echo 'query rejected' >&2; exit 1 ;;
+    flaky) if [ "$count" -le 2 ]; then echo 'query rejected' >&2; exit 1; fi ;;
     delayed) if [ "$count" -ge 3 ]; then exit 0; fi ;;
   esac
   printf 'fake-session\tfake-ticket\n'
@@ -148,7 +167,7 @@ esac
 			}
 			result, err := Run(ctx, RunParams{
 				SessionName: "fake-session", TicketID: "fake-ticket", Binary: "/bin/sh", Args: []string{"-c", "exit 0"},
-				RequireTermination: tt.requireTermination,
+				RequireTermination: tt.requireTermination, InspectRetryWindow: 300 * time.Millisecond,
 			})
 			if tt.cancelDuringWait {
 				require.ErrorIs(t, err, context.Canceled)
@@ -157,11 +176,7 @@ esac
 			} else {
 				require.NoError(t, err)
 			}
-			if tt.cancelDuringWait {
-				assert.Equal(t, -1, result.ExitCode)
-			} else {
-				assert.Equal(t, 0, result.ExitCode, "preserve the observed command status")
-			}
+			assert.Equal(t, tt.wantCode, result.ExitCode, "preserve the observed command status")
 			if tt.wantGone {
 				assert.Equal(t, process.TerminationWindowGone, result.Termination)
 			} else {

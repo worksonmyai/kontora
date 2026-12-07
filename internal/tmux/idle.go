@@ -113,10 +113,14 @@ func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time
 	go func() {
 		ticker := time.NewTicker(pollInterval)
 		defer ticker.Stop()
+		failures := inspectFailures{window: p.inspectRetryWindow()}
 		for {
 			select {
 			case <-ticker.C:
 				present, err := tm.InspectWindow()
+				if failures.tolerate(err) {
+					continue
+				}
 				if err != nil || !present {
 					windowGone <- err
 					return
@@ -153,7 +157,10 @@ func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time
 			// success would advance the pipeline over work that stopped
 			// halfway, and a signal left latched by an earlier turn makes it
 			// race the windowGone poller below for who reports it.
-			present, err := tm.InspectWindow()
+			present, err := inspectWithRetry(ctx, tm, p.inspectRetryWindow())
+			if ctx.Err() != nil {
+				return -1, errors.Join(ctx.Err(), stopWindow(tm))
+			}
 			if err != nil {
 				return -1, errors.Join(process.ErrTerminationUncertain, err)
 			}
@@ -212,6 +219,21 @@ func idleLoop(ctx context.Context, tm idleTmux, p RunParams, startedAt time.Time
 
 		case <-ctx.Done():
 			return -1, interactiveStop(tm, ctx.Err())
+		}
+	}
+}
+
+func inspectWithRetry(ctx context.Context, tm idleTmux, window time.Duration) (bool, error) {
+	failures := inspectFailures{window: window}
+	for {
+		present, err := tm.InspectWindow()
+		if !failures.tolerate(err) {
+			return present, err
+		}
+		select {
+		case <-ctx.Done():
+			return present, err
+		case <-time.After(pollInterval):
 		}
 	}
 }

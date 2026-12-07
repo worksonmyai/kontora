@@ -72,6 +72,9 @@ type RunParams struct {
 	// CompactTimeout bounds the wait for a compaction OnIdle asked for.
 	// 0 = DefaultCompactTimeout.
 	CompactTimeout time.Duration
+	// InspectRetryWindow is how long window queries may fail in a row before
+	// the run reports its termination as unconfirmed. 0 = defaultInspectRetryWindow.
+	InspectRetryWindow time.Duration
 	// IdleChannel and CompactChannel are the per-launch tmux wait-for channels
 	// supplied to the agent hooks. Interactive runs require IdleChannel; an
 	// empty CompactChannel means there is no PostCompact hook.
@@ -203,6 +206,13 @@ func (p RunParams) compactTimeout() time.Duration {
 		return p.CompactTimeout
 	}
 	return DefaultCompactTimeout
+}
+
+func (p RunParams) inspectRetryWindow() time.Duration {
+	if p.InspectRetryWindow > 0 {
+		return p.InspectRetryWindow
+	}
+	return defaultInspectRetryWindow
 }
 
 func notStartedResult() process.Result {
@@ -368,6 +378,7 @@ func runStandard(ctx context.Context, p RunParams, gate string) (process.Result,
 
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+	failures := inspectFailures{window: p.inspectRetryWindow()}
 
 	for {
 		select {
@@ -377,6 +388,9 @@ func runStandard(ctx context.Context, p RunParams, gate string) (process.Result,
 				return finish(code)
 			}
 			present, err := tm.InspectWindow()
+			if failures.tolerate(err) {
+				continue
+			}
 			if err != nil {
 				return windowResult(tm, -1, startedAt, err, p.RequireTermination)
 			}
@@ -396,6 +410,31 @@ func runStandard(ctx context.Context, p RunParams, gate string) (process.Result,
 }
 
 var errWindowExitTimeout = errors.New("tmux window exit wait timed out")
+
+// defaultInspectRetryWindow lets a loaded tmux server miss the 5 s limit of
+// some window queries. A failed query is not absence evidence, so giving up
+// holds the run's reservation until someone recovers it by hand.
+const defaultInspectRetryWindow = 2 * time.Minute
+
+// inspectFailures tracks how long window queries have failed in a row.
+type inspectFailures struct {
+	window time.Duration
+	since  time.Time
+}
+
+// tolerate reports whether the caller may retry after err. A nil err resets
+// the run of failures.
+func (f *inspectFailures) tolerate(err error) bool {
+	if err == nil {
+		f.since = time.Time{}
+		return false
+	}
+	now := time.Now()
+	if f.since.IsZero() {
+		f.since = now
+	}
+	return now.Sub(f.since) < f.window
+}
 
 // waitForWindowExit only succeeds after an exact query confirms absence.
 func waitForWindowExit(ctx context.Context, inspect func() (bool, error), timeout time.Duration) error {

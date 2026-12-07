@@ -27,7 +27,7 @@ func Retry(cfg *config.Config, taskID string) error {
 	}
 	client, clientErr := LocalClient(cfg)
 	if clientErr != nil {
-		return fmt.Errorf("daemon lock %q is held; cannot use the daemon API for board %q: %w", cfg.DaemonLockPath(), cfg.TicketsDir, clientErr)
+		return fmt.Errorf("%w: %w", admission, clientErr)
 	}
 	return client.Retry(admission.id)
 }
@@ -52,7 +52,7 @@ func (r retryMutationRepo) Save(st *app.StoredTicket) error {
 	// Check the resolved ticket's journal under the board mutation lock.
 	path := filepath.Join(session.TicketDir(r.logsDir, st.Ticket.ID), "workflow-condition.json")
 	if _, err := os.Lstat(path); err == nil {
-		return fmt.Errorf("%w: retry blocked by workflow condition journal %s; use workflow-recover only if the ticket asks you to acknowledge termination", app.ErrInvalidState, path)
+		return fmt.Errorf("%w: retry blocked by workflow condition journal %s; start the daemon and retry", app.ErrInvalidState, path)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%w: cannot check workflow condition journal: %v", app.ErrInvalidState, err)
 	}

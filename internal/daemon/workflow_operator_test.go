@@ -117,8 +117,6 @@ func TestWorkflowInterruptedCheckRecoveryIntegration(t *testing.T) {
 	require.Equal(t, ticket.StatusPaused, before.Status)
 	require.NotEmpty(t, before.InvocationID)
 	require.Empty(t, before.GraphState.Transitions)
-	require.ErrorIs(t, d.RetryTicket(before.ID), web.ErrInvalidState)
-	require.NoError(t, d.WorkflowRecover(before.ID, before.GraphState.ExecutionID, before.GraphState.Revision))
 	require.NoError(t, d.RetryTicket(before.ID))
 	d.runTicket(context.Background(), before.ID)
 	after := h.readTask("tst-recover.md")

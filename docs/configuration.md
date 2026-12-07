@@ -668,14 +668,16 @@ there is a launch generation, use it to find the record in `ticket-launches-v1`.
   changed, inspect the original server and its processes before proceeding.
 - If a legacy run has no launch record, inspect the old agent, worktree, and
   related processes directly. A matching window name does not establish which run
-  owns it. Do not retry or remove the worktree until you know that the agent,
-  hooks, and any detached processes stopped.
+  owns it. Keep the worktree and any journals intact while the agent, hooks,
+  or detached processes could still be active.
 - If a launch intent has no window ID, keep the record and the worktree intact.
-  The launch stays reserved after inspection. Neither `retry` nor
-  [`workflow-recover`](cli.md#kontora-workflow-recover-ticket_id) clears the reservation.
+  Inspection alone cannot clear the reservation. Kontora keeps it if it cannot
+  verify that the launch stopped or never started.
 
-For graph recovery, use `workflow-recover` only when the ticket asks you to
-acknowledge termination.
+The daemon handles cleanup as part of [Retry](cli.md#kontora-retry-ticket_id)
+and [Restart](cli.md#kontora-workflow-restart-ticket_id). If Kontora cannot confirm
+termination, it reports what is still active or uncertain and refuses replacement.
+Do not remove journals or edit ticket state to bypass that check.
 
 ### Supervised recovery
 
@@ -858,7 +860,7 @@ workflow graph. A ticket selects one by its `pipeline` frontmatter field.
 
 Both kinds are supported, and `kontora setup` writes legacy pipelines. These
 docs call the second kind a graph. "Workflow" also means a graph:
-`workflow-simulate`, `workflow-restart`, `workflow-recover` and `graph_state`
+`workflow-simulate`, `workflow-restart` and `graph_state`
 apply only to graphs.
 
 ### Legacy pipelines and graphs
@@ -877,7 +879,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
-| Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts again from `entry`. |
+| Retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts again from `entry`. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
 | Shell checks and conditions | No. | `check` and `condition` nodes. |
 | Waits and plugin actions | No. | `wait` and `action` nodes. |
@@ -1194,12 +1196,10 @@ edges:
 Add exactly one edge per declared port. There is no automatic `timeout` edge.
 A callback error or timeout pauses the ticket at the action without taking an
 edge. An action runs in the daemon and uses one worker slot. It can change
-external state, so use only trusted scripts. Inspect the action's effects and
-confirm the prior execution stopped. If recovery is required, acknowledge it
-with `workflow-recover` using the execution ID and revision. Retry separately
-only if repeating the action is safe. If the daemon stops before it records that the
-action stopped, Kontora keeps the launch reserved. `workflow-recover` does not
-clear an unverified launch reservation.
+external state, so use only trusted scripts. Inspect the action's effects before
+retrying. Retry only if repeating the action is safe. If the daemon stops before
+it records that the action stopped, Kontora keeps the launch reserved unless it
+can confirm termination. Retry and Restart cannot override that reservation.
 
 To simulate an action, supply `{"node":"package","port":"uploaded"}`. Preflight
 explores every port without running the plugin action.
@@ -1351,7 +1351,8 @@ retained worktree and share ordinary worker capacity. Exit `0` wakes with `ready
 exit `1` schedules another poll from completion time. Other exits, confirmed probe
 timeout, or runner failure wake with `error`. Timer waits wake with `timer`;
 overall check expiry wakes with `deadline`. The deadline wins over late probe results.
-Uncertain termination requires recovery before replacement. Missed polls are not replayed.
+The daemon blocks replacement until it confirms that the previous probe stopped.
+Missed polls are not replayed.
 Capacity can delay probes, but timer and deadline reconciliation does not need a worker slot.
 
 Commands must be trusted and safe to repeat. They run with daemon subprocess permissions;

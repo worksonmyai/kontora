@@ -378,7 +378,67 @@
     }
     button.machine-tag:hover { background: hsl(var(--pipe-h) / 0.18); }
     :is(.machine-tag, .remote-owner-tag) svg { width: 10px; height: 10px; flex-shrink: 0; stroke-width: 2.2; }
-    .machine-row-icon { color: hsl(var(--pipe-h, 240 10% 55%)); }
+
+    .board-filter-toggle { border-color: rgb(var(--edge-input)); color: rgb(var(--tx-3)); }
+    .board-filter-toggle:is(:hover, .is-open) { border-color: rgb(var(--edge-hover)); color: rgb(var(--tx-2)); }
+    .board-filter-toggle.is-open { background: rgb(var(--surface-900)); }
+    .board-filter-toggle.is-active { border-color: rgb(var(--accent)); color: rgb(var(--accent)); }
+    :is(.board-filter-pill, .board-filter-add, .board-filter-ghost) {
+      display: inline-flex; align-items: center; gap: 7px; height: 28px;
+      border-radius: 7px; font-size: 12px; white-space: nowrap;
+    }
+    .board-filter-pill { border: 1px solid rgb(var(--edge-card)); color: rgb(var(--tx-2)); background: rgb(var(--surface-900)); }
+    .board-filter-pill.is-active { background: rgba(var(--accent), .12); border-color: rgba(var(--accent), .38); color: rgb(var(--accent-bright)); }
+    .board-filter-add { padding: 0 10px; gap: 6px; border: 1px dashed rgb(var(--edge-input)); color: rgb(var(--tx-3)); }
+    .board-filter-add:is(:hover, [aria-expanded="true"]) { border-color: rgb(var(--edge-hover)); color: rgb(var(--tx-hi)); }
+    .board-filter-ghost { padding: 0 8px; gap: 6px; color: rgb(var(--tx-3)); }
+    .board-filter-ghost:hover { background: rgb(var(--surface-900)); color: rgb(var(--tx-hi)); }
+    .board-filter-key, .board-filter-count, .board-filter-date-label, .board-filter-calendar-grid { font-family: 'JetBrains Mono', monospace; }
+    .board-filter-key { font-size: 10px; text-transform: uppercase; letter-spacing: .1em; color: rgb(var(--tx-4)); }
+    .board-filter-popup {
+      position: absolute; width: 240px; max-width: calc(100vw - 16px); max-height: var(--filter-popup-height, 60vh);
+      overflow: auto; overscroll-behavior: contain; border-radius: 9px;
+      border: 1px solid rgb(var(--surface-700)); background: rgb(var(--surface-900));
+      box-shadow: 0 12px 30px -10px rgba(0,0,0,.6);
+    }
+    .board-filter-popup[data-panel="views"] { width: 250px; }
+    .board-filter-popup[data-panel="time"] { width: 210px; border-radius: 10px; box-shadow: 0 18px 40px -12px rgba(0,0,0,.5); }
+    .board-filter-popup[data-panel="time"].is-custom { width: 510px; }
+    .board-filter-rows, .board-filter-presets { display: flex; flex-direction: column; gap: 1px; padding: 6px; }
+    .board-filter-row {
+      width: 100%; min-height: 28px; display: flex; align-items: center; gap: 8px;
+      text-align: left; padding: 0 8px; border-radius: 6px; font-size: 12.5px; color: rgb(var(--tx-2));
+    }
+    .board-filter-row.is-zero { color: rgb(var(--tx-4)); }
+    .board-filter-row:disabled { opacity: .5; }
+    .board-filter-row:is(:hover:not(:disabled), .is-selected, [aria-checked="true"], [aria-pressed="true"]) { background: rgb(var(--surface-850)); color: rgb(var(--tx-hi)); }
+    .board-filter-value { font-size: 12px; }
+    .board-filter-back { min-height: 26px; color: rgb(var(--tx-4)); }
+    .board-filter-divider { flex: none; height: 1px; margin: 4px 2px; background: rgba(var(--surface-700), .6); }
+    .board-filter-facet-icon { width: 12px; display: grid; place-items: center; color: rgb(var(--tx-4)); }
+    .board-filter-facet-icon[data-kind="project"]::before { content: ''; width: 6px; height: 6px; border: 1px solid currentColor; border-radius: 50%; }
+    .board-filter-facet-icon[data-kind="epic"]::before { content: ''; width: 3px; height: 11px; background: currentColor; border-radius: 2px; }
+    .board-filter-checkbox { flex: none; width: 12px; height: 12px; border: 1px solid rgb(var(--edge-hover)); border-radius: 3px; display: grid; place-items: center; font: bold 8px/1 sans-serif; }
+    [aria-checked="true"] > .board-filter-checkbox { border-color: rgb(var(--accent)); background: rgb(var(--accent)); color: rgb(var(--accent-fg)); }
+    .board-filter-count { margin-left: auto; display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: rgb(var(--tx-log)); }
+    .board-filter-review-dot { width: 5px; height: 5px; border-radius: 50%; background: hsl(var(--st-review)); }
+    .board-filter-checkmark { margin-left: auto; color: rgb(var(--accent)); font: bold 11px/1 sans-serif; }
+    .board-filter-time { display: flex; }
+    .board-filter-presets { flex: 0 1 210px; min-width: 135px; }
+    .board-filter-calendar { flex: 0 1 300px; min-width: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px; border-right: 1px solid rgba(var(--surface-700), .6); }
+    .board-filter-date-label { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: rgb(var(--tx-4)); font-size: 10px; }
+    .board-filter-date-label input { height: 28px; padding: 0 8px; border: 1px solid rgb(var(--edge-input)); border-radius: 7px; background: rgb(var(--surface-900)); color: rgb(var(--tx)); font-size: 11.5px; }
+    .board-filter-month { width: 22px; height: 22px; border-radius: 6px; color: rgb(var(--tx-2)); }
+    .board-filter-month:disabled { opacity: .35; }
+    :is(.board-filter-month, .board-filter-day):hover:not(:disabled) { background: rgb(var(--surface-850)); }
+    .board-filter-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px 0; text-align: center; }
+    .board-filter-day { width: 100%; height: 28px; border: 1px solid transparent; border-radius: 6px; color: rgb(var(--tx-2)); font-size: 11px; }
+    .board-filter-day:disabled { color: rgb(var(--tx-faint)); }
+    .board-filter-day.is-today { border-color: rgba(var(--accent), .5); }
+    .board-filter-day.is-between, .board-filter-day.is-between:hover { border-radius: 0; background: rgba(var(--accent), .14); color: rgb(var(--accent-bright)); }
+    .board-filter-day:is(.is-start, .is-end), .board-filter-day:is(.is-start, .is-end):hover { background: rgb(var(--accent)); color: rgb(var(--accent-fg)); }
+    .board-filter-day.is-span.is-start { border-radius: 6px 0 0 6px; }
+    .board-filter-day.is-span.is-end { border-radius: 0 6px 6px 0; }
 
     /* Colored mono [tag] prefix in card/detail titles. Colored via its own
        data-pipe-color attribute so it is independent of the pipeline badge. */
@@ -1024,61 +1084,56 @@
     /* Figures that count up in place. */
     .num { font-variant-numeric: tabular-nums; }
 
-    /* ─── Summary tab: one card per stage run, plus a commit rail ─── */
-    /* A container query, not a viewport one: the ticket page keeps a fixed
-       308px rail, so the pane is ~300px narrower than the window and a
-       viewport breakpoint would fire far too late. */
+    /* Query the pane because the ticket keeps a separate, fixed-width Details rail. */
     .summary-scroll { container-type: inline-size; }
-    /* The outcome header is its own grid row, so the rail card starts level
-       with the first stage card instead of with the header above it. */
     .summary-layout {
       display: grid; grid-template-columns: minmax(0, 1fr);
-      gap: 14px 28px; padding: 1rem 1.5rem 3rem; max-width: 1240px;
+      gap: 28px; padding: 36px clamp(16px, 4cqi, 40px) 64px; max-width: 880px;
     }
-    .summary-layout:has(.summary-rail) { grid-template-columns: minmax(0, 1fr) 264px; }
-    .summary-head, .summary-col { grid-column: 1; }
-    .summary-col { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
-    .summary-rail {
-      grid-column: 2; grid-row: 2; align-self: start; position: sticky; top: 1rem;
-      display: flex; flex-direction: column; gap: 14px;
-    }
+    .summary-layout:has(.summary-rail) { grid-template-columns: minmax(0, 800px) 264px; max-width: 1172px; }
+    .summary-col { min-width: 0; display: flex; flex-direction: column; gap: 40px; }
+    .summary-rail { align-self: start; position: sticky; top: 1rem; }
     @container (max-width: 1000px) {
-      .summary-layout:has(.summary-rail) { grid-template-columns: minmax(0, 1fr); }
-      .summary-rail { grid-column: 1; grid-row: auto; position: static; }
+      .summary-layout:has(.summary-rail) { grid-template-columns: minmax(0, 1fr); max-width: 880px; }
+      .summary-rail { position: static; }
     }
 
-    /* --stage-h is set per card from stageHue(), the same shape the board
-       columns use for --col-tint. */
-    .stage-card {
-      border: 1px solid hsl(var(--stage-h) / .22); border-radius: 12px;
-      overflow: hidden; background: rgba(var(--surface-900), .45);
-    }
-    .stage-card-head {
-      display: flex; align-items: center; gap: 10px; padding: 9px 16px; min-height: 36px;
-      background: hsl(var(--stage-h) / .10);
-      border-bottom: 1px solid hsl(var(--stage-h) / .18);
-      cursor: pointer; width: 100%; text-align: left;
-    }
-    .stage-card-head:hover { background: hsl(var(--stage-h) / .15); }
-    /* Earlier stages sit one notch lower so the outcome stays the loudest. */
-    .stage-card.is-earlier .stage-card-head { background: hsl(var(--stage-h) / .09); border-bottom-color: hsl(var(--stage-h) / .16); }
-    .stage-card.is-earlier .stage-card-head:hover { background: hsl(var(--stage-h) / .14); }
-    .stage-card-dot { width: 6px; height: 6px; border-radius: 9999px; background: hsl(var(--stage-h)); flex-shrink: 0; }
-    .stage-card-name {
-      font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;
-      letter-spacing: .12em; text-transform: uppercase; color: hsl(var(--stage-h));
-    }
+    .summary-blocker { display: grid; gap: 18px; overflow-wrap: anywhere; }
+    .summary-blocker-status { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
+    .summary-blocker-status h2 { font-size: 13.5px; font-weight: 600; color: hsl(var(--st-paused)); }
+    .summary-blocker-dot { width: 8px; height: 8px; border-radius: 50%; background: hsl(var(--st-paused)); box-shadow: 0 0 0 4px hsl(var(--st-paused) / .16); }
+    .summary-blocker-next { margin-top: 8px; font-size: 21px; line-height: 1.45; font-weight: 500; color: rgb(var(--tx-hi)); }
+    .summary-blocker-why { padding: 14px 16px; border: 1px solid rgb(var(--edge-card)); border-radius: 10px; background: rgba(var(--surface-900), .6); }
+    .summary-blocker-why p { margin-top: 6px; font-size: 15px; line-height: 1.65; color: rgb(var(--tx-2)); }
+    .summary-blocker p { text-wrap: pretty; white-space: pre-wrap; }
+    .mobile-ticket-overview .summary-blocker { gap: 12px; }
+    .mobile-ticket-overview .summary-blocker-next { font-size: 18px; }
+
+    .summary-timeline { display: grid; gap: 18px; }
+    .summary-timeline-item { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 14px; }
+    .summary-node { display: flex; flex-direction: column; align-items: center; }
+    .summary-node::before { content: ''; width: 10px; height: 10px; border-radius: 50%; margin-top: 7px; border: 2px solid hsl(var(--stage-h) / .6); }
+    .summary-timeline-item:first-of-type .summary-node::before { background: hsl(var(--stage-h)); }
+    .summary-timeline-item:not(:last-child) .summary-node::after { content: ''; flex: 1; width: 1px; margin-top: 6px; background: rgb(var(--surface-700)); }
+    .summary-timeline-item:not(:last-child) .stage-card { padding-bottom: 30px; }
+    .stage-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; width: 100%; text-align: left; }
+    .stage-card-head:hover > .stage-card-title { text-decoration: underline; }
+    .stage-card-title { font-size: 15px; font-weight: 600; color: rgb(var(--tx-hi)); }
+    .stage-card-name { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: rgb(var(--tx-3)); overflow-wrap: anywhere; }
     .stage-card-pill {
       font-family: 'JetBrains Mono', monospace; font-size: 10px; letter-spacing: .06em;
       text-transform: uppercase; padding: 1px 6px; border-radius: 4px;
       color: hsl(var(--stage-h)); background: hsl(var(--stage-h) / .12);
       border: 1px solid hsl(var(--stage-h) / .3);
     }
-    .stage-card-body { padding: 14px 18px 16px; line-height: 1.72; text-wrap: pretty; }
-    .stage-card-body p { margin: 0 0 10px; }
-    .stage-card-body p:last-child { margin: 0; }
-    .stage-card-body.is-latest { font-size: 15px; color: rgba(var(--tx), 1); }
-    .stage-card-body.is-earlier { font-size: 14.5px; color: rgba(var(--tx-2), 1); }
+    .stage-card-body { display: grid; gap: 10px; margin-top: 10px; line-height: 1.72; text-wrap: pretty; overflow-wrap: anywhere; }
+    .stage-card-body .ticket-prose { font-size: 15px; color: rgb(var(--tx)); }
+    .is-earlier :is(.stage-card-title, .ticket-prose) { color: rgb(var(--tx-2)); }
+    .is-earlier .ticket-prose { font-size: 14.5px; }
+    .stage-card-note { display: grid; gap: 3px; font-size: 14px; line-height: 1.6; color: rgb(var(--tx-3)); }
+    .stage-card-note h4 { font-size: 12.75px; font-weight: 500; }
+    .stage-card-note p { white-space: pre-wrap; }
+    .stage-card-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 11px; line-height: 1.5; }
 
     /* The ticket-level outcome, above the stage cards. No run produced it, so
        it is never counted as a stage, never marked latest, and never folded
@@ -1104,8 +1159,6 @@
     .final-card-body p { margin: 0 0 10px; }
     .final-card-body p:last-child { margin: 0; }
 
-    /* padding-top puts the card label on the same line as the stage card's
-       name, whose head row centres 11px text in 36px. */
     .rail-card {
       border: 1px solid rgba(var(--surface-700), .8); border-radius: 12px;
       background: rgba(var(--surface-900), .6); padding: 11px 15px 14px;
@@ -1691,10 +1744,11 @@
             <svg class="absolute left-[10px] w-3.5 h-3.5 text-tx-4 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
             </svg>
-            <input id="board-filter" type="text" x-model="searchQuery" @keydown.escape="$el.blur()"
-                   placeholder="Filter tickets" aria-label="Filter tickets"
+            <input id="board-filter" type="text" x-model="searchQuery" @input.debounce.400ms="boardFilterWriteURL()"
+                   @change="boardFilterWriteURL()" @keydown.escape="$el.blur()"
+                   placeholder="Search tickets" aria-label="Search tickets"
                    class="w-full h-[30px] pl-[32px] pr-[32px] text-[13px] font-sans rounded-[7px] bg-surface-900 border border-edge-input text-tx placeholder:text-tx-4 focus:outline-none focus:border-accent transition-colors"
-                   data-tip="Filter by title, ticket ID, repository folder name, or pipeline. Use project:name, agent:name, or machine:name for partial matches. Use project:=name, agent:=name, or machine:=name for exact matches.">
+                   data-tip="Search by title, ticket ID, repository folder name, or pipeline. Use project:name for partial matches or project:=name for exact matches. Other keys: agent, machine, epic, active and is.">
             <button type="button" x-show="searchQuery" @click="clearSearch()" aria-label="Clear search" class="absolute right-2 text-tx-4 hover:text-tx-2">
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
@@ -1703,20 +1757,21 @@
             <kbd x-show="!searchQuery" aria-hidden="true" class="absolute right-[7px] h-[18px] min-w-[18px] px-1 flex items-center justify-center border border-edge-input rounded-[4px] bg-surface-800 text-tx-4 font-mono text-[10px] pointer-events-none">/</kbd>
           </div>
         </div>
+        <button type="button" x-ref="desktopBoardFilter" x-show="currentView === 'board' && !loading" @click="boardFilterToggleBar()"
+                aria-label="Filter" :aria-expanded="boardFilterBarOpen" aria-controls="board-filter-bar" aria-keyshortcuts="F"
+                :aria-description="boardFilterBadge() ? boardFilterBadge() + ' active' : null"
+                class="board-filter-toggle h-[30px] pl-[10px] pr-[6px] shrink-0 flex items-center gap-2 whitespace-nowrap rounded-[7px] border font-sans text-[13px] transition-colors"
+                :class="{ 'is-open': boardFilterBarOpen, 'is-active': boardFilterBadge() }">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M7 12h10M10 18h4"/></svg>
+          Filter
+          <span x-show="boardFilterBadge()" class="min-w-[18px] h-[18px] px-[5px] rounded-[4px] bg-surface-800 font-mono text-[10.5px] num flex items-center justify-center" x-text="boardFilterBadge()"></span>
+          <kbd x-show="!boardFilterBadge() && !boardFilterBarOpen" aria-hidden="true" class="h-[18px] min-w-[18px] px-1 flex items-center justify-center border border-edge-input rounded-[4px] bg-surface-800 text-tx-4 font-mono text-[10px]">F</kbd>
+        </button>
         <button type="button" @click="openPalette()" aria-label="Open command palette" data-tip-t="Command palette"
                 class="h-[30px] px-[9px] shrink-0 flex items-center rounded-[7px] border border-edge-input text-tx-3 font-mono text-[11px] hover:text-tx-2 hover:border-edge-hover transition-colors"
                 x-text="isMac ? '⌘K' : 'Ctrl K'"></button>
       </div>
     </template>
-    <button type="button" x-ref="desktopNeedsInputToggle" x-show="currentView === 'board' && !selectedTicket && !selectedEpic"
-            @click="toggleNeedsInput()" :aria-pressed="needsInputOnly" data-tip="Show only tickets whose agent is waiting on you"
-            class="h-[30px] pl-[10px] pr-[6px] shrink-0 flex items-center gap-2 whitespace-nowrap rounded-[7px] border font-sans text-[13px] transition-colors"
-            :class="needsInputOnly ? 'border-accent text-accent' : 'border-edge-input text-tx-3 hover:text-tx-2 hover:border-edge-hover'">
-      Needs input
-      <span class="min-w-[18px] h-[18px] px-[5px] rounded-[4px] bg-surface-800 font-mono text-[10.5px] num flex items-center justify-center"
-            :class="needsInputOnly ? 'text-accent' : 'text-tx-4'" x-text="needsInputCount"></span>
-    </button>
-
     <template x-if="boardDetailOpen()">
       <nav aria-label="Breadcrumb" class="flex items-center gap-2 min-w-0">
         <button type="button" @click="closeDetail()"
@@ -1775,7 +1830,7 @@
     </template>
 
     <div class="desktop-header-actions flex items-center gap-2 ml-auto">
-      <template x-if="currentView === 'board' && !selectedTicket && !selectedEpic && searchQuery && searchQuery.trim()">
+      <template x-if="currentView === 'board' && !selectedTicket && !selectedEpic && (boardFilterBadge() || searchQuery.trim())">
         <span class="font-mono text-[11px] text-tx-log mx-1">
           <span class="text-tx-3" x-text="filteredTicketCount()"></span> matched
         </span>
@@ -2131,7 +2186,7 @@
       </nav>
 
       <!-- The meter is capped; the count carries the true child total. -->
-      <div class="p-2.5 pt-2" x-show="!needsInputOnly && epics.length > 0">
+      <div class="p-2.5 pt-2" x-show="epics.length > 0">
         <div class="font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">epics</div>
         <div class="flex flex-col gap-0.5">
           <template x-for="e in epics" :key="e.id">
@@ -2166,68 +2221,6 @@
         </div>
       </div>
 
-      <div class="p-2.5 pt-2" x-show="currentView !== 'archive' && ticketSources.some(source => source.id !== 'primary')" data-machine-filters>
-        <div class="font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">machines</div>
-        <div class="flex flex-col">
-          <template x-for="machine in machineRows()" :key="machine.name">
-            <button type="button" @click="toggleFilterToken('machine', machine.name)"
-                    class="flex items-center gap-2 h-[26px] px-2 w-full text-left text-[11.5px] rounded-[6px] min-w-0 transition-colors"
-                    :class="filterTokenActive('machine', machine.name) ? 'bg-surface-850 text-tx' : (machine.available ? 'text-tx-2 hover:bg-surface-900' : 'text-tx-2')"
-                    :aria-pressed="filterTokenActive('machine', machine.name)" :disabled="!machine.available" :title="machine.paths.join('\n')">
-              <span class="machine-row-icon shrink-0" :data-pipe-color="machine.hue" x-html="machineIcon()"></span>
-              <span class="font-mono truncate" x-text="machine.name"></span>
-              <span x-show="machine.local && machine.name !== 'this machine'" class="font-mono text-[10px] text-tx-4 shrink-0">this machine</span>
-              <span x-show="machine.available" class="ml-auto font-mono num text-[10.5px] text-tx-log shrink-0" x-text="machine.count"></span>
-              <span x-show="!machine.available" class="ml-auto font-mono text-[10.5px] text-warn shrink-0">offline</span>
-            </button>
-          </template>
-        </div>
-      </div>
-
-      <!-- Projects. Clicking a row puts a project:=<name> token in the filter
-           box, which selects that name and not every name containing it;
-           clicking the row that is already the whole query empties the box. -->
-      <div class="p-2.5 pt-2" x-show="(configCache?.projects || []).length > 0">
-        <div class="font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">projects</div>
-        <div class="flex flex-col">
-          <template x-for="p in (configCache?.projects || [])" :key="p.name">
-            <button type="button" @click="currentView === 'archive' ? archiveToggleFacet('project', p.name) : toggleFilterToken('project', p.name)"
-                    class="flex items-center gap-2 h-[26px] px-2 w-full text-left text-[11.5px] rounded-[6px] min-w-0 transition-colors"
-                    :class="(currentView === 'archive' ? archiveFacetActive('project', p.name) : filterTokenActive('project', p.name)) ? 'bg-surface-850 text-tx' : 'text-tx-2 hover:bg-surface-900'"
-                    :aria-pressed="currentView === 'archive' ? archiveFacetActive('project', p.name) : filterTokenActive('project', p.name)"
-                    :title="p.name">
-              <span class="w-1.5 h-1.5 rounded-full shrink-0"
-                    :data-pipe-color="pipelineColorByName(p.name)"
-                    style="background: hsl(var(--pipe-h, 240 10% 55%))"></span>
-              <span class="font-mono truncate flex-1" x-text="p.name"></span>
-              <span x-show="currentView === 'archive'" class="font-mono num text-[10.5px] text-tx-log shrink-0"
-                    x-text="archiveFacetCount('project', p.name)"></span>
-            </button>
-          </template>
-        </div>
-      </div>
-
-      <!-- Agents. The same rows, writing an agent: token. -->
-      <div class="p-2.5 pt-2" x-show="(configCache?.agents || []).length > 0">
-        <div class="font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">agents</div>
-        <div class="flex flex-col">
-          <template x-for="a in (configCache?.agents || [])" :key="a">
-            <button type="button" @click="currentView === 'archive' ? archiveToggleFacet('agent', a) : toggleFilterToken('agent', a)"
-                    class="flex items-center gap-2 h-[26px] px-2 w-full text-left text-[11.5px] rounded-[6px] min-w-0 transition-colors"
-                    :class="(currentView === 'archive' ? archiveFacetActive('agent', a) : filterTokenActive('agent', a)) ? 'bg-surface-850 text-tx' : 'text-tx-2 hover:bg-surface-900'"
-                    :aria-pressed="currentView === 'archive' ? archiveFacetActive('agent', a) : filterTokenActive('agent', a)"
-                    :title="a">
-              <span class="w-1.5 h-1.5 rounded-full shrink-0"
-                    :style="agentRunningCount(a) > 0 ? 'background: hsl(var(--st-progress)); box-shadow: 0 0 0 2px hsl(var(--st-progress) / 0.2)' : 'background: rgba(var(--surface-600), 1)'"></span>
-              <span class="font-mono truncate flex-1" x-text="a"></span>
-              <span x-show="currentView === 'archive' || agentRunningCount(a) > 0" class="font-mono num text-[10.5px] shrink-0"
-                    :class="currentView === 'archive' ? 'text-tx-log' : 'text-st-progress'"
-                    x-text="currentView === 'archive' ? archiveFacetCount('agent', a) : agentRunningCount(a)"></span>
-            </button>
-          </template>
-        </div>
-      </div>
-
       <div class="mt-auto px-[18px] pt-2.5 pb-3 border-t border-surface-700/50 font-mono text-[10px] text-tx-log leading-[1.7]">
         <div class="flex items-center gap-[7px] min-w-0"><span class="w-1.5 h-1.5 rounded-full bg-ok shrink-0" aria-hidden="true"></span><span class="truncate" x-text="window.location.host"></span></div>
         <div class="pl-[13px] text-tx-4">go 1.26 · keep forever</div>
@@ -2255,9 +2248,151 @@
     <div :inert="!!selectedTicket || !!selectedEpic" :class="ticketsLastLoaded === null && ticketsLoadError ? 'board-list-unavailable' : ''"
          class="relative flex flex-col flex-1 min-w-0 min-h-0 bg-surface-frame">
 
+    <div id="board-filter-bar" x-show="boardFilterBarOpen" x-cloak role="group" aria-label="Board filters"
+         class="relative z-20 flex items-center gap-2 flex-wrap px-4 pt-3"
+         @click.outside.capture="boardFilterCloseMenu()">
+      <button type="button" class="board-filter-pill px-[9px]" :class="{ 'is-active': boardFilterTime() }"
+              :aria-expanded="boardFilterMenu === 'time'" @click="boardFilterToggleMenu('time', $el)">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+        <span x-text="boardFilterTimeLabel()"></span>
+        <svg width="9" height="9" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.6" fill="none" class="opacity-70" aria-hidden="true"><path d="M3 4.5 6 8l3-3.5"/></svg>
+      </button>
+      <template x-for="pill in boardFilterPills()" :key="pill.id">
+        <div class="board-filter-pill is-active !gap-0 max-w-[260px]">
+          <button type="button" class="flex items-center gap-[7px] h-full min-w-0 pl-[10px] pr-1" :title="pill.title"
+                  :aria-expanded="pill.key === 'is' ? boardFilterMenu === 'add' : boardFilterMenu === 'facet' && boardFilterValueKey === pill.key"
+                  @click="pill.key === 'is' ? boardFilterToggleMenu('add', $el) : boardFilterToggleMenu('facet', $el, pill.key)">
+            <span class="board-filter-key" x-text="pill.key"></span><span class="truncate" x-text="pill.name"></span>
+          </button>
+          <button type="button" :aria-label="'Remove ' + (pill.key === 'is' ? pill.name : pill.label) + ' filter'"
+                  class="h-full w-6 shrink-0 grid place-items-center opacity-70 hover:opacity-100" @click="boardFilterRemovePill(pill)">
+            <svg width="10" height="10" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.6" fill="none" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+      </template>
+      <button type="button" x-ref="boardFilterAdd" class="board-filter-add" :aria-expanded="boardFilterMenu === 'add'"
+              @click="boardFilterToggleMenu('add', $el)">
+        <svg width="11" height="11" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        Add filter
+      </button>
+      <div class="flex-1"></div>
+      <button type="button" class="board-filter-ghost" :aria-expanded="boardFilterMenu === 'views'"
+              @click="boardFilterToggleMenu('views', $el)">
+        <svg width="11" height="11" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round" aria-hidden="true"><path d="M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4z"/></svg>
+        Views
+      </button>
+      <button type="button" x-show="boardFilterBadge()" class="board-filter-ghost font-mono !text-[11.5px]" aria-label="Clear board filters"
+              @click="boardFilterClear()">clear</button>
+
+      <template x-if="boardFilterMenu">
+        <div x-ref="boardFilterPopup" class="board-filter-popup" role="group" style="visibility:hidden" x-init="boardFilterPlace($el)"
+             :aria-label="boardFilterMenu === 'time' ? 'Last activity' : boardFilterMenu === 'views' ? 'Saved views' : 'Filter options'"
+             :data-panel="boardFilterMenu" :class="{ 'is-custom': boardFilterCustomOpen }"
+             x-effect="boardFilterMenu; boardFilterCustomOpen; boardFilterEffective(); $nextTick(() => boardFilterPlace($el))"
+             @resize.window="boardFilterPlace($el)">
+          <template x-if="boardFilterMenu === 'time'">
+            <div class="board-filter-time">
+              <template x-if="boardFilterCustomOpen">
+                <form class="board-filter-calendar" @submit.prevent="boardFilterApplyDraft()">
+                  <div class="grid grid-cols-2 gap-2">
+                    <label class="board-filter-date-label">from<input type="text" x-model="boardFilterDraftFrom" @input="boardFilterEditDraft()" autocomplete="off" spellcheck="false" placeholder="now-6h" :aria-invalid="!!boardFilterDraftError"></label>
+                    <label class="board-filter-date-label">to<input type="text" x-model="boardFilterDraftTo" @input="boardFilterEditDraft()" autocomplete="off" spellcheck="false" placeholder="now" :aria-invalid="!!boardFilterDraftError"></label>
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <button type="button" class="board-filter-month" aria-label="Previous month" @click="boardFilterMoveMonth(-1)">‹</button>
+                    <span class="text-[12.5px] font-semibold text-tx-hi" x-text="boardFilterCalendarLabel()"></span>
+                    <button type="button" class="board-filter-month" aria-label="Next month" :disabled="!boardFilterCanAdvanceMonth()" @click="boardFilterMoveMonth(1)">›</button>
+                  </div>
+                  <div class="board-filter-calendar-grid">
+                    <template x-for="day in boardFilterWeekdays" :key="day"><span class="text-[10px] text-tx-4 pb-1" x-text="day"></span></template>
+                    <template x-for="day in boardFilterDays()" :key="day.id">
+                      <div>
+                        <button x-show="day.iso" type="button" class="board-filter-day" :aria-label="day.iso" :disabled="day.disabled"
+                                :aria-current="day.today ? 'date' : null" :aria-pressed="!!(day.start || day.end || day.between)"
+                                :class="{ 'is-today': day.today, 'is-start': day.start, 'is-end': day.end, 'is-span': day.span, 'is-between': day.between }"
+                                @click="boardFilterPickDay(day.iso)" x-text="day.label"></button>
+                      </div>
+                    </template>
+                  </div>
+                  <p x-show="boardFilterDraftError" role="alert" class="font-mono text-[10.5px] text-err" x-text="boardFilterDraftError"></p>
+                  <button type="submit" class="h-7 rounded-[7px] bg-accent text-accent-fg text-[12.5px] font-semibold hover:bg-accent-bright">Apply range</button>
+                </form>
+              </template>
+              <div class="board-filter-presets">
+                <template x-for="preset in boardFilterPresets" :key="preset.key">
+                  <button type="button" class="board-filter-row" :aria-pressed="boardFilterTime() === preset.key" @click="boardFilterPickTime(preset.key)">
+                    <span x-text="preset.label"></span><span class="board-filter-checkmark" x-show="boardFilterTime() === preset.key" aria-hidden="true">&#10003;</span>
+                  </button>
+                </template>
+                <div class="board-filter-divider"></div>
+                <button type="button" class="board-filter-row" :aria-expanded="boardFilterCustomOpen" :class="{ 'is-selected': boardFilterCustomOpen }"
+                        @click="boardFilterToggleCustom()">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>
+                  <span class="truncate" x-text="boardFilterTime().includes('..') ? boardFilterTimeLabel() : 'Custom range'"></span>
+                  <span class="ml-auto text-tx-4" aria-hidden="true">‹</span>
+                </button>
+              </div>
+            </div>
+          </template>
+
+          <template x-if="(boardFilterMenu === 'add' || boardFilterMenu === 'facet') && boardFilterValueKey">
+            <div class="board-filter-rows">
+              <button x-show="boardFilterMenu === 'add'" type="button" class="board-filter-row board-filter-back" @click="boardFilterShowValues('')">
+                <span aria-hidden="true">‹</span><span class="board-filter-key" x-text="boardFilterValueKey"></span>
+              </button>
+              <template x-for="row in boardFilterRows(boardFilterValueKey)" :key="row.id">
+                <button type="button" role="checkbox" class="board-filter-row board-filter-value" :aria-checked="row.checked"
+                        :class="{ 'is-zero': !row.count, 'font-mono': boardFilterValueKey !== 'epic' }"
+                        :disabled="!row.available && !row.checked" :title="row.label" @click="boardFilterToggleRow(row)">
+                  <span class="board-filter-checkbox" aria-hidden="true"><span x-show="row.checked">&#10003;</span></span>
+                  <span class="truncate" x-text="row.label"></span>
+                  <span class="board-filter-count" x-text="row.available ? row.count : 'offline'"></span>
+                </button>
+              </template>
+              <p x-show="!boardFilterRows(boardFilterValueKey).length" class="px-2 py-1 text-[12px] text-tx-3">No values</p>
+            </div>
+          </template>
+
+          <template x-if="boardFilterMenu === 'add' && !boardFilterValueKey">
+            <div class="board-filter-rows">
+              <template x-for="facet in boardFilterFacets" :key="facet.key">
+                <button type="button" class="board-filter-row" @click="boardFilterShowValues(facet.key)">
+                  <span class="board-filter-facet-icon" :data-kind="facet.key" x-html="facet.key === 'machine' ? machineIcon() : ''" aria-hidden="true"></span>
+                  <span x-text="facet.label"></span><span class="ml-auto text-tx-4" aria-hidden="true">›</span>
+                </button>
+              </template>
+              <div class="board-filter-divider"></div>
+              <template x-for="flag in boardFilterRows('is')" :key="flag.id">
+                <button type="button" role="checkbox" class="board-filter-row" :aria-checked="flag.checked"
+                        @click="boardFilterEdit('is', flag.value)">
+                  <span class="board-filter-checkbox" aria-hidden="true"><span x-show="flag.checked">&#10003;</span></span>
+                  <span x-text="flag.label"></span>
+                  <span class="board-filter-count"><span x-show="flag.value === 'needs-input'" class="board-filter-review-dot" aria-hidden="true"></span><span x-text="flag.count"></span></span>
+                </button>
+              </template>
+            </div>
+          </template>
+
+          <template x-if="boardFilterMenu === 'views'">
+            <div class="board-filter-rows">
+              <p x-show="!boardFilterSavedViews.length" class="px-2 py-1 text-[12px] text-tx-3">No saved views</p>
+              <template x-for="view in boardFilterSavedViews" :key="view.query">
+                <button type="button" class="board-filter-row" :title="view.query" :aria-pressed="boardFilterViewSelected(view)" @click="boardFilterApplyView(view)">
+                  <span x-text="view.name" class="truncate"></span><span class="board-filter-checkmark" x-show="boardFilterViewSelected(view)" aria-hidden="true">&#10003;</span>
+                </button>
+              </template>
+              <div class="board-filter-divider"></div>
+              <button type="button" class="board-filter-row" :disabled="!boardFilterBadge() || boardFilterSavedViews.some(view => boardFilterViewSelected(view))"
+                      @click="boardFilterSaveView()">Save current filters</button>
+            </div>
+          </template>
+        </div>
+      </template>
+    </div>
+
     <!-- Keep #board-cols mounted so the Sortable bindings survive the first ticket arriving. -->
-    <div id="board-empty-desktop" x-show="!needsInputOnly && ticketBoardEmpty()" x-cloak
-         class="absolute inset-0 z-20 flex items-center justify-center p-6 bg-surface-frame">
+    <div id="board-empty-desktop" x-show="filterQueryEmpty(boardQuery()) && ticketBoardEmpty()" x-cloak
+         class="absolute inset-0 z-10 flex items-center justify-center p-6 bg-surface-frame">
       <div class="w-full max-w-[460px] rounded-xl border border-edge-card bg-surface-900 p-6 flex flex-col gap-4">
         <div>
           <h2 class="text-base font-semibold text-tx-hi m-0 mb-1.5">The board is empty</h2>
@@ -2284,9 +2419,9 @@
       </div>
     </div>
 
-    <div x-show="needsInputOnly && !needsInputCount" class="px-4 py-2 text-sm text-tx-3">
+    <div x-show="boardFilterOnlyNeedsInput() && !needsInputCount" class="px-4 py-2 text-sm text-tx-3">
       <span role="status">No agents need input among tickets matching your filters.</span>
-      <button type="button" class="text-accent underline" @click="toggleNeedsInput(); $refs.desktopNeedsInputToggle.focus()">Turn off Needs input filter</button>
+      <button type="button" class="text-accent underline" @click="boardFilterRemoveNeedsInput()">Turn off Needs input filter</button>
     </div>
 
     <!-- Kanban board -->
@@ -2360,7 +2495,7 @@
                  @keydown.enter.prevent="expandBoardColumn(col.key, { focus: true })" @keydown.space.prevent="expandBoardColumn(col.key, { focus: true })"
                  :aria-label="'Expand ' + col.label + ' column'">
               <span class="w-[7px] h-[7px] rounded-[2px] shrink-0 relative z-[1] pointer-events-none" :style="'background: ' + railSwatch(col)" aria-hidden="true"></span>
-              <span class="font-mono text-[10px] font-bold tracking-[.12em] text-tx-3 uppercase [writing-mode:vertical-rl] relative z-[1] pointer-events-none"><span x-text="col.label"></span> <span class="font-normal text-tx-4 num" x-text="colCount(col.key)"></span></span>
+              <span class="font-mono text-[10px] font-bold tracking-[.12em] text-tx-3 uppercase [writing-mode:vertical-rl] relative z-[1] pointer-events-none"><span x-text="col.label"></span> <span class="font-normal text-tx-4 num" x-text="railCount(col.key)"></span></span>
               <!-- The rail item can still receive a Sortable drop. -->
               <div class="absolute inset-0" :id="'col-' + col.key" :data-drop-status="col.dropStatus" x-data="boardSortableOwner(col.key)"></div>
             </div>
@@ -2433,19 +2568,20 @@
             <button type="button" class="stage-ribbon-card flex flex-col gap-[7px] min-w-[136px] basis-0"
                  :data-stage="seg.name"
                  :aria-label="[seg.name, seg.state, seg.runs > 1 ? seg.runs + ' runs' : '', seg.meta, costTooltip(seg.cost)].filter(Boolean).join(', ')"
-                 :aria-disabled="!(seg.state === 'running' || (seg.state === 'done' && seg.runs))"
+                 :aria-disabled="!(seg.state === 'running' || seg.runs)"
                  :aria-current="seg.state === 'running' ? 'step' : null"
                  @pointerenter="ribbonTrigger($event)" @pointerleave="ribbonTrigger($event)"
                  @focus="ribbonTrigger($event)" @blur="ribbonTrigger($event)"
                  :style="'flex-grow:' + seg.seconds"
-                 :class="[seg.state === 'done' && seg.runs ? 'cursor-pointer' : '',
+                 :class="[seg.runs ? 'cursor-pointer' : '',
                           activityStage && activeTab === 'activity' && activityStage !== seg.name ? 'opacity-40' : '']"
                  @click="ribbonTrigger($event); clickRibbon(seg)">
               <div class="flex flex-col gap-[2px] min-w-0">
                 <span class="stage-ribbon-label font-mono text-[11.5px] whitespace-nowrap"
-                      :class="seg.state === 'running' ? 'text-st-progress font-bold' : (seg.state === 'done' || seg.startsHere ? 'text-tx-2' : 'text-tx-3')">
+                      :class="seg.state === 'running' ? 'text-st-progress font-bold' : (seg.state === 'done' || seg.stopped || seg.startsHere ? 'text-tx-2' : 'text-tx-3')">
                   <span x-show="seg.state === 'done'" class="shrink-0" aria-hidden="true">✓ </span><span class="stage-ribbon-name" x-text="seg.name"></span><span
-                        x-show="seg.runs > 1" class="shrink-0 text-tx-log" x-text="' ×' + seg.runs"></span>
+                        x-show="seg.runs > 1" class="shrink-0 text-tx-log" x-text="' ×' + seg.runs"></span><span
+                        x-show="seg.stopped" class="shrink-0 text-st-paused" x-text="' · ' + seg.state"></span>
                 </span>
                 <span class="font-mono text-[10.5px] whitespace-nowrap" :class="seg.startsHere ? 'text-tx-2' : 'text-tx-log'" x-text="seg.meta"></span>
                 <span x-show="costLabel(seg.cost)" :title="costTooltip(seg.cost)"
@@ -2458,7 +2594,7 @@
                 </div>
               </template>
               <template x-if="seg.state !== 'running'">
-                <div data-stage-bar class="mt-auto shrink-0 h-[5px] rounded-[3px]" :class="seg.state === 'done' ? 'bg-st-done/50' : 'bg-surface-700'"></div>
+                <div data-stage-bar class="mt-auto shrink-0 h-[5px] rounded-[3px]" :class="seg.stopped ? 'bg-st-paused/50' : seg.state === 'done' ? 'bg-st-done/50' : 'bg-surface-700'"></div>
               </template>
             </button>
           </template>
@@ -2612,9 +2748,9 @@
                 transcript truncated — open the raw log for the whole run
               </div>
 
-              <div class="flex-1 min-h-0 overflow-y-auto px-6 pt-[14px] pb-2" id="activity-scroll"
+              <div class="flex-1 min-h-0 overflow-y-auto px-6 pt-[14px] pb-4" id="activity-scroll"
                    x-effect="activity; if (logFollow) $nextTick(() => { $el.scrollTop = $el.scrollHeight; })">
-                <div x-html="detailRunEvidenceMarkup"></div>
+                <div x-show="!(activity?.live && activity?.tape) || detailSelectedRun()" x-html="detailRunEvidenceMarkup"></div>
                 <template x-if="activityLoading">
                   <p class="font-mono text-[12px] text-surface-600">Loading activity...</p>
                 </template>
@@ -2647,25 +2783,15 @@
               </div>
             </div>
 
-            <!-- Summary: one card per stage run, newest first -->
             <div x-show="activeTab === 'summary'"
                  class="h-full flex flex-col bg-surface-frame">
               <div class="summary-scroll flex-1 min-h-0 overflow-y-auto">
-                <template x-if="selectedTicket?.last_error">
-                  <div class="mx-6 mt-4 border-l-[3px] border-err pl-3 text-xs">
-                    <span class="text-err text-xs font-mono font-semibold">Error: </span>
-                    <span class="text-err/80 text-xs font-mono break-words whitespace-pre-wrap" x-text="selectedTicket.last_error"></span>
-                  </div>
-                </template>
                 <div class="summary-layout">
-
-                  <div class="summary-head flex items-center gap-2.5">
-                    <span class="side-label">outcome</span>
-                    <span class="flex-1 h-px bg-surface-700/80"></span>
-                    <span class="num font-mono text-[10.5px] text-surface-600" x-text="summaryHeadline()"></span>
-                  </div>
-
                   <div class="summary-col">
+                    <div x-show="summaryBlocker" x-html="detailBlockerMarkup"></div>
+                    <p x-show="!summaryBlocker && selectedTicket?.last_error" role="alert"
+                       class="border-l-[3px] border-err pl-3 text-[13px] text-err break-words whitespace-pre-wrap"
+                       x-text="selectedTicket?.last_error"></p>
                     <template x-if="finalSummary()">
                       <div class="final-card">
                         <div class="final-card-head">
@@ -2675,39 +2801,56 @@
                         <div class="ticket-prose final-card-body" x-effect="isSecondary(selectedTicket) ? setProse($el, finalSummary()) : setSummaryProse($el, finalSummary())"></div>
                       </div>
                     </template>
-                    <template x-for="(card, ci) in summaryCards()" :key="card.key">
-                      <div>
-                        <!-- x-if, not x-show: one collapse-all button in the
-                             document rather than one per card with all but
-                             this one hidden. -->
-                        <template x-if="ci === 1">
-                          <div class="flex items-center gap-2.5 mt-1.5 mb-3.5">
-                            <span class="side-label">earlier stages</span>
-                            <span class="flex-1 h-px bg-surface-700/80"></span>
-                            <button type="button" @click="toggleAllStages()"
-                                    class="font-mono text-[10px] text-surface-600 border border-edge-input rounded-md px-2 py-[3px] hover:text-tx-2 hover:border-edge-hover transition-colors"
-                                    x-text="earlierAllCollapsed() ? 'expand all' : 'collapse all'"></button>
-                          </div>
-                        </template>
-                        <div class="stage-card" :class="ci > 0 ? 'is-earlier' : ''"
-                             :style="'--stage-h: var(' + stageHue(card, ci) + ')'">
-                          <button type="button" class="stage-card-head" @click="toggleStageCard(card)"
-                                  :aria-expanded="!collapsedStages[card.key]">
-                            <span class="stage-card-dot"></span>
-                            <span class="stage-card-name" x-text="card.stage"></span>
-                            <span x-show="ci === 0" class="stage-card-pill">latest</span>
-                            <span class="flex-1"></span>
-                            <span class="num font-mono text-[10.5px] text-surface-600"
-                                  :title="!isSecondary(selectedTicket) && !card.imported ? costTooltip(ticketRunCost(card.historyIndex)) : ''"
-                                  x-text="isSecondary(selectedTicket) || card.imported ? [card.seconds > 0 ? formatSeconds(card.seconds) : '', card.agent, 'outcome: ' + card.outcome, card.outcomeReason].filter(Boolean).join(' · ') : stageCardMeta(card)"></span>
-                          </button>
-                          <div x-show="!collapsedStages[card.key]"
-                               class="ticket-prose stage-card-body"
-                               :class="ci === 0 ? 'is-latest' : 'is-earlier'"
-                               x-effect="isSecondary(selectedTicket) || card.imported ? setProse($el, card.summary) : setSummaryProse($el, card.summary)"></div>
-                        </div>
+                    <section class="summary-timeline" x-data="{ get cards() { return summaryCards() } }" x-show="cards.length">
+                      <div class="flex flex-wrap items-center gap-2.5">
+                        <h2 class="side-label" x-text="summaryBlocker ? 'What each attempt did' : 'Outcome'"></h2>
+                        <span class="flex-1 h-px bg-surface-700/80"></span>
+                        <span class="num font-mono text-[10.5px] text-tx-log" x-text="summaryBlocker ? 'newest first' : summaryHeadline()"></span>
+                        <button type="button" x-show="cards.length > 1" @click="toggleAllStages()"
+                                class="font-mono text-[10px] text-tx-log border border-edge-input rounded-md px-2 py-[3px] hover:text-tx-2 hover:border-edge-hover transition-colors"
+                                x-text="earlierAllCollapsed() ? 'expand all' : 'collapse all'"></button>
                       </div>
-                    </template>
+                      <ol>
+                        <template x-for="(card, ci) in cards" :key="card.key">
+                          <li class="summary-timeline-item" :style="'--stage-h: var(' + stageHue(card, ci) + ')'">
+                            <span class="summary-node" aria-hidden="true"></span>
+                            <div class="stage-card" :class="ci > 0 ? 'is-earlier' : ''">
+                              <h3>
+                                <button type="button" class="stage-card-head" @click="toggleStageCard(card)" :aria-expanded="!collapsedStages[card.key]">
+                                  <span class="stage-card-title" x-text="card.run < 0 ? 'Ticket summary' : card.continuation ? 'Continuation' : 'Attempt ' + card.attempt"></span>
+                                  <span class="stage-card-name" x-text="card.stage"></span>
+                                  <span x-show="ci === 0 && card.run >= 0" class="stage-card-pill">latest</span>
+                                  <span class="flex-1"></span>
+                                  <span x-show="card.seconds > 0" class="num font-mono text-[11.5px] text-tx-3" x-text="formatSeconds(card.seconds)"></span>
+                                  <span class="num font-mono text-[11.5px] text-tx-2" :title="costTooltip(summaryRunCost(card))" x-text="costLabel(summaryRunCost(card))"></span>
+                                </button>
+                              </h3>
+                              <div x-show="!collapsedStages[card.key]" class="stage-card-body">
+                                <div x-show="card.summary && card.summary !== summaryBlocker?.why && card.summary !== summaryBlocker?.nextStep"
+                                     class="ticket-prose" x-effect="isSecondary(selectedTicket) || card.imported ? setProse($el, card.summary) : setSummaryProse($el, card.summary)"></div>
+                                <div x-show="card.why && card.why !== summaryBlocker?.why" class="stage-card-note">
+                                  <h4 x-text="['blocked', 'waiting', 'failed', 'protocol_error'].includes(card.outcome) ? 'Stopped because' : 'Outcome reason'"></h4>
+                                  <p x-text="card.why"></p>
+                                </div>
+                                <div x-show="card.nextStep && card.nextStep !== summaryBlocker?.nextStep" class="stage-card-note">
+                                  <h4>Next step</h4>
+                                  <p x-text="card.nextStep"></p>
+                                </div>
+                                <div x-show="card.run >= 0" class="stage-card-meta font-mono text-tx-log">
+                                  <span x-text="card.outcome" :class="{'text-st-paused': ['blocked', 'waiting'].includes(card.outcome), 'text-ok': card.outcome === 'complete', 'text-st-cancel': card.failed}"></span>
+                                  <span x-show="card.imported">Imported</span>
+                                  <template x-for="(setting, si) in card.settings" :key="si"><span x-text="setting"></span></template>
+                                  <template x-for="[label, id] in card.ids" :key="label">
+                                    <button type="button" class="copyable text-left hover:text-tx-hi" :title="id" :aria-label="'Copy ' + label + ' ID'"
+                                            @click="copyCmd(id)" x-text="copiedCmd === id ? '✓ copied' : label + ' ' + shortId(id)"></button>
+                                  </template>
+                                </div>
+                              </div>
+                            </div>
+                          </li>
+                        </template>
+                      </ol>
+                    </section>
                   </div>
 
                   <template x-if="!isSecondary(selectedTicket) && ticketChanges?.commits?.length">
@@ -2831,13 +2974,12 @@
           </div>
         </div>
 
-        <!-- Right rail. Changes and Summary share its top inset. Ticket starts slightly lower.
-             Session and Activity use smaller insets because taller controls already lower the text. -->
+        <!-- Right rail. The taller Session and Activity controls need less space below the tabs. -->
         <div x-show="activeTab !== 'workflow'" class="ticket-detail-rail shrink-0 w-[308px] border-l border-surface-700/50 bg-surface-frame flex flex-col min-h-0">
           <div class="flex-1 min-h-0 overflow-y-auto p-4 pb-[22px] flex flex-col gap-4">
 
             <!-- Churn: bounded regardless of how many files changed -->
-            <div class="flex flex-col gap-[9px] h-[152px] shrink-0" x-show="!isSecondary(selectedTicket) && churn().count > 0">
+            <div class="flex flex-col gap-[9px] h-[152px] shrink-0" x-show="activeTab !== 'summary' && !isSecondary(selectedTicket) && churn().count > 0">
               <div class="flex items-baseline gap-2">
                 <span class="side-label">churn</span>
                 <div class="flex-1"></div>
@@ -2868,7 +3010,7 @@
             </div>
 
             <!-- History: one row per run, addressing that run's transcript -->
-            <template x-if="selectedTicket?.history?.length > 0">
+            <template x-if="activeTab !== 'summary' && selectedTicket?.history?.length > 0">
               <div class="flex flex-col gap-[9px]">
                 <div class="h-px bg-surface-700" x-show="churn().count > 0"></div>
                 <div x-html="detailHistoryMarkup"></div>
@@ -2877,7 +3019,7 @@
 
             <div data-ticket-details class="flex flex-col gap-[9px]"
                  :inert="detailLoading || lifecycleBusy(selectedTicket) || editorClaimLocked()">
-              <div class="h-px bg-surface-700" x-show="churn().count > 0 || selectedTicket?.history?.length > 0"></div>
+              <div class="h-px bg-surface-700" x-show="activeTab !== 'summary' && (churn().count > 0 || selectedTicket?.history?.length > 0)"></div>
               <span class="side-label">details</span>
               <div class="grid grid-cols-[62px_minmax(0,1fr)] gap-x-[10px] gap-y-[7px] leading-[1.5] font-mono text-[11px] items-start">
                 <span class="text-tx-log">id</span>
@@ -3218,7 +3360,7 @@
                   showing the latest run of this stage — no structured record was kept for <span x-text="activityRunLabel()"></span>
                 </div>
                 <div x-show="activity?.tape?.truncated" class="shrink-0 px-6 pt-2 font-mono text-[11px] text-surface-600">Transcript truncated. Raw exports the selected run if its log is available.</div>
-                <div id="epic-activity-scroll" class="flex-1 min-h-0 overflow-y-auto px-6 pt-[14px] pb-2"
+                <div id="epic-activity-scroll" class="flex-1 min-h-0 overflow-y-auto px-6 pt-[14px] pb-4"
                      x-effect="activity; if (logFollow) $nextTick(() => { $el.scrollTop = $el.scrollHeight; })">
                   <template x-if="activityLoading">
                     <p class="font-mono text-[12px] text-surface-600">Loading activity...</p>
@@ -4429,14 +4571,14 @@
                 <div class="ticket-prose ticket-read" x-effect="setProse($el, selectedTicket?.body || '')"></div>
                 <div class="flex gap-[9px] items-stretch min-w-0" x-show="stageRibbon().length">
                   <template x-for="seg in stageRibbon()" :key="seg.name">
-                    <div class="flex-1 min-w-0 flex flex-col gap-[7px]" :class="seg.state === 'done' ? '' : 'opacity-50'">
+                    <div class="flex-1 min-w-0 flex flex-col gap-[7px]" :class="seg.state === 'done' || seg.stopped ? '' : 'opacity-50'">
                       <div class="flex items-baseline gap-1.5 min-w-0">
-                        <span class="font-mono text-[11.5px] text-tx-2 truncate"><span x-show="seg.state === 'done'" aria-hidden="true">✓ </span><span x-text="seg.name"></span></span>
+                        <span class="font-mono text-[11.5px] text-tx-2 truncate"><span x-show="seg.state === 'done'" aria-hidden="true">✓ </span><span x-text="seg.name"></span><span x-show="seg.stopped" class="text-st-paused" x-text="' · ' + seg.state"></span></span>
                         <span class="font-mono text-[10.5px] text-surface-600 truncate" x-text="seg.meta"></span>
                         <span x-show="costLabel(seg.cost)" :title="costTooltip(seg.cost)"
                               class="font-mono text-[10.5px] text-tx-3 shrink-0" x-text="costLabel(seg.cost)"></span>
                       </div>
-                      <div class="h-[5px] rounded-[3px]" :class="seg.state === 'done' ? 'bg-st-done/50' : 'bg-surface-700'"></div>
+                      <div class="h-[5px] rounded-[3px]" :class="seg.stopped ? 'bg-st-paused/50' : seg.state === 'done' ? 'bg-st-done/50' : 'bg-surface-700'"></div>
                     </div>
                   </template>
                 </div>
@@ -6549,7 +6691,7 @@
               <template x-for="r in outputRuns()" :key="r.key"><option :value="r.key" :selected="r.key === outputRunKey()" x-text="r.label"></option></template>
             </select>
           </label>
-          <template x-if="!isSecondary(selectedTicket)"><div x-html="detailRunEvidenceMarkup"></div></template>
+          <template x-if="!isSecondary(selectedTicket)"><div x-show="!(detailTab === 'activity' && activity?.live && activity?.tape) || detailSelectedRun()" x-html="detailRunEvidenceMarkup"></div></template>
           <div x-show="!isSecondary(selectedTicket) && importedRun(activityStage, activityRun)" class="flex flex-wrap items-center gap-2 px-4 pb-2">
             <button type="button" @click="openRawLog()" class="raw-log-action">⧉ raw</button>
             <span x-show="rawLogError" role="status" class="font-mono text-xs text-err" x-text="rawLogError"></span>
@@ -6722,7 +6864,7 @@
                     <li :data-stage-state="seg.state" :aria-current="seg.state === 'running' ? 'step' : null">
                       <span class="mobile-ticket-stage-disc" aria-hidden="true"><span x-show="seg.state === 'done'">✓</span><i x-show="seg.state === 'running'" class="mobile-ticket-pulse"></i></span>
                       <span class="mobile-ticket-stage-label"><span x-text="seg.name"></span><span class="sr-only" x-text="seg.state === 'done' ? ', complete' : seg.state === 'queued' ? ', queued' : ''"></span></span>
-                      <small :class="seg.state === 'running' && needsLiveInput(selectedTicket) ? 'text-err' : ''" x-text="seg.state === 'running' ? (needsLiveInput(selectedTicket) ? 'Needs input' : mobileTicketLiveAge()) : seg.state === 'done' && (seg.runs || seg.seconds) ? seg.meta : ''"></small>
+                      <small :class="seg.stopped ? 'text-st-paused' : seg.state === 'running' && needsLiveInput(selectedTicket) ? 'text-err' : ''" x-text="seg.stopped ? mobileStageState(seg) : seg.state === 'running' ? (needsLiveInput(selectedTicket) ? 'Needs input' : mobileTicketLiveAge()) : seg.state === 'done' && (seg.runs || seg.seconds) ? seg.meta : ''"></small>
                     </li>
                   </template>
                 </ul>
@@ -6759,7 +6901,8 @@
                 </button>
               </section>
             </template>
-            <p x-show="selectedTicket?.last_error" class="mobile-ticket-error" role="alert" x-text="selectedTicket?.last_error"></p>
+            <div x-show="summaryBlocker" x-html="detailBlockerMarkup"></div>
+            <p x-show="!summaryBlocker && selectedTicket?.last_error" class="mobile-ticket-error" role="alert" x-text="selectedTicket?.last_error"></p>
           </section>
           <template x-if="isSecondary(selectedTicket) && editing && editorCanEdit(selectedTicket)">
             <fieldset :disabled="editorClaimLocked() || lifecycleBusy(selectedTicket)" class="flex flex-col gap-3 mb-4">
@@ -6817,7 +6960,7 @@
               <div class="ticket-prose" x-effect="setProse($el, finalSummary())"></div>
             </section>
           </template>
-          <template x-if="selectedTicket?.summary">
+          <template x-if="selectedTicket?.summary && selectedTicket.summary !== summaryBlocker?.why && selectedTicket.summary !== summaryBlocker?.nextStep && selectedTicket.summary !== summaryBlocker?.reason">
             <section class="mobile-ticket-callout">
               <div class="mobile-ticket-section-head"><h2>Summary</h2><small x-text="summaryStage()"></small></div>
               <div class="ticket-prose" x-effect="setProse($el, selectedTicket.summary)"></div>

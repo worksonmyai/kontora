@@ -9,58 +9,116 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/process"
-	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
-func TestWorkflowRecoverRetainedLiveRun(t *testing.T) {
-	for _, mode := range []string{"retained", "active", "finishing", "reviewing", "restart", "stale revision"} {
-		t.Run(mode, func(t *testing.T) {
-			f := workflowActionFixture(t)
-			f.d.reserveRecoveredExecutionLocked(f.tkt)
-			f.d.liveRuns[f.tkt.ID] = liveRun{stage: f.tkt.Stage, params: RunnerParams{Env: f.rec.Invocation.Env()}}
-			revision := f.tkt.GraphState.Revision
-			switch mode {
-			case "active":
-				delete(f.d.recoveredReservations, f.tkt.ID)
-			case "finishing":
-				r := f.d.recoveredReservations[f.tkt.ID]
-				r.finishing = true
-				f.d.recoveredReservations[f.tkt.ID] = r
-			case "reviewing":
-				f.d.plannotator[f.tkt.ID] = func() {}
-			case "stale revision":
-				revision--
-			}
-			before := f.h.readTask(f.tkt.ID + ".md")
-			var err error
-			if mode == "restart" {
-				err = f.d.WorkflowRestart(f.tkt.ID)
-			} else {
-				err = f.d.WorkflowRecover(f.tkt.ID, f.tkt.GraphState.ExecutionID, revision)
-			}
-			if mode != "retained" {
-				require.ErrorIs(t, err, web.ErrInvalidState)
-				assert.Equal(t, before, f.h.readTask(f.tkt.ID+".md"))
-				assert.Contains(t, f.d.liveRuns, f.tkt.ID)
-				assert.Equal(t, 1, f.d.sem.used)
-				require.FileExists(t, executionPath(f.h.cfg, f.tkt.ID))
-				return
-			}
-			require.NoError(t, err)
-			assert.Empty(t, f.d.liveRuns)
-			assert.Empty(t, f.d.running)
-			assert.Empty(t, f.d.runningBranches)
-			assert.Empty(t, f.d.recoveredReservations)
-			assert.Zero(t, f.d.sem.used)
-			require.NoFileExists(t, executionPath(f.h.cfg, f.tkt.ID))
-		})
+func TestWorkflowRetryAndRestartRetainedLiveRun(t *testing.T) {
+	for _, control := range []struct {
+		name string
+		run  func(*Daemon, string) error
+	}{{"retry", (*Daemon).RetryTicket}, {"restart", (*Daemon).WorkflowRestart}} {
+		for _, tc := range []struct {
+			mode      string
+			canResume bool
+		}{
+			{mode: "stopped", canResume: true},
+			{mode: "not started", canResume: true},
+			{mode: "matching stopped launch", canResume: true},
+			{mode: "different invocation launch"},
+			{mode: "unknown stop"},
+			{mode: "unfinished hook"},
+			{mode: "active"},
+			{mode: "finishing"},
+			{mode: "reviewing"},
+			{mode: "stale execution"},
+			{mode: "stale revision"},
+		} {
+			t.Run(control.name+"/"+tc.mode, func(t *testing.T) {
+				f := workflowActionFixture(t)
+				f.d.reserveRecoveredExecutionLocked(f.tkt)
+				f.d.liveRuns[f.tkt.ID] = liveRun{stage: f.tkt.Stage, params: RunnerParams{Env: f.rec.Invocation.Env()}}
+				f.rec.RunnerTermination = process.TerminationProcessGroupGone
+				switch tc.mode {
+				case "not started":
+					f.rec.RunnerTermination = process.TerminationNotStarted
+				case "matching stopped launch", "different invocation launch":
+					f.rec.RunnerTermination = process.TerminationUnknown
+					f.d.journalRunner = true
+					invocation := f.rec.Invocation.ID
+					if tc.mode == "different invocation launch" {
+						invocation = "older-invocation"
+					}
+					launches, err := f.d.ticketLaunchJournal()
+					require.NoError(t, err)
+					require.NoError(t, launches.Replace(nil, launchjournal.Record{TicketID: f.tkt.ID, Instance: f.d.instanceName,
+						Generation: "interrupted-launch", State: launchjournal.Stopped, Invocation: invocation, Started: executionOf(f.tkt).started}))
+				case "unknown stop":
+					f.rec.RunnerTermination = process.TerminationUnknown
+				case "unfinished hook":
+					f.rec.HookTermination = "pending"
+				case "active":
+					delete(f.d.recoveredReservations, f.tkt.ID)
+				case "finishing":
+					r := f.d.recoveredReservations[f.tkt.ID]
+					r.finishing = true
+					f.d.recoveredReservations[f.tkt.ID] = r
+				case "reviewing":
+					f.d.plannotator[f.tkt.ID] = func() {}
+				case "stale execution":
+					// The ticket still has the same invocation ID, but the journal is for a different workflow execution.
+					state := f.tkt.GraphState.Clone()
+					state.ExecutionID = "replacement-execution"
+					state.VisitID = state.ExecutionID + ".4"
+					require.NoError(t, f.tkt.SetField("graph_state", state))
+					f.write(t)
+				case "stale revision":
+					f.rec.GraphBefore.Revision--
+				}
+				require.NoError(t, saveExecution(f.h.cfg, f.rec))
+				before := f.h.readTask(f.tkt.ID + ".md")
+				journalPath := executionPath(f.h.cfg, f.tkt.ID)
+				journalBefore, err := os.ReadFile(journalPath)
+				require.NoError(t, err)
+
+				err = control.run(f.d, f.tkt.ID)
+				got := f.h.readTask(f.tkt.ID + ".md")
+				if !tc.canResume {
+					require.ErrorIs(t, err, web.ErrInvalidState)
+					assert.Equal(t, before, got)
+					assert.Contains(t, f.d.liveRuns, f.tkt.ID)
+					assert.Equal(t, 1, f.d.sem.used)
+					assert.Empty(t, f.d.queuedIDs())
+					journalAfter, err := os.ReadFile(journalPath)
+					require.NoError(t, err)
+					assert.Equal(t, journalBefore, journalAfter)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, ticket.StatusTodo, got.Status)
+				assert.Empty(t, got.InvocationID)
+				if control.name == "retry" {
+					assert.Equal(t, before.GraphState.ExecutionID, got.GraphState.ExecutionID)
+					assert.Equal(t, before.GraphState.VisitID, got.GraphState.VisitID)
+					assert.Equal(t, before.GraphState.LoopCounts, got.GraphState.LoopCounts)
+				} else {
+					assert.NotEqual(t, before.GraphState.ExecutionID, got.GraphState.ExecutionID)
+				}
+				assert.Empty(t, f.d.liveRuns)
+				assert.Empty(t, f.d.running)
+				assert.Empty(t, f.d.runningBranches)
+				assert.Empty(t, f.d.recoveredReservations)
+				assert.Zero(t, f.d.sem.used)
+				assert.Equal(t, []string{got.ID}, f.d.queuedIDs())
+				require.NoFileExists(t, journalPath)
+			})
+		}
 	}
 }
 
-func TestWorkflowUncertainAgentRecoveryWithoutRestart(t *testing.T) {
+func TestWorkflowUncertainAgentBlocksRetryAndRestart(t *testing.T) {
 	h := newHarness(t)
 	h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{
 		Version: 2, Entry: "work", Nodes: []config.WorkflowNode{
@@ -73,17 +131,10 @@ func TestWorkflowUncertainAgentRecoveryWithoutRestart(t *testing.T) {
 		},
 	}}
 	calls := 0
-	d := h.newDaemon(h.cfg, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+	d := h.newDaemon(h.cfg, WithRunner(func(context.Context, RunnerParams) (process.Result, error) {
 		calls++
 		now := time.Now()
-		if calls == 1 {
-			return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationUnknown}, process.ErrTerminationUncertain
-		}
-		inv, err := session.InvocationFromEnv(func(key string) string { return p.Env[key] })
-		require.NoError(t, err)
-		_, err = session.PublishResult(inv.ResultPath, session.Result{Outcome: "complete", Summary: "finished after inspection"}, 2)
-		require.NoError(t, err)
-		return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationProcessGroupGone}, nil
+		return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationUnknown}, process.ErrTerminationUncertain
 	}))
 	path := h.writeTicket("tst-uncertain.md", h.taskMD("tst-uncertain", "todo", "graph"))
 	d.tickets["tst-uncertain"] = newTicketState(h.readTask("tst-uncertain.md"), path)
@@ -94,21 +145,21 @@ func TestWorkflowUncertainAgentRecoveryWithoutRestart(t *testing.T) {
 	require.Contains(t, d.recoveredReservations, before.ID)
 	require.Equal(t, 1, d.sem.used)
 	require.ErrorIs(t, d.RetryTicket(before.ID), web.ErrInvalidState)
-	require.NoError(t, d.WorkflowRecover(before.ID, before.GraphState.ExecutionID, before.GraphState.Revision))
-	assert.Empty(t, d.liveRuns)
-	assert.Empty(t, d.runningBranches)
-	assert.Zero(t, d.sem.used)
-	require.NoError(t, d.RetryTicket(before.ID))
-	d.runTicket(context.Background(), before.ID)
-	after := h.readTask("tst-uncertain.md")
-	assert.Equal(t, ticket.StatusHumanReview, after.Status)
-	assert.Equal(t, before.GraphState.ExecutionID, after.GraphState.ExecutionID)
-	require.Len(t, after.History, 1)
-	assert.NotEqual(t, before.InvocationID, after.History[0].InvocationID)
-	assert.Equal(t, 2, calls)
+	require.ErrorIs(t, d.WorkflowRestart(before.ID), web.ErrInvalidState)
+	assert.Equal(t, before, h.readTask("tst-uncertain.md"))
+	assert.Contains(t, d.liveRuns, before.ID)
+	assert.Contains(t, d.recoveredReservations, before.ID)
+	assert.Equal(t, 1, d.sem.used)
+	assert.Empty(t, d.queuedIDs())
+	assert.Equal(t, 1, calls)
+	rec, err := loadExecution(h.cfg, before.ID)
+	require.NoError(t, err)
+	assert.Equal(t, before.InvocationID, rec.Invocation.ID)
+	assert.Equal(t, process.TerminationUnknown, rec.RunnerTermination)
+	assert.Equal(t, "recovery_required", rec.Phase)
 }
 
-func workflowPendingRecoveryFixture(t *testing.T) *resultFixture {
+func workflowPendingRecoveryFixture(t *testing.T, hookTermination string) *resultFixture {
 	t.Helper()
 	f := workflowActionFixture(t)
 	started := time.Date(2026, time.January, 1, 1, 0, 0, 0, time.UTC)
@@ -116,7 +167,7 @@ func workflowPendingRecoveryFixture(t *testing.T) *resultFixture {
 		FinalMessage: "node completed", SessionKind: "pi", SessionRef: "sessions/node.jsonl",
 		Result: process.Result{StartedAt: started, ExitedAt: started.Add(time.Minute), Termination: process.TerminationProcessGroupGone}}
 	require.NoError(t, f.d.beginFinalization(f.h.cfg, f.rec, run))
-	f.rec.HookTermination = "pending"
+	f.rec.HookTermination = hookTermination
 	require.NoError(t, saveExecution(f.h.cfg, f.rec))
 	return f
 }
@@ -135,10 +186,10 @@ func assertWorkflowRecoveryHistory(t *testing.T, f *resultFixture, got *ticket.T
 	assert.Empty(t, got.GraphState.Transitions)
 }
 
-func TestWorkflowRecoverPreservesPendingHistory(t *testing.T) {
+func TestWorkflowRetryPreservesPendingHistory(t *testing.T) {
 	for _, existing := range []bool{false, true} {
 		t.Run(map[bool]string{false: "pending only", true: "already recorded"}[existing], func(t *testing.T) {
-			f := workflowPendingRecoveryFixture(t)
+			f := workflowPendingRecoveryFixture(t, "confirmed")
 			if existing {
 				h := *f.rec.PendingHistory
 				h.RunOutcome, h.OutcomeReason = ticket.RunOutcomeFailed, "interrupted during stage_end"
@@ -147,8 +198,10 @@ func TestWorkflowRecoverPreservesPendingHistory(t *testing.T) {
 			}
 			before := f.reconcile(t)
 			require.Equal(t, ticket.StatusPaused, before.Status)
-			require.NoError(t, f.d.WorkflowRecover(before.ID, before.GraphState.ExecutionID, before.GraphState.Revision))
+			require.NoError(t, f.d.RetryTicket(before.ID))
 			got := f.h.readTask(before.ID + ".md")
+			assert.Equal(t, ticket.StatusTodo, got.Status)
+			assert.Empty(t, got.InvocationID)
 			assertWorkflowRecoveryHistory(t, f, got)
 			if existing {
 				assert.Equal(t, before.History, got.History)
@@ -162,12 +215,14 @@ func TestWorkflowRecoverPreservesPendingHistory(t *testing.T) {
 func TestWorkflowAcknowledgementReplayPreservesPendingHistory(t *testing.T) {
 	for _, point := range []string{"before ticket save", "after ticket save", "saved without history", "operator move without history"} {
 		t.Run(point, func(t *testing.T) {
-			f := workflowPendingRecoveryFixture(t)
+			// Old daemons could save an acknowledgement without hook stop proof.
+			f := workflowPendingRecoveryFixture(t, "pending")
 			f.rec.Phase = "acknowledged"
 			f.rec.RecoveryState = f.tkt.GraphState.Clone()
 			f.rec.RecoveryState.Revision++
 			if point != "before ticket save" {
 				require.NoError(t, installRecoveryAcknowledgement(f.tkt, f.rec))
+				require.NoError(t, f.tkt.SetField("last_error", "workflow recovery acknowledged; retry the node or restart the workflow explicitly"))
 				if point != "after ticket save" {
 					require.NoError(t, f.tkt.SetField("history", []ticket.HistoryEntry{}))
 				}

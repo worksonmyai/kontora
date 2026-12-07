@@ -573,22 +573,6 @@ export function kontoraArchive() {
       if (fromDetail) this.$nextTick(() => this.archiveMobileFocusList());
     },
 
-    // ---- sidebar facets ----------------------------------------------------
-
-    // While the archive is open the sidebar's project and agent rows drive the
-    // archive's own filters rather than writing a board filter token.
-    archiveToggleFacet(field, value) {
-      this.archiveSetFilter(field, this.archiveFilterValue(field) === value ? this.archiveAnyFilterValue(field) : value);
-    },
-
-    archiveFacetActive(field, value) {
-      return this.archiveFilterValue(field) === value;
-    },
-
-    archiveFacetCount(field, value) {
-      return this.archiveRows.filter(r => (r[field] || '') === value).length;
-    },
-
     // ---- row rendering -----------------------------------------------------
 
     // One click handler for the whole row. The three action buttons carry a

@@ -246,7 +246,7 @@ func TestSkills(t *testing.T) {
 			want: []string{
 				"KONTORA_TICKET_ID", "Handoff submission", "exit 0", "non-zero",
 				"`done`, `cancel`, `move`, `pause`, `retry`", "`skip`, `set-stage`, `schedule`",
-				"`workflow-restart`, `workflow-recover`", "`release` are refused", "`archive` and deployment `release`",
+				"`workflow-restart`, and `release` are refused", "`archive` and deployment `release`",
 			},
 			notWant: []string{"## Handoff submission"},
 		},
@@ -372,6 +372,25 @@ func TestSkills(t *testing.T) {
 			want: []string{"only the supervisor", "Running children continue"},
 		},
 		{
+			name: "retry reference explains daemon cleanup and offline limits",
+			args: []string{"show", "cli", "kontora retry"},
+			want: []string{
+				"**Retry** or **Run again** in the dashboard", "`--url` or `KONTORA_URL`",
+				"daemon handles cleanup", "reports the blocker and refuses replacement",
+				"Offline retry only updates the ticket file. It cannot clear interrupted executions",
+				"Use a daemon-backed retry for interrupted executions and paused command conditions",
+			},
+		},
+		{
+			name: "restart reference requires confirmed termination",
+			args: []string{"show", "cli", "kontora workflow-restart"},
+			want: []string{
+				"requires the daemon", "retains history and worktree",
+				"Restart uses the same daemon cleanup as Retry",
+				"refuses replacement if the daemon cannot confirm termination",
+			},
+		},
+		{
 			name: "config reference exposes live worker and supervisor capacity",
 			args: []string{"show", "config", "Top-level fields"},
 			want: []string{
@@ -458,11 +477,20 @@ func TestSkills(t *testing.T) {
 			notWant: []string{"## Stages"},
 		},
 		{
+			name: "command conditions retain automatic replay and journal checks",
+			args: []string{"show", "pipelines", "Command conditions"},
+			want: []string{
+				"workflow-condition.json", "replay saved results", "Keep the journal",
+				"daemon-backed CLI retry", "replacement if it cannot confirm termination",
+			},
+		},
+		{
 			name: "pipeline waits describe recovery and link to status and template data",
 			args: []string{"show", "pipelines", "Durable waits"},
 			want: []string{
 				"kontora skills show tickets 'Durable workflow waits'", "kontora skills show config 'Durable waits'",
-				"workflow-probe.json", "workflow-control.json", "An elapsed deadline does not bypass recovery.",
+				"workflow-probe.json", "workflow-control.json", "bypass the termination check",
+				"Block replacement until the daemon confirms the probe stopped",
 				"Same-status changes do not send notifications", "a wake has no dedicated notification",
 				"Restore the matching config and retry if Kontora paused the wait or continuation",
 				"kontora skills show pipelines 'Workflow graphs'", "kontora skills show pipelines Compatibility",

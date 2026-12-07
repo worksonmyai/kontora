@@ -112,6 +112,9 @@ func previewGraphRun(cfg *config.Config, t *ticket.Ticket, definition config.Pip
 		}
 		return err
 	}
+	if err := adoptedDefinitionRejected(t, fingerprint, after); err != nil {
+		return err
+	}
 	if after.Rejected {
 		if stage == "" {
 			stage = graph.Entry

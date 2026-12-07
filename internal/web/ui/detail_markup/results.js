@@ -39,14 +39,33 @@ export const DETAIL_CHANGES = `
   </section></template>
 </section>`;
 
+export const DETAIL_BLOCKER = `
+<template x-if="summaryBlocker">
+  <section class="summary-blocker" aria-label="Run blocker" x-data="{ get blocker() { return summaryBlocker || {} } }">
+    <div class="summary-blocker-status">
+      <span class="summary-blocker-dot" aria-hidden="true"></span>
+      <h2 x-text="(blocker.outcome === 'waiting' ? 'Waiting' : 'Blocked') + ' after ' + blocker.attempts + (blocker.attempts === 1 ? ' attempt' : ' attempts')"></h2>
+      <span x-show="blocker.errorKind" class="font-mono text-[11px] text-tx-log" x-text="blocker.errorKind"></span>
+    </div>
+    <div x-show="blocker.nextStep">
+      <h3 class="side-label">Next step</h3>
+      <p class="summary-blocker-next" x-text="blocker.nextStep"></p>
+    </div>
+    <div x-show="blocker.why" class="summary-blocker-why">
+      <h3 class="side-label">Why it stopped</h3>
+      <p x-text="blocker.why"></p>
+    </div>
+  </section>
+</template>`;
+
 export const DETAIL_HISTORY = `
 <section class="detail-history detail-shared flex flex-col gap-2" aria-label="Run history">
   <h2 class="side-label">History</h2>
-  <template x-for="(h, hi) in selectedTicket?.history || []" :key="hi"><button type="button" @click="if (!isSecondary(selectedTicket)) openActivity(h.stage, historyArtifactRun(hi))" :disabled="isSecondary(selectedTicket)" class="detail-reference text-left">
+  <template x-for="(h, hi) in selectedTicket?.history || []" :key="hi"><button type="button" @click="if (!isSecondary(selectedTicket)) openActivity(h.stage, historyArtifactRun(hi))" :disabled="isSecondary(selectedTicket)" class="detail-reference text-left" x-data="{ get overviewBlocker() { return isMobile && detailTab === 'ticket' ? summaryBlocker : null } }">
     <span class="flex flex-wrap items-baseline gap-2 text-xs"><span :class="runOutcomeClass(h)" x-text="runOutcomeLabel(h)"></span><span class="text-tx-2" x-text="historyLabel(h)"></span><span x-show="h.imported" class="text-tx-3">Imported</span><span class="font-mono text-tx-3" :title="costTooltip(ticketRunCost(hi))" x-text="!isSecondary(selectedTicket) && !h.imported ? costLabel(ticketRunCost(hi)) : ''"></span></span>
     <span class="detail-reference-meta"><span x-text="'runner exit ' + h.exit_code"></span><span x-text="formatElapsed(h.started_at, h.completed_at)"></span><span x-text="historySettings(h)"></span></span>
-    <span x-show="h.outcome_reason" class="text-xs text-tx-3" x-text="h.outcome_reason"></span><span x-show="h.invocation_id" class="text-xs text-tx-3 break-all" x-text="'Invocation ' + h.invocation_id"></span>
+    <span x-show="h.outcome_reason && overviewBlocker?.historyIndex !== hi" class="text-xs text-tx-3" x-text="overviewBlocker?.nextStep ? whyStopped(h) : h.outcome_reason"></span><span x-show="h.invocation_id" class="text-xs text-tx-3 break-all" x-text="'Invocation ' + h.invocation_id"></span>
     <span x-show="isSecondary(selectedTicket) || h.imported" class="text-xs text-tx-3" x-text="[h.started_at, h.completed_at].filter(Boolean).map(at => formatAbsDate(at)).join(' / ')"></span>
-    <span x-show="(isSecondary(selectedTicket) || h.imported) && h.summary" class="text-sm text-tx-3 whitespace-pre-wrap" x-text="h.summary"></span><span x-show="historyProvenance(h)" class="text-xs text-tx-3 whitespace-pre-wrap" x-text="historyProvenance(h)"></span>
+    <span x-show="(isSecondary(selectedTicket) || h.imported) && h.summary" class="text-sm text-tx-3 whitespace-pre-wrap" x-text="h.summary"></span><span x-data="{ get provenance() { return historyProvenance(h, { showNext: overviewBlocker?.historyIndex !== hi && (!overviewBlocker?.nextStep || overviewBlocker.nextStep !== h.next_step?.trim()) }) } }" x-show="provenance" class="text-xs text-tx-3 whitespace-pre-wrap" x-text="provenance"></span>
   </button></template>
 </section>`;

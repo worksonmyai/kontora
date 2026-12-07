@@ -52,33 +52,6 @@ func TestWorkflowReleaseFlags(t *testing.T) {
 	}
 }
 
-func TestWorkflowRecoveryFlags(t *testing.T) {
-	for _, tc := range []struct {
-		id, revision string
-		want         uint64
-		fail         bool
-	}{
-		{"execution", "0", 0, false},
-		{"execution", "18446744073709551615", 18446744073709551615, false},
-		{"", "12", 0, true},
-		{" ", "12", 0, true},
-		{"execution", "", 0, true},
-		{"execution", "-1", 0, true},
-		{"execution", "1.5", 0, true},
-		{"execution", "18446744073709551616", 0, true},
-	} {
-		t.Run(tc.id+"/"+tc.revision, func(t *testing.T) {
-			got, err := ParseWorkflowRecovery(tc.id, tc.revision)
-			if tc.fail {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
-				assert.Equal(t, tc.want, got)
-			}
-		})
-	}
-}
-
 func cliWorkflowConfig() *config.Config {
 	return &config.Config{Pipelines: map[string]config.PipelineDefinition{
 		"graph": {Graph: &config.WorkflowGraph{Version: 2, Entry: "write", Nodes: []config.WorkflowNode{
@@ -239,7 +212,7 @@ func TestWorkflowWaitRetryAdvice(t *testing.T) {
 	const (
 		restart  = "use workflow-restart"
 		retry    = "Use retry after resolving the cause."
-		recovery = "kontora workflow-recover --execution-id EXECUTION_ID --revision REVISION TICKET_ID"
+		recovery = "Use daemon-backed retry to check whether the previous probe stopped."
 		stop     = "Wait for the probe to stop, then inspect the ticket again."
 	)
 	for _, tc := range []struct {
@@ -347,7 +320,6 @@ func TestWorkflowControlsRequireDaemon(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, original, 0o600))
 	probeError := "cannot verify daemon board: GET " + server.URL + "/api/config:"
 	assert.ErrorContains(t, WorkflowRestart(cfg, "graph-1"), probeError)
-	assert.ErrorContains(t, WorkflowRecover(cfg, "graph-1", "execution", 0), probeError)
 	_, err = WorkflowRelease(cfg, "graph-1", web.WorkflowReleaseRequest{ExecutionID: "execution", WaitID: "wait", RequestID: "request", Reason: "Approved"})
 	assert.ErrorContains(t, err, probeError)
 	_, err = DeploymentRelease(cfg, web.DeploymentReleaseRequest{Repository: "/repo", Environment: "production", Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", EventID: "deployment"})
@@ -381,19 +353,16 @@ func TestWorkflowUpdateCannotDiscardIdentity(t *testing.T) {
 	}
 }
 
-func TestWorkflowCommandMetadata(t *testing.T) {
-	for _, name := range []string{"workflow-restart", "workflow-recover"} {
-		found := false
-		for _, command := range Commands {
-			if command.Name != name {
-				continue
-			}
-			found = true
-			assert.True(t, command.Remote)
-			assert.True(t, command.Config)
-			assert.True(t, command.TicketID)
-			assert.False(t, command.Store, "daemon-only actions must not advertise --tickets-dir")
+func TestWorkflowRestartCommandMetadata(t *testing.T) {
+	for _, command := range Commands {
+		if command.Name != "workflow-restart" {
+			continue
 		}
-		assert.True(t, found, name)
+		assert.True(t, command.Remote)
+		assert.True(t, command.Config)
+		assert.True(t, command.TicketID)
+		assert.False(t, command.Store, "daemon-only actions must not advertise --tickets-dir")
+		return
 	}
+	t.Fatal("workflow-restart is missing from the command table")
 }

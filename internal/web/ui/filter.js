@@ -1,6 +1,26 @@
 // The search-box filter grammar and the matcher the board runs it through.
 
-const MACHINE_FILTER_KEY = 'kontora-machine-filter';
+import { boardCustomRange, boardLastActivity, boardTimeBounds, boardTimePresets } from './board_filter_time.js';
+
+export const boardFlags = [
+  { key: 'needs-input', label: 'Needs input' },
+  { key: 'unmerged', label: 'Unmerged' },
+  { key: 'retry', label: 'Retried' },
+  { key: 'scheduled', label: 'Scheduled' },
+];
+
+export function filterToken(term) {
+  const match = /^([a-z]+):(=?)(.*)$/is.exec(term);
+  if (!match) return null;
+  const key = match[1].toLowerCase();
+  const exact = match[2] === '=';
+  const value = filterUnquote(match[3]);
+  return { key, exact, value: key === 'project' && exact ? value : value.toLowerCase() };
+}
+
+export function ticketEpicID(ticket) {
+  return ticket.kind === 'epic' ? ticket.id : ticket.parent?.id;
+}
 
 // Split a filter box into terms. A double-quoted run counts as one term, which
 // is how a project or agent name that has a space in it survives the split.
@@ -19,9 +39,11 @@ export function filterUnquote(s) {
 }
 
 export function kontoraFilter() {
+  let parsedSrc;
+  let cachedQuery;
   return {
     // Filter-box terms that address one field instead of the free-text fields.
-    _filterTokenKeys: ['project', 'agent', 'epic', 'machine'],
+    _filterTokenKeys: ['project', 'agent', 'epic', 'machine', 'active', 'is'],
 
     _filterTerms(q) {
       return filterSplitTerms(q);
@@ -30,44 +52,38 @@ export function kontoraFilter() {
     // Split the filter box into its `<key>:<value>` tokens and the free text
     // left over. Only exact project values retain their case. An unknown key
     // stays free text. A known key with nothing after the colon constrains
-    // nothing, so the board
-    // does not empty out between the colon and the first typed character.
-    // `<key>:=<value>` asks for the whole field instead of a substring; that is
-    // the form a sidebar click writes.
-    //
-    // Memoized on the raw string: the board parses once per pass, then every
-    // sidebar row parses the same string again for its highlight. Callers read
-    // the result and never write to it.
+    // nothing while it is being typed. Callers do not mutate the cached result.
     parseFilterQuery(q) {
       var raw = q || '';
-      if (this._parsedQuery && this._parsedQuerySrc === raw) return this._parsedQuery;
+      if (parsedSrc === raw) return cachedQuery;
       var parsed = { text: '' };
       this._filterTokenKeys.forEach(k => { parsed[k] = []; });
       var free = [];
       this._filterTerms(raw).forEach(term => {
-        const m = /^([a-z]+):(=?)(.*)$/is.exec(term);
-        const key = m?.[1].toLowerCase();
-        if (!this._filterTokenKeys.includes(key)) {
+        const token = filterToken(term);
+        if (!this._filterTokenKeys.includes(token?.key)) {
           free.push(this._unquote(term).toLowerCase());
           return;
         }
-        const exact = m[2] === '=';
-        const value = this._unquote(m[3]);
-        if (value) parsed[key].push({ value: key === 'project' && exact ? value : value.toLowerCase(), exact });
+        const { key, exact, value } = token;
+        if (!value) return;
+        if (key === 'is' && !boardFlags.some(flag => flag.key === value)) return;
+        if (key === 'active' && !boardTimePresets.some(preset => preset.key === value) && !boardCustomRange(value, 0)) return;
+        parsed[key].push({ value, exact });
       });
       // Free text on both sides of a token is rejoined, so `fonts project:x bar`
       // looks for the one substring "fonts bar" — the same single-substring
       // match a query with no token in it has always been.
       parsed.text = free.join(' ');
-      this._parsedQuerySrc = raw;
-      this._parsedQuery = parsed;
+      parsedSrc = raw;
+      cachedQuery = parsed;
       return parsed;
     },
 
     _unquote: filterUnquote,
 
     _quoteFilterValue(value) {
-      return /[\s"]/.test(value) ? '"' + value.replace(/["\\]/g, '\\$&') + '"' : value;
+      return /^=|[\s"]/.test(value) ? '"' + value.replace(/["\\]/g, '\\$&') + '"' : value;
     },
 
     filterQueryEmpty(parsed) {
@@ -76,67 +92,45 @@ export function kontoraFilter() {
 
     // Tokens of different keys narrow together; repeats of one key widen it. A
     // typed value matches as a substring, so a half-typed name still narrows;
-    // the `=` form matches the whole field, so clicking `api` in the sidebar
-    // does not also pull in `api-sdk`.
+    // the `=` form matches the whole field, so `project:=api` excludes `api-sdk`.
     _tokenMatches(values, field, exactCase = false) {
       const raw = field || '';
       const folded = raw.toLowerCase();
       return values.some(v => v.exact ? (exactCase ? raw : folded) === v.value : folded.includes(v.value));
     },
 
-    // Takes the raw filter string or an already parsed query, so a caller that
-    // tests many tickets can parse once. extraTextFields names ticket fields to
-    // search alongside the four the board searches; the palette passes its two.
-    ticketMatchesQuery(ticket, q, extraTextFields) {
+    ticketMatchesBoardFlag(ticket, flag) {
+      switch (flag) {
+        case 'needs-input': return this.needsLiveInput(ticket);
+        case 'unmerged': return ticket.status === 'done' && ticket.merge_state === 'unmerged';
+        case 'retry': return ticket.attempt > 0;
+        case 'scheduled': return ticket.status === 'open' && !!ticket.scheduled_at;
+        default: return false;
+      }
+    },
+
+    // Resolve time once per pass, not once per ticket. Facet counts skip their own key.
+    prepareFilterQuery(parsed) {
+      const now = this.now ?? Date.now();
+      return { ...parsed, timeBounds: parsed.active.map(({ value }) => boardTimeBounds(value, now)) };
+    },
+
+    ticketMatchesQuery(ticket, q, extraTextFields, skipKey) {
       var parsed = typeof q === 'object' && q !== null ? q : this.parseFilterQuery(q);
-      if (parsed.project.length && !this._tokenMatches(parsed.project, this.ticketProjectName(ticket), true)) return false;
+      if (skipKey !== 'project' && parsed.project.length && !this._tokenMatches(parsed.project, this.ticketProjectName(ticket), true)) return false;
       if (parsed.agent.length && !this._tokenMatches(parsed.agent, ticket.agent)) return false;
-      if (parsed.machine.length && !this._tokenMatches(parsed.machine, this.sourceName(ticket))) return false;
-      // epic:<id> includes the supervisor as well as its children. Passive
-      // epics still stay off the board; exact and substring tokens work alike.
-      var epicID = ticket.kind === 'epic' ? ticket.id : ticket.parent && ticket.parent.id;
-      if (parsed.epic.length && !this._tokenMatches(parsed.epic, epicID)) return false;
+      if (skipKey !== 'machine' && parsed.machine.length && !this._tokenMatches(parsed.machine, this.sourceName(ticket))) return false;
+      if (skipKey !== 'epic' && parsed.epic.length && !this._tokenMatches(parsed.epic, ticketEpicID(ticket))) return false;
+      if (skipKey !== 'is' && parsed.is.length && !parsed.is.some(({ value }) => this.ticketMatchesBoardFlag(ticket, value))) return false;
+      if (parsed.active.length) {
+        const ts = boardLastActivity(ticket);
+        const bounds = parsed.timeBounds ?? this.prepareFilterQuery(parsed).timeBounds;
+        if (!bounds.some(({ start, end }) => ts >= start && ts <= end)) return false;
+      }
       if (!parsed.text) return true;
       var fields = [ticket.title, ticket.id, this.pathBasename(ticket.path), ticket.pipeline];
       (extraTextFields || []).forEach(k => fields.push(ticket[k]));
       return fields.some(f => f && f.toLowerCase().includes(parsed.text));
-    },
-
-    // Put a single token in the filter box, or empty the box when that token is
-    // already the whole query. The `=` form selects the name shown, not every
-    // name that contains it.
-    toggleFilterToken(key, value) {
-      this.searchQuery = this.filterTokenActive(key, value) ? '' : key + ':=' + this._quoteFilterValue(value);
-    },
-
-    rememberMachineFilter() {
-      const name = this.parseFilterQuery(this.searchQuery).machine[0]?.value;
-      try {
-        if (name && this.filterTokenActive('machine', name)) localStorage.setItem(MACHINE_FILTER_KEY, name);
-        else localStorage.removeItem(MACHINE_FILTER_KEY);
-      } catch (e) {}
-    },
-
-    restoreMachineFilter() {
-      if (this.searchQuery) return;
-      let name;
-      try { name = localStorage.getItem(MACHINE_FILTER_KEY); } catch (e) { return; }
-      if (!name) return;
-      const machine = this.machineRows().find(row => row.available && row.name.toLowerCase() === name);
-      if (machine) this.toggleFilterToken('machine', machine.name);
-    },
-
-    // True only when the query is the token that row's click writes, so a row
-    // stops looking active as soon as the query says more than the row does.
-    filterTokenActive(key, value) {
-      var parsed = this.parseFilterQuery(this.searchQuery);
-      if (parsed.text) return false;
-      var want = key === 'project' ? value : value.toLowerCase();
-      return this._filterTokenKeys.every(k =>
-        k === key
-          ? parsed[k].length === 1 && parsed[k][0].exact && parsed[k][0].value === want
-          : parsed[k].length === 0
-      );
     },
   };
 }

@@ -252,7 +252,8 @@ The server resolves the live terminal target; clients cannot select arbitrary se
 
 At restart, Kontora inspects unfinished runs and their saved terminal identities.
 Interrupted execution is not automatically launched again. Uncertain termination remains `recovery_required` and blocks overlap.
-Inspect the run and use Stop to request recovery. Do not remove state files to bypass that block.
+Use Stop to request termination, then check the run phase and outcome. Do not
+remove state files to bypass the block.
 Hook termination is recorded separately from the agent's tmux window. If a crash leaves hook termination unconfirmed, recovery retains the reservation.
 Inspect those hook processes on the daemon host. An absent tmux window does not prove that the hooks stopped.
 Automations cannot guarantee exactly-once external effects.

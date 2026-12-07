@@ -8,6 +8,7 @@ import { kontoraAutomations } from '../ui/automations.js';
 import { kontoraTickets } from '../ui/tickets.js';
 import { kontoraSources } from '../ui/sources.js';
 import { kontoraFilter } from '../ui/filter.js';
+import { kontoraBoardFilters } from '../ui/board_filters.js';
 
 // Use the shipped Alpine proxies: a guard target read back from component
 // state is not the plain destination object passed into gotoView.
@@ -62,7 +63,7 @@ function harness(hash = '#/', { reactive = false, nativeNavigation = false } = {
     addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn); },
     removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
   };
-  const raw = Object.assign({}, kontoraSettings(), kontoraDetail(), kontoraAutomations(), {
+  const raw = Object.assign({}, kontoraSettings(), kontoraDetail(), kontoraAutomations(), kontoraFilter(), kontoraBoardFilters(), {
     currentView: 'board', _navigationSeq: 0, selectedTicket: null, selectedEpic: null,
     sheet: null, dirty: false, savingResult: true, applied: [],
     settingsDirty() { return this.dirty; },
@@ -578,7 +579,7 @@ function columnHarness(hash = '#/', { reactive = false } = {}) {
   const h = harness(hash, { reactive });
   const { state } = h;
   Object.defineProperties(state, Object.getOwnPropertyDescriptors(kontoraTickets()));
-  Object.assign(state, kontoraSources(), kontoraFilter(), {
+  Object.assign(state, kontoraSources(), {
     isMobile: true, outputSubject: () => null,
     tickets: [], ticketsLastLoaded: 1, ticketSourcesLoaded: true, configCache: {},
     _builtinColumns: ['open', 'human_review', 'done'].map(key => ({ key, statuses: [key] })),

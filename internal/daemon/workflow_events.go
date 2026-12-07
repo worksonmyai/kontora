@@ -402,7 +402,7 @@ func (d *Daemon) WorkflowRelease(id string, req web.WorkflowReleaseRequest) (*ti
 		if lookupErr != nil || previous != nil {
 			return lookupErr
 		}
-		st, err := d.workflowActionTicket(repo, id, false)
+		st, err := d.workflowActionTicket(repo, id)
 		if err != nil {
 			return err
 		}

@@ -763,9 +763,6 @@ func (d *Daemon) workflowWorktreeReserved(repoPath, path string) bool {
 		if json.Unmarshal(data, &j) != nil {
 			return true
 		}
-		if j.Result != nil && j.Result.Stopped {
-			continue
-		}
 		if j.Active != nil && owns(j.Active.Wait) {
 			return true
 		}

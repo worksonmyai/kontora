@@ -57,7 +57,7 @@ func (d *Daemon) reconcileWorkflowDeployment(ctx context.Context, path string, c
 				w.Repository != event.Receipt.Repository || w.Environment != event.Receipt.Environment || workflowEventHasApplication(event, st.Ticket, st.FilePath) {
 				continue
 			}
-			if _, err := d.workflowActionTicket(repo, st.Ticket.ID, false); err != nil {
+			if _, err := d.workflowActionTicket(repo, st.Ticket.ID); err != nil {
 				continue
 			}
 			candidates = append(candidates, &app.StoredTicket{Ticket: st.Ticket.Clone(), FilePath: st.FilePath})
@@ -103,7 +103,7 @@ func (d *Daemon) acceptDeploymentApplication(path string, receipt *ticket.Workfl
 		if event.Kind != "deployment" || !reflect.DeepEqual(event.Receipt, receipt) {
 			return errExecutionChanged
 		}
-		st, err := d.workflowActionTicket(repo, snapshot.Ticket.ID, false)
+		st, err := d.workflowActionTicket(repo, snapshot.Ticket.ID)
 		if err != nil {
 			return err
 		}

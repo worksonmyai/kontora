@@ -123,10 +123,10 @@ func (d *Daemon) initializeWorkflow(cfg *config.Config, t *ticket.Ticket, graph 
 	}
 	if rec, loadErr := loadExecution(cfg, t.ID); !errors.Is(loadErr, os.ErrNotExist) {
 		if loadErr != nil {
-			return pause("workflow invocation journal is unreadable; inspect before recovery: " + loadErr.Error())
+			return pause("cannot read the previous workflow invocation: " + loadErr.Error())
 		}
 		if rec.GraphBefore != nil {
-			return pause("workflow invocation journal requires recovery before another invocation")
+			return pause("previous workflow invocation has not been resolved; use Retry")
 		}
 	}
 	if workflowConditionJournalExists(cfg, t.ID) {
@@ -143,6 +143,9 @@ func (d *Daemon) initializeWorkflow(cfg *config.Config, t *ticket.Ticket, graph 
 	}
 	after, err := advanceWorkflowPickup(graph, stage, state)
 	if err != nil {
+		return pause(err.Error())
+	}
+	if err := adoptedDefinitionRejected(t, fingerprint, after); err != nil {
 		return pause(err.Error())
 	}
 	if err := d.finishControlAdvance(t, after); err != nil {
@@ -172,16 +175,43 @@ func workflowPickupCursor(t *ticket.Ticket, graph *config.WorkflowGraph, fingerp
 		}
 		return &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newID(), DefinitionFingerprint: fingerprint}, "", nil
 	}
-	if state.DefinitionFingerprint != fingerprint {
-		return nil, "", errWorkflowDefinitionChanged
-	}
 	if t.InvocationID != "" {
-		return nil, "", errors.New("workflow execution requires recovery acknowledgement before another invocation")
+		return nil, "", errors.New("previous workflow invocation has not been resolved")
+	}
+	if state.DefinitionFingerprint != fingerprint {
+		// Wait journals and releases are matched by fingerprint.
+		if state.Wait != nil {
+			return nil, "", errors.New("workflow definition changed while the workflow waits; restore the definition or use workflow-restart")
+		}
+		state = adoptWorkflowDefinition(state, graph, fingerprint)
 	}
 	if node, ok := graph.Node(stage); ok && node.Type == "end" {
 		return nil, "", errors.New("workflow is at an end node; use workflow-restart")
 	}
 	return state, stage, nil
+}
+
+// adoptWorkflowDefinition continues a saved execution under an edited
+// definition. AdvanceGraph still rejects a cursor, loop count or result that
+// the new graph cannot hold.
+func adoptWorkflowDefinition(state *ticket.GraphState, graph *config.WorkflowGraph, fingerprint string) *ticket.GraphState {
+	state = state.Clone()
+	state.DefinitionFingerprint = fingerprint
+	state.NodeTemplates = nil
+	state.LoopLimits = nil
+	if state.Version == 1 {
+		state.Version = workflowStateVersion(graph)
+	}
+	return state
+}
+
+// adoptedDefinitionRejected keeps the saved state unchanged when the edited
+// definition cannot continue it, so restoring the old definition still works.
+func adoptedDefinitionRejected(t *ticket.Ticket, fingerprint string, after pipeline.GraphAdvance) error {
+	if !after.Rejected || t.GraphState == nil || t.GraphState.DefinitionFingerprint == fingerprint {
+		return nil
+	}
+	return fmt.Errorf("workflow definition changed and cannot continue at node %q: %s; restore the definition or use workflow-restart", t.Stage, after.Reason)
 }
 
 var errWorkflowWaitNotReady = errors.New("workflow wait must be released or re-armed before continuation")
@@ -347,7 +377,7 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 			d.pauseUncertainWorkflow(task, cfg, t, path, rec)
 			return
 		}
-		finishFailure("workflow preparation interrupted; inspect before recovery")
+		finishFailure("workflow preparation interrupted")
 		return
 	}
 	p.repoPath, p.wtPath = repoPath, wtPath
@@ -439,18 +469,18 @@ func (d *Daemon) pauseUncertainWorkflow(ctx context.Context, cfg *config.Config,
 	if err := saveExecution(cfg, rec); err != nil {
 		d.ticketLog(t.ID).Error("persist uncertain workflow", "err", err)
 	}
-	d.pauseExecution(context.WithoutCancel(ctx), t, path, "workflow termination is unconfirmed; inspect processes before recovery acknowledgement")
+	d.pauseExecution(context.WithoutCancel(ctx), t, path, "cannot confirm the previous workflow run stopped")
 }
 
 func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Config, t *ticket.Ticket, path string, p spawnAgentParams, node config.WorkflowNode, run agentRun) {
 	rec := run.Execution
-	run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", "workflow interrupted; inspect execution before recovery acknowledgement"
+	run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", "workflow interrupted"
 	if ctx.Err() == nil && errors.Is(run.Result.Interruption, context.DeadlineExceeded) {
 		timeout := node.Timeout.Duration
 		if node.Type == "agent" {
 			timeout = p.stageCfg.Timeout.Duration
 		}
-		run.OutcomeReason = fmt.Sprintf("node %s timed out after %s; inspect execution before recovery acknowledgement", node.ID, timeout)
+		run.OutcomeReason = fmt.Sprintf("node %s timed out after %s", node.ID, timeout)
 	}
 	// The operator may have already paused the ticket, but the stopped run still counts.
 	interruption := run.Result.Interruption

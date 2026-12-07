@@ -499,9 +499,9 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
         try {
           const page = await observer.preparePage();
           await observer.navigate(page);
-          const sidebarProject = name => page.locator('aside[data-assistant-sidebar]').getByTitle(name, { exact: true });
           const boardProject = phoneFilters(page).getByRole('combobox', { name: 'Project', exact: true });
-          const boardSearch = page.getByRole('textbox', { name: 'Filter tickets', exact: true });
+          const boardSearch = page.getByRole('textbox', { name: 'Search tickets', exact: true });
+          const boardProjectRow = name => page.getByRole('checkbox').and(page.getByTitle(name, { exact: true }));
           const typedProject = `project:=${JSON.stringify(originalProject)}`;
           const boardRow = id => mobile ? phoneRow(page, id) : page.locator(`#board-cols [data-ticket-id=${JSON.stringify(id)}]`);
           const archiveRow = page.getByRole('region', { name: 'Archived tickets', exact: true }).getByTitle('Archived fixture', { exact: true });
@@ -510,7 +510,7 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
           const archiveSelect = page.getByRole('combobox', { name: 'Filter by project', exact: true });
           const archiveProject = name => mobile
             ? page.getByRole('dialog', { name: 'Project', exact: true }).getByRole('button', { name, exact: true })
-            : sidebarProject(name);
+            : projectOption(archiveSelect, name);
           const stats = page.locator('#stats-view');
           const statsProject = stats.getByRole('combobox', { name: 'Project', exact: true });
           const projectOption = (control, name) => control.locator(`option[value=${JSON.stringify(name)}]`);
@@ -524,14 +524,15 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
               await phoneFilterButton(page).click();
               await boardProject.selectOption(originalProject);
             } else {
-              await expect(sidebarProject(originalProject)).toBeVisible();
               await boardSearch.fill(typedProject);
               await expect(boardRow(longID)).toBeHidden();
             }
           } else if (view === 'Archive') {
             await expect(archiveRow).toBeVisible();
-            if (mobile) await archiveChip('Project').click();
-            await archiveProject(originalProject).click();
+            if (mobile) {
+              await archiveChip('Project').click();
+              await archiveProject(originalProject).click();
+            } else await archiveSelect.selectOption(originalProject);
             if (mobile) await expect(archiveChip('Project: ' + originalProject)).toBeVisible();
             else await expect(archiveSelect).toHaveValue(originalProject);
           } else if (view === 'Stats') {
@@ -570,11 +571,13 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
               await boardProject.selectOption(renamedProject);
               await phoneFilters(page).getByRole('button', { name: 'Close', exact: true }).click();
             } else {
-              await expect(sidebarProject(originalProject)).toHaveCount(0);
               await expect(boardSearch).toHaveValue(typedProject);
               await expect(boardRow('kon-draft')).toBeHidden();
               await boardSearch.fill('');
-              await sidebarProject(renamedProject).click();
+              await boardFilterToggle(page).click();
+              await openBoardFacet(page, 'Project');
+              await expect(boardProjectRow(originalProject)).toHaveCount(0);
+              await boardProjectRow(renamedProject).click();
             }
             await expect(boardRow('kon-draft')).toBeVisible();
             await expect(boardRow(longID)).toBeHidden();
@@ -585,14 +588,14 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
               await archiveChip('Project').click();
             } else await expect(archiveSelect).toHaveValue('');
             await expect(archiveProject(originalProject)).toHaveCount(0);
-            await expect(archiveProject(renamedProject)).toBeVisible();
-            await archiveProject(renamedProject).click();
+            if (mobile) await archiveProject(renamedProject).click();
+            else await archiveSelect.selectOption(renamedProject);
             await expect(archiveRow).toBeVisible();
             await expect(page.getByRole('region', { name: 'Archived tickets', exact: true }).getByText(renamedProject, { exact: true })).toBeVisible();
             if (!mobile) {
               await expect(archiveSelect).toHaveValue(renamedProject);
               await archiveSelect.selectOption({ value: '' });
-              await expect(archiveProject(renamedProject)).toHaveAttribute('aria-pressed', 'false');
+              await expect(archiveSelect).toHaveValue('');
             }
           } else if (view === 'Stats') {
             await expect(projectOption(statsProject, originalProject)).toHaveCount(0);
@@ -2299,51 +2302,213 @@ async function mobileCapture(page, width, theme, state) {
   assert.equal(png.subarray(1, 4).toString(), 'PNG');
   assert.ok(png.length > 1000, `Empty capture: ${state}`);
 }
-test('machine filter survives reload and forgets cleared selections', async t => {
-  const localName = 'Test Mac';
+for (const [width, theme] of [[390, 'dark'], [768, 'light'], [1440, 'dark']]) {
+  test(`blocked run Summary leads with the next step / ${width}px / ${theme}`, async t => {
+    const next = 'Add approved staging credentials and retry the run.';
+    const why = 'The staging account is missing credentials.';
+    const invocation = 'd83a4401-1375-49a4-88ad-a0173dac66c3';
+    const summary = 'Added the offline checks for the deployment.';
+    const run = { stage: 'code', run_outcome: 'blocked', agent: 'fixture-agent', model: 'fixture/model', effort: 'high', exit_code: 0,
+      next_step: next, started_at: '2026-10-01T10:00:00Z' };
+    const history = [
+      { ...run, run: 0, summary: 'Added the deployment checks.', outcome_reason: 'The test environment was unavailable. Next step: ' + next,
+        completed_at: '2026-10-01T10:07:32Z' },
+      { ...run, run: 1, summary, outcome_reason: why + ' Next step: ' + next, invocation_id: invocation,
+        completed_at: '2026-10-01T10:06:35Z' },
+    ];
+    const phone = width < 768;
+    await withPage(t, width, theme, async (page, fixture) => {
+      await openTicket(page, 'kon-draft');
+      if (!phone) await detailPanel(page, 'Summary');
+      else await detailPanel(page, 'Ticket');
+      const detail = page.locator(phone ? '.mobile-detail' : '[data-ticket-detail]').filter({ visible: true });
+      const blocker = detail.getByRole('region', { name: 'Run blocker' });
+      await expect(blocker.getByRole('heading', { name: 'Blocked after 2 attempts' })).toBeVisible();
+      await expect(blocker.getByText('executable blocked', { exact: true })).toBeVisible();
+      await expect(blocker.getByText(next, { exact: true })).toBeVisible();
+      await expect(blocker.getByText(why, { exact: true })).toBeVisible();
+      await expect(detail.getByText(next, { exact: false }).filter({ visible: true })).toHaveCount(1);
+      await expect(detail.getByText(why, { exact: false }).filter({ visible: true })).toHaveCount(1);
+      await expect(blocker.getByRole('button')).toHaveCount(0);
+      if (phone) {
+        await expect(detail.getByRole('listitem', { name: 'code: Blocked' })).toBeVisible();
+        if (captureDirectory) await mobileCapture(page, width, theme, 'blocked-run-summary');
+        return;
+      }
+      const rail = detail.locator('.summary-rail');
+      await expect(rail.getByRole('button', { name: 'Copy commit abc1234' })).toBeVisible();
+      const blockerBox = await blocker.boundingBox(), railBox = await rail.boundingBox();
+      if (width === 1440) {
+        assert.equal(railBox.y, blockerBox.y, 'Commit rail aligns with the top of the Summary');
+        assert.ok(railBox.x >= blockerBox.x + blockerBox.width, 'Commit rail sits beside the Summary');
+      } else {
+        assert.ok(railBox.y > blockerBox.y + blockerBox.height, 'Commit rail moves below the Summary in a narrow pane');
+      }
+      const ribbon = detail.getByRole('button', { name: /^code, blocked, 2 runs,/ });
+      await expect(ribbon).toBeEnabled();
+      await expect(ribbon.getByText('✓', { exact: true })).toBeHidden();
+      const cards = detail.locator('.summary-timeline .stage-card');
+      await expect(cards.locator('.stage-card-title')).toHaveText(['Attempt 2', 'Attempt 1']);
+      await expect(cards.first().locator('.stage-card-head')).toContainText('6m 35s');
+      await expect(cards.first().locator('.stage-card-head')).toContainText('$0.24');
+      await expect(cards.last().locator('.stage-card-head')).toContainText('7m 32s');
+      if (captureDirectory) await mobileCapture(page, width, theme, 'blocked-run-summary');
+      await expect(cards.last().getByText('The test environment was unavailable.', { exact: true })).toBeVisible();
+      await expect(detail.getByRole('region', { name: 'Run history' })).toBeHidden();
+      const copy = cards.first().getByRole('button', { name: 'Copy invocation ID' });
+      await expect(copy).toHaveText('invocation d83a4401…');
+      await expect(copy).toHaveAttribute('title', invocation);
+      await page.evaluate(() => {
+        Object.defineProperty(navigator.clipboard, 'writeText', { value: async text => { window.copiedInvocation = text; } });
+      });
+      await copy.focus();
+      await copy.press('Enter');
+      await expect(copy).toHaveText('✓ copied');
+      assert.equal(await page.evaluate(() => window.copiedInvocation), invocation);
+      const earlier = cards.last().getByRole('button', { name: /^Attempt 1/ });
+      await earlier.click();
+      await expect(earlier).toHaveAttribute('aria-expanded', 'false');
+      await expect(cards.last().getByText('The test environment was unavailable.', { exact: true })).toBeHidden();
+      await noPageOverflow(page);
+      await ribbon.click();
+      await expect(detail.getByRole('region', { name: 'Run history' })).toBeVisible();
+      assert.ok(fixture.requests.some(r => activityRead(r, 'kon-draft', 'code', 1)));
+    }, { ticket: { status: 'paused', execution_active: false, stage: 'code', stages: ['code'], summary, history,
+      branch: 'fixture/blocked', last_error: 'executable blocked: ' + history[1].outcome_reason },
+    costs: { 'kon-draft': { id: 'kon-draft', cost_usd: '0.65', tracked_runs: 2, priced_runs: 2, stages: [], runs: [
+      { history_index: 0, cost_usd: '0.41' }, { history_index: 1, cost_usd: '0.24' },
+    ] } },
+    changes: { 'kon-draft': { base: 'main', branch: 'fixture/blocked', files: [], commits: [{ sha: 'abc1234', subject: 'Add deployment checks' }] } },
+    });
+  });
+}
+
+const boardFilterToggle = page => page.getByRole('button', { name: 'Filter', exact: true });
+const boardFilterBar = page => page.getByRole('group', { name: 'Board filters', exact: true });
+const boardFilterAdd = page => boardFilterBar(page).getByRole('button', { name: 'Add filter', exact: true });
+
+async function openBoardFacet(page, name) {
+  await boardFilterAdd(page).click();
+  await page.getByRole('button', { name, exact: true }).click();
+}
+
+test('board filters persist in the URL, including search and a hidden bar', async t => {
   const local = ticket('kon-local-filter', 'Local fixture');
   const remote = ticket('kon-remote-filter', 'Remote fixture', { source });
   await withPage(t, 1280, 'dark', async page => {
-    const search = page.getByRole('textbox', { name: 'Filter tickets', exact: true });
-    const machines = page.locator('[data-machine-filters]');
-    const localButton = machines.getByRole('button', { name: /^Test Mac\b/ });
-    const remoteButton = machines.getByRole('button', { name: /^studio\b/ });
+    const search = page.getByRole('textbox', { name: 'Search tickets', exact: true });
+    const bar = boardFilterBar(page);
+    const toggle = boardFilterToggle(page);
     const titles = page.locator('#board-cols .card-title');
-    const reload = async () => {
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await ready(page);
-    };
-
-    await localButton.click();
-    await reload();
-    await expect(search).toHaveValue('machine:="Test Mac"');
-    await expect(localButton).toHaveAttribute('aria-pressed', 'true');
+    const params = () => new URL(page.url()).searchParams;
+    await search.focus();
+    await page.keyboard.press('f');
+    await expect(search).toHaveValue('f');
+    await expect(bar).toBeHidden();
+    await search.fill('');
+    await toggle.focus();
+    await page.keyboard.press('f');
+    await expect(bar).toBeVisible();
+    await openBoardFacet(page, 'Machine');
+    const localRow = page.getByRole('checkbox', { name: /^Test Mac\b/ });
+    const remoteRow = page.getByRole('checkbox', { name: /^studio\b/ });
+    await localRow.click();
+    await expect(localRow).toHaveAttribute('aria-checked', 'true');
     await expect(titles).toHaveText([local.title]);
-
-    await remoteButton.click();
-    await reload();
-    await expect(search).toHaveValue('machine:=' + sourceName);
-    await expect(remoteButton).toHaveAttribute('aria-pressed', 'true');
-    await expect(titles).toHaveText([remote.title]);
-
-    await remoteButton.click();
-    await reload();
-    await expect(search).toHaveValue('');
+    await remoteRow.click();
     await expect(titles).toHaveCount(2);
-
-    await remoteButton.click();
-    await search.fill(`machine:=${sourceName} Remote`);
+    await expect(remoteRow).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+    await expect(boardFilterAdd(page)).toBeFocused();
+    await search.fill('Remote');
     await expect(titles).toHaveText([remote.title]);
-    await reload();
-    await expect(search).toHaveValue('');
+    await toggle.click();
+    await expect(bar).toBeHidden();
+    assert.equal(params().get('filters'), 'machine:="test mac" machine:=studio');
+    assert.equal(params().get('q'), 'Remote');
+    assert.equal(params().has('filterBar'), false);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await ready(page);
+    await expect(titles).toHaveText([remote.title]);
+    await expect(search).toHaveValue('Remote');
+    await expect(bar).toBeHidden();
+    await expect(toggle).toHaveText('Filter 1', { useInnerText: true });
+    await toggle.click();
+    const pill = bar.getByRole('button', { name: 'machine Test Mac +1' });
+    await pill.click();
+    await expect(localRow).toHaveAttribute('aria-checked', 'true');
+    await expect(remoteRow).toHaveAttribute('aria-checked', 'true');
+    const popup = page.getByRole('group', { name: 'Filter options', exact: true });
+    assert.ok((await popup.boundingBox()).y > (await pill.boundingBox()).y + (await pill.boundingBox()).height);
+    if (captureDirectory) await mobileCapture(page, 1280, 'dark', 'board-filters-machine');
+    await bar.getByRole('button', { name: 'Clear board filters' }).click();
+    assert.equal(params().has('filters'), false);
+    assert.equal(params().get('filterBar'), '1');
+    await expect(search).toHaveValue('Remote');
+    await page.getByRole('button', { name: 'Clear search' }).click();
     await expect(titles).toHaveCount(2);
+    assert.equal(params().has('q'), false);
 
-    await remoteButton.click();
-    await page.route('**/api/ticket-sources', route => route.fulfill({ json: [] }));
-    await reload();
-    await expect(search).toHaveValue('');
-    await expect(titles).toHaveText([local.title]);
-  }, { sidebar: true, onlyRecords: true, config: { instance_name: localName }, records: [local, remote] });
+    await search.fill('Remote machine:=studio');
+    const typedPill = bar.getByRole('button', { name: 'machine studio', exact: true });
+    await typedPill.click();
+    await expect(remoteRow).toHaveAttribute('aria-checked', 'true');
+    await remoteRow.focus();
+    await page.keyboard.press('f');
+    await expect(bar).toBeHidden();
+    await expect(toggle).toBeFocused();
+    await toggle.click();
+    await bar.getByRole('button', { name: 'Clear board filters' }).click();
+    await expect(search).toHaveValue('Remote');
+    assert.equal(params().get('q'), 'Remote');
+  }, { sidebar: true, onlyRecords: true, config: { instance_name: 'Test Mac' }, records: [local, remote] });
+});
+
+test('board filters apply custom activity ranges and restore saved views', async t => {
+  const recent = ticket('kon-recent', 'Recent fixture', { updated_at: '2026-12-03T11:00:00Z' });
+  const old = ticket('kon-old', 'Old fixture', { updated_at: '2026-12-01T11:00:00Z' });
+  await withPage(t, 900, 'light', async page => {
+    await boardFilterToggle(page).click();
+    const bar = boardFilterBar(page);
+    const titles = page.locator('#board-cols .card-title');
+    await bar.getByRole('button', { name: 'Any time' }).click();
+    const timeMenu = page.getByRole('group', { name: 'Last activity' });
+    await timeMenu.getByRole('button', { name: 'Custom range' }).click();
+    await expect(timeMenu.getByRole('button', { name: 'Next month' })).toBeDisabled();
+    await expect(timeMenu.getByRole('button', { name: '2026-12-07' })).toBeDisabled();
+    const from = timeMenu.getByRole('textbox', { name: 'from' });
+    const to = timeMenu.getByRole('textbox', { name: 'to' });
+    const apply = timeMenu.getByRole('button', { name: 'Apply range' });
+    await from.fill('2026-02-31');
+    await apply.click();
+    await expect(timeMenu.getByRole('alert')).toHaveText('Try now-6h, now or 2026-12-01');
+    await expect(titles).toHaveCount(2);
+    await timeMenu.getByRole('button', { name: '2026-12-06' }).click();
+    await timeMenu.getByRole('button', { name: '2026-12-03' }).click();
+    await expect(from).toHaveValue('2026-12-03');
+    await expect(to).toHaveValue('2026-12-06');
+    await expect(titles).toHaveCount(2);
+    if (captureDirectory) await mobileCapture(page, 900, 'light', 'board-filters-custom');
+    await apply.click();
+    await expect(timeMenu).toBeHidden();
+    await expect(titles).toHaveText([recent.title]);
+    await expect(page.getByText('∅ nothing matches these filters').first()).toBeVisible();
+    const view = bar.getByRole('button', { name: 'Views', exact: true });
+    await view.click();
+    await page.getByRole('button', { name: 'Save current filters' }).click();
+    await bar.getByRole('button', { name: 'Clear board filters' }).click();
+    await expect(titles).toHaveCount(2);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await ready(page);
+    await view.click();
+    await page.getByRole('group', { name: 'Saved views' }).getByTitle('active:2026-12-03..2026-12-06').click();
+    await expect(titles).toHaveText([recent.title]);
+    await openTicket(page, recent.id);
+    await page.goBack();
+    await expect(page.locator('[data-ticket-detail]')).toHaveCount(0);
+    await expect(titles).toHaveText([recent.title]);
+    assert.equal(new URL(page.url()).searchParams.get('filters'), 'active:2026-12-03..2026-12-06');
+  }, { onlyRecords: true, records: [recent, old], beforeNavigation: page => page.clock.setFixedTime(new Date('2026-12-06T12:00:00Z')) });
 });
 
 const remoteBoardRunning = { status: 'in_progress', execution_active: true, stage: 'code', started_at: '2026-10-01T09:30:00Z' };
@@ -2481,10 +2646,10 @@ for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'deskt
         const sourceChip = remote.getByRole('button', { name: `Filter by machine ${sourceName}`, exact: true });
         await expect(sourceChip).toHaveAttribute('title', new RegExp(sourcePath));
         await sourceChip.click();
-        await expect(page.locator('#board-filter')).toHaveValue(`machine:=${sourceName}`);
+        assert.equal(new URL(page.url()).searchParams.get('filters'), `machine:=${sourceName}`);
         await expect(local).toHaveCount(0);
         await remote.locator(title).click();
-        await page.waitForURL(`**/#/s/${source}/t/${remoteBoardSecondary.id}`);
+        await page.waitForURL(url => url.hash === `#/s/${source}/t/${remoteBoardSecondary.id}`);
         await expect(remote).toHaveClass(/\bis-selected\b/);
         await expectRemoteStyles();
       }
@@ -5756,8 +5921,14 @@ test('phone home keeps the waiting row and Reply above the fold', async t => {
     beforeNavigation: page => page.clock.setFixedTime(new Date(stamp)) });
 });
 
+function activityCommand(pane, name) {
+  const button = { name };
+  const row = pane.locator('.activity-call').filter({ has: pane.page().getByRole('button', button) });
+  return { row, chain: row.getByRole('button', button), capture: row.getByRole('button', { name: 'Captured input and result', exact: true }) };
+}
+
 for (const width of [320, 1280]) for (const epic of [false, true]) {
-  test(`structured Activity shows tool outcomes in the ${epic ? 'supervisor' : 'ticket'} pane at ${width}px`, async t => {
+  test(`structured Activity shows steps and separate captures in the ${epic ? 'supervisor' : 'ticket'} pane at ${width}px`, async t => {
     await withPage(t, width, 'dark', async page => {
       if (epic) {
         await routeTo(page, '#/e/' + supervisorID);
@@ -5768,40 +5939,109 @@ for (const width of [320, 1280]) for (const epic of [false, true]) {
         else await page.getByRole('button', { name: 'Activity', exact: true }).click();
       }
       const pane = page.locator(epic ? (width < 768 ? '#epic-activity-scroll-mobile' : '#epic-activity-scroll') : '#activity-scroll');
-      const group = pane.getByRole('button', { name: '3 reads', exact: true });
-      const failed = pane.getByRole('button', { name: /read missing.go Failed/ });
-      const bash = pane.getByRole('button', { name: /bash go test .* Succeeded/ });
+      const steps = pane.locator('.activity-step[data-activity-row]');
+      const opening = steps.filter({ has: page.getByText('Opening commands', { exact: true }).filter({ visible: true }) });
+      const checks = steps.filter({ hasText: 'Checking files before running' });
+      const tests = steps.filter({ hasText: 'The missing file is optional.' });
+      const openingToggle = opening.locator('.activity-step-toggle');
+      const checksToggle = checks.locator('.activity-step-toggle');
+      const testsToggle = tests.locator('.activity-step-toggle');
+      const group = checks.getByRole('button', { name: '3 reads', exact: true });
+      const failed = activityCommand(checks, /\bread\b.*\bmissing\.go\b/i);
+      const bash = activityCommand(tests, /\bgo test \.\/\.\.\./);
+      await expect(steps).toHaveCount(3);
+      await expect(openingToggle).toContainText('1 command');
+      await expect(openingToggle).toContainText('git diff');
+      await expect(openingToggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(checks.locator('code')).toHaveText('go test < ./seed');
+      await expect(checksToggle).toContainText('4 commands');
+      await expect(checksToggle).toContainText(/\bread\b/i);
+      await expect(checksToggle).toContainText('45s');
+      await expect(checksToggle).toContainText('1 failed');
+      await expect(checksToggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(testsToggle).toHaveAttribute('aria-expanded', String(epic));
+      const running = testsToggle.getByText('running', { exact: true });
+      if (epic) await expect(running).toBeVisible();
+      else await expect(running).toBeHidden();
       await expect(group).toHaveAttribute('aria-expanded', 'false');
-      await expect(failed).toHaveAttribute('aria-expanded', 'true');
-      await expect(pane.getByText('File does not exist.', { exact: true })).toBeVisible();
-      await expect(pane.getByText('The missing file is optional.', { exact: true })).toBeVisible();
-      const legacy = pane.getByRole('button', { name: /write old.txt Outcome unknown/ });
-      await expect(legacy).toBeVisible();
-      await expect(pane.getByRole('button', { name: /edit optional.go No result recorded/ })).toBeVisible();
-      await expect(pane.getByText('PASS', { exact: true })).toHaveCount(0);
+      await expect(failed.chain).toHaveAccessibleName(/10:00:00.*read.*missing\.go.*failed/i);
+      await expect(failed.chain).toHaveAttribute('aria-expanded', 'true');
+      await expect(failed.capture).toBeVisible();
+      await expect(pane.locator('.activity-capture')).toHaveCount(0);
+
+      const expandAll = pane.getByRole('button', { name: 'Expand all', exact: true });
+      const collapseAll = pane.getByRole('button', { name: 'Collapse all', exact: true });
+      await expandAll.click();
+      await expect(pane.locator('.activity-step-toggle[aria-expanded="true"]')).toHaveCount(3);
+      await collapseAll.click();
+      await expect(pane.locator('.activity-step-toggle[aria-expanded="false"]')).toHaveCount(3);
+      await expect(pane.locator('.activity-call:visible')).toHaveCount(0);
+      await expect(checks.locator('code')).toBeVisible();
+      await expect(tests.getByText('The missing file is optional.', { exact: true })).toBeVisible();
+      await expandAll.click();
+
+      const git = activityCommand(opening, /\bgit diff --stat\b/);
+      await expect(git.chain).toHaveAttribute('aria-expanded', 'false');
+      await expect(git.capture).toBeHidden();
+      await git.chain.click();
+      await expect(git.chain).toHaveAttribute('aria-expanded', 'true');
+      for (const marker of ['$', '&&', '||', ';']) {
+        await expect(git.row.getByText(marker, { exact: true })).toHaveCount(1);
+      }
+      await expect(git.row).toContainText('left && middle || end; still quoted');
+      await expect(git.row).toContainText('$(printf nested; printf shell)');
+      await expect(git.capture).toBeVisible();
+      await expect(git.row.locator('.activity-capture')).toHaveCount(0);
+      await git.chain.click();
+
+      await failed.capture.click();
+      await expect(failed.row.getByText('File does not exist.', { exact: true })).toBeVisible();
+      await failed.capture.click();
+      await expect(failed.row.locator('.activity-capture')).toBeHidden();
+      await expect(failed.chain).toHaveAttribute('aria-expanded', 'true');
+
       await group.focus();
       await page.keyboard.press('Enter');
       await expect(group).toHaveAttribute('aria-expanded', 'true');
-      const read = pane.getByRole('button', { name: /read main.go Succeeded/ });
+      const read = activityCommand(checks, /\bread\b.*\bmain\.go\b/i);
       await page.keyboard.press('Tab');
-      await expect(read).toBeFocused();
-      assert.equal(await read.evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
+      await expect(read.chain).toBeFocused();
+      assert.equal(await read.chain.evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
       await page.keyboard.press('Enter');
-      await expect(pane.getByText('/fixtures/src/main.go', { exact: true })).toBeVisible();
-      await bash.focus();
+      await expect(read.chain).toHaveAttribute('aria-expanded', 'true');
+      await expect(read.row.locator('.activity-capture')).toHaveCount(0);
+      await page.keyboard.press('Tab');
+      await expect(read.capture).toBeFocused();
       await page.keyboard.press('Enter');
-      const bashRow = pane.locator('.activity-call').filter({ has: page.getByRole('button', { name: /bash go test .* Succeeded/ }) });
-      await expect(bashRow.getByText('Input (clipped)', { exact: true })).toBeVisible();
-      await expect(bashRow.getByText('Result (clipped)', { exact: true })).toBeVisible();
-      await expect(bashRow.getByText('PASS', { exact: true })).toBeVisible();
-      await expect(bashRow.getByText('300 lines of output', { exact: true })).toBeVisible();
-      assert.equal(await bashRow.locator('pre').first().textContent(), mixedActivityEvents().find(event => event.id === 'shell').input);
-      await legacy.click();
-      await expect(pane.getByText('Argument preview', { exact: true })).toBeVisible();
-      const image = page.getByRole('button', { name: /read image.go Outcome unknown/ });
-      await image.click();
-      const imageRow = pane.locator('.activity-call').filter({ has: image });
-      await expect(imageRow.getByText('No text in the recorded result.', { exact: true })).toBeVisible();
+      await expect(read.row.getByText('/fixtures/src/main.go', { exact: true })).toBeVisible();
+
+      const legacy = activityCommand(tests, /\bwrite\b.*\bold\.txt\b/i);
+      const image = activityCommand(tests, /\bread\b.*\bimage\.go\b/i);
+      const optional = activityCommand(tests, /\bedit\b.*\boptional\.go\b/i);
+      await expect(legacy.chain).toBeVisible();
+      await expect(image.chain).toBeVisible();
+      await expect(optional.chain).toBeVisible();
+      if (epic) await expect(optional.chain).toHaveAccessibleName(/\brunning\b/i);
+      else await expect(optional.chain).not.toHaveAccessibleName(/\brunning\b/i);
+      const terminalLabels = /Succeeded|Outcome unknown|No result recorded/i;
+      await expect(pane.getByRole('button', { name: terminalLabels })).toHaveCount(0);
+      await expect(pane.getByText(/^(Succeeded|Outcome unknown|No result recorded)$/i)).toHaveCount(0);
+      await expect(bash.chain).toHaveAccessibleName(/10:00:45.*go test \.\/\.\.\./);
+      await expect(bash.chain).not.toHaveAccessibleName(/\bbash\b/i);
+      await bash.chain.click();
+      await expect(bash.row.locator('.activity-capture')).toHaveCount(0);
+      await bash.capture.click();
+      await expect(bash.row.getByText('Input (clipped)', { exact: true })).toBeVisible();
+      await expect(bash.row.getByText('Result (clipped)', { exact: true })).toBeVisible();
+      await expect(bash.row.getByText('PASS', { exact: true })).toBeVisible();
+      await expect(bash.row.getByText('300 lines of output', { exact: true })).toBeVisible();
+      assert.equal(await bash.row.locator('pre').first().textContent(), mixedActivityEvents().find(event => event.id === 'shell').input);
+      await legacy.chain.click();
+      await legacy.capture.click();
+      await expect(legacy.row.getByText('Argument preview', { exact: true })).toBeVisible();
+      await image.chain.click();
+      await image.capture.click();
+      await expect(image.row.getByText('No text in the recorded result.', { exact: true })).toBeVisible();
       assert.ok(await pane.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
       await noPageOverflow(page);
     }, { artifacts: { [`${epic ? supervisorID + '/code/0' : 'kon-done/code/1'}`]: mixedActivityEvents() } });
@@ -5818,11 +6058,13 @@ test('loading earlier Activity extends an open read group without moving the vis
     const follow = page.getByRole('button', { name: /follow/i });
     await follow.click();
     await expect(follow).toHaveAttribute('aria-pressed', 'false');
-    const group = pane.getByRole('button', { name: '8 reads 5 not yet shown', exact: true });
+    const opening = pane.locator('.activity-step').filter({ has: page.getByText('Opening commands', { exact: true }).filter({ visible: true }) });
+    await opening.locator('.activity-step-toggle').click();
+    const group = opening.getByRole('button', { name: '8 reads 5 not yet shown', exact: true });
     await group.click();
     await expect(group).toHaveAttribute('aria-expanded', 'true');
     await expect(pane.locator('.activity-call-grouped')).toHaveCount(3);
-    const anchor = pane.getByRole('button', { name: /read file-5.go Succeeded/ });
+    const anchor = pane.getByRole('button', { name: /\bread\b.*\bfile-5\.go\b/i });
     await anchor.focus();
     await anchor.evaluate(el => { const scroller = el.closest('#activity-scroll'); scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top; });
     const offset = locator => locator.evaluate(el => el.getBoundingClientRect().top - el.closest('#activity-scroll').getBoundingClientRect().top);
@@ -5836,13 +6078,14 @@ test('loading earlier Activity extends an open read group without moving the vis
 });
 
 test('removing the Activity pager restores focus to visible prose instead of an offscreen tool', async t => {
-  const events = Array.from({ length: 205 }, (_, i) => i === 5 ? activityRead('offscreen') : { kind: 'text', text: `Prose ${i}` });
+  const events = Array.from({ length: 205 }, (_, i) => i === 5 ? activityRead('offscreen', 'error') : { kind: 'text', text: `Prose ${i}` });
   await withPage(t, 320, 'dark', async page => {
     await openTicket(page, 'kon-done');
     await phoneOutputView(page, 'Activity');
     const pane = page.locator('#activity-scroll');
     await page.getByRole('button', { name: /follow/i }).click();
-    const anchor = pane.getByText('Prose 100', { exact: true }).locator('xpath=ancestor::div[@data-activity-row]');
+    const anchor = pane.locator('.activity-step[data-activity-row]').filter({ has: page.getByText('Prose 100', { exact: true }) });
+    await expect(anchor.locator('.activity-step-toggle')).toHaveCount(0);
     const pager = pane.getByRole('button', { name: 'load earlier events (5 hidden)' });
     await anchor.evaluate(el => {
       const scroll = el.closest('#activity-scroll');
@@ -5852,7 +6095,9 @@ test('removing the Activity pager restores focus to visible prose instead of an 
     await expect(pager).toHaveCount(0);
     await expect(anchor).toBeFocused();
     await expect(anchor).toBeInViewport();
-    await expect(pane.getByRole('button', { name: /read offscreen.go/ })).not.toBeInViewport();
+    const offscreen = pane.getByRole('button', { name: /\bread\b.*\boffscreen\.go\b/i });
+    await expect(offscreen).toBeVisible();
+    await expect(offscreen).not.toBeInViewport();
   }, { artifacts: { 'kon-done/code/1': events } });
 });
 
@@ -5868,41 +6113,55 @@ for (const openMember of [false, true]) test(`live Activity groups reads after a
     await phoneOutputView(page, 'Activity');
     await initial.started;
     initial.release({ headers: { ETag: '"pending"' } });
-    const pane = page.locator('#activity-scroll');
-    const pending = pane.getByRole('button', { name: /read third.go No result recorded/ });
-    await expect(pending).toBeVisible();
     const nextPoll = page.waitForRequest(request => new URL(request.url()).pathname === endpoint);
+    const pane = page.locator('#activity-scroll');
+    const opening = pane.locator('.activity-step').filter({ has: page.getByText('Opening commands', { exact: true }).filter({ visible: true }) });
+    const toggle = opening.locator('.activity-step-toggle');
     const follow = page.getByRole('button', { name: /follow/i });
     await follow.click();
     await expect(follow).toHaveAttribute('aria-pressed', 'false');
-    await pending.focus();
-    if (openMember) await page.keyboard.press('Enter');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    const third = activityCommand(opening, /\bread\b.*\bthird\.go\b/i);
+    await expect(pane.getByText('Read batch complete.', { exact: true })).toBeVisible();
+    await expect(third.chain).toHaveAccessibleName(/\brunning\b/i);
+    await third.chain.focus();
+    if (openMember) {
+      await page.keyboard.press('Enter');
+      await expect(third.row.locator('.activity-capture')).toHaveCount(0);
+      await third.capture.click();
+      await expect(third.row.locator('.activity-capture')).toBeVisible();
+      await third.chain.focus();
+    }
     assert.equal(new URL((await nextPoll).url()).searchParams.get('after'), '2');
+    const revalidation = page.waitForRequest(request => new URL(request.url()).pathname === endpoint);
     changed.release({ headers: { ETag: '"settled"' }, value: { live: true, source: 'events', offset: 2,
       tape: { events: [settledThird, events[3]] } } });
-    const group = pane.getByRole('button', { name: '3 reads', exact: true });
-    const settled = pane.getByRole('button', { name: /read third.go Succeeded/ });
+    const group = opening.getByRole('button', { name: '3 reads', exact: true });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     if (openMember) {
-      await expect(settled).toBeFocused();
-      await expect(settled).toHaveAttribute('aria-expanded', 'true');
-      await expect(pane.getByText('Captured third file.')).toBeVisible();
+      await expect(third.chain).toBeFocused();
+      await expect(third.chain).toHaveAttribute('aria-expanded', 'true');
+      await expect(third.row.getByText('Captured third file.')).toBeVisible();
     } else {
       await expect(group).toBeFocused();
       await page.keyboard.press('Enter');
-      await expect(settled).toBeVisible();
+      await expect(third.chain).toBeVisible();
+      await expect(third.chain).toHaveAttribute('aria-expanded', 'false');
     }
-    const revalidation = page.waitForRequest(request => new URL(request.url()).pathname === endpoint);
+    await expect(third.chain).not.toHaveAccessibleName(/\brunning\b|\bSucceeded\b/i);
     const request = await revalidation;
     assert.equal(new URL(request.url()).searchParams.get('after'), '4');
     assert.equal(await request.headerValue('If-None-Match'), '"settled"');
     unchanged.release({ status: 304 });
     await unchanged.done;
     await expect(group).toHaveAttribute('aria-expanded', 'true');
-    await expect(openMember ? settled : group).toBeFocused();
+    await expect(openMember ? third.chain : group).toBeFocused();
     await expect(pane.getByText('Read batch complete.', { exact: true })).toHaveCount(1);
     if (openMember) {
       await page.keyboard.press('Enter');
-      await expect(settled).toHaveAttribute('aria-expanded', 'false');
+      await expect(third.chain).toHaveAttribute('aria-expanded', 'false');
+      await expect(third.row.locator('.activity-capture')).toBeHidden();
       await expect(group).toHaveAttribute('aria-expanded', 'true');
     }
   }, { artifacts: { 'kon-live/code/0': events } });
@@ -6415,20 +6674,21 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           await search.fill('');
           await page.setViewportSize({ width: 1280, height: 900 });
           await page.getByRole('button', { name: 'Show sidebar', exact: true }).click();
-          const filters = page.locator('[data-machine-filters]');
-          const machines = filters.getByRole('button');
-          await expect(machines).toHaveText([/^mbp\s+this machine\s+\d+$/, /^studio\s+1$/, /^frost\s+offline$/], { useInnerText: true });
-          await expect(machines.last()).toBeDisabled();
+          await boardFilterToggle(page).click();
+          await openBoardFacet(page, 'Machine');
+          const machines = page.getByRole('group', { name: 'Filter options' }).getByRole('checkbox');
+          await expect(machines).toHaveText([/^frost\s+offline$/, /^mbp\s+\d+$/, /^studio\s+1$/], { useInnerText: true });
+          await expect(machines.first()).toBeDisabled();
+          await page.keyboard.press('Escape');
           const card = page.locator(`[data-ticket-id="${source}/kon-draft"]`);
           const chip = card.getByRole('button', { name: `Filter by machine ${sourceName}`, exact: true });
           await expect(chip).toHaveText(sourceName);
           await expect(chip).toHaveAttribute('title', new RegExp(sourcePath));
           await expect(page.locator('[data-ticket-id="kon-draft"] .machine-tag')).toHaveCount(0);
           await chip.click();
-          await expect(page.getByRole('textbox', { name: 'Filter tickets', exact: true })).toHaveValue('machine:=' + sourceName);
+          await expect(boardFilterBar(page).getByRole('button', { name: 'machine ' + sourceName })).toBeVisible();
           await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toHaveCount(0);
           await expect(page.locator('#board-cols .kt-card')).toHaveCount(1);
-          await expect(machines.nth(1)).toHaveAttribute('aria-pressed', 'true');
           await card.locator('.card-title').click();
           const breadcrumb = page.getByRole('navigation', { name: 'Breadcrumb' }).locator('.machine-tag');
           await expect(breadcrumb).toHaveText(sourceName);
@@ -6787,6 +7047,36 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       terminalSnapshots: { [next]: newLine } });
   });
   for (const width of [390, 1280]) {
+    test(`reopening a resumed ticket returns to its live terminal / ${width}px`, async t => {
+      await withPage(t, width, 'dark', async (page, fixture) => {
+        const id = 'kon-live';
+        const record = fixture.records.get('primary/' + id);
+        const connected = () => page.waitForFunction(() => Alpine.$data(document.body).terminalConnected);
+        const publish = () => page.evaluate(ticket => window.__fixtureSSE
+          .filter(stream => !stream.closed && stream.url === '/api/events')
+          .forEach(stream => stream.emit('ticket_updated', ticket)), record);
+        const activity = page.getByRole('button', { name: 'Activity', exact: true }).filter({ visible: true });
+
+        await openTerminalSubject(page, id);
+        await connected();
+        Object.assign(record, { status: 'paused', execution_active: false });
+        record.history.push({ stage: record.stage, started_at: stamp, completed_at: stamp });
+        await publish();
+        await expect(activity).toHaveAttribute('aria-pressed', 'true');
+        await backToBoard(page);
+        await openTicket(page, id);
+        await expect(activity).toHaveAttribute('aria-pressed', 'true');
+        await backToBoard(page);
+
+        Object.assign(record, { status: 'in_progress', execution_active: true });
+        await publish();
+        await openTicket(page, id);
+        const live = page.getByRole('button', { name: width < 768 ? 'Live' : 'Session', exact: true }).filter({ visible: true });
+        await expect(live).toHaveAttribute('aria-pressed', 'true');
+        await connected();
+      });
+    });
+
     test(`pane resets, reply suppression and focus reports / ${width}px`, async t => {
       await withPage(t, width, 'dark', async (page, fixture) => {
         await openTerminalSubject(page, 'kon-live');
@@ -6956,7 +7246,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           for (const name of [width < 768 ? 'More' : 'Cycle theme', 'Assistant', 'New ticket']) {
             await inViewport(page.getByRole('button', { name, exact: true }).filter({ visible: true }));
           }
-          await inViewport(width < 768 ? phoneSearch(page) : page.getByRole('textbox', { name: 'Filter tickets', exact: true }));
+          await inViewport(width < 768 ? phoneSearch(page) : page.getByRole('textbox', { name: 'Search tickets', exact: true }));
           await expectTheme(page, theme);
           await noPageOverflow(page);
           for (const path of ['/api/config', '/api/tickets', '/api/ticket-sources', `/api/sources/${source}/tickets`, '/api/events']) {
@@ -9868,8 +10158,9 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
     const wait = { execution_active: true, waiting_for_input: true, waiting_question: 'Which fixture should I use?' };
     await withPage(t, width, theme, async (page, fixture) => {
       const phone = width < 768;
-      const toggle = phone ? phoneTile(page, 'input') : page.getByRole('button', { name: /^Needs input \d$/, exact: true });
-      const query = phone ? phoneSearch(page) : page.getByRole('textbox', { name: 'Filter tickets' });
+      const toggle = phone ? phoneTile(page, 'input') : boardFilterToggle(page);
+      const query = phone ? phoneSearch(page) : page.getByRole('textbox', { name: 'Search tickets' });
+      const needsInput = page.getByRole('checkbox', { name: /^Needs input\b/ });
       if (phone) {
         await expect(toggle).toHaveAccessibleName('2 Needs input');
         await toggle.tap();
@@ -9878,16 +10169,20 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await query.fill('Question worker');
         await expect(phoneRowTitles(page)).toHaveText(['Question worker']);
       } else {
-        await expect(toggle).toHaveText('Needs input 2');
+        await toggle.click();
+        await boardFilterAdd(page).click();
+        await expect(needsInput.locator('.board-filter-count')).toHaveText('2');
+        await query.click();
         await query.fill('Question worker');
-        await expect(toggle).toHaveText('Needs input 1');
-        await toggle.focus();
-        await page.keyboard.press('Space');
-        await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+        await boardFilterAdd(page).click();
+        await expect(needsInput.locator('.board-filter-count')).toHaveText('1');
+        await needsInput.press('Space');
+        await expect(needsInput).toHaveAttribute('aria-checked', 'true');
+        await page.keyboard.press('Escape');
       }
       const card = phone ? phoneRow(page, 'kon-question') : page.locator('[data-ticket-id="kon-question"]');
       await card.click();
-      await page.waitForURL('**/#/t/kon-question');
+      await page.waitForURL(url => url.hash === '#/t/kon-question');
       if (phone) await detailPanel(page, 'Output');
       const question = (phone ? mobileDetail(page) : page).getByText(wait.waiting_question, { exact: true }).filter({ visible: true });
       await expect(question).toBeVisible();
@@ -9910,7 +10205,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await page.evaluate(() => Alpine.$data(document.body).fetchTasks());
         await expect(question).toHaveCount(0);
         await backToBoard(page);
-        await expect(toggle).toHaveText('Needs input 0');
+        await expect(page.locator('.desktop-header-actions')).toContainText('0 matched');
       }
       await expect(page.getByText('No agents need input among tickets matching your filters.', { exact: true })).toBeVisible();
       if (phone) {
@@ -9926,10 +10221,11 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await page.keyboard.press('Enter');
         await expect(exit).toBeHidden();
         await expect(toggle).toBeFocused();
-        await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+        await expect(toggle).toHaveText('Filter', { useInnerText: true });
         await expect(query).toHaveValue('Question worker');
         await query.fill('');
-        await expect(toggle).toHaveText('Needs input 1');
+        await boardFilterAdd(page).click();
+        await expect(needsInput.locator('.board-filter-count')).toHaveText('1');
       }
       await noPageOverflow(page);
       assert.deepEqual(fixture.mutations, []);
@@ -9941,24 +10237,20 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
     ] });
   });
 
-  test('Needs input stays applied in the phone list when toggled on desktop', async t => {
+  test('desktop board filters stay applied on return from the phone layout', async t => {
     await withPage(t, 900, 'dark', async page => {
-      const toggle = page.getByRole('button', { name: 'Needs input 1', exact: true });
-      const titles = phoneRowTitles(page);
+      const toggle = boardFilterToggle(page);
       await toggle.click();
-      await page.setViewportSize({ width: 390, height: 900 });
-      await expect(phoneFilterSummary(page)).toHaveText('Default · Needs input');
-      await expect(titles).toHaveText(['Resize question worker']);
-      await page.setViewportSize({ width: 900, height: 900 });
-      await expect(phoneFilterSummary(page)).toBeHidden();
-      await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-      await toggle.click();
-      await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+      await boardFilterAdd(page).click();
+      await page.getByRole('checkbox', { name: /^Needs input\b/ }).click();
+      await expect(page.locator('#board-cols .card-title')).toHaveText(['Resize question worker']);
       await page.setViewportSize({ width: 390, height: 900 });
       await expect(phoneFilterSummary(page)).toBeHidden();
       await expect(phoneTile(page, 'input')).toHaveAccessibleName('1 Needs input');
-      await expect(titles).toHaveCount(2);
-      await expect(titles.first()).toHaveText('Resize question worker');
+      await expect(phoneRowTitles(page)).toHaveCount(2);
+      await page.setViewportSize({ width: 900, height: 900 });
+      await expect(toggle).toHaveText('Filter 1', { useInnerText: true });
+      await expect(page.locator('#board-cols .card-title')).toHaveText(['Resize question worker']);
     }, { onlyRecords: true, records: [
       ticket('kon-draft', 'Resize draft'),
       ticket('kon-question', 'Resize question worker', { status: 'in_progress', waiting_for_input: true }),
@@ -11063,6 +11355,7 @@ test('audit32-fixture populated Stats and exact raw run datasets', async t => {
 test('Raw reserves a popup while the selected log request is pending', async t => {
   await withPage(t, 1280, 'light', async (page, fixture) => {
     await openTicket(page, 'kon-done');
+    await detailPanel(page, 'Activity');
     await page.getByRole('region', { name: 'Run history' }).getByRole('button', { name: /failed code/ }).click();
     const held = fixture.holdRead('/api/tickets/kon-done/logs');
     try {
@@ -11088,6 +11381,7 @@ test('audit32-export selected Raw bytes and separately requested latest stage', 
       window.open = () => ({ opener: null, closed: false, location: { replace() {} }, close() { this.closed = true; } });
     });
     await openTicket(page, 'kon-done');
+    await detailPanel(page, 'Activity');
     await page.getByRole('region', { name: 'Run history' }).getByRole('button', { name: /failed code/ }).click();
     const raw = page.getByRole('button', { name: /raw/i }).filter({ visible: true });
     await raw.click();
@@ -12974,7 +13268,10 @@ describe('secondary handoff', () => {
     }, { records: [starting], claimOverrides: mode === 'changed settings' ? { branch: 'different-branch' } : {} });
   });
 
-  for (const column of ['open', 'in_progress', 'done', 'cancelled']) test(`secondary handoff: drop on ${column}`, async t => {
+  for (const [column, action] of [
+    ['open'], ['done'], ['cancelled'],
+    ['in_progress', 'Move & run'], ['in_progress', 'Move only'], ['in_progress', 'Move & set up'],
+  ]) test(`secondary handoff: drop on ${column}${action ? ' / ' + action : ''}`, async t => {
     await withPage(t, 1920, 'dark', async (page, fixture) => {
       const card = page.locator(`#col-human_review [data-ticket-id="${source}/${id}"]`);
       const target = page.locator(`#col-${column}`);
@@ -13013,9 +13310,24 @@ describe('secondary handoff', () => {
       await expect(card).toBeFocused();
       assert.deepEqual(fixture.mutations, []);
       await drag();
-      await dialog.getByRole('button', { name: 'Move & run', exact: true }).click();
-      await expect.poll(() => fixture.records.get(`primary/${id}`)?.status).toBe('todo');
-    }, { records: [record({ move_statuses: ['open', 'done', 'cancelled'] })] });
+      const boardURL = page.url();
+      await dialog.getByRole('button', { name: action, exact: true }).click();
+      const queued = action === 'Move & run';
+      await expect.poll(() => fixture.records.get(`primary/${id}`)?.status).toBe(queued ? 'todo' : 'open');
+      const moved = page.locator(`#col-${queued ? 'in_progress' : 'open'} [data-ticket-id="${id}"]`);
+      await expect(dialog).toBeHidden();
+      if (action === 'Move & set up') {
+        const setup = page.getByRole('dialog').getByRole('button', { name: 'Set up and run', exact: true });
+        await expect(setup).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(setup).toBeHidden();
+      }
+      await expect(moved).toBeVisible();
+      assert.equal(page.url(), boardURL);
+      assert.equal(await page.evaluate(() => Alpine.$data(document.body).selectedTicket), null);
+      await moved.click();
+      await expect.poll(() => new URL(page.url()).hash).toBe(`#/t/${id}`);
+    }, { records: [record({ kontora: action !== 'Move & set up', move_statuses: ['open', 'done', 'cancelled'] })] });
   });
 
   for (const width of [390, 1280]) test(`secondary status picker at ${width}px`, async t => {
@@ -13401,10 +13713,10 @@ test('phone Ticket tab links to its parent from a deep link', async t => {
 test('desktop board header controls are 30px and slash focuses the filter', async t => {
   await withPage(t, 1800, 'dark', async page => {
     const header = page.locator('.desktop-header:visible');
-    const filter = header.getByRole('textbox', { name: 'Filter tickets', exact: true });
+    const filter = header.getByRole('textbox', { name: 'Search tickets', exact: true });
     await expect(filter).toBeVisible();
     assert.equal((await header.boundingBox()).height, 52);
-    for (const name of ['Open command palette', /^Needs input \d+$/, /^\d+ running$/, 'Assistant', 'Cycle theme', 'Upload', 'New ticket']) {
+    for (const name of ['Open command palette', 'Filter', /^\d+ running$/, 'Assistant', 'Cycle theme', 'Upload', 'New ticket']) {
       const button = header.getByRole('button', { name, exact: typeof name === 'string' });
       await expect(button).toBeVisible();
       assert.equal((await button.boundingBox()).height, 30, String(name));

@@ -127,7 +127,7 @@ open -> todo -> in_progress -> done ------> archived
 | `open` | Drafted, not ready for the daemon to pick up. A `scheduled_at` stamp moves it to `todo` at a set time. |
 | `todo` | Ready. The scheduler takes it in creation order once its deps are closed. |
 | `in_progress` | An agent is working on it now. |
-| `paused` | Stopped by policy/person, or a durable graph wait displayed as Waiting. Retry requires inspection and any required recovery. |
+| `paused` | Paused by a policy or user, or parked in a durable graph wait shown as Waiting. A paused status alone does not prove that the previous work stopped. |
 | `human_review` | Parked for a person to look at. Reached by a stage policy or `kontora move`. Releases the tickets that depend on it. |
 | `done` | Every pipeline stage completed. |
 | `cancelled` | Cancelled by a person. |
@@ -170,12 +170,18 @@ See `kontora skills show pipelines 'Durable waits'` for wait behavior, release a
 | Control | Active-wait behavior |
 |---------|----------------------|
 | Pause | Disarm progress without changing identity or deadline. |
-| Retry | Re-arm the same wait after required recovery; preserve deadline. |
+| Retry | Re-arm the same eligible wait without resetting its deadline. |
 | Run, move, schedule, init, done | Cannot bypass the wait. |
 | Cancel | Invalidate wake authority and stop the probe. |
 | Workflow restart | New execution/wait IDs; retain history and worktree. |
 | Delete or transfer | Refuse until cancellation. |
 | Upload | Strip resumable graph/wait authority; import an open draft. |
+
+The daemon checks that an interrupted probe stopped before Retry can re-arm the
+wait or Restart can replace the execution. If the probe is still active or
+termination is uncertain, the daemon reports the blocker and refuses replacement.
+Offline retry cannot clear interrupted executions. Use the dashboard or a
+daemon-backed CLI retry.
 
 See `kontora skills show tickets Compatibility` before enabling waits on a shared board.
 

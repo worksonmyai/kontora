@@ -9,7 +9,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/tmux"
+	"github.com/worksonmyai/kontora/internal/web"
 )
+
+func saveWorkflowTestStoppedLaunch(t *testing.T, d *Daemon, r launchjournal.Record) {
+	t.Helper()
+	launches, err := d.ticketLaunchJournal()
+	require.NoError(t, err)
+	r.State = launchjournal.Stopped
+	require.NoError(t, launches.Replace(nil, r))
+	d.launches.Store(launches)
+}
 
 func TestWorkflowWaitLaunchRecoveryHandoff(t *testing.T) {
 	for _, tc := range []struct {
@@ -88,7 +98,9 @@ func TestWorkflowWaitLaunchRecoveryHandoff(t *testing.T) {
 			}
 			reconcileLaunches()
 			assertParked()
-			require.Error(t, d.WorkflowRecover(before.ID, state.ExecutionID, state.Revision), "recovery cannot acknowledge an unverifiable launch")
+			require.ErrorIs(t, d.RetryTicket(before.ID), web.ErrInvalidState, "Retry cannot bypass an unverifiable launch")
+			require.ErrorIs(t, d.WorkflowRestart(before.ID), web.ErrInvalidState, "Restart cannot bypass an unverifiable launch")
+			assertParked()
 
 			verifiedGone = true
 			if tc.stoppedResult {
@@ -107,8 +119,15 @@ func TestWorkflowWaitLaunchRecoveryHandoff(t *testing.T) {
 				require.Equal(t, 1, d.sem.used, "an interrupted poll retains one slot for workflow recovery")
 				d.reconcileWorkflowWaits(ctx)
 				require.Equal(t, got.GraphState, h.readTask("tst-wait.md").GraphState)
-				require.NoError(t, d.WorkflowRecover(got.ID, got.GraphState.ExecutionID, got.GraphState.Revision))
+				stopped, err := launches.Load(got.ID)
+				require.NoError(t, err)
+				require.Equal(t, launchjournal.Stopped, stopped.State)
+				require.Equal(t, w.PollID, stopped.Poll)
 				require.NoError(t, d.RetryTicket(got.ID))
+				retried := h.readTask("tst-wait.md")
+				require.Equal(t, w.ID, retried.GraphState.Wait.ID)
+				require.Equal(t, w.Deadline, retried.GraphState.Wait.Deadline)
+				require.False(t, retried.GraphState.Wait.Disarmed)
 			} else {
 				require.Equal(t, "pending", got.GraphState.Wait.Phase)
 				require.Equal(t, 1, got.GraphState.Wait.PollCount)

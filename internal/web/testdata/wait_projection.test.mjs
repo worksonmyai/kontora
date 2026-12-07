@@ -43,7 +43,7 @@ test('historical waiting and continuation retain provenance', () => {
   const s = state();
   assert.equal(s.runOutcomeLabel({ run_outcome: 'waiting' }), 'waiting');
   assert.match(s.historyLabel({ stage: 'work', node_visit_id: 'visit', visit_attempt: 1, continuation: true, run_outcome: 'waiting' }), /attempt 1 · continuation · Waiting/);
-  const meta = s.stageCardMeta({ outcome: 'waiting', continuation: true, nextStep: 'Resume review', verdict: 'accepted', wake: { reason: 'released', wait_id: 'wait', count: 2 } });
+  const meta = s.historyProvenance({ run_outcome: 'waiting', continuation: true, next_step: 'Resume review', verdict: 'accepted', wake: { reason: 'released', wait_id: 'wait', count: 2 } });
   assert.match(meta, /continuation \(not a retry\)/);
   assert.match(meta, /next: Resume review/);
   assert.match(meta, /verdict: accepted/);

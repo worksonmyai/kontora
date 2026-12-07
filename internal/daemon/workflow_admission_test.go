@@ -243,19 +243,32 @@ func TestWorkflowAdmissionCapturedConfig(t *testing.T) {
 		change    func(*config.Config)
 		admitted  bool
 		wantFinal string
+		wantErr   string
 	}{
 		{name: "graph summary prompt", change: func(c *config.Config) { c.Pipelines["graph"].Graph.SummaryPrompt = "New instructions." }, admitted: true},
 		{name: "graph final outcome", change: func(c *config.Config) { c.Pipelines["graph"].Graph.Nodes[2].FinalOutcome = true }, admitted: true, wantFinal: "captured completion"},
-		{name: "stage", change: func(c *config.Config) { s := c.Stages["step1"]; s.Prompt = "changed prompt"; c.Stages["step1"] = s }},
+		{name: "stage", change: func(c *config.Config) { s := c.Stages["step1"]; s.Prompt = "changed prompt"; c.Stages["step1"] = s }, admitted: true},
 		{name: "agent", change: func(c *config.Config) {
 			a := c.Agents["agent1"]
 			a.FailurePatterns = []string{"captured output"}
 			c.Agents["agent1"] = a
-		}},
-		{name: "hook", change: func(c *config.Config) { c.Hooks[config.HookStageEnd][0].Run = "exit 7" }},
-		{name: "system prompt", change: func(c *config.Config) { c.SystemPrompt = "changed system prompt" }},
-		{name: "environment", change: func(c *config.Config) { c.Environment["ADMISSION_ENV"] = "changed" }},
-		{name: "graph", change: func(c *config.Config) { c.Pipelines["graph"].Graph.Edges[0].To = "stop" }},
+		}, admitted: true},
+		{name: "hook", change: func(c *config.Config) { c.Hooks[config.HookStageEnd][0].Run = "true" }, admitted: true},
+		{name: "system prompt", change: func(c *config.Config) { c.SystemPrompt = "changed system prompt" }, admitted: true},
+		{name: "environment", change: func(c *config.Config) { c.Environment["ADMISSION_ENV"] = "changed" }, admitted: true},
+		{name: "graph edge", change: func(c *config.Config) { c.Pipelines["graph"].Graph.Edges[0].To = "stop" }, admitted: true},
+		{name: "current node renamed", change: func(c *config.Config) {
+			g := c.Pipelines["graph"].Graph
+			g.Nodes[2].ID = "renamed"
+			for i := range g.Edges {
+				if g.Edges[i].From.Node == "next" {
+					g.Edges[i].From.Node = "renamed"
+				}
+				if g.Edges[i].To == "next" {
+					g.Edges[i].To = "renamed"
+				}
+			}
+		}, wantErr: `cannot continue at node "next": unknown graph cursor`},
 		{name: "legacy pipeline", change: func(c *config.Config) {
 			c.Stages["next"] = c.Stages["step2"]
 			c.Pipelines["graph"] = config.PipelineDefinition{Legacy: config.Pipeline{
@@ -347,12 +360,18 @@ func TestWorkflowAdmissionCapturedConfig(t *testing.T) {
 				require.Equal(t, ticket.StatusHumanReview, got.Status)
 				require.Equal(t, tc.wantFinal, got.FinalSummary)
 				require.Equal(t, finished.GraphState.ExecutionID, got.GraphState.ExecutionID)
-				require.Equal(t, finished.GraphState.DefinitionFingerprint, got.GraphState.DefinitionFingerprint)
+				want, err := workflowFingerprint(&next, got, next.Pipelines["graph"].Graph)
+				require.NoError(t, err)
+				require.Equal(t, want, got.GraphState.DefinitionFingerprint)
 				require.EqualValues(t, 2, calls.Load())
 				d.background.Wait()
 			} else {
 				require.Equal(t, ticket.StatusPaused, got.Status)
-				require.Contains(t, got.LastError, "workflow definition changed")
+				wantErr := tc.wantErr
+				if wantErr == "" {
+					wantErr = "workflow definition changed"
+				}
+				require.Contains(t, got.LastError, wantErr)
 				require.Equal(t, finished.Stage, got.Stage)
 				require.Equal(t, finished.GraphState, got.GraphState)
 				require.Equal(t, finished.History, got.History)
@@ -424,19 +443,18 @@ func TestWorkflowAdmissionInterruptedNode(t *testing.T) {
 		name         string
 		invocation   bool
 		journal      bool
-		reason       string
 		agent        bool
 		interruption error
 		runnerErr    error
 	}{
-		{name: "invocation and journal", invocation: true, journal: true, interruption: context.DeadlineExceeded, reason: "journal requires recovery"},
-		{name: "invocation only", invocation: true, interruption: context.DeadlineExceeded, reason: "recovery acknowledgement"},
-		{name: "journal only", journal: true, interruption: context.DeadlineExceeded, reason: "journal requires recovery"},
-		{name: "agent interruption", invocation: true, journal: true, agent: true, interruption: context.DeadlineExceeded, reason: "journal requires recovery"},
-		{name: "check timeout error", invocation: true, journal: true, runnerErr: fmt.Errorf("runner timeout: %w", context.DeadlineExceeded), reason: "journal requires recovery"},
-		{name: "agent timeout error", invocation: true, journal: true, agent: true, runnerErr: fmt.Errorf("runner timeout: %w", context.DeadlineExceeded), reason: "journal requires recovery"},
-		{name: "check cancellation error", invocation: true, journal: true, runnerErr: fmt.Errorf("runner stopped: %w", context.Canceled), reason: "journal requires recovery"},
-		{name: "agent cancellation error", invocation: true, journal: true, agent: true, runnerErr: fmt.Errorf("runner stopped: %w", context.Canceled), reason: "journal requires recovery"},
+		{name: "invocation and journal", invocation: true, journal: true, interruption: context.DeadlineExceeded},
+		{name: "invocation only", invocation: true, interruption: context.DeadlineExceeded},
+		{name: "journal only", journal: true, interruption: context.DeadlineExceeded},
+		{name: "agent interruption", invocation: true, journal: true, agent: true, interruption: context.DeadlineExceeded},
+		{name: "check timeout error", invocation: true, journal: true, runnerErr: fmt.Errorf("runner timeout: %w", context.DeadlineExceeded)},
+		{name: "agent timeout error", invocation: true, journal: true, agent: true, runnerErr: fmt.Errorf("runner timeout: %w", context.DeadlineExceeded)},
+		{name: "check cancellation error", invocation: true, journal: true, runnerErr: fmt.Errorf("runner stopped: %w", context.Canceled)},
+		{name: "agent cancellation error", invocation: true, journal: true, agent: true, runnerErr: fmt.Errorf("runner stopped: %w", context.Canceled)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -471,9 +489,9 @@ func TestWorkflowAdmissionInterruptedNode(t *testing.T) {
 			require.Empty(t, interrupted.GraphState.LoopCounts)
 			require.Len(t, interrupted.History, 1)
 			if errors.Is(tc.interruption, context.DeadlineExceeded) || errors.Is(tc.runnerErr, context.DeadlineExceeded) {
-				require.Equal(t, "node work timed out after 1m0s; inspect execution before recovery acknowledgement", interrupted.LastError)
+				require.Equal(t, "node work timed out after 1m0s", interrupted.LastError)
 			} else {
-				require.Equal(t, "workflow interrupted; inspect execution before recovery acknowledgement", interrupted.LastError)
+				require.Equal(t, "workflow interrupted", interrupted.LastError)
 			}
 			rec, err := loadExecution(h.cfg, interrupted.ID)
 			require.NoError(t, err)
@@ -505,7 +523,7 @@ func TestWorkflowAdmissionInterruptedNode(t *testing.T) {
 			d.runTicket(context.Background(), interrupted.ID)
 			got := h.readTask("tst-interrupted.md")
 			require.Equal(t, ticket.StatusPaused, got.Status)
-			require.Contains(t, got.LastError, tc.reason)
+			require.Contains(t, got.LastError, "previous workflow invocation has not been resolved")
 			require.Equal(t, interrupted.Stage, got.Stage)
 			require.Equal(t, interrupted.GraphState, got.GraphState)
 			require.Equal(t, interrupted.History, got.History)

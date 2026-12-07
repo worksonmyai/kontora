@@ -24,14 +24,6 @@ func WorkflowRestart(cfg *config.Config, id string) error {
 	return client.WorkflowRestart(id)
 }
 
-func WorkflowRecover(cfg *config.Config, id, executionID string, revision uint64) error {
-	client, err := LocalClient(cfg)
-	if err != nil {
-		return err
-	}
-	return client.WorkflowRecover(id, executionID, revision)
-}
-
 // Releases never fall back to offline ticket writes: receipt acceptance and
 // per-wait replay belong to the daemon, even when it is on localhost.
 func WorkflowRelease(cfg *config.Config, id string, req web.WorkflowReleaseRequest) (*ticket.WorkflowReceipt, error) {
@@ -64,17 +56,6 @@ func ParseWorkflowRelease(executionID, waitID, revision, requestID, reason, port
 	}
 	req.Revision = n
 	return req, nil
-}
-
-func ParseWorkflowRecovery(executionID, revision string) (uint64, error) {
-	if strings.TrimSpace(executionID) == "" || revision == "" {
-		return 0, fmt.Errorf("workflow-recover requires --execution-id and --revision from the inspected execution")
-	}
-	n, err := strconv.ParseUint(revision, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("invalid workflow revision %q: expected an unsigned 64-bit integer", revision)
-	}
-	return n, nil
 }
 
 // PrintWorkflow renders shared projections without treating definition order as
@@ -161,8 +142,7 @@ func printWorkflowWait(w io.Writer, id string, definition *app.GraphDefinitionVi
 			case wait.Phase == "probing":
 				fmt.Fprintln(w, "progress:  Disarmed. Wait for the probe to stop, then inspect the ticket again.")
 			case wait.Phase == "recovery_required":
-				fmt.Fprintln(w, "progress:  Disarmed. Confirm the probe has stopped.")
-				fmt.Fprintln(w, "Then run kontora workflow-recover --execution-id EXECUTION_ID --revision REVISION TICKET_ID with the inspected identity.")
+				fmt.Fprintln(w, "progress:  Disarmed. Use daemon-backed retry to check whether the previous probe stopped.")
 			case wait.Phase != "pending" && wait.Phase != "ready":
 				fmt.Fprintln(w, "progress:  Disarmed. Inspect the wait before retrying.")
 			case wait.Phase == "pending" && ticket.IsPluginWaitKind(wait.Kind) && !wait.Deadline.IsZero() && !now.Before(wait.Deadline):

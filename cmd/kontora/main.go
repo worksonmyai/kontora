@@ -104,8 +104,7 @@ var handlers = map[string]func(){
 	"pause":               func() { cmdAction("pause") },
 	"retry":               func() { cmdAction("retry") },
 	"release":             cmdRelease,
-	"workflow-restart":    func() { cmdWorkflow("workflow-restart") },
-	"workflow-recover":    func() { cmdWorkflow("workflow-recover") },
+	"workflow-restart":    cmdWorkflowRestart,
 	"workflow-simulate":   cmdWorkflowSimulate,
 	"skip":                cmdSkip,
 	"set-stage":           cmdSetStage,
@@ -1229,44 +1228,23 @@ func mustLocalClient(cfg *config.Config) *remote.Client {
 	return rc
 }
 
-func cmdWorkflow(action string) {
-	fs := newFlagSet(action)
+func cmdWorkflowRestart() {
+	fs := newFlagSet("workflow-restart")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
-	var executionID, revision string
-	if action == "workflow-recover" {
-		fs.StringVar(&executionID, "execution-id", "", "inspected workflow execution ID (required)")
-		fs.StringVar(&revision, "revision", "", "inspected workflow state revision (required)")
-	}
 	taskID := parseTicketFlags(fs, os.Args[2:])
 	if taskID == "" {
-		log.Fatalf("usage: kontora %s TICKET_ID", action)
+		log.Fatal("usage: kontora workflow-restart TICKET_ID")
 	}
-	rejectSelfMove(action, taskID)
-	var expectedRevision uint64
-	if action == "workflow-recover" {
-		var err error
-		expectedRevision, err = cli.ParseWorkflowRecovery(executionID, revision)
-		if err != nil {
-			log.Fatal(err)
-		}
-	}
+	rejectSelfMove("workflow-restart", taskID)
 	// Resolve through the daemon in both modes. Never fall back to disk:
 	// journals and outstanding reservations are not represented by the ticket.
 	rc := daemonClient(*configPath, *urlFlag, *tokenFlag)
 	id := mustResolveRemote(rc, taskID)
-	var err error
-	message := "workflow restarted"
-	if action == "workflow-recover" {
-		err = rc.WorkflowRecover(id, executionID, expectedRevision)
-		message = "workflow recovery acknowledged"
-	} else {
-		err = rc.WorkflowRestart(id)
-	}
-	if err != nil {
+	if err := rc.WorkflowRestart(id); err != nil {
 		log.Fatal(err)
 	}
-	confirm(id, message)
+	confirm(id, "workflow restarted")
 }
 
 func cmdStats() {
@@ -1943,7 +1921,7 @@ func newFlagSet(name string) *flag.FlagSet {
 	fs.Usage = func() {
 		cli.WriteUsage(fs)
 		switch name {
-		case "done", "cancel", "move", "pause", "retry", "skip", "set-stage", "schedule", "workflow-restart", "workflow-recover":
+		case "done", "cancel", "move", "pause", "retry", "skip", "set-stage", "schedule", "workflow-restart":
 			fmt.Fprintln(fs.Output(), "\nA stage agent cannot use this command on its own ticket.")
 		case "release":
 			fmt.Fprintln(fs.Output(), "\nA stage agent cannot release its own wait or publish deployment receipts.")

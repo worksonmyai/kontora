@@ -739,8 +739,7 @@ func (d *Daemon) RetryTicket(id string) error {
 		return admissionErr
 	}
 	defer release()
-	_, err := d.workflowRetryService(context.Background(), id, true).Retry(id)
-	return mapAppError(err)
+	return d.retryTicketRequest(context.Background(), id, true)
 }
 
 func (d *Daemon) prepareActiveEpicRun(svc *app.Service, cfg *config.Config, id string) (*app.PreparedExecutionSettings, error) {
@@ -781,7 +780,7 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 	initialCfg := d.config()
 	// Resolve Git identities outside the mutation lock. Validate the snapshot
 	// inside the lock before retargeting children.
-	svc := d.buildServiceContext(ctx, nil)
+	svc := d.buildServiceContext(ctx)
 	prepared, err := d.prepareActiveEpicRun(svc, initialCfg, id)
 	if err != nil {
 		return mapAppError(err)
@@ -967,8 +966,7 @@ func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) er
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_, err := d.workflowRetryService(ctx, id, false).Retry(id)
-		return mapAppError(err)
+		return d.retryTicketRequest(ctx, id, false)
 	default:
 		switch newStatus {
 		case "open", "done", "cancelled", "human_review":
@@ -978,7 +976,7 @@ func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) er
 				return fmt.Errorf("%w: unknown status %q", web.ErrInvalidState, newStatus)
 			}
 		}
-		_, err := d.buildServiceContext(ctx, nil).SetStatus(id, ticket.Status(newStatus))
+		_, err := d.buildServiceContext(ctx).SetStatus(id, ticket.Status(newStatus))
 		return mapAppError(err)
 	}
 }

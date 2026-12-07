@@ -297,6 +297,8 @@ export function kontoraTickets() {
       this.initTheme();
       this.initDialogs?.();
       this.initMobile();
+      this.boardFilterRestoreURL();
+      this.boardFilterLoadViews();
       this.setupSettingsLifecycle?.();
       this.setupSettingsHistory?.();
       if (!this._settingsHistory) {
@@ -305,19 +307,24 @@ export function kontoraTickets() {
       }
       // Advance the reactive clock (detail panel duration, mobile cards) and
       // patch the imperatively rendered card timers in place every 30s.
-      this._nowTimer = setInterval(() => { this.now = Date.now(); this._updateCardTimers(); }, 30000);
+      this._nowTimer = setInterval(() => {
+        this.now = Date.now();
+        if (this.boardQuery().active.length) this.recomputeBoard();
+        this._updateCardTimers();
+      }, 30000);
       // Recompute the board when the filter query changes. Debounced so typing
       // doesn't re-filter every column on each keystroke.
-      this.$watch('searchQuery', () => {
-        this.rememberMachineFilter();
-        this.debounceRecomputeBoard();
-      });
+      this.$watch('searchQuery', () => this.debounceRecomputeBoard());
+      this.$watch('boardFilterTokens', () => this.debounceRecomputeBoard());
       // The palette model is small and fully in memory, so it rebuilds on every
       // keystroke without a debounce.
       this.$watch('paletteQuery', () => this.onPaletteQueryChanged());
       // On desktop, detail covers the board without rebuilding the column DOM.
       const dismissCoveredMenu = () => {
-        if (this.selectedTicket || this.selectedEpic) this._closeCardMenu();
+        if (this.selectedTicket || this.selectedEpic) {
+          this._closeCardMenu();
+          this.boardFilterCloseMenu();
+        }
       };
       this.$watch('selectedTicket', () => {
         dismissCoveredMenu();
@@ -330,8 +337,18 @@ export function kontoraTickets() {
       this.$watch('configCache', () => this.$nextTick(() => this.recomputeBoard()));
       // Desktop and mobile are complementary x-if layers, so only one board
       // exists at a time and crossing the breakpoint rebuilds it.
-      this.$watch('isMobile', () => this._onBreakpointChange());
-      this.$watch('currentView', view => { if (view !== 'board') this._closeCardMenu(); });
+      this.$watch('isMobile', () => {
+        this.boardFilterCloseMenu();
+        if (!this.isMobile) this.boardFilterRestoreURL();
+        this.debounceRecomputeBoard();
+        this._onBreakpointChange();
+      });
+      this.$watch('currentView', view => {
+        if (view !== 'board') {
+          this._closeCardMenu();
+          this.boardFilterCloseMenu();
+        }
+      });
       const syncAutomationTerminal = () => {
         if (this.currentView !== 'automations') return;
         if (this.terminalOpen && (!this.terminalWanted() || this.terminalSubjectKey !== this.outputSubjectKey())) {
@@ -362,7 +379,6 @@ export function kontoraTickets() {
       this.setupTicketRefresh();
       await Promise.all([this.refreshTickets(), config]);
       if (this._appDestroyed) return;
-      if (!this.needsAuth) this.restoreMachineFilter();
       this.loading = false;
       if (this.needsAuth) {
         // The stream answers 401 too; retrying it would only repeat that.
@@ -595,7 +611,9 @@ export function kontoraTickets() {
     submitToken() {
       var t = (this.tokenInput || '').trim();
       if (!t) return;
-      window.location.assign('/?token=' + encodeURIComponent(t) + (location.hash || ''));
+      const params = new URLSearchParams(location.search);
+      params.set('token', t);
+      window.location.assign('/?' + params + (location.hash || ''));
     },
 
     _cssVar(name, styles) {
@@ -725,7 +743,8 @@ export function kontoraTickets() {
     showSummaryTab() {
       var t = this.selectedTicket;
       if (!t) return false;
-      return !!t.final_summary || !!t.summary || (t.history || []).some(function (e) { return !!(e.summary || e.outcome_reason); });
+      return !!(t.final_summary || t.summary || t.last_error || this.summaryBlocker) ||
+        (t.history || []).some(e => e.summary || e.outcome_reason || (['blocked', 'waiting'].includes(e.run_outcome) && e.next_step));
     },
 
     showReviewWorktree() {
@@ -1401,10 +1420,10 @@ export function kontoraTickets() {
       return h.stage + ' · annotation (' + (h.session_reused ? 'resumed' : 'fresh') + ')';
     },
 
-    historyProvenance(h) {
+    historyProvenance(h, { showNext = true } = {}) {
       const lines = [];
       if (h?.verdict) lines.push('verdict: ' + h.verdict);
-      if (h?.next_step) lines.push('next: ' + h.next_step);
+      if (showNext && h?.next_step) lines.push('next: ' + h.next_step);
       if (h?.continuation) lines.push('continuation (not a retry)');
       if (h?.wake) {
         lines.push('wake: ' + h.wake.reason + ' · wait ' + h.wake.wait_id + ' · count ' + h.wake.count);

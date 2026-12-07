@@ -68,7 +68,7 @@ func TestWorkflowCommandConditionOutcomes(t *testing.T) {
 		{name: "timeout", interruption: context.DeadlineExceeded, stage: "decide", status: ticket.StatusPaused, reason: "timed out"},
 		{name: "runner failure", runnerErr: errors.New("runner failed"), stage: "decide", status: ticket.StatusPaused, reason: "infrastructure error"},
 		{name: "runner did not start", termination: process.TerminationNotStarted, runnerErr: errors.New("prepare failed"), stage: "decide", status: ticket.StatusPaused, reason: "expected log path"},
-		{name: "termination uncertain", runnerErr: process.ErrTerminationUncertain, stage: "decide", status: ticket.StatusPaused, reason: "termination is unconfirmed"},
+		{name: "termination uncertain", runnerErr: process.ErrTerminationUncertain, stage: "decide", status: ticket.StatusPaused, reason: "cannot confirm condition decide stopped"},
 		{name: "operator pause", stage: "decide", status: ticket.StatusPaused, operatorStop: true},
 		{name: "operator cancel", stage: "decide", status: ticket.StatusCancelled, operatorStop: true},
 	} {

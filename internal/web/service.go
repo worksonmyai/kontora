@@ -88,7 +88,6 @@ type TicketService interface {
 	PauseTicket(id string) error
 	RetryTicket(id string) error
 	WorkflowRestart(id string) error
-	WorkflowRecover(id, executionID string, revision uint64) error
 	RunTicket(id string) error
 	SkipStage(id string) error
 	SetStage(id string, stage string) error

@@ -138,11 +138,15 @@ Each handler receives one event table without a `plugin` context:
 
 - `id` is the event ID. `kind` is one of the event names above. `at` is a UTC timestamp string.
 - `ticket_id`, `title`, `project`, `repo_path`, `pipeline`, `stage`, `branch`, and `worktree` describe the ticket. `from` and `to` describe its status. String fields without a value are empty strings.
-- `via_plugin` is always `false` for events delivered to plugins.
+- `via_plugin` is `true` when a plugin host write produced the event.
 
 Return no value or `nil`. If the handler raises an error, Kontora logs the failure without retrying. Each plugin processes its events in order. Its queue holds up to 64 pending events. If the queue is full, Kontora drops the incoming event. Kontora does not save or replay events after a restart. Do not use a handler for work that must happen on every event.
 
-To prevent loops, Kontora sends events published during a [plugin host write](#work-with-tickets-and-automations) to matching hooks and automations only. An unrelated event published at the same time can also be suppressed. The rule does not cover `kontora` commands started with `k.exec`, and an automation agent or a hook that changes status can still cause a loop.
+Previously, Lua handlers never received events with `via_plugin: true`. Now Kontora skips only the plugin that performed the [host write](#work-with-tickets-and-automations). Matching hooks, automations, and other plugins receive those events.
+
+A plugin host call can mark `ticket_created` when it creates a ticket, or `status_changed` when it changes the status of an observed ticket. An immediate passive epic change counts only if the write changes the derived status. If a plugin moves an externally created ticket before Kontora first observes it, the `ticket_created` event has `via_plugin: false`. A handler that skips `via_plugin: true` events can still process that creation. A note that exposes an earlier status edit does not mark that change either.
+
+Attribution stops when Kontora finishes the write and its immediate epic derivation. Unrelated edits and later worktree removals stay unmarked. Plugins must prevent loops between subscribers and across `k.exec`, hooks, and automation runs.
 
 `kontora plugin describe` lists the subscribed event names in `events`. `kontora plugin call` does not invoke event handlers. Test handlers with a scratch daemon and ticket store.
 

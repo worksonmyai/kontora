@@ -35,6 +35,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/testutil"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/tmux"
+	"github.com/worksonmyai/kontora/internal/watcher"
 	"github.com/worksonmyai/kontora/internal/web"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
@@ -4524,17 +4525,6 @@ func TestSelfWriteSuppression(t *testing.T) {
 			want: []bool{true, false, false},
 		},
 		{
-			name: "a creation whose content the daemon does not know",
-			run: func(t *testing.T, d *Daemon, path string) []bool {
-				d.recordSelfWriteBlind(path)
-				writeFile(t, path, "written by the cli")
-				first := d.isSelfWrite(path)
-				writeFile(t, path, "external")
-				return []bool{first, d.isSelfWrite(path)}
-			},
-			want: []bool{true, false},
-		},
-		{
 			name: "a removed file is forgotten",
 			run: func(t *testing.T, d *Daemon, path string) []bool {
 				d.recordSelfWrite(path, []byte("daemon"))
@@ -4553,6 +4543,18 @@ func TestSelfWriteSuppression(t *testing.T) {
 			assert.Equal(t, tc.want, tc.run(t, d, filepath.Join(h.tasksDir, "tst-sw.md")))
 		})
 	}
+}
+
+func TestSelfWriteDoesNotHideFirstExternalEditAfterCreate(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	info, err := d.CreateTicket(web.CreateTicketRequest{Title: "New ticket", Path: h.repoDir, Status: "open"})
+	require.NoError(t, err)
+	path := h.writeTicket(info.ID+".md", h.taskMD(info.ID, "human_review", "one-stage"))
+	d.handleEvent(watcher.Event{Op: watcher.OpChanged, Path: path})
+	got, err := d.GetTicket(info.ID)
+	require.NoError(t, err)
+	require.Equal(t, "human_review", got.Status)
 }
 
 // TestRemovalIsNeverSuppressed: deleting a ticket the daemon has just written

@@ -42,7 +42,7 @@ func (d *Daemon) applyEventConsumers(cfg *config.Config) {
 			consumers = append(consumers, event.Consumer{
 				Name: "plugin:" + plugin.Name,
 				Accept: func(e event.Event) bool {
-					return !e.ViaPlugin && slices.Contains(plugin.Events, string(e.Kind))
+					return e.Plugin != plugin.Name && slices.Contains(plugin.Events, string(e.Kind))
 				},
 				Handle: handle,
 			})
@@ -181,7 +181,6 @@ func (d *Daemon) removeTicketWorktree(cfg *config.Config, t *ticket.Ticket, repo
 	if removed {
 		e := ticketLifecycleEvent(cfg, t, repoPath)
 		e.Kind, e.Worktree, e.Branch = event.WorktreeRemoved, checkout.Path, checkout.Branch
-		e.ViaPlugin = d.pluginHostWrites.Load() > 0
 		d.events.Publish(e)
 	}
 	return removed, err

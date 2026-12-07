@@ -198,10 +198,21 @@ when the plugin already has 64 pending. Events do not survive a restart.
 Check `events` and `events_dropped` in `kontora plugin list` for the running
 subscriptions and the count of events dropped because the queue was full.
 
-While a daemon-backed plugin host write is in progress, all plugin handlers miss
-events published during that interval, including unrelated events. Hooks and
-automations can still receive them. `plugin call` does not invoke event handlers.
-Test a subscription with a scratch daemon and ticket store.
+`via_plugin` is `true` for `ticket_created` when a plugin host call creates the
+ticket, or for `status_changed` when the call changes an observed ticket's
+status. If the call moves an externally created ticket before Kontora first
+observes it, the `ticket_created` event has `via_plugin: false`. A handler that
+skips `via_plugin: true` events can still process that creation.
+An immediate passive epic change counts only if the write changes the derived
+status. Unrelated events, earlier edits, and later worktree removals stay unmarked.
+
+Previously, Lua handlers never received events with `via_plugin: true`.
+Now Kontora skips only the writing plugin for those events. Matching hooks,
+automations, and other plugins receive them. Prevent loops between plugins and
+across `k.exec`, hooks, and automation runs in your own code.
+
+`plugin call` does not invoke event handlers. Test a subscription with a
+scratch daemon and ticket store.
 
 ## Call the daemon from Lua
 

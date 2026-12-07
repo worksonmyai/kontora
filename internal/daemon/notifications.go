@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
@@ -116,17 +117,20 @@ func (d *Daemon) notifyTarget(t *ticket.Ticket) notifyTarget {
 	}
 }
 
-// observe reports a ticket's state to lifecycle consumers. Track changes to
+func (d *Daemon) observe(t *ticket.Ticket, origin notify.Origin) {
+	d.observeTicket(t, origin, event.PluginWrite{})
+}
+
+// observeTicket reports a ticket's state to lifecycle consumers. Track changes to
 // in-flight reviews synchronously, before sending notifications or events.
 // A ticket that names no notification status is still reported so the notifier
 // remembers the status for the next transition.
-func (d *Daemon) observe(t *ticket.Ticket, origin notify.Origin) {
+func (d *Daemon) observeTicket(t *ticket.Ticket, origin notify.Origin, write event.PluginWrite) {
 	d.observePlannotatorTarget(t.ID, t)
 	status := string(t.Status)
 	e := ticketLifecycleEvent(d.config(), t, config.ExpandTilde(t.Path))
 	e.To = status
-	e.ViaPlugin = d.pluginHostWrites.Load() > 0
-	d.events.Observe(e)
+	d.events.Observe(e, write)
 	if !d.notifier.Live() {
 		d.notifier.Observe(notify.Observation{Origin: notify.OriginObserved, ID: t.ID, Status: status})
 		return

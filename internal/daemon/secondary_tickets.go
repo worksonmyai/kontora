@@ -995,7 +995,7 @@ func (d *Daemon) ClaimSecondaryTicket(source, id, revision string) (web.TicketIn
 	d.tickets[id] = newTicketState(t, path)
 	d.events.Seed(id, string(t.Status))
 	if t.IsPassiveEpic() {
-		d.rederiveEpicLocked(id, "")
+		d.rederiveEpicLocked(id, "", epicPluginChange{})
 	}
 	d.broadcastTicketUpdate(id)
 	info := d.buildTicketInfo(d.config(), d.tickets[id], true)

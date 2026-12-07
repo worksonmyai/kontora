@@ -267,3 +267,98 @@ func TestWorkflowInterruptedCheckRecoveryIntegration(t *testing.T) {
 	assert.Equal(t, "pass", after.GraphState.Transitions[0].Port)
 	assert.Equal(t, 2, calls)
 }
+
+// fixReviewGraph allows one fix pass between reviews.
+func fixReviewGraph() *config.WorkflowGraph {
+	return &config.WorkflowGraph{Version: 2, Entry: "implement", Nodes: []config.WorkflowNode{
+		{ID: "implement", Type: "agent", Stage: "step1", Agent: "agent1"},
+		{ID: "review", Type: "agent", Stage: "review", Agent: "agent2", Verdicts: []string{"approve", "changes"}},
+		{ID: "approved", Type: "condition", When: &config.WorkflowCondition{Field: "verdict", Equals: "approve"}},
+		{ID: "fix-budget", Type: "loop", Max: 1},
+		{ID: "fix-review", Type: "agent", Stage: "step1", Agent: "agent1"},
+		{ID: "accept", Type: "end", Status: "human_review"},
+		{ID: "stop", Type: "end", Status: "paused"},
+	}, Edges: []config.WorkflowEdge{
+		{From: config.WorkflowPort{Node: "implement", Port: "complete"}, To: "review"},
+		{From: config.WorkflowPort{Node: "implement", Port: "failed"}, To: "stop"},
+		{From: config.WorkflowPort{Node: "review", Port: "complete"}, To: "approved"},
+		{From: config.WorkflowPort{Node: "review", Port: "failed"}, To: "stop"},
+		{From: config.WorkflowPort{Node: "approved", Port: "true"}, To: "accept"},
+		{From: config.WorkflowPort{Node: "approved", Port: "false"}, To: "fix-budget"},
+		{From: config.WorkflowPort{Node: "fix-budget", Port: "repeat"}, To: "fix-review"},
+		{From: config.WorkflowPort{Node: "fix-budget", Port: "exhausted"}, To: "stop"},
+		{From: config.WorkflowPort{Node: "fix-review", Port: "complete"}, To: "review"},
+		{From: config.WorkflowPort{Node: "fix-review", Port: "failed"}, To: "stop"},
+	}}
+}
+
+func TestWorkflowRestartFromIntegration(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Stages["review"] = h.cfg.Stages["step1"]
+	h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: fixReviewGraph()}
+	h.cfg.Agents["agent1"] = config.Agent{Binary: "claude"}
+	h.cfg.Agents["agent2"] = config.Agent{Binary: "claude"}
+	h.cfg = loadWorkflowTestConfig(t, h.cfg)
+	var approve atomic.Bool
+	var mu sync.Mutex
+	var worktree string
+	d := h.newDaemon(h.cfg, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+		inv, err := session.InvocationFromEnv(func(key string) string { return p.Env[key] })
+		require.NoError(t, err)
+		verdict := ""
+		if inv.Stage == "review" {
+			verdict = "changes"
+			if approve.Load() {
+				verdict = "approve"
+			}
+		}
+		mu.Lock()
+		worktree = p.Dir
+		mu.Unlock()
+		_, err = session.PublishResult(inv.ResultPath, session.Result{Outcome: "complete", Summary: "fake node finished", Verdict: verdict}, 2)
+		require.NoError(t, err)
+		now := time.Now()
+		return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationProcessGroupGone}, nil
+	}), WithFinalSummarySpawner((&summarySpawns{}).spawner("workflow summary")))
+	h.writeTicket("tst-from.md", h.taskMD("tst-from", "todo", "graph"))
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() { errCh <- d.Run(ctx) }()
+	defer func() { cancel(); require.NoError(t, <-errCh) }()
+	before := h.waitForStatus("tst-from.md", ticket.StatusPaused, 15*time.Second)
+	waitForAgentsDone(t, d, 5*time.Second)
+	require.Equal(t, "stop", before.Stage)
+	require.Len(t, before.History, 4)
+	mu.Lock()
+	dirty := worktree + "/uncommitted.txt"
+	mu.Unlock()
+	require.NoError(t, os.WriteFile(dirty, []byte("keep"), 0o600))
+
+	preview, err := d.WorkflowRestartPreview(before.ID, "fix-review")
+	require.NoError(t, err)
+	assert.Equal(t, "fix-review", preview.First)
+	assert.Equal(t, []web.WorkflowRestartExit{{Port: "complete", To: "review"}, {Port: "failed", To: "stop"}}, preview.Exits)
+	assert.Equal(t, before, h.readTask("tst-from.md"), "preview writes nothing")
+
+	approve.Store(true)
+	info, err := d.WorkflowRestartFrom(before.ID, web.WorkflowRestartFromRequest{Node: "fix-review", PreviewToken: preview.PreviewToken})
+	require.NoError(t, err)
+	require.NotNil(t, info.GraphExecution)
+	assert.Equal(t, "fix-review", info.GraphExecution.CurrentNode, "the response is the committed cursor")
+	assert.Equal(t, "fix-review", info.GraphExecution.StartNode)
+	_, err = d.WorkflowRestartFrom(before.ID, web.WorkflowRestartFromRequest{Node: "fix-review", PreviewToken: preview.PreviewToken})
+	require.ErrorIs(t, err, web.ErrInvalidState, "a repeated submission must not start another execution")
+
+	after := h.waitForStatus("tst-from.md", ticket.StatusHumanReview, 10*time.Second)
+	waitForAgentsDone(t, d, 5*time.Second)
+	require.Len(t, after.History, 6)
+	assert.Equal(t, before.History, after.History[:4])
+	assert.Equal(t, "fix-review", after.History[4].Stage, "the first new visit is the selected node")
+	assert.Equal(t, after.GraphState.ExecutionID+".1", after.History[4].NodeVisitID)
+	assert.Equal(t, "review", after.History[5].Stage)
+	assert.Equal(t, "fix-review", after.GraphState.StartNode)
+	assert.Equal(t, "accept", after.Stage)
+	require.Len(t, after.GraphState.PreviousExecutions, 1)
+	assert.Equal(t, before.GraphState.Transitions, after.GraphState.PreviousExecutions[0].Transitions)
+	assert.FileExists(t, dirty)
+}

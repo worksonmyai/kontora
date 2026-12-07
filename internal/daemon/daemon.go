@@ -1600,6 +1600,12 @@ func (d *Daemon) cleanupWorktree(log *slog.Logger, t *ticket.Ticket) {
 // Older tickets without a recorded checkout can only clean up the managed path.
 // Safe to call from a goroutine. Callers must not hold d.mu.
 func (d *Daemon) cleanupTicketWorktree(log *slog.Logger, t *ticket.Ticket, filePath, branchKey string) {
+	d.cleanupTicketWorktreeIf(log, t, filePath, branchKey, nil)
+}
+
+// currentLocked, when set, runs under d.mu right before removal and can
+// refuse a cleanup whose execution was replaced after it was scheduled.
+func (d *Daemon) cleanupTicketWorktreeIf(log *slog.Logger, t *ticket.Ticket, filePath, branchKey string, currentLocked func() bool) {
 	cfg := d.config()
 	if t.HasOwnershipMetadata() || d.claimedElsewhere(t) || ticket.CheckBoardControl(expandTilde(cfg.TicketsDir)) != nil {
 		log.Warn("ordinary cleanup refused for managed or foreign control state")
@@ -1630,6 +1636,10 @@ func (d *Daemon) cleanupTicketWorktree(log *slog.Logger, t *ticket.Ticket, fileP
 	key := commonDir + "\x00" + branch
 	if branchKey != "" && branchKey != key {
 		log.Warn("worktree cleanup skipped because execution checkout identity changed")
+		return
+	}
+	if currentLocked != nil && !currentLocked() {
+		log.Info("worktree cleanup skipped because the execution changed")
 		return
 	}
 	_, running := d.running[t.ID]

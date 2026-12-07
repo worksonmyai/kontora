@@ -288,7 +288,9 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 			d.deferPlannotatorPickupLocked(id, explicit)
 			return errExecutionChanged
 		}
-		if !dispatchPoolMatches(ctx, t) {
+		// A restart can replace the execution after this worker read its config
+		// or ticket snapshot. Claim only against current state.
+		if !dispatchPoolMatches(ctx, t) || cfg != d.config() || graphExecutionChanged(before, t) {
 			d.setTicketState(id, t.Clone(), st.FilePath)
 			d.enqueueLocked(t, explicit)
 			return errExecutionChanged
@@ -335,6 +337,11 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 	taskCtx = context.WithValue(taskCtx, executionContextKey{}, claim)
 	d.broadcastTicketUpdateLocking(id)
 	return taskCtx, cancel, snapshot, filePath, branchKey, nil
+}
+
+func graphExecutionChanged(before, current *ticket.Ticket) bool {
+	a, b := before.GraphState, current.GraphState
+	return (a == nil) != (b == nil) || a != nil && (a.ExecutionID != b.ExecutionID || a.Revision != b.Revision)
 }
 
 func pickupDependenciesResolved(cfg *config.Config, repo app.MutationRepository, deps []string) bool {

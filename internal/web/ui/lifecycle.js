@@ -18,6 +18,7 @@ const commands = {
   initialize: { endpoint: 'init', label: 'Set up and run…' },
   schedule: { endpoint: 'schedule', label: 'Schedule ticket' },
   'workflow-restart': { endpoint: 'workflow-restart', label: 'Restart workflow' },
+  'workflow-restart-from': { endpoint: 'workflow-restart-from', label: 'Restart from here' },
   'copy-id': { label: 'Copy ticket ID' },
   'copy-link': { label: 'Copy ticket link' },
 };
@@ -375,6 +376,8 @@ export function kontoraLifecycle() {
         case 'annotate': return this.canAnnotateTicket(ticket);
         case 'review': return ticket.status === 'human_review' && !this.isGraphTicket(ticket) && (ticket.kind !== 'epic' || this.epicIsAgent(ticket));
         case 'workflow-restart': return this.canRestartGraph(ticket);
+        case 'workflow-restart-from': return this.canRestartGraph(ticket) && !ticket.graph_execution?.wait_authority &&
+          typeof command.body?.node === 'string' && !!command.body.node && typeof command.body.preview_token === 'string' && !!command.body.preview_token;
         case 'cancel': return ticket.status !== 'cancelled' && (ticket.kind !== 'epic' || this.epicIsAgent(ticket));
         case 'initialize': return this.needsInitModal(ticket);
         case 'schedule': return this.canSchedule(ticket) && !this.executionActive(ticket);
@@ -537,7 +540,7 @@ export function kontoraLifecycle() {
           // This also lets Move/Cancel classify post-write server errors like Queue.
           let body = moves ? { status: command.status } : command.kind === 'set-stage' ? { stage: command.stage } : command.body;
           if (command.kind === 'archive') body = { note: command.note || '' };
-          const requireStatus = this.boardScoped || batch || secondary || ['queue-saved', 'schedule'].includes(command.kind);
+          const requireStatus = this.boardScoped || batch || secondary || ['queue-saved', 'schedule', 'workflow-restart-from'].includes(command.kind);
           outcome = await this._lifecyclePost(key, command.endpoint, body,
             command.kind === 'delete' ? 'DELETE' : 'POST', { reconcileAfterPost, reportError: !batch, requireStatus });
         }
@@ -555,6 +558,8 @@ export function kontoraLifecycle() {
         if (outcome?.outcome === 'success' && !suppressToast && !this._appDestroyed) {
           if (['start', 'queue-saved'].includes(command.kind) || (command.kind === 'initialize' && ticket.kind !== 'epic')) {
             this.showToast(ticket.id + ': ' + (ticket.blockers?.length ? 'Queued' : 'Run requested'));
+          } else if (command.kind === 'workflow-restart-from') {
+            this.showToast(ticket.id + ': Restarted from ' + command.body.node);
           } else if (command.kind === 'retry') {
             const message = this.workflowWaiting?.(ticket) ? 'Wait re-arm requested' : 'Retry requested';
             this.showToast(ticket.id + ': ' + message);

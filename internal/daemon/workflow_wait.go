@@ -801,13 +801,28 @@ func (d *Daemon) reconcileControlCleanup() {
 			continue
 		}
 		saved, err := ticket.ParseBytes(data)
-		if err != nil || saved.GraphState == nil || saved.GraphState.ExecutionID != t.GraphState.ExecutionID || saved.GraphState.Revision != t.GraphState.Revision {
+		if err != nil || graphExecutionChanged(saved, t) {
 			continue
 		}
-		d.cleanupWorktree(d.ticketLog(t.ID), t)
+		current := func() bool { return d.controlCleanupCurrentLocked(t) }
+		d.cleanupTicketWorktreeIf(d.ticketLog(t.ID), t, "", "", current)
 		remaining, lookupErr := worktree.FindWorktreeForBranch(expandTilde(t.Path), t.Branch)
 		if lookupErr == nil && remaining == "" {
-			_ = os.Remove(path)
+			d.mu.Lock()
+			// A restart may have replaced the execution and written its own marker.
+			if marker, err := os.ReadFile(path); err == nil {
+				if saved, err := ticket.ParseBytes(marker); err == nil && !graphExecutionChanged(saved, t) {
+					_ = os.Remove(path)
+				}
+			}
+			d.mu.Unlock()
 		}
 	}
+}
+
+// controlCleanupCurrentLocked reports whether snapshot is still the saved,
+// finished execution. Requires d.mu, which a restart holds while it saves.
+func (d *Daemon) controlCleanupCurrentLocked(snapshot *ticket.Ticket) bool {
+	ts, ok := d.tickets[snapshot.ID]
+	return ok && ts.ticket.Status == ticket.StatusDone && !graphExecutionChanged(snapshot, ts.ticket)
 }

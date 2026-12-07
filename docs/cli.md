@@ -378,10 +378,33 @@ kontora workflow-restart TICKET_ID
 `workflow-restart` starts a new execution at the graph's `entry`. It resets visit
 and loop counters, but retains history, sidecar numbering and the existing
 worktree. It invalidates old wait IDs and does not undo shell effects or discard
-files. Restart uses the same daemon cleanup as Retry before starting a new
-execution. If prior work is active or its termination is uncertain, Restart
-reports the blocker and refuses to replace it. Use Restart when a changed
-definition can no longer continue the saved execution.
+files. A restart at entry uses the same daemon cleanup as Retry. If prior work is
+active or its termination is uncertain, the daemon reports the blocker and
+refuses replacement. Use workflow restart when a changed definition can no longer
+continue the saved execution.
+
+```sh
+kontora workflow-restart --from fix-review TICKET_ID
+```
+
+`--from NODE` starts the new execution at `NODE` under the current definition.
+The command prints the node's configured exits and applies the preview without
+asking for confirmation. If the first node that runs differs from `NODE`, the
+command shows it too. Earlier nodes are skipped, not marked complete. Loop
+counters start at zero, so starting at a loop spends one repeat. The previous
+execution stays in `graph_state.previous_executions`. The `graph_state.start_node`
+field records where the new execution began. If the first node to run is an
+agent with `handoff: previous`, the command warns that there is no earlier output
+to pass.
+
+The ticket must have a saved execution. The target can be an agent, check,
+action, loop or wait. The daemon refuses any target that can reach a condition
+without producing the result it needs. Unlike a restart at entry, `--from`
+does not cancel a wait or clear recovery records. An active wait, queued
+continuation, running probe or pending recovery record blocks the request.
+Unresolved dependencies block a restart that would run an executable node.
+If the daemon is too old for `--from`, the CLI reports that an upgrade is needed.
+It does not restart at entry.
 
 `skip` and `set-stage` are refused for graphs, including stopped graphs.
 Graph annotations and Plannotator rework are deferred and refused. Upgrade all

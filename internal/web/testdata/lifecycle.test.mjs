@@ -1357,3 +1357,100 @@ test('captured destinations cannot be reinterpreted after lifecycle changes', as
   a.tickets[0] = { ...a.tickets[0], status: 'human_review' };
   assert.equal((await a.dispatchLifecycle('a', command)).outcome, 'obsolete');
 });
+
+function restartFromApp() {
+  const a = app();
+  Object.assign(a.tickets[0], { stage: 'stop', graph_definition: { entry: 'implement', nodes: [
+    { id: 'implement', type: 'agent' }, { id: 'approved', type: 'condition' }, { id: 'fix-review', type: 'agent' },
+    { id: 'fix-budget', type: 'loop' }, { id: 'gate', type: 'wait' }, { id: 'stop', type: 'end' },
+  ] }, graph_execution: { execution_id: 'e1', revision: 9, current_node: 'stop', at_end: true } });
+  a.selectedTicket = a.tickets[0];
+  return a;
+}
+
+const restartPreview = { node: 'fix-review', node_type: 'agent', exits: [{ port: 'complete', to: 'review' }, { port: 'failed', to: 'stop' }],
+  first: 'fix-review', status: 'todo', execution_id: 'e1', preview_token: 'token-1' };
+
+for (const mode of ['cancel', 'confirm', 'changed ticket', 'lost acknowledgement', 'missing status', 'conflict']) {
+  test(`workflow restart from here: ${mode}`, async t => {
+    const a = restartFromApp(); const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+      calls.push([options.method || 'GET', url, options.body ? JSON.parse(options.body) : undefined]);
+      if (!options.method && url.includes('/workflow-restart-preview')) return { ok: true, json: async () => restartPreview };
+      if (!options.method) return { ok: true, json: async () => ({ ...a.tickets[0] }) };
+      if (mode === 'lost acknowledgement') throw new Error('connection lost');
+      if (mode === 'missing status') return { ok: true, json: async () => ({ id: 'a' }) };
+      if (mode === 'conflict') return { ok: false, status: 409, json: async () => ({ error: 'preview the restart again' }) };
+      return { ok: true, json: async () => ({ ...a.tickets[0], status: 'todo', stage: 'fix-review',
+        graph_execution: { execution_id: 'e2', revision: 1, current_node: 'fix-review', start_node: 'fix-review', previous_executions: [{ execution_id: 'e1' }] } }) };
+    });
+    assert.deepEqual(a.workflowRestartNodes().map(n => n.id), ['implement', 'fix-review', 'fix-budget', 'gate']);
+    await a.openWorkflowRestartPreview('fix-review');
+    assert.equal(a.workflowRestartPreviewFor('fix-review').preview.preview_token, 'token-1');
+    assert.equal(a.workflowRestartExitsText(restartPreview), 'complete → review, failed → stop');
+    assert.deepEqual(calls, [['GET', '/api/tickets/a/workflow-restart-preview?node=fix-review', undefined]]);
+    if (mode === 'cancel') {
+      a.workflowSelectNode('fix-review');
+      assert.ok(a.workflowRestartPreviewFor('fix-review'), 'reselecting the target keeps its preview');
+      a.workflowSelectNode('implement');
+      assert.equal(a.workflowRestartPreview, null, 'selecting another node drops the preview');
+      await a.openWorkflowRestartPreview('fix-review');
+      a.cancelWorkflowRestartPreview();
+      assert.equal(a.workflowRestartPreviewFor('fix-review'), null);
+      assert.equal(calls.filter(([method]) => method === 'POST').length, 0, 'cancelling sends no restart');
+      return;
+    }
+    if (mode === 'changed ticket') a.tickets[0] = { ...a.tickets[0], graph_execution: { ...a.tickets[0].graph_execution, revision: 10 } };
+    const result = await a.confirmWorkflowRestartFrom();
+    await a.confirmWorkflowRestartFrom();
+    const posts = calls.filter(([method]) => method === 'POST');
+    switch (mode) {
+      case 'confirm':
+        assert.equal(result.outcome, 'success');
+        assert.deepEqual(posts, [['POST', '/api/tickets/a/workflow-restart-from', { node: 'fix-review', preview_token: 'token-1' }]]);
+        assert.equal(a.tickets[0].graph_execution.execution_id, 'e2', 'the saved execution replaces the view');
+        assert.equal(a.tickets[0].graph_execution.previous_executions[0].execution_id, 'e1');
+        assert.equal(a.workflowTraceText(a.tickets[0].graph_execution), 'Started at fix-review (selected node)');
+        assert.equal(a.toast, 'a: Restarted from fix-review');
+        break;
+      case 'changed ticket':
+        assert.equal(result.outcome, 'obsolete');
+        assert.deepEqual(posts, []);
+        assert.match(a.workflowRestartPreviewFor('fix-review').error, /Preview again/);
+        break;
+      case 'lost acknowledgement':
+      case 'missing status':
+        assert.equal(result.outcome, 'uncertain');
+        assert.equal(posts.length, 1, 'an uncertain write is never resent');
+        assert.deepEqual(calls.at(-1).slice(0, 2), ['GET', '/api/tickets/a']);
+        assert.equal(calls.filter(([, url]) => url.includes('preview')).length, 1, 'no replacement preview');
+        break;
+      case 'conflict':
+        assert.equal(result.outcome, 'failed');
+        assert.equal(posts.length, 1);
+        assert.deepEqual(calls.at(-1), ['GET', '/api/tickets/a', undefined]);
+        assert.equal(a.error, 'preview the restart again');
+        break;
+    }
+    assert.equal(a.lifecycleBusy('a'), false);
+  });
+}
+
+test('restart from here is offered only for stopped executions that own no transition', () => {
+  const a = restartFromApp();
+  const node = { id: 'fix-review', type: 'agent' };
+  assert.equal(a.workflowCanRestartFrom(node), true);
+  for (const [field, value] of [['wait_authority', true], ['continuation', true], ['execution_id', '']]) {
+    a.tickets[0].graph_execution = { execution_id: 'e1', [field]: value };
+    assert.equal(a.workflowCanRestartFrom(node), false, field);
+  }
+  a.tickets[0].graph_execution = { execution_id: 'e1' };
+  a.workflowRestartPreview = { key: 'a', node: 'fix-review', preview: restartPreview };
+  assert.ok(a.workflowRestartPreviewFor('fix-review'));
+  a.tickets[0].graph_execution = { execution_id: 'e1', wait_authority: true };
+  assert.equal(a.workflowRestartPreviewFor('fix-review'), null, 'a preview hides once the node is no longer a target');
+  a.tickets[0].graph_execution = { execution_id: 'e1' };
+  assert.equal(a.workflowCanRestartFrom({ id: 'stop', type: 'end' }), false);
+  assert.equal(a.workflowCanRestartFrom({ id: 'approved', type: 'condition' }), false);
+  assert.equal(a._lifecycleAllowed(a.tickets[0], a.lifecycleCommand('a', { id: 'workflow-restart-from', body: { node: 'fix-review' } })), false, 'a token is required');
+});

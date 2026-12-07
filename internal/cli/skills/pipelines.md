@@ -28,7 +28,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
-| Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts again from `entry`. |
+| Retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts at `entry` by default. Use `--from NODE` to start at a selected node. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
 | Shell checks and conditions | No. | `check` and `condition` nodes. |
 | Waits and plugin actions | No. | `wait` and `action` nodes. |
@@ -320,6 +320,13 @@ pause rather than taking ordinary failure edges.
 - `kontora workflow-restart ID` requires the daemon. It creates a new execution
   at entry with fresh visit and loop counters. History, sidecar numbering and
   the worktree stay intact.
+- `kontora workflow-restart --from NODE ID` starts the new execution at `NODE`
+  under the current graph. The `graph_state.start_node` field records the selected
+  node. If the first node to run is an agent with `handoff: previous`, the preview
+  warns that there is no earlier output to pass. The daemon requires a saved
+  execution and refuses an active wait, queued continuation, running probe or
+  pending recovery record.
+  See `kontora skills show cli 'kontora workflow-restart'` for target restrictions.
 - `skip` and `set-stage` are refused for graphs.
 
 On daemon restart, Kontora reapplies saved transitions. If a node was
@@ -328,7 +335,7 @@ stopped or never started. Claude and Pi can resume the saved conversation.
 Unconfirmed termination, timeouts, and interrupted finalization still pause.
 Recovery can repeat unfinished checks, plugin actions, and start hooks.
 
-The daemon handles cleanup as part of Retry, Run again, and Restart. If prior
+The daemon handles cleanup for Retry, Run again, and restart at entry. If prior
 work is still active or termination is uncertain, it reports the blocker and
 refuses replacement. A missing tmux window alone does not prove that detached
 processes stopped. Offline CLI retry cannot clear interrupted executions. Use

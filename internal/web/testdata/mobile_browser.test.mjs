@@ -3381,6 +3381,80 @@ test('workflow graph updates configured nodes without rewriting the recorded pat
   }, { records: [record], config: { pipeline_infos: [{ name: record.pipeline, graph_definition: record.graph_definition }] } });
 });
 
+function restartFromRecord() {
+  const graph_definition = { version: 2, entry: 'implement', nodes: [
+    { id: 'implement', type: 'agent' }, { id: 'review', type: 'agent' }, { id: 'approved', type: 'condition' },
+    { id: 'fix-review', type: 'agent' }, { id: 'stop', type: 'end', status: 'human_review' }, { id: 'accept', type: 'end', status: 'done' },
+  ], edges: [workflowEdge('implement', 'complete', 'review'), workflowEdge('review', 'complete', 'approved'),
+    workflowEdge('approved', 'true', 'accept'), workflowEdge('approved', 'false', 'stop'), workflowEdge('fix-review', 'complete', 'review')] };
+  return ticket('kon-restart-from', 'Stopped after review', { status: 'human_review', stage: 'stop', stages: [], graph_definition,
+    graph_execution: { execution_id: 'first', revision: 4, current_node: 'stop', at_end: true,
+      transitions: [{ revision: 4, from: 'approved', port: 'false', to: 'stop' }] } });
+}
+
+for (const [width, mode] of [[1280, 'confirm'], [320, 'confirm'], [320, 'lost acknowledgement']]) {
+  test(`workflow restart from here / ${width}px / ${mode}`, async t => {
+    const record = restartFromRecord();
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      const previews = [], posts = [];
+      await page.route(`**/api/tickets/${record.id}/workflow-restart-preview?*`, route => {
+        previews.push(new URL(route.request().url()).searchParams.get('node'));
+        return route.fulfill({ json: { node: 'fix-review', node_type: 'agent', exits: [{ port: 'complete', to: 'review' }],
+          first: 'fix-review', status: 'todo', execution_id: 'first', preview_token: 'token-' + previews.length } });
+      });
+      await page.route(`**/api/tickets/${record.id}/workflow-restart-from`, route => {
+        posts.push(route.request().postDataJSON());
+        const saved = fixture.records.get(`primary/${record.id}`);
+        Object.assign(saved, { status: 'todo', stage: 'fix-review', graph_execution: { execution_id: 'second', revision: 1,
+          current_node: 'fix-review', start_node: 'fix-review', visit: 1, previous_executions: [{ execution_id: 'first' }] } });
+        return mode === 'lost acknowledgement' ? route.abort('failed') : route.fulfill({ json: saved });
+      });
+      if (mode === 'lost acknowledgement') fixture.expectedHTTPFailures.push(base + `/api/tickets/${record.id}/workflow-restart-from`);
+      await openTicket(page, record.id);
+      let scope;
+      if (width >= 1024) {
+        await workflowTab(page).click();
+        const pane = workflowPane(page);
+        await workflowNode(pane, 'fix-review').click();
+        scope = workflowInspector(pane);
+        await page.evaluate(id => { Alpine.$data(document.body).workflowRestartPreview = { key: id, node: 'fix-review', error: 'Preview again.' }; }, record.id);
+        await expect(scope.getByRole('alert')).toHaveText('Preview again.');
+        await scope.getByRole('button', { name: /restart from here/ }).click();
+      } else {
+        const disclosure = page.locator('details').filter({ has: page.locator('summary', { hasText: 'Workflow graph ·' }) }).filter({ visible: true });
+        await disclosure.locator('summary', { hasText: 'Workflow graph ·' }).click();
+        scope = disclosure.locator('[data-workflow-restart-picker]');
+        await scope.getByRole('combobox', { name: 'Restart from node' }).selectOption('fix-review');
+        await scope.getByRole('button', { name: 'Preview restart' }).click();
+        scope = disclosure;
+        const overflow = await disclosure.evaluate(el => [...el.querySelectorAll('[data-workflow-restart-picker], [data-workflow-restart-confirm]')]
+          .filter(child => child.getBoundingClientRect().right > document.documentElement.clientWidth + 0.5).length);
+        assert.equal(overflow, 0, 'the picker and confirmation fit the phone width');
+      }
+      const confirmation = scope.locator('[data-workflow-restart-confirm]');
+      await expect(confirmation.getByText('Configured exits: complete → review')).toBeVisible();
+      await expect(confirmation.getByText(/Earlier nodes are skipped/)).toBeVisible();
+      await expect(confirmation.getByText(/worktree, branch, history and previous trace are kept/)).toBeVisible();
+      await confirmation.getByRole('button', { name: 'Cancel' }).click();
+      await expect(confirmation).toHaveCount(0);
+      assert.deepEqual(posts, [], 'cancel sends no restart');
+      if (width >= 1024) await scope.getByRole('button', { name: /restart from here/ }).click();
+      else await scope.getByRole('button', { name: 'Preview restart' }).click();
+      await confirmation.getByRole('button', { name: 'Restart from fix-review' }).click();
+      await expect.poll(() => posts.length).toBe(1);
+      assert.deepEqual(posts, [{ node: 'fix-review', preview_token: 'token-2' }]);
+      await page.waitForFunction(id => Alpine.$data(document.body).selectedTicket?.id === id &&
+        Alpine.$data(document.body).selectedTicket.graph_execution?.execution_id === 'second', record.id);
+      await expect(confirmation).toHaveCount(0);
+      assert.deepEqual(previews, ['fix-review', 'fix-review']);
+      assert.equal(posts.length, 1, 'a lost response is not resent');
+      if (width < 1024) assert.equal(await scope.evaluate(el => el.open), true, 'saving the restart keeps the disclosure open');
+      await expect(page.getByText(/Execution second · started at fix-review · revision 1/).filter({ visible: true })).toBeVisible();
+    }, { records: [record], height: width >= 1024 ? 900 : 640, hasTouch: width < 1024,
+      config: { pipeline_infos: [{ name: record.pipeline, graph_definition: record.graph_definition }] } });
+  });
+}
+
 for (const width of [390, 1280]) test(`workflow graph archive is read-only / ${width}px`, async t => {
   const record = ticket('kon-archived', 'Archived graph', { status: 'done', archived_at: stamp,
     graph_definition: { version: 2, entry: 'tests', nodes: [

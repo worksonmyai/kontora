@@ -676,9 +676,9 @@ there is a launch generation, use it to find the record in `ticket-launches-v1`.
   verify that the launch stopped or never started.
 
 The daemon handles cleanup as part of [Retry](cli.md#kontora-retry-ticket_id)
-and [Restart](cli.md#kontora-workflow-restart-ticket_id). If Kontora cannot confirm
-termination, it reports what is still active or uncertain and refuses replacement.
-Do not remove journals or edit ticket state to bypass that check.
+and [restart at entry](cli.md#kontora-workflow-restart-ticket_id). If Kontora
+cannot confirm termination, it reports what is still active or uncertain and
+refuses replacement. Do not remove journals or edit ticket state to bypass that check.
 
 ### Supervised recovery
 
@@ -880,7 +880,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
-| Retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts again from `entry`. |
+| Retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts at `entry` by default. Use `--from NODE` to start at a selected node. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
 | Shell checks and conditions | No. | `check` and `condition` nodes. |
 | Waits and plugin actions | No. | `wait` and `action` nodes. |

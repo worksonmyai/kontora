@@ -771,6 +771,21 @@ execution at entry and resets visit and loop counters. It invalidates old wait
 IDs and retains history and worktree. It does not undo prior effects.
 Restart uses the same daemon cleanup as Retry. It reports what is still active
 or uncertain and refuses replacement if the daemon cannot confirm termination.
+
+`kontora workflow-restart --from NODE TICKET_ID` starts the new execution at
+`NODE`. It prints the node's configured exits and applies the preview without
+asking for confirmation. Earlier nodes are skipped, not marked complete. The
+current graph decides where each exit leads. If the first node to run is an
+agent with `handoff: previous`, the command warns that there is no earlier output
+to pass.
+
+The ticket must have a saved execution. The daemon refuses end nodes,
+conditions and targets with a path to a condition without its required result.
+`--from` refuses active waits, queued continuations, running probes and pending
+recovery records. Unresolved dependencies block a restart that would run an
+executable node. If the daemon is too old for `--from`, the CLI reports that an
+upgrade is needed and does not restart at entry.
+
 See `kontora skills show pipelines 'Workflow graphs'` for recovery limits.
 
 ## kontora release

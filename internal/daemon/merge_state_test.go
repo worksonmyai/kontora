@@ -39,7 +39,7 @@ func TestRefreshMergeStates(t *testing.T) {
 		{name: "merge", status: "done", branch: "kontora/work", initial: "unmerged", change: "merge", after: "merged", event: true},
 		{name: "human review", status: "human_review", branch: "kontora/work"},
 		{name: "branchless", status: "done"},
-		{name: "base edit", status: "done", branch: "kontora/work", initial: "unmerged", change: "base"},
+		{name: "base edit", status: "done", branch: "kontora/work", initial: "unmerged", change: "base", event: true},
 		{name: "leaves done", status: "done", branch: "kontora/work", initial: "unmerged", change: "status"},
 		{name: "ref disappears", status: "done", branch: "kontora/work", initial: "unmerged", change: "delete", event: true},
 		{name: "ticket branch checked out", status: "done", branch: "kontora/work", initial: "unmerged", change: "checkout", event: true},

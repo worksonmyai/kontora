@@ -33,6 +33,8 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/pause` | Pause a running ticket. On an agent epic, stop only its supervisor; running children continue. |
 | `POST /api/tickets/{id}/retry` | Retry eligible stopped work. The daemon handles cleanup and refuses replacement if it cannot confirm termination. Graph retry keeps the executable visit and loop counts, repeats a paused command condition, or re-arms an eligible wait. Refused at an `end` node. |
 | `POST /api/tickets/{id}/workflow-restart` | Start a new graph execution at entry (`{}` body), retaining history and worktree. The daemon checks the prior execution before starting a replacement. |
+| `GET /api/tickets/{id}/workflow-restart-preview?node=NODE` | Preview a new execution at `NODE`. Returns the node's exits and a `preview_token`. |
+| `POST /api/tickets/{id}/workflow-restart-from` | Apply a preview (`{"node":"NODE","preview_token":"TOKEN"}` body). Returns the saved ticket. |
 | `POST /api/tickets/{id}/workflow-release` | Release a declared human or plugin wait using inspected execution/wait identity and revision. See [durable releases](#durable-wait-releases). |
 | `POST /api/workflow-events/deployment` | Record immutable deployment evidence for matching present or future waits. See [durable releases](#durable-wait-releases). |
 | `POST /api/tickets/{id}/skip` | Skip the current pipeline stage. |
@@ -535,10 +537,41 @@ Same-status changes and every wake do not necessarily send notifications.
 `POST /api/tickets/{id}/workflow-restart` accepts `{}`. It creates a new execution
 at entry with fresh visit and loop counters. History, sidecar indexes and the
 existing worktree stay intact. Restart invalidates old wait IDs and does not undo
-prior effects. For retry and restart, the daemon clears eligible recovery records
-only after it confirms the previous work is no longer active. If work is still
-active or termination is uncertain, the daemon returns `409 Conflict` with the
-blocker. It does not start a replacement.
+prior effects. For retry and restart at entry, the daemon clears eligible
+recovery records only after it confirms the previous work is no longer active.
+If work is still active or termination is uncertain, the daemon returns
+`409 Conflict` with the blocker. It does not start a replacement.
+
+`GET /api/tickets/{id}/workflow-restart-preview?node=NODE` reads the current
+definition and ticket without writing anything. The response is `no-store`:
+
+```json
+{"node":"fix-review","node_type":"agent","exits":[{"port":"complete","to":"review"},{"port":"failed","to":"stop"}],
+ "first":"fix-review","first_type":"agent","status":"todo","execution_id":"OLD_EXECUTION","preview_token":"TOKEN"}
+```
+
+`exits` lists the node's configured edges. `first` names the first executable
+node or wait. The response omits `first` if traversal reaches an end node first.
+If `first` names an agent with `handoff: previous`, `warnings` explains why it
+runs without a handoff: the new execution has no earlier node output.
+
+`POST /api/tickets/{id}/workflow-restart-from` accepts
+`{"node":"NODE","preview_token":"TOKEN"}` and returns the saved ticket before
+pickup can move the cursor. Both fields are required and nonempty. The token
+binds the preview to the config revision, the node and the saved ticket. The
+daemon still checks whether the restart can proceed. If the config revision or
+ticket changes, the POST returns `409 Conflict`. Request a new preview instead
+of resending the token.
+
+Both endpoints require a saved execution. A wait, continuation, probe, plugin
+poll, claim or recovery record can still own that execution. If so, the endpoints
+return `409 Conflict`. The same status applies to end nodes, conditions and
+start nodes that can reach a condition without its required result. Unresolved
+dependencies block a restart that would run an executable node.
+
+If the new execution starts with a wait, the daemon arms it before saving. A
+deployment wait requires an existing worktree. Older daemons answer `404` or
+`405` for the selected-node routes instead of restarting at entry.
 
 Ordinary graph retry repeats the same executable identity with a fresh physical
 invocation, preserving execution ID, visit ID and loop counts. Retry at an `end`

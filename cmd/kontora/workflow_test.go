@@ -76,6 +76,7 @@ func TestWorkflowRestartValidation(t *testing.T) {
 	}{
 		{[]string{"workflow-restart", "graph-1", "extra"}, "unexpected argument"},
 		{[]string{"workflow-restart", "--tickets-dir", "/tmp/unused", "graph-1"}, "flag provided but not defined"},
+		{[]string{"workflow-restart", "--from", " ", "graph-1"}, "--from requires a node ID"},
 	} {
 		t.Run(fmt.Sprint(tc.args), func(t *testing.T) {
 			out, err := runCLI(t, nil, tc.args...)
@@ -99,4 +100,53 @@ func TestWorkflowRemoteDisplay(t *testing.T) {
 	out.Reset()
 	printRemoteConfig(&out, web.ConfigInfo{PipelineInfos: []web.PipelineInfo{{Name: "graph", GraphDefinition: &app.GraphDefinitionView{Entry: "write", Nodes: []app.GraphNodeView{{ID: "write"}}}}}})
 	assert.Contains(t, out.String(), "graph · entry write · 1 nodes")
+}
+
+func TestWorkflowRestartFromCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		older   bool
+		wantOut []string
+		wantErr string
+	}{
+		{name: "current daemon", wantOut: []string{"start:  fix-review (agent)", "exits:  complete -> review, failed -> stop", "warning: fix-review runs without a handoff", "workflow restarted at fix-review (todo)"}},
+		{name: "older daemon", older: true, wantErr: "does not support restarting from a node; upgrade"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.Method+" "+r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/tickets":
+					_, _ = fmt.Fprint(w, `{"tickets":[{"id":"graph-123","title":"Graph"}]}`)
+				case tc.older:
+					http.NotFound(w, r)
+				case r.URL.Path == "/api/tickets/graph-123/workflow-restart-preview":
+					assert.Equal(t, "fix-review", r.URL.Query().Get("node"))
+					_, _ = fmt.Fprint(w, `{"node":"fix-review","node_type":"agent","exits":[{"port":"complete","to":"review"},{"port":"failed","to":"stop"}],"first":"fix-review","first_type":"agent","status":"todo","preview_token":"token","warnings":["fix-review runs without a handoff"]}`)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/tickets/graph-123/workflow-restart-from":
+					var body web.WorkflowRestartFromRequest
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					assert.Equal(t, web.WorkflowRestartFromRequest{Node: "fix-review", PreviewToken: "token"}, body)
+					_, _ = fmt.Fprint(w, `{"id":"graph-123","status":"todo"}`)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = fmt.Fprint(w, `{"error":"not found"}`)
+				}
+			}))
+			defer srv.Close()
+			out, err := runCLI(t, nil, "workflow-restart", "--from", " fix-review ", "graph-", "--url", srv.URL)
+			assert.NotContains(t, calls, "POST /api/tickets/graph-123/workflow-restart", "a selected-node request never restarts at entry")
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, out, tc.wantErr)
+				return
+			}
+			require.NoError(t, err, out)
+			for _, want := range tc.wantOut {
+				assert.Contains(t, out, want)
+			}
+		})
+	}
 }

@@ -53,6 +53,7 @@ export function kontoraTickets() {
   let projectMembershipRefresh = 0;
   let graphMemo;
   let workflowCopyTimer;
+  let workflowRestartSeq = 0;
 
   return {
     ticketsRefreshing: false,
@@ -64,6 +65,7 @@ export function kontoraTickets() {
     workflowSelectedNode: Object.create(null),
     workflowEvidenceKey: '',
     workflowCopiedCommand: '',
+    workflowRestartPreview: null,
     daemonConnected: false,
 
     ticketRead(run, controller = new AbortController()) {
@@ -1414,7 +1416,7 @@ export function kontoraTickets() {
       const attempt = condition ? '' : ' · attempt ' + ((x.attempt || 0) + 1);
       const evaluating = condition && node.command && this.executionActive(t) ? ' · evaluating' : '';
       const lines = ['Current node: ' + x.current_node + (x.current_template ? ' · template ' + x.current_template : '') + evaluating,
-        'Execution ' + x.execution_id + ' · revision ' + x.revision + ' · visit ' + x.visit + attempt];
+        'Execution ' + x.execution_id + (x.start_node ? ' · started at ' + x.start_node : '') + ' · revision ' + x.revision + ' · visit ' + x.visit + attempt];
       const last = x.transitions?.at(-1);
       if (last) lines.push('Latest transition: ' + this.workflowTransitionText(last));
       const result = x.last_result;
@@ -1431,6 +1433,7 @@ export function kontoraTickets() {
     workflowTraceText(x) {
       if (!x) return '';
       const lines = (x.transitions || []).map(e => this.workflowTransitionText(e));
+      if (x.start_node) lines.unshift('Started at ' + x.start_node + ' (selected node)');
       if (x.wake) lines.push('Wake: ' + x.wake.reason + ' · wait ' + x.wake.wait_id + ' · count ' + x.wake.count + (x.continuation ? ' · continuation (not a retry)' : '') + '\n' + (x.wake.output || '') + '\nNext: ' + (x.wake.next || ''));
       for (const w of x.wait_history || []) lines.push(this.workflowWaitText(w, 'Historical wait'));
       return lines.join('\n');
@@ -1476,6 +1479,7 @@ export function kontoraTickets() {
 
     workflowSelectNode(id) {
       this.workflowSelectedNode[this.ticketKey(this.selectedTicket)] = id;
+      if (this.workflowRestartPreview?.node !== id) this.workflowRestartPreview = null;
     },
 
     workflowWaitEvidenceID(wait = this.selectedTicket?.graph_execution?.wait) {
@@ -1545,6 +1549,78 @@ export function kontoraTickets() {
     canRestartGraph(ticket = this.selectedTicket) {
       return this.isGraphTicket(ticket) && this.ticketCanControl(ticket) && !this.executionActive(ticket) &&
         ticket.status !== 'archived' && !(ticket.id in (this.plannotatorInFlight || {}) && Object.hasOwn(this.plannotatorInFlight, ticket.id));
+    },
+
+    // The daemon refuses a selected start while a wait or continuation owns the
+    // next transition, so the control is not offered then.
+    workflowCanRestartFrom(node, t = this.selectedTicket) {
+      const x = t?.graph_execution;
+      return !!node && ['agent', 'check', 'action', 'loop', 'wait'].includes(node.type) && this.canRestartGraph(t) &&
+        !this.isSecondary(t) && !t._graphDetailPending && !!x?.execution_id && !x.wait_authority && !x.continuation && !t.invocation_id;
+    },
+
+    workflowRestartNodes(t = this.selectedTicket) {
+      return (this.workflowCurrentDefinition(t)?.nodes || []).filter(node => this.workflowCanRestartFrom(node, t));
+    },
+
+    // A stored preview hides once its node can no longer be a restart target.
+    workflowRestartPreviewFor(nodeID) {
+      const p = this.workflowRestartPreview, t = this.selectedTicket;
+      if (!p || p.node !== nodeID || p.key !== this.ticketKey(t)) return null;
+      return this.workflowCanRestartFrom(this.workflowCurrentDefinition(t)?.nodes?.find(n => n.id === nodeID), t) ? p : null;
+    },
+
+    workflowRestartExitsText(preview) {
+      return (preview?.exits || []).map(exit => exit.port + ' → ' + exit.to).join(', ') || 'none';
+    },
+
+    // Drafts are saved first so the preview token covers the ticket the
+    // operator sees. The preview binds to the lifecycle state read with it.
+    async openWorkflowRestartPreview(nodeID) {
+      const t = this.selectedTicket, key = this.ticketKey(t);
+      const node = this.workflowCurrentDefinition(t)?.nodes?.find(n => n.id === nodeID);
+      if (!this.workflowCanRestartFrom(node, t) || this.lifecycleBusy(key)) return;
+      // Alpine wraps stored objects in proxies, so a sequence number identifies the request.
+      const seq = ++workflowRestartSeq;
+      this.workflowRestartPreview = { key, node: nodeID, seq, loading: true };
+      const settle = value => {
+        if (this.workflowRestartPreview?.seq === seq && !this._appDestroyed) this.workflowRestartPreview = { key, node: nodeID, seq, ...value };
+      };
+      if (!await this.lifecycleDraftBarrier(key)) return settle({ error: 'Latest ticket changes have not been saved. Save them before restarting.' });
+      const expected = this._lifecycleState(this.lifecycleResolve(key));
+      try {
+        const response = await fetch(this.ticketURL(key, '/workflow-restart-preview') + '?node=' + encodeURIComponent(nodeID), { cache: 'no-store' });
+        const body = await response.json().catch(() => null);
+        if (!response.ok || body?.node !== nodeID || !body.preview_token) {
+          return settle({ error: body?.error || 'Restart preview failed (HTTP ' + response.status + ').' });
+        }
+        if (expected !== this._lifecycleState(this.lifecycleResolve(key))) {
+          return settle({ error: 'The ticket changed while the preview loaded. Preview again.' });
+        }
+        settle({ expected, preview: body });
+      } catch (e) {
+        settle({ error: 'Restart preview failed: ' + e.message });
+      }
+    },
+
+    cancelWorkflowRestartPreview() {
+      this.workflowRestartPreview = null;
+    },
+
+    // A preview submits once. A conflict or a lost response refreshes the
+    // ticket; it never fetches a new preview or sends the request again.
+    async confirmWorkflowRestartFrom() {
+      const p = this.workflowRestartPreview;
+      if (!p?.preview || p.key !== this.ticketKey(this.selectedTicket)) return;
+      this.workflowRestartPreview = null;
+      const result = await this.dispatchLifecycle(p.key, { id: 'workflow-restart-from', expected: p.expected,
+        body: { node: p.node, preview_token: p.preview.preview_token } });
+      if (result.outcome === 'obsolete') {
+        this.workflowRestartPreview = { key: p.key, node: p.node, error: 'The ticket changed after the preview. Preview again.' };
+      } else if (result.outcome === 'failed') {
+        await this._lifecycleRefresh(p.key);
+      }
+      return result;
     },
 
     async restartGraphWorkflow() {

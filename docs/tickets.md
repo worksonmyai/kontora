@@ -563,15 +563,28 @@ inspection.
 visit and loop counters. It retains history and the existing worktree. It does
 not undo prior effects.
 
-For **Retry**, **Run again**, and **Restart workflow**, the daemon handles cleanup
+For **Retry**, **Run again**, and restart at `entry`, the daemon handles cleanup
 and clears eligible recovery records once it confirms the prior work stopped.
 For an interrupted workflow invocation, a change to `instance_name` does not
 prevent recovery when the local journal matches the old claim and confirms it
-stopped. Otherwise, the daemon reports what is still active or uncertain and
-blocks replacement.
+stopped. If work is active or termination is uncertain, the daemon reports the
+blocker and refuses replacement.
 A missing tmux window does not prove that detached processes stopped. Offline
 retry cannot clear interrupted executions. Use the dashboard or a
 [daemon-backed CLI retry](cli.md#kontora-retry-ticket_id).
+
+`kontora workflow-restart --from NODE TICKET_ID` starts the new execution at a
+selected node and records it in `graph_state.start_node`. Earlier nodes are
+skipped. The previous execution remains in `graph_state.previous_executions`.
+If the first node to run is an agent with `handoff: previous`, the preview warns
+that there is no earlier output to pass.
+
+On desktop, select a node in the Workflow tab and click **restart from here**.
+On a phone, open the Workflow disclosure. Choose a node under **Restart from
+node** and tap **Preview restart**. Check the node's configured exits, then
+confirm with **Restart from NODE**. The daemon refuses the restart while a
+wait, continuation, claim or recovery record still owns the execution. If the
+ticket or config changes after the preview, request a new preview before confirming.
 
 Graph annotations and Plannotator rework are deferred and refused. Upgrade all
 clients and daemons sharing config or ticket storage together.
@@ -624,7 +637,7 @@ do not delete or change its worktree manually.
 | Retry | Re-arms the same eligible wait without resetting its deadline. |
 | Run, move, schedule, init, done | Cannot bypass the wait. |
 | Cancel | Invalidates wake authority and stops an active probe. |
-| Workflow restart | Creates a new execution and invalidates old wait IDs; history and worktree remain. |
+| Workflow restart at `entry` | Creates a new execution and invalidates old wait IDs; history and worktree remain. |
 | Delete or Claim/transfer | Refused until the active wait is cancelled. |
 | Upload | Strips resumable graph/wait authority; imports an open draft. |
 

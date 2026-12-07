@@ -815,7 +815,7 @@ const pluginChannelYAML = `notifications:
         tags: [ops, mail]
 `;
 const pluginChannelTypes = [{ type: 'slack/message', plugin: 'slack', secret: true, fields: [
-  { name: 'channel', type: 'string' },
+  { name: 'channel', type: 'string', required: true, sensitive: true },
   { name: 'thread', type: 'bool' },
   { name: 'limit', type: 'int' },
   { name: 'tags', type: 'string_list' },
@@ -862,7 +862,11 @@ test('changing a plugin credential source keeps the with mapping', async () => {
   assert.equal(state.settingsNotifSecretMode('team'), 'env');
   const parse = text => yaml.parse(text, { intAsBigInt: true });
   const original = parse(raw).notifications.channels.team.with;
-  assert.deepEqual(parse(state.settingsNotifWithYAML('team')), original);
+  const preview = state.settingsNotifPluginFieldsText(state.settingsNotifChannel('team').type);
+  assert.match(preview, /channel: string · required · sensitive/);
+  assert.match(preview, /thread: bool · optional/);
+  assert.doesNotMatch(preview, /C001|true|9007199254740991|ops|mail/);
+  assert.match(state.settingsNotifPluginFieldsText('slack/unknown'), /Field metadata is not available/);
   state.settingsNotifChannel('team').secret_env = 'NEW_SLACK_TOKEN';
   assert.equal(await state.saveSettings(), true, state.settingsErrors.join('\n'));
   assert.deepEqual(parse(raw).notifications.channels.team, { type: 'slack/message', secret_env: 'NEW_SLACK_TOKEN', with: original });
@@ -879,8 +883,8 @@ test('plugin type lookup and credential edits preserve exact catalog names', asy
   const spaced = { ...pluginChannelTypes[0], type, secret: false };
   for (const channel_types of [[spaced], [...pluginChannelTypes, spaced]]) {
     const state = await settingsState(raw, { state: { configCache: { channel_types } } });
-    assert.equal(state.settingsNotifTarget('team'), type);
-    assert.equal(state.settingsNotifTypeSpec('team').secret, 'A credential is optional for this channel type.');
+    assert.equal(state.settingsNotifTarget(state.settingsNotifChannel('team')), type);
+    assert.equal(state.settingsNotifTypeSpec(type).secret, 'A credential is optional for this channel type.');
     state.settingsNotifSetSecretMode('team', 'none');
     assert.equal(state.settingsClientIssues().length, 0);
     const channel = yaml.parse(await state._settingsWrite()).notifications.channels.team;
@@ -904,7 +908,7 @@ test('the notification diff keeps built-in fields only for unknown types without
   }
 });
 
-test('plugin settings display uses literal channel names and preserves large YAML integers', async () => {
+test('plugin channel credential edits preserve literal names and large YAML integers', async () => {
   const text = `notifications:
   channels:
     1.0: { type: slack/message, with: { description: decimal } }
@@ -912,15 +916,18 @@ test('plugin settings display uses literal channel names and preserves large YAM
     0x1: { type: slack/message, with: { limit: 9007199254740993 } }
 `;
   const state = await settingsState(text);
-  const parse = text => yaml.parse(text, { intAsBigInt: true });
-  assert.deepEqual(parse(state.settingsNotifWithYAML('1.0')), { description: 'decimal' });
-  assert.deepEqual(parse(state.settingsNotifWithYAML('1')), { description: 'integer' });
-  assert.deepEqual(parse(state.settingsNotifWithYAML('0x1')), { limit: 9007199254740993n });
+  assert.deepEqual([...state.settingsNotifChannelNames()], ['0x1', '1', '1.0']);
   state.settingsNotifChannel('1.0').secret_env = 'DECIMAL_TOKEN';
-  const reopened = await settingsState(await state._settingsWrite());
+  const saved = await state._settingsWrite();
+  const reopened = await settingsState(saved);
   assert.equal(reopened.settingsNotifChannel('1.0').secret_env, 'DECIMAL_TOKEN');
   assert.equal(reopened.settingsNotifChannel('1').secret_env, '');
-  assert.deepEqual(parse(reopened.settingsNotifWithYAML('0x1')), { limit: 9007199254740993n });
+  const mappings = source => {
+    const doc = yaml.parseDocument(source, { intAsBigInt: true });
+    const channels = doc.getIn(['notifications', 'channels']);
+    return channels.items.map(pair => [pair.key.source, pair.value.get('with').toJS(doc)]);
+  };
+  assert.deepEqual(mappings(saved), mappings(text));
 });
 
 for (const mode of ['none', 'file']) {
@@ -940,7 +947,6 @@ ${override ? '        secret_env: OVERRIDE_TOKEN\n' : ''}      other: { type: we
       const config = { channel_types: [{ ...pluginChannelTypes[0], secret: false }] };
       const state = await settingsState(text, { state: { configCache: config } });
       assert.equal(state.settingsNotifSecretMode('team'), 'env');
-      assert.deepEqual(yaml.parse(state.settingsNotifWithYAML('team')), { channel: 'C001' });
       state.settingsNotifSetSecretMode('team', mode);
       if (mode === 'file') state.settingsNotifChannel('team').secret_file = '/run/slack-token';
       const saved = await state._settingsWrite();

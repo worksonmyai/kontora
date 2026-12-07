@@ -519,6 +519,9 @@ The wait includes its ID, kind, phase, absolute times, poll count, output,
 For plugin waits, `graph_execution.wait.poll` is the effective interval in integer
 nanoseconds. The API omits this field when the effective interval is zero. The
 wait can also include `next_poll`, `probe_summary`, and `probe_error`.
+An armed plugin wait that matches the active workflow can include `plugin_release` on the ticket if this daemon owns the wait.
+Its `config_revision` matches `/api/config`, and `remaining_ms` measures time to the deadline on the daemon clock.
+This projection is for CLI guidance. The daemon still checks release requests when it receives them.
 `graph_definition.nodes[].poll` is the configured override as a duration string,
 including `"0s"` for an explicit zero. The API omits the override when unset.
 These nodes can also include `with`, with sensitive settings masked. These
@@ -604,7 +607,9 @@ A new release requires a pending, armed human or plugin wait. Omit `port` for a
 human wait, which always takes `released`. For a new plugin release, send an
 explicit outgoing `port` such as `"pass"` to the daemon listed in the ticket's
 `claimed_by`. Expired deadlines, changed definitions, unresolved journals or
-recovery prevent a new release.
+recovery prevent a new release. If the selected destination wait cannot start,
+for example because a required checkout is missing, the daemon returns `409`.
+It does not record a receipt or change the ticket.
 
 An identical retry with the same ticket and request ID returns the stored
 receipt. Reusing the request ID with a changed payload, including `port`,
@@ -642,8 +647,12 @@ applicable `reason`, `operator`, `repository`, `environment`, and `commit` field
 Malformed input returns `400`; missing tickets return `404`; state/evidence conflicts return `409`.
 An unavailable daemon release service returns `503`.
 
-The daemon persists acceptance before acknowledgement and each ticket's release evidence before enqueueing.
-Success does not guarantee immediate continuation. Dependencies, ownership, capacity and recovery still apply.
+A receipt confirms durable acceptance, not that a ticket advanced. A deployment
+receipt remains available even if a matching ticket's destination wait cannot
+start. A failed deployment destination check saves no ticket application and does
+not set `last_error`. If a saved application fails while its source is still
+current, the daemon attempts to record the failure in the ticket's `last_error`
+and retries after a delay.
 Receipts and application journals live under `<tickets_dir>/.workflow-events/`, outside
 logs and the reserved `.kontora` directory. They have no automatic expiry.
 Wait state, invocation/finalization journals and `<logs_dir>/<ticket>/workflow-probe.json`
@@ -1221,7 +1230,7 @@ If the branch and base share history and no check finds a match, the state is `u
 }
 ```
 
-The API applies the predicates before sorting and paging. Omit `activity` for Any time. Each range needs at least one inclusive Unix millisecond bound. An omitted edge stays open. Repeated ranges match if any range contains the latest valid update, finish, start, or creation time. The client resolves local dates before sending ranges.
+The API applies the filters before sorting and paging. The `machine` filter does not restrict `open` tickets. Other filters still apply. Omit `activity` for Any time. Each range needs at least one inclusive Unix millisecond bound. An omitted edge stays open. Repeated ranges match if any range contains the latest valid update, finish, start, or creation time. The client resolves local dates before sending ranges.
 
 Each window accepts a limit from 1 to 100. Send its `continue` value with the same window column and group. Keep the query fields unchanged, including `day`, `time_zone`, and `group_by`. `retry` and `excluded` can change. The API returns 409 if the window's ordered ticket identities changed. Start over at the first page. The API does not keep a fixed snapshot across requests.
 

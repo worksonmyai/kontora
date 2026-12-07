@@ -604,12 +604,11 @@ export function kontoraTerminal() {
           return specs.every(function(spec) { return spec === '?'; });
         });
       });
-      // Escape drops read-write mode instead of reaching the agent, and stops
-      // there: the body Escape chain would otherwise see a read-only terminal
-      // on the same keypress and close the ticket.
+      // Desktop ticket sessions forward Escape to the agent. Other terminals
+      // use it to release control without closing the surrounding view.
       var self = this;
       term.attachCustomKeyEventHandler(function(e) {
-        if (e.type !== 'keydown' || e.key !== 'Escape' || !self.terminalRW) return true;
+        if (e.type !== 'keydown' || e.key !== 'Escape' || !self.terminalRW || self.desktopSessionActive?.()) return true;
         e.preventDefault();
         e.stopPropagation();
         self.toggleTerminalRW();

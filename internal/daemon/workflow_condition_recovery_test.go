@@ -267,6 +267,7 @@ func TestWorkflowConditionRecoveryStoppedReplay(t *testing.T) {
 func TestWorkflowConditionRecoveryWithoutStopProofStaysBlocked(t *testing.T) {
 	f, j := newConditionRecoveryFixture(t)
 	j.Phase = "recovery_required"
+	j.Window = nil
 	j.Result = &pipeline.GraphConditionResult{NodeID: j.NodeID, EvaluationID: j.EvaluationID, TerminationUncertain: true}
 	require.NoError(t, saveWorkflowCondition(f.h.cfg, j))
 	for range 2 {
@@ -306,14 +307,20 @@ func TestWorkflowConditionActionsRequireMatchingStopProof(t *testing.T) {
 		name string
 		run  func(*Daemon, string) error
 	}{{"retry", (*Daemon).RetryTicket}, {"restart", (*Daemon).WorkflowRestart}} {
-		for _, evidence := range []string{"saved stop", "matching launch", "other launch evaluation", "other result evaluation", "no result", "stale journal", "foreign journal"} {
+		for _, evidence := range []string{"saved stop", "matching launch", "recorded window stopped", "recorded window present", "other launch evaluation", "other result evaluation", "no result", "stale journal", "foreign journal"} {
 			t.Run(action.name+"/"+evidence, func(t *testing.T) {
 				f, j := newConditionRecoveryFixture(t)
 				require.NoError(t, f.tkt.SetField("status", string(ticket.StatusPaused)))
 				f.write(t)
 				j.Phase = "recovery_required"
 				j.Result = &pipeline.GraphConditionResult{NodeID: j.NodeID, EvaluationID: j.EvaluationID, ExitCode: 1}
+				f.d.windows.inspectIdentity = func(id tmux.WindowIdentity) (bool, error) {
+					require.Equal(t, *j.Window, id)
+					return evidence != "recorded window stopped", nil
+				}
 				switch evidence {
+				case "recorded window stopped", "recorded window present":
+					j.Result.TerminationUncertain = true
 				case "matching launch", "other launch evaluation":
 					j.Result.TerminationUncertain = true
 					r := launchjournal.Record{TicketID: j.TicketID, Generation: "condition-gen", Evaluation: j.EvaluationID,
@@ -338,7 +345,7 @@ func TestWorkflowConditionActionsRequireMatchingStopProof(t *testing.T) {
 
 				err := action.run(f.d, f.tkt.ID)
 				got := f.h.readTask(f.tkt.ID + ".md")
-				if evidence != "saved stop" && evidence != "matching launch" {
+				if evidence != "saved stop" && evidence != "matching launch" && evidence != "recorded window stopped" {
 					require.ErrorIs(t, err, web.ErrInvalidState)
 					require.Equal(t, before, got)
 					requireConditionRecoveryReservation(t, f)

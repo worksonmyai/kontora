@@ -372,7 +372,7 @@ func (f boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *bo
 	facets := [...]boardFacetMatch{
 		{"project", row.project, projectTerm},
 		{"agent", agent, boardMatchesToken(q.Agent, t.Agent, agent, false)},
-		{"machine", machine, boardMatchesToken(q.Machine, row.machine, machine, false)},
+		{"machine", machine, t.Status == string(ticket.StatusOpen) || boardMatchesToken(q.Machine, row.machine, machine, false)},
 		{"epic", epic, boardMatchesToken(q.Epic, epicID, epic, false)},
 		{"is", "", flag},
 		{"project_pick", row.project, q.ProjectPick == "" || q.ProjectPick == row.project},

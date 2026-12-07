@@ -54,7 +54,7 @@ func (d *Daemon) reconcileWorkflowDeployment(ctx context.Context, path string, c
 		for _, st := range stored {
 			w := workflowWait(st.Ticket)
 			if w == nil || w.Kind != "deployment" || w.Phase != "pending" || w.Disarmed ||
-				w.Repository != event.Receipt.Repository || w.Environment != event.Receipt.Environment || workflowEventHasApplication(event, st.Ticket) {
+				w.Repository != event.Receipt.Repository || w.Environment != event.Receipt.Environment || workflowEventHasApplication(event, st.Ticket, st.FilePath) {
 				continue
 			}
 			if _, err := d.workflowActionTicket(repo, st.Ticket.ID); err != nil {
@@ -92,12 +92,17 @@ func (d *Daemon) acceptDeploymentApplication(path string, receipt *ticket.Workfl
 	defer workflowEventsMu.Unlock()
 	// Another request or replay can append applications while Git is running.
 	// Never write the event snapshot back over those durable applications.
-	event, err := readWorkflowEvent(path)
-	if err != nil || event.Kind != "deployment" || !reflect.DeepEqual(event.Receipt, receipt) {
-		return
-	}
+	var event *workflowEvent
 	var application *workflowEventApplication
-	err = d.withTicketMutation(func(repo app.MutationRepository) error {
+	err := d.withTicketMutation(func(repo app.MutationRepository) error {
+		var err error
+		event, err = readWorkflowEvent(path)
+		if err != nil {
+			return err
+		}
+		if event.Kind != "deployment" || !reflect.DeepEqual(event.Receipt, receipt) {
+			return errExecutionChanged
+		}
 		st, err := d.workflowActionTicket(repo, snapshot.Ticket.ID)
 		if err != nil {
 			return err
@@ -105,7 +110,7 @@ func (d *Daemon) acceptDeploymentApplication(path string, receipt *ticket.Workfl
 		t, before := st.Ticket, snapshot.Ticket
 		if st.FilePath != snapshot.FilePath || t.Path != before.Path || t.Branch != before.Branch ||
 			t.Pipeline != before.Pipeline || t.Stage != before.Stage || !reflect.DeepEqual(t.GraphState, before.GraphState) ||
-			workflowEventHasApplication(event, t) {
+			workflowEventHasApplication(event, t, st.FilePath) {
 			return errExecutionChanged
 		}
 		application, err = d.releaseApplication(t, st.FilePath, receipt, "")
@@ -118,9 +123,5 @@ func (d *Daemon) acceptDeploymentApplication(path string, receipt *ticket.Workfl
 	if err != nil {
 		return
 	}
-	if err := d.applyWorkflowEvent(event, application); err != nil {
-		return
-	}
-	application.Applied = true
-	_ = saveWorkflowEvent(path, event)
+	d.reconcileWorkflowApplication(path, event, application)
 }

@@ -98,6 +98,7 @@ func TestBoardQueryAcrossSources(t *testing.T) {
 		{"before", "Early match", "/repo/api", "done", start.Add(-time.Millisecond), start.Add(-time.Millisecond)},
 		{"after", "Late match", "/repo/api", "done", end.Add(time.Millisecond), end},
 		{"irrelevant", "Different title", "/repo/api", "done", end, end},
+		{"draft", "Open draft", "/repo/api", "open", end, end},
 		{"foreign", "Foreign status", "/repo/api", "outside", end, end},
 	} {
 		text := fmt.Sprintf("---\nid: %s\nstatus: %s\npath: %s\ncreated: %s\n---\n# %s\n", tc.id, tc.status, tc.repo, tc.created.Format(time.RFC3339Nano), tc.title)
@@ -114,7 +115,7 @@ func TestBoardQueryAcrossSources(t *testing.T) {
 	go func() { errCh <- d.Run(ctx) }()
 	require.Eventually(t, func() bool {
 		sources := d.ListTicketSources()
-		return len(sources) == 1 && sources[0].Available && len(d.ListTickets(web.ListTicketsOptions{})) == 5
+		return len(sources) == 1 && sources[0].Available && len(d.ListTickets(web.ListTicketsOptions{})) == 6
 	}, 5*time.Second, 10*time.Millisecond)
 	source := d.ListTicketSources()[0].ID
 	q := web.BoardQueryRequest{View: "desktop", Text: "match", Project: []web.BoardToken{{Value: "api", Exact: true}},
@@ -128,6 +129,32 @@ func TestBoardQueryAcrossSources(t *testing.T) {
 	assert.Contains(t, first.Statuses, "outside")
 	assert.Equal(t, 10, first.Columns["done"].Unfiltered)
 	assert.Equal(t, map[string]int{"api": 2, "api-sdk": 2}, first.Facets["project"])
+	for _, tc := range []struct {
+		name, text, machine string
+		exact               bool
+		open, done          int
+	}{
+		{name: "exact machine", machine: "remote machine", exact: true, open: 2, done: 5},
+		{name: "partial machine", machine: "remote", open: 2, done: 5},
+		{name: "unknown machine", machine: "unknown", exact: true, open: 2},
+		{name: "text still applies", machine: "remote", text: "match", done: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			filtered := d.QueryBoard(ctx, web.BoardQueryRequest{View: "desktop", Text: tc.text,
+				Machine: []web.BoardToken{{Value: tc.machine, Exact: tc.exact}}})
+			assert.Equal(t, tc.open, filtered.Columns["open"].Total)
+			assert.Equal(t, tc.done, filtered.Columns["done"].Total)
+			lookup, err := d.LookupTickets(ctx, web.TicketLookupRequest{Mode: "search", Scope: "all", Query: tc.text, Limit: 20,
+				Filters: web.TicketLookupFilters{Machine: []web.TicketLookupTerm{{Value: tc.machine, Exact: tc.exact}}}})
+			require.NoError(t, err)
+			counts := map[string]int{}
+			for _, row := range lookup.Tickets {
+				counts[row.Status]++
+			}
+			assert.Equal(t, tc.open, counts[string(ticket.StatusOpen)])
+			assert.Equal(t, tc.done, counts[string(ticket.StatusDone)])
+		})
+	}
 	q.Windows[0].Continue = first.Windows[0].Continue
 	require.NoError(t, q.Validate())
 	second := d.QueryBoard(ctx, q)

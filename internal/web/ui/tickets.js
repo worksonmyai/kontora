@@ -15,6 +15,12 @@ function quoteShellArg(s) {
   return "'" + s.replaceAll("'", "'\\''") + "'";
 }
 
+function stampPluginRelease(ticket) {
+  const ms = ticket?.plugin_release?.remaining_ms;
+  if (Number.isSafeInteger(ms) && ms > 0) ticket._pluginReleaseExpiresAt = performance.now() + ms;
+  return ticket;
+}
+
 function projectMembership(config) {
   const home = config?.home_dir || '';
   const entries = (config?.projects || []).map(project => [project.name,
@@ -86,7 +92,7 @@ export function kontoraTickets() {
       }
       const data = await response.json();
       signal.throwIfAborted();
-      return data;
+      return stampPluginRelease(data);
     },
 
     ticketReadUnauthorized() {
@@ -447,6 +453,7 @@ export function kontoraTickets() {
             if (this._appDestroyed || this.needsAuth) return;
             const incoming = (data.tickets || []).map(t => {
               this._reconcileWorkflowReleaseReceipts?.(t);
+              stampPluginRelease(t);
               return this.boardEntry(this.isGraphTicket(t) ? { ...t, _graphDetailPending: true } : t);
             });
             this._protectPendingMoves?.(incoming, touched);
@@ -501,6 +508,8 @@ export function kontoraTickets() {
               projection._graphDetailPending = true;
             }
             projection.graph_definition = current.graph_definition;
+            projection.plugin_release = current.plugin_release;
+            projection._pluginReleaseExpiresAt = current._pluginReleaseExpiresAt;
           }
         }
         this.queueTicketUpdate(projection, { openTerminal: false });
@@ -950,6 +959,8 @@ export function kontoraTickets() {
             this.selectedTicket.attempt = ticket.attempt;
             this.selectedTicket.graph_definition = ticket.graph_definition;
             this.selectedTicket.graph_execution = ticket.graph_execution;
+            this.selectedTicket.plugin_release = ticket.plugin_release;
+            this.selectedTicket._pluginReleaseExpiresAt = ticket._pluginReleaseExpiresAt;
             this.selectedTicket._graphDetailPending = ticket._graphDetailPending;
             this.selectedTicket.last_error = ticket.last_error;
             this.selectedTicket.can_control = ticket.can_control;
@@ -1074,6 +1085,7 @@ export function kontoraTickets() {
     connectSSE() {
       if (this._appDestroyed || this.needsAuth) return;
       if (this._eventSource) this._eventSource.close();
+      this.daemonConnected = false;
       const generation = ++streamGeneration;
       const es = new EventSource('/api/events');
       this._eventSource = es;
@@ -1097,6 +1109,7 @@ export function kontoraTickets() {
           // A reconnect may reach a daemon with a different instance name.
           this.invalidateConfigReads();
           this._runOwnerIdentityStale = true;
+          ++this._selectedTicketUpdateSeq;
           this.now = Date.now();
           if (this.boardScoped) this.ticketLookupRefresh?.();
           else this.scheduleBoardFlush();
@@ -1112,7 +1125,7 @@ export function kontoraTickets() {
         else this.resyncTickets();
       });
       on('ticket_updated', (e) => {
-        this.queueTicketUpdate(JSON.parse(e.data));
+        this.queueTicketUpdate(stampPluginRelease(JSON.parse(e.data)));
         this.scheduleBoardActivityRefresh();
       });
       on('secondary_ticket_updated', (e) => {
@@ -1161,11 +1174,15 @@ export function kontoraTickets() {
         this.scheduleBoardActivityRefresh();
         this._assistantRefreshConfig();
         this.companionRefresh();
+        this.invalidateConfigReads();
+        this._runOwnerIdentityStale = true;
+        ++this._selectedTicketUpdateSeq;
         if (this.boardScoped) {
           this.invalidateBoardQuery();
           this.ticketLookupRefresh?.();
         }
-        this.refreshConfigCache();
+        if (isPluginWaitKind(this.selectedTicket?.graph_execution?.wait?.kind)) void this.resyncTickets();
+        else this.refreshConfigCache();
         this._settingsRefreshForm();
       });
       on('plannotator_started', (e) => {
@@ -1334,6 +1351,55 @@ export function kontoraTickets() {
       return 'The daemon resumes this visit automatically when the timer or check is satisfied, or its deadline expires.';
     },
 
+    workflowPluginReleaseIdentity(t) {
+      const x = t?.graph_execution, w = x?.wait;
+      if (!this.ticketCanControl(t) || !this.workflowWaiting(t) || this.executionActive(t) ||
+          !t.claimed_by || t.claimed_by !== this.localMachineName('') || t.invocation_id ||
+          !isPluginWaitKind(w.kind) || w.phase !== 'pending' || w.disarmed || w.receipt || w.invocation_id ||
+          !x.execution_id || !w.id || w.execution_id !== x.execution_id || w.visit_id !== x.visit_id ||
+          w.node_id !== x.current_node || w.node_id !== t.stage || !Number.isSafeInteger(x.revision) || x.revision < 0) return '';
+      const { plugin_release: release, _pluginReleaseExpiresAt: expiresAt } = t;
+      if (!Number.isSafeInteger(release?.config_revision) || release.config_revision !== this.configCache?.revision ||
+          !Number.isFinite(expiresAt) || expiresAt <= performance.now() ||
+          !Number.isFinite(Date.parse(w.deadline)) || w.deadline.startsWith('0001-')) return '';
+      return JSON.stringify([x.execution_id, w.id, x.revision, w.kind, w.deadline]);
+    },
+
+    workflowPluginReleaseRecipe() {
+      const t = this.selectedTicket;
+      if (this._appDestroyed || this.needsAuth || !this.daemonConnected || this._runOwnerIdentityStale || this.ticketsRefreshing ||
+          this.ticketsLoadError || this.ticketDetailRefreshError || this.detailLoading || t?._graphDetailPending ||
+          this.currentView === 'archive') return null;
+      const inspected = this.workflowPluginReleaseIdentity(t);
+      if (!inspected || inspected !== this.workflowPluginReleaseIdentity(this.tickets.find(row => this.sameTicket(row, t)))) return null;
+      const { execution_id, revision, wait: { id, node_id, kind, deadline } } = t.graph_execution;
+      const graph = this.workflowCurrentDefinition(t);
+      if (!graph?.nodes.some(n => n.id === node_id && n.type === 'wait' && n.mode === kind)) return null;
+      const ports = graph.edges?.filter(e => e.from.node === node_id).map(e => quoteShellArg(e.from.port)) || [];
+      if (!ports.length) return null;
+      return { ports, key: JSON.stringify([this.ticketKey(t), execution_id, id, deadline]), expiresAt: t._pluginReleaseExpiresAt,
+        command: 'kontora release --execution-id ' + quoteShellArg(execution_id) +
+          ' --wait-id ' + quoteShellArg(id) + ' --revision ' + revision +
+          ' --request-id REQUEST --reason REASON --port PORT -- ' + quoteShellArg(t.id) };
+    },
+
+    workflowPluginReleaseExpiry() {
+      let timer;
+      return {
+        expired: true,
+        setExpiry(expiresAt) {
+          clearTimeout(timer);
+          const check = () => {
+            const remaining = expiresAt - performance.now();
+            this.expired = remaining <= 0;
+            if (remaining > 0) timer = setTimeout(check, Math.ceil(Math.min(remaining, 2_147_483_647)));
+          };
+          check();
+        },
+        destroy() { clearTimeout(timer); },
+      };
+    },
+
     workflowTransitionText(edge) {
       if (!edge) return '';
       return 'r' + edge.revision + ': ' + edge.from + '.' + edge.port + ' -> ' + edge.to +
@@ -1412,17 +1478,29 @@ export function kontoraTickets() {
       this.workflowSelectedNode[this.ticketKey(this.selectedTicket)] = id;
     },
 
-    workflowWaitEvidenceOpen() {
-      const x = this.selectedTicket?.graph_execution;
-      return !!x?.wait && this.workflowEvidenceKey === JSON.stringify([this.ticketKey(this.selectedTicket), x.execution_id, x.wait.id]);
+    workflowWaitEvidenceID(wait = this.selectedTicket?.graph_execution?.wait) {
+      const t = this.selectedTicket;
+      return wait?.id ? JSON.stringify([this.ticketKey(t), wait.execution_id || t.graph_execution?.execution_id, wait.id]) : '';
+    },
+
+    workflowWaitEvidenceOpen(wait) {
+      const key = this.workflowWaitEvidenceID(wait);
+      return !!key && key === this.workflowWaitEvidenceID() && key === this.workflowEvidenceKey;
+    },
+
+    workflowClickWaitEvidence(wait, event) {
+      const key = this.workflowWaitEvidenceID(wait);
+      if (!key || key !== this.workflowWaitEvidenceID()) return;
+      event.preventDefault();
+      this.workflowEvidenceKey = key === this.workflowEvidenceKey ? '' : key;
     },
 
     workflowToggleWaitEvidence() {
-      const x = this.selectedTicket?.graph_execution;
-      if (!x?.wait || this.selectedTicket._graphDetailPending) return;
+      const wait = this.selectedTicket?.graph_execution?.wait;
+      if (!wait || this.selectedTicket._graphDetailPending) return;
       if (this.workflowWaitEvidenceOpen()) { this.workflowEvidenceKey = ''; return; }
-      this.workflowEvidenceKey = JSON.stringify([this.ticketKey(this.selectedTicket), x.execution_id, x.wait.id]);
-      this.workflowSelectNode(x.wait.node_id);
+      this.workflowEvidenceKey = this.workflowWaitEvidenceID(wait);
+      this.workflowSelectNode(wait.node_id);
       this.switchTab('workflow');
     },
 

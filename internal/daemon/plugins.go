@@ -60,11 +60,6 @@ func (d *Daemon) startPlugins(ctx context.Context, cfg *config.Config, plugins c
 	}, nil
 }
 
-func (d *Daemon) enterHostWrite() func() {
-	d.pluginHostWrites.Add(1)
-	return func() { d.pluginHostWrites.Add(-1) }
-}
-
 func pluginSpecs(cfg *config.Config, plugins configload.Plugins) map[string]registry.Spec {
 	specs := make(map[string]registry.Spec, len(plugins))
 	for name, plugin := range plugins {

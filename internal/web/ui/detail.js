@@ -6,6 +6,14 @@ const SETTINGS_ROUTE_KEYS = ['general', 'environment', 'agents', 'stages', 'pipe
   'web', 'assistant', 'plannotator', 'notifications', 'statuses', 'display'];
 const HISTORY_KEY = '__kontoraHistory';
 const HISTORY_DESTINATION = Symbol('settings history destination');
+const SESSION_HEADER_PREF = 'kontora-session-header-expanded';
+const SESSION_FOCUS_PREF = 'kontora-session-focus';
+function sessionPreference(key) {
+  try { return localStorage.getItem(key) === '1'; } catch { return false; }
+}
+function saveSessionPreference(key, enabled) {
+  try { localStorage.setItem(key, enabled ? '1' : '0'); } catch {}
+}
 const historyIdentity = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
 function historyMetadata(state) {
   const m = state?.[HISTORY_KEY];
@@ -43,6 +51,54 @@ export function kontoraDetail() {
     mobileColumnKey: '',
     mobileColumnRouteError: '',
     _chainActionSubject: null,
+    sessionDrawerOpen: false,
+    sessionHeaderExpanded: sessionPreference(SESSION_HEADER_PREF),
+    sessionFocus: sessionPreference(SESSION_FOCUS_PREF),
+
+    desktopSessionActive() {
+      return !this.isMobile && this.boardDetailOpen() && this.activeTab === 'session' && !this.isSecondary(this.selectedTicket);
+    },
+    sessionFocused() {
+      return this.sessionFocus && this.desktopSessionActive();
+    },
+    get sessionDrawerScope() {
+      return this.desktopSessionActive() ? this.ticketKey(this.selectedTicket) : null;
+    },
+    sessionFocusStatus() {
+      const running = this.stageRibbon().find(seg => seg.state === 'running');
+      return running ? `${running.name} · ${running.meta}` : this.workflowStatusLabel(this.selectedTicket);
+    },
+    _focusSessionControl(control) {
+      // Alpine shows an x-show element on the next animation frame.
+      this.$nextTick(() => requestAnimationFrame(() => {
+        document.querySelector(`[data-ticket-detail] [data-session-control="${control}"]`)?.focus();
+      }));
+    },
+    toggleSessionHeader() {
+      this.sessionHeaderExpanded = !this.sessionHeaderExpanded;
+      saveSessionPreference(SESSION_HEADER_PREF, this.sessionHeaderExpanded);
+      this._focusSessionControl(this.sessionHeaderExpanded ? 'sessionCollapse' : 'sessionExpand');
+    },
+    toggleSessionFocus() {
+      this.sessionFocus = !this.sessionFocus;
+      this.sessionDrawerOpen = false;
+      saveSessionPreference(SESSION_FOCUS_PREF, this.sessionFocus);
+      this._focusSessionControl(this.sessionFocus ? 'sessionFocusExit' : 'sessionFocusEnter');
+    },
+    toggleSessionDrawer() {
+      this.sessionDrawerOpen = !this.sessionDrawerOpen;
+      this._focusSessionControl(this.sessionDrawerOpen ? 'sessionDrawerClose' : 'sessionDrawerToggle');
+    },
+    sessionEscape(event) {
+      if (!this.desktopSessionActive()) return false;
+      if (this.terminalRW) return true;
+      if (event.repeat) return true;
+      if (this.sessionDrawerOpen) this.toggleSessionDrawer();
+      else if (this.sessionFocus) this.toggleSessionFocus();
+      else return false;
+      event.preventDefault();
+      return true;
+    },
 
     // Only the visible board selection or the Assistant route's explicit
     // context describes a ticket; other views may retain a hidden selection.

@@ -123,12 +123,12 @@ func TestLocalRetryConditionJournal(t *testing.T) {
 					assert.Contains(t, out, "start the daemon and retry")
 					assert.NotContains(t, out, "workflow-recover")
 				}
-				assert.NotContains(t, out, "re-queued")
+				assert.NotContains(t, out, "retry accepted")
 				assert.Equal(t, before, after)
 				return
 			}
 			require.NoError(t, err, out)
-			assert.Contains(t, out, "re-queued")
+			assert.Contains(t, out, "retry accepted")
 			stored, err := ticket.ParseBytes(after)
 			require.NoError(t, err)
 			assert.Equal(t, ticket.StatusTodo, stored.Status)
@@ -158,5 +158,5 @@ func TestRemoteRetryUsesDaemon(t *testing.T) {
 	out, err := runCLI(t, nil, "retry", "tst-cond", "--url", srv.URL)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "tst-condition")
-	assert.Contains(t, out, "re-queued")
+	assert.Contains(t, out, "retry accepted")
 }

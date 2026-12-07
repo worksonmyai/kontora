@@ -58,8 +58,10 @@ func TestBugHuntHTTPRetryDelay(t *testing.T) {
 					}
 					return r, nil
 				})}
-				d := New(Options{Client: client, OnResult: func(_, result string) { results = append(results, result) }})
-				d.deliver(t.Context(), tc.ch, testEvent(), deliverySettings{attempts: 2, backoff: time.Second, timeout: 5 * time.Second})
+				d := New(Options{Channels: []Channel{tc.ch}, Client: client, OnResult: func(_, result string) { results = append(results, result) }})
+				w := d.workers[tc.ch.Name()]
+				w.ctx = t.Context()
+				d.deliver(w, tc.ch, w.routeChanged, testEvent(), deliverySettings{attempts: 2, backoff: time.Second, timeout: 5 * time.Second})
 				require.Len(t, attempts, 2)
 				require.Equal(t, tc.delay, attempts[1].Sub(attempts[0]))
 				require.Equal(t, []string{ResultOK}, results)
@@ -76,12 +78,14 @@ func TestBugHuntHTTPRetryDelayIsCancellable(t *testing.T) {
 			attempts++
 			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"60"}}, Body: http.NoBody}, nil
 		})}
-		d := New(Options{Client: client, OnResult: func(_, result string) { results = append(results, result) }})
+		mm := &Mattermost{ChannelName: "mm", URL: "https://example.invalid/hooks/fixture"}
+		d := New(Options{Channels: []Channel{mm}, Client: client, OnResult: func(_, result string) { results = append(results, result) }})
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 		start := time.Now()
-		mm := &Mattermost{ChannelName: "mm", URL: "https://example.invalid/hooks/fixture"}
-		d.deliver(ctx, mm, testEvent(), deliverySettings{attempts: 2, backoff: time.Second, timeout: 5 * time.Second})
+		w := d.workers[mm.Name()]
+		w.ctx = ctx
+		d.deliver(w, mm, w.routeChanged, testEvent(), deliverySettings{attempts: 2, backoff: time.Second, timeout: 5 * time.Second})
 		require.Equal(t, 2*time.Second, time.Since(start))
 		require.Equal(t, 1, attempts)
 		require.Equal(t, []string{ResultFailed}, results)

@@ -10,6 +10,28 @@
 - Let Lua plugins read and change Kontora state, run automations with input, and handle lifecycle events.
 - Reject graph conditions that can run without a compatible result. Verdict comparisons must use declared values, and exit-code comparisons must use integers from 0 to 255. An invalid config prevents startup. If a reload fails, the daemon keeps its previous config.
 
+## [0.41.0](https://github.com/worksonmyai/kontora/compare/v0.40.0...v0.41.0) - 2026-12-07
+
+- Remove manual workflow recovery
+- Restart workflows without separate recovery when the prior run stopped
+- Group Activity transcripts into steps (#170)
+- Redesign the ticket Summary around stopped runs (#169)
+- Remove avoidable waits from daemon and CLI tests
+- Restore the live terminal when a ticket resumes
+- Continue graph workflows after definition changes (#168)
+- Add URL-backed filters to the desktop board (#167)
+- screen design guidelines
+- Fix ticket recovery, usage accounting, and worktree cleanup (#166)
+- Link CLI help to the official docs (#165)
+- Compare legacy pipelines and graphs in the docs (#164)
+- Fix and extend the built-in reference for agents (#163)
+- Wait for Assistant requests in browser tests
+- Add plugin actions, lifecycle events and automation triggers (#162)
+- Use CLI help and running settings in Assistant chat (#161)
+- Add configurable final outcome summaries (#160)
+- Fix graph workflow bugs from the 2026-12-05 bug hunt (#159)
+- Run epics to one PR without pausing (#158)
+
 ## [0.40.0](https://github.com/worksonmyai/kontora/compare/v0.39.0...v0.40.0) - 2026-12-05
 
 - Add an embedded plugin guide for agents (#156)

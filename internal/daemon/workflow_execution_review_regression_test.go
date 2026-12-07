@@ -19,7 +19,10 @@ import (
 func TestWorkflowContinuationRecoveryRetry(t *testing.T) {
 	for _, kind := range []string{"timer", "check"} {
 		for _, pause := range []bool{false, true} {
-			for _, reboot := range []string{"none", "before retry", "after retry"} {
+			for _, reboot := range []string{"none", "before retry", "after retry", "shutdown"} {
+				if pause && reboot == "shutdown" {
+					continue
+				}
 				t.Run(fmt.Sprintf("%s/pause-%t/reboot-%s", kind, pause, reboot), func(t *testing.T) {
 					h, d, clock, path := newWorkflowWaitTestFixture(t, kind)
 					summary := func(context.Context, FinalSummaryParams) (string, error) { return "recovered workflow", nil }
@@ -37,6 +40,8 @@ func TestWorkflowContinuationRecoveryRetry(t *testing.T) {
 					ready := h.readTask("tst-wait.md")
 					require.Equal(t, ticket.StatusTodo, ready.Status)
 					require.True(t, ready.GraphState.Continuation)
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
 					d.runner = func(context.Context, RunnerParams) (process.Result, error) {
 						bound, err := loadExecution(h.cfg, ready.ID)
 						require.NoError(t, err)
@@ -48,13 +53,20 @@ func TestWorkflowContinuationRecoveryRetry(t *testing.T) {
 						if pause {
 							require.NoError(t, d.PauseTicket(ready.ID))
 						}
+						if reboot == "shutdown" {
+							cancel()
+						}
 						result := workflowWaitTestResult(clock, 0)
 						result.Interruption = context.Canceled
 						return result, nil
 					}
-					d.runTicket(context.Background(), ready.ID)
+					d.runTicket(ctx, ready.ID)
 					interrupted := h.readTask("tst-wait.md")
-					require.Equal(t, ticket.StatusPaused, interrupted.Status)
+					if reboot == "shutdown" {
+						require.True(t, interrupted.IsRunning())
+					} else {
+						require.Equal(t, ticket.StatusPaused, interrupted.Status)
+					}
 					require.NotEmpty(t, interrupted.InvocationID)
 					rec, err := loadExecution(h.cfg, ready.ID)
 					require.NoError(t, err)
@@ -64,12 +76,14 @@ func TestWorkflowContinuationRecoveryRetry(t *testing.T) {
 						require.NoError(t, d.PauseTicket(ready.ID), "repeated Pause must not invalidate a stopped invocation either")
 						require.Equal(t, interrupted.GraphState.Revision, h.readTask("tst-wait.md").GraphState.Revision)
 					}
-					if reboot == "before retry" {
+					if reboot == "before retry" || reboot == "shutdown" {
 						d = h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithFinalSummarySpawner(summary))
 						require.NoError(t, d.initialScan(h.tasksDir))
-						require.Equal(t, rec.Invocation.ID, h.readTask("tst-wait.md").InvocationID)
 					}
-					require.NoError(t, d.RetryTicket(ready.ID))
+					if reboot != "shutdown" {
+						require.Equal(t, rec.Invocation.ID, h.readTask("tst-wait.md").InvocationID)
+						require.NoError(t, d.RetryTicket(ready.ID))
+					}
 					retried := h.readTask("tst-wait.md")
 					require.Equal(t, ticket.StatusTodo, retried.Status, "Retry must resume the ready continuation, not park it forever")
 					require.Empty(t, retried.InvocationID)

@@ -138,11 +138,15 @@ Each handler receives one event table without a `plugin` context:
 
 - `id` is the event ID. `kind` is one of the event names above. `at` is a UTC timestamp string.
 - `ticket_id`, `title`, `project`, `repo_path`, `pipeline`, `stage`, `branch`, and `worktree` describe the ticket. `from` and `to` describe its status. String fields without a value are empty strings.
-- `via_plugin` is always `false` for events delivered to plugins.
+- `via_plugin` is `true` when a plugin host write produced the event.
 
 Return no value or `nil`. If the handler raises an error, Kontora logs the failure without retrying. Each plugin processes its events in order. Its queue holds up to 64 pending events. If the queue is full, Kontora drops the incoming event. Kontora does not save or replay events after a restart. Do not use a handler for work that must happen on every event.
 
-To prevent loops, Kontora sends events published during a [plugin host write](#work-with-tickets-and-automations) to matching hooks and automations only. An unrelated event published at the same time can also be suppressed. The rule does not cover `kontora` commands started with `k.exec`, and an automation agent or a hook that changes status can still cause a loop.
+Previously, Lua handlers never received events with `via_plugin: true`. Now Kontora skips only the plugin that performed the [host write](#work-with-tickets-and-automations). Matching hooks, automations, and other plugins receive those events.
+
+A plugin host call can mark `ticket_created` when it creates a ticket, or `status_changed` when it changes the status of an observed ticket. An immediate passive epic change counts only if the write changes the derived status. If a plugin moves an externally created ticket before Kontora first observes it, the `ticket_created` event has `via_plugin: false`. A handler that skips `via_plugin: true` events can still process that creation. A note that exposes an earlier status edit does not mark that change either.
+
+Attribution stops when Kontora finishes the write and its immediate epic derivation. Unrelated edits and later worktree removals stay unmarked. Plugins must prevent loops between subscribers and across `k.exec`, hooks, and automation runs.
 
 `kontora plugin describe` lists the subscribed event names in `events`. `kontora plugin call` does not invoke event handlers. Test handlers with a scratch daemon and ticket store.
 
@@ -160,7 +164,9 @@ To prevent loops, Kontora sends events published during a [plugin host write](#w
 
 ### Report diagnostics
 
-`doctor(plugin)` receives the plugin context directly. Return a list of `{level, name, detail}` rows. Use `ok`, `warn`, or `fail` for `level`; use strings for `name` and `detail`. Plain `kontora doctor` checks scripts without running callbacks. `kontora doctor --run-plugin-doctor` runs callbacks for trusted plugins with temporary state.
+`doctor(plugin)` receives the plugin context directly. Return a list of `{level, name, detail}` rows. Use `ok`, `warn`, or `fail` for `level`. Both `plugin call` and configured `doctor` require a nonempty string `name` and an explicit string `detail`. An empty detail is valid. Configured `doctor` sets `plugin.kontora_version` to the binary version.
+
+Older binaries could accept missing `name` or `detail` fields and pass an empty version to configured doctor callbacks.
 
 ### Raise errors
 
@@ -179,6 +185,7 @@ The functions below work inside `probe`, `run`, `deliver`, `doctor`, and `on` ha
 | `k.json.encode(value)`, `k.json.decode(text)` | Convert JSON values to and from Lua. An empty table encodes as `{}`. Use `k.json.array(t)` to mark a dense list, including an empty one. JSON `null` decodes to `k.json.null`, which is distinct from `nil`. |
 | `k.log.debug/info/warn/error(message, attrs)` | Pass a message string. Optional `attrs` is a table with string keys. `print(...)` writes an info message. |
 | `k.duration(text)` | Parse a duration such as `"2m"` and return seconds as a number. |
+| `k.remaining_time()` | Return the seconds left before the callback deadline, including fractions, or `nil` if there is no deadline. Leave time to return the result when timing optional work. |
 | `k.permanent(message)`, `k.retry_after(delay, message)` | Create error values to pass to `error(...)`. |
 
 The daemon writes callback messages to the [plugin log](plugins.md#reload-and-troubleshoot). `plugin call` writes them to stderr. `kontora doctor --run-plugin-doctor` reports diagnostic rows and discards callback log messages.
@@ -223,7 +230,173 @@ These functions need a daemon-backed callback. They raise an error during script
 
 Kontora can call a probe more than once. Put ticket writes in an action or event handler. If a probe starts an automation, reuse the same `request_id` and `input` for each attempt to start the same run.
 
-## Test a callback locally
+## Test a plugin offline
+
+| Command | What it verifies |
+|---------|------------------|
+| `kontora plugin check PATH` | Loads the script's top level and validates its descriptor. It does not read the configured route or call probe, delivery, or doctor handlers. |
+| `kontora plugin call NAME\|PATH METHOD` | Runs one real callback with the inputs you supply. Assert the returned port, diagnostic row, or captured request. A valid `fail` row from `plugin call … doctor` is data and does not make the command fail. |
+| `kontora doctor --config FILE` | Checks local prerequisites and the configured scripts, settings, and graphs. Plain `doctor` skips plugin callbacks. `--run-plugin-doctor` runs diagnostic callbacks in temporary plugin state. A `fail` row then makes `doctor` fail. |
+| `kontora workflow-simulate --config FILE --pipeline NAME` | Loads the config and reads descriptors from the scripts' top level. Use `--scenario FILE` for one sequence of synthetic events or `--preflight` to explore modeled routes. Neither mode runs callbacks, checks, agents, or Git. |
+
+`plugin call NAME` reads the named plugin's `with` settings. It does not look up a wait node's settings, a notification route, or a channel credential. `--plugin-with` replaces the plugin settings. `--with` replaces probe `settings` or delivery `channel.settings` from `--input`. Use JSON objects for settings, or omit them. Pass synthetic evidence, such as a frozen `commit`, through `--input`. A call applies descriptor defaults. Use configured `doctor` to validate field types and required settings.
+
+Use a new scratch `--state-dir` for each plugin instance you test. The flag names the state directory itself. A script path and a configured alias share state if you point them at the same directory. To test persistence, reuse the directory only for repeated calls to the same instance. If you omit the flag, each call uses temporary state.
+
+Temporary state does not restrict HTTP or command execution. Use trusted scripts, replace external commands with fixtures, and point HTTP requests at loopback before running a callback. Opt-in `doctor` callbacks have the same access to the host.
+
+### Assert a GitHub verdict with a fake `gh`
+
+Open a fresh shell with `kontora`, `jq`, and Python 3 on `PATH`. Run all three recipes in that shell. Configured `doctor` also checks for Git and tmux. No daemon is needed.
+
+```sh
+unset KONTORA_CONFIG KONTORA_URL KONTORA_TICKETS_DIR TICKETS_DIR
+scratch=$(mktemp -d /tmp/kontora-plugin.XXXXXX) || exit 1
+mkdir -p "$scratch/state/github" "$scratch/state/slack"
+
+cat > "$scratch/gh" <<'SH'
+#!/bin/sh
+case "$*" in
+  '--version') printf '%s\n' 'gh version 0.0.0 (fixture)' ;;
+  'auth status') exit 0 ;;
+  'api --hostname fixture.invalid repos/example/demo/commits/abc123/check-runs?per_page=100&page=1&filter=latest --jq '*)
+    printf '%s\n' '[{"name":"lint","status":"completed","conclusion":"failure","app":"fixture","job":"1"}]' ;;
+  'api --hostname fixture.invalid repos/example/demo/commits/abc123/statuses?per_page=100&page=1 --jq '*)
+    printf '%s\n' '[]' ;;
+  *) printf '%s\n' "unexpected gh arguments: $*" >&2; exit 1 ;;
+esac
+SH
+chmod +x "$scratch/gh"
+
+cat > "$scratch/plugins.yaml" <<EOF
+tickets_dir: "$scratch/tickets"
+logs_dir: "$scratch/logs"
+worktrees_dir: "$scratch/worktrees"
+plugins_dir: "$scratch/plugins"
+web: {enabled: false}
+agents:
+  fixture: {binary: git}
+plugins:
+  github:
+    with: {gh: "$scratch/gh"}
+  slack:
+    with: {api_url: "http://127.0.0.1:1/api"}
+EOF
+
+kontora plugin call github probe --config "$scratch/plugins.yaml" \
+  --state-dir "$scratch/state/github" --with '{"repo":"fixture.invalid/example/demo"}' \
+  --input '{"commit":"abc123"}' > "$scratch/verdict.json"
+jq -e '.port == "fail" and .summary == "1 of 1 checks failed" and .output == "- lint (failure)"' \
+  "$scratch/verdict.json"
+```
+
+The fake `gh` returns projected JSON without evaluating `--jq`. The recipe checks that the plugin returns the `fail` port. It does not test the projection or GitHub authentication. The explicit `HOST/OWNER/REPO` skips repository discovery. The local call supplies the frozen commit directly, so it needs no checkout. A daemon wait still requires a ticket checkout.
+
+### Assert a Slack payload on loopback
+
+The fixture binds to `127.0.0.1` on a free port. Pass that URL with `--plugin-with`. Supply a fake `channel.secret` and synthetic `event` with `--input`. The fixture checks the request path, fake authorization header, and escaped message text.
+
+```sh
+python3 - "$scratch" <<'PY'
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+import subprocess
+import sys
+from threading import Thread
+
+scratch = Path(sys.argv[1])
+requests = []
+
+class SlackFixture(BaseHTTPRequestHandler):
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        requests.append((self.path, self.headers['Authorization'], payload))
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(b'{"ok":true}')
+
+with HTTPServer(('127.0.0.1', 0), SlackFixture) as server:
+    worker = Thread(target=server.serve_forever)
+    worker.start()
+    try:
+        subprocess.run([
+            'kontora', 'plugin', 'call', 'slack', 'deliver',
+            '--config', str(scratch / 'plugins.yaml'),
+            '--state-dir', str(scratch / 'state/slack'),
+            '--plugin-with', json.dumps({'api_url': f'http://127.0.0.1:{server.server_port}/api'}),
+            '--with', '{"channel":"CFIXTURE","thread":false}',
+            '--input', '{"channel":{"secret":"fixture-token"},'
+                       '"event":{"ticket":"fixture-1","text":"CI <failed> & waiting"}}',
+        ], check=True)
+    finally:
+        server.shutdown()
+        worker.join()
+
+assert requests == [('/api/chat.postMessage', 'Bearer fixture-token', {
+    'channel': 'CFIXTURE', 'text': 'CI &lt;failed&gt; &amp; waiting',
+})], requests
+print('Slack payload matched')
+PY
+```
+
+### Compare wait entry with and without a checkout
+
+Both pipelines use the same `github/checks` wait. The `direct` pipeline enters the wait without a check. On a fresh ticket, the daemon cannot arm a GitHub wait without a checkout. A ticket with an existing checkout can enter the wait directly. A wait that needs neither `worktree` nor `commit`, such as the `plugin new --wait` starter, can also start a fresh ticket.
+
+The `after-check` pipeline starts with a `check` node. In a real run against a Git repository, Kontora prepares a ticket checkout before it runs `git rev-parse HEAD`. The GitHub wait freezes the checkout's HEAD at entry. The check does not push a commit.
+
+```sh
+cp "$scratch/plugins.yaml" "$scratch/config.yaml"
+cat >> "$scratch/config.yaml" <<'YAML'
+pipelines:
+  direct:
+    version: 2
+    entry: ci
+    nodes:
+      - {id: ci, type: wait, mode: github/checks, timeout: 5m, with: {repo: fixture.invalid/example/demo}}
+      - {id: review, type: end, status: human_review}
+      - {id: inspect, type: end, status: paused}
+    edges:
+      - {from: {node: ci, port: pass}, to: review}
+      - {from: {node: ci, port: fail}, to: inspect}
+      - {from: {node: ci, port: timeout}, to: inspect}
+  after-check:
+    version: 2
+    entry: checkout
+    nodes:
+      - {id: checkout, type: check, command: git rev-parse HEAD, timeout: 1m}
+      - {id: ci, type: wait, mode: github/checks, timeout: 5m, with: {repo: fixture.invalid/example/demo}}
+      - {id: review, type: end, status: human_review}
+      - {id: inspect, type: end, status: paused}
+    edges:
+      - {from: {node: checkout, port: pass}, to: ci}
+      - {from: {node: checkout, port: fail}, to: inspect}
+      - {from: {node: ci, port: pass}, to: review}
+      - {from: {node: ci, port: fail}, to: inspect}
+      - {from: {node: ci, port: timeout}, to: inspect}
+YAML
+
+kontora doctor --config "$scratch/config.yaml"
+kontora doctor --config "$scratch/config.yaml" --run-plugin-doctor
+
+printf '%s\n' '[{"node":"ci","wait":"fail"}]' > "$scratch/direct.json"
+printf '%s\n' '[{"node":"checkout","exit_code":0},{"node":"ci","wait":"fail"}]' > "$scratch/after-check.json"
+for pipeline in direct after-check; do
+  kontora workflow-simulate --config "$scratch/config.yaml" --pipeline "$pipeline" \
+    --scenario "$scratch/$pipeline.json"
+  kontora workflow-simulate --config "$scratch/config.yaml" --pipeline "$pipeline" --preflight
+done
+```
+
+The scratch config disables the web API so `doctor` does not query an existing local daemon. Do not start a daemon for this test. Doctor can warn about a stopped daemon or missing scratch directories.
+
+Both scenarios reach `inspect`. Neither runs `git rev-parse HEAD` or proves the daemon can arm the wait. If preflight warns about a path to a wait without a preceding checkout, treat the warning as advisory. A simulation does not inspect existing ticket checkouts. Opt-in `doctor` runs the GitHub diagnostic against the fake `gh`. Its authentication result does not verify a real login.
+
+Remove the scratch directory when you finish.
+
+### Test the build status example
 
 Download [`build-status.lua`](examples/plugins/build-status.lua) to your working directory. It polls a build API with a read-only `GET`. Use an absolute base URL starting with `http://` or `https://`, without a query or fragment. Use ASCII letters, digits, underscores, or hyphens in job names. The API must return a compact JSON status response under 4 MiB, including any `detail` field. Serve `{"state":"passed"}` at `/builds/linux/abc123` for this test:
 
@@ -234,6 +407,8 @@ kontora plugin call ./build-status.lua probe --plugin-with '{"api_url":"http://1
 
 The second command prints a JSON result with `"port": "pass"`. A `404` is a temporary error that reports the HTTP status. In a repository checkout, run `go test ./cmd/kontora -run '^TestDocumentedPluginExample$'` to try the script without starting a separate HTTP server.
 
+### Test a plugin action
+
 To try an action that does not change anything:
 
 ```sh
@@ -243,7 +418,7 @@ kontora plugin call ./example-action.lua action
 
 The starter returns `{"port":"done","summary":"example action completed"}`. If the script declares multiple actions, set `mode` in `--input`.
 
-See the [`plugin call` reference](cli.md#kontora-plugin) for flags and output. A local call applies defaults but does not validate the full config schema or discover worktree evidence. Supply fields such as `commit` via `--input`. Validate the actual config before enabling a script.
+See the [`plugin call` reference](cli.md#kontora-plugin) for flags and output.
 
 ## Runtime limits and trust
 

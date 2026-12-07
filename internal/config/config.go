@@ -810,6 +810,13 @@ func LoadReader(r io.Reader, options ...LoadOption) (*Config, error) {
 	if err := dec.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, fmt.Errorf("parsing config: %w", err)
+		}
+		return nil, errors.New("parsing config: expected one YAML document")
+	}
 	cfg.applyDefaults()
 	var opts loadOptions
 	for _, option := range options {

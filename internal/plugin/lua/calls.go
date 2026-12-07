@@ -177,10 +177,8 @@ func (p *Plugin) Doctor(ctx context.Context, plugin PluginContext) ([]pluginwire
 			}
 			rows = make([]pluginwire.DoctorRow, len(items))
 			for i, row := range items {
-				if err := v.json.checkObject(row); err != nil {
-					return fmt.Errorf("doctor row %d: %w", i+1, err)
-				}
-				if err := v.json.decodeResult(ctx, row, &rows[i]); err != nil {
+				rows[i], err = v.doctorRow(ctx, row)
+				if err != nil {
 					return fmt.Errorf("doctor row %d: %w", i+1, err)
 				}
 			}
@@ -191,6 +189,32 @@ func (p *Plugin) Doctor(ctx context.Context, plugin PluginContext) ([]pluginwire
 		return nil, err
 	}
 	return rows, nil
+}
+
+func (v *vm) doctorRow(ctx context.Context, value *glua.LTable) (pluginwire.DoctorRow, error) {
+	if err := v.json.checkObject(value); err != nil {
+		return pluginwire.DoctorRow{}, err
+	}
+	var row struct {
+		Level  string  `json:"level"`
+		Name   string  `json:"name"`
+		Detail *string `json:"detail"`
+	}
+	if err := v.json.decodeResult(ctx, value, &row); err != nil {
+		return pluginwire.DoctorRow{}, err
+	}
+	if row.Name == "" {
+		return pluginwire.DoctorRow{}, errors.New("name must be a nonempty string")
+	}
+	if row.Detail == nil {
+		return pluginwire.DoctorRow{}, errors.New("detail must be a string")
+	}
+	switch strings.ToUpper(row.Level) {
+	case "OK", "WARN", "FAIL":
+		return pluginwire.DoctorRow{Level: row.Level, Name: row.Name, Detail: *row.Detail}, nil
+	default:
+		return pluginwire.DoctorRow{}, fmt.Errorf("unknown level %q; use ok, warn, or fail", row.Level)
+	}
 }
 
 func settingsOrEmpty(settings json.RawMessage) json.RawMessage {

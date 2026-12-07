@@ -553,13 +553,22 @@ Retry repeats the same executable visit with a fresh physical invocation; it
 keeps execution identity, visit identity and loop counts. Retry at an `end` node
 is refused, as are graph `skip` and `set-stage`.
 
+A daemon restart keeps the execution, current visit, and loop counts. Kontora
+requeues an interrupted visit once it confirms the previous launch stopped or
+never started. It reapplies a saved transition instead of rerunning the node.
+If termination or finalization is uncertain, the ticket stays paused for
+inspection.
+
 `kontora workflow-restart TICKET_ID` starts a new execution at `entry` with fresh
 visit and loop counters. It retains history and the existing worktree. It does
 not undo prior effects.
 
 For **Retry**, **Run again**, and **Restart workflow**, the daemon handles cleanup
 and clears eligible recovery records once it confirms the prior work stopped.
-Otherwise, it reports what is still active or uncertain and blocks replacement.
+For an interrupted workflow invocation, a change to `instance_name` does not
+prevent recovery when the local journal matches the old claim and confirms it
+stopped. Otherwise, the daemon reports what is still active or uncertain and
+blocks replacement.
 A missing tmux window does not prove that detached processes stopped. Offline
 retry cannot clear interrupted executions. Use the dashboard or a
 [daemon-backed CLI retry](cli.md#kontora-retry-ticket_id).

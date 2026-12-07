@@ -64,6 +64,74 @@ func TestAcceptedReleaseKeepsAuthorityPastDeadline(t *testing.T) {
 	}
 }
 
+func TestDeploymentReceiptSurvivesUnarmableDestination(t *testing.T) {
+	f := workflowEventFixture(t, "deployment", false)
+	graph := f.h.cfg.Pipelines[f.tkt.Pipeline].Graph
+	graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "verify-deploy", Type: "wait", Mode: "deployment", Environment: "staging"})
+	graph.Edges[0].To = "verify-deploy"
+	graph.Edges = append(graph.Edges, conditionTestEdge("verify-deploy", "released", "work"))
+	releaseReviewRefreshFingerprint(t, f)
+	w := f.tkt.GraphState.Wait
+	// The deployment proof uses the source's frozen commit. The destination
+	// must freeze the current checkout's HEAD, which is a different commit.
+	eventTestGit(t, w.Worktree, "commit", "--allow-empty", "-m", "next revision")
+	head := eventTestGit(t, w.Worktree, "rev-parse", "HEAD")
+	object := filepath.Join(w.Repository, "objects", head[:2], head[2:])
+	objectData, err := os.ReadFile(object)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(object))
+	require.NoError(t, validateWaitWorkspace(f.tkt, w))
+	req := web.DeploymentReleaseRequest{Repository: f.h.repoDir, Environment: w.Environment, Commit: w.RequiredCommit, EventID: "retain-deployment"}
+	receipt, err := f.d.DeploymentRelease(req)
+	require.NoError(t, err)
+	path := f.d.workflowEventPath("deployment", req.EventID)
+	stored, err := readWorkflowEvent(path)
+	require.NoError(t, err)
+	require.Equal(t, receipt, stored.Receipt)
+	require.Empty(t, stored.Applications)
+	require.Equal(t, f.tkt.GraphState, f.h.readTask("tst-release.md").GraphState)
+	require.NoFileExists(t, workflowControlPath(f.h.cfg, f.tkt.ID))
+
+	require.NoError(t, os.WriteFile(object, objectData, 0444))
+	f.d.reconcileWorkflowEvents()
+	f.d.reconcileWorkflowEvents()
+	got := f.h.readTask("tst-release.md")
+	require.Equal(t, "verify-deploy", got.Stage)
+	require.Equal(t, head, got.GraphState.Wait.RequiredCommit)
+	require.Len(t, got.GraphState.Transitions, 1)
+	require.Len(t, got.GraphState.WaitHistory, 1)
+	require.Equal(t, receipt, got.GraphState.WaitHistory[0].Receipt)
+	stored, err = readWorkflowEvent(path)
+	require.NoError(t, err)
+	require.Len(t, stored.Applications, 1)
+	require.True(t, stored.Applications[0].Applied)
+}
+
+func TestDeploymentReceiptConcurrentAcceptanceKeepsApplications(t *testing.T) {
+	f := workflowEventFixture(t, "deployment", false)
+	w := f.tkt.GraphState.Wait
+	req := web.DeploymentReleaseRequest{Repository: f.h.repoDir, Environment: w.Environment, Commit: w.RequiredCommit, EventID: "shared-event"}
+	receipt := &ticket.WorkflowReceipt{ID: workflowEventKey("deployment", req.EventID), Repository: w.Repository,
+		Commit: req.Commit, Environment: req.Environment, AcceptedAt: f.d.waitNow().UTC()}
+	application, err := f.d.releaseApplication(f.tkt, f.path, receipt, "")
+	require.NoError(t, err)
+	event := &workflowEvent{Version: 1, Kind: "deployment", Deployment: &req, Receipt: receipt, Applications: []*workflowEventApplication{application}}
+	path := f.d.workflowEventPath("deployment", req.EventID)
+	// Another daemon accepted the deployment and its application during the Git check.
+	require.NoError(t, saveWorkflowEvent(path, event))
+	retry := *event
+	retry.Applications = nil
+	retry.Receipt = receipt.Clone()
+	retry.Receipt.AcceptedAt = receipt.AcceptedAt.Add(time.Second)
+	d := f.h.newDaemon(f.h.cfg)
+	stored, err := d.recordDeploymentReceipt(path, &retry)
+	require.NoError(t, err)
+	require.Equal(t, event, stored)
+	stored, err = readWorkflowEvent(path)
+	require.NoError(t, err)
+	require.Equal(t, event, stored)
+}
+
 func TestDeploymentReconciliationSharesOnlyPassLocalProof(t *testing.T) {
 	for _, matching := range []bool{false, true} {
 		t.Run(fmt.Sprint(matching), func(t *testing.T) {

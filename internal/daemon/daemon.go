@@ -486,10 +486,9 @@ type Daemon struct {
 	// config a reload loads. Set once at construction, read without a lock.
 	configOverride func(*config.Config)
 
-	startupPlugins   configload.Plugins
-	pluginRuntime    atomic.Pointer[registry.Registry]
-	pluginOverride   registry.Caller
-	pluginHostWrites atomic.Int64
+	startupPlugins configload.Plugins
+	pluginRuntime  atomic.Pointer[registry.Registry]
+	pluginOverride registry.Caller
 
 	// reloadMu serializes reloads from SIGHUP, the watcher, config saves, and
 	// manual plugin requests. It also protects config watch state and script paths.
@@ -544,7 +543,7 @@ type Daemon struct {
 	// there; a watcher event whose file content matches is the daemon's own.
 	// One run can write a ticket twice inside one debounce interval, so
 	// matching is by content.
-	selfWrites   map[string]selfWrite
+	selfWrites   map[string][sha256.Size]byte
 	selfWritesMu sync.Mutex
 
 	// background tracks post-processing that outlives the ticket run that
@@ -564,6 +563,7 @@ type Daemon struct {
 	workflowProbeJobs   []*workflowProbeJob
 	preferWorkflowProbe bool
 	workflowClock       WorkflowWaitClock
+	workflowWaitRetries map[workflowWaitKey]time.Time // guarded by workflowEventsMu
 
 	// scheduleRetry holds the backoff of a promotion that failed, keyed by
 	// ticket id. Guarded by mu.
@@ -696,7 +696,7 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 		workflowClock:       realWorkflowWaitClock{},
 		scheduleRetry:       make(map[string]scheduleBackoff),
 		plannotatorDeferred: make(map[string]bool),
-		selfWrites:          make(map[string]selfWrite),
+		selfWrites:          make(map[string][sha256.Size]byte),
 		assistant:           newAssistantState(),
 		companion:           newCompanionState(),
 		automationWake:      make(chan struct{}, 1),
@@ -1175,7 +1175,7 @@ func (d *Daemon) recoverInitialTicketLocked(cfg *config.Config, t *ticket.Ticket
 	_, journalErr := os.Stat(executionPath(cfg, t.ID))
 	if errors.Is(journalErr, os.ErrNotExist) && !workflowConditionJournalExists(cfg, t.ID) {
 		started := t.StartedAt != nil && !t.StartedAt.IsZero()
-		if t.IsPassiveEpic() || (!t.IsRunning() && !started && t.InvocationID == "") {
+		if t.IsPassiveEpic() || (!t.IsRunning() && t.InvocationID == "" && (!started || t.GraphState != nil)) {
 			return
 		}
 		if !t.IsRunning() || !t.Kontora {
@@ -1316,13 +1316,13 @@ func (d *Daemon) adoptObservedTicket(t *ticket.Ticket, path string, observed os.
 	// is a reason to derive the epic again. A hand-edited parent field moves the
 	// ticket between two epics, so both ends are derived.
 	if t.Kind == ticket.KindEpic {
-		defer d.rederiveEpicLocked(t.ID, "")
+		defer d.rederiveEpicLocked(t.ID, "", epicPluginChange{})
 	} else {
 		var prevT *ticket.Ticket
 		if known {
 			prevT = prev.ticket
 		}
-		defer d.rederiveEpicMoveLocked(prevT, t)
+		defer d.rederiveEpicMoveLocked(prevT, t, epicPluginChange{})
 	}
 
 	if d.reconcileRetainedExecutionLocked(t, path) {
@@ -1443,7 +1443,7 @@ func (d *Daemon) handleFileRemoved(path string) {
 			// The epic above it has one child fewer, which can be what finishes
 			// it or what reopens it.
 			if parent != "" {
-				d.rederiveEpicLocked(parent, "")
+				d.rederiveEpicLocked(parent, "", epicPluginChange{})
 			}
 			return
 		}
@@ -1878,6 +1878,10 @@ func (d *Daemon) runTicket(ctx context.Context, ticketID string) {
 
 	d.mu.Unlock()
 	taskCtx, taskCancel, t, filePath, branchKey, err := d.claimExecution(ctx, cfg, ticketID, log)
+	if errors.Is(err, errWorkflowControlOnly) {
+		log.Info("picked up without a runner")
+		return
+	}
 	if err != nil {
 		log.Info("pickup refused", "err", err)
 		return
@@ -2842,8 +2846,7 @@ func (d *Daemon) spawnAgentRun(taskCtx context.Context, t *ticket.Ticket, p spaw
 
 	if rec := d.resumableRecord(p); rec != nil {
 		attempt = d.runAgentOnce(taskCtx, t, p, binaryPath, rec)
-		if taskCtx.Err() != nil || attempt.started || attempt.run.Reported || ordinaryReservationRetained(taskCtx) ||
-			attempt.run.Result.Interruption != nil || !launchStopConfirmed(attempt.run.Result.Termination) {
+		if !resumeCanStartFresh(taskCtx, attempt) {
 			return d.finishAttempt(taskCtx, t, p, attempt)
 		}
 		// A confirmed startup refusal can fall back to a fresh launch. Being
@@ -2858,6 +2861,11 @@ func (d *Daemon) spawnAgentRun(taskCtx context.Context, t *ticket.Ticket, p spaw
 
 	attempt = d.runAgentOnce(taskCtx, t, p, binaryPath, nil)
 	return d.finishAttempt(taskCtx, t, p, attempt)
+}
+
+func resumeCanStartFresh(ctx context.Context, attempt agentAttempt) bool {
+	return ctx.Err() == nil && !attempt.started && !attempt.run.Reported && !ordinaryReservationRetained(ctx) &&
+		attempt.run.Result.Interruption == nil && launchStopConfirmed(attempt.run.Result.Termination)
 }
 
 // recordStageRun reports one finished stage run. An explicit pause reason is
@@ -2924,6 +2932,10 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 		}
 		p.log.Info("resuming agent session", "stage", p.stageName, "agent", rec.Agent,
 			"session_id", rec.SessionID, "annotation", p.annotation)
+	}
+	if p.boundExecution != nil {
+		node, _ := p.cfg.Pipelines[t.Pipeline].Graph.Node(p.stageName)
+		rendered += graphResultInstructions(node)
 	}
 	rendered = withFinalOutcomeInstructions(rendered, p.finalOutcome)
 
@@ -3455,7 +3467,7 @@ func (d *Daemon) resolvePath(t *ticket.Ticket) (repoName, repoPath string, err e
 }
 
 func (d *Daemon) writeTicket(t *ticket.Ticket, path string, origin notify.Origin) error {
-	modTime, err := d.writeTicketFile(t, path, origin)
+	modTime, err := d.writeTicketFile(t, path, origin, event.PluginWrite{})
 	if err != nil {
 		return err
 	}
@@ -3471,7 +3483,11 @@ func (d *Daemon) writeTicket(t *ticket.Ticket, path string, origin notify.Origin
 
 // writeTicketLocked is writeTicket for callers that already hold d.mu.
 func (d *Daemon) writeTicketLocked(t *ticket.Ticket, path string, origin notify.Origin) error {
-	modTime, err := d.writeTicketFile(t, path, origin)
+	return d.writeAttributedTicketLocked(t, path, origin, event.PluginWrite{})
+}
+
+func (d *Daemon) writeAttributedTicketLocked(t *ticket.Ticket, path string, origin notify.Origin, write event.PluginWrite) error {
+	modTime, err := d.writeTicketFile(t, path, origin, write)
 	if err != nil {
 		return err
 	}
@@ -3479,17 +3495,17 @@ func (d *Daemon) writeTicketLocked(t *ticket.Ticket, path string, origin notify.
 	return nil
 }
 
-func (d *Daemon) writeTicketFile(t *ticket.Ticket, path string, origin notify.Origin) (time.Time, error) {
+func (d *Daemon) writeTicketFile(t *ticket.Ticket, path string, origin notify.Origin, write event.PluginWrite) (time.Time, error) {
 	var modTime time.Time
 	err := ticket.WithOrdinaryRouting(expandTilde(d.config().TicketsDir), func() error {
 		var err error
-		modTime, err = d.writeOrdinaryTicketFile(t, path, origin)
+		modTime, err = d.writeOrdinaryTicketFile(t, path, origin, write)
 		return err
 	})
 	return modTime, err
 }
 
-func (d *Daemon) writeOrdinaryTicketFile(t *ticket.Ticket, path string, origin notify.Origin) (time.Time, error) {
+func (d *Daemon) writeOrdinaryTicketFile(t *ticket.Ticket, path string, origin notify.Origin, write event.PluginWrite) (time.Time, error) {
 	if err := d.checkPendingTransfer(t.ID); err != nil {
 		return time.Time{}, err
 	}
@@ -3527,7 +3543,7 @@ func (d *Daemon) writeOrdinaryTicketFile(t *ticket.Ticket, path string, origin n
 	// Every daemon write funnels through here, which is what makes this the one
 	// place a status change can be seen. Observe does no I/O and never blocks,
 	// because several callers hold d.mu.
-	d.observe(t, origin)
+	d.observeTicket(t, origin, write)
 	if st, err := os.Stat(path); err == nil {
 		return st.ModTime(), nil
 	}
@@ -3561,7 +3577,7 @@ func (d *Daemon) setTicketState(id string, t *ticket.Ticket, path string) {
 	d.reconcileDependenciesLocked(id)
 	// Every daemon write path funnels through here, which makes it the one
 	// place a child's new status can reach the epic that derives from it.
-	d.rederiveParentEpicLocked(t)
+	d.rederiveParentEpicLocked(t, epicPluginChange{})
 }
 
 // replaceTicketStateLocked reports when an existing row leaves Archive. Its
@@ -3648,29 +3664,12 @@ func (d *Daemon) pauseTicket(t *ticket.Ticket, path, reason string) {
 	d.broadcastTicketUpdateLocking(t.ID)
 }
 
-// selfWrite is what the daemon knows about its own last write to a ticket
-// file. sum identifies the bytes it wrote; blind marks a write whose content
-// was not known when it was announced.
-type selfWrite struct {
-	sum   [sha256.Size]byte
-	blind bool
-}
-
 // recordSelfWrite remembers the exact bytes the daemon is writing to path.
 // Watcher events whose content matches them are its own and are ignored.
 func (d *Daemon) recordSelfWrite(path string, data []byte) {
 	d.selfWritesMu.Lock()
 	defer d.selfWritesMu.Unlock()
-	d.selfWrites[path] = selfWrite{sum: sha256.Sum256(data)}
-}
-
-// recordSelfWriteBlind suppresses the next event for path whatever it holds.
-// It is for the one write whose content the daemon cannot know in advance:
-// ticket creation, which happens inside the CLI package.
-func (d *Daemon) recordSelfWriteBlind(path string) {
-	d.selfWritesMu.Lock()
-	defer d.selfWritesMu.Unlock()
-	d.selfWrites[path] = selfWrite{blind: true}
+	d.selfWrites[path] = sha256.Sum256(data)
 }
 
 func (d *Daemon) forgetSelfWrite(path string) {
@@ -3690,17 +3689,9 @@ func (d *Daemon) forgetSelfWrite(path string) {
 func (d *Daemon) isSelfWrite(path string) bool {
 	d.selfWritesMu.Lock()
 	rec, ok := d.selfWrites[path]
-	if ok && rec.blind {
-		// A blind record answers for one event and is spent by it; keeping it
-		// would leave a hash no file can match.
-		delete(d.selfWrites, path)
-	}
 	d.selfWritesMu.Unlock()
 	if !ok {
 		return false
-	}
-	if rec.blind {
-		return true
 	}
 
 	// Read outside the lock. This runs on the watcher goroutine, and every
@@ -3712,7 +3703,7 @@ func (d *Daemon) isSelfWrite(path string) bool {
 		// for the next event to match.
 		return false
 	}
-	if sha256.Sum256(data) == rec.sum {
+	if sha256.Sum256(data) == rec {
 		return true
 	}
 

@@ -45,29 +45,32 @@ func workflowActionFixture(t *testing.T) *resultFixture {
 	return f
 }
 
-func TestWorkflowRecoverAction(t *testing.T) {
-	for _, change := range []string{"acknowledge", "stale execution", "stale revision", "changed configuration", "replacement invocation", "live invocation"} {
+func TestWorkflowRetryInterruptedInvocation(t *testing.T) {
+	for _, change := range []string{"stopped invocation", "unconfirmed stop", "stale execution", "stale revision", "replacement invocation", "live invocation"} {
 		t.Run(change, func(t *testing.T) {
 			f := workflowActionFixture(t)
 			f.d.reserveRecoveredExecutionLocked(f.tkt)
-			executionID, revision := f.tkt.GraphState.ExecutionID, f.tkt.GraphState.Revision
+			f.rec.RunnerTermination = process.TerminationProcessGroupGone
+			state := f.tkt.GraphState.Clone()
 			switch change {
+			case "unconfirmed stop":
+				f.rec.RunnerTermination = process.TerminationUnknown
 			case "stale execution":
-				executionID = "old-execution"
+				state.ExecutionID = "replacement-execution"
 			case "stale revision":
-				revision--
-			case "changed configuration":
-				f.h.cfg.SystemPrompt += " changed"
+				state.Revision++
 			case "replacement invocation":
 				require.NoError(t, f.tkt.SetField("invocation_id", "replacement"))
-				f.write(t)
 			case "live invocation":
 				delete(f.d.recoveredReservations, f.tkt.ID)
 			}
+			require.NoError(t, f.tkt.SetField("graph_state", state))
+			f.write(t)
+			require.NoError(t, saveExecution(f.h.cfg, f.rec))
 			before := f.h.readTask(f.tkt.ID + ".md")
-			err := f.d.WorkflowRecover(f.tkt.ID, executionID, revision)
+			err := f.d.RetryTicket(f.tkt.ID)
 			got := f.h.readTask(f.tkt.ID + ".md")
-			if change != "acknowledge" {
+			if change != "stopped invocation" {
 				require.ErrorIs(t, err, web.ErrInvalidState)
 				assert.Equal(t, before, got)
 				assert.Equal(t, 1, f.d.sem.used)
@@ -76,15 +79,15 @@ func TestWorkflowRecoverAction(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, before.GraphState.ExecutionID, got.GraphState.ExecutionID)
+			assert.Equal(t, before.GraphState.VisitID, got.GraphState.VisitID)
 			assert.Equal(t, before.GraphState.LoopCounts, got.GraphState.LoopCounts)
-			assert.Equal(t, revision+1, got.GraphState.Revision)
-			assert.Equal(t, ticket.StatusPaused, got.Status)
+			assert.Equal(t, ticket.StatusTodo, got.Status)
 			assert.Empty(t, got.InvocationID)
 			assert.Empty(t, f.d.runningBranches)
 			assert.Empty(t, f.d.recoveredReservations)
 			assert.Zero(t, f.d.sem.used)
+			assert.True(t, f.d.queued[got.ID])
 			require.NoFileExists(t, executionPath(f.h.cfg, got.ID))
-			require.ErrorIs(t, f.d.WorkflowRecover(got.ID, executionID, revision), web.ErrInvalidState)
 		})
 	}
 }

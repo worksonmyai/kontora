@@ -501,7 +501,7 @@ open → todo → in_progress → done ──────→ archived
 | `open` | Drafted but not ready for the daemon to pick up. A [`scheduled_at`](#scheduled-pickup) stamp moves it to `todo` at a set time. |
 | `todo` | Ready for the daemon. The scheduler picks it up in creation order, once its `deps` are resolved. |
 | `in_progress` | An agent is currently working on it. |
-| `paused` | Stopped by a policy or user, or parked in a durable graph wait shown as Waiting. Retry requires inspection; graph recovery can require acknowledgement first. |
+| `paused` | Paused by a policy or user, or parked in a durable graph wait shown as Waiting. A paused status alone does not prove that the previous work stopped. |
 | `human_review` | Parked for a person to look at, by a stage policy or `kontora move`. The agent's work is finished, so this releases the tickets that depend on it. |
 | `done` | All pipeline stages completed successfully. |
 | `cancelled` | Manually cancelled by the user. |
@@ -555,16 +555,14 @@ is refused, as are graph `skip` and `set-stage`.
 
 `kontora workflow-restart TICKET_ID` starts a new execution at `entry` with fresh
 visit and loop counters. It retains history and the existing worktree. It does
-not undo prior effects. If Kontora can verify that the previous invocation or
-condition stopped, Restart clears its recovery record in the same request.
-For recovery requiring termination acknowledgement, inspect processes, journals,
-worktree and saved results first. Then use
-`kontora workflow-recover --execution-id EXECUTION_ID --revision N TICKET_ID`,
-with the execution identity and revision you inspected. This acknowledges
-termination for that saved state, not permission to assume a missing window
-means all descendants stopped. It does not itself rerun work or reset counts;
-use retry separately when the current executable visit is eligible.
-See [CLI controls](cli.md#kontora-workflow-recover-ticket_id) for the operator procedure.
+not undo prior effects.
+
+For **Retry**, **Run again**, and **Restart workflow**, the daemon handles cleanup
+and clears eligible recovery records once it confirms the prior work stopped.
+Otherwise, it reports what is still active or uncertain and blocks replacement.
+A missing tmux window does not prove that detached processes stopped. Offline
+retry cannot clear interrupted executions. Use the dashboard or a
+[daemon-backed CLI retry](cli.md#kontora-retry-ticket_id).
 
 Graph annotations and Plannotator rework are deferred and refused. Upgrade all
 clients and daemons sharing config or ticket storage together.
@@ -587,12 +585,11 @@ The evaluation leaves the producer's run record intact and adds no run history
 row. When condition evaluation itself takes the graph to an `end`, it does not
 start a final summary. A later agent follows the normal summary rules.
 
-If the command pauses the ticket, inspect the log and pause reason before retry.
-The daemon refuses Retry while a condition journal exists at
-`<logs_dir>/<id>/workflow-condition.json`. Use `workflow-recover` only if the
-ticket asks you to acknowledge termination. Inspect the processes and journal
-before acknowledging termination, then retry separately. Retry reruns the
-condition with the same producer evidence. It does not rerun the agent or check.
+If the command pauses the ticket, inspect the log and pause reason before retrying.
+The daemon uses `<logs_dir>/<id>/workflow-condition.json` to reconcile interrupted
+evaluations, including saved results. Keep that journal for automatic replay and
+cleanup. An eligible retry reruns the condition with the same producer evidence.
+It does not rerun the agent or check.
 
 ### Durable workflow waits
 
@@ -615,18 +612,16 @@ do not delete or change its worktree manually.
 | Control | Effect on an active wait |
 |---------|--------------------------|
 | Pause | Disarms automatic progress, preserving identity and absolute deadline. |
-| Retry | Re-arms the same wait after required recovery; does not reset its deadline. |
+| Retry | Re-arms the same eligible wait without resetting its deadline. |
 | Run, move, schedule, init, done | Cannot bypass the wait. |
 | Cancel | Invalidates wake authority and stops an active probe. |
 | Workflow restart | Creates a new execution and invalidates old wait IDs; history and worktree remain. |
 | Delete or Claim/transfer | Refused until the active wait is cancelled. |
 | Upload | Strips resumable graph/wait authority; imports an open draft. |
 
-If probe termination is uncertain, inspect processes, the worktree, results, and
-journals before `workflow-recover` with the inspected execution ID and revision.
-Acknowledgement does not launch work. If the wait survives, retry separately to re-arm it;
-a cancelled workflow remains cancelled and needs no re-arming.
-Pause does not prove probe termination, and expired deadlines do not bypass recovery.
+If a probe was interrupted, the daemon confirms it stopped before Retry can
+re-arm the wait or Restart can replace the execution. A cancelled wait stays
+cancelled. Neither Pause nor an expired deadline proves that a probe stopped.
 Changed effective configuration blocks progress without resetting saved timestamps.
 
 Human release requires the inspected ticket, execution ID, wait ID, revision,
@@ -692,11 +687,16 @@ Ready tickets run oldest `created` first among tickets whose capacity pool has a
 
 When a `tickets_dir` is synced across machines (iCloud, Syncthing, ...), two daemons can see the same tickets. File sync is eventually consistent, so there is no cross-machine lock; instead each daemon records its [`instance_name`](configuration.md) in `claimed_by` when it picks a ticket up, and consults that claim before acting on a default or custom-active ticket:
 
-- **Crash recovery** on startup resets an active ticket back to `todo` only when `claimed_by` is empty or matches this daemon. A ticket claimed by another instance is left running; starting a second daemon no longer steals or kills the first's work.
+- **Crash recovery** on startup checks tickets whose `claimed_by` is empty or matches this daemon. It can requeue eligible work only after it verifies that the prior execution stopped or never started. It leaves another instance's claim alone.
 - **During a run**, if a foreign claim arrives through sync, the daemon cancels its own agent and leaves the file untouched. The losing worktree is kept (it may hold unpushed commits).
-- **Both sides can briefly claim** the same `todo` ticket within the sync window. Once sync settles, one claim wins and the other daemon yields; an active ticket with a self-claim but no running agent is reset to `todo` and re-enqueued.
+- **Both sides can briefly claim** the same `todo` ticket within the sync window. Once sync settles, one claim wins and the other daemon yields. The owning daemon reconciles a stale claim before it can requeue work.
 
-There is no automatic takeover of a claim by claim age or a heartbeat. If the owning machine goes offline mid-run, its tickets stay in their running status until that daemon restarts or someone manually sets `status: todo`. Two machines that share a hostname must set `instance_name` explicitly, or the protection cannot tell them apart.
+There is no automatic takeover based on claim age or a heartbeat. If the owning
+machine goes offline mid-run, restart its daemon so it can check the prior
+execution. Do not set `status: todo` to bypass that check. Two machines with the
+same hostname must set distinct `instance_name` values so Kontora can tell them apart.
+For claims recorded before an instance rename, see
+[ticket terminal recovery](configuration.md#upgrading-ticket-terminal-recovery).
 
 `archived` is a terminal built-in status for closed tickets. Archived tickets are hidden from `kontora ls` (including `--closed`), the TUI, and the WebUI board, but their markdown files are kept on disk. The daemon never enqueues an archived ticket, and a live transition to `archived` stops any running agent and cleans up its worktree, just like `done`/`cancelled`. It cannot be set as a custom status, and `move` still refuses it in both directions: archiving and restoring have their own verbs.
 

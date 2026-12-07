@@ -111,8 +111,7 @@ kontora ls --json --status paused
 
 When `KONTORA_TICKET_ID` is set, this process is the agent running that ticket's
 current stage. On your own ticket, `done`, `cancel`, `move`, `pause`, `retry`,
-`skip`, `set-stage`, `schedule`, `workflow-restart`, `workflow-recover`, and
-`release` are refused. `archive` and deployment `release` are also refused from
+`skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` are refused. `archive` and deployment `release` are also refused from
 stage-agent context because they are not scoped to one ticket. Kontora owns the
 next status. For unsupervised execution, exit 0 when the stage's work is done and
 non-zero when it is not. Activated epic supervisors
@@ -319,7 +318,7 @@ supply it with `--token` or `KONTORA_TOKEN`.
 Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`,
 `pause`, `retry`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`,
 `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`,
-`stats`, `workflow-restart`, `workflow-recover`, `release`, all `automation` children,
+`stats`, `workflow-restart`, `release`, all `automation` children,
 `review`, `annotate`, `config`, `attach`.
 
 Rejected, because they act on local files: `edit`, `search`, `archive`,
@@ -743,33 +742,30 @@ On a durable graph wait, disarms progress without resetting its deadline.
 attempt counter cleared. Refused for `in_progress`, `todo`, `archived`, passive
 epics, and your own ticket.
 
-Graph retry preserves execution/visit identity and loop counts, with a fresh invocation;
-retry at `end` is refused. For an active wait, retry re-arms the same wait after required recovery,
-without resetting its deadline or bypassing release conditions.
-For a paused command condition, use remote mode or the dashboard/API. Retry
-reruns the command with the same producer evidence. The daemon refuses Retry
-while a condition journal exists. Inspect the pause reason and the log at
-`<logs_dir>/<id>/conditions/<node>.<evaluation_id>.log`. Use `workflow-recover`
-only if the ticket asks you to acknowledge termination.
-In local mode, retry only updates the ticket file. With `auto_pick_up: false`, follow retry
-with `kontora run TICKET_ID`. Local retry refuses if the launch is still reserved
-or the running daemon may still own the execution. Remote mode and dashboard/API
-retry queue dependency-ready work.
+Graph retry preserves execution and visit identity and loop counts. A new launch
+gets a fresh invocation ID. Retry at an `end` node is refused. Retry re-arms an
+eligible wait without resetting its deadline or bypassing release conditions.
+At a paused command condition, retry reruns only the command with the same producer evidence.
+Check the pause reason and `<logs_dir>/<id>/conditions/<node>.<evaluation_id>.log`.
+
+Use **Retry** or **Run again** in the dashboard, or send `kontora retry` to the
+running daemon with `--url` or `KONTORA_URL`. The daemon handles cleanup as part
+of the request. If the previous work is still active or termination is uncertain,
+the daemon reports the blocker and refuses replacement.
+
+Offline retry only updates the ticket file. It cannot clear interrupted executions
+and refuses if a launch is still reserved or the daemon may still own it.
+Use a daemon-backed retry for interrupted executions and paused command conditions.
+With `auto_pick_up: false`, follow an eligible offline retry with `kontora run TICKET_ID`.
+Daemon-backed retry queues dependency-ready work even with automatic pickup off.
 
 ## kontora workflow-restart
 
-`kontora workflow-restart TICKET_ID` requires the daemon. Creates a new graph execution at entry,
-resetting visits and loop counts, invalidating old wait IDs, and retaining history and worktree.
-It does not undo prior effects. If Kontora can verify that the previous
-invocation or condition stopped, restart clears its recovery record.
-
-## kontora workflow-recover
-
-`kontora workflow-recover --execution-id EXECUTION_ID --revision N TICKET_ID` requires the daemon.
-Inspect processes, journals, results and worktree first. Send only the inspected execution ID and revision.
-Stale state requires fresh inspection, not automatic retry. A missing window does not prove descendants stopped.
-Acknowledgement does not launch work or reset counts; use retry separately.
-Uncertain probe termination requires this acknowledgement before re-arming a wait, even after its deadline.
+`kontora workflow-restart TICKET_ID` requires the daemon. It creates a new graph
+execution at entry and resets visit and loop counters. It invalidates old wait
+IDs and retains history and worktree. It does not undo prior effects.
+Restart uses the same daemon cleanup as Retry. It reports what is still active
+or uncertain and refuses replacement if the daemon cannot confirm termination.
 See `kontora skills show pipelines 'Workflow graphs'` for recovery limits.
 
 ## kontora release

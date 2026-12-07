@@ -254,7 +254,7 @@ func conditionRecoveryReason(j *workflowConditionJournal) string {
 	if j.Result != nil && !j.Result.TerminationUncertain {
 		return fmt.Sprintf("condition %s stopped after the workflow definition changed; restart to use the current definition (%s)", j.NodeID, conditionLogDescription(j))
 	}
-	return fmt.Sprintf("condition %s termination is unconfirmed; inspect processes before workflow-recover (%s)", j.NodeID, conditionLogDescription(j))
+	return fmt.Sprintf("cannot confirm condition %s stopped (%s)", j.NodeID, conditionLogDescription(j))
 }
 
 func (j *workflowConditionJournal) matches(t *ticket.Ticket, path string) bool {
@@ -309,7 +309,7 @@ func (d *Daemon) reconcileWorkflowConditionLocked(cfg *config.Config, t *ticket.
 		return true
 	}
 	if err != nil {
-		d.pauseConditionRecoveryLocked(t, path, fmt.Sprintf("Cannot read condition journal %s: %v. The slot stays reserved. workflow-recover cannot acknowledge an unreadable journal.", workflowConditionPath(cfg, t.ID), err))
+		d.pauseConditionRecoveryLocked(t, path, fmt.Sprintf("Cannot read condition journal %s: %v. The slot stays reserved.", workflowConditionPath(cfg, t.ID), err))
 		return true
 	}
 	if j.Instance != d.instanceName {
@@ -328,7 +328,7 @@ func (d *Daemon) reconcileWorkflowConditionLocked(cfg *config.Config, t *ticket.
 		if matches {
 			d.pauseConditionRecoveryLocked(t, path, conditionRecoveryReason(j))
 		} else {
-			d.ticketLog(t.ID).Warn("older condition journal still holds a reservation; inspect it before workflow-recover", "node", j.NodeID, "evaluation", j.EvaluationID)
+			d.ticketLog(t.ID).Warn("older condition journal still holds a reservation", "node", j.NodeID, "evaluation", j.EvaluationID)
 		}
 		return true
 	case "launched":
@@ -500,7 +500,7 @@ func (d *Daemon) finishConditionAcknowledgementLocked(cfg *config.Config, t *tic
 			return err
 		}
 		_ = next.SetField("status", string(ticket.StatusPaused))
-		_ = next.SetField("last_error", "Condition recovery acknowledged. No work was started.")
+		_ = next.SetField("last_error", "previous workflow condition stopped")
 		if err := d.writeRecoveredConditionLocked(t, next, path); err != nil {
 			d.retryConditionFinalizationLocked(t)
 			return err

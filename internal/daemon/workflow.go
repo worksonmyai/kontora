@@ -120,10 +120,10 @@ func (d *Daemon) initializeWorkflow(cfg *config.Config, t *ticket.Ticket, graph 
 	}
 	if rec, loadErr := loadExecution(cfg, t.ID); !errors.Is(loadErr, os.ErrNotExist) {
 		if loadErr != nil {
-			return pause("workflow invocation journal is unreadable; inspect before recovery: " + loadErr.Error())
+			return pause("cannot read the previous workflow invocation: " + loadErr.Error())
 		}
 		if rec.GraphBefore != nil {
-			return pause("workflow invocation journal requires recovery before another invocation")
+			return pause("previous workflow invocation has not been resolved; use Retry")
 		}
 	}
 	if workflowConditionJournalExists(cfg, t.ID) {
@@ -170,7 +170,7 @@ func workflowPickupCursor(t *ticket.Ticket, graph *config.WorkflowGraph, fingerp
 		return &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newID(), DefinitionFingerprint: fingerprint}, "", nil
 	}
 	if t.InvocationID != "" {
-		return nil, "", errors.New("workflow execution requires recovery acknowledgement before another invocation")
+		return nil, "", errors.New("previous workflow invocation has not been resolved")
 	}
 	if state.DefinitionFingerprint != fingerprint {
 		// Wait journals and releases are matched by fingerprint.
@@ -371,7 +371,7 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 			d.pauseUncertainWorkflow(task, cfg, t, path, rec)
 			return
 		}
-		finishFailure("workflow preparation interrupted; inspect before recovery")
+		finishFailure("workflow preparation interrupted")
 		return
 	}
 	p.repoPath, p.wtPath = repoPath, wtPath
@@ -463,7 +463,7 @@ func (d *Daemon) pauseUncertainWorkflow(ctx context.Context, cfg *config.Config,
 	if err := saveExecution(cfg, rec); err != nil {
 		d.ticketLog(t.ID).Error("persist uncertain workflow", "err", err)
 	}
-	d.pauseExecution(context.WithoutCancel(ctx), t, path, "workflow termination is unconfirmed; inspect processes before recovery acknowledgement")
+	d.pauseExecution(context.WithoutCancel(ctx), t, path, "cannot confirm the previous workflow run stopped")
 }
 
 func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Config, t *ticket.Ticket, path string, p spawnAgentParams, node config.WorkflowNode, run agentRun) {

@@ -157,7 +157,6 @@ func TestBugHuntV8RemoteNamedLogsRequireExactStage(t *testing.T) {
 func TestBugHuntB2LifecycleHelp(t *testing.T) {
 	for _, tc := range []struct{ verb, want string }{
 		{"workflow-restart", "cannot use this command on its own ticket"},
-		{"workflow-recover", "cannot use this command on its own ticket"},
 		{"release", "cannot release its own wait or publish deployment receipts"},
 	} {
 		out, err := runCLI(t, nil, tc.verb, "--help")

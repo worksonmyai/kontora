@@ -443,19 +443,18 @@ func TestWorkflowAdmissionInterruptedNode(t *testing.T) {
 		name         string
 		invocation   bool
 		journal      bool
-		reason       string
 		agent        bool
 		interruption error
 		runnerErr    error
 	}{
-		{name: "invocation and journal", invocation: true, journal: true, interruption: context.DeadlineExceeded, reason: "journal requires recovery"},
-		{name: "invocation only", invocation: true, interruption: context.DeadlineExceeded, reason: "recovery acknowledgement"},
-		{name: "journal only", journal: true, interruption: context.DeadlineExceeded, reason: "journal requires recovery"},
-		{name: "agent interruption", invocation: true, journal: true, agent: true, interruption: context.DeadlineExceeded, reason: "journal requires recovery"},
-		{name: "check timeout error", invocation: true, journal: true, runnerErr: fmt.Errorf("runner timeout: %w", context.DeadlineExceeded), reason: "journal requires recovery"},
-		{name: "agent timeout error", invocation: true, journal: true, agent: true, runnerErr: fmt.Errorf("runner timeout: %w", context.DeadlineExceeded), reason: "journal requires recovery"},
-		{name: "check cancellation error", invocation: true, journal: true, runnerErr: fmt.Errorf("runner stopped: %w", context.Canceled), reason: "journal requires recovery"},
-		{name: "agent cancellation error", invocation: true, journal: true, agent: true, runnerErr: fmt.Errorf("runner stopped: %w", context.Canceled), reason: "journal requires recovery"},
+		{name: "invocation and journal", invocation: true, journal: true, interruption: context.DeadlineExceeded},
+		{name: "invocation only", invocation: true, interruption: context.DeadlineExceeded},
+		{name: "journal only", journal: true, interruption: context.DeadlineExceeded},
+		{name: "agent interruption", invocation: true, journal: true, agent: true, interruption: context.DeadlineExceeded},
+		{name: "check timeout error", invocation: true, journal: true, runnerErr: fmt.Errorf("runner timeout: %w", context.DeadlineExceeded)},
+		{name: "agent timeout error", invocation: true, journal: true, agent: true, runnerErr: fmt.Errorf("runner timeout: %w", context.DeadlineExceeded)},
+		{name: "check cancellation error", invocation: true, journal: true, runnerErr: fmt.Errorf("runner stopped: %w", context.Canceled)},
+		{name: "agent cancellation error", invocation: true, journal: true, agent: true, runnerErr: fmt.Errorf("runner stopped: %w", context.Canceled)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -524,7 +523,7 @@ func TestWorkflowAdmissionInterruptedNode(t *testing.T) {
 			d.runTicket(context.Background(), interrupted.ID)
 			got := h.readTask("tst-interrupted.md")
 			require.Equal(t, ticket.StatusPaused, got.Status)
-			require.Contains(t, got.LastError, tc.reason)
+			require.Contains(t, got.LastError, "previous workflow invocation has not been resolved")
 			require.Equal(t, interrupted.Stage, got.Stage)
 			require.Equal(t, interrupted.GraphState, got.GraphState)
 			require.Equal(t, interrupted.History, got.History)

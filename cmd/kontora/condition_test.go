@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -117,6 +119,10 @@ func TestLocalRetryConditionJournal(t *testing.T) {
 			if tc.wantError != "" {
 				require.Error(t, err, out)
 				assert.Contains(t, out, tc.wantError)
+				if tc.journal != "" {
+					assert.Contains(t, out, "start the daemon and retry")
+					assert.NotContains(t, out, "workflow-recover")
+				}
 				assert.NotContains(t, out, "re-queued")
 				assert.Equal(t, before, after)
 				return
@@ -131,4 +137,26 @@ func TestLocalRetryConditionJournal(t *testing.T) {
 			assert.EqualValues(t, 9, stored.GraphState.Revision)
 		})
 	}
+}
+
+func TestRemoteRetryUsesDaemon(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/tickets":
+			_, _ = fmt.Fprint(w, `{"tickets":[{"id":"tst-condition"}]}`)
+		case "GET /api/tickets/tst-cond":
+			http.NotFound(w, r)
+		case "POST /api/tickets/tst-condition/retry":
+			_, _ = fmt.Fprint(w, `{}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	out, err := runCLI(t, nil, "retry", "tst-cond", "--url", srv.URL)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "tst-condition")
+	assert.Contains(t, out, "re-queued")
 }

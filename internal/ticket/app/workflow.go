@@ -37,7 +37,7 @@ func ValidateWorkflowReentry(cfg *config.Config, t *ticket.Ticket) error {
 		return nil
 	}
 	if t.InvocationID != "" {
-		return fmt.Errorf("%w: workflow invocation requires workflow-recover before re-entry", ErrInvalidState)
+		return fmt.Errorf("%w: workflow invocation %q is unresolved; retry through the dashboard or daemon-backed CLI", ErrInvalidState, t.InvocationID)
 	}
 	graph := definition.Graph
 	if t.GraphState == nil {
@@ -149,7 +149,7 @@ func validateWorkflowWait(t *ticket.Ticket) error {
 	needsVisit := w.Kind == "timer" || w.Kind == "check"
 	if state.Version != 2 || w.ID == "" || w.ExecutionID != state.ExecutionID ||
 		w.NodeID != t.Stage || w.VisitID != state.VisitID || (needsVisit && w.VisitID == "") || !validKind {
-		return fmt.Errorf("%w: invalid workflow wait identity; inspect before workflow-recover", ErrInvalidState)
+		return fmt.Errorf("%w: invalid workflow wait identity", ErrInvalidState)
 	}
 	return nil
 }
@@ -160,7 +160,7 @@ func retryWorkflowWait(cfg *config.Config, t *ticket.Ticket) error {
 	}
 	w := t.GraphState.Wait
 	if w.Phase != "pending" && w.Phase != "ready" {
-		return fmt.Errorf("%w: workflow wait requires workflow-recover before retry", ErrInvalidState)
+		return fmt.Errorf("%w: workflow wait %q has unresolved state (phase %q); retry through the dashboard or daemon-backed CLI", ErrInvalidState, w.ID, w.Phase)
 	}
 	// Validate the execution independently of the wait's admission barrier.
 	identity := t.Clone()

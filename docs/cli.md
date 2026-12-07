@@ -33,7 +33,7 @@ Commands that take a `TICKET_ID` accept a unique prefix, except for `result`, wh
 | `TICKETS_DIR` | the same commands | Compatibility alias for the standalone `ticket` CLI. Read only when `KONTORA_TICKETS_DIR` is unset or blank. |
 | `KONTORA_AGENT` | `kontora note` | The configured name of the agent the run belongs to. The daemon exports it to the agents it spawns, so an agent's own note is signed with the name it runs as. `--author` outranks it. |
 | `KONTORA_STAGE` | agents and hooks | The stage the run belongs to. |
-| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, `workflow-recover`, and `release` on that ticket. Stage agents also cannot run `archive` or publish deployment receipts with `release`. |
+| `KONTORA_TICKET_ID` | stage agents and lifecycle commands | Current ticket; blocks `done`, `cancel`, `move`, `pause`, `retry`, `skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` on that ticket. Stage agents also cannot run `archive` or publish deployment receipts with `release`. |
 | `KONTORA_RESULT_VERSION` | `result`, `wait` | Bound protocol: `1` for legacy supervised runs, `2` for graph agents, `3` for wake-enabled graph agents. |
 | `KONTORA_WAKE_MAX` | `result`, `wait` | Captured positive wake allowance for version 3. |
 | `KONTORA_CHECK_TIMEOUT` | `result`, `wait` | Captured positive probe timeout as a Go duration for version 3. |
@@ -339,24 +339,29 @@ For a graph, repeats the same executable visit with a fresh invocation, preservi
 execution identity, visit identity and loop counts. Graph retry at an `end` node
 is refused; use workflow restart for a new traversal. Refused for tickets in `in_progress`, `todo`, or `archived`, and for passive epics.
 
-For a durable graph wait, retry re-arms the same wait after required recovery,
-without resetting its deadline. It does not bypass release conditions.
+For an eligible durable graph wait, retry re-arms the same wait without resetting
+its deadline or bypassing release conditions. For a paused command condition,
+retry reruns only the command with the same producer evidence. Check the pause
+reason and the log at `<logs_dir>/<id>/conditions/<node>.<evaluation_id>.log`.
 
-For a paused command condition, use remote mode or the dashboard/API. Retry
-reruns the command with the same producer evidence. The daemon refuses Retry
-while a condition journal exists. Inspect the pause reason and the log at
-`<logs_dir>/<id>/conditions/<node>.<evaluation_id>.log`. Use `workflow-recover`
-only if the ticket asks you to acknowledge termination.
+Use the dashboard's **Retry** or **Run again**, or send `kontora retry` to the
+running daemon with [`--url` or `KONTORA_URL`](remote.md#connect-from-the-cli).
+The daemon handles cleanup as part of the request. If the previous work is
+still active or the daemon cannot confirm it stopped, the request reports the
+blocker and does not start replacement work. A missing tmux window alone does
+not prove that detached processes stopped.
 
-In local mode, retry only updates the ticket file. With `auto_pick_up: false`,
-follow retry with `kontora run TICKET_ID`. Local retry refuses if a launch is
-still reserved or the running daemon may still own the execution. Remote mode
-and dashboard/API retry queue dependency-ready work even with automatic pickup off.
+Offline retry only updates the ticket file. It cannot clear interrupted executions
+and refuses if a launch is still reserved or the daemon may still own the work.
+Use the dashboard or a daemon-backed CLI retry for interrupted executions and
+paused command conditions. With `auto_pick_up: false`, an eligible offline retry
+needs a follow-up `kontora run TICKET_ID`. Daemon-backed retry queues
+dependency-ready work even with automatic pickup off.
 
 Queueing does not mean the run has started. Before preparing a replacement
-worktree, the daemon closes any recorded failure shell and verifies that the
-window is gone. If verification fails, the worktree stays reserved. See
-[ticket terminal recovery](configuration.md#upgrading-ticket-terminal-recovery).
+worktree, the daemon checks any recorded failure shell and closes it if it can
+verify the shell's identity. If the daemon cannot verify termination, the worktree
+stays reserved. See [ticket terminal recovery](configuration.md#upgrading-ticket-terminal-recovery).
 
 ### `kontora workflow-restart TICKET_ID`
 
@@ -368,35 +373,11 @@ kontora workflow-restart TICKET_ID
 
 `workflow-restart` starts a new execution at the graph's `entry`. It resets visit
 and loop counters, but retains history, sidecar numbering and the existing
-worktree. It does not undo shell effects or discard files. Restart clears an
-interrupted invocation or condition if Kontora can verify that it stopped.
-Otherwise, inspect the reported blocker before restarting. Use restart when a
-changed definition can no longer continue the saved execution.
-
-### `kontora workflow-recover TICKET_ID`
-
-Requires a running daemon. Put flags before the ticket ID:
-
-```sh
-kontora workflow-recover --execution-id EXECUTION_ID --revision N TICKET_ID
-```
-
-`workflow-recover` acknowledges termination for the execution identity and
-revision the operator inspected. Before acknowledgement:
-
-1. Read current `graph_state` and the pause reason.
-2. Inspect invocation journals, saved results, processes and the worktree,
-   including dirty files and interrupted Git operations.
-3. Establish that the previous executable stopped. A missing tmux window is not
-   proof that detached descendants stopped.
-4. Submit the inspected execution ID and revision. If either changed, inspect
-   the new state rather than automatically repeating the request.
-
-Recovery does not launch work or reset loop counts. Use `retry` separately for
-an eligible executable visit or command condition. Ordinary retry preserves
-execution and visit identity. Each physical invocation gets a fresh invocation
-ID. Workflow restart creates a new execution identity. Neither operation erases
-old history.
+worktree. It invalidates old wait IDs and does not undo shell effects or discard
+files. Restart uses the same daemon cleanup as Retry before starting a new
+execution. If prior work is active or its termination is uncertain, Restart
+reports the blocker and refuses to replace it. Use Restart when a changed
+definition can no longer continue the saved execution.
 
 `skip` and `set-stage` are refused for graphs, including stopped graphs.
 Graph annotations and Plannotator rework are deferred and refused. Upgrade all
@@ -1227,7 +1208,7 @@ Prints the version.
 
 Setting `--url` or `KONTORA_URL` points every client command at a daemon over HTTP instead of the local files. See [Remote access](remote.md) for daemon-side setup.
 
-Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`, `pause`, `retry`, `workflow-restart`, `workflow-recover`, `release`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`, `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`, `stats`, all `automation` children, `review`, `annotate`, `config`, `attach`.
+Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`, `pause`, `retry`, `workflow-restart`, `release`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`, `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`, `stats`, all `automation` children, `review`, `annotate`, `config`, `attach`.
 
 Rejected, because they act on local files: `edit`, `search`, `archive`, `estimate-compaction`, `sessions`, `doctor`, `start`, `setup`.
 

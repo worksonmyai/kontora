@@ -66,20 +66,13 @@ func (d *Daemon) withTicketMutationScope(ctx context.Context, origin notify.Orig
 }
 
 func (d *Daemon) buildService() *app.Service {
-	return d.buildServiceContext(context.Background(), nil)
+	return d.buildServiceContext(context.Background())
 }
 
-func (d *Daemon) buildServiceContext(ctx context.Context, check func(app.MutationRepository) error) *app.Service {
+func (d *Daemon) buildServiceContext(ctx context.Context) *app.Service {
 	repo := store.NewDaemonRepo(store.DaemonRepoCallbacks{
 		WithMutation: func(fn func(app.MutationRepository) error) error {
-			return d.withTicketMutationContext(ctx, func(scoped app.MutationRepository) error {
-				if check != nil {
-					if err := check(scoped); err != nil {
-						return err
-					}
-				}
-				return fn(scoped)
-			})
+			return d.withTicketMutationContext(ctx, fn)
 		},
 		PathLookup: func(id string) (string, error) {
 			if err := lockWithContext(ctx, &d.mu); err != nil {

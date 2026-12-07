@@ -126,6 +126,34 @@ func TestLocalMutationDoesNotTreatPastClaimAsLaunchFree(t *testing.T) {
 	assert.Equal(t, body, string(data))
 }
 
+func TestLocalRetryUsesDaemonForInterruptedWorkflow(t *testing.T) {
+	cfg := loadAttachTestConfig(t, t.TempDir())
+	holdDaemonLock(t, cfg.DaemonLockPath())
+	const id = "tst-001"
+	const body = "---\nid: tst-001\nstatus: paused\nkontora: true\ninvocation_id: interrupted\n---\n# Ticket\n"
+	writeTicket(t, cfg.TicketsDir, id+".md", body)
+	var retries atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/config":
+			_ = json.NewEncoder(w).Encode(web.ConfigInfo{TicketsDir: cfg.TicketsDir})
+		case "POST /api/tickets/" + id + "/retry":
+			retries.Add(1)
+			_, _ = w.Write([]byte(`{"id":"tst-001","status":"todo"}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	configureTestAPI(cfg, srv)
+	require.NoError(t, Retry(cfg, "tst"))
+	require.EqualValues(t, 1, retries.Load())
+	data, err := os.ReadFile(filepath.Join(cfg.TicketsDir, id+".md"))
+	require.NoError(t, err)
+	assert.Equal(t, body, string(data))
+}
+
 func TestLockConflictDoesNotClaimMismatchedDaemonOwnsBoard(t *testing.T) {
 	cfg := loadAttachTestConfig(t, t.TempDir())
 	holdDaemonLock(t, cfg.DaemonLockPath())

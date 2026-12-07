@@ -24,14 +24,6 @@ func WorkflowRestart(cfg *config.Config, id string) error {
 	return client.WorkflowRestart(id)
 }
 
-func WorkflowRecover(cfg *config.Config, id, executionID string, revision uint64) error {
-	client, err := LocalClient(cfg)
-	if err != nil {
-		return err
-	}
-	return client.WorkflowRecover(id, executionID, revision)
-}
-
 // Releases never fall back to offline ticket writes: receipt acceptance and
 // per-wait replay belong to the daemon, even when it is on localhost.
 func WorkflowRelease(cfg *config.Config, id string, req web.WorkflowReleaseRequest) (*ticket.WorkflowReceipt, error) {
@@ -64,17 +56,6 @@ func ParseWorkflowRelease(executionID, waitID, revision, requestID, reason, port
 	}
 	req.Revision = n
 	return req, nil
-}
-
-func ParseWorkflowRecovery(executionID, revision string) (uint64, error) {
-	if strings.TrimSpace(executionID) == "" || revision == "" {
-		return 0, fmt.Errorf("workflow-recover requires --execution-id and --revision from the inspected execution")
-	}
-	n, err := strconv.ParseUint(revision, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("invalid workflow revision %q: expected an unsigned 64-bit integer", revision)
-	}
-	return n, nil
 }
 
 // PrintWorkflow renders shared projections without treating definition order as

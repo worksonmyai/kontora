@@ -1,12 +1,15 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,7 +19,266 @@ import (
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/watcher"
+	"github.com/worksonmyai/kontora/internal/web"
+	"github.com/worksonmyai/kontora/internal/worktree"
 )
+
+func TestPluginEventAttributionOverlap(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	const epic, child, other = "tst-epic", "tst-child", "tst-other"
+	const createdAt = "2026-01-02T00:00:00Z"
+	for id, content := range map[string]string{
+		epic:  h.epicMD(epic, "in_progress"),
+		child: h.epicChildMD(child, "in_progress", epic, createdAt),
+		other: h.taskMD(other, "open", "one-stage"),
+	} {
+		seedPluginEventTicket(h, d, id, content)
+	}
+	out := capturePluginEvents(t, d)
+
+	const branch = "kontora/tst-other"
+	wtPath := filepath.Join(h.wtDir, "other")
+	cmd := exec.Command("git", "worktree", "add", "-b", branch, wtPath, "main")
+	cmd.Dir = h.repoDir
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	common, err := worktree.CommonDir(h.repoDir)
+	require.NoError(t, err)
+	checkout := worktree.Checkout{Repository: common, Path: launchWorktreePath(wtPath), Branch: branch}
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	d.running[child] = func() {
+		close(entered)
+		<-release
+	}
+	done := make(chan error, 1)
+	go func() { done <- d.pluginHost("writer").MoveTicket(t.Context(), child, "done") }()
+	waitForPluginEventSignal(t, entered, "cancel callback after the move")
+
+	path := h.writeTicket(other+".md", h.taskMD(other, "human_review", "one-stage"))
+	d.handleEvent(watcher.Event{Op: watcher.OpChanged, Path: path})
+	removed, err := d.removeTicketWorktree(h.cfg, h.readTask(other+".md"), h.repoDir, checkout)
+	require.NoError(t, err)
+	require.True(t, removed)
+	unblock()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("plugin move did not return")
+	}
+
+	for _, want := range []struct {
+		id   string
+		kind event.Kind
+		via  bool
+	}{
+		{child, event.StatusChanged, true},
+		{epic, event.StatusChanged, true},
+		{other, event.StatusChanged, false},
+		{other, event.WorktreeRemoved, false},
+	} {
+		got := receivePluginEvent(t, out, fmt.Sprintf("%s for %s", want.kind, want.id))
+		assert.Equal(t, want.id, got.TicketID)
+		assert.Equal(t, want.kind, got.Kind)
+		assert.Equal(t, want.via, got.ViaPlugin, "%s %s via_plugin", got.TicketID, got.Kind)
+		if want.via {
+			assert.Equal(t, "writer", got.Plugin)
+		} else {
+			assert.Empty(t, got.Plugin)
+		}
+	}
+}
+
+func TestPluginEventAttributionStatusWrites(t *testing.T) {
+	const id = "tst-status"
+	for _, tc := range []struct {
+		name     string
+		observed string
+		disk     string
+		call     func(context.Context, pluginwire.Host) error
+		readonly bool
+		kind     event.Kind
+		from, to string
+		plugin   string
+	}{
+		{
+			name: "note preserves unseen status", observed: "open", disk: "human_review",
+			call: func(ctx context.Context, host pluginwire.Host) error { return host.AddNote(ctx, id, "Update") },
+			kind: event.StatusChanged, from: "open", to: "human_review",
+		},
+		{
+			name: "move before first observation", disk: "open",
+			call: func(ctx context.Context, host pluginwire.Host) error { return host.MoveTicket(ctx, id, "done") },
+			kind: event.TicketCreated, to: "done",
+		},
+		{
+			name: "run queues an open ticket", observed: "open",
+			call: func(ctx context.Context, host pluginwire.Host) error { return host.RunTicket(ctx, id) },
+			kind: event.StatusChanged, from: "open", to: "todo", plugin: "writer",
+		},
+		{
+			name: "run already queued ticket", observed: "todo",
+			call: func(ctx context.Context, host pluginwire.Host) error { return host.RunTicket(ctx, id) },
+		},
+		{
+			name: "run fails to save", observed: "open", readonly: true,
+			call: func(ctx context.Context, host pluginwire.Host) error { return host.RunTicket(ctx, id) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			d := h.newDaemon(h.cfg)
+			if tc.observed != "" {
+				seedPluginEventTicket(h, d, id, h.taskMD(id, tc.observed, "one-stage"))
+			}
+			if tc.disk != "" {
+				h.writeTicket(id+".md", h.taskMD(id, tc.disk, "one-stage"))
+			}
+			if tc.readonly {
+				path := h.taskPath(id + ".md")
+				require.NoError(t, os.Chmod(path, 0o444))
+				t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o644)) })
+			}
+			out := capturePluginEvents(t, d)
+			err := tc.call(t.Context(), d.pluginHost("writer"))
+			if tc.readonly {
+				require.ErrorIs(t, err, os.ErrPermission)
+			} else {
+				require.NoError(t, err)
+			}
+			d.events.Publish(event.Event{ID: "end"})
+			if tc.kind != "" {
+				got := receivePluginEvent(t, out, fmt.Sprintf("%s for %s", tc.kind, id))
+				assert.Equal(t, id, got.TicketID)
+				assert.Equal(t, tc.kind, got.Kind)
+				assert.Equal(t, tc.from, got.From)
+				assert.Equal(t, tc.to, got.To)
+				assert.Equal(t, tc.plugin, got.Plugin)
+				assert.Equal(t, tc.plugin != "", got.ViaPlugin)
+			}
+			require.Equal(t, "end", receivePluginEvent(t, out, "sentinel end").ID)
+		})
+	}
+}
+
+func TestPluginEventAttributionPassiveEpic(t *testing.T) {
+	const (
+		oldParent = "tst-old"
+		newParent = "tst-new"
+		child     = "tst-child"
+		sibling   = "tst-sibling"
+		createdAt = "2026-01-02T00:00:00Z"
+	)
+	for _, tc := range []struct {
+		name       string
+		diskParent string
+		diskStatus string
+		moveTo     string
+		want       []event.Event
+	}{
+		{
+			name: "unseen disk status already explains derivation", diskParent: oldParent, diskStatus: "done", moveTo: "cancelled",
+			want: []event.Event{{TicketID: oldParent, From: "in_progress", To: "done"}},
+		},
+		{
+			name: "unseen reparent leaves former parent unmarked", diskParent: newParent, diskStatus: "open", moveTo: "done",
+			want: []event.Event{
+				{TicketID: newParent, From: "open", To: "done", Plugin: "writer", ViaPlugin: true},
+				{TicketID: oldParent, From: "in_progress", To: "done"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			d := h.newDaemon(h.cfg)
+			seedPluginEventTicket(h, d, oldParent, h.epicMD(oldParent, "in_progress"))
+			seedPluginEventTicket(h, d, newParent, h.epicMD(newParent, "open"))
+			seedPluginEventTicket(h, d, child, h.epicChildMD(child, "in_progress", oldParent, createdAt))
+			seedPluginEventTicket(h, d, sibling, h.epicChildMD(sibling, "done", oldParent, createdAt))
+			h.writeTicket(child+".md", h.epicChildMD(child, tc.diskStatus, tc.diskParent, createdAt))
+			out := capturePluginEvents(t, d)
+
+			require.NoError(t, d.pluginHost("writer").MoveTicket(t.Context(), child, tc.moveTo))
+			d.events.Publish(event.Event{ID: "end"})
+			got := receivePluginEvent(t, out, "status_changed for "+child)
+			require.Equal(t, child, got.TicketID)
+			require.Equal(t, "writer", got.Plugin)
+			for _, want := range tc.want {
+				got := receivePluginEvent(t, out, "status_changed for "+want.TicketID)
+				assert.Equal(t, event.StatusChanged, got.Kind)
+				assert.Equal(t, want.TicketID, got.TicketID)
+				assert.Equal(t, want.From, got.From)
+				assert.Equal(t, want.To, got.To)
+				assert.Equal(t, want.Plugin, got.Plugin)
+				assert.Equal(t, want.ViaPlugin, got.ViaPlugin)
+			}
+			require.Equal(t, "end", receivePluginEvent(t, out, "sentinel end").ID)
+		})
+	}
+}
+
+func TestPluginEventAttributionCreateChild(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	const parent = "tst-parent"
+	seedPluginEventTicket(h, d, parent, h.epicMD(parent, "open"))
+	out := capturePluginEvents(t, d)
+
+	req := web.CreateTicketRequest{Title: "Queued child", Path: h.repoDir, Parent: parent, Pipeline: "one-stage", Status: "todo"}
+	data, err := json.Marshal(req)
+	require.NoError(t, err)
+	_, err = d.pluginHost("writer").CreateTicket(t.Context(), data)
+	require.NoError(t, err)
+
+	created := receivePluginEvent(t, out, "ticket_created for the child")
+	require.Equal(t, event.TicketCreated, created.Kind)
+	require.Equal(t, "writer", created.Plugin)
+	derived := receivePluginEvent(t, out, "status_changed for "+parent)
+	require.Equal(t, event.StatusChanged, derived.Kind)
+	require.Equal(t, parent, derived.TicketID)
+	require.Equal(t, "in_progress", derived.To)
+	require.True(t, derived.ViaPlugin)
+	require.Equal(t, "writer", derived.Plugin)
+}
+
+func seedPluginEventTicket(h *testHarness, d *Daemon, id, content string) {
+	path := h.writeTicket(id+".md", content)
+	tk := h.readTask(id + ".md")
+	d.tickets[id] = newTicketState(tk, path)
+	d.events.Seed(id, string(tk.Status))
+}
+
+func capturePluginEvents(t *testing.T, d *Daemon) <-chan event.Event {
+	t.Helper()
+	out := make(chan event.Event, 16)
+	d.events.SetConsumers([]event.Consumer{{Name: "capture", Handle: func(ctx context.Context, e event.Event) error {
+		select {
+		case out <- e:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}})
+	d.events.Start(t.Context())
+	t.Cleanup(d.events.Stop)
+	return out
+}
+
+func receivePluginEvent(t *testing.T, out <-chan event.Event, want string) event.Event {
+	t.Helper()
+	select {
+	case e := <-out:
+		return e
+	case <-time.After(5 * time.Second):
+		t.Fatalf("waiting for %s", want)
+		return event.Event{}
+	}
+}
 
 func TestPluginEventsOverflowStatus(t *testing.T) {
 	d, _, _ := startBlockedPluginEvent(t)
@@ -89,7 +351,7 @@ func waitForPluginEventSignal(t *testing.T, signal <-chan struct{}, want string)
 	}
 }
 
-func TestPluginEventsHostWritesReachHooksAndAutomationsOnly(t *testing.T) {
+func TestPluginEventsHostWritesSkipOnlyWriter(t *testing.T) {
 	h := newReloadHarness(t)
 	const source = "tst-source"
 	h.writeTicket(source+".md", h.taskMD(source, "open", "one-stage"))
@@ -97,9 +359,9 @@ func TestPluginEventsHostWritesReachHooksAndAutomationsOnly(t *testing.T) {
 local k = require('kontora')
 local rows = {}
 local function record(e)
-  assert(e.id ~= '' and e.at ~= '')
+  assert(e.id ~= '' and e.at ~= '' and type(e.via_plugin) == 'boolean')
   table.insert(rows, {level = 'ok', name = e.ticket_id,
-    detail = table.concat({e.kind, e.from, e.to}, '|')})
+    detail = table.concat({e.kind, e.from, e.to, tostring(e.via_plugin)}, '|')})
 end
 return k.plugin {name = 'subscriber', on = {
   ticket_created = record,
@@ -133,7 +395,7 @@ automations:
     enabled: true
     on:
       - {event: ticket_created}
-      - {event: status_changed, from: [open], to: [done]}
+      - {event: status_changed, from: [open], to: [human_review, done]}
 `, writer, observer, hook, hook, h.repoDir)})
 	d := h.newDaemonWithConfig(t, cfg)
 	startPluginHostTestDaemon(t, h, d)
@@ -147,29 +409,33 @@ automations:
 		var err error
 		runs, err = d.AutomationRuns(defs[0].ID)
 		require.NoError(c, err)
-		require.Len(c, runs, 2)
+		require.Len(c, runs, 3)
 	}, 5*time.Second, 10*time.Millisecond)
 
-	var changed, created event.Event
-	require.NoError(t, json.Unmarshal(runs[0].Input, &changed))
+	var created event.Event
 	require.NoError(t, json.Unmarshal(runs[1].Input, &created))
 	require.NotEmpty(t, created.TicketID)
 	require.NotEqual(t, source, created.TicketID)
 	for _, tc := range []struct {
 		run      automation.Run
-		event    event.Event
 		kind     event.Kind
+		id       string
 		from, to string
+		via      bool
 	}{
-		{runs[1], created, event.TicketCreated, "", "open"},
-		{runs[0], changed, event.StatusChanged, "open", "done"},
+		{runs[2], event.StatusChanged, source, "open", "human_review", false},
+		{runs[1], event.TicketCreated, created.TicketID, "", "open", true},
+		{runs[0], event.StatusChanged, created.TicketID, "open", "done", true},
 	} {
+		var input map[string]any
+		require.NoError(t, json.Unmarshal(tc.run.Input, &input))
 		require.Equal(t, "event", tc.run.Trigger)
-		require.Equal(t, tc.kind, tc.event.Kind)
-		require.Equal(t, created.TicketID, tc.event.TicketID)
-		require.Equal(t, tc.from, tc.event.From)
-		require.Equal(t, tc.to, tc.event.To)
-		require.True(t, tc.event.ViaPlugin)
+		require.Equal(t, string(tc.kind), input["kind"])
+		require.Equal(t, tc.id, input["ticket_id"])
+		require.Equal(t, tc.from, input["from"])
+		require.Equal(t, tc.to, input["to"])
+		require.Equal(t, tc.via, input["via_plugin"])
+		require.NotContains(t, input, "Plugin")
 	}
 	require.Equal(t, []string{
 		"status_changed|" + source + "|open|human_review",
@@ -177,22 +443,22 @@ automations:
 		"status_changed|" + created.TicketID + "|open|done",
 	}, waitForLines(t, hookLog, 3))
 
-	// The last operator move gives each plugin a later event to acknowledge.
-	// Its history then shows whether the worker delivered either earlier plugin write.
-	want := []pluginwire.DoctorRow{{Level: "ok", Name: source, Detail: "status_changed|open|human_review"}}
-	doctor := func(name string) ([]pluginwire.DoctorRow, error) { return d.plugins().Doctor(t.Context(), name) }
-	for _, name := range []string{"writer", "observer"} {
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			rows, err := doctor(name)
-			require.NoError(c, err)
-			require.Contains(c, rows, want[0])
-		}, 5*time.Second, 10*time.Millisecond)
-	}
+	// Both subscribers must acknowledge the later operator move before we check
+	// which earlier events each worker delivered.
 	require.NoError(t, d.MoveTicket(created.TicketID, "human_review"))
-	want = append(want, pluginwire.DoctorRow{Level: "ok", Name: created.TicketID, Detail: "status_changed|done|human_review"})
-	for _, name := range []string{"writer", "observer"} {
+	start := pluginwire.DoctorRow{Level: "ok", Name: source, Detail: "status_changed|open|human_review|false"}
+	end := pluginwire.DoctorRow{Level: "ok", Name: created.TicketID, Detail: "status_changed|done|human_review|false"}
+	for name, want := range map[string][]pluginwire.DoctorRow{
+		"writer": {start, end},
+		"observer": {
+			start,
+			{Level: "ok", Name: created.TicketID, Detail: "ticket_created||open|true"},
+			{Level: "ok", Name: created.TicketID, Detail: "status_changed|open|done|true"},
+			end,
+		},
+	} {
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			rows, err := doctor(name)
+			rows, err := d.plugins().Doctor(t.Context(), name)
 			require.NoError(c, err)
 			require.Equal(c, want, rows, "plugin %s", name)
 		}, 5*time.Second, 10*time.Millisecond)
@@ -202,7 +468,7 @@ automations:
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		runs, err := d.AutomationRuns(defs[0].ID)
 		require.NoError(c, err)
-		require.Len(c, runs, 2)
+		require.Len(c, runs, 3)
 		for _, run := range runs {
 			require.Equal(c, "terminal", run.Phase)
 		}

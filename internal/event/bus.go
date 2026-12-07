@@ -34,6 +34,13 @@ type Event struct {
 	Worktree  string    `json:"worktree"`
 	At        time.Time `json:"at"`
 	ViaPlugin bool      `json:"via_plugin"`
+	Plugin    string    `json:"-"`
+}
+
+// PluginWrite names the writer to credit when Observe emits an event of the specified Kind.
+type PluginWrite struct {
+	Name string
+	Kind Kind
 }
 
 type Consumer struct {
@@ -149,7 +156,7 @@ func (b *Bus) SetConsumers(consumers []Consumer) {
 }
 
 // Observe diffs the current status (e.To) against the last observation.
-func (b *Bus) Observe(e Event) {
+func (b *Bus) Observe(e Event, write PluginWrite) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	from, seen := b.lastSeen[e.TicketID]
@@ -162,6 +169,11 @@ func (b *Bus) Observe(e Event) {
 	default:
 		return
 	}
+	e.Plugin = ""
+	if e.Kind == write.Kind {
+		e.Plugin = write.Name
+	}
+	e.ViaPlugin = e.Plugin != ""
 	b.publishLocked(e)
 }
 

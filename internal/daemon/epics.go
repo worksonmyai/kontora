@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
@@ -45,11 +46,16 @@ func (d *Daemon) ticketIndexLocked() map[string]*ticket.Ticket {
 	return index
 }
 
+type epicPluginChange struct {
+	writer      string
+	beforeChild *ticket.Ticket
+}
+
 // rederiveParentEpicLocked recomputes the epic a ticket belongs to, if it
 // belongs to one. It walks exactly one level: epics do not nest, so a parent
 // that is itself parented is a hand-edited file and is left alone. Must be
 // called with d.mu held.
-func (d *Daemon) rederiveParentEpicLocked(t *ticket.Ticket) {
+func (d *Daemon) rederiveParentEpicLocked(t *ticket.Ticket, change epicPluginChange) {
 	if t == nil || t.Parent == "" || t.Kind == ticket.KindEpic {
 		return
 	}
@@ -57,29 +63,27 @@ func (d *Daemon) rederiveParentEpicLocked(t *ticket.Ticket) {
 	if !ok || parent.ticket.Kind != ticket.KindEpic {
 		return
 	}
-	d.rederiveEpicLocked(t.Parent, t.ID)
+	d.rederiveEpicLocked(t.Parent, t.ID, change)
 }
 
-// rederiveEpicMoveLocked derives both ends of a ticket that may have changed
-// parent: the epic it belongs to now, and the one it left. A save carries only
-// the new parent, so the old one is read from the copy the cache still holds.
-// Must be called with d.mu held, before the cache is replaced.
-func (d *Daemon) rederiveEpicMoveLocked(prev, t *ticket.Ticket) {
+// rederiveEpicMoveLocked recomputes the current parent from t and the former
+// parent from prev if it differs. Call with d.mu held after updating the cache.
+func (d *Daemon) rederiveEpicMoveLocked(prev, t *ticket.Ticket, change epicPluginChange) {
 	if t == nil || t.Kind == ticket.KindEpic {
 		return
 	}
-	d.rederiveParentEpicLocked(t)
+	d.rederiveParentEpicLocked(t, change)
 	if prev == nil || prev.Parent == "" || prev.Parent == t.Parent {
 		return
 	}
-	d.rederiveEpicLocked(prev.Parent, "")
+	d.rederiveEpicLocked(prev.Parent, "", epicPluginChange{})
 }
 
 // rederiveEpicLocked recomputes a passive epic's status from its children and writes
 // it back. lastChild names the child whose change triggered the pass, for the
 // note an epic that closes itself carries; it may be empty. Must be called with
 // d.mu held.
-func (d *Daemon) rederiveEpicLocked(epicID, lastChild string) {
+func (d *Daemon) rederiveEpicLocked(epicID, lastChild string, change epicPluginChange) {
 	ts, ok := d.tickets[epicID]
 	if !ok {
 		return
@@ -118,6 +122,21 @@ func (d *Daemon) rederiveEpicLocked(epicID, lastChild string) {
 		return
 	}
 
+	var write event.PluginWrite
+	if change.writer != "" {
+		// With no lastChild, the plugin created the passive epic itself.
+		if lastChild != "" {
+			if change.beforeChild == nil {
+				delete(index, lastChild)
+			} else {
+				index[lastChild] = change.beforeChild
+			}
+		}
+		if lastChild == "" || ticket.DeriveEpicStatus(index, epicID) != derived {
+			write = event.PluginWrite{Name: change.writer, Kind: event.StatusChanged}
+		}
+	}
+
 	if err := t2.SetField("status", string(derived)); err != nil {
 		log.Error("epic derivation: setting status failed", "err", err)
 		return
@@ -133,7 +152,7 @@ func (d *Daemon) rederiveEpicLocked(epicID, lastChild string) {
 	}
 	// OriginDerived seeds the remembered status without sending: the change a
 	// person asked to hear about is the child's, and that one sent on its own.
-	if err := d.writeTicketLocked(t2, ts.filePath, notify.OriginDerived); err != nil {
+	if err := d.writeAttributedTicketLocked(t2, ts.filePath, notify.OriginDerived, write); err != nil {
 		log.Error("epic derivation: write failed", "err", err)
 		return
 	}
@@ -153,6 +172,6 @@ func (d *Daemon) rederiveAllEpicsLocked() {
 		}
 	}
 	for _, id := range ids {
-		d.rederiveEpicLocked(id, "")
+		d.rederiveEpicLocked(id, "", epicPluginChange{})
 	}
 }

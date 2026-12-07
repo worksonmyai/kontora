@@ -15,6 +15,17 @@ type pluginHost struct {
 	name string
 }
 
+type pluginWriterKey struct{}
+
+func (h *pluginHost) writeContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pluginWriterKey{}, h.name)
+}
+
+func pluginWriter(ctx context.Context) string {
+	name, _ := ctx.Value(pluginWriterKey{}).(string)
+	return name
+}
+
 func (d *Daemon) pluginHost(name string) pluginwire.Host {
 	return &pluginHost{d: d, name: name}
 }
@@ -52,32 +63,28 @@ func (h *pluginHost) CreateTicket(ctx context.Context, request json.RawMessage) 
 	if err := web.ValidateCreateTicketRequest(ctx, &req); err != nil {
 		return nil, fmt.Errorf("create ticket request: %w", err)
 	}
-	defer h.d.enterHostWrite()()
-	return marshalHostResult(h.d.createTicket(ctx, req))
+	return marshalHostResult(h.d.createTicket(h.writeContext(ctx), req))
 }
 
 func (h *pluginHost) AddNote(ctx context.Context, id, body string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer h.d.enterHostWrite()()
-	return h.d.addNote(ctx, id, web.AddNoteRequest{Text: body, Author: "plugin:" + h.name})
+	return h.d.addNote(h.writeContext(ctx), id, web.AddNoteRequest{Text: body, Author: "plugin:" + h.name})
 }
 
 func (h *pluginHost) MoveTicket(ctx context.Context, id, status string) error {
 	if err := checkPluginTicketControl(ctx, id); err != nil {
 		return err
 	}
-	defer h.d.enterHostWrite()()
-	return h.d.moveTicket(ctx, id, status)
+	return h.d.moveTicket(h.writeContext(ctx), id, status)
 }
 
 func (h *pluginHost) RunTicket(ctx context.Context, id string) error {
 	if err := checkPluginTicketControl(ctx, id); err != nil {
 		return err
 	}
-	defer h.d.enterHostWrite()()
-	return h.d.runTicketRequest(ctx, id)
+	return h.d.runTicketRequest(h.writeContext(ctx), id)
 }
 
 func checkPluginTicketControl(ctx context.Context, id string) error {

@@ -854,14 +854,16 @@ Declared dependencies and project/ticket-pinned tools may be set up in worktrees
 or temporary directories (including package-manager caches). Global installation,
 real-account/device access, and service exposure require approval.
 
-Only the supervisor asks questions, in one kickoff batch. Save the questions and
-answers together and reuse them on later runs. Without approval, keep delivery local.
-Investigate prerequisites, resolve permitted local setup, and continue independent
-work. Do not weaken requirements or replace required real-device evidence with
-emulation. Submit `blocked` only when a hard failure prevents completion. Retry
-requires explicit operator action, except that a supervisor may retry a stopped,
-failed child run once through the daemon. Durable waits and recovery restrictions
-still apply. Saving an answer or dismissing attention does not restart execution.
+The supervisor asks delivery and scope questions in one kickoff batch. Save the
+questions and answers together and reuse them on later runs. Without approval,
+keep delivery local. Supervisors and children try permitted fixes and continue
+independent work. If the operator can resolve an obstacle to required work, ask
+and wait for an answer. Do not waive required checks or replace required device
+evidence with emulation. Submit `blocked` only when these steps cannot resolve
+the obstacle. Retry requires explicit operator action, except that a supervisor
+may retry a stopped, failed child run once through the daemon. Durable waits and
+recovery restrictions still apply. Saving an answer or dismissing attention does
+not restart execution.
 
 Only recorded kickoff approval permits the supervisor to push the epic branch and
 open one PR at the approved destination. The supervisor must refresh and verify

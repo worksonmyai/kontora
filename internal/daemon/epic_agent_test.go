@@ -356,9 +356,10 @@ func TestEpicAgentRoleSurvivesFreshAndCustomResumePrompts(t *testing.T) {
 `)
 			assert.Contains(t, got, "## Supervised local delivery")
 			assert.Contains(t, got, "## Mandatory supervised result")
-			assert.Contains(t, got, "## Questions and hard failures")
+			assert.Contains(t, got, "## Questions and retry")
+			assert.Contains(t, got, "Wait for the reply before submitting a terminal result.")
+			assert.Contains(t, got, "Use blocked only when none of these steps lets you finish the required work.")
 			assert.NotContains(t, got, "rebase local branches owned by this epic")
-			assert.NotContains(t, got, "request an operator decision")
 			for _, clause := range []string{
 				"### Kickoff",
 				"one batch with at most two questions",
@@ -372,7 +373,7 @@ func TestEpicAgentRoleSurvivesFreshAndCustomResumePrompts(t *testing.T) {
 				"Verify the note was saved before starting work",
 				"on resume, retry, and rework. Do not ask again.",
 				"### Run",
-				"Do not ask questions after kickoff",
+				"After kickoff, ask only if a remaining obstacle would otherwise stop required work.",
 				"record them in assumption: notes on the epic",
 				"Use --parent without --path to inherit the epic's repository path",
 				"If you supply --path, use the epic's stored repository path, not your integration worktree.",
@@ -402,7 +403,6 @@ func TestEpicAgentRoleSurvivesFreshAndCustomResumePrompts(t *testing.T) {
 				"On retry, resume, or rework, use the same branch and PR.",
 				"Do not open a second PR.",
 				"Kontora moves a validated complete result to human_review.",
-				"Submit blocked only for hard failures that prevent delivery.",
 			} {
 				assert.Contains(t, got, clause)
 			}
@@ -463,12 +463,9 @@ func TestSupervisedInstructions(t *testing.T) {
 		"each outstanding check, where it will run, and the exact commit or tree it verifies",
 		"A draft pull request is a verification handoff, not acceptance",
 		"Do not report required verification as passed until matching results exist",
-		"Children do not ask the operator",
-		"Read the epic brief and notes",
-		"record it as an assumption: note on your own ticket",
-		"The supervisor may ask only in the kickoff batch",
-		"Do not weaken acceptance requirements or substitute emulation",
-		"Report blocked only for hard failures",
+		"Read the epic brief and notes before asking",
+		"record them in assumption: notes on your ticket",
+		"Do not substitute emulation for required real-device evidence",
 		"Retry requires explicit operator action",
 		"supervisor may retry a stopped, failed child run once",
 		"Saving an answer", "dismissing attention",

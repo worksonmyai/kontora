@@ -245,11 +245,14 @@ At kickoff the supervisor asks one batch: publish one pull request (PR) or keep
 the epic local, plus at most one scope question. The supervisor saves all the
 questions and answers in one `decision: kickoff` note and reuses it on resume,
 retry, and rework. Without a question tool, the supervisor records that no PR
-approval was obtained and continues locally. Children do not ask questions, and
-the supervisor asks none after kickoff.
-Agents choose reversible defaults and record them in `assumption:` notes. They
-submit `blocked` only for hard failures that prevent completion, such as missing
-credentials, unresolved merge conflicts, or required checks that still fail after fixes.
+approval was obtained and continues locally.
+
+Supervisors and children choose reversible defaults and record them in
+`assumption:` notes. They try permitted fixes and continue independent work.
+After kickoff, they ask only about obstacles that would otherwise stop required
+work. If the operator can help, they ask and wait for an answer before reporting
+a terminal result. They submit `blocked` only if these steps cannot resolve the
+obstacle.
 
 A supervisor may retry a stopped, failed child run once through the daemon.
 Durable waits belong to the workflow. If a second run fails and the child has no

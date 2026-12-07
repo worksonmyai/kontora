@@ -2958,6 +2958,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	if promptErr != nil {
 		return agentAttempt{pauseReason: promptErr.Error()}
 	}
+	rendered += resultRecoveryPrompt(p.boundExecution != nil, epicID)
 
 	model := p.stageCfg.Model.For(p.agentName, p.agentCfg)
 	effort := p.stageCfg.Effort.For(p.agentName, p.agentCfg)
@@ -3236,7 +3237,7 @@ func buildOperationalAppendix(taskID, filePath, wtPath string, isPipeline bool, 
 	b.WriteString("If the save remains unresolved, report the failure and stop dependent work.\n")
 	b.WriteString("\n## User clarifications\n")
 	fmt.Fprintf(&b, "Before asking clarification questions, read the current ticket with `kontora view %s`.\n", taskID)
-	b.WriteString("Reuse applicable recorded answers. Ask only about missing, conflicting, or changed requirements.\n")
+	b.WriteString("Reuse applicable recorded answers. Ask only about missing, conflicting, or changed requirements, or approval, access, or evidence you need to continue.\n")
 	b.WriteString("Immediately after receiving a user answer, save each question and its user answer together on the current ticket.\n")
 	b.WriteString("Preserve selected options and free-text details. Distinguish user answers from agent assumptions; do not substitute assumptions for answers.\n")
 	b.WriteString("Submit the answer note using the shared handoff instructions above before continuing work or asking another question round.\n")

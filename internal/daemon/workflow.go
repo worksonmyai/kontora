@@ -479,7 +479,7 @@ func graphResultInstructions(node config.WorkflowNode) string {
 	if node.Wake != nil {
 		version = 3
 	}
-	text := fmt.Sprintf("\n\n## Workflow result\nPublish an invocation-bound version %d result with kontora_result or kontora result before ending. Use complete for finished node work, or blocked with next_step when work cannot continue. Workflow participation grants no Git or publication permissions.\n", version)
+	text := fmt.Sprintf("\n\n## Workflow result\nPublish an invocation-bound version %d result with kontora_result or kontora result before ending. Use complete only when this node's assigned work is done. A blocked result requires next_step. Workflow participation grants no Git or publication permissions.\n", version)
 	if node.Wake != nil {
 		text += "Use kontora wait or kontora_wait to suspend until a timer or condition is ready. Include continuation instructions. Publication is not confirmation that suspension committed.\n"
 	}

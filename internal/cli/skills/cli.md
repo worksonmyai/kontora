@@ -214,13 +214,17 @@ also pauses without consuming a retry, entering pipeline retry/back policies, or
 removing the worktree. Complete cannot override execution/provider errors, hooks,
 or epic child checks. Do not change your own lifecycle status.
 
-If requirements or authority block work, investigate and resolve permitted local
-setup, then ask a concrete resource/authority/scope question with attempted checks,
-options, costs, and a recommended default. Save the question and answer together
-immediately and confirm persistence. Do not weaken requirements or substitute
-emulation for required real-device evidence. When no authorized work remains,
-submit blocked and stop. Retry requires explicit operator action; saving an
-answer, reading a notification, or dismissing attention does not restart work.
+Use `blocked` as a last resort. The user cannot answer a stopped run, and
+retrying without a change usually hits the same obstacle. Try permitted fixes
+and finish independent work. If the user can help, ask one concrete question
+and wait for an answer before submitting a terminal result.
+Explain what you tried, the options and costs, and what you recommend. For a
+ticket, save the question and answer together immediately and confirm the save.
+Do not weaken requirements or substitute emulation for required device evidence.
+Use `blocked` only when these steps cannot resolve the obstacle. Describe what
+you tried and name what would let the work resume. Retry requires explicit
+operator action; saving an answer, reading a notification, or dismissing
+attention does not restart work.
 On Retry inspect saved decisions, current children, worktrees, dirty files, and
 interrupted Git operations. See `kontora skills show cli Compatibility` for supervised results.
 

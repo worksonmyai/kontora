@@ -381,11 +381,12 @@ questions and answers in one `decision: kickoff` note on the epic. Reuse those
 answers on resume, retry, and rework. If no question tool is available, record that
 you did not obtain approval and continue locally. Do not ask again.
 
-Children do not ask the operator. Choose reversible defaults and record them in
-`assumption:` notes on the ticket doing the work. Continue independent work when
-possible. Do not weaken acceptance requirements. Submit `blocked` only when a hard
-failure prevents completion, such as missing credentials or checks that still fail
-after fixes. Name the next step needed to resume.
+Choose reversible defaults and record them in `assumption:` notes on the ticket.
+Try permitted fixes and continue independent work. After kickoff, supervisors
+and children ask only about obstacles that would otherwise stop required work.
+If the operator can help, ask and wait for an answer before reporting a terminal
+result. Do not waive required checks. Submit `blocked` only when these steps
+cannot resolve the obstacle. Name the next step needed to resume.
 
 Retry requires explicit operator action, except that a supervisor may retry a
 stopped, failed child run once through the same board's daemon. Use

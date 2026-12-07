@@ -817,7 +817,7 @@ retries; unrelated later nodes do not inherit it.
 
 Kontora appends handoff instructions to nonempty stage, standalone, resumed, annotation, and rework prompts. These instructions require a results note. In a pipeline, the next stage reads the note. The note covers the outcome, decisions and their reasons, open problems, and test status. It does not restate the ticket or list commands, timings, or temporary log paths. In a pipeline, limits in the stage instructions, such as not committing, apply to that stage only, so agents do not record them as user instructions.
 
-Before asking clarification questions, ticket agents must read the current ticket with `kontora view TICKET_ID`. They must reuse applicable recorded answers and ask only about missing, conflicting, or changed requirements.
+Before asking clarification questions, ticket agents must read the current ticket with `kontora view TICKET_ID`. They must reuse applicable recorded answers. They ask only about missing, conflicting, or changed requirements, or approval, access, or evidence they need to continue.
 
 Immediately after receiving a user answer, agents must save each question and its answer together on the current ticket. Notes must preserve selected options and free-text details and distinguish user answers from agent assumptions. Agents must use the handoff methods below and confirm persistence before continuing work or asking another question round. Answer notes must not wait until a phase boundary or completion. They supplement results notes, run summaries, and phase checkpoints.
 

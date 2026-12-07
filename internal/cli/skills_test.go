@@ -202,7 +202,7 @@ func TestSkills(t *testing.T) {
 				"base_branch", "does not rebase", "without\nper-operation approval", "`main`, `master`", "default branch",
 				"detached HEAD", "If any check fails or ownership is unclear, do not write.",
 				"published or shared history", "in one `decision: kickoff` note", "Do not ask again",
-				"If no question tool is available", "Children do not ask the operator", "`assumption:` notes", "Submit `blocked` only",
+				"If no question tool is available", "ask and wait for an answer", "`assumption:` notes", "Submit `blocked` only",
 				"Explicit PR approval in the kickoff note", "open one PR against the approved base",
 				"Children do not publish epic work by any route", "specific approval for",
 				"refreshes the child set and checks completion before publishing",

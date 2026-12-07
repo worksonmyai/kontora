@@ -129,6 +129,7 @@ func TestWorkflowExecution(t *testing.T) {
 			}
 			graph.Nodes[1].FinalOutcome = tc.finalOutcome
 			if tc.customPrompt {
+				cfg.SystemPrompt = "Custom stage brief."
 				cfg.SummaryPrompt = "Global summary instructions."
 				graph.SummaryPrompt = "List the changes after review."
 			}
@@ -240,6 +241,12 @@ func TestWorkflowExecution(t *testing.T) {
 				require.False(t, idleChannels[launch.IdleChannel], "revisiting a workflow node must use a new channel")
 				idleChannels[launch.IdleChannel] = true
 				args := strings.Join(launch.Args, "\n")
+				require.Contains(t, renderedPrompt(launch), "The user usually cannot fix the obstacle from a paused ticket.")
+				require.Contains(t, renderedPrompt(launch), "Wait for the reply before submitting a terminal result.")
+				require.Contains(t, renderedPrompt(launch), "Use blocked only when none of these steps lets you finish the required work.")
+				if tc.customPrompt {
+					require.Contains(t, launch.Args, "Custom stage brief.")
+				}
 				require.Equal(t, tc.finalOutcome && i%2 == 1, strings.Contains(args, "## Final outcome"))
 				if tc.handoff && i > 0 && i%2 == 0 {
 					producer := got.History[i-1]

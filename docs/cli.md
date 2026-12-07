@@ -924,6 +924,13 @@ stage is complete, not the whole ticket or human acceptance. Review completion
 can still leave fixes for later stages. Fixture work is not complete if the
 stage still requires production foundations or other acceptance evidence.
 
+Before reporting `blocked`, try permitted fixes and finish independent work. If
+the user can help, ask and wait for a reply before submitting a terminal result.
+Use `blocked` only when these steps cannot resolve the obstacle. The user cannot
+answer a stopped run, and retrying without a change usually hits the same
+obstacle. The summary explains what you tried. `next_step` says what would let
+the work resume.
+
 `blocked`, or a missing/invalid result after a clean supervised run, pauses the
 same stage without consuming a retry or deleting the worktree. It does not enter
 pipeline `retry` or `back` policies. A complete report cannot override execution

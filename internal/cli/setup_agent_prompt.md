@@ -226,12 +226,14 @@ them not to change, clear or replace child pipelines. They must not edit pipelin
 definitions, stage definitions or project pipeline defaults.
 Supervisors must create children without `--pipeline`. Do not substitute another
 pipeline or bypass workflows through `init`, stage skipping, direct file edits, or pause/retry sequences.
-Only the supervisor asks questions, in one kickoff batch. Save the questions and answers
-together and reuse them on later runs. Only recorded kickoff approval permits the
-supervisor to push the epic branch and open one PR at the approved destination.
-Children skip prohibited publication and continue permitted work. Submit `blocked`
-only when a hard failure prevents completion. These are prompt instructions, not
-runtime enforcement. Ordinary operator commands remain available.
+The supervisor asks delivery and scope questions in one kickoff batch. Save the
+questions and answers together and reuse them on later runs. Only recorded kickoff approval
+permits the supervisor to push the epic branch and open one PR at the approved destination.
+Children skip prohibited publication and continue permitted work.
+Supervisors and children try permitted fixes. If the operator can resolve a
+remaining obstacle to required work, ask and wait for an answer. Submit `blocked`
+only when those steps cannot resolve the obstacle. These are prompt instructions,
+not runtime enforcement. Ordinary operator commands remain available.
 
 A pipeline default does not authorize commits or publication. `commit-no-push` still
 contains a commit stage. Ask about the user's authority boundary before selecting

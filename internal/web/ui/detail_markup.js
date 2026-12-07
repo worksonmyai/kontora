@@ -1,6 +1,7 @@
 import { DETAIL_METADATA } from './detail_markup/metadata.js';
 import { DETAIL_RELATIONSHIPS } from './detail_markup/relationships.js';
 import { DETAIL_NOTES } from './detail_markup/notes.js';
+import { DETAIL_SESSION_CONTROLS } from './detail_markup/session.js';
 import { DETAIL_RUN_EVIDENCE, DETAIL_CHANGES, DETAIL_HISTORY, DETAIL_BLOCKER } from './detail_markup/results.js';
 import { DETAIL_WORKFLOW, DETAIL_WORKFLOW_RELEASE, DETAIL_WORKFLOW_TRACE } from './detail_markup/workflow.js';
 
@@ -11,6 +12,7 @@ export function kontoraDetailMarkup() {
     detailMetadataMarkup: DETAIL_METADATA,
     detailRelationshipsMarkup: DETAIL_RELATIONSHIPS,
     detailNotesMarkup: DETAIL_NOTES,
+    detailSessionControlsMarkup: DETAIL_SESSION_CONTROLS,
     detailRunEvidenceMarkup: DETAIL_RUN_EVIDENCE,
     detailChangesMarkup: DETAIL_CHANGES,
     detailHistoryMarkup: DETAIL_HISTORY,

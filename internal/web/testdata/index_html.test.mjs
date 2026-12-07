@@ -1893,10 +1893,19 @@ test("the cursor stops blinking when the next stream is read-only", async () => 
   assert.equal(ctx.termState.term.options.cursorBlink, false, "cursor follows the mode");
 });
 
-test("Escape in the terminal drops read-write instead of reaching the agent", async () => {
+test("desktop ticket sessions send Escape to the agent without releasing control", async () => {
   const cases = [
     {
-      name: "Escape while read-write",
+      name: "Escape in a desktop ticket session",
+      rw: true,
+      event: { type: "keydown", key: "Escape" },
+      wantToAgent: true,
+      wantRW: true,
+      wantStopped: false,
+    },
+    {
+      name: "Escape in a mobile ticket session",
+      mobile: true,
       rw: true,
       event: { type: "keydown", key: "Escape" },
       wantToAgent: false,
@@ -1930,7 +1939,7 @@ test("Escape in the terminal drops read-write instead of reaching the agent", as
   ];
 
   for (const tc of cases) {
-    const { ctx, state } = await liveTerminal();
+    const { ctx, state } = await openedTerminal({}, { mobile: tc.mobile });
     if (tc.rw) state.toggleTerminalRW();
     assert.equal(state.terminalRW, tc.rw, `${tc.name}: mode setup`);
 
@@ -3794,9 +3803,9 @@ test("index.html drops the stats bar but keeps the matched counter", () => {
 
 test("the desktop ticket identity separates status, project, pipeline and title", () => {
   const html = htmlNoComments();
-  const status = html.indexOf('class="status-chip shrink-0"');
-  assert.ok(status > 0);
-  const identity = elementAt(html, status);
+  const header = html.indexOf('id="session-full-header"');
+  assert.ok(header > 0);
+  const identity = elementAt(html, header);
   assert.match(identity, /:data-status="selectedTicket\?\.status"/);
   assert.match(identity, /:data-pipe-color="pipelineColorByName\(parseTitleTag\(selectedTicket \|\| \{\}\)\.tag\)"/);
   assert.match(identity, /:data-pipe-color="ticketPipeColor\(selectedTicket\)"[^>]*x-text="selectedTicket\.pipeline"/);
@@ -15326,7 +15335,7 @@ test("the notes tab is always present and its composer is never gated on status"
   assert.ok(notesTab);
   assert.doesNotMatch(notesTab, /x-show=/);
 
-  const pane = html.slice(html.indexOf("<!-- Notes: the ticket's conversation"), html.indexOf("<!-- Right rail."));
+  const pane = html.slice(html.indexOf("<!-- Notes: the ticket's conversation"), html.indexOf('id="ticket-detail-rail"'));
   // Header, scrolling feed, pinned composer.
   assert.match(pane, /class="detail-notes detail-shared h-full min-h-0 flex flex-col bg-surface-frame"/);
   assert.equal((pane.match(/max-w-\[820px\] mx-auto/g) || []).length, 3);
@@ -15839,11 +15848,10 @@ test("one rule closes the tab row across the pane and the rail", () => {
 
   // The rule sits on the row, not inside either cell, so it runs edge to edge
   // instead of breaking into a px-6 segment and a px-4 one.
-  assert.match(html, /<div data-ticket-tabs class="shrink-0 flex items-stretch border-b border-surface-700\/70">/);
-  assert.match(html, /<div class="flex-1 min-w-0 px-6 pt-\[11px\]">\s*<div class="flex flex-wrap items-center gap-x-\[22px\]">/);
+  assert.match(html, /<div data-ticket-tabs class="shrink-0 flex items-stretch border-b border-surface-700\/70"/);
   // The rail's header cell is a bare spacer: painting it would start the frame
   // colour a tab row above the pane's.
-  assert.match(html, /<div x-show="activeTab !== 'workflow'" class="ticket-detail-rail-cap shrink-0 w-\[308px\] border-l border-surface-700\/50"><\/div>/);
+  assert.match(html, /<div x-show="activeTab !== 'workflow' && !desktopSessionActive\(\)" class="ticket-detail-rail-cap shrink-0 w-\[308px\] border-l border-surface-700\/50"><\/div>/);
 });
 
 test("the UI sources no longer define earlierSummaries", () => {

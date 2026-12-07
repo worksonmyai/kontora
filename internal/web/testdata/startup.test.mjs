@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { boardActivityFixture, boardActivityPath as ACTIVITY } from './browser_fixture.mjs';
+import { scopedQueries } from './browser_queries.mjs';
 
 // Startup ordering in the compiled IIFE, with fake network, timers and stream.
 const bundle = fs.readFileSync(process.env.KONTORA_BUNDLE, 'utf8');
@@ -35,8 +37,14 @@ function themeSaved(config) {
   }) };
 }
 
-function harness({ status = 200, preference = 'system', dark = true, saveTheme, readConfig, read } = {}) {
+const BOARD = '/api/board/query';
+const LOOKUP = '/api/tickets/lookup';
+const DETAIL = '/api/tickets/kon-detail';
+const json = data => ({ ok: true, status: 200, json: async () => structuredClone(data) });
+
+function harness({ status = 200, preference = 'system', dark = true, width = 1200, hash = '#/', saveTheme, readConfig, read } = {}) {
   const root = { dataset: { themePreference: preference }, style: {} };
+  const favicon = { href: '' };
   const mediaListeners = new Set();
   const media = {
     matches: dark,
@@ -49,59 +57,98 @@ function harness({ status = 200, preference = 'system', dark = true, saveTheme, 
   };
   const writes = [];
   const requests = [];
+  const boardRequests = [];
   const streams = [];
   const timers = [];
   const listeners = new Map();
+  let boardWatch;
   let now = Date.now();
-  const location = { protocol: 'http:', host: 'localhost', search: '', hash: '#/' };
+  const location = { protocol: 'http:', host: 'localhost', search: '', hash,
+    get href() { return `${this.protocol}//${this.host}/${this.search}${this.hash}`; },
+  };
   const history = {
     state: { unrelated: 'preserved' },
-    replaceState(state, _title, hash) { this.state = state; location.hash = hash; },
+    replaceState(state, _title, url) {
+      this.state = state;
+      const { search, hash } = new URL(url, location.href);
+      Object.assign(location, { search, hash });
+    },
+    pushState(state, title, url) { this.replaceState(state, title, url); },
   };
-  const bodies = {
-    '/api/config': { theme: preference, revision: 1 },
-    '/api/tickets': { tickets: [{ id: 'kon-1', title: 'Primary', status: 'open' }] },
-    '/api/ticket-sources': [{ id: 'primary' }, { id: 'team', available: true }],
-    '/api/sources/team/tickets?archived=include': { tickets: [{ id: 'sec-1', title: 'Secondary', status: 'open' }], archived_count: 0 },
-  };
+  const config = { theme: preference, revision: 1 };
+  const tickets = new Map([
+    ['kon-1', { id: 'kon-1', title: 'Primary', status: 'open' }],
+    ['sec-1', { id: 'sec-1', source: 'team', title: 'Secondary', status: 'open' }],
+    ['archived', { id: 'archived', title: 'History', status: 'archived', archived_from: 'done', archived_at: '2026-07-10T12:00:00Z' }],
+  ]);
+  const detail = { id: 'kon-detail', title: 'Exact detail', status: 'done', body: 'Only the detail read supplies the body' };
+  const sources = ['primary', 'team'].map(id => ({ id, name: id, path: `/tickets/${id}`, available: true, error: '' }));
+  const queries = scopedQueries({ records: tickets, sources: () => sources, config,
+    projectName: t => t.project || '', projectForPath: () => null, projectTicket: t => t });
   const ctx = {
     console, structuredClone, TextEncoder, AbortController,
     Date: class extends Date { static now() { return now; } },
     setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; },
     clearTimeout(id) { if (timers[id - 1]) timers[id - 1].cleared = true; },
     setInterval() {}, clearInterval() {},
-    requestAnimationFrame() {}, cancelAnimationFrame() {},
+    requestAnimationFrame(fn) { return ctx.setTimeout(fn, 16); },
+    cancelAnimationFrame(id) { ctx.clearTimeout(id); },
     localStorage: { getItem() { return null; }, setItem() {} },
     matchMedia() { return media; },
     window: {
-      innerWidth: 1200,
+      innerWidth: width,
       addEventListener(type, listener) {
         if (!listeners.has(type)) listeners.set(type, new Set());
         listeners.get(type).add(listener);
       },
       removeEventListener(type, listener) { listeners.get(type)?.delete(listener); },
     },
+    getComputedStyle() { return { getPropertyValue: name => ({ '--st-review': '20 80% 50%', '--st-progress': '110 80% 50%' }[name] || '0 0 0') }; },
     document: { documentElement: root, getElementById() { return null; },
+      querySelector: selector => selector === 'link[rel="icon"]' ? favicon : null, querySelectorAll() { return []; },
       addEventListener(type, listener) { ctx.window.addEventListener(type, listener); },
       removeEventListener(type, listener) { ctx.window.removeEventListener(type, listener); },
     },
     navigator: {}, location, history,
-    URLSearchParams,
+    URL, URLSearchParams,
     async fetch(url, options) {
       requests.push(url);
+      let query;
+      if (url === BOARD) {
+        assert.equal(options?.method, 'POST');
+        assert.equal(new Headers(options?.headers).get('Content-Type'), 'application/json');
+        query = JSON.parse(options.body);
+        boardRequests.push(query);
+      }
       if (status !== 200) return { ok: false, status, json: async () => ({}) };
       if (url === '/api/config/theme') {
         writes.push(options);
         const mode = JSON.parse(options.body).theme;
-        if (saveTheme) return saveTheme(mode, bodies['/api/config']);
-        bodies['/api/config'].theme = mode;
-        bodies['/api/config'].revision++;
-        return themeSaved(bodies['/api/config']);
+        if (saveTheme) return saveTheme(mode, config);
+        config.theme = mode;
+        config.revision++;
+        return themeSaved(config);
       }
-      if (url === '/api/config' && readConfig) return readConfig(bodies[url]);
-      const override = read?.(url, options);
+      if (url === '/api/config' && readConfig) return readConfig(config);
+      const override = read?.(url, options, query);
       if (override) return override;
-      return { ok: true, status: 200, json: async () => structuredClone(bodies[url]) };
+      switch (url) {
+      case BOARD: return json(queries.board(query));
+      case ACTIVITY:
+        assert.equal(options?.method ?? 'GET', 'GET');
+        return json(boardActivityFixture(tickets, config));
+      case '/api/config': return json(config);
+      case '/api/archive/query':
+        assert.equal(options?.method, 'POST');
+        return json(queries.archive(JSON.parse(options.body)));
+      case LOOKUP:
+        assert.equal(options?.method, 'POST');
+        return json(queries.lookup(JSON.parse(options.body)));
+      case DETAIL:
+        assert.equal(options?.method ?? 'GET', 'GET');
+        return json(detail);
+      default: throw new Error(`Unexpected startup fetch: ${options?.method ?? 'GET'} ${url}`);
+      }
     },
     EventSource: class {
       constructor(url) { this.url = url; this.closed = false; this.listeners = {}; this.onerror = null; streams.push(this); }
@@ -116,16 +163,39 @@ function harness({ status = 200, preference = 'system', dark = true, saveTheme, 
   vm.runInContext(bundle, ctx);
   const state = ctx.kontora();
   Object.assign(state, {
-    $watch() {}, $nextTick(cb) { cb?.(); return Promise.resolve(); },
+    $watch(expression, callback) {
+      if (expression === 'scopedBoardSignature()') boardWatch = callback;
+    },
+    $nextTick(cb) { cb?.(); return Promise.resolve(); },
     initMobile() {}, _bindGlobalEvents() {}, setupAgentPicker() {}, initAssistant() {},
-    companionInit() {}, companionRefresh() {}, async applyRoute() {}, _mountBoard() {},
-    recomputeBoard() {}, scheduleBoardFlush() {}, updateFavicon() {},
+    companionInit() {}, companionRefresh() {}, automationsRefresh() {}, _mountBoard() {},
+    fetchTicketCost() {}, fetchChain() {},
   });
-  const waitTimer = () => timers.find(t => t.ms === 1500 && !t.fired && !t.cleared);
-  const fireWait = () => { const t = waitTimer(); t.fired = true; t.fn(); };
+  const active = timer => !timer.fired && !timer.cleared;
+  const fire = timer => { timer.fired = true; timer.fn(); };
   const count = url => requests.filter(r => r === url).length;
-  return { state, requests, streams, timers, listeners, location, history, fireWait, count,
-    root, media, mediaListeners, writes, config: bodies['/api/config'], bodies,
+  return { state, requests, boardRequests, streams, listeners, location, history, count,
+    root, media, mediaListeners, writes, config, tickets, detail, sources, queries, favicon, document: ctx.document,
+    fireTimer(ms) {
+      const timer = timers.find(t => t.ms === ms && active(t));
+      assert.ok(timer, `expected a pending ${ms} ms timer`);
+      fire(timer);
+    },
+    timerPending: ms => timers.some(t => t.ms === ms && active(t)),
+    async flushWork() {
+      await settle();
+      for (let pass = 0; pass < 20; pass++) {
+        const work = timers.filter(t => t.ms <= 100 && active(t)).sort((a, b) => a.ms - b.ms);
+        if (!work.length) return;
+        for (const timer of work) if (active(timer)) fire(timer);
+        await settle();
+      }
+      assert.fail('short timers did not settle');
+    },
+    flushBoardWatch() {
+      assert.equal(typeof boardWatch, 'function', 'startup must observe the scoped query');
+      boardWatch(state.scopedBoardSignature());
+    },
     setVisibility(hidden, advance = 0) {
       now += advance;
       ctx.document.hidden = hidden;
@@ -134,85 +204,143 @@ function harness({ status = 200, preference = 'system', dark = true, saveTheme, 
   };
 }
 
-test('a stalled first decode times out, then Retry reads fresh rows', async () => {
-  let decode, signal;
-  const h = harness({ read(url, options) {
-    if (url !== '/api/tickets' || signal) return;
-    signal = options.signal;
-    return { ok: true, json: () => new Promise(resolve => { decode = resolve; }) };
-  } });
+const openStartup = h => {
   const init = h.state.init();
   h.streams[0].emit('open');
+  return init;
+};
+const ids = rows => Array.from(rows, t => t.id);
+
+test('a stalled first board decode times out, then Retry reads fresh rows', async () => {
+  let decode, signal, retired;
+  const h = harness({ read(url, options, query) {
+    if (url !== BOARD || signal) return;
+    signal = options.signal;
+    retired = h.queries.board(query);
+    return { ok: true, json: () => new Promise(resolve => { decode = resolve; }) };
+  } });
+  const init = openStartup(h);
   await settle();
   assert.equal(typeof decode, 'function');
-  h.timers.find(t => t.ms === 10000 && !t.cleared).fn();
+  h.fireTimer(10000);
   await init;
   assert.equal(signal.aborted, true);
   assert.equal(h.state.ticketsLastLoaded, null);
   assert.equal(h.state.ticketBoardEmpty(), false);
   assert.match(h.state.ticketsLoadError, /timed out/);
+  h.tickets.get('kon-1').title = 'Fresh after retry';
   await h.state.refreshTickets();
-  decode({ tickets: [{ id: 'late' }] });
-  await settle();
+  decode(retired);
+  await h.flushWork();
+  assert.equal(h.count(BOARD), 2);
   assert.equal(h.state.ticketsLoadError, null);
-  assert.deepEqual(h.state.tickets.map(t => t.id).join(), 'kon-1');
+  assert.equal(h.state.tickets[0]?.title, 'Fresh after retry');
 });
 
-test('online, a restored page and reconnect coalesce one trailing pass', async () => {
-  let resolve;
-  const h = harness({ read(url) {
-    if (url !== '/api/tickets' || h.count(url) !== 2) return;
-    return new Promise(r => { resolve = r; });
+test('narrowing the filter during the first decode cannot publish the old board', async () => {
+  let decode, signal, broad;
+  const h = harness({ read(url, options, query) {
+    if (url !== BOARD || signal) return;
+    signal = options.signal;
+    broad = h.queries.board(query);
+    return { ok: true, json: () => new Promise(resolve => { decode = resolve; }) };
   } });
-  const init = h.state.init();
-  h.streams[0].emit('open');
+  const init = openStartup(h);
+  await settle();
+  assert.equal(typeof decode, 'function');
+  h.state.searchQuery = 'Secondary machine:=team';
+  h.state.boardFilterWriteURL();
+  h.flushBoardWatch();
+  await h.flushWork();
+  assert.deepEqual(h.boardRequests.map(q => q.text ?? ''), ['', 'secondary']);
+  assert.deepEqual(h.boardRequests[1].machine, [{ value: 'team', exact: true }]);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(ids(h.state.tickets), []);
+  assert.deepEqual(ids(h.state.secondaryTickets), ['sec-1']);
+  decode(broad);
   await init;
+  await h.flushWork();
+  assert.equal(h.state.scopedBoard.total, 1);
+  assert.deepEqual(ids(h.state.tickets), []);
+  assert.deepEqual(ids(h.state.secondaryTickets), ['sec-1']);
+  assert.equal(h.state.ticketsLoadError, null);
+});
+
+test('online, a restored page and reconnect coalesce one trailing board read', async () => {
+  let release;
+  const h = harness({ read(url, _options, query) {
+    if (url !== BOARD || h.count(BOARD) !== 2) return;
+    const before = h.queries.board(query);
+    return new Promise(resolve => { release = () => resolve(json(before)); });
+  } });
+  await openStartup(h);
   for (const listener of h.listeners.get('online')) listener();
   for (const listener of h.listeners.get('pageshow')) listener({ persisted: true });
-  h.state.refreshTickets();
-  assert.equal(h.count('/api/tickets'), 2);
+  const refresh = h.state.refreshTickets();
+  assert.equal(h.count(BOARD), 2);
+  h.tickets.get('kon-1').title = 'Changed while the board read was pending';
   h.streams[0].emit('open');
   h.streams[0].emit('open');
-  resolve({ ok: true, json: async () => h.bodies['/api/tickets'] });
-  await h.state.refreshTickets();
-  assert.equal(h.count('/api/tickets'), 3);
+  release();
+  await refresh;
+  await h.flushWork();
+  assert.equal(h.count(BOARD), 3);
+  assert.equal(h.state.tickets[0]?.title, 'Changed while the board read was pending');
+  assert.equal(h.state.ticketsLoadError, null);
 });
 
-for (const recovery of ['online during a stalled folder read', 'foreground during a stalled detail read']) {
-  test(`a new primary read follows ${recovery}`, async () => {
-    const online = recovery.startsWith('online');
-    const stalledURL = online ? '/api/sources/team/tickets?archived=include' : '/api/tickets/kon-1';
-    let release;
-    const h = harness({ read(url) {
-      if (url === '/api/tickets' && h.count(url) === 2 && online) return { ok: false, status: 503 };
-      if (url === stalledURL && h.count(url) === (online ? 2 : 1)) {
-        return { ok: true, json: () => new Promise(resolve => { release = resolve; }) };
-      }
-    } });
-    const init = h.state.init();
-    h.streams[0].emit('open');
-    await init;
-    const primary = h.bodies['/api/tickets'].tickets[0];
-    if (!online) h.state.selectedTicket = { ...primary };
-    const active = h.state.refreshTickets();
-    await settle();
-    assert.equal(typeof release, 'function');
-    assert.equal(h.count('/api/tickets'), 2);
-    primary.title = 'Changed while the refresh was pending';
-    if (online) {
-      for (const listener of h.listeners.get('online')) listener();
-    } else {
-      h.setVisibility(true);
-      h.setVisibility(false, 15000);
-    }
-    release(h.bodies[stalledURL] || { ...primary, title: 'Old detail' });
-    if (!online) h.bodies[stalledURL] = { ...primary };
-    await active;
-    assert.equal(h.count('/api/tickets'), 3);
-    assert.equal(h.state.tickets[0].title, primary.title);
-    assert.equal(h.state.ticketsLoadError, null);
-  });
-}
+test('a reconnect under a detail keeps the same board query dirty until the list returns', async () => {
+  const h = harness();
+  await openStartup(h);
+  h.location.hash = '#/t/kon-detail';
+  await h.state.applyRoute();
+  h.flushBoardWatch();
+  await h.flushWork();
+  assert.equal(h.count(BOARD), 1);
+  assert.equal(h.state.selectedTicket?.id, h.detail.id);
+
+  const ticket = h.tickets.get('kon-1');
+  Object.assign(ticket, { title: 'Changed during disconnect', kontora: true, status: 'in_progress' });
+  h.streams[0].fail();
+  h.fireTimer(3000);
+  h.streams[1].emit('open');
+  await h.flushWork();
+  assert.equal(h.count(BOARD), 1);
+  assert.equal(h.count(DETAIL), 2);
+  assert.equal(h.count(ACTIVITY), 2);
+  assert.equal(h.state.runningAgents, 1);
+
+  h.location.hash = '#/';
+  await h.state.applyRoute();
+  h.flushBoardWatch();
+  await h.flushWork();
+  assert.equal(h.count(BOARD), 2);
+  assert.deepEqual(h.boardRequests[1], h.boardRequests[0]);
+  assert.equal(h.state.tickets.find(t => t.id === ticket.id)?.title, ticket.title);
+});
+
+test('a foreground resume during a detail read queues another exact read, not a board query', async () => {
+  let release;
+  const h = harness({ hash: '#/t/kon-detail', read(url) {
+    if (url !== DETAIL || h.count(DETAIL) !== 2) return;
+    const before = { ...h.detail };
+    return { ok: true, json: () => new Promise(resolve => { release = () => resolve(before); }) };
+  } });
+  await openStartup(h);
+  const startupBoardReads = h.count(BOARD);
+  const refresh = h.state.refreshTickets();
+  await settle();
+  assert.equal(typeof release, 'function');
+  h.detail.title = 'Changed while the detail read was pending';
+  h.setVisibility(true);
+  h.setVisibility(false, 15000);
+  release();
+  await refresh;
+  await h.flushWork();
+  assert.equal(h.count(DETAIL), 3);
+  assert.equal(h.count(BOARD), startupBoardReads);
+  assert.equal(h.state.selectedTicket?.title, h.detail.title);
+});
 
 for (const failure of ['HTTP 503', 'network error']) {
   test(`reconnect hides remote markers after a config ${failure} and ticket refresh recovers them`, async () => {
@@ -223,22 +351,20 @@ for (const failure of ['HTTP 503', 'network error']) {
       return { ok: false, status: 503 };
     } });
     h.config.instance_name = 'studio';
-    h.bodies['/api/tickets'].tickets = [
-      { id: 'old-local', status: 'in_progress', claimed_by: 'studio' },
-      { id: 'new-local', status: 'in_progress', claimed_by: 'laptop' },
-    ];
+    h.tickets.delete('kon-1');
+    h.tickets.set('old-local', { id: 'old-local', title: 'A', status: 'in_progress', claimed_by: 'studio' });
+    h.tickets.set('new-local', { id: 'new-local', title: 'B', status: 'in_progress', claimed_by: 'laptop' });
     const owners = () => Array.from(h.state.tickets, t => h.state.remoteRunOwner(t));
-    const init = h.state.init();
-    h.streams[0].emit('open');
-    await init;
+    await openStartup(h);
     assert.deepEqual(owners(), ['', 'laptop']);
 
     h.config.instance_name = 'laptop';
     configUnavailable = true;
     h.streams[0].fail();
-    h.timers.find(t => t.ms === 3000 && !t.cleared).fn();
+    h.fireTimer(3000);
     h.streams[1].emit('open');
-    await settle();
+    await h.flushWork();
+    assert.equal(h.count(BOARD), 2);
     assert.equal(h.count('/api/config'), 2);
     assert.equal(h.state.ticketsLoadError, null);
     assert.equal(h.state.configCache.instance_name, 'studio', 'keep the prior config for other controls');
@@ -251,31 +377,27 @@ for (const failure of ['HTTP 503', 'network error']) {
   });
 }
 
-test('a foreground gap refreshes tickets even when no stream error arrives', async () => {
+test('a foreground gap refreshes the board even when no stream error arrives', async () => {
   const h = harness();
-  const init = h.state.init();
-  h.streams[0].emit('open');
-  await init;
+  await openStartup(h);
   h.setVisibility(true);
   h.setVisibility(false, 1000);
-  assert.equal(h.count('/api/tickets'), 1);
+  assert.equal(h.count(BOARD), 1);
   h.setVisibility(true);
-  h.bodies['/api/tickets'].tickets[0].title = 'Changed in the background';
+  h.tickets.get('kon-1').title = 'Changed in the background';
   h.setVisibility(false, 16000);
-  await settle();
-  assert.equal(h.count('/api/tickets'), 2);
-  assert.equal(h.state.tickets[0].title, 'Changed in the background');
+  await h.flushWork();
+  assert.equal(h.count(BOARD), 2);
+  assert.equal(h.state.tickets[0]?.title, 'Changed in the background');
   assert.equal(h.streams[0].closed, false);
 });
 
-test('a current folder 401 stops the stream and asks the user to sign in', async () => {
+test('a current board 401 stops the stream and asks the user to sign in', async () => {
   let expired = false;
   const h = harness({ read(url) {
-    if (expired && url === '/api/sources/team/tickets?archived=include') return { ok: false, status: 401 };
+    if (expired && url === BOARD) return { ok: false, status: 401 };
   } });
-  const init = h.state.init();
-  h.streams[0].emit('open');
-  await init;
+  await openStartup(h);
   expired = true;
   await h.state.refreshTickets();
   assert.equal(h.state.needsAuth, true);
@@ -283,49 +405,247 @@ test('a current folder 401 stops the stream and asks the user to sign in', async
   assert.equal(h.state.ticketsRefreshing, false);
 });
 
-test('a removed folder cannot survive its concurrent ticket update', async () => {
-  let resolve;
-  const h = harness({ read(url) {
-    if (url === '/api/ticket-sources' && h.count(url) === 2) return { ok: true, json: () => new Promise(r => { resolve = r; }) };
+test('a burst of ticket events during a board decode coalesces one trailing query', async () => {
+  let release;
+  const h = harness({ read(url, _options, query) {
+    if (url !== BOARD || h.count(BOARD) !== 2) return;
+    const before = h.queries.board(query);
+    return { ok: true, json: () => new Promise(resolve => { release = () => resolve(before); }) };
   } });
-  const init = h.state.init();
-  h.streams[0].emit('open');
-  await init;
+  await openStartup(h);
   const refresh = h.state.refreshTickets();
   await settle();
-  const event = { id: 'sec-1', source: 'team', status: 'done' };
-  h.streams[0].emit('secondary_ticket_updated', event);
-  resolve([{ id: 'primary' }]);
+  assert.equal(typeof release, 'function');
+
+  const primary = h.tickets.get('kon-1');
+  const secondary = h.tickets.get('sec-1');
+  primary.title = 'Updated primary';
+  secondary.title = 'Updated secondary';
+  for (let i = 0; i < 5; i++) {
+    h.streams[0].emit('ticket_updated', primary);
+    h.streams[0].emit('secondary_ticket_updated', { ticket: secondary });
+  }
+  await h.flushWork();
+  assert.equal(h.count(BOARD), 2, 'same-query invalidation must not overlap the in-flight read');
+  release();
   await refresh;
-  h.streams[0].emit('secondary_ticket_updated', event);
-  assert.equal(h.state.secondaryTickets.length, 0);
+  await h.flushWork();
+  assert.equal(h.count(BOARD), 3);
+  assert.equal(h.state.tickets[0]?.title, primary.title);
+  assert.equal(h.state.secondaryTickets[0]?.title, secondary.title);
 });
 
-test('startup snapshots wait for the stream and the first open does not take them again', async () => {
+test('an unavailable source keeps stale rows only for the same query', async () => {
   const h = harness();
-  const init = h.state.init();
-  await settle();
-  assert.deepEqual(h.requests, ['/api/config'], 'snapshots started before the stream subscribed');
-  assert.equal(h.streams.length, 1);
-  h.streams[0].emit('open');
-  await init;
-  await settle();
-  assert.equal(h.count('/api/tickets'), 1);
-  assert.equal(h.count('/api/ticket-sources'), 1);
-  assert.equal(h.count('/api/sources/team/tickets?archived=include'), 1);
-  assert.equal(h.state.loading, false);
-  assert.deepEqual([...h.state.tickets].map(t => t.id), ['kon-1']);
-  assert.deepEqual([...h.state.secondaryTickets].map(t => t.id), ['sec-1']);
+  await openStartup(h);
+  const folder = h.sources[1];
+  Object.assign(folder, { available: false, error: 'Folder offline' });
+  h.tickets.get('kon-1').title = 'Still current';
+  await h.state.refreshTickets({ retrySources: true });
+  assert.equal(h.boardRequests.at(-1)?.retry, true);
+  assert.equal(h.state.tickets[0]?.title, 'Still current');
+  assert.deepEqual(ids(h.state.secondaryTickets), ['sec-1']);
+  assert.equal(h.state.secondaryTickets[0]._boardStale, true);
+  assert.equal(h.state.scopedBoard.total, 1, 'server totals must exclude stale rows');
+  assert.equal(h.state.ticketSourcesFailed(), true);
+  assert.equal(h.state.ticketsLoadError, null);
 
-  // A later open is a reconnect, which may have missed events.
-  h.streams[0].emit('open');
+  h.state.searchQuery = 'Secondary';
+  h.flushBoardWatch();
+  assert.deepEqual(ids(h.state.secondaryTickets), [], 'stale rows must not carry into the new query while it loads');
+  await h.flushWork();
+  assert.deepEqual(h.boardRequests.map(q => q.text ?? ''), ['', '', 'secondary']);
+  assert.equal(h.state.scopedBoard.total, 0);
+  assert.deepEqual(ids(h.state.secondaryTickets), []);
+  assert.equal(h.state.ticketBoardEmpty(), false, 'an unavailable folder is not an empty board');
+
+  Object.assign(folder, { available: true, error: '' });
+  await h.state.refreshTickets();
+  assert.equal(h.state.ticketSourcesFailed(), false);
+  assert.deepEqual(ids(h.state.secondaryTickets), ['sec-1']);
+  assert.ok(!h.state.secondaryTickets[0]._boardStale);
+});
+
+test('removing a source drops its rows despite concurrent and late SSE updates', async () => {
+  let release;
+  const h = harness({ read(url, _options, query) {
+    if (url !== BOARD || h.count(BOARD) !== 2) return;
+    const response = h.queries.board(query);
+    return { ok: true, json: () => new Promise(resolve => { release = () => resolve(response); }) };
+  } });
+  await openStartup(h);
+  assert.deepEqual(ids(h.state.secondaryTickets), ['sec-1']);
+  h.sources.pop();
+  h.streams[0].emit('ticket_sources_changed');
+  await h.flushWork();
+  assert.equal(typeof release, 'function');
+  const update = { ticket: { ...h.tickets.get('sec-1'), status: 'done' } };
+  h.streams[0].emit('secondary_ticket_updated', update);
+  release();
+  await h.flushWork();
+  h.streams[0].emit('secondary_ticket_updated', update);
+  await h.flushWork();
+  assert.deepEqual(ids(h.state.secondaryTickets), []);
+  assert.deepEqual(Array.from(h.state.ticketSources, source => source.id), ['primary']);
+  assert.equal(h.state.ticketSourcesFailed(), false);
+});
+
+test('a folder recovering under a detail clears cached reference misses', async () => {
+  const h = harness({ hash: '#/t/kon-detail' });
+  const ref = { id: 'sec-1', source: 'team' };
+  h.tickets.set('team/sec-1', h.tickets.get('sec-1'));
+  h.tickets.delete('sec-1');
+  h.sources[1].available = false;
+  await openStartup(h);
+  h.state.ticketLookupRef(ref);
+  await h.flushWork();
+  const before = h.count(LOOKUP);
+  assert.ok(before > 0);
+  assert.equal(h.state.ticketLookupRef(ref), null);
+  await h.flushWork();
+  assert.equal(h.count(LOOKUP), before, 'the negative result was cached');
+
+  h.sources[1].available = true;
+  h.streams[0].emit('ticket_sources_changed');
+  h.state.ticketLookupRef(ref);
+  await h.flushWork();
+  assert.equal(h.state.ticketLookupRef(ref, false)?.title, 'Secondary');
+  assert.equal(h.count(BOARD), 0);
+});
+
+for (const [view, width, windows] of [
+  ['desktop', 1200, ['open', 'in_progress', 'human_review', 'done'].map(column => ({ column, limit: 50 }))],
+  ['phone-home', 390, [':input', ':progress', 'open'].map(column => ({ column, limit: 4 }))],
+]) {
+  test(`${view} startup waits for the stream and sends exactly one bounded board query`, async () => {
+    const h = harness({ width });
+    h.tickets.set('cancelled', { id: 'cancelled', title: 'Outside the requested windows', status: 'cancelled' });
+    const init = h.state.init();
+    await settle();
+    assert.deepEqual(h.requests, ['/api/config'], 'board read started before the stream subscribed');
+    assert.equal(h.streams.length, 1);
+    h.streams[0].emit('open');
+    await init;
+    await h.flushWork();
+    assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD]);
+    assert.equal(h.boardRequests[0].view, view);
+    assert.deepEqual(h.boardRequests[0].windows, windows);
+    assert.equal(h.state.loading, false);
+    assert.equal(h.state.scopedBoard.total, 3, 'metadata includes rows outside the requested windows');
+    assert.deepEqual(ids(h.state.tickets), ['kon-1']);
+    assert.deepEqual(ids(h.state.secondaryTickets), ['sec-1']);
+  });
+}
+
+test('a phone column deep link starts with a grouped query instead of Home', async () => {
+  const h = harness({ hash: '#/column/open', width: 390 });
+  await openStartup(h);
+  await h.flushWork();
+  assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD]);
+  const [{ view, column, group_by, day, time_zone, windows }] = h.boardRequests;
+  assert.deepEqual([view, column, group_by], ['phone-column', 'open', 'day']);
+  assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(time_zone, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  assert.deepEqual(windows, [{ column: 'open', group: ':first', limit: 100 }]);
+  assert.equal(h.state.mobileColumnKey, 'open');
+  assert.deepEqual(ids(h.state.tickets), ['kon-1']);
+});
+
+for (const [name, hash, endpoint, verify] of [
+  ['Archive', '#/archive', '/api/archive/query', h => assert.deepEqual(ids(h.state.archiveRows), ['archived'])],
+  ['ticket detail', '#/t/kon-detail', DETAIL, h => assert.equal(h.state.selectedTicket?.body, h.detail.body)],
+]) {
+  test(`${name} startup reads its own data and global activity, not board windows`, async () => {
+    const h = harness({ hash });
+    await openStartup(h);
+    await h.flushWork();
+    assert.deepEqual(h.requests, ['/api/config', ACTIVITY, endpoint]);
+    assert.equal(h.state.scopedBoard, null);
+    verify(h);
+  });
+}
+
+test('cold detail initializes activity and coalesces off-page events and deletes without querying any board windows', async () => {
+  let release;
+  const h = harness({ hash: '#/t/kon-detail', read(url) {
+    if (url !== ACTIVITY || h.count(ACTIVITY) !== 2) return;
+    const before = boardActivityFixture(h.tickets, h.config);
+    return { ok: true, json: () => new Promise(resolve => { release = () => resolve(before); }) };
+  } });
+  const runner = { id: 'off-page', title: 'Runner', kontora: true, status: 'in_progress', agent: '__proto__', waiting_for_input: true };
+  h.tickets.set(runner.id, runner);
+  await openStartup(h);
+  assert.equal(h.state.runningAgents, 1);
+  assert.equal(h.state.globalNeedsInputCount, 1);
+  assert.equal(Object.getPrototypeOf(h.state._agentRunning), null);
+  assert.equal(h.state.agentRunningCount('__proto__'), 1);
+  assert.equal(h.state.agentRunningCount('constructor'), 0);
+  assert.equal(h.document.title, '(1 needs input) kontora');
+  const waitingIcon = h.favicon.href;
+  assert.ok(waitingIcon);
+
+  runner.waiting_for_input = false;
+  for (const id of ['one', 'two']) {
+    const other = { ...runner, id, agent: 'constructor' };
+    h.tickets.set(id, other);
+    h.streams[0].emit('ticket_updated', other);
+  }
+  h.streams[0].emit('ticket_updated', runner);
+  await h.flushWork();
+  assert.equal(h.count(ACTIVITY), 2);
+  assert.equal(typeof release, 'function');
+  h.tickets.delete(runner.id);
+  h.streams[0].emit('ticket_deleted', runner);
+  await h.flushWork();
+  assert.equal(h.count(ACTIVITY), 2, 'at most one activity read may be in flight');
+  release();
+  await h.flushWork();
+  assert.equal(h.count(ACTIVITY), 3);
+  assert.equal(h.state.runningAgents, 2);
+  assert.equal(h.state.globalNeedsInputCount, 0);
+  assert.equal(h.state.agentRunningCount('constructor'), 2);
+  assert.equal(h.state.agentRunningCount('__proto__'), 0);
+  assert.equal(h.document.title, '(2 running) kontora');
+  assert.notEqual(h.favicon.href, waitingIcon);
+  assert.equal(h.count(BOARD), 0);
+  assert.equal(h.count(DETAIL), 1);
+});
+
+test('startup waits for an activity 401 before opening cold detail', async () => {
+  let release;
+  const h = harness({ hash: '#/t/kon-detail', read(url) {
+    if (url === ACTIVITY) return new Promise(resolve => { release = resolve; });
+  } });
+  const init = openStartup(h);
   await settle();
-  assert.equal(h.count('/api/tickets'), 2);
-  assert.equal(h.count('/api/sources/team/tickets?archived=include'), 2);
+  assert.equal(typeof release, 'function');
+  assert.equal(h.count('/api/config'), 1);
+  assert.equal(h.state.loading, true);
+  assert.equal(h.count(DETAIL), 0);
+  release({ ok: false, status: 401 });
+  await init;
+  assert.equal(h.state.loading, false);
+  assert.equal(h.state.needsAuth, true);
+  assert.equal(h.streams[0].closed, true);
+  assert.equal(h.count(DETAIL), 0);
+  assert.equal(h.count(BOARD), 0);
+});
+
+test('board windows cannot replace the global activity metadata', async () => {
+  const h = harness({ read(url, _options, query) {
+    if (url === BOARD) return json({ ...h.queries.board(query), running_agents: 99, global_needs_input: 99,
+      status_counts: { in_progress: 99, needsInput: 99 }, agent_running: { constructor: 99 } });
+  } });
+  await openStartup(h);
+  await h.flushWork();
+  assert.equal(h.state.runningAgents, 0);
+  assert.equal(h.state.globalNeedsInputCount, 0);
+  assert.equal(h.state.agentRunningCount('constructor'), 0);
+  assert.equal(h.document.title, 'kontora');
 });
 
 for (const [name, release] of [
-  ['a stream that does not open in time', h => h.fireWait()],
+  ['a stream that does not open in time', h => h.fireTimer(1500)],
   ['a stream that fails', h => h.streams[0].fail()],
 ]) {
   test(`${name} does not hold the board, and its next open resynchronizes`, async () => {
@@ -334,12 +654,13 @@ for (const [name, release] of [
     await settle();
     release(h);
     await init;
-    await settle();
+    await h.flushWork();
     assert.equal(h.state.loading, false);
-    assert.equal(h.count('/api/tickets'), 1);
+    assert.equal(h.count(BOARD), 1);
+    if (h.streams[0].closed) h.fireTimer(3000);
     h.streams.at(-1).emit('open');
-    await settle();
-    assert.equal(h.count('/api/tickets'), 2, 'snapshots taken before the subscription were not refreshed');
+    await h.flushWork();
+    assert.equal(h.count(BOARD), 2, 'the board read before subscription was not refreshed');
   });
 }
 
@@ -529,7 +850,7 @@ test('an unauthorized daemon stops the stream instead of retrying it', async () 
   await init;
   assert.equal(h.state.needsAuth, true);
   assert.equal(h.streams[0].closed, true);
-  assert.ok(h.timers.every(t => t.ms !== 3000 || t.cleared), 'a reconnect is still scheduled');
+  assert.equal(h.timerPending(3000), false, 'a reconnect is still scheduled');
   h.state.connectSSE();
   assert.equal(h.streams.length, 1, 'connectSSE opened a stream that can only answer 401');
 });

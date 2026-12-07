@@ -223,11 +223,11 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 		return err
 	}
 	r.wrote = true
+	cached := r.d.replaceTicketStateLocked(t.ID, &ticketState{ticket: t, filePath: st.FilePath, modTime: modTime})
 	var previous *ticket.Ticket
-	if cached, ok := r.d.tickets[t.ID]; ok {
+	if cached != nil {
 		previous = cached.ticket
 	}
-	r.d.tickets[t.ID] = &ticketState{ticket: t, filePath: st.FilePath, modTime: modTime}
 	r.d.reconcileDependenciesLocked(t.ID)
 	r.d.signalWorkflowWait()
 	if t.Kind == ticket.KindEpic {

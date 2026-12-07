@@ -55,8 +55,12 @@ export function registerIOSPwaTests(test, withPage) {
       try {
         await (await openRun(page, key)).getByRole('button', { name: 'Run', exact: true }).click();
         await expect.poll(() => fixture.mutations.length).toBe(1);
+        assert.equal(fixture.mutations[0].ticket.status, 'todo');
         const running = { ...record(fixture, key), status: 'in_progress', execution_active: true, started_at: now.toISOString() };
-        await page.evaluate(ticket => window.__fixtureSSE.at(-1).dispatchEvent(new MessageEvent('ticket_updated', { data: JSON.stringify(ticket) })), running);
+        // The daemon's board read sees the same pickup as the event, while
+        // the in-flight acknowledgement still carries its earlier snapshot.
+        fixture.records.set(`primary/${key}`, running);
+        await page.evaluate(ticket => window.__fixtureSSE.at(-1).emit('ticket_updated', ticket), running);
         await expect(opener(page, key).locator('.mobile-ios-stage')).toBeVisible();
         ack.resolve();
         await expect(page.getByRole('status').filter({ hasText: 'Run requested' })).toBeVisible();
@@ -64,6 +68,38 @@ export function registerIOSPwaTests(test, withPage) {
         assert.deepEqual(requestPaths(fixture, 'run'), [`/api/tickets/${key}/run`]);
       } finally { ack.resolve(); }
     }, options());
+  });
+
+  test('iOS PWA Select All follows eligible continuations without expanding the rendered group', async t => {
+    const records = Array.from({ length: 102 }, (_, i) => ticket(`kon-bulk-${i}`, `Batch fixture ${String(i).padStart(3, '0')}`,
+      { updated_at: now.toISOString() }));
+    const offPage = records.at(-1);
+    records.push(
+      ticket('kon-bulk-scheduled', 'Scheduled fixture', { scheduled_at: '2026-11-10T12:00:00Z' }),
+      ticket('kon-bulk-unmanaged', 'Unmanaged fixture', { kontora: false }),
+      ticket('kon-bulk-readonly', 'Read-only fixture', { can_control: false, path: '/fixtures/z-read-only' }),
+      ticket('kon-bulk-remote', 'Remote fixture', { source }),
+      ticket('kon-bulk-active', 'Active fixture', { execution_active: true }),
+    );
+    await withPage(t, 390, 'dark', async (page, fixture) => {
+      await expect(opener(page, records[0].id)).toBeVisible();
+      await action(page, 'By project').click();
+      await expect(page.getByRole('heading', { name: 'Fixture repository 106' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'z-read-only 1' })).toBeVisible();
+      await expect(opener(page, offPage.id)).toHaveCount(0);
+      await action(page, 'Select').click();
+      await action(page, 'Select All').click();
+      await expect(page.getByText('102 selected', { exact: true })).toBeVisible();
+      await expect(opener(page, offPage.id)).toHaveCount(0);
+      await action(page, 'Queue 102').click();
+      const dialog = page.getByRole('dialog', { name: 'Queue 102 tickets' });
+      await expect(dialog).toBeVisible();
+      assert.ok(fixture.boardQueries.some(q => q.view === 'phone-column' && q.windows.some(w => w.column === ':eligible' && w.continue)));
+      const reviewed = dialog.getByRole('list', { name: 'Reviewed tickets' });
+      await expect(reviewed.getByRole('listitem')).toHaveCount(102);
+      await expect(reviewed.getByText(offPage.title, { exact: true })).toBeAttached();
+      assert.deepEqual(fixture.mutations, [], 'Selection and batch preview never submit the tickets');
+    }, { onlyRecords: true, records, hash: '#/column/open', beforeNavigation: page => page.clock.setFixedTime(now) });
   });
 
   test('iOS PWA batch keeps refusals, reconciles lost acknowledgements, and never retries successes', async t => {
@@ -185,11 +221,17 @@ export function registerIOSPwaTests(test, withPage) {
       await page.getByRole('searchbox', { name: 'Search tickets' }).fill('Return target');
       await opener(page, key).scrollIntoViewIfNeeded();
       await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
-      await opener(page, key).click();
+      await opener(page, key).press('Enter');
       await expect(page).toHaveURL(new RegExp(`#/t/${key}$`));
       const updated = { ...record(fixture, key), title: 'Outside the search' };
-      await page.evaluate(ticket => window.__fixtureSSE.at(-1).dispatchEvent(new MessageEvent('ticket_updated', { data: JSON.stringify(ticket) })), updated);
-      await page.goBack();
+      fixture.records.set(`primary/${key}`, updated);
+      await page.evaluate(ticket => window.__fixtureSSE.at(-1).emit('ticket_updated', ticket), updated);
+      const refresh = fixture.holdSnapshot();
+      try {
+        await page.goBack();
+        await expect(page).toHaveURL(/#\/$/);
+        await expect.poll(() => refresh.claimed).toBe(true);
+      } finally { refresh.release(); }
       await expect(opener(page, key)).toHaveCount(0);
       await expect.poll(() => list.evaluate(el => {
         const focus = document.activeElement;

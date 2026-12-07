@@ -214,13 +214,17 @@ also pauses without consuming a retry, entering pipeline retry/back policies, or
 removing the worktree. Complete cannot override execution/provider errors, hooks,
 or epic child checks. Do not change your own lifecycle status.
 
-If requirements or authority block work, investigate and resolve permitted local
-setup, then ask a concrete resource/authority/scope question with attempted checks,
-options, costs, and a recommended default. Save the question and answer together
-immediately and confirm persistence. Do not weaken requirements or substitute
-emulation for required real-device evidence. When no authorized work remains,
-submit blocked and stop. Retry requires explicit operator action; saving an
-answer, reading a notification, or dismissing attention does not restart work.
+Use `blocked` as a last resort. The user cannot answer a stopped run, and
+retrying without a change usually hits the same obstacle. Try permitted fixes
+and finish independent work. If the user can help, ask one concrete question
+and wait for an answer before submitting a terminal result.
+Explain what you tried, the options and costs, and what you recommend. For a
+ticket, save the question and answer together immediately and confirm the save.
+Do not weaken requirements or substitute emulation for required device evidence.
+Use `blocked` only when these steps cannot resolve the obstacle. Describe what
+you tried and name what would let the work resume. Retry requires explicit
+operator action; saving an answer, reading a notification, or dismissing
+attention does not restart work.
 On Retry inspect saved decisions, current children, worktrees, dirty files, and
 interrupted Git operations. See `kontora skills show cli Compatibility` for supervised results.
 
@@ -784,6 +788,21 @@ execution at entry and resets visit and loop counters. It invalidates old wait
 IDs and retains history and worktree. It does not undo prior effects.
 Restart uses the same daemon cleanup as Retry. It reports what is still active
 or uncertain and refuses replacement if the daemon cannot confirm termination.
+
+`kontora workflow-restart --from NODE TICKET_ID` starts the new execution at
+`NODE`. It prints the node's configured exits and applies the preview without
+asking for confirmation. Earlier nodes are skipped, not marked complete. The
+current graph decides where each exit leads. If the first node to run is an
+agent with `handoff: previous`, the command warns that there is no earlier output
+to pass.
+
+The ticket must have a saved execution. The daemon refuses end nodes,
+conditions and targets with a path to a condition without its required result.
+`--from` refuses active waits, queued continuations, running probes and pending
+recovery records. Unresolved dependencies block a restart that would run an
+executable node. If the daemon is too old for `--from`, the CLI reports that an
+upgrade is needed and does not restart at entry.
+
 See `kontora skills show pipelines 'Workflow graphs'` for recovery limits.
 
 ## kontora release
@@ -1392,7 +1411,7 @@ The other subcommands run locally:
 |---------|--------------|
 | `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if `min_poll` is below 10 seconds. |
-| `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor`. |
+| `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor`. Add `--fixture FILE` to run offline. `event` requires `--fixture`. |
 | `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
 
 For `describe` and `call`, use a configured name, a bundled name, or a script
@@ -1402,7 +1421,12 @@ path. A configured name takes priority over a file with the same name. Use
 Only call scripts you trust. Callbacks can use host modules, including commands
 and HTTP. State is temporary unless you pass `--state-dir PATH`.
 
-For `call`, `--plugin-with JSON` replaces the configured plugin-level settings.
+With `--fixture FILE`, use a `.lua` file or an embedded plugin name. The call
+ignores config and uses scripted hosts. Do not pass `--config`, `--input`,
+`--state-dir`, `--with`, or `--plugin-with`. See
+`kontora skills show plugins 'Test a callback offline'`.
+
+For an ordinary `call`, `--plugin-with JSON` replaces the configured plugin-level settings.
 Descriptor defaults still apply. Use `--with JSON` for wait, action, or channel settings.
 With `doctor`, use either `--plugin-with` or its alias `--with`.
 
@@ -1412,9 +1436,12 @@ and `action`, set `mode` if the script declares more than one choice for that
 method. For `deliver`, set `channel.type` if the script declares more than one
 channel. An action returns a declared `port` and can include `summary` and `output`.
 
-A callback error prints a JSON error and exits 1. Argument and script-load
-errors go to stderr without a JSON result. A `fail` row from `plugin call ... doctor`
-is a result, not a call error. Lua `print` and `k.log` output go to stderr.
+A callback error prints a JSON error and exits 1. Argument, script-load, and
+fixture errors go to stderr and leave stdout empty. If the callback also
+fails, a transcript mismatch or unused expectation takes precedence.
+
+A `fail` row from `plugin call ... doctor` is a result, not a call error.
+Lua `print` and `k.log` output go to stderr.
 
 ```sh
 kontora plugin new --action ./example-action.lua

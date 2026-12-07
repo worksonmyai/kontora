@@ -160,6 +160,39 @@ type WorkflowReleaseService interface {
 	DeploymentRelease(req DeploymentReleaseRequest) (*ticket.WorkflowReceipt, error)
 }
 
+// WorkflowRestartFromService starts a new graph execution at a selected
+// node. The preview token is a stale-state check that binds a confirmation to
+// the reviewed ticket, node and configuration. It grants no permission.
+type WorkflowRestartFromService interface {
+	WorkflowRestartPreview(id, node string) (WorkflowRestartPreview, error)
+	WorkflowRestartFrom(id string, req WorkflowRestartFromRequest) (TicketInfo, error)
+}
+
+type WorkflowRestartFromRequest struct {
+	Node         string `json:"node"`
+	PreviewToken string `json:"preview_token"`
+}
+
+// WorkflowRestartPreview describes the current definition: the selected
+// node, its configured exits and the first node the new execution would run
+// or wait at. First is empty when traversal reaches an end node.
+type WorkflowRestartPreview struct {
+	Node         string                `json:"node"`
+	NodeType     string                `json:"node_type"`
+	Exits        []WorkflowRestartExit `json:"exits"`
+	First        string                `json:"first,omitempty"`
+	FirstType    string                `json:"first_type,omitempty"`
+	Status       string                `json:"status"`
+	ExecutionID  string                `json:"execution_id"`
+	PreviewToken string                `json:"preview_token"`
+	Warnings     []string              `json:"warnings,omitempty"`
+}
+
+type WorkflowRestartExit struct {
+	Port string `json:"port"`
+	To   string `json:"to"`
+}
+
 type WorkflowReleaseRequest struct {
 	ExecutionID string `json:"execution_id"`
 	WaitID      string `json:"wait_id"`
@@ -644,6 +677,11 @@ type ConfigSettings struct {
 	AssistantStream     *bool   `json:"assistant.stream,omitempty"`
 }
 
+type WorkflowCardProgress struct {
+	Index int `json:"index"`
+	Total int `json:"total"`
+}
+
 type TicketInfo struct {
 	Source        string   `json:"source,omitempty"`
 	Revision      string   `json:"revision,omitempty"`
@@ -676,14 +714,15 @@ type TicketInfo struct {
 	// FinishedAt is when the last stage run completed. It is in the board
 	// payload as well as the detail one, because the review column orders by
 	// it. UpdatedAt is the file mtime and moves on every write to the markdown.
-	FinishedAt  *time.Time `json:"finished_at,omitempty"`
-	UpdatedAt   *time.Time `json:"updated_at,omitempty"`
-	Branch      string     `json:"branch,omitempty"`
-	BaseBranch  string     `json:"base_branch,omitempty"`
-	AutoBranch  string     `json:"auto_branch,omitempty"` // what the daemon would name the branch, set only while Branch is empty
-	MergeState  string     `json:"merge_state,omitempty"`
-	MergeTarget string     `json:"merge_target,omitempty"`
-	ClaimedBy   string     `json:"claimed_by,omitempty"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+	UpdatedAt    *time.Time `json:"updated_at,omitempty"`
+	Branch       string     `json:"branch,omitempty"`
+	BaseBranch   string     `json:"base_branch,omitempty"`
+	AutoBranch   string     `json:"auto_branch,omitempty"` // what the daemon would name the branch, set only while Branch is empty
+	MergeState   string     `json:"merge_state,omitempty"`
+	MergeTarget  string     `json:"merge_target,omitempty"`
+	MergeViaEpic bool       `json:"merge_via_epic,omitempty"`
+	ClaimedBy    string     `json:"claimed_by,omitempty"`
 	// ScheduledAt is the RFC 3339 instant the daemon moves the ticket from open
 	// to todo at. It is in the board payload as well as the detail one, because
 	// an Open card shows the time it will start.
@@ -703,6 +742,8 @@ type TicketInfo struct {
 	WaitingSince    *time.Time `json:"waiting_since,omitempty"`
 	WaitingTool     string     `json:"waiting_tool,omitempty"`
 	WaitingQuestion string     `json:"waiting_question,omitempty"`
+
+	WorkflowCardProgress *WorkflowCardProgress `json:"workflow_card_progress,omitempty"`
 
 	// GetTicket includes RunPreview for managed, unscheduled drafts other than epics.
 	RunPreview      *RunPreview          `json:"run_preview,omitempty"`

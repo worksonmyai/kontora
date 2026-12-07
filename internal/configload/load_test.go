@@ -270,7 +270,7 @@ func TestWatchScriptPaths(t *testing.T) {
 		{"before any script access", validScript, ""},
 		{"script fails to load", "local =", "syntax error"},
 		{"descriptor fails config validation", `return require('kontora').plugin {
-			name = 'ci', version = '1', settings = {{name = 'token', type = 'string', required = true}}
+			name = 'ci', version = '1', settings = {{name = 'token', type = 'string', required = true, default = 'unused'}}
 		}`, `plugin "first": with.token is required`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -307,6 +307,10 @@ func TestWatchScriptPathWithUnresolvableSibling(t *testing.T) {
 	loader := Loader{WatchScripts: func(paths []string) { watched = append(watched, paths...) }}
 	_, err := loader.LoadReader(strings.NewReader(input))
 	require.ErrorContains(t, err, "plugins_dir must be absolute")
+	var candidate *config.PluginCandidateError
+	require.ErrorAs(t, err, &candidate)
+	require.Equal(t, "first", candidate.Name)
+	require.Equal(t, "first.lua", candidate.Path)
 	require.Equal(t, []string{path}, watched)
 }
 
@@ -380,6 +384,10 @@ plugins: {ci: {path: probe.lua}}
 	describedPath, watched = "", nil
 	_, err = loader.LoadReader(strings.NewReader(strings.Replace(input, "/edited", "relative", 1)))
 	require.ErrorContains(t, err, "plugins_dir must be absolute")
+	var candidate *config.PluginCandidateError
+	require.ErrorAs(t, err, &candidate)
+	require.Equal(t, "ci", candidate.Name)
+	require.Equal(t, "probe.lua", candidate.Path)
 	require.Empty(t, describedPath)
 	require.Equal(t, []string{"/running/probe.lua"}, watched)
 }

@@ -626,7 +626,13 @@ func (d *Daemon) DeleteTicket(id string) error {
 			cancel()
 		}
 		d.removeQueuedLocked(id)
-		d.broadcastTicketDeleted(ts)
+		// The watcher may not have adopted a recent archive edit. Preserve
+		// archive membership evidence from either the cached or on-disk ticket.
+		deleted := *ts
+		if current.Status == ticket.StatusArchived {
+			deleted.ticket = current
+		}
+		d.broadcastTicketDeleted(&deleted)
 		delete(d.tickets, id)
 		d.forgetNotifyLocked(id)
 		if current.Parent != "" {
@@ -1050,15 +1056,24 @@ func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) er
 	}
 }
 
-// ListArchivedTickets returns the Archive view's rows: every ticket in the
-// store whose status is archived, in no particular order — the view sorts.
+// ListArchivedTickets returns every primary archived ticket in no particular order.
 func (d *Daemon) ListArchivedTickets() []web.ArchivedTicketInfo {
-	d.mu.Lock()
+	rows, _ := d.listArchivedTickets(context.Background())
+	return rows
+}
+
+func (d *Daemon) listArchivedTickets(ctx context.Context) ([]web.ArchivedTicketInfo, error) {
+	if err := lockWithContext(ctx, &d.mu); err != nil {
+		return nil, err
+	}
 	defer d.mu.Unlock()
 
 	cfg := d.config()
 	rows := make([]web.ArchivedTicketInfo, 0)
 	for _, ts := range d.tickets {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		t := ts.ticket
 		if t.ID == "" || t.Status != ticket.StatusArchived {
 			continue
@@ -1087,7 +1102,7 @@ func (d *Daemon) ListArchivedTickets() []web.ArchivedTicketInfo {
 		}
 		rows = append(rows, row)
 	}
-	return rows
+	return rows, ctx.Err()
 }
 
 // historyWallSeconds is the interval from the first run that started to the
@@ -2103,6 +2118,10 @@ func (d *Daemon) broadcastTicketUpdate(id string) {
 	d.signalAutomations()
 	d.wakeCompanion()
 	d.wakeMergeStates()
+	d.publishTicketSnapshotLocked(id)
+}
+
+func (d *Daemon) publishTicketSnapshotLocked(id string) {
 	if d.broker == nil {
 		return
 	}
@@ -2125,6 +2144,15 @@ func (d *Daemon) broadcastTicketUpdateLocking(id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.broadcastTicketUpdate(id)
+}
+
+// broadcastTicketRestored tells Archive that an existing row left the archive.
+// The ordinary ticket_updated event still carries the ticket's new state.
+// Must be called with d.mu held.
+func (d *Daemon) broadcastTicketRestored(id string) {
+	if d.broker != nil {
+		d.broker.Broadcast(web.TicketEvent{Type: "ticket_restored", Ticket: web.TicketInfo{ID: id}})
+	}
 }
 
 // broadcastTicketDeleted sends a ticket_deleted event for the given ticket.
@@ -2159,13 +2187,13 @@ func (d *Daemon) broadcastTerminalReady(id string) {
 	})
 }
 
-// buildTicketInfo converts internal ticket state to a web.TicketInfo. The
-// caller passes the config snapshot so that every ticket in one response is
-// rendered from the same config version, whatever a concurrent reload does.
+// buildTicketInfo passes the caller's config snapshot to app.BuildView.
+// Workflow card progress comes from the claim's pickup config instead.
 // Must be called with d.mu held.
 func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBody bool) web.TicketInfo {
 	v := app.BuildView(cfg, ts.ticket, includeBody)
 	info := web.TicketInfoFromView(v)
+	info.WorkflowCardProgress = d.workflowCardProgressLocked(ts)
 	info.CanEdit, info.CanControl = v.OwnershipAllowsMutation, v.OwnershipAllowsMutation
 	if info.CanControl {
 		info.PluginRelease = d.pluginReleaseInfo(cfg, ts.ticket)
@@ -2173,9 +2201,8 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 	if strings.TrimSpace(info.Branch) == "" {
 		info.AutoBranch = autoTicketBranch(cfg, ts.ticket)
 	}
-	if inputs, ok := mergeInputs(ts.ticket); ok {
-		info.MergeState, info.MergeTarget = d.mergeStates[ts.ticket.ID].result(inputs)
-	}
+	merge := d.ticketMergeState(ts.ticket)
+	info.MergeState, info.MergeTarget, info.MergeViaEpic = merge.state, merge.target, merge.viaEpic
 	info.CanAnnotate = d.annotateRefusal(ts.ticket) == nil
 	info.Project, _, _ = cfg.ProjectFor(ts.ticket.Path)
 	if parent := d.tickets[ts.ticket.Parent]; parent != nil && ts.ticket.Kind != ticket.KindEpic {
@@ -2184,15 +2211,7 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 	d.decorateNotes(cfg, ts.ticket.ID, info.Notes)
 	info.Blockers = d.blockersLocked(ts.ticket)
 	info.Ready = len(info.Blockers) == 0
-	mt := ts.modTime
-	if mt.IsZero() && ts.filePath != "" {
-		if st, err := os.Stat(ts.filePath); err == nil {
-			mt = st.ModTime()
-		}
-	}
-	if !mt.IsZero() {
-		info.UpdatedAt = &mt
-	}
+	info.UpdatedAt = ticketModTime(ts)
 	if w, ok := d.waiting[ts.ticket.ID]; ok {
 		since := w.Since
 		info.WaitingForInput = true
@@ -2218,6 +2237,35 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 		info.Blocks, info.Children = d.relatedLocked(cfg, ts.ticket.ID)
 	}
 	return info
+}
+
+func (d *Daemon) workflowCardProgressLocked(ts *ticketState) *web.WorkflowCardProgress {
+	if ts == nil {
+		return nil
+	}
+	t := ts.ticket
+	claim := d.executions[t.ID]
+	if claim == nil || claim.cardProgress.Total == 0 || !t.IsRunning() || t.HasOwnershipMetadata() || d.tickets[t.ID] != ts {
+		return nil
+	}
+	if _, recovering := d.recoveredReservations[t.ID]; recovering || claim.expected != executionOf(t) {
+		return nil
+	}
+	progress := claim.cardProgress
+	return &progress
+}
+
+func ticketModTime(ts *ticketState) *time.Time {
+	mt := ts.modTime
+	if mt.IsZero() && ts.filePath != "" {
+		if st, err := os.Stat(ts.filePath); err == nil {
+			mt = st.ModTime()
+		}
+	}
+	if mt.IsZero() {
+		return nil
+	}
+	return &mt
 }
 
 func (d *Daemon) pluginReleaseInfo(cfg *config.Config, t *ticket.Ticket) *web.PluginReleaseInfo {

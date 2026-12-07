@@ -373,7 +373,29 @@ func (s *Server) handleSetParent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClearParent(w http.ResponseWriter, r *http.Request) {
-	s.handleAction(w, r, s.svc.ClearParent)
+	var body struct {
+		ExpectedParent string `json:"expected_parent"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	if err := decoder.Decode(&body); errors.Is(err, io.EOF) {
+		s.handleAction(w, r, s.svc.ClearParent)
+		return
+	} else if err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if body.ExpectedParent == "" {
+		writeJSONError(w, http.StatusBadRequest, "expected_parent is required")
+		return
+	}
+	svc, ok := s.svc.(interface {
+		ClearParentIf(id, expectedParent string) error
+	})
+	if !ok {
+		writeJSONError(w, http.StatusNotImplemented, "conditional unparent unavailable")
+		return
+	}
+	s.handleAction(w, r, func(id string) error { return svc.ClearParentIf(id, body.ExpectedParent) })
 }
 
 func (s *Server) handleSetChildOrder(w http.ResponseWriter, r *http.Request) {

@@ -374,9 +374,7 @@ func TestDaemon_GetTicket_NotFound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	_, err := d.GetTicket("nonexistent")
 	assert.ErrorIs(t, err, web.ErrTicketNotFound)
@@ -395,9 +393,7 @@ func TestDaemon_PauseTicket(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-p01.md", h.taskMD("tst-p01", "todo", "one-stage"))
 	h.waitForStatus("tst-p01.md", ticket.StatusInProgress, 5*time.Second)
@@ -421,9 +417,7 @@ func TestDaemon_RetryTicket(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-r01.md", h.taskMD("tst-r01", "todo", "one-stage"))
 	h.waitForStatus("tst-r01.md", ticket.StatusInProgress, 5*time.Second)
@@ -452,9 +446,7 @@ func TestDaemon_SkipStage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-s01.md", h.taskMD("tst-s01", "todo", "two-stage"))
 	h.waitForStatus("tst-s01.md", ticket.StatusInProgress, 5*time.Second)
@@ -703,9 +695,7 @@ func TestDaemon_DeleteTicket(t *testing.T) {
 
 	h.writeTicket("tst-del.md", h.taskMD("tst-del", "open", "one-stage"))
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	ch, unsub := d.Subscribe()
 	defer unsub()
@@ -757,9 +747,7 @@ func TestDaemon_Subscribe_ReceivesUpdates(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	ch, unsub := d.Subscribe()
 	defer unsub()
@@ -833,9 +821,7 @@ func TestDaemon_WebServerStarts(t *testing.T) {
 
 	h.writeTicket("tst-ws1.md", h.taskMD("tst-ws1", "open", "one-stage"))
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// The server started with port 0 — we need to find the actual port.
 	// We can't easily get it from the daemon since Server is local to Run().
@@ -854,9 +840,7 @@ func TestDaemon_WebServerDisabled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Daemon runs fine without web server.
 	cancel()
@@ -878,9 +862,7 @@ func TestDaemon_WebServerAPI(t *testing.T) {
 
 	h.writeTicket("tst-api.md", h.taskMD("tst-api", "open", "one-stage"))
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(300 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Create our own web server pointing at the daemon.
 	srv, err := web.New(d, d.broker, "127.0.0.1", 0, "", nil, d.tmuxSession, testLogger(t))
@@ -938,9 +920,7 @@ created: 2026-01-01T00:00:00Z
 # Original body
 `)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	newBody := "# Updated body\n\nNew content.\n"
 	newPipeline := "two-stage"
@@ -972,9 +952,7 @@ func TestDaemon_AddNote(t *testing.T) {
 
 	h.writeTicket("tst-note.md", noteTicket)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	require.NoError(t, d.AddNote("tst-note", web.AddNoteRequest{Text: "blocked on review"}))
 
@@ -1002,9 +980,7 @@ func TestDaemon_AddNote_AgentAuthorAndReply(t *testing.T) {
 
 	h.writeTicket("tst-note.md", noteTicket)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	require.NoError(t, d.AddNote("tst-note", web.AddNoteRequest{Text: "done", Author: "agent1"}))
 	info, err := d.GetTicket("tst-note")
@@ -1038,9 +1014,7 @@ func TestDaemon_EditAndDeleteNote(t *testing.T) {
 
 	h.writeTicket("tst-note.md", noteTicket)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	require.NoError(t, d.AddNote("tst-note", web.AddNoteRequest{Text: "keep", Author: "alexander"}))
 	require.NoError(t, d.AddNote("tst-note", web.AddNoteRequest{Text: "parent", Author: "alexander"}))
@@ -1079,9 +1053,7 @@ func TestDaemon_SetReaction(t *testing.T) {
 
 	h.writeTicket("tst-note.md", noteTicket)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	require.NoError(t, d.AddNote("tst-note", web.AddNoteRequest{Text: "hi", Author: "alexander"}))
 	info, err := d.GetTicket("tst-note")
@@ -1136,9 +1108,7 @@ func TestDaemon_SetReaction_MintsLegacyNoteID(t *testing.T) {
 
 	h.writeTicket("tst-note.md", noteTicket+"\n## Notes\n\n**2026-08-08T10:00:00Z**\n\nlegacy\n")
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	info, err := d.GetTicket("tst-note")
 	require.NoError(t, err)
@@ -1167,9 +1137,7 @@ func TestDaemon_AddNote_NotFound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	err := d.AddNote("does-not-exist", web.AddNoteRequest{Text: "x"})
 	assert.ErrorIs(t, err, web.ErrTicketNotFound)
@@ -1205,9 +1173,7 @@ created: 2026-01-01T00:00:00Z
 # Summary target
 `)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	require.NoError(t, d.SetSummary("tst-ssum", "implemented the fix"))
 
@@ -1288,9 +1254,7 @@ path: %s
 	}
 	writeFileOnBranch(t, h.repoDir, "feat-x", "a.txt", "one\ntwo\n")
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	changes, err := d.GetChanges("tst-chg")
 	require.NoError(t, err)
@@ -1353,9 +1317,7 @@ path: %s
 	h.writeTicket("tst-d3q9.md", chainMD("tst-d3q9", "open", "deps: [tst-u8ax]\n"))
 	h.writeTicket("tst-uvby.md", chainMD("tst-uvby", "open", "deps: [tst-d3q9, tst-gone]\n"))
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	chain, err := d.GetChain("tst-d3q9")
 	require.NoError(t, err)
@@ -1428,9 +1390,7 @@ created: 2026-01-01T00:00:00Z
 # Done ticket
 `)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	newBody := "should fail"
 	err := d.UpdateTicket("tst-uno", web.UpdateTicketRequest{Body: &newBody})
@@ -1455,9 +1415,7 @@ created: 2026-01-01T00:00:00Z
 # Ticket
 `)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	badPipeline := "nonexistent-pipeline"
 	err := d.UpdateTicket("tst-uip", web.UpdateTicketRequest{Pipeline: &badPipeline})
@@ -1484,9 +1442,7 @@ created: 2026-01-01T00:00:00Z
 # Ticket to init
 `)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Should be visible but not kontora.
 	info, err := d.GetTicket("tst-init")
@@ -1522,9 +1478,7 @@ func TestDaemon_InitTicket_AlreadyKontora(t *testing.T) {
 
 	h.writeTicket("tst-iak.md", h.taskMD("tst-iak", "human_review", "one-stage"))
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	err := d.InitTicket("tst-iak", web.InitTicketRequest{
 		Pipeline: "one-stage",
@@ -1651,9 +1605,7 @@ func TestDaemon_CreateTicket_WithAgent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	info, err := d.CreateTicket(web.CreateTicketRequest{
 		Title:  "Agent ticket",
@@ -1675,9 +1627,7 @@ func TestDaemon_CreateTicket_WithBody(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	info, err := d.CreateTicket(web.CreateTicketRequest{
 		Title:  "Body ticket",
@@ -1720,9 +1670,7 @@ func TestDaemon_CreateTicket_UnknownAgent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	_, err := d.CreateTicket(web.CreateTicketRequest{
 		Title:  "Bad agent",
@@ -1743,9 +1691,7 @@ func TestDaemon_CreateTicket_UnknownPipeline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	_, err := d.CreateTicket(web.CreateTicketRequest{
 		Title:    "Bad pipeline",
@@ -1774,9 +1720,7 @@ created: 2026-01-01T00:00:00Z
 # Ticket to init with agent
 `)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	err := d.InitTicket("tst-ia", web.InitTicketRequest{
 		Pipeline: "one-stage",
@@ -1808,9 +1752,7 @@ created: 2026-01-01T00:00:00Z
 # Ticket with bad agent
 `)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	err := d.InitTicket("tst-iua", web.InitTicketRequest{
 		Pipeline: "one-stage",
@@ -1856,9 +1798,7 @@ created: 2026-01-01T00:00:00Z
 # Agent update test
 `, ticketID, tc.status, h.repoDir))
 
-			errCh := make(chan error, 1)
-			go func() { errCh <- d.Run(ctx) }()
-			time.Sleep(200 * time.Millisecond)
+			errCh := runDaemonReady(ctx, t, d)
 
 			agent := "agent2"
 			err := d.UpdateTicket(ticketID, web.UpdateTicketRequest{Agent: &agent})
@@ -1905,9 +1845,7 @@ created: 2026-01-01T00:00:00Z
 # Ticket
 `)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	badAgent := "nonexistent"
 	err := d.UpdateTicket("tst-uau", web.UpdateTicketRequest{Agent: &badAgent})
@@ -1928,9 +1866,7 @@ func TestDaemon_UpdateTicket_InProgressRejects(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-uip.md", h.taskMD("tst-uip", "todo", "one-stage"))
 	h.waitForStatus("tst-uip.md", ticket.StatusInProgress, 5*time.Second)
@@ -1953,9 +1889,7 @@ func TestDaemon_UpdateTicket_CustomStatus(t *testing.T) {
 
 	h.writeTicket("tst-ucs.md", h.taskMD("tst-ucs", "review", "one-stage"))
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	newBody := "# Updated from custom status\n"
 	err := d.UpdateTicket("tst-ucs", web.UpdateTicketRequest{Body: &newBody})
@@ -1979,9 +1913,7 @@ func TestDaemon_UpdateTicket_UnknownStatusRejects(t *testing.T) {
 	// Manually write a ticket with a status that is not in the configured custom statuses.
 	h.writeTicket("tst-uuk.md", h.taskMD("tst-uuk", "bogus", "one-stage"))
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	newBody := "should fail"
 	err := d.UpdateTicket("tst-uuk", web.UpdateTicketRequest{Body: &newBody})
@@ -1998,9 +1930,7 @@ func TestDaemon_InitTicket_NotFound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	err := d.InitTicket("nonexistent", web.InitTicketRequest{
 		Pipeline: "one-stage",
@@ -2122,9 +2052,7 @@ func TestDaemon_CreateTicket_ProjectDefaults(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 
-			errCh := make(chan error, 1)
-			go func() { errCh <- d.Run(ctx) }()
-			time.Sleep(200 * time.Millisecond)
+			errCh := runDaemonReady(ctx, t, d)
 
 			req := tc.req
 			req.Path = h.repoDir

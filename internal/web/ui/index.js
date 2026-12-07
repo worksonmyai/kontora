@@ -16,6 +16,7 @@ import { kontoraAssistant, assistantStream } from './assistant.js';
 import { kontoraAssistantMarkup } from './assistant_markup.js';
 import { kontoraBoard } from './board.js';
 import { kontoraBoardFilters } from './board_filters.js';
+import { kontoraBoardQuery } from './board_query.js';
 import { kontoraCreate } from './create.js';
 import { kontoraCompanion } from './companion.js';
 import { kontoraDetail } from './detail.js';
@@ -36,6 +37,7 @@ import { kontoraSettings } from './settings.js';
 import { statsDerive, kontoraStats } from './stats.js';
 import { kontoraTerminal, termState } from './terminal.js';
 import { kontoraTickets } from './tickets.js';
+import { kontoraTicketLookup } from './ticket_lookup.js';
 import { kontoraSources } from './sources.js';
 
 // Object.assign would read each source's getters as it copied them, and
@@ -63,6 +65,7 @@ function kontora() {
     kontoraApp(),
     kontoraAutomations(),
     kontoraTickets(),
+    kontoraTicketLookup(),
     kontoraSources(),
     kontoraCreate(),
     kontoraAgentPicker(),
@@ -73,6 +76,7 @@ function kontora() {
     kontoraLifecycle(),
     kontoraBoard(),
     kontoraBoardFilters(),
+    kontoraBoardQuery(),
     kontoraFilter(),
     kontoraTerminal(),
     kontoraPalette(),

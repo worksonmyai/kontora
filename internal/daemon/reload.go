@@ -127,6 +127,12 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	d.wakeCompanion()
 	d.automationChanged()
 	d.signalWorkflowWait()
+	// The observer resolves project names and agents from the config.
+	for _, source := range d.ListTicketSources() {
+		if source.Available {
+			d.requestSecondaryObservation(source.ID)
+		}
+	}
 
 	d.log.Info("config reloaded",
 		"agents", len(next.Agents),
@@ -146,11 +152,19 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 }
 
 func (d *Daemon) pluginReloadFailed(err error) {
-	var name, path string
-	if failure, ok := errors.AsType[*catalog.ScriptError](err); ok {
-		name, path = failure.Name, failure.Path
+	r := d.pluginRuntime.Load()
+	if r == nil {
+		return
 	}
-	if r := d.pluginRuntime.Load(); r != nil && r.ReloadFailed(name, path, err) && d.broker != nil {
+	var changed bool
+	if failure, ok := errors.AsType[*catalog.ScriptError](err); ok {
+		changed = r.ReloadFailed(failure.Name, failure.Path, err)
+	} else if candidate, ok := errors.AsType[*config.PluginCandidateError](err); ok {
+		changed = r.CandidateValidationFailed(candidate.Name, candidate.Path, err)
+	} else {
+		changed = r.ReloadFailed("", "", err)
+	}
+	if changed && d.broker != nil {
 		d.broker.Broadcast(web.TicketEvent{Type: "plugins_updated"})
 	}
 }

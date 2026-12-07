@@ -253,42 +253,59 @@ func (d *Daemon) WorkflowRestart(id string) error {
 		populateWorkflowDisplay(state, graph)
 		state.RetainExecution(t.GraphState)
 		after := pipeline.AdvanceGraph(graph, "", state, nil)
-		if err := d.finishControlAdvance(t, after); err != nil {
+		if err := d.commitWorkflowRestartLocked(cfg, repo, st, after); err != nil {
 			return err
 		}
-		for _, field := range []string{"invocation_id", "started_at", "completed_at", "summary", "final_summary", "last_log", "scheduled_at"} {
-			if err := t.DeleteField(field); err != nil {
-				return err
-			}
-		}
-		if err := t.SetField("attempt", 0); err != nil {
-			return err
-		}
-		if _, err := app.ApplyNotifyDefaults(cfg, t); err != nil {
-			return err
-		}
-		if after.Status == ticket.StatusDone {
-			if err := t.SetField("completed_at", time.Now()); err != nil {
-				return err
-			}
-		}
-		if err := repo.Save(st); err != nil {
-			return err
-		}
-		d.cancelWorkflowProbeLocked(id)
-		d.signalWorkflowWait()
 		saved = t.Clone()
 		return nil
 	})
 	if err != nil {
 		return mapAppError(err)
 	}
+	d.reconcileWorkflowRestart(saved)
+	return nil
+}
+
+// commitWorkflowRestartLocked installs a new execution and keeps the branch,
+// worktree, history and artifact numbering of the ticket.
+func (d *Daemon) commitWorkflowRestartLocked(cfg *config.Config, repo app.MutationRepository, st *app.StoredTicket, after pipeline.GraphAdvance) error {
+	t := st.Ticket
+	if err := d.finishControlAdvance(t, after); err != nil {
+		if _, ok := errors.AsType[*waitArmingError](err); ok {
+			return fmt.Errorf("%w: %v", web.ErrInvalidState, err)
+		}
+		return err
+	}
+	for _, field := range []string{"invocation_id", "started_at", "completed_at", "summary", "final_summary", "last_log", "scheduled_at"} {
+		if err := t.DeleteField(field); err != nil {
+			return err
+		}
+	}
+	if err := t.SetField("attempt", 0); err != nil {
+		return err
+	}
+	if _, err := app.ApplyNotifyDefaults(cfg, t); err != nil {
+		return err
+	}
+	if after.Status == ticket.StatusDone {
+		if err := t.SetField("completed_at", time.Now()); err != nil {
+			return err
+		}
+	}
+	if err := repo.Save(st); err != nil {
+		return err
+	}
+	d.cancelWorkflowProbeLocked(t.ID)
+	d.signalWorkflowWait()
+	return nil
+}
+
+func (d *Daemon) reconcileWorkflowRestart(saved *ticket.Ticket) {
 	if saved.Status == ticket.StatusTodo {
 		(&daemonRuntime{d: d}).Enqueue(saved)
 	}
-	(&daemonRuntime{d: d}).ReconcileDependencies(id)
-	d.broadcastTicketUpdateLocking(id)
-	return nil
+	(&daemonRuntime{d: d}).ReconcileDependencies(saved.ID)
+	d.broadcastTicketUpdateLocking(saved.ID)
 }
 
 func (d *Daemon) prepareWorkflowRunLocked(cfg *config.Config, repo app.MutationRepository, st *app.StoredTicket, retry bool) error {

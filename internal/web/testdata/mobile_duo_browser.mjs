@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { expect } from 'playwright/test';
-import { openTicket, ticket, withInsets } from './browser_fixture.mjs';
+import { openTicket, ready, ticket, withInsets } from './browser_fixture.mjs';
 
 const setInsets = (page, left, right) => page.evaluate(({ left, right }) => {
   const root = document.documentElement;
@@ -117,15 +117,46 @@ export function registerDuoTests(test, withPage) {
           expect(retry.x + retry.width).toBeCloseTo(width - right, 0);
         }
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-      }, { height, hasTouch: true, beforeNavigation: async page => {
-        await withInsets({ left, right, bottom })(page);
-        if (width >= 768) await page.route('**/api/ticket-sources', route => route.fulfill({ json: [
-          { id: 'primary', path: '/fixtures/primary', available: true },
+      }, { height, hasTouch: true, beforeNavigation: withInsets({ left, right, bottom }),
+        ticketSources: width >= 768 ? [
           { id: 'offline', path: '/fixtures/offline', available: false, error: 'Fixture folder unavailable' },
-        ] }));
-      } });
+        ] : undefined });
     });
   }
+
+  test('Duo updates and pages the visible Tickets preview with detail open', async t => {
+    const records = Array.from({ length: 6 }, (_, i) => ticket(`kon-preview-${i}`, `Preview ticket ${i}`, { status: 'todo' }));
+    await withPage(t, 951, 'dark', async (page, fixture) => {
+      const list = page.locator('.mobile-ticket-list');
+      const progress = list.locator('[data-mobile-section="in_progress"]');
+      const rows = progress.locator('.mobile-ios-row-open');
+      const opener = rows.filter({ hasText: 'Preview ticket 0' });
+      const offPage = rows.filter({ hasText: 'Preview ticket 4' });
+      const more = progress.getByRole('button', { name: 'Show more', exact: true });
+      await expect(rows).toHaveCount(4);
+      await expect(offPage).toHaveCount(0);
+      await opener.press('Enter');
+      await expect(page).toHaveURL(/#\/t\/kon-preview-0$/);
+      await expect(opener).toHaveAttribute('aria-current', 'true');
+      await ready(page);
+
+      // A status change must come through a refreshed preview, not merely an
+      // in-place update of a row already on the screen.
+      const updated = { ...fixture.records.get('primary/kon-preview-1'), status: 'paused', title: 'Updated preview ticket' };
+      fixture.records.set('primary/kon-preview-1', updated);
+      await page.evaluate(ticket => window.__fixtureSSE.at(-1).emit('ticket_updated', ticket), updated);
+      await expect(rows.first()).toContainText(updated.title);
+
+      await more.focus();
+      await expect(more).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect.poll(() => fixture.boardQueries.some(q => q.view === 'phone-home' &&
+        q.windows.some(w => w.column === ':progress' && w.continue))).toBe(true);
+      await expect(offPage).toBeVisible();
+      await expect(opener).toHaveAttribute('aria-current', 'true');
+      await expect(page).toHaveURL(/#\/t\/kon-preview-0$/);
+    }, { height: 571, hasTouch: true, onlyRecords: true, records });
+  });
 
   test('Duo keeps Live, its socket and the Tickets anchor across the height cutoff', async t => {
     const width = 951;
@@ -295,7 +326,7 @@ export function registerDuoTests(test, withPage) {
       assert.equal(rail.width, 60);
       assert.equal(rail.x, 406);
       await page.getByRole('searchbox', { name: 'Search tickets' }).fill('Duo ticket');
-      const key = await list.locator('[data-mobile-ticket-key]').last().getAttribute('data-mobile-ticket-key');
+      const key = 'kon-duo-12';
       const ticket = list.locator(`[data-mobile-ticket-key=${JSON.stringify(key)}]`);
       await ticket.scrollIntoViewIfNeeded();
       assert.ok(await list.evaluate(el => el.scrollTop) > 0);

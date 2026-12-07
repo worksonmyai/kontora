@@ -1245,15 +1245,31 @@ func cmdWorkflowRestart() {
 	fs := newFlagSet("workflow-restart")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
+	var from string
+	fs.StringVar(&from, "from", "", "start the new execution at this node instead of entry")
 	taskID := parseTicketFlags(fs, os.Args[2:])
 	if taskID == "" {
 		log.Fatal("usage: kontora workflow-restart TICKET_ID")
 	}
+	from = strings.TrimSpace(from)
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "from" && from == "" {
+			log.Fatal("--from requires a node ID")
+		}
+	})
 	rejectSelfMove("workflow-restart", taskID)
 	// Resolve through the daemon in both modes. Never fall back to disk:
 	// journals and outstanding reservations are not represented by the ticket.
 	rc := daemonClient(*configPath, *urlFlag, *tokenFlag)
 	id := mustResolveRemote(rc, taskID)
+	if from != "" {
+		message, err := cli.WorkflowRestartFrom(os.Stdout, rc, id, from)
+		if err != nil {
+			log.Fatal(err)
+		}
+		confirm(id, message)
+		return
+	}
 	if err := rc.WorkflowRestart(id); err != nil {
 		log.Fatal(err)
 	}

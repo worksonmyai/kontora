@@ -556,25 +556,23 @@ test('optimistic movement cannot overwrite newer SSE or a different selection', 
   } finally { globalThis.fetch = oldFetch; }
 });
 
-test('network-ambiguous commands refresh but never replay, and failed moves roll back', async () => {
-  for (const kind of ['network', 'rejection', 'invalid-ack']) {
-    const a = app(); let posts = 0; let refreshes = 0;
-    a.resyncTickets = async () => { refreshes++; };
-    const oldFetch = globalThis.fetch;
-    globalThis.fetch = async () => {
-      posts++;
+test('network-ambiguous commands refresh by exact ID but never replay, and failed moves roll back', async t => {
+  for (const kind of ['network', 'rejection', 'invalid-ack']) await t.test(kind, async t => {
+    const a = app();
+    const original = a.tickets[0];
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      calls.push([options.method || 'GET', url]);
+      if (!options.method) return { ok: true, json: async () => original };
       if (kind === 'network') throw new Error('connection lost');
       return { ok: kind !== 'rejection', json: async () => kind === 'invalid-ack' ? { id: 'wrong' } : { error: 'denied' } };
-    };
-    try {
-      const result = await a.moveTask('a', 'open');
-      assert.equal(result.outcome, kind === 'rejection' ? 'failed' : 'uncertain');
-      assert.equal(a.tickets[0].status, 'paused');
-      assert.equal(posts, 1);
-      assert.equal(refreshes, kind === 'rejection' ? 0 : 1);
-      assert.equal(a.lifecycleBusy('a'), false);
-    } finally { globalThis.fetch = oldFetch; }
-  }
+    });
+    const result = await a.moveTask('a', 'open');
+    assert.equal(result.outcome, kind === 'rejection' ? 'failed' : 'uncertain');
+    assert.equal(a.tickets[0].status, 'paused');
+    assert.deepEqual(calls, [['POST', '/api/tickets/a/move'], ...(kind === 'rejection' ? [] : [['GET', '/api/tickets/a']])]);
+    assert.equal(a.lifecycleBusy('a'), false);
+  });
 });
 
 test('initialization opens without optimistic movement or an execution POST', async () => {
@@ -1022,15 +1020,19 @@ for (const [name, command, before, outcome, update, feedback] of [
   ...[['start', 'todo'], ['retry', 'paused'], ['initialize', 'open']].flatMap(([command, status]) =>
     ['failed', 'uncertain'].map(outcome => [command + ' ' + outcome, command, { status }, outcome])),
 ]) test(`pickup acknowledgement: ${name}`, async t => {
-  const a = app({ needsInitModal: () => command === 'initialize', resyncTickets: async () => {} });
+  const a = app({ needsInitModal: () => command === 'initialize' });
   Object.assign(a.tickets[0], before);
-  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (!options.method) {
+      assert.equal(url, '/api/tickets/a');
+      return { ok: true, json: async () => a.tickets[0] };
+    }
     if (outcome === 'uncertain') throw new Error('response lost');
     return outcome === 'failed' ? { ok: false, json: async () => ({ error: 'Request refused' }) }
       : { ok: true, json: async () => ({ ...a.tickets[0], ...update }) };
   });
   assert.equal((await a.dispatchLifecycle('a', command)).outcome, outcome);
-  assert.equal(fetch.mock.callCount(), outcome === 'refused' ? 0 : 1);
+  assert.equal(fetch.mock.callCount(), outcome === 'refused' ? 0 : outcome === 'uncertain' ? 2 : 1);
   for (const [key, value] of Object.entries(update || before)) assert.deepEqual(a.tickets[0][key], value);
   assert.equal(a.toast, feedback ? `a: ${feedback}` : undefined);
 });
@@ -1150,7 +1152,7 @@ test('Plannotator events use own markers for prototype-named ticket IDs', () => 
   }
 });
 
-test('uncertain Plannotator starts reconcile through ordinary reads without replay or lost SSE ownership', async () => {
+test('uncertain Plannotator starts reconcile by exact ID without replay or lost SSE ownership', async () => {
   for (const mode of ['not-delivered', 'pending-refresh', 'refresh-fails', 'confirmed', 'confirmed-during-refresh', 'late-confirmation', 'finished', 'replaced']) {
     const a = app(); let posts = 0; let reads = 0; let pendingOwned; let replacement;
     const oldFetch = globalThis.fetch; const oldEventSource = globalThis.EventSource;
@@ -1172,20 +1174,23 @@ test('uncertain Plannotator starts reconcile through ordinary reads without repl
         if (mode === 'finished') { emit('plannotator_started'); emit('plannotator_finished'); }
         throw new Error('connection lost');
       }
-      assert.equal(url, '/api/tickets'); reads++;
+      if (url === '/api/tickets') return { ok: true, json: async () => ({ tickets: a.tickets.map(t => ({ ...t })) }) };
+      assert.equal(url, '/api/tickets/a'); reads++;
       if (mode === 'refresh-fails' && reads === 1) throw new Error('read failed');
       if (mode === 'confirmed-during-refresh') emit('plannotator_started');
       if (mode === 'replaced' && reads === 1) {
         emit('plannotator_finished');
         replacement = await a._startPlannotatorTransport(a.tickets[0], 'plannotator-review', 'New review');
       }
-      return { ok: true, json: async () => ({ tickets: a.tickets.map(t => ({ ...t })) }) };
+      return { ok: true, json: async () => ({ ...a.tickets[0] }) };
     };
     try {
       a.connectSSE();
       const result = await a.startPlannotatorReview(a.tickets[0]);
       assert.equal(result.outcome, 'uncertain', mode);
-      assert.match(a.error, /result uncertain/, mode);
+      assert.match(result.error, /result uncertain/, mode);
+      if (mode === 'replaced') assert.equal(a.error, null, 'the newer start owns the error banner');
+      else assert.match(a.error, /result uncertain/, mode);
       if (mode === 'pending-refresh') assert.equal(pendingOwned, true, 'a pending POST retains ownership');
       if (mode === 'replaced') assert.equal(replacement?.outcome, 'success');
       if (mode === 'refresh-fails') {
@@ -1199,6 +1204,7 @@ test('uncertain Plannotator starts reconcile through ordinary reads without repl
       }
       const active = ['confirmed', 'confirmed-during-refresh', 'late-confirmation', 'replaced'].includes(mode);
       assert.equal(Object.hasOwn(a.plannotatorInFlight, 'a'), active, mode);
+      assert.equal(reads, 1, 'the ambiguous POST reads its exact ticket');
       assert.equal(posts, mode === 'replaced' ? 2 : 1, 'refresh must not replay the POST');
       assert.equal(a.lifecycleBusy('a'), false, mode);
       a._moveTaskTransport = async () => ({ outcome: 'success' });
@@ -1207,8 +1213,244 @@ test('uncertain Plannotator starts reconcile through ordinary reads without repl
   }
 });
 
+test('off-page routes hydrate the source-qualified ticket without populating the board', async t => {
+  for (const [hash, source, url] of [
+    ['#/t/a', 'primary', '/api/tickets/a'],
+    ['#/s/team%20folder/t/a', 'team folder', '/api/sources/team%20folder/tickets/a'],
+  ]) await t.test(hash, async t => {
+    const other = { id: 'a', source: source === 'primary' ? 'team folder' : 'primary', title: 'Namesake' };
+    const full = { id: 'a', source, title: 'Off-page ticket', status: 'done', body: 'Full content' };
+    const a = app({ currentView: 'board', tickets: source === 'primary' ? [] : [other],
+      secondaryTickets: source === 'primary' ? [other] : [], writeHash() {}, terminalWanted: () => false,
+      async selectTicket(ticket, _navigation, lookupCurrent) {
+        assert.equal(lookupCurrent(), true, 'reuse the accepted exact read');
+        this.selectedTicket = ticket;
+      },
+    });
+    const fetch = t.mock.method(globalThis, 'fetch', async (path, { signal }) => {
+      assert.equal(path, url);
+      assert.ok(signal instanceof AbortSignal);
+      return { ok: true, json: async () => full };
+    });
+    assert.equal(await a.navigateDestination(a.parseHash(hash)), true);
+    assert.equal(fetch.mock.callCount(), 1);
+    assert.deepEqual(a.selectedTicket, full);
+    assert.deepEqual(a.allBoardTickets(), [other]);
+    assert.equal(a.routeHash(), hash);
+  });
+});
+
+test('off-page routing cancels the previous lookup and retains the new route on a transient error', async t => {
+  const a = app({ currentView: 'board', selectedTicket: { id: 'existing', status: 'done' }, writeHash() {},
+    terminalWanted: () => false, closeDetail() { this.selectedTicket = null; },
+  });
+  const delayed = deferred();
+  let signal;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    switch (url) {
+      case '/api/tickets/delayed': signal = options.signal; return delayed.promise;
+      case '/api/tickets/retry': return { ok: false, status: 503 };
+      case '/api/tickets/gone': return { ok: false, status: 404 };
+      default: assert.fail('Unexpected GET ' + url);
+    }
+  });
+  const old = a.navigateDestination(a.parseHash('#/t/delayed'));
+  await until(() => !!signal);
+  assert.equal(await a.navigateDestination(a.parseHash('#/t/retry')), true);
+  assert.equal(signal.aborted, true);
+  assert.equal(await old, false);
+  delayed.resolve({ ok: true, json: async () => ({ id: 'delayed', status: 'done' }) });
+  assert.equal(a.selectedTicket, null, 'the previous ticket must not appear under the new URL');
+  assert.equal(a.routeHash(), '#/t/retry');
+  assert.equal(await a.navigateDestination(a.parseHash('#/t/gone')), true);
+  assert.equal(a.selectedTicket, null);
+  assert.match(a.error, /gone is missing/);
+});
+
+test('reviewed moves survive board paging and reject changed or missing exact subjects', async t => {
+  for (const mode of ['unchanged', 'changed', 'missing', 'namesake']) await t.test(mode, async t => {
+    const target = { id: 'a', source: 'team', status: 'open', move_statuses: ['done'] };
+    const a = app({ secondaryTickets: [target], applyTicketUpdate() {}, lifecycleDraftBarrier: async () => {
+      a.secondaryTickets = [];
+      return true;
+    } });
+    const command = a.lifecycleCommand(target, 'move:done');
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      calls.push(url);
+      if (options.method === 'POST') return { ok: true, json: async () => ({ ...target, status: 'done' }) };
+      assert.equal(url, '/api/sources/team/tickets/a');
+      assert.equal(options.cache, 'no-store');
+      if (mode === 'missing') return { ok: false, status: 404 };
+      return { ok: true, json: async () => ({ ...target,
+        status: mode === 'changed' ? 'cancelled' : 'open', source: mode === 'namesake' ? 'primary' : 'team' }) };
+    });
+    const outcome = await a.dispatchLifecycle(target, command);
+    assert.equal(outcome.outcome, mode === 'unchanged' ? 'success' : 'obsolete');
+    assert.deepEqual(calls, ['/api/sources/team/tickets/a', ...(mode === 'unchanged' ? ['/api/sources/team/tickets/a/move'] : [])]);
+    assert.equal(a.secondaryTickets.length, 0);
+    assert.equal(a.tickets[0].status, 'paused', 'primary namesake is untouched');
+  });
+});
+
+test('a scoped workflow command ignores detail-only trace but not a changed execution revision', async t => {
+  for (const revision of [1, 2]) await t.test(String(revision), async t => {
+    const graph = { execution_id: 'workflow', revision: 1, wait_authority: true };
+    const ticket = { id: 'flow', status: 'todo', graph_execution: graph };
+    const a = app({ boardScoped: true, tickets: [] });
+    const command = a.lifecycleCommand(ticket, 'move:paused', ticket);
+    const fresh = { ...ticket, graph_execution: { ...graph, revision, transitions: [{ node: 'step' }] } };
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, { method }) => {
+      calls.push(url);
+      return { ok: true, json: async () => ({ ...fresh, ...(method === 'POST' && { status: 'paused' }) }) };
+    });
+    const result = await a.dispatchLifecycle(ticket, command);
+    assert.equal(result.outcome, revision === 1 ? 'success' : 'obsolete');
+    assert.deepEqual(calls, ['/api/tickets/flow', ...(revision === 1 ? ['/api/tickets/flow/move'] : [])]);
+  });
+});
+
+test('a reviewed Claim acknowledgement can Queue by exact ID before its primary board row exists', async t => {
+  const claimed = { id: 'moved', source: 'primary', status: 'open', kontora: true };
+  const a = app();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, { method }) => {
+    calls.push(url);
+    if (method === 'POST') return { ok: true, json: async () => ({ ...claimed, status: 'todo' }) };
+    return { ok: true, json: async () => claimed };
+  });
+  assert.equal((await a.dispatchLifecycle(claimed, 'queue-saved')).outcome, 'refused', 'an arbitrary snapshot is not trusted');
+  const result = await a.dispatchLifecycle(claimed, 'queue-saved', { reviewedTicket: claimed });
+  assert.equal(result.outcome, 'success');
+  assert.deepEqual(calls, ['/api/tickets/moved', '/api/tickets/moved/run']);
+  assert.equal(a.selectedTicket, null);
+});
+
+test('an off-page primary move reconciles a lost response without selecting or inserting the ticket', async t => {
+  const ticket = { id: 'off-page', status: 'paused', kontora: true };
+  const a = app({ selectedTicket: ticket });
+  const command = a.lifecycleCommand(ticket, 'move:done');
+  const calls = [];
+  a.applyTicketUpdate = (updated, options) => {
+    assert.equal(options.preserveBoardMembership, true);
+    if (a.sameTicket(a.selectedTicket, updated)) a.selectedTicket = updated;
+  };
+  t.mock.method(globalThis, 'fetch', async (url, { method }) => {
+    calls.push(url);
+    if (method === 'POST') {
+      a.selectedTicket = a.tickets[0];
+      throw new Error('dropped response');
+    }
+    return { ok: true, json: async () => ({ ...ticket, status: 'done' }) };
+  });
+  const result = await a.dispatchLifecycle(ticket, command);
+  assert.equal(result.outcome, 'uncertain');
+  assert.equal(result.resolution, 'review-required');
+  assert.deepEqual(calls, ['/api/tickets/off-page/move', '/api/tickets/off-page']);
+  assert.equal(a.selectedTicket.id, 'a');
+  assert.deepEqual(a.tickets.map(t => t.id), ['a', 'b']);
+});
+
 test('captured destinations cannot be reinterpreted after lifecycle changes', async () => {
   const a = app(); const command = a.lifecycleCommand('a', 'move:open');
   a.tickets[0] = { ...a.tickets[0], status: 'human_review' };
   assert.equal((await a.dispatchLifecycle('a', command)).outcome, 'obsolete');
+});
+
+function restartFromApp() {
+  const a = app();
+  Object.assign(a.tickets[0], { stage: 'stop', graph_definition: { entry: 'implement', nodes: [
+    { id: 'implement', type: 'agent' }, { id: 'approved', type: 'condition' }, { id: 'fix-review', type: 'agent' },
+    { id: 'fix-budget', type: 'loop' }, { id: 'gate', type: 'wait' }, { id: 'stop', type: 'end' },
+  ] }, graph_execution: { execution_id: 'e1', revision: 9, current_node: 'stop', at_end: true } });
+  a.selectedTicket = a.tickets[0];
+  return a;
+}
+
+const restartPreview = { node: 'fix-review', node_type: 'agent', exits: [{ port: 'complete', to: 'review' }, { port: 'failed', to: 'stop' }],
+  first: 'fix-review', status: 'todo', execution_id: 'e1', preview_token: 'token-1' };
+
+for (const mode of ['cancel', 'confirm', 'changed ticket', 'lost acknowledgement', 'missing status', 'conflict']) {
+  test(`workflow restart from here: ${mode}`, async t => {
+    const a = restartFromApp(); const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, options = {}) => {
+      calls.push([options.method || 'GET', url, options.body ? JSON.parse(options.body) : undefined]);
+      if (!options.method && url.includes('/workflow-restart-preview')) return { ok: true, json: async () => restartPreview };
+      if (!options.method) return { ok: true, json: async () => ({ ...a.tickets[0] }) };
+      if (mode === 'lost acknowledgement') throw new Error('connection lost');
+      if (mode === 'missing status') return { ok: true, json: async () => ({ id: 'a' }) };
+      if (mode === 'conflict') return { ok: false, status: 409, json: async () => ({ error: 'preview the restart again' }) };
+      return { ok: true, json: async () => ({ ...a.tickets[0], status: 'todo', stage: 'fix-review',
+        graph_execution: { execution_id: 'e2', revision: 1, current_node: 'fix-review', start_node: 'fix-review', previous_executions: [{ execution_id: 'e1' }] } }) };
+    });
+    assert.deepEqual(a.workflowRestartNodes().map(n => n.id), ['implement', 'fix-review', 'fix-budget', 'gate']);
+    await a.openWorkflowRestartPreview('fix-review');
+    assert.equal(a.workflowRestartPreviewFor('fix-review').preview.preview_token, 'token-1');
+    assert.equal(a.workflowRestartExitsText(restartPreview), 'complete → review, failed → stop');
+    assert.deepEqual(calls, [['GET', '/api/tickets/a/workflow-restart-preview?node=fix-review', undefined]]);
+    if (mode === 'cancel') {
+      a.workflowSelectNode('fix-review');
+      assert.ok(a.workflowRestartPreviewFor('fix-review'), 'reselecting the target keeps its preview');
+      a.workflowSelectNode('implement');
+      assert.equal(a.workflowRestartPreview, null, 'selecting another node drops the preview');
+      await a.openWorkflowRestartPreview('fix-review');
+      a.cancelWorkflowRestartPreview();
+      assert.equal(a.workflowRestartPreviewFor('fix-review'), null);
+      assert.equal(calls.filter(([method]) => method === 'POST').length, 0, 'cancelling sends no restart');
+      return;
+    }
+    if (mode === 'changed ticket') a.tickets[0] = { ...a.tickets[0], graph_execution: { ...a.tickets[0].graph_execution, revision: 10 } };
+    const result = await a.confirmWorkflowRestartFrom();
+    await a.confirmWorkflowRestartFrom();
+    const posts = calls.filter(([method]) => method === 'POST');
+    switch (mode) {
+      case 'confirm':
+        assert.equal(result.outcome, 'success');
+        assert.deepEqual(posts, [['POST', '/api/tickets/a/workflow-restart-from', { node: 'fix-review', preview_token: 'token-1' }]]);
+        assert.equal(a.tickets[0].graph_execution.execution_id, 'e2', 'the saved execution replaces the view');
+        assert.equal(a.tickets[0].graph_execution.previous_executions[0].execution_id, 'e1');
+        assert.equal(a.workflowTraceText(a.tickets[0].graph_execution), 'Started at fix-review (selected node)');
+        assert.equal(a.toast, 'a: Restarted from fix-review');
+        break;
+      case 'changed ticket':
+        assert.equal(result.outcome, 'obsolete');
+        assert.deepEqual(posts, []);
+        assert.match(a.workflowRestartPreviewFor('fix-review').error, /Preview again/);
+        break;
+      case 'lost acknowledgement':
+      case 'missing status':
+        assert.equal(result.outcome, 'uncertain');
+        assert.equal(posts.length, 1, 'an uncertain write is never resent');
+        assert.deepEqual(calls.at(-1).slice(0, 2), ['GET', '/api/tickets/a']);
+        assert.equal(calls.filter(([, url]) => url.includes('preview')).length, 1, 'no replacement preview');
+        break;
+      case 'conflict':
+        assert.equal(result.outcome, 'failed');
+        assert.equal(posts.length, 1);
+        assert.deepEqual(calls.at(-1), ['GET', '/api/tickets/a', undefined]);
+        assert.equal(a.error, 'preview the restart again');
+        break;
+    }
+    assert.equal(a.lifecycleBusy('a'), false);
+  });
+}
+
+test('restart from here is offered only for stopped executions that own no transition', () => {
+  const a = restartFromApp();
+  const node = { id: 'fix-review', type: 'agent' };
+  assert.equal(a.workflowCanRestartFrom(node), true);
+  for (const [field, value] of [['wait_authority', true], ['continuation', true], ['execution_id', '']]) {
+    a.tickets[0].graph_execution = { execution_id: 'e1', [field]: value };
+    assert.equal(a.workflowCanRestartFrom(node), false, field);
+  }
+  a.tickets[0].graph_execution = { execution_id: 'e1' };
+  a.workflowRestartPreview = { key: 'a', node: 'fix-review', preview: restartPreview };
+  assert.ok(a.workflowRestartPreviewFor('fix-review'));
+  a.tickets[0].graph_execution = { execution_id: 'e1', wait_authority: true };
+  assert.equal(a.workflowRestartPreviewFor('fix-review'), null, 'a preview hides once the node is no longer a target');
+  a.tickets[0].graph_execution = { execution_id: 'e1' };
+  assert.equal(a.workflowCanRestartFrom({ id: 'stop', type: 'end' }), false);
+  assert.equal(a.workflowCanRestartFrom({ id: 'approved', type: 'condition' }), false);
+  assert.equal(a._lifecycleAllowed(a.tickets[0], a.lifecycleCommand('a', { id: 'workflow-restart-from', body: { node: 'fix-review' } })), false, 'a token is required');
 });

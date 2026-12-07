@@ -144,7 +144,8 @@ func TestEpicContextInAgentPrompt(t *testing.T) {
 			if tc.supervised {
 				assert.Contains(t, got, "## Supervised local delivery")
 				assert.Contains(t, got, "## Mandatory supervised result")
-				assert.Contains(t, got, "Children do not ask the operator")
+				assert.Contains(t, got, "Wait for the reply before submitting a terminal result.")
+				assert.Contains(t, got, "Use blocked only when none of these steps lets you finish the required work.")
 				assert.Contains(t, got, "Children must not publish epic work by any route")
 				assert.Contains(t, got, "Narrower user, ticket, and stage instructions win")
 				assert.Contains(t, strings.Join(spawns[0].Args, " "), "Custom brief: do not commit.")
@@ -152,6 +153,7 @@ func TestEpicContextInAgentPrompt(t *testing.T) {
 			} else {
 				assert.NotContains(t, got, "## Supervised local delivery", "passive epic context grants no authority")
 				assert.NotContains(t, got, "## Mandatory supervised result")
+				assert.NotContains(t, got, "## Before reporting blocked")
 			}
 			if tc.resume {
 				assert.Contains(t, spawns[0].Args, "--resume")

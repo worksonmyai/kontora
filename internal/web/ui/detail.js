@@ -40,6 +40,8 @@ export function kontoraDetail() {
   // Retain its list position by entry identity until we can write it back.
   const mobileLists = new Map();
   let hydration = null;
+  let routeLookup = null;
+  let unverifiedRoute = null;
   let rawLogPopup = null;
   const closeRawLogPopup = () => {
     rawLogPopup?.close();
@@ -48,6 +50,7 @@ export function kontoraDetail() {
   return {
     mobileColumnKey: '',
     mobileColumnRouteError: '',
+    _chainActionSubject: null,
     sessionDrawerOpen: false,
     sessionHeaderExpanded: sessionPreference(SESSION_HEADER_PREF),
     sessionFocus: sessionPreference(SESSION_FOCUS_PREF),
@@ -110,7 +113,23 @@ export function kontoraDetail() {
       ];
     },
 
+    async readExactTicket(subject, signal, message, current, options) {
+      const identity = this.ticketIdentity(subject);
+      const full = await this.readTicketJSON(this.ticketURL(identity), signal, message, current, options);
+      if (full?.id !== identity.id || !this.sameTicket(full, identity)) {
+        throw new Error('The ticket lookup returned a different ticket.');
+      }
+      return full;
+    },
+
+    cancelTicketRouteLookup() {
+      routeLookup?.controller.abort();
+      routeLookup = null;
+    },
+
     async selectTicket(ticket, navigation = ++this._navigationSeq, lookupCurrent) {
+      if (navigation !== this._navigationSeq || this._appDestroyed) return;
+      this.cancelTicketRouteLookup();
       if (this.currentView !== 'board') {
         if (await this.gotoView('board', navigation, { view: 'board', ticketId: ticket.id, source: ticket.source }) === false) return;
         if (navigation !== this._navigationSeq) return;
@@ -158,9 +177,11 @@ export function kontoraDetail() {
       this.collapsedStages = {};
       this.chain = null;
       this.chainError = null;
+      this._chainActionSubject = null;
       this.childrenCollapsed = false;
       this.childrenExpanded = false;
       this.noteResetDrafts();
+      this.supersedeTicketHydration();
       var detailSeq = ++this._ticketDetailSeq;
       var key = this.ticketKey(ticket);
       var mine = () => !this._appDestroyed && this.sameTicket(this.selectedTicket, ticket) && detailSeq === this._ticketDetailSeq;
@@ -191,15 +212,26 @@ export function kontoraDetail() {
           // during close/reopen. Leaving never waits for conversation writes.
           while (mine() && !signal.aborted) {
             const updateSeq = this._selectedTicketUpdateSeq;
-            const full = !waitForEditor && !waitForNotes && lookupCurrent?.() ? ticket :
-              await this.readTicketJSON(this.ticketURL(ticket), signal, 'Failed to load ticket details',
-                () => mine() && updateSeq === this._selectedTicketUpdateSeq);
-            lookupCurrent = null;
+            let full;
+            try {
+              full = !waitForEditor && !waitForNotes && lookupCurrent?.() ? ticket :
+                await this.readExactTicket(ticket, signal, 'Failed to load ticket details',
+                  () => mine() && updateSeq === this._selectedTicketUpdateSeq);
+            } catch (e) {
+              if (!signal.aborted && mine()) {
+                if (updateSeq !== this._selectedTicketUpdateSeq) continue;
+                if (e.status === 404 && this._claimKey !== key) {
+                  this.closeDetail(this._applyingRoute !== navigation);
+                  this.error = 'Historical ticket ' + ticket.id + ' is missing. It may have been deleted.';
+                  return;
+                }
+              }
+              throw e;
+            } finally { lookupCurrent = null; }
             if (!mine()) return;
             // Ticket SSE omits the body. Repeat a read that an SSE update
             // overtook instead of replacing newer ticket fields with the old response.
             if (updateSeq !== this._selectedTicketUpdateSeq) continue;
-            if (full.id !== ticket.id || (full.source && full.source !== (ticket.source || 'primary'))) return;
             const updated = { ...full, source: ticket.source || full.source };
             this._reconcileWorkflowReleaseReceipts?.(updated);
             this._noteReconcileTicket?.(updated);
@@ -222,7 +254,10 @@ export function kontoraDetail() {
           }
         }, opening.controller);
       } catch (e) {
-        if (mine() && !this.needsAuth && !opening.replaced) this.error = 'Failed to load ticket details';
+        if (mine() && !this.needsAuth && !opening.replaced) {
+          this.ticketDetailRefreshError = 'Could not load this ticket.';
+          this.error = 'Failed to load ticket details';
+        }
       } finally {
         if (hydration === opening) hydration = null;
       }
@@ -280,7 +315,7 @@ export function kontoraDetail() {
     },
 
     supersedeTicketHydration() {
-      if (hydration?.detailSeq !== this._ticketDetailSeq) return;
+      if (!hydration || hydration.detailSeq !== this._ticketDetailSeq) return;
       hydration.replaced = true;
       hydration.controller.abort();
     },
@@ -590,10 +625,11 @@ export function kontoraDetail() {
     // Guard the dependency chain by selection and request sequence: SSE can
     // start another read for the same ticket before the older response lands.
     async fetchChain(id) {
-      if (this.isSecondary(this.selectedTicket)) return;
+      if (!id || this.isSecondary(this.selectedTicket)) return;
       var seq = ++this._chainSeq;
-      var mine = () => !this.isSecondary(this.selectedTicket) && this.selectedTicket?.id === id && seq === this._chainSeq;
+      var mine = () => !this._appDestroyed && !this.isSecondary(this.selectedTicket) && this.selectedTicket?.id === id && seq === this._chainSeq;
       this.chainError = null;
+      this._chainActionSubject = null;
       try {
         var res = await fetch('/api/tickets/' + id + '/chain');
         if (!mine()) return;
@@ -604,6 +640,12 @@ export function kontoraDetail() {
         var chain = await res.json();
         if (!mine()) return;
         this.chain = chain;
+        if (!this.boardScoped) return;
+        const holder = this.upstreamHolder();
+        if (!holder || holder.missing || this.isSecondary(holder) || !['open', 'paused'].includes(holder.status)) return;
+        // Chain nodes name blockers but do not carry their lifecycle state.
+        const full = await this._lifecycleReadSubject(this.ticketKey(holder));
+        if (mine() && full?.status === holder.status) this._chainActionSubject = full;
       } catch (e) {
         if (mine()) this.chainError = 'Failed to load the chain';
       }
@@ -667,6 +709,8 @@ export function kontoraDetail() {
     },
 
     closeDetail(writeRoute = true) {
+      this.cancelTicketRouteLookup();
+      this.supersedeTicketHydration();
       // A phone column owns the return route even after widening to desktop.
       const returnToList = writeRoute && this.boardDetailOpen() && (this.isMobile || this.mobileColumnKey);
       this.rememberDetailView();
@@ -701,6 +745,7 @@ export function kontoraDetail() {
       this.collapsedStages = {};
       this.chain = null;
       this.chainError = null;
+      this._chainActionSubject = null;
       this.childrenCollapsed = false;
       this.childrenExpanded = false;
       this._ticketDetailSeq++;
@@ -824,8 +869,11 @@ export function kontoraDetail() {
         const section = SETTINGS_ROUTE_KEYS.includes(this.settingsSection) ? this.settingsSection : 'general';
         return '#/settings/' + section + (params.size ? '?' + params.toString() : '');
       }
-      if (this.isSecondary(this.selectedTicket)) return '#/s/' + encodeURIComponent(this.selectedTicket.source) + '/t/' + encodeURIComponent(this.selectedTicket.id);
-      if (this.selectedTicket) return '#/t/' + encodeURIComponent(this.selectedTicket.id);
+      // A transient exact-read failure doesn't turn a stable link into a
+      // board-list link. The next navigation (or retry) owns a new sequence.
+      const ticket = unverifiedRoute?.navigation === this._navigationSeq ? unverifiedRoute.identity : this.selectedTicket;
+      if (this.isSecondary(ticket)) return '#/s/' + encodeURIComponent(ticket.source) + '/t/' + encodeURIComponent(ticket.id);
+      if (ticket) return '#/t/' + encodeURIComponent(ticket.id);
       if (this.selectedEpic) return '#/e/' + encodeURIComponent(this.selectedEpic.id);
       if (this.mobileColumnKey) {
         const hash = globalThis.location?.hash;
@@ -836,6 +884,7 @@ export function kontoraDetail() {
     },
 
     writeHash({ replace = false } = {}) {
+      if (routeLookup && routeLookup.navigation !== this._navigationSeq) this.cancelTicketRouteLookup();
       const adapter = this._settingsHistory;
       if (this._applyingRoute === this._navigationSeq || adapter?.routing === this._navigationSeq) return;
       if (adapter?.motion) {
@@ -947,7 +996,7 @@ export function kontoraDetail() {
     async retryMobileColumnRoute() {
       if (!this.mobileColumnKey || !this.mobileColumnRouteError) return;
       const navigation = this._navigationSeq;
-      await Promise.all([this.readTicketColumnConfig(), this.refreshTickets()]);
+      await Promise.all([this.readTicketColumnConfig(), this.refreshTickets({ retrySources: true })]);
       if (!this._appDestroyed && !this.needsAuth && navigation === this._navigationSeq) return this.applyRoute();
     },
 
@@ -1150,7 +1199,10 @@ export function kontoraDetail() {
       const desktopAssistant = r.view === 'assistant' && !this.isMobile;
       if (desktopAssistant) r = { ...r, ...this.mobileAssistantReturnRoute(r.assistantTicket) };
       if (navigation == null) navigation = ++this._navigationSeq;
-      var mine = () => navigation === this._navigationSeq;
+      var mine = () => navigation === this._navigationSeq && !this._appDestroyed;
+      if (!mine()) return false;
+      this.cancelTicketRouteLookup();
+      unverifiedRoute = null;
       const adapter = this._settingsHistory;
       const from = adapter?.current;
       const fromList = this.currentView === 'board' && !this.selectedTicket && !this.selectedEpic;
@@ -1220,33 +1272,51 @@ export function kontoraDetail() {
         } else if (r.ticketId) {
           const identity = { source: r.source || 'primary', id: r.ticketId };
           const alreadySelected = this.sameTicket(this.selectedTicket, identity);
-          let t = this.allBoardTickets().find(x => this.sameTicket(x, identity));
+          const key = this.ticketKey(identity);
+          let t = alreadySelected ? this.selectedTicket : this.sourceTicketById(identity.id, identity);
           if (!t) {
+            const lookup = { controller: new AbortController(), navigation };
+            routeLookup = lookup;
+            lookupTouched = this._beginSnapshot();
+            const current = () => mine() && routeLookup === lookup;
             try {
-              if (this.isSecondary(identity)) lookupTouched = this._beginSnapshot();
-              const response = await fetch(this.ticketURL(identity));
-              if (!mine()) return false;
-              if (response.status === 401) this.needsAuth = true;
-              if (!response.ok) throw new Error(response.status === 404 ? 'Historical ticket ' + r.ticketId + ' is missing. It may have been deleted.' : 'Failed to look up ticket (' + response.status + ')');
-              const full = await response.json();
-              if (!mine()) return false;
-              if (full.id !== r.ticketId || (full.source && full.source !== identity.source)) throw new Error('The ticket lookup returned a different ticket.');
-              t = { ...full, source: identity.source };
-            } catch (error) {
-              if (!mine()) return false;
-              this.error = error.message;
+              t = await this.ticketRead(async signal => {
+                while (current() && !signal.aborted) {
+                  lookupTouched.delete(key);
+                  try {
+                    const full = await this.readExactTicket(identity, signal, 'Failed to look up ticket',
+                      () => current() && !lookupTouched.has(key));
+                    if (!lookupTouched.has(key)) return { ...full, source: identity.source };
+                  } catch (e) {
+                    if (signal.aborted || !lookupTouched.has(key)) throw e;
+                  }
+                }
+              }, lookup.controller);
+              if (!current()) return false;
+            } catch (e) {
+              if (!current()) return false;
+              if (this.selectedTicket && !this.sameTicket(this.selectedTicket, identity)) this.closeDetail(false);
+              if (e.status === 404) {
+                this.error = 'Historical ticket ' + identity.id + ' is missing. It may have been deleted.';
+              } else {
+                unverifiedRoute = { navigation, identity };
+                if (!this.needsAuth) this.error = e.message;
+              }
+              return true;
+            } finally {
+              if (routeLookup === lookup) routeLookup = null;
             }
           }
+          const lookupCurrent = lookupTouched && (() => !lookupTouched.has(key));
           if (t?.status === 'archived' && !this.isSecondary(t)) {
             if (await this.gotoView('archive', navigation, { view: 'archive', ticketId: t.id }) === false || !mine()) return false;
-            await this.archiveOpenRow(t, navigation);
+            await this.archiveOpenRow(t, navigation, lookupCurrent);
             if (!mine()) return false;
           } else if (t && !alreadySelected) {
-            const lookupCurrent = lookupTouched && (() => !lookupTouched.has(this.ticketKey(t)));
             if (this.isMobile) await this.openMobileTicket(t, navigation, lookupCurrent);
             else await this.selectTicket(t, navigation, lookupCurrent);
             if (!mine()) return false;
-          } else if (!t && this.selectedTicket) this.closeDetail(false);
+          }
         } else if (this.selectedTicket) {
           this.closeDetail(false);
         }
@@ -1283,11 +1353,13 @@ export function kontoraDetail() {
       }
     },
 
-    copyTicketId(id) {
+    // where names the control that shows the tick, so copying from the header
+    // crumb does not also tick the ID row on the same page.
+    copyTicketId(id, where = 'field') {
       if (!id) return;
       navigator.clipboard.writeText(id);
-      this.copiedId = true;
-      setTimeout(() => { this.copiedId = false; }, 1200);
+      this.copiedId = where;
+      setTimeout(() => { if (this.copiedId === where) this.copiedId = null; }, 1200);
     },
 
     copyBranch(branch) {
@@ -1467,7 +1539,8 @@ export function kontoraDetail() {
       if (command && expected !== undefined) command.expected = expected;
       const result = await this.dispatchLifecycle(ticketId, command);
       // A rejected drop has already changed Sortable's DOM, not canonical data.
-      this.recomputeBoard();
+      if (this.boardScoped && this.lifecycleBusy(ticketId)) this._renderScopedColumns();
+      else this.recomputeBoard();
       return result;
     },
 
@@ -1476,7 +1549,14 @@ export function kontoraDetail() {
       const chain = moves.get(ticket.id);
       // A newer write may return the ticket to its pre-Move status.
       return chain && !chain.touched.has(ticket.id) && chain.previous.status === ticket.status &&
-        ticket.updated_at && chain.previous.updated_at === ticket.updated_at && chain.current.status !== ticket.status;
+        (ticket.updated_at || this.boardScoped) && chain.previous.updated_at === ticket.updated_at && chain.current.status !== ticket.status;
+    },
+
+    _pendingScopedBoardMove(ticket) {
+      if (this.isSecondary(ticket)) return null;
+      const chain = moves.get(ticket.id);
+      if (chain && !chain.touched.has(ticket.id)) return chain.current;
+      return null;
     },
 
     _protectPendingMoves(incoming, touched) {
@@ -1486,14 +1566,17 @@ export function kontoraDetail() {
       }
     },
 
-    async _moveTaskTransport(ticketId, newStatus) {
+    async _moveTaskTransport(ticketId, newStatus, { managed = false } = {}) {
       this.error = null;
-      const ticket = this.allBoardTickets().find(t => this.ticketKey(t) === ticketId);
+      const ticket = this.tickets.find(t => t.id === ticketId);
       if ((ticket && !this.ticketCanControl(ticket)) || this.isSecondary(this.ticketIdentity(ticketId))) return;
       if (!ticket) return { outcome: 'refused' };
       let chain = moves.get(ticketId);
-      const mine = () => !this._appDestroyed && moves.get(ticketId) === chain &&
-        !chain.touched.has(ticketId) && this.tickets.find(t => t.id === ticketId) === chain.current;
+      const mine = () => {
+        const row = this.tickets.find(t => t.id === ticketId);
+        return !this._appDestroyed && moves.get(ticketId) === chain &&
+          !chain.touched.has(ticketId) && (!row || row === chain.current);
+      };
       if (!chain || !mine()) {
         chain = { previous: { ...ticket }, requests: [], pending: 0, touched: this._beginSnapshot(), current: ticket };
         moves.set(ticketId, chain);
@@ -1508,14 +1591,15 @@ export function kontoraDetail() {
           const latest = chain.requests.filter(request => !request.failed).pop();
           const value = latest ? latest.result : chain.previous;
           if (value !== chain.value) {
-            this.applyTicketUpdate(value, { optimisticMove: !latest?.acknowledged });
+            this.applyTicketUpdate(value, { optimisticMove: !latest?.acknowledged, preserveBoardMembership: true });
             chain.current = this.tickets.find(t => t.id === ticketId);
             chain.value = value;
             // Ignore our own writes, but retain invalidation from any intervening authoritative update.
             chain.touched.delete(ticketId);
           }
         }
-        this.recomputeBoard();
+        if (this.boardScoped) this._renderScopedColumns();
+        else this.recomputeBoard();
       };
       reconcile();
       let outcome = 'success';
@@ -1528,27 +1612,32 @@ export function kontoraDetail() {
         });
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
+          if (res.status >= 500) throw new Error(data.error || 'Move failed');
           failure = this.error = data.error || 'Move failed';
           outcome = 'failed';
           move.failed = true;
         } else {
           const updated = await res.json();
-          if (updated?.id !== ticketId || this.isSecondary(updated)) throw new Error('Invalid move acknowledgement');
+          if (!this._lifecycleAcknowledges(ticketId, updated, true)) throw new Error('Invalid move acknowledgement');
           move.result = updated;
           move.acknowledged = true;
         }
         reconcile();
       } catch (e) {
-        failure = this.error = 'Move result uncertain; refresh before trying again: ' + e.message;
+        failure = e.message;
         outcome = 'uncertain';
         move.failed = true;
         reconcile();
-        await this._lifecycleRefresh();
+        if (!managed) {
+          this.error = 'Move result uncertain; refresh before trying again: ' + failure;
+          await this._lifecycleRefresh(ticketId);
+        }
       } finally {
         if (--chain.pending === 0) {
           this._endSnapshot(chain.touched);
           if (moves.get(ticketId) === chain) moves.delete(ticketId);
         }
+        if (this.boardScoped) this.invalidateBoardQuery();
       }
       return { outcome, ...(failure ? { error: failure } : {}) };
     },
@@ -1765,7 +1854,7 @@ export function kontoraDetail() {
           if (Object.keys(body).length) {
             var update = this._selectedTicketUpdateSeq;
             var epicUpdate = this._epicUpdateSeq;
-            var res = await fetch(this.ticketURL(id), {
+            var res = await fetch(this.ticketURL(id, '', 'PUT'), {
               method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
             });
             if (!res.ok) {
@@ -1780,11 +1869,7 @@ export function kontoraDetail() {
                  (this.selectedEpic?.id === id && epicUpdate !== this._epicUpdateSeq))) {
               update = this._selectedTicketUpdateSeq;
               epicUpdate = this._epicUpdateSeq;
-              var refresh = await fetch(this.ticketURL(id));
-              if (!refresh.ok) throw new Error('Failed to refresh saved ticket');
-              full = await refresh.json();
-              full = { ...full, source: this.ticketIdentity(id).source || full.source };
-              if (this.ticketKey(full) !== id) throw new Error('Invalid ticket response');
+              full = await this.ticketRead(signal => this.readExactTicket(id, signal, 'Failed to refresh saved ticket'));
             }
             if (generation === this._editorGeneration) {
               if (this.ticketKey(this.selectedTicket) === id && update === this._selectedTicketUpdateSeq) {

@@ -198,7 +198,7 @@ func (d *Daemon) automationRunnerParams(ctx context.Context, run automation.Run,
 		model, effort = "", ""
 	}
 	channels := newClaudeHookChannels(agent, false)
-	args, settings, sessionID, err := buildAgentArgs(agent, rendered+"\n\n"+brief, "", channels.idle, channels.compact, model, effort, "", nil, false)
+	args, settings, sessionID, err := buildAgentArgs(agent, rendered+"\n\n"+brief+resultRecoveryInstructions, "", channels.idle, channels.compact, model, effort, "", nil, false)
 	if err != nil {
 		return RunnerParams{}, err
 	}

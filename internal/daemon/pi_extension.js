@@ -410,7 +410,8 @@ export default function (pi) {
         } else {
           contract += "This node declares no verdicts; omit verdict. ";
         }
-        contract += "A blocked result requires next_step and may omit verdict.";
+        contract += "Use blocked only as a last resort. The user cannot answer a stopped run. " +
+          "If the user can help and a reply is possible, ask and wait first. A blocked result requires next_step and may omit verdict.";
         if (WAIT_RESULT) contract += " Use kontora_wait to request a timer or condition wait with continuation instructions. Publication does not confirm daemon suspension.";
         return { systemPrompt: event.systemPrompt + "\n\n" + contract };
       });
@@ -419,7 +420,9 @@ export default function (pi) {
       name: "kontora_result",
       label: RESULT_CONTEXT.KONTORA_RESULT_AUTOMATION ? "Automation Result" : "Stage Result",
       description:
-        "Report the current Kontora " + RESULT_KIND + " as complete or blocked. Summary must be nonblank; " +
+        "Report the current Kontora " + RESULT_KIND + " as complete or blocked. Use blocked only as a last resort. " +
+        "Try permitted fixes. The user cannot answer a stopped run. If the user can help and a reply is possible, " +
+        "ask and wait before reporting blocked. Summary must be nonblank; " +
         "blocked also requires a nonblank next_step. Submits literal JSON without a shell. " +
         "The payload must fit 32,768 UTF-8 bytes and contain no NUL. " +
         "Reporting does not kill the agent. Do not retry automatically on uncertain submission." +

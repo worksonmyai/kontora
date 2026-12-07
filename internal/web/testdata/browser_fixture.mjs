@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { posix } from 'node:path';
 import * as yaml from '../static/vendor/yaml@2.8.1/yaml.mjs';
+import { isArchived, scopedQueries } from './browser_queries.mjs';
+
+export const boardQueryPath = '/api/board/query';
+export const boardActivityPath = '/api/board/activity';
+export const archiveQueryPath = '/api/archive/query';
+export const archiveCountPath = '/api/archive/count';
+export const ticketLookupPath = '/api/tickets/lookup';
 
 export const source = 'secondary';
 export const sourcePath = '/fixtures/team-tickets';
@@ -173,12 +180,34 @@ export function deferred() {
 }
 
 export function detailPath(folder, id) {
+  if (folder === 'primary' && id === 'archived') return '/api/ticket/archived';
   return (folder === 'primary' ? '/api' : `/api/sources/${encodeURIComponent(folder)}`) + `/tickets/${encodeURIComponent(id)}`;
+}
+
+export function boardActivityFixture(records, config = {}) {
+  const status_counts = { in_progress: 0, todo: 0, paused: 0, done: 0, needsInput: 0 };
+  const agent_running = Object.create(null);
+  const statuses = new Set(['open', 'todo', 'in_progress', 'paused', 'human_review', 'done', 'cancelled', ...(config.custom_statuses || [])]);
+  let global_needs_input = 0;
+  for (const t of records.values()) {
+    if ((t.source && t.source !== 'primary') || !t.kontora || (t.kind === 'epic' && t.epic_execution !== 'agent')) continue;
+    const running = t.execution_active ?? (t.status === 'in_progress');
+    if (!running && (!statuses.has(t.status) || isArchived(t))) continue;
+    if (running) {
+      status_counts.in_progress++;
+      if (t.agent) agent_running[t.agent] = (agent_running[t.agent] || 0) + 1;
+    } else if (['todo', 'paused', 'done'].includes(t.status)) status_counts[t.status]++;
+    if (t.waiting_for_input) {
+      status_counts.needsInput++;
+      if (running) global_needs_input++;
+    }
+  }
+  return { status_counts, agent_running, global_needs_input, running_agents: status_counts.in_progress };
 }
 
 function listProjection(record) {
   const result = structuredClone(record);
-  for (const field of ['body', 'description', 'description_tail', 'history', 'notes', 'last_error', 'last_log', 'summary', 'final_summary']) delete result[field];
+  for (const field of ['body', 'description', 'description_tail', 'history', 'notes', 'last_error', 'last_log', 'summary', 'final_summary', 'run_preview']) delete result[field];
   if (record.source !== 'primary') {
     for (const field of ['blocks', 'children']) delete result[field];
   }
@@ -266,6 +295,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
   const requests = [], mutations = [], sockets = [], socketRoutes = [], messages = [], terminalInputs = [], violations = [], expectedHTTPFailures = [];
   const descriptionWrites = [], pendingResizes = [], pickupRequests = [], enqueued = [], artifactReads = [];
   const uploads = [], stylesheetRequests = [], authNavigations = [];
+  const boardQueries = [], archiveQueries = [], ticketLookups = [];
   const rawOutputs = new Map(Object.entries(options.rawOutputs || {
     'kon-done/code/0': 'Recorded occurrence zero: failed code visit.\n',
     'kon-done/code/1': 'Recorded occurrence one: completed code visit.\n',
@@ -293,7 +323,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
     uploadWait: null, uploadResponse: options.uploadResponse || null, stylesheetFailures: options.stylesheetFailures || 0, rawFailures: new Map(),
     authRequired: options.authRequired || false, authToken: 'fixture-token',
     automationFailure: null, automationReadFailure: null, automationWait: null, automationsAvailable: true, loseCreate: false, loseRun: false,
-    unavailableFolder: false, sourcesFailure: false, configFailure: options.configFailure || false,
+    unavailableFolder: false, sourcesFailure: false, ticketSources: options.ticketSources,
+    boardFailure: null, configFailure: options.configFailure || false,
     rawConfigUnavailable: options.rawConfigUnavailable || false, rawReadWait: null, configRefreshWait: null,
     saveWait: null, saveResponse: null, conflictOnSave: false, themeWait: null, themeFailure: null,
     assistantConfig: options.assistantConfig || { enabled: true, hint: '', autonomy: 'ask' },
@@ -316,27 +347,25 @@ export function fixtures({ base, assets, engine }, options = {}) {
   const spec = value => assert.deepEqual(Object.keys(value).sort(), specFields);
   const configWrites = [];
   let rawConfig = options.rawConfig ?? 'tickets_dir: /fixtures/primary\nauto_pick_up: false\nmax_concurrent_agents: 3\nagents:\n  fixture-agent:\n    binary: pi\n';
-  const list = folder => [...records.values()].filter(t => t.source === folder &&
-    (folder !== 'primary' || (!t.archived_at && t.status !== 'archived' && t.status !== 'closed')))
-    .map(t => options.thinLists ? listProjection(t) : t);
-  function secondaryList(folder, request) {
-    const tickets = list(folder);
-    const archived = new URL(request.url()).searchParams.get('archived');
-    if (archived === null) return tickets;
-    assert.ok(['include', 'exclude'].includes(archived), `Unexpected archived filter: ${archived}`);
-    return {
-      tickets: archived === 'exclude' ? tickets.filter(t => t.status !== 'archived') : tickets,
-      archived_count: tickets.filter(t => t.status === 'archived').length,
-    };
-  }
-  const configuredProject = path => config.projects.find(project =>
+  const configuredProject = path => path && config.projects.find(project =>
     resolvedProjectPath(project.path, config.home_dir) === resolvedProjectPath(path, config.home_dir));
+  const sources = () => {
+    const folders = (behavior.ticketSources ?? [
+      { id: source, path: sourcePath, name: sourceName, available: true },
+      ...(options.secondSecondary ? [{ id: secondSource, path: secondSourcePath, name: 'build-box', available: true }] : []),
+      ...(behavior.unavailableFolder ? [{ id: 'unavailable', path: unavailablePath, name: 'frost', available: false, error: 'Fixture folder unavailable' }] : []),
+    ]).filter(folder => folder.id !== 'primary');
+    return [{ id: 'primary', path: config.tickets_dir, name: config.instance_name, available: true },
+      ...folders.map(folder => behavior.sourcesFailure ? { ...folder, available: false, error: 'Sources offline' } : folder)];
+  };
+  const scoped = scopedQueries({ records, sources, config, projectForPath: configuredProject, projectTicket: listProjection,
+    projectName: t => configuredProject(t.path)?.name || posix.basename(t.path || '') });
   const active = record => record.execution_active ?? (record.status === 'in_progress');
   const json = (route, value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
   const heldReads = [], readQueues = new Map();
-  function holdRead(path, { delayBody = false } = {}) {
+  function holdRead(path, { delayBody = false, method = 'GET' } = {}) {
     const started = deferred(), response = deferred(), done = deferred(), body = deferred(), decoding = deferred();
-    const held = { path, started: started.promise, done: done.promise, decoding: decoding.promise, claimed: false,
+    const held = { path, method, started: started.promise, done: done.promise, decoding: decoding.promise, claimed: false,
       decodeID: delayBody ? String(heldReads.length) : null, body,
       releaseBody: () => body.resolve(), signalDecoding: decoding.resolve,
       release: result => response.resolve(structuredClone(result || {})), response, signalStarted: started.resolve, signalDone: done.resolve };
@@ -346,9 +375,9 @@ export function fixtures({ base, assets, engine }, options = {}) {
     readQueues.get(path).push(held);
     return held;
   }
-  const holdSnapshot = (folder = 'primary') => holdRead(folder === 'primary' ? '/api/tickets' : `/api/sources/${folder}/tickets`);
+  const holdSnapshot = () => holdRead(boardQueryPath, { method: 'POST' });
   const holdDetail = (folder, id = 'kon-draft') => holdRead(detailPath(folder, id));
-  const pendingSnapshot = options.pendingSnapshot ? holdSnapshot(options.pendingSnapshot) : null;
+  const pendingSnapshot = options.pendingSnapshot ? holdSnapshot() : null;
   async function readResponse(route, path, value) {
     const failureURL = route.request().url?.() || base + path;
     const held = readQueues.get(path)?.shift();
@@ -384,8 +413,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
   async function api(route, url) {
     const request = route.request(), method = request.method(), path = url.pathname;
     requests.push(`${method} ${path}`);
-    const allowedQuery = /^\/api\/sources\/[^/]+\/tickets$/.test(path) ? ['archived']
-      : /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
+    const allowedQuery = /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
       : /\/runs$/.test(path) ? ['offset', 'limit']
       : /\/runs\/\d+\/log$/.test(path) ? ['raw']
@@ -393,9 +421,46 @@ export function fixtures({ base, assets, engine }, options = {}) {
       : /\/logs$/.test(path) ? ['stage', 'run', 'stage_only']
       : /\/activity$/.test(path) ? ['stage', 'run', 'offset', 'limit', 'after', 'log_tail_bytes'] : [];
     assert.ok([...url.searchParams.keys()].every(k => allowedQuery.includes(k)), `Unexpected query: ${url}`);
-    if (behavior.authRequired && method === 'GET' && ['/api/config', '/api/tickets', '/api/assistant'].includes(path)) {
+    if (method === 'GET') {
+      assert.ok(!['/api/tickets', '/api/tickets/archived'].includes(path) &&
+        !/^\/api\/sources\/[^/]+\/tickets$/.test(path), `Unexpected legacy scope read: ${path}`);
+    }
+    if (behavior.authRequired && ['/api/config', '/api/assistant', boardQueryPath, boardActivityPath, archiveQueryPath, archiveCountPath, ticketLookupPath].includes(path)) {
       expectedHTTPFailures.push(base + path);
       return json(route, { error: 'Fixture authentication required' }, 401);
+    }
+    if (method === 'POST' && path === boardQueryPath) {
+      const query = request.postDataJSON();
+      boardQueries.push(query);
+      if (behavior.boardFailure && !readQueues.get(path)?.length) {
+        expectedHTTPFailures.push(base + path);
+        return json(route, { error: behavior.boardFailure }, 503);
+      }
+      const result = scoped.board(query);
+      if (result.stale) {
+        expectedHTTPFailures.push(base + path);
+        return json(route, { error: 'Board results changed; restart from the first page' }, 409);
+      }
+      return readResponse(route, path, result);
+    }
+    if (method === 'GET' && path === boardActivityPath) return readResponse(route, path, boardActivityFixture(records, config));
+    if (method === 'POST' && path === archiveQueryPath) {
+      const query = request.postDataJSON();
+      archiveQueries.push(query);
+      return readResponse(route, path, scoped.archive(query));
+    }
+    if (method === 'GET' && path === archiveCountPath) return readResponse(route, path, scoped.archiveCount());
+    if (method === 'POST' && path === ticketLookupPath) {
+      const query = request.postDataJSON();
+      ticketLookups.push(query);
+      if (query.mode === 'epic' || (query.mode === 'search' && query.scope === 'epic_candidates')) {
+        const epic = records.get(key('primary', query.epic_id));
+        if (!epic || epic.kind !== 'epic' || isArchived(epic)) {
+          expectedHTTPFailures.push(base + path);
+          return json(route, { error: 'Ticket not found' }, 404);
+        }
+      }
+      return readResponse(route, path, scoped.lookup(query));
     }
     if (path === '/api/automations' && method === 'GET') return json(route, { available: behavior.automationsAvailable,
       error: behavior.automationsAvailable ? undefined : 'Automation store locked', definitions: [...definitions.values()] });
@@ -513,21 +578,9 @@ export function fixtures({ base, assets, engine }, options = {}) {
           if (configWait) await configWait;
           if (behavior.configRefreshWait) await behavior.configRefreshWait;
           return readResponse(route, path, config);
-        case '/api/ticket-sources':
-          if (behavior.sourcesFailure) {
-            expectedHTTPFailures.push(base + path);
-            return json(route, { error: 'Sources offline' }, 503);
-          }
-          return json(route, options.ticketSources ?? [
-            { id: source, path: sourcePath, name: sourceName, available: true },
-            ...(options.secondSecondary ? [{ id: secondSource, path: secondSourcePath, name: 'build-box', available: true }] : []),
-            ...(behavior.unavailableFolder ? [{ id: 'unavailable', path: unavailablePath, name: 'frost', available: false, error: 'Fixture folder unavailable' }] : []),
-          ]);
-        case '/api/tickets': return readResponse(route, path, { tickets: list('primary'), running_agents: list('primary').filter(active).length });
-        case `/api/sources/${source}/tickets`: return readResponse(route, path, secondaryList(source, route.request()));
-        case `/api/sources/${secondSource}/tickets`:
-          assert.ok(options.secondSecondary, 'Second secondary source must be explicitly enabled');
-          return readResponse(route, path, secondaryList(secondSource, route.request()));
+        // Selected secondary details still refresh folder health independently;
+        // board views receive the same catalog as part of the scoped reply.
+        case '/api/ticket-sources': return json(route, sources());
         case '/api/assistant': return readResponse(route, path, behavior.assistantConfig);
         case '/api/assistant/threads': return json(route, { threads: [...assistantThreads.values()].map(({ messages, ...thread }) => thread) });
         case '/api/assistant/companion':
@@ -552,12 +605,6 @@ export function fixtures({ base, assets, engine }, options = {}) {
           if (project) stats.project_matched = [...records.values()].some(t => t.source === 'primary' && t.path &&
             (configuredProject(t.path)?.name || posix.basename(t.path)) === project);
           return readResponse(route, path, stats);
-        }
-        case '/api/tickets/archived': {
-          const archived = records.get('primary/kon-archived');
-          if (!archived) return json(route, { tickets: [] });
-          if (!options.projectAwareArchive) return json(route, { tickets: [archived] });
-          return json(route, { tickets: [{ ...archived, project: configuredProject(archived.path)?.name }] });
         }
       }
     }
@@ -753,9 +800,9 @@ export function fixtures({ base, assets, engine }, options = {}) {
       assert.equal(method, action === 'children' ? 'PUT' : 'POST');
       const failure = behavior.epicFailure;
       if (behavior.epicWait) await behavior.epicWait;
-      const refuse = error => {
+      const refuse = (error, status = 400) => {
         expectedHTTPFailures.push(base + path);
-        return json(route, { error }, 400);
+        return json(route, { error }, status);
       };
       if (failure) return refuse(failure);
       const before = structuredClone(record);
@@ -771,7 +818,9 @@ export function fixtures({ base, assets, engine }, options = {}) {
         if (record.kind === 'epic' || parent?.kind !== 'epic') return refuse('Epics cannot nest; parent must be an epic');
         record.parent = { id: parent.id, title: parent.title, status: parent.status, kind: 'epic' };
       } else {
-        assert.equal(body, undefined, 'Unparent takes no body');
+        assert.deepEqual(Object.keys(body || {}), ['expected_parent']);
+        assert.ok(body.expected_parent, 'Unparent requires the reviewed epic');
+        if (body.expected_parent !== record.parent?.id) return refuse('Parent changed; review its epic membership again', 409);
         delete record.parent;
       }
       mutations.push({ method, path, body, before, ticket: structuredClone(record) });
@@ -849,18 +898,21 @@ export function fixtures({ base, assets, engine }, options = {}) {
       }
       return json(route, snapshot);
     }
-    const match = path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|claim|move|pause|retry|init|run|schedule|set-stage))?$/);
+    const exactPrimary = method === 'GET' && path.match(/^\/api\/ticket\/([^/]+)$/);
+    const match = exactPrimary ? [path, undefined, exactPrimary[1]] :
+      path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|claim|move|pause|retry|init|run|schedule|set-stage))?$/);
     if (match) {
       const folder = match[1] ? decodeURIComponent(match[1]) : 'primary';
       const id = decodeURIComponent(match[2]), action = match[3];
       const record = records.get(key(folder, id));
-      if (folder === 'primary' && id === 'kon-deleted' && !action && method === 'GET') {
+      if (folder === 'primary' && !record && !action && method === 'GET' && (exactPrimary || id === 'kon-deleted')) {
         expectedHTTPFailures.push(base + path);
         return json(route, { error: 'Ticket not found' }, 404);
       }
       assert.ok(record, `Unknown source-qualified ticket: ${folder}/${id}`);
       if (method === 'GET' && !action) {
-        const detail = record.archived_at ? { ...record, status: 'archived', archived_from: record.status } : { ...record };
+        const detail = isArchived(record) ? { ...record, status: 'archived', archived_from: record.archived_from ??
+          (['archived', 'closed'].includes(record.status) ? '' : record.status) } : { ...record };
         const moving = folder !== 'primary' && record.can_claim;
         if (record.kontora && (moving || (folder === 'primary' && record.status === 'open' && !record.scheduled_at))) {
           detail.run_preview ??= { stages: (record.stages || []).slice(moving ? 0 : Math.max(0, record.stages?.indexOf(record.stage) ?? 0)),
@@ -1225,6 +1277,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
   }
   return { install, api, config, configWrites, records, definitions, runs, receipts, runReceipts, assistantThreads, requests, mutations, sockets, socketRoutes, messages, violations, behavior, expectedHTTPFailures, releaseConfig, descriptionWrites, pendingResizes, terminalMarkers, writeTerminalMarker,
     holdSnapshot, holdDetail, holdRead, pendingSnapshot, releaseReads, pickupRequests, enqueued, artifactReads, terminalInputs,
+    boardQueries, archiveQueries, ticketLookups,
     uploads, stylesheetRequests, authNavigations, rawOutputs,
     get rawConfig() { return rawConfig; }, set rawConfig(content) { rawConfig = content; } };
 }

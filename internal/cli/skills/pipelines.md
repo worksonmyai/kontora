@@ -28,7 +28,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
-| Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again. At an `end`, use `set-stage` to keep the current execution or `workflow-restart` to start a fresh execution at `entry`. |
+| Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. Use `set-stage` to keep the current execution, or `workflow-restart` for a fresh execution at `entry` or at a node selected with `--from NODE`. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
 | Shell checks and conditions | No. | `check` and `condition` nodes. |
 | Waits and plugin actions | No. | `wait` and `action` nodes. |
@@ -290,9 +290,9 @@ Positive `max` counts the total repeat transitions for that loop in one
 execution, not per nesting level. Aliases, merge keys and unknown fields are
 refused. Legacy policies and `running_status` are not graph-node fields.
 
-Graph state, history and errors use these terms. An execution is one pass
-through the graph from `entry`; `workflow-restart` starts a new one. Agent,
-check and action nodes are executable nodes. A visit is one arrival at an
+Graph state, history and errors use these terms. An execution normally starts
+at `entry`; `workflow-restart` starts a new one at `entry` or at a node selected
+with `--from NODE`. Agent, check and action nodes are executable nodes. A visit is one arrival at an
 executable node within an execution, so a loop that returns to a node starts a
 new visit. An invocation is one launch within a visit: `kontora retry` and a
 wake start a new invocation of the same visit. The fingerprint covers the graph
@@ -320,6 +320,14 @@ pause rather than taking ordinary failure edges.
 - `kontora workflow-restart ID` requires the daemon. It creates a new execution
   at entry with fresh visit and loop counters. History, sidecar numbering and
   the worktree stay intact.
+- `kontora workflow-restart --from NODE ID` starts a new execution at `NODE`
+  under the current graph. Earlier nodes are not marked complete. The selected
+  node is recorded in `graph_state.start_node`, and the old execution is retained.
+  If the first node to run is an agent with `handoff: previous`, the preview
+  warns that there is no earlier output to pass. The daemon requires a saved
+  execution and refuses any current wait (even if disarmed), continuation,
+  running probe or pending recovery record.
+  See `kontora skills show cli 'kontora workflow-restart'` for target restrictions.
 - `kontora set-stage ID NODE` selects an executable node without queueing work.
   Only selecting the current executable visit is a no-op. Any other selection
   creates a new visit in the same execution, even if the graph visited that node
@@ -328,7 +336,7 @@ pause rather than taking ordinary failure edges.
   of an action or condition must lead to the same node. The destination must be
   executable or an `end`. Otherwise, use `set-stage`.
 - Both overrides require the owning daemon and stopped work. Pause an armed
-  wait to disarm it. The override that changes the node retires the wait and
+  wait to disarm it. An override that changes the node retires the wait and
   keeps its evidence. Inspect nodes and the saved cursor with `kontora view ID`
   or `kontora view --json ID`.
 
@@ -338,7 +346,7 @@ stopped or never started. Claude and Pi can resume the saved conversation.
 Unconfirmed termination, timeouts, and interrupted finalization still pause.
 Recovery can repeat unfinished checks, plugin actions, and start hooks.
 
-The daemon handles cleanup as part of Retry, Run again, and Restart. If prior
+The daemon handles cleanup for Retry, Run again, and restart at entry. If prior
 work is still active or termination is uncertain, it reports the blocker and
 refuses replacement. A missing tmux window alone does not prove that detached
 processes stopped. Offline CLI retry cannot clear interrupted executions. Use

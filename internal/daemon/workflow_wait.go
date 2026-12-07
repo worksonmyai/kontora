@@ -809,7 +809,7 @@ func (d *Daemon) reconcileTicketControlCleanup(id, filePath string) {
 		return
 	}
 	saved, err := ticket.ParseBytes(data)
-	if err != nil || saved.ID != id || saved.Status != ticket.StatusDone || saved.GraphState == nil {
+	if err != nil || saved.ID != id || saved.Status != ticket.StatusDone || saved.GraphState == nil || !d.controlCleanupCurrentLocked(saved) {
 		return
 	}
 	current := d.readTerminalCleanupTicketLocked(saved, filePath)
@@ -821,4 +821,11 @@ func (d *Daemon) reconcileTicketControlCleanup(id, filePath string) {
 	if err == nil && remaining == "" {
 		_ = os.Remove(path)
 	}
+}
+
+// controlCleanupCurrentLocked reports whether snapshot is still the saved,
+// finished execution. Requires d.mu, which a restart holds while it saves.
+func (d *Daemon) controlCleanupCurrentLocked(snapshot *ticket.Ticket) bool {
+	ts, ok := d.tickets[snapshot.ID]
+	return ok && ts.ticket.Status == ticket.StatusDone && !graphExecutionChanged(snapshot, ts.ticket)
 }

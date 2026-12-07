@@ -367,6 +367,7 @@ for (const [name, source] of [["enabled", ENABLED_SOURCE], ["disabled", DISABLED
     const { api } = resultFixture(t, source);
     const tool = api.tools.kontora_result;
     assert.equal(tool.executionMode, "sequential");
+    assert.match(tool.description, /ask and wait before reporting blocked/);
     assert.deepEqual(tool.parameters.required, ["outcome", "summary"]);
     assert.deepEqual(tool.parameters.properties.outcome.enum, ["complete", "blocked"]);
     assert.deepEqual(Object.keys(tool.parameters.properties), ["outcome", "summary", "next_step"]);
@@ -435,6 +436,8 @@ for (const verdicts of [[], ["approve", "changes"]]) {
       else assert.equal(properties.verdict, undefined);
       const prompt = await api.fire("before_agent_start", { systemPrompt: "Original prompt" }, ctx);
       assert.match(prompt.systemPrompt, /^Original prompt/);
+      assert.match(prompt.systemPrompt, /Use blocked only as a last resort/);
+      assert.match(prompt.systemPrompt, /ask and wait first/);
       assert.match(prompt.systemPrompt, /no additional Git permissions/);
       assert.match(prompt.systemPrompt, /workflow-1/);
       assert.match(prompt.systemPrompt, /visit-2/);

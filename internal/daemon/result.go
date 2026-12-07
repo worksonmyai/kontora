@@ -24,6 +24,30 @@ import (
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
+const resultRecoveryInstructions = `
+
+## Before reporting blocked
+A blocked result is a last resort. The user usually cannot fix the obstacle from a paused ticket.
+The user cannot answer a stopped run, and retrying without a change usually hits the same obstacle.
+
+Try practical fixes within your permissions. Finish work that does not depend on the obstacle.
+Reuse recorded decisions and available evidence. Do not waive required checks or bypass permission limits.
+If the user can help, ask one concrete question through an interactive channel that can receive a reply.
+Explain what you tried and what decision, approval, access, or evidence you need.
+Wait for the reply before submitting a terminal result.
+If you cannot ask, record why. If the reply resolves the obstacle, continue the work.
+Use blocked only when none of these steps lets you finish the required work.
+In summary, state what you finished, what you tried, and why you cannot continue.
+In next_step, name what would let you resume.
+`
+
+func resultRecoveryPrompt(graph bool, epicID string) string {
+	if graph || epicID != "" {
+		return resultRecoveryInstructions
+	}
+	return ""
+}
+
 // executionRecord survives independently of optional conversation resume records.
 type executionRecord struct {
 	Invocation           session.Invocation          `json:"invocation"`
@@ -1169,9 +1193,13 @@ func (d *Daemon) retainFinalizationReservation(ctx context.Context, t *ticket.Ti
 
 func (d *Daemon) retainFinalizationReservationLocked(ctx context.Context, t *ticket.Ticket) {
 	retainOrdinaryReservation(ctx)
+	hadPosition := d.workflowCardProgressLocked(d.tickets[t.ID]) != nil
 	delete(d.running, t.ID)
 	transferred := ctx.Value(dispatchPoolKey{}) != nil
 	d.reserveRecoveredExecutionLocked(t, transferred)
+	if hadPosition {
+		d.publishTicketSnapshotLocked(t.ID)
+	}
 }
 
 func (d *Daemon) branchHolderLocked(key string) (string, bool) {

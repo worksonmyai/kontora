@@ -150,7 +150,7 @@ projects:
 				"not to change, clear or replace child pipelines", "stage definitions or project pipeline defaults",
 				"create children without `--pipeline`", "`init`, stage skipping, direct file edits, or pause/retry sequences",
 				"in one kickoff batch", "Only recorded kickoff approval", "open one PR at the approved destination",
-				"Children skip prohibited publication", "hard failure prevents completion", "runtime enforcement",
+				"Children skip prohibited publication", "ask and wait", "cannot resolve the obstacle", "runtime enforcement",
 				"Ordinary operator commands remain available", "does not authorize commits or publication",
 				"Upgrade all clients and daemon binaries", "Older strict-YAML loaders reject the key",
 				"Do not add the key\nuntil compatible binaries are installed",

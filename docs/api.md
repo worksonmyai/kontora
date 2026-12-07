@@ -21,7 +21,11 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /` | Static dashboard UI. |
 | `GET /api/tickets` | List all board tickets (JSON). `?all=true` adds the ones whose status has no board column: archived, legacy `closed`, and any foreign status. |
 | `POST /api/tickets` | Create a new ticket (JSON body: `title`, `path`, optional `pipeline`, `agent`, `status`, `body`, `branch`, `base_branch`, `scheduled_at`, `kind`, `parent`, `notify`, `notify_channels`). The notify fields are arrays; an absent `notify` inherits project then global status defaults for ordinary tickets, while `[]` stores persistent Off. Unknown statuses or channels return 400. A `scheduled_at` creates the ticket `open` and cannot be combined with another status; one that is malformed or already past answers 400. |
-| `GET /api/tickets/{id}` | Get ticket details (JSON). |
+| `GET /api/tickets/{id}` | Get ticket details (JSON). The reserved `archived` path lists Archive rows. |
+| `GET /api/ticket/{id}` | Get one primary ticket, including a ticket with the ID `archived`. |
+| `POST /api/board/query` | Read card pages and counts. See [Board query](#board-query). |
+| `GET /api/board/activity` | Read primary activity counts without card pages. |
+| `POST /api/tickets/lookup` | Search for tickets, resolve source-qualified references, or read epic and Settings counts. See [Ticket lookup](#ticket-lookup). |
 | `GET /api/tickets/{id}/cost` | Estimate the cost of finished tracked runs from their activity sidecars and the bundled model-price catalog. |
 | `GET /api/tickets/{id}/activity` | Get a run's structured activity, with a plaintext log fallback. Accepts `stage`, `run`, and `after` (for live activity); supports `ETag`/`If-None-Match` revalidation. |
 | `DELETE /api/tickets/{id}` | Delete the ticket markdown file without worktree cleanup. Requires `X-Kontora-Confirm: delete-ticket-file`. Only deletes files inside `tickets_dir`. |
@@ -29,13 +33,17 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/pause` | Pause a running ticket. On an agent epic, stop only its supervisor; running children continue. |
 | `POST /api/tickets/{id}/retry` | Retry eligible stopped work. The daemon handles cleanup and refuses replacement if it cannot confirm termination. Graph retry keeps the executable visit and loop counts, repeats a paused command condition, or re-arms an eligible wait. Refused at an `end` node. |
 | `POST /api/tickets/{id}/workflow-restart` | Start a new graph execution at entry (`{}` body), retaining history and worktree. The daemon checks the prior execution before starting a replacement. |
+| `GET /api/tickets/{id}/workflow-restart-preview?node=NODE` | Preview a new execution at `NODE`. Returns the node's exits and a `preview_token`. |
+| `POST /api/tickets/{id}/workflow-restart-from` | Apply a preview (`{"node":"NODE","preview_token":"TOKEN"}` body). Returns the saved ticket. |
 | `POST /api/tickets/{id}/workflow-release` | Release a declared human or plugin wait using inspected execution/wait identity and revision. See [durable releases](#durable-wait-releases). |
 | `POST /api/workflow-events/deployment` | Record immutable deployment evidence for matching present or future waits. See [durable releases](#durable-wait-releases). |
 | `POST /api/tickets/{id}/skip` | Skip the current stage or graph node. No request body. |
 | `POST /api/tickets/{id}/set-stage` | Select a stage or executable graph node (`{"stage": "..."}` body). |
 | `POST /api/tickets/{id}/schedule` | Set or clear the ticket's future pickup time (`{"scheduled_at": "<RFC 3339>"}` or `{"clear": true}` body). A `scheduled_at` that is malformed or already past answers 400. Clearing is refused only while the ticket is running. Answers the updated ticket. See [scheduled pickup](tickets.md#scheduled-pickup). |
 | `POST /api/tickets/{id}/move` | Set ticket status (`{"status": "..."}` body). |
-| `GET /api/tickets/archived` | The archived tickets, one row per ticket, for the Archive view. |
+| `GET /api/tickets/archived` | List every primary Archive row. The response is unchanged for existing clients. |
+| `GET /api/archive/count` | Count primary archived tickets. Returns `{"count": 123}` without rows. |
+| `POST /api/archive/query` | Read a filtered, sorted Archive page. See [Archive](#archive). |
 | `GET /api/stats` | Aggregate ticket and run statistics (JSON). Optional filters: `range` (`1d`, `1w`, `30d`, `90d`, or `all`; default `90d`), `project`, and `pipeline`. |
 | `POST /api/tickets/{id}/archive` | Archive a closed ticket (optional `{"note": "..."}` body). |
 | `POST /api/tickets/{id}/restore` | Return an archived ticket to the status it was archived from. |
@@ -55,7 +63,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/link` | Relate the ticket to each id in `{"related": [...]}`, on both sides. |
 | `POST /api/tickets/{id}/unlink` | Remove the relation between the ticket and each id in `{"related": [...]}`. |
 | `POST /api/tickets/{id}/parent` | Set a child's epic (`{"parent":"EPIC_ID"}`). Agent epics require the same repository. |
-| `POST /api/tickets/{id}/unparent` | Clear a child's parent. |
+| `POST /api/tickets/{id}/unparent` | Clear a child's parent. Send `{"expected_parent":"epic-id"}` to require that parent, or omit the body for an unconditional clear. A mismatch returns 409. |
 | `PUT /api/tickets/{id}/children` | Set an epic's display order (`{"children":["CHILD_ID"]}`). Does not change membership or execution order. |
 | `PUT /api/tickets/{id}` | Update an editable ticket's description, full body or frontmatter fields (`description`, `body`, `pipeline`, `path`, `agent`, `branch`, `base_branch`, `notify`, `notify_channels`). An absent notify key leaves that field unchanged. `notify: []` stores persistent Off; `notify_channels: []` removes the route override. Unknown statuses or channels return 400. See [notifications](tickets.md#notifications). |
 | `POST /api/tickets/upload` | Import tickets from raw `.md` file content (multipart form). Requires `X-Kontora-Confirm: upload-tickets`. Every uploaded ticket arrives as an `open` draft: the status is clamped and any `scheduled_at` is dropped. |
@@ -155,18 +163,38 @@ reported `false` or `0` is a value; an omitted key is unavailable.
 entry lists `name`, `type`, and optional `required`, `enum`, and `sensitive`.
 The arrays expose schemas, not configured values or credentials.
 
-`GET /api/plugins` returns an array of status objects. Each includes `name`,
-`bundled`, `status` (`loaded` or `error`), and the counters `calls`, `errors`,
-`timeouts`, `state_resets`, and `events_dropped`. An entry may include `path`,
-`channel_types`, `wait_modes`, `actions`, `events`, `last_error`, and `failed_path`.
+`GET /api/plugins` returns an array of status objects. Each includes `name`
+(the config key), `bundled`, and `status` (`loaded` or `error`). An entry may
+include `path`, `channel_types`, `wait_modes`, `actions`, and `events`.
 `actions` lists qualified action modes. `events` lists the running plugin's
 [lifecycle event subscriptions](plugin-development.md#subscribe-to-lifecycle-events),
-without the plugin name as a prefix. `events_dropped` counts events rejected by
-a full queue for that plugin name since the daemon started.
+without the plugin name as a prefix.
 
-After a failed reload, `path` can still point to the running script while
-`failed_path` identifies the draft.
-A failed edit at the same path does not set `failed_path`.
+| Field | Meaning |
+|-------|---------|
+| `active_runtime` | The runtime selected for new calls. Contains an opaque `install_id`, the script's declared `name` and `version`, the hex `source_sha256` of the Lua source, and `api_version` if declared. The install ID changes when Kontora replaces the runtime. An unchanged or failed reload or a Lua VM reset keeps the ID. A callback can still be running on the previous runtime. A failed install with no prior runtime omits this field. |
+| `reload_error` | The last reload failure affecting this entry, with `message` and `scope`. The scope is `plugin` for a named candidate or `config` for a config-wide failure. A config-wide failure does not add a row when no plugin is installed. A successful reload clears the error. A draft rejected before saving does not set it. |
+| `calls`, `errors`, `timeouts` | Registry attempts and their errors or deadlines, including timeouts while waiting for a slot. Unavailable calls do not increment these counters. |
+| `callback_failures` | Calls that reached the Lua handler and returned an error. This includes invalid callback results and deadlines after the handler starts. |
+| `state_resets` | Lua VM resets. |
+| `last_registry_queue_delay_ms` | Time spent waiting for a busy registry slot, including waits that end in cancellation or timeout. If a notification switches plugins while waiting, each wait belongs to the plugin the notification waited for. |
+| `last_event_queue_delay_ms` | Time from accepted enqueue to worker dequeue, in milliseconds. This includes events rejected as stale after dequeue. Events dropped or discarded before handling do not produce samples. |
+| `events_dropped` | Events rejected by a full queue for that plugin name since the daemon started. |
+
+Each queue delay shows the last sample Kontora observed for that queue. The two
+samples can come from different calls. Kontora omits each delay until it has a
+sample.
+
+Registry counters survive runtime replacement for the same key. Removing the
+key and adding it again starts new registry counters.
+
+Path and settings validation can still set the legacy `status` and `last_error`
+fields on every active row. If validation rejects a named candidate, its row
+gets the `reload_error`.
+
+If `failed_path` is present, it identifies the rejected script and `path`
+still points to the running script. A failed edit at the same path does not
+set `failed_path`.
 The endpoint does not include unconfigured bundled scripts; the CLI adds them to `plugin list`.
 
 `POST /api/plugins/{name}/reload` takes no body. The name must appear in daemon
@@ -504,6 +532,24 @@ and `graph_execution` (execution ID, revision, fingerprint, current node/templat
 visit identity, loop usage, last result and selected edges). Detail includes the
 transition trace. These are projections of daemon-owned `graph_state`, not
 editable update fields. Do not derive ordinal progress from definition arrays.
+
+Ticket lists, detail responses, and `ticket_updated` events can include
+`workflow_card_progress` with an `index` and `total`. For example,
+`{"index": 1, "total": 3}` means the second of three work nodes. The index starts
+at zero, and the total excludes end nodes.
+
+The field requires an active primary claim outside recovery. The graph must
+have a single path through all its work nodes, with at least two agents or
+checks in total. Agents must have no `wake` configuration and exactly two ports:
+`complete` and `failed`. Checks must have exactly `pass` and `fail`. Success
+edges form the path to an end node. Each failure edge must lead directly to an
+end node.
+
+The full saved trace must match the path from entry to the claimed node, including
+the source, port, and destination of each edge in order. Progress uses the
+definition at pickup, so a config reload does not change it during the claim.
+If a new snapshot omits the field, clients clear the previous position.
+
 Graph history adds `workflow_execution_id`,
 `node_visit_id`, `definition_fingerprint`, and agent `template` provenance.
 Wait-capable `graph_execution` also exposes `wait`, `wake`, `wake_count`, and
@@ -529,10 +575,41 @@ Same-status changes and every wake do not necessarily send notifications.
 `POST /api/tickets/{id}/workflow-restart` accepts `{}`. It creates a new execution
 at entry with fresh visit and loop counters. History, sidecar indexes and the
 existing worktree stay intact. Restart invalidates old wait IDs and does not undo
-prior effects. For retry and restart, the daemon clears eligible recovery records
-only after it confirms the previous work is no longer active. If work is still
-active or termination is uncertain, the daemon returns `409 Conflict` with the
-blocker. It does not start a replacement.
+prior effects. For retry and restart at entry, the daemon clears eligible
+recovery records only after it confirms the previous work is no longer active.
+If work is still active or termination is uncertain, the daemon returns
+`409 Conflict` with the blocker. It does not start a replacement.
+
+`GET /api/tickets/{id}/workflow-restart-preview?node=NODE` reads the current
+definition and ticket without writing anything. The response is `no-store`:
+
+```json
+{"node":"fix-review","node_type":"agent","exits":[{"port":"complete","to":"review"},{"port":"failed","to":"stop"}],
+ "first":"fix-review","first_type":"agent","status":"todo","execution_id":"OLD_EXECUTION","preview_token":"TOKEN"}
+```
+
+`exits` lists the node's configured edges. `first` names the first executable
+node or wait. The response omits `first` if traversal reaches an end node first.
+If `first` names an agent with `handoff: previous`, `warnings` explains why it
+runs without a handoff: the new execution has no earlier node output.
+
+`POST /api/tickets/{id}/workflow-restart-from` accepts
+`{"node":"NODE","preview_token":"TOKEN"}` and returns the saved ticket before
+pickup can move the cursor. Both fields are required and nonempty. The token
+binds the preview to the config revision, the node and the saved ticket. The
+daemon still checks whether the restart can proceed. If the config revision or
+ticket changes, the POST returns `409 Conflict`. Request a new preview instead
+of resending the token.
+
+Both endpoints require a saved execution. A wait, continuation, probe, plugin
+poll, claim or recovery record can still own that execution. If so, the endpoints
+return `409 Conflict`. The same status applies to end nodes, conditions and
+start nodes that can reach a condition without its required result. Unresolved
+dependencies block a restart that would run an executable node.
+
+If the new execution starts with a wait, the daemon arms it before saving. A
+deployment wait requires an existing worktree. Older daemons answer `404` or
+`405` for the selected-node routes instead of restarting at entry.
 
 Ordinary graph retry repeats the same executable identity with a fresh physical
 invocation, preserving execution ID, visit ID and loop counts. Retry at an `end`
@@ -843,14 +920,16 @@ Declared dependencies and project/ticket-pinned tools may be set up in worktrees
 or temporary directories (including package-manager caches). Global installation,
 real-account/device access, and service exposure require approval.
 
-Only the supervisor asks questions, in one kickoff batch. Save the questions and
-answers together and reuse them on later runs. Without approval, keep delivery local.
-Investigate prerequisites, resolve permitted local setup, and continue independent
-work. Do not weaken requirements or replace required real-device evidence with
-emulation. Submit `blocked` only when a hard failure prevents completion. Retry
-requires explicit operator action, except that a supervisor may retry a stopped,
-failed child run once through the daemon. Durable waits and recovery restrictions
-still apply. Saving an answer or dismissing attention does not restart execution.
+The supervisor asks delivery and scope questions in one kickoff batch. Save the
+questions and answers together and reuse them on later runs. Without approval,
+keep delivery local. Supervisors and children try permitted fixes and continue
+independent work. If the operator can resolve an obstacle to required work, ask
+and wait for an answer. Do not waive required checks or replace required device
+evidence with emulation. Submit `blocked` only when these steps cannot resolve
+the obstacle. Retry requires explicit operator action, except that a supervisor
+may retry a stopped, failed child run once through the daemon. Durable waits and
+recovery restrictions still apply. Saving an answer or dismissing attention does
+not restart execution.
 
 Only recorded kickoff approval permits the supervisor to push the epic branch and
 open one PR at the approved destination. The supervisor must refresh and verify
@@ -1237,9 +1316,50 @@ The state is `merged` if any checked base meets one of these conditions:
 - One non-merge commit on the base matches the ticket branch's combined patch since the common ancestor.
 - A commit on the base after the common ancestor has the same title as the ticket branch tip. The daemon ignores a trailing PR number such as ` (#123)` when comparing titles.
 
-If the branch and base share history and no check finds a match, the state is `unmerged`. An edited squash with a different title can still show `unmerged`, as can merges not yet visible in local refs. Uncommitted changes do not affect the result. Unknown states omit both fields.
+If the direct check reports `unmerged`, the daemon also checks the parent agent epic if both tickets use the same checkout path. The epic's local branch must contain the child branch tip. The epic branch must also match its own base by ancestry or patch. A title match alone does not count. On success, the daemon returns `merge_state: merged` and `merge_via_epic: true`, with the epic's base as `merge_target`.
+
+If the branch and base share history and no check finds a match, the state is `unmerged`. An edited squash with a different title can still show `unmerged`, as can merges not yet visible in local refs. Uncommitted changes do not affect the result. Unknown states omit all merge fields.
+
+## Board query
+
+`POST /api/board/query` reads the current board without changing tickets. For example:
+
+```json
+{
+  "view": "desktop",
+  "project": [{"value": "api", "exact": true}],
+  "activity": [{"from_ms": 1796565600000}],
+  "windows": [{"column": "done", "limit": 50}]
+}
+```
+
+The API applies the filters before sorting and paging. The `machine` filter does not restrict `open` tickets. Other filters still apply. Omit `activity` for Any time. Each range needs at least one inclusive Unix millisecond bound. An omitted edge stays open. Repeated ranges match if any range contains the latest valid update, finish, start, or creation time. The client resolves local dates before sending ranges.
+
+Each window accepts a limit from 1 to 100. Send its `continue` value with the same window column and group. Keep the query fields unchanged, including `day`, `time_zone`, and `group_by`. `retry` and `excluded` can change. The API returns 409 if the window's ordered ticket identities changed. Start over at the first page. The API does not keep a fixed snapshot across requests.
+
+The response reports column, source, and facet counts before limiting rows. Column `unfiltered` counts respect only the source selection. Facet counts omit the filter for that facet. `statuses` lists additional columns discovered in ticket folders. Check `sources[].available` before treating counts as complete. If a folder is unavailable, the response excludes its rows and counts. Set `retry: true` to request a fresh observation of the selected folders.
+
+`phone-home` reports `:progress` and `:input` column totals even without preview windows. `phone-column` supports `group_by: "project"` or `"day"`. For day grouping, send `day` as `YYYY-MM-DD` and `time_zone` as an IANA time zone name. `project_pick` and `agent_pick` narrow the phone view independently of the search tokens. Send excluded primary IDs in `excluded` to find which still match `:eligible`. The response lists those IDs in `eligible_excluded` without changing the order, totals, or continuations.
+
+`GET /api/board/activity` returns `status_counts`, `running_agents`, `agent_running`, and `global_needs_input` for the primary folder without reading board pages.
+
+## Ticket lookup
+
+`POST /api/tickets/lookup` takes a `mode`. It does not return a ticket directory.
+
+| Mode | Request and response |
+| --- | --- |
+| `search` | Send `query`, a `limit` from 1 to 40, and `scope`: `all`, `primary`, or `epic_candidates`. The last scope also needs `epic_id`. Returns `tickets` and the matching `total`. |
+| `refs` | Send `refs` with up to 64 `{source, id}` pairs. The source for a local ticket is `primary`. Returns found `tickets` in request order. The API does not look in another folder for a missing ID. |
+| `aggregates` | Returns counts by status for managed primary tickets. For each configured project, returns total and running primary tickets. Returns running managed primary tickets by agent. |
+| `epics` | Returns primary epic summaries in `epics`. The meter lists up to 14 child statuses in order. `next` and `holder` include only IDs. |
+| `epic` | Send `epic_id`. Returns one `epic` with child membership and the stored child order. |
+
+Search and reference results omit ticket bodies and Claim revisions. Unavailable folders are omitted from results and totals. A missing reference does not prove that the ticket was deleted. Read the exact ticket for detail and before reviewing a Claim.
 
 ## Archive
+
+`POST /api/archive/query` accepts text, parsed tokens, and exact `status`, `project`, `pipeline`, and `agent` filters. Omitted or empty filters are unrestricted. `status`, `pipeline`, and `agent` also accept `all` to mean unrestricted; for `project`, `all` matches a project named `all`. The optional `cutoff_ms` is an inclusive lower bound in Unix milliseconds: tickets archived at or after it match. Omit it for no date filter. Archive time comes from `archived_at`, or the file modification time if the archive stamp is missing. By default, rows are sorted by archive time, newest first (`sort_key: "archived"`, `sort_dir: "desc"`). The response lists the requested `offset` and `limit` window in `tickets`; `offset` defaults to 0 and an omitted or zero `limit` defaults to the maximum of 100. `shown` counts matches before paging. `total` and `facets` describe the full primary Archive. On the primary event stream, `ticket_restored` identifies a ticket that left Archive, including after a file edit. A `ticket_updated` or `ticket_deleted` event with `status: "archived"` also indicates a change to Archive results.
 
 `POST /api/tickets/{id}/archive` sets `status: archived` and writes four frontmatter fields: `archived_from`, the closed status the ticket held; `archived_at`; `archived_by`, which is `web` here and `sweep` for [`kontora archive`](cli.md); and `archive_note` when the body carried one. It answers 409 unless the ticket is `done`, `cancelled` or the legacy `closed`, and writes no file when it refuses. An archived ticket keeps its file, its branch and its logs, and leaves `GET /api/tickets` — `?all=true` still lists it, and `GET /api/tickets/{id}` still answers it, with the four fields on the payload.
 

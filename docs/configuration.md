@@ -676,9 +676,9 @@ there is a launch generation, use it to find the record in `ticket-launches-v1`.
   verify that the launch stopped or never started.
 
 The daemon handles cleanup as part of [Retry](cli.md#kontora-retry-ticket_id)
-and [Restart](cli.md#kontora-workflow-restart-ticket_id). If Kontora cannot confirm
-termination, it reports what is still active or uncertain and refuses replacement.
-Do not remove journals or edit ticket state to bypass that check.
+and [restart at entry](cli.md#kontora-workflow-restart-ticket_id). If Kontora
+cannot confirm termination, it reports what is still active or uncertain and
+refuses replacement. Do not remove journals or edit ticket state to bypass that check.
 
 ### Supervised recovery
 
@@ -817,7 +817,7 @@ retries; unrelated later nodes do not inherit it.
 
 Kontora appends handoff instructions to nonempty stage, standalone, resumed, annotation, and rework prompts. These instructions require a results note. In a pipeline, the next stage reads the note. The note covers the outcome, decisions and their reasons, open problems, and test status. It does not restate the ticket or list commands, timings, or temporary log paths. In a pipeline, limits in the stage instructions, such as not committing, apply to that stage only, so agents do not record them as user instructions.
 
-Before asking clarification questions, ticket agents must read the current ticket with `kontora view TICKET_ID`. They must reuse applicable recorded answers and ask only about missing, conflicting, or changed requirements.
+Before asking clarification questions, ticket agents must read the current ticket with `kontora view TICKET_ID`. They must reuse applicable recorded answers. They ask only about missing, conflicting, or changed requirements, or approval, access, or evidence they need to continue.
 
 Immediately after receiving a user answer, agents must save each question and its answer together on the current ticket. Notes must preserve selected options and free-text details and distinguish user answers from agent assumptions. Agents must use the handoff methods below and confirm persistence before continuing work or asking another question round. Answer notes must not wait until a phase boundary or completion. They supplement results notes, run summaries, and phase checkpoints.
 
@@ -880,7 +880,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
-| Retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts again from `entry`. |
+| Retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts at `entry` by default. Use `--from NODE` to start at a selected node. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
 | Shell checks and conditions | No. | `check` and `condition` nodes. |
 | Waits and plugin actions | No. | `wait` and `action` nodes. |

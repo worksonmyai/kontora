@@ -1,0 +1,299 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { boardDateInput } from '../ui/board_filter_time.js';
+import { kontoraBoardQuery } from '../ui/board_query.js';
+import { kontoraFilter } from '../ui/filter.js';
+import { kontoraMobile } from '../ui/mobile.js';
+import { kontoraSources } from '../ui/sources.js';
+
+const now = new Date(2026, 6, 10, 12).getTime();
+const columns = [
+  { key: 'open', label: 'Open', statuses: ['open'] },
+  { key: 'in_progress', label: 'In progress', statuses: ['in_progress', 'paused', 'todo'] },
+  { key: 'human_review', label: 'Human review', statuses: ['human_review'] },
+  { key: 'done', label: 'Done', statuses: ['done'] },
+];
+const pageKey = (column, group = '') => JSON.stringify([column, group]);
+const row = (id, status = 'open', extra = {}) => ({ id, title: id, status, kontora: true, ...extra });
+
+function state(overrides = {}) {
+  return Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(kontoraMobile())), {
+    ...kontoraSources(), ...kontoraFilter(),
+    isMobile: true, currentView: 'board', sheet: null, boardScoped: true, scopedBoard: null, _scopedBoardPages: {},
+    now, columns, searchQuery: '', mobileColumnKey: '',
+    needsLiveInput: ticket => !!ticket.waiting_for_input,
+    epicIsAgent: ticket => ticket.epic_execution === 'agent',
+    noteAgo: () => '3 days ago', ticketSourcesFailed: () => false, $refs: {},
+    closeAgentPicker() {},
+    allBoardTickets() { assert.fail('Scoped phone views must not project the full board.'); },
+    ...overrides,
+  });
+}
+
+test('scoped phone Home uses bounded preview and results windows and separate picker terms', () => {
+  const app = state();
+  const previews = [':input', ':progress', 'open'].map(column => ({ column, limit: 4 }));
+  assert.deepEqual(app.mobileScopedBoardRequest().windows, previews);
+  assert.equal(app.mobileScopedBoardRequest().view, 'phone-home');
+  assert.ok(!('column' in app.mobileScopedBoardRequest()));
+  app.mobileStatusFilter = ':all';
+  assert.ok(!('column' in app.mobileScopedBoardRequest()));
+  app.mobileStatusFilter = 'open';
+  app.searchQuery = 'Cursor project:="Catalog SDK"';
+  app.mobileProjectFilter = 'Catalog';
+  app.mobileAgentFilter = 'pi';
+  app.sourceFilter = 'team';
+  app.needsInputOnly = true;
+  const { textQuery, ...request } = app.mobileScopedBoardRequest();
+  assert.deepEqual(request, { view: 'phone-home', column: 'open', project_pick: 'Catalog', agent_pick: 'pi', source: 'team', needs_input: true,
+    windows: [{ column: ':results', limit: 100 }] });
+  assert.equal(textQuery.text, 'cursor');
+  assert.deepEqual(textQuery.project, [{ value: 'Catalog SDK', exact: true }]);
+});
+
+test('scoped Home renders windows but counts against server totals and advances a results cursor', async () => {
+  const calls = [];
+  const app = state({
+    scopedBoard: { total: 503, columns: { open: { total: 314 }, human_review: { total: 109 }, done: { total: 57 } },
+      status_counts: { done: 901 }, facets: { project: { Catalog: 0 }, agent: { pi: 0 } } },
+    _scopedBoardPages: {
+      [pageKey(':input')]: { tickets: [row('waiting', 'in_progress', { waiting_for_input: true })], total: 8, continue: 'input' },
+      [pageKey(':progress')]: { tickets: [row('running', 'in_progress')], total: 15 },
+      [pageKey('open')]: { tickets: [row('draft')], total: 314, continue: 'open' },
+    },
+    showMoreBoardWindow(column, group = '') { calls.push([column, group]); },
+  });
+  assert.deepEqual(app.mobileListGroups().map(group => [group.key, group.rows.map(t => t.id), group.hasMore]),
+    [['input', ['waiting'], true], ['in_progress', ['running'], false], ['open', ['draft'], false]]);
+  assert.deepEqual(app.mobileHomeTiles().map(tile => tile.count), [23, 8, 314, 109]);
+  assert.equal(app.mobileHomeLinks()[0].count, 57);
+  assert.equal(app.mobileHomeTotal(), 503);
+  assert.equal(app.mobileMoreLinks()[0].count, '901 done');
+  assert.deepEqual(app.mobileFacetOptions('project'), ['Catalog']);
+  assert.deepEqual(app.mobileFacetOptions('agent'), ['pi']);
+  app.searchQuery = 'draft';
+  app._scopedBoardPages = { [pageKey(':results')]: { tickets: [row('draft')], total: 207, continue: 'results' } };
+  assert.equal(app.mobileHomeTotal(), 207);
+  app.scopedBoard.columns[':progress'] = { total: 1 };
+  assert.equal(app.mobileHomeTiles()[0].count, 1, 'matching runner can have a custom status');
+  assert.deepEqual(app.mobileListGroups().map(group => group.key), ['open']);
+  assert.equal(app.mobileHasMore(), true);
+  await app.mobileLoadMore();
+  assert.deepEqual(calls, [[':results', '']]);
+});
+
+test('scoped columns use local-day metadata and page both implicit and explicit groups', async () => {
+  const calls = [];
+  const app = state({ mobileColumnKey: 'human_review', searchQuery: 'not the column query',
+    scopedBoard: { columns: { human_review: { total: 155, oldest: '2026-07-07T12:00:00Z' } },
+      groups: [{ key: 'today', order: now, count: 132 }, { key: 'week', order: now - 1, count: 23 }],
+      project_pick_total: 300, facets: { project_pick: { Catalog: 155, SDK: 145 } } },
+    _scopedBoardPages: { [pageKey('human_review', 'today')]: { tickets: [row('current', 'human_review')], continue: 'today' } },
+    showMoreBoardWindow(column, group) { calls.push([column, group]); },
+  });
+  const start = app.mobileScopedBoardRequest();
+  assert.equal(start.day, boardDateInput(new Date(now)));
+  assert.equal(start.time_zone, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  app.now += 30_000;
+  assert.deepEqual(app.mobileScopedBoardRequest(), start);
+  assert.deepEqual(start.windows, [{ column: 'human_review', group: ':first', limit: 100 }]);
+  assert.equal(start.textQuery.text, '');
+  assert.equal(app.mobileColumnCount(), '155 tickets · Oldest 3 days ago');
+  assert.deepEqual(app.mobileSelectionProjects().map(project => [project.label, project.count]), [['All', 300], ['Catalog', 155], ['SDK', 145]]);
+  const [first, week] = app.mobileColumnGroups();
+  assert.deepEqual([first.label, first.count, first.rows[0].id, first.hasMore], ['Today', 132, 'current', true]);
+  assert.deepEqual([week.label, week.count, week.expanded], ['2–6 days ago', 23, false]);
+  const event = { detail: 1, currentTarget: { closest() {} } };
+  await app.mobileShowMoreInGroup(first, event);
+  app.mobileSetColumnGroup(week, { expanded: true });
+  assert.deepEqual(app.mobileScopedBoardRequest().windows, [':first', 'week'].map(group => ({ column: 'human_review', group, limit: 100 })));
+  app.scopedBoard.groups.unshift({ key: 'different', order: now + 1, count: 1 });
+  assert.deepEqual(app.mobileColumnGroups().map(g => [g.groupKey, g.expanded]), [['different', true], ['today', false], ['week', true]]);
+  app.scopedBoard.groups.shift();
+  app._scopedBoardPages[pageKey('human_review', 'week')] = { tickets: [row('older', 'human_review')], continue: 'week' };
+  await app.mobileShowMoreInGroup(app.mobileColumnGroups()[1], event);
+  assert.deepEqual(calls, [['human_review', 'today'], ['human_review', 'week']]);
+  app.mobileColumnModeChange('project');
+  const project = app.mobileScopedBoardRequest();
+  assert.equal(project.group_by, 'project');
+  assert.ok(!('day' in project));
+  assert.equal(project.windows[0].group, ':first');
+});
+
+test('bulk review materializes eligible pages lazily and keeps the reviewed identities after refresh', async () => {
+  const a = row('skip');
+  const b = row('off-page', 'open', { title: 'Reviewed title' });
+  const other = row('outside');
+  const calls = [];
+  const app = state({
+    mobileColumnKey: 'open', scopedBoard: { eligible: 2 },
+    _lifecycleCanQueueSaved: ticket => !ticket.source && ticket.status === 'open' && !ticket.scheduled_at,
+    _lifecycleState: ticket => ticket.status,
+    lifecycleCommand: (key, command) => ({ ...command, ticketKey: key }),
+    loadBoardSubjects: async () => { calls.push('collect'); return [a, b, b, row('blocked', 'open', { scheduled_at: 'later' })]; },
+    dispatchLifecycle: async (key, command, { reviewedTicket }) => {
+      calls.push([key, command.expected, reviewedTicket.title]);
+      return { outcome: 'success' };
+    },
+  });
+  app.mobileStartSelection();
+  app.mobileToggleSelectAll();
+  assert.deepEqual(calls, []);
+  assert.equal(app.mobileSelectedCount(), 2);
+  app.mobileToggleSelected(a);
+  assert.equal(app.mobileIsSelected(a), false);
+  assert.equal(app.mobileIsSelected(b), true);
+  assert.equal(app.mobileSelectedCount(), 1);
+  await app.mobileOpenBatch();
+  assert.deepEqual(app.sheet.items.map(item => [item.key, item.title]), [[b.id, b.title]]);
+  assert.deepEqual(app.mobileScopedBoardRequest().excluded, [a.id]);
+  app.scopedBoard = { eligible: 1, checkedExclusions: [a.id], eligible_excluded: [] };
+  assert.equal(app.mobileSelectedCount(), 1, 'an exclusion outside the current query does not reduce the count');
+  app._scopedBoardPages = { [pageKey('open', 'today')]: { tickets: [other], total: 1 } };
+  await app.mobileSubmitBatch();
+  assert.deepEqual(calls, ['collect', [b.id, 'open', 'Reviewed title']]);
+  assert.equal(app.sheet, null);
+  assert.deepEqual(Object.keys(app.mobileBatchSubjects), []);
+});
+
+test('changing phone filters while bulk subjects load discards the old review', async () => {
+  let finish;
+  const app = state({ mobileColumnKey: 'open', scopedBoard: { eligible: 1 },
+    loadBoardSubjects: () => new Promise(resolve => { finish = resolve; }) });
+  app.mobileStartSelection();
+  app.mobileToggleSelectAll();
+  const pending = app.mobileOpenBatch();
+  assert.ok(app.mobileSelectionBusy);
+  app.mobileColumnQuery('another ticket');
+  assert.equal(app.mobileSelectionBusy, false);
+  finish([row('previous')]);
+  await pending;
+  assert.equal(app.sheet, null);
+  assert.equal(app.mobileSelectedCount(), 0);
+});
+
+function coordinator(readBoardQuery) {
+  const app = state({ ...kontoraBoardQuery(), boardScoped: true, _boardScopeStarting: false,
+    mobileColumnKey: 'open', readBoardQuery, mobileBoardListVisible: () => true,
+    _renderScopedBoard() {}, ticketSources: [], });
+  return app;
+}
+
+const page = (group, tickets, cursor) => ({ column: 'open', group, tickets, total: tickets.length, continue: cursor });
+
+test('bulk review restarts after a board event or a stale server continuation', async t => {
+  for (const reason of ['event', 'conflict']) await t.test(reason, async () => {
+    const cursors = [];
+    const app = coordinator(async ({ windows: [window] }) => {
+      cursors.push(window.continue);
+      if (cursors.length === 2) {
+        if (reason === 'conflict') throw Object.assign(new Error('Window changed'), { status: 409 });
+        app.invalidateBoardQuery();
+      }
+      return { windows: [cursors.length === 1 ? page('', [row('obsolete')], 'old')
+        : cursors.length === 3 ? page('', [row('first')], 'next') : page('', [row('second')])] };
+    });
+    try {
+      assert.deepEqual((await app.loadBoardSubjects()).map(t => t.id), ['first', 'second']);
+      assert.deepEqual(cursors, [undefined, 'old', undefined, 'next']);
+    } finally { app.destroyScopedBoard(); }
+  });
+});
+
+test('loss of the source for Today keeps its rows separate from a new first group', async () => {
+  const today = { key: 'today', order: now, count: 1 };
+  const yesterday = { key: 'yesterday', order: now - 1, count: 1 };
+  let response = { groups: [today, yesterday], sources: [{ id: 'remote', available: true }],
+    windows: [page(':first', [row('remote-today', 'open', { source: 'remote' })], 'old')] };
+  const app = coordinator(async () => response);
+  await app.refreshScopedBoard();
+  assert.equal(app.boardHasMore('open', 'today'), true);
+  app.invalidateBoardQuery();
+  assert.equal(app.boardHasMore('open', 'today'), false);
+  response = { groups: [yesterday], sources: [{ id: 'remote', available: false }],
+    windows: [page(':first', [row('local-yesterday')], 'new')] };
+  await app.refreshScopedBoard();
+  assert.deepEqual(app.mobileColumnGroups().map(g => [g.groupKey, g.count, g.rows.map(r => [r.id, !!r._boardStale]), g.hasMore]),
+    [['today', 0, [['remote-today', true]], false], ['yesterday', 1, [['local-yesterday', false]], true]]);
+  assert.deepEqual(app.scopedBoard.groups, [yesterday]);
+  app.mobileColumnQuery('another scope');
+  app.invalidateBoardQuery();
+  assert.equal(app.mobileScopedPage('open', 'today')?.tickets.length, 0);
+  app.destroyScopedBoard();
+});
+
+test('hiding an active board read keeps the same query dirty until a fresh response', async () => {
+  let reads = 0;
+  let finish;
+  const refreshed = { windows: [page(':first', [row('refreshed')])], groups: [{ key: 'today', order: now, count: 1 }] };
+  const app = coordinator(() => ++reads === 2 ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(refreshed));
+  await app.refreshScopedBoard();
+  const old = app.refreshScopedBoard();
+  app.currentView = 'stats';
+  app.scopedBoardQueryChanged();
+  finish({ windows: [] });
+  await old;
+  assert.equal(app.boardQueryDirty, true);
+  app.currentView = 'board';
+  app.scopedBoardQueryChanged();
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(app.boardQueryDirty, false);
+  assert.equal(reads, 3);
+  app.destroyScopedBoard();
+});
+
+test('in-flight board reads keep event progress only for the matching visit', async () => {
+  const graphRow = (id, progress, { execution = 'run', visit = 'run.2', ...extra } = {}) =>
+    row(id, 'in_progress', { graph_execution: { execution_id: execution, visit_id: visit },
+      ...(progress && { workflow_card_progress: progress }), ...extra });
+  const old = { index: 1, total: 3 };
+  const updated = { index: 1, total: 4 };
+  const rows = ['withdrawn', 'updated', 'new-visit', 'new-execution'].map(id => graphRow(id, old));
+  const board = tickets => ({ groups: [{ key: 'today', order: now, count: tickets.length }], windows: [page(':first', tickets)] });
+  let reads = 0;
+  let finish;
+  const deferred = new Promise(resolve => { finish = resolve; });
+  const app = coordinator(async () => {
+    if (++reads === 1) return board(rows);
+    if (reads === 2) return deferred;
+    throw new Error('Follow-up failed');
+  });
+  app.boardEntry = ticket => ticket;
+  try {
+    await app.refreshScopedBoard();
+    const pending = app.refreshScopedBoard();
+    for (const ticket of [graphRow('withdrawn'), graphRow('updated', updated), graphRow('new-visit'), graphRow('new-execution')]) {
+      app.patchScopedBoardRow(ticket);
+      app.invalidateBoardQuery();
+    }
+    finish(board([
+      graphRow('withdrawn', old, { title: 'Snapshot title' }), graphRow('updated', old),
+      graphRow('new-visit', old, { visit: 'run.3' }), graphRow('new-execution', old, { execution: 'new-run' }),
+      graphRow('unrelated', old),
+    ]));
+    await pending;
+    await assert.rejects(app.refreshScopedBoard(), /Follow-up failed/);
+    const visible = app.mobileScopedPage('open', 'today').tickets;
+    assert.deepEqual(visible.map(t => [t.id, t.workflow_card_progress]),
+      [['withdrawn', undefined], ['updated', updated], ['new-visit', old], ['new-execution', old], ['unrelated', old]]);
+    assert.equal(visible[0].title, 'Snapshot title');
+    assert.equal(Object.hasOwn(visible[0], 'workflow_card_progress'), false);
+  } finally { app.destroyScopedBoard(); }
+});
+
+test('More uses the count endpoint and ignores a retired response', async () => {
+  const reads = [];
+  const app = state({
+    ticketRead: (run, controller) => run(controller.signal),
+    readTicketJSON: (url, signal) => new Promise(resolve => reads.push({ url, signal, resolve })),
+  });
+  const old = app.mobileLoadMorePage();
+  const current = app.mobileLoadMorePage();
+  assert.deepEqual(reads.map(read => read.url), ['/api/archive/count', '/api/archive/count']);
+  assert.ok(reads[0].signal.aborted);
+  reads[1].resolve({ count: 175 });
+  await current;
+  reads[0].resolve({ count: 3 });
+  await old;
+  assert.equal(app.mobileMoreLinks()[1].count, '175');
+});

@@ -108,8 +108,8 @@ func loadPluginTarget(ctx context.Context, configPath, target, stateDir string) 
 }
 
 type PluginCallOptions struct {
-	With, PluginWith         *string
-	Input, StateDir, Version string
+	With, PluginWith, Fixture *string
+	Input, StateDir, Version  string
 }
 
 func (opts PluginCallOptions) settings(method string) (settings, pluginSettings json.RawMessage, err error) {
@@ -123,7 +123,7 @@ func (opts PluginCallOptions) settings(method string) (settings, pluginSettings 
 			return nil, nil, errors.New("doctor accepts either --plugin-with or --with, not both")
 		}
 	default:
-		return nil, nil, fmt.Errorf("unknown plugin method %q; use probe, action, deliver, or doctor", method)
+		return nil, nil, fmt.Errorf("unknown plugin method %q; use probe, action, deliver, or doctor (event requires --fixture)", method)
 	}
 	if opts.With != nil && *opts.With != "" {
 		settings, err = parsePluginSettings("--with", *opts.With)
@@ -139,7 +139,17 @@ func (opts PluginCallOptions) settings(method string) (settings, pluginSettings 
 	return settings, pluginSettings, err
 }
 
-func CallPlugin(ctx context.Context, w, stderr io.Writer, configPath, target, method string, opts PluginCallOptions) (failed bool, err error) {
+func CallPlugin(ctx context.Context, w, stderr io.Writer, configPath, target, method string, opts PluginCallOptions) (bool, error) {
+	if opts.Fixture == nil {
+		return callLivePlugin(ctx, w, stderr, configPath, target, method, opts)
+	}
+	if configPath != "" || opts.Input != "" || opts.StateDir != "" || opts.With != nil || opts.PluginWith != nil {
+		return false, errors.New("--fixture cannot be combined with --config, --input, --state-dir, --with, or --plugin-with")
+	}
+	return callPluginFixture(ctx, w, stderr, target, method, *opts.Fixture, opts.Version)
+}
+
+func callLivePlugin(ctx context.Context, w, stderr io.Writer, configPath, target, method string, opts PluginCallOptions) (failed bool, err error) {
 	settings, pluginSettings, err := opts.settings(method)
 	if err != nil {
 		return false, err
@@ -160,11 +170,8 @@ func CallPlugin(ctx context.Context, w, stderr io.Writer, configPath, target, me
 		spec.With = pluginSettings
 	}
 	descriptor := spec.Descriptor
-	r := registry.New(ctx, "", opts.Version, "", nil, nil)
-	r.Replace(map[string]registry.Spec{name: spec})
+	r := localPluginRegistry(ctx, stderr, name, opts.Version, spec)
 	defer func() { _ = r.Close(context.Background()) }()
-	// The registry installs its own logger on Replace; local calls use stderr.
-	spec.Runtime.Attach(slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelDebug})), nil)
 
 	var result any
 	var callErr error
@@ -192,12 +199,7 @@ func CallPlugin(ctx context.Context, w, stderr io.Writer, configPath, target, me
 		}
 		probe, err := r.Probe(ctx, input)
 		callErr = err
-		result = struct {
-			Port       string `json:"port,omitempty"`
-			Summary    string `json:"summary,omitempty"`
-			Output     string `json:"output,omitempty"`
-			RetryAfter string `json:"retry_after,omitempty"`
-		}{probe.Port, probe.Summary, probe.Output, durationString(probe.RetryAfter)}
+		result = formatProbeResult(probe)
 	case "action":
 		input, err := pluginActionInput(name, opts.Input, settings, descriptor.Actions)
 		if err != nil {
@@ -236,6 +238,27 @@ func CallPlugin(ctx context.Context, w, stderr io.Writer, configPath, target, me
 		}
 		result, callErr = r.Doctor(ctx, name)
 	}
+	return writePluginCallResult(w, result, callErr)
+}
+
+func localPluginRegistry(ctx context.Context, stderr io.Writer, name, version string, spec registry.Spec) *registry.Registry {
+	r := registry.New(ctx, "", version, "", nil, nil)
+	r.Replace(map[string]registry.Spec{name: spec})
+	// The registry installs its own logger on Replace; local calls use stderr.
+	spec.Runtime.Attach(slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelDebug})), nil)
+	return r
+}
+
+func formatProbeResult(probe pluginwire.ProbeResult) any {
+	return struct {
+		Port       string `json:"port,omitempty"`
+		Summary    string `json:"summary,omitempty"`
+		Output     string `json:"output,omitempty"`
+		RetryAfter string `json:"retry_after,omitempty"`
+	}{probe.Port, probe.Summary, probe.Output, durationString(probe.RetryAfter)}
+}
+
+func writePluginCallResult(w io.Writer, result any, callErr error) (bool, error) {
 	if callErr != nil {
 		output := struct {
 			Error      string `json:"error"`

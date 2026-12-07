@@ -1257,6 +1257,13 @@ func TestHandleArchived_ShadowsATicketNamedArchived(t *testing.T) {
 	res := get(t, srv, "/api/tickets/archived")
 	assert.Equal(t, http.StatusOK, res.statusCode)
 	assert.Equal(t, `{"tickets":[]}`, strings.TrimSpace(res.body))
+
+	exact := get(t, srv, "/api/ticket/archived")
+	require.Equal(t, http.StatusOK, exact.statusCode)
+	var row TicketInfo
+	require.NoError(t, json.Unmarshal([]byte(exact.body), &row))
+	assert.Equal(t, "archived", row.ID)
+	assert.Equal(t, "done", row.Status)
 }
 
 // --- POST /api/tickets (create) ---
@@ -2870,6 +2877,7 @@ func getWithHeaders(t *testing.T, srv *Server, path string, headers map[string]s
 		statusCode:  resp.StatusCode,
 		contentType: resp.Header.Get("Content-Type"),
 		etag:        resp.Header.Get("ETag"),
+		headers:     resp.Header,
 		body:        string(body),
 	}
 }

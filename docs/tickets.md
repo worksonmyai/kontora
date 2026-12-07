@@ -245,11 +245,14 @@ At kickoff the supervisor asks one batch: publish one pull request (PR) or keep
 the epic local, plus at most one scope question. The supervisor saves all the
 questions and answers in one `decision: kickoff` note and reuses it on resume,
 retry, and rework. Without a question tool, the supervisor records that no PR
-approval was obtained and continues locally. Children do not ask questions, and
-the supervisor asks none after kickoff.
-Agents choose reversible defaults and record them in `assumption:` notes. They
-submit `blocked` only for hard failures that prevent completion, such as missing
-credentials, unresolved merge conflicts, or required checks that still fail after fixes.
+approval was obtained and continues locally.
+
+Supervisors and children choose reversible defaults and record them in
+`assumption:` notes. They try permitted fixes and continue independent work.
+After kickoff, they ask only about obstacles that would otherwise stop required
+work. If the operator can help, they ask and wait for an answer before reporting
+a terminal result. They submit `blocked` only if these steps cannot resolve the
+obstacle.
 
 A supervisor may retry a stopped, failed child run once through the daemon.
 Durable waits belong to the workflow. If a second run fails and the child has no
@@ -571,15 +574,28 @@ inspection.
 visit and loop counters. It retains history and the existing worktree. It does
 not undo prior effects.
 
-For **Retry**, **Run again**, and **Restart workflow**, the daemon handles cleanup
+For **Retry**, **Run again**, and restart at `entry`, the daemon handles cleanup
 and clears eligible recovery records once it confirms the prior work stopped.
 For an interrupted workflow invocation, a change to `instance_name` does not
 prevent recovery when the local journal matches the old claim and confirms it
-stopped. Otherwise, the daemon reports what is still active or uncertain and
-blocks replacement.
+stopped. If work is active or termination is uncertain, the daemon reports the
+blocker and refuses replacement.
 A missing tmux window does not prove that detached processes stopped. Offline
 retry cannot clear interrupted executions. Use the dashboard or a
 [daemon-backed CLI retry](cli.md#kontora-retry-ticket_id).
+
+`kontora workflow-restart --from NODE TICKET_ID` starts the new execution at a
+selected node and records it in `graph_state.start_node`. Earlier nodes are
+skipped. The previous execution remains in `graph_state.previous_executions`.
+If the first node to run is an agent with `handoff: previous`, the preview warns
+that there is no earlier output to pass.
+
+On desktop, select a node in the Workflow tab and click **restart from here**.
+On a phone, open the Workflow disclosure. Choose a node under **Restart from
+node** and tap **Preview restart**. Check the node's configured exits, then
+confirm with **Restart from NODE**. The daemon refuses the restart while a
+wait, continuation, claim or recovery record still owns the execution. If the
+ticket or config changes after the preview, request a new preview before confirming.
 
 Graph annotations and Plannotator rework are deferred and refused. Upgrade all
 clients and daemons sharing config or ticket storage together.
@@ -632,7 +648,7 @@ do not delete or change its worktree manually.
 | Retry | Re-arms the same eligible wait without resetting its deadline. |
 | Run, move, schedule, init, done | Cannot bypass the wait. |
 | Cancel | Invalidates wake authority and stops an active probe. |
-| Workflow restart | Creates a new execution and invalidates old wait IDs; history and worktree remain. |
+| Workflow restart at `entry` | Creates a new execution and invalidates old wait IDs; history and worktree remain. |
 | Delete or Claim/transfer | Refused until the active wait is cancelled. |
 | Upload | Strips resumable graph/wait authority; imports an open draft. |
 

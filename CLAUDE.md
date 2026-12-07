@@ -13,9 +13,9 @@ When investigating issues, do NOT fabricate answers. If search results or tool o
 ```bash
 make build          # Build binary to ./kontora
 make install        # go install ./cmd/kontora
-make test           # go test -timeout 10m ./...
-make test-race      # go test -race -timeout 10m ./...
-make test-scripts   # shell tests for the hack/ changelog scripts
+make test           # Run Go tests with the daemon package split across four processes
+make test-race      # Run the same suite with the race detector
+make test-scripts   # Run shell script tests
 make lint           # golangci-lint + go mod tidy -diff + govulncheck + deadcode
 make fmt            # golangci-lint fmt (gofmt + goimports)
 make css            # Rebuild static/app.css after changing Tailwind classes

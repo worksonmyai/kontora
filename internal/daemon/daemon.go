@@ -1296,8 +1296,8 @@ func (d *Daemon) adoptObservedTicket(t *ticket.Ticket, path string, observed os.
 		return
 	}
 
-	prev, known := d.tickets[t.ID]
-	d.tickets[t.ID] = newTicketState(t, path)
+	prev := d.replaceTicketStateLocked(t.ID, newTicketState(t, path))
+	known := prev != nil
 	// An external edit, the local CLI writing a ticket file itself for example,
 	// sends only with notifications.all_changes. The watcher debounces, so a
 	// burst arrives as one settling point rather than as every status it passed through.
@@ -2905,6 +2905,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	if promptErr != nil {
 		return agentAttempt{pauseReason: promptErr.Error()}
 	}
+	rendered += resultRecoveryPrompt(p.boundExecution != nil, epicID)
 
 	model := p.stageCfg.Model.For(p.agentName, p.agentCfg)
 	effort := p.stageCfg.Effort.For(p.agentName, p.agentCfg)
@@ -3183,7 +3184,7 @@ func buildOperationalAppendix(taskID, filePath, wtPath string, isPipeline bool, 
 	b.WriteString("If the save remains unresolved, report the failure and stop dependent work.\n")
 	b.WriteString("\n## User clarifications\n")
 	fmt.Fprintf(&b, "Before asking clarification questions, read the current ticket with `kontora view %s`.\n", taskID)
-	b.WriteString("Reuse applicable recorded answers. Ask only about missing, conflicting, or changed requirements.\n")
+	b.WriteString("Reuse applicable recorded answers. Ask only about missing, conflicting, or changed requirements, or approval, access, or evidence you need to continue.\n")
 	b.WriteString("Immediately after receiving a user answer, save each question and its user answer together on the current ticket.\n")
 	b.WriteString("Preserve selected options and free-text details. Distinguish user answers from agent assumptions; do not substitute assumptions for answers.\n")
 	b.WriteString("Submit the answer note using the shared handoff instructions above before continuing work or asking another question round.\n")
@@ -3530,11 +3531,22 @@ func (d *Daemon) setTicketState(id string, t *ticket.Ticket, path string) {
 	if ts, ok := d.tickets[id]; ok {
 		modTime = ts.modTime
 	}
-	d.tickets[id] = &ticketState{ticket: t, filePath: path, modTime: modTime}
+	d.replaceTicketStateLocked(id, &ticketState{ticket: t, filePath: path, modTime: modTime})
 	d.reconcileDependenciesLocked(id)
 	// Every daemon write path funnels through here, which makes it the one
 	// place a child's new status can reach the epic that derives from it.
 	d.rederiveParentEpicLocked(t, epicPluginChange{})
+}
+
+// replaceTicketStateLocked reports when an existing row leaves Archive. Its
+// membership is based on stored status, not archive metadata or board visibility.
+func (d *Daemon) replaceTicketStateLocked(id string, next *ticketState) *ticketState {
+	prev := d.tickets[id]
+	d.tickets[id] = next
+	if prev != nil && prev.ticket.Status == ticket.StatusArchived && next.ticket.Status != ticket.StatusArchived {
+		d.broadcastTicketRestored(id)
+	}
+	return prev
 }
 
 func (d *Daemon) stageLogPath(ticketID, stageName string) string {

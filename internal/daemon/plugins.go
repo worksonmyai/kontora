@@ -9,6 +9,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 )
 
@@ -42,7 +43,7 @@ func (d *Daemon) startPlugins(ctx context.Context, cfg *config.Config, plugins c
 	}
 	r := registry.New(ctx, d.instanceName, d.version, expandTilde(cfg.LogsDir), d.log, d.metrics)
 	r.SetHostFactory(d.pluginHost)
-	r.SetEventDropCount(func(name string) int64 { return d.events.Dropped("plugin:" + name) })
+	r.SetEventStats(func(name string) event.QueueStats { return d.events.QueueStats("plugin:" + name) })
 	d.scriptPaths = scriptPaths(plugins)
 	r.Replace(pluginSpecs(cfg, plugins))
 	d.pluginRuntime.Store(r)

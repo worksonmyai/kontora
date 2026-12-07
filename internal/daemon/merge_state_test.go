@@ -39,7 +39,7 @@ func TestRefreshMergeStates(t *testing.T) {
 		{name: "merge", status: "done", branch: "kontora/work", initial: "unmerged", change: "merge", after: "merged", event: true},
 		{name: "human review", status: "human_review", branch: "kontora/work"},
 		{name: "branchless", status: "done"},
-		{name: "base edit", status: "done", branch: "kontora/work", initial: "unmerged", change: "base"},
+		{name: "base edit", status: "done", branch: "kontora/work", initial: "unmerged", change: "base", event: true},
 		{name: "leaves done", status: "done", branch: "kontora/work", initial: "unmerged", change: "status"},
 		{name: "ref disappears", status: "done", branch: "kontora/work", initial: "unmerged", change: "delete", event: true},
 		{name: "ticket branch checked out", status: "done", branch: "kontora/work", initial: "unmerged", change: "checkout", event: true},
@@ -102,6 +102,80 @@ func TestRefreshMergeStates(t *testing.T) {
 			}
 			d.refreshMergeStates(t.Context())
 			require.Empty(t, events)
+		})
+	}
+}
+
+func TestRefreshMergeStatesViaEpic(t *testing.T) {
+	for _, tc := range []struct {
+		name, target                               string
+		includesChild, editSquash, viaEpic, rewind bool
+	}{
+		{name: "squash then rewind epic", target: "main", includesChild: true, viaEpic: true, rewind: true},
+		{name: "squash to epic delivery base", target: "release", includesChild: true, viaEpic: true},
+		{name: "child not in epic", target: "main"},
+		{name: "epic title alone", target: "main", includesChild: true, editSquash: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id, parent = "tst-merge", "tst-epic"
+			h := mergeStateFixture(t, "done", "kontora/work")
+			child := h.epicChildMD(id, "done", parent, "2026-01-01T00:00:00Z")
+			h.writeTicket(id+".md", strings.Replace(child, "---\n# ", "branch: kontora/work\nbase_branch: main\n---\n# ", 1))
+			epic := h.agentEpicMD(parent, "human_review", id)
+			h.writeTicket(parent+".md", strings.Replace(epic, "---\n# ", "branch: kontora/epic\nbase_branch: "+tc.target+"\n---\n# ", 1))
+			if tc.target != "main" {
+				mustGit(t, h.repoDir, "branch", tc.target)
+			}
+			mustGit(t, h.repoDir, "switch", "-c", "kontora/epic")
+			require.NoError(t, os.WriteFile(filepath.Join(h.repoDir, "epic.txt"), []byte("epic work\n"), 0o600))
+			mustGit(t, h.repoDir, "add", "epic.txt")
+			mustGit(t, h.repoDir, "commit", "-m", "epic work")
+			if tc.includesChild {
+				mustGit(t, h.repoDir, "merge", "--no-ff", "-m", "Integrate child", "kontora/work")
+			}
+			mustGit(t, h.repoDir, "switch", tc.target)
+			d := h.newDaemon(h.cfg)
+			require.NoError(t, d.initialScan(h.tasksDir))
+			assertState := func(state, target string, viaEpic bool) {
+				t.Helper()
+				info, err := d.GetTicket(id)
+				require.NoError(t, err)
+				require.Equal(t, state, info.MergeState)
+				require.Equal(t, target, info.MergeTarget)
+				require.Equal(t, viaEpic, info.MergeViaEpic)
+			}
+			d.refreshMergeStates(t.Context())
+			assertState("unmerged", "main", false)
+			events, unsubscribe := d.Subscribe()
+			defer unsubscribe()
+
+			mustGit(t, h.repoDir, "merge", "--squash", "kontora/epic")
+			title := "Deliver epic work"
+			if tc.editSquash {
+				require.NoError(t, os.WriteFile(filepath.Join(h.repoDir, "epic.txt"), []byte("edited at merge\n"), 0o600))
+				mustGit(t, h.repoDir, "add", "epic.txt")
+				title = "Integrate child"
+			}
+			mustGit(t, h.repoDir, "commit", "-m", title)
+			d.refreshMergeStates(t.Context())
+			if tc.viaEpic {
+				assertState("merged", tc.target, true)
+				select {
+				case ev := <-events:
+					require.Equal(t, "ticket_updated", ev.Type)
+					require.Equal(t, id, ev.Ticket.ID)
+					require.True(t, ev.Ticket.MergeViaEpic)
+				default:
+					t.Fatal("missing ticket_updated")
+				}
+			} else {
+				assertState("unmerged", "main", false)
+			}
+			if tc.rewind {
+				mustGit(t, h.repoDir, "branch", "-f", "kontora/epic", "HEAD^")
+				d.refreshMergeStates(t.Context())
+				assertState("unmerged", "main", false)
+			}
 		})
 	}
 }

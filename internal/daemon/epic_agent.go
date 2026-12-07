@@ -34,7 +34,8 @@ If the question tool accepts only one question, ask only about delivery. If no q
 If you asked questions, save the delivery question and answer and any scope question and answer together in one decision: kickoff note on the epic. Verify the note was saved before starting work. Without explicit PR approval in that note, keep delivery local.
 
 ### Run
-Do not ask questions after kickoff. Choose reversible defaults within scope and record them in assumption: notes on the epic.
+Choose reversible defaults within scope and record them in assumption: notes on the epic.
+After kickoff, ask only if a remaining obstacle would otherwise stop required work.
 Create necessary children as open, then explicitly start selected work. Use --parent without --path to inherit the epic's repository path.
 If you supply --path, use the epic's stored repository path, not your integration worktree.
 Create children without --pipeline so Kontora selects the configured default. Do not change a child's pipeline or edit pipeline definitions, stage definitions, or project defaults.
@@ -63,7 +64,6 @@ Without explicit PR approval, leave the combined result on the epic branch witho
 
 Submit complete and a final summary. Do not change your own lifecycle status. Kontora moves a validated complete result to human_review.
 Completion requires a nonempty child set, with every child done, closed, or human_review. Cancelled and archived children do not count.
-Submit blocked only for hard failures that prevent delivery. Examples are missing credentials or tools you cannot resolve locally, an unresolved merge conflict, or required checks that still fail after fixes. Do not block on a decision you can make.
 `, id)
 }
 
@@ -112,7 +112,6 @@ Use the actual current ticket ID. Create the JSON payload with a file-writing to
 The payload has outcome "complete" or "blocked"; summary is required and blocked also requires next_step. Do not supply or override invocation identity.
 Complete means the current stage's assigned work, not the whole ticket. A review stage can be complete while the ticket still needs fixes.
 Fixture work alone is not complete if the assigned stage still requires production foundations or other acceptance evidence.
-Report blocked only for hard failures. Include the exact next step needed.
 Missing or invalid results pause the same stage; a clean runner exit alone cannot advance it. Notes, final prose, questions, and checkpoints are not terminal results.
 Check the acknowledgement. Identical resubmission is idempotent; a conflicting result cannot replace a submitted terminal result. Do not use notes as a fallback if submission fails.
 A complete report does not override provider errors, hooks, child checks, or human acceptance. Do not change your own lifecycle status.
@@ -126,10 +125,9 @@ When the operator defers checks to CI or final cutover, complete intermediate st
 Record each outstanding check, where it will run, and the exact commit or tree it verifies. A draft pull request is a verification handoff, not acceptance.
 Do not report required verification as passed until matching results exist. Investigate failed CI and preserve the final delivery requirements.
 
-## Questions and hard failures
-Children do not ask the operator. Read the epic brief and notes. Choose a reversible default within scope, record it as an assumption: note on your own ticket, and continue.
-The supervisor may ask only in the kickoff batch. Continue independent work when a prerequisite is missing. Do not weaken acceptance requirements or substitute emulation for required real-device evidence.
-If a hard failure prevents completion, submit blocked with a summary and actionable next_step. Examples are missing credentials or tools you cannot resolve locally, an unresolved merge conflict, or required checks that still fail after fixes.
+## Questions and retry
+Read the epic brief and notes before asking. Choose reversible defaults within scope and record them in assumption: notes on your ticket.
+Do not substitute emulation for required real-device evidence.
 Retry requires explicit operator action, except that a supervisor may retry a stopped, failed child run once as described above. Saving an answer or dismissing attention does not restart work. Before you resume, inspect saved decisions and any interrupted work.
 `, epicID)
 }

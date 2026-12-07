@@ -569,26 +569,14 @@ func validateWorkflowConditionProducers(g *WorkflowGraph, nodes map[string]Workf
 	}
 	declared := make(map[string]map[string]bool)
 	err := walkWorkflowResultPaths(g.Entry, nodes, adjacent, func(node WorkflowNode, from WorkflowPort) error {
-		if from.Node == "" {
-			return fmt.Errorf("node %q: condition requires an executable node before it", node.ID)
+		if err := checkConditionProducer(nodes, node, from); err != nil {
+			return err
 		}
-		if node.When == nil {
-			return nil
-		}
-		producer := nodes[from.Node]
-		switch node.When.Field {
-		case "exit_code":
-			if producer.Type != "check" {
-				return fmt.Errorf("node %q: exit_code requires a check, reached from %s %q", node.ID, producer.Type, producer.ID)
-			}
-		case "verdict":
-			if producer.Type != "agent" || len(producer.Verdicts) == 0 || from.Port != "complete" {
-				return fmt.Errorf("node %q: verdict requires a successful agent with declared verdicts, reached from %s %q port %q", node.ID, producer.Type, producer.ID, from.Port)
-			}
+		if node.When != nil && node.When.Field == "verdict" {
 			if declared[node.ID] == nil {
 				declared[node.ID] = make(map[string]bool)
 			}
-			for _, verdict := range producer.Verdicts {
+			for _, verdict := range nodes[from.Node].Verdicts {
 				declared[node.ID][verdict] = true
 			}
 		}
@@ -608,6 +596,60 @@ func validateWorkflowConditionProducers(g *WorkflowGraph, nodes map[string]Workf
 		}
 	}
 	return nil
+}
+
+func checkConditionProducer(nodes map[string]WorkflowNode, node WorkflowNode, from WorkflowPort) error {
+	if from.Node == "" {
+		return fmt.Errorf("node %q: condition requires an executable node before it", node.ID)
+	}
+	if node.When == nil {
+		return nil
+	}
+	producer := nodes[from.Node]
+	switch node.When.Field {
+	case "exit_code":
+		if producer.Type != "check" {
+			return fmt.Errorf("node %q: exit_code requires a check, reached from %s %q", node.ID, producer.Type, producer.ID)
+		}
+	case "verdict":
+		if producer.Type != "agent" || len(producer.Verdicts) == 0 || from.Port != "complete" {
+			return fmt.Errorf("node %q: verdict requires a successful agent with declared verdicts, reached from %s %q port %q", node.ID, producer.Type, producer.ID, from.Port)
+		}
+	}
+	return nil
+}
+
+// ValidateStart checks that a fresh execution can start at id under this
+// definition. It applies the condition producer check to every path from id.
+// Verdict coverage stays a definition-wide check: a producer reached from id
+// may still take a condition's false branch.
+func (g *WorkflowGraph) ValidateStart(id string) error {
+	nodes, adjacent := g.index()
+	node, ok := nodes[id]
+	if !ok {
+		return fmt.Errorf("unknown workflow node %q", id)
+	}
+	switch node.Type {
+	case "end":
+		return fmt.Errorf("node %q: an end node cannot start an execution", id)
+	case "condition":
+		return fmt.Errorf("node %q: a condition needs a predecessor result and cannot start an execution", id)
+	}
+	return walkWorkflowResultPaths(id, nodes, adjacent, func(node WorkflowNode, from WorkflowPort) error {
+		return checkConditionProducer(nodes, node, from)
+	})
+}
+
+func (g *WorkflowGraph) index() (map[string]WorkflowNode, map[string][]WorkflowEdge) {
+	nodes := make(map[string]WorkflowNode, len(g.Nodes))
+	adjacent := make(map[string][]WorkflowEdge)
+	for _, node := range g.Nodes {
+		nodes[node.ID] = node
+	}
+	for _, edge := range g.Edges {
+		adjacent[edge.From.Node] = append(adjacent[edge.From.Node], edge)
+	}
+	return nodes, adjacent
 }
 
 func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge, visit func(WorkflowNode, WorkflowPort) error) error {

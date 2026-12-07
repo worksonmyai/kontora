@@ -13,6 +13,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
+	"github.com/worksonmyai/kontora/internal/web"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
@@ -49,8 +50,9 @@ func executionOf(t *ticket.Ticket) executionIdentity {
 
 // The pointer is a daemon-local token, not a durable invocation identifier.
 type executionClaim struct {
-	expected executionIdentity
-	snapshot *ticket.Ticket
+	expected     executionIdentity
+	snapshot     *ticket.Ticket
+	cardProgress web.WorkflowCardProgress
 }
 type executionContextKey struct{}
 
@@ -288,7 +290,9 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 			d.deferPlannotatorPickupLocked(id, explicit)
 			return errExecutionChanged
 		}
-		if !dispatchPoolMatches(ctx, t) {
+		// A restart can replace the execution after this worker read its config
+		// or ticket snapshot. Claim only against current state.
+		if !dispatchPoolMatches(ctx, t) || cfg != d.config() || graphExecutionChanged(before, t) {
 			d.setTicketState(id, t.Clone(), st.FilePath)
 			d.enqueueLocked(t, explicit)
 			return errExecutionChanged
@@ -308,7 +312,11 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 		if err := d.recordUnlaunchedClaimLocked(t); err != nil {
 			return fmt.Errorf("persist ticket non-start evidence: %w", err)
 		}
-		claim = &executionClaim{expected: executionOf(t)}
+		index, total := flatWorkflowPosition(cfg.Pipelines[t.Pipeline].Graph, t.Stage, t.GraphState)
+		claim = &executionClaim{
+			expected:     executionOf(t),
+			cardProgress: web.WorkflowCardProgress{Index: index, Total: total},
+		}
 		d.running[id] = cancel
 		d.executions[id] = claim
 		if branchKey != "" {
@@ -335,6 +343,11 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 	taskCtx = context.WithValue(taskCtx, executionContextKey{}, claim)
 	d.broadcastTicketUpdateLocking(id)
 	return taskCtx, cancel, snapshot, filePath, branchKey, nil
+}
+
+func graphExecutionChanged(before, current *ticket.Ticket) bool {
+	a, b := before.GraphState, current.GraphState
+	return (a == nil) != (b == nil) || a != nil && (a.ExecutionID != b.ExecutionID || a.Revision != b.Revision)
 }
 
 func pickupDependenciesResolved(cfg *config.Config, repo app.MutationRepository, deps []string) bool {

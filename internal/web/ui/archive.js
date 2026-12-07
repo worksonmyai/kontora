@@ -26,11 +26,10 @@ const ARCHIVE_SORT_KEYS = Object.keys(ARCHIVE_SORT_LABELS);
 // columns read the other way.
 const ARCHIVE_SORT_DESC_FIRST = { archived: true, wall: true };
 
-// How many rows the list renders before "show more". Alpine binds every row it
-// renders and holds those bindings for as long as the row is on the page, so an
-// archive of a few thousand tickets rendered whole costs hundreds of megabytes
-// in effects alone. activity.js windows its tape for the same reason.
+// Fetch and render one page at a time: Alpine's row bindings are expensive
+// enough that drawing a large archive all at once can exhaust phone memory.
 const ARCHIVE_WINDOW = 100;
+const ARCHIVE_SEARCH_DELAY = 150;
 const ARCHIVE_MOBILE_FILTERS = { status: 'Status', project: 'Project', pipeline: 'Pipeline', agent: 'Agent', range: 'Any time' };
 const archiveMonth = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
 
@@ -127,7 +126,7 @@ function archiveKeys(row) {
   return k;
 }
 
-function archiveRowMatches(row, keys, parsed, state, cutoff) {
+function archiveRowMatches(keys, parsed, state, cutoff) {
   if (state.status !== 'all' && keys.status !== state.status) return false;
   if (state.project && keys.project !== state.project) return false;
   if (state.pipeline !== 'all' && keys.pipeline !== state.pipeline) return false;
@@ -165,10 +164,15 @@ export function archiveDerive(rows, state, nowMs) {
   const all = Array.isArray(rows) ? rows : [];
   const parsed = archiveParseQuery(state.query);
   const cutoff = archiveCutoff(state.range, nowMs);
-  const out = all.filter(r => archiveRowMatches(r, archiveKeys(r), parsed, state, cutoff));
+  const out = all.filter(r => archiveRowMatches(archiveKeys(r), parsed, state, cutoff));
+  archiveOrderRows(out, state);
+  return { rows: out, tokens: parsed.tokens, total: all.length, shown: out.length };
+}
+
+function archiveOrderRows(rows, state) {
   const key = ARCHIVE_SORT_KEYS.indexOf(state.sortKey) >= 0 ? state.sortKey : 'archived';
   const dir = state.sortDir === 'asc' ? 1 : -1;
-  out.sort((a, b) => {
+  rows.sort((a, b) => {
     const ka = archiveKeys(a);
     const kb = archiveKeys(b);
     const va = archiveSortValue(ka, key);
@@ -176,17 +180,38 @@ export function archiveDerive(rows, state, nowMs) {
     if (va < vb) return -dir;
     if (va > vb) return dir;
     // Ties break on id so repeated renders agree on the same order.
-    return ka.idText < kb.idText ? -1 : (ka.idText > kb.idText ? 1 : 0);
+    if (ka.idText !== kb.idText) return ka.idText < kb.idText ? -1 : 1;
+    return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
   });
-  return { rows: out, tokens: parsed.tokens, total: all.length, shown: out.length };
 }
 
 export function kontoraArchive() {
+  let flight = null;
+  let generation = 0;
+  let searchTimer;
+  let watchesClock = false;
+
+  function cancelRead() {
+    clearTimeout(searchTimer);
+    searchTimer = undefined;
+    generation++;
+    flight?.controller.abort();
+    flight = null;
+  }
+
   return {
     archiveRows: [],
     archiveLoading: false,
     archiveError: null,
-    archiveQuery: '',
+    _archiveQuery: '',
+    get archiveQuery() { return this._archiveQuery; },
+    set archiveQuery(value) {
+      if (value === this._archiveQuery) return;
+      this._archiveQuery = value;
+      // Covers typing, the browser's search clear button, and Escape, even
+      // when the template changes x-model without firing an input event.
+      this.archiveResetWindow(ARCHIVE_SEARCH_DELAY);
+    },
     archiveStatus: 'all',
     archiveProject: '',
     archivePipeline: 'all',
@@ -194,9 +219,8 @@ export function kontoraArchive() {
     archiveRange: 'all',
     archiveSortKey: 'archived',
     archiveSortDir: 'desc',
-    // How many of the filtered rows are rendered. Every change that re-derives
-    // the list puts it back, so a new filter starts at the top of a short list
-    // rather than rendering a thousand rows of a list nobody scrolled yet.
+    // How many rows to fetch. A refresh retains the visible window, while a
+    // new search, pill or sort starts from the first page.
     archiveWindow: ARCHIVE_WINDOW,
     archiveTab: 'ticket',
     archiveDetailLoading: false,
@@ -213,7 +237,8 @@ export function kontoraArchive() {
     // route change opened on the way out.
     _archiveDetailId: null,
     _archiveEpoch: 0,
-    _archiveFlight: null,
+    _archivePage: null,
+    _archiveCriteria: null,
     // Pending restores survive navigation. Lists must not resurrect these IDs
     // while the POST is unresolved, even in a newly opened archive.
     _archiveRestores: new Map(),
@@ -227,14 +252,20 @@ export function kontoraArchive() {
 
     // openArchive is called by gotoView, the one place currentView changes.
     openArchive() {
-      this.archiveLoad();
+      if (!watchesClock && this.$watch) {
+        watchesClock = true;
+        this.$watch('now', () => {
+          if (this.currentView === 'archive' && this.archiveRange !== 'all') this.archiveLoad();
+        });
+      }
+      return this.archiveLoad();
     },
 
     // Leaving the view drops its overlay, but must not clear a board ticket
     // selected by another navigation.
     closeArchive() {
       this._archiveEpoch++;
-      if (this._archiveFlight) this._archiveFlight.again = false;
+      cancelRead();
       this.archiveLoading = false;
       this.archiveError = null;
       this.archiveMobileClosePicker();
@@ -242,79 +273,17 @@ export function kontoraArchive() {
         this._archiveClearDetail();
       }
       this._archiveDetailId = null;
-      // The rows go with the view, along with the derived list the memo holds.
-      // openArchive re-reads them, and the SSE handlers that patch the list
-      // already run only while this view is open.
       this.archiveRows = [];
       this.archiveWindow = ARCHIVE_WINDOW;
+      this._archivePage = null;
+      this._archiveCriteria = null;
       archiveMemo.key = null;
       archiveMemo.rows = null;
       archiveMemo.value = null;
     },
 
-    async archiveLoad() {
-      if (this.currentView !== 'archive') return;
-      if (this._archiveFlight) {
-        this._archiveFlight.again = true;
-        if (!this.archiveRows.length) this.archiveLoading = true;
-        return;
-      }
-      this._archiveFlight = {
-        epoch: this._archiveEpoch,
-        // Keep pending IDs fenced for this whole snapshot, even if their POST
-        // settles (and removes the optimistic ID) before json() finishes.
-        touched: new Set(this._archiveRestores.keys()),
-        again: false,
-      };
-      // Alpine wraps the stored object; the finalizer must compare that proxy.
-      const flight = this._archiveFlight;
-      const mine = () => this._archiveEpoch === flight.epoch && this.currentView === 'archive';
-      if (!this.archiveRows.length) this.archiveLoading = true;
-      try {
-        const res = await fetch('/api/tickets/archived');
-        if (!mine()) return;
-        if (res.status === 401) {
-          this.needsAuth = true;
-          this.archiveError = null;
-          return;
-        }
-        if (!res.ok) throw new Error('archive request failed (' + res.status + ')');
-        const payload = await res.json();
-        if (!mine()) return;
-        // SSE patches/deletes and optimistic restores win over the snapshot
-        // this request started reading. Preserve touched rows by identity.
-        const rows = (payload.tickets || []).filter(r =>
-          !flight.touched.has(r.id) && !this._archiveRestores.has(r.id)).map(row => {
-          const project = row.project || this.pathBasename(row.path);
-          return project === (row.project || '') ? row : { ...row, project };
-        });
-        this.archiveRows = rows.concat(this.archiveRows.filter(r =>
-          flight.touched.has(r.id) && !this._archiveRestores.has(r.id)));
-        // A queued reload (including a config change) can make this snapshot
-        // obsolete. Only the trailing read can decide a selection vanished.
-        if (!flight.again) this.archiveReconcileProjectFilter();
-        this.archiveError = null;
-      } catch (e) {
-        if (mine()) this.archiveError = String((e && e.message) || e);
-      } finally {
-        // A reopened view waits for the old decode without sharing its result.
-        if (this._archiveFlight === flight) {
-          this._archiveFlight = null;
-          if (mine()) this.archiveLoading = false;
-          if (flight.again && this.currentView === 'archive') this.archiveLoad();
-        }
-      }
-    },
-
-    _archiveTouchRow(id) {
-      if (this._archiveFlight) this._archiveFlight.touched.add(id);
-    },
-
-    // The filtered and sorted list, memoized on the filter state and the row
-    // array's identity. Every mutation replaces archiveRows rather than writing
-    // into it, so identity alone catches a changed row.
-    archiveView() {
-      const state = {
+    _archiveState() {
+      return {
         query: this.archiveQuery,
         status: this.archiveStatus,
         project: this.archiveProject,
@@ -324,9 +293,114 @@ export function kontoraArchive() {
         sortKey: this.archiveSortKey,
         sortDir: this.archiveSortDir,
       };
-      // The clock only enters the key while a date range is set, so the 30s
-      // tick does not re-derive a list no window applies to.
-      const key = Object.values(state).concat(state.range === 'all' ? '' : this.now).join('\u0000');
+    },
+
+    async archiveLoad(append = false) {
+      if (this.currentView !== 'archive' || this._appDestroyed || this.needsAuth || searchTimer !== undefined) return;
+      if (flight) {
+        // A reconnect, configuration read or clock tick may need a newer
+        // snapshot, but need not prevent this read from making progress.
+        flight.refresh = true;
+        return;
+      }
+      const state = this._archiveState();
+      const criteria = JSON.stringify(state);
+      const previous = this._archivePage;
+      const canAppend = append && previous?.criteria === criteria && !previous.dirty;
+      let offset = canAppend ? previous.offset : 0;
+      const cutoff = offset ? previous.cutoff : archiveCutoff(state.range, this.now);
+      const { tokens, text } = archiveParseQuery(state.query);
+      const query = {
+        text, tokens: tokens.map(({ key, value, exact }) => ({ key, value, exact })),
+        status: state.status, project: state.project, pipeline: state.pipeline, agent: state.agent,
+        ...(cutoff ? { cutoff_ms: cutoff } : {}), sort_key: state.sortKey, sort_dir: state.sortDir,
+        limit: ARCHIVE_WINDOW,
+      };
+      const read = {
+        generation: ++generation, controller: new AbortController(),
+        refresh: false, restart: false, more: append,
+        hidden: new Set(this._archiveRestores.keys()),
+      };
+      flight = read;
+      this._archiveCriteria = criteria;
+      this.archiveLoading = true;
+      this.archiveError = null;
+      const current = () => generation === read.generation && this.currentView === 'archive' && !this._appDestroyed;
+      const rows = offset ? [...this.archiveRows] : [];
+      const seen = new Set(rows.map(row => row.id));
+      const hidden = new Set(offset ? previous.hidden : []);
+      let latest;
+      let reconcile = false;
+      try {
+        await this.ticketRead(async signal => {
+          do {
+            const page = await this.readTicketJSON('/api/archive/query', signal, 'Could not load Archive.', current, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...query, offset }),
+            });
+            if (!current() || read.restart) return;
+            const base = latest || (canAppend ? previous : null);
+            if (base && (base.total !== page.total || base.shown !== page.shown)) {
+              this._archiveInvalidatePage();
+              return;
+            }
+            latest = page;
+            for (const row of page.tickets) {
+              if (seen.has(row.id)) {
+                this._archiveInvalidatePage();
+                return;
+              }
+              seen.add(row.id);
+              if (read.hidden.has(row.id)) hidden.add(row.id);
+              else rows.push(row);
+            }
+            offset += page.tickets.length;
+            if (page.tickets.length < ARCHIVE_WINDOW) break;
+          } while (offset < this.archiveWindow && offset < latest.shown);
+        }, read.controller);
+        if (!current() || !latest || read.restart) return;
+        this.archiveRows = rows.filter(row => {
+          if (!read.hidden.has(row.id)) return true;
+          hidden.add(row.id);
+          return false;
+        });
+        const { total, shown, facets } = latest;
+        this._archivePage = { total, shown, facets, criteria, offset, cutoff, hidden };
+        reconcile = true;
+      } catch (e) {
+        if (current() && !this.needsAuth) this.archiveError = String((e && e.message) || e);
+      } finally {
+        if (flight === read) flight = null;
+        if (current()) {
+          this.archiveLoading = false;
+          if (reconcile) this.archiveReconcileProjectFilter();
+          if (current() && !this.archiveError && (read.restart || read.refresh)) this.archiveLoad();
+        }
+      }
+    },
+
+    _archiveInvalidatePage() {
+      // A confirmed change can shift offsets and undo a local patch or drop.
+      // Do not append to this prefix even if its replacement fails to load.
+      if (this._archivePage) this._archivePage.dirty = true;
+      if (flight) flight.restart = true;
+      else return this.archiveLoad();
+    },
+
+    archiveEmpty() {
+      const page = this._archivePage;
+      return !this.archiveLoading && !this.archiveError && !this.needsAuth &&
+        !!page && !page.dirty && page.criteria === this._archiveCriteria && this.archiveView().shown === 0;
+    },
+
+    archiveView() {
+      const page = this._archivePage;
+      if (page) {
+        const { tokens } = archiveParseQuery(this.archiveQuery);
+        const shown = page.criteria === this._archiveCriteria ? Math.max(this.archiveRows.length, page.shown - page.hidden.size) : 0;
+        return { rows: this.archiveRows, tokens, total: Math.max(shown, page.total - page.hidden.size), shown };
+      }
+      const state = this._archiveState();
+      const key = JSON.stringify([state, state.range === 'all' ? '' : this.now]);
       if (archiveMemo.key === key && archiveMemo.rows === this.archiveRows) return archiveMemo.value;
       archiveMemo.key = key;
       archiveMemo.rows = this.archiveRows;
@@ -334,23 +408,40 @@ export function kontoraArchive() {
       return archiveMemo.value;
     },
 
-    // The rendered slice of the filtered list. The count line, the facet counts
-    // and the empty state all still read the full list, so windowing changes
-    // what is drawn and nothing else.
     archiveVisibleRows() {
-      return this.archiveView().rows.slice(0, this.archiveWindow);
+      return this._archivePage ? this.archiveRows : this.archiveView().rows.slice(0, this.archiveWindow);
     },
 
     archiveHiddenCount() {
-      return Math.max(0, this.archiveView().shown - this.archiveWindow);
+      return Math.max(0, this.archiveView().shown - this.archiveVisibleRows().length);
     },
 
     archiveShowMore() {
-      this.archiveWindow += ARCHIVE_WINDOW;
+      const page = this._archivePage;
+      if (this.archiveLoading && (!flight || flight.more || !page || page.criteria !== this._archiveCriteria)) return;
+      this.archiveWindow = (page?.offset ?? this.archiveWindow) + ARCHIVE_WINDOW;
+      if (flight) flight.more = true;
+      else return this.archiveLoad(true);
     },
 
-    archiveResetWindow() {
+    archiveResetWindow(delay = 0) {
+      const criteria = JSON.stringify(this._archiveState());
+      if (criteria === this._archiveCriteria) return;
       this.archiveWindow = ARCHIVE_WINDOW;
+      if (this.currentView !== 'archive') return;
+      cancelRead();
+      this._archiveCriteria = criteria;
+      this.archiveRows = [];
+      this.archiveError = null;
+      if (delay) {
+        this.archiveLoading = true;
+        searchTimer = setTimeout(() => {
+          searchTimer = undefined;
+          this.archiveLoad();
+        }, delay);
+      } else {
+        return this.archiveLoad();
+      }
     },
 
     archiveCountLine() {
@@ -360,30 +451,28 @@ export function kontoraArchive() {
       return hidden ? line + ' · ' + (v.shown - hidden) + ' drawn' : line;
     },
 
-    // Options come from archived rows. Keep the selected project if it is
-    // still configured or a matching row is hidden during a restore.
-    // A configured custom status appears without being named here.
+    // The pills include projects and custom statuses beyond the loaded page.
+    // Keep a selected project that is configured or hidden by a pending restore.
     archiveOptions(field) {
-      const seen = new Set();
-      this.archiveRows.forEach(r => {
-        const v = field === 'status' ? archiveRowStatus(r) : r[field];
-        if (v) seen.add(v);
-      });
-      if (field === 'project' && this.archiveProject && this.archiveKeepProject(this.archiveProject)) seen.add(this.archiveProject);
-      return [this.archiveAnyFilterValue(field), ...[...seen].sort()];
+      const facets = this._archivePage?.facets?.[field] ?? this.archiveRows.map(r => field === 'status' ? archiveRowStatus(r) : r[field]);
+      const options = new Set(facets.filter(Boolean));
+      if (field === 'project' && this.archiveProject && this.archiveKeepProject(this.archiveProject)) options.add(this.archiveProject);
+      const any = this.archiveAnyFilterValue(field);
+      options.delete(any);
+      return [any, ...[...options].sort()];
     },
 
     archiveKeepProject(name) {
       if ((this.configCache?.projects || []).some(project => project.name === name)) return true;
       for (const pending of this._archiveRestores.values()) {
-        if (!pending.superseded && this.archiveRestoringProject(pending.row) === name) return true;
+        if (!pending.superseded && pending.row && this.archiveRestoringProject(pending.row) === name) return true;
       }
       return false;
     },
 
     archiveReconcileProjectFilter() {
       const name = this.archiveProject;
-      if (name && !this.archiveKeepProject(name) && !this.archiveRows.some(row => row.project === name)) {
+      if (name && !this.archiveOptions('project').includes(name)) {
         this.archiveSetFilter('project', '');
       }
     },
@@ -421,7 +510,7 @@ export function kontoraArchive() {
     },
 
     archiveClearFilters() {
-      this.archiveQuery = '';
+      this._archiveQuery = '';
       this.archiveStatus = 'all';
       this.archiveProject = '';
       this.archivePipeline = 'all';
@@ -433,7 +522,7 @@ export function kontoraArchive() {
     // Cut one parsed token back out of the query, by the substring it was
     // written as.
     archiveRemoveToken(term) {
-      this.archiveQuery = filterSplitTerms(this.archiveQuery).filter(t => t !== term).join(' ');
+      this._archiveQuery = filterSplitTerms(this.archiveQuery).filter(t => t !== term).join(' ');
       this.archiveResetWindow();
     },
 
@@ -462,8 +551,11 @@ export function kontoraArchive() {
     // ---- mobile list and picker --------------------------------------------
 
     archiveMobileSummary() {
-      if (this.archiveLoading) return 'Loading archive…';
-      if (this.archiveError && !this.archiveRows.length) return 'Archive unavailable';
+      if (!this.archiveRows.length) {
+        if (this.archiveLoading) return 'Loading archive…';
+        if (this.archiveError) return 'Archive unavailable';
+        if (!this.archiveEmpty()) return '';
+      }
       const { total, shown } = this.archiveView();
       const count = total.toLocaleString() + (total === 1 ? ' ticket' : ' tickets');
       const order = this.archiveSortKey === 'archived' ? (this.archiveSortDir === 'asc' ? 'Oldest first' : 'Newest first')
@@ -668,7 +760,7 @@ export function kontoraArchive() {
       this.archiveDetailLoading = true;
       try {
         while (mine()) {
-          const res = await fetch('/api/tickets/' + encodeURIComponent(row.id));
+          const res = await fetch(this.ticketURL({ id: row.id }));
           if (!mine()) return;
           if (res.status === 401) this.needsAuth = true;
           if (!res.ok) throw new Error(res.status === 404 ? 'Historical ticket ' + row.id + ' is missing. It may have been deleted.' : 'Failed to load ticket details (' + res.status + ')');
@@ -819,14 +911,16 @@ export function kontoraArchive() {
     // Old restore callbacks must refresh the current epoch, not reinsert captured rows.
     async archiveRestore(id) {
       const idx = this.archiveRows.findIndex(r => r.id === id);
-      if (idx < 0 || this._archiveRestores.has(id)) return;
-      const pending = { row: this.archiveRows[idx], epoch: this._archiveEpoch, superseded: false };
+      // A deep link can open an archived ticket outside the loaded pages.
+      const detail = this.archiveDetailOpen() && this.selectedTicket.id === id && this.selectedTicket.status === 'archived'
+        && !this.isSecondary(this.selectedTicket) && !this.archiveDetailLoading;
+      if ((idx < 0 && !detail) || this._archiveRestores.has(id)) return;
+      const pending = { row: this.archiveRows[idx], epoch: this._archiveEpoch, criteria: this._archiveCriteria, superseded: false };
       this._archiveRestores.set(id, pending);
-      const mine = () => pending.epoch === this._archiveEpoch && this.currentView === 'archive';
-      this._archiveTouchRow(id);
-      this.archiveRows = this.archiveRows.filter(r => r.id !== id);
+      const mine = () => pending.epoch === this._archiveEpoch && this.currentView === 'archive' && !this._appDestroyed;
+      flight?.hidden.add(id);
+      this._archiveRemoveVisibleRow(id);
       if (this.selectedTicket && this.selectedTicket.id === id) this.archiveCloseDetail();
-      let refresh = false;
       try {
         const res = await fetch('/api/tickets/' + encodeURIComponent(id) + '/restore', { method: 'POST' });
         if (!res.ok) {
@@ -834,68 +928,83 @@ export function kontoraArchive() {
           throw new Error(err.error || 'restore failed (' + res.status + ')');
         }
         const ticket = await res.json();
-        if (!mine() || pending.superseded) {
-          refresh = true;
-          return;
-        }
-        this.archiveDropRow(id);
+        if (!mine() || pending.superseded) return;
         this.applyTicketUpdate(ticket);
         this.recomputeBoard();
         this.showToast(id + ' restored to the board · ' + (ticket.status || ''));
       } catch (e) {
         if (mine() && !pending.superseded) {
-          this._archiveTouchRow(id);
-          const back = this.archiveRows.filter(r => r.id !== id);
-          const row = pending.row;
-          const project = this.archiveRestoringProject(row);
-          back.splice(Math.min(idx, back.length), 0, project === row.project ? row : { ...row, project });
-          this.archiveRows = back;
           this.error = String((e && e.message) || e);
-        } else {
-          refresh = true;
+          if (pending.row && pending.criteria === this._archiveCriteria) {
+            const project = this.archiveRestoringProject(pending.row);
+            const row = project === pending.row.project ? pending.row : { ...pending.row, project };
+            const state = this._archiveState();
+            if (archiveRowMatches(archiveKeys(row), archiveParseQuery(state.query), state, this._archivePage?.cutoff ?? archiveCutoff(state.range, this.now))) {
+              const back = this.archiveRows.filter(r => r.id !== id);
+              back.splice(Math.min(idx, back.length), 0, row);
+              this.archiveRows = back;
+              this._archivePage?.hidden.delete(id);
+              // A read begun during the restore can still be hiding this row.
+              if (flight?.hidden.has(id)) flight.restart = true;
+            }
+          }
         }
       } finally {
         this._archiveRestores.delete(id);
-        if (refresh && this.currentView === 'archive') this.archiveLoad();
-        else if (mine() && !this._archiveFlight) this.archiveReconcileProjectFilter();
+        // Refresh page boundaries and totals if the view is still open, even
+        // when this restore started in a previous view or under other filters.
+        this.archiveLoad();
       }
     },
 
-    // A ticket that is no longer archived leaves the list, and takes the
-    // overlay with it: a restore from another browser or a file edit would
-    // otherwise leave a read-only page open on a ticket that is back on the
-    // board.
-    archiveDropRow(id) {
-      this._archiveTouchRow(id);
-      const pending = this._archiveRestores.get(id);
-      if (pending) pending.superseded = true;
-      if (this._archiveDetailId === id) this.archiveCloseDetail();
-      if (!this.archiveRows.some(r => r.id === id)) return;
-      this.archiveRows = this.archiveRows.filter(r => r.id !== id);
+    _archiveRemoveVisibleRow(id) {
+      if (!this.archiveRows.some(row => row.id === id)) return false;
+      this.archiveRows = this.archiveRows.filter(row => row.id !== id);
+      this._archivePage?.hidden.add(id);
+      return true;
     },
 
-    // Patch one row in place of a reload, for the SSE update that arrives when
-    // a ticket is archived while this view is open.
+    // A restore or deletion removes the row and closes its read-only overlay.
+    // For off-page tickets, only a confirmed Archive removal changes the list.
+    archiveDropRow(id, confirmedArchiveRemoval = false) {
+      const pending = this._archiveRestores.get(id);
+      const supersedesRestore = pending && !pending.superseded;
+      if (pending) pending.superseded = true;
+      const detail = this._archiveDetailId === id;
+      if (detail) this.archiveCloseDetail();
+      if (this._archiveRemoveVisibleRow(id) || supersedesRestore || detail || confirmedArchiveRemoval) this._archiveInvalidatePage();
+    },
+
     archivePatchRow(ticket) {
-      this._archiveTouchRow(ticket.id);
       const pending = this._archiveRestores.get(ticket.id);
       if (pending) pending.superseded = true;
       const idx = this.archiveRows.findIndex(r => r.id === ticket.id);
-      if (idx < 0) {
-        // A ticket archived from somewhere else: the list has to be re-read,
-        // because the row carries a wall time the event does not.
-        this.archiveLoad();
-        return;
+      if (idx >= 0) {
+        const next = this.archiveRows.slice();
+        const row = {
+          ...next[idx], title: ticket.title,
+          ...('path' in ticket ? { path: ticket.path, project: this.ticketProjectName(ticket) } : {}),
+          ...('pipeline' in ticket ? { pipeline: ticket.pipeline } : {}),
+          ...('agent' in ticket ? { agent: ticket.agent } : {}),
+          ...('branch' in ticket ? { branch: ticket.branch } : {}),
+          status: ticket.archived_from || '',
+          archived_at: ticket.archived_at ?? next[idx].archived_at,
+          archived_by: ticket.archived_by,
+        };
+        const page = this._archivePage;
+        if (page) {
+          const state = this._archiveState();
+          if (archiveRowMatches(archiveKeys(row), archiveParseQuery(state.query), state, page.cutoff)) next[idx] = row;
+          else { next.splice(idx, 1); page.shown--; }
+          archiveOrderRows(next, state);
+        } else {
+          next[idx] = row;
+        }
+        this.archiveRows = next;
       }
-      const next = this.archiveRows.slice();
-      next[idx] = Object.assign({}, next[idx], {
-        title: ticket.title,
-        ...('path' in ticket ? { path: ticket.path, project: this.ticketProjectName(ticket) } : {}),
-        status: ticket.archived_from || '',
-        archived_at: ticket.archived_at,
-        archived_by: ticket.archived_by,
-      });
-      this.archiveRows = next;
+      // The event cannot give us the new page boundary, counts or facets;
+      // and the row projection (e.g. wall time and legacy mtime) can differ.
+      this._archiveInvalidatePage();
     },
   };
 }

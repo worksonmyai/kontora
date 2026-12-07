@@ -55,6 +55,7 @@ func TestBuildView_GraphTopologyAndExecution(t *testing.T) {
 			assert.False(t, v.GraphExecution.Loops[0].Exhausted, "using the last allowance is not an exhausted transition")
 			data, err := json.Marshal(v.GraphExecution)
 			require.NoError(t, err)
+			assert.NotContains(t, string(data), `"start_node"`, "an older execution leaves its origin unknown")
 			if detail {
 				assert.Len(t, v.GraphExecution.Transitions, 2)
 				assert.Len(t, v.GraphExecution.PreviousExecutions, 1)
@@ -261,6 +262,8 @@ func TestBuildView_GraphSavedDisplayEvidence(t *testing.T) {
 			tk.GraphState.NodeTemplates = map[string]string{"work": "code", "unused": "code"}
 			tk.GraphState.LoopLimits = map[string]int{"again": 2, "future": 3}
 			tk.GraphState.LoopCounts["retired"] = 4
+			tk.GraphState.StartNode = "work"
+			tk.GraphState.PreviousExecutions[0].StartNode = "again"
 			tk.GraphState.Transitions = append(tk.GraphState.Transitions, ticket.GraphTransition{From: "again", Port: "exhausted", To: "stop", LoopCount: 2, Revision: 7})
 			tk.History = nil
 			persisted, err := ticket.ParseBytes([]byte("---\nid: saved\nkontora: true\npipeline: graph\nstage: work\nstatus: paused\n---\n# Saved execution\n"))
@@ -275,6 +278,7 @@ func TestBuildView_GraphSavedDisplayEvidence(t *testing.T) {
 				v := BuildView(cfg, saved, detail)
 				require.NotNil(t, v.GraphExecution)
 				assert.Equal(t, "code", v.GraphExecution.CurrentTemplate, "saved templates are available before the first visit completes")
+				assert.Equal(t, "work", v.GraphExecution.StartNode)
 				assert.Equal(t, []GraphLoopView{
 					{NodeID: "again", Used: 2, Max: 2, Exhausted: true},
 					{NodeID: "future", Used: 0, Max: 3},

@@ -16,7 +16,18 @@ import (
 	glua "github.com/yuin/gopher-lua"
 )
 
-func (v *vm) stateModule(dir string) *glua.LTable {
+type stateStore func(ctx context.Context, op, key string, data, previous json.RawMessage) (json.RawMessage, error)
+
+func (v *vm) stateModule(dir string, memory *MemoryState) *glua.LTable {
+	var access stateStore = func(ctx context.Context, op, key string, data, previous json.RawMessage) (json.RawMessage, error) {
+		return stateAccess(ctx, dir, op, key, data, previous)
+	}
+	location := "memory state"
+	if memory != nil {
+		access = memory.access
+	} else if dir != "" {
+		location = fmt.Sprintf("state file %q", stateFilePath(dir))
+	}
 	mod := v.L.NewTable()
 	for _, op := range []string{"get", "set", "delete"} {
 		mod.RawSetString(op, v.callOnly("k.state."+op, func(L *glua.LState) int {
@@ -32,14 +43,14 @@ func (v *vm) stateModule(dir string) *glua.LTable {
 				}
 				data = v.encodeStateValue(L, L.Get(2), op)
 			}
-			value, err := stateAccess(ctx, dir, op, string(key), data, nil)
+			value, err := access(ctx, op, string(key), data, nil)
 			if err != nil {
 				L.RaiseError("k.state.%s: %s", op, err)
 			}
 			if op != "get" {
 				return 0
 			}
-			L.Push(v.decodeStateValue(L, value, dir, op))
+			L.Push(v.decodeStateValue(L, value, location, op))
 			return 1
 		}))
 	}
@@ -48,7 +59,7 @@ func (v *vm) stateModule(dir string) *glua.LTable {
 		if !ok {
 			L.ArgError(1, "state key must be a string")
 		}
-		return v.updateState(L, dir, string(key), L.CheckFunction(2))
+		return v.updateState(L, access, location, string(key), L.CheckFunction(2))
 	}))
 	return mod
 }
@@ -65,13 +76,13 @@ func (v *vm) encodeStateValue(state *glua.LState, value glua.LValue, op string) 
 	return data
 }
 
-func (v *vm) decodeStateValue(state *glua.LState, data json.RawMessage, dir, op string) glua.LValue {
+func (v *vm) decodeStateValue(state *glua.LState, data json.RawMessage, location, op string) glua.LValue {
 	if data == nil {
 		return glua.LNil
 	}
 	decoded, err := v.json.decode(state.Context(), data)
 	if err != nil {
-		state.RaiseError("k.state.%s: decode state file %q: %s", op, stateFilePath(dir), err)
+		state.RaiseError("k.state.%s: decode %s: %s", op, location, err)
 	}
 	return decoded
 }
@@ -81,18 +92,18 @@ var (
 	errCorruptState = errors.New("corrupt plugin state")
 )
 
-// The callback runs without the file lock; retry it if another writer changed the key.
-func (v *vm) updateState(state *glua.LState, dir, key string, update *glua.LFunction) int {
+// The callback runs without the state lock. Retry if another writer changed the key.
+func (v *vm) updateState(state *glua.LState, access stateStore, location, key string, update *glua.LFunction) int {
 	ctx := state.Context()
 	var err error
 	for range 8 {
 		var previous json.RawMessage
-		previous, err = stateAccess(ctx, dir, "get", key, nil, nil)
+		previous, err = access(ctx, "get", key, nil, nil)
 		if err != nil {
 			break
 		}
 		state.Push(update)
-		state.Push(v.decodeStateValue(state, previous, dir, "update"))
+		state.Push(v.decodeStateValue(state, previous, location, "update"))
 		state.Call(1, 1)
 		value := state.Get(-1)
 		state.Pop(1)
@@ -100,7 +111,7 @@ func (v *vm) updateState(state *glua.LState, dir, key string, update *glua.LFunc
 			return 0
 		}
 		data := v.encodeStateValue(state, value, "update")
-		_, err = stateAccess(ctx, dir, "update", key, data, previous)
+		_, err = access(ctx, "update", key, data, previous)
 		if !errors.Is(err, errStateChanged) {
 			break
 		}

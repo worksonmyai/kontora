@@ -93,7 +93,9 @@ var Commands = []Command{
 	{Name: "summary", Group: "Tickets", Desc: "Set a ticket's summary", Config: true, Store: true, Remote: true, TicketID: true, Args: "[TEXT]"},
 	{Name: "pause", Group: "Running work", Desc: "Pause a running ticket", Config: true, Store: true, Remote: true, TicketID: true},
 	{Name: "retry", Group: "Running work", Desc: "Re-queue a paused ticket", Config: true, Store: true, Remote: true, TicketID: true},
-	{Name: "workflow-restart", Group: "Running work", Desc: "Restart a graph workflow at its entry (requires daemon)", Config: true, Remote: true, TicketID: true},
+	{Name: "workflow-restart", Group: "Running work", Desc: "Restart a graph workflow at its entry or a selected node (requires daemon)", Config: true, Remote: true, TicketID: true, Flags: []Flag{
+		{Name: "from", Desc: "Start the new execution at this node; refuses end nodes and conditions", Value: "text"},
+	}},
 	{Name: "release", Group: "Running work", Desc: "Release a human or plugin wait, or record deployment evidence (requires daemon)", Config: true, Remote: true, Args: "[TICKET_ID]", Flags: []Flag{
 		{Name: "execution-id", Desc: "Inspected workflow execution ID", Value: "text"},
 		{Name: "wait-id", Desc: "Inspected wait ID", Value: "text"},
@@ -195,7 +197,8 @@ var Commands = []Command{
 		{Name: "list", Desc: "Show live plugin status and unconfigured bundled plugins", Config: true, Remote: true},
 		{Name: "describe", Desc: "Print a plugin descriptor", Args: "NAME|PATH", Config: true},
 		{Name: "check", Desc: "Check a Lua script and its descriptor", Args: "PATH"},
-		{Name: "call", Desc: "Run one probe, action, deliver, or doctor call locally", Args: "NAME|PATH METHOD", Config: true, Flags: []Flag{
+		{Name: "call", Desc: "Run one probe, action, deliver, or doctor call locally (event requires --fixture)", Args: "NAME|PATH METHOD", Config: true, Flags: []Flag{
+			{Name: "fixture", Desc: "Run offline with scripted host responses", Value: "path"},
 			{Name: "with", Desc: "Settings for the wait mode, action, channel, or doctor call", Value: "json"},
 			{Name: "plugin-with", Desc: "Override plugin-level settings", Value: "json"},
 			{Name: "input", Desc: "Probe, action, or delivery input", Value: "json"},

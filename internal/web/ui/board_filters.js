@@ -249,7 +249,14 @@ export function kontoraBoardFilters() {
       }
       const field = key === 'project' ? t => this.ticketProjectName(t) : key === 'machine' ? t => this.sourceName(t) : ticketEpicID;
       const partials = [...values.values()].filter(row => !row.exact && key !== 'is');
-      for (const ticket of this.allBoardTickets()) {
+      if (this.boardScoped) {
+        const counts = this.scopedBoard?.facets?.[key] || {};
+        for (const [name, count] of Object.entries(counts)) {
+          add(name);
+          values.get(normalize(name)).count = count;
+          for (const row of partials) if (name.toLowerCase().includes(row.value)) row.count += count;
+        }
+      } else for (const ticket of this.allBoardTickets()) {
         if (!cols.has(ticket.status) || (!this.isSecondary(ticket) && ticket.kind === 'epic' && !this.epicIsAgent(ticket))) continue;
         if (this.sourceFilter && this.sourceFilter !== (this.isSecondary(ticket) ? ticket.source : 'primary')) continue;
         const name = key !== 'is' && field(ticket);

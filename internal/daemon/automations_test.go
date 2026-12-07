@@ -428,6 +428,8 @@ func TestAutomationPromptContext(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, p.Args[len(p.Args)-1], fmt.Sprintf(`daily-report|3|manual|%s|Previous report|repository context|tst-input|{"ticket_id":"tst-input"}`, saved.Branch))
 	assert.Contains(t, p.Args[len(p.Args)-1], "kontora result --input-file")
+	assert.Contains(t, p.Args[len(p.Args)-1], "If you cannot ask, record why.")
+	assert.Contains(t, p.Args[len(p.Args)-1], "Use blocked only when none of these steps lets you finish the required work.")
 	assert.Contains(t, p.Args[len(p.Args)-1], def.ID)
 	repo, err := filepath.EvalSymlinks(h.repoDir)
 	require.NoError(t, err)

@@ -405,10 +405,33 @@ kontora workflow-restart TICKET_ID
 `workflow-restart` starts a new execution at the graph's `entry`. It resets visit
 and loop counters, but retains history, sidecar numbering and the existing
 worktree. It invalidates old wait IDs and does not undo shell effects or discard
-files. Restart uses the same daemon cleanup as Retry before starting a new
-execution. If prior work is active or its termination is uncertain, Restart
-reports the blocker and refuses to replace it. Use Restart when a changed
-definition can no longer continue the saved execution.
+files. A restart at entry uses the same daemon cleanup as Retry. If prior work is
+active or its termination is uncertain, the daemon reports the blocker and
+refuses replacement. Use workflow restart when a changed definition can no longer
+continue the saved execution.
+
+```sh
+kontora workflow-restart --from fix-review TICKET_ID
+```
+
+`--from NODE` starts the new execution at `NODE` under the current definition.
+The command prints the node's configured exits and applies the preview without
+asking for confirmation. If the first node that runs differs from `NODE`, the
+command shows it too. Earlier nodes are skipped, not marked complete. Loop
+counters start at zero, so starting at a loop spends one repeat. The previous
+execution stays in `graph_state.previous_executions`. The `graph_state.start_node`
+field records where the new execution began. If the first node to run is an
+agent with `handoff: previous`, the command warns that there is no earlier output
+to pass.
+
+The ticket must have a saved execution. The target can be an agent, check,
+action, loop or wait. The daemon refuses any target that can reach a condition
+without producing the result it needs. Unlike a restart at entry, `--from`
+does not cancel a wait or clear recovery records. An active wait, queued
+continuation, running probe or pending recovery record blocks the request.
+Unresolved dependencies block a restart that would run an executable node.
+If the daemon is too old for `--from`, the CLI reports that an upgrade is needed.
+It does not restart at entry.
 
 To select a node without resetting the execution, use [`set-stage`](#kontora-set-stage-ticket_id-stage_or_node).
 Graph annotations and Plannotator rework are deferred and refused. Upgrade all
@@ -955,6 +978,13 @@ stage is complete, not the whole ticket or human acceptance. Review completion
 can still leave fixes for later stages. Fixture work is not complete if the
 stage still requires production foundations or other acceptance evidence.
 
+Before reporting `blocked`, try permitted fixes and finish independent work. If
+the user can help, ask and wait for a reply before submitting a terminal result.
+Use `blocked` only when these steps cannot resolve the obstacle. The user cannot
+answer a stopped run, and retrying without a change usually hits the same
+obstacle. The summary explains what you tried. `next_step` says what would let
+the work resume.
+
 `blocked`, or a missing/invalid result after a clean supervised run, pauses the
 same stage without consuming a retry or deleting the worktree. It does not enter
 pipeline `retry` or `back` policies. A complete report cannot override execution
@@ -1178,7 +1208,7 @@ Pass `--run-plugin-doctor` only if you trust the config and its scripts. The fla
 | `kontora plugin reload NAME` | Ask the daemon to reload its config and all configured scripts. `NAME` must be known to the daemon. A CLI-only `not_configured` entry does not qualify. |
 | `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if a wait mode has `min_poll` below 10 seconds. |
-| `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor` locally. |
+| `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor` locally. Add `--fixture FILE` to run offline. `event` requires `--fixture`. |
 | `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
 
 `plugin list` and `plugin reload` require a reachable daemon web API. Both
@@ -1190,7 +1220,9 @@ For `describe` and `call`, use a configured name, a bundled name, or a script pa
 
 Only call scripts you trust. Callbacks can use host modules, including commands and HTTP. State is temporary unless you pass `--state-dir PATH`.
 
-For `plugin call`, `--plugin-with JSON` replaces the configured plugin-level settings. Descriptor defaults still apply. Use `--with JSON` for wait, action, or channel settings. With `doctor`, use either `--plugin-with` or its alias `--with`.
+For an offline call, pass `--fixture FILE` and name an embedded plugin or a `.lua` file. Fixture mode does not read config or resolve configured aliases. Do not combine `--fixture` with `--config`, `--input`, `--state-dir`, `--with`, or `--plugin-with`. See [Test a callback offline](plugin-development.md#test-a-callback-offline) for the fixture format.
+
+For an ordinary `plugin call`, `--plugin-with JSON` replaces the configured plugin-level settings. Descriptor defaults still apply. Use `--with JSON` for wait, action, or channel settings. With `doctor`, use either `--plugin-with` or its alias `--with`.
 
 `--input JSON` takes probe fields such as `commit`, action fields such as `invocation_id`, or a delivery object with `channel` and `event`. For `probe` and `action`, set `mode` if the script declares more than one choice for that method. For `deliver`, set `channel.type` if the script declares more than one channel.
 
@@ -1201,7 +1233,12 @@ kontora plugin call ./example-action.lua action
 
 An action returns a declared `port` and can include `summary` and `output`.
 
-A callback error prints a JSON error and exits 1. Argument and script-load errors go to stderr without a JSON result. A `fail` row from `plugin call ... doctor` is a result, not a call error. Lua `print` and `k.log` output go to stderr.
+A callback error prints a JSON error and exits 1. Argument, script-load, and
+fixture errors go to stderr and leave stdout empty. If the callback also
+fails, a transcript mismatch or unused expectation takes precedence.
+
+A `fail` row from `plugin call ... doctor` is a result, not a call error.
+Lua `print` and `k.log` output go to stderr.
 
 See [Plugins](plugins.md) for setup and [Plugin development](plugin-development.md)
 for the Lua API and a test example.

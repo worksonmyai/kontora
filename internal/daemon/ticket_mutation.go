@@ -223,11 +223,11 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 		return err
 	}
 	r.wrote = true
+	cached := r.d.replaceTicketStateLocked(t.ID, &ticketState{ticket: t, filePath: st.FilePath, modTime: modTime})
 	var previous *ticket.Ticket
-	if cached, ok := r.d.tickets[t.ID]; ok {
+	if cached != nil {
 		previous = cached.ticket
 	}
-	r.d.tickets[t.ID] = &ticketState{ticket: t, filePath: st.FilePath, modTime: modTime}
 	if r.ctx.Value(terminalTransitionKey{}) == t.ID {
 		r.d.authorizeTerminalCleanupLocked(r.d.ticketLog(t.ID), current.Ticket, t, st.FilePath)
 	}

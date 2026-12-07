@@ -10076,10 +10076,11 @@ test("the notifications model reads the block as the form holds it", async () =>
   assert.deepEqual({ ...state.settingsNotifChannel("ops").headers }, { "X-Kontora": "board" });
   // Read off the type rather than stored: a webhook draws url, method and
   // headers, and nothing a telegram channel would.
-  assert.equal(state.settingsNotifHasField("ops", "url"), true);
-  assert.equal(state.settingsNotifHasField("ops", "chat_id"), false);
-  assert.equal(state.settingsNotifTarget("ops"), "POST https://example.com/hooks/kontora");
-  assert.equal(state.settingsNotifSecretLabel("tg-me"), "secret from $KONTORA_TG_TOKEN");
+  const ops = state.settingsNotifChannel("ops");
+  assert.equal(state.settingsNotifHasField(ops.type, "url"), true);
+  assert.equal(state.settingsNotifHasField(ops.type, "chat_id"), false);
+  assert.equal(state.settingsNotifTarget(ops), "POST https://example.com/hooks/kontora");
+  assert.equal(state.settingsNotifSecretLabel(state.settingsNotifChannel("tg-me")), "secret from $KONTORA_TG_TOKEN");
 });
 
 test("an absent notifications block reads as enabled with nothing configured", async () => {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -40,18 +41,22 @@ type workflowEvent struct {
 // remains available after all current applications finish: historical receipts
 // intentionally satisfy waits registered later, including several tickets.
 type workflowEventApplication struct {
-	TicketID    string                `json:"ticket_id"`
-	FilePath    string                `json:"file_path"`
-	RepoPath    string                `json:"repo_path"`
-	Branch      string                `json:"branch"`
-	Pipeline    string                `json:"pipeline"`
-	Stage       string                `json:"stage"`
-	ExecutionID string                `json:"execution_id"`
-	WaitID      string                `json:"wait_id"`
-	Revision    uint64                `json:"revision"`
-	Fingerprint string                `json:"fingerprint"`
-	After       pipeline.GraphAdvance `json:"after"`
-	Applied     bool                  `json:"applied,omitempty"`
+	workflowReleaseSource
+	After   pipeline.GraphAdvance `json:"after"`
+	Applied bool                  `json:"applied,omitempty"`
+}
+
+type workflowReleaseSource struct {
+	TicketID    string `json:"ticket_id"`
+	FilePath    string `json:"file_path"`
+	RepoPath    string `json:"repo_path"`
+	Branch      string `json:"branch"`
+	Pipeline    string `json:"pipeline"`
+	Stage       string `json:"stage"`
+	ExecutionID string `json:"execution_id"`
+	WaitID      string `json:"wait_id"`
+	Revision    uint64 `json:"revision"`
+	Fingerprint string `json:"fingerprint"`
 }
 
 func workflowEventKey(kind, id string) string {
@@ -189,7 +194,7 @@ func (d *Daemon) pluginReleasePending(t *ticket.Ticket) bool {
 	return false
 }
 
-func (d *Daemon) checkAcceptedWaitRelease(t *ticket.Ticket, receiptID string) error {
+func (d *Daemon) scanBoardWorkflowEvents(visit func(*workflowEvent) error) error {
 	dir := d.workflowEventsDir()
 	entries, err := workflowEventEntries(dir)
 	if err != nil {
@@ -203,11 +208,52 @@ func (d *Daemon) checkAcceptedWaitRelease(t *ticket.Ticket, receiptID string) er
 		if err != nil {
 			return err
 		}
-		if event.Receipt.ID != receiptID && workflowEventHasApplication(event, t) {
-			return workflowReleaseConflict("wait already has an accepted release receipt")
+		if err := visit(event); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func (d *Daemon) checkAcceptedWaitRelease(t *ticket.Ticket, path, receiptID string) error {
+	return d.scanBoardWorkflowEvents(func(event *workflowEvent) error {
+		if event.Receipt.ID != receiptID && workflowEventHasApplication(event, t, path) {
+			return workflowReleaseConflict("wait already has an accepted release receipt")
+		}
+		return nil
+	})
+}
+
+type workflowReleaseIndex struct {
+	owners map[workflowWaitKey][]workflowReleaseSource
+	err    error
+}
+
+// Scan board receipts once per pass for human and deployment waits.
+func (d *Daemon) indexAcceptedWaitReleases() workflowReleaseIndex {
+	owners := make(map[workflowWaitKey][]workflowReleaseSource)
+	err := d.scanBoardWorkflowEvents(func(event *workflowEvent) error {
+		for _, application := range event.Applications {
+			// A synced board may receive the applied marker before the ticket update.
+			key := application.waitKey()
+			owners[key] = append(owners[key], application.workflowReleaseSource)
+		}
+		return nil
+	})
+	return workflowReleaseIndex{owners: owners, err: err}
+}
+
+func (r workflowReleaseIndex) owns(t *ticket.Ticket, path string) bool {
+	for _, source := range r.owners[currentWorkflowWaitKey(t)] {
+		if source.matchesSource(t, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Daemon) workflowControlJournalConflict(id string) error {
+	return workflowReleaseConflict(fmt.Sprintf("workflow control journal is present or inaccessible. Check %s on the daemon host", workflowControlPath(d.config(), id)))
 }
 
 func (d *Daemon) releaseApplication(t *ticket.Ticket, path string, receipt *ticket.WorkflowReceipt, port string) (*workflowEventApplication, error) {
@@ -218,7 +264,10 @@ func (d *Daemon) releaseApplication(t *ticket.Ticket, path string, receipt *tick
 	w := s.Wait
 	plugin := ticket.IsPluginWaitKind(w.Kind)
 	if !plugin {
-		if err := d.checkAcceptedWaitRelease(t, receipt.ID); err != nil {
+		if workflowControlPending(d.config(), t.ID) {
+			return nil, d.workflowControlJournalConflict(t.ID)
+		}
+		if err := d.checkAcceptedWaitRelease(t, path, receipt.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -261,15 +310,26 @@ func (d *Daemon) releaseApplication(t *ticket.Ticket, path string, receipt *tick
 		return nil, workflowReleaseConflict(after.Reason)
 	}
 	setReleaseWake(&after, w, port, receipt)
-	if plugin {
-		// A receipt must not reserve a port whose destination cannot start.
-		if err := d.prepareControlWait(t, &after); err != nil {
-			return nil, workflowReleaseConflict(err.Error())
-		}
+	if err := d.prepareReleaseDestination(t, &after, plugin); err != nil {
+		return nil, workflowReleaseConflict(err.Error())
 	}
-	return &workflowEventApplication{TicketID: t.ID, FilePath: path, RepoPath: t.Path, Branch: t.Branch,
+	source := workflowReleaseSource{TicketID: t.ID, FilePath: path, RepoPath: t.Path, Branch: t.Branch,
 		Pipeline: t.Pipeline, Stage: t.Stage, ExecutionID: s.ExecutionID, WaitID: w.ID, Revision: s.Revision,
-		Fingerprint: s.DefinitionFingerprint, After: after}, nil
+		Fingerprint: s.DefinitionFingerprint}
+	return &workflowEventApplication{workflowReleaseSource: source, After: after}, nil
+}
+
+func (d *Daemon) prepareReleaseDestination(t *ticket.Ticket, after *pipeline.GraphAdvance, freeze bool) error {
+	if after.Wait == nil {
+		return nil
+	}
+	if freeze {
+		return d.prepareControlWait(t, after)
+	}
+	// Human and deployment destinations freeze their wait evidence at application.
+	proposed := *after
+	proposed.State = after.State.Clone()
+	return d.prepareControlWait(t, &proposed)
 }
 
 func (d *Daemon) checkPluginReleaseAuthority(t *ticket.Ticket) error {
@@ -281,7 +341,7 @@ func (d *Daemon) checkPluginReleaseAuthority(t *ticket.Ticket) error {
 	case t.ClaimedBy != d.instanceName:
 		return workflowReleaseConflict(fmt.Sprintf("plugin wait is claimed by daemon %q", t.ClaimedBy))
 	case workflowControlPending(d.config(), t.ID):
-		return workflowReleaseConflict("a saved workflow transition has not replayed")
+		return d.workflowControlJournalConflict(t.ID)
 	case d.pluginReleasePending(t):
 		return workflowReleaseConflict("plugin wait has a release journal to replay")
 	default:
@@ -309,9 +369,8 @@ func setReleaseWake(after *pipeline.GraphAdvance, w *ticket.WorkflowWait, port s
 	}
 }
 
-// WorkflowRelease acknowledges only after acceptance and the selected graph
-// transition are on disk. Reconciliation applies a receipt only at its accepted
-// revision. Stale request retries return the stored receipt without advancing.
+// WorkflowRelease acknowledges durable acceptance, even if applying the
+// selected transition must wait for recovery.
 func (d *Daemon) WorkflowRelease(id string, req web.WorkflowReleaseRequest) (*ticket.WorkflowReceipt, error) {
 	if err := req.Validate(); err != nil {
 		return nil, workflowReleaseConflict(err.Error())
@@ -439,12 +498,36 @@ func (d *Daemon) acceptDeploymentRelease(req web.DeploymentReleaseRequest) (*tic
 	receipt := &ticket.WorkflowReceipt{ID: workflowEventKey("deployment", req.EventID), RequestID: req.EventID,
 		Operator: req.Operator, Repository: repository, Commit: req.Commit, Environment: req.Environment, AcceptedAt: d.waitNow().UTC()}
 	event := &workflowEvent{Version: 1, Kind: "deployment", Deployment: &req, Receipt: receipt}
-	if err := saveWorkflowEvent(path, event); err != nil {
+	stored, err := d.recordDeploymentReceipt(path, event)
+	if err != nil {
 		return nil, err
 	}
-	d.reconcileWorkflowEvent(path, event)
+	d.reconcileWorkflowEvent(path, stored)
 	d.signalWorkflowWait()
-	return receipt.Clone(), nil
+	return stored.Receipt.Clone(), nil
+}
+
+func (d *Daemon) recordDeploymentReceipt(path string, event *workflowEvent) (*workflowEvent, error) {
+	dir := expandTilde(d.config().TicketsDir)
+	err := ticket.WithBoardMutation(dir, func() error {
+		if err := ticket.CheckBoardControl(dir); err != nil {
+			return err
+		}
+		// A second daemon may have accepted the same event while Git was running.
+		previous, err := readWorkflowEvent(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return saveWorkflowEvent(path, event)
+		}
+		if err != nil {
+			return err
+		}
+		if previous.Kind != "deployment" || !sameDeploymentRelease(*previous.Deployment, *event.Deployment) {
+			return workflowReleaseConflict("event_id was already accepted with a different payload")
+		}
+		event = previous
+		return nil
+	})
+	return event, err
 }
 
 // reconcileWorkflowEvents is called without d.mu on arrival, registration, and
@@ -496,26 +579,109 @@ func (d *Daemon) reconcileWorkflowEventsDir(ctx context.Context, dir string, cac
 
 func (d *Daemon) reconcileWorkflowEvent(path string, event *workflowEvent) {
 	for _, application := range event.Applications {
-		if application != nil && !application.Applied {
-			if err := d.applyWorkflowEvent(event, application); err != nil {
-				if !errors.Is(err, errExecutionChanged) && !errors.Is(err, app.ErrNotFound) {
-					d.log.Error("apply workflow event", "path", path, "ticket", application.TicketID, "err", err)
-				}
+		if application.Applied {
+			d.mu.Lock()
+			ts := d.tickets[application.TicketID]
+			current := ts != nil && application.matchesSource(ts.ticket, ts.filePath)
+			d.mu.Unlock()
+			if !current {
 				continue
 			}
-			application.Applied = true
-			if err := saveWorkflowEvent(path, event); err != nil {
-				d.log.Error("mark workflow event applied", "path", path, "err", err)
-				return
-			}
 		}
+		d.reconcileWorkflowApplication(path, event, application)
 	}
 }
 
-func workflowEventHasApplication(event *workflowEvent, t *ticket.Ticket) bool {
+func (d *Daemon) reconcileWorkflowApplication(path string, event *workflowEvent, application *workflowEventApplication) {
+	key := application.waitKey()
+	if d.workflowWaitRetries[key].After(d.waitNow()) {
+		return
+	}
+	if err := d.applyWorkflowEvent(event, application); err != nil {
+		if !errors.Is(err, errExecutionChanged) && !errors.Is(err, app.ErrNotFound) {
+			d.deferWorkflowWaitRetry(key)
+			d.log.Error("apply workflow event", "path", path, "ticket", application.TicketID, "err", err)
+			d.reportWorkflowApplicationError(application, err)
+		}
+		return
+	}
+	if !application.Applied {
+		if err := d.markWorkflowApplicationApplied(path, event.Receipt.ID, application.workflowReleaseSource); err != nil {
+			d.deferWorkflowWaitRetry(key)
+			d.log.Error("mark workflow event applied", "path", path, "err", err)
+			return
+		}
+	}
+	delete(d.workflowWaitRetries, key)
+}
+
+func (d *Daemon) markWorkflowApplicationApplied(path, receiptID string, source workflowReleaseSource) error {
+	// A second daemon may append deployment applications while this ticket saves.
+	return ticket.WithOfflineWrite(expandTilde(d.config().TicketsDir), func() error {
+		event, err := readWorkflowEvent(path)
+		if err != nil {
+			return err
+		}
+		if event.Receipt.ID == receiptID {
+			for _, application := range event.Applications {
+				if application.workflowReleaseSource != source {
+					continue
+				}
+				if application.Applied {
+					return nil
+				}
+				application.Applied = true
+				return saveWorkflowEvent(path, event)
+			}
+		}
+		return errExecutionChanged
+	})
+}
+
+func (a workflowReleaseSource) waitKey() workflowWaitKey {
+	return workflowWaitKey{a.TicketID, a.ExecutionID, a.WaitID, a.Revision}
+}
+
+func (a workflowReleaseSource) matchesSource(t *ticket.Ticket, path string) bool {
+	s := t.GraphState
+	return s != nil && s.Wait != nil && sameJournalTicketPath(a.FilePath, path) && t.Path == a.RepoPath &&
+		t.Branch == a.Branch && t.Pipeline == a.Pipeline && t.Stage == a.Stage && a.waitKey() == currentWorkflowWaitKey(t) &&
+		s.DefinitionFingerprint == a.Fingerprint && !s.Wait.Disarmed && s.Wait.Phase == "pending" && t.Status == ticket.StatusPaused
+}
+
+func (d *Daemon) reportWorkflowApplicationError(a *workflowEventApplication, cause error) {
+	reason := fmt.Sprintf("apply accepted workflow release: %v", cause)
+	var saved bool
+	err := d.withTicketMutationOrigin(notify.OriginDaemon, func(repo app.MutationRepository) error {
+		st, err := repo.Get(a.TicketID)
+		if err != nil {
+			return err
+		}
+		t := st.Ticket
+		if !a.matchesSource(t, st.FilePath) || t.LastError == reason || t.HasOwnershipMetadata() || d.claimedElsewhere(t) || t.InvocationID != "" ||
+			(ticket.IsPluginWaitKind(t.GraphState.Wait.Kind) && t.ClaimedBy != d.instanceName) {
+			return nil
+		}
+		// Update only last_error so the accepted application can retry at the same revision.
+		if err := t.SetField("last_error", reason); err != nil {
+			return err
+		}
+		if err := repo.Save(st); err != nil {
+			return err
+		}
+		saved = true
+		return nil
+	})
+	if err != nil {
+		d.ticketLog(a.TicketID).Error("record workflow release failure in ticket last_error", "err", err)
+	} else if saved {
+		d.broadcastTicketUpdateLocking(a.TicketID)
+	}
+}
+
+func workflowEventHasApplication(event *workflowEvent, t *ticket.Ticket, path string) bool {
 	for _, application := range event.Applications {
-		if application != nil && application.TicketID == t.ID && application.ExecutionID == t.GraphState.ExecutionID &&
-			application.WaitID == t.GraphState.Wait.ID && application.Revision == t.GraphState.Revision {
+		if application.matchesSource(t, path) {
 			return true
 		}
 	}
@@ -552,11 +718,7 @@ func (d *Daemon) applyWorkflowEvent(event *workflowEvent, application *workflowE
 		d.enqueueWorkflowContinuation(t)
 		return nil
 	}
-	s := t.GraphState
-	if s == nil || s.Wait == nil || !sameJournalTicketPath(application.FilePath, path) || t.Path != application.RepoPath ||
-		t.Branch != application.Branch || t.Pipeline != application.Pipeline || t.Stage != application.Stage ||
-		s.ExecutionID != application.ExecutionID || s.Wait.ID != application.WaitID || s.Revision != application.Revision ||
-		s.DefinitionFingerprint != application.Fingerprint || s.Wait.Disarmed || s.Wait.Phase != "pending" {
+	if !application.matchesSource(t, path) {
 		return errExecutionChanged
 	}
 	saved, err := d.patchWorkflowWait(t, path, func(current *ticket.Ticket) error {
@@ -568,6 +730,11 @@ func (d *Daemon) applyWorkflowEvent(event *workflowEvent, application *workflowE
 		}
 		after := application.After
 		after.State = after.State.Clone()
+		if w := after.State.Wait; after.Wait != nil && w != nil {
+			if err := validateWaitWorkspaceProgress(current, w); err != nil {
+				return fmt.Errorf("arm workflow wait %q: %w", w.NodeID, err)
+			}
+		}
 		// Register the next control wait / completion cleanup marker inside the
 		// same fresh ticket mutation, never after enqueueing or acknowledging it.
 		return d.finishControlAdvance(current, after)

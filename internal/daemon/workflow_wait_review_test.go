@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -204,6 +205,81 @@ func TestWorkflowWaitTimeoutExhaustedLoop(t *testing.T) {
 			require.Equal(t, "destination", f.tkt.Stage)
 		})
 	}
+}
+
+type workflowWaitCrossingClock struct {
+	*workflowWaitTestClock
+	deadline time.Time
+	sampled  bool
+}
+
+func (c *workflowWaitCrossingClock) Now() time.Time {
+	if c.sampled {
+		return c.deadline
+	}
+	c.sampled = true
+	return c.workflowWaitTestClock.Now()
+}
+
+func TestWorkflowCheckDeadlineBeforeProbe(t *testing.T) {
+	for _, name := range []string{"during scheduling validation", "while queued", "during dispatch validation"} {
+		t.Run(name, func(t *testing.T) {
+			h, d, clock, _ := newWorkflowWaitTestFixture(t, "check")
+			before := h.readTask("tst-wait.md")
+			deadline := before.GraphState.Wait.Deadline
+			d.runner = func(context.Context, RunnerParams) (process.Result, error) {
+				t.Error("shell probe must not run after the deadline")
+				return process.Result{}, nil
+			}
+			if name == "during scheduling validation" {
+				d.workflowClock = &workflowWaitCrossingClock{workflowWaitTestClock: clock, deadline: deadline}
+				d.reconcileWorkflowWaits(t.Context())
+				require.Empty(t, d.workflowProbeJobs)
+			} else {
+				d.reconcileWorkflowWaits(t.Context())
+				require.Len(t, d.workflowProbeJobs, 1)
+				job := d.workflowProbeJobs[0]
+				d.workflowProbeJobs = nil
+				if name == "while queued" {
+					clock.Advance(deadline.Sub(clock.Now()))
+				} else {
+					d.workflowClock = &workflowWaitCrossingClock{workflowWaitTestClock: clock, deadline: deadline}
+				}
+				require.True(t, d.runWorkflowProbe(t.Context(), job))
+				require.Equal(t, before.GraphState, h.readTask("tst-wait.md").GraphState)
+				require.NoFileExists(t, workflowProbePath(h.cfg, before.ID))
+				d.reconcileWorkflowWaits(t.Context())
+			}
+			got := h.readTask("tst-wait.md")
+			require.Equal(t, "deadline", got.GraphState.Wake.Reason)
+			require.Zero(t, got.GraphState.Wait.PollCount)
+		})
+	}
+}
+
+func TestPluginWaitCompletionDeadlineSaveBackoff(t *testing.T) {
+	h := pluginWaitFixture(t, "", "return nil", nil)
+	clock := newWorkflowWaitTestClock()
+	fake := &fakePluginRegistry{probe: func(context.Context, pluginwire.ProbeInput) (pluginwire.ProbeResult, error) {
+		clock.Advance(time.Hour)
+		return pluginwire.ProbeResult{Port: "pass"}, nil
+	}}
+	d := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithPluginRegistry(fake))
+	parked := enterPluginWait(t, h, d, false)
+	path := filepath.Join(h.tasksDir, parked.ID+".md")
+	require.NoError(t, os.Chmod(path, 0444))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0644)) })
+	d.reconcileWorkflowWaits(t.Context())
+	d.background.Wait()
+	require.NoError(t, os.Chmod(path, 0644))
+	d.reconcileWorkflowWaits(t.Context())
+	require.Equal(t, parked.GraphState, h.readTask(parked.ID+".md").GraphState)
+	require.Equal(t, time.Second, d.nextWorkflowWait(clock.Now()))
+	clock.Advance(time.Second)
+	d.reconcileWorkflowWaits(t.Context())
+	got := h.readTask(parked.ID + ".md")
+	require.True(t, got.GraphState.Wait.Disarmed)
+	require.Contains(t, got.LastError, "without a completed probe")
 }
 
 func TestWorkflowQueuedProbeReconciliationDeadline(t *testing.T) {

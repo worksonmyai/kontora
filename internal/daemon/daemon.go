@@ -564,6 +564,7 @@ type Daemon struct {
 	workflowProbeJobs   []*workflowProbeJob
 	preferWorkflowProbe bool
 	workflowClock       WorkflowWaitClock
+	workflowWaitRetries map[workflowWaitKey]time.Time // guarded by workflowEventsMu
 
 	// scheduleRetry holds the backoff of a promotion that failed, keyed by
 	// ticket id. Guarded by mu.
@@ -1878,6 +1879,10 @@ func (d *Daemon) runTicket(ctx context.Context, ticketID string) {
 
 	d.mu.Unlock()
 	taskCtx, taskCancel, t, filePath, branchKey, err := d.claimExecution(ctx, cfg, ticketID, log)
+	if errors.Is(err, errWorkflowControlOnly) {
+		log.Info("picked up without a runner")
+		return
+	}
 	if err != nil {
 		log.Info("pickup refused", "err", err)
 		return

@@ -199,9 +199,12 @@ notifications:
 func TestPluginNotificationReloadWithLua(t *testing.T) {
 	for _, tt := range []struct {
 		name, kind, field, value string
+		fromWebhook, toWebhook   bool
 	}{
 		{name: "script only", kind: "post", field: "room", value: "dev"},
 		{name: "script and channel", kind: "send", field: "queue", value: "prod"},
+		{name: "Lua to webhook", toWebhook: true},
+		{name: "webhook to Lua", kind: "post", field: "room", value: "dev", fromWebhook: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newReloadHarness(t)
@@ -214,7 +217,7 @@ func TestPluginNotificationReloadWithLua(t *testing.T) {
 				default:
 				}
 				<-resume
-				w.WriteHeader(http.StatusOK)
+				w.WriteHeader(http.StatusServiceUnavailable)
 			}))
 			t.Cleanup(oldServer.Close)
 			defer release()
@@ -231,18 +234,27 @@ return k.plugin {
     end}, {type = 'private', secret = true, deliver = function() end}},
 }`, kind, field, url, field, tail)
 			}
-			yaml := func(path, kind, field, value string) string {
+			luaChannel := func(kind, field, value string) string {
+				return fmt.Sprintf("{type: chat/%s, with: {%s: %s}}", kind, field, value)
+			}
+			webhook := func(url string) string { return fmt.Sprintf("{type: webhook, url: %q}", url) }
+			yaml := func(path, channel string) string {
 				return h.yaml(configOpts{extra: fmt.Sprintf(`plugins: {chat: {path: %q}}
 notifications:
   attempts: 2
   backoff: 1ms
   channels:
-    team: {type: chat/%s, with: {%s: %s}}
-`, path, kind, field, value)})
+    team: %s
+`, path, channel)})
 			}
 			path := filepath.Join(t.TempDir(), "chat.lua")
 			require.NoError(t, os.WriteFile(path, []byte(script("post", "room", oldServer.URL, "error('try again')")), 0o600))
-			d := h.newDaemonWithConfig(t, yaml(path, "post", "room", "dev"))
+			initial, oldPath := luaChannel("post", "room", "dev"), "/dev"
+			if tt.fromWebhook {
+				initial, oldPath = webhook(oldServer.URL), "/"
+			}
+			logs := &syncBuffer{}
+			d := h.newDaemonWithConfig(t, yaml(path, initial), WithLogger(slog.New(slog.NewTextHandler(logs, nil))))
 			payload, err := json.Marshal(d.GetConfig())
 			require.NoError(t, err)
 			var info map[string]json.RawMessage
@@ -268,34 +280,43 @@ notifications:
 			send("retry")
 			select {
 			case got := <-entered:
-				require.Equal(t, "/dev", got)
+				require.Equal(t, oldPath, got)
 			case <-time.After(5 * time.Second):
-				t.Fatal("first delivery did not reach the old script")
+				t.Fatalf("timed out waiting for the first request to the old route at %q", oldPath)
 			}
 			send("queued")
 
-			if tt.kind != "post" {
-				path = filepath.Join(filepath.Dir(path), "next.lua")
+			replacement := webhook(srv.URL)
+			if !tt.toWebhook {
+				if tt.kind != "post" {
+					path = filepath.Join(filepath.Dir(path), "next.lua")
+				}
+				require.NoError(t, atomicWriteFile(path, []byte(script(tt.kind, tt.field, srv.URL, "")), 0o600))
+				replacement = luaChannel(tt.kind, tt.field, tt.value)
 			}
-			require.NoError(t, atomicWriteFile(path, []byte(script(tt.kind, tt.field, srv.URL, "")), 0o600))
-			if tt.kind != "post" {
-				h.writeConfigAtomic(t, yaml(path, tt.kind, tt.field, tt.value))
+			if replacement != initial {
+				h.writeConfigAtomic(t, yaml(path, replacement))
 			}
 			require.NoError(t, d.reloadConfig())
-			if tt.kind == "post" {
-				assert.Same(t, original, channel())
+			if replacement == initial {
+				assert.Same(t, original.(pluginChannel).channel, channel().(pluginChannel).channel,
+					"script reload must reuse the resolved channel definition")
 			}
 			release()
 
-			require.Eventually(t, func() bool { return len(requests()) == 2 }, 5*time.Second, 5*time.Millisecond)
+			require.Eventually(t, func() bool {
+				return strings.Contains(logs.String(), `msg="notification sent" channel=team ticket=queued`)
+			}, 5*time.Second, 5*time.Millisecond, "%s", logs.String())
 			got := requests()
-			for i, id := range []string{"retry", "queued"} {
-				assert.Equal(t, "/"+tt.value, got[i].path)
-				var event pluginwire.Event
-				require.NoError(t, json.Unmarshal(got[i].body, &event))
+			require.Len(t, got, 1)
+			assert.Equal(t, "/"+tt.value, got[0].path)
+			var event pluginwire.Event
+			require.NoError(t, json.Unmarshal(got[0].body, &event))
+			if !tt.toWebhook {
 				assert.Equal(t, notify.EventStatus, event.Kind)
-				assert.Equal(t, id+": done (was todo)", event.Text)
 			}
+			assert.Equal(t, "queued: done (was todo)", event.Text)
+			assert.Contains(t, logs.String(), `msg="notification stopped on reload" channel=team ticket=retry`)
 		})
 	}
 }

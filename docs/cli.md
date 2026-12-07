@@ -351,12 +351,16 @@ still active or the daemon cannot confirm it stopped, the request reports the
 blocker and does not start replacement work. A missing tmux window alone does
 not prove that detached processes stopped.
 
+If the daemon lock blocks a local retry, `kontora retry` verifies that the
+local daemon serves the same board before sending the request. If verification
+or the request fails, the CLI does not fall back to editing the ticket file.
+
 Offline retry only updates the ticket file. It cannot clear interrupted executions
-and refuses if a launch is still reserved or the daemon may still own the work.
-Use the dashboard or a daemon-backed CLI retry for interrupted executions and
-paused command conditions. With `auto_pick_up: false`, an eligible offline retry
-needs a follow-up `kontora run TICKET_ID`. Daemon-backed retry queues
-dependency-ready work even with automatic pickup off.
+and refuses if a launch is still reserved. Use a daemon-backed retry for
+interrupted executions and paused command conditions.
+With `auto_pick_up: false`, follow an eligible offline retry of executable work
+with `kontora run TICKET_ID`. Daemon-backed retry queues dependency-ready work
+even with automatic pickup off.
 
 Queueing does not mean the run has started. Before preparing a replacement
 worktree, the daemon checks any recorded failure shell and closes it if it can
@@ -1043,10 +1047,13 @@ Choose the built-in graph recipe (validated with a synthetic agent) or an explic
 complete config and graph pipeline. Choose exactly one mode: `--scenario FILE` or
 `--preflight`. The command is offline even with `KONTORA_URL` set. It never runs
 agents, checks, condition commands, hooks, or Git. It does not contact the daemon
-or create a config, tickets, worktrees, or logs.
+or create a config, tickets, worktrees, or logs. With `--config`, Kontora runs
+the top-level Lua code in each configured plugin to obtain its descriptor.
+It does not invoke plugin callbacks.
 
 A scenario is a JSON array of ordered events. Each event names an executable node,
-command condition, or declared wait in `node`.
+command condition, or declared wait in `node`. Event errors use a one-based index.
+Field names match regardless of case. Each field can appear only once per event.
 
 - Agent and check events accept `outcome: complete` or `failed` and an integer
   `exit_code` from `0` to `255`. Checks require an exit code; agents default to
@@ -1055,6 +1062,7 @@ command condition, or declared wait in `node`.
   verdict.
 - Agent verdicts must be declared. A successful agent event must include a verdict
   if the node declares any.
+- Action events supply only `node` and an outgoing `port`.
 - Human and deployment wait events use `wait: released` or, when configured,
   `wait: timeout`. Plugin wait events use any outgoing port, including `timeout`.
   Omit completion fields for all wait events.
@@ -1086,17 +1094,25 @@ agent failures. It explores representative check exits in `0..255`, both
 command condition exits `0` and `1`, and declared release and timeout paths.
 Preflight reports incompatible condition inputs with the preceding result (if any)
 and a witness path from entry. It warns if a reached condition never takes one
-of its branches. It exits nonzero for a rejected path or if more work remains
-after 4,096 interpreter steps (**inconclusive**). Preflight checks
-the route through the graph. It does not test commands, prompts, runtime failures,
-agent suspension, or release authority. It does not change which configs the daemon accepts.
+of its branches.
+
+For a fresh ticket, preflight assumes there is no checkout until an agent, check,
+or action completes. It warns with a witness path if a deployment wait or a plugin wait that
+needs `worktree` or `commit` can be reached before then. Preflight assumes each
+earlier wait can release or time out. It does not look for a checkout. At runtime,
+an existing checkout can let the wait start; it does not release the wait.
+
+Warnings alone exit zero. A rejected path or unfinished exploration after 4,096
+interpreter steps (**inconclusive**) exits nonzero. Preflight does not test commands,
+prompts, runtime failures, agent suspension, or release authority. It does not
+change which configs the daemon accepts.
 
 ### `kontora doctor`
 
 Checks the config, required tools (`git`, `tmux`), agent binaries, project repositories, Plannotator, plugin descriptors, and the web port. It also reports plugin reload errors if the local daemon's web API is available. Exits non-zero when a hard prerequisite fails. Missing directories and an occupied port are warnings. Local only.
 
-Doctor runs graph preflight and warns about deployment waits that can run before
-any executable creates a worktree.
+Doctor runs graph preflight. It warns when a path reaches a wait that needs a
+checkout before an agent, check, or action completes.
 
 Pass `--run-plugin-doctor` only if you trust the config and its scripts. The flag lets plugin callbacks run local commands and make HTTP requests. Temporary `k.state` keeps plugin state separate from the daemon's state. It does not isolate other effects.
 

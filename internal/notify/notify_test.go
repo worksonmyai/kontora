@@ -424,8 +424,10 @@ func TestDelivererRetryPolicy(t *testing.T) {
 		after      time.Duration
 		wantWaits  []time.Duration
 		wantResult string
+		err        error
 	}{
 		{name: "temporary", retry: true, wantWaits: []time.Duration{time.Second, 2 * time.Second}, wantResult: ResultOK},
+		{name: "route changed at admission", err: ErrRouteChanged, wantResult: ResultStoppedOnReload},
 		{name: "permanent", wantResult: ResultFailed},
 		{name: "longer delay", retry: true, after: 3 * time.Second, wantWaits: []time.Duration{3 * time.Second, 2 * time.Second}, wantResult: ResultOK},
 		{name: "shorter delay", retry: true, after: time.Millisecond, wantWaits: []time.Duration{time.Second, 2 * time.Second}, wantResult: ResultOK},
@@ -449,20 +451,30 @@ func TestDelivererRetryPolicy(t *testing.T) {
 					if len(attempts) == 1 {
 						after = tt.after
 					}
-					return tt.retry, after, errors.New("delivery rejected")
+					err := tt.err
+					if err == nil {
+						err = errors.New("delivery rejected")
+					}
+					return tt.retry, after, err
 				}}
-				var results []string
-				d := New(Options{OnResult: func(channel, result string) {
-					assert.Equal(t, ch.Name(), channel)
-					results = append(results, result)
-				}})
-				d.deliver(t.Context(), ch, event, deliverySettings{attempts: 3, backoff: time.Second, timeout: timeout})
+				results := make(chan string, 1)
+				d := New(Options{
+					Channels: []Channel{ch}, Attempts: 3, Backoff: time.Second, Timeout: timeout,
+					OnResult: func(channel, result string) {
+						assert.Equal(t, ch.Name(), channel)
+						results <- result
+					},
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go d.Run(ctx)
+				d.enqueue(event, []string{ch.Name()})
+				assert.Equal(t, tt.wantResult, <-results)
 
 				require.Len(t, attempts, 1+len(tt.wantWaits))
 				for i, wait := range tt.wantWaits {
 					assert.Equal(t, wait, attempts[i+1].Sub(attempts[i]))
 				}
-				assert.Equal(t, []string{tt.wantResult}, results)
 			})
 		})
 	}

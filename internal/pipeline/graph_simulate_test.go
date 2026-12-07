@@ -71,7 +71,7 @@ func TestSimulateGraphCommandCondition(t *testing.T) {
 }
 
 func TestPreflightGraphCommandCondition(t *testing.T) {
-	report := PreflightGraph(commandConditionSimulationGraph(), GraphPreflightLimit)
+	report := PreflightGraph(commandConditionSimulationGraph(), nil, GraphPreflightLimit)
 	require.False(t, report.Inconclusive)
 	require.Equal(t, 8, report.Explored) // Entry, three check results, then two exits for each of the two failing checks.
 	diagnostics := preflightRejections(report)
@@ -81,9 +81,10 @@ func TestPreflightGraphCommandCondition(t *testing.T) {
 	require.NotNil(t, diagnostic.Producer)
 	require.Equal(t, "check", diagnostic.Producer.NodeID)
 	require.Equal(t, new(42), diagnostic.Producer.ExitCode)
-	require.Len(t, diagnostic.Path, 3)
-	require.Equal(t, "probe", diagnostic.Path[1].From)
-	require.Equal(t, "true", diagnostic.Path[1].Port)
+	path := diagnostic.Path()
+	require.Len(t, path, 3)
+	require.Equal(t, "probe", path[1].From)
+	require.Equal(t, "true", path[1].Port)
 }
 
 func TestPreflightMixedProducersCrossWait(t *testing.T) {
@@ -105,18 +106,19 @@ func TestPreflightMixedProducersCrossWait(t *testing.T) {
 			graphEdge("by-code", "true", "end"), graphEdge("by-code", "false", "end"),
 		},
 	}
-	report := PreflightGraph(graph, GraphPreflightLimit)
+	report := PreflightGraph(graph, nil, GraphPreflightLimit)
 	require.False(t, report.Inconclusive)
 	diagnostics := preflightRejections(report)
 	require.Len(t, diagnostics, 3)
 	var got [][]string
 	for _, diagnostic := range diagnostics {
 		require.NotNil(t, diagnostic.Producer)
-		require.NotEmpty(t, diagnostic.Path)
-		require.Equal(t, graph.Entry, diagnostic.Path[0].From)
-		require.Equal(t, diagnostic.Node, diagnostic.Path[len(diagnostic.Path)-1].To)
+		path := diagnostic.Path()
+		require.NotEmpty(t, path)
+		require.Equal(t, graph.Entry, path[0].From)
+		require.Equal(t, diagnostic.Node, path[len(path)-1].To)
 		row := []string{diagnostic.Producer.NodeID, diagnostic.Producer.Outcome, diagnostic.Node}
-		for _, edge := range diagnostic.Path {
+		for _, edge := range path {
 			row = append(row, edge.Port)
 		}
 		got = append(got, row)
@@ -158,17 +160,17 @@ func TestPreflightExitCodeDomainAndCap(t *testing.T) {
 	}}
 	for _, code := range []int{-1, 0, 1, 127, 255, 256} {
 		graph.Nodes[1].When.Equals = code
-		report := PreflightGraph(graph, GraphPreflightLimit)
+		report := PreflightGraph(graph, nil, GraphPreflightLimit)
 		require.False(t, report.Inconclusive)
 		diagnostics := preflightRejections(report)
 		if code < 0 || code > 255 {
 			require.Empty(t, diagnostics, "out-of-range comparison %d must not create a path", code)
-			require.Equal(t, []GraphPreflightDiagnostic{{Node: "check-code", Reason: `condition branch never taken: "true"`}}, report.Diagnostics)
+			require.Equal(t, []GraphPreflightDiagnostic{{Node: "check-code", Warning: true, Reason: `condition branch never taken: "true"`}}, report.Diagnostics)
 			continue
 		}
 		require.Len(t, diagnostics, 1)
 		require.Equal(t, code, *diagnostics[0].Producer.ExitCode)
-		require.Equal(t, "true", diagnostics[0].Path[1].Port)
+		require.Equal(t, "true", diagnostics[0].Path()[1].Port)
 	}
 	for _, tc := range []struct {
 		name  string
@@ -181,17 +183,17 @@ func TestPreflightExitCodeDomainAndCap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			graph.Nodes[1].When = &tc.when
 			require.Equal(t, tc.codes, representativeCheckCodes(graph)["check"])
-			report := PreflightGraph(graph, GraphPreflightLimit)
+			report := PreflightGraph(graph, nil, GraphPreflightLimit)
 			require.False(t, report.Inconclusive)
 			require.Equal(t, len(tc.codes)+1, report.Explored)
 		})
 	}
 	graph.Nodes[1].When = &config.WorkflowCondition{Field: "exit_code", Equals: 0}
-	capped := PreflightGraph(graph, 2)
+	capped := PreflightGraph(graph, nil, 2)
 	require.True(t, capped.Inconclusive)
 	require.Equal(t, 2, capped.Explored)
 	require.Len(t, capped.Diagnostics, 1, "keep witnesses already found before hitting the cap")
-	complete := PreflightGraph(graph, 3)
+	complete := PreflightGraph(graph, nil, 3)
 	require.False(t, complete.Inconclusive, "the last available step exactly completed exploration")
 	require.Equal(t, 3, complete.Explored)
 }
@@ -221,7 +223,7 @@ func TestPreflightExitCodeListAfterRetryingChecks(t *testing.T) {
 	}
 	graph.Entry = next
 
-	report := PreflightGraph(graph, GraphPreflightLimit)
+	report := PreflightGraph(graph, nil, GraphPreflightLimit)
 	require.False(t, report.Inconclusive, "only the final check should try the codes in the list")
 	require.Empty(t, report.Diagnostics)
 }
@@ -247,7 +249,7 @@ func TestPreflightExitCodeConsumersAcrossControls(t *testing.T) {
 		graphEdge("release-verdict", "true", "end"), graphEdge("release-verdict", "false", "end"),
 		graphEdge("timeout-verdict", "true", "end"), graphEdge("timeout-verdict", "false", "end"),
 	}}
-	report := PreflightGraph(graph, GraphPreflightLimit)
+	report := PreflightGraph(graph, nil, GraphPreflightLimit)
 	require.False(t, report.Inconclusive)
 	diagnostics := preflightRejections(report)
 	require.Len(t, diagnostics, 2)
@@ -289,7 +291,7 @@ func TestPreflightVerdictResultSize(t *testing.T) {
 			}}
 			data := []byte(prefix + padding + tc.encoded + suffix)
 			result, err := session.DecodeResult(data, session.GraphResultVersion)
-			report := PreflightGraph(graph, GraphPreflightLimit)
+			report := PreflightGraph(graph, nil, GraphPreflightLimit)
 			require.False(t, report.Inconclusive)
 			if tc.extra == 0 {
 				require.NoError(t, err)
@@ -297,10 +299,10 @@ func TestPreflightVerdictResultSize(t *testing.T) {
 				diagnostics := preflightRejections(report)
 				require.Len(t, diagnostics, 1)
 				require.Equal(t, "needs-code", diagnostics[0].Node)
-				require.Equal(t, "true", diagnostics[0].Path[1].Port)
+				require.Equal(t, "true", diagnostics[0].Path()[1].Port)
 			} else {
 				require.ErrorContains(t, err, "result exceeds")
-				require.Equal(t, []GraphPreflightDiagnostic{{Node: "choose", Reason: `condition branch never taken: "true"`}}, report.Diagnostics)
+				require.Equal(t, []GraphPreflightDiagnostic{{Node: "choose", Warning: true, Reason: `condition branch never taken: "true"`}}, report.Diagnostics)
 			}
 		})
 	}
@@ -309,7 +311,7 @@ func TestPreflightVerdictResultSize(t *testing.T) {
 func preflightRejections(result GraphPreflightResult) []GraphPreflightDiagnostic {
 	var diagnostics []GraphPreflightDiagnostic
 	for _, diagnostic := range result.Diagnostics {
-		if diagnostic.Path != nil {
+		if !diagnostic.Warning {
 			diagnostics = append(diagnostics, diagnostic)
 		}
 	}
@@ -337,29 +339,103 @@ func TestPreflightConditionBranchCoverage(t *testing.T) {
 				graphEdge("review", "complete", "choose"), graphEdge("review", "failed", "end"),
 				graphEdge("choose", "true", "end"), graphEdge("choose", "false", "end"),
 			}}
-			result := PreflightGraph(graph, tc.limit)
+			result := PreflightGraph(graph, nil, tc.limit)
 			require.Equal(t, tc.name == "capped", result.Inconclusive)
 			if tc.missing == "" {
 				require.Empty(t, result.Diagnostics)
 			} else {
-				require.Equal(t, []GraphPreflightDiagnostic{{Node: "choose", Reason: fmt.Sprintf("condition branch never taken: %q", tc.missing)}}, result.Diagnostics)
+				require.Equal(t, []GraphPreflightDiagnostic{{Node: "choose", Warning: true, Reason: fmt.Sprintf("condition branch never taken: %q", tc.missing)}}, result.Diagnostics)
 			}
+		})
+	}
+}
+
+func TestPreflightCheckoutPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name, entry string
+		wantWait    bool
+		witness     []string
+	}{
+		{name: "entry wait", entry: "deploy", wantWait: true},
+		{name: "after check", entry: "check"},
+		{name: "after agent", entry: "agent"},
+		{name: "converging after check or timeout", entry: "approval", wantWait: true, witness: []string{"approval/timeout", "manual/released", "merge/released"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			graph := &config.WorkflowGraph{Version: 2, Entry: tc.entry, Nodes: []config.WorkflowNode{
+				{ID: "approval", Type: "wait", Mode: "human", Timeout: config.Duration{Duration: time.Minute}},
+				{ID: "check", Type: "check"},
+				{ID: "agent", Type: "agent"},
+				{ID: "manual", Type: "wait", Mode: "human"},
+				{ID: "merge", Type: "wait", Mode: "human"},
+				{ID: "deploy", Type: "wait", Mode: "deployment", Environment: "test"},
+				{ID: "end", Type: "end", Status: "done"},
+			}, Edges: []config.WorkflowEdge{
+				graphEdge("approval", "released", "check"), graphEdge("approval", "timeout", "manual"),
+				graphEdge("manual", "released", "merge"),
+				graphEdge("check", "pass", "merge"), graphEdge("check", "fail", "merge"),
+				graphEdge("agent", "complete", "merge"), graphEdge("agent", "failed", "merge"),
+				graphEdge("merge", "released", "deploy"), graphEdge("deploy", "released", "end"),
+			}}
+			result := PreflightGraph(graph, nil, GraphPreflightLimit)
+			require.False(t, result.Inconclusive)
+			if !tc.wantWait {
+				require.Empty(t, result.Diagnostics)
+				return
+			}
+			require.Len(t, result.Diagnostics, 1)
+			d := result.Diagnostics[0]
+			require.True(t, d.Warning)
+			require.Equal(t, "deploy", d.Node)
+			require.Contains(t, d.Reason, "requires an existing checkout")
+			transitions := d.Path()
+			require.NotNil(t, transitions)
+			var path []string
+			for _, edge := range transitions {
+				path = append(path, edge.From+"/"+edge.Port)
+			}
+			require.Equal(t, tc.witness, path)
+		})
+	}
+}
+
+func TestPreflightCheckoutPathsConvergeAtExecutable(t *testing.T) {
+	for _, tc := range []struct{ kind, success, failure string }{
+		{"check", "pass", "fail"}, {"agent", "complete", "failed"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			graph := &config.WorkflowGraph{Version: 2, Entry: "approval", Nodes: []config.WorkflowNode{
+				{ID: "approval", Type: "wait", Mode: "human", Timeout: config.Duration{Duration: time.Minute}},
+				{ID: "first", Type: "check"},
+				{ID: "shared", Type: tc.kind},
+				{ID: "end", Type: "end", Status: "done"},
+			}, Edges: []config.WorkflowEdge{
+				graphEdge("approval", "released", "first"), graphEdge("approval", "timeout", "shared"),
+				graphEdge("first", "pass", "shared"), graphEdge("first", "fail", "shared"),
+				graphEdge("shared", tc.success, "end"), graphEdge("shared", tc.failure, "end"),
+			}}
+			const limit = 7 // Entry plus two outcomes per distinct suspended node.
+			result := PreflightGraph(graph, nil, limit)
+			require.False(t, result.Inconclusive)
+			require.Equal(t, limit, result.Explored)
+			require.Empty(t, result.Diagnostics)
 		})
 	}
 }
 
 func TestSimulatePluginWaitPorts(t *testing.T) {
 	graph := declaredWaitGraph("ci/checks")
+	graph.Edges = append(graph.Edges, graphEdge("wait", "ready, retry", "done"))
 	for _, tc := range []struct{ port, stop, cursor string }{
 		{"pass", "end", "done"}, {"fail", "end", "expired"}, {"timeout", "end", "expired"},
-		{"released", "rejected", "wait"},
+		{"ready, retry", "end", "done"}, {"released", "rejected", "wait"},
 	} {
 		t.Run(tc.port, func(t *testing.T) {
 			result := SimulateGraph(graph, []GraphScenarioEvent{{Node: "wait", Wait: tc.port}})
 			require.Equal(t, tc.stop, result.Stop)
 			require.Equal(t, tc.cursor, result.Cursor)
 			if tc.stop == "rejected" {
-				require.Contains(t, result.Reason, "missing declared wait transition")
+				require.Equal(t, `event 1: wait "wait": unknown port "released"; available ports: "fail", "pass", "ready, retry", "timeout"`, result.Reason)
 				require.Empty(t, result.Transitions)
 			} else {
 				require.Len(t, result.Transitions, 1)
@@ -368,27 +444,31 @@ func TestSimulatePluginWaitPorts(t *testing.T) {
 		})
 	}
 	require.ElementsMatch(t, []GraphScenarioEvent{
-		{Node: "wait", Wait: "pass"}, {Node: "wait", Wait: "fail"}, {Node: "wait", Wait: "timeout"},
+		{Node: "wait", Wait: "pass"}, {Node: "wait", Wait: "fail"}, {Node: "wait", Wait: "timeout"}, {Node: "wait", Wait: "ready, retry"},
 	}, preflightEvents(graph, simulationEntry(graph), nil))
-	preflight := PreflightGraph(graph, GraphPreflightLimit)
+	preflight := PreflightGraph(graph, nil, GraphPreflightLimit)
 	require.Empty(t, preflight.Diagnostics)
-	require.Equal(t, 4, preflight.Explored)
+	require.Equal(t, 5, preflight.Explored)
 }
 
 func TestSimulatePluginWaitEventGuidance(t *testing.T) {
 	graph := declaredWaitGraph("ci/checks")
-	for _, input := range []string{
-		`{"node":"wait"}`,
-		`{"node":"wait","wait":"pass","outcome":"complete"}`,
-		`{"node":"wait","wait":"pass","verdict":""}`,
-		`{"node":"wait","wait":"pass","exit_code":null}`,
+	const fields = "Set `wait` to an outgoing port and omit `outcome`, `verdict`, and `exit_code`."
+	const nonempty = `"wait" must be a non-empty string`
+	for _, tc := range []struct{ input, want string }{
+		{`{"node":"wait"}`, fields},
+		{`{"node":"wait","wait":"pass","outcome":"complete"}`, fields},
+		{`{"node":"wait","wait":"pass","verdict":""}`, fields},
+		{`{"node":"wait","wait":"pass","exit_code":null}`, fields},
+		{`{"node":"wait","wait":null}`, nonempty},
+		{`{"node":"wait","wait":""}`, nonempty},
 	} {
-		t.Run(input, func(t *testing.T) {
+		t.Run(tc.input, func(t *testing.T) {
 			var event GraphScenarioEvent
-			require.NoError(t, json.Unmarshal([]byte(input), &event))
+			require.NoError(t, json.Unmarshal([]byte(tc.input), &event))
 			result := SimulateGraph(graph, []GraphScenarioEvent{event})
 			require.Equal(t, "rejected", result.Stop)
-			require.Equal(t, "event 1: Set `wait` to an outgoing port and omit `outcome`, `verdict`, and `exit_code`.", result.Reason)
+			require.Equal(t, "event 1: "+tc.want, result.Reason)
 		})
 	}
 }
@@ -420,7 +500,7 @@ func TestGraphSimulationEntryStateVersion(t *testing.T) {
 				legacy := AdvanceGraph(graph, "", &ticket.GraphState{Version: 1, ExecutionID: "old", DefinitionFingerprint: "old"}, nil)
 				require.True(t, legacy.Rejected)
 				require.Equal(t, 1, legacy.State.Version)
-				preflight := PreflightGraph(graph, GraphPreflightLimit)
+				preflight := PreflightGraph(graph, nil, GraphPreflightLimit)
 				require.Empty(t, preflight.Diagnostics)
 				require.Equal(t, 2, preflight.Explored, "do not invent a timeout when none is declared")
 			}

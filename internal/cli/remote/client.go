@@ -570,7 +570,7 @@ func (c *Client) Pause(id string) error {
 	return c.doTicketJSON(http.MethodPost, id, "/pause", nil, nil)
 }
 
-// Retry re-queues a non-running ticket.
+// Retry requests a requeue or rearm, depending on the ticket's execution state.
 func (c *Client) Retry(id string) error {
 	return c.doTicketJSON(http.MethodPost, id, "/retry", nil, nil)
 }

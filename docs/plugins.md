@@ -68,11 +68,11 @@ The [bundled GitHub script](https://github.com/worksonmyai/kontora/blob/main/plu
 The wait freezes the ticket worktree's HEAD commit at entry. Push that commit to GitHub before entering the wait. The wait reads check runs and commit statuses for that commit, including checks that are not required for merging.
 
 - Set `with.repo` on the wait node to `[HOST/]OWNER/REPO` if the stage pushes to another repository. If omitted, `gh repo view` selects the repository from the worktree. Use `HOST/OWNER/REPO`, or set `GH_HOST` with `OWNER/REPO`, to skip `gh repo view`. If the plugin uses `gh repo view`, give the daemon write access to `<plugins_dir>/github` to cache the result.
-- `with.ignore` lists exact, case-sensitive check names or status contexts. If all reported checks are ignored, the wait takes `pass`.
-- `with.no_checks` is `wait` by default. Set it to `pass` or `fail` to take that port when GitHub reports no checks, including when it does not know the commit yet.
+- `with.ignore` lists exact, case-sensitive check names or status contexts. If all rows in a valid nonempty result are ignored, the wait takes `pass`.
+- `with.no_checks` is `wait` by default. Set it to `pass` or `fail` to take that port on a valid empty result. The policy also applies if GitHub reports the frozen commit missing before returning any valid rows in that probe. If GitHub reports the commit missing after a valid row, the probe retries.
 - `poll` defaults to `2m` and must be at least `30s`. Set a positive `timeout` on the wait node.
 
-The wait considers only non-ignored checks that GitHub has reported. While any are running, the wait keeps polling. When the reported checks finish, the wait takes `pass` if none failed, or `fail` with failure details and log excerpts when available. It does not wait for expected checks to appear or verify branch protection. At the deadline, the wait takes `timeout` only if the last recorded probe finished before the deadline and returned without error. Otherwise, Kontora pauses the ticket.
+The wait considers only non-ignored checks that GitHub has reported. While any are running, the wait keeps polling. When the reported checks finish, the wait takes `pass` if none failed, or `fail` with a summary and list of failures. Log excerpts are optional. Near the probe deadline, the plugin skips log requests to leave time to return the failure. It does not wait for expected checks to appear or verify branch protection. At the deadline, the wait takes `timeout` only if the last recorded probe finished before the deadline and returned without error. Otherwise, Kontora pauses the ticket.
 
 This pipeline pushes, waits for checks, and allows two repair passes before pausing. Use it for tickets whose branches the agents are authorized to commit and push. The push stage needs Git push access in addition to the plugin's `gh` login. Set the remote and branch rules for your repository before using the example.
 

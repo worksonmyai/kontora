@@ -115,6 +115,42 @@ func TestDoctor(t *testing.T) {
 	}
 }
 
+func TestDoctorRowValidation(t *testing.T) {
+	for _, tc := range []struct{ name, row, wantErr string }{
+		{"missing name", `{level='ok', detail=''}`, "name must be a nonempty string"},
+		{"empty name", `{level='ok', name='', detail=''}`, "name must be a nonempty string"},
+		{"missing detail", `{level='warn', name='result'}`, "detail must be a string"},
+		{"null detail", `{level='warn', name='result', detail=k.json.null}`, `field "detail" must not be null`},
+		{"numeric detail", `{level='warn', name='result', detail=42}`, `within "/detail"`},
+		{"missing level", `{name='result', detail=''}`, `unknown level ""`},
+		{"unknown level", `{level='info', name='result', detail=''}`, `unknown level "info"`},
+		{"empty detail", `{level='FaIL', name='result', detail=''}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := "doctor.lua"
+			source := `local k = require('kontora')
+return k.plugin {name='ci', doctor=function()
+  return {{level='ok', name='first', detail='valid'}, ` + tc.row + `}
+end}`
+			p, _, err := Load(t.Context(), scriptFS(path, source), path, Options{})
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, p.Close(context.Background())) })
+			rows, err := p.Doctor(t.Context(), PluginContext{})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.ErrorContains(t, err, "doctor row 2:")
+				assert.Nil(t, rows)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []pluginwire.DoctorRow{
+				{Level: "ok", Name: "first", Detail: "valid"},
+				{Level: "FaIL", Name: "result", Detail: ""},
+			}, rows)
+		})
+	}
+}
+
 func TestProbeResetsState(t *testing.T) {
 	for _, tc := range []struct {
 		job  string

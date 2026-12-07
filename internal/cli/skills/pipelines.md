@@ -384,10 +384,14 @@ that fit in a result file, ordinary agent failures, declared wait outcomes,
 and plugin action ports.
 It keeps the preceding result through waits and reports witnesses for incompatible
 inputs. It warns when a reached condition never takes one of its branches.
+It also shows a witness when a deployment wait or a plugin wait that needs
+`worktree` or `commit` can be reached before an agent or check completes.
+Preflight assumes each earlier wait can release or time out. It does not look
+for a checkout. At runtime, an existing checkout can let the wait start; it does
+not release the wait. The checkout warning does not fail the command.
 If work remains when the step budget is exhausted, preflight reports
-`inconclusive` and omits untaken-branch warnings. Rejection witnesses still
-apply. Neither mode reads tickets or validates actual commands or release
-authority.
+`inconclusive` and omits untaken-branch warnings. Neither mode reads tickets or
+validates actual commands or release authority.
 
 To install the recipe, merge the YAML under `stages:` and `pipelines:` and set
 the agent on all three agent nodes. Replace `exit 2` on `tests` and
@@ -649,8 +653,10 @@ Plugin probes run in the daemon and use no worker slot. A temporary error is
 recorded as `probe_error` and retried. A permanent error pauses the ticket.
 At the deadline, Kontora takes `timeout` only if the last recorded probe finished
 before the deadline and returned without error. Otherwise Kontora pauses the
-ticket. If the deadline expired without a successful last probe, inspect the wait
-and use `workflow-restart` instead of `retry`.
+ticket. After the deadline, retry can only take `timeout` and cannot run another
+probe. Let any saved transition or accepted release finish before deciding. If
+no probe result was recorded or the last probe returned an error, retry cannot
+rearm the wait. `workflow-restart` starts at entry and can repeat earlier actions.
 To release a pending, armed plugin wait, use `kontora release --port PORT` with
 the inspected identity. See `kontora skills show cli 'kontora release'`.
 

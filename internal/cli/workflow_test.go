@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,15 +153,17 @@ func TestWorkflowPluginReleaseDisplay(t *testing.T) {
 	for _, tc := range []struct {
 		name, phase string
 		disarmed    bool
+		deadlineIn  time.Duration
 		wantHint    bool
 	}{
-		{"armed", "pending", false, true},
-		{"disarmed", "pending", true, false},
-		{"probing", "probing", false, false},
+		{"armed", "pending", false, time.Minute, true},
+		{"disarmed", "pending", true, time.Minute, false},
+		{"probing", "probing", false, time.Minute, false},
+		{"expired", "pending", false, -time.Minute, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			wait := &ticket.WorkflowWait{ID: "wait", NodeID: "ci", Kind: "github/checks", Phase: tc.phase, Disarmed: tc.disarmed}
+			wait := &ticket.WorkflowWait{ID: "wait", NodeID: "ci", Kind: "github/checks", Phase: tc.phase, Disarmed: tc.disarmed, Deadline: time.Now().Add(tc.deadlineIn)}
 			PrintWorkflow(&out, "graph-1", def, &app.GraphExecutionView{ExecutionID: "exec", Revision: 7, Wait: wait})
 			if tc.wantHint {
 				assert.Contains(t, out.String(), "release template: kontora release --execution-id 'exec' --wait-id 'wait' --revision 7 --request-id REQUEST --reason REASON --port PORT -- 'graph-1'")
@@ -186,9 +189,10 @@ func TestWorkflowPluginProbeDisplay(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
 			wait := &ticket.WorkflowWait{Kind: "ci/checks", Phase: "pending", Deadline: poll.Add(time.Minute), NextPoll: poll,
-				ProbeSummary: tc.summary, Output: tc.combined, PollCount: 2}
+				Poll: 17 * time.Second, ProbeSummary: tc.summary, Output: tc.combined, PollCount: 2}
 			PrintWorkflow(&out, "graph-1", nil, &app.GraphExecutionView{Wait: wait})
 			got := out.String()
+			assert.Contains(t, got, "poll interval: 17s")
 			assert.Contains(t, got, "next poll: 2030-01-01T00:00:00Z (completed polls 2)")
 			if tc.summary == "" {
 				assert.NotContains(t, got, "summary:")
@@ -201,6 +205,87 @@ func TestWorkflowPluginProbeDisplay(t *testing.T) {
 				assert.Contains(t, got, "output:    "+tc.output+"\n")
 			}
 		})
+	}
+}
+
+func TestWorkflowWaitRetryAdvice(t *testing.T) {
+	const (
+		restart  = "use workflow-restart"
+		retry    = "Use retry after resolving the cause."
+		recovery = "Use daemon-backed retry to check whether the previous probe stopped."
+		stop     = "Wait for the probe to stop, then inspect the ticket again."
+	)
+	for _, tc := range []struct {
+		name, kind, phase, probeError, advice string
+		deadlineIn                            time.Duration
+		pollCount                             int
+		timeoutOnly                           bool
+	}{
+		{name: "expired without probe", phase: "pending", deadlineIn: -time.Minute, advice: restart, timeoutOnly: true},
+		{name: "expired with probe error", phase: "pending", deadlineIn: -time.Minute, pollCount: 2, probeError: "unavailable", advice: restart, timeoutOnly: true},
+		{name: "expired after error-free probe", phase: "pending", deadlineIn: -time.Minute, pollCount: 2, advice: retry, timeoutOnly: true},
+		{name: "before deadline", phase: "pending", deadlineIn: time.Minute, pollCount: 2, probeError: "unavailable", advice: retry},
+		{name: "built-in wait expired", kind: "check", phase: "pending", deadlineIn: -time.Minute, advice: retry},
+		{name: "probe stopping", kind: "check", phase: "probing", deadlineIn: time.Minute, advice: stop},
+		{name: "requires recovery", kind: "check", phase: "recovery_required", deadlineIn: time.Minute, advice: recovery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kind := tc.kind
+			if kind == "" {
+				kind = "ci/checks"
+			}
+			wait := &ticket.WorkflowWait{ID: "wait-ci", Kind: kind, Phase: tc.phase, Disarmed: true,
+				Deadline: time.Now().Add(tc.deadlineIn), PollCount: tc.pollCount, ProbeError: tc.probeError}
+			var out bytes.Buffer
+			PrintWorkflow(&out, "graph-1", nil, &app.GraphExecutionView{Wait: wait})
+			got := out.String()
+			assert.Contains(t, got, tc.advice)
+			for _, other := range []string{retry, restart, recovery, stop} {
+				if other != tc.advice {
+					assert.NotContains(t, got, other)
+				}
+			}
+			assert.Equal(t, tc.timeoutOnly, strings.Contains(got, "Only the timeout edge remains for retry; no more probes will run."))
+			if tc.timeoutOnly {
+				assert.Contains(t, got, "Let any saved transition or accepted release finish before deciding what to do.")
+			}
+			if tc.advice == restart {
+				assert.Contains(t, got, "Retry requires the last recorded probe to have returned without error.")
+				assert.Contains(t, got, "Restart starts at the workflow entry and can repeat earlier actions.")
+			}
+		})
+	}
+}
+
+func TestWorkflowRetainedWaitEvidence(t *testing.T) {
+	poll := time.Now().Add(time.Minute)
+	execution := &app.GraphExecutionView{
+		ExecutionID: "current",
+		WaitHistory: []ticket.WorkflowWait{{ID: "current-history", NodeID: "ci", Kind: "ci/checks", Phase: "released", PollCount: 2,
+			Poll: 17 * time.Second, ProbeSummary: "current summary", Output: "current summary\ncurrent evidence"}},
+		PreviousExecutions: []ticket.GraphEvidence{{
+			ExecutionID: "previous",
+			Wait: &ticket.WorkflowWait{ID: "previous-wait", NodeID: "ci", Kind: "ci/checks", Phase: "pending",
+				NextPoll: poll, Deadline: poll.Add(time.Minute), ProbeError: "previous probe error", LogPath: "/scratch/probe.log"},
+			WaitHistory: []ticket.WorkflowWait{{ID: "previous-history", NodeID: "ci", Kind: "ci/checks", Phase: "released",
+				Output: "previous evidence", OutputTruncated: true}},
+		}},
+	}
+	definition := &app.GraphDefinitionView{Entry: "ci", Edges: []app.GraphEdgeView{{From: app.GraphPortView{Node: "ci", Port: "pass"}, To: "done"}}}
+	var out bytes.Buffer
+	PrintWorkflow(&out, "graph-1", definition, execution)
+	got := out.String()
+	for _, want := range []string{
+		"Historical wait: ci/checks (released, node ci, wait current-history)", "poll interval: 17s", "2 completed",
+		"summary:   current summary", "output:    current evidence",
+		"Previous execution: previous\nHistorical wait: ci/checks (pending, node ci, wait previous-wait)",
+		"probe error: previous probe error", "probe log: /scratch/probe.log",
+		"Historical wait: ci/checks (released, node ci, wait previous-history)", "output:    previous evidence", "Probe output was truncated",
+	} {
+		assert.Contains(t, got, want)
+	}
+	for _, live := range []string{"Waiting:", "next poll:", "progress:", "kontora release"} {
+		assert.NotContains(t, got, live)
 	}
 }
 

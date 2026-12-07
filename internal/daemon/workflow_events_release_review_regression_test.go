@@ -10,12 +10,19 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
+
+func (d *Daemon) nextWorkflowWait(now time.Time) time.Duration {
+	workflowEventsMu.Lock()
+	defer workflowEventsMu.Unlock()
+	return d.nextWorkflowWaitLocked(now, d.indexAcceptedWaitReleases())
+}
 
 func releaseReviewCaptureWorkspace(t *testing.T, f *resultFixture) {
 	t.Helper()
@@ -165,6 +172,291 @@ func TestReleaseReviewHumanControlJournalWorkspace(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func releaseReviewPluginDestination(t *testing.T, port, needs string) (*resultFixture, *workflowWaitTestClock) {
+	t.Helper()
+	f := workflowEventFixture(t, "human", false)
+	plugin := pluginWaitFixture(t, needs, "return nil", nil)
+	f.h.cfg.PluginsDir, f.h.cfg.Plugins = plugin.cfg.PluginsDir, plugin.cfg.Plugins
+	f.h.cfg.TmuxSession = plugin.cfg.TmuxSession
+	graph := f.h.cfg.Pipelines[f.tkt.Pipeline].Graph
+	graph.Nodes[0].Timeout.Duration = time.Second
+	graph.Nodes = append(graph.Nodes, plugin.cfg.Pipelines["plugin"].Graph.Nodes[0])
+	graph.Edges = append(graph.Edges, conditionTestEdge("gate", "timeout", "stop"),
+		conditionTestEdge("checks", "pass", "done"), conditionTestEdge("checks", "fail", "stop"),
+		conditionTestEdge("checks", "timeout", "stop"))
+	for i, edge := range graph.Edges {
+		if edge.From.Node == "gate" && edge.From.Port == port {
+			graph.Edges[i].To = "checks"
+		}
+	}
+	if port == "released" {
+		graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "limit", Type: "loop", Max: 1})
+		graph.Edges[0].To = "limit"
+		graph.Edges = append(graph.Edges, conditionTestEdge("limit", "repeat", "work"), conditionTestEdge("limit", "exhausted", "checks"))
+		f.tkt.GraphState.LoopCounts = map[string]int{"limit": 1}
+	}
+	require.NoError(t, (configload.Loader{}).Validate(f.h.cfg))
+	clock := newWorkflowWaitTestClock()
+	f.d.workflowClock = clock
+	var err error
+	f.tkt.GraphState.Wait.Repository, err = worktree.CommonDir(f.h.repoDir)
+	require.NoError(t, err)
+	f.tkt.GraphState.Wait.Deadline = clock.Now().Add(time.Second)
+	releaseReviewRefreshFingerprint(t, f)
+	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	return f, clock
+}
+
+func TestReleaseReviewHumanPluginDestination(t *testing.T) {
+	for _, tc := range []struct {
+		name, needs                  string
+		registered, deleted, success bool
+	}{
+		{name: "missing checkout", needs: "'commit'"},
+		{name: "existing checkout", needs: "'commit'", registered: true, success: true},
+		{name: "deleted required checkout", needs: "'worktree'", registered: true, deleted: true},
+		{name: "deleted optional checkout", registered: true, deleted: true, success: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, clock := releaseReviewPluginDestination(t, "released", tc.needs)
+			checkout := filepath.Join(f.h.wtDir, "release")
+			if tc.registered {
+				eventTestGit(t, f.h.repoDir, "worktree", "add", "-b", f.tkt.Branch, checkout, "HEAD")
+			}
+			if tc.deleted {
+				require.NoError(t, os.RemoveAll(checkout))
+				require.Contains(t, eventTestGit(t, f.h.repoDir, "worktree", "list", "--porcelain"), checkout)
+			}
+			req := eventHumanRequest(f)
+			before := f.h.readTask("tst-release.md")
+			first, err := f.d.WorkflowRelease(f.tkt.ID, req)
+			if !tc.success {
+				require.ErrorIs(t, err, web.ErrInvalidState)
+				require.ErrorContains(t, err, `arm workflow wait "checks"`)
+				require.Nil(t, first)
+				require.Equal(t, before, f.h.readTask("tst-release.md"))
+				require.NoFileExists(t, f.d.workflowEventPath("human", req.RequestID))
+				require.NoFileExists(t, workflowControlPath(f.h.cfg, f.tkt.ID))
+				return
+			}
+			require.NoError(t, err)
+			stored, err := readWorkflowEvent(f.d.workflowEventPath("human", req.RequestID))
+			require.NoError(t, err)
+			require.Nil(t, stored.Applications[0].After.State.Wait, "preflight must not freeze the destination")
+			second, err := f.d.WorkflowRelease(f.tkt.ID, req)
+			require.NoError(t, err)
+			require.Equal(t, first, second)
+			got := f.h.readTask("tst-release.md")
+			require.Equal(t, "checks", got.Stage)
+			require.Equal(t, before.GraphState.Revision+1, got.GraphState.Revision)
+			require.Len(t, got.GraphState.WaitHistory, 1)
+			require.Equal(t, first, got.GraphState.WaitHistory[0].Receipt)
+			require.Equal(t, clock.Now().Add(time.Hour), got.GraphState.Wait.Deadline)
+			if tc.deleted {
+				require.Empty(t, got.GraphState.Wait.Worktree)
+				require.Empty(t, got.GraphState.Wait.RequiredCommit)
+			} else {
+				require.Equal(t, eventTestGit(t, f.h.repoDir, "rev-parse", "HEAD"), got.GraphState.Wait.RequiredCommit)
+			}
+		})
+	}
+}
+
+func TestReleaseReviewLegacyReceiptWithUnarmableDestination(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		name := "before deadline"
+		if expired {
+			name = "after deadline"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, clock := releaseReviewPluginDestination(t, "released", "'commit'")
+			checkout := filepath.Join(f.h.wtDir, "release")
+			eventTestGit(t, f.h.repoDir, "worktree", "add", "-b", f.tkt.Branch, checkout, "HEAD")
+			event, path := releaseReviewAcceptHuman(t, f)
+			eventTestGit(t, f.h.repoDir, "worktree", "remove", checkout)
+			if expired {
+				clock.Advance(time.Second)
+			}
+			d := f.h.newDaemon(f.h.cfg, WithWorkflowWaitClock(clock))
+			require.NoError(t, d.initialScan(f.h.tasksDir))
+			d.reconcileWorkflowEvents()
+			failed := f.h.readTask("tst-release.md")
+			require.Contains(t, failed.LastError, `arm workflow wait "checks"`)
+			require.Contains(t, failed.LastError, f.tkt.Branch)
+			require.Equal(t, f.tkt.GraphState, failed.GraphState)
+			require.NoFileExists(t, workflowControlPath(f.h.cfg, f.tkt.ID))
+
+			missing := f.h.repoDir + "-missing"
+			require.NoError(t, os.Rename(f.h.repoDir, missing))
+			d.reconcileWorkflowWaits(t.Context())
+			require.Equal(t, failed, f.h.readTask("tst-release.md"), "validation must leave the accepted source revision intact")
+			require.NoError(t, os.Rename(missing, f.h.repoDir))
+			eventTestGit(t, f.h.repoDir, "worktree", "add", checkout, f.tkt.Branch)
+
+			other := f.tkt.Clone()
+			require.NoError(t, other.SetField("id", "tst-unrelated"))
+			require.NoError(t, other.SetField("branch", "unrelated"))
+			s := other.GraphState.Clone()
+			s.ExecutionID, s.Wait.ExecutionID, s.Wait.ID = "other-execution", "other-execution", "other-wait"
+			s.Wait.Branch, s.Wait.Deadline = other.Branch, clock.Now().Add(100*time.Millisecond)
+			require.NoError(t, other.SetField("graph_state", s))
+			data, err := other.Marshal()
+			require.NoError(t, err)
+			otherPath := f.h.writeTicket(other.ID+".md", string(data))
+			d.tickets[other.ID] = newTicketState(other, otherPath)
+			require.Equal(t, 100*time.Millisecond, d.nextWorkflowWait(clock.Now()))
+			clock.Advance(100 * time.Millisecond)
+			for range 3 {
+				d.reconcileWorkflowWaits(t.Context())
+				d.reconcileWorkflowEvents()
+			}
+			retried, err := d.WorkflowRelease(f.tkt.ID, *event.Human)
+			require.NoError(t, err)
+			require.Equal(t, event.Receipt, retried)
+			require.Equal(t, failed, f.h.readTask("tst-release.md"), "repair does not bypass backoff")
+			require.Equal(t, "stop", f.h.readTask(other.ID+".md").Stage, "an unrelated timeout must not be delayed")
+			require.Equal(t, 900*time.Millisecond, d.nextWorkflowWait(clock.Now()))
+
+			clock.Advance(900 * time.Millisecond)
+			d.reconcileWorkflowWaits(t.Context())
+			d.reconcileWorkflowEvents()
+			d.reconcileWorkflowEvents()
+			got := f.h.readTask("tst-release.md")
+			require.Equal(t, "checks", got.Stage)
+			require.Equal(t, failed.GraphState.Revision+1, got.GraphState.Revision)
+			require.Len(t, got.GraphState.WaitHistory, 1)
+			require.Equal(t, event.Receipt, got.GraphState.WaitHistory[0].Receipt)
+			require.Equal(t, "released", got.GraphState.Transitions[0].Port)
+			stored, err := readWorkflowEvent(path)
+			require.NoError(t, err)
+			require.True(t, stored.Applications[0].Applied)
+		})
+	}
+}
+
+func TestReleaseReviewUnarmableTimeout(t *testing.T) {
+	for _, writable := range []bool{false, true} {
+		name := "failed diagnostic save"
+		if writable {
+			name = "disarm and retry"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, clock := releaseReviewPluginDestination(t, "timeout", "'commit'")
+			if !writable {
+				require.NoError(t, os.Chmod(f.path, 0444))
+				t.Cleanup(func() { require.NoError(t, os.Chmod(f.path, 0644)) })
+			}
+			clock.Advance(time.Second)
+			f.d.reconcileWorkflowWaits(t.Context())
+			if !writable {
+				require.NoError(t, os.Chmod(f.path, 0644))
+				f.d.reconcileWorkflowWaits(t.Context())
+				require.Equal(t, f.tkt.GraphState, f.h.readTask("tst-release.md").GraphState)
+				require.GreaterOrEqual(t, f.d.nextWorkflowWait(clock.Now()), time.Second)
+				clock.Advance(time.Second)
+				f.d.reconcileWorkflowWaits(t.Context())
+			}
+			got := f.h.readTask("tst-release.md")
+			require.Equal(t, f.tkt.Stage, got.Stage)
+			require.Equal(t, f.tkt.GraphState.Revision+1, got.GraphState.Revision)
+			require.Equal(t, f.tkt.GraphState.Wait.ID, got.GraphState.Wait.ID)
+			require.True(t, got.GraphState.Wait.Disarmed)
+			require.Contains(t, got.LastError, `arm workflow wait "checks"`)
+			require.Contains(t, got.LastError, f.tkt.Branch)
+			require.Empty(t, got.GraphState.Transitions)
+			require.Empty(t, got.GraphState.WaitHistory)
+			require.NoFileExists(t, workflowControlPath(f.h.cfg, f.tkt.ID))
+			f.d.reconcileWorkflowWaits(t.Context())
+			require.Equal(t, got, f.h.readTask("tst-release.md"))
+
+			eventTestGit(t, f.h.repoDir, "worktree", "add", "-b", f.tkt.Branch, filepath.Join(f.h.wtDir, "release"), "HEAD")
+			require.NoError(t, f.d.RetryTicket(f.tkt.ID))
+			req := eventHumanRequest(&resultFixture{tkt: f.h.readTask("tst-release.md")})
+			_, err := f.d.WorkflowRelease(f.tkt.ID, req)
+			require.ErrorContains(t, err, "deadline has elapsed")
+			f.d.reconcileWorkflowWaits(t.Context())
+			got = f.h.readTask("tst-release.md")
+			require.Equal(t, "checks", got.Stage)
+			require.Len(t, got.GraphState.Transitions, 1)
+			require.Equal(t, "timeout", got.GraphState.Transitions[0].Port)
+			require.Len(t, got.GraphState.WaitHistory, 1)
+			require.Nil(t, got.GraphState.WaitHistory[0].Receipt)
+		})
+	}
+}
+
+func TestReleaseReviewSavedTimeoutKeepsDestination(t *testing.T) {
+	f, clock := releaseReviewPluginDestination(t, "timeout", "'commit'")
+	checkout := filepath.Join(f.h.wtDir, "release")
+	eventTestGit(t, f.h.repoDir, "worktree", "add", "-b", f.tkt.Branch, checkout, "HEAD")
+	require.NoError(t, os.Chmod(f.path, 0444))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(f.path, 0644)) })
+	clock.Advance(time.Second)
+	f.d.reconcileWorkflowWaits(t.Context())
+	require.NoError(t, os.Chmod(f.path, 0644))
+	path := workflowControlPath(f.h.cfg, f.tkt.ID)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var saved workflowControlTransition
+	require.NoError(t, json.Unmarshal(data, &saved))
+	require.NotNil(t, saved.After.Wait)
+	eventTestGit(t, f.h.repoDir, "worktree", "remove", checkout)
+	d := f.h.newDaemon(f.h.cfg, WithWorkflowWaitClock(clock))
+	require.NoError(t, d.initialScan(f.h.tasksDir))
+	missing := f.h.repoDir + "-missing"
+	require.NoError(t, os.Rename(f.h.repoDir, missing))
+	d.reconcileWorkflowWaits(t.Context())
+	require.Equal(t, f.tkt.GraphState, f.h.readTask("tst-release.md").GraphState)
+	require.NoError(t, os.Rename(missing, f.h.repoDir))
+	d.reconcileWorkflowEvents()
+	got := f.h.readTask("tst-release.md")
+	require.Equal(t, saved.After, got.GraphState, "replay must not arm a new destination wait")
+	require.Equal(t, "checks", got.Stage)
+	require.Equal(t, "timeout", got.GraphState.Transitions[0].Port)
+	require.NoFileExists(t, path)
+}
+
+func TestReleaseReviewWaitReceiptOwnership(t *testing.T) {
+	for _, name := range []string{"accepted after scan", "accepted before disarm", "applied flag before ticket", "source branch changed"} {
+		t.Run(name, func(t *testing.T) {
+			f, clock := releaseReviewPluginDestination(t, "timeout", "'commit'")
+			before := f.h.readTask("tst-release.md")
+			require.Empty(t, f.d.indexAcceptedWaitReleases().owners)
+			event, path := releaseReviewAcceptHuman(t, f)
+			if name == "applied flag before ticket" {
+				event.Applications[0].Applied = true
+				require.NoError(t, saveWorkflowEvent(path, event))
+			}
+			if name == "source branch changed" {
+				require.NoError(t, f.d.UpdateTicket(f.tkt.ID, web.UpdateTicketRequest{Branch: new("changed-branch")}))
+				require.Equal(t, before.GraphState.Revision, f.h.readTask("tst-release.md").GraphState.Revision)
+				f.d.reconcileWorkflowWaits(t.Context())
+				got := f.h.readTask("tst-release.md")
+				require.True(t, got.GraphState.Wait.Disarmed)
+				require.Contains(t, got.LastError, "workspace identity changed")
+				return
+			}
+			clock.Advance(time.Second)
+			switch name {
+			case "accepted after scan":
+				f.d.expireWorkflowWait(f.tkt, f.path, "deadline")
+			case "accepted before disarm":
+				f.d.pauseInvalidWorkflowWait(f.tkt, f.path, "workspace unavailable")
+			default:
+				f.d.reconcileWorkflowWaits(t.Context())
+			}
+			require.Equal(t, before, f.h.readTask("tst-release.md"))
+			f.d.reconcileWorkflowEvents()
+			f.d.reconcileWorkflowEvents()
+			got := f.h.readTask("tst-release.md")
+			require.Len(t, got.GraphState.WaitHistory, 1)
+			require.Equal(t, event.Receipt, got.GraphState.WaitHistory[0].Receipt)
+			require.Len(t, got.GraphState.Transitions, 1)
+			require.Equal(t, "released", got.GraphState.Transitions[0].Port)
+		})
 	}
 }
 

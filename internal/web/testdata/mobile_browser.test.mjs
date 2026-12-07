@@ -5708,8 +5708,14 @@ test('phone home keeps the waiting row and Reply above the fold', async t => {
     beforeNavigation: page => page.clock.setFixedTime(new Date(stamp)) });
 });
 
+function activityCommand(pane, name) {
+  const button = { name };
+  const row = pane.locator('.activity-call').filter({ has: pane.page().getByRole('button', button) });
+  return { row, chain: row.getByRole('button', button), capture: row.getByRole('button', { name: 'Captured input and result', exact: true }) };
+}
+
 for (const width of [320, 1280]) for (const epic of [false, true]) {
-  test(`structured Activity shows tool outcomes in the ${epic ? 'supervisor' : 'ticket'} pane at ${width}px`, async t => {
+  test(`structured Activity shows steps and separate captures in the ${epic ? 'supervisor' : 'ticket'} pane at ${width}px`, async t => {
     await withPage(t, width, 'dark', async page => {
       if (epic) {
         await routeTo(page, '#/e/' + supervisorID);
@@ -5720,40 +5726,109 @@ for (const width of [320, 1280]) for (const epic of [false, true]) {
         else await page.getByRole('button', { name: 'Activity', exact: true }).click();
       }
       const pane = page.locator(epic ? (width < 768 ? '#epic-activity-scroll-mobile' : '#epic-activity-scroll') : '#activity-scroll');
-      const group = pane.getByRole('button', { name: '3 reads', exact: true });
-      const failed = pane.getByRole('button', { name: /read missing.go Failed/ });
-      const bash = pane.getByRole('button', { name: /bash go test .* Succeeded/ });
+      const steps = pane.locator('.activity-step[data-activity-row]');
+      const opening = steps.filter({ has: page.getByText('Opening commands', { exact: true }).filter({ visible: true }) });
+      const checks = steps.filter({ hasText: 'Checking files before running' });
+      const tests = steps.filter({ hasText: 'The missing file is optional.' });
+      const openingToggle = opening.locator('.activity-step-toggle');
+      const checksToggle = checks.locator('.activity-step-toggle');
+      const testsToggle = tests.locator('.activity-step-toggle');
+      const group = checks.getByRole('button', { name: '3 reads', exact: true });
+      const failed = activityCommand(checks, /\bread\b.*\bmissing\.go\b/i);
+      const bash = activityCommand(tests, /\bgo test \.\/\.\.\./);
+      await expect(steps).toHaveCount(3);
+      await expect(openingToggle).toContainText('1 command');
+      await expect(openingToggle).toContainText('git diff');
+      await expect(openingToggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(checks.locator('code')).toHaveText('go test < ./seed');
+      await expect(checksToggle).toContainText('4 commands');
+      await expect(checksToggle).toContainText(/\bread\b/i);
+      await expect(checksToggle).toContainText('45s');
+      await expect(checksToggle).toContainText('1 failed');
+      await expect(checksToggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(testsToggle).toHaveAttribute('aria-expanded', String(epic));
+      const running = testsToggle.getByText('running', { exact: true });
+      if (epic) await expect(running).toBeVisible();
+      else await expect(running).toBeHidden();
       await expect(group).toHaveAttribute('aria-expanded', 'false');
-      await expect(failed).toHaveAttribute('aria-expanded', 'true');
-      await expect(pane.getByText('File does not exist.', { exact: true })).toBeVisible();
-      await expect(pane.getByText('The missing file is optional.', { exact: true })).toBeVisible();
-      const legacy = pane.getByRole('button', { name: /write old.txt Outcome unknown/ });
-      await expect(legacy).toBeVisible();
-      await expect(pane.getByRole('button', { name: /edit optional.go No result recorded/ })).toBeVisible();
-      await expect(pane.getByText('PASS', { exact: true })).toHaveCount(0);
+      await expect(failed.chain).toHaveAccessibleName(/10:00:00.*read.*missing\.go.*failed/i);
+      await expect(failed.chain).toHaveAttribute('aria-expanded', 'true');
+      await expect(failed.capture).toBeVisible();
+      await expect(pane.locator('.activity-capture')).toHaveCount(0);
+
+      const expandAll = pane.getByRole('button', { name: 'Expand all', exact: true });
+      const collapseAll = pane.getByRole('button', { name: 'Collapse all', exact: true });
+      await expandAll.click();
+      await expect(pane.locator('.activity-step-toggle[aria-expanded="true"]')).toHaveCount(3);
+      await collapseAll.click();
+      await expect(pane.locator('.activity-step-toggle[aria-expanded="false"]')).toHaveCount(3);
+      await expect(pane.locator('.activity-call:visible')).toHaveCount(0);
+      await expect(checks.locator('code')).toBeVisible();
+      await expect(tests.getByText('The missing file is optional.', { exact: true })).toBeVisible();
+      await expandAll.click();
+
+      const git = activityCommand(opening, /\bgit diff --stat\b/);
+      await expect(git.chain).toHaveAttribute('aria-expanded', 'false');
+      await expect(git.capture).toBeHidden();
+      await git.chain.click();
+      await expect(git.chain).toHaveAttribute('aria-expanded', 'true');
+      for (const marker of ['$', '&&', '||', ';']) {
+        await expect(git.row.getByText(marker, { exact: true })).toHaveCount(1);
+      }
+      await expect(git.row).toContainText('left && middle || end; still quoted');
+      await expect(git.row).toContainText('$(printf nested; printf shell)');
+      await expect(git.capture).toBeVisible();
+      await expect(git.row.locator('.activity-capture')).toHaveCount(0);
+      await git.chain.click();
+
+      await failed.capture.click();
+      await expect(failed.row.getByText('File does not exist.', { exact: true })).toBeVisible();
+      await failed.capture.click();
+      await expect(failed.row.locator('.activity-capture')).toBeHidden();
+      await expect(failed.chain).toHaveAttribute('aria-expanded', 'true');
+
       await group.focus();
       await page.keyboard.press('Enter');
       await expect(group).toHaveAttribute('aria-expanded', 'true');
-      const read = pane.getByRole('button', { name: /read main.go Succeeded/ });
+      const read = activityCommand(checks, /\bread\b.*\bmain\.go\b/i);
       await page.keyboard.press('Tab');
-      await expect(read).toBeFocused();
-      assert.equal(await read.evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
+      await expect(read.chain).toBeFocused();
+      assert.equal(await read.chain.evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
       await page.keyboard.press('Enter');
-      await expect(pane.getByText('/fixtures/src/main.go', { exact: true })).toBeVisible();
-      await bash.focus();
+      await expect(read.chain).toHaveAttribute('aria-expanded', 'true');
+      await expect(read.row.locator('.activity-capture')).toHaveCount(0);
+      await page.keyboard.press('Tab');
+      await expect(read.capture).toBeFocused();
       await page.keyboard.press('Enter');
-      const bashRow = pane.locator('.activity-call').filter({ has: page.getByRole('button', { name: /bash go test .* Succeeded/ }) });
-      await expect(bashRow.getByText('Input (clipped)', { exact: true })).toBeVisible();
-      await expect(bashRow.getByText('Result (clipped)', { exact: true })).toBeVisible();
-      await expect(bashRow.getByText('PASS', { exact: true })).toBeVisible();
-      await expect(bashRow.getByText('300 lines of output', { exact: true })).toBeVisible();
-      assert.equal(await bashRow.locator('pre').first().textContent(), mixedActivityEvents().find(event => event.id === 'shell').input);
-      await legacy.click();
-      await expect(pane.getByText('Argument preview', { exact: true })).toBeVisible();
-      const image = page.getByRole('button', { name: /read image.go Outcome unknown/ });
-      await image.click();
-      const imageRow = pane.locator('.activity-call').filter({ has: image });
-      await expect(imageRow.getByText('No text in the recorded result.', { exact: true })).toBeVisible();
+      await expect(read.row.getByText('/fixtures/src/main.go', { exact: true })).toBeVisible();
+
+      const legacy = activityCommand(tests, /\bwrite\b.*\bold\.txt\b/i);
+      const image = activityCommand(tests, /\bread\b.*\bimage\.go\b/i);
+      const optional = activityCommand(tests, /\bedit\b.*\boptional\.go\b/i);
+      await expect(legacy.chain).toBeVisible();
+      await expect(image.chain).toBeVisible();
+      await expect(optional.chain).toBeVisible();
+      if (epic) await expect(optional.chain).toHaveAccessibleName(/\brunning\b/i);
+      else await expect(optional.chain).not.toHaveAccessibleName(/\brunning\b/i);
+      const terminalLabels = /Succeeded|Outcome unknown|No result recorded/i;
+      await expect(pane.getByRole('button', { name: terminalLabels })).toHaveCount(0);
+      await expect(pane.getByText(/^(Succeeded|Outcome unknown|No result recorded)$/i)).toHaveCount(0);
+      await expect(bash.chain).toHaveAccessibleName(/10:00:45.*go test \.\/\.\.\./);
+      await expect(bash.chain).not.toHaveAccessibleName(/\bbash\b/i);
+      await bash.chain.click();
+      await expect(bash.row.locator('.activity-capture')).toHaveCount(0);
+      await bash.capture.click();
+      await expect(bash.row.getByText('Input (clipped)', { exact: true })).toBeVisible();
+      await expect(bash.row.getByText('Result (clipped)', { exact: true })).toBeVisible();
+      await expect(bash.row.getByText('PASS', { exact: true })).toBeVisible();
+      await expect(bash.row.getByText('300 lines of output', { exact: true })).toBeVisible();
+      assert.equal(await bash.row.locator('pre').first().textContent(), mixedActivityEvents().find(event => event.id === 'shell').input);
+      await legacy.chain.click();
+      await legacy.capture.click();
+      await expect(legacy.row.getByText('Argument preview', { exact: true })).toBeVisible();
+      await image.chain.click();
+      await image.capture.click();
+      await expect(image.row.getByText('No text in the recorded result.', { exact: true })).toBeVisible();
       assert.ok(await pane.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
       await noPageOverflow(page);
     }, { artifacts: { [`${epic ? supervisorID + '/code/0' : 'kon-done/code/1'}`]: mixedActivityEvents() } });
@@ -5770,11 +5845,13 @@ test('loading earlier Activity extends an open read group without moving the vis
     const follow = page.getByRole('button', { name: /follow/i });
     await follow.click();
     await expect(follow).toHaveAttribute('aria-pressed', 'false');
-    const group = pane.getByRole('button', { name: '8 reads 5 not yet shown', exact: true });
+    const opening = pane.locator('.activity-step').filter({ has: page.getByText('Opening commands', { exact: true }).filter({ visible: true }) });
+    await opening.locator('.activity-step-toggle').click();
+    const group = opening.getByRole('button', { name: '8 reads 5 not yet shown', exact: true });
     await group.click();
     await expect(group).toHaveAttribute('aria-expanded', 'true');
     await expect(pane.locator('.activity-call-grouped')).toHaveCount(3);
-    const anchor = pane.getByRole('button', { name: /read file-5.go Succeeded/ });
+    const anchor = pane.getByRole('button', { name: /\bread\b.*\bfile-5\.go\b/i });
     await anchor.focus();
     await anchor.evaluate(el => { const scroller = el.closest('#activity-scroll'); scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top; });
     const offset = locator => locator.evaluate(el => el.getBoundingClientRect().top - el.closest('#activity-scroll').getBoundingClientRect().top);
@@ -5788,13 +5865,14 @@ test('loading earlier Activity extends an open read group without moving the vis
 });
 
 test('removing the Activity pager restores focus to visible prose instead of an offscreen tool', async t => {
-  const events = Array.from({ length: 205 }, (_, i) => i === 5 ? activityRead('offscreen') : { kind: 'text', text: `Prose ${i}` });
+  const events = Array.from({ length: 205 }, (_, i) => i === 5 ? activityRead('offscreen', 'error') : { kind: 'text', text: `Prose ${i}` });
   await withPage(t, 320, 'dark', async page => {
     await openTicket(page, 'kon-done');
     await phoneOutputView(page, 'Activity');
     const pane = page.locator('#activity-scroll');
     await page.getByRole('button', { name: /follow/i }).click();
-    const anchor = pane.getByText('Prose 100', { exact: true }).locator('xpath=ancestor::div[@data-activity-row]');
+    const anchor = pane.locator('.activity-step[data-activity-row]').filter({ has: page.getByText('Prose 100', { exact: true }) });
+    await expect(anchor.locator('.activity-step-toggle')).toHaveCount(0);
     const pager = pane.getByRole('button', { name: 'load earlier events (5 hidden)' });
     await anchor.evaluate(el => {
       const scroll = el.closest('#activity-scroll');
@@ -5804,7 +5882,9 @@ test('removing the Activity pager restores focus to visible prose instead of an 
     await expect(pager).toHaveCount(0);
     await expect(anchor).toBeFocused();
     await expect(anchor).toBeInViewport();
-    await expect(pane.getByRole('button', { name: /read offscreen.go/ })).not.toBeInViewport();
+    const offscreen = pane.getByRole('button', { name: /\bread\b.*\boffscreen\.go\b/i });
+    await expect(offscreen).toBeVisible();
+    await expect(offscreen).not.toBeInViewport();
   }, { artifacts: { 'kon-done/code/1': events } });
 });
 
@@ -5820,41 +5900,55 @@ for (const openMember of [false, true]) test(`live Activity groups reads after a
     await phoneOutputView(page, 'Activity');
     await initial.started;
     initial.release({ headers: { ETag: '"pending"' } });
-    const pane = page.locator('#activity-scroll');
-    const pending = pane.getByRole('button', { name: /read third.go No result recorded/ });
-    await expect(pending).toBeVisible();
     const nextPoll = page.waitForRequest(request => new URL(request.url()).pathname === endpoint);
+    const pane = page.locator('#activity-scroll');
+    const opening = pane.locator('.activity-step').filter({ has: page.getByText('Opening commands', { exact: true }).filter({ visible: true }) });
+    const toggle = opening.locator('.activity-step-toggle');
     const follow = page.getByRole('button', { name: /follow/i });
     await follow.click();
     await expect(follow).toHaveAttribute('aria-pressed', 'false');
-    await pending.focus();
-    if (openMember) await page.keyboard.press('Enter');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    const third = activityCommand(opening, /\bread\b.*\bthird\.go\b/i);
+    await expect(pane.getByText('Read batch complete.', { exact: true })).toBeVisible();
+    await expect(third.chain).toHaveAccessibleName(/\brunning\b/i);
+    await third.chain.focus();
+    if (openMember) {
+      await page.keyboard.press('Enter');
+      await expect(third.row.locator('.activity-capture')).toHaveCount(0);
+      await third.capture.click();
+      await expect(third.row.locator('.activity-capture')).toBeVisible();
+      await third.chain.focus();
+    }
     assert.equal(new URL((await nextPoll).url()).searchParams.get('after'), '2');
+    const revalidation = page.waitForRequest(request => new URL(request.url()).pathname === endpoint);
     changed.release({ headers: { ETag: '"settled"' }, value: { live: true, source: 'events', offset: 2,
       tape: { events: [settledThird, events[3]] } } });
-    const group = pane.getByRole('button', { name: '3 reads', exact: true });
-    const settled = pane.getByRole('button', { name: /read third.go Succeeded/ });
+    const group = opening.getByRole('button', { name: '3 reads', exact: true });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     if (openMember) {
-      await expect(settled).toBeFocused();
-      await expect(settled).toHaveAttribute('aria-expanded', 'true');
-      await expect(pane.getByText('Captured third file.')).toBeVisible();
+      await expect(third.chain).toBeFocused();
+      await expect(third.chain).toHaveAttribute('aria-expanded', 'true');
+      await expect(third.row.getByText('Captured third file.')).toBeVisible();
     } else {
       await expect(group).toBeFocused();
       await page.keyboard.press('Enter');
-      await expect(settled).toBeVisible();
+      await expect(third.chain).toBeVisible();
+      await expect(third.chain).toHaveAttribute('aria-expanded', 'false');
     }
-    const revalidation = page.waitForRequest(request => new URL(request.url()).pathname === endpoint);
+    await expect(third.chain).not.toHaveAccessibleName(/\brunning\b|\bSucceeded\b/i);
     const request = await revalidation;
     assert.equal(new URL(request.url()).searchParams.get('after'), '4');
     assert.equal(await request.headerValue('If-None-Match'), '"settled"');
     unchanged.release({ status: 304 });
     await unchanged.done;
     await expect(group).toHaveAttribute('aria-expanded', 'true');
-    await expect(openMember ? settled : group).toBeFocused();
+    await expect(openMember ? third.chain : group).toBeFocused();
     await expect(pane.getByText('Read batch complete.', { exact: true })).toHaveCount(1);
     if (openMember) {
       await page.keyboard.press('Enter');
-      await expect(settled).toHaveAttribute('aria-expanded', 'false');
+      await expect(third.chain).toHaveAttribute('aria-expanded', 'false');
+      await expect(third.row.locator('.activity-capture')).toBeHidden();
       await expect(group).toHaveAttribute('aria-expanded', 'true');
     }
   }, { artifacts: { 'kon-live/code/0': events } });

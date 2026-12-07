@@ -118,13 +118,18 @@ func TestWorkflowRecoveryAcknowledgementReplay(t *testing.T) {
 }
 
 func TestWorkflowRestartAction(t *testing.T) {
-	for _, mode := range []string{"stopped workflow", "unresolved interruption", "terminal entry", "legacy stage without graph state"} {
+	for _, mode := range []string{"stopped workflow", "unresolved interruption", "terminal entry", "legacy stage without graph state", "deployment entry without a worktree"} {
 		t.Run(mode, func(t *testing.T) {
 			f := workflowActionFixture(t)
 			interrupted := mode == "unresolved interruption"
 			legacy := mode == "legacy stage without graph state"
-			if mode == "terminal entry" {
+			switch mode {
+			case "terminal entry":
 				f.h.cfg.Pipelines[f.tkt.Pipeline] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: "done", Nodes: []config.WorkflowNode{{ID: "done", Type: "end", Status: "done"}}}}
+			case "deployment entry without a worktree":
+				f.h.cfg.Pipelines[f.tkt.Pipeline] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: "ship",
+					Nodes: []config.WorkflowNode{{ID: "ship", Type: "wait", Mode: "deployment", Environment: "production"}, {ID: "done", Type: "end", Status: "done"}},
+					Edges: []config.WorkflowEdge{{From: config.WorkflowPort{Node: "ship", Port: "released"}, To: "done"}}}}
 			}
 			if !interrupted {
 				require.NoError(t, os.Remove(executionPath(f.h.cfg, f.tkt.ID)))
@@ -142,7 +147,7 @@ func TestWorkflowRestartAction(t *testing.T) {
 			before := f.h.readTask(f.tkt.ID + ".md")
 			err := f.d.WorkflowRestart(f.tkt.ID)
 			got := f.h.readTask(f.tkt.ID + ".md")
-			if interrupted {
+			if interrupted || mode == "deployment entry without a worktree" {
 				require.ErrorIs(t, err, web.ErrInvalidState)
 				assert.Equal(t, before, got)
 				return
@@ -203,4 +208,205 @@ func TestWorkflowUnsupportedAutomation(t *testing.T) {
 			assert.Equal(t, before, f.h.readTask(f.tkt.ID+".md"))
 		})
 	}
+}
+
+// workflowRestartFromFixture is a stopped execution that exhausted its fix
+// budget. Approval passes a human gate and a deployment wait.
+func workflowRestartFromFixture(t *testing.T) *resultFixture {
+	t.Helper()
+	f := workflowActionFixture(t)
+	graph := fixReviewGraph()
+	graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "gate", Type: "wait", Mode: "human"},
+		config.WorkflowNode{ID: "ship", Type: "wait", Mode: "deployment", Environment: "production"})
+	graph.Edges[4].To = "gate" // approved.true
+	graph.Edges = append(graph.Edges, config.WorkflowEdge{From: config.WorkflowPort{Node: "gate", Port: "released"}, To: "ship"},
+		config.WorkflowEdge{From: config.WorkflowPort{Node: "ship", Port: "released"}, To: "accept"})
+	f.h.cfg.Pipelines[f.tkt.Pipeline] = config.PipelineDefinition{Graph: graph}
+	fingerprint, err := workflowFingerprint(f.h.cfg, f.tkt, graph)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(executionPath(f.h.cfg, f.tkt.ID)))
+	require.NoError(t, f.tkt.SetField("invocation_id", ""))
+	require.NoError(t, f.tkt.SetField("stage", "stop"))
+	require.NoError(t, f.tkt.SetField("graph_state", &ticket.GraphState{Version: 2, ExecutionID: "old-execution", Revision: 9,
+		DefinitionFingerprint: fingerprint, Visit: 4, VisitID: "old-execution.4", LoopCounts: map[string]int{"fix-budget": 1},
+		Transitions: []ticket.GraphTransition{{From: "fix-budget", Port: "exhausted", To: "stop", LoopCount: 1, Revision: 9}}}))
+	f.write(t)
+	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	return f
+}
+
+func TestWorkflowRestartFrom(t *testing.T) {
+	for _, tc := range []struct {
+		name, node   string
+		setup        func(t *testing.T, f *resultFixture)
+		previewFails bool
+		warnings     []string
+		afterPreview func(t *testing.T, f *resultFixture)
+		token        string
+		want         string
+		check        func(t *testing.T, f *resultFixture, got *ticket.Ticket)
+	}{
+		{name: "agent after exhaustion", node: "fix-review", check: func(t *testing.T, f *resultFixture, got *ticket.Ticket) {
+			assert.Equal(t, "fix-review", got.Stage)
+			assert.Equal(t, ticket.StatusTodo, got.Status)
+			assert.Equal(t, uint64(1), got.GraphState.Visit)
+			assert.Empty(t, got.GraphState.LoopCounts)
+			assert.Empty(t, got.GraphState.Transitions)
+			assert.True(t, f.d.queued[got.ID])
+		}},
+		{name: "loop spends a fresh repeat", node: "fix-budget", check: func(t *testing.T, _ *resultFixture, got *ticket.Ticket) {
+			assert.Equal(t, "fix-review", got.Stage)
+			assert.Equal(t, map[string]int{"fix-budget": 1}, got.GraphState.LoopCounts)
+		}},
+		{name: "human wait", node: "gate", check: func(t *testing.T, f *resultFixture, got *ticket.Ticket) {
+			assert.Equal(t, "gate", got.Stage)
+			assert.Equal(t, ticket.StatusPaused, got.Status)
+			require.NotNil(t, got.GraphState.Wait)
+			assert.Equal(t, "human", got.GraphState.Wait.Kind)
+			assert.Equal(t, got.GraphState.ExecutionID, got.GraphState.Wait.ExecutionID)
+			assert.False(t, f.d.queued[got.ID])
+		}},
+		{name: "previous handoff starts without one", node: "fix-budget", setup: func(_ *testing.T, f *resultFixture) {
+			f.h.cfg.Pipelines[f.tkt.Pipeline].Graph.Nodes[4].Handoff = config.WorkflowHandoffPrevious
+		}, warnings: []string{"fix-review uses handoff: previous, but a restarted execution has no earlier node output, so it runs without a handoff."},
+			check: func(t *testing.T, _ *resultFixture, got *ticket.Ticket) {
+				assert.Equal(t, "fix-review", got.Stage)
+				assert.Nil(t, got.GraphState.Handoff)
+			}},
+		{name: "deployment wait without a worktree", node: "ship", previewFails: true, want: "deployment wait requires an existing worktree"},
+		{name: "condition", node: "approved", want: "needs a predecessor result"},
+		{name: "end", node: "stop", want: "an end node cannot start"},
+		{name: "unknown node", node: "missing", want: "unknown workflow node"},
+		{name: "stale token", node: "fix-review", token: "stale", want: "preview the restart again"},
+		{name: "config reload after preview", node: "fix-review", afterPreview: func(_ *testing.T, f *resultFixture) {
+			f.h.cfg.RuntimeRevision = f.d.configRevision(f.h.cfg) + 1
+		}, want: "preview the restart again"},
+		{name: "ticket edited after preview", node: "fix-review", afterPreview: func(t *testing.T, f *resultFixture) {
+			require.NoError(t, f.tkt.SetField("agent", "agent2"))
+			f.write(t)
+		}, want: "preview the restart again"},
+		{name: "active wait", node: "fix-review", setup: func(t *testing.T, f *resultFixture) {
+			state := f.tkt.GraphState.Clone()
+			state.Wait = &ticket.WorkflowWait{ID: "wait-1", Kind: "human", Phase: "pending", ExecutionID: state.ExecutionID, NodeID: "gate"}
+			require.NoError(t, f.tkt.SetField("graph_state", state))
+		}, want: "owns the next transition"},
+		{name: "continuation", node: "fix-review", setup: func(t *testing.T, f *resultFixture) {
+			state := f.tkt.GraphState.Clone()
+			state.Continuation = true
+			require.NoError(t, f.tkt.SetField("graph_state", state))
+		}, want: "owns the next transition"},
+		{name: "plugin poll", node: "fix-review", setup: func(_ *testing.T, f *resultFixture) {
+			f.d.workflowPluginPolls[f.tkt.ID] = &pluginWaitPoll{cancel: func() {}}
+		}, want: "probe to stop"},
+		{name: "interrupted invocation", node: "fix-review", setup: func(t *testing.T, f *resultFixture) {
+			require.NoError(t, saveExecution(f.h.cfg, f.rec))
+		}, want: "acknowledge interrupted workflow recovery"},
+		{name: "foreign claim", node: "fix-review", setup: func(t *testing.T, f *resultFixture) {
+			require.NoError(t, f.tkt.SetField("claimed_by", "other-instance"))
+		}, want: "claimed by another owner"},
+		{name: "blocked by dependency", node: "fix-review", setup: func(t *testing.T, f *resultFixture) {
+			path := f.h.writeTicket("tst-dep.md", f.h.taskMD("tst-dep", "open", ""))
+			f.d.tickets["tst-dep"] = newTicketState(f.h.readTask("tst-dep.md"), path)
+			require.NoError(t, f.tkt.SetField("deps", []string{"tst-dep"}))
+		}, previewFails: true, want: "blocked by dependencies"},
+		{name: "no saved execution", node: "fix-review", setup: func(t *testing.T, f *resultFixture) {
+			require.NoError(t, f.tkt.DeleteField("graph_state"))
+		}, want: "restart at entry instead"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := workflowRestartFromFixture(t)
+			if tc.setup != nil {
+				tc.setup(t, f)
+				f.write(t)
+				f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+			}
+			before := f.h.readTask(f.tkt.ID + ".md")
+			preview, err := f.d.WorkflowRestartPreview(f.tkt.ID, tc.node)
+			assert.Equal(t, before, f.h.readTask(f.tkt.ID+".md"), "preview writes nothing")
+			if tc.previewFails {
+				require.Error(t, err, "the preview refuses what apply would refuse")
+			}
+			if err == nil {
+				assert.Equal(t, tc.warnings, preview.Warnings)
+				token := preview.PreviewToken
+				if tc.token != "" {
+					token = tc.token
+				}
+				if tc.afterPreview != nil {
+					tc.afterPreview(t, f)
+					before = f.h.readTask(f.tkt.ID + ".md")
+				}
+				_, err = f.d.WorkflowRestartFrom(f.tkt.ID, web.WorkflowRestartFromRequest{Node: tc.node, PreviewToken: token})
+			}
+			got := f.h.readTask(f.tkt.ID + ".md")
+			if tc.want != "" {
+				require.ErrorIs(t, err, web.ErrInvalidState)
+				assert.ErrorContains(t, err, tc.want)
+				assert.Equal(t, before, got)
+				assert.False(t, f.d.queued[got.ID])
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.node, got.GraphState.StartNode)
+			assert.NotEqual(t, before.GraphState.ExecutionID, got.GraphState.ExecutionID)
+			assert.Equal(t, before.History, got.History)
+			assert.Equal(t, before.Branch, got.Branch)
+			require.Len(t, got.GraphState.PreviousExecutions, 1)
+			assert.Equal(t, "old-execution", got.GraphState.PreviousExecutions[0].ExecutionID)
+			assert.Equal(t, before.GraphState.Transitions, got.GraphState.PreviousExecutions[0].Transitions)
+			tc.check(t, f, got)
+		})
+	}
+}
+
+func TestWorkflowRestartFromFencesOlderSnapshots(t *testing.T) {
+	f := workflowRestartFromFixture(t)
+	require.NoError(t, f.tkt.SetField("status", "done"))
+	f.write(t)
+	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
+	finished := f.h.readTask(f.tkt.ID + ".md")
+	require.NoError(t, f.d.persistControlCleanup(finished))
+	staleCfg := f.d.config()
+
+	preview, err := f.d.WorkflowRestartPreview(f.tkt.ID, "fix-review")
+	require.NoError(t, err)
+	_, err = f.d.WorkflowRestartFrom(f.tkt.ID, web.WorkflowRestartFromRequest{Node: "fix-review", PreviewToken: preview.PreviewToken})
+	require.NoError(t, err)
+
+	f.d.mu.Lock()
+	assert.False(t, f.d.controlCleanupCurrentLocked(finished), "cleanup scheduled for the finished execution must not touch the new one")
+	f.d.mu.Unlock()
+	f.d.reconcileControlCleanup()
+	assert.FileExists(t, controlCleanupPath(f.h.cfg, f.tkt.ID))
+
+	reloaded := *staleCfg
+	f.d.cfg.Store(&reloaded)
+	restarted := f.h.readTask(f.tkt.ID + ".md")
+	_, cancelClaim, claimed, claimedPath, _, err := f.d.claimExecution(context.Background(), staleCfg, f.tkt.ID, f.d.ticketLog(f.tkt.ID))
+	if cancelClaim != nil {
+		cancelClaim()
+	}
+	require.ErrorIs(t, err, errExecutionChanged)
+	assert.Nil(t, claimed)
+	assert.Empty(t, claimedPath)
+	assert.Equal(t, restarted, f.h.readTask(f.tkt.ID+".md"), "a stale pickup must not claim the new execution")
+	assert.True(t, f.d.queued[f.tkt.ID])
+
+	// Same config, but the worker read the ticket before a second restart.
+	firstRestart := f.d.tickets[f.tkt.ID].ticket.Clone()
+	preview, err = f.d.WorkflowRestartPreview(f.tkt.ID, "fix-review")
+	require.NoError(t, err)
+	_, err = f.d.WorkflowRestartFrom(f.tkt.ID, web.WorkflowRestartFromRequest{Node: "fix-review", PreviewToken: preview.PreviewToken})
+	require.NoError(t, err)
+	restarted = f.h.readTask(f.tkt.ID + ".md")
+	require.NotEqual(t, firstRestart.GraphState.ExecutionID, restarted.GraphState.ExecutionID)
+	f.d.tickets[f.tkt.ID] = newTicketState(firstRestart, f.path)
+	_, cancelClaim, claimed, claimedPath, _, err = f.d.claimExecution(context.Background(), f.d.config(), f.tkt.ID, f.d.ticketLog(f.tkt.ID))
+	if cancelClaim != nil {
+		cancelClaim()
+	}
+	require.ErrorIs(t, err, errExecutionChanged)
+	assert.Nil(t, claimed)
+	assert.Empty(t, claimedPath)
+	assert.Equal(t, restarted, f.h.readTask(f.tkt.ID+".md"), "a pickup that read the earlier restart must not claim the later one")
 }

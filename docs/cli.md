@@ -372,6 +372,27 @@ worktree. It does not undo shell effects or discard files. Stop execution and
 resolve outstanding recovery before restarting. Use it when a changed definition
 can no longer continue the saved execution.
 
+```sh
+kontora workflow-restart --from fix-review TICKET_ID
+```
+
+`--from NODE` starts the new execution at `NODE` under the current definition.
+The command prints the node's configured exits and the first node that runs, then
+applies that preview. Earlier nodes are skipped, not marked complete. Loop counters
+start at zero, so starting at a loop spends one repeat. The previous execution
+stays in `graph_state.previous_executions`, and `graph_state.start_node` records
+where the new one began. An agent with `handoff: previous` that runs first gets
+no handoff, because the new execution has no earlier node output; the command
+prints a warning.
+
+The target can be an agent, check, action, loop or wait. End nodes and conditions
+are refused, as is any node from which a condition can be reached without a
+producer. The daemon also refuses a ticket with an active wait, a queued
+continuation, a running probe, a recovery journal or an unresolved dependency.
+A refusal changes nothing; fix the cause and run the command again. If the daemon
+is older than this command, the CLI reports that an upgrade is needed and does not
+restart at entry.
+
 ### `kontora workflow-recover TICKET_ID`
 
 Requires a running daemon. Put flags before the ticket ID:

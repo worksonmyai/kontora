@@ -92,7 +92,9 @@ var Commands = []Command{
 	{Name: "summary", Group: "Tickets", Desc: "Set a ticket's summary", Config: true, Store: true, Remote: true, TicketID: true, Args: "[TEXT]"},
 	{Name: "pause", Group: "Running work", Desc: "Pause a running ticket", Config: true, Store: true, Remote: true, TicketID: true},
 	{Name: "retry", Group: "Running work", Desc: "Re-queue a paused ticket", Config: true, Store: true, Remote: true, TicketID: true},
-	{Name: "workflow-restart", Group: "Running work", Desc: "Restart a graph workflow at its entry (requires daemon)", Config: true, Remote: true, TicketID: true},
+	{Name: "workflow-restart", Group: "Running work", Desc: "Restart a graph workflow at its entry or a selected node (requires daemon)", Config: true, Remote: true, TicketID: true, Flags: []Flag{
+		{Name: "from", Desc: "Start the new execution at this node; refuses end nodes and conditions", Value: "text"},
+	}},
 	{Name: "workflow-recover", Group: "Running work", Desc: "Acknowledge an interrupted graph execution after inspection (requires daemon)", Config: true, Remote: true, TicketID: true, Flags: []Flag{
 		{Name: "execution-id", Desc: "Inspected workflow execution ID (required)", Value: "text"},
 		{Name: "revision", Desc: "Inspected workflow state revision (required)", Value: "text"},

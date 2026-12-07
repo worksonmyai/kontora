@@ -151,6 +151,51 @@ func (s *Server) handleWorkflowRestart(w http.ResponseWriter, r *http.Request) {
 	s.handleAction(w, r, s.svc.WorkflowRestart)
 }
 
+func (s *Server) handleWorkflowRestartPreview(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	nodes := r.URL.Query()["node"]
+	if len(nodes) != 1 || nodes[0] == "" {
+		writeJSONError(w, http.StatusBadRequest, "exactly one nonempty node is required")
+		return
+	}
+	svc, ok := s.svc.(WorkflowRestartFromService)
+	if !ok {
+		writeJSONError(w, http.StatusServiceUnavailable, "workflow restart from a node requires the daemon")
+		return
+	}
+	preview, err := svc.WorkflowRestartPreview(r.PathValue("id"), nodes[0])
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
+// The selected-node restart has its own path: an older daemon would ignore a
+// body on the entry-restart route and restart at entry.
+func (s *Server) handleWorkflowRestartFrom(w http.ResponseWriter, r *http.Request) {
+	var req WorkflowRestartFromRequest
+	if err := decodeWorkflowRelease(w, r, &req, []string{"node", "preview_token"}); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Node == "" || req.PreviewToken == "" {
+		writeJSONError(w, http.StatusBadRequest, "node and preview_token must not be empty")
+		return
+	}
+	svc, ok := s.svc.(WorkflowRestartFromService)
+	if !ok {
+		writeJSONError(w, http.StatusServiceUnavailable, "workflow restart from a node requires the daemon")
+		return
+	}
+	info, err := svc.WorkflowRestartFrom(r.PathValue("id"), req)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
 func (s *Server) handleWorkflowRecover(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ExecutionID string `json:"execution_id"`

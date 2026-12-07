@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/cli/remote"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -22,6 +23,31 @@ func WorkflowRestart(cfg *config.Config, id string) error {
 		return err
 	}
 	return client.WorkflowRestart(id)
+}
+
+// WorkflowRestartFrom previews and applies a selected-node restart through
+// one daemon. It never falls back to entry restart.
+func WorkflowRestartFrom(w io.Writer, client *remote.Client, id, node string) (string, error) {
+	preview, err := client.WorkflowRestartPreview(id, node)
+	if err != nil {
+		return "", err
+	}
+	exits := make([]string, 0, len(preview.Exits))
+	for _, exit := range preview.Exits {
+		exits = append(exits, exit.Port+" -> "+exit.To)
+	}
+	fmt.Fprintf(w, "start:  %s (%s)\nexits:  %s\n", preview.Node, preview.NodeType, strings.Join(exits, ", "))
+	if preview.First != "" && preview.First != preview.Node {
+		fmt.Fprintf(w, "first:  %s (%s)\n", preview.First, preview.FirstType)
+	}
+	for _, warning := range preview.Warnings {
+		fmt.Fprintf(w, "warning: %s\n", warning)
+	}
+	info, err := client.WorkflowRestartFrom(id, web.WorkflowRestartFromRequest{Node: node, PreviewToken: preview.PreviewToken})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("workflow restarted at %s (%s)", node, info.Status), nil
 }
 
 func WorkflowRecover(cfg *config.Config, id, executionID string, revision uint64) error {

@@ -1233,15 +1233,23 @@ func cmdWorkflow(action string) {
 	fs := newFlagSet(action)
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
-	var executionID, revision string
+	var executionID, revision, from string
 	if action == "workflow-recover" {
 		fs.StringVar(&executionID, "execution-id", "", "inspected workflow execution ID (required)")
 		fs.StringVar(&revision, "revision", "", "inspected workflow state revision (required)")
+	} else {
+		fs.StringVar(&from, "from", "", "start the new execution at this node instead of entry")
 	}
 	taskID := parseTicketFlags(fs, os.Args[2:])
 	if taskID == "" {
 		log.Fatalf("usage: kontora %s TICKET_ID", action)
 	}
+	from = strings.TrimSpace(from)
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "from" && from == "" {
+			log.Fatal("--from requires a node ID")
+		}
+	})
 	rejectSelfMove(action, taskID)
 	var expectedRevision uint64
 	if action == "workflow-recover" {
@@ -1257,10 +1265,13 @@ func cmdWorkflow(action string) {
 	id := mustResolveRemote(rc, taskID)
 	var err error
 	message := "workflow restarted"
-	if action == "workflow-recover" {
+	switch {
+	case action == "workflow-recover":
 		err = rc.WorkflowRecover(id, executionID, expectedRevision)
 		message = "workflow recovery acknowledged"
-	} else {
+	case from != "":
+		message, err = cli.WorkflowRestartFrom(os.Stdout, rc, id, from)
+	default:
 		err = rc.WorkflowRestart(id)
 	}
 	if err != nil {

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -208,4 +209,94 @@ func TestWorkflowActions(t *testing.T) {
 			}
 		})
 	}
+}
+
+type restartFromMockService struct {
+	*mockService
+	preview func(id, node string) (WorkflowRestartPreview, error)
+	apply   func(id string, req WorkflowRestartFromRequest) (TicketInfo, error)
+}
+
+func (m *restartFromMockService) WorkflowRestartPreview(id, node string) (WorkflowRestartPreview, error) {
+	return m.preview(id, node)
+}
+
+func (m *restartFromMockService) WorkflowRestartFrom(id string, req WorkflowRestartFromRequest) (TicketInfo, error) {
+	return m.apply(id, req)
+}
+
+func TestWorkflowRestartFromAPI(t *testing.T) {
+	valid := `{"node":"fix-review","preview_token":"token"}`
+	for _, tc := range []struct {
+		name, method, path, body string
+		err                      error
+		entryOnly                bool
+		status                   int
+	}{
+		{name: "preview", method: http.MethodGet, path: "workflow-restart-preview?node=fix-review", status: http.StatusOK},
+		{name: "preview without node", method: http.MethodGet, path: "workflow-restart-preview", status: http.StatusBadRequest},
+		{name: "preview with empty node", method: http.MethodGet, path: "workflow-restart-preview?node=", status: http.StatusBadRequest},
+		{name: "preview with two nodes", method: http.MethodGet, path: "workflow-restart-preview?node=a&node=b", status: http.StatusBadRequest},
+		{name: "preview refused", method: http.MethodGet, path: "workflow-restart-preview?node=stop", err: ErrInvalidState, status: http.StatusConflict},
+		{name: "preview without daemon", method: http.MethodGet, path: "workflow-restart-preview?node=fix-review", entryOnly: true, status: http.StatusServiceUnavailable},
+		{name: "apply", method: http.MethodPost, path: "workflow-restart-from", body: valid, status: http.StatusOK},
+		{name: "stale preview", method: http.MethodPost, path: "workflow-restart-from", body: valid, err: ErrInvalidState, status: http.StatusConflict},
+		{name: "missing ticket", method: http.MethodPost, path: "workflow-restart-from", body: valid, err: ErrTicketNotFound, status: http.StatusNotFound},
+		{name: "empty node", method: http.MethodPost, path: "workflow-restart-from", body: `{"node":"","preview_token":"token"}`, status: http.StatusBadRequest},
+		{name: "empty token", method: http.MethodPost, path: "workflow-restart-from", body: `{"node":"fix-review","preview_token":""}`, status: http.StatusBadRequest},
+		{name: "missing token", method: http.MethodPost, path: "workflow-restart-from", body: `{"node":"fix-review"}`, status: http.StatusBadRequest},
+		{name: "numeric node", method: http.MethodPost, path: "workflow-restart-from", body: `{"node":7,"preview_token":"token"}`, status: http.StatusBadRequest},
+		{name: "unknown field", method: http.MethodPost, path: "workflow-restart-from", body: `{"node":"fix-review","preview_token":"token","force":true}`, status: http.StatusBadRequest},
+		{name: "bodyless", method: http.MethodPost, path: "workflow-restart-from", status: http.StatusBadRequest},
+		{name: "apply without daemon", method: http.MethodPost, path: "workflow-restart-from", body: valid, entryOnly: true, status: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			base := &mockService{tickets: []TicketInfo{{ID: "t-001", Status: "paused"}}, actionFn: func(string) error {
+				t.Fatal("selected-node restart must not call entry restart")
+				return nil
+			}}
+			var svc TicketService = &restartFromMockService{mockService: base,
+				preview: func(id, node string) (WorkflowRestartPreview, error) {
+					calls++
+					assert.Equal(t, "t-001", id)
+					return WorkflowRestartPreview{Node: node, PreviewToken: "token"}, tc.err
+				},
+				apply: func(id string, req WorkflowRestartFromRequest) (TicketInfo, error) {
+					calls++
+					assert.Equal(t, WorkflowRestartFromRequest{Node: "fix-review", PreviewToken: "token"}, req)
+					return TicketInfo{ID: id, Status: "todo"}, tc.err
+				}}
+			if tc.entryOnly {
+				svc = base
+			}
+			srv := startHandlerTestServer(t, svc)
+			var res httpResult
+			if tc.method == http.MethodGet {
+				res = get(t, srv, "/api/tickets/t-001/"+tc.path)
+				assert.Equal(t, "no-store", res.headers.Get("Cache-Control"))
+			} else {
+				res = post(t, srv, "/api/tickets/t-001/"+tc.path, tc.body)
+			}
+			assert.Equal(t, tc.status, res.statusCode, res.body)
+			switch {
+			case tc.status == http.StatusOK && tc.method == http.MethodPost:
+				assert.JSONEq(t, `"todo"`, mustJSONField(t, res.body, "status"))
+			case tc.status == http.StatusOK:
+				assert.JSONEq(t, `"token"`, mustJSONField(t, res.body, "preview_token"))
+			}
+			if tc.status == http.StatusBadRequest || tc.entryOnly {
+				assert.Zero(t, calls)
+			} else {
+				assert.Equal(t, 1, calls)
+			}
+		})
+	}
+}
+
+func mustJSONField(t *testing.T, body, field string) string {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(body), &fields))
+	return string(fields[field])
 }

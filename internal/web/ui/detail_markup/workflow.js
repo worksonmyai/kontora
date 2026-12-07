@@ -23,7 +23,7 @@ const EXECUTION_HISTORY = `
         ${RUN_ROWS('selectedTicket?.graph_execution')}
         <template x-for="previous in selectedTicket?.graph_execution?.previous_executions || []" :key="previous.execution_id">
           <details>
-            <summary x-text="'Previous execution: ' + previous.execution_id"></summary>
+            <summary x-text="'Previous execution: ' + previous.execution_id + (previous.start_node ? ' · started at ' + previous.start_node : '')"></summary>
             <pre class="${TRACE_TEXT}" x-text="workflowTraceText(previous)"></pre>
             <pre x-show="previous.wait" class="${TRACE_TEXT}" x-text="workflowWaitText(previous.wait, 'Retained wait')"></pre>
             ${RUN_ROWS('previous')}
@@ -31,6 +31,36 @@ const EXECUTION_HISTORY = `
         </template>
       </details>
     </template>`;
+
+// Shared by the desktop inspector and the phone picker. It shows only a
+// preview the operator requested; confirming submits that preview once.
+const RESTART_FROM_CONFIRM = node => `
+  <template x-for="p in [workflowRestartPreviewFor(${node})].filter(Boolean)" :key="p.key + p.node">
+    <div class="workflow-restart-confirm" role="group" :aria-label="'Restart from ' + p.node" data-workflow-restart-confirm>
+      <p x-show="p.loading" role="status">Loading the restart preview…</p>
+      <p x-show="p.error" role="alert" class="text-warn" x-text="p.error"></p>
+      <template x-if="p.preview">
+        <div class="workflow-restart-preview">
+          <p class="font-bold text-tx-hi" x-text="'Start a new execution at ' + p.preview.node"></p>
+          <p x-text="'Configured exits: ' + workflowRestartExitsText(p.preview)"></p>
+          <p x-show="p.preview.first && p.preview.first !== p.preview.node" x-text="'First to run: ' + p.preview.first"></p>
+          <template x-for="warning in p.preview.warnings || []" :key="warning">
+            <p class="text-warn" x-text="warning"></p>
+          </template>
+          <ul>
+            <li>Earlier nodes are skipped. They are not rerun or marked complete.</li>
+            <li>Loop counters start at zero. The worktree, branch, history and previous trace are kept.</li>
+            <li>Restarting does not undo earlier commits, pushes or plugin actions.</li>
+          </ul>
+        </div>
+      </template>
+      <div class="workflow-restart-actions">
+        <button type="button" class="workflow-restart" x-show="p.preview" :disabled="lifecycleBusy(selectedTicket)"
+                @click="confirmWorkflowRestartFrom()" x-text="'Restart from ' + p.node"></button>
+        <button type="button" class="workflow-restart-cancel" @click="cancelWorkflowRestartPreview()">Cancel</button>
+      </div>
+    </div>
+  </template>`;
 
 export const DETAIL_WORKFLOW_TRACE = `
   <section aria-label="Workflow graph" class="detail-shared text-xs text-tx-3" data-workflow-trace>
@@ -76,6 +106,20 @@ export const DETAIL_WORKFLOW_TRACE = `
       <p>These nodes and edges describe the configured graph. They do not prove which path a run took.</p>
       <pre class="${TRACE_TEXT}" x-text="workflowConfigText(workflowCurrentDefinition(selectedTicket))"></pre>
     </details>
+    <form x-show="selectedTicket?.status !== 'archived' && workflowRestartNodes().length" x-data="{ restartNode: '' }"
+          @submit.prevent="openWorkflowRestartPreview(restartNode)" class="workflow-restart-picker" data-workflow-restart-picker>
+      <label>
+        Restart from node
+        <select x-model="restartNode" @change="cancelWorkflowRestartPreview()" class="border border-edge-input bg-surface-900 rounded px-2 py-1 text-tx-2">
+          <option value="">Choose a node</option>
+          <template x-for="node in workflowRestartNodes()" :key="node.id">
+            <option :value="node.id" x-text="node.id + ' · ' + node.type"></option>
+          </template>
+        </select>
+      </label>
+      <button type="submit" :disabled="!restartNode || lifecycleBusy(selectedTicket)" class="border border-edge-input rounded px-2 py-1 text-tx-2">Preview restart</button>
+    </form>
+    ${RESTART_FROM_CONFIRM('workflowRestartPreview?.node')}
     <button type="button" x-show="canRestartGraph()" @click="restartGraphWorkflow()" class="text-warn">Restart at configured entry</button>
   </section>`;
 
@@ -202,6 +246,12 @@ export const DETAIL_WORKFLOW = `
             </header>
             <p x-text="node.description"></p>
             ${FACTS('node.config')}
+            <div class="workflow-restart-from" x-show="currentView !== 'archive' && workflowCanRestartFrom(node)">
+              <button type="button" class="workflow-restart" x-show="!workflowRestartPreviewFor(node.id)?.preview && !workflowRestartPreviewFor(node.id)?.loading" :disabled="lifecycleBusy(selectedTicket)"
+                      @click="openWorkflowRestartPreview(node.id)"
+                      :data-tip-t="'Previews a new execution that starts at ' + node.id + ' and follows its configured exits.'">↻ restart from here</button>
+              ${RESTART_FROM_CONFIRM('node.id')}
+            </div>
             <div class="workflow-inspector-records" x-show="!selectedTicket?._graphDetailPending">
               <p x-show="node.current && currentView !== 'archive' && !isSecondary(selectedTicket) && selectedTicket?.graph_execution?.wait?.kind !== 'human' && selectedTicket?.graph_execution?.wait"
                  x-text="workflowReleaseInstructions(selectedTicket)"></p>

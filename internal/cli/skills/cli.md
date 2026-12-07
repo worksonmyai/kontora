@@ -762,6 +762,15 @@ retry queue dependency-ready work.
 resetting visits and loop counts, invalidating old wait IDs, and retaining history and worktree.
 It does not undo prior effects. Stop execution and resolve required recovery first.
 
+`kontora workflow-restart --from NODE TICKET_ID` starts the new execution at `NODE` instead.
+It prints the node's configured exits, then applies that preview. Nodes before `NODE` are
+skipped, not marked complete, and the current graph decides where each exit leads. A first
+agent with `handoff: previous` runs without a handoff; the command prints a warning. The
+ticket must have a saved execution. End nodes, conditions, and nodes whose reachable
+conditions lack a producer are refused. A live wait, continuation, probe, recovery journal
+or unresolved dependency also refuses the request; nothing changes. An older daemon
+reports that an upgrade is needed; the command never falls back to entry restart.
+
 ## kontora workflow-recover
 
 `kontora workflow-recover --execution-id EXECUTION_ID --revision N TICKET_ID` requires the daemon.

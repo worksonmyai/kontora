@@ -124,3 +124,50 @@ func TestWorkflowCommandConditionEntry(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkflowValidateStart(t *testing.T) {
+	for _, tc := range []struct {
+		name, start string
+		change      func(*WorkflowGraph)
+		want        string
+	}{
+		{name: "check before agent producer", start: "test"},
+		{name: "agent producer", start: "review"},
+		{name: "loop repeats through producers", start: "revise"},
+		{name: "end", start: "accept", want: `node "accept": an end node cannot start an execution`},
+		{name: "condition", start: "approved", want: `node "approved": a condition needs a predecessor result`},
+		{name: "unknown", start: "missing", want: `unknown workflow node "missing"`},
+		{name: "wait port reaches condition without producer", start: "gate", change: func(g *WorkflowGraph) {
+			g.Nodes = append(g.Nodes, WorkflowNode{ID: "gate", Type: "wait", Mode: "human"})
+			g.Edges[4].To = "gate" // review.complete
+			g.Edges = append(g.Edges, WorkflowEdge{From: WorkflowPort{Node: "gate", Port: "released"}, To: "approved"})
+		}, want: `node "approved": condition requires an executable node before it`},
+		{name: "wait port keeps an earlier producer", start: "review", change: func(g *WorkflowGraph) {
+			g.Nodes = append(g.Nodes, WorkflowNode{ID: "gate", Type: "wait", Mode: "human"})
+			g.Edges[4].To = "gate" // review.complete
+			g.Edges = append(g.Edges, WorkflowEdge{From: WorkflowPort{Node: "gate", Port: "released"}, To: "approved"})
+		}},
+		{name: "wrong producer type", start: "test", change: func(g *WorkflowGraph) {
+			g.Edges[2].To = "approved" // test.pass
+		}, want: `node "approved": verdict requires a successful agent with declared verdicts, reached from check "test"`},
+		{name: "producer without the compared verdict takes the false branch", start: "implement", change: func(g *WorkflowGraph) {
+			g.Nodes[0].Verdicts = []string{"changes"}
+			g.Edges[0].To = "approved" // implement.complete
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadReader(strings.NewReader(workflowConfig))
+			require.NoError(t, err)
+			g := cfg.Pipelines["work"].Graph
+			if tc.change != nil {
+				tc.change(g)
+			}
+			err = g.ValidateStart(tc.start)
+			if tc.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.want)
+			}
+		})
+	}
+}

@@ -60,6 +60,8 @@ func (e *transportError) Unwrap() error { return e.err }
 type httpError struct {
 	status  int
 	message string
+	// jsonBody separates a daemon refusal from a route the daemon lacks.
+	jsonBody bool
 }
 
 func (e *httpError) Error() string {
@@ -268,6 +270,7 @@ func readHTTPError(resp *http.Response) (*httpError, error) {
 	err := json.NewDecoder(resp.Body).Decode(&r)
 	if err == nil {
 		status.message = r.Error
+		status.jsonBody = true
 	}
 	return status, err
 }
@@ -589,6 +592,29 @@ func (c *Client) DeploymentRelease(req web.DeploymentReleaseRequest) (*ticket.Wo
 
 func (c *Client) WorkflowRestart(id string) error {
 	return c.doTicketJSON(http.MethodPost, id, "/workflow-restart", nil, nil)
+}
+
+// ErrRestartFromUnsupported means the daemon predates selected-node restart.
+// Callers must not fall back to entry restart.
+var ErrRestartFromUnsupported = errors.New("the daemon does not support restarting from a node; upgrade and restart the daemon")
+
+func (c *Client) WorkflowRestartPreview(id, node string) (web.WorkflowRestartPreview, error) {
+	var preview web.WorkflowRestartPreview
+	err := c.doTicketJSON(http.MethodGet, id, "/workflow-restart-preview?node="+url.QueryEscape(node), nil, &preview)
+	return preview, restartFromError(err)
+}
+
+func (c *Client) WorkflowRestartFrom(id string, req web.WorkflowRestartFromRequest) (web.TicketInfo, error) {
+	var info web.TicketInfo
+	err := c.doTicketJSON(http.MethodPost, id, "/workflow-restart-from", req, &info)
+	return info, restartFromError(err)
+}
+
+func restartFromError(err error) error {
+	if e, ok := errors.AsType[*httpError](err); ok && !e.jsonBody && (e.status == http.StatusNotFound || e.status == http.StatusMethodNotAllowed) {
+		return ErrRestartFromUnsupported
+	}
+	return err
 }
 
 func (c *Client) WorkflowRecover(id, executionID string, revision uint64) error {

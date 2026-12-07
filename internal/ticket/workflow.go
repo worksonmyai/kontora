@@ -9,24 +9,27 @@ import (
 
 // Ticket.Stage is the cursor.
 type GraphState struct {
-	Version               int               `yaml:"version" json:"version"`
-	ExecutionID           string            `yaml:"execution_id" json:"execution_id"`
-	Revision              uint64            `yaml:"revision" json:"revision"`
-	DefinitionFingerprint string            `yaml:"definition_fingerprint" json:"definition_fingerprint"`
-	VisitID               string            `yaml:"visit_id,omitempty" json:"visit_id,omitempty"`
-	Visit                 uint64            `yaml:"visit" json:"visit"`
-	NodeTemplates         map[string]string `yaml:"node_templates,omitempty" json:"node_templates,omitempty"`
-	LoopLimits            map[string]int    `yaml:"loop_limits,omitempty" json:"loop_limits,omitempty"`
-	LoopCounts            map[string]int    `yaml:"loop_counts,omitempty" json:"loop_counts,omitempty"`
-	LastResult            *GraphResult      `yaml:"last_result,omitempty" json:"last_result,omitempty"`
-	Handoff               *GraphHandoff     `yaml:"handoff,omitempty" json:"handoff,omitempty"`
-	Transitions           []GraphTransition `yaml:"transitions,omitempty" json:"transitions,omitempty"`
-	PreviousExecutions    []GraphEvidence   `yaml:"previous_executions,omitempty" json:"previous_executions,omitempty"`
-	Wait                  *WorkflowWait     `yaml:"wait,omitempty" json:"wait,omitempty"`
-	Wake                  *WakeContext      `yaml:"wake,omitempty" json:"wake,omitempty"`
-	WakeCount             int               `yaml:"wake_count,omitempty" json:"wake_count,omitempty"`
-	WaitHistory           []WorkflowWait    `yaml:"wait_history,omitempty" json:"wait_history,omitempty"`
-	Continuation          bool              `yaml:"continuation,omitempty" json:"continuation,omitempty"`
+	Version               int    `yaml:"version" json:"version"`
+	ExecutionID           string `yaml:"execution_id" json:"execution_id"`
+	Revision              uint64 `yaml:"revision" json:"revision"`
+	DefinitionFingerprint string `yaml:"definition_fingerprint" json:"definition_fingerprint"`
+	// StartNode is set only when an operator started the execution at a
+	// chosen node. Empty means entry or an older execution with unknown origin.
+	StartNode          string            `yaml:"start_node,omitempty" json:"start_node,omitempty"`
+	VisitID            string            `yaml:"visit_id,omitempty" json:"visit_id,omitempty"`
+	Visit              uint64            `yaml:"visit" json:"visit"`
+	NodeTemplates      map[string]string `yaml:"node_templates,omitempty" json:"node_templates,omitempty"`
+	LoopLimits         map[string]int    `yaml:"loop_limits,omitempty" json:"loop_limits,omitempty"`
+	LoopCounts         map[string]int    `yaml:"loop_counts,omitempty" json:"loop_counts,omitempty"`
+	LastResult         *GraphResult      `yaml:"last_result,omitempty" json:"last_result,omitempty"`
+	Handoff            *GraphHandoff     `yaml:"handoff,omitempty" json:"handoff,omitempty"`
+	Transitions        []GraphTransition `yaml:"transitions,omitempty" json:"transitions,omitempty"`
+	PreviousExecutions []GraphEvidence   `yaml:"previous_executions,omitempty" json:"previous_executions,omitempty"`
+	Wait               *WorkflowWait     `yaml:"wait,omitempty" json:"wait,omitempty"`
+	Wake               *WakeContext      `yaml:"wake,omitempty" json:"wake,omitempty"`
+	WakeCount          int               `yaml:"wake_count,omitempty" json:"wake_count,omitempty"`
+	WaitHistory        []WorkflowWait    `yaml:"wait_history,omitempty" json:"wait_history,omitempty"`
+	Continuation       bool              `yaml:"continuation,omitempty" json:"continuation,omitempty"`
 }
 
 func (t *Ticket) HasWorkflowWaitAuthority() bool {
@@ -37,6 +40,7 @@ func (t *Ticket) HasWorkflowWaitAuthority() bool {
 type GraphEvidence struct {
 	ExecutionID           string            `yaml:"execution_id" json:"execution_id"`
 	DefinitionFingerprint string            `yaml:"definition_fingerprint" json:"definition_fingerprint"`
+	StartNode             string            `yaml:"start_node,omitempty" json:"start_node,omitempty"`
 	NodeTemplates         map[string]string `yaml:"node_templates,omitempty" json:"node_templates,omitempty"`
 	LoopLimits            map[string]int    `yaml:"loop_limits,omitempty" json:"loop_limits,omitempty"`
 	LoopCounts            map[string]int    `yaml:"loop_counts,omitempty" json:"loop_counts,omitempty"`
@@ -163,7 +167,7 @@ func (s *GraphState) RetainExecution(previous *GraphState) {
 	cloned := previous.Clone()
 	s.PreviousExecutions = cloned.PreviousExecutions
 	s.PreviousExecutions = append(s.PreviousExecutions, GraphEvidence{
-		ExecutionID: cloned.ExecutionID, DefinitionFingerprint: cloned.DefinitionFingerprint,
+		ExecutionID: cloned.ExecutionID, DefinitionFingerprint: cloned.DefinitionFingerprint, StartNode: cloned.StartNode,
 		NodeTemplates: cloned.NodeTemplates, LoopLimits: cloned.LoopLimits,
 		LoopCounts: cloned.LoopCounts, Transitions: cloned.Transitions,
 		Wait: cloned.Wait, Wake: cloned.Wake, WakeCount: cloned.WakeCount,

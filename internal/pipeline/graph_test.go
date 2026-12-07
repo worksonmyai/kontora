@@ -926,3 +926,120 @@ func TestAdvanceGraphRuntimeControlCycle(t *testing.T) {
 	require.Contains(t, result.Reason, "traversal limit")
 	require.LessOrEqual(t, len(result.Edges), len(graph.Nodes)+1)
 }
+
+// reviewFixGraph has one fix pass between two reviews that request changes.
+func reviewFixGraph() *config.WorkflowGraph {
+	return &config.WorkflowGraph{Version: 2, Entry: "implement", Nodes: []config.WorkflowNode{
+		{ID: "implement", Type: "agent", Stage: "code"},
+		{ID: "test", Type: "check", Command: "true"},
+		{ID: "review", Type: "agent", Stage: "review", Verdicts: []string{"approve", "changes"}},
+		{ID: "approved", Type: "condition", When: &config.WorkflowCondition{Field: "verdict", Equals: "approve"}},
+		{ID: "fix-budget", Type: "loop", Max: 1},
+		{ID: "fix-review", Type: "agent", Stage: "fix"},
+		{ID: "publish", Type: "action", Command: "true"},
+		{ID: "gate", Type: "wait", Mode: "human"},
+		{ID: "done", Type: "end", Status: "done"},
+		{ID: "stop", Type: "end", Status: "paused"},
+	}, Edges: []config.WorkflowEdge{
+		graphEdge("implement", "complete", "test"), graphEdge("implement", "failed", "stop"),
+		graphEdge("test", "pass", "review"), graphEdge("test", "fail", "stop"),
+		graphEdge("review", "complete", "approved"), graphEdge("review", "failed", "stop"),
+		graphEdge("approved", "true", "gate"), graphEdge("approved", "false", "fix-budget"),
+		graphEdge("fix-budget", "repeat", "fix-review"), graphEdge("fix-budget", "exhausted", "stop"),
+		graphEdge("fix-review", "complete", "review"), graphEdge("fix-review", "failed", "stop"),
+		graphEdge("gate", "released", "publish"), graphEdge("publish", "published", "done"),
+	}}
+}
+
+func TestStartGraphAt(t *testing.T) {
+	for _, tc := range []struct {
+		name, start, want string
+		state             func(*ticket.GraphState)
+		kind              string
+		loops             map[string]int
+	}{
+		{name: "agent", start: "fix-review", want: "fix-review", kind: "next"},
+		{name: "check", start: "test", want: "test", kind: "next"},
+		{name: "action", start: "publish", want: "publish", kind: "next"},
+		{name: "loop spends one repeat", start: "fix-budget", want: "fix-review", kind: "next", loops: map[string]int{"fix-budget": 1}},
+		{name: "wait", start: "gate", want: "gate", kind: "wait"},
+		{name: "end", start: "done", want: "end node done cannot start an execution"},
+		{name: "condition", start: "approved", want: "condition node approved cannot start an execution"},
+		{name: "unknown", start: "missing", want: "unknown graph start node"},
+		{name: "visited state", start: "review", state: func(s *ticket.GraphState) { s.Visit, s.VisitID = 1, "execution.1" }, want: "existing execution evidence"},
+		{name: "loop counts", start: "review", state: func(s *ticket.GraphState) { s.LoopCounts = map[string]int{"fix-budget": 1} }, want: "existing execution evidence"},
+		{name: "live wait", start: "review", state: func(s *ticket.GraphState) { s.Wait = &ticket.WorkflowWait{ID: "w"} }, want: "existing execution evidence"},
+		{name: "continuation", start: "review", state: func(s *ticket.GraphState) { s.Continuation = true }, want: "existing execution evidence"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			graph, state := reviewFixGraph(), freshGraphState()
+			state.Version = 2
+			if tc.state != nil {
+				tc.state(state)
+			}
+			before := state.Clone()
+			got := StartGraphAt(graph, tc.start, state)
+			require.Equal(t, before, state)
+			require.Equal(t, "implement", graph.Entry)
+			switch tc.kind {
+			case "next":
+				require.False(t, got.Rejected, got.Reason)
+				require.Equal(t, tc.want, got.Stage)
+				require.Equal(t, tc.want, got.Next.ID)
+				require.Equal(t, uint64(1), got.State.Visit)
+				require.Equal(t, "execution.1", got.State.VisitID)
+				require.Equal(t, tc.loops, got.State.LoopCounts)
+				require.Len(t, got.State.Transitions, len(tc.loops))
+			case "wait":
+				require.False(t, got.Rejected, got.Reason)
+				require.Equal(t, tc.want, got.Wait.ID)
+				require.Zero(t, got.State.Visit)
+				require.Empty(t, got.State.Transitions)
+			default:
+				require.True(t, got.Rejected)
+				require.Equal(t, ticket.StatusPaused, got.Status)
+				require.Contains(t, got.Reason, tc.want)
+				require.Nil(t, got.Next)
+				require.Nil(t, got.Wait)
+				require.Nil(t, got.Condition)
+			}
+		})
+	}
+}
+
+func TestStartGraphAtAfterExhaustion(t *testing.T) {
+	graph := reviewFixGraph()
+	changes := func(a GraphAdvance) *GraphCompletion {
+		c := completeGraphNode(a)
+		if a.Stage == "review" {
+			c.Verdict = "changes"
+		}
+		return c
+	}
+	current := AdvanceGraph(graph, "", freshGraphState(), nil)
+	for _, stage := range []string{"implement", "test", "review", "fix-review", "review"} {
+		require.Equal(t, stage, current.Stage)
+		current = AdvanceGraph(graph, current.Stage, current.State, changes(current))
+	}
+	require.Equal(t, "stop", current.Stage)
+	require.Equal(t, ticket.StatusPaused, current.Status)
+	require.Contains(t, current.Reason, "fix-budget exhausted")
+
+	state := &ticket.GraphState{Version: 1, ExecutionID: "second", DefinitionFingerprint: "definition"}
+	state.RetainExecution(current.State)
+	started := StartGraphAt(graph, "fix-review", state)
+	require.False(t, started.Rejected, started.Reason)
+	require.Equal(t, "fix-review", started.Stage)
+	require.Equal(t, "second.1", started.State.VisitID)
+	require.Empty(t, started.State.LoopCounts)
+	require.Empty(t, started.State.Transitions)
+	require.Nil(t, started.State.Handoff)
+	require.Equal(t, current.State.Transitions, started.State.PreviousExecutions[0].Transitions)
+
+	next := AdvanceGraph(graph, started.Stage, started.State, completeGraphNode(started))
+	require.Equal(t, "review", next.Stage)
+	require.Equal(t, []ticket.GraphTransition{{From: "fix-review", Port: "complete", To: "review", Revision: 2}}, next.State.Transitions)
+	next = AdvanceGraph(graph, next.Stage, next.State, changes(next))
+	require.Equal(t, "fix-review", next.Stage, "a fresh execution starts with the fix budget unused")
+	require.Equal(t, map[string]int{"fix-budget": 1}, next.State.LoopCounts)
+}

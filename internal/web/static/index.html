@@ -713,6 +713,17 @@
       border: 1px solid rgba(var(--warn), .3); color: rgb(var(--warn));
     }
     .workflow-restart:enabled:hover { background: rgba(var(--warn), .08); }
+    .workflow-restart-from, .workflow-restart-confirm, .workflow-restart-preview { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+    .workflow-restart-confirm {
+      align-self: stretch; padding: 10px 12px; border: 1px solid rgba(var(--warn), .3); border-radius: 7px;
+      font-size: 12px; color: rgb(var(--tx-2)); overflow-wrap: anywhere;
+    }
+    .workflow-restart-preview ul { list-style: disc; padding-left: 16px; color: rgb(var(--tx-3)); }
+    .workflow-restart-actions, .workflow-restart-picker { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+    .workflow-restart-picker { padding: 4px 0; }
+    .workflow-restart-picker label { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; }
+    .workflow-restart-picker select { max-width: 100%; }
+    .workflow-restart-cancel { height: 26px; padding: 0 10px; border-radius: 7px; border: 1px solid rgb(var(--edge-input)); color: rgb(var(--tx-2)); }
     .workflow-graph-body { display: grid; grid-template-columns: 540px minmax(0, 1fr); gap: 20px; align-items: start; }
     @container (width < 790px) {
       .workflow-graph-body { grid-template-columns: minmax(0, 1fr); }
@@ -6658,8 +6669,11 @@
         </div>
         <div class="mobile-detail-content" :style="{ visibility: detailLoading ? 'hidden' : 'visible' }">
 
-        <details x-show="showWorkflowGraph(selectedTicket) && (mobilePanel() === 'ticket' || mobilePanel() === 'output')"
-                 :open="!!selectedTicket?.graph_execution?.wait || workflowReleaseMessages().length > 0" class="shrink-0 px-4 py-2 text-xs text-tx-3">
+        <!-- A refresh of the same ticket never closes it, so a pending restart confirmation stays visible. -->
+        <details x-show="showWorkflowGraph(selectedTicket) && (mobilePanel() === 'ticket' || mobilePanel() === 'output')" x-data="{ openFor: null }"
+                 x-effect="const key = ticketKey(selectedTicket); if (key !== openFor) { openFor = key; $el.open = false }
+                           if (selectedTicket?.graph_execution?.wait || workflowReleaseMessages().length > 0 || workflowRestartPreviewFor(workflowRestartPreview?.node)) $el.open = true"
+                 class="shrink-0 px-4 py-2 text-xs text-tx-3">
           <summary>Workflow graph · execution <span x-text="selectedTicket?.graph_execution?.current_node || ''"></span></summary>
           <div class="max-h-[36vh] overflow-y-auto p-1" x-html="detailWorkflowTraceMarkup"></div>
         </details>

@@ -255,10 +255,35 @@ func validateGraphState(graph *config.WorkflowGraph, s *ticket.GraphState) strin
 	return ""
 }
 
+// StartGraphAt begins a fresh execution at start instead of graph.Entry.
+// Traversal assigns visits and follows the current edges from start; nodes
+// before it are neither visited nor marked complete.
+func StartGraphAt(graph *config.WorkflowGraph, start string, state *ticket.GraphState) GraphAdvance {
+	a := GraphAdvance{State: state.Clone(), Status: ticket.StatusTodo}
+	if reason := a.validateInput(graph); reason != "" {
+		return a.pause(reason)
+	}
+	if hasExecutionEvidence(a.State) {
+		return a.pause("empty cursor with existing execution evidence")
+	}
+	node, ok := graph.Node(start)
+	switch {
+	case !ok:
+		return a.pause("unknown graph start node")
+	case node.Type == "end" || node.Type == "condition":
+		return a.pause(fmt.Sprintf("%s node %s cannot start an execution", node.Type, node.ID))
+	}
+	a.Stage = start
+	return a.traverse(graph)
+}
+
+func hasExecutionEvidence(s *ticket.GraphState) bool {
+	return s.Visit != 0 || s.LastResult != nil || s.Handoff != nil || len(s.LoopCounts) != 0 || len(s.Transitions) != 0 || s.Wait != nil || s.Wake != nil || s.WakeCount != 0 || len(s.WaitHistory) != 0 || s.Continuation
+}
+
 func (a *GraphAdvance) prepareCursor(graph *config.WorkflowGraph, completion *GraphCompletion) (config.WorkflowNode, string) {
 	if a.Stage == "" {
-		s := a.State
-		if s.Visit != 0 || s.LastResult != nil || s.Handoff != nil || len(s.LoopCounts) != 0 || len(s.Transitions) != 0 || completion != nil || s.Wait != nil || s.Wake != nil || s.WakeCount != 0 || len(s.WaitHistory) != 0 || s.Continuation {
+		if completion != nil || hasExecutionEvidence(a.State) {
 			return config.WorkflowNode{}, "empty cursor with existing execution evidence"
 		}
 		a.Stage = graph.Entry

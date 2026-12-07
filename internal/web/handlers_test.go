@@ -2869,6 +2869,7 @@ func getWithHeaders(t *testing.T, srv *Server, path string, headers map[string]s
 		statusCode:  resp.StatusCode,
 		contentType: resp.Header.Get("Content-Type"),
 		etag:        resp.Header.Get("ETag"),
+		headers:     resp.Header,
 		body:        string(body),
 	}
 }

@@ -28,7 +28,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
-| Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts again from `entry`. |
+| Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts again from `entry`, or from a node with `--from`. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
 | Shell checks and conditions | No. | `check` and `condition` nodes. |
 | Waits and plugin actions | No. | `wait` and `action` nodes. |
@@ -323,6 +323,12 @@ refuses if the running daemon may still own the execution.
   an `end` node.
 - `kontora workflow-restart ID` creates a new execution at entry with fresh visit
   and loop counters. History, sidecar numbering and worktree stay intact.
+- `kontora workflow-restart --from NODE ID` starts that new execution at `NODE`
+  and follows the current graph from there. It refuses end nodes, conditions,
+  nodes that reach a condition without a producer, and tickets with a live wait,
+  continuation, probe, recovery journal or unresolved dependency.
+  `graph_state.start_node` records the selected node. A first agent with
+  `handoff: previous` runs without a handoff, and the preview warns about it.
 - `kontora workflow-recover --execution-id ID --revision N TICKET_ID`
   acknowledges termination for the inspected saved state. First inspect
   processes, invocation journals, results and worktree. Stale identity or revision

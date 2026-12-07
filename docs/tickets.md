@@ -556,6 +556,16 @@ is refused, as are graph `skip` and `set-stage`.
 After inspection, `kontora workflow-restart TICKET_ID` starts a new execution at
 `entry` with fresh visit and loop counters. It retains history and the existing
 worktree; it does not undo prior side effects or erase failed attempts.
+`--from NODE` starts that execution at a selected node instead and records it in
+`graph_state.start_node`. Earlier nodes are skipped, and the previous execution
+remains in `graph_state.previous_executions`. A first agent with
+`handoff: previous` runs without a handoff, and the preview warns about it. In
+the dashboard, select the node in the Workflow tab and use **restart from
+here**, or on a phone choose it under **Restart from node** in the Workflow
+disclosure. Both show the node's configured exits before you confirm. The daemon refuses the request while a wait,
+continuation, claim or recovery record still owns the execution, and when a
+change to the ticket or the config makes the preview stale; preview again after
+resolving it.
 For recovery requiring termination acknowledgement, inspect processes, journals,
 worktree and saved results first. Then use
 `kontora workflow-recover --execution-id EXECUTION_ID --revision N TICKET_ID`,

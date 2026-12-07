@@ -29,6 +29,8 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/pause` | Pause a running ticket. On an agent epic, stop only its supervisor; running children continue. |
 | `POST /api/tickets/{id}/retry` | Retry eligible stopped work. Graph retry keeps the executable visit and loop counts, or repeats a paused command condition. A condition journal blocks retry. Refused at an `end` node. |
 | `POST /api/tickets/{id}/workflow-restart` | Start a new graph execution at entry (`{}` body), retaining history and worktree. |
+| `GET /api/tickets/{id}/workflow-restart-preview?node=NODE` | Preview a new execution that starts at `NODE`; returns its exits and a `preview_token`. |
+| `POST /api/tickets/{id}/workflow-restart-from` | Apply a preview (`{"node":"NODE","preview_token":"TOKEN"}` body); returns the saved ticket. |
 | `POST /api/tickets/{id}/workflow-recover` | Acknowledge inspected termination for graph state (`{"execution_id":"ID","revision":N}` body). |
 | `POST /api/tickets/{id}/workflow-release` | Release a declared human or plugin wait using inspected execution/wait identity and revision. See [durable releases](#durable-wait-releases). |
 | `POST /api/workflow-events/deployment` | Record immutable deployment evidence for matching present or future waits. See [durable releases](#durable-wait-releases). |
@@ -528,6 +530,33 @@ Same-status changes and every wake do not necessarily send notifications.
 at entry with fresh visit and loop counters. History, sidecar indexes and the
 existing worktree are retained; prior effects are not undone. Execution must be
 stopped and unresolved recovery must be handled first.
+
+`GET /api/tickets/{id}/workflow-restart-preview?node=NODE` reads the current
+definition and ticket without writing anything. The response is `no-store`:
+
+```json
+{"node":"fix-review","node_type":"agent","exits":[{"port":"complete","to":"review"},{"port":"failed","to":"stop"}],
+ "first":"fix-review","first_type":"agent","status":"todo","execution_id":"OLD_EXECUTION","preview_token":"TOKEN"}
+```
+
+`exits` are the node's configured edges. `first` is the first executable node or
+wait the new execution reaches; it is empty when traversal reaches an end node.
+`warnings` is present when `first` is an agent with `handoff: previous`: a new
+execution has no earlier node output, so that agent runs without a handoff.
+`POST /api/tickets/{id}/workflow-restart-from` accepts
+`{"node":"NODE","preview_token":"TOKEN"}` and returns the ticket as saved,
+before pickup can move the cursor. Both fields are required and nonempty.
+
+The token binds the preview to the config revision, the node and the saved
+ticket. It is a stale-state check, not permission to run. A config reload or any
+ticket change after the preview returns `409`; preview again rather than resend.
+The same `409` covers refused targets (end nodes, conditions, nodes whose
+reachable conditions lack a producer) and executions that still own work: an
+active wait or continuation, a running probe or plugin poll, a recovery journal,
+a foreign claim or an unresolved dependency. A first wait is armed against the
+actual worktree before saving; a deployment wait without one is refused. The
+route is separate from `workflow-restart` so an older daemon answers `404` or
+`405` instead of restarting at entry.
 
 `POST /api/tickets/{id}/workflow-recover` accepts:
 

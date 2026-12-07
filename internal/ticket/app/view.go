@@ -190,6 +190,7 @@ type GraphExecutionView struct {
 	ExecutionID           string                   `json:"execution_id"`
 	Revision              uint64                   `json:"revision"`
 	DefinitionFingerprint string                   `json:"definition_fingerprint"`
+	StartNode             string                   `json:"start_node,omitempty"`
 	CurrentNode           string                   `json:"current_node"`
 	CurrentTemplate       string                   `json:"current_template,omitempty"`
 	VisitID               string                   `json:"visit_id,omitempty"`
@@ -320,7 +321,7 @@ func buildGraphExecution(t *ticket.Ticket, detail bool, node config.WorkflowNode
 		return nil
 	}
 	v := &GraphExecutionView{Version: s.Version, ExecutionID: s.ExecutionID, Revision: s.Revision,
-		DefinitionFingerprint: s.DefinitionFingerprint, CurrentNode: t.Stage, CurrentTemplate: s.NodeTemplates[t.Stage], VisitID: s.VisitID,
+		DefinitionFingerprint: s.DefinitionFingerprint, StartNode: s.StartNode, CurrentNode: t.Stage, CurrentTemplate: s.NodeTemplates[t.Stage], VisitID: s.VisitID,
 		Visit: s.Visit, LastResult: s.LastResult, omitAttempt: node.CommandCondition(),
 		WaitAuthority: t.HasWorkflowWaitAuthority(), AtEnd: node.Type == "end",
 		Wait: projectWait(s.Wait, t.Status == ticket.StatusPaused), Wake: s.Wake, WakeCount: s.WakeCount, Continuation: graphVisitContinuation(t)}

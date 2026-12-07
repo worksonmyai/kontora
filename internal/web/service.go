@@ -156,6 +156,39 @@ type WorkflowReleaseService interface {
 	DeploymentRelease(req DeploymentReleaseRequest) (*ticket.WorkflowReceipt, error)
 }
 
+// WorkflowRestartFromService starts a new graph execution at a selected
+// node. The preview token is a stale-state check that binds a confirmation to
+// the reviewed ticket, node and configuration. It grants no permission.
+type WorkflowRestartFromService interface {
+	WorkflowRestartPreview(id, node string) (WorkflowRestartPreview, error)
+	WorkflowRestartFrom(id string, req WorkflowRestartFromRequest) (TicketInfo, error)
+}
+
+type WorkflowRestartFromRequest struct {
+	Node         string `json:"node"`
+	PreviewToken string `json:"preview_token"`
+}
+
+// WorkflowRestartPreview describes the current definition: the selected
+// node, its configured exits and the first node the new execution would run
+// or wait at. First is empty when traversal reaches an end node.
+type WorkflowRestartPreview struct {
+	Node         string                `json:"node"`
+	NodeType     string                `json:"node_type"`
+	Exits        []WorkflowRestartExit `json:"exits"`
+	First        string                `json:"first,omitempty"`
+	FirstType    string                `json:"first_type,omitempty"`
+	Status       string                `json:"status"`
+	ExecutionID  string                `json:"execution_id"`
+	PreviewToken string                `json:"preview_token"`
+	Warnings     []string              `json:"warnings,omitempty"`
+}
+
+type WorkflowRestartExit struct {
+	Port string `json:"port"`
+	To   string `json:"to"`
+}
+
 type WorkflowReleaseRequest struct {
 	ExecutionID string `json:"execution_id"`
 	WaitID      string `json:"wait_id"`

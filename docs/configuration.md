@@ -721,7 +721,7 @@ Unrelated tickets and dashboard assistant modes are unchanged.
 | Interrupted state | Recovery |
 |---|---|
 | No terminal report, confirmed termination | Resume the same stage under a fresh invocation identity. |
-| Blocked or malformed report | Pause and expose the reason; preserve worktree and retry count. |
+| Blocked or malformed report without a persisted transition | Pause and expose the reason; preserve worktree and retry count. A `blocked` report alone cannot advance a graph. |
 | Complete report without confirmed completion | Resume the same stage for inspection; do not advance from the report alone. |
 | Persisted replayable final transition | Apply idempotently without repeating history or hooks. |
 | Finalization interrupted with uncertain hook effects | Pause for inspection rather than rerunning hooks. |
@@ -733,10 +733,12 @@ These guarantees cover daemon-process recovery, not exactly-once arbitrary shell
 effects or host-power-loss durability. Metrics are emitted once per logical run
 within a live daemon; exactly-once telemetry across restarts is not promised.
 
-A blocked report, or a missing/invalid report after clean execution, pauses the
-same stage without entering `on_failure: retry` or `back`. Execution/provider
-failure cannot become success through a complete report. The supervisor saves
-the kickoff answers before starting work. Saving an answer, reading a notification,
+In a non-graph supervised run, a `blocked` report pauses the same stage. A missing
+or invalid report after clean execution also pauses it. Neither case enters
+`on_failure: retry` or `back`. See [Workflow graphs](#workflow-graphs) for graph
+routing.
+Execution or provider failure cannot become success through a complete report.
+The supervisor saves the kickoff answers before starting work. Saving an answer, reading a notification,
 or dismissing attention does not restart work. Retry requires explicit operator
 action, except that the supervisor may retry a stopped, failed child run once.
 Before resuming, inspect saved decisions, child state, worktrees, dirty files, and
@@ -874,9 +876,10 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 
 | | Legacy pipeline | Graph |
 |---|---|---|
-| Order | List order. `on_success: next` runs the next step. | `entry`, then one edge for each port. |
-| A stage succeeds when | The agent exits 0 within the stage timeout. Epic children must also submit a `complete` result. | The agent submits a `complete` result. Kontora adds the instructions to the prompt. |
-| Non-zero exit | The step's `on_failure`. | The node's `failed` edge. |
+| Order | List order. `on_success: next` runs the next step. | Starts at `entry` and follows configured edges. Agents require `complete` and `failed` edges. The `blocked` edge is optional. |
+| A stage succeeds when | The agent exits 0 within the stage timeout. Epic children must also submit a `complete` result. | The agent exits 0 and submits a valid `complete` result. Kontora adds the instructions to the prompt. |
+| Nonzero exit | The step's `on_failure`. | After runner checks pass, a valid `complete` result takes `failed`. A valid `blocked` result takes precedence over exit code. |
+| Valid `blocked` result | Pauses a supervised run. | After runner checks pass, takes `blocked` if configured. Otherwise, pauses the same visit. |
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
@@ -1085,9 +1088,10 @@ pipelines:
 
 An agent node can set `final_outcome: true` only if at least one valid `complete`
 result can reach an `end` with a status other than `paused`. The path can be
-direct or pass through only `when` conditions and `loop` nodes. If a run takes
-a path back to another agent or pauses, it does not write the final outcome.
-See [final outcomes](#final-outcomes) for the text Kontora saves.
+direct or pass through only `when` conditions and `loop` nodes. Only a successful
+`complete` run that ends the workflow writes `final_summary`. A `blocked` run
+never writes it, even if its edge reaches `done`. See
+[final outcomes](#final-outcomes) for the text Kontora saves.
 
 Kontora counts loop repeats from graph entry when checking this path. If Kontora
 cannot verify the path within 16,384 workflow states, it rejects the config.
@@ -1122,7 +1126,14 @@ preflight never takes.
 
 Quote `"true"` and `"false"` port names in YAML.
 
-Each port must have exactly one edge. All nodes must be reachable from `entry`.
+Each required port must have exactly one edge. An agent node can also have one
+`blocked` edge, for example:
+
+```yaml
+- {from: {node: implement, port: blocked}, to: review}
+```
+
+All nodes must be reachable from `entry`.
 IDs use lowercase letters, digits, `_` and `-`; `default`, `annotation`, `rework`
 and names ending in `-annotation` are reserved. Multiple agent nodes may reuse
 one stage template under distinct node IDs. Unknown fields, fields for the wrong
@@ -1135,10 +1146,13 @@ Graph agent nodes require invocation-bound version 2 results, or version 3 when
 `wake` is configured, even outside an epic.
 A complete result must include one of the node's `verdicts` when declared.
 For example, `{"outcome":"complete","summary":"Changes required","verdict":"changes_requested"}`
-reports a completed review, not a runner failure. `blocked` requires `next_step`
-and pauses the same visit. Missing or malformed reports, timeout, interruption,
-provider or infrastructure errors, and uncertain termination pause instead of
-following an ordinary failure edge. A check's observed nonzero exit follows
+reports a completed review, not a runner failure. A `blocked` result requires
+`next_step`. After runner checks pass, it follows the `blocked` edge, if
+configured, regardless of exit code. Without that edge, it pauses the same visit.
+Missing or malformed reports, timeouts, interruptions, infrastructure errors,
+and uncertain termination still pause without taking an edge. The daemon checks
+for provider errors only after the agent exits with code 0. If it finds a
+provider error, the ticket pauses. A check's observed nonzero exit follows
 `fail`; a successfully finalized agent failure follows `failed`.
 See [result submission](cli.md#supervised-results).
 
@@ -1289,7 +1303,8 @@ supplies its exit code and exact invocation log reference, plus a UTF-8 excerpt
 of the first 16 KiB at most. The prompt distinguishes unavailable, empty, and
 truncated output. Kontora never substitutes another attempt's visit log. A
 successful agent supplies the validated result summary and any declared verdict,
-not transcript text; an ordinary agent failure can identify the producer but
+not transcript text. An agent that takes a `blocked` edge supplies the validated
+summary and next step. An ordinary agent failure identifies the producer but
 has no accepted summary or verdict. An accepted plugin action supplies its
 summary but no verdict or check output. Suspension, interruption, a rejected
 completion, and failed finalization do not create new evidence. If a `stage_end`

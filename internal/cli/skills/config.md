@@ -119,10 +119,11 @@ Graphs declare `version: 2`, `entry`, `nodes`, and `edges`. Each edge uses
 `check`, `condition`, `loop`, `wait`, `action`, and `end`. See
 `kontora skills show pipelines 'Workflow graphs'` for the fields of each type.
 Execution is sequential and follows edges, never the YAML node list order.
-Distinct agent nodes can share one stage
-template. A loop's positive `max` bounds its repeat transitions for the whole
-execution. Every port needs one destination; every cycle must cross `loop.repeat`
-and include an executable. Graph aliases, merge keys and unknown fields are refused.
+Distinct agent nodes can share one stage template. Each required port needs
+exactly one edge. Agent nodes require `complete` and `failed` edges and may
+also have one `blocked` edge. Every cycle must cross `loop.repeat` and include
+an executable. A loop's positive `max` limits its repeat transitions for the
+whole execution. Graph aliases, merge keys and unknown fields are refused.
 
 A condition takes exactly one of `when` or `command`. A `when` condition reads
 only the latest executable result on the current path. A missing, stale, or
@@ -148,7 +149,9 @@ node fields. Do not use a legacy stage-list editor to author graphs.
 
 Graph agent nodes require invocation-bound version 2 results, or version 3 with
 `wake`. If an agent node declares `verdicts`, a complete result must include one
-of the declared verdicts.
+of the declared verdicts. After runner checks pass, a valid `blocked` result
+takes precedence over the exit code. It takes the `blocked` edge if configured
+or pauses the same visit.
 
 The ticket's `stage` is a node ID. The daemon stores the execution, revision,
 fingerprint, visits and loop counts in `graph_state`.

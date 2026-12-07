@@ -489,6 +489,9 @@ func preflightEvents(graph *config.WorkflowGraph, a GraphAdvance, codes []int) [
 		return events
 	}
 	events := []GraphScenarioEvent{{Node: a.Stage, Outcome: "failed", ExitCode: new(1)}}
+	if _, ok := graph.Target(a.Stage, "blocked"); ok {
+		events = append(events, GraphScenarioEvent{Node: a.Stage, Outcome: "blocked"})
+	}
 	if len(a.Next.Verdicts) == 0 {
 		return append(events, GraphScenarioEvent{Node: a.Stage})
 	}

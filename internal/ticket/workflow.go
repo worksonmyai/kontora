@@ -204,6 +204,7 @@ type GraphHandoff struct {
 	HookWarnings       []string           `yaml:"hook_warnings,omitempty" json:"hook_warnings,omitempty"`
 	Summary            string             `yaml:"summary,omitempty" json:"summary,omitempty"`
 	Verdict            string             `yaml:"verdict,omitempty" json:"verdict,omitempty"`
+	NextStep           string             `yaml:"next_step,omitempty" json:"next_step,omitempty"`
 }
 
 type GraphCheckHandoff struct {

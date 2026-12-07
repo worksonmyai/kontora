@@ -11,6 +11,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/process"
+	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -168,11 +169,14 @@ func TestWorkflowUncertainAgentBlocksRetryAndRestart(t *testing.T) {
 		}, Edges: []config.WorkflowEdge{
 			{From: config.WorkflowPort{Node: "work", Port: "complete"}, To: "accept"},
 			{From: config.WorkflowPort{Node: "work", Port: "failed"}, To: "stop"},
+			{From: config.WorkflowPort{Node: "work", Port: "blocked"}, To: "accept"},
 		},
 	}}
 	calls := 0
-	d := h.newDaemon(h.cfg, WithRunner(func(context.Context, RunnerParams) (process.Result, error) {
+	d := h.newDaemon(h.cfg, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
 		calls++
+		_, err := session.PublishResult(p.Env[session.ResultFileEnvVar], session.Result{Outcome: "blocked", Summary: "need evidence", NextStep: "inspect the run"}, session.GraphResultVersion)
+		require.NoError(t, err)
 		now := time.Now()
 		return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationUnknown}, process.ErrTerminationUncertain
 	}))
@@ -181,6 +185,8 @@ func TestWorkflowUncertainAgentBlocksRetryAndRestart(t *testing.T) {
 	d.runTicket(context.Background(), "tst-uncertain")
 	before := h.readTask("tst-uncertain.md")
 	require.Equal(t, ticket.StatusPaused, before.Status)
+	require.Equal(t, "work", before.Stage)
+	require.Empty(t, before.GraphState.Transitions)
 	require.Contains(t, d.liveRuns, before.ID)
 	require.Contains(t, d.recoveredReservations, before.ID)
 	require.Equal(t, 1, d.sem.used)

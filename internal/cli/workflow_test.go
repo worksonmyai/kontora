@@ -92,6 +92,7 @@ func TestWorkflowViewUsesActualTransitions(t *testing.T) {
 		NodeTemplates: map[string]string{"write": "code"}, LoopLimits: map[string]int{"budget": 3},
 		Transitions: []ticket.GraphTransition{
 			{From: "budget", Port: "repeat", To: "write", LoopCount: 1, Revision: 4},
+			{From: "write", Port: "blocked", To: "budget", Revision: 8},
 			{From: "budget", Port: "repeat", To: "write", LoopCount: 2, Revision: 8},
 		},
 	}))
@@ -100,7 +101,7 @@ func TestWorkflowViewUsesActualTransitions(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(cfg.TicketsDir, "graph-1.md"), data, 0o600))
 	var out bytes.Buffer
 	require.NoError(t, View(cfg, "graph-1", &out))
-	for _, want := range []string{"execution: execution (revision 9)", "node:      write", "template:  code", "visit:     3 (execution.3)", "attempt:   1 (within this visit)", "budget 2/3", "loop count 1", "loop count 2", "inspected"} {
+	for _, want := range []string{"execution: execution (revision 9)", "node:      write", "template:  code", "visit:     3 (execution.3)", "attempt:   1 (within this visit)", "budget 2/3", "loop count 1", "loop count 2", "write.blocked -> budget", "inspected"} {
 		assert.Contains(t, out.String(), want)
 	}
 	assert.NotContains(t, out.String(), "stop ->")

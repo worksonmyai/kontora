@@ -130,6 +130,7 @@ func (inputs finalOutcomeInputs) advance(at finalOutcomeState, node WorkflowNode
 	case "agent":
 		at.finalAgent, at.result = "", nil
 		follow("failed")
+		follow("blocked")
 		if node.FinalOutcome {
 			at.finalAgent = node.ID
 		}

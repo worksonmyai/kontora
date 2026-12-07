@@ -464,6 +464,7 @@ func TestWorkflowAdmissionInterruptedNode(t *testing.T) {
 				graph.Edges[0].From.Port = "pass"
 				graph.Edges[1].From.Port = "fail"
 			} else {
+				graph.Edges = append(graph.Edges, config.WorkflowEdge{From: config.WorkflowPort{Node: "work", Port: "blocked"}, To: "next"})
 				stage := h.cfg.Stages[graph.Nodes[0].Stage]
 				stage.Timeout.Duration = time.Minute
 				h.cfg.Stages[graph.Nodes[0].Stage] = stage
@@ -475,6 +476,9 @@ func TestWorkflowAdmissionInterruptedNode(t *testing.T) {
 				if !tc.agent {
 					require.Equal(t, "/bin/sh", p.Binary)
 					require.Equal(t, []string{"-c", "exit 0"}, p.Args)
+				} else {
+					_, err := session.PublishResult(p.Env[session.ResultFileEnvVar], session.Result{Outcome: "blocked", Summary: "need evidence", NextStep: "inspect the run"}, session.GraphResultVersion)
+					require.NoError(t, err)
 				}
 				now := time.Now()
 				return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationProcessGroupGone, Interruption: tc.interruption}, tc.runnerErr

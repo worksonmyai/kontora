@@ -86,6 +86,8 @@ This project uses Go 1.27. Notable language features:
 
 ## Git Operations
 
+Test failures and timeouts do not block an approved push to a branch for an existing or planned pull request. Report known failures and timeouts when asking for push approval. Lint failures still block the push. This exception does not apply to pushes to the default branch.
+
 After resolving merge/rebase conflicts, always do a second pass grep for leftover conflict markers (<<<<<<, >>>>>>, ======) before committing.
 
 ## Workflow

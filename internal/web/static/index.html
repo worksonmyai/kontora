@@ -2748,9 +2748,9 @@
                 transcript truncated — open the raw log for the whole run
               </div>
 
-              <div class="flex-1 min-h-0 overflow-y-auto px-6 pt-[14px] pb-2" id="activity-scroll"
+              <div class="flex-1 min-h-0 overflow-y-auto px-6 pt-[14px] pb-4" id="activity-scroll"
                    x-effect="activity; if (logFollow) $nextTick(() => { $el.scrollTop = $el.scrollHeight; })">
-                <div x-html="detailRunEvidenceMarkup"></div>
+                <div x-show="!(activity?.live && activity?.tape) || detailSelectedRun()" x-html="detailRunEvidenceMarkup"></div>
                 <template x-if="activityLoading">
                   <p class="font-mono text-[12px] text-surface-600">Loading activity...</p>
                 </template>
@@ -3360,7 +3360,7 @@
                   showing the latest run of this stage — no structured record was kept for <span x-text="activityRunLabel()"></span>
                 </div>
                 <div x-show="activity?.tape?.truncated" class="shrink-0 px-6 pt-2 font-mono text-[11px] text-surface-600">Transcript truncated. Raw exports the selected run if its log is available.</div>
-                <div id="epic-activity-scroll" class="flex-1 min-h-0 overflow-y-auto px-6 pt-[14px] pb-2"
+                <div id="epic-activity-scroll" class="flex-1 min-h-0 overflow-y-auto px-6 pt-[14px] pb-4"
                      x-effect="activity; if (logFollow) $nextTick(() => { $el.scrollTop = $el.scrollHeight; })">
                   <template x-if="activityLoading">
                     <p class="font-mono text-[12px] text-surface-600">Loading activity...</p>
@@ -6690,7 +6690,7 @@
               <template x-for="r in outputRuns()" :key="r.key"><option :value="r.key" :selected="r.key === outputRunKey()" x-text="r.label"></option></template>
             </select>
           </label>
-          <template x-if="!isSecondary(selectedTicket)"><div x-html="detailRunEvidenceMarkup"></div></template>
+          <template x-if="!isSecondary(selectedTicket)"><div x-show="!(detailTab === 'activity' && activity?.live && activity?.tape) || detailSelectedRun()" x-html="detailRunEvidenceMarkup"></div></template>
           <div x-show="!isSecondary(selectedTicket) && importedRun(activityStage, activityRun)" class="flex flex-wrap items-center gap-2 px-4 pb-2">
             <button type="button" @click="openRawLog()" class="raw-log-action">⧉ raw</button>
             <span x-show="rawLogError" role="status" class="font-mono text-xs text-err" x-text="rawLogError"></span>

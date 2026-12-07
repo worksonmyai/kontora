@@ -22,16 +22,19 @@ export const activityRead = (name, state = 'ok') => ({
 
 export function mixedActivityEvents() {
   return [
-    { kind: 'model', model: 'fixture-model', time: stamp },
-    { kind: 'text', text: 'Checking files before running the tests.', time: stamp },
+    { kind: 'model', model: 'fixture-model', time: '2026-10-01T09:59:50Z' },
+    { kind: 'tool', id: 'opening-shell', tool: 'bash', time: '2026-10-01T09:59:52Z', result_state: 'ok',
+      input: `LC_ALL=C git diff --stat && printf '%s' 'left && middle || end; still quoted' || echo "$(printf nested; printf shell)"; echo done` },
+    { kind: 'text', text: 'Checking files before running `go test < ./seed`.', time: stamp },
     ...['main', 'config', 'server'].map(name => activityRead(name)),
     { ...activityRead('missing', 'error'), result: 'File does not exist.' },
-    { kind: 'text', text: 'The missing file is optional.', time: stamp },
-    { kind: 'tool', id: 'shell', tool: 'bash', time: stamp, input: 'go test ./...\n# ' + 'x'.repeat(4080),
+    { kind: 'text', text: 'The missing file is optional.', time: '2026-10-01T10:00:45Z' },
+    { kind: 'tool', id: 'shell', tool: 'bash', time: '2026-10-01T10:00:45Z', input: 'go test ./...\n# ' + 'x'.repeat(4080),
       input_truncated: true, result_state: 'ok', result: 'PASS\n', truncated: true, summary: '300 lines of output' },
-    { kind: 'tool', id: 'legacy', tool: 'write', arg: ' /fixtures/old.txt', result: 'Recorded by an older parser.' },
-    activityRead('image', 'unknown'),
-    { kind: 'tool', id: 'edit', tool: 'edit', input: '/fixtures/src/optional.go' },
+    { kind: 'tool', id: 'legacy', tool: 'write', time: '2026-10-01T10:00:49Z',
+      arg: ' /fixtures/old.txt', result: 'Recorded by an older parser.' },
+    { ...activityRead('image', 'unknown'), time: '2026-10-01T10:00:52Z' },
+    { kind: 'tool', id: 'edit', tool: 'edit', time: '2026-10-01T10:00:58Z', input: '/fixtures/src/optional.go' },
   ];
 }
 
@@ -956,8 +959,9 @@ export function fixtures({ base, assets, engine }, options = {}) {
             artifactReads.push({ id, stage, run });
             const occurrences = (record.history || []).filter(h => h.stage === stage);
             if (occurrences[run]?.imported) throw new Error(`Imported history has no local artifact: ${id}/${stage}/${run}`);
+            const events = options.artifacts?.[`${id}/${stage}/${run}`] || behavior.activityEvents || [{ kind: 'text', text: `Fixture activity revision ${behavior.outputRevision}` }];
             return readResponse(route, path, { live: active(record), source: 'events',
-              tape: { events: options.artifacts?.[`${id}/${stage}/${run}`] || behavior.activityEvents || [{ kind: 'text', text: `Fixture activity revision ${behavior.outputRevision}` }] } });
+              tape: { events, model: events.findLast(event => event.kind === 'model')?.model } });
           }
         }
       }

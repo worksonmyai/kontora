@@ -154,6 +154,9 @@ On December 6, 2026, Alexander Akhmetov approved the desktop filter changes in
 `board-desktop-dark`, `stats-desktop-light`, `archive-confirm-short-desktop-light`,
 and `automation-desktop-sidebar-dark`.
 
+On December 7, 2026, Alexander Akhmetov approved the Activity timeline baselines
+`activity-desktop-light` and `activity-mobile-dark`.
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

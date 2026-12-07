@@ -1,3 +1,4 @@
+import { activityCommandParts, activityNoteParts, activityProgramName, shortActivityCommand, splitActivityChain } from './activity_command.js';
 import { runSeconds } from './format.js';
 import { statsCompact } from './stats.js';
 import { resourceOwner } from './board.js';
@@ -403,6 +404,77 @@ export function kontoraActivity() {
       return rows;
     },
 
+    activitySteps() {
+      const events = this.tapeEvents();
+      const start = this.hiddenTapeEventCount();
+      const firstModel = events.findIndex(ev => ev.kind === 'model');
+      const hiddenModel = events[firstModel]?.model === this.activity?.tape?.model ? firstModel : -1;
+      const lastTool = this.activity?.live ? events.findLastIndex(ev => ev.kind === 'tool') : -1;
+      const entries = [];
+      let step;
+      let previous;
+      for (const row of this.activityRows()) {
+        const ev = row.ev;
+        if (ev?.kind === 'model') {
+          if (row.idx !== hiddenModel) {
+            entries.push({ ...row, model: true });
+            step = null;
+          }
+          continue;
+        }
+        if (ev?.kind === 'text' || !step) {
+          const idx = Math.max(row.idx, start);
+          const keyIndex = entries.length === 0 ? this._activityStepStart(events, idx, hiddenModel) : idx;
+          step = { key: 'step:' + this.toolKey(events[keyIndex], keyIndex), idx, end: idx, ev: events[idx],
+            note: ev?.kind === 'text', tools: [], count: 0, programs: [], failed: 0 };
+          if (previous && !this.tapePartial('time') && step.ev.time && previous.ev.time) {
+            const elapsed = (Date.parse(step.ev.time) - Date.parse(previous.ev.time)) / 1000;
+            if (Number.isFinite(elapsed) && elapsed >= 0) previous.duration = this.formatSeconds(Math.floor(elapsed));
+          }
+          if (previous) previous.hasNext = true;
+          previous = step;
+          entries.push(step);
+        }
+        step.end = row.end;
+        if (ev?.kind === 'text') continue;
+        step.tools.push(row.count ? row : { ...row, running: row.idx === lastTool && !this.toolFailed(ev) && !toolResultRecorded(ev) });
+        if (row.groupKey) continue;
+        const tool = row.count ? events[Math.max(row.idx, start)] : ev;
+        step.count += row.count ? row.count - row.earlier : 1;
+        if (this.toolFailed(tool)) step.failed++;
+        const program = activityProgramName(tool, this.activityToolInput(tool));
+        if (program && !step.programs.includes(program)) step.programs.push(program);
+      }
+      if (previous) previous.live = !!this.activity?.live;
+      return entries;
+    },
+
+    activityProgramList(programs) {
+      return programs.slice(0, 4).join(', ') + (programs.length > 4 ? ' +' + (programs.length - 4) : '');
+    },
+
+    activityStepExpanded(step) {
+      return this.expandedTools[step.key] ?? !!(step.live || step.failed);
+    },
+
+    toggleActivitySteps(steps) {
+      const expand = !steps.every(step => this.activityStepExpanded(step));
+      for (const step of steps) this.expandedTools[step.key] = expand;
+    },
+
+    _activityStepStart(events, start, hiddenModel) {
+      // A clipped step keeps the same disclosure key when the reader loads its earlier events.
+      let first = start;
+      for (let i = start; i > 0 && events[i].kind !== 'text'; i--) {
+        if (events[i - 1].kind === 'model') {
+          if (i - 1 !== hiddenModel) break;
+        } else {
+          first = i - 1;
+        }
+      }
+      return first;
+    },
+
     hiddenTapeEventCount() {
       return Math.max(0, this.tapeEvents().length - this.tapeWindow);
     },
@@ -418,20 +490,25 @@ export function kontoraActivity() {
       if (!el?.querySelectorAll) return null;
       const rows = el.querySelectorAll('[data-activity-row]');
       const { top, bottom } = el.getBoundingClientRect();
-      const anchor = Array.from(rows).find(row => {
+      let anchor;
+      for (const row of rows) {
+        if (anchor && !anchor.contains(row)) break;
         const rect = row.getBoundingClientRect();
-        return rect.bottom > top && rect.top < bottom;
-      });
+        if (rect.bottom <= top || rect.top >= bottom) continue;
+        anchor = row;
+        if (rect.top >= top - 1) break;
+      }
       const active = document.activeElement;
       const focused = el.contains(active) && active.matches('[data-activity-disclosure], [data-activity-earlier]');
       return { el, anchor, y: anchor?.getBoundingClientRect().top - top, focused,
-        focusRow: focused ? active.closest('[data-activity-row]') : null, seq: this._activityLoadSeq };
+        focusRow: focused ? active.closest('[data-activity-row]') : null,
+        focusControl: focused ? active.dataset.activityDisclosure : null, seq: this._activityLoadSeq };
     },
 
     _restoreActivityPosition(position, scroll) {
       if (!position || (!scroll && !position.focused)) return;
       this.$nextTick(() => {
-        const { el, anchor, y, focused, focusRow, seq } = position;
+        const { el, anchor, y, focused, focusRow, focusControl, seq } = position;
         if (seq !== this._activityLoadSeq || this.outputTab() !== 'activity' ||
             el !== document.getElementById(this.outputContainerID('activity'))) return;
         const rows = Array.from(el.querySelectorAll('[data-activity-row]'));
@@ -439,7 +516,7 @@ export function kontoraActivity() {
           if (!row) return null;
           const index = Number(row.dataset.activityStart);
           return rows.find(current => current.dataset.activityRow === row.dataset.activityRow) ||
-            rows.find(current => Number(current.dataset.activityStart) <= index && index <= Number(current.dataset.activityEnd));
+            rows.findLast(current => Number(current.dataset.activityStart) <= index && index <= Number(current.dataset.activityEnd));
         };
         if (scroll && anchor) {
           const next = replacement(anchor);
@@ -450,7 +527,9 @@ export function kontoraActivity() {
         }
         if (focused && document.activeElement === document.body) {
           const target = replacement(focusRow) || replacement(anchor);
-          (target?.querySelector('[data-activity-disclosure]') || target)?.focus({ preventScroll: true });
+          const controls = Array.from(target?.querySelectorAll('[data-activity-disclosure]') || []);
+          const control = controls.find(el => el.closest('[data-activity-row]') === target && el.dataset.activityDisclosure === focusControl);
+          (control || controls[0] || target)?.focus({ preventScroll: true });
         }
       });
     },
@@ -467,9 +546,35 @@ export function kontoraActivity() {
       return ev.result_state === 'error' || (!ev.result_state && !!ev.is_error && !this.tapePartial('is_error'));
     },
 
-    toggleTool(ev, i, groupKey) {
+    toggleTool(ev, i, groupKey, stepKey) {
+      if (stepKey) this.expandedTools[stepKey] = true;
       if (groupKey) this.expandedTools[groupKey] = true;
       this.expandedTools[this.toolKey(ev, i)] = !this.toolExpanded(ev, i);
+    },
+
+    activityNoteParts,
+
+    activityToolIsBash(ev) {
+      return ev.tool?.toLowerCase() === 'bash';
+    },
+
+    activityCommandPreview(ev) {
+      return activityCommandParts(shortActivityCommand(this.activityToolInput(ev).trimStart()).split('\n', 1)[0]);
+    },
+
+    activityCommandLines(ev) {
+      return splitActivityChain(this.activityToolInput(ev)).map(({ mark, text }) => ({
+        mark, ...activityCommandParts(shortActivityCommand(text)),
+      }));
+    },
+
+    activityCaptureExpanded(ev, idx) {
+      return !!this.expandedTools['capture:' + this.toolKey(ev, idx)];
+    },
+
+    toggleActivityCapture(ev, idx, stepKey) {
+      this.expandedTools[stepKey] = true;
+      this.expandedTools['capture:' + this.toolKey(ev, idx)] = !this.activityCaptureExpanded(ev, idx);
     },
 
     activityToolTarget(ev) {
@@ -480,12 +585,6 @@ export function kontoraActivity() {
 
     activityToolInput(ev) {
       return ev.input || (ev.arg || '').trimStart();
-    },
-
-    activityToolOutcome(ev) {
-      if (this.toolFailed(ev)) return 'Failed';
-      if (ev.result_state === 'ok') return 'Succeeded';
-      return toolResultRecorded(ev) ? 'Outcome unknown' : 'No result recorded';
     },
 
     activityToolResult(ev) {

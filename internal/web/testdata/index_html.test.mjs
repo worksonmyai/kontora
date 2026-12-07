@@ -13823,6 +13823,108 @@ test("Activity groups confirmed reads only when their end is stable", () => {
   assert.deepEqual(vmValue(state.activityRows().map(r => r.count ?? r.ev.result_state ?? r.ev.text)), [3, 'error', 'Moving on.']);
 });
 
+test("Activity steps follow agent notes and show only current work as running", () => {
+  const state = tapeState(0);
+  const at = seconds => new Date(Date.UTC(2026, 11, 6, 0, 0, seconds)).toISOString();
+  const shell = (input, result_state) => ({ kind: 'tool', tool: 'Bash', input, result_state });
+  state.activity = { live: true, tape: { model: 'first', events: [
+    { kind: 'model', model: 'first' },
+    { ...shell('CI=1 git diff', 'ok'), time: at(0) },
+    { kind: 'text', text: 'Start checks.', time: at(64) },
+    shell('go test', 'error'),
+    shell('go build', 'ok'),
+    { kind: 'model', model: 'second' },
+    { kind: 'text', text: 'Finish checks.', time: at(80) },
+    shell('make lint'),
+  ] } };
+  const [opening, checks, divider, finishing] = state.activitySteps();
+  assert.deepEqual(vmValue([opening.note, opening.idx, opening.duration, opening.programs, state.activityStepExpanded(opening)]),
+    [false, 1, '1m 04s', ['git diff'], false]);
+  assert.deepEqual(vmValue([checks.idx, checks.end, checks.count, checks.failed, checks.programs, state.activityStepExpanded(checks)]),
+    [2, 4, 2, 1, ['go'], true]);
+  assert.equal(divider.ev.model, 'second');
+  assert.equal(finishing.live, true);
+  assert.equal(finishing.tools[0].running, true);
+  assert.equal(finishing.duration, undefined);
+  const commandSteps = [opening, checks, finishing];
+  state.toggleActivitySteps(commandSteps);
+  assert.ok(commandSteps.every(step => state.activityStepExpanded(step)));
+  state.toggleActivitySteps(commandSteps);
+  assert.ok(commandSteps.every(step => !state.activityStepExpanded(step)));
+  state.activity.tape.partial = ['time'];
+  assert.ok(state.activitySteps().every(step => !step.duration));
+  state.activity.tape.model = 'second';
+  assert.equal(state.activitySteps()[0].ev.model, 'first');
+  state.activity.live = false;
+  assert.equal(state.activitySteps().at(-1).tools[0].running, false);
+});
+
+test("Activity keeps an explicit step choice when the window cuts through its commands", () => {
+  const state = tapeState(0);
+  state.tapeWindow = 3;
+  state.activity = { live: true, tape: { events: [
+    { kind: 'text', text: 'A long step.' },
+    ...Array.from({ length: 3 }, (_, i) => ({ kind: 'tool', id: String(i), tool: 'Bash', input: 'go test' })),
+  ] } };
+  const opening = state.activitySteps()[0];
+  assert.equal(opening.note, false);
+  state.toggleActivitySteps([opening]);
+  const events = state.tapeEvents();
+  state._mergeActivity({ live: true, offset: events.length, tape: { events: [{ kind: 'tool', tool: 'Read', input: 'file.txt' }] } });
+  const clipped = state.activitySteps()[0];
+  assert.equal(clipped.key, opening.key);
+  assert.equal(state.activityStepExpanded(clipped), false);
+  state.toggleActivitySteps([clipped]);
+  state.loadEarlierTapeEvents();
+  const whole = state.activitySteps()[0];
+  assert.equal(whole.note, true);
+  assert.equal(whole.count, 4);
+  assert.equal(state.activityStepExpanded(whole), true);
+});
+
+test("inspecting a capture keeps its step open when the live run moves on", () => {
+  const state = tapeState(0);
+  const tool = { kind: 'tool', tool: 'Bash', input: 'go test', result_state: 'ok' };
+  state.activity = { live: true, tape: { events: [{ kind: 'text', text: 'Run tests.' }, tool] } };
+  const [step] = state.activitySteps();
+  state.toggleTool(tool, 1, null, step.key);
+  state.toggleActivityCapture(tool, 1, step.key);
+  state._mergeActivity({ live: true, offset: 2, tape: { events: [{ kind: 'text', text: 'Move on.' }] } });
+  const [finished] = state.activitySteps();
+  assert.equal(finished.live, undefined);
+  assert.equal(state.activityStepExpanded(finished), true);
+  assert.equal(state.activityCaptureExpanded(tool, 1), true);
+});
+
+test("Activity separates shell chains without splitting quoted arguments or substitutions", () => {
+  const state = tapeState(0);
+  for (const [input, expected] of [
+    ['CI="start now" git diff /private/tmp/claude-501/s/123/scratchpad/out && go test || printf \'a && b\'; echo done', [
+      ['$', 'CI="start now" ', 'git', ' diff …/scratchpad/out'],
+      ['&&', '', 'go', ' test'],
+      ['||', '', 'printf', " 'a && b'"],
+      [';', '', 'echo', ' done'],
+    ]],
+    ['echo "$(printf \'%s\' "a && b"; date)" && touch out', [
+      ['$', '', 'echo', ' "$(printf \'%s\' "a && b"; date)"'],
+      ['&&', '', 'touch', ' out'],
+    ]],
+    ['printf \\; escaped; echo done', [
+      ['$', '', 'printf', ' \\; escaped'],
+      [';', '', 'echo', ' done'],
+    ]],
+    ["A=$(printf '%s' test) B=y git status && echo ok # a && b; c", [
+      ['$', "A=$(printf '%s' test) B=y ", 'git', ' status'],
+      ['&&', '', 'echo', ' ok # a && b; c'],
+    ]],
+    ['cat <<EOF\na && b; c\nEOF', [['$', '', 'cat', ' <<EOF\na && b; c\nEOF']]],
+  ]) {
+    const event = { kind: 'tool', tool: 'bash', input };
+    assert.deepEqual(vmValue(state.activityCommandLines(event).map(line => [line.mark, line.prefix, line.program, line.rest])), expected);
+    assert.equal(state.activityToolInput(event), input);
+  }
+});
+
 test("every activity load starts back at the newest window", async () => {
   const state = tapeState(1000);
   const size = state.tapeWindow;
@@ -13850,9 +13952,10 @@ test("index.html binds the transcript to the windowed tail", () => {
   const html = indexMarkup();
   const { activityTapeMarkup: fragment } = kontoraActivityMarkup();
   assert.equal(html.split(fragment).length - 1, 4);
-  assert.match(fragment, /x-for="row in activityRows\(\)" :key="row.key"/);
-  assert.match(fragment, /@click="toggleTool\(row.ev, row.idx, row.groupKey\)"/);
-  assert.match(fragment, /<template x-if="toolExpanded\(row.ev, row.idx\)">/);
+  assert.match(fragment, /x-for="step in steps" :key="step.key"/);
+  assert.match(fragment, /x-for="row in step.tools" :key="row.key"/);
+  assert.match(fragment, /@click="toggleTool\(row.ev, row.idx, row.groupKey, step.key\)"/);
+  assert.match(fragment, /<template x-if="chainOpen && activityCaptureExpanded\(row.ev, row.idx\)">/);
   assert.match(fragment, /<template x-if="hiddenTapeEventCount\(\) > 0">/);
   assert.match(fragment, /'load earlier events \(' \+ hiddenTapeEventCount\(\)/);
   assert.match(fragment, /<pre x-text="activityToolInput\(row.ev\)"/);
@@ -13876,7 +13979,7 @@ test("index.html marks a live run and holds back the finished-run states", () =>
   // so once for both the structured and the plaintext source.
   assert.match(html, /x-if="!activityLoading && activity\?\.live && !tapeEvents\(\)\.length && !activity\.content"/);
   assert.equal((html.match(/Waiting for the agent's first step/g) || []).length, 4);
-  assert.match(indexMarkup(), /x-if="!tapeEvents\(\)\.length && !activity\.live"/);
+  assert.match(indexMarkup(), /x-if="!steps\.length && !activity\.live"/);
 });
 
 test("error styling is suppressed when the tape cannot verify it", () => {

@@ -1,51 +1,61 @@
-const activityTape = `
-<div class="activity-tape flex min-w-0 flex-col gap-px">
-  <template x-if="!tapeEvents().length && !activity.live">
-    <p class="font-mono text-xs text-tx-3">This run produced no recorded activity.</p>
-  </template>
-  <template x-if="hiddenTapeEventCount() > 0">
-    <button type="button" data-activity-earlier @click="loadEarlierTapeEvents()"
-            class="activity-disclosure self-start my-2 font-mono text-[11px] text-tx-3 border border-surface-700 rounded-md px-3 py-1 hover:text-tx hover:border-surface-600"
-            x-text="'load earlier events (' + hiddenTapeEventCount() + ' hidden)'"></button>
-  </template>
-  <template x-for="row in activityRows()" :key="row.key">
+const commandParts = parts => `<span class="activity-command-prefix" x-text="${parts}.prefix"></span><strong class="activity-command-program" x-text="${parts}.program"></strong><span x-text="${parts}.rest"></span>`;
+
+const commandBlock = `
+<div class="activity-command-block">
+  <template x-for="row in step.tools" :key="row.key">
     <div tabindex="-1" :data-activity-row="row.key" :data-activity-start="row.idx" :data-activity-end="row.end">
       <template x-if="row.count">
-        <button type="button" class="activity-disclosure activity-tool activity-group text-left" data-activity-disclosure
-                :aria-expanded="row.expanded" @click="expandedTools[row.key] = !row.expanded">
+        <button type="button" class="activity-disclosure activity-read-group" data-activity-disclosure="group"
+                :aria-expanded="row.expanded" @click="expandedTools[step.key] = true; expandedTools[row.key] = !row.expanded">
           <span class="activity-chevron" aria-hidden="true"></span>
-          <span class="font-bold text-tx" x-text="row.count + ' reads'"></span>
+          <strong x-text="row.count + ' reads'"></strong>
           <span class="text-tx-3" x-show="row.earlier" x-text="row.earlier + ' not yet shown'"></span>
         </button>
       </template>
-      <template x-if="row.ev?.kind === 'model'">
-        <div class="flex items-center gap-3 py-2">
-          <span class="font-mono text-[10.5px] px-2 py-[2px] rounded-full border border-surface-700 text-tx-faint break-all" x-text="row.ev.model"></span>
-          <span class="flex-1 h-px bg-surface-700/70"></span>
-          <span class="font-mono text-[10.5px] text-tx-faint" x-text="eventTime(row.ev)"></span>
-        </div>
-      </template>
-      <template x-if="row.ev?.kind === 'text'">
-        <div class="flex gap-3 py-1">
-          <span x-show="!tapePartial('time')" class="shrink-0 w-[46px] font-mono text-[10.5px] text-tx-faint" x-text="eventTime(row.ev)"></span>
-          <div class="flex-1 min-w-0 border-l-2 border-accent/45 pl-3">
-            <p class="m-0 text-[14.5px] leading-[1.6] text-tx [text-wrap:pretty] whitespace-pre-wrap [overflow-wrap:anywhere]" x-text="row.ev.text"></p>
+      <template x-if="row.ev">
+        <div class="activity-call" x-data="{ get chainOpen() { return toolExpanded(row.ev, row.idx) } }"
+             :class="{ 'activity-call-grouped': row.groupKey, 'activity-call-failed': toolFailed(row.ev) }">
+          <div class="activity-command-controls">
+            <button type="button" class="activity-disclosure activity-command" data-activity-disclosure="command"
+                    :aria-expanded="chainOpen" :title="activityToolInput(row.ev)" @click="toggleTool(row.ev, row.idx, row.groupKey, step.key)">
+              <span class="activity-command-time" x-text="eventTime(row.ev)"></span>
+              <span class="activity-command-text">
+                <template x-if="activityToolIsBash(row.ev)">
+                  <span>
+                    <template x-if="!chainOpen">
+                      <span class="activity-command-preview" x-data="{ get preview() { return activityCommandPreview(row.ev) } }">${commandParts('preview')}</span>
+                    </template>
+                    <template x-if="chainOpen">
+                      <span>
+                        <template x-for="(line, i) in activityCommandLines(row.ev)" :key="i">
+                          <span class="activity-command-line">
+                            <span class="activity-command-mark" :aria-hidden="i === 0" x-text="line.mark"></span>
+                            <span>${commandParts('line')}</span>
+                          </span>
+                        </template>
+                      </span>
+                    </template>
+                  </span>
+                </template>
+                <template x-if="!activityToolIsBash(row.ev)">
+                  <span class="activity-command-other" :class="chainOpen ? 'activity-command-line' : 'activity-command-preview'">
+                    <strong class="activity-tool-name" x-text="row.ev.tool"></strong>
+                    <span x-text="activityToolTarget(row.ev)"></span>
+                  </span>
+                </template>
+              </span>
+              <span class="activity-command-status" :class="row.running ? 'activity-running' : 'text-err'"
+                    x-text="row.running ? 'running' : (toolFailed(row.ev) ? 'Failed' : '')"></span>
+            </button>
+            <template x-if="chainOpen">
+              <button type="button" class="activity-disclosure activity-capture-toggle" data-activity-disclosure="capture"
+                      aria-label="Captured input and result" title="Captured input and result"
+                      :aria-expanded="activityCaptureExpanded(row.ev, row.idx)" @click="toggleActivityCapture(row.ev, row.idx, step.key)">
+                <span class="activity-chevron" aria-hidden="true"></span>
+              </button>
+            </template>
           </div>
-        </div>
-      </template>
-      <template x-if="row.ev?.kind === 'tool'">
-        <div class="activity-call" :class="{ 'activity-call-grouped': row.groupKey, 'activity-call-failed': toolFailed(row.ev) }">
-          <button type="button" class="activity-disclosure activity-tool text-left" data-activity-disclosure
-                  :aria-expanded="toolExpanded(row.ev, row.idx)" @click="toggleTool(row.ev, row.idx, row.groupKey)">
-            <span class="activity-chevron" aria-hidden="true"></span>
-            <span class="activity-target">
-              <span class="font-bold text-accent-bright" x-text="row.ev.tool"></span>
-              <span class="truncate text-tx" x-text="activityToolTarget(row.ev)"></span>
-            </span>
-            <span class="activity-outcome font-semibold" :class="toolFailed(row.ev) ? 'text-err' : (row.ev.result_state === 'ok' ? 'text-ok' : 'text-tx-3')" x-text="activityToolOutcome(row.ev)"></span>
-            <span class="activity-time text-tx-3" x-text="eventTime(row.ev)"></span>
-          </button>
-          <template x-if="toolExpanded(row.ev, row.idx)">
+          <template x-if="chainOpen && activityCaptureExpanded(row.ev, row.idx)">
             <div class="activity-capture">
               <template x-if="activityToolInput(row.ev)">
                 <div>
@@ -65,6 +75,67 @@ const activityTape = `
               </template>
             </div>
           </template>
+        </div>
+      </template>
+    </div>
+  </template>
+</div>`;
+
+const activityTape = `
+<div class="activity-tape" x-data="{
+    get steps() { return activitySteps() },
+    get commandSteps() { return this.steps.filter(step => step.count) },
+    get allExpanded() { return this.commandSteps.every(step => activityStepExpanded(step)) }
+  }">
+  <div class="activity-toolbar" x-show="activity.live || commandSteps.length">
+    <p class="text-xs text-tx-3" x-show="activity.live">Run in progress. Recorded outcome and summary appear when it completes.</p>
+    <button type="button" class="activity-disclosure activity-expand-all" x-show="commandSteps.length"
+            @click="toggleActivitySteps(commandSteps)" x-text="allExpanded ? 'Collapse all' : 'Expand all'"></button>
+  </div>
+  <template x-if="!steps.length && !activity.live">
+    <p class="font-mono text-xs text-tx-3">This run produced no recorded activity.</p>
+  </template>
+  <template x-if="hiddenTapeEventCount() > 0">
+    <button type="button" data-activity-earlier @click="loadEarlierTapeEvents()"
+            class="activity-disclosure my-2 font-mono text-[11px] text-tx-3 border border-surface-700 rounded-md px-3 py-1 hover:text-tx hover:border-surface-600"
+            x-text="'load earlier events (' + hiddenTapeEventCount() + ' hidden)'"></button>
+  </template>
+  <template x-for="step in steps" :key="step.key">
+    <div>
+      <template x-if="step.model">
+        <div class="flex items-center gap-3 py-2">
+          <span class="font-mono text-[10.5px] px-2 py-[2px] rounded-full border border-surface-700 text-tx-faint break-all" x-text="step.ev.model"></span>
+          <span class="flex-1 h-px bg-surface-700/70"></span>
+          <span class="font-mono text-[10.5px] text-tx-faint" x-text="eventTime(step.ev)"></span>
+        </div>
+      </template>
+      <template x-if="!step.model">
+        <div class="activity-step" tabindex="-1" :data-activity-row="step.key" :data-activity-start="step.idx" :data-activity-end="step.end"
+             x-data="{ get stepOpen() { return activityStepExpanded(step) } }">
+          <span class="activity-step-time" x-text="eventTime(step.ev)"></span>
+          <div class="activity-rail" aria-hidden="true">
+            <span class="activity-dot" :class="{ 'activity-dot-opening': !step.note, 'activity-dot-failed': step.failed, 'activity-dot-live': step.live }"></span>
+            <span x-show="step.hasNext" class="activity-rail-line"></span>
+          </div>
+          <div class="activity-step-body">
+            <template x-if="step.note">
+              <p class="activity-note"><template x-for="(part, i) in activityNoteParts(step.ev.text)" :key="i"><span><template x-if="part.code"><code x-text="part.text"></code></template><template x-if="!part.code"><span x-text="part.text"></span></template></span></template></p>
+            </template>
+            <p class="activity-note activity-note-opening" x-show="!step.note">Opening commands</p>
+            <template x-if="step.count">
+              <button type="button" class="activity-disclosure activity-step-toggle" data-activity-disclosure="step"
+                      :aria-expanded="stepOpen" @click="expandedTools[step.key] = !stepOpen">
+                <span class="activity-chevron" aria-hidden="true"></span>
+                <strong class="text-tx-2" x-text="step.count + (step.count === 1 ? ' command' : ' commands')"></strong>
+                <span class="activity-step-programs activity-summary-part" x-show="step.programs.length" x-text="activityProgramList(step.programs)"></span>
+                <span class="activity-step-duration activity-summary-part" x-show="step.duration" x-text="step.duration"></span>
+                <strong class="activity-summary-part text-err" x-show="step.failed" x-text="step.failed + ' failed'"></strong>
+                <strong class="activity-summary-part text-st-progress" x-show="step.live">running</strong>
+              </button>
+            </template>
+            <span x-show="step.live && !step.count" class="text-xs font-semibold text-st-progress">running</span>
+            <template x-if="step.count && stepOpen">${commandBlock}</template>
+          </div>
         </div>
       </template>
     </div>

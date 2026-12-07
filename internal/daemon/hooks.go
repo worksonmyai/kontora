@@ -174,7 +174,7 @@ func (d *Daemon) runStageEndHooksAfterFailure(taskCtx context.Context, p spawnAg
 		return
 	}
 	if _, ok := d.readTicketForExit(exitGuardParams{log: p.log, ticketID: p.ticketID, filePath: p.filePath,
-		repoPath: p.repoPath, wtPath: p.wtPath, execution: attempt.run.Execution, claim: executionFrom(taskCtx)}); !ok {
+		execution: attempt.run.Execution, claim: executionFrom(taskCtx)}); !ok {
 		return
 	}
 	exitCode := attempt.run.Result.ExitCode

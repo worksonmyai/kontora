@@ -338,12 +338,8 @@ func (m model) handleListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case isKey(msg, "s"):
 		if sel := m.list.selected(); sel != nil {
-			if isGraph(*sel) {
-				m.list.err = errors.New("graph workflows do not support skip; open detail to restart at the configured entry")
-				return m, nil
-			}
-			if sel.IsRunning() {
-				m.list.err = errors.New("pause first and wait for the agent to stop before changing stages")
+			if err := skipStageShortcutRefusal(*sel); err != nil {
+				m.list.err = err
 				return m, nil
 			}
 			id := sel.ID
@@ -422,12 +418,8 @@ func (m model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, actionCmd(func() error { return m.source.RetryTicket(id) })
 	case isKey(msg, "s"):
-		if isGraph(m.detail.ticket) {
-			m.detail.err = errors.New("graph workflows do not support skip; restart at the configured entry instead")
-			return m, nil
-		}
-		if m.detail.ticket.IsRunning() {
-			m.detail.err = errors.New("pause first and wait for the agent to stop before changing stages")
+		if err := skipStageShortcutRefusal(m.detail.ticket); err != nil {
+			m.detail.err = err
 			return m, nil
 		}
 		return m, actionCmd(func() error { return m.source.SkipStage(id) })
@@ -642,6 +634,19 @@ func (m model) createTaskCmd(req web.CreateTicketRequest) tea.Cmd {
 		_, err := src.CreateTicket(req)
 		return ticketCreatedMsg{err: err}
 	}
+}
+
+func skipStageShortcutRefusal(t web.TicketInfo) error {
+	if isGraph(t) {
+		if graphStageChangeNeedsPause(t) {
+			return errors.New("pause first. Wait for execution to stop, then use kontora skip or kontora set-stage in the CLI")
+		}
+		return errors.New("wait for execution to stop. Use kontora view to list graph nodes, then kontora skip or kontora set-stage in the CLI")
+	}
+	if t.IsRunning() {
+		return errors.New("pause first and wait for the agent to stop before changing stages")
+	}
+	return nil
 }
 
 func (m model) openDetail(info web.TicketInfo) (model, tea.Cmd) {

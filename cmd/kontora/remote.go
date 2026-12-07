@@ -156,7 +156,7 @@ func printRemoteTicket(w io.Writer, t web.TicketInfo) {
 	if t.Pipeline != "" {
 		fmt.Fprintf(w, "Pipeline: %s\n", t.Pipeline)
 	}
-	cli.PrintRemoteWorkflow(w, t.ID, t.GraphDefinition, t.GraphExecution)
+	cli.PrintRemoteWorkflow(w, t.ID, t.Stage, t.GraphDefinition, t.GraphExecution)
 	if t.Agent != "" {
 		fmt.Fprintf(w, "Agent:    %s\n", t.Agent)
 	}

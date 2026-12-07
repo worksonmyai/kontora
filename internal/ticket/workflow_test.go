@@ -17,6 +17,7 @@ func workflowState() *GraphState {
 		LoopLimits:         map[string]int{"repair": 3},
 		LastResult:         &GraphResult{NodeID: "review", VisitID: "execution.2", InvocationID: "invocation", Verdict: "changes", ExitCode: &exitCode, Outcome: "complete"},
 		Transitions:        []GraphTransition{{From: "review", Port: "complete", To: "approved", Revision: 4}, {From: "repair", Port: "repeat", To: "implement", LoopCount: 1, Revision: 4}},
+		Overrides:          []GraphOverride{{Kind: "set-stage", From: "stop", To: "review", Revision: 3}},
 		PreviousExecutions: []GraphEvidence{{ExecutionID: "previous", DefinitionFingerprint: "previous-definition", NodeTemplates: map[string]string{"review": "old-review"}, LoopLimits: map[string]int{"repair": 3}, LoopCounts: map[string]int{"repair": 3}, Transitions: []GraphTransition{{From: "repair", Port: "exhausted", To: "stop", LoopCount: 3, Revision: 10}}}},
 	}
 }
@@ -36,6 +37,7 @@ func TestGraphStateClone(t *testing.T) {
 	cloned.LastResult.Verdict = "approve"
 	*cloned.LastResult.ExitCode = 1
 	cloned.Transitions[0].To = "other"
+	cloned.Overrides[0].To = "other"
 	cloned.PreviousExecutions[0].LoopCounts["repair"] = 99
 	cloned.PreviousExecutions[0].Transitions[0].To = "other"
 	require.Equal(t, before, original)
@@ -167,6 +169,10 @@ func TestGraphStateRetainsDisplayEvidence(t *testing.T) {
 	require.Equal(t, previous.NodeTemplates, retained.NodeTemplates)
 	require.Equal(t, previous.LoopLimits, retained.LoopLimits)
 	require.Equal(t, previous.LoopCounts, retained.LoopCounts)
+	require.Equal(t, previous.Overrides, retained.Overrides)
+	next.Clone().PreviousExecutions[1].Overrides[0].To = "changed"
+	require.Equal(t, previous.Overrides, retained.Overrides)
+	retained.Overrides[0].To = "changed"
 	retained.NodeTemplates["review"] = "changed"
 	retained.LoopLimits["repair"] = 99
 	next.PreviousExecutions[0].NodeTemplates["review"] = "changed"

@@ -632,6 +632,7 @@ func cmdView() {
 	bodyOnly := fs.Bool("body", false, "print only the ticket body")
 	notesOnly := fs.Bool("notes", false, "print the Notes section and all later sections")
 	last := fs.Int("last", 0, "print the last N notes and all later sections")
+	jsonOutput := fs.Bool("json", false, "print ticket details as JSON")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	taskID := parseTicketFlags(fs, os.Args[2:])
 	lastSet := false
@@ -643,20 +644,26 @@ func cmdView() {
 	if *bodyOnly && (*notesOnly || lastSet) {
 		log.Fatal("usage: --body cannot be combined with --notes or --last")
 	}
+	if *jsonOutput && (*bodyOnly || *notesOnly || lastSet) {
+		log.Fatal("usage: --json cannot be combined with --body, --notes, or --last")
+	}
 	if lastSet && *last <= 0 {
 		log.Fatal("usage: --last must be a positive integer")
 	}
 	if taskID == "" {
 		log.Fatal("ticket ID is required: kontora view TICKET_ID")
 	}
-	if *bodyOnly && *notesOnly {
-		log.Fatal("--body and --notes cannot be combined")
-	}
 
 	if rc := remoteClient(*urlFlag, *tokenFlag); rc != nil {
 		info, err := rc.GetTicket(mustResolveRemote(rc, taskID))
 		if err != nil {
 			log.Fatal(err)
+		}
+		if *jsonOutput {
+			if err := json.NewEncoder(os.Stdout).Encode(info); err != nil {
+				log.Fatal(err)
+			}
+			return
 		}
 		// --body is never paged: it must stay byte-identical to what
 		// `update --body-file` writes back.
@@ -686,6 +693,12 @@ func cmdView() {
 
 	cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
 
+	if *jsonOutput {
+		if err := cli.ViewJSON(cfg, taskID, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *bodyOnly {
 		if err := cli.ViewBody(cfg, taskID, os.Stdout); err != nil {
 			log.Fatal(err)
@@ -1506,9 +1519,7 @@ func cmdPlannotator(action string) {
 	fmt.Printf("%s %s\n", helpCyan.Render(id), helpFaint.Render("opened in plannotator on the daemon host"))
 }
 
-// cmdMove is the general form of pause/cancel/done: it moves a ticket to any
-// status the config allows, which is the only way to reach human_review or a
-// custom status from the CLI.
+// cmdMove sets a ticket's status directly without advancing its pipeline.
 func cmdMove() {
 	fs := newFlagSet("move")
 	configPath, ticketsDir := addStoreFlags(fs)
@@ -1633,7 +1644,7 @@ func cmdSkip() {
 		if err := rc.Skip(id); err != nil {
 			log.Fatal(err)
 		}
-		confirm(id, "skipped to the next stage")
+		confirm(id, "skip applied")
 		return
 	}
 
@@ -1643,7 +1654,7 @@ func cmdSkip() {
 	if err := cli.Skip(cfg, id); err != nil {
 		log.Fatal(err)
 	}
-	confirm(id, "skipped to the next stage")
+	confirm(id, "skip applied")
 }
 
 func cmdSetStage() {
@@ -1652,7 +1663,7 @@ func cmdSetStage() {
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	args := parseArgs(fs, os.Args[2:], 2)
 	if len(args) < 2 {
-		log.Fatal("usage: kontora set-stage TICKET_ID STAGE")
+		log.Fatal("usage: kontora set-stage TICKET_ID STAGE_OR_NODE")
 	}
 	taskID, stage := args[0], args[1]
 	rejectSelfMove("set-stage", taskID)

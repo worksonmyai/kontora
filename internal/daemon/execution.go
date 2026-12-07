@@ -312,10 +312,9 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 		if err := d.recordUnlaunchedClaimLocked(t); err != nil {
 			return fmt.Errorf("persist ticket non-start evidence: %w", err)
 		}
-		index, total := flatWorkflowPosition(cfg.Pipelines[t.Pipeline].Graph, t.Stage, t.GraphState)
 		claim = &executionClaim{
 			expected:     executionOf(t),
-			cardProgress: web.WorkflowCardProgress{Index: index, Total: total},
+			cardProgress: workflowCardPosition(cfg.Pipelines[t.Pipeline].Graph, t.Stage, t.GraphState),
 		}
 		d.running[id] = cancel
 		d.executions[id] = claim

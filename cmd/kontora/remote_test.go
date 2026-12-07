@@ -774,6 +774,9 @@ func TestViewFlagErrors(t *testing.T) {
 	}{
 		{name: "body and notes", flags: []string{"--body", "--notes"}, want: []string{"usage:", "--body", "--notes"}},
 		{name: "body and last", flags: []string{"--body", "--last", "2"}, want: []string{"usage:", "--body", "--last"}},
+		{name: "json and body", flags: []string{"--json", "--body"}, want: []string{"usage:", "--json", "--body"}},
+		{name: "json and notes", flags: []string{"--json", "--notes"}, want: []string{"usage:", "--json", "--notes"}},
+		{name: "json and last", flags: []string{"--json", "--last", "2"}, want: []string{"usage:", "--json", "--last"}},
 		{name: "zero", flags: []string{"--last", "0"}, want: []string{"usage:", "--last", "positive"}},
 		{name: "negative", flags: []string{"--last", "-1"}, want: []string{"usage:", "--last", "positive"}},
 		{name: "not integer", flags: []string{"--last", "two"}, want: []string{"invalid value", "-last"}},

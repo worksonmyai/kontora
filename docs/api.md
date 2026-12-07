@@ -37,8 +37,8 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/workflow-restart-from` | Apply a preview (`{"node":"NODE","preview_token":"TOKEN"}` body). Returns the saved ticket. |
 | `POST /api/tickets/{id}/workflow-release` | Release a declared human or plugin wait using inspected execution/wait identity and revision. See [durable releases](#durable-wait-releases). |
 | `POST /api/workflow-events/deployment` | Record immutable deployment evidence for matching present or future waits. See [durable releases](#durable-wait-releases). |
-| `POST /api/tickets/{id}/skip` | Skip the current pipeline stage. |
-| `POST /api/tickets/{id}/set-stage` | Move ticket to a specific pipeline stage (`{"stage": "..."}` body). |
+| `POST /api/tickets/{id}/skip` | Skip the current stage or graph node. No request body. |
+| `POST /api/tickets/{id}/set-stage` | Select a stage or executable graph node (`{"stage": "..."}` body). |
 | `POST /api/tickets/{id}/schedule` | Set or clear the ticket's future pickup time (`{"scheduled_at": "<RFC 3339>"}` or `{"clear": true}` body). A `scheduled_at` that is malformed or already past answers 400. Clearing is refused only while the ticket is running. Answers the updated ticket. See [scheduled pickup](tickets.md#scheduled-pickup). |
 | `POST /api/tickets/{id}/move` | Set ticket status (`{"status": "..."}` body). |
 | `GET /api/tickets/archived` | List every primary Archive row. The response is unchanged for existing clients. |
@@ -534,21 +534,22 @@ transition trace. These are projections of daemon-owned `graph_state`, not
 editable update fields. Do not derive ordinal progress from definition arrays.
 
 Ticket lists, detail responses, and `ticket_updated` events can include
-`workflow_card_progress` with an `index` and `total`. For example,
-`{"index": 1, "total": 3}` means the second of three work nodes. The index starts
-at zero, and the total excludes end nodes.
+`workflow_card_progress` with an `index`, a `total`, and a `done` flag for each
+work node. For example, `{"index": 3, "total": 4, "done": [true, true, false, false]}`
+means the run is at the fourth of four work nodes and skipped the third. The
+index starts at zero.
 
-The field requires an active primary claim outside recovery. The graph must
-have a single path through all its work nodes, with at least two agents or
-checks in total. Agents must have no `wake` configuration and exactly two ports:
-`complete` and `failed`. Checks must have exactly `pass` and `fail`. Success
-edges form the path to an end node. Each failure edge must lead directly to an
-end node.
+Work nodes are the agents, checks, and actions reachable from entry, with at
+least two in total. They are listed so that every edge points forward, except
+an edge that returns to an earlier node and closes a loop. Where edges allow
+more than one order, work nodes keep their declaration order. A node is done
+when the saved trace of the current execution leaves it at least once, so a
+retry or a loop can move the index back while later nodes stay done.
 
-The full saved trace must match the path from entry to the claimed node, including
-the source, port, and destination of each edge in order. Progress uses the
-definition at pickup, so a config reload does not change it during the claim.
-If a new snapshot omits the field, clients clear the previous position.
+The field requires an active primary claim outside recovery, and the claimed
+node must be a work node. Progress uses the definition at pickup, so a config
+reload does not change it during the claim. If a new snapshot omits the field,
+clients clear the previous position.
 
 Graph history adds `workflow_execution_id`,
 `node_visit_id`, `definition_fingerprint`, and agent `template` provenance.
@@ -613,8 +614,31 @@ deployment wait requires an existing worktree. Older daemons answer `404` or
 
 Ordinary graph retry repeats the same executable identity with a fresh physical
 invocation, preserving execution ID, visit ID and loop counts. Retry at an `end`
-node is refused. `skip` and `set-stage` are refused for graphs even when stopped.
-Graph annotations and Plannotator rework are deferred and refused.
+node is refused. Use `set-stage` to select an executable node in the current
+execution, or `workflow-restart` to start at entry with a fresh execution.
+Graph annotations and Plannotator rework are refused.
+
+`POST /api/tickets/{id}/set-stage` takes an executable node ID in `stage`.
+It preserves status, attempt, schedule, worktree, and run history. Only selecting
+the current executable visit is a no-op. Any other selection creates a new visit
+in the same execution, even if the graph visited that node before. The request
+does not enqueue a run.
+
+`POST /api/tickets/{id}/skip` uses `complete` for agents and `pass` for checks.
+For actions and conditions, all ports must lead to the same node. Wait, loop,
+and end nodes cannot be skipped. A direct executable destination becomes
+`todo`. The daemon queues it if dependencies are ready, even with automatic
+pickup off. A direct end applies its configured status without removing the
+worktree. Both destinations clear `scheduled_at` and `last_error`. Other
+routes return `409 Conflict`.
+
+Both routes require stopped work. Pause an armed wait before changing nodes.
+Pause disarms the wait. The override that changes the node retires the wait
+without deleting its evidence. The daemon returns `409 Conflict` if work or a
+wait transition is unresolved.
+Ticket detail and `kontora view --json` show overrides under
+`graph_execution.overrides` with `kind`, `from`, `to`, and `revision`. Overrides
+do not appear as selected edges or new run history rows.
 
 On a paused [command condition](configuration.md#command-conditions), retry
 reruns the command without repeating the preceding agent or check. The daemon
@@ -826,8 +850,13 @@ capture limits. Each response receives detached events, timestamps, usage, and
 `skip` and `set-stage` return 409 while execution or Plannotator review owns the ticket.
 Pause first, wait for termination, and close the review. A `paused` response alone does not confirm teardown finished.
 
-For legacy list pipelines only, on a stopped ticket, `skip` queues the next stage. On the final stage, it marks the ticket done without successful run history.
-`set-stage` leaves status and attempt unchanged and does not retry. An existing `todo` ticket remains eligible for pickup.
+Both commands support legacy lists and graphs. For graphs, see the
+[graph routing and selection rules](#graph-workflows).
+
+For legacy lists, `skip` queues the next stage or marks the ticket done at the
+final stage without recording a successful run. `set-stage` leaves status and
+attempt unchanged and does not retry. An existing `todo` ticket remains eligible
+for pickup.
 
 A successful `retry` response does not mean work has started. The daemon queues
 eligible runs or re-arms an eligible wait. It checks for previous work before

@@ -327,7 +327,9 @@ func (m detailModel) hints() []string {
 	var parts []string
 	st := ticket.Status(m.ticket.Status)
 	if !m.readOnly && m.ticket.Kontora {
-		if m.ticket.IsRunning() {
+		if isGraph(m.ticket) {
+			parts = append(parts, graphStageChangeHint(m.ticket))
+		} else if m.ticket.IsRunning() {
 			parts = append(parts, "p pause first to change stages")
 		}
 		if isWaiting(m.ticket) && m.ticket.GraphExecution.Wait.Disarmed {
@@ -357,6 +359,17 @@ func canSkipStage(t web.TicketInfo) bool {
 }
 
 func isGraph(t web.TicketInfo) bool { return t.GraphDefinition != nil || t.GraphExecution != nil }
+
+func graphStageChangeNeedsPause(t web.TicketInfo) bool {
+	return t.IsRunning() || isWaiting(t) && !t.GraphExecution.Wait.Disarmed
+}
+
+func graphStageChangeHint(t web.TicketInfo) string {
+	if graphStageChangeNeedsPause(t) {
+		return "p pause, wait for execution to stop, then use CLI"
+	}
+	return "change graph nodes in CLI"
+}
 
 func graphNode(info web.TicketInfo, id string) app.GraphNodeView {
 	if info.GraphDefinition != nil {

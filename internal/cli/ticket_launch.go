@@ -44,6 +44,12 @@ func (e *liveTicketMutation) Error() string {
 	return fmt.Sprintf("cannot safely change ticket %s locally while the daemon lock is held; stop the daemon or use its API", e.id)
 }
 
+type graphStageMutation struct{ id string }
+
+func (e *graphStageMutation) Error() string {
+	return fmt.Sprintf("changing workflow nodes for %s requires the owning daemon", e.id)
+}
+
 // Check under the board mutation lock, which also serializes scheduler claims
 // with the disk write. A prior claim may still have daemon-only reservations
 // (hooks, reviews or recovery), even when there is no live terminal record.
@@ -83,8 +89,9 @@ func guardTicketLaunch(cfg *config.Config, t *ticket.Ticket, daemonActive, delet
 
 type launchMutationRepo struct {
 	*store.DiskRepo
-	cfg *config.Config
-	id  string
+	cfg         *config.Config
+	id          string
+	stageChange bool
 }
 
 func (r launchMutationRepo) WithMutation(fn func(app.MutationRepository) error) error {
@@ -97,6 +104,9 @@ func (r launchMutationRepo) WithMutation(fn func(app.MutationRepository) error) 
 			st, err := scoped.Get(id)
 			if err != nil {
 				return err
+			}
+			if r.stageChange && (st.Ticket.GraphState != nil || r.cfg.Pipelines[st.Ticket.Pipeline].IsGraph()) {
+				return &graphStageMutation{id: id}
 			}
 			if err := guardTicketLaunch(r.cfg, st.Ticket, daemonActive, false); err != nil {
 				return err

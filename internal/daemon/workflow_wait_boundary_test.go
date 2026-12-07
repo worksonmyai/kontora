@@ -161,6 +161,123 @@ func TestWorkflowReleasedContinuationControls(t *testing.T) {
 	require.False(t, f.h.readTask("tst-release.md").HasWorkflowWaitAuthority())
 }
 
+func TestWorkflowGraphStageWaitConflicts(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{"armed wait", "pause the workflow wait"},
+		{"active probe", "wait for execution"},
+		{"unconfirmed launch", "previous ticket launch is not confirmed stopped"},
+		{"active review", "wait for execution and review to stop"},
+		{"probe journal", "has not stopped or retired"},
+		{"condition journal", "condition is unresolved"},
+		{"invocation journal", "invocation or condition is unresolved"},
+		{"control journal", "control journal is present"},
+		{"accepted release", "accepted release receipt"},
+		{"foreign claim", "owned by another instance"},
+		{"fingerprint", "definition changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := workflowEventFixture(t, "human", false)
+			if tc.name != "armed wait" {
+				require.NoError(t, f.d.PauseTicket(f.tkt.ID))
+				f.tkt = f.h.readTask("tst-release.md")
+			}
+			var journal string
+			switch tc.name {
+			case "active probe":
+				f.d.workflowProbes[f.tkt.ID] = &workflowProbe{}
+			case "unconfirmed launch":
+				f.d.journalRunner = true
+				launches, err := f.d.ticketLaunchJournal()
+				require.NoError(t, err)
+				require.NoError(t, launches.Replace(nil, launchjournal.Record{TicketID: f.tkt.ID,
+					Instance: f.d.instanceName, Generation: "unfinished-launch", State: launchjournal.Intent}))
+			case "active review":
+				f.d.plannotator[f.tkt.ID] = func() { t.Error("override cancelled the review") }
+			case "probe journal":
+				journal = workflowProbePath(f.h.cfg, f.tkt.ID)
+			case "condition journal":
+				journal = workflowConditionPath(f.h.cfg, f.tkt.ID)
+			case "invocation journal":
+				journal = executionPath(f.h.cfg, f.tkt.ID)
+			case "control journal":
+				journal = workflowControlPath(f.h.cfg, f.tkt.ID)
+			case "accepted release":
+				// Record the release receipt without saving the resulting ticket transition.
+				armed := f.tkt.Clone()
+				armed.GraphState.Wait.Disarmed = false
+				path, event := manualReleaseEvent(t, f.d, armed, f.path, eventHumanRequest(f))
+				require.NoError(t, saveWorkflowEvent(path, event))
+			case "foreign claim":
+				require.NoError(t, f.tkt.SetField("claimed_by", "other-instance"))
+				f.write(t)
+			case "fingerprint":
+				state := f.tkt.GraphState.Clone()
+				state.DefinitionFingerprint = "changed"
+				require.NoError(t, f.tkt.SetField("graph_state", state))
+				f.write(t)
+			}
+			if journal != "" {
+				require.NoError(t, os.MkdirAll(filepath.Dir(journal), 0700))
+				require.NoError(t, os.WriteFile(journal, []byte("{}"), 0600))
+			}
+			before, err := os.ReadFile(f.path)
+			require.NoError(t, err)
+			require.ErrorContains(t, f.d.SetStage(f.tkt.ID, "work"), tc.want)
+			after, err := os.ReadFile(f.path)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+			require.Empty(t, f.d.queued)
+		})
+	}
+}
+
+func TestWorkflowGraphStageRetiresWait(t *testing.T) {
+	for _, released := range []bool{false, true} {
+		t.Run(fmt.Sprintf("released=%t", released), func(t *testing.T) {
+			f := workflowEventFixture(t, "human", false)
+			old := f.tkt.Clone()
+			req := eventHumanRequest(f)
+			var receipt *ticket.WorkflowReceipt
+			if released {
+				var err error
+				receipt, err = f.d.WorkflowRelease(old.ID, req)
+				require.NoError(t, err)
+				require.True(t, f.h.readTask("tst-release.md").HasWorkflowWaitAuthority())
+				f.d.reconcileControlTransitions()
+				require.ErrorContains(t, f.d.SetStage(old.ID, "work"), "pause the workflow continuation")
+				// Reselecting work is a no-op. Skip changes nodes and tests whether
+				// the override retires the continuation.
+			}
+			require.NoError(t, f.d.PauseTicket(old.ID))
+			lateRelease := make(chan error, 1)
+			go func() {
+				_, err := f.d.WorkflowRelease(old.ID, req)
+				lateRelease <- err
+			}()
+			if released {
+				require.NoError(t, f.d.SkipStage(old.ID))
+				require.NoError(t, <-lateRelease, "accepted request returns its old receipt")
+			} else {
+				require.NoError(t, f.d.SetStage(old.ID, "work"))
+				require.ErrorIs(t, <-lateRelease, web.ErrInvalidState)
+			}
+			got := f.h.readTask("tst-release.md")
+			require.False(t, got.HasWorkflowWaitAuthority())
+			require.Nil(t, got.GraphState.Wake)
+			require.Nil(t, got.GraphState.Wait)
+			require.Len(t, got.GraphState.WaitHistory, 1)
+			require.Equal(t, old.GraphState.Wait.ID, got.GraphState.WaitHistory[0].ID)
+			require.Equal(t, receipt, got.GraphState.WaitHistory[0].Receipt)
+			_, err := f.d.patchWorkflowWait(old, f.path, func(*ticket.Ticket) error {
+				t.Error("old wait snapshot was allowed to write")
+				return nil
+			})
+			require.ErrorIs(t, err, errExecutionChanged)
+			require.Equal(t, got.GraphState, f.h.readTask("tst-release.md").GraphState)
+		})
+	}
+}
+
 func TestWorkflowControlTimeoutFrozenRecovery(t *testing.T) {
 	h := newHarness(t)
 	h.cfg.Pipelines["control"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: "approval", Nodes: []config.WorkflowNode{{ID: "approval", Type: "wait", Mode: "human", Timeout: config.Duration{Duration: time.Hour}}, {ID: "done", Type: "end", Status: "done"}}, Edges: []config.WorkflowEdge{{From: config.WorkflowPort{Node: "approval", Port: "released"}, To: "done"}, {From: config.WorkflowPort{Node: "approval", Port: "timeout"}, To: "done"}}}}

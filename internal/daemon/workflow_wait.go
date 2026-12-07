@@ -787,36 +787,39 @@ func (d *Daemon) persistControlCleanup(t *ticket.Ticket) error {
 }
 func (d *Daemon) reconcileControlCleanup() {
 	d.mu.Lock()
-	var tickets []*ticket.Ticket
-	for _, ts := range d.tickets {
+	candidates := make(map[string]string)
+	for id, ts := range d.tickets {
 		if ts.ticket.Status == ticket.StatusDone && ts.ticket.GraphState != nil {
-			tickets = append(tickets, ts.ticket.Clone())
+			candidates[id] = ts.filePath
 		}
 	}
 	d.mu.Unlock()
-	for _, t := range tickets {
-		path := controlCleanupPath(d.config(), t.ID)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		saved, err := ticket.ParseBytes(data)
-		if err != nil || graphExecutionChanged(saved, t) {
-			continue
-		}
-		current := func() bool { return d.controlCleanupCurrentLocked(t) }
-		d.cleanupTicketWorktreeIf(d.ticketLog(t.ID), t, "", "", current)
-		remaining, lookupErr := worktree.FindWorktreeForBranch(expandTilde(t.Path), t.Branch)
-		if lookupErr == nil && remaining == "" {
-			d.mu.Lock()
-			// A restart may have replaced the execution and written its own marker.
-			if marker, err := os.ReadFile(path); err == nil {
-				if saved, err := ticket.ParseBytes(marker); err == nil && !graphExecutionChanged(saved, t) {
-					_ = os.Remove(path)
-				}
-			}
-			d.mu.Unlock()
-		}
+	for id, filePath := range candidates {
+		d.reconcileTicketControlCleanup(id, filePath)
+	}
+}
+
+func (d *Daemon) reconcileTicketControlCleanup(id, filePath string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cfg := d.config()
+	path := controlCleanupPath(cfg, id)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	saved, err := ticket.ParseBytes(data)
+	if err != nil || saved.ID != id || saved.Status != ticket.StatusDone || saved.GraphState == nil || !d.controlCleanupCurrentLocked(saved) {
+		return
+	}
+	current := d.readTerminalCleanupTicketLocked(saved, filePath)
+	if current == nil {
+		return
+	}
+	d.cleanupWorktreeLocked(d.ticketLog(id), current, "")
+	remaining, err := worktree.FindWorktreeForBranch(expandTilde(current.Path), ticketBranch(cfg, current))
+	if err == nil && remaining == "" {
+		_ = os.Remove(path)
 	}
 }
 

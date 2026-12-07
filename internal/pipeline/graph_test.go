@@ -44,6 +44,101 @@ func graphBytes(t *testing.T, value any) []byte {
 	return data
 }
 
+func TestGraphCursorSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, target, want string
+		status                     ticket.Status
+		skip, reject, noOp         bool
+	}{
+		{name: "first visit", target: "other", want: "other"},
+		{name: "parked end", source: "done", target: "run", want: "run"},
+		{name: "backward repeated template", source: "other", target: "run", want: "run"},
+		{name: "cross branch repeated template", source: "run", target: "other", want: "other"},
+		{name: "same visit", source: "run", target: "run", noOp: true},
+		{name: "no direct control selection", source: "run", target: "wait", reject: true},
+		{name: "no unknown selection", source: "run", target: "missing", reject: true},
+		{name: "no end selection", source: "run", target: "done", reject: true},
+		{name: "agent complete", source: "run", skip: true, want: "other", status: ticket.StatusTodo},
+		{name: "check pass to done", source: "check", skip: true, want: "done", status: ticket.StatusDone},
+		{name: "action converges to review", source: "action", skip: true, want: "review", status: ticket.StatusHumanReview},
+		{name: "condition converges to paused", source: "condition", skip: true, want: "paused", status: ticket.StatusPaused},
+		{name: "custom end", source: "other", skip: true, want: "custom", status: "custom_status"},
+		{name: "ambiguous action", source: "ambiguous", skip: true, reject: true},
+		{name: "destination needs evidence", source: "needs-result", skip: true, reject: true},
+		{name: "wait cannot skip", source: "wait", skip: true, reject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			graph := &config.WorkflowGraph{Version: 2, Entry: "run", Nodes: []config.WorkflowNode{
+				{ID: "run", Type: "agent", Stage: "shared"}, {ID: "other", Type: "agent", Stage: "shared"},
+				{ID: "check", Type: "check"}, {ID: "action", Type: "action"}, {ID: "ambiguous", Type: "action"},
+				{ID: "condition", Type: "condition"}, {ID: "needs-result", Type: "agent"}, {ID: "wait", Type: "wait"},
+				{ID: "loop", Type: "loop", Max: 3}, {ID: "done", Type: "end", Status: "done"},
+				{ID: "review", Type: "end", Status: "human_review"}, {ID: "paused", Type: "end", Status: "paused"},
+				{ID: "custom", Type: "end", Status: "custom_status"},
+			}, Edges: []config.WorkflowEdge{
+				graphEdge("run", "complete", "other"), graphEdge("run", "failed", "paused"), graphEdge("other", "complete", "custom"),
+				graphEdge("check", "pass", "done"), graphEdge("check", "fail", "paused"),
+				graphEdge("action", "yes", "review"), graphEdge("action", "no", "review"),
+				graphEdge("condition", "true", "paused"), graphEdge("condition", "false", "paused"),
+				graphEdge("ambiguous", "yes", "done"), graphEdge("ambiguous", "no", "paused"),
+				graphEdge("needs-result", "complete", "condition"), graphEdge("wait", "released", "run"),
+			}}
+			state := freshGraphState()
+			state.Version = 2
+			if tc.source != "" {
+				state.Revision, state.Visit, state.VisitID = 5, 2, "execution.2"
+				state.LoopCounts = map[string]int{"loop": 2}
+				state.Transitions = []ticket.GraphTransition{{From: "loop", Port: "repeat", To: "run", Revision: 3}}
+				state.LastResult = &ticket.GraphResult{NodeID: "run", VisitID: state.VisitID, InvocationID: "old", Outcome: "complete", ExitCode: new(0)}
+				state.Handoff = &ticket.GraphHandoff{InvocationID: "old"}
+				state.Wake = &ticket.WakeContext{WaitID: "old-wait"}
+				state.WakeCount, state.Continuation = 1, true
+			}
+			before := graphBytes(t, state)
+			kind := "set-stage"
+			var got GraphSelection
+			var err error
+			if tc.skip {
+				kind = "skip"
+				got, err = SkipGraphNode(graph, tc.source, state)
+			} else {
+				got, err = SelectGraphNode(graph, tc.source, state, tc.target)
+			}
+			require.Equal(t, before, graphBytes(t, state))
+			if tc.reject {
+				require.Error(t, err)
+				if tc.skip {
+					require.ErrorContains(t, err, "use set-stage")
+				}
+				require.Nil(t, got.State)
+				return
+			}
+			require.NoError(t, err)
+			if tc.noOp {
+				require.Nil(t, got.State)
+				return
+			}
+			require.Equal(t, tc.want, got.Stage)
+			require.Equal(t, tc.status, got.Status)
+			require.Equal(t, state.ExecutionID, got.State.ExecutionID)
+			require.Equal(t, state.LoopCounts, got.State.LoopCounts)
+			require.Equal(t, state.Transitions, got.State.Transitions)
+			require.Equal(t, []ticket.GraphOverride{{Kind: kind, From: tc.source, To: tc.want, Revision: state.Revision + 1}}, got.State.Overrides)
+			require.Equal(t, state.Revision+1, got.State.Revision)
+			if node, _ := graph.Node(tc.want); node.Executable() {
+				require.Equal(t, state.Visit+1, got.State.Visit)
+				require.Equal(t, fmt.Sprintf("execution.%d", state.Visit+1), got.State.VisitID)
+			} else {
+				require.Equal(t, state.VisitID, got.State.VisitID)
+			}
+			require.Nil(t, got.State.LastResult)
+			require.Nil(t, got.State.Handoff)
+			require.Nil(t, got.State.Wake)
+			require.False(t, got.State.Continuation)
+		})
+	}
+}
+
 func TestAdvanceGraphExecutable(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, outcome, verdict, port string

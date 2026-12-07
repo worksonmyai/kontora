@@ -644,9 +644,14 @@ func (a workflowReleaseSource) waitKey() workflowWaitKey {
 
 func (a workflowReleaseSource) matchesSource(t *ticket.Ticket, path string) bool {
 	s := t.GraphState
+	return a.matchesWaitRevision(t, path) && !s.Wait.Disarmed && s.Wait.Phase == "pending" && t.Status == ticket.StatusPaused
+}
+
+func (a workflowReleaseSource) matchesWaitRevision(t *ticket.Ticket, path string) bool {
+	s := t.GraphState
 	return s != nil && s.Wait != nil && sameJournalTicketPath(a.FilePath, path) && t.Path == a.RepoPath &&
 		t.Branch == a.Branch && t.Pipeline == a.Pipeline && t.Stage == a.Stage && a.waitKey() == currentWorkflowWaitKey(t) &&
-		s.DefinitionFingerprint == a.Fingerprint && !s.Wait.Disarmed && s.Wait.Phase == "pending" && t.Status == ticket.StatusPaused
+		s.DefinitionFingerprint == a.Fingerprint
 }
 
 func (d *Daemon) reportWorkflowApplicationError(a *workflowEventApplication, cause error) {

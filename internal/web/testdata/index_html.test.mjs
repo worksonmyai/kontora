@@ -3491,15 +3491,22 @@ const CARD_PROGRESS_CASES = [
   { name: "single stage", patch: { stages: ["code"] } },
   { name: "unknown stage", patch: { stage: "retired" } },
   { name: "missing stage", patch: { stage: undefined } },
-  { name: "projected graph", patch: { ...GRAPH_CARD_PROGRESS, workflow_card_progress: { index: 1, total: 3 } }, index: 1, total: 3, label: "Stage 2 of 3: code" },
-  { name: "graph entry", patch: { ...GRAPH_CARD_PROGRESS, workflow_card_progress: { index: 0, total: 3 } }, index: 0, total: 3, label: "Stage 1 of 3: code" },
+  { name: "projected graph", patch: { ...GRAPH_CARD_PROGRESS, workflow_card_progress: { index: 1, total: 3, done: [true, false, false] } }, index: 1, total: 3, label: "Stage 2 of 3: code" },
+  { name: "graph entry", patch: { ...GRAPH_CARD_PROGRESS, workflow_card_progress: { index: 0, total: 3, done: [false, false, false] } }, index: 0, total: 3, label: "Stage 1 of 3: code" },
+  { name: "graph skipped a node", patch: { ...GRAPH_CARD_PROGRESS, workflow_card_progress: { index: 3, total: 4, done: [true, true, false, false] } },
+    index: 3, total: 4, segments: ['done', 'done', 'next', 'current'], label: "Stage 4 of 4: code" },
+  { name: "graph returned to an earlier node", patch: { ...GRAPH_CARD_PROGRESS, workflow_card_progress: { index: 1, total: 4, done: [true, true, true, false] } },
+    index: 1, total: 4, segments: ['done', 'current', 'done', 'next'], label: "Stage 2 of 4: code" },
   { name: "graph without a projection", patch: GRAPH_CARD_PROGRESS },
   { name: "graph cannot fall back to stages", patch: { graph_execution: GRAPH_CARD_PROGRESS.graph_execution } },
-  { name: "parked graph", patch: { ...GRAPH_CARD_PROGRESS, status: 'paused', execution_active: false, workflow_card_progress: { index: 1, total: 3 } } },
+  { name: "parked graph", patch: { ...GRAPH_CARD_PROGRESS, status: 'paused', execution_active: false, workflow_card_progress: { index: 1, total: 3, done: [true, false, false] } } },
   ...[
     { index: -1, total: 3 }, { index: 3, total: 3 }, { index: 0, total: 1 }, { index: 1 },
     { index: '1', total: 3 }, { index: 1, total: 3.5 }, { index: 1.5, total: 3 }, { index: 1, total: Infinity },
-  ].map(progress => ({ name: `invalid projection ${JSON.stringify(progress)}`, patch: { ...GRAPH_CARD_PROGRESS, workflow_card_progress: progress } })),
+  ].map(progress => ({ ...progress, done: [false, false, false] })).concat([
+    { index: 1, total: 3 }, { index: 1, total: 3, done: null }, { index: 1, total: 3, done: [true, false] },
+    { index: 1, total: 3, done: [1, 0, 0] }, { index: 1, total: 3, done: 'yes' },
+  ]).map(progress => ({ name: `invalid projection ${JSON.stringify(progress)}`, patch: { ...GRAPH_CARD_PROGRESS, workflow_card_progress: progress } })),
 ];
 
 test("cardStageProgress returns null without a ticket", () => {
@@ -3522,16 +3529,15 @@ for (const c of CARD_PROGRESS_CASES) {
     }
     const index = c.index ?? ticket.stages.indexOf(ticket.stage);
     const total = c.total ?? ticket.stages.length;
-    assert.deepEqual({ ...progress }, { index, total, label: c.label });
+    const segments = c.segments ?? [...Array(index).fill('done'), 'current', ...Array(total - index - 1).fill('next')];
+    assert.deepEqual({ ...progress, segments: [...progress.segments] }, { index, total, segments, label: c.label });
     const track = html.match(/<span class="card-stage-track"[^>]*>/)?.[0];
     assert.ok(track);
     assert.match(track, /role="img"/);
     assert.ok(track.includes(`aria-label="${c.label}"`));
     assert.ok(track.includes(`title="${c.label}"`));
     assert.ok(html.includes(`>${index + 1}/${total}</span>`));
-    assert.deepEqual(cardSegmentStates(html), [
-      ...Array(index).fill('done'), 'current', ...Array(total - index - 1).fill('next'),
-    ]);
+    assert.deepEqual(cardSegmentStates(html), segments);
   });
 }
 
@@ -3547,7 +3553,7 @@ test("_cardHTML uses the progress helper and escapes its accessible stage label"
   assert.ok(html.includes(`title="${label}"`));
 
   let received;
-  state.cardStageProgress = t => { received = t; return { index: 1, total: 5, label: "Shared progress" }; };
+  state.cardStageProgress = t => { received = t; return { index: 1, total: 5, segments: ['done', 'current', 'next', 'next', 'next'], label: "Shared progress" }; };
   const shared = state._cardHTML(ticket, { key: "in_progress" });
   assert.equal(received, ticket);
   assert.match(shared, /aria-label="Shared progress"/);
@@ -4079,12 +4085,15 @@ test("_cardSig changes for every field _cardHTML renders", () => {
 test("_cardSig follows position changes without a cursor change", () => {
   const state = loadKontoraState();
   const col = { key: 'in_progress' };
-  const ticket = { ...CARD_PROGRESS_TICKET, ...GRAPH_CARD_PROGRESS, workflow_card_progress: { index: 1, total: 3 } };
+  const ticket = { ...CARD_PROGRESS_TICKET, ...GRAPH_CARD_PROGRESS, workflow_card_progress: { index: 1, total: 3, done: [false, false, false] } };
   const sig = state._cardSig(ticket, col);
-  for (const progress of [{ index: 0, total: 3 }, { index: 1, total: 4 }, undefined]) {
+  for (const progress of [
+    { index: 0, total: 3, done: [false, false, false] }, { index: 1, total: 4, done: [false, false, false, false] },
+    { index: 1, total: 3, done: [true, false, false] }, { index: 1, total: 3, done: [false, false, true] }, undefined,
+  ]) {
     assert.notEqual(state._cardSig({ ...ticket, workflow_card_progress: progress }, col), sig);
   }
-  assert.equal(state._cardSig({ ...ticket, workflow_card_progress: { total: 3, index: 1 } }, col), sig);
+  assert.equal(state._cardSig({ ...ticket, workflow_card_progress: { done: [false, true, false], total: 3, index: 1 } }, col), sig);
 });
 
 test("_cardSig follows the review finish time", () => {
@@ -4720,8 +4729,8 @@ test('mobile rows show accessible per-stage progress only for eligible active ru
   const stage = row.match(/<template x-if="executionActive\(ticket\)">\s*<span class="mobile-ios-stage">([\s\S]*?)<\/template>\s*<\/button>/)?.[1];
   assert.ok(stage, 'inactive rows do not mount stage progress');
   assert.match(stage, /x-show="cardStageProgress\(ticket\)" class="mobile-ios-segments" role="img" :aria-label="cardStageProgress\(ticket\)\?\.label"/);
-  assert.match(stage, /x-for="\(segment, i\) in \(cardStageProgress\(ticket\)\?\.total \|\| 0\)"/);
-  assert.match(stage, /'is-complete': i < cardStageProgress\(ticket\)\?\.index, 'is-current': i === cardStageProgress\(ticket\)\?\.index/);
+  assert.match(stage, /x-for="\(segment, i\) in \(cardStageProgress\(ticket\)\?\.segments \|\| \[\]\)"/);
+  assert.match(stage, /'is-complete': segment === 'done', 'is-current': segment === 'current'/);
   assert.match(stage, /x-text="ticket\.stage"/);
   assert.match(stage, /x-text="noteAgo\(ticket\.started_at\)"/);
 });

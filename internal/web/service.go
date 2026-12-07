@@ -74,6 +74,12 @@ func (e *ConfigSavedReloadError) Error() string {
 
 func (e *ConfigSavedReloadError) Unwrap() error { return e.Err }
 
+const (
+	ExpectedStagePipelineKind = "expected_pipeline_kind"
+	StagePipelineGraph        = "graph"
+	StagePipelineLegacy       = "legacy"
+)
+
 // TicketService defines the contract between the web layer and the daemon.
 // The daemon implements this interface; the web package tests use mocks.
 type TicketService interface {
@@ -89,8 +95,7 @@ type TicketService interface {
 	RetryTicket(id string) error
 	WorkflowRestart(id string) error
 	RunTicket(id string) error
-	SkipStage(id string) error
-	SetStage(id string, stage string) error
+	ChangeTicketStage(id string, target *string, expectedKind string) (TicketInfo, error)
 	ScheduleTicket(id string, req ScheduleTicketRequest) error
 	MoveTicket(id string, newStatus string) error
 	ListArchivedTickets() []ArchivedTicketInfo
@@ -673,8 +678,9 @@ type ConfigSettings struct {
 }
 
 type WorkflowCardProgress struct {
-	Index int `json:"index"`
-	Total int `json:"total"`
+	Index int    `json:"index"`
+	Total int    `json:"total"`
+	Done  []bool `json:"done"`
 }
 
 type TicketInfo struct {

@@ -353,6 +353,7 @@ type Web struct {
 	// accepted; anything else (a tailnet name, a reverse proxy's hostname) has
 	// to be listed here or the request is refused as a DNS rebinding attempt.
 	AllowedHosts []string `yaml:"allowed_hosts"`
+	BBOrigin     string   `yaml:"bb_origin,omitempty"`
 }
 
 const WebThemeSystem = "system"
@@ -1176,6 +1177,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.Web.ValidateConnection(); err != nil {
+		return err
+	}
+	if err := ValidateBBOrigin(c.Web.BBOrigin, c.Web.Token); err != nil {
 		return err
 	}
 	if err := ValidateWebTheme(cmp.Or(c.Web.Theme, WebThemeSystem)); err != nil {

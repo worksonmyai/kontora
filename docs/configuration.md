@@ -1159,6 +1159,15 @@ Use [workflow controls](cli.md#kontora-workflow-restart-ticket_id) after inspect
 command condition. Retry refuses at an `end` node. `skip` and `set-stage` are
 refused for graphs.
 
+After a daemon restart, Kontora reapplies saved transitions without repeating
+completed work. If the daemon stopped during a node, Kontora returns the same
+visit to `todo` after confirming the prior launch stopped or never started.
+With auto-pickup enabled, it runs that visit with a fresh invocation. Claude and
+Pi can [resume their saved conversations](#resuming-after-a-restart). Kontora
+does not resume if termination is unconfirmed, the workflow definition changed,
+or finalization began without a saved transition. Operator pauses and node
+timeouts still require action.
+
 Graphs refuse annotations and Plannotator rework, and epic supervisors cannot
 use graphs. Use YAML for graph authoring, not a
 legacy stage-list editor. Upgrade all CLI and daemon binaries that read the
@@ -1169,7 +1178,8 @@ Upgrade the daemon and every CLI that reads the config before adding command
 conditions to a graph. Older versions reject `command` on a `condition` node.
 Versions that support only `equals` also reject `not_equals` and `in`.
 
-Recovery does not promise exactly-once shell or hook
+Recovery can repeat unfinished checks, plugin actions, and start hooks. Make
+these operations safe to repeat. Recovery does not guarantee exactly-once
 effects, host-power-loss durability, or containment of arbitrary detached
 processes. A missing tmux window alone does not prove termination.
 

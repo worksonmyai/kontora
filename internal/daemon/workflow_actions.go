@@ -213,6 +213,7 @@ func (d *Daemon) reconcileInvocationForRunLocked(cfg *config.Config, repo app.Mu
 		(!d.journalRunner || !d.ticketLaunchStopped(t)) {
 		return fmt.Errorf("%w: previous workflow invocation is not confirmed stopped", web.ErrInvalidState)
 	}
+	d.removeResumeRecord(cfg, id, t.Stage)
 	return d.retireInterruptedWorkflowLocked(cfg, repo, st, rec)
 }
 

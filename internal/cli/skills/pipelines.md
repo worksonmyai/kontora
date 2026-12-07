@@ -322,6 +322,12 @@ pause rather than taking ordinary failure edges.
   the worktree stay intact.
 - `skip` and `set-stage` are refused for graphs.
 
+On daemon restart, Kontora reapplies saved transitions. If a node was
+interrupted, Kontora requeues the same visit after it confirms the prior launch
+stopped or never started. Claude and Pi can resume the saved conversation.
+Unconfirmed termination, timeouts, and interrupted finalization still pause.
+Recovery can repeat unfinished checks, plugin actions, and start hooks.
+
 The daemon handles cleanup as part of Retry, Run again, and Restart. If prior
 work is still active or termination is uncertain, it reports the blocker and
 refuses replacement. A missing tmux window alone does not prove that detached

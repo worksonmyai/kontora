@@ -50,6 +50,8 @@ type executionRecord struct {
 	HookTermination      string                      `json:"hook_termination,omitempty"`
 	RunnerTermination    process.TerminationEvidence `json:"runner_termination,omitempty"`
 	RecoveryState        *ticket.GraphState          `json:"recovery_state,omitempty"`
+	RestartRecovery      bool                        `json:"restart_recovery,omitempty"`
+	ContinuationPending  bool                        `json:"continuation_pending,omitempty"`
 	Continuation         bool                        `json:"continuation,omitempty"`
 }
 
@@ -273,7 +275,8 @@ func bindGraphInvocation(rec *executionRecord, t *ticket.Ticket, p spawnAgentPar
 	if p.graphState != nil {
 		rec.GraphBefore = p.graphState.Clone()
 	}
-	rec.Continuation = rec.GraphBefore.Continuation
+	rec.ContinuationPending = rec.GraphBefore.Continuation
+	rec.Continuation = rec.ContinuationPending
 	if rec.Continuation && rec.GraphBefore.Wake != nil {
 		// A retained ready wait also authorizes recovery + Retry. Only a waiting
 		// predecessor makes this invocation an intentional wake, not a new attempt.
@@ -285,6 +288,7 @@ func bindGraphInvocation(rec *executionRecord, t *ticket.Ticket, p spawnAgentPar
 		}
 	}
 	rec.NodeKind, rec.Template, rec.Phase = node.Type, node.Stage, "bound"
+	rec.RunnerTermination = process.TerminationNotStarted
 	rec.Invocation.Version = session.GraphResultVersion
 	if node.Wake != nil {
 		rec.Invocation.Version = session.WaitResultVersion
@@ -423,8 +427,8 @@ func executionMatches(t *ticket.Ticket, rec *executionRecord) bool {
 }
 
 func preparingExecutionBindingMatches(t *ticket.Ticket, rec *executionRecord) bool {
-	return (rec.Phase == "preparing" || rec.Phase == "bound") && rec.PreviousInvocationID != nil &&
-		t.InvocationID == *rec.PreviousInvocationID && executionLifecycleMatches(t, rec)
+	return (rec.Phase == "preparing" || rec.Phase == "bound" || rec.Phase == "transition" && rec.RestartRecovery) &&
+		rec.PreviousInvocationID != nil && t.InvocationID == *rec.PreviousInvocationID && executionLifecycleMatches(t, rec)
 }
 
 func preparingExecutionMatches(t *ticket.Ticket, rec *executionRecord) bool {
@@ -682,7 +686,6 @@ func (d *Daemon) reconcileClaimedExecutionLocked(cfg *config.Config, t *ticket.T
 	return true
 }
 
-// Graph recovery keeps uncertain node effects journaled rather than replaying them.
 // A false result leaves ordinary and inactive journal-less recovery to the caller.
 func (d *Daemon) reconcileGraphExecutionLocked(cfg *config.Config, t *ticket.Ticket, path string, rec *executionRecord, err error) bool {
 	if err != nil {
@@ -694,8 +697,17 @@ func (d *Daemon) reconcileGraphExecutionLocked(cfg *config.Config, t *ticket.Tic
 			return false
 		}
 		if missing {
-			if !t.IsRunning() && t.InvocationID == "" {
-				return false
+			if t.InvocationID == "" {
+				if !t.IsRunning() {
+					return false
+				}
+				if d.journalRunner && d.ticketLaunchStopped(t) {
+					if matchingRecoveryGraph(cfg, t) {
+						return false
+					}
+					d.pauseRecoveryLocked(t, path, "workflow definition changed; inspect before Retry")
+					return true
+				}
 			}
 			d.pauseMissingGraphExecutionLocked(cfg, t, path)
 		} else {
@@ -774,6 +786,13 @@ func (d *Daemon) finishRecoveredExecutionLocked(t *ticket.Ticket, path string, r
 	if committedExecutionMatches(t, rec) {
 		d.completeRecoveredExecutionLocked(t, rec)
 		return true
+	}
+	if rec.GraphBefore != nil && rec.Phase != "transition" {
+		if err := freezeWorkflowRestartRecovery(cfg, t, rec); err != nil {
+			d.ticketLog(t.ID).Error("persist workflow restart recovery", "err", err)
+			d.reserveRecoveredExecutionLocked(t)
+			return true
+		}
 	}
 	if rec.GraphBefore != nil && (rec.Phase != "transition" || rec.Transition == nil || rec.Transition.GraphState == nil ||
 		(!executionMatches(t, rec) && !preparingExecutionMatches(t, rec))) {
@@ -947,7 +966,7 @@ func interruptedWorkflowRecoveryReason(t *ticket.Ticket, rec *executionRecord) s
 	return "workflow recovery: interrupted node or changed execution; inspect before Retry"
 }
 
-// Keep the binding and journal: Retry must not silently repeat an interrupted node.
+// Keep the binding and journal until the daemon can verify that Retry is safe.
 func (d *Daemon) pauseGraphRecoveryLocked(t *ticket.Ticket, path string, rec *executionRecord, reason string, retain bool) {
 	current, err := ticket.ParseFile(path)
 	if err != nil {

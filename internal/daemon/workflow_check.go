@@ -20,7 +20,7 @@ func (d *Daemon) runCheckNode(ctx context.Context, cfg *config.Config, t *ticket
 		WaitForLog: cfg.Pipelines[t.Pipeline].Graph.UsesPreviousHandoff(),
 		Env:        agentEnv(cfg, config.Agent{}, d.configPath, "", node.ID, t.ID)}
 	maps.Copy(params.Env, rec.Invocation.Env())
-	rec.Phase = "running"
+	rec.Phase, rec.RunnerTermination = "running", process.TerminationUnknown
 	if err := saveExecution(cfg, rec); err != nil {
 		run.OutcomeReason = "persist check launch: " + err.Error()
 		return run

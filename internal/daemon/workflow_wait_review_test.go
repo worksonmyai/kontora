@@ -20,10 +20,17 @@ import (
 )
 
 func TestWorkflowReleasedContinuationRestartAdmission(t *testing.T) {
-	for _, kind := range []string{"human", "deployment"} {
-		t.Run(kind, func(t *testing.T) {
-			f := workflowEventFixture(t, kind, false)
-			if kind == "human" {
+	for _, tc := range []struct {
+		name, kind    string
+		interruptions int
+	}{
+		{name: "human", kind: "human"},
+		{name: "deployment", kind: "deployment"},
+		{name: "deployment interrupted twice", kind: "deployment", interruptions: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := workflowEventFixture(t, tc.kind, false)
+			if tc.kind == "human" {
 				state := f.tkt.GraphState.Clone()
 				var err error
 				state.Wait.Repository, err = worktree.CommonDir(f.tkt.Path)
@@ -45,6 +52,29 @@ func TestWorkflowReleasedContinuationRestartAdmission(t *testing.T) {
 			require.NoError(t, second.initialScan(f.h.tasksDir))
 			second.reconcileWorkflowWaits(context.Background())
 			require.True(t, second.queued[released.ID])
+			for range tc.interruptions {
+				ctx, cancel := context.WithCancel(t.Context())
+				second.runner = func(context.Context, RunnerParams) (process.Result, error) {
+					cancel()
+					result := workflowWaitTestResult(newWorkflowWaitTestClock(), -1)
+					result.Interruption = ctx.Err()
+					return result, nil
+				}
+				second.runTicket(ctx, released.ID)
+				cancel()
+				require.True(t, f.h.readTask("tst-release.md").IsRunning())
+				second = f.h.newDaemon(f.h.cfg)
+				require.NoError(t, second.initialScan(f.h.tasksDir))
+				recovered := f.h.readTask("tst-release.md")
+				require.Equal(t, ticket.StatusTodo, recovered.Status)
+				require.True(t, recovered.GraphState.Continuation)
+				assert.Equal(t, released.GraphState.VisitID, recovered.GraphState.VisitID)
+				assert.Equal(t, released.GraphState.Transitions, recovered.GraphState.Transitions)
+				assert.Equal(t, released.GraphState.WaitHistory, recovered.GraphState.WaitHistory)
+				require.Empty(t, second.queuedIDs(), "ordinary auto-pickup is disabled")
+				second.reconcileWorkflowWaits(t.Context())
+				require.True(t, second.queued[released.ID], "the release still authorizes continuation")
+			}
 		})
 	}
 }

@@ -1176,7 +1176,7 @@ func (d *Daemon) recoverInitialTicketLocked(cfg *config.Config, t *ticket.Ticket
 	_, journalErr := os.Stat(executionPath(cfg, t.ID))
 	if errors.Is(journalErr, os.ErrNotExist) && !workflowConditionJournalExists(cfg, t.ID) {
 		started := t.StartedAt != nil && !t.StartedAt.IsZero()
-		if t.IsPassiveEpic() || (!t.IsRunning() && !started && t.InvocationID == "") {
+		if t.IsPassiveEpic() || (!t.IsRunning() && t.InvocationID == "" && (!started || t.GraphState != nil)) {
 			return
 		}
 		if !t.IsRunning() || !t.Kontora {
@@ -2847,8 +2847,7 @@ func (d *Daemon) spawnAgentRun(taskCtx context.Context, t *ticket.Ticket, p spaw
 
 	if rec := d.resumableRecord(p); rec != nil {
 		attempt = d.runAgentOnce(taskCtx, t, p, binaryPath, rec)
-		if taskCtx.Err() != nil || attempt.started || attempt.run.Reported || ordinaryReservationRetained(taskCtx) ||
-			attempt.run.Result.Interruption != nil || !launchStopConfirmed(attempt.run.Result.Termination) {
+		if !resumeCanStartFresh(taskCtx, attempt) {
 			return d.finishAttempt(taskCtx, t, p, attempt)
 		}
 		// A confirmed startup refusal can fall back to a fresh launch. Being
@@ -2863,6 +2862,11 @@ func (d *Daemon) spawnAgentRun(taskCtx context.Context, t *ticket.Ticket, p spaw
 
 	attempt = d.runAgentOnce(taskCtx, t, p, binaryPath, nil)
 	return d.finishAttempt(taskCtx, t, p, attempt)
+}
+
+func resumeCanStartFresh(ctx context.Context, attempt agentAttempt) bool {
+	return ctx.Err() == nil && !attempt.started && !attempt.run.Reported && !ordinaryReservationRetained(ctx) &&
+		attempt.run.Result.Interruption == nil && launchStopConfirmed(attempt.run.Result.Termination)
 }
 
 // recordStageRun reports one finished stage run. An explicit pause reason is
@@ -2929,6 +2933,10 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 		}
 		p.log.Info("resuming agent session", "stage", p.stageName, "agent", rec.Agent,
 			"session_id", rec.SessionID, "annotation", p.annotation)
+	}
+	if p.boundExecution != nil {
+		node, _ := p.cfg.Pipelines[t.Pipeline].Graph.Node(p.stageName)
+		rendered += graphResultInstructions(node)
 	}
 	rendered = withFinalOutcomeInstructions(rendered, p.finalOutcome)
 

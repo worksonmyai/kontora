@@ -103,7 +103,7 @@ return {port='opened'}`, ready, release, called)
 }
 
 func TestWorkflowActionProcessRecovery(t *testing.T) {
-	for _, reason := range []string{"external pause", "timeout"} {
+	for _, reason := range []string{"external pause", "timeout", "shutdown"} {
 		t.Run(reason, func(t *testing.T) {
 			pidPath := filepath.Join(t.TempDir(), "pid")
 			body := fmt.Sprintf(`k.exec{cmd={'/bin/sh', '-c', 'echo $$ > "$1"; /bin/sleep 30 & wait', 'sh', %q}}
@@ -136,7 +136,8 @@ return {port='opened'}`, pidPath)
 			require.NoError(t, err)
 			require.Equal(t, process.TerminationUnknown, rec.RunnerTermination)
 			require.Equal(t, rec.Invocation.ID, active.Invocation)
-			if reason == "external pause" {
+			switch reason {
+			case "external pause":
 				// Simulate recovery reading the disk state left by a hard daemon exit.
 				restarted := h.newDaemon(d.config())
 				restarted.journalRunner = true
@@ -144,6 +145,8 @@ return {port='opened'}`, pidPath)
 				require.Equal(t, 1, restarted.sem.used)
 				require.ErrorIs(t, restarted.GuardTicketLaunch("", "", "", active.Worktree), launchjournal.ErrReserved)
 				require.NoError(t, d.PauseTicket(actionRecoveryID))
+			case "shutdown":
+				cancel()
 			}
 			awaitActionRun(t, done)
 			require.ErrorIs(t, syscall.Kill(pid, 0), syscall.ESRCH)
@@ -151,19 +154,26 @@ return {port='opened'}`, pidPath)
 			require.NoError(t, err)
 			require.Equal(t, launchjournal.Stopped, stopped.State)
 			require.Equal(t, active.Generation, stopped.Generation)
-			paused := h.readTask(actionRecoveryID + ".md")
-			require.Equal(t, ticket.StatusPaused, paused.Status)
-			require.Equal(t, rec.Invocation.ID, paused.InvocationID)
-			require.Equal(t, paused.InvocationID, stopped.Invocation)
-			require.Equal(t, executionOf(paused).started, stopped.Started)
-			if reason == "external pause" {
-				require.Empty(t, paused.History, "operator pause wins the execution patch")
+			interrupted := h.readTask(actionRecoveryID + ".md")
+			require.Equal(t, rec.Invocation.ID, interrupted.InvocationID)
+			require.Equal(t, interrupted.InvocationID, stopped.Invocation)
+			require.Equal(t, executionOf(interrupted).started, stopped.Started)
+			if reason == "shutdown" {
+				require.True(t, interrupted.IsRunning())
+				d = h.newDaemon(d.config())
+				d.journalRunner = true
+				require.NoError(t, d.initialScan(h.tasksDir))
+			} else {
+				require.Equal(t, ticket.StatusPaused, interrupted.Status)
+				if reason == "external pause" {
+					require.Empty(t, interrupted.History, "operator pause wins the execution patch")
+				}
+				require.NoError(t, d.RetryTicket(interrupted.ID))
 			}
-			require.NoError(t, d.RetryTicket(paused.ID))
 			got := h.readTask(actionRecoveryID + ".md")
 			require.Equal(t, ticket.StatusTodo, got.Status)
-			require.Equal(t, paused.GraphState.ExecutionID, got.GraphState.ExecutionID)
-			require.Equal(t, paused.GraphState.VisitID, got.GraphState.VisitID)
+			require.Equal(t, interrupted.GraphState.ExecutionID, got.GraphState.ExecutionID)
+			require.Equal(t, interrupted.GraphState.VisitID, got.GraphState.VisitID)
 			require.Empty(t, got.InvocationID)
 			require.NoFileExists(t, executionPath(d.config(), got.ID))
 			require.Zero(t, d.sem.used)

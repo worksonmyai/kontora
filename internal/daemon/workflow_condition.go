@@ -252,7 +252,7 @@ func conditionLogDescription(j *workflowConditionJournal) string {
 
 func conditionRecoveryReason(j *workflowConditionJournal) string {
 	if j.Result != nil && !j.Result.TerminationUncertain {
-		return fmt.Sprintf("condition %s stopped, but the workflow definition changed; use workflow-recover to acknowledge termination and discard the result (%s)", j.NodeID, conditionLogDescription(j))
+		return fmt.Sprintf("condition %s stopped after the workflow definition changed; restart to use the current definition (%s)", j.NodeID, conditionLogDescription(j))
 	}
 	return fmt.Sprintf("condition %s termination is unconfirmed; inspect processes before workflow-recover (%s)", j.NodeID, conditionLogDescription(j))
 }

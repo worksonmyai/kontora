@@ -322,7 +322,8 @@ refuses if the running daemon may still own the execution.
   execution identity, visit identity and loop counts stay unchanged. Refused at
   an `end` node.
 - `kontora workflow-restart ID` creates a new execution at entry with fresh visit
-  and loop counters. History, sidecar numbering and worktree stay intact.
+  and loop counters. History, sidecar numbering and worktree stay intact. Restart
+  clears recovery for an invocation or condition that Kontora can verify stopped.
 - `kontora workflow-recover --execution-id ID --revision N TICKET_ID`
   acknowledges termination for the inspected saved state. First inspect
   processes, invocation journals, results and worktree. Stale identity or revision

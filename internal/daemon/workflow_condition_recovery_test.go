@@ -321,6 +321,51 @@ func TestWorkflowConditionRecoveryRequiresAcknowledgement(t *testing.T) {
 	require.Equal(t, []string{ack.ID}, f.d.queuedIDs())
 }
 
+func TestWorkflowRestartInterruptedCondition(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		uncertain bool
+		stale     bool
+	}{
+		{name: "stopped"},
+		{name: "unconfirmed", uncertain: true},
+		{name: "stale journal", stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, j := newConditionRecoveryFixture(t)
+			require.NoError(t, f.tkt.SetField("status", string(ticket.StatusPaused)))
+			f.write(t)
+			j.Phase = "recovery_required"
+			j.Result = &pipeline.GraphConditionResult{NodeID: j.NodeID, EvaluationID: j.EvaluationID, TerminationUncertain: tc.uncertain}
+			if tc.stale {
+				j.ExecutionID = "old-condition-run"
+			}
+			require.NoError(t, saveWorkflowCondition(f.h.cfg, j))
+			f.d.reserveRecoveredExecutionLocked(f.tkt)
+			before := f.h.readTask(f.tkt.ID + ".md")
+			err := f.d.WorkflowRestart(f.tkt.ID)
+			got := f.h.readTask(f.tkt.ID + ".md")
+			if tc.uncertain || tc.stale {
+				require.ErrorIs(t, err, web.ErrInvalidState)
+				require.Equal(t, before, got)
+				requireConditionRecoveryReservation(t, f)
+				require.FileExists(t, workflowConditionPath(f.h.cfg, got.ID))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "producer", got.Stage)
+			require.Equal(t, ticket.StatusTodo, got.Status)
+			require.Equal(t, before.History, got.History)
+			require.NotEqual(t, j.ExecutionID, got.GraphState.ExecutionID)
+			require.Len(t, got.GraphState.PreviousExecutions, 1)
+			require.Equal(t, before.GraphState.Transitions, got.GraphState.PreviousExecutions[0].Transitions)
+			require.Equal(t, []string{got.ID}, f.d.queuedIDs())
+			require.Zero(t, f.d.sem.used)
+			require.NoFileExists(t, workflowConditionPath(f.h.cfg, got.ID))
+		})
+	}
+}
+
 func TestWorkflowConditionRecoveryAcknowledgementReplay(t *testing.T) {
 	for _, name := range []string{"stale journal", "before writing ticket", "after writing ticket", "journal unlink fails"} {
 		t.Run(name, func(t *testing.T) {

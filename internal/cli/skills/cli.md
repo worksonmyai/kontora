@@ -760,7 +760,8 @@ retry queue dependency-ready work.
 
 `kontora workflow-restart TICKET_ID` requires the daemon. Creates a new graph execution at entry,
 resetting visits and loop counts, invalidating old wait IDs, and retaining history and worktree.
-It does not undo prior effects. Stop execution and resolve required recovery first.
+It does not undo prior effects. If Kontora can verify that the previous
+invocation or condition stopped, restart clears its recovery record.
 
 ## kontora workflow-recover
 

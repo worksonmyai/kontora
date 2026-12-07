@@ -490,9 +490,9 @@ func TestWorkflowAdmissionInterruptedNode(t *testing.T) {
 			require.Empty(t, interrupted.GraphState.LoopCounts)
 			require.Len(t, interrupted.History, 1)
 			if errors.Is(tc.interruption, context.DeadlineExceeded) || errors.Is(tc.runnerErr, context.DeadlineExceeded) {
-				require.Equal(t, "node work timed out after 1m0s; inspect execution before recovery acknowledgement", interrupted.LastError)
+				require.Equal(t, "node work timed out after 1m0s", interrupted.LastError)
 			} else {
-				require.Equal(t, "workflow interrupted; inspect execution before recovery acknowledgement", interrupted.LastError)
+				require.Equal(t, "workflow interrupted", interrupted.LastError)
 			}
 			rec, err := loadExecution(h.cfg, interrupted.ID)
 			require.NoError(t, err)

@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
+	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -118,15 +120,60 @@ func TestWorkflowRecoveryAcknowledgementReplay(t *testing.T) {
 }
 
 func TestWorkflowRestartAction(t *testing.T) {
-	for _, mode := range []string{"stopped workflow", "unresolved interruption", "terminal entry", "legacy stage without graph state"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		interrupted bool
+		launch      launchjournal.State
+		pendingHook bool
+		wantRefusal bool
+	}{
+		{name: "stopped workflow"},
+		{name: "stopped interruption", interrupted: true, launch: launchjournal.Stopped},
+		{name: "changed definition after interruption", interrupted: true, launch: launchjournal.Stopped},
+		{name: "saved acknowledgement after definition change", interrupted: true, launch: launchjournal.Stopped},
+		{name: "unconfirmed interruption", interrupted: true, wantRefusal: true},
+		{name: "worktree still reserved", interrupted: true, launch: launchjournal.Intent, wantRefusal: true},
+		{name: "hook may still be running", interrupted: true, launch: launchjournal.Stopped, pendingHook: true, wantRefusal: true},
+		{name: "terminal entry"},
+		{name: "legacy stage without graph state"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := workflowActionFixture(t)
-			interrupted := mode == "unresolved interruption"
+			mode := tc.name
 			legacy := mode == "legacy stage without graph state"
+			if mode == "changed definition after interruption" || mode == "saved acknowledgement after definition change" {
+				f.h.cfg.SystemPrompt += " changed"
+			}
+			if tc.interrupted {
+				f.d.journalRunner = true
+				f.d.reserveRecoveredExecutionLocked(f.tkt)
+				f.rec.RunnerTermination = process.TerminationWindowGone
+				f.rec.PendingHistory = new(ticket.HistoryEntry{
+					Stage: f.tkt.Stage, InvocationID: f.rec.Invocation.ID, ExitCode: -1,
+				})
+				setGraphHistoryProvenance(f.rec.PendingHistory, f.rec)
+				if tc.pendingHook {
+					f.rec.HookTermination = "pending"
+				}
+				if mode == "saved acknowledgement after definition change" {
+					f.rec.Phase = "acknowledged"
+					f.rec.RecoveryState = f.tkt.GraphState.Clone()
+					f.rec.RecoveryState.Revision++
+				}
+				require.NoError(t, saveExecution(f.h.cfg, f.rec))
+				if tc.launch != "" {
+					j, err := f.d.ticketLaunchJournal()
+					require.NoError(t, err)
+					require.NoError(t, j.Replace(nil, launchjournal.Record{
+						TicketID: f.tkt.ID, Instance: f.d.instanceName, Generation: "test-launch", State: tc.launch,
+						Invocation: f.rec.Invocation.ID, Started: executionOf(f.tkt).started,
+					}))
+				}
+			}
 			if mode == "terminal entry" {
 				f.h.cfg.Pipelines[f.tkt.Pipeline] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: "done", Nodes: []config.WorkflowNode{{ID: "done", Type: "end", Status: "done"}}}}
 			}
-			if !interrupted {
+			if !tc.interrupted {
 				require.NoError(t, os.Remove(executionPath(f.h.cfg, f.tkt.ID)))
 				require.NoError(t, f.tkt.SetField("invocation_id", ""))
 				require.NoError(t, f.tkt.SetField("stage", "stop"))
@@ -142,9 +189,12 @@ func TestWorkflowRestartAction(t *testing.T) {
 			before := f.h.readTask(f.tkt.ID + ".md")
 			err := f.d.WorkflowRestart(f.tkt.ID)
 			got := f.h.readTask(f.tkt.ID + ".md")
-			if interrupted {
+			if tc.wantRefusal {
 				require.ErrorIs(t, err, web.ErrInvalidState)
 				assert.Equal(t, before, got)
+				require.FileExists(t, executionPath(f.h.cfg, got.ID))
+				assert.Equal(t, 1, f.d.sem.used)
+				assert.Empty(t, f.d.queued)
 				return
 			}
 			require.NoError(t, err)
@@ -167,7 +217,16 @@ func TestWorkflowRestartAction(t *testing.T) {
 				assert.Equal(t, map[string]string{"step2": "step1"}, got.GraphState.NodeTemplates)
 				assert.Equal(t, map[string]int{"review-loop": 3}, got.GraphState.LoopLimits)
 			}
-			assert.Equal(t, before.History, got.History)
+			if tc.interrupted {
+				assertWorkflowRecoveryHistory(t, f, got)
+				assert.Empty(t, got.InvocationID)
+				assert.Empty(t, got.LastError)
+				assert.Zero(t, f.d.sem.used)
+				assert.True(t, f.d.queued[got.ID])
+				require.NoFileExists(t, executionPath(f.h.cfg, got.ID))
+			} else {
+				assert.Equal(t, before.History, got.History)
+			}
 			assert.Equal(t, before.Branch, got.Branch)
 			require.Len(t, got.GraphState.PreviousExecutions, 1)
 			assert.Equal(t, before.GraphState.Transitions, got.GraphState.PreviousExecutions[0].Transitions)

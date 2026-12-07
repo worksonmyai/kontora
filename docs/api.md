@@ -526,8 +526,9 @@ Same-status changes and every wake do not necessarily send notifications.
 
 `POST /api/tickets/{id}/workflow-restart` accepts `{}`. It creates a new execution
 at entry with fresh visit and loop counters. History, sidecar indexes and the
-existing worktree are retained; prior effects are not undone. Execution must be
-stopped and unresolved recovery must be handled first.
+existing worktree are retained; prior effects are not undone. Restart clears
+recovery records for invocations and conditions that Kontora can verify stopped.
+If Kontora cannot verify the stop, the request returns a conflict.
 
 `POST /api/tickets/{id}/workflow-recover` accepts:
 

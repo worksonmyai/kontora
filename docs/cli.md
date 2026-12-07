@@ -368,9 +368,10 @@ kontora workflow-restart TICKET_ID
 
 `workflow-restart` starts a new execution at the graph's `entry`. It resets visit
 and loop counters, but retains history, sidecar numbering and the existing
-worktree. It does not undo shell effects or discard files. Stop execution and
-resolve outstanding recovery before restarting. Use it when a changed definition
-can no longer continue the saved execution.
+worktree. It does not undo shell effects or discard files. Restart clears an
+interrupted invocation or condition if Kontora can verify that it stopped.
+Otherwise, inspect the reported blocker before restarting. Use restart when a
+changed definition can no longer continue the saved execution.
 
 ### `kontora workflow-recover TICKET_ID`
 

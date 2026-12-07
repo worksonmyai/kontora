@@ -553,9 +553,10 @@ Retry repeats the same executable visit with a fresh physical invocation; it
 keeps execution identity, visit identity and loop counts. Retry at an `end` node
 is refused, as are graph `skip` and `set-stage`.
 
-After inspection, `kontora workflow-restart TICKET_ID` starts a new execution at
-`entry` with fresh visit and loop counters. It retains history and the existing
-worktree; it does not undo prior side effects or erase failed attempts.
+`kontora workflow-restart TICKET_ID` starts a new execution at `entry` with fresh
+visit and loop counters. It retains history and the existing worktree. It does
+not undo prior effects. If Kontora can verify that the previous invocation or
+condition stopped, Restart clears its recovery record in the same request.
 For recovery requiring termination acknowledgement, inspect processes, journals,
 worktree and saved results first. Then use
 `kontora workflow-recover --execution-id EXECUTION_ID --revision N TICKET_ID`,

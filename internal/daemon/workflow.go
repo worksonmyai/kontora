@@ -468,13 +468,13 @@ func (d *Daemon) pauseUncertainWorkflow(ctx context.Context, cfg *config.Config,
 
 func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Config, t *ticket.Ticket, path string, p spawnAgentParams, node config.WorkflowNode, run agentRun) {
 	rec := run.Execution
-	run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", "workflow interrupted; inspect execution before recovery acknowledgement"
+	run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", "workflow interrupted"
 	if ctx.Err() == nil && errors.Is(run.Result.Interruption, context.DeadlineExceeded) {
 		timeout := node.Timeout.Duration
 		if node.Type == "agent" {
 			timeout = p.stageCfg.Timeout.Duration
 		}
-		run.OutcomeReason = fmt.Sprintf("node %s timed out after %s; inspect execution before recovery acknowledgement", node.ID, timeout)
+		run.OutcomeReason = fmt.Sprintf("node %s timed out after %s", node.ID, timeout)
 	}
 	// The operator may have already paused the ticket, but the stopped run still counts.
 	interruption := run.Result.Interruption

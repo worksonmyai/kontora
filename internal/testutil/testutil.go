@@ -1,7 +1,9 @@
 package testutil
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,17 +18,22 @@ func InitRepo(t *testing.T) string {
 func InitRepoWithBranch(t *testing.T, branch string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, args := range [][]string{
-		{"init", "-b", branch},
-		{"config", "user.email", "test@test.com"},
-		{"config", "user.name", "Test"},
-		{"config", "commit.gpgsign", "false"},
-		{"commit", "--allow-empty", "-m", "init"},
-	} {
+	runGit := func(args ...string) {
+		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "git %v: %s", args, out)
 	}
+	runGit("init", "-b", branch)
+
+	cfg, err := os.OpenFile(filepath.Join(dir, ".git", "config"), os.O_WRONLY|os.O_APPEND, 0)
+	require.NoError(t, err)
+	_, err = cfg.WriteString("\n[user]\n\tname = Test\n\temail = test@test.com\n[commit]\n\tgpgsign = false\n")
+	closeErr := cfg.Close()
+	require.NoError(t, err)
+	require.NoError(t, closeErr)
+
+	runGit("commit", "--allow-empty", "-m", "init")
 	return dir
 }

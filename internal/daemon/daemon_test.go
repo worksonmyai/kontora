@@ -513,9 +513,7 @@ func TestTicketBaseBranch(t *testing.T) {
 			d := h.newDaemon(h.cfg)
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			errCh := make(chan error, 1)
-			go func() { errCh <- d.Run(ctx) }()
-			time.Sleep(200 * time.Millisecond)
+			errCh := runDaemonReady(ctx, t, d)
 
 			branchLine := ""
 			if tc.branch != "" {
@@ -562,10 +560,7 @@ func TestFailureRetry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-002.md", h.taskMD("tst-002", "todo", "retry-stage"))
 
@@ -599,10 +594,7 @@ func TestConcurrencyLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-003.md", h.taskMD("tst-003", "todo", "one-stage"))
 	h.writeTicket("tst-004.md", h.taskMD("tst-004", "todo", "one-stage"))
@@ -650,10 +642,7 @@ func TestKontoraGuard(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Ticket without kontora: true should be ignored.
 	h.writeTicket("tst-guard.md", `---
@@ -722,10 +711,7 @@ func TestUserPause(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-006.md", h.taskMD("tst-006", "todo", "one-stage"))
 
@@ -802,10 +788,7 @@ func TestMoveTicketToOpenKillsAgent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-mv.md", h.taskMD("tst-mv", "todo", "one-stage"))
 	h.waitForStatus("tst-mv.md", ticket.StatusInProgress, 5*time.Second)
@@ -877,10 +860,7 @@ func TestExternalSetArchived(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-arch.md", h.taskMD("tst-arch", "todo", "one-stage"))
 
@@ -914,10 +894,7 @@ func TestFileLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d1.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d1)
 
 	// Second daemon with same lock path should fail.
 	d2 := h.newDaemon(h.cfg)
@@ -949,10 +926,7 @@ func TestTmuxRunner(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-tmx.md", h.taskMD("tst-tmx", "todo", "one-stage"))
 
@@ -992,10 +966,7 @@ func TestNoteInstructionAppended(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-note.md", h.taskMD("tst-note", "todo", "one-stage"))
 
@@ -1212,10 +1183,7 @@ func TestSimpleTaskNoteInstructionAndContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-snote.md", simpleTaskMD("tst-snote", "todo", h.repoDir))
 
@@ -1294,10 +1262,7 @@ func TestAgentInteractiveMode(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 
-			errCh := make(chan error, 1)
-			go func() { errCh <- d.Run(ctx) }()
-
-			time.Sleep(200 * time.Millisecond)
+			errCh := runDaemonReady(ctx, t, d)
 
 			ticketID := fmt.Sprintf("tst-%s", tc.binary)
 			h.writeTicket(ticketID+".md", h.taskMD(ticketID, "todo", "one-stage"))
@@ -1393,9 +1358,7 @@ func TestPiCheckpointExtension(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 
-			errCh := make(chan error, 1)
-			go func() { errCh <- d.Run(ctx) }()
-			time.Sleep(200 * time.Millisecond)
+			errCh := runDaemonReady(ctx, t, d)
 
 			h.writeTicket("tst-chk.md", h.taskMD("tst-chk", "todo", "one-stage"))
 			h.waitForStatus("tst-chk.md", ticket.StatusDone, 10*time.Second)
@@ -1463,10 +1426,7 @@ func TestPiSessionLogMaterialization(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-pisl.md", h.taskMD("tst-pisl", "todo", "two-stage"))
 	h.waitForStatus("tst-pisl.md", ticket.StatusDone, 10*time.Second)
@@ -1536,10 +1496,7 @@ func TestPiSessionLogMaterializationMissing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-pmis.md", h.taskMD("tst-pmis", "todo", "two-stage"))
 
@@ -1628,10 +1585,7 @@ func TestAgentEnvironmentOverride(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-env.md", h.taskMD("tst-env", "todo", "one-stage"))
 	h.waitForStatus("tst-env.md", ticket.StatusDone, 10*time.Second)
@@ -1685,9 +1639,7 @@ func TestPickupWritesClaim(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			errCh := make(chan error, 1)
-			go func() { errCh <- d.Run(ctx) }()
-			time.Sleep(200 * time.Millisecond)
+			errCh := runDaemonReady(ctx, t, d)
 
 			md := simpleTaskMD("tst-clm", "todo", h.repoDir)
 			if tc.pipeline != "" {
@@ -1939,10 +1891,7 @@ func TestNonCanonicalFilesIgnored(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(300 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Initial scan: the copy is neither crash-recovered nor picked up, and
 	// the canonical ticket stays done.
@@ -2084,9 +2033,7 @@ func TestSimpleTicketExitForeignClaimGuard(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-sg.md", simpleTaskMD("tst-sg", "todo", h.repoDir))
 
@@ -2119,9 +2066,7 @@ func TestStaleSelfClaimRecovery(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	md := strings.Replace(h.taskMD("tst-ss", "in_progress", "one-stage"),
 		"status: in_progress\n", "status: in_progress\nclaimed_by: test-instance\n", 1)
@@ -2517,10 +2462,7 @@ func TestWorktreeCleanupOnComplete(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-wt1.md", h.taskMD("tst-wt1", "todo", "one-stage"))
 
@@ -2544,10 +2486,7 @@ func TestWorktreeCleanupOnClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Manually create a worktree to simulate a ticket that had one.
 	wtPath := filepath.Join(h.wtDir, h.repoName, "tst-wt2")
@@ -2585,10 +2524,7 @@ func TestWorktreeCleanupOnArchive(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	wtPath := filepath.Join(h.wtDir, h.repoName, "tst-arch")
 	cmd := exec.Command("git", "worktree", "add", "-b", "kontora/tst-arch", wtPath, "main")
@@ -2802,10 +2738,7 @@ func TestSimpleTask(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-s01.md", simpleTaskMD("tst-s01", "todo", h.repoDir))
 
@@ -2824,10 +2757,7 @@ func TestSimpleTaskBranchOverride(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	md := fmt.Sprintf(`---
 id: tst-br01
@@ -2856,10 +2786,7 @@ func TestSimpleTaskFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-s02.md", simpleTaskMD("tst-s02", "todo", h.repoDir))
 
@@ -2890,10 +2817,7 @@ func TestSimpleTaskOperationalAppendix(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-sapp.md", simpleTaskMD("tst-sapp", "todo", h.repoDir))
 
@@ -2956,10 +2880,7 @@ func TestSessionLogMaterialization(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-slog.md", h.taskMD("tst-slog", "todo", "one-stage"))
 	h.waitForStatus("tst-slog.md", ticket.StatusDone, 10*time.Second)
@@ -3016,10 +2937,7 @@ func TestSessionLogMaterializationMissing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-miss.md", h.taskMD("tst-miss", "todo", "one-stage"))
 
@@ -3070,9 +2988,7 @@ func TestPipelinePausesOnClaudeAPIError(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-quota.md", h.taskMD("tst-quota", "todo", "two-stage"))
 
@@ -3123,9 +3039,7 @@ func TestPipelinePausesOnPiProviderError(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-pi-error.md", h.taskMD("tst-pi-error", "todo", "two-stage"))
 
@@ -3177,9 +3091,7 @@ func TestPipelinePausesOnFailurePattern(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-pat.md", h.taskMD("tst-pat", "todo", "one-stage"))
 
@@ -3235,9 +3147,7 @@ func TestFailurePatternNotPoisonedByPreviousAttempt(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			errCh := make(chan error, 1)
-			go func() { errCh <- d.Run(ctx) }()
-			time.Sleep(200 * time.Millisecond)
+			errCh := runDaemonReady(ctx, t, d)
 
 			// retry-stage: on_failure retry (max_retries 1), on_success done.
 			h.writeTicket("tst-poison.md", h.taskMD("tst-poison", "todo", "retry-stage"))
@@ -3275,10 +3185,7 @@ func TestNonClaudeAgentStillUsesPipePaneLogging(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-ncla.md", h.taskMD("tst-ncla", "todo", "one-stage"))
 	h.waitForStatus("tst-ncla.md", ticket.StatusDone, 10*time.Second)
@@ -3317,10 +3224,7 @@ func TestExitTailUsesOutputAttribute(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-otail.md", h.taskMD("tst-otail", "todo", "one-stage"))
 	h.waitForStatus("tst-otail.md", ticket.StatusPaused, 10*time.Second)
@@ -3352,10 +3256,7 @@ func TestWebServerPortBound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Daemon should still start and process tickets even though web port is bound.
 	h.writeTicket("tst-wp.md", h.taskMD("tst-wp", "todo", "one-stage"))
@@ -3388,10 +3289,7 @@ func TestSimpleTaskCompletedAt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-cat.md", simpleTaskMD("tst-cat", "todo", h.repoDir))
 	result := h.waitForStatus("tst-cat.md", ticket.StatusDone, 10*time.Second)
@@ -3424,10 +3322,7 @@ func TestPauseTicketWritesReasonNote(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-pr1.md", h.taskMD("tst-pr1", "todo", "one-stage"))
 
@@ -3469,9 +3364,7 @@ func TestAgentBinaryMissing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-bnf.md", h.taskMD("tst-bnf", "todo", "one-stage"))
 	result := h.waitForStatus("tst-bnf.md", ticket.StatusPaused, 10*time.Second)
@@ -3514,9 +3407,7 @@ func TestRunnerError_CapturesLogTailAndPath(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-le5.md", h.taskMD("tst-le5", "todo", "one-stage"))
 	result := h.waitForStatus("tst-le5.md", ticket.StatusPaused, 10*time.Second)
@@ -3559,9 +3450,7 @@ func TestAgentOverride_Pipeline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Ticket with agent override — should use "opus" instead of pipeline's "agent1".
 	h.writeTicket("tst-ao1.md", fmt.Sprintf(`---
@@ -3612,9 +3501,7 @@ func TestAgentOverride_SimpleTask(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Simple ticket (no pipeline) with agent override.
 	h.writeTicket("tst-ao2.md", fmt.Sprintf(`---
@@ -3642,9 +3529,7 @@ func TestAgentOverride_UnknownAgent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Ticket with unknown agent should be paused.
 	h.writeTicket("tst-ao3.md", fmt.Sprintf(`---
@@ -3673,9 +3558,7 @@ func TestAgentOverride_UnknownAgent_SimpleTask(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Simple ticket with unknown agent should be paused.
 	h.writeTicket("tst-ao4.md", fmt.Sprintf(`---
@@ -3998,9 +3881,7 @@ func TestBuildTicketInfo_AgentOverride(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Pipeline ticket with agent override.
 	h.writeTicket("tst-bi1.md", fmt.Sprintf(`---
@@ -4032,10 +3913,7 @@ func TestPauseTicketNoPathWritesReasonNote(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	// Ticket without path triggers "resolve path failed" pauseTicket path.
 	h.writeTicket("tst-pr2.md", `---
@@ -4074,9 +3952,7 @@ func TestPauseTicket_LastError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-le1.md", h.taskMD("tst-le1", "todo", "one-stage"))
 	h.waitForStatus("tst-le1.md", ticket.StatusPaused, 10*time.Second)
@@ -4121,9 +3997,7 @@ func TestRetryTicket_ClearsLastError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-le2.md", h.taskMD("tst-le2", "todo", "one-stage"))
 	h.waitForStatus("tst-le2.md", ticket.StatusPaused, 10*time.Second)
@@ -4230,9 +4104,7 @@ func TestPauseTicket_ManualPause_NoLastError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-le3.md", h.taskMD("tst-le3", "todo", "one-stage"))
 	h.waitForStatus("tst-le3.md", ticket.StatusInProgress, 5*time.Second)
@@ -4273,9 +4145,7 @@ func TestHandleAgentExit_PipelinePause_SetsLastError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-le4.md", h.taskMD("tst-le4", "todo", "one-stage"))
 	h.waitForStatus("tst-le4.md", ticket.StatusPaused, 10*time.Second)
@@ -4438,10 +4308,7 @@ func TestSchedulerRejectsConcurrentSameBranch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	ticketMD := func(id string) string {
 		return fmt.Sprintf(`---
@@ -4631,9 +4498,7 @@ func TestStageSummaryCapture(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-sum.md", h.taskMD("tst-sum", "todo", "one-stage"))
 
@@ -4674,9 +4539,7 @@ func TestStageSummaryFallback(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-sfb.md", h.taskMD("tst-sfb", "todo", "one-stage"))
 
@@ -4720,9 +4583,7 @@ func TestStageSummaryPerStageRetention(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-ret.md", h.taskMD("tst-ret", "todo", "two-stage"))
 
@@ -4764,9 +4625,7 @@ func TestStageRunKeysHistoryAndEventsSidecar(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-run.md", h.taskMD("tst-run", "todo", "retry-stage"))
 
@@ -4835,9 +4694,7 @@ func TestActivityFollowsTheRunningStage(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-live.md", h.taskMD("tst-live", "todo", "one-stage"))
 	h.waitForStatus("tst-live.md", ticket.StatusDone, 10*time.Second)
@@ -4988,9 +4845,7 @@ func TestHistoryRecordsTheSession(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			errCh := make(chan error, 1)
-			go func() { errCh <- d.Run(ctx) }()
-			time.Sleep(200 * time.Millisecond)
+			errCh := runDaemonReady(ctx, t, d)
 
 			const id = "tst-sess"
 			path := h.writeTicket(id+".md", h.taskMD(id, "todo", "one-stage"))
@@ -5058,9 +4913,7 @@ func TestClaudeCheckpointWiring(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 
-			errCh := make(chan error, 1)
-			go func() { errCh <- d.Run(ctx) }()
-			time.Sleep(200 * time.Millisecond)
+			errCh := runDaemonReady(ctx, t, d)
 
 			h.writeTicket("tst-ccw.md", h.taskMD("tst-ccw", "todo", "one-stage"))
 			h.waitForStatus("tst-ccw.md", ticket.StatusDone, 10*time.Second)
@@ -5137,9 +4990,7 @@ func TestClaudeCheckpointTwoPhaseRun(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	errCh := runDaemonReady(ctx, t, d)
 
 	h.writeTicket("tst-cc2.md", h.taskMD("tst-cc2", "todo", "one-stage"))
 	h.waitForStatus("tst-cc2.md", ticket.StatusDone, 20*time.Second)

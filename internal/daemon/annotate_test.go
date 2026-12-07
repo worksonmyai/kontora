@@ -85,10 +85,7 @@ func (h *plannotatorHarness) newAnnotationDaemon(runner RunnerFunc, opts ...Opti
 // indexed it. The returned function stops the daemon and asserts a clean exit.
 func startAnnotationDaemon(t *testing.T, h *plannotatorHarness, d *Daemon, id, md string) (filePath string, stop func()) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	stop = startDaemon(t, d)
 
 	filePath = h.writeTicket(id+".md", md)
 	require.Eventually(t, func() bool {
@@ -98,10 +95,7 @@ func startAnnotationDaemon(t *testing.T, h *plannotatorHarness, d *Daemon, id, m
 		return ok
 	}, 3*time.Second, 20*time.Millisecond, "daemon should index the ticket")
 
-	return filePath, func() {
-		cancel()
-		require.NoError(t, <-errCh)
-	}
+	return filePath, stop
 }
 
 // waitForAnnotationRuns waits until the ticket records want annotation history
@@ -482,14 +476,8 @@ func TestAnnotate_InFlightGuard(t *testing.T) {
 			h := newPlannotatorHarness(t)
 			d := h.newDaemonWithSpawner()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			errCh := make(chan error, 1)
-			go func() { errCh <- d.Run(ctx) }()
-			time.Sleep(200 * time.Millisecond)
-			defer func() {
-				cancel()
-				require.NoError(t, <-errCh)
-			}()
+			stop := runDaemonWithTimeout(t, d, 20*time.Second)
+			defer stop()
 
 			h.seedReviewWorktree("tst-an04")
 			h.writeTicket("tst-an04.md", h.reviewTaskMD("tst-an04", tc.status, "kontora/tst-an04"))

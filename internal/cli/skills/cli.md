@@ -1388,7 +1388,7 @@ The other subcommands run locally:
 |---------|--------------|
 | `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if `min_poll` is below 10 seconds. |
-| `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor`. |
+| `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor`. Add `--fixture FILE` to run offline. `event` requires `--fixture`. |
 | `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
 
 For `describe` and `call`, use a configured name, a bundled name, or a script
@@ -1398,7 +1398,12 @@ path. A configured name takes priority over a file with the same name. Use
 Only call scripts you trust. Callbacks can use host modules, including commands
 and HTTP. State is temporary unless you pass `--state-dir PATH`.
 
-For `call`, `--plugin-with JSON` replaces the configured plugin-level settings.
+With `--fixture FILE`, use a `.lua` file or an embedded plugin name. The call
+ignores config and uses scripted hosts. Do not pass `--config`, `--input`,
+`--state-dir`, `--with`, or `--plugin-with`. See
+`kontora skills show plugins 'Test a callback offline'`.
+
+For an ordinary `call`, `--plugin-with JSON` replaces the configured plugin-level settings.
 Descriptor defaults still apply. Use `--with JSON` for wait, action, or channel settings.
 With `doctor`, use either `--plugin-with` or its alias `--with`.
 
@@ -1408,9 +1413,12 @@ and `action`, set `mode` if the script declares more than one choice for that
 method. For `deliver`, set `channel.type` if the script declares more than one
 channel. An action returns a declared `port` and can include `summary` and `output`.
 
-A callback error prints a JSON error and exits 1. Argument and script-load
-errors go to stderr without a JSON result. A `fail` row from `plugin call ... doctor`
-is a result, not a call error. Lua `print` and `k.log` output go to stderr.
+A callback error prints a JSON error and exits 1. Argument, script-load, and
+fixture errors go to stderr and leave stdout empty. If the callback also
+fails, a transcript mismatch or unused expectation takes precedence.
+
+A `fail` row from `plugin call ... doctor` is a result, not a call error.
+Lua `print` and `k.log` output go to stderr.
 
 ```sh
 kontora plugin new --action ./example-action.lua

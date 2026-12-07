@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -110,11 +111,13 @@ func TestQueueOverflowAndReload(t *testing.T) {
 	b.Start(t.Context())
 	b.Publish(Event{Kind: WorktreeRemoved, TicketID: "block"})
 	require.Equal(t, receive(t, entered), receive(t, fastOut))
+	before := b.QueueStats("slow")
+	require.True(t, before.HasQueueDelay)
 
 	for i := range queueCapacity + 2 {
 		b.Publish(Event{ID: fmt.Sprint(i), Kind: WorktreeRemoved})
 	}
-	require.EqualValues(t, 2, b.Dropped("slow"))
+	require.Equal(t, QueueStats{Dropped: 2, LastQueueDelay: before.LastQueueDelay, HasQueueDelay: true}, b.QueueStats("slow"))
 	require.Zero(t, b.Dropped("fast"))
 
 	slow.Handle = func(_ context.Context, e Event) error { newOut <- e.ID; return nil }
@@ -129,4 +132,58 @@ func TestQueueOverflowAndReload(t *testing.T) {
 	require.EqualValues(t, 2, b.Dropped("slow"))
 	b.Stop()
 	require.Equal(t, map[string]int64{"slow:dropped": 2, "slow:ok": 65, "slow:error": 1, "fast:ok": 1}, results)
+}
+
+func TestQueueDelayAtDequeue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := New(Options{})
+		defer b.Stop()
+		release := make(chan struct{})
+		out := make(chan QueueStats, 2)
+		b.SetConsumers([]Consumer{{Name: "slow", Handle: func(ctx context.Context, e Event) error {
+			out <- b.QueueStats("slow")
+			if e.ID == "hold" {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				return nil
+			}
+			return errors.New("test handler error")
+		}}})
+		b.Start(t.Context())
+		require.False(t, b.QueueStats("slow").HasQueueDelay)
+		b.Publish(Event{ID: "hold", At: time.Unix(1, 0)})
+		require.Equal(t, QueueStats{HasQueueDelay: true}, receive(t, out))
+		b.Publish(Event{ID: "queued", At: time.Unix(1, 0)})
+		time.Sleep(2 * time.Second)
+		require.Equal(t, QueueStats{HasQueueDelay: true}, b.QueueStats("slow"))
+		close(release)
+		require.Equal(t, QueueStats{HasQueueDelay: true, LastQueueDelay: 2 * time.Second}, receive(t, out))
+	})
+}
+
+func TestDiscardedDeliveryDoesNotRecordQueueDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := New(Options{})
+		defer b.Stop()
+		out := make(chan string, 2)
+		b.SetConsumers([]Consumer{{Name: "slow", Handle: func(ctx context.Context, e Event) error {
+			out <- e.ID
+			<-ctx.Done()
+			return ctx.Err()
+		}}})
+		b.Start(t.Context())
+		b.Publish(Event{ID: "hold"})
+		require.Equal(t, "hold", receive(t, out))
+		before := b.QueueStats("slow")
+		require.True(t, before.HasQueueDelay)
+		b.Publish(Event{ID: "discard"})
+		time.Sleep(2 * time.Second)
+		b.SetConsumers(nil)
+		synctest.Wait()
+		require.Empty(t, out)
+		require.Equal(t, before, b.QueueStats("slow"))
+	})
 }

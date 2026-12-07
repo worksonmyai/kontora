@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
 func TestDaemonReloadsPluginScripts(t *testing.T) {
@@ -61,7 +63,12 @@ return require('kontora').plugin {
 		statuses := d.ListPlugins()
 		return len(statuses) == 2 && statuses[0].State == "error" && strings.Contains(statuses[0].LastError, "my-ci.lua:12")
 	}, 5*time.Second, 10*time.Millisecond)
-	require.Equal(t, []string{"my-ci/build"}, d.ListPlugins()[0].WaitModes)
+	failed := d.ListPlugins()[0]
+	require.Equal(t, []string{"my-ci/build"}, failed.WaitModes)
+	require.Equal(t, &registry.ReloadError{Message: failed.LastError, Scope: "plugin"}, failed.ReloadError)
+	require.Empty(t, failed.FailedPath)
+	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(script("before-"))), failed.ActiveRuntime.SourceSHA256)
+	require.Equal(t, "example", failed.ActiveRuntime.Name)
 	require.Equal(t, "my-ci/build", d.GetConfig().WaitModes[0].Mode)
 	nextPluginEvent := func() {
 		t.Helper()
@@ -97,19 +104,27 @@ return require('kontora').plugin {
 		out, err := probe("my-ci")
 		return err == nil && strings.HasPrefix(out.Summary, "after-")
 	}, 5*time.Second, 10*time.Millisecond)
-	require.Equal(t, "loaded", d.ListPlugins()[0].State)
+	loaded := d.ListPlugins()[0]
+	require.Equal(t, "loaded", loaded.State)
+	require.Nil(t, loaded.ReloadError)
+	require.NotEqual(t, failed.ActiveRuntime.InstallID, loaded.ActiveRuntime.InstallID)
 	out, err = probe("other")
 	require.NoError(t, err)
 	require.Equal(t, "other-2", out.Summary)
 
 	before := d.config()
-	require.NoError(t, atomicWriteFile(path, bad, 0o600))
+	unsupported := strings.Replace(string(script("unsupported-")), "version = '1'", "version = '1', api_version = 2", 1)
+	require.NoError(t, atomicWriteFile(path, []byte(unsupported), 0o600))
 	require.Eventually(t, func() bool {
 		statuses := r.List()
-		return len(statuses) == 2 && statuses[0].State == "error" && strings.Contains(statuses[0].LastError, "my-ci.lua:12") &&
+		return len(statuses) == 2 && statuses[0].State == "error" && strings.Contains(statuses[0].LastError, "api_version must be the Lua number 1") &&
 			statuses[1].State == "loaded"
 	}, 5*time.Second, 10*time.Millisecond)
 	require.Same(t, before, d.config())
+	rejected := r.List()[0]
+	require.Equal(t, loaded.ActiveRuntime, rejected.ActiveRuntime)
+	require.Equal(t, "plugin", rejected.ReloadError.Scope)
+	require.Empty(t, rejected.FailedPath)
 	out, err = probe("my-ci")
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(out.Summary, "after-"), out.Summary)
@@ -138,6 +153,128 @@ return require('kontora').plugin {
 		out, err := probe("my-ci")
 		return err == nil && strings.HasPrefix(out.Summary, "replacement-")
 	}, 5*time.Second, 10*time.Millisecond)
+	require.NotEqual(t, loaded.ActiveRuntime.InstallID, r.List()[0].ActiveRuntime.InstallID)
+	require.Nil(t, r.List()[0].ReloadError)
+}
+
+func TestPluginReloadDiagnosticsForConfigFailure(t *testing.T) {
+	h := newReloadHarness(t)
+	path := filepath.Join(t.TempDir(), "ci.lua")
+	source := []byte(`return require('kontora').plugin {name='example', version='1', api_version=1,
+  settings={{name='label', type='string', default='unset'}},
+  doctor=function(p) return {{level='ok', name='label', detail=p.settings.label}} end,
+}`)
+	require.NoError(t, os.WriteFile(path, source, 0o600))
+	configText := func(label string) string {
+		return h.yaml(configOpts{extra: fmt.Sprintf("plugins: {ci: {path: %q, with: {label: %q}}}\n", path, label)})
+	}
+	initial := configText("first")
+	d := h.newDaemonWithConfig(t, initial)
+	stop, err := d.startPlugins(t.Context(), d.config(), d.startupPlugins)
+	require.NoError(t, err)
+	d.startupPlugins = nil
+	t.Cleanup(stop)
+	before := d.ListPlugins()[0]
+	require.Equal(t, 1, before.ActiveRuntime.APIVersion)
+	require.NoError(t, d.ReloadPlugin(t.Context(), "ci"))
+	require.Equal(t, before, d.ListPlugins()[0])
+
+	draft := initial + "broken: [\n"
+	require.ErrorIs(t, d.PutRawConfig(draft), web.ErrInvalidConfig)
+	require.Equal(t, before, d.ListPlugins()[0])
+	h.writeConfigAtomic(t, draft)
+	require.Error(t, d.ReloadPlugin(t.Context(), "ci"))
+	failed := d.ListPlugins()[0]
+	require.Equal(t, "error", failed.State)
+	require.NotEmpty(t, failed.LastError)
+	require.Equal(t, &registry.ReloadError{Message: failed.LastError, Scope: "config"}, failed.ReloadError)
+	require.Equal(t, before.ActiveRuntime, failed.ActiveRuntime)
+	require.Empty(t, failed.FailedPath)
+
+	h.writeConfigAtomic(t, initial)
+	require.NoError(t, d.ReloadPlugin(t.Context(), "ci"))
+	require.Equal(t, before, d.ListPlugins()[0])
+	h.writeConfigAtomic(t, configText("second"))
+	require.NoError(t, d.ReloadPlugin(t.Context(), "ci"))
+	after := d.ListPlugins()[0]
+	require.NotEqual(t, before.ActiveRuntime.InstallID, after.ActiveRuntime.InstallID)
+	require.Equal(t, before.ActiveRuntime.SourceSHA256, after.ActiveRuntime.SourceSHA256)
+	rows, err := d.plugins().Doctor(t.Context(), "ci")
+	require.NoError(t, err)
+	require.Equal(t, []pluginwire.DoctorRow{{Level: "ok", Name: "label", Detail: "second"}}, rows)
+}
+
+func TestPluginReloadFailureAttribution(t *testing.T) {
+	for _, tc := range []struct {
+		name, edit, wantError, candidate, scope, failedPath string
+		legacyNamed                                         bool
+	}{
+		{name: "path extension", edit: "plugins: {ci: {path: invalid.txt}}\n", wantError: `plugin "ci": path must name a .lua file`, candidate: "ci", scope: "plugin"},
+		{name: "path resolution on restart", edit: "plugins_dir: relative\nplugins: {ci: {path: ci.lua}}\n", wantError: `plugin "ci" (ci.lua): plugins_dir must be absolute`, candidate: "ci", scope: "plugin"},
+		{name: "settings", edit: "plugins: {ci: {path: ci.lua, with: {label: false}}}\n", wantError: `plugin "ci": with.label must have type string`, candidate: "ci", scope: "plugin"},
+		{name: "new candidate settings", edit: "plugins: {new: {path: ci.lua, with: {label: false}}}\n", wantError: `plugin "new": with.label must have type string`, candidate: "new", scope: "plugin"},
+		{name: "global validation", edit: "max_concurrent_epic_supervisors: -1\n", wantError: "max_concurrent_epic_supervisors must not be negative", scope: "config"},
+		{name: "script load", edit: "plugins: {ci: {path: missing.lua}}\n", wantError: `plugin "ci"`, candidate: "ci", scope: "plugin", failedPath: "missing.lua", legacyNamed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReloadHarness(t)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "ci.lua")
+			require.NoError(t, os.WriteFile(path, []byte(`return require('kontora').plugin {
+  name='example', version='1', settings={{name='label', type='string'}},
+}`), 0o600))
+			initial := fmt.Sprintf("plugins_dir: %q\nplugins: {ci: {path: ci.lua}, other: {path: ci.lua}}\n", dir)
+			mp, collect := h.manualMetrics()
+			d := h.newDaemonWithConfig(t, h.yaml(configOpts{extra: initial}), WithMeterProvider(mp))
+			stop, err := d.startPlugins(t.Context(), d.config(), d.startupPlugins)
+			require.NoError(t, err)
+			d.startupPlugins = nil
+			t.Cleanup(stop)
+			before := d.ListPlugins()
+			require.Len(t, before, 2)
+			activeConfig := d.config()
+
+			h.writeConfig(t, h.yaml(configOpts{extra: tc.edit}))
+			err = d.ReloadPlugin(t.Context(), "ci")
+			require.ErrorContains(t, err, tc.wantError)
+			require.Same(t, activeConfig, d.config())
+			statuses := d.ListPlugins()
+			if tc.candidate == "new" {
+				require.Len(t, statuses, 3)
+				require.Equal(t, registry.Status{
+					Name: "new", Path: "ci.lua", State: "error", LastError: err.Error(),
+					ReloadError: &registry.ReloadError{Message: err.Error(), Scope: "plugin"},
+				}, statuses[1])
+				statuses = []registry.Status{statuses[0], statuses[2]}
+			}
+			require.Len(t, statuses, 2)
+			for i, want := range before {
+				if !tc.legacyNamed || want.Name == tc.candidate {
+					want.State, want.LastError = "error", err.Error()
+				}
+				if want.Name == tc.candidate && tc.failedPath != "" {
+					want.FailedPath = filepath.Join(dir, tc.failedPath)
+				}
+				if tc.scope == "config" || want.Name == tc.candidate {
+					want.ReloadError = &registry.ReloadError{Message: err.Error(), Scope: tc.scope}
+				}
+				require.Equal(t, want, statuses[i])
+			}
+
+			h.writeConfig(t, h.yaml(configOpts{extra: initial}))
+			require.NoError(t, d.ReloadPlugin(t.Context(), "ci"))
+			require.Equal(t, before, d.ListPlugins())
+			stop()
+			reloads := collect()["kontora.plugin.reloads"]
+			if tc.legacyNamed {
+				require.Equal(t, map[string]int64{"ci": 2, "other": 1}, sumByAttr(t, reloads, "plugin"))
+				require.EqualValues(t, 1, sumByAttr(t, reloads, "result")["error"])
+			} else {
+				require.Equal(t, map[string]int64{"ci": 2, "other": 2}, sumByAttr(t, reloads, "plugin"))
+				require.EqualValues(t, 2, sumByAttr(t, reloads, "result")["error"])
+			}
+		})
+	}
 }
 
 func TestManualPluginReloadPublishesEventsWithoutWatcher(t *testing.T) {

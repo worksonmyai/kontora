@@ -42,6 +42,33 @@ func TestLoadDescriptor(t *testing.T) {
 	}}}, desc.ChannelTypes)
 }
 
+func TestDescriptorAPIVersion(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		want  int
+	}{
+		{"", 0},
+		{"api_version = nil,", 0},
+		{"api_version = 1,", 1},
+		{"api_version = '1',", -1},
+		{"api_version = 0,", -1},
+		{"api_version = false,", -1},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			source := fmt.Sprintf(`return require('kontora').plugin {name = 'ci', %s}`, tc.field)
+			p, desc, err := Load(t.Context(), scriptFS("api.lua", source), "api.lua", Options{})
+			if tc.want < 0 {
+				require.ErrorIs(t, err, ErrInvalidDescriptor)
+				require.ErrorContains(t, err, "api_version must be the Lua number 1 or nil")
+				return
+			}
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, p.Close(context.Background())) })
+			require.Equal(t, tc.want, desc.APIVersion)
+		})
+	}
+}
+
 func TestLoadInvalidDescriptor(t *testing.T) {
 	for _, tc := range []struct{ mistake, want string }{
 		{"name", "plugin name is required"},

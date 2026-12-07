@@ -163,18 +163,38 @@ reported `false` or `0` is a value; an omitted key is unavailable.
 entry lists `name`, `type`, and optional `required`, `enum`, and `sensitive`.
 The arrays expose schemas, not configured values or credentials.
 
-`GET /api/plugins` returns an array of status objects. Each includes `name`,
-`bundled`, `status` (`loaded` or `error`), and the counters `calls`, `errors`,
-`timeouts`, `state_resets`, and `events_dropped`. An entry may include `path`,
-`channel_types`, `wait_modes`, `actions`, `events`, `last_error`, and `failed_path`.
+`GET /api/plugins` returns an array of status objects. Each includes `name`
+(the config key), `bundled`, and `status` (`loaded` or `error`). An entry may
+include `path`, `channel_types`, `wait_modes`, `actions`, and `events`.
 `actions` lists qualified action modes. `events` lists the running plugin's
 [lifecycle event subscriptions](plugin-development.md#subscribe-to-lifecycle-events),
-without the plugin name as a prefix. `events_dropped` counts events rejected by
-a full queue for that plugin name since the daemon started.
+without the plugin name as a prefix.
 
-After a failed reload, `path` can still point to the running script while
-`failed_path` identifies the draft.
-A failed edit at the same path does not set `failed_path`.
+| Field | Meaning |
+|-------|---------|
+| `active_runtime` | The runtime selected for new calls. Contains an opaque `install_id`, the script's declared `name` and `version`, the hex `source_sha256` of the Lua source, and `api_version` if declared. The install ID changes when Kontora replaces the runtime. An unchanged or failed reload or a Lua VM reset keeps the ID. A callback can still be running on the previous runtime. A failed install with no prior runtime omits this field. |
+| `reload_error` | The last reload failure affecting this entry, with `message` and `scope`. The scope is `plugin` for a named candidate or `config` for a config-wide failure. A config-wide failure does not add a row when no plugin is installed. A successful reload clears the error. A draft rejected before saving does not set it. |
+| `calls`, `errors`, `timeouts` | Registry attempts and their errors or deadlines, including timeouts while waiting for a slot. Unavailable calls do not increment these counters. |
+| `callback_failures` | Calls that reached the Lua handler and returned an error. This includes invalid callback results and deadlines after the handler starts. |
+| `state_resets` | Lua VM resets. |
+| `last_registry_queue_delay_ms` | Time spent waiting for a busy registry slot, including waits that end in cancellation or timeout. If a notification switches plugins while waiting, each wait belongs to the plugin the notification waited for. |
+| `last_event_queue_delay_ms` | Time from accepted enqueue to worker dequeue, in milliseconds. This includes events rejected as stale after dequeue. Events dropped or discarded before handling do not produce samples. |
+| `events_dropped` | Events rejected by a full queue for that plugin name since the daemon started. |
+
+Each queue delay shows the last sample Kontora observed for that queue. The two
+samples can come from different calls. Kontora omits each delay until it has a
+sample.
+
+Registry counters survive runtime replacement for the same key. Removing the
+key and adding it again starts new registry counters.
+
+Path and settings validation can still set the legacy `status` and `last_error`
+fields on every active row. If validation rejects a named candidate, its row
+gets the `reload_error`.
+
+If `failed_path` is present, it identifies the rejected script and `path`
+still points to the running script. A failed edit at the same path does not
+set `failed_path`.
 The endpoint does not include unconfigured bundled scripts; the CLI adds them to `plugin list`.
 
 `POST /api/plugins/{name}/reload` takes no body. The name must appear in daemon

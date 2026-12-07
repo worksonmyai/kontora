@@ -575,7 +575,7 @@ func TestAutomationCompletionRuntime(t *testing.T) {
 				{"config edit", []string{"config", "edit", "--"}, []string{"--config", "--url", "--token"}, []string{"--tickets-dir"}},
 				{"config get flags", []string{"config", "get", "max_concurrent_agents", "--"}, []string{"--config", "--url", "--token"}, []string{"--tickets-dir"}},
 				{"plugin children", []string{"plugin", ""}, []string{"list", "describe", "check", "call", "reload", "new"}, nil},
-				{"plugin call flags", []string{"plugin", "call", "ci.lua", "probe", "--"}, []string{"--with", "--plugin-with", "--input", "--state-dir", "--config"}, []string{"--url", "--wait"}},
+				{"plugin call flags", []string{"plugin", "call", "ci.lua", "probe", "--"}, []string{"--with", "--plugin-with", "--input", "--state-dir", "--config", "--fixture"}, []string{"--url", "--wait"}},
 				{"plugin reload flags", []string{"plugin", "reload", "ci", "--"}, []string{"--config", "--url", "--token"}, []string{"--input"}},
 				{"plugin new flags", []string{"plugin", "new", "--"}, []string{"--wait", "--channel", "--action"}, []string{"--with", "--config"}},
 				{"skills children", []string{"skills", ""}, []string{"list", "show"}, nil},

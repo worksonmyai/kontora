@@ -37,6 +37,7 @@ nav:
       - Plugin development: plugin-development.md
   - Reference:
       - CLI: cli.md
+      - Plugin fixture operations: plugin-fixture-operations.md
       - Configuration: configuration.md
       - Tickets: tickets.md
       - API: api.md

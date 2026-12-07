@@ -39,7 +39,23 @@ type execResult struct {
 	stdout, stderr string
 }
 
-func execCommand(baseEnv []string) glua.LGFunction {
+// ExecRequest contains the explicit options. Timeout is not clamped to the call deadline.
+type ExecRequest struct {
+	Args       []string
+	Dir        string
+	Env        map[string]string
+	Stdin      string
+	Timeout    time.Duration
+	StdoutTail int
+}
+
+type ExecResult struct {
+	Code   int    `json:"code"`
+	Stdout string `json:"stdout"`
+	Stderr string `json:"stderr"`
+}
+
+func execCommand(baseEnv []string, scripted func(context.Context, ExecRequest) (ExecResult, error)) glua.LGFunction {
 	return func(L *glua.LState) int {
 		options := checkHostOptions(L, "cmd", "dir", "env", "stdin", "timeout", "stdout_tail")
 		tail := hostOption[glua.LNumber](L, options, "stdout_tail")
@@ -67,7 +83,6 @@ func execCommand(baseEnv []string) glua.LGFunction {
 		}
 		stdin := hostOption[glua.LString](L, options, "stdin")
 		vars := hostStringMap(L, options, "env")
-		overrides := make([]string, 0, len(vars))
 		for key, value := range vars {
 			if key == "" || strings.ContainsRune(key, '=') {
 				L.RaiseError("env keys must be nonempty and must not contain '='")
@@ -75,16 +90,28 @@ func execCommand(baseEnv []string) glua.LGFunction {
 			if strings.ContainsRune(key, '\x00') || strings.ContainsRune(value, '\x00') {
 				L.RaiseError("env keys and values must not contain NUL bytes")
 			}
-			overrides = append(overrides, key+"="+value)
 		}
-		_, pwdOverride := vars["PWD"]
-		request := execRequest{
-			args: args, dir: string(dir), stdin: string(stdin), baseEnv: baseEnv, overrides: overrides,
-			pwdOverride: pwdOverride, stdoutTail: int(tail),
+		var timeout time.Duration
+		if options.RawGetString("timeout") != glua.LNil {
+			var err error
+			timeout, err = time.ParseDuration(string(hostOption[glua.LString](L, options, "timeout")))
+			if err != nil || timeout <= 0 {
+				L.RaiseError("timeout must be a positive duration string such as %q", "30s")
+			}
 		}
-		ctx, cancel := hostTimeout(L, options, 0)
-		defer cancel()
-		got, err := awaitExec(ctx, request.run)
+		ctx := L.Context()
+		if timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+		request := ExecRequest{Args: args, Dir: string(dir), Env: vars, Stdin: string(stdin), Timeout: timeout, StdoutTail: int(tail)}
+		var got ExecResult
+		if scripted != nil {
+			got, err = scripted(ctx, request)
+		} else {
+			got, err = runLiveExec(ctx, baseEnv, request)
+		}
 		if err != nil {
 			if state, _ := ctx.Value(execCallKey{}).(*execCallState); state != nil && errors.Is(err, process.ErrTerminationUncertain) {
 				state.uncertain = err
@@ -92,12 +119,26 @@ func execCommand(baseEnv []string) glua.LGFunction {
 			L.RaiseError("k.exec: %s", err)
 		}
 		result := L.CreateTable(0, 3)
-		result.RawSetString("code", glua.LNumber(got.code))
-		result.RawSetString("stdout", glua.LString(got.stdout))
-		result.RawSetString("stderr", glua.LString(got.stderr))
+		result.RawSetString("code", glua.LNumber(got.Code))
+		result.RawSetString("stdout", glua.LString(got.Stdout))
+		result.RawSetString("stderr", glua.LString(got.Stderr))
 		L.Push(result)
 		return 1
 	}
+}
+
+func runLiveExec(ctx context.Context, baseEnv []string, r ExecRequest) (ExecResult, error) {
+	overrides := make([]string, 0, len(r.Env))
+	for key, value := range r.Env {
+		overrides = append(overrides, key+"="+value)
+	}
+	_, pwdOverride := r.Env["PWD"]
+	request := execRequest{
+		args: r.Args, dir: r.Dir, stdin: r.Stdin, baseEnv: baseEnv, overrides: overrides,
+		pwdOverride: pwdOverride, stdoutTail: r.StdoutTail,
+	}
+	got, err := awaitExec(ctx, request.run)
+	return ExecResult{Code: got.code, Stdout: got.stdout, Stderr: got.stderr}, err
 }
 
 func awaitExec(ctx context.Context, run func(context.Context) (execResult, error)) (execResult, error) {

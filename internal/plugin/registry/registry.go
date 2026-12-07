@@ -3,6 +3,8 @@ package registry
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"maps"
@@ -11,6 +13,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/metrics"
@@ -45,6 +48,25 @@ type Status struct {
 	Actions       []string `json:"actions,omitempty"`
 	Events        []string `json:"events,omitempty"`
 	EventsDropped int64    `json:"events_dropped"`
+
+	ActiveRuntime            *RuntimeIdentity `json:"active_runtime,omitempty"`
+	ReloadError              *ReloadError     `json:"reload_error,omitempty"`
+	CallbackFailures         int64            `json:"callback_failures"`
+	LastRegistryQueueDelayMS *float64         `json:"last_registry_queue_delay_ms,omitempty"`
+	LastEventQueueDelayMS    *float64         `json:"last_event_queue_delay_ms,omitempty"`
+}
+
+type RuntimeIdentity struct {
+	InstallID    string `json:"install_id"`
+	Name         string `json:"name"`
+	Version      string `json:"version"`
+	SourceSHA256 string `json:"source_sha256"`
+	APIVersion   int    `json:"api_version,omitempty"`
+}
+
+type ReloadError struct {
+	Message string `json:"message"`
+	Scope   string `json:"scope"`
 }
 
 // SetTypes qualifies the descriptor's types with the registry key, not its declared name.
@@ -77,14 +99,18 @@ func (s Spec) same(next Spec) bool {
 }
 
 type counters struct {
-	calls, errors, timeouts, resets atomic.Int64
+	calls, errors, timeouts, resets, callbackFailures atomic.Int64
+	// Registry.mu protects queue samples, including those for retired entries.
+	queueDelay    time.Duration
+	hasQueueDelay bool
 }
 
 type entry struct {
 	Spec
-	counts  *counters
-	running bool
-	retired bool
+	identity RuntimeIdentity
+	counts   *counters
+	running  bool
+	retired  bool
 }
 
 type NotificationRoute struct {
@@ -105,8 +131,8 @@ type Registry struct {
 	log      *slog.Logger
 	metrics  *metrics.Recorder
 
-	hostFactory    func(string) pluginwire.Host
-	eventDropCount func(string) int64
+	hostFactory func(string) pluginwire.Host
+	eventStats  func(string) event.QueueStats
 
 	mu                   sync.Mutex
 	entries              map[string]*entry
@@ -138,10 +164,10 @@ func (r *Registry) SetHostFactory(factory func(string) pluginwire.Host) {
 	r.hostFactory = factory
 }
 
-func (r *Registry) SetEventDropCount(count func(string) int64) {
+func (r *Registry) SetEventStats(stats func(string) event.QueueStats) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.eventDropCount = count
+	r.eventStats = stats
 }
 
 // Replace takes ownership of all candidates, including runtimes it does not install.
@@ -214,7 +240,11 @@ func (r *Registry) replacePluginsLocked(next map[string]Spec) bool {
 		}
 		spec.Runtime.Attach(r.logger(name), func() { counts.resets.Add(1) })
 		r.drain.Add(1)
-		r.entries[name] = &entry{Spec: spec, counts: counts}
+		hash := spec.Runtime.ContentHash()
+		r.entries[name] = &entry{Spec: spec, counts: counts, identity: RuntimeIdentity{
+			InstallID: rand.Text(), Name: spec.Descriptor.Name, Version: spec.Descriptor.Version,
+			SourceSHA256: hex.EncodeToString(hash[:]), APIVersion: spec.Descriptor.APIVersion,
+		}}
 		r.metrics.PluginReload(r.ctx, name, "ok")
 		changed = true
 	}
@@ -223,6 +253,16 @@ func (r *Registry) replacePluginsLocked(next map[string]Spec) bool {
 }
 
 func (r *Registry) ReloadFailed(name, path string, err error) bool {
+	return r.reloadFailed(name, path, name, path, err)
+}
+
+// CandidateValidationFailed scopes the diagnostic to the candidate. Legacy
+// status and metrics treat path and settings validation as config-wide failures.
+func (r *Registry) CandidateValidationFailed(name, path string, err error) bool {
+	return r.reloadFailed("", "", name, path, err)
+}
+
+func (r *Registry) reloadFailed(legacyName, legacyPath, candidateName, candidatePath string, err error) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -233,23 +273,41 @@ func (r *Registry) ReloadFailed(name, path string, err error) bool {
 		r.failures = make(map[string]Status)
 	}
 	for failed := range r.failures {
-		if failed != name && r.entries[failed] == nil {
+		if failed != candidateName && r.entries[failed] == nil {
 			delete(r.failures, failed)
 			changed = true
 		}
 	}
-	fail := func(name, path string) {
-		last := r.failures[name]
-		message := err.Error()
-		changed = changed || last.Path != path || last.LastError != message || last.State != "error"
-		r.failures[name] = Status{Name: name, Path: path, Bundled: path == "", State: "error", LastError: message}
-		r.metrics.PluginReload(r.ctx, name, "error")
+	message := err.Error()
+	scope := "plugin"
+	if candidateName == "" {
+		scope = "config"
 	}
-	if name != "" {
-		fail(name, path)
+	fail := func(name, path string) {
+		last, exists := r.failures[name]
+		diagnostic := last.ReloadError
+		if candidateName == "" || name == candidateName {
+			next := ReloadError{Message: message, Scope: scope}
+			if diagnostic == nil || *diagnostic != next {
+				diagnostic = &next
+				changed = true
+			}
+		}
+		changed = changed || !exists || last.Path != path || last.LastError != message
+		r.failures[name] = Status{
+			Name: name, Path: path, Bundled: path == "", State: "error", LastError: message, ReloadError: diagnostic,
+		}
+	}
+	if legacyName != "" {
+		fail(legacyName, legacyPath)
+		r.metrics.PluginReload(r.ctx, legacyName, "error")
 	} else {
 		for name, e := range r.entries {
 			fail(name, e.Path)
+			r.metrics.PluginReload(r.ctx, name, "error")
+		}
+		if candidateName != "" && r.entries[candidateName] == nil {
+			fail(candidateName, candidatePath)
 		}
 	}
 	return changed
@@ -257,7 +315,7 @@ func (r *Registry) ReloadFailed(name, path string, err error) bool {
 
 func (r *Registry) List() []Status {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	eventStats := r.eventStats
 	statuses := maps.Clone(r.failures)
 	if statuses == nil {
 		statuses = make(map[string]Status, len(r.entries))
@@ -272,20 +330,39 @@ func (r *Registry) List() []Status {
 		status.Path = e.Path
 		status.Bundled = e.Path == ""
 		status.SetTypes(e.Descriptor)
+		status.ActiveRuntime = new(e.identity)
 		status.Calls = e.counts.calls.Load()
 		status.Errors = e.counts.errors.Load()
 		status.Timeouts = e.counts.timeouts.Load()
 		status.StateResets = e.counts.resets.Load()
-		if r.eventDropCount != nil {
-			status.EventsDropped = r.eventDropCount(name)
+		status.CallbackFailures = e.counts.callbackFailures.Load()
+		if e.counts.hasQueueDelay {
+			status.LastRegistryQueueDelayMS = delayMillis(e.counts.queueDelay)
 		}
 		statuses[name] = status
 	}
+	r.mu.Unlock()
+
 	result := make([]Status, 0, len(statuses))
 	for _, name := range slices.Sorted(maps.Keys(statuses)) {
-		result = append(result, statuses[name])
+		status := statuses[name]
+		if status.ReloadError != nil {
+			status.ReloadError = new(*status.ReloadError)
+		}
+		if eventStats != nil && status.ActiveRuntime != nil {
+			stats := eventStats(name)
+			status.EventsDropped = stats.Dropped
+			if stats.HasQueueDelay {
+				status.LastEventQueueDelayMS = delayMillis(stats.LastQueueDelay)
+			}
+		}
+		result = append(result, status)
 	}
 	return result
+}
+
+func delayMillis(delay time.Duration) *float64 {
+	return new(float64(delay) / float64(time.Millisecond))
 }
 
 func (r *Registry) Close(ctx context.Context) error {

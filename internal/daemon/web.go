@@ -2066,6 +2066,10 @@ func (d *Daemon) broadcastTicketUpdate(id string) {
 	d.signalAutomations()
 	d.wakeCompanion()
 	d.wakeMergeStates()
+	d.publishTicketSnapshotLocked(id)
+}
+
+func (d *Daemon) publishTicketSnapshotLocked(id string) {
 	if d.broker == nil {
 		return
 	}
@@ -2131,13 +2135,13 @@ func (d *Daemon) broadcastTerminalReady(id string) {
 	})
 }
 
-// buildTicketInfo converts internal ticket state to a web.TicketInfo. The
-// caller passes the config snapshot so that every ticket in one response is
-// rendered from the same config version, whatever a concurrent reload does.
+// buildTicketInfo passes the caller's config snapshot to app.BuildView.
+// Workflow card progress comes from the claim's pickup config instead.
 // Must be called with d.mu held.
 func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBody bool) web.TicketInfo {
 	v := app.BuildView(cfg, ts.ticket, includeBody)
 	info := web.TicketInfoFromView(v)
+	info.WorkflowCardProgress = d.workflowCardProgressLocked(ts)
 	info.CanEdit = !ts.ticket.HasOwnershipMetadata()
 	info.CanControl = !ts.ticket.HasOwnershipMetadata()
 	if info.CanControl {
@@ -2182,6 +2186,22 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 		info.Blocks, info.Children = d.relatedLocked(cfg, ts.ticket.ID)
 	}
 	return info
+}
+
+func (d *Daemon) workflowCardProgressLocked(ts *ticketState) *web.WorkflowCardProgress {
+	if ts == nil {
+		return nil
+	}
+	t := ts.ticket
+	claim := d.executions[t.ID]
+	if claim == nil || claim.cardProgress.Total == 0 || !t.IsRunning() || t.HasOwnershipMetadata() || d.tickets[t.ID] != ts {
+		return nil
+	}
+	if _, recovering := d.recoveredReservations[t.ID]; recovering || claim.expected != executionOf(t) {
+		return nil
+	}
+	progress := claim.cardProgress
+	return &progress
 }
 
 func ticketModTime(ts *ticketState) *time.Time {

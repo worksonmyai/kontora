@@ -115,7 +115,7 @@ export function kontoraBoardQuery() {
       }
       pending = false;
       const controller = new AbortController();
-      const request = firstRead = { controller, key: plan.key, revision };
+      const request = firstRead = { controller, key: plan.key, revision, progressEvents: new Map() };
       const refreshSources = retryPending;
       retryPending = false;
       const current = () => firstRead === request && !controller.signal.aborted && !this._appDestroyed && !this.needsAuth && plan.key === this.scopedBoardSignature();
@@ -124,9 +124,10 @@ export function kontoraBoardQuery() {
           if (!current()) return;
           const assembled = await this._restorePhoneBoardDepth(plan, data, controller, current);
           if (!current()) return;
-          this._acceptScopedBoard(plan, assembled);
+          const snapshot = this._applyBoardProgressEvents(assembled, request.progressEvents);
+          this._acceptScopedBoard(plan, snapshot);
           if (request.revision === revision && !pending) this.boardQueryDirty = false;
-          return assembled;
+          return snapshot;
         }).catch(error => {
           if (firstRead !== request || this._appDestroyed || this.needsAuth || plan.key !== this.scopedBoardSignature() ||
               controller.signal.reason?.message === 'Board changed') return;
@@ -219,8 +220,27 @@ export function kontoraBoardQuery() {
       this._renderScopedBoard();
     },
 
+    _applyBoardProgressEvents(data, events) {
+      if (!events.size || !data.windows?.length) return data;
+      return { ...data, windows: data.windows.map(page => ({ ...page, tickets: page.tickets.map(ticket => {
+        const event = events.get(this.ticketKey(ticket));
+        const graph = ticket.graph_execution;
+        if (!event || event.executionID !== graph?.execution_id || event.visitID !== graph.visit_id) return ticket;
+        const row = { ...ticket };
+        if (event.progress) row.workflow_card_progress = event.progress;
+        else delete row.workflow_card_progress;
+        return row;
+      }) })) };
+    },
+
     patchScopedBoardRow(ticket) {
       const key = this.ticketKey(ticket);
+      // A board read can still return a snapshot taken before this event.
+      if (firstRead) {
+        const { execution_id: executionID, visit_id: visitID } = ticket.graph_execution || {};
+        if (executionID && visitID) firstRead.progressEvents.set(key, { executionID, visitID, progress: ticket.workflow_card_progress });
+        else firstRead.progressEvents.delete(key);
+      }
       for (const [window, page] of Object.entries(this._scopedBoardPages)) {
         const index = page.tickets.findIndex(row => this.ticketKey(row) === key);
         if (index < 0 || ticket.status !== page.tickets[index].status) continue;

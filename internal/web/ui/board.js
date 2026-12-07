@@ -260,16 +260,13 @@ export function kontoraBoard() {
     },
 
     cardStageProgress(ticket) {
-      if (ticket?.graph_definition || ticket?.graph_execution) return null;
-      if (!ticket || this.epicIsAgent(ticket) || !this.executionActive(ticket) ||
-          !ticket.stages || ticket.stages.length < 2) return null;
-      var index = ticket.stages.indexOf(ticket.stage);
-      if (index < 0) return null;
-      return {
-        index,
-        total: ticket.stages.length,
-        label: 'Stage ' + (index + 1) + ' of ' + ticket.stages.length + ': ' + ticket.stage,
-      };
+      if (!ticket) return null;
+      const graph = ticket.graph_definition || ticket.graph_execution;
+      const index = graph ? ticket.workflow_card_progress?.index : ticket.stages?.indexOf(ticket.stage);
+      const total = graph ? ticket.workflow_card_progress?.total : ticket.stages?.length;
+      if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || total < 2 || index < 0 || index >= total ||
+          !this.executionActive(ticket) || this.epicIsAgent(ticket)) return null;
+      return { index, total, label: 'Stage ' + (index + 1) + ' of ' + total + ': ' + ticket.stage };
     },
 
     _cardReviewTimeKind(ticket) {
@@ -501,6 +498,7 @@ export function kontoraBoard() {
       var sourcePath = secondary ? this.sourceLabel(ticket, source) : '';
       var machine = secondary ? this.sourceName(ticket, source) : '';
       var reviewAt = this.reviewFinishedAt(ticket);
+      var progress = this.cardStageProgress(ticket);
       return [col.key, ticket.id, ticket.source, sourcePath, machine, this.remoteRunOwner(ticket), ticket.can_control, ticket.can_claim,
               secondary && this.sourceAvailable(ticket), ticket._boardStale, ticket.move_statuses?.join(','), ticket.title, ticket.status, ticket.execution_active, ticket.stage,
               ticket.pipeline, ticket.path, ticket.agent, ticket.attempt,
@@ -511,6 +509,7 @@ export function kontoraBoard() {
               ...(col.key === 'done' ? [ticket.merge_state, ticket.merge_target, ticket.merge_via_epic, ticket.branch, ticket.base_branch] : []),
               reviewAt, reviewAt && this._cardReviewTimeKind(ticket),
               (ticket.stages || []).join('>'), JSON.stringify(ticket.graph_execution || null), !!ticket.graph_definition,
+              progress?.index, progress?.total,
               this._cardRelationSummary(ticket),
               ticket.kind, ticket.epic_execution, epicSig,
               this.showPipelineBadges ? 1 : 0, this.showAgentMeta ? 1 : 0].join('\u0001');
@@ -671,8 +670,8 @@ export function kontoraBoard() {
         el.innerHTML = cards.join('');
         return;
       }
-      // Moving or replacing a Done card can blur it, even when its ticket stays in the column.
-      const active = col.key === 'done' ? document.activeElement : null;
+      // Moving or replacing a card can blur it without moving it to another column.
+      const active = document.activeElement;
       const focusedCard = active?.closest('.kt-card');
       const focusedKey = focusedCard?.parentElement === el ? focusedCard.dataset.ticketId : null;
       let focusTarget;
@@ -698,7 +697,7 @@ export function kontoraBoard() {
         }
         var at = el.children[i];
         if (at !== node) el.insertBefore(node, at || null);
-        if (key === focusedKey) {
+        if (key === focusedKey && (col.key === 'done' || this.isGraphTicket(t))) {
           if (node === focusedCard) focusTarget = active;
           else {
             // A rebuilt card has no open menu. Return focus to its menu button.

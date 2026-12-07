@@ -510,6 +510,24 @@ and `graph_execution` (execution ID, revision, fingerprint, current node/templat
 visit identity, loop usage, last result and selected edges). Detail includes the
 transition trace. These are projections of daemon-owned `graph_state`, not
 editable update fields. Do not derive ordinal progress from definition arrays.
+
+Ticket lists, detail responses, and `ticket_updated` events can include
+`workflow_card_progress` with an `index` and `total`. For example,
+`{"index": 1, "total": 3}` means the second of three work nodes. The index starts
+at zero, and the total excludes end nodes.
+
+The field requires an active primary claim outside recovery. The graph must
+have a single path through all its work nodes, with at least two agents or
+checks in total. Agents must have no `wake` configuration and exactly two ports:
+`complete` and `failed`. Checks must have exactly `pass` and `fail`. Success
+edges form the path to an end node. Each failure edge must lead directly to an
+end node.
+
+The full saved trace must match the path from entry to the claimed node, including
+the source, port, and destination of each edge in order. Progress uses the
+definition at pickup, so a config reload does not change it during the claim.
+If a new snapshot omits the field, clients clear the previous position.
+
 Graph history adds `workflow_execution_id`,
 `node_visit_id`, `definition_fingerprint`, and agent `template` provenance.
 Wait-capable `graph_execution` also exposes `wait`, `wake`, `wake_count`, and

@@ -752,7 +752,9 @@ func (d *Daemon) reconcileGraphExecutionLocked(cfg *config.Config, t *ticket.Tic
 		d.reserveRecoveredExecutionLocked(t)
 		return true
 	}
-	if d.reconcileWorkflowAcknowledgementLocked(t, path, rec) {
+	if d.reconcileWorkflowAcknowledgementLocked(t, rec, func(next *ticket.Ticket) error {
+		return d.writeTicketLocked(next, path, notify.OriginRequest)
+	}) {
 		return true
 	}
 	if rec.HookTermination == "pending" {

@@ -817,6 +817,7 @@ func TestGraphResultInstructions(t *testing.T) {
 func TestWorkflowAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
+		stage      string
 		annotation bool
 		supervisor bool
 		status     ticket.Status
@@ -824,6 +825,7 @@ func TestWorkflowAdmission(t *testing.T) {
 		{name: "terminal entry", status: ticket.StatusHumanReview},
 		{name: "annotation refused", annotation: true, status: ticket.StatusPaused},
 		{name: "epic supervisor refused", supervisor: true, status: ticket.StatusPaused},
+		{name: "legacy stage refused", stage: "step1", status: ticket.StatusPaused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -842,6 +844,9 @@ func TestWorkflowAdmission(t *testing.T) {
 			if tc.supervisor {
 				body = strings.Replace(body, "status: todo", "status: todo\nkind: epic\nepic_execution: agent", 1)
 			}
+			if tc.stage != "" {
+				body = strings.Replace(body, "status: todo", "status: todo\nstage: "+tc.stage, 1)
+			}
 			h.writeTicket("tst-entry.md", body)
 			ctx, cancel := context.WithCancel(context.Background())
 			errCh := make(chan error, 1)
@@ -853,6 +858,9 @@ func TestWorkflowAdmission(t *testing.T) {
 			require.Empty(t, got.InvocationID)
 			if tc.annotation || tc.supervisor {
 				require.Contains(t, got.LastError, "graph workflows do not support annotation runs or epic supervisors")
+			}
+			if tc.stage != "" {
+				require.Contains(t, got.LastError, `must start at its entry "end"; saved stage is "step1"; use workflow-restart`)
 			}
 			select {
 			case <-calls:

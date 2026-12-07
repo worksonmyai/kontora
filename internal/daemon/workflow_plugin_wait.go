@@ -70,6 +70,21 @@ func armPluginWait(cfg *config.Config, node config.WorkflowNode, repoPath string
 	return nil
 }
 
+// A parked plugin wait needs an owner in the same save that re-arms it.
+// Unlike an executable node, it will not pass through agent pickup.
+func claimRearmedPluginWait(instance string, before, after *ticket.Ticket) error {
+	w := workflowWait(after)
+	if after.ClaimedBy != "" || after.Status != ticket.StatusPaused || w == nil || !ticket.IsPluginWaitKind(w.Kind) || w.Disarmed || w.Phase != "pending" {
+		return nil
+	}
+	previous := workflowWait(before)
+	if previous == nil || !previous.Disarmed || previous.Kind != w.Kind || previous.ID != w.ID ||
+		before.GraphState.ExecutionID != after.GraphState.ExecutionID || before.GraphState.Revision+1 != after.GraphState.Revision {
+		return fmt.Errorf("%w: cannot claim a different workflow wait during Retry", app.ErrInvalidState)
+	}
+	return after.SetField("claimed_by", instance)
+}
+
 func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path string) {
 	var paused bool
 	err := d.withTicketMutationOrigin(notify.OriginDaemon, func(repo app.MutationRepository) error {

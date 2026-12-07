@@ -1483,8 +1483,9 @@ tickets that already started finish on the legacy pipeline. If you change the
 kind of an existing pipeline name instead:
 
 - A ticket without `graph_state` starts at `entry` if its `stage` is empty or
-  is the entry node ID. Any other stage pauses it with "a new graph workflow
-  must start at its entry". `kontora workflow-restart ID` starts it at `entry`.
+  is the entry node ID. Any other stage pauses the ticket with a message such as
+  `a new graph workflow must start at its entry "implement"; saved stage is "review"; use workflow-restart`.
+  Run `kontora workflow-restart ID` to start at `entry`.
 - A ticket with `graph_state` pauses when its pipeline becomes a legacy list,
   and the workflow controls refuse it. Restore the graph to continue it.
 

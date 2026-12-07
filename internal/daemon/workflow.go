@@ -171,7 +171,7 @@ func workflowPickupCursor(t *ticket.Ticket, graph *config.WorkflowGraph, fingerp
 	state, stage := t.GraphState, t.Stage
 	if state == nil {
 		if stage != "" && stage != graph.Entry {
-			return nil, "", fmt.Errorf("a new graph workflow must start at its entry %q", graph.Entry)
+			return nil, "", fmt.Errorf("a new graph workflow must start at its entry %q; saved stage is %q; use workflow-restart", graph.Entry, stage)
 		}
 		return &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newID(), DefinitionFingerprint: fingerprint}, "", nil
 	}

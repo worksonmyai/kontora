@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"reflect"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
-	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -47,6 +47,29 @@ func (d *Daemon) checkWorkflowActionLocked(t *ticket.Ticket, reconcile bool) err
 	// Uncertain termination retains live-run metadata after the runner returns.
 	if reviewing || (!reconcile && d.workflowProbeActiveLocked(id)) || (live || running) && (!reconcile || !retained || reservation.finishing) {
 		return fmt.Errorf("%w: wait for execution and review to stop", web.ErrInvalidState)
+	}
+	return nil
+}
+
+type workflowRunWriteKey struct{}
+
+type workflowRunWrite struct {
+	before *app.StoredTicket
+	retry  bool
+}
+
+func (w *workflowRunWrite) expect(st *app.StoredTicket) {
+	w.before = &app.StoredTicket{FilePath: st.FilePath, Ticket: st.Ticket.Clone()}
+}
+
+func (w *workflowRunWrite) check(instance string, current, proposed *app.StoredTicket) error {
+	before := w.before.Ticket
+	t := current.Ticket
+	if current.FilePath != w.before.FilePath || executionOf(t) != executionOf(before) || !reflect.DeepEqual(t.GraphState, before.GraphState) {
+		return fmt.Errorf("%w: ticket claim or workflow execution changed; reload the ticket and try again", app.ErrInvalidState)
+	}
+	if w.retry {
+		return claimRearmedPluginWait(instance, before, proposed.Ticket)
 	}
 	return nil
 }
@@ -198,6 +221,10 @@ func (d *Daemon) applyWorkflowSkip(cfg *config.Config, t *ticket.Ticket, status 
 }
 
 func (d *Daemon) retryTicketRequest(ctx context.Context, id string, explicit bool) error {
+	write := &workflowRunWrite{retry: true}
+	if explicit {
+		ctx = context.WithValue(ctx, workflowRunWriteKey{}, write)
+	}
 	_, err := d.buildServiceContext(ctx).RetryWithSetup(id, func(scoped app.MutationRepository, st *app.StoredTicket) error {
 		if d.launchBlocksPickup(id) {
 			return fmt.Errorf("%w: ticket launch termination is unconfirmed; inspect its launch journal", app.ErrInvalidState)
@@ -219,6 +246,7 @@ func (d *Daemon) retryTicketRequest(ctx context.Context, id string, explicit boo
 		if err := d.checkWorkflowActionLocked(t, true); err != nil {
 			return err
 		}
+		write.expect(st)
 		return d.prepareWorkflowRunLocked(cfg, scoped, st, true)
 	})
 	return mapAppError(err)
@@ -231,7 +259,9 @@ func (d *Daemon) WorkflowRestart(id string) error {
 	}
 	defer release()
 	var saved *ticket.Ticket
-	err = d.withTicketMutation(func(repo app.MutationRepository) error {
+	write := &workflowRunWrite{}
+	ctx := context.WithValue(context.Background(), workflowRunWriteKey{}, write)
+	err = d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		st, err := repo.Get(id)
 		if err != nil {
 			return err
@@ -246,6 +276,7 @@ func (d *Daemon) WorkflowRestart(id string) error {
 		if err != nil {
 			return err
 		}
+		write.expect(st)
 		if err := d.prepareWorkflowRunLocked(cfg, repo, st, false); err != nil {
 			return err
 		}
@@ -337,7 +368,12 @@ func (d *Daemon) prepareWorkflowRunLocked(cfg *config.Config, repo app.MutationR
 			return fmt.Errorf("%w: previous workflow run is still reserved", web.ErrInvalidState)
 		}
 		if d.claimedElsewhere(t) {
-			return fmt.Errorf("%w: workflow is claimed by %q and has no local execution record", web.ErrInvalidState, t.ClaimedBy)
+			if !d.stoppedClaimFromPreviousInstance(t) {
+				return fmt.Errorf("%w: workflow is claimed by %q and has no local execution record; use that daemon if it still uses that name", web.ErrInvalidState, t.ClaimedBy)
+			}
+			if err := clearWorkflowClaim(t); err != nil {
+				return err
+			}
 		}
 		if probePending {
 			return d.reconcileProbeForRunLocked(cfg, repo, st)
@@ -369,7 +405,9 @@ func (d *Daemon) reconcileInvocationForRunLocked(cfg *config.Config, repo app.Mu
 		return fmt.Errorf("%w: workflow is claimed by %q, not the owner of the local invocation journal", web.ErrInvalidState, t.ClaimedBy)
 	}
 	if acknowledged {
-		d.reconcileWorkflowAcknowledgementLocked(t, st.FilePath, rec)
+		d.reconcileWorkflowAcknowledgementLocked(t, rec, func(next *ticket.Ticket) error {
+			return repo.Save(&app.StoredTicket{Ticket: next, FilePath: st.FilePath})
+		})
 		if _, err := os.Lstat(executionPath(cfg, id)); !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: could not finish reconciling the previous workflow invocation", web.ErrInvalidState)
 		}
@@ -439,10 +477,10 @@ func (d *Daemon) retireInterruptedWorkflowLocked(cfg *config.Config, repo app.Mu
 	}
 	rec.RecoveryState = after
 	rec.Phase = "acknowledged"
-	if err := saveExecution(cfg, rec); err != nil {
+	if err := d.installRecoveryAcknowledgement(t, rec); err != nil {
 		return err
 	}
-	if err := d.installRecoveryAcknowledgement(t, rec); err != nil {
+	if err := saveExecution(cfg, rec); err != nil {
 		return err
 	}
 	if err := repo.Save(st); err != nil {
@@ -456,9 +494,19 @@ func (d *Daemon) retireInterruptedWorkflowLocked(cfg *config.Config, repo app.Mu
 	return nil
 }
 
+func clearWorkflowClaim(t *ticket.Ticket) error {
+	if err := t.DeleteField("claimed_by"); err != nil {
+		return err
+	}
+	if t.ClaimedBy != "" {
+		return fmt.Errorf("%w: cannot clear inherited workflow claim %q", web.ErrInvalidState, t.ClaimedBy)
+	}
+	return nil
+}
+
 func (d *Daemon) installRecoveryAcknowledgement(t *ticket.Ticket, rec *executionRecord) error {
 	if rec.Instance != d.instanceName && t.ClaimedBy == rec.Instance {
-		if err := t.DeleteField("claimed_by"); err != nil {
+		if err := clearWorkflowClaim(t); err != nil {
 			return err
 		}
 	}
@@ -515,7 +563,7 @@ func workflowAcknowledgementMatches(t *ticket.Ticket, rec *executionRecord) bool
 		(state.Revision == after.Revision || state.Revision+1 == after.Revision)
 }
 
-func (d *Daemon) reconcileWorkflowAcknowledgementLocked(t *ticket.Ticket, path string, rec *executionRecord) bool {
+func (d *Daemon) reconcileWorkflowAcknowledgementLocked(t *ticket.Ticket, rec *executionRecord, save func(*ticket.Ticket) error) bool {
 	if rec.Phase != "acknowledged" {
 		return false
 	}
@@ -549,7 +597,7 @@ func (d *Daemon) reconcileWorkflowAcknowledgementLocked(t *ticket.Ticket, path s
 		return true
 	}
 	if !committed || len(t.History) != len(before.History) {
-		if err := d.writeTicketLocked(t, path, notify.OriginRequest); err != nil {
+		if err := save(t); err != nil {
 			*t = *before
 			d.reserveRecoveredExecutionLocked(t)
 			return true

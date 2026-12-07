@@ -42,7 +42,7 @@ func ValidateWorkflowReentry(cfg *config.Config, t *ticket.Ticket) error {
 	graph := definition.Graph
 	if t.GraphState == nil {
 		if t.Stage != "" && t.Stage != graph.Entry {
-			return fmt.Errorf("%w: a new graph workflow must start at entry %q", ErrInvalidState, graph.Entry)
+			return fmt.Errorf("%w: a new graph workflow must start at entry %q; saved stage is %q; use workflow-restart", ErrInvalidState, graph.Entry, t.Stage)
 		}
 		return nil
 	}

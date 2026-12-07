@@ -8,11 +8,15 @@ const PALETTE_MAX_TICKETS = 6;
 // one frame, so the rest are slack for a dropped one.
 const PALETTE_FOCUS_FRAMES = 10;
 
-// The command palette: its rows, its ranking, and what running a row does.
-// Everything here derives from state already in memory (tickets,
-// selectedTicket, validMoves). The palette fetches nothing.
+// The command palette keeps a bounded search or recents result, independently
+// of the rows loaded by the current board page.
 export function kontoraPalette() {
   return {
+    _paletteLookupRows: null,
+    _paletteLookupTotal: 0,
+    _paletteScopeTicket: null,
+    _paletteScopeRead: null,
+
     // Tab targets inside a ticket scope. `tab` is the value switchTab() takes.
     // The session tab only exists while a stage runs; switchTab sends it to the
     // activity transcript on a ticket that is not running.
@@ -58,9 +62,18 @@ export function kontoraPalette() {
 
     // Starting an unmanaged ticket opens the setup form.
     paletteMoves(t) {
-      if (!this.ticketCanControl(t)) return [];
+      if (!this.ticketCanControl(t) || (this.boardScoped && t.can_control !== true)) return [];
       if (!t) return [];
-      return this.ticketMoves(t).map(command => !t.kontora && command.id === 'start'
+      const key = this.ticketKey(t);
+      let moves;
+      if (this.boardScoped && !this.lifecycleResolve(key)) {
+        const action = this._lifecycleActionID(t);
+        moves = [...(action ? [action] : []), ...this._lifecycleMoveStatuses(t).map(status => 'move:' + status)]
+          .map(id => this.lifecycleCommand(key, id, t));
+      } else {
+        moves = this.ticketMoves(t);
+      }
+      return moves.map(command => !t.kontora && command.id === 'start'
         ? { ...command, label: 'Set up and run…' } : command);
     },
 
@@ -116,6 +129,7 @@ export function kontoraPalette() {
       var at = t.stage ? stages.indexOf(t.stage) : -1;
       if (at >= 0) bits.push(t.stage + ' ' + (at + 1) + '/' + stages.length);
       else if (stages.length) bits.push(stages.length + ' stages');
+      else if (t.stage && !graph) bits.push(t.stage);
       if (t.agent) bits.push(t.agent);
       if (!t.kontora) bits.push('unmanaged');
       return bits.join('  ·  ');
@@ -268,16 +282,16 @@ export function kontoraPalette() {
       var query = (this.paletteQuery || '').trim();
       var q = query.toLowerCase();
       var groups = [];
-      var entries = this.allBoardTickets();
-      var scoped = this.paletteScope ? entries.find(t => this.ticketKey(t) === this.paletteScope) : null;
-      // A collapsed refresh can omit the scoped ticket without changing its status.
-      if (this.paletteScope && !scoped) this.paletteScope = null;
+      var entries = this.boardScoped ? this._paletteLookupRows || [] : this.allBoardTickets();
+      var scoped = this.paletteScope ? this._paletteTicket(this.paletteScope) : null;
+      if (!this.boardScoped && this.paletteScope && !scoped) this.paletteScope = null;
 
+      var schedulable = scoped && (!this.boardScoped || scoped.can_control === true) && this.canSchedule(scoped);
       if (scoped && this.paletteScopeKind === 'schedule') {
         // A ticket that stopped being schedulable while the scope was open —
         // it started running, or another browser moved it — has no rows to
         // offer, so the scope pops back to the ticket rather than sitting empty.
-        if (!this.canSchedule(scoped)) {
+        if (!schedulable) {
           this.paletteScopeKind = 'actions';
         } else {
           groups.push({
@@ -302,8 +316,8 @@ export function kontoraPalette() {
       // a ticket already in this epic has nothing to pull.
       if (scoped && this.paletteScopeKind === 'epic-pull') {
         var self = this;
-        var candidates = this.epicCandidates(scoped, q);
-        var pullable = this._paletteRank(candidates).slice(0, PALETTE_MAX_TICKETS);
+        var pullable = this.boardScoped ? entries
+          : this._paletteRank(this.epicCandidates(scoped, q)).slice(0, PALETTE_MAX_TICKETS);
         if (pullable.length) {
           groups.push({
             label: 'Pull into ' + scoped.id,
@@ -326,7 +340,7 @@ export function kontoraPalette() {
         if (moves.length) {
           items = moves.map(m => this._paletteActionRow(scoped, m));
         }
-        if (this.canSchedule(scoped) && (!q || 'schedule'.includes(q) || 'reschedule'.includes(q))) {
+        if (schedulable && (!q || 'schedule'.includes(q) || 'reschedule'.includes(q))) {
           items.unshift(this._paletteScheduleDrillRow(scoped));
         }
         if (items.length) {
@@ -342,8 +356,9 @@ export function kontoraPalette() {
         if (tabs.length) {
           groups.push({ label: 'Open', hint: '', items: tabs.map(tb => this._paletteTabRow(scoped, tb)) });
         }
-      } else if (!scoped) {
-        var open = this.selectedTicket ? entries.find(t => this.sameTicket(t, this.selectedTicket)) : null;
+      } else if (!this.paletteScope) {
+        var open = this.boardScoped ? this.selectedTicket
+          : this.selectedTicket ? entries.find(t => this.sameTicket(t, this.selectedTicket)) : null;
         if (open && !q) {
           var lead = [];
           if (this.paletteMoves(open).length) lead.push(this._paletteDrillRow(open));
@@ -354,15 +369,16 @@ export function kontoraPalette() {
             items: lead,
           });
         }
-        // RECENT lists only ids still on the board, so a deleted ticket drops out.
-        var ranked = q
+        var ranked = this.boardScoped ? entries : q
           ? this._paletteRank(entries.filter(t => this._paletteMatches(t, query)))
           : this.recentTickets.map(id => entries.find(t => this.ticketKey(t) === id)).filter(Boolean);
         if (ranked.length) {
           var shown = ranked.slice(0, PALETTE_MAX_TICKETS);
           groups.push({
             label: q ? 'Tickets' : 'Recent',
-            hint: q ? this._paletteTicketsHint(ranked.length, shown.length) : '',
+            hint: !q ? '' : this.boardScoped
+              ? (this._paletteLookupTotal > shown.length ? shown.length + ' of ' + this._paletteLookupTotal + ' shown' : '')
+              : this._paletteTicketsHint(ranked.length, shown.length),
             items: shown.map(t => this._paletteTicketRow(t)),
           });
         }
@@ -419,6 +435,11 @@ export function kontoraPalette() {
 
     closePalette() {
       this.paletteOpen = false;
+      this.ticketLookupCancel?.('palette');
+      this._paletteScopeRead?.abort();
+      this._paletteScopeRead = null;
+      this._paletteScopeTicket = null;
+      this._paletteLookupRows = null;
       this.paletteQuery = '';
       this.paletteScope = null;
       this.paletteScopeKind = 'actions';
@@ -452,12 +473,11 @@ export function kontoraPalette() {
       // actions of a ticket the user never chose.
       if (this.paletteScopeKind === 'epic-pull') { this.closePalette(); return; }
       this.paletteScope = null;
+      this._paletteScopeRead?.abort();
+      this._paletteScopeTicket = null;
       this._paletteReset();
     },
 
-    // Open the palette straight into the pull-in scope for the open epic. It
-    // fetches nothing: every row is derived from this.tickets, which the board
-    // already holds.
     openPaletteScope(kind) {
       if (kind !== 'epic-pull' || !this.selectedEpic) return;
       this.openPalette();
@@ -466,10 +486,67 @@ export function kontoraPalette() {
     },
 
     palettePush(id, kind) {
+      var subject = this._paletteTicket(id);
+      if (this.boardScoped) this._paletteScopeTicket = subject;
       this.paletteScope = id;
       this.paletteScopeKind = kind || 'actions';
       this._paletteReset();
+      if (this.paletteScopeKind !== 'epic-pull') void this._paletteReadScope();
       this._focusPaletteInput();
+    },
+
+    _paletteTicket(key) {
+      if (!this.boardScoped) return this.allBoardTickets().find(t => this.ticketKey(t) === key);
+      return [this._paletteScopeTicket, this.selectedTicket, this.selectedEpic, ...(this._paletteLookupRows || [])]
+        .find(t => t && this.ticketKey(t) === key);
+    },
+
+    async _paletteReadScope() {
+      if (!this.boardScoped) return;
+      this._paletteScopeRead?.abort();
+      const key = this.paletteScope;
+      if (!key || this.paletteScopeKind === 'epic-pull') return;
+      const controller = new AbortController();
+      this._paletteScopeRead = controller;
+      const current = () => this.paletteOpen && this.paletteScope === key && !controller.signal.aborted;
+      try {
+        const identity = this.ticketIdentity(key);
+        const full = await this.ticketRead(signal => this.readTicketJSON(this.ticketURL(identity), signal,
+          'Could not load ticket actions.', current), controller);
+        if (current() && this.sameTicket(full, identity)) {
+          this._paletteScopeTicket = full;
+          this.recomputePalette();
+        }
+      } catch (e) {
+        if (current() && e.status === 404) this.palettePop();
+      }
+    },
+
+    paletteRefreshLookup({ refreshScope = true } = {}) {
+      if (!this.paletteOpen || !this.boardScoped) return;
+      const scope = this.paletteScope, kind = this.paletteScopeKind;
+      const query = (this.paletteQuery || '').trim();
+      const current = () => this.paletteOpen && this.paletteScope === scope && this.paletteScopeKind === kind &&
+        (this.paletteQuery || '').trim() === query;
+      const apply = data => {
+        if (!Array.isArray(data.tickets)) return;
+        this._paletteLookupRows = data.tickets;
+        this._paletteLookupTotal = data.total || 0;
+        this.recomputePalette();
+      };
+      if (scope && kind !== 'epic-pull') {
+        this.ticketLookupCancel('palette');
+        if (refreshScope) return this._paletteReadScope();
+        return;
+      }
+      if (query || kind === 'epic-pull') {
+        return this.ticketLookupSearch('palette', query, { scope: scope ? 'epic_candidates' : 'all',
+          epicID: scope || undefined, limit: PALETTE_MAX_TICKETS, current, apply, debounce: true });
+      }
+      const refs = this.recentTickets.slice(0, 3).map(key => {
+        try { return this.ticketIdentity(key); } catch (_) { return null; }
+      }).filter(t => t?.id).map(t => ({ source: t.source || 'primary', id: t.id }));
+      if (refs.length) return this.ticketLookupRun('palette', { mode: 'refs', refs }, { current, apply });
     },
 
     _paletteReset() {
@@ -485,7 +562,9 @@ export function kontoraPalette() {
     onPaletteQueryChanged() {
       this.paletteSel = 0;
       this._paletteSelId = null;
+      this._paletteLookupRows = null;
       this.recomputePalette();
+      void this.paletteRefreshLookup({ refreshScope: false });
       this._scrollPaletteListTop();
     },
 
@@ -569,7 +648,7 @@ export function kontoraPalette() {
         await this.gotoView(nav.view);
         return;
       }
-      var t = this.allBoardTickets().find(x => this.ticketKey(x) === row.ticketId);
+      var t = this._paletteTicket(row.ticketId);
       if (!t) return;
       this.closePalette();
       if (!await this._paletteOpenTicket(t)) return;
@@ -596,6 +675,9 @@ export function kontoraPalette() {
     // container. Returns whether the ticket is on screen; the caller confirms
     // nothing when it is not.
     async _paletteOpenTicket(t) {
+      if (!this.isSecondary(t) && t.status === 'archived') {
+        return this.navigateDestination({ view: 'archive', ticketId: t.id });
+      }
       if (this.currentView !== 'board') await this.gotoView('board', ++this._navigationSeq, { view: 'board', ticketId: t.id, source: t.source });
       if (this.currentView !== 'board') return false;
       if (this.sameTicket(this.selectedTicket, t)) { this.writeHash(); return true; }
@@ -606,8 +688,7 @@ export function kontoraPalette() {
 
     // The list may have re-derived over SSE since the row was built. A move that
     // is no longer in validMoves must not be sent.
-    _paletteMoveStillLegal(row) {
-      var t = this.lifecycleResolve(row.ticketId);
+    _paletteMoveStillLegal(row, t = this.lifecycleResolve(row.ticketId)) {
       return !!t && !!row.move && row.move.expected === this._lifecycleState(t) &&
         this._lifecycleAllowed(t, row.move);
     },
@@ -622,7 +703,11 @@ export function kontoraPalette() {
       // The hint row carries no instant. Enter on it is a no-op rather than a
       // silent close, so the palette stays open for the user to finish typing.
       if (row.kind === 'schedule' && !row.scheduleISO) return;
-      var t = this.tickets.find(x => x.id === row.ticketId);
+      var t = this.lifecycleResolve(row.ticketId);
+      if (!t && this.boardScoped) {
+        const scoped = this._paletteTicket(row.ticketId);
+        if (scoped && await this._paletteOpenTicket(scoped)) t = this.lifecycleResolve(row.ticketId);
+      }
       if (!t) return;
       // The list may have re-derived over SSE since the row was built.
       if (!this.canSchedule(t)) {
@@ -644,26 +729,27 @@ export function kontoraPalette() {
       }
       const result = await this._postSchedule(t, { scheduled_at: row.scheduleISO });
       if (result?.outcome !== 'success') { if (result?.error) this.error = result.error; return; }
-      this.showToast(t.id + ' starts ' + this._paletteScheduleCurrent(this.tickets.find(x => x.id === t.id) || t));
+      this.showToast(t.id + ' starts ' + this._paletteScheduleCurrent(this.lifecycleResolve(row.ticketId) || t));
     },
 
     async _paletteRunAction(row) {
-      if (!this._paletteMoveStillLegal(row)) {
+      const t = this.lifecycleResolve(row.ticketId);
+      const reviewed = !t && this.boardScoped && this.paletteScope === row.ticketId && this._paletteScopeTicket;
+      if (!this._paletteMoveStillLegal(row, t || reviewed)) {
         this.closePalette();
         this.showToast(row.ticketId + ' is no longer ' + this.paletteStatusLabel(row.fromStatus));
         return;
       }
-      var t = this.lifecycleResolve(row.ticketId);
       this.closePalette();
-      const result = await this.dispatchLifecycle(row.ticketId, row.move);
+      const result = await this.dispatchLifecycle(row.ticketId, row.move, reviewed ? { reviewedTicket: reviewed } : undefined);
       // Lifecycle already acknowledges runs and distinguishes retry from re-arming a wait.
       if (result.outcome !== 'success' || ['start', 'retry'].includes(row.move.id)) return;
       if (row.move.kind === 'move') {
-        this.showToast(t.id + ': Status set to ' + row.move.statusLabel);
+        this.showToast((t || reviewed).id + ': Status set to ' + row.move.statusLabel);
         return;
       }
       var verb = this._paletteVerbs[row.move.label];
-      this.showToast(t.id + ' ' + (typeof verb === 'string' ? verb : row.move.label.toLowerCase()));
+      this.showToast((t || reviewed).id + ' ' + (typeof verb === 'string' ? verb : row.move.label.toLowerCase()));
     },
 
     palettePlaceholder() {
@@ -691,7 +777,7 @@ export function kontoraPalette() {
     },
 
     paletteScopePipeColor() {
-      var t = this.paletteScope ? this.allBoardTickets().find(x => this.ticketKey(x) === this.paletteScope) : null;
+      var t = this.paletteScope ? this._paletteTicket(this.paletteScope) : null;
       return t ? this.ticketPipeColor(t) : 'none';
     },
 

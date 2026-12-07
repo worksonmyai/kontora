@@ -21,7 +21,11 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /` | Static dashboard UI. |
 | `GET /api/tickets` | List all board tickets (JSON). `?all=true` adds the ones whose status has no board column: archived, legacy `closed`, and any foreign status. |
 | `POST /api/tickets` | Create a new ticket (JSON body: `title`, `path`, optional `pipeline`, `agent`, `status`, `body`, `branch`, `base_branch`, `scheduled_at`, `kind`, `parent`, `notify`, `notify_channels`). The notify fields are arrays; an absent `notify` inherits project then global status defaults for ordinary tickets, while `[]` stores persistent Off. Unknown statuses or channels return 400. A `scheduled_at` creates the ticket `open` and cannot be combined with another status; one that is malformed or already past answers 400. |
-| `GET /api/tickets/{id}` | Get ticket details (JSON). |
+| `GET /api/tickets/{id}` | Get ticket details (JSON). The reserved `archived` path lists Archive rows. |
+| `GET /api/ticket/{id}` | Get one primary ticket, including a ticket with the ID `archived`. |
+| `POST /api/board/query` | Read card pages and counts. See [Board query](#board-query). |
+| `GET /api/board/activity` | Read primary activity counts without card pages. |
+| `POST /api/tickets/lookup` | Search for tickets, resolve source-qualified references, or read epic and Settings counts. See [Ticket lookup](#ticket-lookup). |
 | `GET /api/tickets/{id}/cost` | Estimate the cost of finished tracked runs from their activity sidecars and the bundled model-price catalog. |
 | `GET /api/tickets/{id}/activity` | Get a run's structured activity, with a plaintext log fallback. Accepts `stage`, `run`, and `after` (for live activity); supports `ETag`/`If-None-Match` revalidation. |
 | `DELETE /api/tickets/{id}` | Delete the ticket markdown file without worktree cleanup. Requires `X-Kontora-Confirm: delete-ticket-file`. Only deletes files inside `tickets_dir`. |
@@ -35,7 +39,9 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/set-stage` | Move ticket to a specific pipeline stage (`{"stage": "..."}` body). |
 | `POST /api/tickets/{id}/schedule` | Set or clear the ticket's future pickup time (`{"scheduled_at": "<RFC 3339>"}` or `{"clear": true}` body). A `scheduled_at` that is malformed or already past answers 400. Clearing is refused only while the ticket is running. Answers the updated ticket. See [scheduled pickup](tickets.md#scheduled-pickup). |
 | `POST /api/tickets/{id}/move` | Set ticket status (`{"status": "..."}` body). |
-| `GET /api/tickets/archived` | The archived tickets, one row per ticket, for the Archive view. |
+| `GET /api/tickets/archived` | List every primary Archive row. The response is unchanged for existing clients. |
+| `GET /api/archive/count` | Count primary archived tickets. Returns `{"count": 123}` without rows. |
+| `POST /api/archive/query` | Read a filtered, sorted Archive page. See [Archive](#archive). |
 | `GET /api/stats` | Aggregate ticket and run statistics (JSON). Optional filters: `range` (`1d`, `1w`, `30d`, `90d`, or `all`; default `90d`), `project`, and `pipeline`. |
 | `POST /api/tickets/{id}/archive` | Archive a closed ticket (optional `{"note": "..."}` body). |
 | `POST /api/tickets/{id}/restore` | Return an archived ticket to the status it was archived from. |
@@ -55,7 +61,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/link` | Relate the ticket to each id in `{"related": [...]}`, on both sides. |
 | `POST /api/tickets/{id}/unlink` | Remove the relation between the ticket and each id in `{"related": [...]}`. |
 | `POST /api/tickets/{id}/parent` | Set a child's epic (`{"parent":"EPIC_ID"}`). Agent epics require the same repository. |
-| `POST /api/tickets/{id}/unparent` | Clear a child's parent. |
+| `POST /api/tickets/{id}/unparent` | Clear a child's parent. Send `{"expected_parent":"epic-id"}` to require that parent, or omit the body for an unconditional clear. A mismatch returns 409. |
 | `PUT /api/tickets/{id}/children` | Set an epic's display order (`{"children":["CHILD_ID"]}`). Does not change membership or execution order. |
 | `PUT /api/tickets/{id}` | Update an editable ticket's description, full body or frontmatter fields (`description`, `body`, `pipeline`, `path`, `agent`, `branch`, `base_branch`, `notify`, `notify_channels`). An absent notify key leaves that field unchanged. `notify: []` stores persistent Off; `notify_channels: []` removes the route override. Unknown statuses or channels return 400. See [notifications](tickets.md#notifications). |
 | `POST /api/tickets/upload` | Import tickets from raw `.md` file content (multipart form). Requires `X-Kontora-Confirm: upload-tickets`. Every uploaded ticket arrives as an `open` draft: the status is clamped and any `scheduled_at` is dropped. |
@@ -1202,7 +1208,46 @@ The state is `merged` if any checked base meets one of these conditions:
 
 If the branch and base share history and no check finds a match, the state is `unmerged`. An edited squash with a different title can still show `unmerged`, as can merges not yet visible in local refs. Uncommitted changes do not affect the result. Unknown states omit both fields.
 
+## Board query
+
+`POST /api/board/query` reads the current board without changing tickets. For example:
+
+```json
+{
+  "view": "desktop",
+  "project": [{"value": "api", "exact": true}],
+  "activity": [{"from_ms": 1796565600000}],
+  "windows": [{"column": "done", "limit": 50}]
+}
+```
+
+The API applies the predicates before sorting and paging. Omit `activity` for Any time. Each range needs at least one inclusive Unix millisecond bound. An omitted edge stays open. Repeated ranges match if any range contains the latest valid update, finish, start, or creation time. The client resolves local dates before sending ranges.
+
+Each window accepts a limit from 1 to 100. Send its `continue` value with the same window column and group. Keep the query fields unchanged, including `day`, `time_zone`, and `group_by`. `retry` and `excluded` can change. The API returns 409 if the window's ordered ticket identities changed. Start over at the first page. The API does not keep a fixed snapshot across requests.
+
+The response reports column, source, and facet counts before limiting rows. Column `unfiltered` counts respect only the source selection. Facet counts omit the filter for that facet. `statuses` lists additional columns discovered in ticket folders. Check `sources[].available` before treating counts as complete. If a folder is unavailable, the response excludes its rows and counts. Set `retry: true` to request a fresh observation of the selected folders.
+
+`phone-home` reports `:progress` and `:input` column totals even without preview windows. `phone-column` supports `group_by: "project"` or `"day"`. For day grouping, send `day` as `YYYY-MM-DD` and `time_zone` as an IANA time zone name. `project_pick` and `agent_pick` narrow the phone view independently of the search tokens. Send excluded primary IDs in `excluded` to find which still match `:eligible`. The response lists those IDs in `eligible_excluded` without changing the order, totals, or continuations.
+
+`GET /api/board/activity` returns `status_counts`, `running_agents`, `agent_running`, and `global_needs_input` for the primary folder without reading board pages.
+
+## Ticket lookup
+
+`POST /api/tickets/lookup` takes a `mode`. It does not return a ticket directory.
+
+| Mode | Request and response |
+| --- | --- |
+| `search` | Send `query`, a `limit` from 1 to 40, and `scope`: `all`, `primary`, or `epic_candidates`. The last scope also needs `epic_id`. Returns `tickets` and the matching `total`. |
+| `refs` | Send `refs` with up to 64 `{source, id}` pairs. The source for a local ticket is `primary`. Returns found `tickets` in request order. The API does not look in another folder for a missing ID. |
+| `aggregates` | Returns counts by status for managed primary tickets. For each configured project, returns total and running primary tickets. Returns running managed primary tickets by agent. |
+| `epics` | Returns primary epic summaries in `epics`. The meter lists up to 14 child statuses in order. `next` and `holder` include only IDs. |
+| `epic` | Send `epic_id`. Returns one `epic` with child membership and the stored child order. |
+
+Search and reference results omit ticket bodies and Claim revisions. Unavailable folders are omitted from results and totals. A missing reference does not prove that the ticket was deleted. Read the exact ticket for detail and before reviewing a Claim.
+
 ## Archive
+
+`POST /api/archive/query` accepts text, parsed tokens, and exact `status`, `project`, `pipeline`, and `agent` filters. Omitted or empty filters are unrestricted. `status`, `pipeline`, and `agent` also accept `all` to mean unrestricted; for `project`, `all` matches a project named `all`. The optional `cutoff_ms` is an inclusive lower bound in Unix milliseconds: tickets archived at or after it match. Omit it for no date filter. Archive time comes from `archived_at`, or the file modification time if the archive stamp is missing. By default, rows are sorted by archive time, newest first (`sort_key: "archived"`, `sort_dir: "desc"`). The response lists the requested `offset` and `limit` window in `tickets`; `offset` defaults to 0 and an omitted or zero `limit` defaults to the maximum of 100. `shown` counts matches before paging. `total` and `facets` describe the full primary Archive. On the primary event stream, `ticket_restored` identifies a ticket that left Archive, including after a file edit. A `ticket_updated` or `ticket_deleted` event with `status: "archived"` also indicates a change to Archive results.
 
 `POST /api/tickets/{id}/archive` sets `status: archived` and writes four frontmatter fields: `archived_from`, the closed status the ticket held; `archived_at`; `archived_by`, which is `web` here and `sweep` for [`kontora archive`](cli.md); and `archive_note` when the body carried one. It answers 409 unless the ticket is `done`, `cancelled` or the legacy `closed`, and writes no file when it refuses. An archived ticket keeps its file, its branch and its logs, and leaves `GET /api/tickets` — `?all=true` still lists it, and `GET /api/tickets/{id}` still answers it, with the four fields on the payload.
 

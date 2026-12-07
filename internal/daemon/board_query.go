@@ -1,0 +1,618 @@
+package daemon
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
+	"github.com/worksonmyai/kontora/internal/web"
+)
+
+func (d *Daemon) primaryBoardInfo(cfg *config.Config, ts *ticketState) web.TicketInfo {
+	t := ts.ticket
+	info := web.TicketInfo{
+		ID: t.ID, Title: t.Title(), Status: string(t.Status), Kontora: t.Kontora,
+		Kind: string(t.Kind), EpicExecution: t.EpicExecution, Stage: t.Stage, Pipeline: t.Pipeline,
+		Path: t.Path, Agent: app.ResolveViewAgent(cfg, t), Attempt: t.Attempt,
+		ExecutionActive: t.IsRunning() && !t.IsPassiveEpic(), CanControl: !t.HasOwnershipMetadata(),
+		CreatedAt: t.Created, StartedAt: t.StartedAt, FinishedAt: app.FinishedAt(t), UpdatedAt: ticketModTime(ts),
+		ScheduledAt: t.ScheduledAt,
+	}
+	if t.IsAgentEpic() && t.Pipeline == "" {
+		info.Stage = "default"
+	}
+	if t.Parent != "" {
+		info.Parent = &web.TicketRef{ID: t.Parent}
+	}
+	if inputs, ok := mergeInputs(t); ok {
+		info.MergeState, info.MergeTarget = d.mergeStates[t.ID].result(inputs)
+	}
+	info.Project, _, _ = cfg.ProjectFor(t.Path)
+	_, info.WaitingForInput = d.waiting[t.ID]
+	return info
+}
+
+func secondaryBoardCard(info web.TicketInfo) web.TicketInfo {
+	info.Body, info.Description, info.DescriptionTail = "", nil, nil
+	info.History, info.Notes, info.Blocks, info.Children = nil, nil, nil, nil
+	info.LastError, info.LastLog, info.Summary, info.FinalSummary = "", "", "", ""
+	return info
+}
+
+func thinSecondaryBoardCard(info web.TicketInfo) web.TicketInfo {
+	info = secondaryBoardCard(info)
+	if info.GraphExecution != nil {
+		graph := *info.GraphExecution
+		graph.Transitions, graph.WaitHistory, graph.PreviousExecutions = nil, nil, nil
+		info.GraphExecution = &graph
+	}
+	return info
+}
+
+type boardRow struct {
+	info                                              web.TicketInfo
+	column, source, machine, project, group, sortTime string
+	state                                             *ticketState
+	progressRank                                      int
+	progressTime                                      int64
+}
+
+func boardColumn(status string) string {
+	switch status {
+	case "todo", "paused":
+		return "in_progress"
+	default:
+		return status
+	}
+}
+
+func boardNeedsInput(t web.TicketInfo) bool {
+	return t.Source == "" && t.Kontora && t.WaitingForInput && t.ExecutionActive
+}
+
+func boardFlag(t web.TicketInfo, flag string) bool {
+	switch flag {
+	case "needs-input":
+		return boardNeedsInput(t)
+	case "unmerged":
+		return t.Status == "done" && t.MergeState == "unmerged"
+	case "retry":
+		return t.Attempt > 0
+	case "scheduled":
+		return t.Status == "open" && t.ScheduledAt != ""
+	default:
+		return false
+	}
+}
+
+func boardMatchesToken(tokens []web.BoardToken, field, folded string, exactCase bool) bool {
+	return len(tokens) == 0 || slices.ContainsFunc(tokens, func(token web.BoardToken) bool {
+		return ticketQueryTermMatches(field, folded, token.Value, token.Exact, exactCase)
+	})
+}
+
+func boardColumnTime(row boardRow) *time.Time {
+	for _, at := range [...]*time.Time{row.info.FinishedAt, row.info.UpdatedAt, row.info.CreatedAt} {
+		if at != nil {
+			return at
+		}
+	}
+	return nil
+}
+
+func boardSortTime(row boardRow) string {
+	at := row.info.CreatedAt
+	if row.column == "human_review" {
+		at = boardColumnTime(row)
+	} else if row.info.ExecutionActive && row.info.StartedAt != nil {
+		at = row.info.StartedAt
+	}
+	if at == nil {
+		return ""
+	}
+	return at.Format(time.RFC3339Nano)
+}
+
+func boardStatusRank(status string) int {
+	switch status {
+	case "in_progress":
+		return 0
+	case "paused":
+		return 1
+	case "todo":
+		return 2
+	default:
+		return 99
+	}
+}
+
+func boardMergeRank(state string) int {
+	switch state {
+	case "unmerged":
+		return 0
+	case "merged":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func boardIdentityOrder(a, b *boardRow) int {
+	return cmp.Or(strings.Compare(a.source, b.source), strings.Compare(a.info.ID, b.info.ID))
+}
+
+func boardColumnOrder(a, b *boardRow, desktop bool) int {
+	if a.column == "in_progress" {
+		if rank := cmp.Compare(boardStatusRank(a.info.Status), boardStatusRank(b.info.Status)); rank != 0 {
+			return rank
+		}
+	}
+	if desktop && a.column == "done" {
+		if rank := cmp.Compare(boardMergeRank(a.info.MergeState), boardMergeRank(b.info.MergeState)); rank != 0 {
+			return rank
+		}
+	}
+	return cmp.Or(strings.Compare(b.sortTime, a.sortTime), strings.Compare(a.info.Title, b.info.Title),
+		strings.Compare(a.info.ID, b.info.ID), boardIdentityOrder(a, b))
+}
+
+func boardGroup(row *boardRow, mode string, today time.Time, loc *time.Location) web.BoardGroup {
+	if mode == "project" {
+		return web.BoardGroup{Key: "project:" + row.project}
+	}
+	at := boardColumnTime(*row)
+	if at == nil || at.UnixMilli() == 0 {
+		return web.BoardGroup{Key: "undated", Order: -1}
+	}
+	for _, edge := range []struct {
+		days int
+		key  string
+	}{{0, "today"}, {-1, "yesterday"}, {-6, "week"}} {
+		start := today.AddDate(0, 0, edge.days)
+		if !at.Before(start) {
+			return web.BoardGroup{Key: edge.key, Order: start.UnixMilli()}
+		}
+	}
+	if row.column == "done" {
+		local := at.In(loc)
+		start := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, loc).UnixMilli()
+		return web.BoardGroup{Key: "month:" + strconv.FormatInt(start, 10), Order: start}
+	}
+	return web.BoardGroup{Key: "older"}
+}
+
+func boardEligible(row *boardRow) bool {
+	t := row.info
+	if t.Source != "" || !t.Kontora || !t.CanControl || t.ExecutionActive {
+		return false
+	}
+	return t.Status == "human_review" || t.Status == "open" && t.Kind != string(ticket.KindEpic) && t.ScheduledAt == ""
+}
+
+func newBoardActivity(running int) web.BoardActivity {
+	return web.BoardActivity{
+		RunningAgents: running,
+		StatusCounts:  map[string]int{"in_progress": 0, "todo": 0, "paused": 0, "done": 0, "needsInput": 0},
+		AgentRunning:  map[string]int{},
+	}
+}
+
+func countBoardActivity(res *web.BoardActivity, status, agent string, active, waiting bool) {
+	if active {
+		res.StatusCounts["in_progress"]++
+		if agent != "" {
+			res.AgentRunning[agent]++
+		}
+	} else if _, ok := res.StatusCounts[status]; ok && status != "in_progress" && status != "needsInput" {
+		res.StatusCounts[status]++
+	}
+	if waiting {
+		res.StatusCounts["needsInput"]++
+		if active {
+			res.GlobalNeedsInput++
+		}
+	}
+}
+
+func (d *Daemon) BoardActivity() web.BoardActivity {
+	cfg := d.config()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	result := newBoardActivity(len(d.running))
+	for _, ts := range d.tickets {
+		t := ts.ticket
+		if !t.Kontora || t.IsPassiveEpic() || (!cfg.IsBoardStatus(string(t.Status)) && !t.IsRunning()) {
+			continue
+		}
+		_, waiting := d.waiting[t.ID]
+		var agent string
+		if t.IsRunning() {
+			agent = app.ResolveViewAgent(cfg, t)
+		}
+		countBoardActivity(&result, string(t.Status), agent, t.IsRunning(), waiting)
+	}
+	return result
+}
+
+func (d *Daemon) QueryBoard(ctx context.Context, q web.BoardQueryRequest) web.BoardQueryResponse {
+	if q.Retry {
+		generations := make([]*secondaryGeneration, 0)
+		for _, source := range d.ListTicketSources() {
+			if q.Source == "" || q.Source == source.ID {
+				generations = append(generations, d.requestSecondaryObservation(source.ID))
+			}
+		}
+		for _, g := range generations {
+			select {
+			case <-g.done:
+			case <-ctx.Done():
+				return web.BoardQueryResponse{}
+			}
+		}
+	}
+	cfg := d.config()
+	name := d.instanceName
+	if name == "" {
+		name = "this machine"
+	}
+	res := web.BoardQueryResponse{
+		Windows: []web.BoardPage{}, Statuses: []string{},
+		Sources: []web.TicketSourceInfo{{ID: "primary", Name: name, Path: cfg.TicketsDir, Available: true}},
+		Columns: map[string]web.BoardCount{}, SourceCounts: map[string]int{},
+		Facets: map[string]map[string]int{},
+	}
+	for _, key := range []string{"project", "agent", "machine", "epic", "is", "project_pick"} {
+		res.Facets[key] = map[string]int{}
+	}
+	statusSet := make(map[string]bool)
+	for _, status := range slices.Concat(config.BoardStatusOrder, cfg.Statuses) {
+		statusSet[status] = true
+		res.Columns[boardColumn(status)] = web.BoardCount{}
+	}
+	rows := make([]boardRow, 0)
+	d.secondaryMu.Lock()
+	for id, catalog := range d.secondary {
+		source := catalog.source
+		res.Sources = append(res.Sources, source)
+		if !source.Available {
+			continue
+		}
+		for _, info := range catalog.board {
+			rows = append(rows, boardRow{info: info, source: id, machine: source.Name})
+		}
+	}
+	d.secondaryMu.Unlock()
+	slices.SortFunc(res.Sources[1:], func(a, b web.TicketSourceInfo) int { return strings.Compare(a.Path, b.Path) })
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	res.BoardActivity = newBoardActivity(len(d.running))
+	for _, ts := range d.tickets {
+		if ts.ticket.IsPassiveEpic() || (!cfg.IsBoardStatus(string(ts.ticket.Status)) && !ts.ticket.IsRunning()) {
+			continue
+		}
+		rows = append(rows, boardRow{info: d.primaryBoardInfo(cfg, ts), source: "primary", machine: name, state: ts})
+	}
+	if ctx.Err() != nil {
+		return res
+	}
+	filterBoardRows(q, &res, rows, statusSet, cfg.Statuses, func(row *boardRow) web.TicketInfo {
+		if row.state != nil {
+			return d.buildTicketInfo(cfg, row.state, false)
+		}
+		return row.info
+	})
+	return res
+}
+
+func filterBoardRows(q web.BoardQueryRequest, res *web.BoardQueryResponse, rows []boardRow, statuses map[string]bool, custom []string, project func(*boardRow) web.TicketInfo) {
+	partitions := newBoardPartitions(&q)
+	filter := boardRowFilter{query: &q, text: archiveLower(q.Text), agentPick: archiveLower(q.AgentPick)}
+	for i := range rows {
+		row := &rows[i]
+		row.column = boardColumn(row.info.Status)
+		basename := ticketQueryPathBasename(row.info.Path)
+		row.project = row.info.Project
+		if row.project == "" {
+			row.project = basename
+		}
+		sourceMatches := q.Source == "" || q.Source == row.source
+		countBoardInventory(res, row, statuses, sourceMatches)
+		input := boardNeedsInput(row.info)
+		if filter.matchAndCountFacets(res, row, basename, input, sourceMatches) {
+			partitions.addMatch(res, row, input)
+		}
+	}
+	slices.Sort(res.Statuses)
+	partitions.appendGroups(res)
+	appendBoardWindows(&q, res, &partitions, custom, project)
+}
+
+func countBoardInventory(res *web.BoardQueryResponse, row *boardRow, statuses map[string]bool, sourceMatches bool) {
+	t := row.info
+	if !statuses[t.Status] {
+		statuses[t.Status] = true
+		res.Statuses = append(res.Statuses, t.Status)
+	}
+	res.SourceCounts[row.source]++
+	if t.Source == "" && t.Kontora {
+		countBoardActivity(&res.BoardActivity, t.Status, t.Agent, t.ExecutionActive, t.WaitingForInput)
+	}
+	count := res.Columns[row.column]
+	if sourceMatches {
+		count.Unfiltered++
+	}
+	res.Columns[row.column] = count
+}
+
+type boardRowFilter struct {
+	query           *web.BoardQueryRequest
+	text, agentPick string
+}
+
+type boardFacetMatch struct {
+	key, name string
+	pass      bool
+}
+
+func (f boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *boardRow, basename string, input, sourceMatches bool) bool {
+	q, t := f.query, row.info
+	epicID := ticketQueryEpicID(t)
+	epic, machine, agent := archiveLower(epicID), archiveLower(row.machine), archiveLower(t.Agent)
+	projectTerm := len(q.Project) == 0 || boardMatchesToken(q.Project, row.project, archiveLower(row.project), true)
+	flag := len(q.Flags) == 0 || slices.ContainsFunc(q.Flags, func(name string) bool { return boardFlag(t, name) })
+	facets := [...]boardFacetMatch{
+		{"project", row.project, projectTerm},
+		{"agent", agent, boardMatchesToken(q.Agent, t.Agent, agent, false)},
+		{"machine", machine, boardMatchesToken(q.Machine, row.machine, machine, false)},
+		{"epic", epic, boardMatchesToken(q.Epic, epicID, epic, false)},
+		{"is", "", flag},
+		{"project_pick", row.project, q.ProjectPick == "" || q.ProjectPick == row.project},
+	}
+	// Keep known facet values visible even when the row fails other filters.
+	failed := 0
+	for _, facet := range facets {
+		if !facet.pass {
+			failed++
+		}
+		if facet.name != "" {
+			if _, ok := res.Facets[facet.key][facet.name]; !ok {
+				res.Facets[facet.key][facet.name] = 0
+			}
+		}
+	}
+	if !sourceMatches || q.Column != "" && q.Column != row.column || q.NeedsInput && !input ||
+		f.agentPick != "" && f.agentPick != agent || !q.MatchesActivity(t) || !ticketQueryTextMatches(t, basename, f.text) {
+		return false
+	}
+	countBoardFacets(res, t, facets[:], failed)
+	return failed == 0
+}
+
+func countBoardFacets(res *web.BoardQueryResponse, t web.TicketInfo, facets []boardFacetMatch, failed int) {
+	// Each facet counts rows that pass all filters other than its own.
+	for _, f := range facets {
+		if failed > 1 || failed == 1 && f.pass {
+			continue
+		}
+		if f.key == "is" {
+			for _, name := range []string{"needs-input", "unmerged", "retry", "scheduled"} {
+				if boardFlag(t, name) {
+					res.Facets[f.key][name]++
+				}
+			}
+		} else if f.name != "" {
+			res.Facets[f.key][f.name]++
+		}
+		if f.key == "project_pick" {
+			res.ProjectPickTotal++
+		}
+	}
+}
+
+type boardPartitions struct {
+	columns       map[string][]*boardRow
+	groups        map[string]web.BoardGroup
+	view, groupBy string
+	day           time.Time
+	loc           *time.Location
+	excluded      map[string]bool
+}
+
+func newBoardPartitions(q *web.BoardQueryRequest) boardPartitions {
+	p := boardPartitions{
+		columns: make(map[string][]*boardRow), groups: make(map[string]web.BoardGroup),
+		view: q.View, groupBy: q.GroupBy, excluded: make(map[string]bool, len(q.Excluded)),
+	}
+	if q.GroupBy == "day" {
+		p.day, p.loc, _ = q.LocalDay()
+	}
+	for _, id := range q.Excluded {
+		p.excluded[id] = true
+	}
+	return p
+}
+
+func (p *boardPartitions) addMatch(res *web.BoardQueryResponse, row *boardRow, input bool) {
+	count := res.Columns[row.column]
+	count.Total++
+	if row.column == "done" && row.info.MergeState == "unmerged" {
+		count.Unmerged++
+	}
+	if row.column == "human_review" {
+		if at := boardColumnTime(*row); at != nil && (count.Oldest == nil || at.Before(*count.Oldest)) {
+			count.Oldest = at
+		}
+	}
+	res.Columns[row.column] = count
+	res.Total++
+	if input {
+		res.NeedsInput++
+	}
+	row.sortTime = boardSortTime(*row)
+	p.columns[row.column] = append(p.columns[row.column], row)
+	switch p.view {
+	case "phone-home":
+		p.addPhoneProgress(res, row, input)
+	case "phone-column":
+		p.addPhoneGroup(res, row)
+	}
+}
+
+func (p *boardPartitions) addPhoneProgress(res *web.BoardQueryResponse, row *boardRow, input bool) {
+	t := row.info
+	active := t.Source == "" && t.ExecutionActive
+	if !input && row.column != "in_progress" && !active {
+		return
+	}
+	key := ":progress"
+	if input {
+		key = ":input"
+	}
+	row.progressRank = boardStatusRank(t.Status) + 1
+	if input || active {
+		row.progressRank = 0
+		if t.StartedAt != nil {
+			row.progressTime = t.StartedAt.UnixMilli()
+		}
+	} else if t.Status == "in_progress" {
+		row.progressRank = 4
+	}
+	p.columns[key] = append(p.columns[key], row)
+	count := res.Columns[key]
+	count.Total++
+	res.Columns[key] = count
+}
+
+func (p *boardPartitions) addPhoneGroup(res *web.BoardQueryResponse, row *boardRow) {
+	group := boardGroup(row, p.groupBy, p.day, p.loc)
+	row.group = group.Key
+	group.Count = p.groups[group.Key].Count + 1
+	p.groups[group.Key] = group
+	if boardEligible(row) {
+		p.columns[":eligible"] = append(p.columns[":eligible"], row)
+		res.Eligible++
+		// Report exclusions without removing rows from the eligible window.
+		if id := row.info.ID; p.excluded[id] {
+			res.EligibleExcluded = append(res.EligibleExcluded, id)
+		}
+	}
+}
+
+func (p *boardPartitions) appendGroups(res *web.BoardQueryResponse) {
+	for _, group := range p.groups {
+		res.Groups = append(res.Groups, group)
+	}
+	slices.SortFunc(res.Groups, func(a, b web.BoardGroup) int {
+		return cmp.Or(cmp.Compare(b.Order, a.Order), strings.Compare(boardGroupLabel(a.Key), boardGroupLabel(b.Key)), strings.Compare(a.Key, b.Key))
+	})
+}
+
+type boardWindowOrder struct {
+	columns     map[string][]*boardRow
+	sorted      map[string]bool
+	resultOrder []string
+	desktop     bool
+}
+
+func (o *boardWindowOrder) orderedColumn(key string) []*boardRow {
+	rows := o.columns[key]
+	if !o.sorted[key] {
+		slices.SortFunc(rows, func(a, b *boardRow) int {
+			if key == ":progress" || key == ":input" {
+				return cmp.Or(cmp.Compare(a.progressRank, b.progressRank), cmp.Compare(b.progressTime, a.progressTime), boardIdentityOrder(a, b))
+			}
+			return boardColumnOrder(a, b, o.desktop)
+		})
+		o.sorted[key] = true
+	}
+	return rows
+}
+
+func (o *boardWindowOrder) candidates(key string) []*boardRow {
+	if key != ":results" {
+		return o.orderedColumn(key)
+	}
+	var rows []*boardRow
+	for _, col := range o.resultOrder {
+		rows = append(rows, o.orderedColumn(col)...)
+	}
+	return rows
+}
+
+func (p *boardPartitions) groupCandidates(rows []*boardRow, group string) []*boardRow {
+	matching := make([]*boardRow, 0, p.groups[group].Count)
+	for _, row := range rows {
+		if row.group == group {
+			matching = append(matching, row)
+		}
+	}
+	return matching
+}
+
+func appendBoardWindows(q *web.BoardQueryRequest, res *web.BoardQueryResponse, partitions *boardPartitions, custom []string, project func(*boardRow) web.TicketInfo) {
+	order := boardWindowOrder{
+		columns: partitions.columns, sorted: make(map[string]bool), desktop: q.View == "desktop",
+		resultOrder: slices.Concat([]string{"open", "in_progress", "human_review"}, custom, []string{"done", "cancelled"}, res.Statuses),
+	}
+	for _, w := range q.Windows {
+		candidates := order.candidates(w.Column)
+		group := w.Group
+		if group != "" {
+			if group == ":first" && len(res.Groups) > 0 {
+				group = res.Groups[0].Key
+			}
+			candidates = partitions.groupCandidates(candidates, group)
+		}
+		page, ok := boardWindowPage(q, w, group, candidates, project)
+		if !ok {
+			res.Stale = true
+			return
+		}
+		res.Windows = append(res.Windows, page)
+	}
+}
+
+func boardWindowPage(q *web.BoardQueryRequest, w web.BoardWindow, group string, candidates []*boardRow, project func(*boardRow) web.TicketInfo) (web.BoardPage, bool) {
+	page := web.BoardPage{Column: w.Column, Group: w.Group, Total: len(candidates), Tickets: []web.TicketInfo{}}
+	offset, _ := q.PageOffset(w)
+	end := min(offset+w.Limit, len(candidates))
+	if w.Continue != "" || end < len(candidates) {
+		snapshot := boardWindowSnapshot(group, candidates)
+		if w.Continue != "" && w.Continue != q.Continuation(w, offset, snapshot) {
+			return web.BoardPage{}, false
+		}
+		if end < len(candidates) {
+			page.Continue = q.Continuation(w, end, snapshot)
+		}
+	}
+	for i := offset; i < end; i++ {
+		page.Tickets = append(page.Tickets, project(candidates[i]))
+	}
+	return page, true
+}
+
+func boardWindowSnapshot(group string, rows []*boardRow) [sha256.Size]byte {
+	h := sha256.New()
+	_, _ = io.WriteString(h, group+"\x00")
+	for _, row := range rows {
+		_, _ = io.WriteString(h, row.source+"\x00"+row.info.ID+"\x00")
+	}
+	return [sha256.Size]byte(h.Sum(nil))
+}
+
+func boardGroupLabel(key string) string {
+	name := strings.TrimPrefix(key, "project:")
+	if name == "" {
+		return "no project"
+	}
+	return strings.ToLower(name)
+}

@@ -604,7 +604,13 @@ func (d *Daemon) DeleteTicket(id string) error {
 			cancel()
 		}
 		d.removeQueuedLocked(id)
-		d.broadcastTicketDeleted(ts)
+		// The watcher may not have adopted a recent archive edit. Preserve
+		// archive membership evidence from either the cached or on-disk ticket.
+		deleted := *ts
+		if current.Status == ticket.StatusArchived {
+			deleted.ticket = current
+		}
+		d.broadcastTicketDeleted(&deleted)
 		delete(d.tickets, id)
 		d.forgetNotifyLocked(id)
 		if current.Parent != "" {
@@ -981,15 +987,24 @@ func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) er
 	}
 }
 
-// ListArchivedTickets returns the Archive view's rows: every ticket in the
-// store whose status is archived, in no particular order — the view sorts.
+// ListArchivedTickets returns every primary archived ticket in no particular order.
 func (d *Daemon) ListArchivedTickets() []web.ArchivedTicketInfo {
-	d.mu.Lock()
+	rows, _ := d.listArchivedTickets(context.Background())
+	return rows
+}
+
+func (d *Daemon) listArchivedTickets(ctx context.Context) ([]web.ArchivedTicketInfo, error) {
+	if err := lockWithContext(ctx, &d.mu); err != nil {
+		return nil, err
+	}
 	defer d.mu.Unlock()
 
 	cfg := d.config()
 	rows := make([]web.ArchivedTicketInfo, 0)
 	for _, ts := range d.tickets {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		t := ts.ticket
 		if t.ID == "" || t.Status != ticket.StatusArchived {
 			continue
@@ -1018,7 +1033,7 @@ func (d *Daemon) ListArchivedTickets() []web.ArchivedTicketInfo {
 		}
 		rows = append(rows, row)
 	}
-	return rows
+	return rows, ctx.Err()
 }
 
 // historyWallSeconds is the interval from the first run that started to the
@@ -2057,6 +2072,15 @@ func (d *Daemon) broadcastTicketUpdateLocking(id string) {
 	d.broadcastTicketUpdate(id)
 }
 
+// broadcastTicketRestored tells Archive that an existing row left the archive.
+// The ordinary ticket_updated event still carries the ticket's new state.
+// Must be called with d.mu held.
+func (d *Daemon) broadcastTicketRestored(id string) {
+	if d.broker != nil {
+		d.broker.Broadcast(web.TicketEvent{Type: "ticket_restored", Ticket: web.TicketInfo{ID: id}})
+	}
+}
+
 // broadcastTicketDeleted sends a ticket_deleted event for the given ticket.
 // Must be called with d.mu held.
 func (d *Daemon) broadcastTicketDeleted(ts *ticketState) {
@@ -2112,15 +2136,7 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 	d.decorateNotes(cfg, ts.ticket.ID, info.Notes)
 	info.Blockers = d.blockersLocked(ts.ticket)
 	info.Ready = len(info.Blockers) == 0
-	mt := ts.modTime
-	if mt.IsZero() && ts.filePath != "" {
-		if st, err := os.Stat(ts.filePath); err == nil {
-			mt = st.ModTime()
-		}
-	}
-	if !mt.IsZero() {
-		info.UpdatedAt = &mt
-	}
+	info.UpdatedAt = ticketModTime(ts)
 	if w, ok := d.waiting[ts.ticket.ID]; ok {
 		since := w.Since
 		info.WaitingForInput = true
@@ -2146,6 +2162,19 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 		info.Blocks, info.Children = d.relatedLocked(cfg, ts.ticket.ID)
 	}
 	return info
+}
+
+func ticketModTime(ts *ticketState) *time.Time {
+	mt := ts.modTime
+	if mt.IsZero() && ts.filePath != "" {
+		if st, err := os.Stat(ts.filePath); err == nil {
+			mt = st.ModTime()
+		}
+	}
+	if mt.IsZero() {
+		return nil
+	}
+	return &mt
 }
 
 // decorateNotes fills in what the body alone cannot say: the author's kind,

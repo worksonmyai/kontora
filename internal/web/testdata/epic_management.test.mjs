@@ -228,8 +228,85 @@ test('confirmed removal unparents only the captured child and keeps its ticket',
   });
   assert.equal(calls[0][0], '/api/tickets/a/unparent');
   assert.equal(calls[0][1].method, 'POST');
-  assert.equal(calls[0][1].body, undefined);
+  assert.deepEqual(JSON.parse(calls[0][1].body), { expected_parent: 'epic-a' });
   assert.ok(a.tickets.find(t => t.id === 'a'));
+});
+
+test('a stream move invalidates the old removal confirmation and in-flight membership read', async () => {
+  const a = app();
+  a._epicScope = a.epicRollup('epic-a');
+  a.boardScoped = true;
+  a.currentView = 'board';
+  let oldLookup;
+  a.ticketLookupRun = (_channel, _request, options) => { oldLookup = options; };
+  a._epicLoadScope('epic-a');
+  a.epicConfirmRemove('a');
+  assert.ok(oldLookup.current());
+  assert.deepEqual(a.epicRemoveTarget, { owner: 'epic-a', id: 'a' });
+
+  await withFetch(() => assert.fail('known former child must not be unparented'), async () => {
+    a.epicObserveTicket({ id: 'a', status: 'open', parent: { id: 'epic-b' } });
+    assert.equal(a.epicRemoveTarget, null);
+    assert.equal(oldLookup.current(), false);
+    assert.equal(a._epicMembers('epic-a').some(child => child.id === 'a'), false);
+    assert.equal(await a.epicRemoveConfirmed(), false);
+    assert.equal(await a.epicMoveOut('a'), false);
+  });
+});
+
+test('add-existing search failure is distinct from a successful empty retry', () => {
+  const a = app(), requests = [];
+  a.boardScoped = true;
+  a.epicCandidateOpen = true;
+  a.ticketLookupSearch = (_channel, query, options) => requests.push({ query, options });
+  a.epicSearchCandidates('needle');
+  requests[0].options.fail(new Error('offline'));
+  assert.equal(a._epicCandidateError, true);
+  assert.equal(a._epicCandidateResults, null);
+  assert.match(a.epicPickerMarkup, /epicSearchCandidates\(epicCandidateQuery\).*Retry/);
+
+  a.epicSearchCandidates(a.epicCandidateQuery);
+  assert.equal(requests[1].query, 'needle');
+  assert.equal(a._epicCandidateError, false);
+  assert.equal(a._epicCandidateResults, null);
+  requests[1].options.apply({ tickets: [] });
+  assert.deepEqual(a._epicCandidateResults, []);
+});
+
+test('scoped child retry checks the stage, attempt, and graph state the user reviewed', async t => {
+  const graph_execution = { wait_authority: true, wait: { id: 'wait-1', phase: 'pending', disarmed: true } };
+  const cases = [
+    ['different stage', { stage: 'publish' }],
+    ['different attempt', { attempt: 2 }],
+    ['changed wait', { graph_execution: { ...graph_execution, wait: { ...graph_execution.wait, phase: 'ready' } } }],
+    ['unchanged', { graph_execution: { ...graph_execution, transitions: [{ from: 'old' }] } }, true],
+  ];
+  for (const [name, change, allowed] of cases) await t.test(name, async () => {
+    const a = app();
+    const child = { id: 'off-page', parent: { id: 'epic-a' }, status: 'paused', kontora: true,
+      stage: 'plan', attempt: 1, graph_execution };
+    a._epicScope = { id: 'epic-a', children: [child] };
+    a.boardScoped = true;
+    a.currentView = 'board';
+    a.readExactTicket = kontoraDetail().readExactTicket;
+    a.applyTicketUpdate = () => {};
+    a.showToast = () => {};
+    a.needsInitModal = () => false;
+    const command = a.epicChildLifecycleActions(child)[0];
+    assert.equal(command.id, 'retry');
+    const calls = [];
+    await withFetch(async (url, opts) => {
+      calls.push(url);
+      if (opts.method === 'POST') assert.equal(url, '/api/tickets/off-page/retry');
+      else assert.equal(opts.cache, 'no-store');
+      return { ok: true, json: async () => ({ ...child, ...change }) };
+    }, async () => {
+      const result = await a.epicChildCommand(child, command);
+      assert.equal(result.outcome, allowed ? 'success' : 'obsolete', result.error);
+      if (!allowed) assert.match(a.epicManagementErrors['epic-a'], /review it before trying again/i);
+    });
+    assert.deepEqual(calls, allowed ? ['/api/tickets/off-page', '/api/tickets/off-page/retry'] : ['/api/tickets/off-page']);
+  });
 });
 
 test('palette membership activation uses the row owner rather than current selection', async () => {

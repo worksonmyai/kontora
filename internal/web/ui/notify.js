@@ -345,7 +345,7 @@ export function kontoraNotify() {
         }
         var before = notifyPreferencesSignature(this.sameTicket(this.selectedTicket, t) ? this.selectedTicket : t);
         try {
-          var res = await fetch(this.ticketURL(t), {
+          var res = await fetch(this.ticketURL(t, '', 'PUT'), {
             method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
           });
           if (!res.ok) {

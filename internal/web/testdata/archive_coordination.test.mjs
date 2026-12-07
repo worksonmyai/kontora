@@ -5,23 +5,41 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import vm from 'node:vm';
 
-// These tests run the daemon's compiled IIFE without DOM rendering or real network requests.
+// Run the bundled app without a DOM or a network. The transport deliberately
+// ignores abort, so a response or JSON decode can still finish after abort.
 const bundle = fs.readFileSync(process.env.KONTORA_BUNDLE, 'utf8');
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 };
-const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-const row = (id, title = id) => ({ id, title, status: 'done' });
-const response = tickets => ({ ok: true, status: 200, json: async () => ({ tickets }) });
-const ids = state => [...state.archiveRows].map(r => r.id);
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const row = (id, fields = {}) => ({ id, title: id, status: 'done', ...fields });
+const rows = (start, count) => Array.from({ length: count }, (_, i) => row(`arc-${start + i}`));
+const payload = (tickets, fields = {}) => ({ tickets, total: tickets.length, shown: tickets.length,
+  facets: Object.fromEntries(['project', 'status', 'agent', 'pipeline'].map(key => [key, [...new Set(tickets.map(r => r[key]).filter(Boolean))]])), ...fields });
+const response = (tickets, fields) => ({ ok: true, status: 200, json: async () => payload(tickets, fields) });
+const ids = state => [...state.archiveVisibleRows()].map(r => r.id);
+const query = request => JSON.parse(request.options.body);
 
-function harness(reactive = false) {
+function harness({ reactive = false, events = false } = {}) {
   const requests = [];
+  const searchTimers = new Map();
+  const listeners = new Map();
   const ctx = {
-    console, setTimeout, clearTimeout, structuredClone, TextEncoder,
+    console, structuredClone, TextEncoder, AbortController,
+    setTimeout(fn, delay) {
+      if (delay !== 150) return setTimeout(fn, delay);
+      const timer = {};
+      searchTimers.set(timer, fn);
+      return timer;
+    },
+    clearTimeout(timer) {
+      if (!searchTimers.delete(timer)) clearTimeout(timer);
+    },
     setInterval() {}, clearInterval() {},
+    requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
+    EventSource: class { addEventListener(type, receive) { listeners.set(type, receive); } },
     localStorage: { getItem() { return null; }, setItem() {} },
     window: { innerWidth: 1200, addEventListener() {} },
     document: { documentElement: { style: {} }, getElementById() { return null; } },
@@ -36,7 +54,6 @@ function harness(reactive = false) {
   if (reactive) {
     ctx.window.Element = class {};
     ctx.MutationObserver = class { observe() {} };
-    // The coordinator needs Alpine's proxies, not its document startup.
     ctx.queueMicrotask = () => {};
     ctx.document.createElement = () => ({ style: {} });
     ctx.document.addEventListener = () => {};
@@ -48,298 +65,489 @@ function harness(reactive = false) {
   const state = reactive ? ctx.window.Alpine.reactive(raw) : raw;
   state.currentView = 'archive';
   const applied = [];
-  state.applyTicketUpdate = ticket => applied.push(ticket);
+  const update = state.applyTicketUpdate.bind(state);
+  state.applyTicketUpdate = ticket => {
+    applied.push(ticket);
+    if (events) update(ticket);
+  };
   state.recomputeBoard = () => {};
+  state.scheduleBoardActivityRefresh = () => {};
   state.showToast = () => {};
-  return { state, requests, applied };
+  state.writeHash = () => {};
+  if (events) state.connectSSE();
+  return { state, requests, applied, emit(type, payload) {
+    assert.ok(listeners.has(type), `listens for ${type}`);
+    listeners.get(type)({ data: JSON.stringify(payload) });
+  }, typeSearch() {
+    for (const [timer, run] of searchTimers) { searchTimers.delete(timer); run(); }
+  } };
 }
 
 function reopen(state) {
   state.closeArchive();
   state.currentView = 'board';
   state.currentView = 'archive';
-  state.openArchive();
+  return state.openArchive();
 }
 
-test('archive requests are single-flight with one trailing refresh per burst', async () => {
+for (const reactive of [false, true]) {
+  test(`archive parses search, sends pills and date cutoff, and resets stale pages (reactive=${reactive})`, async () => {
+    const { state, requests, typeSearch } = harness({ reactive });
+    state.now = Date.UTC(2026, 6, 1, 12);
+    state.archiveStatus = 'done';
+    state.archiveRange = '7d';
+    const first = state.openArchive();
+    state.archiveQuery = 'obsolete';
+    state.archiveQuery = 'Refresh project:="Core API" branch:wip/"old fix" HTTP';
+    state.archiveResetWindow(); // Input also calls this; it must not skip the debounce.
+    state.archiveLoad(); // Neither may a background refresh.
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].options.signal.aborted, true);
+    typeSearch();
+    const latest = requests[1];
+    assert.equal(latest.url, '/api/archive/query');
+    assert.equal(latest.options.method, 'POST');
+    assert.equal(latest.options.headers['Content-Type'], 'application/json');
+    assert.deepEqual(query(latest), {
+      text: 'refresh http', tokens: [
+        { key: 'project', value: 'Core API', exact: true },
+        { key: 'branch', value: 'wip/old fix', exact: false },
+      ],
+      status: 'done', project: '', pipeline: 'all', agent: 'all', cutoff_ms: Date.UTC(2026, 5, 24, 12),
+      sort_key: 'archived', sort_dir: 'desc', offset: 0, limit: 100,
+    });
+    assert.deepEqual([...state.archiveView().tokens].map(t => t.term), ['project:="Core API"', 'branch:wip/"old fix"']);
+    requests[0].resolve({ ok: false, status: 401 });
+    await first;
+    assert.equal(state.needsAuth, false);
+    assert.equal(state.archiveLoading, true);
+    latest.resolve(response([row('current')]));
+    await tick();
+    assert.equal(state.archiveLoading, false);
+    assert.deepEqual(ids(state), ['current']);
+    state.archiveQuery = ''; // Desktop Escape only assigns the model.
+    typeSearch();
+    assert.equal(query(requests[2]).text, '');
+    requests[2].resolve(response([]));
+    await tick();
+  });
+}
+
+test('Show more fetches the next slice; counts and facets describe the whole query', async () => {
   const { state, requests } = harness();
-  const first = state.archiveLoad();
-  for (let i = 0; i < 20; i++) state.archiveLoad();
-  assert.equal(requests.length, 1);
-  requests[0].resolve(response([row('old')]));
+  const first = state.openArchive();
+  const facets = { status: ['done', 'superseded'], project: ['Far project'], pipeline: [], agent: [] };
+  const meta = { total: 250, shown: 125, facets };
+  requests[0].resolve(response(rows(0, 100), meta));
   await first;
+  assert.equal(state.archiveCountLine(), '250 archived · 125 shown · 100 drawn');
+  assert.equal(state.archiveHiddenCount(), 25);
+  assert.deepEqual([...state.archiveOptions('project')], ['', 'Far project']);
+  assert.deepEqual([...state.archiveOptions('status')], ['all', 'done', 'superseded']);
+  const more = state.archiveShowMore();
+  state.archiveShowMore();
   assert.equal(requests.length, 2);
-  requests[1].resolve(response([row('fresh')]));
+  assert.equal(query(requests[1]).offset, 100);
+  requests[1].resolve(response(rows(100, 25), meta));
+  await more;
+  assert.equal(state.archiveVisibleRows().length, 125);
+  assert.equal(state.archiveHiddenCount(), 0);
+  assert.equal(state.archiveCountLine(), '250 archived · 125 shown');
+
+  const refreshing = state.archiveLoad();
+  requests[2].resolve(response(rows(0, 100), meta));
   await tick();
-  assert.deepEqual(ids(state), ['fresh']);
-  assert.equal(requests.length, 2);
-  assert.equal(state.archiveLoading, false);
+  assert.equal(query(requests[3]).offset, 100, 'refresh keeps the expanded window');
+  requests[3].resolve(response(rows(100, 25), meta));
+  await refreshing;
+  assert.equal(state.archiveVisibleRows().length, 125);
+
+  state.archiveSort('wall');
+  assert.equal(query(requests[4]).offset, 0);
+  assert.equal(query(requests[4]).sort_key, 'wall');
+  assert.equal(query(requests[4]).sort_dir, 'desc');
+  requests[4].resolve(response(rows(0, 100), meta));
+  await tick();
+  assert.equal(state.archiveVisibleRows().length, 100, 'sort starts the window over');
 });
 
-test('pending json decode, catch and finalizer are fenced across close/reopen', async () => {
-  for (const fail of [false, true]) {
-    const { state, requests } = harness();
+test('a changed count rebuilds the prefix instead of mixing pages', async () => {
+  const { state, requests } = harness();
+  const first = state.openArchive();
+  requests[0].resolve(response(rows(0, 100), { total: 101, shown: 101 }));
+  await first;
+  const more = state.archiveShowMore();
+  requests[1].resolve(response(rows(101, 2), { total: 102, shown: 102 }));
+  await more;
+  assert.equal(query(requests[2]).offset, 0);
+  requests[2].resolve(response([row('new'), ...rows(0, 99)], { total: 102, shown: 102 }));
+  await tick();
+  requests[3].resolve(response(rows(99, 2), { total: 102, shown: 102 }));
+  await tick();
+  assert.deepEqual(ids(state), ['new', ...rows(0, 101).map(r => r.id)]);
+});
+
+for (const fail of [false, true]) {
+  test(`closing aborts a pending JSON decode without delaying reopen (failure=${fail})`, async () => {
+    const { state, requests } = harness({ reactive: true });
     const decoding = deferred();
-    const first = state.archiveLoad();
+    const first = state.openArchive();
     requests[0].resolve({ ok: true, json: () => decoding.promise });
     await tick();
-    state.archiveLoad(); // obsolete trailing refresh must also be discarded
-    reopen(state);
-    assert.equal(requests.length, 1, 'reopened epoch waits for the previous list decode');
-    assert.equal(state.archiveLoading, true);
-    if (fail) decoding.reject(new Error('obsolete decode'));
-    else decoding.resolve({ tickets: [row('obsolete')] });
+    const second = reopen(state);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].options.signal.aborted, true);
+    if (fail) decoding.reject(new Error('old error'));
+    else decoding.resolve(payload([row('obsolete')]));
     await first;
     assert.deepEqual(ids(state), []);
     assert.equal(state.archiveError, null);
     assert.equal(state.archiveLoading, true);
-    assert.equal(requests.length, 2);
     requests[1].resolve(response([row('current')]));
-    await tick();
+    await second;
     assert.deepEqual(ids(state), ['current']);
     assert.equal(state.archiveLoading, false);
-  }
-});
+  });
+}
 
-test('obsolete HTTP errors and authentication cannot mutate reopened view', async () => {
-  for (const status of [401, 500]) {
-    const { state, requests } = harness();
-    const first = state.archiveLoad();
-    reopen(state);
-    requests[0].resolve({ ok: false, status });
-    await first;
-    assert.equal(state.needsAuth, false);
-    assert.equal(state.archiveError, null);
-    assert.equal(state.archiveLoading, true);
-    requests[1].resolve(response([]));
-    await tick();
-  }
-});
-
-test('current errors settle and permit another request', async () => {
+test('a pill change overtakes a pending append, even if its JSON was already decoding', async () => {
   const { state, requests } = harness();
-  const first = state.archiveLoad();
-  requests[0].reject(new Error('offline'));
+  const first = state.openArchive();
+  requests[0].resolve(response(rows(0, 100), { total: 120, shown: 120 }));
   await first;
-  assert.equal(state.archiveError, 'offline');
-  assert.equal(state.archiveLoading, false);
-  const next = state.archiveLoad();
-  requests[1].resolve(response([]));
-  await next;
-  assert.equal(state.archiveError, null);
+  const more = state.archiveShowMore();
+  const decoding = deferred();
+  requests[1].resolve({ ok: true, json: () => decoding.promise });
+  await tick();
+  state.archiveSetFilter('status', 'cancelled');
+  assert.equal(requests[1].options.signal.aborted, true);
+  assert.equal(query(requests[2]).offset, 0);
+  assert.equal(query(requests[2]).status, 'cancelled');
+  requests[2].resolve(response([row('correct', { status: 'cancelled' })], { total: 120 }));
+  await tick();
+  decoding.resolve(payload(rows(100, 20), { total: 120, shown: 120 }));
+  await more;
+  assert.deepEqual(ids(state), ['correct']);
 });
 
-test('SSE patches and drops, including absent IDs, beat an in-flight snapshot', async () => {
-  const { state, requests } = harness();
-  state.archiveRows = [row('patch'), row('delete')];
+test('SSE patch and delete win over an in-flight page and coalesce a trailing refresh', async () => {
+  const { state, requests } = harness({ reactive: true });
+  const initial = state.openArchive();
+  requests[0].resolve(response([row('patch'), row('deleted')]));
+  await initial;
   const first = state.archiveLoad();
+  const decoding = deferred();
+  requests[1].resolve({ ok: true, json: () => decoding.promise });
+  await tick();
+  state.archivePatchRow({ id: 'patch', title: 'Updated', archived_from: 'cancelled' });
+  state.archiveDropRow('deleted');
+  for (let i = 0; i < 10; i++) state.archivePatchRow({ id: `unknown-${i}` });
+  assert.equal(requests.length, 2);
+  assert.deepEqual(ids(state), ['patch']);
+  assert.equal(state.archiveRows[0].title, 'Updated');
+  decoding.resolve(payload([row('patch'), row('deleted')]));
+  await first;
+  assert.equal(requests.length, 3);
+  assert.deepEqual(ids(state), ['patch']);
+  requests[2].resolve(response([row('patch', { title: 'Updated' }), row('new')]));
+  await tick();
+  assert.deepEqual(ids(state), ['patch', 'new']);
+  assert.equal(state.archiveLoading, false);
+});
+
+test('unrelated off-page primary updates do not restart the first page or Show more', async () => {
+  const { state, requests, emit } = harness({ reactive: true, events: true });
+  state.boardScoped = true;
+  const first = state.openArchive();
+  const meta = { total: 102, shown: 102 };
   const decoding = deferred();
   requests[0].resolve({ ok: true, json: () => decoding.promise });
   await tick();
-  state.archivePatchRow({ id: 'patch', title: 'updated', archived_from: 'cancelled' });
-  const patched = state.archiveRows[0];
-  state.archiveDropRow('delete');
-  state.archiveDropRow('absent');
-  decoding.resolve({ tickets: [row('patch', 'stale'), row('delete'), row('absent'), row('other')] });
+  for (let i = 0; i < 10; i++) emit('ticket_updated', { id: `live-${i}`, status: 'done' });
+  assert.deepEqual([...state.tickets], [], 'updates are outside the scoped board');
+  decoding.resolve(payload(rows(0, 100), meta));
   await first;
-  assert.deepEqual(ids(state).sort(), ['other', 'patch']);
-  assert.equal(state.archiveRows.find(r => r.id === 'patch'), patched);
-  assert.equal(patched.title, 'updated');
+  assert.equal(requests.length, 1);
+  assert.deepEqual(ids(state), rows(0, 100).map(row => row.id));
+
+  const more = state.archiveShowMore();
+  assert.equal(query(requests[1]).offset, 100);
+  for (let i = 0; i < 10; i++) emit('ticket_updated', { id: `live-${i}`, status: 'open' });
+  emit('ticket_deleted', { id: 'ordinary-deletion', status: 'done' });
+  requests[1].resolve(response(rows(100, 2), meta));
+  await more;
+  assert.equal(requests.length, 2);
+  assert.deepEqual(ids(state), rows(0, 102).map(row => row.id));
 });
 
-test('unknown archive patches coalesce a trailing list refresh', async () => {
-  const { state, requests } = harness();
-  const first = state.archiveLoad();
-  for (let i = 0; i < 20; i++) state.archivePatchRow({ id: 'new' });
-  assert.equal(requests.length, 1);
-  requests[0].resolve(response([]));
+test('uncertain refreshes publish completed reads and coalesce; Show more extends a background read', async () => {
+  const { state, requests } = harness({ reactive: true });
+  const meta = { total: 120, shown: 120 };
+  const first = state.openArchive();
+  for (let i = 0; i < 10; i++) state.archiveLoad();
+  requests[0].resolve(response(rows(0, 100), meta));
   await first;
-  assert.equal(requests.length, 2);
-  requests[1].resolve(response([row('new')]));
+  assert.equal(requests.length, 2, 'one trailing refresh');
+  assert.equal(state.archiveVisibleRows().length, 100, 'the completed page is visible');
+  state.archiveShowMore();
+  state.archiveShowMore();
+  assert.equal(state.archiveWindow, 200);
+  requests[1].resolve(response(rows(0, 100), meta));
   await tick();
-  assert.deepEqual(ids(state), ['new']);
-});
-
-test('optimistic restore IDs survive refreshes; a refusal rolls back once', async () => {
-  const { state, requests } = harness();
-  const original = row('restore');
-  state.archiveRows = [original, row('other')];
-  const restoring = state.archiveRestore('restore');
-  await state.archiveRestore('restore');
-  assert.equal(requests.length, 1);
-  const loading = state.archiveLoad();
-  requests[1].resolve(response([row('restore', 'stale'), row('other')]));
-  await loading;
-  assert.deepEqual(ids(state), ['other']);
-  requests[0].resolve({ ok: false, status: 409, json: async () => ({ error: 'refused' }) });
-  await restoring;
-  assert.deepEqual(ids(state), ['restore', 'other']);
-  assert.equal(state.archiveRows[0], original);
-  assert.equal(state.error, 'refused');
-  assert.equal(state._archiveRestores.size, 0);
-});
-
-for (const { name, oldProject, newProject, selected, label } of [
-  { name: 'removing a project keeps a matching basename', oldProject: 'service', selected: 'service', label: 'service' },
-  { name: 'renaming a project updates the rollback label', oldProject: 'Old', newProject: 'New', selected: '', label: 'New' },
-]) {
-  test(`archive reload during restore: ${name}`, async () => {
-    const { state, requests } = harness(true);
-    const path = '/repo/service';
-    const original = { ...row('restore'), path, project: oldProject };
-    state.configCache = { projects: [{ name: oldProject, path }] };
-    state.archiveRows = [original];
-    state.archiveSetFilter('project', oldProject);
-    const restoring = state.archiveRestore('restore');
-
-    state.configCache = { projects: newProject ? [{ name: newProject, path }] : [] };
-    const reloading = state.archiveLoad();
-    requests[1].resolve(response([{ ...original, project: newProject }]));
-    await reloading;
-    assert.deepEqual(ids(state), [], 'The list must not show a row while the restore is pending');
-    assert.equal(state.archiveProject, selected);
-    assert.deepEqual([...state.archiveOptions('project')], selected ? ['', selected] : ['']);
-
-    requests[0].resolve({ ok: false, status: 409, json: async () => ({ error: 'refused' }) });
-    await restoring;
-    assert.deepEqual(ids(state), ['restore']);
-    assert.equal(state.archiveRows[0].project, label);
-    assert.equal(state.archiveProject, selected);
-    assert.equal(state.archiveView().shown, 1);
-  });
-}
-
-test('successful restore cannot be resurrected by a list already in flight', async () => {
-  const { state, requests, applied } = harness();
-  state.archiveRows = [row('restore')];
-  const restoring = state.archiveRestore('restore');
-  const loading = state.archiveLoad();
-  requests[0].resolve({ ok: true, json: async () => ({ id: 'restore', status: 'done' }) });
-  await restoring;
-  requests[1].resolve(response([row('restore')]));
-  await loading;
-  assert.deepEqual(ids(state), []);
-  assert.equal(applied.length, 1);
-});
-
-test('delete while restoring forbids rollback of the captured row', async () => {
-  const { state, requests } = harness();
-  state.archiveRows = [row('restore')];
-  const restoring = state.archiveRestore('restore');
-  state.archiveDropRow('restore');
-  requests[0].reject(new Error('late refusal'));
-  await restoring;
-  assert.deepEqual(ids(state), []);
-  assert.equal(requests.length, 2);
-  requests[1].resolve(response([]));
+  assert.equal(query(requests[2]).offset, 100);
+  for (let i = 0; i < 10; i++) state.archiveLoad();
+  requests[2].resolve(response(rows(100, 20), meta));
   await tick();
-  assert.deepEqual(ids(state), []);
+  assert.deepEqual(ids(state), rows(0, 120).map(row => row.id), 'pagination completes before the next refresh');
+  assert.equal(requests.length, 4);
+  assert.equal(query(requests[3]).offset, 0);
+  requests[3].resolve(response(rows(0, 100), meta));
+  await tick();
+  assert.equal(query(requests[4]).offset, 100, 'trailing refresh preserves the expanded window');
+  requests[4].resolve(response(rows(100, 20), meta));
+  await tick();
+  assert.equal(requests.length, 5);
+  assert.equal(state.archiveLoading, false);
 });
 
-test('old restore callbacks refresh the reopened archive, never insert stale rows', async () => {
-  for (const fail of [false, true]) {
-    const { state, requests, applied } = harness();
-    state.archiveRows = [row('restore', 'captured stale row')];
-    const restoring = state.archiveRestore('restore');
-    const decoding = deferred();
-    requests[0].resolve({ ok: !fail, status: fail ? 409 : 200, json: () => decoding.promise });
-    await tick();
-    reopen(state);
-    // Even a newly opened list must suppress the optimistic ID until its POST settles.
-    requests[1].resolve(response([row('restore', 'snapshot while restoring'), row('other')]));
-    await tick();
-    assert.deepEqual(ids(state), ['other']);
-    decoding.resolve(fail ? { error: 'old refusal' } : { id: 'restore', status: 'done' });
-    await restoring;
-    assert.deepEqual(ids(state), ['other']);
-    assert.equal(applied.length, 0);
-    assert.equal(requests.length, 3);
-    requests[2].resolve(response(fail ? [row('restore', 'current server row')] : []));
-    await tick();
-    assert.deepEqual(ids(state), fail ? ['restore'] : []);
-    if (fail) assert.equal(state.archiveRows[0].title, 'current server row');
-  }
-});
-
-test('pending IDs remain fenced if an old restore settles during the reopened list', async () => {
-  for (const fail of [false, true]) {
-    const { state, requests, applied } = harness();
-    state.archiveRows = [row('restore', 'captured')];
-    const restoring = state.archiveRestore('restore');
-    reopen(state);
+for (const event of ['ticket_restored', 'ticket_deleted']) {
+  test(`${event} for an off-page archived ticket rebuilds Show more with unchanged counts`, async () => {
+    const { state, requests, emit } = harness({ events: true });
+    const meta = { total: 102, shown: 102 };
+    const first = state.openArchive();
+    requests[0].resolve(response(rows(0, 100), meta));
+    await first;
+    const more = state.archiveShowMore();
     const decoding = deferred();
     requests[1].resolve({ ok: true, json: () => decoding.promise });
     await tick();
-    if (fail) requests[0].reject(new Error('old refusal'));
-    else requests[0].resolve({ ok: true, json: async () => ({ id: 'restore', status: 'done' }) });
-    await restoring;
-    assert.equal(requests.length, 2, 'refresh coalesces behind the reopened list');
-    decoding.resolve({ tickets: [row('restore', 'stale snapshot')] });
+    emit(event, event === 'ticket_deleted' ? { id: 'arc-100', status: 'archived' } : { id: 'arc-100' });
+    if (event === 'ticket_restored') emit('ticket_updated', { id: 'arc-100', status: 'done' });
+    decoding.resolve(payload(rows(100, 2), meta));
+    await more;
+    assert.equal(query(requests[2]).offset, 0);
+    assert.equal(ids(state).includes('arc-100'), false);
+    requests[2].resolve(response([row('new'), ...rows(0, 99)], meta));
     await tick();
-    assert.deepEqual(ids(state), [], 'settled optimistic ID remains fenced until trailing refresh');
-    assert.equal(applied.length, 0);
-    assert.equal(requests.length, 3);
-    requests[2].resolve(response(fail ? [row('restore', 'current')] : []));
+    assert.equal(query(requests[3]).offset, 100);
+    requests[3].resolve(response([row('arc-99'), row('arc-101')], meta));
     await tick();
-    assert.deepEqual(ids(state), fail ? ['restore'] : []);
-  }
-});
-
-test('closing without reopening leaves no retained list or stale errors', async () => {
-  const { state, requests } = harness();
-  const loading = state.archiveLoad();
-  state.closeArchive();
-  state.currentView = 'board';
-  requests[0].reject(new Error('late failure'));
-  await loading;
-  assert.deepEqual(ids(state), []);
-  assert.equal(state.archiveError, null);
-  assert.equal(state.archiveLoading, false);
-  assert.equal(requests.length, 1);
-});
-
-for (const outcome of ['success', 'HTTP failure', 'decode failure']) {
-  test(`shipped Alpine archive finalizes ${outcome}, drains bursts and reopens`, async () => {
-    const { state, requests } = harness(true);
-    state.openArchive();
-    for (let i = 0; i < 20; i++) state.archivePatchRow({ id: 'unknown-' + i });
-    assert.equal(requests.length, 1);
-    if (outcome === 'HTTP failure') requests[0].resolve({ ok: false, status: 500 });
-    else if (outcome === 'decode failure') requests[0].resolve({ ok: true, json: async () => { throw new Error('decode'); } });
-    else requests[0].resolve(response([row('first')]));
-    await tick();
-    assert.equal(requests.length, 2, 'reactive finalizer starts one trailing request');
-    requests[1].resolve(response([row('fresh')]));
-    await tick();
-    assert.deepEqual(ids(state), ['fresh']);
-    assert.equal(state.archiveLoading, false);
-    assert.equal(state.archiveError, null);
-    assert.equal(state._archiveFlight, null);
-    reopen(state);
-    assert.equal(requests.length, 3);
-    requests[2].resolve(response([row('reopened')]));
-    await tick();
-    assert.deepEqual(ids(state), ['reopened']);
-    assert.equal(state.archiveLoading, false);
+    assert.deepEqual(ids(state), ['new', ...rows(0, 100).map(row => row.id), 'arc-101']);
   });
 }
 
-test('shipped Alpine archive serializes a reopened epoch behind a pending decode', async () => {
-  const { state, requests } = harness(true);
-  const decode = deferred();
-  state.openArchive();
-  requests[0].resolve({ ok: true, json: () => decode.promise });
+test('failed refresh after an Archive removal leaves the old prefix non-appendable', async () => {
+  const { state, requests, emit } = harness({ events: true });
+  const meta = { total: 102, shown: 102 };
+  const first = state.openArchive();
+  requests[0].resolve(response(rows(0, 100), meta));
+  await first;
+  emit('ticket_deleted', { id: 'arc-80', status: 'archived' });
+  requests[1].reject(new Error('offline'));
   await tick();
-  reopen(state);
-  assert.equal(requests.length, 1);
-  decode.resolve({ tickets: [row('obsolete')] });
+  assert.equal(state.archiveError, 'offline');
+  const more = state.archiveShowMore();
+  assert.equal(query(requests[2]).offset, 0);
+  requests[2].resolve(response([row('new'), ...rows(0, 100).filter(row => row.id !== 'arc-80')], meta));
+  await tick();
+  assert.equal(query(requests[3]).offset, 100);
+  requests[3].resolve(response(rows(100, 2), meta));
+  await more;
+  assert.deepEqual(ids(state), ['new', ...rows(0, 102).map(row => row.id).filter(id => id !== 'arc-80')]);
+});
+
+test('both Archive layouts guard the empty state and offer Retry on error', () => {
+  const html = fs.readFileSync(new URL('../static/index.html', import.meta.url), 'utf8');
+  assert.equal((html.match(/x-show="archiveEmpty\(\)"/g) || []).length, 2);
+  assert.equal((html.match(/@click="archiveLoad\(\)"[^>]*>Retry<\/button>/g) || []).length, 2);
+});
+
+test('Archive empty requires a successful response for the active filter, not an error', async () => {
+  const { state, requests } = harness();
+  assert.equal(state.archiveEmpty(), false);
+  const first = state.openArchive();
+  requests[0].resolve(response([]));
+  await first;
+  assert.equal(state.archiveEmpty(), true);
+  state.archiveSetFilter('status', 'done');
+  assert.equal(state.archiveEmpty(), false);
+  state.archiveLoad(); // A pending refresh does not swallow this filter's error.
+  requests[1].reject(new Error('offline'));
+  await tick();
+  assert.equal(requests.length, 2);
+  assert.equal(state.archiveError, 'offline');
+  assert.equal(state.archiveLoading, false);
+  assert.equal(state.archiveEmpty(), false);
+  const retry = state.archiveLoad();
+  assert.equal(query(requests[2]).status, 'done');
+  requests[2].resolve(response([]));
+  await retry;
+  assert.equal(state.archiveError, null);
+  assert.equal(state.archiveEmpty(), true);
+  const auth = state.archiveLoad();
+  requests[3].resolve({ ok: false, status: 401 });
+  await auth;
+  assert.equal(state.needsAuth, true);
+  assert.equal(state.archiveError, null);
+  assert.equal(state.archiveLoading, false);
+  assert.equal(state.archiveEmpty(), false);
+});
+
+test('refresh and Show more never duplicate a pending restore; refusal rolls back once', async () => {
+  const { state, requests } = harness();
+  const loading = state.openArchive();
+  const initialRows = [row('restore'), ...rows(1, 99)];
+  const meta = { total: 101, shown: 101 };
+  requests[0].resolve(response(initialRows, meta));
+  await loading;
+  const more = state.archiveShowMore();
+  const restoring = state.archiveRestore('restore');
+  await state.archiveRestore('restore');
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].url, '/api/tickets/restore/restore');
+  requests[1].resolve(response([row('other')], meta));
+  await more;
+  assert.equal(ids(state).includes('restore'), false);
+  assert.equal(state.archiveView().shown, 100);
+  requests[2].resolve({ ok: false, status: 409, json: async () => ({ error: 'refused' }) });
+  await restoring;
+  assert.equal(ids(state).filter(id => id === 'restore').length, 1);
+  assert.equal(state.error, 'refused');
+  assert.equal(state._archiveRestores.size, 0);
+  requests[3].resolve(response(initialRows, meta));
+  await tick();
+  requests[4].resolve(response([row('other')], meta));
+  await tick();
+  assert.equal(ids(state).filter(id => id === 'restore').length, 1);
+});
+
+test('a read started during a refused restore cannot hide the rolled-back row again', async () => {
+  const { state, requests } = harness();
+  const loading = state.openArchive();
+  requests[0].resolve(response([row('restore')]));
+  await loading;
+  const restoring = state.archiveRestore('restore');
+  const refreshing = state.archiveLoad();
+  requests[1].reject(new Error('refused'));
+  await restoring;
+  assert.deepEqual(ids(state), ['restore']);
+  requests[2].resolve(response([row('restore')]));
+  await refreshing;
+  assert.deepEqual(ids(state), ['restore']);
+  requests[3].resolve(response([row('restore')]));
+  await tick();
+  assert.deepEqual(ids(state), ['restore']);
+});
+
+test('Restore works from an archived detail link outside the loaded page', async () => {
+  const { state, requests, applied } = harness();
+  const loading = state.openArchive();
+  requests[0].resolve(response(rows(0, 100), { total: 101, shown: 101 }));
+  await loading;
+  state._archiveDetailId = 'older';
+  state.selectedTicket = { id: 'older', source: 'primary', status: 'archived' };
+  const restoring = state.archiveRestore('older');
+  assert.equal(requests[1].url, '/api/tickets/older/restore');
+  assert.equal(state.archiveDetailOpen(), false);
+  requests[1].resolve({ ok: true, json: async () => ({ id: 'older', status: 'done' }) });
+  await restoring;
+  assert.equal(applied[0].id, 'older');
+  requests[2].resolve(response(rows(0, 100)));
+  await tick();
+  assert.equal(state.archiveHiddenCount(), 0);
+});
+
+test('a deletion supersedes the rollback of an optimistic restore', async () => {
+  const { state, requests } = harness();
+  const loading = state.openArchive();
+  requests[0].resolve(response([row('deleted')]));
+  await loading;
+  const restoring = state.archiveRestore('deleted');
+  state.archiveDropRow('deleted');
+  requests[1].reject(new Error('late refusal'));
+  await restoring;
+  assert.deepEqual(ids(state), []);
+  requests[2].resolve(response([row('deleted')]));
   await tick();
   assert.deepEqual(ids(state), []);
-  assert.equal(state.archiveLoading, true);
-  assert.equal(requests.length, 2);
-  state.archiveDropRow('deleted');
-  requests[1].resolve(response([row('deleted'), row('current')]));
+  requests[3].resolve(response([]));
   await tick();
-  assert.deepEqual(ids(state), ['current']);
-  assert.equal(state.archiveLoading, false);
+  assert.deepEqual(ids(state), []);
+});
+
+for (const fail of [false, true]) {
+  test(`a stale restore refreshes the reopened Archive without applying its old reply (failure=${fail})`, async () => {
+    const { state, requests, applied } = harness();
+    const loading = state.openArchive();
+    requests[0].resolve(response([row('restore', { title: 'Captured row' })]));
+    await loading;
+    const restoring = state.archiveRestore('restore');
+    const reopened = reopen(state);
+    const decoding = deferred();
+    requests[2].resolve({ ok: true, json: () => decoding.promise });
+    await tick();
+    if (fail) requests[1].reject(new Error('old refusal'));
+    else requests[1].resolve({ ok: true, json: async () => ({ id: 'restore', status: 'done' }) });
+    await restoring;
+    assert.equal(requests.length, 3, 'restore settlement coalesces behind the reopened list');
+    decoding.resolve(payload([row('restore', { title: 'Stale snapshot' })]));
+    await reopened;
+    assert.deepEqual(ids(state), []);
+    assert.equal(applied.length, 0);
+    requests[3].resolve(response(fail ? [row('restore', { title: 'Current server row' })] : []));
+    await tick();
+    assert.deepEqual(ids(state), fail ? ['restore'] : []);
+    if (fail) assert.equal(state.archiveRows[0].title, 'Current server row');
+  });
+}
+
+test('a pending restore retains a selected project that falls back to the same basename', async () => {
+  const { state, requests } = harness({ reactive: true });
+  const path = '/repo/service';
+  const original = row('restore', { path, project: 'service' });
+  state.configCache = { projects: [{ name: 'service', path }] };
+  state.archiveProject = 'service';
+  const loading = state.openArchive();
+  requests[0].resolve(response([original]));
+  await loading;
+  const restoring = state.archiveRestore('restore');
+  state.configCache = { projects: [] };
+  const reloading = state.archiveLoad();
+  requests[2].resolve(response([]));
+  await reloading;
+  assert.deepEqual(ids(state), []);
+  assert.equal(state.archiveProject, 'service');
+  assert.deepEqual([...state.archiveOptions('project')], ['', 'service']);
+  requests[1].reject(new Error('refused'));
+  await restoring;
+  assert.deepEqual(ids(state), ['restore']);
+  requests[3].resolve(response([original]));
+  await tick();
+});
+
+test('a project rename while restoring clears the vanished pill and does not restore a stale label', async () => {
+  const { state, requests } = harness({ reactive: true });
+  const path = '/repo/service';
+  const original = row('restore', { path, project: 'Old' });
+  state.configCache = { projects: [{ name: 'Old', path }] };
+  state.archiveProject = 'Old';
+  const loading = state.openArchive();
+  requests[0].resolve(response([original]));
+  await loading;
+  const restoring = state.archiveRestore('restore');
+  state.configCache = { projects: [{ name: 'New', path }] };
+  const renamed = row('restore', { path, project: 'New' });
+  const reloading = state.archiveLoad();
+  requests[2].resolve(response([], { total: 1, facets: { project: ['New'], status: ['done'], pipeline: [], agent: [] } }));
+  await reloading;
+  assert.equal(state.archiveProject, '');
+  requests[3].resolve(response([renamed]));
+  await tick();
+  assert.deepEqual(ids(state), []);
+  requests[1].reject(new Error('refused'));
+  await restoring;
+  assert.deepEqual(ids(state), [], 'do not roll back an old query into the new query');
+  requests[4].resolve(response([renamed]));
+  await tick();
+  assert.equal(state.archiveRows[0].project, 'New');
 });

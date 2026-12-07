@@ -127,6 +127,12 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	d.wakeCompanion()
 	d.automationChanged()
 	d.signalWorkflowWait()
+	// The observer resolves project names and agents from the config.
+	for _, source := range d.ListTicketSources() {
+		if source.Available {
+			d.requestSecondaryObservation(source.ID)
+		}
+	}
 
 	d.log.Info("config reloaded",
 		"agents", len(next.Agents),

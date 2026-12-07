@@ -63,8 +63,9 @@ export function kontoraSources() {
       return !!a && !!b && this.ticketKey(a) === this.ticketKey(b);
     },
 
-    ticketURL(ticket, suffix = '') {
+    ticketURL(ticket, suffix = '', method = 'GET') {
       var t = this.ticketIdentity(ticket);
+      if (!this.isSecondary(t) && t.id === 'archived' && !suffix && method === 'GET') return '/api/ticket/archived';
       return (this.isSecondary(t) ? '/api/sources/' + encodeURIComponent(t.source) : '/api')
         + '/tickets/' + encodeURIComponent(t.id) + suffix;
     },
@@ -226,6 +227,7 @@ export function kontoraSources() {
     },
 
     secondaryArchivedNeedsLoad() {
+      if (this.boardScoped) return false;
       return sourceSnapshot ? sourceSnapshot.exclude : !this.secondaryArchivedLoaded;
     },
 
@@ -332,7 +334,9 @@ export function kontoraSources() {
           if (sourceSnapshot.replies.has(ticket.source)) sourceSnapshot.nonArchivedAfterReply.add(key);
         } else if (wasNonArchived) sourceSnapshot.archivedMoves.set(key, ticket.source);
       }
-      if (archived && (this.secondaryArchivedOmitted(ticket.source) ||
+      if (this.boardScoped) {
+        if (idx >= 0) this.secondaryTickets[idx] = this.boardEntry(ticket);
+      } else if (archived && (this.secondaryArchivedOmitted(ticket.source) ||
           (!includedSources.has(ticket.source) && (this.isCollapsed('archived') || sourceSnapshot?.exclude)))) {
         // Save updates for the include merge: touched response rows are dropped, and the cache has no replacements.
         if (sourceSnapshot && !sourceSnapshot.exclude) sourceSnapshot.archivedUpdates.set(key, this.boardEntry(ticket));
@@ -570,7 +574,7 @@ export function kontoraSources() {
         }
         if (run && full.kontora) {
           const reviewKey = moveRunReviewKey(ticket);
-          const result = await this.dispatchLifecycle(full, 'queue-saved', { suppressToast: true,
+          const result = await this.dispatchLifecycle(full, 'queue-saved', { suppressToast: true, reviewedTicket: full,
             validateBeforeWrite: async current => {
               const fresh = await this._readRunPreview(current);
               return this.sameTicket(fresh, full) && this._lifecycleCanQueueSaved(fresh) &&

@@ -9,6 +9,7 @@ import { buildWorkflowGraph, conditionLabel, isPluginWaitKind, pluginWaitDescrip
 const SSE_OPEN_WAIT_MS = 1500;
 const TICKET_READ_TIMEOUT_MS = 10000;
 const FOREGROUND_GAP_MS = 15000;
+const BOARD_ACTIVITY_REFRESH_DELAY = 40;
 
 function quoteShellArg(s) {
   return "'" + s.replaceAll("'", "'\\''") + "'";
@@ -29,9 +30,14 @@ export function kontoraTickets() {
   let primaryAgain = false;
   let detailFlight = null;
   let detailRefreshSeq = 0;
+  let sourceHealthSeq = 0;
   let dependencyDirtyKey = null;
   let refreshFlight = null;
   let refreshAgain = false;
+  let refreshRetrySources = false;
+  let activityFlight = null;
+  let activityAgain = false;
+  let activityTimer = null;
   let streamGeneration = 0;
   let initialWaitTimer;
   let refreshListeners;
@@ -70,9 +76,9 @@ export function kontoraTickets() {
       });
     },
 
-    async readTicketJSON(url, signal, message, current = () => !this._appDestroyed) {
+    async readTicketJSON(url, signal, message, current = () => !this._appDestroyed, options = {}) {
       signal.throwIfAborted();
-      const response = await fetch(url, { signal });
+      const response = await fetch(url, { ...options, signal });
       signal.throwIfAborted();
       if (!response.ok) {
         if (response.status === 401 && current()) this.ticketReadUnauthorized();
@@ -84,6 +90,8 @@ export function kontoraTickets() {
     },
 
     ticketReadUnauthorized() {
+      clearTimeout(activityTimer);
+      activityTimer = null;
       this.needsAuth = true;
       this.daemonConnected = false;
       clearTimeout(this._sseReconnect);
@@ -100,6 +108,7 @@ export function kontoraTickets() {
         if (document.hidden) refreshOnReturn = true;
         else {
           refreshOnReturn = false;
+          this.now = Date.now();
           void this.refreshTickets({ afterEvent: true });
         }
       };
@@ -107,6 +116,7 @@ export function kontoraTickets() {
         if (document.hidden) hiddenAt = Date.now();
         else {
           if (refreshOnReturn || (hiddenAt !== null && Date.now() - hiddenAt >= FOREGROUND_GAP_MS)) resume();
+          else if (this.boardScoped) this.now = Date.now();
           hiddenAt = null;
         }
       };
@@ -118,6 +128,10 @@ export function kontoraTickets() {
     },
 
     destroyTicketRefresh() {
+      clearTimeout(activityTimer);
+      activityTimer = null;
+      this.destroyScopedBoard?.();
+      this.ticketLookupDispose?.();
       this._releaseInitialSnapshot();
       for (const controller of reads) controller.abort(new Error('App closed'));
       if (!refreshListeners) return;
@@ -133,6 +147,8 @@ export function kontoraTickets() {
     },
 
     ticketBoardEmpty() {
+      if (this.boardScoped) return !!this.scopedBoard && !this.ticketsLoadError && !this.ticketSourcesFailed() &&
+        !this.epics.length && !Object.values(this.scopedBoard.columns || {}).some(column => column.unfiltered > 0);
       return this.ticketsLastLoaded !== null && this.ticketSourcesLoaded && !this.ticketsLoadError && !this.ticketSourcesFailed() &&
         this.allBoardTickets().length === 0 && !this.secondaryArchivedCount();
     },
@@ -217,7 +233,8 @@ export function kontoraTickets() {
 
     async refreshAppliedProjectMembership() {
       const seq = ++projectMembershipRefresh;
-      if (this.paletteOpen) this.recomputePalette();
+      if (this.boardScoped) this.ticketLookupRefresh?.();
+      else if (this.paletteOpen) this.recomputePalette();
       const tickets = Promise.resolve(this.resyncTickets()).catch(() => null);
       if (this.currentView === 'archive') void this.archiveLoad();
       if (!this.needsAuth && this.currentView === 'stats') void this.fetchStats();
@@ -263,9 +280,13 @@ export function kontoraTickets() {
       }
       var known = new Set(cols.flatMap(c => c.statuses));
       var extra = new Set();
-      if (!known.has('archived') && this.secondaryArchivedCount() > 0) extra.add('archived');
-      for (var t of this.allBoardTickets()) {
-        if (!known.has(t.status) && (this.isSecondary(t) || this.executionActive(t))) extra.add(t.status);
+      if (this.boardScoped) {
+        for (const status of this.scopedBoard?.statuses || []) if (!known.has(status)) extra.add(status);
+      } else {
+        if (!known.has('archived') && this.secondaryArchivedCount() > 0) extra.add('archived');
+        for (const t of this.allBoardTickets()) {
+          if (!known.has(t.status) && (this.isSecondary(t) || this.executionActive(t))) extra.add(t.status);
+        }
       }
       for (var status of [...extra].sort()) {
         var archived = status === 'archived';
@@ -288,6 +309,7 @@ export function kontoraTickets() {
     },
 
     async init() {
+      this.boardScoped = true;
       this.initTheme();
       this.initDialogs?.();
       this.initMobile();
@@ -302,16 +324,11 @@ export function kontoraTickets() {
       // Advance the reactive clock (detail panel duration, mobile cards) and
       // patch the imperatively rendered card timers in place every 30s.
       this._nowTimer = setInterval(() => {
+        if (document.hidden) return;
         this.now = Date.now();
-        if (this.boardQuery().active.length) this.recomputeBoard();
         this._updateCardTimers();
       }, 30000);
-      // Recompute the board when the filter query changes. Debounced so typing
-      // doesn't re-filter every column on each keystroke.
-      this.$watch('searchQuery', () => this.debounceRecomputeBoard());
-      this.$watch('boardFilterTokens', () => this.debounceRecomputeBoard());
-      // The palette model is small and fully in memory, so it rebuilds on every
-      // keystroke without a debounce.
+      this.$watch('scopedBoardSignature()', () => this.scopedBoardQueryChanged());
       this.$watch('paletteQuery', () => this.onPaletteQueryChanged());
       // On desktop, detail covers the board without rebuilding the column DOM.
       const dismissCoveredMenu = () => {
@@ -323,12 +340,15 @@ export function kontoraTickets() {
       this.$watch('selectedTicket', () => {
         dismissCoveredMenu();
         this._markSelectedCard();
+        if (this.isSecondary(this.selectedTicket) && !this.ticketSourcesLoaded) void this.refreshScopedSourceHealth().catch(() => {});
       });
       this.$watch('selectedEpic', dismissCoveredMenu);
       this.$watch('activeTicketColumnRouteStatus()', () => this.reconcileMobileColumnRoute());
-      // Custom statuses add columns; recompute so _board gains the new key,
-      // then renderBoard (called by recomputeBoard) fills the new column DOM.
-      this.$watch('configCache', () => this.$nextTick(() => this.recomputeBoard()));
+      this.$watch('configCache', () => this.$nextTick(() => {
+        this._deriveColumns();
+        this.renderBoard();
+        this.scopedBoardQueryChanged();
+      }));
       // Desktop and mobile are complementary x-if layers, so only one board
       // exists at a time and crossing the breakpoint rebuilds it.
       this.$watch('isMobile', () => {
@@ -338,7 +358,8 @@ export function kontoraTickets() {
         this._onBreakpointChange();
       });
       this.$watch('currentView', view => {
-        if (view !== 'board') {
+        if (view === 'board') this.epicRefreshLookup?.();
+        else {
           this._closeCardMenu();
           this.boardFilterCloseMenu();
         }
@@ -371,7 +392,14 @@ export function kontoraTickets() {
       await subscribed;
       if (this._appDestroyed) return;
       this.setupTicketRefresh();
-      await Promise.all([this.refreshTickets(), config]);
+      const activity = this.refreshBoardActivity();
+      const initialRoute = this.parseHash(location.hash);
+      const opensBoard = initialRoute.view === 'board' && !initialRoute.ticketId && !initialRoute.epicId;
+      this.mobileColumnKey = opensBoard ? initialRoute.columnKey || '' : '';
+      if (initialRoute.columnKey) await config;
+      this._deriveColumns();
+      if (opensBoard) this._boardScopeStarting = false;
+      await Promise.all([opensBoard ? this.refreshTickets() : null, config, activity]);
       if (this._appDestroyed) return;
       this.loading = false;
       if (this.needsAuth) {
@@ -397,6 +425,9 @@ export function kontoraTickets() {
       // Wait for the config and ticket reads: a failed read cannot establish
       // that a column is missing.
       await this.applyRoute();
+      this._boardScopeStarting = false;
+      this.scopedBoardQueryChanged();
+      if (opensBoard) this.epicRefreshLookup?.();
       // The board DOM (column containers) is created by Alpine once loading
       // flips false; render cards into it on the next tick, then bind the one
       // delegated handler that drives card select / menu interactions.
@@ -404,6 +435,7 @@ export function kontoraTickets() {
     },
 
     fetchTasks() {
+      if (this.boardScoped) return this.refreshScopedBoard();
       if (primaryFlight) { primaryAgain = true; return primaryFlight; }
       primaryFlight = (async () => {
         do {
@@ -488,14 +520,57 @@ export function kontoraTickets() {
       if (release) release();
     },
 
+    scheduleBoardActivityRefresh() {
+      if (!this.boardScoped || this.needsAuth || this._appDestroyed) return;
+      if (activityFlight) {
+        activityAgain = true;
+      } else if (activityTimer === null) {
+        activityTimer = setTimeout(() => {
+          activityTimer = null;
+          void this.refreshBoardActivity();
+        }, BOARD_ACTIVITY_REFRESH_DELAY);
+      }
+    },
+
+    refreshBoardActivity() {
+      if (this.needsAuth || this._appDestroyed) return;
+      clearTimeout(activityTimer);
+      activityTimer = null;
+      if (activityFlight) return activityFlight;
+      activityFlight = this.ticketRead(signal => this.readTicketJSON('/api/board/activity', signal, 'Failed to load activity'))
+        .then(data => {
+          if (this._appDestroyed || this.needsAuth) return;
+          this._statusCounts = data.status_counts || {};
+          this._agentRunning = Object.assign(Object.create(null), data.agent_running);
+          this.runningAgents = data.running_agents ?? 0;
+          this.globalNeedsInputCount = data.global_needs_input ?? 0;
+          this.updateFavicon();
+        }).catch(() => {
+          // Keep the last metadata until a ticket event or refresh retries it.
+        }).finally(() => {
+          activityFlight = null;
+          if (activityAgain) {
+            activityAgain = false;
+            this.scheduleBoardActivityRefresh();
+          }
+        });
+      return activityFlight;
+    },
+
     resyncTickets() {
       return this.refreshTickets({ afterEvent: true });
     },
 
-    refreshTickets({ afterEvent = false } = {}) {
+    refreshTickets({ afterEvent = false, retrySources = false } = {}) {
       if (this._appDestroyed || this.needsAuth) return;
+      if (this.boardScoped) {
+        // A visible board is read below; a hidden board stays dirty until it opens.
+        if (afterEvent && !this.scopedBoardPlan()) this.invalidateBoardQuery();
+        if (afterEvent || retrySources || (!this.loading && !refreshFlight)) this.scheduleBoardActivityRefresh();
+      }
+      refreshRetrySources ||= retrySources;
       if (refreshFlight) {
-        refreshAgain ||= afterEvent;
+        refreshAgain ||= afterEvent || retrySources;
         return refreshFlight;
       }
       this.ticketsRefreshing = true;
@@ -504,14 +579,25 @@ export function kontoraTickets() {
         do {
           refreshAgain = false;
           const config = this._runOwnerIdentityStale ? this.readTicketColumnConfig() : null;
-          const [primary, sources] = await Promise.allSettled([this.fetchTasks(), this.fetchTicketSources(), config]);
+          const retry = refreshRetrySources;
+          refreshRetrySources = false;
+          const board = this.boardScoped ? this.refreshScopedBoard({ retry }) : this.fetchTasks();
+          const folders = this.boardScoped
+            ? this.isSecondary(this.selectedTicket) ? this.refreshScopedSourceHealth() : null
+            : this.fetchTicketSources();
+          const [primary, sources] = await Promise.allSettled([board, folders, config]);
           if (this._appDestroyed || this.needsAuth) return;
           if (refreshAgain) continue;
           this.ticketsLoadError = primary.status === 'rejected' ? primary.reason.message : null;
+          if (this.boardScoped) {
+            await Promise.all([...plannotatorStarts].filter(([, start]) => !start.confirmed)
+              .map(([id, start]) => this._reconcilePlannotatorStart(id, start)));
+          }
           const detail = await this.reloadTicketDetail();
           outcome = {
             primary: { ok: !this.ticketsLoadError, error: this.ticketsLoadError },
-            sources: sources.status === 'fulfilled' ? sources.value : { ok: false, error: sources.reason.message },
+            sources: sources.status === 'fulfilled' ? sources.value || { ok: !this.ticketSourcesFailed() }
+              : { ok: false, error: sources.reason.message },
             detail,
           };
         } while (refreshAgain && !this._appDestroyed && !this.needsAuth);
@@ -519,9 +605,20 @@ export function kontoraTickets() {
       })().finally(() => {
         refreshFlight = null;
         this.ticketsRefreshing = false;
-        if (this.secondaryArchivedCount(this.sourceFilter) && !this.isCollapsed('archived')) this.scheduleBoardFlush();
+        if (!this.boardScoped && this.secondaryArchivedCount(this.sourceFilter) && !this.isCollapsed('archived')) this.scheduleBoardFlush();
       });
       return refreshFlight;
+    },
+
+    async refreshScopedSourceHealth() {
+      const sequence = ++sourceHealthSeq;
+      const current = () => sequence === sourceHealthSeq && !this._appDestroyed && !this.needsAuth;
+      const sources = await this.ticketRead(signal => this.readTicketJSON('/api/ticket-sources', signal, 'Failed to load ticket folders', current));
+      if (current() && !this.scopedBoardPlan()) {
+        this.ticketSources = sources;
+        this.ticketSourcesLoaded = true;
+      }
+      return { ok: !this.ticketSourcesFailed() };
     },
 
     async reloadTicketDetail({ fresh = false } = {}) {
@@ -568,6 +665,11 @@ export function kontoraTickets() {
             full = await this.readTicketJSON(this.ticketURL(selected), signal, 'Failed to refresh ticket details',
               () => mine() && !superseded());
           } catch (e) {
+            if (this.boardScoped && e.status === 404 && mine() && !superseded() && this._claimKey !== key) {
+              this.closeDetail();
+              this.error = 'Historical ticket ' + selected.id + ' is missing. It may have been deleted.';
+              return;
+            }
             if (!(this.isSecondary(selected) && e.status === 404)) throw e;
             if (!mine()) return;
             if (superseded()) continue;
@@ -764,7 +866,9 @@ export function kontoraTickets() {
     },
 
     applyTicketUpdate(ticket, outputOptions) {
+      if (this.boardScoped && !outputOptions?.optimisticMove) this.patchScopedBoardRow(ticket);
       if (this.isSecondary(ticket)) { this.applySecondaryUpdate(ticket); return; }
+      if (!outputOptions?.optimisticMove) this.epicObserveTicket?.(ticket);
       this._reconcileWorkflowReleaseReceipts?.(ticket);
       if (!outputOptions?.optimisticMove) this._touchTicket(ticket);
       this._noteReconcileTicket?.(ticket);
@@ -800,13 +904,12 @@ export function kontoraTickets() {
           }
         }
       } else {
-        // A ticket that left archived — restored here, or from another browser
-        // — has to leave the archive list too.
+        // A visible Archive row can be removed before its membership event arrives.
         if (this.currentView === 'archive') this.archiveDropRow(ticket.id);
         const idx = this.tickets.findIndex(t => t.id === ticket.id);
         if (idx >= 0) {
           this.tickets[idx] = this.boardEntry(ticket);
-        } else {
+        } else if (!this.boardScoped) {
           this.tickets.push(this.boardEntry(ticket));
         }
         // A child finishing broadcasts the child, not the epic above it, so an
@@ -883,6 +986,7 @@ export function kontoraTickets() {
     },
 
     queueTicketUpdate(ticket, outputOptions) {
+      if (this.boardScoped) this.ticketLookupRefresh?.(ticket);
       if (this.isSecondary(ticket) && !this.acceptSecondaryEvent(ticket)) return;
       if (!this.isSecondary(ticket)) {
         if (this.sameTicket(this.selectedTicket, ticket) &&
@@ -897,6 +1001,7 @@ export function kontoraTickets() {
 
     scheduleBoardFlush() {
       this._boardDirty = true;
+      if (this.boardScoped) this.invalidateBoardQuery();
       if (this._boardRaf !== null || this._appDestroyed) return;
       this._boardRaf = requestAnimationFrame(() => this.flushTicketUpdates());
     },
@@ -910,9 +1015,12 @@ export function kontoraTickets() {
       this._costDirtyKey = null;
       this._boardDirty = false;
       this._flushTicketRelations();
-      this.recomputeBoard();
-      this.updateFavicon();
-      if (this.paletteOpen) this.recomputePalette();
+      if (this.boardScoped) this._renderScopedColumns();
+      else {
+        this.recomputeBoard();
+        this.updateFavicon();
+        if (this.paletteOpen) this.recomputePalette();
+      }
     },
 
     _flushTicketRelations() {
@@ -989,16 +1097,23 @@ export function kontoraTickets() {
           // A reconnect may reach a daemon with a different instance name.
           this.invalidateConfigReads();
           this._runOwnerIdentityStale = true;
-          this.scheduleBoardFlush();
+          this.now = Date.now();
+          if (this.boardScoped) this.ticketLookupRefresh?.();
+          else this.scheduleBoardFlush();
           void this.resyncTickets();
           this._settingsRefreshForm();
         }
       });
       on('automations_updated', () => { this.automationsRefresh(); });
       on('companion_updated', () => { this.companionRefresh(); });
-      on('ticket_sources_changed', () => { this.resyncTickets(); });
+      on('ticket_sources_changed', () => {
+        if (this.boardScoped) this.ticketLookupRefresh?.();
+        if (this.boardScoped && this.scopedBoardPlan()) this.invalidateBoardQuery();
+        else this.resyncTickets();
+      });
       on('ticket_updated', (e) => {
         this.queueTicketUpdate(JSON.parse(e.data));
+        this.scheduleBoardActivityRefresh();
       });
       on('secondary_ticket_updated', (e) => {
         var payload = JSON.parse(e.data);
@@ -1008,16 +1123,23 @@ export function kontoraTickets() {
         var payload = JSON.parse(e.data);
         var ticket = payload.ticket || payload;
         this._markTicketRelationsDirty(ticket);
+        if (this.boardScoped) this.ticketLookupRefresh?.(ticket);
         this.deleteSecondaryTicket(ticket);
         this._flushTicketRelations();
         if (this.paletteOpen) this.recomputePalette();
       });
+      on('ticket_restored', e => {
+        this.archiveDropRow(JSON.parse(e.data).id, true);
+      });
       on('ticket_deleted', (e) => {
         const ticket = JSON.parse(e.data);
+        this.scheduleBoardActivityRefresh();
         this._touchTicket(ticket);
+        if (this.boardScoped) this.ticketLookupRefresh?.(ticket);
         const wasSelected = this.sameTicket(this.selectedTicket, ticket);
         this.tickets = this.tickets.filter(t => t.id !== ticket.id);
-        this.archiveDropRow(ticket.id);
+        this.archiveDropRow(ticket.id, ticket.status === 'archived');
+        this.epicObserveTicket?.({ id: ticket.id });
         if (this.initModal && this.initForm.ticketId === ticket.id) this.closeInitModal();
         else this.refreshInitContext(ticket.id);
         if (this.createForm.parent === ticket.id && !this.createSubmitting) this.syncCreateInheritedDefaults();
@@ -1036,8 +1158,13 @@ export function kontoraTickets() {
         this.outputReady(ticket.id);
       });
       on('config_reloaded', () => {
+        this.scheduleBoardActivityRefresh();
         this._assistantRefreshConfig();
         this.companionRefresh();
+        if (this.boardScoped) {
+          this.invalidateBoardQuery();
+          this.ticketLookupRefresh?.();
+        }
         this.refreshConfigCache();
         this._settingsRefreshForm();
       });
@@ -1127,8 +1254,22 @@ export function kontoraTickets() {
         // a confirmed SSE session must retain ownership.
         start.uncertain = true;
         const error = this.error = label + ' result uncertain: ' + e.message;
-        await this._lifecycleRefresh();
+        await this._reconcilePlannotatorStart(id, start);
         return { outcome: 'uncertain', error };
+      }
+    },
+
+    async _reconcilePlannotatorStart(id, start) {
+      if (!start.uncertain || start.reading) return;
+      start.reading = true;
+      try {
+        const checked = await this._lifecycleRefresh(id);
+        if (checked && plannotatorStarts.get(id) === start && !start.confirmed) {
+          delete this.plannotatorInFlight[id];
+          plannotatorStarts.delete(id);
+        }
+      } finally {
+        start.reading = false;
       }
     },
 

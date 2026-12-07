@@ -28,6 +28,7 @@ type secondaryCatalog struct {
 	source      web.TicketSourceInfo
 	configName  string
 	tickets     map[string]*ticketState
+	board       map[string]web.TicketInfo
 	revisions   map[string]string
 	projections map[string][sha256.Size]byte
 	files       secondaryFileCache
@@ -467,6 +468,7 @@ func (d *Daemon) observeAndPublishSecondary(id, dir string) (map[string]web.Tick
 	cfg.TicketsDir = dir
 	next := make(map[string]*ticketState, len(snapshot.tickets))
 	infos := make(map[string]web.TicketInfo, len(snapshot.tickets))
+	board := make(map[string]web.TicketInfo, len(snapshot.tickets))
 	revisions := make(map[string]string, len(snapshot.tickets))
 	projections := make(map[string][sha256.Size]byte, len(snapshot.tickets))
 	name := configName
@@ -485,6 +487,7 @@ func (d *Daemon) observeAndPublishSecondary(id, dir string) (map[string]web.Tick
 			return nil, err
 		}
 		infos[ticketID], revisions[ticketID], projections[ticketID] = info, info.Revision, projection
+		board[ticketID] = thinSecondaryBoardCard(info)
 	}
 	if name == "" {
 		name = filepath.Base(dir)
@@ -497,7 +500,7 @@ func (d *Daemon) observeAndPublishSecondary(id, dir string) (map[string]web.Tick
 	}
 	old := catalog.projections
 	sourceChanged := !catalog.source.Available || catalog.source.Name != name
-	catalog.tickets, catalog.revisions, catalog.projections, catalog.files = next, revisions, projections, snapshot.files
+	catalog.tickets, catalog.board, catalog.revisions, catalog.projections, catalog.files = next, board, revisions, projections, snapshot.files
 	catalog.source.Available, catalog.source.Error, catalog.source.Name = true, "", name
 	d.secondaryMu.Unlock()
 	d.reconcileSecondaryDependencies()
@@ -579,10 +582,7 @@ func (d *Daemon) ListSecondaryTickets(source string) ([]web.TicketInfo, error) {
 	}
 	result := make([]web.TicketInfo, 0, len(infos))
 	for _, info := range infos {
-		info.Body, info.Description, info.DescriptionTail = "", nil, nil
-		info.History, info.Notes, info.Blocks, info.Children = nil, nil, nil, nil
-		info.LastError, info.LastLog, info.Summary, info.FinalSummary = "", "", "", ""
-		result = append(result, info)
+		result = append(result, secondaryBoardCard(info))
 	}
 	slices.SortFunc(result, func(a, b web.TicketInfo) int { return strings.Compare(a.ID, b.ID) })
 	return result, nil

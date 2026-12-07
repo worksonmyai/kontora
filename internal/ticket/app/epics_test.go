@@ -652,6 +652,30 @@ func TestClearParent(t *testing.T) {
 	}
 }
 
+func TestClearParentIf(t *testing.T) {
+	repo := newMemRepo()
+	repo.add("epc-100", epicFM)
+	repo.add("epc-200", "---\nid: epc-200\nkind: epic\n---\n# Another epic\n")
+	repo.add("tsk-001", "---\nid: tsk-001\nstatus: open\nkontora: true\nparent: epc-100\n---\n# A task\n")
+	svc := New(Static(testCfg()), repo, &spyRuntime{})
+
+	_, err := svc.SetParent("tsk-001", "epc-200")
+	require.NoError(t, err)
+	repo.saved = nil
+	_, err = svc.ClearParentIf("tsk-001", "epc-100")
+	require.ErrorIs(t, err, ErrInvalidState)
+	assert.Empty(t, repo.saved)
+	assert.Equal(t, "epc-200", repo.tickets["tsk-001"].Ticket.Parent)
+
+	_, err = svc.ClearParentIf("tsk-001", "epc-200")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tsk-001"}, repo.saved)
+	assert.Empty(t, repo.tickets["tsk-001"].Ticket.Parent)
+	_, err = svc.ClearParentIf("tsk-001", "epc-200")
+	require.ErrorIs(t, err, ErrInvalidState)
+	assert.Equal(t, []string{"tsk-001"}, repo.saved)
+}
+
 // The order list writes one file, the epic's, and never a child.
 func TestSetChildOrder(t *testing.T) {
 	newRepo := func() *memRepo {

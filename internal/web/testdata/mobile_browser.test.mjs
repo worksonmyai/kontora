@@ -14,7 +14,7 @@ import * as yaml from '../static/vendor/yaml@2.8.1/yaml.mjs';
 import { registerIOSPwaTests } from './ios_pwa_browser.mjs';
 import { registerDuoTests } from './mobile_duo_browser.mjs';
 import {
-  fixtureSession, fixtures as createFixtures, unloadFixtureDocuments,
+  fixtureSession, fixtures as createFixtures, unloadFixtureDocuments, boardQueryPath, archiveQueryPath, archiveCountPath, ticketLookupPath,
   source, sourcePath, sourceName, secondSource, unavailablePath, longID, tail, stamp, liveTitle, liveBranch, liveAgent,
   supervisorID, ticket, settingsRaw, deferred, detailPath, ready, routeTo, openTicket, populatedStats, activityRead, mixedActivityEvents,
 } from './browser_fixture.mjs';
@@ -311,7 +311,7 @@ const projectSettingsRaw = settingsRaw
   .replace('/fixtures/repository-with-a-long-name', projectPath)
   .replace('    notify_channels: [hook]', `    notify: []\n    notify_channels: [hook]\n    hooks:\n      stage_start:\n        - run: echo never-search-project-hook # kept hook comment`);
 const projectSettingsOptions = {
-  rawConfig: projectSettingsRaw, projectAwareArchive: true,
+  rawConfig: projectSettingsRaw,
   config: { projects: [{ name: originalProject, path: projectPath, resolved_path: resolvedProjectPath,
     pipeline: 'standard', agent: 'fixture-agent', branch_prefix: 'fixture', notify: [], notify_channels: ['hook'] }],
     pipelines: ['expedited', 'standard'], pipeline_infos: [{ name: 'expedited', stages: ['code'] }, { name: 'standard', stages: ['plan', 'code'] }] },
@@ -596,6 +596,7 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
               await expect(archiveSelect).toHaveValue(renamedProject);
               await archiveSelect.selectOption({ value: '' });
               await expect(archiveSelect).toHaveValue('');
+              await expect(archiveRow).toBeVisible();
             }
           } else if (view === 'Stats') {
             await expect(projectOption(statsProject, originalProject)).toHaveCount(0);
@@ -642,10 +643,11 @@ test('Settings Projects mobile Board keeps a basename found in the refreshed sna
     try {
       fixture.config.projects = [];
       fixture.config.revision++;
+      fixture.records.set(`primary/${matching.id}`, matching);
       await emitAutomationEvent(page, 'config_reloaded');
       await held.started;
       await expect(project).toHaveValue(name);
-      held.release({ value: { tickets: [fixture.records.get('primary/kon-draft'), matching], running_agents: 0 } });
+      held.release();
       await page.waitForFunction(() => !Alpine.$data(document.body).ticketsRefreshing);
       await expect(project).toHaveValue(name);
       await phoneFilters(page).getByRole('button', { name: 'Close', exact: true }).click();
@@ -2386,9 +2388,9 @@ test('board filters persist in the URL, including search and a hidden bar', asyn
 });
 
 test('board filters apply custom activity ranges and restore saved views', async t => {
-  const recent = ticket('kon-recent', 'Recent fixture', { updated_at: '2026-12-03T11:00:00Z' });
-  const old = ticket('kon-old', 'Old fixture', { updated_at: '2026-12-01T11:00:00Z' });
-  await withPage(t, 900, 'light', async page => {
+  const recent = ticket('kon-recent', 'Recent fixture', { updated_at: '2026-12-03T00:00:00Z' });
+  const old = ticket('kon-old', 'Old fixture', { updated_at: '2026-12-02T23:59:59.999Z' });
+  await withPage(t, 900, 'light', async (page, fixture) => {
     await boardFilterToggle(page).click();
     const bar = boardFilterBar(page);
     const titles = page.locator('#board-cols .card-title');
@@ -2413,6 +2415,7 @@ test('board filters apply custom activity ranges and restore saved views', async
     await apply.click();
     await expect(timeMenu).toBeHidden();
     await expect(titles).toHaveText([recent.title]);
+    assert.ok(fixture.boardQueries.some(q => q.activity?.some(range => range.from_ms === Date.parse(recent.updated_at))));
     await expect(page.getByText('∅ nothing matches these filters').first()).toBeVisible();
     const view = bar.getByRole('button', { name: 'Views', exact: true });
     await view.click();
@@ -2521,11 +2524,15 @@ for (const [width, layout] of [[320, 'phone'], [951, 'duo-split'], [1280, 'deskt
       await expectRemoteStyles();
       await remote.locator(title).hover();
       await expectRemoteStyles();
-      const record = fixture.records.get(remoteBoardKey);
-      const updateOwner = claimed_by => page.evaluate(ticket => {
-        const stream = window.__fixtureSSE.findLast(s => !s.closed && s.url === '/api/events');
-        stream.emit('secondary_ticket_updated', { ticket });
-      }, { ...record, claimed_by });
+      const updateOwner = async claimed_by => {
+        const record = fixture.records.get(remoteBoardKey);
+        if (claimed_by === undefined) delete record.claimed_by;
+        else record.claimed_by = claimed_by;
+        await page.evaluate(ticket => {
+          const stream = window.__fixtureSSE.findLast(s => !s.closed && s.url === '/api/events');
+          stream.emit('secondary_ticket_updated', { ticket });
+        }, record);
+      };
       const longOwner = 'macbook-pro-' + 'release-builder-'.repeat(12);
       await updateOwner(longOwner);
       await expect(chip).toHaveText(longOwner);
@@ -3067,7 +3074,7 @@ test('workflow release band toggles disarmed evidence and copies the inspected C
   }, { records: [record], config: { pipeline_infos: [{ name: record.pipeline, graph_definition }] } });
 });
 
-test('workflow graph withholds execution path during a thin refresh and preserves selected Activity', { timeout: 30000 }, async t => {
+test('workflow graph reconnect refreshes exact detail and preserves selected Activity', { timeout: 30000 }, async t => {
   const record = ticket('kon-thin-graph', 'Parked graph with repeated checks', { status: 'paused', stage: 'wait', stages: [],
     graph_definition: { version: 2, entry: 'tests', nodes: [
       { id: 'tests', type: 'check', command: 'npm test' }, { id: 'wait', type: 'wait', mode: 'human' },
@@ -3101,31 +3108,27 @@ test('workflow graph withholds execution path during a thin refresh and preserve
 
     const updated = fixture.records.get(`primary/${record.id}`);
     updated.graph_execution.revision++;
-    const snapshot = fixture.holdSnapshot(), refresh = fixture.holdDetail('primary', record.id);
-    const projection = { ...updated, history: undefined, body: undefined, graph_execution: { ...updated.graph_execution, transitions: undefined } };
+    const refresh = fixture.holdDetail('primary', record.id);
+    const reads = fixture.boardQueries.length;
     await page.evaluate(() => window.__fixtureSSE.filter(s => !s.closed && s.url === '/api/events').forEach(s => s.emit('open')));
-    await snapshot.started;
-    snapshot.release({ value: { tickets: [projection], running_agents: 0 } });
-    await refresh.started;
+    await expect.poll(() => refresh.claimed).toBe(true);
     await expect(output).toBeVisible();
     await workflowTab(page).click();
-    await expect(pending).toBeVisible();
+    await expect(pending).toBeHidden();
     await expect(tests).toHaveAttribute('aria-pressed', 'true');
-    await expect(wait).not.toHaveAttribute('aria-current', 'step');
-    await expect(pass).toHaveAttribute('data-state', 'idle');
-    await expect(released).toHaveAttribute('data-state', 'idle');
-    await expect(selectedRun).toBeHidden();
+    await expect(pass).toHaveAttribute('data-state', 'taken');
     await activity.click();
     await expect(output).toBeVisible();
     await settleRead(page, refresh);
     await expect(output).toBeVisible();
+    assert.equal(fixture.boardQueries.length, reads, 'Refreshing an open detail does not read a board snapshot');
     await workflowTab(page).click();
     await expect(pending).toBeHidden();
     await expect(wait).toHaveAttribute('aria-current', 'step');
     await expect(pass).toHaveAttribute('data-state', 'taken');
     await expect(released).toHaveAttribute('data-state', 'next');
     await expect(selectedRun).toBeVisible();
-  }, { records: [record], thinLists: true, config: { pipeline_infos: [{ name: record.pipeline, graph_definition: record.graph_definition }] } });
+  }, { records: [record], config: { pipeline_infos: [{ name: record.pipeline, graph_definition: record.graph_definition }] } });
 });
 
 test('workflow graph updates configured nodes without rewriting the recorded path after a config-only reload', async t => {
@@ -3364,21 +3367,23 @@ describe('custom execution activity', () => {
       const pending = [];
       fixture.expectedHTTPFailures.push(base + '/api/tickets/kon-live/move');
       await page.route('**/api/tickets/kon-live/move', route => { pending.push(route); });
-      const drag = async (from, to) => {
+      const drag = async (from, to, { allowed = true } = {}) => {
         const card = page.locator(`#col-${from} [data-ticket-id="kon-live"]`);
+        if (!allowed) await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).lifecycleBusy('kon-live'))).toBe(true);
         await card.scrollIntoViewIfNeeded();
         const start = await card.boundingBox(), end = await page.locator(`#col-${to}`).boundingBox();
         assert.ok(start && end, 'Both drag endpoints must be rendered');
         await page.mouse.move(start.x + start.width / 2, start.y + Math.min(start.height / 2, 45));
         await page.mouse.down();
         await page.mouse.move(start.x + start.width / 2 + 12, start.y + 15, { steps: 5 });
-        await page.waitForFunction(() => Alpine.$data(document.body)._dragging);
+        if (allowed) await page.waitForFunction(() => Alpine.$data(document.body)._dragging);
         await page.mouse.move(end.x + end.width / 2, end.y + 45, { steps: 30 });
+        if (!allowed) assert.equal(await page.evaluate(() => Alpine.$data(document.body)._dragging), false);
         await page.mouse.up();
       };
       await drag('awaiting_data', 'parked');
       await expect.poll(() => pending.length).toBe(1);
-      await drag('parked', destination);
+      await drag('parked', destination, { allowed: false });
       await expect(page.locator('#col-parked [data-ticket-id="kon-live"]')).toBeVisible();
       assert.equal(pending.length, 1, 'A conflicting drag must not submit another mutation');
       assert.deepEqual(pending[0].request().postDataJSON(), { status: 'parked' });
@@ -4282,7 +4287,7 @@ async function terminalRows(page, height, top = 0, grid = true) {
   }
 }
 
-const loadingOptions = { thinLists: true };
+const loadingOptions = {};
 const mobileDetail = page => page.locator('.mobile-detail');
 const loadingStatus = page => mobileDetail(page).locator('.mobile-detail-loading');
 const draftTitle = folder => folder === 'primary' ? 'Primary draft' : 'Secondary namesake';
@@ -4330,17 +4335,28 @@ async function clickDraft(page, folder) {
   await phoneRow(page, folder === 'primary' ? 'kon-draft' : `${folder}/kon-draft`).click();
 }
 
-async function settleRead(page, held, result = {}) {
-  const matches = request => {
-    const url = new URL(request.url());
-    return request.method() === 'GET' && url.origin === base && url.pathname === held.path;
-  };
-  const delivered = result.failure === 'network'
-    ? page.waitForEvent('requestfailed', matches)
-    : page.waitForResponse(response => matches(response.request()));
+function matchesHeldRead(request, held) {
+  const url = new URL(request.url());
+  return request.method() === held.method && url.origin === base && url.pathname === held.path;
+}
+
+async function startHeldDraftRead(page, fixture, folder) {
+  const held = fixture.holdDetail(folder);
+  const [request] = await Promise.all([
+    page.waitForRequest(request => matchesHeldRead(request, held)), held.started, clickDraft(page, folder),
+  ]);
+  return { held, request };
+}
+
+async function settleRead(page, held, result = {}, obsoleteRequest = null) {
+  // The obsolete request may already have aborted. Match the exact original
+  // request, not the next GET to the same URL on a same-ticket reopen.
+  const delivered = obsoleteRequest ? obsoleteRequest.response() : result.failure === 'network'
+    ? page.waitForEvent('requestfailed', request => matchesHeldRead(request, held)).then(() => null)
+    : page.waitForResponse(response => matchesHeldRead(response.request(), held));
   held.release(result);
   const response = await delivered;
-  if (result.failure !== 'network') await response.finished();
+  await response?.finished();
   await held.done;
   // Render after the fetch continuation, including obsolete reads that change no observable state.
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -4358,19 +4374,16 @@ async function closePendingDetail(page) {
 
 test('Archived rail shows the count before secondary rows load', async t => {
   const old = ticket('kon-old', 'Archived secondary fixture', { source, status: 'archived' });
-  const listPath = `/api/sources/${source}/tickets`;
   await withPage(t, 1280, 'dark', async (page, fixture) => {
     const rail = page.getByRole('button', { name: 'Expand Archived column' });
     await expect(rail.locator('.num')).toHaveText('1');
-    assert.equal(await page.evaluate(() => Alpine.$data(document.body).secondaryTickets.some(row => row.status === 'archived')), false);
-    const held = fixture.holdSnapshot(source);
-    const request = page.waitForRequest(req => new URL(req.url()).pathname === listPath && new URL(req.url()).searchParams.get('archived') === 'include');
+    assert.equal(fixture.boardQueries.some(q => q.windows.some(window => window.column === 'archived')), false);
+    const held = fixture.holdSnapshot();
     await rail.click();
-    await request;
     await held.started;
-    await expect(page.locator('#col-archived')).toContainText('Loading archived tickets');
-    held.release();
-    await held.done;
+    assert.ok(fixture.boardQueries.at(-1).windows.some(window => window.column === 'archived'));
+    await expect(page.locator('#col-archived [data-ticket-id]')).toHaveCount(0);
+    await settleRead(page, held);
     await expect(page.locator('#col-archived [data-ticket-id]')).toHaveCount(1);
     await expect(page.locator('#col-archived')).toContainText(old.title);
   }, { records: [old], beforeNavigation: page => page.addInitScript(origin => {
@@ -4379,13 +4392,13 @@ test('Archived rail shows the count before secondary rows load', async t => {
 });
 
 describe('initial board and mobile detail loading', { timeout: 120000 }, () => {
-  for (const width of [390, 1280]) for (const folder of ['primary', source]) {
-    test(`pending ${folder} startup snapshot / ${width}px`, async t => {
+  for (const width of [390, 1280]) {
+    test(`pending board startup query / ${width}px`, async t => {
       await withPage(t, width, 'dark', async page => {
         await expect(page.locator('.startup-loading')).toBeHidden();
         await expect(page.locator(width === 390 ? '.mobile-board-layer' : '#board-cols')).toBeVisible();
         await noPageOverflow(page);
-      }, { ...loadingOptions, pendingSnapshot: folder,
+      }, { ...loadingOptions, pendingSnapshot: true,
         beforeReady: async (page, fixture) => {
           await fixture.pendingSnapshot.started;
           const status = page.locator('#main-content .startup-loading');
@@ -4411,61 +4424,56 @@ describe('initial board and mobile detail loading', { timeout: 120000 }, () => {
   for (const width of [390, 1280]) test(`initial board failure offers Retry before empty setup / ${width}px`, async t => {
     await withPage(t, width, 'dark', async (page, fixture) => {
       const setup = page.locator(width < 768 ? '#board-empty-mobile' : '#board-empty-desktop');
-      await expect(page.getByText('Could not load tickets from the primary folder (/fixtures/primary).', { exact: true })).toBeVisible();
-      await expect(page.getByText(/^Last successful primary refresh:/)).toBeHidden();
+      await expect(page.getByText('Could not refresh the board.', { exact: true })).toBeVisible();
+      await expect(page.getByText(/^Showing results from /)).toBeHidden();
       await expect(setup).toBeHidden();
-      if (width === 390) await expect(phoneCount(page)).toHaveText('0 matches in loaded tickets');
+      if (width === 390) await expect(phoneCount(page)).toBeHidden();
+      fixture.behavior.boardFailure = null;
       await page.getByRole('button', { name: 'Retry', exact: true }).click();
       await expect(setup).toBeVisible();
       if (width === 390) await expect(phoneCount(page)).toHaveText('0 tickets');
       await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeHidden();
       assert.deepEqual(fixture.mutations, []);
-    }, { ...loadingOptions, empty: true, pendingSnapshot: 'primary',
+    }, { ...loadingOptions, empty: true, pendingSnapshot: true,
       beforeReady: async (page, fixture) => {
         await fixture.pendingSnapshot.started;
-        await settleRead(page, fixture.pendingSnapshot, { failure: 'http', error: 'Fixture initial read failed' });
+        fixture.behavior.boardFailure = 'Fixture initial read failed';
+        await settleRead(page, fixture.pendingSnapshot, { failure: 'http', error: fixture.behavior.boardFailure });
       } });
   });
 
-  for (const catalogFails of [true, false]) test(`phone count stays hidden without loaded tickets / catalog ${catalogFails ? 'fails' : 'has no secondary folders'}`, async t => {
+  test('phone count stays hidden before a successful board query', async t => {
     await withPage(t, 390, 'dark', async (page, fixture) => {
       const retry = page.getByRole('button', { name: 'Retry', exact: true });
       await expect(retry).toBeVisible();
       await expect(phoneCount(page)).toBeHidden();
-      fixture.behavior.sourcesFailure = false;
+      fixture.behavior.boardFailure = null;
       await retry.click();
       await expect(page.locator('#board-empty-mobile')).toBeVisible();
       await expect(retry).toBeHidden();
       await phoneSearch(page).fill('no matches');
       await expect(phoneCount(page)).toHaveText('0 tickets');
       await expect(phoneCount(page)).toBeVisible();
-    }, { ...loadingOptions, empty: true, pendingSnapshot: 'primary',
-      beforeNavigation: (page, fixture) => {
-        if (catalogFails) fixture.behavior.sourcesFailure = true;
-        else return page.route('**/api/ticket-sources', route => route.fulfill({ json: [{ id: 'primary', path: '/fixtures/primary', available: true }] }));
-      },
+    }, { ...loadingOptions, empty: true, pendingSnapshot: true, ticketSources: [],
       beforeReady: async (page, fixture) => {
         await fixture.pendingSnapshot.started;
-        await settleRead(page, fixture.pendingSnapshot, { failure: 'http' });
+        fixture.behavior.boardFailure = 'Fixture initial read failed';
+        await settleRead(page, fixture.pendingSnapshot, { failure: 'http', error: fixture.behavior.boardFailure });
       } });
   });
 
-  test('phone deep link has separate startup and detail loading stages', async t => {
+  test('phone ticket deep link waits for its exact detail, not a full board snapshot', async t => {
     let detailRead;
     await withPage(t, 390, 'dark', async (page, fixture) => {
       await expect(page.locator('.startup-loading')).toBeHidden();
       await expect(loadingStatus(page)).toBeHidden();
       await expect(mobileDetail(page).getByRole('button', { name: 'Edit description', exact: true })).toBeVisible();
-      assert.ok(fixture.requests.includes('GET ' + detailRead.path));
-    }, { ...loadingOptions, hash: '#/t/kon-draft', pendingSnapshot: 'primary',
-      beforeReady: async (page, fixture) => {
-        detailRead = fixture.holdDetail('primary');
-        await fixture.pendingSnapshot.started;
-        await assertLoadingStatus(page.locator('.startup-loading'), 'Loading tickets…');
-        await settleRead(page, fixture.pendingSnapshot);
+      assert.equal(fixture.requests.filter(request => request === 'GET ' + detailRead.path).length, 1);
+    }, { hash: '#/t/kon-draft',
+      beforeNavigation: (page, fixture) => { detailRead = fixture.holdDetail('primary'); },
+      beforeReady: async page => {
         await detailRead.started;
         await expect(page.locator('.startup-loading')).toBeHidden();
-        await pendingDetail(page, 'primary');
         await settleRead(page, detailRead);
       } });
   });
@@ -4547,12 +4555,10 @@ describe('initial board and mobile detail loading', { timeout: 120000 }, () => {
   for (const folder of ['primary', source]) {
     test(`${folder} Back cancels a pending detail read and resets loading`, async t => {
       await withPage(t, 390, 'dark', async (page, fixture) => {
-        const held = fixture.holdDetail(folder);
-        await clickDraft(page, folder);
-        await held.started;
+        const { held, request } = await startHeldDraftRead(page, fixture, folder);
         await pendingDetail(page, folder);
         await closePendingDetail(page);
-        await settleRead(page, held);
+        await settleRead(page, held, {}, request);
         await expect(mobileDetail(page)).toBeHidden();
         assert.deepEqual(await page.evaluate(() => {
           const app = Alpine.$data(document.body);
@@ -4566,9 +4572,7 @@ describe('initial board and mobile detail loading', { timeout: 120000 }, () => {
         await withPage(t, 390, 'dark', async (page, fixture) => {
           for (const outcome of ['success', 'http', 'network', 'json']) {
             const nextFolder = navigation === 'source switch' ? (folder === 'primary' ? source : 'primary') : folder;
-            const old = fixture.holdDetail(folder);
-            await clickDraft(page, folder);
-            await old.started;
+            const { held: old, request } = await startHeldDraftRead(page, fixture, folder);
             await pendingDetail(page, folder);
             const current = fixture.holdDetail(nextFolder);
             if (navigation === 'same-ticket reopen') {
@@ -4582,7 +4586,7 @@ describe('initial board and mobile detail loading', { timeout: 120000 }, () => {
             await pendingDetail(page, nextFolder);
             const stale = { ...fixture.records.get(`${folder}/kon-draft`), title: 'Obsolete ticket title',
               description: 'Obsolete detail content.', body: 'Obsolete detail content.' };
-            await settleRead(page, old, outcome === 'success' ? { value: stale } : { failure: outcome });
+            await settleRead(page, old, outcome === 'success' ? { value: stale } : { failure: outcome }, request);
             await pendingDetail(page, nextFolder);
             assert.equal(await page.evaluate(() => Alpine.$data(document.body).error), null);
             assert.equal(await page.getByText('Obsolete detail content.', { exact: true }).filter({ visible: true }).count(), 0);
@@ -4641,7 +4645,7 @@ describe('initial board and mobile detail loading', { timeout: 120000 }, () => {
   test('completed ticket summary and description remain hidden until hydration', async t => {
     await withPage(t, 390, 'dark', async (page, fixture) => {
       const held = fixture.holdDetail('primary', 'kon-done');
-      await page.evaluate(() => { location.hash = '#/t/kon-done'; });
+      await phoneRow(page, 'kon-done').click();
       await held.started;
       await mobileDetail(page).getByRole('button', { name: 'Ticket', exact: true }).click();
       await pendingDetail(page, 'primary', 'kon-done', 'Completed fixture');
@@ -4650,7 +4654,7 @@ describe('initial board and mobile detail loading', { timeout: 120000 }, () => {
       await ready(page);
       await expect(mobileDetail(page).locator('.mobile-ticket-pane:visible').getByText('Second code run complete.', { exact: true }).filter({ visible: true })).toBeVisible();
       await expect(mobileDetail(page).getByText('Fixture description.', { exact: true })).toBeVisible();
-    }, loadingOptions);
+    }, { ...loadingOptions, hash: '#/column/done' });
   });
 
   for (const folder of ['primary', source]) {
@@ -4673,7 +4677,9 @@ describe('initial board and mobile detail loading', { timeout: 120000 }, () => {
           window.__fixtureLoadingObserver.observe(document.body, { subtree: true, attributes: true, childList: true });
           check();
         });
-        const updated = { ...fixture.records.get(`${folder}/kon-draft`), status: 'open', scheduled_at: '2099-10-01T10:00:00Z' };
+        const record = fixture.records.get(`${folder}/kon-draft`);
+        Object.assign(record, { status: 'open', scheduled_at: '2099-10-01T10:00:00Z' });
+        const updated = { ...record };
         delete updated.body;
         delete updated.description;
         delete updated.description_tail;
@@ -5018,7 +5024,7 @@ function desktopRibbonFixtures(extra = {}) {
   const record = ticket('kon-ribbon', 'Desktop stage ribbon regression fixture', { status: 'in_progress',
     stage: ribbonStages[10], stages: ribbonStages, started_at: stamp, attempt: 1, branch: 'fixture/ribbon',
     can_edit: false, history, ...extra });
-  return { records: [record], thinLists: true,
+  return { records: [record],
     config: { pipeline_infos: [{ name: 'standard', stages: ribbonStages, max_retries: ribbonStages.map(() => 3),
       graph_definition: extra.graph_definition }] },
     costs: { [record.id]: { id: record.id, cost_usd: '12.34', tracked_runs: 14, priced_runs: 13,
@@ -5580,10 +5586,12 @@ describe('desktop stage ribbon browser regressions', () => {
       });
       await ribbonFrames(page);
       assert.equal(await ribbonViewport(page).evaluate(el => el.scrollLeft), manual, 'Cost updates must not reveal again');
-      const snapshot = fixture.holdSnapshot();
+      const detailRead = fixture.holdDetail('primary', 'kon-ribbon');
       await page.evaluate(() => window.__fixtureSSE.filter(stream => !stream.closed && stream.url === '/api/events').forEach(stream => stream.emit('open')));
-      await snapshot.started; snapshot.release(); await snapshot.done; await ribbonFrames(page);
-      assert.equal(await ribbonViewport(page).evaluate(el => el.scrollLeft), manual, 'Same-stage list hydration must not reveal again');
+      await detailRead.started;
+      await settleRead(page, detailRead);
+      await ribbonFrames(page);
+      assert.equal(await ribbonViewport(page).evaluate(el => el.scrollLeft), manual, 'Same-stage detail hydration must not reveal again');
       for (const width of [768, 1280, 1920, 1024]) {
         await page.setViewportSize({ width, height: 900 }); await ribbonFrames(page);
         assert.equal(await ribbonViewport(page).evaluate(el => el.scrollLeft), manual, 'Resize preserves manual browsing');
@@ -6038,11 +6046,11 @@ describe('phone ticket navigation and recovery', () => {
       const titles = phoneRowTitles(page);
       await expect(titles.filter({ hasText: 'Primary draft' })).toBeVisible();
       fixture.records.get('primary/kon-draft').title = 'Updated primary draft';
-      const primaryFailure = page.getByText('Could not load tickets from the primary folder (/fixtures/primary).', { exact: true });
+      const primaryFailure = page.getByText('Could not refresh the board.', { exact: true });
       const loadedAt = await page.evaluate(value => new Date(value).toLocaleString(), stamp);
-      const stale = page.getByText('Last successful primary refresh: ' + loadedAt, { exact: true });
+      const stale = page.getByText('Showing results from ' + loadedAt, { exact: true });
       const retry = page.getByRole('button', { name: 'Retry', exact: true });
-      const requests = () => fixture.requests.filter(r => r === 'GET /api/tickets').length;
+      const requests = () => fixture.boardQueries.length;
       const before = requests();
       const failed = fixture.holdSnapshot();
       await refreshPhoneTickets(page);
@@ -6054,7 +6062,7 @@ describe('phone ticket navigation and recovery', () => {
       await settleRead(page, failed, { failure: 'http', error: 'Fixture board snapshot unavailable' });
       await expect(primaryFailure).toBeVisible();
       await expect(stale).toBeVisible();
-      await expect(phoneCount(page)).toHaveText('3 matches in loaded tickets');
+      await expect(phoneCount(page)).toHaveText('3 matches at last refresh');
       await expect(titles.filter({ hasText: /^Primary draft$/ })).toBeVisible();
       await expect(titles.filter({ hasText: 'Updated primary draft' })).toHaveCount(0);
       assert.equal(requests(), before + 1, 'No automatic retry after failure');
@@ -6062,6 +6070,7 @@ describe('phone ticket navigation and recovery', () => {
       await retry.click();
       await expect.poll(() => recovered.claimed).toBe(true);
       await expect(retry).toBeDisabled();
+      assert.equal(fixture.boardQueries.at(-1).retry, true);
       await settleRead(page, recovered);
       await expect(stale).toBeHidden();
       await expect(retry).toBeHidden();
@@ -6073,12 +6082,10 @@ describe('phone ticket navigation and recovery', () => {
   });
 
   test('phone scrolls many folder errors without losing Retry, ticket rows or navigation', async t => {
-    const primary = { id: 'primary', path: '/fixtures/primary', available: true };
     const unavailable = Array.from({ length: 16 }, (_, i) => ({
       id: `unavailable-${i}`, path: `/fixtures/${'long-folder-name-'.repeat(9)}${i}`, available: false, error: 'Fixture folder unavailable',
     }));
-    let catalog = [primary, ...unavailable];
-    await withPage(t, 320, 'light', async page => {
+    await withPage(t, 320, 'light', async (page, fixture) => {
       const retry = page.getByRole('button', { name: 'Retry', exact: true });
       const status = page.getByRole('status', { name: 'Ticket refresh status' });
       const row = phoneRows(page).filter({ hasText: 'Primary draft' });
@@ -6090,12 +6097,12 @@ describe('phone ticket navigation and recovery', () => {
       await status.press('End');
       await expect(status.getByText(unavailable.at(-1).path + ': Fixture folder unavailable', { exact: true })).toBeInViewport();
       await noPageOverflow(page);
-      catalog = [primary];
+      fixture.behavior.ticketSources = [];
       await retry.click();
       await expect(status).toBeHidden();
       await expect(retry).toBeHidden();
       await expect(row).toBeInViewport();
-    }, { height: 400, beforeNavigation: page => page.route('**/api/ticket-sources', route => route.fulfill({ json: catalog })) });
+    }, { height: 400, ticketSources: unavailable });
   });
 
   test('phone Actions refresh retries the source-qualified ticket without losing loaded content', async t => {
@@ -6132,10 +6139,8 @@ describe('phone ticket navigation and recovery', () => {
 
   test('phone Actions directs the user to Tickets when a cached ticket folder is unavailable', async t => {
     await withPage(t, 390, 'dark', async (page, fixture) => {
-      const failed = fixture.holdSnapshot(source);
+      fixture.behavior.sourcesFailure = true;
       await refreshPhoneTickets(page);
-      await failed.started;
-      await settleRead(page, failed, { failure: 'http' });
       const retry = page.getByRole('button', { name: 'Retry', exact: true });
       await expect(retry).toBeEnabled();
       await clickDraft(page, source);
@@ -6147,6 +6152,7 @@ describe('phone ticket navigation and recovery', () => {
       await expect(error).toBeVisible();
       await detail.getByRole('button', { name: 'Back', exact: true }).click();
       await expect(retry).toBeVisible();
+      fixture.behavior.sourcesFailure = false;
       await refreshPhoneTickets(page);
       await expect(retry).toBeHidden();
     }, loadingOptions);
@@ -6291,9 +6297,12 @@ describe('phone ticket navigation and recovery', () => {
       await expect(today).toHaveAttribute('aria-expanded', 'true');
       await expect(older).toHaveAttribute('aria-expanded', 'false');
       await expect(rows).toHaveCount(100);
+      assert.ok(fixture.boardQueries.some(q => q.view === 'phone-column' && q.column === 'human_review' &&
+        q.windows.some(w => w.column === q.column && w.group && w.limit <= 100)));
       await more.focus();
       await more.press('Enter');
       await expect(rows).toHaveCount(103);
+      assert.ok(fixture.boardQueries.some(q => q.windows.some(w => w.column === 'human_review' && w.continue)));
       await expect(more).toBeHidden();
       await expect(rows.nth(100)).toBeFocused();
       await expect.poll(scroll).toBeGreaterThan(0);
@@ -6329,7 +6338,11 @@ describe('phone ticket navigation and recovery', () => {
       await selectPhoneStatus(page, ':all');
       await expect(rows).toHaveCount(100);
       await expect.poll(scroll).toBe(0);
-      await expect(list.getByRole('button', { name: 'Load more', exact: true })).toBeVisible();
+      const moreResults = list.getByRole('button', { name: 'Load more', exact: true });
+      await moreResults.click();
+      await expect(rows).toHaveCount(records.length);
+      await expect(moreResults).toBeHidden();
+      assert.ok(fixture.boardQueries.some(q => q.view === 'phone-home' && q.windows.some(w => w.column === ':results' && w.continue)));
       assert.deepEqual(fixture.mutations, []);
     }, { onlyRecords: true, records, beforeNavigation: page => page.clock.setFixedTime(new Date(stamp)) });
   });
@@ -6406,7 +6419,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           });
           const clipped = (list, entries) => page.evaluate(({ list, entries }) => {
             const host = document.querySelector(list);
-            const items = [...host.querySelectorAll(entries)];
+            const items = [...host.querySelectorAll(entries)].filter(el => el.getClientRects().length);
             return { overflows: host.scrollHeight > host.clientHeight, count: items.length,
               shortest: Math.min(...items.map(el => el.scrollHeight)),
               clipped: items.filter(el => el.scrollHeight > el.clientHeight + 1).map(el => [el.clientHeight, el.scrollHeight]) };
@@ -6414,13 +6427,15 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           try {
             await page.reload({ waitUntil: 'domcontentloaded' });
             await ready(page);
-            // Only entries taller than the 44px touch minimum, in a list that
-            // overflows, can lose height. Home only previews the first four Open tickets.
-            await selectPhoneStatus(page, ':all');
+            // The Open list requests a window large enough to overflow; Home
+            // only previews four entries. Wait for the scoped rows before measuring.
+            await routeTo(page, '#/column/open');
+            await expect(phoneRowTitles(page).filter({ hasText: /^List fixture / })).toHaveCount(keys.length);
             const board = await clipped('.mobile-ticket-list', '.mobile-card');
             assert.ok(board.overflows && board.count > keys.length && board.shortest > 44, JSON.stringify(board));
             assert.deepEqual(board.clipped, []);
             await routeTo(page, '#/e/kon-epic');
+            await expect(page.locator('.mobile-epic-child:visible')).toHaveCount(keys.length);
             const children = await clipped('.mobile-epic > .overflow-y-auto', '.mobile-epic-child');
             assert.ok(children.overflows && children.count === keys.length && children.shortest > 44, JSON.stringify(children));
             assert.deepEqual(children.clipped, []);
@@ -6445,13 +6460,13 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
             await search.fill(title);
             await expect(phoneFilterSummary(page)).toContainText('Open');
             await expect(titles).toHaveText([title]);
-            await expect(phoneCount(page)).toHaveText('1 match in loaded tickets');
+            await expect(phoneCount(page)).toHaveText('1 match from available folders');
             await expect(error).toBeVisible();
             await noPageOverflow(page);
           }
           await search.fill('no-fixture-ticket-can-match-this');
           await expect(titles).toHaveCount(0);
-          await expect(phoneCount(page)).toHaveText('0 matches in loaded tickets');
+          await expect(phoneCount(page)).toHaveText('0 matches from available folders');
           await search.fill('');
           await expect(phoneFilterSummary(page)).toContainText('Open');
           await expect(titles).toHaveCount(3);
@@ -6488,7 +6503,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           fixture.behavior.sourcesFailure = true;
           await page.reload({ waitUntil: 'domcontentloaded' });
           await ready(page);
-          await expect(page.getByText(/^Failed to load ticket folders\b/)).toBeVisible();
+          await expect(page.getByText(`${sourcePath}: Sources offline`, { exact: true })).toBeVisible();
           await noPageOverflow(page);
         });
       });
@@ -6765,12 +6780,15 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       const ws = fixture.socketRoutes.at(-1);
       ws.send(Buffer.from(Array.from({ length: 400 }, (_, i) => `history-${i}\r\n`).join('') + 'history-end'));
       await page.waitForFunction(() => {
-        const term = window.termState.term;
-        return term.buffer.active.baseY > 300
-          && term.buffer.active.getLine(term.buffer.active.baseY + term.rows - 1)?.translateToString(true) === 'history-end';
+        const { term, historyReady, resetScrollTerm } = window.termState;
+        const buffer = term.buffer.active;
+        return historyReady && !resetScrollTerm && buffer.baseY > 300 && buffer.viewportY === buffer.baseY
+          && buffer.getLine(buffer.baseY + term.rows - 1)?.translateToString(true) === 'history-end';
       });
+      const terminal = page.locator(terminalSelector);
+      await expect.poll(() => terminal.locator('.xterm-viewport').evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
       const before = fixture.messages.length;
-      await page.locator('.xterm:visible').hover();
+      await terminal.locator('.xterm-screen').hover();
       await page.mouse.wheel(0, -1200);
       await page.waitForFunction(() => {
         const buffer = window.termState.term.buffer.active;
@@ -7036,9 +7054,10 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           await inViewport(width < 768 ? phoneSearch(page) : page.getByRole('textbox', { name: 'Search tickets', exact: true }));
           await expectTheme(page, theme);
           await noPageOverflow(page);
-          for (const path of ['/api/config', '/api/tickets', '/api/ticket-sources', `/api/sources/${source}/tickets`, '/api/events']) {
-            assert.ok(fixture.requests.includes(`GET ${path}`), `Expected intercepted ${path}`);
+          for (const request of ['GET /api/config', `POST ${boardQueryPath}`, 'GET /api/events']) {
+            assert.ok(fixture.requests.includes(request), `Expected intercepted ${request}`);
           }
+          assert.ok(!fixture.requests.some(request => /^GET \/api\/(?:tickets(?:\/archived)?|ticket-sources|sources\/[^/]+\/tickets)$/.test(request)));
         });
         await t.test('long identifiers keep ticket actions reachable', async () => {
           await openTicket(page, longID);
@@ -9388,8 +9407,7 @@ for (const width of [390, 1280]) {
         await routeTo(page, '#/archive');
         await visible(page.getByText('Archived fixture', { exact: true }));
         await page.waitForFunction(() => !Alpine.$data(document.body).archiveLoading);
-        assert.equal(fixture.requests.filter(r => r === 'GET /api/tickets/archived').length, visit);
-        assert.equal(await page.evaluate(() => Alpine.$data(document.body)._archiveFlight), null);
+        assert.equal(fixture.archiveQueries.length, visit);
         await routeTo(page, '#/');
         await page.locator('#archive-view').waitFor({ state: 'detached' });
       }
@@ -9397,43 +9415,111 @@ for (const width of [390, 1280]) {
     });
   });
 
-  test(`large-board metadata through shipped Alpine / ${width}px`, async t => {
-    await withPage(t, width, 'dark', async page => {
-      const result = await page.evaluate(() => {
-        const state = Alpine.reactive(kontora());
-        let scans = 0;
-        state.tickets = Array.from({ length: 5 }, (_, i) => ({ id: 'primary-' + i, title: 'Primary', status: 'open' }));
-        state.secondaryTickets = Array.from({ length: 2161 }, (_, i) => ({
-          id: 'secondary-' + i, source: 'secondary', title: 'Secondary ' + i,
-          get status() { scans++; return i < 1742 ? 'archived' : 'open'; },
-        }));
-        state.recomputeBoard();
-        const columns = state.columns;
-        state.mobileStatusFilter = 'archived';
-        const initial = state.mobileTickets().length;
-        state.mobileLoadMore();
-        const expanded = state.mobileTickets().length;
-        state.secondaryTickets[0].title = 'Renamed';
-        state.recomputeBoard();
-        const stable = columns === state.columns;
-        scans = 0;
-        for (let i = 0; i < 1000; i++) {
-          state.columns;
-          state.mobileTicketList();
-          state.mobileTickets();
-        }
-        const repeatedReads = scans;
-        const counts = [state._boardTotal, state.boardTickets('archived').length, state.secondaryTickets.length];
-        state.searchQuery = 'secondary-1741';
-        state.recomputeBoard();
-        return { initial, expanded, stable, repeatedReads, counts,
-          filtered: state._boardTotal, visible: state.mobileTickets().length, retained: state.secondaryTickets.length };
-      });
-      assert.deepEqual(result, { initial: 100, expanded: 200, stable: true, repeatedReads: 0,
-        counts: [2166, 1742, 2161], filtered: 1, visible: 1, retained: 2161 });
-    });
+  test(`large-board search finds a secondary row beyond the initial window / ${width}px`, async t => {
+    const records = Array.from({ length: 110 }, (_, i) => ticket(`kon-offpage-${i}`, `Secondary ${String(i).padStart(3, '0')}`,
+      { source, kontora: false, can_control: false }));
+    const last = records.at(-1), key = `${source}/${last.id}`;
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      const phone = width === 390;
+      const card = phone ? phoneRow(page, key) : page.locator(`[data-ticket-id=${JSON.stringify(key)}]`);
+      if (phone) await expect(phoneTile(page, 'open')).toContainText('110');
+      else await expect(page.locator('#col-open .kt-card').first()).toBeVisible();
+      await expect(card).toHaveCount(0);
+      const search = phone ? phoneSearch(page) : page.getByRole('textbox', { name: 'Search tickets', exact: true });
+      await search.fill(last.id);
+      await expect(card).toBeVisible();
+      assert.ok(fixture.boardQueries.some(q => q.text === last.id));
+      if (phone) {
+        await search.clear();
+        await selectPhoneStatus(page, ':all');
+        await expect(phoneRows(page)).toHaveCount(100);
+        await expect(card).toHaveCount(0);
+        await phoneList(page).getByRole('button', { name: 'Load more', exact: true }).click();
+        await expect(phoneRows(page)).toHaveCount(110);
+        await expect(card).toBeVisible();
+        assert.ok(fixture.boardQueries.some(q => q.windows.some(w => w.column === ':results' && w.continue)));
+      }
+      assert.deepEqual(fixture.mutations, []);
+    }, { onlyRecords: true, records });
   });
 }
+
+test('off-page secondary deep link starts with the exact source-qualified detail', async t => {
+  const id = 'kon-namesake';
+  const records = [ticket(id, 'Local namesake'), ticket(id, 'Remote namesake', { source, kontora: false, can_control: false })];
+  for (const width of [390, 1280]) await t.test(String(width), async t => {
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      const hash = `#/s/${source}/t/${id}`;
+      await expect(page).toHaveURL(url => url.hash === hash);
+      await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).selectedTicket?.title)).toBe('Remote namesake');
+      assert.deepEqual(fixture.boardQueries, []);
+      assert.ok(fixture.requests.includes(`GET /api/sources/${source}/tickets/${id}`));
+      assert.ok(!fixture.requests.includes(`GET /api/tickets/${id}`));
+    }, { onlyRecords: true, records, hash: `#/s/${source}/t/${id}` });
+  });
+});
+
+test('phone bulk review includes eligible tickets beyond its first page and keeps the reviewed set', async t => {
+  const drafts = Array.from({ length: 102 }, (_, i) => ticket(`kon-bulk-${i}`, `Draft ${String(i).padStart(3, '0')}`));
+  const late = ticket('kon-late', 'Eligible after review', { status: 'todo' });
+  await withPage(t, 390, 'dark', async (page, fixture) => {
+    const list = phoneList(page);
+    await expect(phoneRows(page)).toHaveCount(100);
+    await list.getByRole('button', { name: 'Select', exact: true }).click();
+    await list.getByRole('button', { name: 'Select All', exact: true }).click();
+    await expect(list.getByRole('status').filter({ hasText: '102 selected' })).toBeVisible();
+    assert.ok(!fixture.boardQueries.some(q => q.windows.some(w => w.column === ':eligible')));
+    await page.getByRole('button', { name: 'Queue 102', exact: true }).click();
+    const review = page.getByRole('list', { name: 'Reviewed tickets' });
+    await expect(review.getByRole('listitem')).toHaveCount(102);
+    await expect(review.getByText('Draft 101', { exact: true })).toBeVisible();
+    assert.ok(fixture.boardQueries.some(q => q.windows.some(w => w.column === ':eligible' && w.continue)));
+    const before = fixture.boardQueries.length;
+    const eligible = fixture.records.get(`primary/${late.id}`);
+    eligible.status = 'open';
+    await page.evaluate(row => window.__fixtureSSE.find(stream => stream.url === '/api/events').emit('ticket_updated', row), eligible);
+    await expect.poll(() => fixture.boardQueries.length).toBeGreaterThan(before);
+    await expect(review.getByRole('listitem')).toHaveCount(102);
+    await expect(review.getByText(late.title, { exact: true })).toHaveCount(0);
+    assert.deepEqual(fixture.mutations, []);
+  }, { onlyRecords: true, records: [...drafts, late], hash: '#/column/open' });
+});
+
+test('phone More counts Archive, then Archive filters and pages by archive date', async t => {
+  const now = new Date('2026-10-02T10:00:00Z');
+  const record = ticket('archived', 'Literal archived ID', { status: 'done', archived_at: stamp });
+  const older = ticket('kon-older', 'Archived last month', { status: 'done', archived_at: '2026-09-01T10:00:00Z' });
+  const recent = Array.from({ length: 101 }, (_, i) => ticket(`kon-recent-${i}`, `Recent ${i}`, { status: 'done', archived_at: stamp }));
+  await withPage(t, 390, 'dark', async (page, fixture) => {
+    await phoneDestination(page, 'More').click();
+    const archive = page.getByRole('button', { name: /^Archive/ }).filter({ visible: true });
+    await expect(archive).toContainText('103');
+    assert.ok(fixture.requests.includes(`GET ${archiveCountPath}`));
+    assert.deepEqual(fixture.archiveQueries, []);
+    await archive.click();
+    const rows = page.locator('[data-archive-mobile-open]');
+    await expect(rows).toHaveCount(100);
+    const filters = page.getByRole('group', { name: 'Archive filters', exact: true });
+    await filters.getByRole('button', { name: 'Any time', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Archive date' }).getByRole('button', { name: 'Last 7 days', exact: true }).click();
+    const more = page.getByRole('button', { name: 'Show more (2 remaining)', exact: true });
+    await expect(more).toBeVisible();
+    assert.deepEqual(fixture.archiveQueries.at(-1), {
+      text: '', tokens: [], status: 'all', project: '', pipeline: 'all', agent: 'all',
+      cutoff_ms: now.getTime() - 7 * 86400000, sort_key: 'archived', sort_dir: 'desc', limit: 100, offset: 0,
+    });
+    await more.click();
+    await expect(rows).toHaveCount(102);
+    assert.equal(fixture.archiveQueries.at(-1).offset, 100);
+    assert.equal(fixture.archiveQueries.at(-1).cutoff_ms, fixture.archiveQueries.at(-2).cutoff_ms);
+    await expect(page.getByTitle(older.title, { exact: true })).toHaveCount(0);
+    await page.getByText(record.title, { exact: true }).click();
+    await expect(page).toHaveURL(/#\/archive\/t\/archived$/);
+    await expect(page.locator('.archive-detail')).toContainText(record.title);
+    await expect.poll(() => fixture.requests.includes('GET /api/ticket/archived')).toBe(true);
+    assert.ok(!fixture.requests.includes('GET /api/tickets/archived'));
+  }, { onlyRecords: true, records: [record, older, ...recent], beforeNavigation: page => page.clock.setFixedTime(now) });
+});
 
 // Core steps 1–4 use the shipped embedded bundle and real controls, not component mutation.
 async function openDetailNotifications(page) {
@@ -9982,14 +10068,18 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       Object.assign(record, wait);
       await parityTicketEvent(page, fixture, 'kon-question');
       await expect(question).toBeVisible();
-      delete record.waiting_for_input;
-      delete record.waiting_question;
       if (phone) {
         await backToBoard(page);
         await expect(card).toBeVisible();
+      }
+      delete record.waiting_for_input;
+      delete record.waiting_question;
+      if (phone) {
         await refreshPhoneTickets(page);
       } else {
-        await page.evaluate(() => Alpine.$data(document.body).fetchTasks());
+        // Refresh follows the current route: it reloads the exact open ticket,
+        // and the filtered board window updates on return.
+        await page.evaluate(() => Alpine.$data(document.body).refreshTickets());
         await expect(question).toHaveCount(0);
         await backToBoard(page);
         await expect(page.locator('.desktop-header-actions')).toContainText('0 matched');
@@ -11251,6 +11341,23 @@ test('review-dialog trusted Tab during palette composition stays on the query', 
   });
 });
 
+test('command palette resolves a ticket outside the loaded board window', async t => {
+  const records = Array.from({ length: 105 }, (_, i) => ticket(`kon-palette-${i}`, `Draft ${String(i).padStart(3, '0')}`));
+  const target = records.at(-1);
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await expect(page.locator('#col-open .kt-card').first()).toBeVisible();
+    await expect(page.locator(`[data-ticket-id="${target.id}"]`)).toHaveCount(0);
+    await page.keyboard.press('ControlOrMeta+k');
+    const input = page.getByRole('combobox', { name: 'Command palette input' });
+    await input.fill(target.id);
+    await expect(page.getByRole('option', { selected: true })).toHaveAttribute('id', `palette-row-ticket:${target.id}`);
+    assert.ok(fixture.ticketLookups.some(q => q.mode === 'search' && q.scope === 'all' && q.query === target.id));
+    await input.press('Enter');
+    await expect(page).toHaveURL(new RegExp(`#/t/${target.id}$`));
+    assert.deepEqual(fixture.mutations, []);
+  }, { onlyRecords: true, records });
+});
+
 test('review-dialog keyboard palette ticket retires the card menu before Escape', async t => {
   await withPage(t, 1280, 'light', async page => {
     const kebab = page.locator('[data-ticket-id="kon-draft"] .card-menu-btn');
@@ -11441,12 +11548,11 @@ test('audit32-dialog short Archive traps focus and returns to the card kebab', a
 
 test('Archive compact rows sort and open without panning', async t => {
   await withPage(t, 320, 'dark', async (page, fixture) => {
-    const archived = { ...fixture.records.get('primary/kon-archived'), status: 'done' };
-    await page.route('**/api/tickets/archived', route => route.fulfill({ json: { tickets: [
-      { ...archived, id: 'kon-zulu', title: 'Zulu ticket', status: 'cancelled', archived_at: '2026-11-01T00:00:00Z' },
-      { ...archived, path: '/fixtures/unconfigured-repo', archived_at: '2026-10-01T00:00:00Z' },
-      { ...archived, id: 'kon-bravo', title: 'Bravo ticket', archived_at: '2026-09-01T00:00:00Z' },
-    ] } }));
+    for (const record of [
+      ticket('kon-zulu', 'Zulu ticket', { status: 'cancelled', archived_at: '2026-11-01T00:00:00Z' }),
+      ticket('kon-archived', 'Archived fixture', { status: 'done', path: '/fixtures/unconfigured-repo', archived_at: '2026-10-01T00:00:00Z' }),
+      ticket('kon-bravo', 'Bravo ticket', { status: 'done', archived_at: '2026-09-01T00:00:00Z' }),
+    ]) fixture.records.set(`primary/${record.id}`, record);
     await routeTo(page, '#/archive');
     const track = page.getByRole('region', { name: 'Archived tickets', exact: true });
     const titles = page.locator('#archive-view [data-archive-mobile-open]');
@@ -11545,7 +11651,9 @@ test('Mobile Archive gestures offer Copy ID and Restore without opening the tick
     await page.route('**/api/tickets/kon-archived/restore', route => {
       assert.equal(route.request().method(), 'POST');
       restores++;
-      return route.fulfill({ json: { ...ticket, status: 'done', archived_at: null } });
+      const restored = { ...ticket, status: 'done', archived_at: null };
+      fixture.records.set('primary/kon-archived', restored);
+      return route.fulfill({ json: restored });
     });
     await routeTo(page, '#/archive');
     const opener = page.getByRole('region', { name: 'Archived tickets' }).getByTitle('Archived fixture', { exact: true });
@@ -12069,7 +12177,9 @@ test('audit32-fixture fake authentication redirect inherits browser fragment', a
     await page.goto(base + '/?token=fixture-rejected#/t/kon-draft', { waitUntil: 'domcontentloaded' });
     await ready(page);
     assert.equal(new URL(page.url()).search, '?token=fixture-rejected');
-    assert.equal(await page.evaluate(async () => (await fetch('/api/tickets')).status), 401);
+    assert.equal(await page.evaluate(async path => (await fetch(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ view: 'desktop', windows: [] }),
+    })).status, boardQueryPath), 401);
     await page.goto(base + '/?token=fixture-token#/t/kon-draft', { waitUntil: 'domcontentloaded' });
     await ready(page);
     assert.equal(new URL(page.url()).hash, '#/t/kon-draft');
@@ -12104,8 +12214,8 @@ async function parityFixtureBridge() {
       assert.equal(url.origin, base);
       assert.ok(!req.headers.host || /^127\.0\.0\.1:\d+$/.test(req.headers.host));
       if (url.pathname.startsWith('/api/')) {
-        const preview = req.method === 'POST' && url.pathname === '/api/automations/preview';
-        if (req.method !== 'GET' && !preview) {
+        const readPost = req.method === 'POST' && [boardQueryPath, archiveQueryPath, ticketLookupPath, '/api/automations/preview'].includes(url.pathname);
+        if (req.method !== 'GET' && !readPost) {
           res.writeHead(405, { 'Content-Type': 'application/json' });
           return res.end('{"error":"Rendered fixture bridge is read only"}');
         }
@@ -12530,7 +12640,8 @@ describe('mobile management and Assistant real-control parity', { concurrency: 2
       await expect(search).toHaveValue('');
       await expect(phoneRowTitles(page)).toHaveText(['Check cursor done']);
       await back.tap();
-      await goReview.tap();
+      // The active agent filter shows Home results instead of the review tile.
+      await routeTo(page, '#/column/human_review');
       await expect(search).toHaveValue('cursor project:="Catalog API SDK"');
       await expect(phoneRowTitles(page)).toHaveText(['Check cursor in SDK']);
 

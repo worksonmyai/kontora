@@ -45,8 +45,12 @@ var EPIC_GROUPS = [
 
 export function kontoraEpics() {
   return {
-    // Every epic in this.tickets, filled by recomputeBoard's one pass.
+    // The rail has its own rollups. Only the open epic loads children.
     epics: [],
+    _epicScope: null,
+    _epicMembershipSeq: 0,
+    _epicCandidateResults: null,
+    _epicCandidateError: false,
     // The open epic page, or null. Like selectedTicket this is an overlay
     // driver, not a currentView.
     selectedEpic: null,
@@ -64,13 +68,18 @@ export function kontoraEpics() {
     _epicNeedsRefresh: Object.create(null),
     epicPickerMarkup: `
       <div class="epic-management">
-        <button type="button" @click="epicCandidateOpen = !epicCandidateOpen" :aria-expanded="epicCandidateOpen" :disabled="!ticketCanControl(selectedEpic)">Add existing ticket</button>
+        <button type="button" @click="epicToggleCandidates()" :aria-expanded="epicCandidateOpen" :disabled="!ticketCanControl(selectedEpic)">Add existing ticket</button>
         <template x-if="epicCandidateOpen">
         <div class="epic-candidate-picker">
           <label>Search tickets
-            <input type="search" x-model="epicCandidateQuery" @keydown.escape.stop="epicCandidateOpen = false" placeholder="Title, ID, stage or agent">
+            <input type="search" x-model="epicCandidateQuery" @input="epicSearchCandidates($event.target.value)" @keydown.escape.stop="epicToggleCandidates(false)" placeholder="Title, ID, stage or agent">
           </label>
-          <p x-show="!epicCandidates(selectedEpic, epicCandidateQuery).length">No matching tickets.</p>
+          <p x-show="boardScoped && _epicCandidateResults === null && !_epicCandidateError">Searching…</p>
+          <p x-show="!_epicCandidateError && (_epicCandidateResults !== null || !boardScoped) && !epicCandidates(selectedEpic, epicCandidateQuery).length">No matching tickets.</p>
+          <div x-show="_epicCandidateError">
+            <p role="alert">Could not search tickets.</p>
+            <button type="button" @click="epicSearchCandidates(epicCandidateQuery)">Retry</button>
+          </div>
           <ul>
             <template x-for="candidate in epicCandidates(selectedEpic, epicCandidateQuery)" :key="candidate.id">
               <li><button type="button" @click="epicPullIn(candidate.id)" :disabled="epicMutationBusy(selectedEpic)">
@@ -89,12 +98,12 @@ export function kontoraEpics() {
         <label>Set status
           <select aria-label="Set child status" :disabled="lifecycleBusy(r)" @change="epicChildCommand(r, $event.target.value); $event.target.value = ''">
             <option value="">Set status…</option>
-            <template x-for="command in lifecycleDestinations(r)" :key="command.id">
+            <template x-for="command in boardScoped ? epicChildLifecycleDestinations(r) : lifecycleDestinations(r)" :key="command.id">
               <option :value="command.id" x-text="command.statusLabel"></option>
             </template>
           </select>
         </label>
-        <template x-for="command in lifecycleActions(r)" :key="command.id">
+        <template x-for="command in boardScoped ? epicChildLifecycleActions(r) : lifecycleActions(r)" :key="command.id">
           <button type="button" @click="epicChildCommand(r, command)" :disabled="lifecycleBusy(r)" x-text="command.label"></button>
         </template>
         <button type="button" @click="epicMoveChild(r.id, -1)" :disabled="epicMutationBusy(selectedEpic) || r.ord === 1" :aria-label="'Move ' + r.id + ' up'">Move up</button>
@@ -134,6 +143,7 @@ export function kontoraEpics() {
     // recomputeBoard so the rail, the cards and the page all move on one
     // repaint.
     _epicRecompute(epics) {
+      if (this.boardScoped) return;
       var byParent = Object.create(null);
       for (var i = 0; i < this.tickets.length; i++) {
         var t = this.tickets[i];
@@ -222,12 +232,67 @@ export function kontoraEpics() {
         || null;
     },
 
+    // ---- scoped reads -----------------------------------------------------
+
+    epicRefreshLookup() {
+      if (!this.boardScoped || this.currentView !== 'board') return;
+      void this.ticketLookupRun('epic-rail', { mode: 'epics' }, {
+        current: () => this.currentView === 'board',
+        apply: data => {
+          if (!Array.isArray(data.epics)) return;
+          this.epics = data.epics.map(row => row.ticket);
+          this._epicRollup = Object.fromEntries(data.epics.map(row => [row.ticket.id, this._epicLookupRollup(row)]));
+          this.renderBoard();
+        },
+      });
+      if (this.selectedEpic) void this._epicLoadScope(this.selectedEpic.id);
+      if (this.epicCandidateOpen) this.epicSearchCandidates(this.epicCandidateQuery);
+    },
+
+    _epicLookupRollup(row) {
+      const epic = row.ticket;
+      const counts = row.counts || {};
+      const children = row.children || [];
+      const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
+      const done = (counts.done || 0) + (counts.closed || 0);
+      const resolve = ref => (ref && (children.find(child => child.id === ref.id) || ref)) || null;
+      return { id: epic.id, title: epic.title || epic.id, counts, children, total, done,
+        supervisorStatus: this.epicIsAgent(epic) ? epic.status : '',
+        supervisorWaiting: this.epicIsAgent(epic) && epic.waiting_for_input,
+        pct: total ? Math.round((done / total) * 100) : 0, activeCount: row.active_count,
+        segs: (row.meter || []).map((status, index) => ({ id: index, hue: EPIC_STATUS_HUE[status] || null })),
+        next: resolve(row.next), holder: resolve(row.holder) };
+    },
+
+    _epicAdoptScope(row, id) {
+      if (row?.ticket?.id !== id || !Array.isArray(row.children) || this.selectedEpic?.id !== id) return false;
+      this._epicScope = this._epicLookupRollup(row);
+      // Copy the scoped read's child order and permission flags while preserving the loaded detail.
+      const fresh = row.ticket;
+      if (!this.epicBriefWritable(fresh)) this._epicRetainBrief();
+      this.selectedEpic = { ...this.selectedEpic, child_order: fresh.child_order,
+        can_edit: fresh.can_edit, can_control: fresh.can_control };
+      return true;
+    },
+
+    _epicLoadScope(id) {
+      const membership = this._epicMembershipSeq;
+      return this.ticketLookupRun('epic-page', { mode: 'epic', epic_id: id }, {
+        current: () => this.selectedEpic?.id === id && this.currentView === 'board' && membership === this._epicMembershipSeq,
+        apply: data => { this._epicAdoptScope(data.epic, id); },
+        fail: e => { if (e.status === 404) void this.closeEpic(); },
+      });
+    },
+
     // ---- reads ------------------------------------------------------------
 
     // O(1) roll-up read. Every template goes through here, so an epic that is
     // not loaded yet reads as an empty one rather than throwing.
     epicRollup(id) {
-      return this._epicRollup[id] || { id: id, done: 0, total: 0, pct: 0, counts: {}, children: [], segs: [], next: null, holder: null };
+      const scope = this._epicScope;
+      if (scope && scope.id === id) return scope;
+      return (Object.hasOwn(this._epicRollup, id) && this._epicRollup[id]) ||
+        { id: id, done: 0, total: 0, pct: 0, counts: {}, children: [], segs: [], next: null, holder: null };
     },
 
     // What a board card needs of the epic above it, or null when the ticket is
@@ -236,7 +301,7 @@ export function kontoraEpics() {
     // sibling finishing repaints this card too.
     epicCardInfo(ticket) {
       var id = (ticket && ticket.parent && ticket.parent.id) || '';
-      return this._epicRollup[id] || null;
+      return Object.hasOwn(this._epicRollup, id) ? this._epicRollup[id] : null;
     },
 
     // The rail's note line, one sentence about why the epic is not finished.
@@ -437,13 +502,26 @@ export function kontoraEpics() {
     async openEpic(id, navigation = ++this._navigationSeq) {
       var identity = this.ticketIdentity(id);
       if (this.isSecondary(identity)) {
-        var secondary = this.secondaryTickets.find(t => this.sameTicket(t, identity));
+        var secondary = this.boardScoped ? identity : this.secondaryTickets.find(t => this.sameTicket(t, identity));
         if (secondary) await this._paletteOpenTicket(secondary);
         return;
       }
       if (this.currentView !== 'board') await this.gotoView('board', navigation, { view: 'board', epicId: id });
       if (navigation !== this._navigationSeq || this.currentView !== 'board') return;
-      var epic = (this.tickets || []).find(function (t) { return t.id === id && t.kind === 'epic'; });
+      var epic = this._epicOwner(id);
+      var scope = null;
+      if (this.boardScoped) {
+        const current = () => navigation === this._navigationSeq && this.currentView === 'board';
+        try {
+          const data = await this.ticketLookupRequest({ mode: 'epic', epic_id: id }, { current });
+          if (!current() || data?.epic?.ticket?.id !== id) return;
+          scope = data.epic;
+          epic = scope.ticket;
+        } catch (e) {
+          if (current() && !this.needsAuth) this.error = e.status === 404 ? 'Epic not found' : 'Failed to load epic';
+          return;
+        }
+      }
       if (!epic) return;
       // The ticket page and the epic page are two overlays over one board, so
       // opening either closes the other.
@@ -461,6 +539,8 @@ export function kontoraEpics() {
       this.epicBriefSaved = false;
       this.editForm.body = '';
       this.selectedEpic = epic;
+      this._epicScope = null;
+      if (scope) this._epicAdoptScope(scope, id);
       this.epicTab = 'children';
       this.epicAddDraft = '';
       this.epicCandidateQuery = '';
@@ -512,6 +592,7 @@ export function kontoraEpics() {
             return;
           }
         });
+        if (refreshing && this.boardScoped && mine()) await this._epicLoadScope(id);
       } catch (e) {
         if (refreshing) throw e;
         if (mine() && !this.needsAuth) this.error = 'Failed to load epic details';
@@ -533,6 +614,9 @@ export function kontoraEpics() {
         this.terminalRW = false;
         this._resetActivity();
         this.selectedEpic = null;
+        this._epicScope = null;
+        this.epicToggleCandidates(false);
+        this.ticketLookupCancel?.('epic-page');
         if (this.isMobile) this.syncDetailCoverage();
         this._releaseEditorBody();
         this._retireEditorState(id);
@@ -557,7 +641,7 @@ export function kontoraEpics() {
     // Re-read the open epic out of this.tickets after a board update, so the
     // page moves with the rail rather than holding the object it opened with.
     epicRefreshSelected() {
-      if (!this.selectedEpic) return;
+      if (!this.selectedEpic || this.boardScoped) return;
       var id = this.selectedEpic.id;
       var fresh = (this.tickets || []).find(function (t) { return t.id === id; });
       if (!fresh) {
@@ -586,11 +670,32 @@ export function kontoraEpics() {
     async epicApproveHolder() {
       var r = this.epicRollup(this.selectedEpic ? this.selectedEpic.id : '');
       if (!r.holder || r.holder.status !== 'human_review') return;
-      return this.dispatchLifecycle(this.ticketKey(r.holder), 'move:done');
+      return this.epicChildCommand(r.holder, 'move:done');
+    },
+
+    epicToggleCandidates(open = !this.epicCandidateOpen) {
+      this.epicCandidateOpen = open;
+      if (open) this.epicSearchCandidates(this.epicCandidateQuery);
+      else this.ticketLookupCancel?.('epic-candidates');
+    },
+
+    epicSearchCandidates(query) {
+      if (!this.boardScoped) return;
+      this.epicCandidateQuery = query;
+      this._epicCandidateResults = null;
+      this._epicCandidateError = false;
+      const epic = this.selectedEpic;
+      if (!this.epicCandidateOpen || !this.ticketCanControl(epic)) return;
+      return this.ticketLookupSearch('epic-candidates', query, { scope: 'epic_candidates', epicID: epic.id, limit: 24, debounce: true,
+        current: () => this.epicCandidateOpen && this.selectedEpic?.id === epic.id && this.epicCandidateQuery === query,
+        apply: data => { this._epicCandidateResults = data.tickets || []; },
+        fail: () => { this._epicCandidateError = true; },
+      });
     },
 
     epicCandidates(epic, query = '') {
       if (!epic || this.isSecondary(epic) || !this.ticketCanControl(epic)) return [];
+      if (this.boardScoped) return this._epicCandidateResults || [];
       var q = query.trim().toLowerCase();
       return this.tickets.filter(t => !this.isSecondary(t) && this.ticketCanControl(t) &&
         t.kind !== 'epic' && t.id !== epic.id && t.status !== 'archived' && t.parent?.id !== epic.id &&
@@ -598,8 +703,27 @@ export function kontoraEpics() {
         .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     },
 
-    epicChildCommand(child, command) {
-      return this.dispatchLifecycle(this.ticketKey(child), command);
+    epicChildLifecycleActions(child) {
+      const action = this._lifecycleActionID(child);
+      return action ? [this.lifecycleCommand(child, action, child)] : [];
+    },
+
+    epicChildLifecycleDestinations(child) {
+      return this._lifecycleMoveStatuses(child).map(status => this.lifecycleCommand(child, 'move:' + status, child));
+    },
+
+    async epicChildCommand(child, command) {
+      const key = this.ticketKey(child);
+      if (!this.boardScoped) return this.dispatchLifecycle(key, command);
+      const owner = this.selectedEpic?.id;
+      const navigation = this._navigationSeq;
+      const current = () => !!owner && this.selectedEpic?.id === owner && this.currentView === 'board' && navigation === this._navigationSeq;
+      if (!current()) return;
+      const reviewed = this.lifecycleCommand(key, command, child);
+      const result = await this.dispatchLifecycle(key, reviewed, { reviewedTicket: child, revalidateExact: true,
+        validateSubject: ticket => current() && ticket.parent?.id === owner && this._epicMembers(owner).some(c => c.id === ticket.id) });
+      if (current() && result.outcome === 'obsolete') this._epicManagementError(owner, result.error);
+      return result;
     },
 
     epicMutationBusy(epic) {
@@ -611,7 +735,38 @@ export function kontoraEpics() {
     },
 
     _epicOwner(id) {
+      if (this.boardScoped) {
+        if (this.selectedEpic?.id === id) return this.selectedEpic;
+        return this.epics.find(t => t.id === id) || null;
+      }
       return this.tickets.find(t => t.id === id && t.kind === 'epic' && !this.isSecondary(t)) || null;
+    },
+
+    _epicMembers(id) {
+      if (this.boardScoped) return this._epicScope?.id === id ? this._epicScope.children : [];
+      return this.tickets.filter(t => t.parent?.id === id && t.kind !== 'epic');
+    },
+
+    // A move or deletion already reported by the stream must not leave the old child actionable.
+    epicObserveTicket(ticket) {
+      const scope = this._epicScope;
+      if (!this.boardScoped || !scope || this.isSecondary(ticket) ||
+          (ticket.parent?.id === scope.id && ticket.status !== 'archived' && ticket.kind !== 'epic')) return;
+      const children = scope.children.filter(child => child.id !== ticket.id);
+      if (children.length === scope.children.length) return;
+      ++this._epicMembershipSeq;
+      this._epicScope = { ...scope, children, holder: this._epicHolderIn(children), next: this._epicNext(children) };
+      if (this.epicRemoveTarget?.owner === scope.id && this.epicRemoveTarget.id === ticket.id) this.epicRemoveTarget = null;
+    },
+
+    async _epicRefreshMembership(owner) {
+      if (!this.boardScoped) return this.fetchTasks();
+      this.ticketLookupCancel('epic-page');
+      const update = this._epicUpdateSeq;
+      const membership = this._epicMembershipSeq;
+      const current = () => this.selectedEpic?.id === owner && this._epicUpdateSeq === update && this._epicMembershipSeq === membership;
+      const data = await this.ticketLookupRequest({ mode: 'epic', epic_id: owner }, { current });
+      if (!this._epicAdoptScope(data?.epic, owner)) throw new Error('Could not verify epic membership.');
     },
 
     _epicManagementError(owner, message) {
@@ -624,8 +779,9 @@ export function kontoraEpics() {
       this.epicMutationPending = { __proto__: null, ...this.epicMutationPending, [owner]: (this.epicMutationPending[owner] || 0) + 1 };
       var previous = this._epicMutationTails[owner] || Promise.resolve();
       var next = previous.catch(() => false).then(async () => {
+        if (this.boardScoped && this.selectedEpic?.id !== owner) return false;
         if (this._epicNeedsRefresh[owner]) {
-          try { await this.fetchTasks(); delete this._epicNeedsRefresh[owner]; }
+          try { await this._epicRefreshMembership(owner); delete this._epicNeedsRefresh[owner]; }
           catch (_) { return false; }
         }
         var epic = this._epicOwner(owner);
@@ -641,7 +797,7 @@ export function kontoraEpics() {
 
     epicConfirmRemove(id) {
       var owner = this._epicSelectedOwner();
-      if (owner) this.epicRemoveTarget = { owner: owner, id: id };
+      if (owner && this._epicMembers(owner).some(child => child.id === id)) this.epicRemoveTarget = { owner, id };
     },
 
     async epicRemoveConfirmed() {
@@ -654,15 +810,15 @@ export function kontoraEpics() {
 
     epicRetainedOrderRefs() {
       var epic = this.selectedEpic;
-      if (!epic) return [];
-      var members = new Set(this.tickets.filter(t => t.parent?.id === epic.id && t.kind !== 'epic').map(t => t.id));
+      if (!epic || (this.boardScoped && this._epicScope?.id !== epic.id)) return [];
+      var members = new Set(this._epicMembers(epic.id).map(t => t.id));
       return (epic.child_order || []).filter(id => !members.has(id));
     },
 
     // Replace only slots owned by this displayed group. Raw nonmembers and
     // other groups keep their positions; missing members are appended by created/id.
     _epicSafeOrder(epic, groupIDs) {
-      var children = this._epicOrderChildren(epic, this.tickets.filter(t => t.parent?.id === epic.id && t.kind !== 'epic'));
+      var children = this._epicOrderChildren(epic, this._epicMembers(epic.id));
       var raw = (epic.child_order || []).slice();
       if (new Set(raw).size !== raw.length) {
         this._epicManagementError(epic.id, 'Stored child order has duplicate references. Refresh or correct the stored order before reordering.');
@@ -679,7 +835,7 @@ export function kontoraEpics() {
     epicMoveChild(id, delta) {
       var owner = this._epicSelectedOwner();
       return this.epicSaveOrder(epic => {
-        var children = this._epicOrderChildren(epic, this.tickets.filter(t => t.parent?.id === owner && t.kind !== 'epic'));
+        var children = this._epicOrderChildren(epic, this._epicMembers(owner));
         var child = children.find(c => c.id === id);
         if (!child) return null;
         var statuses = EPIC_GROUPS.find(g => g.statuses.includes(child.status))?.statuses || [child.status];
@@ -709,12 +865,18 @@ export function kontoraEpics() {
           this._epicManagementError(owner, data.error || (method + ' ' + url + ' failed'));
           return false;
         }
+        if (this.boardScoped && this.selectedEpic?.id === owner) {
+          try { await this._epicRefreshMembership(owner); }
+          catch (_) { this._epicNeedsRefresh[owner] = true; }
+          // Reads can fail without making the acknowledged mutation uncertain.
+          this.ticketLookupRefresh({ id: owner });
+        }
         return true;
       } catch (e) {
         this._epicNeedsRefresh[owner] = true;
         this._epicManagementError(owner, 'Result uncertain; refresh tickets before another change: ' + e.message);
         // Never replay a mutation after a lost response.
-        try { await this.fetchTasks(); delete this._epicNeedsRefresh[owner]; } catch (_) {
+        try { await this._epicRefreshMembership(owner); delete this._epicNeedsRefresh[owner]; } catch (_) {
           this._epicManagementError(owner, 'Result uncertain; refresh tickets before trying again.');
         }
         return false;
@@ -733,7 +895,7 @@ export function kontoraEpics() {
           var ok = await this._epicRequest('PUT', '/api/tickets/' + encodeURIComponent(owner) + '/children', { children: order }, owner);
           var current = this._epicOwner(owner);
           // A newer stream update wins over this acknowledgement.
-          if (ok && current && !touched.has(owner)) {
+          if (ok && !this.boardScoped && current && !touched.has(owner)) {
             // Keep older ticket snapshots from replacing the acknowledged order before the stream update arrives.
             this._touchTicket(current);
             current.child_order = order;
@@ -751,8 +913,12 @@ export function kontoraEpics() {
 
     // File an existing ticket under the open epic.
     epicPullIn(ticketID, owner = this._epicSelectedOwner()) {
-      return this._epicEnqueue(owner, epic => {
-        if (!this.epicCandidates(epic).some(t => t.id === ticketID)) return false;
+      return this._epicEnqueue(owner, async epic => {
+        if (this.boardScoped) {
+          const candidate = await this._lifecycleReadSubject(ticketID);
+          if (!this.ticketCanControl(candidate) || candidate.kind === 'epic' || candidate.status === 'archived' ||
+              candidate.parent?.id === owner || this.selectedEpic?.id !== owner) return false;
+        } else if (!this.epicCandidates(epic).some(t => t.id === ticketID)) return false;
         return this._epicRequest('POST', '/api/tickets/' + encodeURIComponent(ticketID) + '/parent', { parent: owner }, owner);
       });
     },
@@ -761,9 +927,9 @@ export function kontoraEpics() {
     // of this brief.
     epicMoveOut(ticketID, owner = this._epicSelectedOwner()) {
       return this._epicEnqueue(owner, () => {
-        var child = this.tickets.find(t => t.id === ticketID && !this.isSecondary(t));
+        var child = this._epicMembers(owner).find(t => t.id === ticketID);
         if (!child || child.parent?.id !== owner || !this.ticketCanControl(child)) return false;
-        return this._epicRequest('POST', '/api/tickets/' + encodeURIComponent(ticketID) + '/unparent', undefined, owner);
+        return this._epicRequest('POST', '/api/tickets/' + encodeURIComponent(ticketID) + '/unparent', { expected_parent: owner }, owner);
       });
     },
 
@@ -929,7 +1095,11 @@ export function kontoraEpics() {
         onStart: function (evt) {
           self.epicDragging = true;
           if (evt?.item) evt.item._epicDragOwner = self.selectedEpic?.id;
-          if (evt?.item) evt.item._lifecycleDragState = self.lifecycleCommand?.(evt.item.dataset.childId, 'move:open')?.expected;
+          if (evt?.item) {
+            const id = evt.item.dataset.childId;
+            evt.item._lifecycleDragState = self.lifecycleCommand?.(id, 'move:open')?.expected;
+            evt.item._epicDragChild = self.boardScoped ? self._epicMembers(self.selectedEpic?.id).find(child => child.id === id) : null;
+          }
         },
         onEnd: async function (evt) {
           self.epicDragging = false;
@@ -944,7 +1114,9 @@ export function kontoraEpics() {
             if (self.selectedEpic?.id !== owner) return;
             var status = self._epicDropStatus(to);
             if (status) {
-              if (evt.item._lifecycleDragState !== undefined) await self.moveTask(childID, status, evt.item._lifecycleDragState);
+              if (self.boardScoped) {
+                if (evt.item._epicDragChild) await self.epicChildCommand(evt.item._epicDragChild, 'move:' + status);
+              } else if (evt.item._lifecycleDragState !== undefined) await self.moveTask(childID, status, evt.item._lifecycleDragState);
               else await self.moveTask(childID, status);
             }
             return;
@@ -964,7 +1136,7 @@ export function kontoraEpics() {
 
     _epicDropOrder(epic, group, ids) {
       var statuses = EPIC_GROUPS.find(g => g.key === group)?.statuses || [group];
-      var members = this.tickets.filter(t => t.parent?.id === epic.id && t.kind !== 'epic' && statuses.includes(t.status));
+      var members = this._epicMembers(epic.id).filter(t => statuses.includes(t.status));
       if (members.length !== ids.length || members.some(t => !ids.includes(t.id))) return null;
       return this._epicSafeOrder(epic, ids);
     },

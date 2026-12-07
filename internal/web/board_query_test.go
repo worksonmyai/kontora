@@ -1,0 +1,60 @@
+package web
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+type boardMockService struct{ mockService }
+
+func (*boardMockService) QueryBoard(_ context.Context, q BoardQueryRequest) BoardQueryResponse {
+	return BoardQueryResponse{Total: len(q.Activity), Windows: []BoardPage{}, Stale: len(q.Windows) > 0 && q.Windows[0].Continue != ""}
+}
+
+func TestBoardQueryContract(t *testing.T) {
+	srv := startAuthTestServer(t, &boardMockService{}, "board-secret")
+	q := BoardQueryRequest{View: "desktop"}
+	staleCursor := q.Continuation(BoardWindow{Column: "done"}, 1, [32]byte{})
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"inclusive range", `{"view":"desktop","activity":[{"from_ms":0,"to_ms":0}],"windows":[{"column":"done","limit":50}]}`, 200},
+		{"nullable request", `null`, 400},
+		{"unknown field", `{"view":"desktop","active":[]}`, 400},
+		{"bad view", `{"view":"unknown"}`, 400},
+		{"empty interval", `{"view":"desktop","activity":[{}]}`, 400},
+		{"reversed interval", `{"view":"desktop","activity":[{"from_ms":1,"to_ms":0}]}`, 400},
+		{"trailing object", `{"view":"desktop"}{}`, 400},
+		{"size limit", `{"view":"desktop"}` + strings.Repeat(" ", boardRequestMax), 400},
+		{"page limit", `{"view":"desktop","windows":[{"column":"done","limit":101}]}`, 400},
+		{"duplicate window", `{"view":"desktop","windows":[{"column":"done","limit":1},{"column":"done","limit":2}]}`, 400},
+		{"bad continuation", `{"view":"desktop","windows":[{"column":"done","limit":1,"continue":"garbage"}]}`, 400},
+		{"stale continuation", `{"view":"desktop","windows":[{"column":"done","limit":1,"continue":"` + staleCursor + `"}]}`, 409},
+		{"unknown time zone", `{"view":"phone-column","column":"done","group_by":"day","day":"2026-03-08","time_zone":"bad"}`, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "http://"+srv.Addr()+"/api/board/query", strings.NewReader(tc.body))
+			r.Header.Set("Authorization", "Bearer board-secret")
+			r.Header.Set("Content-Type", "application/json")
+			srv.httpSrv.Handler.ServeHTTP(w, r)
+			assert.Equal(t, tc.status, w.Code, w.Body.String())
+		})
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "http://"+srv.Addr()+"/api/board/query", nil)
+	srv.httpSrv.Handler.ServeHTTP(w, r)
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
+
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest(http.MethodGet, "http://"+srv.Addr()+"/api/tickets", nil)
+	r.Header.Set("Authorization", "Bearer board-secret")
+	srv.httpSrv.Handler.ServeHTTP(w, r)
+	assert.JSONEq(t, `{"tickets":[],"running_agents":0}`, w.Body.String())
+}

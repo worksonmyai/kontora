@@ -410,6 +410,7 @@ export function kontoraSettings() {
 
     async openSettings() {
       this.currentView = 'settings';
+      void this.settingsRefreshTicketCounts();
       if (this.settingsLoading || (this.settingsConfig && !this.settingsLoadError)) return;
       await this._settingsRefreshForm(true);
     },
@@ -1747,7 +1748,17 @@ export function kontoraSettings() {
       return !this.settingsQuery.trim() || this.settingsSearchResults().some(field => field.section === key);
     },
 
-    // ---- live facts from data the page already holds -----------------------
+    // ---- live facts independent of board filters and paging ----------------
+
+    _settingsTicketCounts: null,
+
+    settingsRefreshTicketCounts() {
+      if (this.currentView !== 'settings' || !this.boardScoped) return;
+      return this.ticketLookupRun('settings-counts', { mode: 'aggregates' }, {
+        current: () => this.currentView === 'settings',
+        apply: data => { if (data.aggregates) this._settingsTicketCounts = data.aggregates; },
+      });
+    },
 
     // Stages a pipeline step hands to this agent.
     settingsAgentStages(name) {
@@ -1761,10 +1772,15 @@ export function kontoraSettings() {
     },
 
     settingsStatusCount(status) {
+      if (this.boardScoped) return Object.hasOwn(this._settingsTicketCounts?.statuses || {}, status) ? this._settingsTicketCounts.statuses[status] : 0;
       return (this.tickets || []).filter(t => t.kontora && t.status === status).length;
     },
 
     settingsProjectTickets(name) {
+      if (this.boardScoped) {
+        return Object.hasOwn(this._settingsTicketCounts?.projects || {}, name)
+          ? this._settingsTicketCounts.projects[name] : { total: 0, running: 0 };
+      }
       const rows = name ? (this.tickets || []).filter(t => t.project === name) : [];
       return { total: rows.length, running: rows.filter(t => this.executionActive(t)).length };
     },
@@ -1824,6 +1840,7 @@ export function kontoraSettings() {
       if (this.currentView === 'settings' && view !== 'settings') {
         ++this._settingsRevealSeq;
         this.closeAgentPicker?.(false);
+        this.ticketLookupCancel?.('settings-counts');
       }
       if (this.currentView === 'automations' && view !== 'automations') {
         if (!this.automationsConfirmReplace()) return false;

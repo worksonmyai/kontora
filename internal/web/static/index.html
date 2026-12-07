@@ -724,7 +724,7 @@
     .workflow-restart-picker label { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; }
     .workflow-restart-picker select { max-width: 100%; }
     .workflow-restart-cancel { height: 26px; padding: 0 10px; border-radius: 7px; border: 1px solid rgb(var(--edge-input)); color: rgb(var(--tx-2)); }
-    .workflow-graph-body { display: grid; grid-template-columns: 540px minmax(0, 1fr); gap: 20px; align-items: start; }
+    .workflow-graph-body { display: grid; grid-template-columns: minmax(0, max-content) 320px; justify-content: start; gap: 20px; align-items: start; }
     @container (width < 790px) {
       .workflow-graph-body { grid-template-columns: minmax(0, 1fr); }
       .workflow-legend { margin-left: 0; }

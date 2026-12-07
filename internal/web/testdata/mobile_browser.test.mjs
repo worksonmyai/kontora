@@ -3362,6 +3362,9 @@ test('workflow graph updates configured nodes without rewriting the recorded pat
     await expect(workflowNode(pane, 'original')).toHaveAttribute('aria-current', 'step');
     await expect(pass).toHaveAttribute('data-state', 'taken');
     await expect(mismatch).toBeHidden();
+    await expect(historical).toBeHidden();
+    await pane.getByText('Debug info', { exact: true }).click();
+    await expect(historical).toBeVisible();
     await pane.getByText('Current configuration', { exact: true }).click();
     await expect(pane.getByText(/^Entry: tests.*tests\.pass -> original/s)).toBeVisible();
     fixture.config.pipeline_infos = [{ name: record.pipeline, graph_definition: graph('reconfigured') }];
@@ -3449,6 +3452,7 @@ for (const [width, mode] of [[1280, 'confirm'], [320, 'confirm'], [320, 'lost ac
       assert.deepEqual(previews, ['fix-review', 'fix-review']);
       assert.equal(posts.length, 1, 'a lost response is not resent');
       if (width < 1024) assert.equal(await scope.evaluate(el => el.open), true, 'saving the restart keeps the disclosure open');
+      else await workflowPane(page).getByText('Debug info', { exact: true }).click();
       await expect(page.getByText(/Execution second · started at fix-review · revision 1/).filter({ visible: true })).toBeVisible();
     }, { records: [record], height: width >= 1024 ? 900 : 640, hasTouch: width < 1024,
       config: { pipeline_infos: [{ name: record.pipeline, graph_definition: record.graph_definition }] } });
@@ -3474,7 +3478,10 @@ for (const width of [390, 1280]) test(`workflow graph archive is read-only / ${w
     await expect(tab).toHaveAttribute('aria-pressed', 'false');
     await tab.click();
     await expect(tab).toHaveAttribute('aria-pressed', 'true');
-    await expect(pane.getByText(/Latest transition: r3: tests\.pass -> finished/)).toBeVisible();
+    const cursor = pane.getByText(/Latest transition: r3: tests\.pass -> finished/);
+    await expect(cursor).toBeHidden();
+    await pane.getByText('Debug info', { exact: true }).click();
+    await expect(cursor).toBeVisible();
     await workflowNode(pane, 'new').click();
     await expect(inspector.getByText('Not reached in this execution.')).toBeVisible();
     await workflowNode(pane, 'tests').click();

@@ -267,6 +267,7 @@ func TestWorkflowConditionRecoveryStoppedReplay(t *testing.T) {
 func TestWorkflowConditionRecoveryWithoutStopProofStaysBlocked(t *testing.T) {
 	f, j := newConditionRecoveryFixture(t)
 	j.Phase = "recovery_required"
+	j.Window = nil
 	j.Result = &pipeline.GraphConditionResult{NodeID: j.NodeID, EvaluationID: j.EvaluationID, TerminationUncertain: true}
 	require.NoError(t, saveWorkflowCondition(f.h.cfg, j))
 	for range 2 {

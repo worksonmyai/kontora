@@ -1246,6 +1246,7 @@
 <body class="app-shell bg-surface-950 text-tx font-sans overflow-hidden" x-data="kontora()" x-cloak
       x-init="$watch('sessionDrawerScope', () => { sessionDrawerOpen = false })"
       :data-mobile-layout="mobileLayout" :data-mobile-rail="mobileRailSide || null"
+      :data-bb-desktop="uiBB && !isMobile && !sessionFocused() ? '' : null"
       :data-mobile-ticket="currentView === 'board' && selectedTicket ? '' : null"
       @keydown.escape.window="if (_agentPickerOpenHost) closeAgentPicker(true); else if (paletteOpen) palettePop(); else if (deleteModal) closeDeleteModal(); else if (noteDeleteTarget) noteCloseDelete(); else if (initModal || _initOpening) closeInitModal(); else if (settingsGuard) { if (!settingsSaving) settingsGuardKeepEditing(); } else if (automationsDeleteOpen) automationsCloseDelete(); else if (automationsMenu) automationsMenu = false; else if (currentView === 'automations' && (automationsDetail || automationsEditing)) { if (terminalRW && terminalWanted()) toggleTerminalRW(); else automationsBack(); } else if (sheet) closeSheet(); else if (currentView === 'new') closeCreateModal(); else if (moveRunTicket) { if (!claimSubmitting) closeMoveRun(true); } else if (runConfirmOpen) closeRunConfirm(true); else if (detailMenuOpen) detailMenuOpen = false; else if (colMenuOpen) colMenuOpen = null; else if (archivePromptId) closeArchivePrompt(); else if (sessionEscape($event)) {} else if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (archiveDetailOpen()) archiveCloseDetail(); else if (isMobile && currentView === 'assistant') assistantEscape(); else if (selectedTicket) { if (dismissStageTooltip($event.repeat)) $event.preventDefault(); else if (isMobile) mobileDetailBack(); else closeDetail(); } else if (selectedEpic) { if (isMobile) mobileDetailBack(); else closeEpic(); } else if (isMobile && currentView === 'board' && mobileColumnKey) mobileColumnBack(); else if (assistantEscape()) {}"
       @keyup.escape.window.capture="_stageTooltipEscapeHeld = false"
@@ -1729,7 +1730,7 @@
 
   <!-- Top bar (desktop / tablet; the phone-width layer has its own app bar) -->
   <header x-show="!isMobile && !sessionFocused()" data-mobile-sheet-background class="desktop-header bg-surface-rail border-b border-surface-700 flex items-center gap-[10px] px-[16px] shrink-0">
-    <button type="button" @click="toggleSidebar()"
+    <button type="button" x-show="!uiBB" @click="toggleSidebar()"
             class="w-[30px] h-[30px] -ml-[6px] rounded-[7px] text-tx-4 hover:text-tx-2 hover:bg-surface-900 transition-colors flex items-center justify-center shrink-0"
             :aria-label="sidebarHidden ? 'Show sidebar' : 'Hide sidebar'"
             :data-tip-t="sidebarHidden ? 'Show sidebar' : 'Hide sidebar'">
@@ -1739,7 +1740,7 @@
     </button>
     <!-- The wordmark is the second way back to the board, next to the "board"
          crumb. On the board itself there is nowhere to go, so it stays inert. -->
-    <h1 class="m-0 mr-[10px] leading-none shrink-0">
+    <h1 x-show="!uiBB" class="m-0 mr-[10px] leading-none shrink-0">
       <button type="button" @click="closeDetail()" :disabled="!selectedTicket" class="group flex text-left">
         <span class="font-mono font-bold text-[16px] text-tx-hi leading-none transition-colors"
               :class="selectedTicket ? 'group-hover:text-accent' : ''">kontora</span>
@@ -1779,7 +1780,7 @@
           <span x-show="boardFilterBadge()" class="min-w-[18px] h-[18px] px-[5px] rounded-[4px] bg-surface-800 font-mono text-[10.5px] num flex items-center justify-center" x-text="boardFilterBadge()"></span>
           <kbd x-show="!boardFilterBadge() && !boardFilterBarOpen" aria-hidden="true" class="h-[18px] min-w-[18px] px-1 flex items-center justify-center border border-edge-input rounded-[4px] bg-surface-800 text-tx-4 font-mono text-[10px]">F</kbd>
         </button>
-        <button type="button" @click="openPalette()" aria-label="Open command palette" data-tip-t="Command palette"
+        <button type="button" x-show="!uiBB" @click="openPalette()" aria-label="Open command palette" data-tip-t="Command palette"
                 class="h-[30px] px-[9px] shrink-0 flex items-center rounded-[7px] border border-edge-input text-tx-3 font-mono text-[11px] hover:text-tx-2 hover:border-edge-hover transition-colors"
                 x-text="isMac ? '⌘K' : 'Ctrl K'"></button>
       </div>
@@ -1857,7 +1858,7 @@
         <span class="running-pill-count num" x-text="runningAgents + automationsRunningCount()"></span>
         <span>running</span>
       </button>
-      <button type="button" id="assistant-trigger" @click="toggleAssistant()" data-pipe-color="mauve"
+      <button type="button" id="assistant-trigger" x-show="!uiBB" @click="toggleAssistant()" data-pipe-color="mauve"
               :aria-description="assistantLaunchHint()" :data-assistant-state="assistantLaunchLabel()"
               class="assistant-launch w-[30px] h-[30px] rounded-[7px] border border-edge-input transition-colors flex items-center justify-center hover:border-edge-hover"
               :class="assistantOpen ? '' : 'text-tx-4 hover:text-tx-2'"
@@ -1866,13 +1867,13 @@
         <span class="assistant-launch-state" x-show="assistantLaunchLabel()" x-text="assistantLaunchLabel()"></span>
         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>
       </button>
-      <button type="button" @click="toggleTheme()"
+      <button type="button" x-show="!uiBB" @click="toggleTheme()"
               class="w-[30px] h-[30px] rounded-[7px] border border-edge-input text-tx-4 hover:text-tx-2 hover:border-edge-hover transition-colors flex items-center justify-center"
               :disabled="themeSaving" aria-label="Cycle theme" title="Cycle theme: System, Light, Dark (press c then t)">
         <svg x-show="!lightTheme" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
         <svg x-show="lightTheme" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
       </button>
-      <template x-if="!boardDetailOpen() && !epicPageOpen() && !(currentView === 'automations' && (automationsDetail || automationsEditing))">
+      <template x-if="!uiBB && !boardDetailOpen() && !epicPageOpen() && !(currentView === 'automations' && (automationsDetail || automationsEditing))">
         <div class="desktop-ticket-tools flex items-center gap-2" :data-board="String(currentView === 'board')">
           <span class="w-px h-[18px] bg-surface-700 mx-0.5 shrink-0" aria-hidden="true"></span>
           <button type="button" @click="$refs.uploadInput.click()" class="btn-outline">
@@ -2043,6 +2044,12 @@
           </div>
         </div>
       </template>
+      <template x-if="uiBB">
+        <a href="/" target="_blank" rel="noopener" class="bb-browser-link" title="Open the full board in a browser"
+           @mouseenter="$el.href = standaloneURL()" @focus="$el.href = standaloneURL()" @click="$el.href = standaloneURL()">
+          <span class="font-mono" aria-hidden="true">↗</span>Browser
+        </a>
+      </template>
     </div>
   </header>
 
@@ -2158,6 +2165,22 @@
            x-transition:enter-start="opacity-0 -translate-x-2"
            x-transition:enter-end="opacity-100 translate-x-0"
            class="shrink-0 border-r border-surface-700 bg-surface-rail flex flex-col overflow-y-auto">
+      <!-- bb's layout moves these out of the header, to where bb puts New thread. -->
+      <template x-if="uiBB">
+        <div class="contents">
+          <div class="bb-sidebar-actions">
+            <button type="button" @click="gotoView('new')" class="bb-sidebar-action is-primary">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>
+              New ticket
+            </button>
+            <button type="button" @click="$refs.uploadInput.click()" class="bb-sidebar-action">
+              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="mx-px" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              Upload
+            </button>
+          </div>
+          <div class="bb-sidebar-label" aria-hidden="true">kontora</div>
+        </div>
+      </template>
       <!-- Nav -->
       <nav class="p-2.5 flex flex-col gap-0.5">
         <button type="button" @click="gotoView('board')"
@@ -2166,6 +2189,7 @@
                 :class="currentView === 'board' ? 'bg-surface-850 text-tx-hi' : 'text-tx-3 hover:bg-surface-900 hover:text-tx-2'">
           <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14" fill="none" class="opacity-80"><rect x="2" y="2" width="3" height="10" rx="0.8" stroke="currentColor" stroke-width="1.1"/><rect x="6" y="2" width="3" height="6" rx="0.8" stroke="currentColor" stroke-width="1.1"/><rect x="10" y="2" width="2" height="8" rx="0.8" stroke="currentColor" stroke-width="1.1"/></svg>
           <span>Board</span>
+          <span x-show="uiBB" class="ml-auto font-mono num text-[10px] text-tx-log" x-text="filteredTicketCount()"></span>
         </button>
         <button type="button" @click="currentView === 'automations' ? automationsBack(true, true) : gotoView('automations')"
                 class="automations-nav flex items-center gap-2.5 h-[30px] px-2.5 rounded-[6px] text-[13px] transition-colors"
@@ -2201,12 +2225,12 @@
       </nav>
 
       <!-- The meter is capped; the count carries the true child total. -->
-      <div class="p-2.5 pt-2" x-show="epics.length > 0">
-        <div class="font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">epics</div>
-        <div class="flex flex-col gap-0.5">
+      <div class="sidebar-epics p-2.5 pt-2" x-show="epics.length > 0">
+        <div class="sidebar-epics-label font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">epics</div>
+        <div class="sidebar-epics-list flex flex-col gap-0.5">
           <template x-for="e in epics" :key="e.id">
             <button type="button" @click="openEpic(e.id)"
-                    class="flex flex-col gap-1 px-2 py-[7px] w-full text-left rounded-[6px] min-w-0 transition-colors hover:bg-surface-900"
+                    class="sidebar-epic flex flex-col gap-1 px-2 py-[7px] w-full text-left rounded-[6px] min-w-0 transition-colors hover:bg-surface-900"
                     :class="selectedEpic?.id === e.id ? 'bg-surface-850' : ''"
                     :aria-current="selectedEpic?.id === e.id ? 'page' : null"
                     :title="e.title || e.id">
@@ -2214,7 +2238,7 @@
                 <span class="w-[3px] h-3 rounded-sm shrink-0"
                       :data-pipe-color="pipelineColorByName(e.id)"
                       style="background: hsl(var(--pipe-h, 240 10% 55%))"></span>
-                <span class="flex-1 min-w-0 truncate text-[12.5px] leading-4"
+                <span class="sidebar-epic-title flex-1 min-w-0 truncate text-[12.5px] leading-4"
                       :class="selectedEpic?.id === e.id ? 'text-tx-hi' : 'text-tx-2'"
                       x-text="e.title || e.id"></span>
               </span>
@@ -2238,7 +2262,7 @@
 
       <div class="mt-auto px-[18px] pt-2.5 pb-3 border-t border-surface-700/50 font-mono text-[10px] text-tx-log leading-[1.7]">
         <div class="flex items-center gap-[7px] min-w-0"><span class="w-1.5 h-1.5 rounded-full bg-ok shrink-0" aria-hidden="true"></span><span class="truncate" x-text="window.location.host"></span></div>
-        <div class="pl-[13px] text-tx-4">go 1.26 · keep forever</div>
+        <div x-show="!uiBB" class="pl-[13px] text-tx-4">go 1.26 · keep forever</div>
       </div>
     </aside>
 
@@ -6091,15 +6115,15 @@
                          class="grid grid-cols-1 lg:grid-cols-[232px_minmax(0,1fr)] gap-3 lg:gap-6 p-4 px-[18px] border-t border-surface-700/[0.28] items-start">
                       <div class="flex flex-col gap-1 min-w-0">
                         <label :for="settingsFieldID(['display', 'theme'])" class="settings-label">Theme</label>
-                        <span class="text-[11.5px] leading-[1.55] text-tx-4" x-text="fieldInfo(['display', 'theme']).help"></span>
+                        <span class="text-[11.5px] leading-[1.55] text-tx-4" x-text="uiBB ? 'The bb layout follows the device. Open the board without ui=bb to change the saved theme.' : fieldInfo(['display', 'theme']).help"></span>
                       </div>
-                      <select :id="settingsFieldID(['display', 'theme'])" :value="themePreference" :disabled="themeSaving" @change="changeThemePreference($event.target)" aria-label="Theme" class="settings-input">
+                      <select x-show="!uiBB" :id="settingsFieldID(['display', 'theme'])" :value="themePreference" :disabled="themeSaving" @change="changeThemePreference($event.target)" aria-label="Theme" class="settings-input">
                         <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
                       </select>
                     </div>
                   </section>
                   <p x-show="settingsSaving" class="settings-help">Wait for the Settings save to finish.</p>
-                  <p x-show="!settingsSaving && (settingsDirty() || _settingsHasDrafts())" class="settings-help">Save or discard your Settings changes before changing the theme.</p>
+                  <p x-show="!uiBB && !settingsSaving && (settingsDirty() || _settingsHasDrafts())" class="settings-help">Save or discard your Settings changes before changing the theme.</p>
                 </div>
             </div>
           </div>
@@ -6258,7 +6282,7 @@
           </li>
         </template>
       </ul>
-      <section aria-labelledby="mobile-more-appearance">
+      <section x-show="!uiBB" aria-labelledby="mobile-more-appearance">
         <h2 id="mobile-more-appearance">Appearance</h2>
         <div class="mobile-ios-segments-control mobile-more-themes" role="group" aria-label="Appearance">
           <template x-for="mode in ['system', 'light', 'dark']" :key="mode">

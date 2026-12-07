@@ -121,6 +121,32 @@
   --tx-faint:138,144,164;
 }
 
+/* ?ui=bb in dark: surfaces and text sampled from bb's window so Kontora sits
+   inside it without a darker frame. Accent and status hues stay Kontora's,
+   and light keeps Kontora's palette. */
+:root[data-ui="bb"][data-theme="dark"] {
+  --surface-deep:30,32,48;
+  --surface-950:36,39,58;
+  --surface-frame:36,39,58;
+  --surface-rail:30,32,48;
+  --surface-900:44,48,70;
+  --surface-850:68,72,93;
+  --surface-800:40,43,63;
+  --surface-700:64,69,91;
+  --surface-600:110,115,141;
+  --edge-card:64,69,91;
+  --edge-input:68,72,93;
+  --edge-hover:91,96,120;
+  --edge-faint:73,77,100;
+  --tx:202,211,245;
+  --tx-hi:222,228,252;
+  --tx-2:184,192,224;
+  --tx-3:165,173,203;
+  --tx-4:128,135,162;
+  --tx-log:147,154,183;
+  --tx-faint:110,115,141;
+}
+
 .loading-spinner { width:18px; height:18px; flex:none; border:2px solid rgb(var(--surface-700)); border-top-color:rgb(var(--accent)); border-radius:50%; animation:loading-spin .8s linear infinite; }
 @keyframes loading-spin { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion:reduce) {
@@ -195,6 +221,29 @@
 .desktop-header-actions { flex-wrap:wrap; min-width:0; max-width:100%; }
 .desktop-header-actions > div { flex-wrap:wrap; min-width:0; }
 .desktop-header button, .desktop-header select { max-width:100%; }
+
+/* ?ui=bb at desktop widths: the sidebar runs the full height beside bb's thread
+   sidebar and the header sits over the board column only. The sidebar is fixed,
+   so the Assistant's width math leaves it out of the host. The body selector
+   outranks the short touch-window rule that resets .app-shell padding. */
+body.app-shell[data-bb-desktop] { --bb-sidebar-width:233px; padding-left:calc(var(--bb-sidebar-width) + env(safe-area-inset-left)); }
+.app-shell[data-bb-desktop] .app-main { --assistant-sidebar-width:var(--bb-sidebar-width); }
+.app-shell[data-bb-desktop] .app-main > [data-assistant-sidebar] { position:fixed; top:0; bottom:0; left:env(safe-area-inset-left); }
+.app-shell[data-bb-desktop] .desktop-board-search { max-width:360px; }
+.app-shell[data-bb-desktop] [data-assistant-sidebar] > nav { padding:0 8px; gap:2px; }
+.app-shell[data-bb-desktop] [data-assistant-sidebar] > nav > button { height:34px; font-size:14px; }
+.app-shell[data-bb-desktop] .sidebar-epics { padding:0; }
+.app-shell[data-bb-desktop] .sidebar-epics-label { padding:18px 18px 6px; font:400 13.5px var(--font-body); text-transform:none; letter-spacing:0; color:rgb(var(--tx-2)); }
+.app-shell[data-bb-desktop] .sidebar-epics-list { padding:0 8px; gap:2px; }
+.app-shell[data-bb-desktop] .sidebar-epic { padding:8px 10px; gap:5px; }
+.app-shell[data-bb-desktop] .sidebar-epic-title { font-size:13.5px; line-height:18px; }
+.bb-sidebar-actions { display:flex; flex-direction:column; gap:2px; padding:10px 8px 4px; }
+.bb-sidebar-action { display:flex; align-items:center; gap:10px; height:32px; padding:0 10px; border-radius:6px; font:400 13.5px var(--font-body); color:rgb(var(--tx-3)); text-align:left; transition:background-color .15s, color .15s; }
+.bb-sidebar-action.is-primary { height:36px; font-size:14.5px; color:rgb(var(--tx-hi)); }
+.bb-sidebar-action:hover { background:rgb(var(--surface-900)); color:rgb(var(--tx-hi)); }
+.bb-sidebar-label { padding:14px 18px 6px; font-size:13.5px; color:rgb(var(--tx-2)); }
+.bb-browser-link { height:30px; padding:0 10px; display:inline-flex; align-items:center; gap:6px; flex-shrink:0; border-radius:7px; border:1px solid rgb(var(--edge-input)); background:transparent; color:rgb(var(--tx-3)); font:400 13px var(--font-body); white-space:nowrap; text-decoration:none; transition:color .15s, border-color .15s; }
+.bb-browser-link:hover { border-color:rgb(var(--edge-hover)); color:rgb(var(--tx-2)); }
 .settings-mobile-section { display:none; }
 .settings-mobile-section input, .settings-mobile-section button { min-height:44px; }
 .stats-filters, .archive-toolbar { flex-wrap:wrap; min-height:30px; height:auto; }

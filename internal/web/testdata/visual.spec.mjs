@@ -135,6 +135,12 @@ async function populatedBoard(page) {
   await expect(page.getByRole('button', { name: 'Filter by machine studio', exact: true }).first()).toBeInViewport();
 }
 
+async function bbBoard(page) {
+  await expect(page.locator('body')).toHaveAttribute('data-bb-desktop', '');
+  await populatedBoard(page);
+}
+const bbOptions = () => ({ search: '?ui=bb', records: [...polishRecords(), ...mergeStateRecords()] });
+
 const iosTicket = (fixture, id) => fixture.records.get(`primary/${id}`);
 const iosOptions = () => iosPwaOptions(fixedTime);
 const iosQueueButton = page => page.getByRole('button', { name: `Queue ${iosPwa.queue.length}`, exact: true });
@@ -522,6 +528,8 @@ async function terminalCompose(page, fixture) {
 
 const scenes = [
   { name: 'board-desktop-dark', width: 1280, theme: 'dark', options: () => ({ records: [...polishRecords(), ...mergeStateRecords()] }), run: populatedBoard },
+  { name: 'board-bb-desktop-dark', width: 1280, theme: 'dark', options: bbOptions, run: bbBoard },
+  { name: 'board-bb-desktop-light', width: 1280, theme: 'light', options: bbOptions, run: bbBoard },
   { name: 'board-mobile-dark', width: 390, height: 844, theme: 'dark', options: iosOptions, run: iosHome },
   { name: 'board-mobile-light', width: 390, height: 844, theme: 'light', options: iosOptions, run: iosHome },
   { name: 'open-selection-mobile-dark', width: 390, height: 844, theme: 'dark', options: iosOptions, run: iosOpenSelection },

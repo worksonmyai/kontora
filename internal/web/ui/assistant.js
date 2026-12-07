@@ -117,7 +117,8 @@ export function kontoraAssistant() {
   const lane = { epoch: 0, owner: {}, sends: new Set(), flight: null, again: false, destroyed: false, resolved: new Map() };
   let history = { events: null, messages: null, rows: [], visible: null, start: -1 };
   return {
-    assistantOpen: assistantStored('kontora-assistant-open', '0') === '1',
+    // bb is itself an agent chat: its layout starts with the pane closed and keeps the standalone choice.
+    assistantOpen: globalThis.document?.documentElement?.dataset?.ui !== 'bb' && assistantStored('kontora-assistant-open', '0') === '1',
     assistantRail: assistantStored('kontora-assistant-rail', '0') === '1',
     // Saved preference; only an explicit resize updates it.
     assistantWidth: assistantClampWidth(assistantStored('kontora-assistant-width', ASSISTANT_WIDTH_DEFAULT)),
@@ -412,8 +413,10 @@ export function kontoraAssistant() {
       this.assistantCompositionReset();
       this.assistantOpen = true;
       this.assistantRail = false;
-      assistantStore('kontora-assistant-open', '1');
-      assistantStore('kontora-assistant-rail', '0');
+      if (!this.uiBB) {
+        assistantStore('kontora-assistant-open', '1');
+        assistantStore('kontora-assistant-rail', '0');
+      }
       this.assistantRecomputeContext();
       this.assistantLoadThreads();
       if (this.assistantEnabled() || this.companionThread()) {
@@ -464,7 +467,7 @@ export function kontoraAssistant() {
       history = { events: null, messages: null, rows: [], visible: null, start: -1 };
     },
 
-    closeAssistant({ persist = !this.isMobile } = {}) {
+    closeAssistant({ persist = !this.isMobile && !this.uiBB } = {}) {
       this._assistantRetireWidth();
       this._assistantSelectionSeq++;
       this._assistantRetireActivity();
@@ -524,7 +527,7 @@ export function kontoraAssistant() {
       } else if (this.currentView === 'assistant') {
         // A phone-only route must not strand a wide viewport without a board.
         void this.navigateDestination({ view: 'assistant', assistantTicket: this.mobileAssistantContext, replace: true });
-      } else if (!this.assistantOpen && assistantStored('kontora-assistant-open', '0') === '1') {
+      } else if (!this.uiBB && !this.assistantOpen && assistantStored('kontora-assistant-open', '0') === '1') {
         this.assistantOpen = true;
         this.assistantRecomputeContext();
         this.assistantLoadThreads();
@@ -541,7 +544,7 @@ export function kontoraAssistant() {
     // visible as a pulsing dot without the board being squeezed.
     toggleAssistantRail() {
       this.assistantRail = !this.assistantRail;
-      assistantStore('kontora-assistant-rail', this.assistantRail ? '1' : '0');
+      if (!this.uiBB) assistantStore('kontora-assistant-rail', this.assistantRail ? '1' : '0');
       if (this.assistantRail) this._assistantRetireWidth();
       else this.assistantRecomputeContext();
     },
@@ -552,7 +555,8 @@ export function kontoraAssistant() {
       if (this._assistantAvailableWidth !== null) return `width:${this.assistantRenderedWidth}px`;
       // Before the first layout read, constrain the dock against the host
       // using the same CSS sidebar width as the shell.
-      const sidebar = this.sidebarHidden === false ? 'var(--assistant-sidebar-width, 220px)' : '0px';
+      // bb's sidebar is fixed outside the host, so it takes no host width.
+      const sidebar = this.sidebarHidden === false && !this.uiBB ? 'var(--assistant-sidebar-width, 220px)' : '0px';
       const available = `100% - ${sidebar}`;
       return `width:min(${this.assistantWidth}px, max(0px, calc(${available})), ` +
         `max(${ASSISTANT_WIDTH_MIN}px, calc(${available} - ${ASSISTANT_MAIN_RESERVE}px)))`;
@@ -566,7 +570,7 @@ export function kontoraAssistant() {
         if (!host || !app.assistantOpen || app.assistantRail || app.isMobile || app._appDestroyed || lane.destroyed) return;
         app._assistantRetireWidth();
         widthOwner = owner;
-        const sidebar = host.querySelector('[data-assistant-sidebar]');
+        const sidebar = app.uiBB ? null : host.querySelector('[data-assistant-sidebar]');
         let frame = null;
         const schedule = () => {
           if (!alive() || frame !== null) return;
@@ -604,7 +608,7 @@ export function kontoraAssistant() {
     setAssistantWidth(px) {
       widthDrag?.finish(false);
       this.assistantWidth = assistantClampWidth(px);
-      assistantStore('kontora-assistant-width', String(this.assistantWidth));
+      if (!this.uiBB) assistantStore('kontora-assistant-width', String(this.assistantWidth));
       return this.assistantWidth;
     },
 
@@ -622,7 +626,7 @@ export function kontoraAssistant() {
         window.removeEventListener('mousemove', move);
         window.removeEventListener('mouseup', up);
         if (!commit) this.assistantWidth = preference;
-        else if (this.assistantWidth !== preference) assistantStore('kontora-assistant-width', String(this.assistantWidth));
+        else if (this.assistantWidth !== preference && !this.uiBB) assistantStore('kontora-assistant-width', String(this.assistantWidth));
       } };
       const move = e => {
         if (widthDrag !== drag || this.isMobile) return;

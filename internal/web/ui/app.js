@@ -219,7 +219,11 @@ export function kontoraApp() {
     themePreference: document.documentElement?.dataset?.themePreference || 'system',
     lightTheme: document.documentElement?.dataset?.theme === 'light',
     themeSaving: false,
-    sidebarHidden: (function() { try { return localStorage.getItem('kontora-sidebar-hidden') !== '0'; } catch (e) { return true; } })(),
+    // theme.js sets data-ui from the page URL before paint; it is never stored.
+    uiBB: document.documentElement?.dataset?.ui === 'bb',
+    // bb has no sidebar toggle, so its navigation stays visible without reading the standalone choice.
+    sidebarHidden: document.documentElement?.dataset?.ui === 'bb' ? false
+      : (function() { try { return localStorage.getItem('kontora-sidebar-hidden') !== '0'; } catch (e) { return true; } })(),
     // Columns collapsed to a vertical rail. Cancelled starts collapsed unless
     // the user has saved their own set.
     collapsedCols: (function() {
@@ -410,7 +414,7 @@ export function kontoraApp() {
     initTheme() {
       const query = themeMediaQuery();
       const change = () => {
-        if (this.themePreference === 'system') this.applyThemePreference('system', query);
+        if (this.uiBB || this.themePreference === 'system') this.applyThemePreference(this.themePreference, query);
       };
       query?.addEventListener?.('change', change);
       this._themeUnsubscribe = () => query?.removeEventListener?.('change', change);
@@ -419,7 +423,7 @@ export function kontoraApp() {
 
     applyThemePreference(mode, query) {
       if (!THEME_MODES.includes(mode)) return;
-      const palette = resolveTheme(mode, query);
+      const palette = resolveTheme(this.uiBB ? 'system' : mode, query);
       this.themePreference = mode;
       const root = document.documentElement;
       root.dataset.themePreference = mode;
@@ -437,7 +441,16 @@ export function kontoraApp() {
     },
 
     toggleTheme() {
+      if (this.uiBB) return;
       return this.saveThemePreference(THEME_MODES[(THEME_MODES.indexOf(this.themePreference) + 1) % THEME_MODES.length]);
+    },
+
+    // Read on activation: filters and ticket navigation rewrite the URL after render.
+    standaloneURL() {
+      const url = new URL(location.href);
+      url.searchParams.delete('ui');
+      url.searchParams.delete('token');
+      return url.href;
     },
 
     changeThemePreference(select) {
@@ -447,7 +460,7 @@ export function kontoraApp() {
     },
 
     async saveThemePreference(mode) {
-      if (this.themeSaving || !THEME_MODES.includes(mode) || mode === this.themePreference) return;
+      if (this.uiBB || this.themeSaving || !THEME_MODES.includes(mode) || mode === this.themePreference) return;
       if (this.settingsSaving) {
         this.error = 'Wait for the Settings save to finish.';
         return;

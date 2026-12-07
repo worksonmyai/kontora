@@ -9,17 +9,23 @@ import { scopedQueries } from './browser_queries.mjs';
 const bundle = fs.readFileSync(process.env.KONTORA_BUNDLE, 'utf8');
 const themeScript = fs.readFileSync(new URL('../static/theme.js', import.meta.url), 'utf8');
 
-for (const [preference, prefersDark, palette] of [
+for (const [preference, prefersDark, palette, search = '', ui] of [
   [undefined, false, 'light'],
   ['system', false, 'light'],
   ['system', true, 'dark'],
   ['system', undefined, 'dark'],
   ['light', true, 'light'],
   ['dark', false, 'dark'],
+  // bb follows the device and ignores the saved theme.
+  ['light', true, 'dark', '?ui=bb', 'bb'],
+  ['dark', false, 'light', '?q=x&ui=bb', 'bb'],
+  ['light', true, 'light', '?ui=other'],
+  ['dark', false, 'dark', '?ui=BB'],
 ]) {
-  test(`before Alpine: ${preference} with device dark=${prefersDark} applies ${palette}`, () => {
+  test(`before Alpine: ${preference} with device dark=${prefersDark} and search "${search}" applies ${palette}`, () => {
     const root = { dataset: { themePreference: preference }, style: {} };
-    const globals = { document: { documentElement: root }, localStorage: { getItem: () => palette === 'light' ? 'dark' : 'light' } };
+    const globals = { document: { documentElement: root }, location: { search }, URLSearchParams,
+      localStorage: { getItem: () => palette === 'light' ? 'dark' : 'light' } };
     if (prefersDark !== undefined) globals.matchMedia = query => {
       assert.equal(query, '(prefers-color-scheme: dark)');
       return { matches: prefersDark };
@@ -27,6 +33,7 @@ for (const [preference, prefersDark, palette] of [
     vm.runInNewContext(themeScript, globals);
     assert.equal(root.dataset.theme, palette);
     assert.equal(root.style.colorScheme, palette);
+    assert.equal(root.dataset.ui, ui);
   });
 }
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
@@ -42,7 +49,7 @@ const LOOKUP = '/api/tickets/lookup';
 const DETAIL = '/api/tickets/kon-detail';
 const json = data => ({ ok: true, status: 200, json: async () => structuredClone(data) });
 
-function harness({ status = 200, preference = 'system', dark = true, width = 1200, hash = '#/', saveTheme, readConfig, read } = {}) {
+function harness({ status = 200, preference = 'system', dark = true, width = 1200, search = '', hash = '#/', saveTheme, readConfig, read } = {}) {
   const root = { dataset: { themePreference: preference }, style: {} };
   const favicon = { href: '' };
   const mediaListeners = new Set();
@@ -63,7 +70,7 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
   const listeners = new Map();
   let boardWatch;
   let now = Date.now();
-  const location = { protocol: 'http:', host: 'localhost', search: '', hash,
+  const location = { protocol: 'http:', host: 'localhost', search, hash,
     get href() { return `${this.protocol}//${this.host}/${this.search}${this.hash}`; },
   };
   const history = {
@@ -723,6 +730,22 @@ test('root startup owns settings history and unload listeners and root destructi
   assert.equal(h.mediaListeners.size, 0);
   h.media.change(true);
   assert.equal(h.root.style.colorScheme, 'light');
+});
+
+test('the bb layout follows the device without saving a theme and opens Browser without the hint', async () => {
+  const h = harness({ preference: 'light', dark: true, search: '?ui=bb&q=fix&token=secret', hash: '#/t/kon-1' });
+  assert.equal(h.state.uiBB, true);
+  h.state.initTheme();
+  assert.equal(h.root.dataset.theme, 'dark');
+  h.media.change(false);
+  assert.equal(h.root.dataset.theme, 'light');
+  h.state.applyConfigTheme({ theme: 'dark', revision: 2 });
+  assert.equal(h.state.themePreference, 'dark', 'Settings still shows the saved theme');
+  assert.equal(h.root.dataset.theme, 'light');
+  await h.state.toggleTheme();
+  assert.equal(h.writes.length, 0);
+  assert.equal(h.state.standaloneURL(), 'http://localhost/?q=fix#/t/kon-1');
+  h.state.destroy();
 });
 
 test('quick theme cycles the saved mode even when the device already shows that palette', async () => {

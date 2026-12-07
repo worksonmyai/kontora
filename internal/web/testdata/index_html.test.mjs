@@ -19878,7 +19878,7 @@ test("a sibling finishing changes the card signature of every other child", () =
 
 test("the epics rail row opens the page and draws one block per child", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
-  const section = html.match(/<div class="p-2\.5 pt-2" x-show="epics\.length > 0">[\s\S]*?<\/div>\n      <\/div>/);
+  const section = html.match(/<div class="sidebar-epics p-2\.5 pt-2" x-show="epics\.length > 0">[\s\S]*?<\/div>\n      <\/div>/);
   assert.ok(section, "the rail must carry an epics section");
   const rail = section[0];
 

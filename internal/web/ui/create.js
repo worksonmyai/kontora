@@ -295,6 +295,7 @@ export function kontoraCreate() {
     },
 
     toggleSidebar() {
+      if (this.uiBB) return;
       this.sidebarHidden = !this.sidebarHidden;
       try { localStorage.setItem('kontora-sidebar-hidden', this.sidebarHidden ? '1' : '0'); } catch (e) {}
     },

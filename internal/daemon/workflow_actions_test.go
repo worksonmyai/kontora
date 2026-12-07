@@ -3,14 +3,18 @@ package daemon
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/launchjournal"
+	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
+	"github.com/worksonmyai/kontora/internal/tmux"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -247,6 +251,176 @@ func TestWorkflowRestartAction(t *testing.T) {
 			assert.Equal(t, before.GraphState.Transitions, got.GraphState.PreviousExecutions[0].Transitions)
 			assert.NotEqual(t, graphLogPath(f.h.cfg, before), graphLogPath(f.h.cfg, got))
 		})
+	}
+}
+
+func TestWorkflowRetryRefusesLegacyStage(t *testing.T) {
+	f := workflowActionFixture(t)
+	require.NoError(t, os.Remove(executionPath(f.h.cfg, f.tkt.ID)))
+	require.NoError(t, f.tkt.DeleteField("invocation_id"))
+	require.NoError(t, f.tkt.DeleteField("graph_state"))
+	require.NoError(t, f.tkt.SetField("stage", "step1"))
+	f.write(t)
+
+	err := f.d.RetryTicket(f.tkt.ID)
+	require.ErrorIs(t, err, web.ErrInvalidState)
+	assert.ErrorContains(t, err, `a new graph workflow must start at entry "step2"; saved stage is "step1"; use workflow-restart`)
+	assert.Equal(t, ticket.StatusPaused, f.h.readTask(f.tkt.ID+".md").Status)
+	assert.False(t, f.d.queued[f.tkt.ID])
+}
+
+func TestWorkflowControlsAdoptPreviousInstanceClaim(t *testing.T) {
+	const previous = "previous-name"
+	for _, control := range []struct {
+		name string
+		run  func(*Daemon, string) error
+	}{
+		{"retry", (*Daemon).RetryTicket},
+		{"restart", (*Daemon).WorkflowRestart},
+	} {
+		for _, tc := range []struct {
+			name, merge string
+			edit        func(*launchjournal.Record)
+			adopt       bool
+		}{
+			{name: "stopped launch", adopt: true},
+			{name: "stopped unlaunched claim", adopt: true, edit: func(r *launchjournal.Record) {
+				r.ClaimOwner, r.ClaimStarted = r.Instance, r.Started
+				r.Instance, r.Started, r.Invocation = "", "", ""
+			}},
+			{name: "ready launch", edit: func(r *launchjournal.Record) {
+				r.State = launchjournal.Ready
+				r.Window = tmux.WindowIdentity{SocketPath: "/tmp/socket", ServerPID: 1, ServerStartedAt: 1, SessionID: "$1", WindowID: "@1"}
+			}},
+			{name: "different instance", edit: func(r *launchjournal.Record) { r.Instance = "third-name" }},
+			{name: "different start time", edit: func(r *launchjournal.Record) { r.Started = "2026-01-01T02:00:00Z" }},
+			{name: "supervisor launch", edit: func(r *launchjournal.Record) { r.Supervisor = true }},
+			{name: "poll launch", edit: func(r *launchjournal.Record) { r.Poll = "poll" }},
+			{name: "condition launch", edit: func(r *launchjournal.Record) { r.Evaluation = "evaluation" }},
+			{name: "missing record"},
+			{name: "inherited claim", merge: "<<: {claimed_by: previous-name}"},
+			{name: "shadowed claim", merge: "<<: {claimed_by: another-owner}\nclaimed_by: previous-name"},
+		} {
+			t.Run(control.name+"/"+tc.name, func(t *testing.T) {
+				f := workflowActionFixture(t)
+				id := f.tkt.ID
+				require.NoError(t, os.Remove(executionPath(f.h.cfg, id)))
+				require.NoError(t, f.tkt.DeleteField("invocation_id"))
+				require.NoError(t, f.tkt.SetField("claimed_by", previous))
+				if control.name == "restart" {
+					require.NoError(t, f.tkt.DeleteField("graph_state"))
+					require.NoError(t, f.tkt.SetField("stage", "step1"))
+				}
+				f.write(t)
+				if tc.merge != "" {
+					data, err := os.ReadFile(f.path)
+					require.NoError(t, err)
+					withMerge := strings.Replace(string(data), "claimed_by: previous-name", tc.merge, 1)
+					require.NotEqual(t, string(data), withMerge)
+					require.NoError(t, os.WriteFile(f.path, []byte(withMerge), 0600))
+				}
+				if tc.name != "missing record" {
+					j, err := f.d.ticketLaunchJournal()
+					require.NoError(t, err)
+					r := launchjournal.Record{TicketID: id, Instance: previous, Generation: "former-launch",
+						State: launchjournal.Stopped, Started: executionOf(f.tkt).started}
+					if control.name == "retry" {
+						r.Invocation = f.rec.Invocation.ID
+					}
+					if tc.edit != nil {
+						tc.edit(&r)
+					}
+					require.NoError(t, j.Replace(nil, r))
+				}
+				before, err := os.ReadFile(f.path)
+				require.NoError(t, err)
+
+				err = control.run(f.d, id)
+				if !tc.adopt {
+					require.ErrorIs(t, err, web.ErrInvalidState)
+					after, err := os.ReadFile(f.path)
+					require.NoError(t, err)
+					assert.Equal(t, before, after)
+					assert.False(t, f.d.queued[id])
+					return
+				}
+				require.NoError(t, err)
+				got := f.h.readTask(id + ".md")
+				assert.Equal(t, ticket.StatusTodo, got.Status)
+				assert.Equal(t, "step2", got.Stage)
+				assert.True(t, f.d.queued[id])
+				after, err := os.ReadFile(f.path)
+				require.NoError(t, err)
+				assert.NotContains(t, string(after), "claimed_by:")
+			})
+		}
+	}
+}
+
+func TestWorkflowControlsRefuseChangedClaimOrExecutionAtSave(t *testing.T) {
+	for _, action := range []string{"retry", "restart"} {
+		for _, change := range []string{"owner", "started_at", "revision"} {
+			t.Run(action+"/"+change, func(t *testing.T) {
+				f := workflowActionFixture(t)
+				id := f.tkt.ID
+				require.NoError(t, os.Remove(executionPath(f.h.cfg, id)))
+				require.NoError(t, f.tkt.DeleteField("invocation_id"))
+				require.NoError(t, f.tkt.SetField("claimed_by", "previous-name"))
+				f.write(t)
+				j, err := f.d.ticketLaunchJournal()
+				require.NoError(t, err)
+				require.NoError(t, j.Replace(nil, launchjournal.Record{TicketID: id, Generation: "former-claim", State: launchjournal.Stopped,
+					ClaimOwner: f.tkt.ClaimedBy, ClaimStarted: executionOf(f.tkt).started}))
+
+				write := &workflowRunWrite{retry: action == "retry"}
+				ctx := context.WithValue(t.Context(), workflowRunWriteKey{}, write)
+				var changed []byte
+				prepare := func(repo app.MutationRepository, st *app.StoredTicket) error {
+					write.expect(st)
+					if err := f.d.prepareWorkflowRunLocked(f.h.cfg, repo, st, write.retry); err != nil {
+						return err
+					}
+					// Simulate a file writer that does not take the board lock.
+					other := f.tkt.Clone()
+					switch change {
+					case "owner":
+						require.NoError(t, other.SetField("claimed_by", "another-owner"))
+					case "started_at":
+						require.NoError(t, other.SetField("started_at", derefTime(other.StartedAt).AddDate(0, 0, 1)))
+					case "revision":
+						other.GraphState.Revision++
+						require.NoError(t, other.SetField("graph_state", other.GraphState))
+					}
+					changed, err = other.Marshal()
+					require.NoError(t, err)
+					require.NoError(t, os.WriteFile(f.path, changed, 0600))
+					return nil
+				}
+				if write.retry {
+					_, err = f.d.buildServiceContext(ctx).RetryWithSetup(id, prepare)
+				} else {
+					err = f.d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
+						st, err := repo.Get(id)
+						if err != nil {
+							return err
+						}
+						if err := prepare(repo, st); err != nil {
+							return err
+						}
+						graph := f.h.cfg.Pipelines[st.Ticket.Pipeline].Graph
+						state := &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newSessionID(),
+							DefinitionFingerprint: st.Ticket.GraphState.DefinitionFingerprint}
+						return f.d.commitWorkflowRestartLocked(f.h.cfg, repo, st, pipeline.AdvanceGraph(graph, "", state, nil))
+					})
+				}
+				require.ErrorIs(t, mapAppError(err), web.ErrInvalidState)
+				require.ErrorContains(t, err, "ticket claim or workflow execution changed")
+				after, err := os.ReadFile(f.path)
+				require.NoError(t, err)
+				assert.Equal(t, changed, after)
+				assert.False(t, f.d.queued[id])
+			})
+		}
 	}
 }
 

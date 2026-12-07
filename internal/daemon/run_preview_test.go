@@ -159,7 +159,7 @@ func TestGetTicketRunPreviewWorkflow(t *testing.T) {
 		{name: "saved command condition ignores agent override", saved: true, passed: true, stage: "probe", override: "agent2", wantNode: "probe", kind: "condition"},
 		{name: "control cursor stops at command condition", saved: true, passed: true, stage: "passed", wantNode: "probe", kind: "condition"},
 		{name: "active wait does not start an agent", saved: true, waiting: true, stage: "approval", kind: "wait", errPart: "before continuation"},
-		{name: "new graph cannot start at a saved non-entry stage", stage: "review", kind: "graph", errPart: "must start at its entry"},
+		{name: "new graph cannot start at a saved non-entry stage", stage: "review", kind: "graph", errPart: `must start at its entry "implement"; saved stage is "review"; use workflow-restart`},
 		{name: "unknown saved node", saved: true, stage: "removed", kind: "graph", errPart: `workflow node "removed": unknown graph cursor`},
 		{name: "saved end node requires a restart", saved: true, stage: "finish", kind: "graph", errPart: "use workflow-restart"},
 		{name: "changed definition continues at the saved node", saved: true, stage: "review", stale: true, wantNode: "review", kind: "graph", agent: "agent2"},

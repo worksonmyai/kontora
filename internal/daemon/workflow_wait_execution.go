@@ -389,7 +389,9 @@ func (d *Daemon) reconcileRecoveredWorkflowProbeLocked(id string, t *ticket.Tick
 		return
 	}
 	valid = valid && j.WaitID == w.ID && j.Repository == w.Repository
-	if valid && d.replayWorkflowProbeLocked(t, path, j) {
+	if valid && d.replayWorkflowProbeLocked(t, j, func(next *ticket.Ticket) error {
+		return d.writeTicketLocked(next, path, notify.OriginDaemon)
+	}) {
 		d.releaseRecoveredProbeLocked(id, j.PollID)
 		return
 	}
@@ -412,7 +414,7 @@ func (d *Daemon) reconcileRecoveredWorkflowProbeLocked(id string, t *ticket.Tick
 	}
 }
 
-func (d *Daemon) replayWorkflowProbeLocked(t *ticket.Ticket, path string, j *workflowProbeJournal) bool {
+func (d *Daemon) replayWorkflowProbeLocked(t *ticket.Ticket, j *workflowProbeJournal, save func(*ticket.Ticket) error) bool {
 	w := t.GraphState.Wait
 	if j.Result != nil && j.Result.Stopped && j.After == nil && w.PollID == j.PollID && w.Phase == "probing" && d.validateWaitProgress(t, w) == nil {
 		next := t.Clone()
@@ -422,7 +424,7 @@ func (d *Daemon) replayWorkflowProbeLocked(t *ticket.Ticket, path string, j *wor
 		if d.applyWorkflowProbeResult(next, j.Result) == nil {
 			j.Active, j.Revision = t.GraphState.Clone(), t.GraphState.Revision
 			j.After, j.Status, j.LastError, j.Phase = next.GraphState.Clone(), next.Status, next.LastError, "result"
-			if saveWorkflowProbe(d.config(), j) == nil && d.writeTicketLocked(next, path, notify.OriginDaemon) == nil {
+			if saveWorkflowProbe(d.config(), j) == nil && save(next) == nil {
 				*t = *next
 				_ = os.Remove(workflowProbePath(d.config(), t.ID))
 				return true
@@ -438,12 +440,16 @@ func (d *Daemon) replayWorkflowProbeLocked(t *ticket.Ticket, path string, j *wor
 			return true
 		}
 	} else if reflect.DeepEqual(t.GraphState, j.Active) {
-		_ = t.SetField("graph_state", j.After.Clone())
-		_ = t.SetField("status", string(j.Status))
-		_ = t.SetField("last_error", j.LastError)
-		if d.writeTicketLocked(t, path, notify.OriginDaemon) == nil && j.Phase != "recovery_required" {
-			_ = os.Remove(workflowProbePath(d.config(), t.ID))
-			return true
+		next := t.Clone()
+		_ = next.SetField("graph_state", j.After.Clone())
+		_ = next.SetField("status", string(j.Status))
+		_ = next.SetField("last_error", j.LastError)
+		if save(next) == nil {
+			*t = *next
+			if j.Phase != "recovery_required" {
+				_ = os.Remove(workflowProbePath(d.config(), t.ID))
+				return true
+			}
 		}
 	}
 	return false
@@ -516,7 +522,9 @@ func (d *Daemon) reconcileProbeForRunLocked(cfg *config.Config, repo app.Mutatio
 		if w.ID != j.WaitID || w.Repository != j.Repository || (w.PollID != "" && w.PollID != j.PollID) || t.GraphState.Revision < j.Revision {
 			return fmt.Errorf("%w: previous probe journal does not match the workflow wait", web.ErrInvalidState)
 		}
-		if w.Disarmed && j.After == nil && d.replayWorkflowProbeLocked(t, st.FilePath, &j) {
+		if w.Disarmed && j.After == nil && d.replayWorkflowProbeLocked(t, &j, func(next *ticket.Ticket) error {
+			return repo.Save(&app.StoredTicket{Ticket: next, FilePath: st.FilePath})
+		}) {
 			return d.retireWorkflowProbeLocked(cfg, t.ID, j.PollID)
 		}
 		committed := reflect.DeepEqual(t.GraphState, j.After) && t.Status == j.Status && j.Phase != "recovery_required"

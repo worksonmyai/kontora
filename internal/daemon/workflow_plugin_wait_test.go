@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
@@ -295,6 +296,66 @@ func TestPluginWaitPollResults(t *testing.T) {
 					require.NoError(t, d.RetryTicket(parked.ID))
 					require.False(t, h.readTask(parked.ID+".md").GraphState.Wait.Disarmed)
 				}
+			}
+		})
+	}
+}
+
+func TestPluginWaitRetryAfterInstanceRename(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		deadline bool
+	}{
+		{name: "poll"},
+		{name: "deadline without a completed probe", deadline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pluginWaitFixture(t, "", "return nil", nil)
+			clock := newWorkflowWaitTestClock()
+			polls := 0
+			d := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithPluginRegistry(&fakePluginRegistry{
+				probe: func(context.Context, pluginwire.ProbeInput) (pluginwire.ProbeResult, error) {
+					polls++
+					return pluginwire.ProbeResult{Port: "fail"}, nil
+				},
+			}))
+			parked := enterPluginWait(t, h, d, false)
+			w := workflowWait(parked)
+			require.NotNil(t, w)
+			require.NoError(t, d.PauseTicket(parked.ID))
+			path := d.tickets[parked.ID].filePath
+			previous := h.readTask(parked.ID + ".md")
+			require.NoError(t, previous.SetField("claimed_by", "previous-name"))
+			require.NoError(t, previous.SetField("started_at", clock.Now()))
+			data, err := previous.Marshal()
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, data, 0600))
+			j, err := d.ticketLaunchJournal()
+			require.NoError(t, err)
+			require.NoError(t, j.Replace(nil, launchjournal.Record{TicketID: parked.ID, Generation: "former-claim",
+				State: launchjournal.Stopped, ClaimOwner: previous.ClaimedBy, ClaimStarted: executionOf(previous).started}))
+
+			require.NoError(t, d.RetryTicket(parked.ID))
+			rearmed := h.readTask(parked.ID + ".md")
+			require.Equal(t, ticket.StatusPaused, rearmed.Status)
+			require.Equal(t, d.instanceName, rearmed.ClaimedBy)
+			require.False(t, d.queued[parked.ID])
+			require.Equal(t, w.ID, rearmed.GraphState.Wait.ID)
+			require.Equal(t, previous.GraphState.Revision+1, rearmed.GraphState.Revision)
+			if tc.deadline {
+				clock.Advance(w.Deadline.Sub(clock.Now()))
+			}
+			d.reconcileWorkflowWaits(t.Context())
+			d.background.Wait()
+			got := h.readTask(parked.ID + ".md")
+			if tc.deadline {
+				require.Zero(t, polls)
+				require.True(t, got.GraphState.Wait.Disarmed)
+				require.Contains(t, got.LastError, "reached its deadline without a completed probe")
+			} else {
+				require.Equal(t, 1, polls)
+				require.Nil(t, got.GraphState.Wait)
+				require.Equal(t, "fail", got.GraphState.Wake.Reason)
 			}
 		})
 	}

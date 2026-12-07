@@ -1331,7 +1331,7 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
 
   async function navigate(page) {
     await options.beforeNavigation?.(page, fixture);
-    await page.goto(base + (options.hash || ''), { waitUntil: 'domcontentloaded' });
+    await page.goto(base + (options.search ? '/' + options.search : '') + (options.hash || ''), { waitUntil: 'domcontentloaded' });
     await options.beforeReady?.(page, fixture);
     await ready(page);
   }

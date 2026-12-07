@@ -14091,3 +14091,144 @@ test('desktop running pill shows In progress and hidden statuses expand', async 
     await expect(page.locator('#col-tombstone .kt-card')).toHaveCount(1);
   }, { records: [ticket('kon-extra', 'Unknown status fixture', { status: 'tombstone', source, can_control: false })] });
 });
+
+describe('bb dashboard layout', () => {
+  const app = page => page.evaluate(() => {
+    const state = Alpine.$data(document.body);
+    return { assistantOpen: state.assistantOpen, sidebarHidden: state.sidebarHidden,
+      storage: [localStorage.getItem('kontora-sidebar-hidden'), localStorage.getItem('kontora-assistant-open')] };
+  });
+  const token = (page, name) => page.evaluate(name => getComputedStyle(document.documentElement).getPropertyValue(name).replace(/\s/g, ''), name);
+  const record = ticket('kon-bb', 'bb layout fixture');
+
+  for (const theme of themes) {
+    test(`desktop sidebar and header follow the ${theme} device and keep standalone preferences`, async t => {
+      await withPage(t, 1280, theme, async (page, fixture) => {
+        await expect(page.locator('html')).toHaveAttribute('data-ui', 'bb');
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        await expect(page.locator('body')).toHaveAttribute('data-bb-desktop', '');
+        assert.equal(await token(page, '--surface-950'), theme === 'dark' ? '36,39,58' : '232,234,241');
+
+        const sidebar = page.locator('[data-assistant-sidebar]');
+        const header = page.locator('.desktop-header');
+        await expect(sidebar).toBeVisible();
+        const side = await sidebar.boundingBox();
+        const head = await header.boundingBox();
+        assert.deepEqual([side.x, side.y, side.width, side.height], [0, 0, 233, 900]);
+        assert.deepEqual([head.x, head.y, head.width], [233, 0, 1280 - 233]);
+        for (const name of ['New ticket', 'Upload', 'Board', 'Automations', 'Stats', 'Archive', 'Settings']) {
+          await expect(sidebar.getByRole('button', { name, exact: false }).first()).toBeVisible();
+        }
+        await expect(header.getByRole('textbox', { name: 'Search tickets', exact: true })).toBeVisible();
+        await expect(header.getByRole('button', { name: 'Filter', exact: true })).toBeVisible();
+        await expect(header.getByRole('button', { name: /^\d+ running$/ })).toBeVisible();
+        await expect(header.getByRole('link', { name: 'Browser', exact: true })).toBeVisible();
+        for (const name of ['Show sidebar', 'Hide sidebar', 'Open command palette', 'Assistant', 'Cycle theme', 'New ticket', 'Upload']) {
+          await expect(header.getByRole('button', { name, exact: true })).toHaveCount(0);
+        }
+        await expect(header.getByText('kontora', { exact: true })).toBeHidden();
+        if (captureDirectory) await mobileCapture(page, 1280, theme, 'bb-board');
+
+        assert.deepEqual(await app(page), { assistantOpen: false, sidebarHidden: false, storage: ['1', '1'] });
+        await page.keyboard.press('c');
+        await page.keyboard.press('t');
+        await page.keyboard.press('ControlOrMeta+k');
+        await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).paletteOpen)).toBe(true);
+        await page.keyboard.press('Escape');
+
+        await sidebar.getByRole('button', { name: 'New ticket', exact: true }).click();
+        await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).currentView)).toBe('new');
+        await sidebar.getByRole('button', { name: 'Board', exact: false }).click();
+        await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).currentView)).toBe('board');
+        await Promise.all([page.waitForEvent('filechooser'), sidebar.getByRole('button', { name: 'Upload', exact: true }).click()]);
+        assert.deepEqual(await app(page), { assistantOpen: false, sidebarHidden: false, storage: ['1', '1'] });
+        assert.deepEqual(fixture.mutations, []);
+      }, { search: '?ui=bb', themePreference: theme === 'dark' ? 'light' : 'dark', sidebar: false, assistantOpen: true,
+        onlyRecords: true, records: [record] });
+    });
+  }
+
+  test('filters, ticket navigation and reload keep the hint; Browser opens the standalone page', async t => {
+    await withPage(t, 1280, 'dark', async page => {
+      const params = () => new URL(page.url()).searchParams;
+      await page.locator('.desktop-header').getByRole('textbox', { name: 'Search tickets', exact: true }).fill('layout');
+      await expect.poll(() => params().get('q')).toBe('layout');
+      assert.equal(params().get('ui'), 'bb');
+      await openTicket(page, record.id);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await ready(page);
+      await expect(page.locator('html')).toHaveAttribute('data-ui', 'bb');
+      await expect(page.locator('body')).toHaveAttribute('data-bb-desktop', '');
+      assert.equal(new URL(page.url()).hash, `#/t/${record.id}`);
+      assert.deepEqual([params().get('ui'), params().get('q')], ['bb', 'layout']);
+
+      await page.getByRole('banner').getByRole('button', { name: 'More actions', exact: true }).click();
+      await page.getByRole('menu').getByRole('menuitem', { name: 'Copy link', exact: true }).click();
+      await expect.poll(() => page.evaluate(() => window.__fixtureCopied)).toBe(`${base}/?q=layout#/t/${record.id}`);
+
+      const link = page.locator('.desktop-header').getByRole('link', { name: 'Browser', exact: true });
+      await expect(link).toHaveAttribute('target', '_blank');
+      await expect(link).toHaveAttribute('rel', 'noopener');
+      const [popup] = await Promise.all([page.waitForEvent('popup'), link.click()]);
+      assert.equal(popup.url(), `${base}/?q=layout#/t/${record.id}`);
+      await popup.waitForLoadState('domcontentloaded');
+      await ready(popup);
+      await expect(popup.locator('html')).not.toHaveAttribute('data-ui', /.*/);
+      await expect(popup.locator('.desktop-header').getByRole('button', { name: 'Show sidebar', exact: true })).toBeVisible();
+      await expect(popup.locator('.desktop-header').getByRole('link', { name: 'Browser', exact: true })).toHaveCount(0);
+    }, { search: '?ui=bb', sidebar: false, onlyRecords: true, records: [record] });
+  });
+
+  test('an unknown hint value keeps the standalone layout and saved theme', async t => {
+    await withPage(t, 1280, 'dark', async page => {
+      await expect(page.locator('html')).not.toHaveAttribute('data-ui', /.*/);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+      await expect(page.locator('body')).not.toHaveAttribute('data-bb-desktop', /.*/);
+      const header = page.locator('.desktop-header');
+      for (const name of ['Show sidebar', 'Open command palette', 'Assistant', 'Cycle theme', 'New ticket', 'Upload']) {
+        await expect(header.getByRole('button', { name, exact: true })).toBeVisible();
+      }
+      await expect(header.getByRole('link', { name: 'Browser', exact: true })).toHaveCount(0);
+      await expect(page.locator('[data-assistant-sidebar]')).toBeHidden();
+    }, { search: '?ui=other', themePreference: 'light', sidebar: false, onlyRecords: true, records: [record] });
+  });
+
+  for (const width of [1280, 390]) {
+    test(`theme controls are replaced by a device note / ${width}px`, async t => {
+      await withPage(t, width, 'dark', async (page, fixture) => {
+        await routeTo(page, '#/settings/display');
+        await expect(appearanceTheme(page)).toBeHidden();
+        await expect(settingsView(page).getByText(/^The bb layout follows the device\./)).toBeVisible();
+        if (width < 768) {
+          await routeTo(page, '#/more');
+          await expect(page.getByRole('heading', { name: 'More', exact: true })).toBeVisible();
+          await expect(page.getByRole('group', { name: 'Appearance', exact: true })).toBeHidden();
+        }
+        assert.deepEqual(fixture.mutations, []);
+      }, { search: '?ui=bb', onlyRecords: true, records: [record] });
+    });
+  }
+
+  test('a short touch window keeps the header beside the sidebar', async t => {
+    await withPage(t, 1280, 'dark', async page => {
+      assert.equal(await page.evaluate(() => matchMedia('(min-width:768px) and (max-height:500px) and (pointer:coarse)').matches), true);
+      await expect(page.locator('body')).toHaveAttribute('data-bb-desktop', '');
+      const side = await page.locator('[data-assistant-sidebar]').boundingBox();
+      const head = await page.locator('.desktop-header').boundingBox();
+      assert.deepEqual([side.x, side.width, head.x], [0, 233, 233]);
+    }, { search: '?ui=bb', height: 480, hasTouch: true, onlyRecords: true, records: [record] });
+  });
+
+  test('a phone-width pane keeps the phone layout and its controls', async t => {
+    await withPage(t, 390, 'dark', async page => {
+      await expect(page.locator('html')).toHaveAttribute('data-ui', 'bb');
+      await expect(page.locator('body')).toHaveAttribute('data-mobile-layout', 'phone');
+      await expect(page.locator('body')).not.toHaveAttribute('data-bb-desktop', /.*/);
+      await expect(page.locator('.desktop-header')).toBeHidden();
+      const nav = page.getByRole('navigation', { name: 'Main navigation' }).filter({ visible: true });
+      for (const name of ['Tickets', 'Assistant', 'Automations', 'More']) {
+        await expect(nav.getByRole('button', { name, exact: false })).toBeVisible();
+      }
+    }, { search: '?ui=bb', onlyRecords: true, records: [record] });
+  });
+});

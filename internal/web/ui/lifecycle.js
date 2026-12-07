@@ -470,7 +470,7 @@ export function kontoraLifecycle() {
           const hash = this.isSecondary(ticket)
             ? '#/s/' + encodeURIComponent(ticket.source) + '/t/' + encodeURIComponent(ticket.id)
             : (ticket.status === 'archived' ? '#/archive/t/' : '#/t/') + encodeURIComponent(ticket.id);
-          const text = command.kind === 'copy-id' ? ticket.id : new URL(hash, location.href).href;
+          const text = command.kind === 'copy-id' ? ticket.id : new URL(hash, this.standaloneURL()).href;
           await navigator.clipboard.writeText(text);
           return result('success');
         } catch (e) { return result('failed', e.message); }

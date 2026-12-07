@@ -134,7 +134,7 @@ func TestAuth_HealthAndStaticPublic(t *testing.T) {
 func TestAuth_QueryTokenOnStaticSetsCookieAndRedirects(t *testing.T) {
 	srv := startAuthTestServer(t, &mockService{}, "secret")
 
-	req, err := http.NewRequest(http.MethodGet, "http://"+srv.Addr()+"/board%20view?token=secret&view=active", nil)
+	req, err := http.NewRequest(http.MethodGet, "http://"+srv.Addr()+"/board%20view?token=secret&ui=bb&view=active", nil)
 	require.NoError(t, err)
 	// Don't follow the redirect so we can inspect the cookie and Location.
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -159,7 +159,7 @@ func TestAuth_QueryTokenOnStaticSetsCookieAndRedirects(t *testing.T) {
 	assert.False(t, cookie.Secure, "plain HTTP must not mark the cookie Secure, or the browser drops it")
 	assert.Equal(t, http.SameSiteLaxMode, cookie.SameSite)
 	assert.Empty(t, cookie.Domain, "sign-in leaves the cookie host-only")
-	assert.Equal(t, "/board%20view?view=active", resp.Header.Get("Location"))
+	assert.Equal(t, "/board%20view?ui=bb&view=active", resp.Header.Get("Location"))
 	assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
 
 	res := doAuthRequest(t, srv, "/api/tickets", func(r *http.Request) {

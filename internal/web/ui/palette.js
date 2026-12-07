@@ -382,7 +382,9 @@ export function kontoraPalette() {
             items: shown.map(t => this._paletteTicketRow(t)),
           });
         }
-        var nav = this._paletteNav.filter(n => !q || n.label.toLowerCase().includes(q));
+        // The bb layout follows the device theme and keeps the sidebar visible.
+        var nav = this._paletteNav.filter(n => !(this.uiBB && (n.act === 'sidebar' || n.act === 'theme')) &&
+          (!q || n.label.toLowerCase().includes(q)));
         if (nav.length) groups.push({ label: 'Go to', hint: '', items: nav.map(n => this._paletteNavRow(n)) });
       }
 

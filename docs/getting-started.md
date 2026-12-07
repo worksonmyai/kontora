@@ -71,6 +71,17 @@ Keep this terminal open. The command runs until Ctrl-C. It can pick up existing 
 
 Open http://127.0.0.1:8080 for the board. A different configured port changes that URL.
 
+To show the board beside bb's navigation, open http://127.0.0.1:8080/?ui=bb. The `ui=bb` hint is not saved. It applies while the page URL has it, including after reloads, filter changes and ticket navigation:
+
+- At desktop widths, the sidebar runs the full height and holds **New ticket** and **Upload**. The header keeps search, **Filter**, and the running count.
+- The header has no sidebar, command palette, Assistant, or theme button. The command palette (⌘K on a Mac, Ctrl+K elsewhere) and Assistant (⌘J or Ctrl+J) shortcuts still work.
+- The Assistant starts closed. The normal board's saved sidebar state and the Assistant's open state and width do not change. Chats and the Assistant permission mode are shared with the normal board.
+- Colors follow the device's light or dark setting. In this layout, Settings and the phone **More** page do not offer theme controls, and the `web.theme` setting does not change.
+- **Browser** opens the same page without the hint in a new window. **Copy link** also copies the link without the hint.
+- In the phone layout, for example below 768 px wide, the colors and the theme handling change. The other phone controls stay the same.
+
+Open a URL without `ui=bb` to get the normal board back.
+
 ## Create a draft, then run it
 
 On the web board, select **New ticket**. Choose a configured project or enter a repository path. **Save draft** keeps the ticket Open without starting it. On desktop, open the draft and select **Run…** to review the saved run settings. Select **Run** to start, or **Queue** if a dependency still blocks it. On a phone, use **Queue** on the draft’s board row to run with its saved settings.

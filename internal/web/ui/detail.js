@@ -1353,11 +1353,13 @@ export function kontoraDetail() {
       }
     },
 
-    copyTicketId(id) {
+    // where names the control that shows the tick, so copying from the header
+    // crumb does not also tick the ID row on the same page.
+    copyTicketId(id, where = 'field') {
       if (!id) return;
       navigator.clipboard.writeText(id);
-      this.copiedId = true;
-      setTimeout(() => { this.copiedId = false; }, 1200);
+      this.copiedId = where;
+      setTimeout(() => { if (this.copiedId === where) this.copiedId = null; }, 1200);
     },
 
     copyBranch(branch) {

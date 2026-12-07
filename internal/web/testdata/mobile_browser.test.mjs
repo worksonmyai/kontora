@@ -10095,6 +10095,12 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await rail.getByRole('button', { name: label, exact: true }).click();
         assert.equal(await page.evaluate(() => window.__fixtureCopied), value);
       }
+      // The header crumb copies the same ID but ticks only itself.
+      const crumb = page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'kon-draft', exact: true });
+      await crumb.click();
+      assert.equal(await page.evaluate(() => window.__fixtureCopied), 'kon-draft');
+      await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: '✓ copied', exact: true })).toBeVisible();
+      await expect(copyID).toHaveText('kon-draft');
       await expect(rail).toContainText('/fixtures/repository-with-a-long-name');
       await expect(rail).toContainText('main');
       await expect(detail.getByText(`fixture-agent · ${branch}`, { exact: true })).toBeVisible();

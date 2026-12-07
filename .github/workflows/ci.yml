@@ -57,7 +57,7 @@ jobs:
           tmux -V
 
       - name: Run tests
-        run: go test -race -timeout 10m ./...
+        run: make test-race
 
   build:
     runs-on: ubuntu-latest

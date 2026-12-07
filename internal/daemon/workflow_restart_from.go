@@ -85,7 +85,7 @@ func (d *Daemon) WorkflowRestartFrom(id string, req web.WorkflowRestartFromReque
 
 func (d *Daemon) planWorkflowRestartFromLocked(cfg *config.Config, repo app.MutationRepository, id, node string) (*app.StoredTicket, workflowRestartPlan, error) {
 	var plan workflowRestartPlan
-	st, err := d.workflowActionTicket(repo, id, false)
+	st, err := d.workflowActionTicket(repo, id)
 	if err != nil {
 		return nil, plan, err
 	}
@@ -163,7 +163,7 @@ func (d *Daemon) workflowRestartFromOwnedLocked(cfg *config.Config, t *ticket.Ti
 	_, retained := d.recoveredReservations[id]
 	if _, err := loadExecution(cfg, id); !errors.Is(err, os.ErrNotExist) || retained || t.InvocationID != "" ||
 		workflowConditionJournalExists(cfg, id) || workflowControlPending(cfg, id) || d.workflowProbeRecoveryPendingLocked(id) {
-		return fmt.Errorf("%w: acknowledge interrupted workflow recovery before restart", web.ErrInvalidState)
+		return fmt.Errorf("%w: use Restart at entry to check the previous run", web.ErrInvalidState)
 	}
 	return nil
 }

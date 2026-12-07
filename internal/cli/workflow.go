@@ -50,14 +50,6 @@ func WorkflowRestartFrom(w io.Writer, client *remote.Client, id, node string) (s
 	return fmt.Sprintf("workflow restarted at %s (%s)", node, info.Status), nil
 }
 
-func WorkflowRecover(cfg *config.Config, id, executionID string, revision uint64) error {
-	client, err := LocalClient(cfg)
-	if err != nil {
-		return err
-	}
-	return client.WorkflowRecover(id, executionID, revision)
-}
-
 // Releases never fall back to offline ticket writes: receipt acceptance and
 // per-wait replay belong to the daemon, even when it is on localhost.
 func WorkflowRelease(cfg *config.Config, id string, req web.WorkflowReleaseRequest) (*ticket.WorkflowReceipt, error) {
@@ -90,17 +82,6 @@ func ParseWorkflowRelease(executionID, waitID, revision, requestID, reason, port
 	}
 	req.Revision = n
 	return req, nil
-}
-
-func ParseWorkflowRecovery(executionID, revision string) (uint64, error) {
-	if strings.TrimSpace(executionID) == "" || revision == "" {
-		return 0, fmt.Errorf("workflow-recover requires --execution-id and --revision from the inspected execution")
-	}
-	n, err := strconv.ParseUint(revision, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("invalid workflow revision %q: expected an unsigned 64-bit integer", revision)
-	}
-	return n, nil
 }
 
 // PrintWorkflow renders shared projections without treating definition order as
@@ -150,7 +131,8 @@ func QuoteShellArg(s string) string {
 // the template at 60 columns without clipping UUIDs.
 func PluginWaitRelease(id string, definition *app.GraphDefinitionView, execution *app.GraphExecutionView) (command []string, ports []string) {
 	wait := execution.Wait
-	if definition == nil || wait == nil || wait.Phase != "pending" || wait.Disarmed || !ticket.IsPluginWaitKind(wait.Kind) {
+	if definition == nil || wait == nil || wait.Phase != "pending" || wait.Disarmed || !ticket.IsPluginWaitKind(wait.Kind) ||
+		(!wait.Deadline.IsZero() && !time.Now().Before(wait.Deadline)) {
 		return nil, nil
 	}
 	for _, edge := range definition.Edges {
@@ -181,24 +163,28 @@ func printWorkflowWait(w io.Writer, id string, definition *app.GraphDefinitionVi
 	if wait := execution.Wait; wait != nil {
 		fmt.Fprintf(w, "Waiting:   %s (%s, wait %s)\n", wait.Kind, wait.Phase, wait.ID)
 		if wait.Disarmed {
-			fmt.Fprintln(w, "progress:  disarmed; use retry to re-arm after recovery")
+			now := time.Now()
+			switch {
+			case wait.Phase == "probing":
+				fmt.Fprintln(w, "progress:  Disarmed. Wait for the probe to stop, then inspect the ticket again.")
+			case wait.Phase == "recovery_required":
+				fmt.Fprintln(w, "progress:  Disarmed. Use daemon-backed retry to check whether the previous probe stopped.")
+			case wait.Phase != "pending" && wait.Phase != "ready":
+				fmt.Fprintln(w, "progress:  Disarmed. Inspect the wait before retrying.")
+			case wait.Phase == "pending" && ticket.IsPluginWaitKind(wait.Kind) && !wait.Deadline.IsZero() && !now.Before(wait.Deadline):
+				fmt.Fprintln(w, "progress:  Disarmed. The plugin wait deadline expired. Only the timeout edge remains for retry; no more probes will run.")
+				fmt.Fprintln(w, "Let any saved transition or accepted release finish before deciding what to do.")
+				if wait.PluginRetryBlockedByDeadline(now) {
+					fmt.Fprintln(w, "Retry requires the last recorded probe to have returned without error. To start over, use workflow-restart.")
+					fmt.Fprintln(w, "Restart starts at the workflow entry and can repeat earlier actions.")
+				} else {
+					fmt.Fprintln(w, "The last recorded probe returned without error. Use retry after resolving the cause.")
+				}
+			default:
+				fmt.Fprintln(w, "progress:  Disarmed. Use retry after resolving the cause.")
+			}
 		}
-		if !wait.Deadline.IsZero() {
-			fmt.Fprintf(w, "deadline:  %s\n", wait.Deadline.Format(time.RFC3339Nano))
-		}
-		if !wait.Until.IsZero() {
-			fmt.Fprintf(w, "until:     %s\n", wait.Until.Format(time.RFC3339Nano))
-		}
-		plugin := ticket.IsPluginWaitKind(wait.Kind)
-		nextPoll := wait.NextPoll
-		if plugin {
-			nextPoll = wait.PluginNextPoll()
-		}
-		if !nextPoll.IsZero() {
-			fmt.Fprintf(w, "next poll: %s (completed polls %d)\n", nextPoll.Format(time.RFC3339Nano), wait.PollCount)
-		} else if plugin {
-			fmt.Fprintf(w, "polls:     %d completed\n", wait.PollCount)
-		}
+		printWaitEvidence(w, wait, true)
 		fmt.Fprintf(w, "wakes:     %d", execution.WakeCount)
 		if definition != nil {
 			for _, node := range definition.Nodes {
@@ -208,32 +194,6 @@ func printWorkflowWait(w io.Writer, id string, definition *app.GraphDefinitionVi
 			}
 		}
 		fmt.Fprintln(w)
-		if wait.Next != "" {
-			fmt.Fprintf(w, "next:      %s\n", wait.Next)
-		}
-		output := wait.Output
-		if plugin {
-			if wait.ProbeSummary != "" {
-				fmt.Fprintf(w, "summary:   %s\n", wait.ProbeSummary)
-			}
-			output = wait.PluginOutput()
-		}
-		if output != "" {
-			fmt.Fprintf(w, "output:    %s\n", output)
-		}
-		if wait.ProbeError != "" {
-			fmt.Fprintf(w, "probe error: %s\n", wait.ProbeError)
-		}
-		if wait.OutputTruncated {
-			if plugin {
-				fmt.Fprintln(w, "Probe output was truncated to fit the 16 KiB limit.")
-			} else {
-				fmt.Fprintln(w, "output:    truncated; inspect the probe log")
-			}
-		}
-		if wait.LogPath != "" {
-			fmt.Fprintf(w, "probe log: %s\n", wait.LogPath)
-		}
 		if wait.Kind == "human" {
 			fmt.Fprintf(w, "release:   kontora release --execution-id %s --wait-id %s --revision %d --request-id REQUEST --reason REASON TICKET_ID\n", execution.ExecutionID, wait.ID, execution.Revision)
 		}
@@ -256,7 +216,63 @@ func printWorkflowWait(w io.Writer, id string, definition *app.GraphDefinitionVi
 	}
 }
 
+func printWaitEvidence(w io.Writer, wait *ticket.WorkflowWait, current bool) {
+	if !wait.Deadline.IsZero() {
+		fmt.Fprintf(w, "deadline:  %s\n", wait.Deadline.Format(time.RFC3339Nano))
+	}
+	if !wait.Until.IsZero() {
+		fmt.Fprintf(w, "until:     %s\n", wait.Until.Format(time.RFC3339Nano))
+	}
+	if wait.Poll > 0 {
+		fmt.Fprintf(w, "poll interval: %s\n", wait.Poll)
+	}
+	plugin := ticket.IsPluginWaitKind(wait.Kind)
+	nextPoll := wait.NextPoll
+	if plugin {
+		nextPoll = wait.PluginNextPoll()
+	}
+	if current && !nextPoll.IsZero() {
+		fmt.Fprintf(w, "next poll: %s (completed polls %d)\n", nextPoll.Format(time.RFC3339Nano), wait.PollCount)
+	} else if plugin || wait.PollCount != 0 {
+		fmt.Fprintf(w, "polls:     %d completed\n", wait.PollCount)
+	}
+	if wait.Next != "" {
+		fmt.Fprintf(w, "next:      %s\n", wait.Next)
+	}
+	output := wait.Output
+	if plugin {
+		if wait.ProbeSummary != "" {
+			fmt.Fprintf(w, "summary:   %s\n", wait.ProbeSummary)
+		}
+		output = wait.PluginOutput()
+	}
+	if output != "" {
+		fmt.Fprintf(w, "output:    %s\n", output)
+	}
+	if wait.ProbeError != "" {
+		fmt.Fprintf(w, "probe error: %s\n", wait.ProbeError)
+	}
+	if wait.OutputTruncated {
+		if plugin {
+			fmt.Fprintln(w, "Probe output was truncated to fit the 16 KiB limit.")
+		} else {
+			fmt.Fprintln(w, "output:    truncated; inspect the probe log")
+		}
+	}
+	if wait.LogPath != "" {
+		fmt.Fprintf(w, "probe log: %s\n", wait.LogPath)
+	}
+}
+
+func printRetainedWait(w io.Writer, wait *ticket.WorkflowWait) {
+	fmt.Fprintf(w, "Historical wait: %s (%s, node %s, wait %s)\n", wait.Kind, wait.Phase, wait.NodeID, wait.ID)
+	printWaitEvidence(w, wait, false)
+}
+
 func printWorkflowTrace(w io.Writer, execution *app.GraphExecutionView) {
+	for i := range execution.WaitHistory {
+		printRetainedWait(w, &execution.WaitHistory[i])
+	}
 	for _, loop := range execution.Loops {
 		note := ""
 		if loop.Exhausted {
@@ -270,6 +286,12 @@ func printWorkflowTrace(w io.Writer, execution *app.GraphExecutionView) {
 	}
 	for _, previous := range execution.PreviousExecutions {
 		fmt.Fprintf(w, "Previous execution: %s\n", previous.ExecutionID)
+		if previous.Wait != nil {
+			printRetainedWait(w, previous.Wait)
+		}
+		for i := range previous.WaitHistory {
+			printRetainedWait(w, &previous.WaitHistory[i])
+		}
 		for _, edge := range previous.Transitions {
 			fmt.Fprintf(w, "  %s.%s -> %s (revision %d)\n", edge.From, edge.Port, edge.To, edge.Revision)
 		}

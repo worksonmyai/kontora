@@ -1244,9 +1244,10 @@
 </head>
 
 <body class="app-shell bg-surface-950 text-tx font-sans overflow-hidden" x-data="kontora()" x-cloak
+      x-init="$watch('sessionDrawerScope', () => { sessionDrawerOpen = false })"
       :data-mobile-layout="mobileLayout" :data-mobile-rail="mobileRailSide || null"
       :data-mobile-ticket="currentView === 'board' && selectedTicket ? '' : null"
-      @keydown.escape.window="if (_agentPickerOpenHost) closeAgentPicker(true); else if (paletteOpen) palettePop(); else if (deleteModal) closeDeleteModal(); else if (noteDeleteTarget) noteCloseDelete(); else if (initModal || _initOpening) closeInitModal(); else if (settingsGuard) { if (!settingsSaving) settingsGuardKeepEditing(); } else if (automationsDeleteOpen) automationsCloseDelete(); else if (automationsMenu) automationsMenu = false; else if (currentView === 'automations' && (automationsDetail || automationsEditing)) { if (terminalRW && terminalWanted()) toggleTerminalRW(); else automationsBack(); } else if (sheet) closeSheet(); else if (currentView === 'new') closeCreateModal(); else if (moveRunTicket) { if (!claimSubmitting) closeMoveRun(true); } else if (runConfirmOpen) closeRunConfirm(true); else if (detailMenuOpen) detailMenuOpen = false; else if (colMenuOpen) colMenuOpen = null; else if (archivePromptId) closeArchivePrompt(); else if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (archiveDetailOpen()) archiveCloseDetail(); else if (isMobile && currentView === 'assistant') assistantEscape(); else if (selectedTicket) { if (dismissStageTooltip($event.repeat)) $event.preventDefault(); else if (isMobile) mobileDetailBack(); else closeDetail(); } else if (selectedEpic) { if (isMobile) mobileDetailBack(); else closeEpic(); } else if (isMobile && currentView === 'board' && mobileColumnKey) mobileColumnBack(); else if (assistantEscape()) {}"
+      @keydown.escape.window="if (_agentPickerOpenHost) closeAgentPicker(true); else if (paletteOpen) palettePop(); else if (deleteModal) closeDeleteModal(); else if (noteDeleteTarget) noteCloseDelete(); else if (initModal || _initOpening) closeInitModal(); else if (settingsGuard) { if (!settingsSaving) settingsGuardKeepEditing(); } else if (automationsDeleteOpen) automationsCloseDelete(); else if (automationsMenu) automationsMenu = false; else if (currentView === 'automations' && (automationsDetail || automationsEditing)) { if (terminalRW && terminalWanted()) toggleTerminalRW(); else automationsBack(); } else if (sheet) closeSheet(); else if (currentView === 'new') closeCreateModal(); else if (moveRunTicket) { if (!claimSubmitting) closeMoveRun(true); } else if (runConfirmOpen) closeRunConfirm(true); else if (detailMenuOpen) detailMenuOpen = false; else if (colMenuOpen) colMenuOpen = null; else if (archivePromptId) closeArchivePrompt(); else if (sessionEscape($event)) {} else if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (archiveDetailOpen()) archiveCloseDetail(); else if (isMobile && currentView === 'assistant') assistantEscape(); else if (selectedTicket) { if (dismissStageTooltip($event.repeat)) $event.preventDefault(); else if (isMobile) mobileDetailBack(); else closeDetail(); } else if (selectedEpic) { if (isMobile) mobileDetailBack(); else closeEpic(); } else if (isMobile && currentView === 'board' && mobileColumnKey) mobileColumnBack(); else if (assistantEscape()) {}"
       @keyup.escape.window.capture="_stageTooltipEscapeHeld = false"
       @blur.window="_stageTooltipEscapeHeld = false"
       @dragenter="onUploadDragEnter($event)"
@@ -1727,7 +1728,7 @@
   </div>
 
   <!-- Top bar (desktop / tablet; the phone-width layer has its own app bar) -->
-  <header x-show="!isMobile" data-mobile-sheet-background class="desktop-header bg-surface-rail border-b border-surface-700 flex items-center gap-[10px] px-[16px] shrink-0">
+  <header x-show="!isMobile && !sessionFocused()" data-mobile-sheet-background class="desktop-header bg-surface-rail border-b border-surface-700 flex items-center gap-[10px] px-[16px] shrink-0">
     <button type="button" @click="toggleSidebar()"
             class="w-[30px] h-[30px] -ml-[6px] rounded-[7px] text-tx-4 hover:text-tx-2 hover:bg-surface-900 transition-colors flex items-center justify-center shrink-0"
             :aria-label="sidebarHidden ? 'Show sidebar' : 'Hide sidebar'"
@@ -2149,7 +2150,7 @@
 
     <!-- Left sidebar (hideable) -->
     <template x-if="!isMobile">
-    <aside data-assistant-sidebar x-show="!sidebarHidden" x-cloak
+    <aside data-assistant-sidebar x-show="!sidebarHidden && !sessionFocused()" x-cloak
            x-transition:enter="transition-all duration-150 ease-out"
            x-transition:enter-start="opacity-0 -translate-x-2"
            x-transition:enter-end="opacity-100 translate-x-0"
@@ -2522,8 +2523,84 @@
     <template x-if="selectedTicket">
     <div data-ticket-detail tabindex="-1" class="ticket-detail-shell absolute inset-0 z-30 flex flex-col bg-surface-950">
 
+      <template x-if="sessionFocused()">
+        <div class="shrink-0">
+          <header class="flex items-center min-h-[51px] gap-[10px] px-[16px] py-[10px] bg-surface-rail">
+            <button type="button" @click="closeDetail()" class="shrink-0 font-mono font-bold text-[16px] text-tx-hi hover:text-accent">kontora</button>
+            <nav aria-label="Breadcrumb" class="flex items-center gap-2 min-w-0 overflow-hidden">
+              <button type="button" @click="closeDetail()" class="text-[13px] text-tx-3 hover:text-tx-hi">Board</button>
+              <span class="text-edge-faint" aria-hidden="true">/</span>
+              <template x-if="selectedTicket?.parent">
+                <span class="flex items-center gap-2 min-w-0">
+                  <button type="button" @click="openTicketRef(selectedTicket.parent)" class="font-mono text-[12px] text-tx-3 hover:text-tx-hi truncate" :title="selectedTicket.parent.id" x-text="selectedTicket.parent.id"></button>
+                  <span class="text-edge-faint" aria-hidden="true">/</span>
+                </span>
+              </template>
+              <span class="font-mono text-[12px] text-tx-2 truncate" :title="selectedTicket?.id" x-text="selectedTicket?.id"></span>
+            </nav>
+            <span class="status-chip max-w-[25%] shrink-0 min-w-0" :data-status="selectedTicket?.status" :title="sessionFocusStatus()">
+              <span class="truncate" x-text="sessionFocusStatus()"></span>
+            </span>
+            <h1 class="m-0 flex-1 truncate text-[13px] font-normal text-tx-3" :title="parseTitleTag(selectedTicket || {}).rest" x-text="parseTitleTag(selectedTicket || {}).rest"></h1>
+            <div class="flex gap-[8px] min-w-0 overflow-x-auto no-scrollbar" role="group" aria-label="Terminal controls" x-html="detailSessionControlsMarkup"></div>
+            <div class="flex shrink-0 items-center gap-2">
+              <span class="session-control-divider" aria-hidden="true"></span>
+              <button type="button" x-show="detailPrimaryAction(selectedTicket)?.id === 'pause'" @click="action('pause')"
+                      :disabled="!!actionLoading || lifecycleBusy(selectedTicket)" class="btn-outline hover:!text-st-paused hover:!border-st-paused/35">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></svg>
+                <span x-text="actionLoading === 'pause' ? 'Pausing…' : 'Pause'"></span>
+              </button>
+              <button type="button" class="btn-outline !border-edge-hover" data-session-control="sessionFocusExit" @click="toggleSessionFocus()" aria-label="Exit focus">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6m10-10h-6V4M10 14l-7 7M14 10l7-7"/></svg>
+                Exit focus <kbd class="font-mono text-[10px] text-tx-log" aria-hidden="true">esc</kbd>
+              </button>
+            </div>
+          </header>
+          <div class="session-progress-strip flex h-[2px] gap-[2px] bg-surface-700" x-show="stageRibbon().length" aria-hidden="true">
+            <template x-for="seg in stageRibbon()" :key="seg.name">
+              <span class="session-stage-bar" :data-state="seg.state" :style="{ flex: Math.max(1, seg.seconds) }"></span>
+            </template>
+          </div>
+        </div>
+      </template>
+
+      <template x-if="desktopSessionActive() && !sessionFocused() && !sessionHeaderExpanded">
+        <div class="session-compact-header">
+          <span class="status-chip shrink-0" :data-status="selectedTicket?.status" x-text="workflowStatusLabel(selectedTicket)"></span>
+          <span x-show="needsLiveInput(selectedTicket)" class="waiting-chip shrink-0" :title="liveQuestion(selectedTicket) || waitingLabel(selectedTicket)">
+            <span class="waiting-dot pulse-dot"></span>needs input
+          </span>
+          <h1 class="session-compact-title m-0 truncate text-[14.5px] font-semibold text-tx-hi" :title="parseTitleTag(selectedTicket || {}).rest" x-text="parseTitleTag(selectedTicket || {}).rest"></h1>
+          <div class="session-mini-ribbon flex gap-[6px] overflow-x-auto no-scrollbar" x-show="stageRibbon().length" tabindex="0" role="region" aria-label="Ticket stages">
+            <template x-for="seg in stageRibbon()" :key="seg.name">
+              <div class="flex flex-col gap-[5px] basis-0 min-w-[58px]" :style="{ flexGrow: Math.max(1, seg.seconds) }"
+                   :title="[seg.name, seg.state, seg.meta].join(' · ')" :aria-current="seg.state === 'running' ? 'step' : null">
+                <div class="flex items-center gap-1 min-w-0 font-mono text-[11px] leading-none">
+                  <span class="truncate" :class="seg.state === 'running' ? 'font-bold text-st-progress' : (seg.state === 'done' || seg.stopped ? 'text-tx-2' : 'text-tx-3')"><span x-show="seg.state === 'done'" aria-hidden="true">✓ </span><span x-text="seg.name"></span></span>
+                  <span x-show="seg.state !== 'queued'" class="shrink-0 text-tx-log" x-text="seg.meta"></span>
+                </div>
+                <div class="session-stage-bar h-[3px] rounded-[3px]" :data-state="seg.state"></div>
+              </div>
+            </template>
+          </div>
+          <div class="session-meters flex shrink-0 gap-3 pl-[14px] border-l border-surface-700/70 font-mono text-[12px] whitespace-nowrap" x-show="ribbonMeters().length">
+            <template x-for="m in ribbonMeters()" :key="m.k">
+              <span :title="m.k + (m.title ? ': ' + m.title : '')"><span x-show="m.k === 'attempt'" class="text-tx-log">attempt </span><span class="text-tx-hi num" x-text="m.v"></span></span>
+            </template>
+          </div>
+          <button type="button" class="session-button session-icon-button" data-session-control="sessionExpand" @click="toggleSessionHeader()" aria-label="Expand header" title="Expand header" aria-expanded="false" aria-controls="session-full-header">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </div>
+      </template>
+
       <!-- Identity block. The breadcrumb and the actions live in the app header. -->
-      <div class="shrink-0 px-6 pt-4 pb-3 flex flex-col gap-2 min-w-0">
+      <div id="session-full-header" class="relative shrink-0 px-6 pt-4 pb-3 flex flex-col gap-2 min-w-0"
+           x-show="!desktopSessionActive() || (!sessionFocused() && sessionHeaderExpanded)" :class="desktopSessionActive() ? 'pr-[54px]' : ''">
+        <button type="button" class="session-button session-icon-button absolute top-4 right-[16px] bg-surface-850 border-edge-hover" x-show="desktopSessionActive()"
+                data-session-control="sessionCollapse" @click="toggleSessionHeader()" aria-label="Collapse header" title="Collapse header" aria-expanded="true" aria-controls="session-full-header">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>
+        </button>
         <div class="flex items-center gap-2.5 flex-wrap min-w-0">
           <span class="status-chip shrink-0" :data-status="selectedTicket?.status" x-text="workflowStatusLabel(selectedTicket)"></span>
           <span x-show="needsLiveInput(selectedTicket)" class="waiting-chip"
@@ -2572,7 +2649,7 @@
       <!-- Stage ribbon: one segment per stage, grown by its real duration -->
       <div class="stage-ribbon shrink-0 px-6 pb-[13px] border-b border-surface-700/60"
            x-data="stageRibbonOwner()"
-           x-show="!isSecondary(selectedTicket) && (stageRibbon().length > 0 || ribbonMeters().length > 0)">
+           x-show="(!desktopSessionActive() || (!sessionFocused() && sessionHeaderExpanded)) && !isSecondary(selectedTicket) && (stageRibbon().length > 0 || ribbonMeters().length > 0)">
         <div class="stage-ribbon-stages">
           <div class="stage-ribbon-viewport no-scrollbar" role="region" aria-label="Ticket stages">
           <template x-for="seg in stageRibbon()" :key="seg.name">
@@ -2644,10 +2721,10 @@
            rule on both sides, so the rail begins level with the pane. -->
       <div class="flex-1 min-h-0 flex flex-col">
 
-        <div data-ticket-tabs class="shrink-0 flex items-stretch border-b border-surface-700/70">
+        <div data-ticket-tabs class="shrink-0 flex items-stretch border-b border-surface-700/70" x-show="!sessionFocused()">
           <!-- Tab bar -->
-          <div class="flex-1 min-w-0 px-6 pt-[11px]">
-            <div class="flex flex-wrap items-center gap-x-[22px]">
+          <div class="flex-1 min-w-0 px-6 pt-[11px]" :class="desktopSessionActive() ? 'session-tab-list no-scrollbar' : ''">
+            <div class="flex items-center gap-x-[22px]" :class="desktopSessionActive() ? 'w-max' : 'flex-wrap'">
               <button type="button" x-show="hasLiveTerminal(selectedTicket)" @click="switchTab('session')"
                       class="flex items-center gap-[7px] font-sans text-[13px] pb-[9px] border-b-2 transition-colors"
                       :aria-pressed="activeTab === 'session'" :class="activeTab === 'session' ? 'text-tx-hi font-semibold border-accent' : 'text-tx-3 border-transparent hover:text-tx-2'">
@@ -2675,7 +2752,7 @@
                       class="font-sans text-[13px] pb-[9px] border-b-2 transition-colors"
                       :aria-pressed="activeTab === 'notes'" :class="activeTab === 'notes' ? 'text-tx-hi font-semibold border-accent' : 'text-tx-3 border-transparent hover:text-tx-2'">Notes</button>
               <div class="flex-1"></div>
-              <button type="button" @click="toggleLogFollow()" x-show="!isSecondary(selectedTicket) && logTabActive()" :aria-pressed="logFollow"
+              <button type="button" @click="toggleLogFollow()" x-show="!desktopSessionActive() && !isSecondary(selectedTicket) && logTabActive()" :aria-pressed="logFollow"
                       class="font-sans text-[12px] h-[24px] px-[9px] mb-[6px] rounded-md border transition-colors"
                       :class="logFollow ? 'text-tx-2 border-edge-hover' : 'text-tx-3 border-edge-input hover:text-tx-2 hover:border-edge-hover'"
                       data-tip-t="Autoscroll to the newest output">Follow output</button>
@@ -2689,10 +2766,24 @@
                       class="font-sans text-[12px] pb-[9px] text-accent hover:underline">Back to live</button>
             </div>
           </div>
-          <div x-show="activeTab !== 'workflow'" class="ticket-detail-rail-cap shrink-0 w-[308px] border-l border-surface-700/50"></div>
+          <template x-if="desktopSessionActive()">
+            <div class="session-tab-controls flex shrink-0 self-end items-center gap-[8px] pl-3 pr-[16px] mb-[6px]">
+              <div class="flex gap-[8px]" role="group" aria-label="Terminal controls" x-html="detailSessionControlsMarkup"></div>
+              <span class="session-control-divider" aria-hidden="true"></span>
+              <button type="button" class="session-button" :class="sessionDrawerOpen ? 'bg-surface-850 border-edge-hover text-tx-hi' : ''"
+                      data-session-control="sessionDrawerToggle" @click="toggleSessionDrawer()" :aria-expanded="sessionDrawerOpen" aria-controls="ticket-detail-rail">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
+                Details
+              </button>
+              <button type="button" class="session-button session-icon-button" data-session-control="sessionFocusEnter" @click="toggleSessionFocus()" aria-label="Focus terminal" title="Focus terminal">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6m18-12-7 7M3 21l7-7"/></svg>
+              </button>
+            </div>
+          </template>
+          <div x-show="activeTab !== 'workflow' && !desktopSessionActive()" class="ticket-detail-rail-cap shrink-0 w-[308px] border-l border-surface-700/50"></div>
         </div>
 
-        <div class="ticket-detail-columns flex-1 min-h-0 flex">
+        <div class="ticket-detail-columns flex-1 min-h-0 flex" :class="desktopSessionActive() ? 'session-columns' : ''">
 
         <!-- Content column -->
         <div class="ticket-detail-main flex-1 min-w-0 flex flex-col min-h-0">
@@ -2705,29 +2796,13 @@
             </div>
 
             <!-- Live session: the source of truth while a stage runs -->
-            <div x-show="!isSecondary(selectedTicket) && activeTab === 'session'" class="h-full min-h-0 flex flex-col bg-surface-frame">
-              <div class="shrink-0 flex items-center gap-[10px] px-6 pt-[11px] pb-[9px]">
-                <span class="font-mono text-[11px] text-tx-log truncate"
-                      x-text="'tmux · ' + (selectedTicket?.id || '') + (selectedTicket?.agent ? ' · ' + selectedTicket.agent : '')"></span>
-                <div class="flex-1"></div>
-                <button type="button" @click="toggleTerminalRW()" :aria-pressed="terminalRW"
-                        class="flex items-center gap-1.5 font-sans text-[12px] h-[24px] px-[9px] rounded-md border transition-colors shrink-0"
-                        :class="terminalRW ? 'text-err bg-err/10 border-err/40' : 'text-tx-3 border-edge-input hover:text-tx-hi hover:border-edge-hover'"
-                        :data-tip-t="terminalRW ? 'Your typing goes to the agent. Click to go back to watching.' : 'Read-only. Click to type into the agent\'s terminal.'">
-                  <svg x-show="terminalRW" xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
-                  <svg x-show="!terminalRW" xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-                  <span x-text="terminalRW ? 'In control · hand back' : 'Watching · take over'"></span>
-                </button>
-                <button type="button" @click="copyCmd('kontora attach ' + selectedTicket?.id)" :data-tip-t="'kontora attach ' + selectedTicket?.id"
-                        class="font-sans text-[12px] h-[24px] px-[9px] rounded-md border border-edge-input text-tx-3 hover:text-tx-hi hover:border-edge-hover transition-colors shrink-0"
-                        x-text="copiedCmd === 'kontora attach ' + selectedTicket?.id ? 'Copied' : 'Copy attach command'"></button>
-              </div>
+            <div x-show="desktopSessionActive()" class="h-full min-h-0 flex flex-col bg-surface-deep">
               <div x-show="terminalError" class="shrink-0 px-6 pb-3 font-mono text-xs text-err" role="alert">
                 <span x-text="terminalError"></span>
                 <button type="button" @click="reconnectTerminal()" class="ml-3 underline">retry connection</button>
               </div>
-              <div class="flex flex-1 min-h-0 min-w-0 mx-6 mb-5 bg-surface-deep border border-surface-700 rounded-[10px] p-[14px_18px] overflow-hidden transition-shadow"
-                   :class="terminalRW ? 'ring-1 ring-err/40' : ''">
+              <div class="flex flex-1 min-h-0 min-w-0 p-[10px_18px_12px] overflow-hidden"
+                   :class="terminalRW ? 'shadow-[inset_0_0_0_1px_rgba(var(--err),.4)]' : ''">
                 <div id="terminal-session" class="flex-1 min-h-0 min-w-0 overflow-hidden"></div>
               </div>
               <div x-show="!terminalOpen" class="shrink-0 px-6 pb-5 font-mono text-[11px] text-surface-600">
@@ -2759,9 +2834,9 @@
                 transcript truncated — open the raw log for the whole run
               </div>
 
-              <div class="flex-1 min-h-0 overflow-y-auto px-6 pt-[14px] pb-2" id="activity-scroll"
+              <div class="flex-1 min-h-0 overflow-y-auto px-6 pt-[14px] pb-4" id="activity-scroll"
                    x-effect="activity; if (logFollow) $nextTick(() => { $el.scrollTop = $el.scrollHeight; })">
-                <div x-html="detailRunEvidenceMarkup"></div>
+                <div x-show="!(activity?.live && activity?.tape) || detailSelectedRun()" x-html="detailRunEvidenceMarkup"></div>
                 <template x-if="activityLoading">
                   <p class="font-mono text-[12px] text-surface-600">Loading activity...</p>
                 </template>
@@ -2985,12 +3060,19 @@
           </div>
         </div>
 
-        <!-- Right rail. The taller Session and Activity controls need less space below the tabs. -->
-        <div x-show="activeTab !== 'workflow'" class="ticket-detail-rail shrink-0 w-[308px] border-l border-surface-700/50 bg-surface-frame flex flex-col min-h-0">
-          <div class="flex-1 min-h-0 overflow-y-auto p-4 pb-[22px] flex flex-col gap-4">
+        <div id="ticket-detail-rail" x-show="activeTab !== 'workflow'" class="ticket-detail-rail shrink-0 w-[308px] border-l border-surface-700/50 bg-surface-frame flex flex-col min-h-0"
+             :class="desktopSessionActive() ? 'session-drawer' : ''" :data-open="desktopSessionActive() && sessionDrawerOpen ? '' : null"
+             :inert="desktopSessionActive() && !sessionDrawerOpen" :role="desktopSessionActive() ? 'region' : null" :aria-label="desktopSessionActive() ? 'Session details' : null">
+          <div x-show="desktopSessionActive()" class="shrink-0 flex items-center justify-between border-b border-surface-700/70 py-[12px] pl-[17px] pr-[12px]">
+            <span class="truncate font-mono text-[12px] text-tx-2" x-text="selectedTicket?.id"></span>
+            <button type="button" class="session-button session-icon-button" data-session-control="sessionDrawerClose" @click="toggleSessionDrawer()" aria-label="Close session details" title="Close (Esc)">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+          <div class="ticket-detail-rail-body flex-1 min-h-0 overflow-y-auto p-4 pb-[22px] flex flex-col gap-4">
 
             <!-- Churn: bounded regardless of how many files changed -->
-            <div class="flex flex-col gap-[9px] h-[152px] shrink-0" x-show="activeTab !== 'summary' && !isSecondary(selectedTicket) && churn().count > 0">
+            <div class="flex flex-col gap-[9px] h-[152px] shrink-0" x-show="!desktopSessionActive() && activeTab !== 'summary' && !isSecondary(selectedTicket) && churn().count > 0">
               <div class="flex items-baseline gap-2">
                 <span class="side-label">churn</span>
                 <div class="flex-1"></div>
@@ -3023,16 +3105,26 @@
             <!-- History: one row per run, addressing that run's transcript -->
             <template x-if="activeTab !== 'summary' && selectedTicket?.history?.length > 0">
               <div class="flex flex-col gap-[9px]">
-                <div class="h-px bg-surface-700" x-show="churn().count > 0"></div>
+                <div class="h-px bg-surface-700" x-show="!desktopSessionActive() && churn().count > 0"></div>
                 <div x-html="detailHistoryMarkup"></div>
               </div>
             </template>
 
             <div data-ticket-details class="flex flex-col gap-[9px]"
                  :inert="detailLoading || lifecycleBusy(selectedTicket) || editorClaimLocked()">
-              <div class="h-px bg-surface-700" x-show="activeTab !== 'summary' && (churn().count > 0 || selectedTicket?.history?.length > 0)"></div>
+              <div class="h-px bg-surface-700" x-show="activeTab !== 'summary' && ((!desktopSessionActive() && churn().count > 0) || selectedTicket?.history?.length > 0)"></div>
               <span class="side-label">details</span>
               <div class="grid grid-cols-[62px_minmax(0,1fr)] gap-x-[10px] gap-y-[7px] leading-[1.5] font-mono text-[11px] items-start">
+                <template x-if="desktopSessionActive()">
+                  <span class="contents">
+                    <span x-show="selectedTicket?.pipeline" class="text-tx-log">pipeline</span>
+                    <span x-show="selectedTicket?.pipeline" class="truncate uppercase tracking-[.05em] text-[10px]" :data-pipe-color="ticketPipeColor(selectedTicket)" style="color: hsl(var(--pipe-h))" :title="selectedTicket?.pipeline" x-text="selectedTicket?.pipeline"></span>
+                    <span x-show="selectedTicket?.agent" class="text-tx-log">agent</span>
+                    <span x-show="selectedTicket?.agent" class="truncate text-tx-2" :title="selectedTicket?.agent" x-text="selectedTicket?.agent"></span>
+                    <span class="text-tx-log">session</span>
+                    <span class="truncate text-tx-2" :title="'tmux · ' + selectedTicket?.id" x-text="'tmux · ' + selectedTicket?.id"></span>
+                  </span>
+                </template>
                 <span class="text-tx-log">id</span>
                 <button type="button" class="copyable text-tx-2 hover:text-tx-hi text-left truncate justify-self-start max-w-full"
                         aria-label="Copy ticket ID" :title="selectedTicket?.id" @click.stop="copyTicketId(selectedTicket?.id)"
@@ -3371,7 +3463,7 @@
                   showing the latest run of this stage — no structured record was kept for <span x-text="activityRunLabel()"></span>
                 </div>
                 <div x-show="activity?.tape?.truncated" class="shrink-0 px-6 pt-2 font-mono text-[11px] text-surface-600">Transcript truncated. Raw exports the selected run if its log is available.</div>
-                <div id="epic-activity-scroll" class="flex-1 min-h-0 overflow-y-auto px-6 pt-[14px] pb-2"
+                <div id="epic-activity-scroll" class="flex-1 min-h-0 overflow-y-auto px-6 pt-[14px] pb-4"
                      x-effect="activity; if (logFollow) $nextTick(() => { $el.scrollTop = $el.scrollHeight; })">
                   <template x-if="activityLoading">
                     <p class="font-mono text-[12px] text-surface-600">Loading activity...</p>
@@ -5274,20 +5366,20 @@
                 <!-- ===== pipelines (read-only) ===== -->
                 <div id="settings-section-pipelines" tabindex="-1" aria-label="Pipelines, read-only" x-show="settingsSection === 'pipelines'" class="flex flex-col gap-3.5">
                   <p class="settings-help">Read-only. Edit pipelines in <code>config.yaml</code>. Stages share one git worktree and pass artifacts as files.</p>
-                  <p x-show="!settingsPipelineNames().length" class="settings-empty">No pipelines configured.</p>
-                  <template x-for="name in settingsPipelineNames()" :key="name">
+                  <p x-show="!settingsPipelineCardNames().length" class="settings-empty">No pipelines configured.</p>
+                  <template x-for="name in settingsPipelineCardNames()" :key="name">
                     <!-- The flow diagram resolves a model per step for the agent that runs it. -->
                     <section
                              class="border border-edge-card rounded-xl bg-surface-900 overflow-hidden" :data-pipe-color="pipelineColorByName(name)">
                       <header :id="settingsFieldID(['pipelines', name])" tabindex="-1" :aria-label="name + ' pipeline, read-only'" class="flex items-center gap-2.5 p-[13px] px-[18px] border-b border-surface-700/40" style="background: hsl(var(--pipe-h) / .07)">
                         <span class="pipe-tag shrink-0" x-text="name"></span>
                         <span class="font-mono text-[11px] text-tx-4 truncate">
-                          <span x-text="settingsPipelineGraph(name) ? 'graph' : settingsPlural(settingsPipelineSteps(name).length, 'step', 'steps')"></span><span x-show="!settingsPipelineGraph(name)"> · <span x-text="settingsPlural(new Set(settingsPipelineSteps(name).map(s => s.agent)).size, 'agent', 'agents')"></span></span>
+                          <span x-text="settingsPipelineShowsGraph(name) ? 'graph' : settingsPlural(settingsPipelineSteps(name).length, 'step', 'steps')"></span><span x-show="!settingsPipelineShowsGraph(name)"> · <span x-text="settingsPlural(new Set(settingsPipelineSteps(name).map(s => s.agent)).size, 'agent', 'agents')"></span></span>
                         </span>
                       </header>
-                      <pre x-show="settingsPipelineGraph(name)" class="p-4 font-mono text-[11px] text-tx-3 whitespace-pre-wrap" x-text="settingsPipelineGraphText(name)"></pre>
-                      <p x-show="!settingsPipelineGraph(name) && !settingsPipelineSteps(name).length" class="settings-help settings-inset">This pipeline has no steps.</p>
-                      <div x-show="!settingsPipelineGraph(name)" class="settings-pipeline-flow p-[18px] flex items-stretch overflow-x-auto">
+                      <pre x-show="settingsPipelineShowsGraph(name)" class="p-4 font-mono text-[11px] text-tx-3 whitespace-pre-wrap" x-text="settingsPipelineGraphText(name)"></pre>
+                      <p x-show="!settingsPipelineShowsGraph(name) && !settingsPipelineSteps(name).length" class="settings-help settings-inset">This pipeline has no steps.</p>
+                      <div x-show="!settingsPipelineShowsGraph(name)" class="settings-pipeline-flow p-[18px] flex items-stretch overflow-x-auto">
                         <template x-for="s in settingsPipelineSteps(name)" :key="s.index">
                           <span class="settings-pipeline-step flex items-stretch" :id="settingsFieldID(['pipelines', name, String(s.index)])" tabindex="-1" :aria-label="name + ', step ' + (s.index + 1) + ', ' + s.stage + ', read-only'">
                             <span class="settings-pipeline-card w-[196px] shrink-0 flex flex-col gap-2 p-3 rounded-[10px] border border-surface-700/55 bg-surface-850/55">
@@ -5653,13 +5745,14 @@
 
                   </section>
 
-                  <template x-for="name in settingsNotifChannelNames()" :key="name">
+                  <template x-for="[name, channel] in settingsNotifChannelNames().map(name => [name, settingsNotifChannel(name)])" :key="name">
                     <section :id="settingsFieldID(['notifications', 'channels', name])" tabindex="-1" :aria-label="name + ' notification channel'"
+                             x-data="{ get pluginChannel() { return channel.type.includes('/') } }"
                              class="border border-edge-card rounded-xl bg-surface-900 overflow-hidden">
                       <header class="flex items-baseline gap-2.5 p-[13px] px-[18px] bg-surface-850/45 border-b border-surface-700/40" data-pipe-color="cyan">
                         <span class="w-1.5 h-1.5 rounded-full self-center shrink-0" style="background: hsl(var(--pipe-h))"></span>
                         <h2 class="m-0 font-mono text-[12.5px] font-bold text-tx-hi tracking-[.02em]" x-text="name"></h2>
-                        <span class="font-mono text-[11.5px] text-tx-4 min-w-0 truncate" x-text="settingsNotifTarget(name)"></span>
+                        <span class="font-mono text-[11.5px] text-tx-4 min-w-0 truncate" x-text="settingsNotifTarget(channel)"></span>
                         <span x-show="settingsPathDirty('notifications.channels.' + name)" x-cloak class="w-1.5 h-1.5 rounded-full bg-accent self-center shrink-0" aria-label="unsaved"></span>
                         <button type="button" @click="settingsNotifRemoveChannel(name)" :aria-label="'Remove ' + name"
                                 class="ml-auto shrink-0 font-mono text-[11.5px] h-[26px] px-2.5 rounded-[7px] bg-surface-900 border border-surface-700/70 text-tx-3 hover:text-err hover:border-err/30 transition-colors">remove</button>
@@ -5668,12 +5761,12 @@
                       <div class="grid grid-cols-1 lg:grid-cols-[232px_minmax(0,1fr)] gap-3 lg:gap-6 p-4 px-[18px] border-t border-surface-700/[0.28] items-start">
                         <div class="flex flex-col gap-1 min-w-0">
                           <label :for="settingsFieldID(['notifications', 'channels', name, 'type'])" class="settings-label">Channel type</label>
-                          <span class="text-[11.5px] leading-[1.55] text-tx-4" x-text="settingsNotifTypeSpec(name)?.blurb || (settingsNotifIsPlugin(name) ? 'Edit the plugin channel type in the config file.' : 'Pick what this channel delivers over.')"></span>
+                          <span class="text-[11.5px] leading-[1.55] text-tx-4" x-text="settingsNotifTypeSpec(channel.type)?.blurb || (pluginChannel ? 'Edit the plugin channel type in the config file.' : 'Pick what this channel delivers over.')"></span>
                         </div>
-                        <select :id="settingsFieldID(['notifications', 'channels', name, 'type'])" x-model="settingsNotifChannel(name).type" :aria-label="name + ' channel type'" class="settings-input"
-                                :disabled="settingsNotifIsPlugin(name)" :aria-invalid="!!settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'type']))" :aria-describedby="settingsFieldID(['notifications', 'channels', name, 'type'], 'issue')">
-                          <template x-for="t in settingsNotifTypes" :key="t.key"><option :value="t.key" :selected="t.key === settingsNotifChannel(name).type" x-text="fieldTitle(t.key)"></option></template>
-                          <template x-if="settingsNotifIsPlugin(name)"><option :value="settingsNotifChannel(name).type" selected x-text="settingsNotifChannel(name).type"></option></template>
+                        <select :id="settingsFieldID(['notifications', 'channels', name, 'type'])" x-model="channel.type" :aria-label="name + ' channel type'" class="settings-input"
+                                :disabled="pluginChannel" :aria-invalid="!!settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'type']))" :aria-describedby="settingsFieldID(['notifications', 'channels', name, 'type'], 'issue')">
+                          <template x-for="t in settingsNotifTypes" :key="t.key"><option :value="t.key" :selected="t.key === channel.type" x-text="fieldTitle(t.key)"></option></template>
+                          <template x-if="pluginChannel"><option :value="channel.type" selected x-text="channel.type"></option></template>
                         </select>
                         <p :id="settingsFieldID(['notifications', 'channels', name, 'type'], 'issue')" class="settings-field-issue" x-text="settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'type']))"></p>
                       </div>
@@ -5682,93 +5775,93 @@
                         <div class="flex flex-col gap-1 min-w-0">
                           <span class="settings-label">Credential</span>
                           <span class="text-[11.5px] leading-[1.55] text-tx-4"
-                                x-text="((settingsNotifTypeSpec(name) || {}).secret || 'The credential.') + ' Enter an environment variable name or file path, not the secret value.'"></span>
+                                x-text="(settingsNotifTypeSpec(channel.type)?.secret || 'The credential.') + ' Enter an environment variable name or file path, not the secret value.'"></span>
                         </div>
                         <div class="flex flex-col gap-1.5 min-w-0">
                           <label :for="settingsFieldID(['notifications', 'channels', name, 'secret_source'])" class="settings-label">Credential source</label>
-                          <select :id="settingsFieldID(['notifications', 'channels', name, 'secret_source'])" :value="settingsNotifSecretMode(name)" @change="settingsNotifSetSecretMode(name, $event.target.value)" class="settings-input">
+                          <select :id="settingsFieldID(['notifications', 'channels', name, 'secret_source'])" :value="settingsNotifSecretMode(name, channel)" @change="settingsNotifSetSecretMode(name, $event.target.value)" class="settings-input">
                             <option value="env">Environment variable</option>
                             <option value="file">File</option>
-                            <template x-if="settingsNotifTypeSpec(name)?.optionalSecret"><option value="none" :selected="settingsNotifSecretMode(name) === 'none'">No credential</option></template>
+                            <template x-if="settingsNotifTypeSpec(channel.type)?.optionalSecret"><option value="none" :selected="settingsNotifSecretMode(name, channel) === 'none'">No credential</option></template>
                           </select>
-                          <input :id="settingsFieldID(['notifications', 'channels', name, 'secret_env'])" x-show="settingsNotifSecretMode(name) === 'env'" type="text" x-model="settingsNotifChannel(name).secret_env"
-                                 :aria-label="name + ' credential environment variable'" :placeholder="settingsNotifIsPlugin(name) ? 'KONTORA_PLUGIN_TOKEN' : 'KONTORA_TELEGRAM_TOKEN'" class="settings-input"
+                          <input :id="settingsFieldID(['notifications', 'channels', name, 'secret_env'])" x-show="settingsNotifSecretMode(name, channel) === 'env'" type="text" x-model="channel.secret_env"
+                                 :aria-label="name + ' credential environment variable'" :placeholder="pluginChannel ? 'KONTORA_PLUGIN_TOKEN' : 'KONTORA_TELEGRAM_TOKEN'" class="settings-input"
                                  :aria-invalid="!!settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'secret_env']))" :aria-describedby="settingsFieldID(['notifications', 'channels', name, 'secret_env'], 'issue')">
                           <p :id="settingsFieldID(['notifications', 'channels', name, 'secret_env'], 'issue')" class="settings-field-issue" x-text="settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'secret_env']))"></p>
-                          <input :id="settingsFieldID(['notifications', 'channels', name, 'secret_file'])" x-show="settingsNotifSecretMode(name) === 'file'" type="text" x-model="settingsNotifChannel(name).secret_file"
-                                 :aria-label="name + ' credential file'" :placeholder="settingsNotifIsPlugin(name) ? '~/.config/kontora/plugin-token' : '~/.config/kontora/telegram-token'" class="settings-input"
+                          <input :id="settingsFieldID(['notifications', 'channels', name, 'secret_file'])" x-show="settingsNotifSecretMode(name, channel) === 'file'" type="text" x-model="channel.secret_file"
+                                 :aria-label="name + ' credential file'" :placeholder="pluginChannel ? '~/.config/kontora/plugin-token' : '~/.config/kontora/telegram-token'" class="settings-input"
                                  :aria-invalid="!!settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'secret_file']))" :aria-describedby="settingsFieldID(['notifications', 'channels', name, 'secret_file'], 'issue')">
                           <p :id="settingsFieldID(['notifications', 'channels', name, 'secret_file'], 'issue')" class="settings-field-issue" x-text="settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'secret_file']))"></p>
-                          <span class="font-mono text-[10.5px] text-tx-faint" x-text="settingsNotifSecretLabel(name)"></span>
+                          <span class="font-mono text-[10.5px] text-tx-faint" x-text="settingsNotifSecretLabel(channel)"></span>
                         </div>
                       </div>
 
-                      <template x-if="settingsNotifIsPlugin(name)">
+                      <template x-if="pluginChannel">
                         <div class="grid grid-cols-1 lg:grid-cols-[232px_minmax(0,1fr)] gap-3 lg:gap-6 p-4 px-[18px] border-t border-surface-700/[0.28] items-start">
                           <div class="flex flex-col gap-1 min-w-0">
                             <span class="settings-label">Channel settings</span><code class="settings-key">with</code>
                             <span class="text-[11.5px] leading-[1.55] text-tx-4">Edit this channel’s <code>with</code> under <code>notifications.channels</code> in the config file.</span>
                           </div>
-                          <pre class="m-0 font-mono text-[11.5px] text-tx-3 whitespace-pre-wrap break-words" x-text="settingsNotifWithYAML(name)"></pre>
+                          <pre class="m-0 font-mono text-[11.5px] text-tx-3 whitespace-pre-wrap break-words" x-text="settingsNotifPluginFieldsText(channel.type)"></pre>
                         </div>
                       </template>
 
-                      <div x-show="settingsNotifHasField(name, 'chat_id')"
+                      <div x-show="settingsNotifHasField(channel.type, 'chat_id')"
                            class="grid grid-cols-1 lg:grid-cols-[232px_minmax(0,1fr)] gap-3 lg:gap-6 p-4 px-[18px] border-t border-surface-700/[0.28] items-start">
                         <div class="flex flex-col gap-1 min-w-0">
                           <label :for="settingsFieldID(['notifications', 'channels', name, 'chat_id'])" class="settings-label">Chat ID</label><code class="settings-key">chat_id</code>
                           <span class="text-[11.5px] leading-[1.55] text-tx-4">The chat the bot posts into. Negative for a group.</span>
                         </div>
                         <div>
-                          <input :id="settingsFieldID(['notifications', 'channels', name, 'chat_id'])" type="text" inputmode="numeric" x-model="settingsNotifChannel(name).chat_id" :aria-label="name + ' chat ID'" placeholder="123456789" class="settings-input"
+                          <input :id="settingsFieldID(['notifications', 'channels', name, 'chat_id'])" type="text" inputmode="numeric" x-model="channel.chat_id" :aria-label="name + ' chat ID'" placeholder="123456789" class="settings-input"
                                  :aria-invalid="!!settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'chat_id']))" :aria-describedby="settingsFieldID(['notifications', 'channels', name, 'chat_id'], 'issue')">
                           <p :id="settingsFieldID(['notifications', 'channels', name, 'chat_id'], 'issue')" class="settings-field-issue" x-text="settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'chat_id']))"></p>
                         </div>
                       </div>
 
-                      <div x-show="settingsNotifHasField(name, 'channel')"
+                      <div x-show="settingsNotifHasField(channel.type, 'channel')"
                            class="grid grid-cols-1 lg:grid-cols-[232px_minmax(0,1fr)] gap-3 lg:gap-6 p-4 px-[18px] border-t border-surface-700/[0.28] items-start">
                         <div class="flex flex-col gap-1 min-w-0">
                           <label :for="settingsFieldID(['notifications', 'channels', name, 'channel'])" class="settings-label">Channel</label>
                           <span class="text-[11.5px] leading-[1.55] text-tx-4">Overrides the channel the incoming webhook was made for. Optional.</span>
                         </div>
-                        <input :id="settingsFieldID(['notifications', 'channels', name, 'channel'])" type="text" x-model="settingsNotifChannel(name).channel" :aria-label="name + ' channel'" placeholder="the webhook's own channel"
+                        <input :id="settingsFieldID(['notifications', 'channels', name, 'channel'])" type="text" x-model="channel.channel" :aria-label="name + ' channel'" placeholder="the webhook's own channel"
                                class="w-full max-w-[30rem] bg-surface-800 border border-edge-input rounded-[7px] py-2 px-3 font-mono text-[12.5px] text-tx-2 focus:outline-none focus:border-accent/40">
                       </div>
 
-                      <div x-show="settingsNotifHasField(name, 'url')"
+                      <div x-show="settingsNotifHasField(channel.type, 'url')"
                            class="grid grid-cols-1 lg:grid-cols-[232px_minmax(0,1fr)] gap-3 lg:gap-6 p-4 px-[18px] border-t border-surface-700/[0.28] items-start">
                         <div class="flex flex-col gap-1 min-w-0">
                           <label :for="settingsFieldID(['notifications', 'channels', name, 'url'])" class="settings-label">Webhook URL</label>
                           <span class="text-[11.5px] leading-[1.55] text-tx-4">Where the ticket is posted as JSON. http or https.</span>
                         </div>
                         <div class="flex flex-col gap-1.5 min-w-0">
-                          <input :id="settingsFieldID(['notifications', 'channels', name, 'url'])" type="url" x-model="settingsNotifChannel(name).url" :aria-label="name + ' webhook URL'" placeholder="https://example.com/hooks/kontora" class="settings-input"
+                          <input :id="settingsFieldID(['notifications', 'channels', name, 'url'])" type="url" x-model="channel.url" :aria-label="name + ' webhook URL'" placeholder="https://example.com/hooks/kontora" class="settings-input"
                                  :aria-invalid="!!settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'url']))" :aria-describedby="settingsFieldID(['notifications', 'channels', name, 'url'], 'issue')">
                           <p :id="settingsFieldID(['notifications', 'channels', name, 'url'], 'issue')" class="settings-field-issue" x-text="settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'url']))"></p>
                           <label :for="settingsFieldID(['notifications', 'channels', name, 'method'])" class="settings-label">HTTP method</label>
-                          <select :id="settingsFieldID(['notifications', 'channels', name, 'method'])" :value="settingsNotifChannel(name).method.trim().toUpperCase()" @change="settingsNotifChannel(name).method = $event.target.value" class="settings-input" :aria-invalid="!!settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'method']))" :aria-describedby="settingsFieldID(['notifications', 'channels', name, 'method'], 'issue')">
+                          <select :id="settingsFieldID(['notifications', 'channels', name, 'method'])" :value="channel.method.trim().toUpperCase()" @change="channel.method = $event.target.value" class="settings-input" :aria-invalid="!!settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'method']))" :aria-describedby="settingsFieldID(['notifications', 'channels', name, 'method'], 'issue')">
                             <option value="">Default: POST</option>
-                            <template x-for="m in settingsNotifMethods" :key="m"><option :value="m" :selected="m === settingsNotifChannel(name).method.trim().toUpperCase()" x-text="m"></option></template>
+                            <template x-for="m in settingsNotifMethods" :key="m"><option :value="m" :selected="m === channel.method.trim().toUpperCase()" x-text="m"></option></template>
                           </select>
                           <p :id="settingsFieldID(['notifications', 'channels', name, 'method'], 'issue')" class="settings-field-issue" x-text="settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'method']))"></p>
                         </div>
                       </div>
 
-                      <div x-show="settingsNotifHasField(name, 'headers')"
+                      <div x-show="settingsNotifHasField(channel.type, 'headers')"
                            class="grid grid-cols-1 lg:grid-cols-[232px_minmax(0,1fr)] gap-3 lg:gap-6 p-4 px-[18px] border-t border-surface-700/[0.28] items-start">
                         <div class="flex flex-col gap-1 min-w-0">
                           <span class="settings-label">HTTP headers</span>
                           <span class="text-[11.5px] leading-[1.55] text-tx-4">Sent with every request. Two names that differ only in case are one header, and the save is refused.</span>
                         </div>
                         <div class="flex flex-col gap-1.5 min-w-0">
-                          <template x-for="key in settingsNotifHeaderKeys(name)" :key="key">
+                          <template x-for="key in settingsNotifHeaderKeys(channel)" :key="key">
                             <div class="settings-value-row flex items-center gap-2">
                               <input type="text" :value="key" readonly :aria-label="name + ' header'"
                                      class="w-40 flex-none bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none">
                               <span class="text-surface-600 font-mono">=</span>
                               <div>
-                                <input :id="settingsFieldID(['notifications', 'channels', name, 'headers', key])" type="text" x-model="settingsNotifChannel(name).headers[key]" :aria-label="name + ' ' + key" class="settings-input"
+                                <input :id="settingsFieldID(['notifications', 'channels', name, 'headers', key])" type="text" x-model="channel.headers[key]" :aria-label="name + ' ' + key" class="settings-input"
                                        :aria-invalid="!!settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'headers', key]))" :aria-describedby="settingsFieldID(['notifications', 'channels', name, 'headers', key], 'issue')">
                                 <p :id="settingsFieldID(['notifications', 'channels', name, 'headers', key], 'issue')" class="settings-field-issue" x-text="settingsFieldIssue(settingsFieldID(['notifications', 'channels', name, 'headers', key]))"></p>
                               </div>
@@ -6059,7 +6152,7 @@
     <!-- Phones use a separate routed Assistant page.                 -->
     <!-- ============================================================= -->
     <template x-if="!isMobile && assistantOpen && !assistantRail">
-    <aside id="assistant-pane" x-data="assistantWidthOwner()" class="relative shrink-0 flex flex-col min-w-0 min-h-0 border-l border-surface-700 bg-surface-rail"
+    <aside id="assistant-pane" x-show="!sessionFocused()" x-data="assistantWidthOwner()" class="relative shrink-0 flex flex-col min-w-0 min-h-0 border-l border-surface-700 bg-surface-rail"
            :style="assistantPaneStyle()"
            data-pipe-color="mauve" aria-label="Assistant">
 
@@ -6123,7 +6216,7 @@
 
     <!-- Collapsed rail. Keeps a running turn visible without squeezing the board. -->
     <template x-if="!isMobile && assistantOpen && assistantRail">
-    <aside id="assistant-rail" class="w-9 shrink-0 flex flex-col items-center gap-2 py-3 border-l border-surface-700 bg-surface-rail"
+    <aside id="assistant-rail" x-show="!sessionFocused()" class="w-9 shrink-0 flex flex-col items-center gap-2 py-3 border-l border-surface-700 bg-surface-rail"
            data-pipe-color="mauve" aria-label="Assistant, collapsed">
       <button @click="toggleAssistantRail()" class="w-6 h-6 rounded flex items-center justify-center transition-colors"
               style="color: hsl(var(--pipe-h))" aria-label="Expand the assistant" title="Expand the assistant">
@@ -6704,7 +6797,7 @@
               <template x-for="r in outputRuns()" :key="r.key"><option :value="r.key" :selected="r.key === outputRunKey()" x-text="r.label"></option></template>
             </select>
           </label>
-          <template x-if="!isSecondary(selectedTicket)"><div x-html="detailRunEvidenceMarkup"></div></template>
+          <template x-if="!isSecondary(selectedTicket)"><div x-show="!(detailTab === 'activity' && activity?.live && activity?.tape) || detailSelectedRun()" x-html="detailRunEvidenceMarkup"></div></template>
           <div x-show="!isSecondary(selectedTicket) && importedRun(activityStage, activityRun)" class="flex flex-wrap items-center gap-2 px-4 pb-2">
             <button type="button" @click="openRawLog()" class="raw-log-action">⧉ raw</button>
             <span x-show="rawLogError" role="status" class="font-mono text-xs text-err" x-text="rawLogError"></span>

@@ -817,6 +817,16 @@ func (d *Daemon) conditionLaunchStopped(condition *workflowConditionJournal) (bo
 	return true, nil
 }
 
+func (d *Daemon) stoppedLaunchFromPreviousInstance(t *ticket.Ticket, rec *executionRecord) bool {
+	j, err := d.ticketLaunchJournal()
+	if err != nil {
+		return false
+	}
+	r, err := j.Load(t.ID)
+	return err == nil && r.State == launchjournal.Stopped && r.Poll == "" && r.Evaluation == "" &&
+		r.Instance == rec.Instance && r.Invocation == rec.Invocation.ID && matchesLaunchClaim(t, r.Instance, r.Started, r.Invocation)
+}
+
 // Keep a stopped tombstone until the next generation so crash recovery does
 // not confuse a missing journal with positive evidence. An existing stopped
 // workflow result remains usable on upgrade if it belongs to this invocation.
@@ -826,12 +836,14 @@ func (d *Daemon) ticketLaunchStopped(t *ticket.Ticket) bool {
 		return false
 	}
 	r, err := j.Load(t.ID)
+	matchingLaunch := false
 	if err == nil {
 		if r.State != launchjournal.Stopped {
 			return false
 		}
-		if r.Poll == "" && r.Evaluation == "" && (r.Instance == "" || r.Instance == d.instanceName) &&
-			r.Started == executionOf(t).started && r.Invocation == t.InvocationID {
+		matchingLaunch = r.Poll == "" && r.Evaluation == "" && (r.Instance == "" || r.Instance == d.instanceName) &&
+			r.Started == executionOf(t).started
+		if matchingLaunch && r.Invocation == t.InvocationID {
 			return true
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -846,7 +858,10 @@ func (d *Daemon) ticketLaunchStopped(t *ticket.Ticket) bool {
 	if actionLaunchUnconfirmed(rec) {
 		return false
 	}
-	if claimStopped {
+	if claimStopped || matchingLaunch && stoppedLaunchMatchesWorkflowRecovery(t, rec, r.Invocation) {
+		return true
+	}
+	if preparingExecutionMatches(t, rec) && rec.RunnerTermination == process.TerminationNotStarted {
 		return true
 	}
 	// An interrupted action's binding remains valid after pausing.
@@ -855,13 +870,20 @@ func (d *Daemon) ticketLaunchStopped(t *ticket.Ticket) bool {
 	if !executionMatches(t, rec) && !committedExecutionMatches(t, rec) && !pausedAction {
 		return false
 	}
-	switch rec.RunnerTermination {
-	case process.TerminationNotStarted, process.TerminationProcessGroupGone, process.TerminationWindowGone:
-		return true
-	case process.TerminationUnknown:
+	return launchStopConfirmed(rec.RunnerTermination)
+}
+
+func stoppedLaunchMatchesWorkflowRecovery(t *ticket.Ticket, rec *executionRecord, stoppedInvocation string) bool {
+	if rec.GraphBefore == nil {
 		return false
 	}
-	return false
+	committed := committedExecutionMatches(t, rec)
+	if stoppedInvocation == rec.Invocation.ID && committed {
+		return true
+	}
+	// The replacement must write its own launch intent before dispatch.
+	return rec.PreviousInvocationID != nil && stoppedInvocation == *rec.PreviousInvocationID &&
+		(executionMatches(t, rec) || preparingExecutionMatches(t, rec) || committed)
 }
 
 func actionLaunchUnconfirmed(rec *executionRecord) bool {

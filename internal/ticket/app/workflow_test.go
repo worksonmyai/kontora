@@ -105,7 +105,7 @@ func TestWorkflowControlsRefuseUnsafeChanges(t *testing.T) {
 	}{
 		{"retry end", func(t *ticket.Ticket) { _ = t.SetField("stage", "stop") }, func(s *Service) (Result, error) { return s.Retry("graph-1") }, "workflow-restart"},
 		{"retry control", func(t *ticket.Ticket) { _ = t.SetField("stage", "budget") }, func(s *Service) (Result, error) { return s.Retry("graph-1") }, "workflow-restart"},
-		{"retry unresolved", func(t *ticket.Ticket) { _ = t.SetField("invocation_id", "unfinished") }, func(s *Service) (Result, error) { return s.Retry("graph-1") }, "workflow-recover"},
+		{"retry unresolved", func(t *ticket.Ticket) { _ = t.SetField("invocation_id", "unfinished") }, func(s *Service) (Result, error) { return s.Retry("graph-1") }, `workflow invocation "unfinished" is unresolved`},
 		{"retry overflow", func(t *ticket.Ticket) {
 			state := t.GraphState.Clone()
 			state.Revision = math.MaxUint64
@@ -114,7 +114,7 @@ func TestWorkflowControlsRefuseUnsafeChanges(t *testing.T) {
 		{"skip", func(*ticket.Ticket) {}, func(s *Service) (Result, error) { return s.Skip("graph-1") }, "not supported"},
 		{"set stage", func(*ticket.Ticket) {}, func(s *Service) (Result, error) { return s.SetStage("graph-1", "test") }, "not supported"},
 		{"move end to todo", func(t *ticket.Ticket) { _ = t.SetField("stage", "stop") }, func(s *Service) (Result, error) { return s.SetStatus("graph-1", ticket.StatusTodo) }, "workflow-restart"},
-		{"move unresolved to todo", func(t *ticket.Ticket) { _ = t.SetField("invocation_id", "unfinished") }, func(s *Service) (Result, error) { return s.SetStatus("graph-1", ticket.StatusTodo) }, "workflow-recover"},
+		{"move unresolved to todo", func(t *ticket.Ticket) { _ = t.SetField("invocation_id", "unfinished") }, func(s *Service) (Result, error) { return s.SetStatus("graph-1", ticket.StatusTodo) }, `workflow invocation "unfinished" is unresolved`},
 		{"retry graph as legacy", func(t *ticket.Ticket) { _ = t.SetField("pipeline", "default") }, func(s *Service) (Result, error) { return s.Retry("graph-1") }, "legacy"},
 		{"move graph as standalone", func(t *ticket.Ticket) { _ = t.SetField("pipeline", "") }, func(s *Service) (Result, error) { return s.SetStatus("graph-1", ticket.StatusTodo) }, "standalone"},
 	} {

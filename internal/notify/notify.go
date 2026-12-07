@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -42,9 +43,10 @@ const StatusWaiting = "waiting"
 
 // Delivery outcomes reported to Options.OnResult.
 const (
-	ResultOK      = "ok"
-	ResultFailed  = "failed"
-	ResultDropped = "dropped"
+	ResultOK              = "ok"
+	ResultFailed          = "failed"
+	ResultDropped         = "dropped"
+	ResultStoppedOnReload = "stopped_on_reload"
 )
 
 // ChannelUnknown stands in for a channel name in a metric attribute when no
@@ -88,7 +90,10 @@ type Event struct {
 }
 
 // Channel builds one HTTP request per attempt unless it implements Deliverer.
-// A new request keeps retries from re-reading a consumed body.
+// A new request keeps retries from re-reading a consumed body. For a retained
+// name, Apply keeps the route only if the channel values are comparable and
+// equal under ==. Reuse the same pointer for an unchanged pointer-backed
+// channel. Do not mutate published channels.
 type Channel interface {
 	Name() string
 	Request(ctx context.Context, e Event) (*http.Request, error)
@@ -112,17 +117,15 @@ type Options struct {
 	Queue    int           // per channel
 	Client   *http.Client
 	Log      *slog.Logger
-	// OnResult reports every finished delivery, for metrics. result is one of
-	// ResultOK, ResultFailed or ResultDropped.
+	// OnResult reports delivery outcomes for metrics.
 	OnResult func(channel, result string)
 }
 
 // Dispatcher remembers the last status it saw per ticket, decides whether a new
 // observation is worth sending, and hands the send to a per-channel worker.
 //
-// Delivery is best effort. A send that fails every attempt, and a job that
-// arrives when a channel's queue is full, are logged and dropped: there is no
-// retry queue and nothing is persisted, so nobody should expect at-least-once.
+// Delivery is best effort. The dispatcher logs terminal attempt failures and
+// drops from a full queue. Nothing is persisted or replayed.
 type Dispatcher struct {
 	mu       sync.Mutex
 	lastSeen map[string]string
@@ -148,16 +151,21 @@ type Dispatcher struct {
 }
 
 type channelWorker struct {
-	name    string
-	channel Channel
-	queue   chan Event
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
+	name         string
+	channel      Channel
+	routeChanged chan struct{}
+	queue        chan Event
+	ctx          context.Context
+	cancel       context.CancelCauseFunc
 	// dropped holds what enqueue could not fit. The worker reports it: enqueue
 	// runs under the daemon lock, where the log write and the metric record
 	// belong to nobody's critical section. Guarded by Dispatcher.mu.
 	dropped *dropRecord
 }
+
+// ErrRouteChanged means the pinned route is no longer current.
+// A Deliverer can return it to refuse admission.
+var ErrRouteChanged = errors.New("notification route changed")
 
 var (
 	errReload   = errors.New("reload")
@@ -228,10 +236,17 @@ func (d *Dispatcher) Apply(opts Options) {
 		name := ch.Name()
 		keep[name] = true
 		if w := d.workers[name]; w != nil {
-			w.channel = ch
+			if !reflect.ValueOf(ch).Comparable() || w.channel != ch {
+				close(w.routeChanged)
+				w.routeChanged = make(chan struct{})
+				w.channel = ch
+			}
 			continue
 		}
-		w := &channelWorker{name: name, channel: ch, queue: make(chan Event, cmp.Or(opts.Queue, defaultQueue))}
+		w := &channelWorker{
+			name: name, channel: ch, routeChanged: make(chan struct{}),
+			queue: make(chan Event, cmp.Or(opts.Queue, defaultQueue)),
+		}
 		d.workers[name] = w
 		delete(d.missing, name)
 		if d.started {
@@ -437,18 +452,33 @@ func (d *Dispatcher) serve(w *channelWorker) {
 			return
 		case e := <-w.queue:
 			d.mu.Lock()
-			ch := w.channel
-			active := d.workers[ch.Name()] == w
+			ch, routeChanged := w.channel, w.routeChanged
+			active := d.workers[w.name] == w
 			settings := deliverySettings{d.attempts, d.backoff, d.timeout}
 			d.mu.Unlock()
 			if !active || w.ctx.Err() != nil {
 				d.drain(w, d.stopReason(w), e)
 				return
 			}
-			d.deliver(w.ctx, ch, e, settings)
+			d.deliver(w, ch, routeChanged, e, settings)
 			d.reportDropped(w)
 		}
 	}
+}
+
+func (d *Dispatcher) checkRoute(w *channelWorker, routeChanged <-chan struct{}) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.workers[w.name] != w {
+		return context.Canceled
+	}
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	if w.routeChanged != routeChanged {
+		return ErrRouteChanged
+	}
+	return nil
 }
 
 func (d *Dispatcher) stopReason(w *channelWorker) error {

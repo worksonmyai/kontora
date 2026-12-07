@@ -1,18 +1,24 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
 func TestWorkflowControlWaitUnderSaturation(t *testing.T) {
@@ -36,6 +42,104 @@ func TestWorkflowControlWaitUnderSaturation(t *testing.T) {
 	d.mu.Lock()
 	require.Equal(t, d.sem.limit, d.sem.used)
 	d.mu.Unlock()
+}
+
+func TestWorkflowControlPickupLogging(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		entry      string
+		badCursor  bool
+		readOnly   bool
+		wantStatus ticket.Status
+		admitted   bool
+	}{
+		{name: "wait", entry: "approval", wantStatus: ticket.StatusPaused, admitted: true},
+		{name: "end", entry: "done", wantStatus: ticket.StatusDone, admitted: true},
+		{name: "rejected cursor", entry: "approval", badCursor: true, wantStatus: ticket.StatusPaused},
+		{name: "save failed", entry: "approval", readOnly: true, wantStatus: ticket.StatusTodo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.readOnly && os.Geteuid() == 0 {
+				t.Skip("root can write read-only tickets")
+			}
+			h := newHarness(t)
+			graph := &config.WorkflowGraph{Version: 2, Entry: tc.entry, Nodes: []config.WorkflowNode{
+				{ID: "approval", Type: "wait", Mode: "human"},
+				{ID: "done", Type: "end", Status: "done"},
+			}, Edges: []config.WorkflowEdge{{From: config.WorkflowPort{Node: "approval", Port: "released"}, To: "done"}}}
+			if tc.entry == "done" {
+				graph.Nodes, graph.Edges = graph.Nodes[1:], nil
+			}
+			h.cfg.Pipelines["control"] = config.PipelineDefinition{Graph: graph}
+			const id = "tst-control"
+			const filename = id + ".md"
+			path := h.writeTicket(filename, h.taskMD(id, "todo", "control"))
+			if tc.badCursor {
+				before := h.readTask(filename)
+				fingerprint, err := workflowFingerprint(h.cfg, before, graph)
+				require.NoError(t, err)
+				require.NoError(t, before.SetField("graph_state", &ticket.GraphState{
+					Version: 2, ExecutionID: "exec", DefinitionFingerprint: fingerprint, Revision: 1,
+				}))
+				require.NoError(t, before.SetField("stage", "missing"))
+				data, err := before.Marshal()
+				require.NoError(t, err)
+				h.writeTicket(filename, string(data))
+			}
+			if tc.readOnly {
+				require.NoError(t, os.Chmod(path, 0444))
+			}
+			var logs bytes.Buffer
+			pickupLogged := make(chan struct{}, 1)
+			logger := slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+				line := string(p)
+				if strings.Contains(line, "ticket="+id) && (strings.Contains(line, "picked up without a runner") || strings.Contains(line, "pickup refused")) {
+					select {
+					case pickupLogged <- struct{}{}:
+					default:
+					}
+				}
+				return logs.Write(p)
+			}), nil))
+			d := h.newDaemon(h.cfg, WithLogger(logger), WithRunner(func(context.Context, RunnerParams) (process.Result, error) {
+				t.Error("control pickup launched a runner")
+				return process.Result{}, nil
+			}))
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- d.Run(ctx) }()
+			stop := sync.OnceFunc(func() { cancel(); require.NoError(t, <-done) })
+			defer stop()
+			select {
+			case <-pickupLogged:
+				stop()
+			case <-time.After(5 * time.Second):
+				stop()
+				t.Fatalf("no pickup outcome logged:\n%s", logs.String())
+			}
+
+			saved := h.readTask(filename)
+			require.Equal(t, tc.wantStatus, saved.Status)
+			require.Empty(t, saved.History)
+			if tc.admitted {
+				require.Equal(t, tc.entry, saved.Stage)
+				if tc.entry == "approval" {
+					require.NotNil(t, saved.GraphState.Wait)
+					require.Equal(t, "pending", saved.GraphState.Wait.Phase)
+				}
+				require.NotContains(t, logs.String(), "pickup refused")
+				require.Contains(t, logs.String(), "picked up without a runner")
+			} else {
+				require.Contains(t, logs.String(), "pickup refused")
+				require.NotContains(t, logs.String(), "picked up without a runner")
+				if tc.badCursor {
+					require.Equal(t, "unknown graph cursor", saved.LastError)
+				} else {
+					require.Nil(t, saved.GraphState)
+				}
+			}
+		})
+	}
 }
 
 func TestWorkflowReleasedContinuationControls(t *testing.T) {
@@ -211,33 +315,113 @@ func TestWorkflowWaitStoppedProbeRecovery(t *testing.T) {
 	}
 }
 
-func TestWorkflowWaitCancelledUncertainProbeReservation(t *testing.T) {
-	h, first, clock, path := newWorkflowWaitTestFixture(t, "check")
-	before := h.readTask("tst-wait.md")
-	branchKey := before.GraphState.Wait.Repository + "\x00" + before.Branch
-	first.runner = func(context.Context, RunnerParams) (process.Result, error) {
-		require.NoError(t, first.MoveTicket(before.ID, string(ticket.StatusCancelled)))
-		result := workflowWaitTestResult(clock, 0)
-		result.Termination = process.TerminationUnknown
-		return result, process.ErrTerminationUncertain
+func TestWorkflowWaitCancelledProbeReservation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		launch    bool
+		restart   bool
+		otherWait bool
+	}{
+		{name: "startup with saved stop"},
+		{name: "startup with stopped launch", launch: true},
+		{name: "restart with saved stop", restart: true},
+		{name: "restart with stopped launch", launch: true, restart: true},
+		{name: "saved stop for another wait", otherWait: true},
+		{name: "stopped launch for another wait", launch: true, otherWait: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, first, clock, path := newWorkflowWaitTestFixture(t, "check")
+			before := h.readTask("tst-wait.md")
+			w := before.GraphState.Wait
+			branchKey := w.Repository + "\x00" + before.Branch
+			first.runner = func(context.Context, RunnerParams) (process.Result, error) {
+				require.NoError(t, first.MoveTicket(before.ID, string(ticket.StatusCancelled)))
+				result := workflowWaitTestResult(clock, 0)
+				result.Termination = process.TerminationUnknown
+				return result, process.ErrTerminationUncertain
+			}
+			first.sem.used++
+			require.False(t, first.runWorkflowProbe(context.Background(), &workflowProbeJob{snapshot: before, path: path}))
+			cancelled := h.readTask("tst-wait.md")
+			require.Equal(t, ticket.StatusCancelled, cancelled.Status)
+			require.Nil(t, cancelled.GraphState.Wait)
+			require.Len(t, cancelled.GraphState.WaitHistory, 1)
+			require.Equal(t, w.ID, cancelled.GraphState.WaitHistory[0].ID)
+			assertReserved := func(d *Daemon) {
+				t.Helper()
+				require.Equal(t, 1, d.sem.used)
+				holder, ok := d.branchHolderLocked(branchKey)
+				require.True(t, ok)
+				require.Equal(t, before.ID, holder)
+				require.True(t, d.workflowWorktreeReserved(before.Path, w.Worktree))
+			}
+			assertReserved(first)
+			second := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock))
+			require.NoError(t, second.initialScan(h.tasksDir))
+			second.recoverWorkflowProbes()
+			assertReserved(second)
+
+			j := readWorkflowWaitTestProbeJournal(t, h)
+			require.NotNil(t, j.Result)
+			require.False(t, j.Result.Stopped)
+			require.ErrorIs(t, second.RetryTicket(cancelled.ID), web.ErrInvalidState)
+			require.ErrorIs(t, second.WorkflowRestart(cancelled.ID), web.ErrInvalidState)
+			require.Equal(t, cancelled, h.readTask("tst-wait.md"))
+			require.Equal(t, j, readWorkflowWaitTestProbeJournal(t, h))
+			assertReserved(second)
+
+			if tc.launch {
+				saveWorkflowTestStoppedLaunch(t, second, launchjournal.Record{TicketID: cancelled.ID, Generation: "probe-gen", Poll: j.PollID,
+					Instance: second.instanceName, Repository: w.Repository, Branch: w.Branch, Worktree: w.Worktree})
+			} else {
+				j.Phase, j.Result.Stopped = "stopped", true
+			}
+			if tc.otherWait {
+				// A self-consistent journal and poll, but not for the cancelled wait.
+				j.WaitID, j.Active.Wait.ID = "other-wait", "other-wait"
+			}
+			require.NoError(t, saveWorkflowProbe(h.cfg, j))
+			saved := readWorkflowWaitTestProbeJournal(t, h)
+
+			if tc.restart {
+				require.NoError(t, second.WorkflowRestart(cancelled.ID))
+				got := h.readTask("tst-wait.md")
+				require.Equal(t, ticket.StatusTodo, got.Status)
+				require.NotEqual(t, cancelled.GraphState.ExecutionID, got.GraphState.ExecutionID)
+				require.Nil(t, got.GraphState.Wait)
+				require.Len(t, got.GraphState.PreviousExecutions, 1)
+				require.Equal(t, cancelled.GraphState.WaitHistory, got.GraphState.PreviousExecutions[0].WaitHistory)
+				require.Equal(t, cancelled.History, got.History)
+				require.Equal(t, []string{got.ID}, second.queuedIDs())
+			} else {
+				// Follow the startup order: launch reconciliation, scan, then
+				// probe replay. No ticket action should be needed to release it.
+				second = h.newDaemon(h.cfg, WithWorkflowWaitClock(clock))
+				require.NoError(t, second.reconcileTicketLaunches(true))
+				require.NoError(t, second.initialScan(h.tasksDir))
+				second.recoverWorkflowProbes()
+				got := h.readTask("tst-wait.md")
+				require.Equal(t, ticket.StatusCancelled, got.Status)
+				require.Equal(t, cancelled.GraphState, got.GraphState)
+				require.Equal(t, cancelled.History, got.History)
+				require.Empty(t, second.queuedIDs())
+				if tc.otherWait {
+					require.FileExists(t, workflowProbePath(h.cfg, cancelled.ID), "stop proof for a different wait must not retire the journal")
+					assertReserved(second)
+					require.ErrorIs(t, second.RetryTicket(cancelled.ID), web.ErrInvalidState)
+					require.ErrorIs(t, second.WorkflowRestart(cancelled.ID), web.ErrInvalidState)
+					require.Equal(t, cancelled, h.readTask("tst-wait.md"))
+					require.Equal(t, saved, readWorkflowWaitTestProbeJournal(t, h))
+					assertReserved(second)
+					return
+				}
+				_, reserved := second.branchHolderLocked(branchKey)
+				require.False(t, reserved)
+				require.False(t, second.workflowWorktreeReserved(before.Path, w.Worktree))
+			}
+			require.Zero(t, second.sem.used)
+			require.NotContains(t, second.workflowProbes, cancelled.ID)
+			require.NoFileExists(t, workflowProbePath(h.cfg, cancelled.ID))
+		})
 	}
-	first.sem.used++
-	require.False(t, first.runWorkflowProbe(context.Background(), &workflowProbeJob{snapshot: before, path: path}))
-	cancelled := h.readTask("tst-wait.md")
-	require.Nil(t, cancelled.GraphState.Wait)
-	holder, ok := first.branchHolderLocked(branchKey)
-	require.True(t, ok)
-	require.Equal(t, before.ID, holder)
-	require.True(t, first.workflowWorktreeReserved(before.Path, before.GraphState.Wait.Worktree))
-	second := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock))
-	require.NoError(t, second.initialScan(h.tasksDir))
-	second.recoverWorkflowProbes()
-	require.Equal(t, 1, second.sem.used)
-	holder, ok = second.branchHolderLocked(branchKey)
-	require.True(t, ok)
-	require.Equal(t, before.ID, holder)
-	require.NoError(t, second.WorkflowRecover(cancelled.ID, cancelled.GraphState.ExecutionID, cancelled.GraphState.Revision))
-	require.Zero(t, second.sem.used)
-	require.NoFileExists(t, workflowProbePath(h.cfg, cancelled.ID))
-	require.Equal(t, ticket.StatusCancelled, h.readTask("tst-wait.md").Status)
 }

@@ -28,6 +28,7 @@ func (m *releaseMockService) DeploymentRelease(req DeploymentReleaseRequest) (*t
 
 func TestWorkflowReleaseStrictAPI(t *testing.T) {
 	valid := `{"execution_id":"exec-1","wait_id":"wait-1","revision":0,"request_id":"request-1","reason":"Approved"}`
+	atLimit := valid + strings.Repeat(" ", (64<<10)-len(valid))
 	with := func(extra string) string { return "{" + extra + "," + valid[1:] }
 	for _, tc := range []struct {
 		name, body string
@@ -61,7 +62,8 @@ func TestWorkflowReleaseStrictAPI(t *testing.T) {
 		{"NUL", strings.Replace(valid, "Approved", `bad\u0000text`, 1), nil, 400},
 		{"invalid unicode", strings.Replace(valid, "Approved", `bad\ud800text`, 1), nil, 400},
 		{"trailing object", valid + " {}", nil, 400},
-		{"oversize", strings.Replace(valid, "Approved", strings.Repeat("a", 64<<10), 1), nil, 400},
+		{"at size limit", atLimit, nil, 200},
+		{"over size limit", atLimit + " ", nil, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -167,27 +169,15 @@ func TestWorkflowReleaseRequestValidation(t *testing.T) {
 	assert.Error(t, (DeploymentReleaseRequest{Repository: "/repo", Environment: "prod", Commit: strings.Repeat("f", 40), EventID: "\x00"}).Validate())
 }
 
-func TestWorkflowActions(t *testing.T) {
-	recovery := `{"execution_id":"workflow-1","revision":7}`
-	atLimit := recovery + strings.Repeat(" ", (64<<10)-len(recovery))
+func TestWorkflowRestartAPI(t *testing.T) {
 	for _, tc := range []struct {
-		name, action, body string
-		err                error
-		status             int
-		responseError      string
+		name   string
+		err    error
+		status int
 	}{
-		{name: "restart", action: "workflow-restart", status: http.StatusOK},
-		{name: "recover", action: "workflow-recover", body: recovery, status: http.StatusOK},
-		{name: "at size limit", action: "workflow-recover", body: atLimit, status: http.StatusOK},
-		{name: "over size limit", action: "workflow-recover", body: atLimit + " ", status: http.StatusBadRequest, responseError: `{"error":"request body exceeds 64 KiB"}`},
-		{name: "stale recovery", action: "workflow-recover", body: recovery, err: ErrInvalidState, status: http.StatusConflict},
-		{name: "missing identity", action: "workflow-recover", body: `{"revision":7}`, status: http.StatusBadRequest},
-		{name: "missing revision", action: "workflow-recover", body: `{"execution_id":"workflow-1"}`, status: http.StatusBadRequest},
-		{name: "duplicate revision", action: "workflow-recover", body: `{"execution_id":"workflow-1","revision":1,"revision":7}`, status: http.StatusBadRequest},
-		{name: "negative revision", action: "workflow-recover", body: `{"execution_id":"workflow-1","revision":-1}`, status: http.StatusBadRequest},
-		{name: "unknown field", action: "workflow-recover", body: `{"execution_id":"workflow-1","revision":7,"force":true}`, status: http.StatusBadRequest},
-		{name: "trailing object", action: "workflow-recover", body: `{"execution_id":"workflow-1","revision":7} {}`, status: http.StatusBadRequest},
-		{name: "missing ticket", action: "workflow-restart", err: ErrTicketNotFound, status: http.StatusNotFound},
+		{name: "restart", status: http.StatusOK},
+		{name: "invalid state", err: ErrInvalidState, status: http.StatusConflict},
+		{name: "missing ticket", err: ErrTicketNotFound, status: http.StatusNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -196,17 +186,9 @@ func TestWorkflowActions(t *testing.T) {
 				assert.Equal(t, "t-001", id)
 				return tc.err
 			}}
-			srv := startHandlerTestServer(t, svc)
-			res := post(t, srv, "/api/tickets/t-001/"+tc.action, tc.body)
-			assert.Equal(t, tc.status, res.statusCode)
-			if tc.responseError != "" {
-				assert.JSONEq(t, tc.responseError, res.body)
-			}
-			if tc.status == http.StatusBadRequest {
-				assert.Zero(t, calls)
-			} else {
-				assert.Equal(t, 1, calls)
-			}
+			res := post(t, startHandlerTestServer(t, svc), "/api/tickets/t-001/workflow-restart", "")
+			assert.Equal(t, tc.status, res.statusCode, res.body)
+			assert.Equal(t, 1, calls)
 		})
 	}
 }
@@ -299,4 +281,13 @@ func mustJSONField(t *testing.T, body, field string) string {
 	var fields map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal([]byte(body), &fields))
 	return string(fields[field])
+}
+
+func TestWorkflowRecoverAPIRemoved(t *testing.T) {
+	svc := &mockService{actionFn: func(id string) error {
+		t.Errorf("unexpected ticket action for %s", id)
+		return nil
+	}}
+	res := post(t, startHandlerTestServer(t, svc), "/api/tickets/t-001/workflow-recover", `{"execution_id":"workflow-1","revision":7}`)
+	assert.Equal(t, http.StatusMethodNotAllowed, res.statusCode, res.body)
 }

@@ -71,12 +71,16 @@ Edit the starter to fit the task:
   `fail` when a check completed and reported failure.
 
 Test success, pending results, and errors with local fixtures before using a
-real integration. `plugin call` takes `--plugin-with` for plugin settings and
-`--with` for wait, action, or channel settings. Supply input such as a frozen `commit`
-with `--input`; `plugin call` does not discover it from Git. If the script
+real integration. `plugin call` takes `--plugin-with` for plugin settings.
+`--with` replaces probe or action `settings`, or delivery `channel.settings`.
+For probes and deliveries, omit the field or pass a JSON object. Explicit `null`,
+arrays, and scalars are invalid. Supply input such as a frozen `commit` with
+`--input`; `plugin call` does not discover it from Git. If the script
 has multiple types for the callback, set `mode` or `channel.type` in `--input`.
-State is temporary unless you pass `--state-dir`. A local call applies defaults
-but does not validate the whole config. See `kontora skills show cli 'kontora plugin'`.
+State is temporary unless you pass `--state-dir`. Give each plugin instance
+its own scratch directory. A local call applies defaults. It does not read
+wait settings or channel credentials from the configured route. See
+`kontora skills show cli 'kontora plugin'`.
 
 ## Lua descriptor
 
@@ -153,6 +157,8 @@ loads:
 - `k.log.debug`, `k.log.info`, `k.log.warn` and `k.log.error(message, attrs)`.
   The daemon writes them to the plugin log. `plugin call` writes them to stderr.
 - `k.duration(text)` returns the seconds in a duration such as `"2m"`.
+- `k.remaining_time()` returns fractional seconds left before the callback
+  deadline, or `nil` if there is no deadline. Leave time to return the result.
 - `k.permanent(message)` and `k.retry_after(delay, message)` build values for
   `error(...)`. `k.retry_after` sets a minimum delay before the next attempt.
 - `k.http.request { url, method, headers, body, timeout }` returns
@@ -176,8 +182,9 @@ loads:
 The runtime is Lua 5.1 with restricted `base`, `string`, `table`, `math` and
 `coroutine` libraries. `os` has only `time`, `date`, `clock`, `difftime` and
 `getenv`. There is no `io` library, and `require` accepts only `"kontora"`.
-Calls to one plugin run one at a time. A probe has up to 60 seconds, an action
-has its node's `timeout`, and an event handler has 30 seconds. Kontora discards
+Calls to one plugin run one at a time. A probe has up to 60 seconds, subject
+to the workflow wait deadline. An action has its node's `timeout`, and an
+event handler has 30 seconds. Kontora discards
 Lua globals after a callback times out, is canceled or panics, so keep data
 that must survive in `k.state`.
 
@@ -198,10 +205,21 @@ when the plugin already has 64 pending. Events do not survive a restart.
 Check `events` and `events_dropped` in `kontora plugin list` for the running
 subscriptions and the count of events dropped because the queue was full.
 
-While a daemon-backed plugin host write is in progress, all plugin handlers miss
-events published during that interval, including unrelated events. Hooks and
-automations can still receive them. `plugin call` does not invoke event handlers.
-Test a subscription with a scratch daemon and ticket store.
+`via_plugin` is `true` for `ticket_created` when a plugin host call creates the
+ticket, or for `status_changed` when the call changes an observed ticket's
+status. If the call moves an externally created ticket before Kontora first
+observes it, the `ticket_created` event has `via_plugin: false`. A handler that
+skips `via_plugin: true` events can still process that creation.
+An immediate passive epic change counts only if the write changes the derived
+status. Unrelated events, earlier edits, and later worktree removals stay unmarked.
+
+Previously, Lua handlers never received events with `via_plugin: true`.
+Now Kontora skips only the writing plugin for those events. Matching hooks,
+automations, and other plugins receive them. Prevent loops between plugins and
+across `k.exec`, hooks, and automation runs in your own code.
+
+`plugin call` does not invoke event handlers. Test a subscription with a
+scratch daemon and ticket store.
 
 ## Call the daemon from Lua
 
@@ -236,13 +254,16 @@ same run.
    under `notifications`. Read `kontora skills show config 'Notification channels'`.
 3. Run `kontora doctor --config /absolute/path/to/scratch.yaml` to check the
    configured script and settings. Plain `doctor` does not run plugin callbacks.
-4. After the operator approves, apply the config on the daemon host. Check
+4. Use `kontora workflow-simulate --config FILE --pipeline NAME --preflight`
+   to explore graph routes. The simulator runs no callbacks or commands and
+   does not verify that a ticket has the checkout a wait needs.
+5. After the operator approves, apply the config on the daemon host. Check
    `kontora plugin list` for reload errors. A failed reload keeps the previous
    config and runtime. Changing `plugins_dir` requires a daemon restart.
 
 ## References and examples
 
-- [Plugin development](https://worksonmyai.github.io/kontora/plugin-development/): the descriptor, callback and host function reference above, with more detail on limits and errors.
+- [Plugin development](https://worksonmyai.github.io/kontora/plugin-development/): Lua reference and offline recipes for fake `gh`, loopback Slack, and graph simulation.
 - [Plugins](https://worksonmyai.github.io/kontora/plugins/): setup examples for Slack and GitHub, and reload diagnostics.
 - [Build status example](https://github.com/worksonmyai/kontora/blob/main/docs/examples/plugins/build-status.lua): a polling wait with separate plugin and node settings. The development guide shows how to test it against a local HTTP fixture.
 - [Bundled Slack script](https://github.com/worksonmyai/kontora/blob/main/plugins/slack/plugin.lua) and [bundled GitHub script](https://github.com/worksonmyai/kontora/blob/main/plugins/github/plugin.lua): full channel and wait examples. Read them for reference without calling the real services.

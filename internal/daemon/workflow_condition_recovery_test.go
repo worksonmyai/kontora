@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -126,7 +127,8 @@ func TestWorkflowConditionRecoveryUnreadableOrForeignJournal(t *testing.T) {
 					require.Equal(t, before.LastError, got.LastError)
 				} else {
 					require.Equal(t, ticket.StatusPaused, got.Status)
-					require.Contains(t, got.LastError, "workflow-recover cannot acknowledge an unreadable journal")
+					require.Contains(t, got.LastError, "Cannot read condition journal")
+					require.Contains(t, got.LastError, path)
 				}
 				require.Equal(t, before.GraphState, got.GraphState)
 				require.Equal(t, before.History, got.History)
@@ -210,7 +212,7 @@ func TestWorkflowConditionRecoveryLaunchedJournal(t *testing.T) {
 				return
 			}
 			require.Equal(t, ticket.StatusPaused, got.Status)
-			require.Contains(t, got.LastError, "termination is unconfirmed")
+			require.Contains(t, got.LastError, "cannot confirm condition "+j.NodeID+" stopped")
 			require.Contains(t, got.LastError, j.LogPath)
 			stored, err := loadWorkflowCondition(f.h.cfg, got.ID)
 			require.NoError(t, err)
@@ -262,9 +264,10 @@ func TestWorkflowConditionRecoveryStoppedReplay(t *testing.T) {
 	require.Empty(t, f.d.queuedIDs())
 }
 
-func TestWorkflowConditionRecoveryRequiresAcknowledgement(t *testing.T) {
+func TestWorkflowConditionRecoveryWithoutStopProofStaysBlocked(t *testing.T) {
 	f, j := newConditionRecoveryFixture(t)
 	j.Phase = "recovery_required"
+	j.Window = nil
 	j.Result = &pipeline.GraphConditionResult{NodeID: j.NodeID, EvaluationID: j.EvaluationID, TerminationUncertain: true}
 	require.NoError(t, saveWorkflowCondition(f.h.cfg, j))
 	for range 2 {
@@ -274,12 +277,14 @@ func TestWorkflowConditionRecoveryRequiresAcknowledgement(t *testing.T) {
 	paused := f.h.readTask(resultTicketID + ".md")
 	require.Equal(t, ticket.StatusPaused, paused.Status)
 	require.Equal(t, f.tkt.GraphState, paused.GraphState)
-	require.Contains(t, paused.LastError, "workflow-recover")
+	require.Contains(t, paused.LastError, "cannot confirm condition "+j.NodeID+" stopped")
 	before, err := os.ReadFile(f.path)
 	require.NoError(t, err)
-	err = f.d.RetryTicket(paused.ID)
-	require.ErrorIs(t, err, web.ErrInvalidState)
-	require.ErrorContains(t, err, "cannot retry while a workflow condition journal exists")
+	for _, action := range []func(string) error{f.d.RetryTicket, f.d.WorkflowRestart} {
+		err := action(paused.ID)
+		require.ErrorIs(t, err, web.ErrInvalidState)
+		require.ErrorContains(t, err, "previous workflow condition is not confirmed stopped")
+	}
 	require.ErrorContains(t, f.d.DeleteTicket(paused.ID), "cannot delete ticket")
 	pickup := paused.Clone()
 	require.NoError(t, pickup.SetField("status", "todo"))
@@ -288,7 +293,6 @@ func TestWorkflowConditionRecoveryRequiresAcknowledgement(t *testing.T) {
 	require.Equal(t, ticket.StatusPaused, pickup.Status)
 	require.Contains(t, pickup.LastError, "resolve the workflow condition journal")
 	require.Equal(t, paused.GraphState, pickup.GraphState)
-	require.ErrorIs(t, f.d.WorkflowRecover(paused.ID, j.ExecutionID, j.Revision-1), web.ErrInvalidState)
 	requireConditionRecoveryReservation(t, f)
 	after, err := os.ReadFile(f.path)
 	require.NoError(t, err)
@@ -296,46 +300,98 @@ func TestWorkflowConditionRecoveryRequiresAcknowledgement(t *testing.T) {
 	retained, err := loadWorkflowCondition(f.h.cfg, paused.ID)
 	require.NoError(t, err)
 	require.Equal(t, j, retained)
-
-	require.NoError(t, f.d.WorkflowRecover(paused.ID, j.ExecutionID, j.Revision))
-	ack := f.h.readTask(resultTicketID + ".md")
-	expected := paused.GraphState.Clone()
-	expected.Revision++
-	require.Equal(t, expected, ack.GraphState)
-	require.Equal(t, paused.History, ack.History)
-	require.Equal(t, j.NodeID, ack.Stage)
-	require.Equal(t, ticket.StatusPaused, ack.Status, "acknowledgement must not start another evaluation")
-	require.Empty(t, ack.InvocationID)
-	require.NoFileExists(t, workflowConditionPath(f.h.cfg, ack.ID))
-	require.Zero(t, f.d.sem.used)
-	require.NotContains(t, f.d.recoveredReservations, ack.ID)
-	require.NotContains(t, f.d.running, ack.ID)
-	require.Empty(t, f.d.runningBranches)
-	require.Empty(t, f.d.queuedIDs())
-
-	require.NoError(t, f.d.RetryTicket(ack.ID))
-	retried := f.h.readTask(resultTicketID + ".md")
-	expected.Revision++
-	require.Equal(t, expected, retried.GraphState)
-	require.Equal(t, ticket.StatusTodo, retried.Status)
-	require.Equal(t, []string{ack.ID}, f.d.queuedIDs())
 }
 
-func TestWorkflowConditionRecoveryAcknowledgementReplay(t *testing.T) {
+func TestWorkflowConditionActionsRequireMatchingStopProof(t *testing.T) {
+	for _, action := range []struct {
+		name string
+		run  func(*Daemon, string) error
+	}{{"retry", (*Daemon).RetryTicket}, {"restart", (*Daemon).WorkflowRestart}} {
+		for _, evidence := range []string{"saved stop", "matching launch", "recorded window stopped", "recorded window present", "other launch evaluation", "other result evaluation", "no result", "stale journal", "foreign journal"} {
+			t.Run(action.name+"/"+evidence, func(t *testing.T) {
+				f, j := newConditionRecoveryFixture(t)
+				require.NoError(t, f.tkt.SetField("status", string(ticket.StatusPaused)))
+				f.write(t)
+				j.Phase = "recovery_required"
+				j.Result = &pipeline.GraphConditionResult{NodeID: j.NodeID, EvaluationID: j.EvaluationID, ExitCode: 1}
+				f.d.windows.inspectIdentity = func(id tmux.WindowIdentity) (bool, error) {
+					require.Equal(t, *j.Window, id)
+					return evidence != "recorded window stopped", nil
+				}
+				switch evidence {
+				case "recorded window stopped", "recorded window present":
+					j.Result.TerminationUncertain = true
+				case "matching launch", "other launch evaluation":
+					j.Result.TerminationUncertain = true
+					r := launchjournal.Record{TicketID: j.TicketID, Generation: "condition-gen", Evaluation: j.EvaluationID,
+						Instance: j.Instance, Window: *j.Window, Repository: f.rec.RepoCommonDir, Branch: j.Branch, Worktree: j.Worktree}
+					if evidence == "other launch evaluation" {
+						r.Evaluation = "other-evaluation"
+					}
+					saveWorkflowTestStoppedLaunch(t, f.d, r)
+				case "other result evaluation":
+					j.Result.EvaluationID = "other-evaluation"
+				case "no result":
+					j.Result = nil
+				case "stale journal":
+					j.ExecutionID = "old-condition-run"
+				case "foreign journal":
+					j.Instance = "other-instance"
+				}
+				require.NoError(t, saveWorkflowCondition(f.h.cfg, j))
+				require.NoError(t, f.d.initialScan(f.h.tasksDir))
+				requireConditionRecoveryReservation(t, f)
+				before := f.h.readTask(f.tkt.ID + ".md")
+
+				err := action.run(f.d, f.tkt.ID)
+				got := f.h.readTask(f.tkt.ID + ".md")
+				if evidence != "saved stop" && evidence != "matching launch" && evidence != "recorded window stopped" {
+					require.ErrorIs(t, err, web.ErrInvalidState)
+					require.Equal(t, before, got)
+					requireConditionRecoveryReservation(t, f)
+					retained, err := loadWorkflowCondition(f.h.cfg, got.ID)
+					require.NoError(t, err)
+					require.Equal(t, j, retained)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, ticket.StatusTodo, got.Status)
+				require.Equal(t, before.History, got.History)
+				require.Empty(t, got.InvocationID)
+				if action.name == "retry" {
+					require.Equal(t, j.NodeID, got.Stage, "Retry must not apply the old evaluation's outcome")
+					expected := before.GraphState.Clone()
+					expected.Revision++
+					require.Equal(t, expected, got.GraphState)
+				} else {
+					require.Equal(t, "producer", got.Stage)
+					require.NotEqual(t, j.ExecutionID, got.GraphState.ExecutionID)
+					require.Len(t, got.GraphState.PreviousExecutions, 1)
+					require.Equal(t, before.GraphState.Transitions, got.GraphState.PreviousExecutions[0].Transitions)
+				}
+				require.Equal(t, []string{got.ID}, f.d.queuedIDs())
+				require.Zero(t, f.d.sem.used)
+				require.NotContains(t, f.d.recoveredReservations, got.ID)
+				require.NotContains(t, f.d.running, got.ID)
+				require.Empty(t, f.d.runningBranches)
+				require.NoFileExists(t, workflowConditionPath(f.h.cfg, got.ID))
+			})
+		}
+	}
+}
+
+func TestWorkflowConditionRecoveryLegacyAcknowledgementReplay(t *testing.T) {
 	for _, name := range []string{"stale journal", "before writing ticket", "after writing ticket", "journal unlink fails"} {
 		t.Run(name, func(t *testing.T) {
 			f, j := newConditionRecoveryFixture(t)
 			require.NoError(t, f.tkt.SetField("status", string(ticket.StatusPaused)))
 			state := f.tkt.GraphState.Clone()
+			j.Phase = "acknowledged" // A crash left this legacy acknowledgement on disk.
 			switch name {
 			case "stale journal":
-				j.Phase = "recovery_required"
 				state.ExecutionID = "newer-execution"
 				require.NoError(t, f.tkt.SetField("last_error", "newer execution paused for review"))
-			case "before writing ticket", "journal unlink fails":
-				j.Phase = "acknowledged"
 			case "after writing ticket":
-				j.Phase = "acknowledged"
 				state.Revision++
 				require.NoError(t, f.tkt.SetField("last_error", "Condition recovery acknowledged. No work was started."))
 			}
@@ -356,15 +412,12 @@ func TestWorkflowConditionRecoveryAcknowledgementReplay(t *testing.T) {
 				require.NoError(t, os.Chmod(journalDir, 0o700))
 				f.d.reconcileConditionFinalizations()
 			}
-			if name == "stale journal" {
-				requireConditionRecoveryReservation(t, f)
-				require.NoError(t, f.d.WorkflowRecover(j.TicketID, state.ExecutionID, state.Revision))
-			}
 			if name == "before writing ticket" || name == "journal unlink fails" {
 				got := f.h.readTask(resultTicketID + ".md")
 				require.Equal(t, state.Revision+1, got.GraphState.Revision)
 				require.Equal(t, state.LastResult, got.GraphState.LastResult)
-				require.Contains(t, got.LastError, "Condition recovery acknowledged")
+				require.Equal(t, ticket.StatusPaused, got.Status)
+				require.Contains(t, got.LastError, "previous workflow condition stopped")
 			} else {
 				after, err := os.ReadFile(f.path)
 				require.NoError(t, err)

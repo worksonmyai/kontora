@@ -111,8 +111,7 @@ kontora ls --json --status paused
 
 When `KONTORA_TICKET_ID` is set, this process is the agent running that ticket's
 current stage. On your own ticket, `done`, `cancel`, `move`, `pause`, `retry`,
-`skip`, `set-stage`, `schedule`, `workflow-restart`, `workflow-recover`, and
-`release` are refused. `archive` and deployment `release` are also refused from
+`skip`, `set-stage`, `schedule`, `workflow-restart`, and `release` are refused. `archive` and deployment `release` are also refused from
 stage-agent context because they are not scoped to one ticket. Kontora owns the
 next status. For unsupervised execution, exit 0 when the stage's work is done and
 non-zero when it is not. Activated epic supervisors
@@ -319,7 +318,7 @@ supply it with `--token` or `KONTORA_TOKEN`.
 Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`,
 `pause`, `retry`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`,
 `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`,
-`stats`, `workflow-restart`, `workflow-recover`, `release`, all `automation` children,
+`stats`, `workflow-restart`, `release`, all `automation` children,
 `review`, `annotate`, `config`, `attach`.
 
 Rejected, because they act on local files: `edit`, `search`, `archive`,
@@ -743,41 +742,50 @@ On a durable graph wait, disarms progress without resetting its deadline.
 attempt counter cleared. Refused for `in_progress`, `todo`, `archived`, passive
 epics, and your own ticket.
 
-Graph retry preserves execution/visit identity and loop counts, with a fresh invocation;
-retry at `end` is refused. For an active wait, retry re-arms the same wait after required recovery,
-without resetting its deadline or bypassing release conditions.
-For a paused command condition, use remote mode or the dashboard/API. Retry
-reruns the command with the same producer evidence. The daemon refuses Retry
-while a condition journal exists. Inspect the pause reason and the log at
-`<logs_dir>/<id>/conditions/<node>.<evaluation_id>.log`. Use `workflow-recover`
-only if the ticket asks you to acknowledge termination.
-In local mode, retry only updates the ticket file. With `auto_pick_up: false`, follow retry
-with `kontora run TICKET_ID`. Local retry refuses if the launch is still reserved
-or the running daemon may still own the execution. Remote mode and dashboard/API
-retry queue dependency-ready work.
+Graph retry preserves execution and visit identity and loop counts. A new launch
+gets a fresh invocation ID. Retry at an `end` node is refused. Retry re-arms an
+eligible wait without resetting its deadline or bypassing release conditions.
+At a paused command condition, retry reruns only the command with the same producer evidence.
+Check the pause reason and `<logs_dir>/<id>/conditions/<node>.<evaluation_id>.log`.
+
+Use **Retry** or **Run again** in the dashboard, or send `kontora retry` to the
+running daemon with `--url` or `KONTORA_URL`. The daemon handles cleanup as part
+of the request. If the previous work is still active or termination is uncertain,
+the daemon reports the blocker and refuses replacement.
+
+If the daemon lock blocks a local retry, `kontora retry` verifies that the
+local daemon serves the same board before sending the request. If verification
+or the request fails, the CLI does not fall back to editing the ticket file.
+
+Offline retry only updates the ticket file. It cannot clear interrupted executions
+and refuses if a launch is still reserved.
+Use a daemon-backed retry for interrupted executions and paused command conditions.
+With `auto_pick_up: false`, follow an eligible offline retry of executable work
+with `kontora run TICKET_ID`. Daemon-backed retry queues dependency-ready work
+even with automatic pickup off.
 
 ## kontora workflow-restart
 
-`kontora workflow-restart TICKET_ID` requires the daemon. Creates a new graph execution at entry,
-resetting visits and loop counts, invalidating old wait IDs, and retaining history and worktree.
-It does not undo prior effects. Stop execution and resolve required recovery first.
+`kontora workflow-restart TICKET_ID` requires the daemon. It creates a new graph
+execution at entry and resets visit and loop counters. It invalidates old wait
+IDs and retains history and worktree. It does not undo prior effects.
+Restart uses the same daemon cleanup as Retry. It reports what is still active
+or uncertain and refuses replacement if the daemon cannot confirm termination.
 
-`kontora workflow-restart --from NODE TICKET_ID` starts the new execution at `NODE` instead.
-It prints the node's configured exits, then applies that preview. Nodes before `NODE` are
-skipped, not marked complete, and the current graph decides where each exit leads. A first
-agent with `handoff: previous` runs without a handoff; the command prints a warning. The
-ticket must have a saved execution. End nodes, conditions, and nodes whose reachable
-conditions lack a producer are refused. A live wait, continuation, probe, recovery journal
-or unresolved dependency also refuses the request; nothing changes. An older daemon
-reports that an upgrade is needed; the command never falls back to entry restart.
+`kontora workflow-restart --from NODE TICKET_ID` starts the new execution at
+`NODE`. It prints the node's configured exits and applies the preview without
+asking for confirmation. Earlier nodes are skipped, not marked complete. The
+current graph decides where each exit leads. If the first node to run is an
+agent with `handoff: previous`, the command warns that there is no earlier output
+to pass.
 
-## kontora workflow-recover
+The ticket must have a saved execution. The daemon refuses end nodes,
+conditions and targets with a path to a condition without its required result.
+`--from` refuses active waits, queued continuations, running probes and pending
+recovery records. Unresolved dependencies block a restart that would run an
+executable node. If the daemon is too old for `--from`, the CLI reports that an
+upgrade is needed and does not restart at entry.
 
-`kontora workflow-recover --execution-id EXECUTION_ID --revision N TICKET_ID` requires the daemon.
-Inspect processes, journals, results and worktree first. Send only the inspected execution ID and revision.
-Stale state requires fresh inspection, not automatic retry. A missing window does not prove descendants stopped.
-Acknowledgement does not launch work or reset counts; use retry separately.
-Uncertain probe termination requires this acknowledgement before re-arming a wait, even after its deadline.
 See `kontora skills show pipelines 'Workflow graphs'` for recovery limits.
 
 ## kontora release
@@ -1313,15 +1321,19 @@ Choose one source (the built-in graph recipe or an explicit config and graph
 pipeline) and one mode (`--scenario FILE` or `--preflight`). The command is
 read-only and offline, ignoring `KONTORA_URL`. It never runs checks, condition
 commands, hooks, Git, or agents. It never opens a ticket store or makes worktrees or logs.
+With `--config`, Kontora runs the top-level Lua code in each configured plugin
+to obtain its descriptor. It does not invoke plugin callbacks.
 
 A scenario is a JSON array. Each event names an executable node, command condition,
-or declared wait in `node`. Executables accept `outcome: complete` or `failed` and an integer
-`exit_code` from `0` to `255`. Checks require an exit code; agents default to
-zero. Omitted outcome defaults to `complete` for zero and `failed` otherwise.
-Checks route by exit code, reject `failed` with zero, and cannot supply a verdict.
-An agent verdict must be declared. A successful agent must supply one if the node
-declares verdicts. Human and deployment wait events use `wait: released` or,
-when configured, `wait: timeout`. Plugin wait events use any outgoing port,
+or declared wait in `node`. Event errors use a one-based index. Field names match
+regardless of case. Each field can appear only once per event. Agent and check
+events accept `outcome: complete` or `failed` and an integer `exit_code` from
+`0` to `255`. Checks require an exit code; agents default to zero. Omitted
+outcome defaults to `complete` for zero and `failed` otherwise. Checks route by
+exit code, reject `failed` with zero, and cannot supply a verdict. A successful
+agent must supply a declared verdict if the node declares any. Action events
+supply only `node` and an outgoing `port`. Human and deployment wait events use
+`wait: released` or, when configured, `wait: timeout`. Plugin wait events use any outgoing port,
 including `timeout`. Omit completion fields for all wait events. A command
 condition event supplies only `node` and `exit_code`, for example
 `{"node":"has-notes","exit_code":0}`.
@@ -1330,11 +1342,16 @@ A `when` condition needs no event.
 The final line distinguishes end, waiting, missing input, and rejection. Only
 rejection exits nonzero among those stops.
 
-Preflight reports reachable incompatible condition inputs with a witness path.
-Rejections and inconclusive exploration (more than 4,096 interpreter steps
-needed) exit nonzero. It models normal completions, command condition exits `0`
-and `1`, and declared waits. It does not test real execution, suspension, or release authority. See the `pipelines` skill for a
-starter scenario.
+Preflight models normal completions, command condition exits `0` and `1`, and
+declared waits. It shows witness paths for incompatible condition inputs and
+for waits that need a checkout before any agent, check, or action completes. Preflight
+assumes each earlier wait can release or time out. It does not look for a checkout.
+At runtime, an existing checkout can let the wait start; it does not release the wait.
+
+The checkout warning assumes a fresh ticket and exits zero on its own. Rejections
+and inconclusive exploration (more than 4,096 interpreter steps needed) exit
+nonzero. Preflight does not test real execution, suspension, or release authority.
+See the `pipelines` skill for a starter scenario.
 
 ## kontora doctor
 

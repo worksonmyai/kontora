@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/tmux"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -86,6 +89,142 @@ func TestWorkflowOperatorRestartIntegration(t *testing.T) {
 	}
 }
 
+func TestWorkflowDaemonRestartResumesVisit(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, resumeFlag               string
+		resume, fallback, noPickup, finished bool
+	}{
+		{name: "Claude", kind: agentKindClaude, resumeFlag: "--resume", resume: true},
+		{name: "Pi", kind: agentKindPi, resumeFlag: "--session", resume: true},
+		{name: "resume disabled", kind: agentKindClaude, resumeFlag: "--resume"},
+		{name: "resume refused", kind: agentKindClaude, resumeFlag: "--resume", resume: true, fallback: true},
+		{name: "check"},
+		{name: "check with auto-pickup disabled", noPickup: true},
+		{name: "clean check exit races shutdown", finished: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			cfg := h.defaultConfig(agentKindClaude, "true")
+			claudeDir := t.TempDir()
+			cfg.Environment = map[string]string{"CLAUDE_CONFIG_DIR": claudeDir}
+			graph := workflowAdmissionGraph()
+			if tc.kind == "" {
+				graph.Nodes[0] = config.WorkflowNode{ID: "work", Type: "check", Command: "exit 0", Timeout: config.Duration{Duration: time.Minute}}
+				graph.Edges[0].From.Port, graph.Edges[1].From.Port = "pass", "fail"
+			} else {
+				agent := cfg.Agents["agent1"]
+				agent.Binary, agent.Resume = tc.kind, new(tc.resume)
+				cfg.Agents["agent1"] = agent
+			}
+			cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: graph}
+			cfg = loadWorkflowTestConfig(t, cfg)
+			file := resumeTicketID + ".md"
+			started := make(chan RunnerParams, 1)
+			window := tmux.WindowIdentity{SocketPath: "/tmp/workflow-restart-test", ServerPID: 1, ServerStartedAt: 1, SessionID: "$1", WindowID: "@1"}
+			first := h.newDaemon(cfg, WithRunner(func(ctx context.Context, p RunnerParams) (process.Result, error) {
+				require.NoError(t, p.OnWindowCreated(window))
+				require.NoError(t, p.BeforeRelease())
+				p.OnReady()
+				now := time.Now()
+				started <- p
+				<-ctx.Done()
+				result := process.Result{StartedAt: now, ExitedAt: time.Now(), Termination: process.TerminationWindowGone}
+				if !tc.finished {
+					result.ExitCode, result.Interruption = -1, ctx.Err()
+				}
+				return result, nil
+			}))
+			first.journalRunner = true
+			path := h.writeTicket(file, h.taskMD(resumeTicketID, "todo", "graph"))
+			first.tickets[resumeTicketID] = newTicketState(h.readTask(file), path)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stopped := make(chan struct{})
+			go func() { defer close(stopped); first.runTicket(ctx, resumeTicketID) }()
+			var launch RunnerParams
+			select {
+			case launch = <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("first visit did not start")
+			}
+			before := h.readTask(file)
+			var sessionArg string
+			switch tc.kind {
+			case agentKindClaude:
+				sessionArg = launch.SessionID
+				plantClaudeSession(t, claudeDir, sessionArg)
+			case agentKindPi:
+				p := spawnAgentParams{stageName: before.Stage, graphState: before.GraphState}
+				sessionArg = plantPiSession(t, cfg, resumeTicketID, p.sessionStage(nil), "interrupted.jsonl", time.Now())
+			}
+			cancel()
+			<-stopped
+
+			cfg.AutoPickUp = new(!tc.noPickup)
+			var launches []RunnerParams
+			second := h.newDaemon(cfg, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+				launches = append(launches, p)
+				require.NoError(t, p.OnWindowCreated(window))
+				require.NoError(t, p.BeforeRelease())
+				p.OnReady()
+				now := time.Now()
+				result := process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationWindowGone}
+				if tc.fallback && len(launches) == 1 {
+					return result, errors.New("session refused")
+				}
+				if tc.kind == "" {
+					return result, nil
+				}
+				return result, publishWorkflowWaitTestResult(p, session.Result{Outcome: "complete", Summary: "continued"})
+			}))
+			second.journalRunner = true
+			require.NoError(t, second.initialScan(h.tasksDir))
+			queued := h.readTask(file)
+			if tc.finished {
+				require.Equal(t, ticket.StatusPaused, queued.Status)
+				require.Empty(t, second.queuedIDs())
+				return
+			}
+			require.Equal(t, ticket.StatusTodo, queued.Status)
+			require.Empty(t, queued.InvocationID)
+			require.Equal(t, before.GraphState, queued.GraphState)
+			if tc.noPickup {
+				require.Empty(t, second.queuedIDs())
+				return
+			}
+			require.Equal(t, []string{resumeTicketID}, second.queuedIDs())
+			second.runTicket(t.Context(), resumeTicketID)
+			require.NotEmpty(t, launches)
+			resumed := launches[0]
+			if tc.fallback {
+				require.Len(t, launches, 2)
+				assert.NotContains(t, launches[1].Args, tc.resumeFlag)
+				assert.NotEqual(t, launches[0].Env[session.InvocationIDEnvVar], launches[1].Env[session.InvocationIDEnvVar])
+				assert.NotEqual(t, launches[0].LogFile, launches[1].LogFile)
+			} else {
+				require.Len(t, launches, 1)
+			}
+			after := h.readTask(file)
+			require.Equal(t, "next", after.Stage)
+			require.Equal(t, 1, after.GraphState.LoopCounts["budget"])
+			assert.Equal(t, before.GraphState.ExecutionID, after.GraphState.ExecutionID)
+			assert.Equal(t, launch.Dir, resumed.Dir)
+			assert.NotEqual(t, launch.LogFile, resumed.LogFile)
+			assert.NotEqual(t, launch.Env[session.InvocationIDEnvVar], resumed.Env[session.InvocationIDEnvVar])
+			assert.Equal(t, before.GraphState.VisitID, after.History[len(after.History)-1].NodeVisitID)
+			if tc.resume {
+				i := slices.Index(resumed.Args, tc.resumeFlag)
+				require.GreaterOrEqual(t, i, 0, "%v", resumed.Args)
+				assert.Equal(t, sessionArg, resumed.Args[i+1])
+				assert.Contains(t, renderedPrompt(resumed), "was interrupted when the daemon restarted")
+				assert.Contains(t, renderedPrompt(resumed), "Publish an invocation-bound version 2 result")
+			} else if tc.resumeFlag != "" {
+				assert.NotContains(t, resumed.Args, tc.resumeFlag)
+			}
+		})
+	}
+}
+
 func TestWorkflowInterruptedCheckRecoveryIntegration(t *testing.T) {
 	h := newHarness(t)
 	h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{
@@ -117,8 +256,6 @@ func TestWorkflowInterruptedCheckRecoveryIntegration(t *testing.T) {
 	require.Equal(t, ticket.StatusPaused, before.Status)
 	require.NotEmpty(t, before.InvocationID)
 	require.Empty(t, before.GraphState.Transitions)
-	require.ErrorIs(t, d.RetryTicket(before.ID), web.ErrInvalidState)
-	require.NoError(t, d.WorkflowRecover(before.ID, before.GraphState.ExecutionID, before.GraphState.Revision))
 	require.NoError(t, d.RetryTicket(before.ID))
 	d.runTicket(context.Background(), before.ID)
 	after := h.readTask("tst-recover.md")

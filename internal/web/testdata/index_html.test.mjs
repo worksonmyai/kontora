@@ -1893,10 +1893,19 @@ test("the cursor stops blinking when the next stream is read-only", async () => 
   assert.equal(ctx.termState.term.options.cursorBlink, false, "cursor follows the mode");
 });
 
-test("Escape in the terminal drops read-write instead of reaching the agent", async () => {
+test("desktop ticket sessions send Escape to the agent without releasing control", async () => {
   const cases = [
     {
-      name: "Escape while read-write",
+      name: "Escape in a desktop ticket session",
+      rw: true,
+      event: { type: "keydown", key: "Escape" },
+      wantToAgent: true,
+      wantRW: true,
+      wantStopped: false,
+    },
+    {
+      name: "Escape in a mobile ticket session",
+      mobile: true,
       rw: true,
       event: { type: "keydown", key: "Escape" },
       wantToAgent: false,
@@ -1930,7 +1939,7 @@ test("Escape in the terminal drops read-write instead of reaching the agent", as
   ];
 
   for (const tc of cases) {
-    const { ctx, state } = await liveTerminal();
+    const { ctx, state } = await openedTerminal({}, { mobile: tc.mobile });
     if (tc.rw) state.toggleTerminalRW();
     assert.equal(state.terminalRW, tc.rw, `${tc.name}: mode setup`);
 
@@ -3061,6 +3070,9 @@ const FILTER_TICKETS = [
 const FILTER_ALL = ["kon-1", "kon-2", "kon-3", "kon-4", "kon-5"];
 
 test("recomputeBoard narrows the board by project, agent and machine tokens", () => {
+  const localOpen = { id: 'local-draft', status: 'open', title: 'Local draft', agent: 'writer', path: '/drafts' };
+  const remoteOpen = { id: 'remote-draft', status: 'open', title: 'Remote draft', source: 'team' };
+  const bothOpen = [localOpen.id, remoteOpen.id];
   const cases = [
     { name: "a configured project by its path", q: "project:=kontora", want: ["kon-1"] },
     { name: "a configured project by its resolved path", q: "project:=agento11y", want: ["kon-2"] },
@@ -3072,19 +3084,23 @@ test("recomputeBoard narrows the board by project, agent and machine tokens", ()
     { name: "a name that contains another name", q: "project:kontora", want: ["kon-1", "kon-4"] },
     { name: "an agent, exactly", q: "agent:=claude", want: ["kon-1"] },
     { name: "an agent, as a substring", q: "agent:claude", want: ["kon-1", "kon-4"] },
-    { name: "a machine, exactly", q: "machine:=STUDIO", want: ["kon-1", "kon-2"] },
-    { name: "a machine, as a substring", q: "machine:stu", want: ["kon-1", "kon-2", "kon-4"] },
-    { name: "the local machine", q: "machine:=mbp", want: ["kon-3", "kon-5"] },
+    { name: "a machine, exactly", q: "machine:=STUDIO", want: ["kon-1", "kon-2"], open: bothOpen },
+    { name: "a machine, as a substring", q: "machine:stu", want: ["kon-1", "kon-2", "kon-4"], open: bothOpen },
+    { name: "the local machine", q: "machine:=mbp", want: ["kon-3", "kon-5"], open: bothOpen },
+    { name: "an unknown machine", q: "machine:=unknown", want: [], open: bothOpen },
     { name: "machine and agent", q: "machine:=studio agent:codex", want: ["kon-2"] },
+    { name: "an open ticket matches the agent but not the machine", q: "machine:=studio agent:writer", want: [], open: [localOpen.id] },
+    { name: "machine and project", q: "machine:=studio project:=drafts", want: [], open: [localOpen.id] },
+    { name: "machine and free text", q: "machine:=studio Local draft", want: [], open: [localOpen.id] },
     { name: "both keys at once", q: "project:kontora agent:codex", want: [] },
     { name: "a token and free text", q: "project:kontora fonts", want: ["kon-1"] },
     { name: "free text alone", q: "fonts", want: ["kon-1", "kon-2"] },
     // A bare word must not reach the agent field: that split is what keeps the
     // command palette a wider search than the board filter.
     { name: "an agent name as free text", q: "pi-opus", want: [] },
-    { name: "a bare prefix", q: "project:", want: FILTER_ALL },
+    { name: "a bare prefix", q: "project:", want: FILTER_ALL, open: bothOpen },
     { name: "an unknown prefix", q: "foo:bar", want: [] },
-    { name: "an empty box", q: "", want: FILTER_ALL },
+    { name: "an empty box", q: "", want: FILTER_ALL, open: bothOpen },
   ];
 
   for (const c of cases) {
@@ -3098,8 +3114,9 @@ test("recomputeBoard narrows the board by project, agent and machine tokens", ()
       { id: 'missing', name: 'frost', path: '/missing', available: false },
       { id: 'synced', name: 'mbp', path: '/synced', available: true },
     ];
-    state.tickets = [FILTER_TICKETS[2]];
+    state.tickets = [FILTER_TICKETS[2], localOpen];
     state.secondaryTickets = [
+      remoteOpen,
       { ...FILTER_TICKETS[0], source: 'team' },
       { ...FILTER_TICKETS[1], source: 'mirror' },
       { ...FILTER_TICKETS[3], source: 'side' },
@@ -3110,12 +3127,14 @@ test("recomputeBoard narrows the board by project, agent and machine tokens", ()
     state.recomputeBoard();
 
     assert.deepEqual(bt(state, "in_progress").map(t => t.id).sort(), c.want, c.name);
-    assert.equal(state.filteredTicketCount(), c.want.length, c.name);
-    assert.deepEqual(Array.from(state.mobileMatchedRows(c.q), t => t.id).sort(), c.want, c.name);
+    assert.deepEqual(bt(state, "open").map(t => t.id).sort(), c.open ?? [], c.name);
+    const matches = [...c.want, ...(c.open ?? [])].sort();
+    assert.equal(state.filteredTicketCount(), matches.length, c.name);
+    assert.deepEqual(Array.from(state.mobileMatchedRows(c.q), t => t.id).sort(), matches, c.name);
     const machines = state.machineRows();
     assert.deepEqual(vmValue(machines).map(({ name, local, paths, available, count }) => ({ name, local, paths, available, count })), [
-      { name: 'MBP', local: true, paths: ['/local', '/synced'], available: true, count: 2 },
-      { name: 'Studio', local: false, paths: ['/team', '/mirror'], available: true, count: 2 },
+      { name: 'MBP', local: true, paths: ['/local', '/synced'], available: true, count: 3 },
+      { name: 'Studio', local: false, paths: ['/team', '/mirror'], available: true, count: 3 },
       { name: 'studio-lab', local: false, paths: ['/other/studio-lab'], available: true, count: 1 },
       { name: 'frost', local: false, paths: ['/missing'], available: false, count: 0 },
     ], c.name);
@@ -3794,9 +3813,9 @@ test("index.html drops the stats bar but keeps the matched counter", () => {
 
 test("the desktop ticket identity separates status, project, pipeline and title", () => {
   const html = htmlNoComments();
-  const status = html.indexOf('class="status-chip shrink-0"');
-  assert.ok(status > 0);
-  const identity = elementAt(html, status);
+  const header = html.indexOf('id="session-full-header"');
+  assert.ok(header > 0);
+  const identity = elementAt(html, header);
   assert.match(identity, /:data-status="selectedTicket\?\.status"/);
   assert.match(identity, /:data-pipe-color="pipelineColorByName\(parseTitleTag\(selectedTicket \|\| \{\}\)\.tag\)"/);
   assert.match(identity, /:data-pipe-color="ticketPipeColor\(selectedTicket\)"[^>]*x-text="selectedTicket\.pipeline"/);
@@ -10076,10 +10095,11 @@ test("the notifications model reads the block as the form holds it", async () =>
   assert.deepEqual({ ...state.settingsNotifChannel("ops").headers }, { "X-Kontora": "board" });
   // Read off the type rather than stored: a webhook draws url, method and
   // headers, and nothing a telegram channel would.
-  assert.equal(state.settingsNotifHasField("ops", "url"), true);
-  assert.equal(state.settingsNotifHasField("ops", "chat_id"), false);
-  assert.equal(state.settingsNotifTarget("ops"), "POST https://example.com/hooks/kontora");
-  assert.equal(state.settingsNotifSecretLabel("tg-me"), "secret from $KONTORA_TG_TOKEN");
+  const ops = state.settingsNotifChannel("ops");
+  assert.equal(state.settingsNotifHasField(ops.type, "url"), true);
+  assert.equal(state.settingsNotifHasField(ops.type, "chat_id"), false);
+  assert.equal(state.settingsNotifTarget(ops), "POST https://example.com/hooks/kontora");
+  assert.equal(state.settingsNotifSecretLabel(state.settingsNotifChannel("tg-me")), "secret from $KONTORA_TG_TOKEN");
 });
 
 test("an absent notifications block reads as enabled with nothing configured", async () => {
@@ -13823,6 +13843,108 @@ test("Activity groups confirmed reads only when their end is stable", () => {
   assert.deepEqual(vmValue(state.activityRows().map(r => r.count ?? r.ev.result_state ?? r.ev.text)), [3, 'error', 'Moving on.']);
 });
 
+test("Activity steps follow agent notes and show only current work as running", () => {
+  const state = tapeState(0);
+  const at = seconds => new Date(Date.UTC(2026, 11, 6, 0, 0, seconds)).toISOString();
+  const shell = (input, result_state) => ({ kind: 'tool', tool: 'Bash', input, result_state });
+  state.activity = { live: true, tape: { model: 'first', events: [
+    { kind: 'model', model: 'first' },
+    { ...shell('CI=1 git diff', 'ok'), time: at(0) },
+    { kind: 'text', text: 'Start checks.', time: at(64) },
+    shell('go test', 'error'),
+    shell('go build', 'ok'),
+    { kind: 'model', model: 'second' },
+    { kind: 'text', text: 'Finish checks.', time: at(80) },
+    shell('make lint'),
+  ] } };
+  const [opening, checks, divider, finishing] = state.activitySteps();
+  assert.deepEqual(vmValue([opening.note, opening.idx, opening.duration, opening.programs, state.activityStepExpanded(opening)]),
+    [false, 1, '1m 04s', ['git diff'], false]);
+  assert.deepEqual(vmValue([checks.idx, checks.end, checks.count, checks.failed, checks.programs, state.activityStepExpanded(checks)]),
+    [2, 4, 2, 1, ['go'], true]);
+  assert.equal(divider.ev.model, 'second');
+  assert.equal(finishing.live, true);
+  assert.equal(finishing.tools[0].running, true);
+  assert.equal(finishing.duration, undefined);
+  const commandSteps = [opening, checks, finishing];
+  state.toggleActivitySteps(commandSteps);
+  assert.ok(commandSteps.every(step => state.activityStepExpanded(step)));
+  state.toggleActivitySteps(commandSteps);
+  assert.ok(commandSteps.every(step => !state.activityStepExpanded(step)));
+  state.activity.tape.partial = ['time'];
+  assert.ok(state.activitySteps().every(step => !step.duration));
+  state.activity.tape.model = 'second';
+  assert.equal(state.activitySteps()[0].ev.model, 'first');
+  state.activity.live = false;
+  assert.equal(state.activitySteps().at(-1).tools[0].running, false);
+});
+
+test("Activity keeps an explicit step choice when the window cuts through its commands", () => {
+  const state = tapeState(0);
+  state.tapeWindow = 3;
+  state.activity = { live: true, tape: { events: [
+    { kind: 'text', text: 'A long step.' },
+    ...Array.from({ length: 3 }, (_, i) => ({ kind: 'tool', id: String(i), tool: 'Bash', input: 'go test' })),
+  ] } };
+  const opening = state.activitySteps()[0];
+  assert.equal(opening.note, false);
+  state.toggleActivitySteps([opening]);
+  const events = state.tapeEvents();
+  state._mergeActivity({ live: true, offset: events.length, tape: { events: [{ kind: 'tool', tool: 'Read', input: 'file.txt' }] } });
+  const clipped = state.activitySteps()[0];
+  assert.equal(clipped.key, opening.key);
+  assert.equal(state.activityStepExpanded(clipped), false);
+  state.toggleActivitySteps([clipped]);
+  state.loadEarlierTapeEvents();
+  const whole = state.activitySteps()[0];
+  assert.equal(whole.note, true);
+  assert.equal(whole.count, 4);
+  assert.equal(state.activityStepExpanded(whole), true);
+});
+
+test("inspecting a capture keeps its step open when the live run moves on", () => {
+  const state = tapeState(0);
+  const tool = { kind: 'tool', tool: 'Bash', input: 'go test', result_state: 'ok' };
+  state.activity = { live: true, tape: { events: [{ kind: 'text', text: 'Run tests.' }, tool] } };
+  const [step] = state.activitySteps();
+  state.toggleTool(tool, 1, null, step.key);
+  state.toggleActivityCapture(tool, 1, step.key);
+  state._mergeActivity({ live: true, offset: 2, tape: { events: [{ kind: 'text', text: 'Move on.' }] } });
+  const [finished] = state.activitySteps();
+  assert.equal(finished.live, undefined);
+  assert.equal(state.activityStepExpanded(finished), true);
+  assert.equal(state.activityCaptureExpanded(tool, 1), true);
+});
+
+test("Activity separates shell chains without splitting quoted arguments or substitutions", () => {
+  const state = tapeState(0);
+  for (const [input, expected] of [
+    ['CI="start now" git diff /private/tmp/claude-501/s/123/scratchpad/out && go test || printf \'a && b\'; echo done', [
+      ['$', 'CI="start now" ', 'git', ' diff …/scratchpad/out'],
+      ['&&', '', 'go', ' test'],
+      ['||', '', 'printf', " 'a && b'"],
+      [';', '', 'echo', ' done'],
+    ]],
+    ['echo "$(printf \'%s\' "a && b"; date)" && touch out', [
+      ['$', '', 'echo', ' "$(printf \'%s\' "a && b"; date)"'],
+      ['&&', '', 'touch', ' out'],
+    ]],
+    ['printf \\; escaped; echo done', [
+      ['$', '', 'printf', ' \\; escaped'],
+      [';', '', 'echo', ' done'],
+    ]],
+    ["A=$(printf '%s' test) B=y git status && echo ok # a && b; c", [
+      ['$', "A=$(printf '%s' test) B=y ", 'git', ' status'],
+      ['&&', '', 'echo', ' ok # a && b; c'],
+    ]],
+    ['cat <<EOF\na && b; c\nEOF', [['$', '', 'cat', ' <<EOF\na && b; c\nEOF']]],
+  ]) {
+    const event = { kind: 'tool', tool: 'bash', input };
+    assert.deepEqual(vmValue(state.activityCommandLines(event).map(line => [line.mark, line.prefix, line.program, line.rest])), expected);
+    assert.equal(state.activityToolInput(event), input);
+  }
+});
+
 test("every activity load starts back at the newest window", async () => {
   const state = tapeState(1000);
   const size = state.tapeWindow;
@@ -13850,9 +13972,10 @@ test("index.html binds the transcript to the windowed tail", () => {
   const html = indexMarkup();
   const { activityTapeMarkup: fragment } = kontoraActivityMarkup();
   assert.equal(html.split(fragment).length - 1, 4);
-  assert.match(fragment, /x-for="row in activityRows\(\)" :key="row.key"/);
-  assert.match(fragment, /@click="toggleTool\(row.ev, row.idx, row.groupKey\)"/);
-  assert.match(fragment, /<template x-if="toolExpanded\(row.ev, row.idx\)">/);
+  assert.match(fragment, /x-for="step in steps" :key="step.key"/);
+  assert.match(fragment, /x-for="row in step.tools" :key="row.key"/);
+  assert.match(fragment, /@click="toggleTool\(row.ev, row.idx, row.groupKey, step.key\)"/);
+  assert.match(fragment, /<template x-if="chainOpen && activityCaptureExpanded\(row.ev, row.idx\)">/);
   assert.match(fragment, /<template x-if="hiddenTapeEventCount\(\) > 0">/);
   assert.match(fragment, /'load earlier events \(' \+ hiddenTapeEventCount\(\)/);
   assert.match(fragment, /<pre x-text="activityToolInput\(row.ev\)"/);
@@ -13876,7 +13999,7 @@ test("index.html marks a live run and holds back the finished-run states", () =>
   // so once for both the structured and the plaintext source.
   assert.match(html, /x-if="!activityLoading && activity\?\.live && !tapeEvents\(\)\.length && !activity\.content"/);
   assert.equal((html.match(/Waiting for the agent's first step/g) || []).length, 4);
-  assert.match(indexMarkup(), /x-if="!tapeEvents\(\)\.length && !activity\.live"/);
+  assert.match(indexMarkup(), /x-if="!steps\.length && !activity\.live"/);
 });
 
 test("error styling is suppressed when the tape cannot verify it", () => {
@@ -15222,7 +15345,7 @@ test("the notes tab is always present and its composer is never gated on status"
   assert.ok(notesTab);
   assert.doesNotMatch(notesTab, /x-show=/);
 
-  const pane = html.slice(html.indexOf("<!-- Notes: the ticket's conversation"), html.indexOf("<!-- Right rail."));
+  const pane = html.slice(html.indexOf("<!-- Notes: the ticket's conversation"), html.indexOf('id="ticket-detail-rail"'));
   // Header, scrolling feed, pinned composer.
   assert.match(pane, /class="detail-notes detail-shared h-full min-h-0 flex flex-col bg-surface-frame"/);
   assert.equal((pane.match(/max-w-\[820px\] mx-auto/g) || []).length, 3);
@@ -15735,11 +15858,10 @@ test("one rule closes the tab row across the pane and the rail", () => {
 
   // The rule sits on the row, not inside either cell, so it runs edge to edge
   // instead of breaking into a px-6 segment and a px-4 one.
-  assert.match(html, /<div data-ticket-tabs class="shrink-0 flex items-stretch border-b border-surface-700\/70">/);
-  assert.match(html, /<div class="flex-1 min-w-0 px-6 pt-\[11px\]">\s*<div class="flex flex-wrap items-center gap-x-\[22px\]">/);
+  assert.match(html, /<div data-ticket-tabs class="shrink-0 flex items-stretch border-b border-surface-700\/70"/);
   // The rail's header cell is a bare spacer: painting it would start the frame
   // colour a tab row above the pane's.
-  assert.match(html, /<div x-show="activeTab !== 'workflow'" class="ticket-detail-rail-cap shrink-0 w-\[308px\] border-l border-surface-700\/50"><\/div>/);
+  assert.match(html, /<div x-show="activeTab !== 'workflow' && !desktopSessionActive\(\)" class="ticket-detail-rail-cap shrink-0 w-\[308px\] border-l border-surface-700\/50"><\/div>/);
 });
 
 test("the UI sources no longer define earlierSummaries", () => {
@@ -23320,7 +23442,7 @@ for (const secondary of [false, true]) {
 
 test('source refresh renders new names and matches their filters before ticket reads finish', async () => {
   const slowList = deferred();
-  const ticket = { id: 'stays', source: 'team', title: 'Last known ticket', status: 'open' };
+  const ticket = { id: 'stays', source: 'team', title: 'Last known ticket', status: 'in_progress' };
   const state = loadKontoraState({ fetch: async url => {
     if (url === '/api/ticket-sources') return { ok: true, json: async () => [
       { id: 'team', name: 'Studio', path: '/team', available: true },
@@ -23334,14 +23456,14 @@ test('source refresh renders new names and matches their filters before ticket r
   state.secondaryTickets = [ticket];
   state.searchQuery = 'machine:=studio';
   state.recomputeBoard();
-  assert.deepEqual(bt(state, 'open'), []);
+  assert.deepEqual(bt(state, 'in_progress'), []);
 
   const reading = state.fetchTicketSources();
   await flushMicrotasks();
   state.flushTicketUpdates();
   assert.equal(state.sourceName(ticket), 'Studio');
   assert.deepEqual(Array.from(state.machineRows(), row => row.name), ['this machine', 'Studio', 'Slow']);
-  assert.deepEqual(bt(state, 'open').map(row => row.id), ['stays']);
+  assert.deepEqual(bt(state, 'in_progress').map(row => row.id), ['stays']);
   assert.deepEqual(Array.from(state.mobileMatchedRows(state.searchQuery), row => row.id), ['stays']);
   assert.equal(state.secondaryTickets[0], ticket, 'catalog publish leaves the last ticket list alone');
   slowList.resolve({ tickets: [], archived_count: 0 });

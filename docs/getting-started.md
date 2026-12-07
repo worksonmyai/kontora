@@ -117,7 +117,11 @@ Use the web board or run `kontora` for the terminal board. These commands also h
 | `kontora changes TICKET_ID` | List commits and committed file changes. |
 | `kontora pause TICKET_ID` | Stop the ticket and keep its work for later. |
 
-On failure, read the error and logs before retrying. With automatic pickup enabled, `kontora retry TICKET_ID` returns a paused ticket to the queue. See [retry](cli.md#kontora-retry-ticket_id) if automatic pickup is disabled.
+On failure, read the error and logs before retrying. For an interrupted run,
+use **Retry** or **Run again** in the dashboard or send `kontora retry TICKET_ID`
+to the running daemon. The daemon checks that the previous work stopped before
+starting a replacement. See [retry](cli.md#kontora-retry-ticket_id) for daemon
+connections and offline limits.
 
 ## Review and finish
 

@@ -27,11 +27,10 @@ When the web server is enabled, the following endpoints are exposed:
 | `DELETE /api/tickets/{id}` | Delete the ticket markdown file without worktree cleanup. Requires `X-Kontora-Confirm: delete-ticket-file`. Only deletes files inside `tickets_dir`. |
 | `POST /api/tickets/{id}/run` | Queue a ticket. On a passive epic, explicitly activate a supervisor. See [Epics](#epics). |
 | `POST /api/tickets/{id}/pause` | Pause a running ticket. On an agent epic, stop only its supervisor; running children continue. |
-| `POST /api/tickets/{id}/retry` | Retry eligible stopped work. Graph retry keeps the executable visit and loop counts, or repeats a paused command condition. A condition journal blocks retry. Refused at an `end` node. |
-| `POST /api/tickets/{id}/workflow-restart` | Start a new graph execution at entry (`{}` body), retaining history and worktree. |
-| `GET /api/tickets/{id}/workflow-restart-preview?node=NODE` | Preview a new execution that starts at `NODE`; returns its exits and a `preview_token`. |
-| `POST /api/tickets/{id}/workflow-restart-from` | Apply a preview (`{"node":"NODE","preview_token":"TOKEN"}` body); returns the saved ticket. |
-| `POST /api/tickets/{id}/workflow-recover` | Acknowledge inspected termination for graph state (`{"execution_id":"ID","revision":N}` body). |
+| `POST /api/tickets/{id}/retry` | Retry eligible stopped work. The daemon handles cleanup and refuses replacement if it cannot confirm termination. Graph retry keeps the executable visit and loop counts, repeats a paused command condition, or re-arms an eligible wait. Refused at an `end` node. |
+| `POST /api/tickets/{id}/workflow-restart` | Start a new graph execution at entry (`{}` body), retaining history and worktree. The daemon checks the prior execution before starting a replacement. |
+| `GET /api/tickets/{id}/workflow-restart-preview?node=NODE` | Preview a new execution at `NODE`. Returns the node's exits and a `preview_token`. |
+| `POST /api/tickets/{id}/workflow-restart-from` | Apply a preview (`{"node":"NODE","preview_token":"TOKEN"}` body). Returns the saved ticket. |
 | `POST /api/tickets/{id}/workflow-release` | Release a declared human or plugin wait using inspected execution/wait identity and revision. See [durable releases](#durable-wait-releases). |
 | `POST /api/workflow-events/deployment` | Record immutable deployment evidence for matching present or future waits. See [durable releases](#durable-wait-releases). |
 | `POST /api/tickets/{id}/skip` | Skip the current pipeline stage. |
@@ -516,6 +515,9 @@ The wait includes its ID, kind, phase, absolute times, poll count, output,
 For plugin waits, `graph_execution.wait.poll` is the effective interval in integer
 nanoseconds. The API omits this field when the effective interval is zero. The
 wait can also include `next_poll`, `probe_summary`, and `probe_error`.
+An armed plugin wait that matches the active workflow can include `plugin_release` on the ticket if this daemon owns the wait.
+Its `config_revision` matches `/api/config`, and `remaining_ms` measures time to the deadline on the daemon clock.
+This projection is for CLI guidance. The daemon still checks release requests when it receives them.
 `graph_definition.nodes[].poll` is the configured override as a duration string,
 including `"0s"` for an explicit zero. The API omits the override when unset.
 These nodes can also include `with`, with sensitive settings masked. These
@@ -528,8 +530,11 @@ Same-status changes and every wake do not necessarily send notifications.
 
 `POST /api/tickets/{id}/workflow-restart` accepts `{}`. It creates a new execution
 at entry with fresh visit and loop counters. History, sidecar indexes and the
-existing worktree are retained; prior effects are not undone. Execution must be
-stopped and unresolved recovery must be handled first.
+existing worktree stay intact. Restart invalidates old wait IDs and does not undo
+prior effects. For retry and restart at entry, the daemon clears eligible
+recovery records only after it confirms the previous work is no longer active.
+If work is still active or termination is uncertain, the daemon returns
+`409 Conflict` with the blocker. It does not start a replacement.
 
 `GET /api/tickets/{id}/workflow-restart-preview?node=NODE` reads the current
 definition and ticket without writing anything. The response is `no-store`:
@@ -539,36 +544,28 @@ definition and ticket without writing anything. The response is `no-store`:
  "first":"fix-review","first_type":"agent","status":"todo","execution_id":"OLD_EXECUTION","preview_token":"TOKEN"}
 ```
 
-`exits` are the node's configured edges. `first` is the first executable node or
-wait the new execution reaches; it is empty when traversal reaches an end node.
-`warnings` is present when `first` is an agent with `handoff: previous`: a new
-execution has no earlier node output, so that agent runs without a handoff.
+`exits` lists the node's configured edges. `first` names the first executable
+node or wait. The response omits `first` if traversal reaches an end node first.
+If `first` names an agent with `handoff: previous`, `warnings` explains why it
+runs without a handoff: the new execution has no earlier node output.
+
 `POST /api/tickets/{id}/workflow-restart-from` accepts
-`{"node":"NODE","preview_token":"TOKEN"}` and returns the ticket as saved,
-before pickup can move the cursor. Both fields are required and nonempty.
+`{"node":"NODE","preview_token":"TOKEN"}` and returns the saved ticket before
+pickup can move the cursor. Both fields are required and nonempty. The token
+binds the preview to the config revision, the node and the saved ticket. The
+daemon still checks whether the restart can proceed. If the config revision or
+ticket changes, the POST returns `409 Conflict`. Request a new preview instead
+of resending the token.
 
-The token binds the preview to the config revision, the node and the saved
-ticket. It is a stale-state check, not permission to run. A config reload or any
-ticket change after the preview returns `409`; preview again rather than resend.
-The same `409` covers refused targets (end nodes, conditions, nodes whose
-reachable conditions lack a producer) and executions that still own work: an
-active wait or continuation, a running probe or plugin poll, a recovery journal,
-a foreign claim or an unresolved dependency. A first wait is armed against the
-actual worktree before saving; a deployment wait without one is refused. The
-route is separate from `workflow-restart` so an older daemon answers `404` or
-`405` instead of restarting at entry.
+Both endpoints require a saved execution. A wait, continuation, probe, plugin
+poll, claim or recovery record can still own that execution. If so, the endpoints
+return `409 Conflict`. The same status applies to end nodes, conditions and
+start nodes that can reach a condition without its required result. Unresolved
+dependencies block a restart that would run an executable node.
 
-`POST /api/tickets/{id}/workflow-recover` accepts:
-
-```json
-{"execution_id":"EXECUTION_ID","revision":7}
-```
-
-Read the ticket and inspect processes, journals, results and worktree before
-sending the saved execution identity and revision. The request acknowledges
-termination for that inspected state. Stale identity or revision must be
-refetched and inspected, not automatically retried. Recovery does not start work
-or reset loop counts; retry is a separate operator action.
+If the new execution starts with a wait, the daemon arms it before saving. A
+deployment wait requires an existing worktree. Older daemons answer `404` or
+`405` for the selected-node routes instead of restarting at entry.
 
 Ordinary graph retry repeats the same executable identity with a fresh physical
 invocation, preserving execution ID, visit ID and loop counts. Retry at an `end`
@@ -577,8 +574,7 @@ Graph annotations and Plannotator rework are deferred and refused.
 
 On a paused [command condition](configuration.md#command-conditions), retry
 reruns the command without repeating the preceding agent or check. The daemon
-refuses Retry while a condition journal exists. Use `workflow-recover` only if
-the ticket asks you to acknowledge termination. Retry separately after acknowledgement.
+checks any condition journal before retrying.
 
 Command conditions preserve `last_result` and handoff evidence. A declared wait
 release can lead to a command condition without replacing that evidence. The
@@ -595,9 +591,9 @@ a successful last probe, retry is refused; use `workflow-restart` after inspecti
 Run, move, schedule, init and done cannot bypass a wait. Cancel invalidates wake
 authority and stops the probe; restart invalidates old wait IDs.
 Deletion and transfer require cancellation first. Upload strips resumable graph/wait authority.
-Uncertain probe termination requires inspected `workflow-recover`, then a separate retry.
-An elapsed deadline cannot bypass recovery. Ready continuations retain enqueue intent across
-restarts and dependency blocking, even with `auto_pick_up: false`.
+Retry and restart cannot replace a probe unless the daemon confirms it stopped.
+An elapsed deadline does not bypass that check. Ready continuations retain enqueue
+intent across restarts and dependency blocking, even with `auto_pick_up: false`.
 
 Statistics distinguish intentional graph visits from retries by execution and
 visit provenance, not `run > 0`. First-pass denominators use graph visits;
@@ -638,7 +634,9 @@ A new release requires a pending, armed human or plugin wait. Omit `port` for a
 human wait, which always takes `released`. For a new plugin release, send an
 explicit outgoing `port` such as `"pass"` to the daemon listed in the ticket's
 `claimed_by`. Expired deadlines, changed definitions, unresolved journals or
-recovery prevent a new release.
+recovery prevent a new release. If the selected destination wait cannot start,
+for example because a required checkout is missing, the daemon returns `409`.
+It does not record a receipt or change the ticket.
 
 An identical retry with the same ticket and request ID returns the stored
 receipt. Reusing the request ID with a changed payload, including `port`,
@@ -676,8 +674,12 @@ applicable `reason`, `operator`, `repository`, `environment`, and `commit` field
 Malformed input returns `400`; missing tickets return `404`; state/evidence conflicts return `409`.
 An unavailable daemon release service returns `503`.
 
-The daemon persists acceptance before acknowledgement and each ticket's release evidence before enqueueing.
-Success does not guarantee immediate continuation. Dependencies, ownership, capacity and recovery still apply.
+A receipt confirms durable acceptance, not that a ticket advanced. A deployment
+receipt remains available even if a matching ticket's destination wait cannot
+start. A failed deployment destination check saves no ticket application and does
+not set `last_error`. If a saved application fails while its source is still
+current, the daemon attempts to record the failure in the ticket's `last_error`
+and retries after a delay.
 Receipts and application journals live under `<tickets_dir>/.workflow-events/`, outside
 logs and the reserved `.kontora` directory. They have no automatic expiry.
 Wait state, invocation/finalization journals and `<logs_dir>/<ticket>/workflow-probe.json`
@@ -783,8 +785,10 @@ Pause first, wait for termination, and close the review. A `paused` response alo
 For legacy list pipelines only, on a stopped ticket, `skip` queues the next stage. On the final stage, it marks the ticket done without successful run history.
 `set-stage` leaves status and attempt unchanged and does not retry. An existing `todo` ticket remains eligible for pickup.
 
-A successful `retry` response means accepted and queued. Replacement cleanup runs before workspace preparation.
-If tmux inspection or cleanup cannot establish termination, the daemon refuses replacement and keeps its execution reservations.
+A successful `retry` response does not mean work has started. The daemon queues
+eligible runs or re-arms an eligible wait. It checks for previous work before
+preparing a replacement workspace. If termination is uncertain, the daemon
+reports the blocker and keeps its execution reservations.
 
 ### Epics
 

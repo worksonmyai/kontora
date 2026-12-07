@@ -273,6 +273,7 @@ func TestCompletionCoversEveryCommand(t *testing.T) {
 			var buf bytes.Buffer
 			require.NoError(t, Completion(sh.shell, &buf))
 			script := buf.String()
+			assert.NotContains(t, script, "workflow-recover")
 			offered := sh.offered(script)
 			require.NotEmpty(t, offered, "the script offers no commands at all")
 			ids := sh.ticketIDs(script)

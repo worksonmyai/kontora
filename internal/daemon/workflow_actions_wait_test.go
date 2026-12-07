@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
@@ -8,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
+	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -127,25 +130,114 @@ func TestWorkflowWaitRestartRetainsInvalidatedEvidence(t *testing.T) {
 	assert.Equal(t, before.GraphState.Wait, got.GraphState.PreviousExecutions[0].Wait)
 }
 
-func TestWorkflowWaitProbeRecoveryAction(t *testing.T) {
-	f := workflowWaitActionFixture(t)
-	state := f.tkt.GraphState.Clone()
-	state.Wait.Phase, state.Wait.Disarmed = "recovery_required", true
-	require.NoError(t, f.tkt.SetField("graph_state", state))
-	f.write(t)
-	f.d.tickets[f.tkt.ID] = newTicketState(f.tkt, f.path)
-	f.d.workflowProbes = map[string]*workflowProbe{f.tkt.ID: {retained: true}}
-	f.d.sem.used = 1
-	require.ErrorIs(t, f.d.RetryTicket(f.tkt.ID), web.ErrInvalidState)
-	require.ErrorIs(t, f.d.WorkflowRecover(f.tkt.ID, state.ExecutionID, state.Revision-1), web.ErrInvalidState)
-	require.NoError(t, f.d.WorkflowRecover(f.tkt.ID, state.ExecutionID, state.Revision))
-	got := f.h.readTask(f.tkt.ID + ".md")
-	assert.Equal(t, "pending", got.GraphState.Wait.Phase)
-	assert.True(t, got.GraphState.Wait.Disarmed)
-	assert.Equal(t, state.Wait.ID, got.GraphState.Wait.ID)
-	assert.Zero(t, f.d.sem.used)
-	require.NoError(t, f.d.RetryTicket(f.tkt.ID))
-	assert.False(t, f.h.readTask(f.tkt.ID+".md").GraphState.Wait.Disarmed)
+func TestWorkflowWaitActionsRequireMatchingProbeStopProof(t *testing.T) {
+	for _, action := range []struct {
+		name string
+		run  func(*Daemon, string) error
+	}{{"retry", (*Daemon).RetryTicket}, {"restart", (*Daemon).WorkflowRestart}} {
+		for _, evidence := range []string{"saved stop", "matching launch", "other poll", "other execution", "other wait", "other ticket", "missing journal"} {
+			t.Run(action.name+"/"+evidence, func(t *testing.T) {
+				h, d, clock, path := newWorkflowWaitTestFixture(t, "check")
+				waiting := h.readTask("tst-wait.md")
+				d.runner = func(context.Context, RunnerParams) (process.Result, error) {
+					result := workflowWaitTestResult(clock, 1)
+					result.Termination = process.TerminationUnknown
+					return result, process.ErrTerminationUncertain
+				}
+				d.sem.used++ // Normally reserved by the dispatcher.
+				require.False(t, d.runWorkflowProbe(context.Background(), &workflowProbeJob{snapshot: waiting, path: path}))
+				before := h.readTask("tst-wait.md")
+				w := before.GraphState.Wait
+				require.Equal(t, "recovery_required", w.Phase)
+				j := readWorkflowWaitTestProbeJournal(t, h)
+				require.NotNil(t, j.Result)
+				require.False(t, j.Result.Stopped)
+				journalPath := workflowProbePath(h.cfg, before.ID)
+
+				switch evidence {
+				case "matching launch", "other poll", "other execution":
+					r := launchjournal.Record{TicketID: before.ID, Generation: "probe-gen", Poll: j.PollID,
+						Instance: d.instanceName, Repository: w.Repository, Branch: w.Branch, Worktree: w.Worktree}
+					if evidence == "other poll" {
+						r.Poll = "other-poll"
+					}
+					if evidence == "other execution" {
+						j.ExecutionID = "other-execution"
+					}
+					saveWorkflowTestStoppedLaunch(t, d, r)
+				case "saved stop", "other wait", "other ticket":
+					// The stop was saved but no transition from it was committed.
+					j.Result.Stopped, j.After = true, nil
+					if evidence == "other wait" {
+						j.WaitID = "other-wait"
+					}
+					if evidence == "other ticket" {
+						j.TicketID = "other-ticket"
+					}
+				}
+				require.NoError(t, saveWorkflowProbe(h.cfg, j))
+				if evidence == "other ticket" {
+					require.NoError(t, os.Rename(workflowProbePath(h.cfg, j.TicketID), journalPath))
+				}
+				if evidence == "missing journal" {
+					require.NoError(t, os.Remove(journalPath))
+				}
+				var saved *workflowProbeJournal
+				if evidence != "missing journal" {
+					saved = readWorkflowWaitTestProbeJournal(t, h)
+				}
+				d.runner = func(context.Context, RunnerParams) (process.Result, error) {
+					t.Fatal("an action must not launch a runner during reconciliation")
+					return process.Result{}, nil
+				}
+
+				err := action.run(d, before.ID)
+				got := h.readTask("tst-wait.md")
+				if evidence != "saved stop" && evidence != "matching launch" {
+					require.ErrorIs(t, err, web.ErrInvalidState)
+					require.Equal(t, before, got)
+					require.Equal(t, 1, d.sem.used)
+					if saved != nil {
+						require.Equal(t, saved, readWorkflowWaitTestProbeJournal(t, h))
+					} else {
+						require.NoFileExists(t, journalPath)
+					}
+					require.Empty(t, d.queuedIDs())
+					require.Empty(t, d.workflowProbeJobs)
+					return
+				}
+				require.NoError(t, err)
+				require.NoFileExists(t, journalPath)
+				require.Zero(t, d.sem.used)
+				require.NotContains(t, d.workflowProbes, before.ID)
+				require.Equal(t, before.History, got.History)
+				if action.name == "retry" {
+					require.Equal(t, ticket.StatusPaused, got.Status)
+					require.Equal(t, before.GraphState.ExecutionID, got.GraphState.ExecutionID)
+					require.NotNil(t, got.GraphState.Wait)
+					require.Equal(t, w.ID, got.GraphState.Wait.ID)
+					require.Equal(t, w.Deadline, got.GraphState.Wait.Deadline)
+					require.Equal(t, "pending", got.GraphState.Wait.Phase)
+					require.False(t, got.GraphState.Wait.Disarmed)
+					require.Empty(t, got.GraphState.Wait.PollID)
+					require.Empty(t, d.queuedIDs())
+					clock.Advance(max(0, got.GraphState.Wait.NextPoll.Sub(clock.Now())))
+					d.reconcileWorkflowWaits(context.Background())
+					require.Len(t, d.workflowProbeJobs, 1)
+				} else {
+					require.Equal(t, ticket.StatusTodo, got.Status)
+					require.NotEqual(t, before.GraphState.ExecutionID, got.GraphState.ExecutionID)
+					require.Nil(t, got.GraphState.Wait)
+					require.Len(t, got.GraphState.PreviousExecutions, 1)
+					prior := got.GraphState.PreviousExecutions[0].Wait
+					require.NotNil(t, prior)
+					require.Equal(t, w.ID, prior.ID)
+					require.Equal(t, w.Deadline, prior.Deadline)
+					require.Equal(t, []string{got.ID}, d.queuedIDs())
+				}
+			})
+		}
+	}
 }
 
 func TestWorkflowWaitScheduleRefusesHandEditedOpenWait(t *testing.T) {

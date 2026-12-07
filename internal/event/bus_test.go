@@ -31,11 +31,17 @@ func TestObserve(t *testing.T) {
 		forget bool
 		kind   Kind
 		from   string
+		write  PluginWrite
+		plugin string
 	}{
 		{name: "startup seeds without publishing", seed: "todo"},
 		{name: "ticket appears", status: "todo", kind: TicketCreated},
+		{name: "plugin creation", status: "todo", kind: TicketCreated, write: PluginWrite{"writer", TicketCreated}, plugin: "writer"},
+		{name: "plugin changes status on an unseen ticket", status: "done", kind: TicketCreated, write: PluginWrite{"writer", StatusChanged}},
 		{name: "status changes", seed: "todo", status: "done", kind: StatusChanged, from: "todo"},
-		{name: "status stays the same", seed: "todo", status: "todo"},
+		{name: "plugin changes status", seed: "todo", status: "done", kind: StatusChanged, from: "todo", write: PluginWrite{"writer", StatusChanged}, plugin: "writer"},
+		{name: "creation provenance does not mark status", seed: "todo", status: "done", kind: StatusChanged, from: "todo", write: PluginWrite{"writer", TicketCreated}},
+		{name: "status stays the same", seed: "todo", status: "todo", write: PluginWrite{"writer", StatusChanged}},
 		{name: "forgotten ticket reappears", seed: "todo", forget: true, status: "todo", kind: TicketCreated},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -44,7 +50,7 @@ func TestObserve(t *testing.T) {
 			out := make(chan Event, 4)
 			b.SetConsumers([]Consumer{{Name: "test", Handle: func(_ context.Context, e Event) error { out <- e; return nil }}})
 			if tc.seed != "" {
-				b.Observe(Event{TicketID: "test-1", To: tc.seed})
+				b.Observe(Event{TicketID: "test-1", To: tc.seed}, PluginWrite{})
 			}
 			b.Publish(Event{ID: "before-start", Kind: WorktreeRemoved})
 			b.Start(t.Context())
@@ -52,7 +58,7 @@ func TestObserve(t *testing.T) {
 				b.Forget("test-1")
 			}
 			if tc.status != "" {
-				b.Observe(Event{TicketID: "test-1", To: tc.status, Project: "acme", ViaPlugin: true})
+				b.Observe(Event{TicketID: "test-1", To: tc.status, Project: "acme"}, tc.write)
 			}
 			b.Publish(Event{ID: "end", Kind: WorktreeRemoved})
 			if tc.kind != "" {
@@ -61,7 +67,7 @@ func TestObserve(t *testing.T) {
 				require.False(t, got.At.IsZero())
 				require.Equal(t, Event{
 					ID: got.ID, At: got.At, Kind: tc.kind, TicketID: "test-1",
-					From: tc.from, To: tc.status, Project: "acme", ViaPlugin: true,
+					From: tc.from, To: tc.status, Project: "acme", ViaPlugin: tc.plugin != "", Plugin: tc.plugin,
 				}, got)
 			}
 			require.Equal(t, "end", receive(t, out).ID)

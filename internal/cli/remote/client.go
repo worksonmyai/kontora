@@ -573,7 +573,7 @@ func (c *Client) Pause(id string) error {
 	return c.doTicketJSON(http.MethodPost, id, "/pause", nil, nil)
 }
 
-// Retry re-queues a non-running ticket.
+// Retry requests a requeue or rearm, depending on the ticket's execution state.
 func (c *Client) Retry(id string) error {
 	return c.doTicketJSON(http.MethodPost, id, "/retry", nil, nil)
 }
@@ -615,13 +615,6 @@ func restartFromError(err error) error {
 		return ErrRestartFromUnsupported
 	}
 	return err
-}
-
-func (c *Client) WorkflowRecover(id, executionID string, revision uint64) error {
-	return c.doTicketJSON(http.MethodPost, id, "/workflow-recover", struct {
-		ExecutionID string `json:"execution_id"`
-		Revision    uint64 `json:"revision"`
-	}{executionID, revision}, nil)
 }
 
 // Run enqueues an open or todo ticket for processing.

@@ -162,7 +162,8 @@ On desktop, hover over a tag to see the folder path. On phone, open the ticket t
 see the folder path. On desktop, click a board-card tag or an available Machines
 sidebar row to toggle an exact match. On desktop or phone, type `machine:stu` for
 a partial match or `machine:=studio` for an exact match. The local sidebar row uses
-`instance_name`. The same name can represent more than one folder.
+`instance_name`. The same name can represent more than one folder. Machine filters
+leave open tickets visible from all folders. Other filters still apply.
 
 Primary execution and agent counts still use only `tickets_dir`.
 Links, parents, and children resolve within each folder. Primary dependencies also
@@ -668,14 +669,16 @@ there is a launch generation, use it to find the record in `ticket-launches-v1`.
   changed, inspect the original server and its processes before proceeding.
 - If a legacy run has no launch record, inspect the old agent, worktree, and
   related processes directly. A matching window name does not establish which run
-  owns it. Do not retry or remove the worktree until you know that the agent,
-  hooks, and any detached processes stopped.
+  owns it. Keep the worktree and any journals intact while the agent, hooks,
+  or detached processes could still be active.
 - If a launch intent has no window ID, keep the record and the worktree intact.
-  The launch stays reserved after inspection. Neither `retry` nor
-  [`workflow-recover`](cli.md#kontora-workflow-recover-ticket_id) clears the reservation.
+  Inspection alone cannot clear the reservation. Kontora keeps it if it cannot
+  verify that the launch stopped or never started.
 
-For graph recovery, use `workflow-recover` only when the ticket asks you to
-acknowledge termination.
+The daemon handles cleanup as part of [Retry](cli.md#kontora-retry-ticket_id)
+and [restart at entry](cli.md#kontora-workflow-restart-ticket_id). If Kontora
+cannot confirm termination, it reports what is still active or uncertain and
+refuses replacement. Do not remove journals or edit ticket state to bypass that check.
 
 ### Supervised recovery
 
@@ -858,7 +861,7 @@ workflow graph. A ticket selects one by its `pipeline` frontmatter field.
 
 Both kinds are supported, and `kontora setup` writes legacy pipelines. These
 docs call the second kind a graph. "Workflow" also means a graph:
-`workflow-simulate`, `workflow-restart`, `workflow-recover` and `graph_state`
+`workflow-simulate`, `workflow-restart` and `graph_state`
 apply only to graphs.
 
 ### Legacy pipelines and graphs
@@ -877,7 +880,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
-| Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts again from `entry`, or from a node with `--from`. |
+| Retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts at `entry` by default. Use `--from NODE` to start at a selected node. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
 | Shell checks and conditions | No. | `check` and `condition` nodes. |
 | Waits and plugin actions | No. | `wait` and `action` nodes. |
@@ -1157,6 +1160,15 @@ Use [workflow controls](cli.md#kontora-workflow-restart-ticket_id) after inspect
 command condition. Retry refuses at an `end` node. `skip` and `set-stage` are
 refused for graphs.
 
+After a daemon restart, Kontora reapplies saved transitions without repeating
+completed work. If the daemon stopped during a node, Kontora returns the same
+visit to `todo` after confirming the prior launch stopped or never started.
+With auto-pickup enabled, it runs that visit with a fresh invocation. Claude and
+Pi can [resume their saved conversations](#resuming-after-a-restart). Kontora
+does not resume if termination is unconfirmed, the workflow definition changed,
+or finalization began without a saved transition. Operator pauses and node
+timeouts still require action.
+
 Graphs refuse annotations and Plannotator rework, and epic supervisors cannot
 use graphs. Use YAML for graph authoring, not a
 legacy stage-list editor. Upgrade all CLI and daemon binaries that read the
@@ -1167,7 +1179,8 @@ Upgrade the daemon and every CLI that reads the config before adding command
 conditions to a graph. Older versions reject `command` on a `condition` node.
 Versions that support only `equals` also reject `not_equals` and `in`.
 
-Recovery does not promise exactly-once shell or hook
+Recovery can repeat unfinished checks, plugin actions, and start hooks. Make
+these operations safe to repeat. Recovery does not guarantee exactly-once
 effects, host-power-loss durability, or containment of arbitrary detached
 processes. A missing tmux window alone does not prove termination.
 
@@ -1194,12 +1207,10 @@ edges:
 Add exactly one edge per declared port. There is no automatic `timeout` edge.
 A callback error or timeout pauses the ticket at the action without taking an
 edge. An action runs in the daemon and uses one worker slot. It can change
-external state, so use only trusted scripts. Inspect the action's effects and
-confirm the prior execution stopped. If recovery is required, acknowledge it
-with `workflow-recover` using the execution ID and revision. Retry separately
-only if repeating the action is safe. If the daemon stops before it records that the
-action stopped, Kontora keeps the launch reserved. `workflow-recover` does not
-clear an unverified launch reservation.
+external state, so use only trusted scripts. Inspect the action's effects before
+retrying. Retry only if repeating the action is safe. If the daemon stops before
+it records that the action stopped, Kontora keeps the launch reserved unless it
+can confirm termination. Retry and Restart cannot override that reservation.
 
 To simulate an action, supply `{"node":"package","port":"uploaded"}`. Preflight
 explores every port without running the plugin action.
@@ -1351,7 +1362,8 @@ retained worktree and share ordinary worker capacity. Exit `0` wakes with `ready
 exit `1` schedules another poll from completion time. Other exits, confirmed probe
 timeout, or runner failure wake with `error`. Timer waits wake with `timer`;
 overall check expiry wakes with `deadline`. The deadline wins over late probe results.
-Uncertain termination requires recovery before replacement. Missed polls are not replayed.
+The daemon blocks replacement until it confirms that the previous probe stopped.
+Missed polls are not replayed.
 Capacity can delay probes, but timer and deadline reconciliation does not need a worker slot.
 
 Commands must be trusted and safe to repeat. They run with daemon subprocess permissions;
@@ -1382,8 +1394,11 @@ Add one edge for each port the mode declares and one for `timeout`. Plugin probe
 run in the daemon, without a worker slot. At the deadline the daemon takes `timeout`
 only if the last recorded probe finished before the deadline and returned without
 error. Otherwise it pauses the ticket. Inspect `probe_error` and the deadline.
-`retry` can rearm an eligible wait with the same graph definition. If the deadline
-expired without a successful last probe, use `workflow-restart` instead. See the
+`retry` can rearm an eligible wait with the same graph definition. After the
+deadline, retry can only take `timeout` and cannot run another probe. Let any
+saved transition or accepted release finish before deciding. If no probe result
+was recorded or the last probe returned an error, retry cannot rearm the wait.
+`workflow-restart` starts at entry and can repeat earlier actions. See the
 [GitHub checks example](plugins.md#wait-for-github-checks).
 
 Changing a node's `mode`, `timeout`, `poll`, or `with` changes the graph
@@ -2230,10 +2245,21 @@ full, or that is still queued when the daemon stops, is logged and dropped.
 Nothing is persisted and nothing is replayed, so this is not at-least-once
 delivery.
 
-The whole `notifications` block reloads live. Deliveries that start after a reload
-use the updated channels, timeout, attempts and backoff. Removing a channel
-or disabling notifications drops its queued events. Enabling notifications keeps
-the tracked ticket statuses, so the next transition can be delivered without a restart.
+The whole `notifications` block reloads live. Queued notifications on retained
+channels use the route and retry settings in effect when delivery starts. An
+active delivery keeps its original timeout, attempts and backoff.
+
+Changing a channel's destination, credential definition, settings, or Lua runtime
+replaces its route. An admitted attempt may finish, but the delivery does not
+retry. Kontora refuses an attempt still waiting for the Lua slot, even if the
+Lua runtime is unchanged. Kontora logs `notification stopped on reload` when a
+route change stops an active delivery. Changes to retry settings alone do not
+replace the route.
+
+Removing a channel or disabling notifications cancels its worker and drops its
+queued events. Re-adding the same channel name does not restore those events.
+Enabling notifications keeps the tracked ticket statuses, so the next transition
+can be delivered without a restart.
 
 If a new or changed channel's secret cannot be read, the daemon skips that
 channel and logs a warning. The rest of the reload still applies. The daemon
@@ -2360,9 +2386,13 @@ found in a Claude or Pi session record. It is `failure_pattern` for one matched
 against the agent's output log. On `kontora.agent.tokens` it is `input`, `output`,
 `cache_create`, or `cache_read`. A run is dropped whole if any one of its
 session records left its usage key unfilled; the counter never reports a
-partial figure. On `kontora.notifications.sent`, `result` is `ok` for a
-delivered notification, `failed` for one that ran out of attempts, and
-`dropped` for one the send queue had no room for.
+partial figure. On `kontora.notifications.sent`, `result` has four possible values:
+
+- `ok`: The notification was delivered.
+- `failed`: Delivery hit a non-retryable error, ran out of attempts, or was canceled after it started.
+- `dropped`: The event could not be queued or was discarded before delivery.
+- `stopped_on_reload`: A route change stopped an active delivery.
+
 On `kontora.lifecycle.events`, `result` is `ok` for a successful delivery,
 `error` when the consumer failed, and `dropped` when its queue was full.
 

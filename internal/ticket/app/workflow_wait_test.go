@@ -84,9 +84,9 @@ func TestWorkflowWaitRetryRefusals(t *testing.T) {
 		disarmed bool
 		want     string
 	}{
-		{"probing", true, "workflow-recover"},
-		{"recovery_required", true, "workflow-recover"},
-		{"unknown", true, "workflow-recover"},
+		{"probing", true, `workflow wait "wait-1" has unresolved state (phase "probing")`},
+		{"recovery_required", true, `workflow wait "wait-1" has unresolved state (phase "recovery_required")`},
+		{"unknown", true, `workflow wait "wait-1" has unresolved state (phase "unknown")`},
 		{"pending", false, "workflow wait is already armed"},
 		{"ready", false, "workflow wait is already armed"},
 	} {
@@ -117,18 +117,20 @@ func TestWorkflowWaitRetryInterruptedContinuation(t *testing.T) {
 
 			_, err := svc.Retry(tkt.ID)
 			require.ErrorIs(t, err, ErrInvalidState)
-			require.ErrorContains(t, err, "workflow-recover")
+			require.ErrorContains(t, err, `workflow invocation "interrupted-continuation" is unresolved`)
+			assert.ErrorContains(t, err, "retry through the dashboard or daemon-backed CLI")
 			assert.Empty(t, repo.saved)
 			assert.Empty(t, runtime.enqueued)
 
 			_, err = svc.SetStatus(tkt.ID, ticket.StatusPaused)
 			require.NoError(t, err)
-			paused := repo.tickets[tkt.ID].Ticket
+			paused := repo.tickets[tkt.ID].Ticket.Clone()
 			require.True(t, paused.GraphState.Wait.Disarmed)
 			require.Equal(t, "interrupted-continuation", paused.InvocationID)
 			_, err = svc.Retry(tkt.ID)
 			require.ErrorIs(t, err, ErrInvalidState)
-			require.ErrorContains(t, err, "workflow-recover")
+			require.ErrorContains(t, err, `workflow invocation "interrupted-continuation" is unresolved`)
+			assert.Equal(t, paused.GraphState, repo.tickets[tkt.ID].Ticket.GraphState)
 			assert.Empty(t, runtime.enqueued)
 		})
 	}
@@ -228,12 +230,19 @@ func TestWorkflowWaitCancellationInvalidatesAuthority(t *testing.T) {
 }
 
 func TestWorkflowWaitRetryIdentityGuards(t *testing.T) {
-	for _, change := range []string{"version", "execution", "visit", "node", "overflow", "invocation"} {
-		t.Run(change, func(t *testing.T) {
-			_, repo, _, svc := workflowWaitFixture(t)
+	for _, tc := range []struct{ change, want string }{
+		{"version", "invalid workflow wait identity"},
+		{"execution", "invalid workflow wait identity"},
+		{"visit", "invalid workflow wait identity"},
+		{"node", "invalid workflow wait identity"},
+		{"overflow", "graph revision overflow"},
+		{"invocation", `workflow invocation "unrecovered" is unresolved`},
+	} {
+		t.Run(tc.change, func(t *testing.T) {
+			_, repo, runtime, svc := workflowWaitFixture(t)
 			tkt := repo.tickets["graph-1"].Ticket
 			state := tkt.GraphState.Clone()
-			switch change {
+			switch tc.change {
 			case "version":
 				state.Version = 1
 			case "execution":
@@ -250,7 +259,10 @@ func TestWorkflowWaitRetryIdentityGuards(t *testing.T) {
 			require.NoError(t, tkt.SetField("graph_state", state))
 			_, err := svc.Retry("graph-1")
 			require.ErrorIs(t, err, ErrInvalidState)
+			assert.ErrorContains(t, err, tc.want)
+			assert.Equal(t, state, repo.tickets[tkt.ID].Ticket.GraphState)
 			assert.Empty(t, repo.saved)
+			assert.Empty(t, runtime.enqueued)
 		})
 	}
 }

@@ -294,6 +294,93 @@ return k.plugin {
 	})
 }
 
+func TestPluginCallInputSettingsShape(t *testing.T) {
+	const script = `local k = require('kontora')
+local fields = {{name='required_in_config', type='string', required=true}%s}
+return k.plugin {
+  name='ci',
+  waits={{mode='build', ports={'pass'}, default_poll='1m', settings=fields,
+    probe=function(input) k.log.info('callback ran'); return {port='pass'} end}},
+  channels={{type='send', settings=fields,
+    deliver=function(channel) k.log.info('callback ran') end}},
+}`
+	for _, descriptor := range []struct{ name, fields string }{
+		{"without defaults", ""},
+		{"with defaults", `, {name='value', type='string', default='default'}`},
+	} {
+		t.Run(descriptor.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "script.lua")
+			require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, script, descriptor.fields), 0o600))
+			for _, call := range []struct{ method, input, field, want string }{
+				{"probe", `{"settings":%s}`, "settings", `{"port":"pass"}`},
+				{"deliver", `{"channel":{"settings":%s}}`, "channel.settings", `{}`},
+			} {
+				for _, tc := range []struct {
+					name, value string
+					override    bool
+					invalid     bool
+				}{
+					{"omitted", "", false, false},
+					{"empty object", `{}`, false, false},
+					{"descriptor checks are config-only", `{"required_in_config":true,"extra":"value"}`, false, false},
+					{"null", `null`, false, true},
+					{"array", `[]`, false, true},
+					{"scalar", `"text"`, false, true},
+					{"overridden array", `[]`, true, false},
+				} {
+					if descriptor.fields != "" && tc.value != `null` && !tc.override {
+						continue
+					}
+					t.Run(call.method+"/"+tc.name, func(t *testing.T) {
+						args := []string{"plugin", "call", path, call.method}
+						if tc.value != "" {
+							args = append(args, "--input", fmt.Sprintf(call.input, tc.value))
+						}
+						if tc.override {
+							args = append(args, "--with", `{}`)
+						}
+						stdout, stderr, err := runCLISeparated(t, nil, nil, args...)
+						if tc.invalid {
+							requirePluginExit1(t, err, stdout+stderr)
+							require.Empty(t, stdout)
+							require.Contains(t, stderr, "--input "+call.field+" must be a JSON object")
+							require.NotContains(t, stderr, "callback ran")
+							return
+						}
+						require.NoError(t, err, stderr)
+						require.JSONEq(t, call.want, stdout)
+						require.Contains(t, stderr, "callback ran")
+					})
+				}
+			}
+		})
+	}
+}
+
+func TestPluginCallDoctorRows(t *testing.T) {
+	for _, tc := range []struct{ name, row, want, wantErr string }{
+		{"valid failure", `{level='fail', name='Health', detail=''}`, `[{"level":"fail","name":"Health","detail":""}]`, ""},
+		{"incomplete row", `{level='ok', name='Health'}`, "", "doctor row 1: detail must be a string"},
+		{"unknown level", `{level='info', name='Health', detail=''}`, "", `unknown level "info"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "script.lua")
+			script := `return require('kontora').plugin {name='ci', doctor=function() return {` + tc.row + `} end}`
+			require.NoError(t, os.WriteFile(path, []byte(script), 0o600))
+			stdout, stderr, err := runCLISeparated(t, nil, nil, "plugin", "call", path, "doctor")
+			if tc.wantErr != "" {
+				requirePluginExit1(t, err, stdout+stderr)
+				var result map[string]string
+				require.NoError(t, json.Unmarshal([]byte(stdout), &result), stdout)
+				require.Contains(t, result["error"], tc.wantErr)
+				return
+			}
+			require.NoError(t, err, stderr)
+			require.JSONEq(t, tc.want, stdout)
+		})
+	}
+}
+
 func TestPluginCallSelectors(t *testing.T) {
 	dir := t.TempDir()
 	noTypes := filepath.Join(dir, "no-types.lua")

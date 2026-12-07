@@ -376,7 +376,7 @@ func TestWorkflowReleaseRefusals(t *testing.T) {
 				path := workflowControlPath(f.h.cfg, f.tkt.ID)
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 				require.NoError(t, os.WriteFile(path, []byte("{}"), 0600))
-				wantError = "a saved workflow transition has not replayed"
+				wantError = "workflow control journal is present or inaccessible. Check " + path
 			case "plugin moved repository":
 				require.NoError(t, os.Rename(f.h.repoDir, f.h.repoDir+"-moved"))
 				wantError = "workflow wait workspace identity changed"

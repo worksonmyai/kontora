@@ -68,56 +68,97 @@ func New(cfg *config.Config, opts NewOpts) (string, error) {
 }
 
 func NewContext(ctx context.Context, cfg *config.Config, opts NewOpts) (string, error) {
+	prepared, err := PrepareNewTicket(cfg, opts)
+	if err != nil {
+		return "", err
+	}
+	dir := config.ExpandTilde(cfg.TicketsDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("creating tickets dir: %w", err)
+	}
+	path := filepath.Join(dir, prepared.ID+".md")
+	if err := ticket.CreateOfflineContext(ctx, path, prepared.Data); err != nil {
+		return "", fmt.Errorf("writing ticket file: %w", err)
+	}
+	if !opts.NoEdit {
+		if err := Edit(dir, cfg.Editor, prepared.ID); err != nil {
+			return prepared.ID, err
+		}
+	}
+	return prepared.ID, nil
+}
+
+type PreparedNewTicket struct {
+	ID     string
+	Data   []byte
+	parent *ticket.Ticket
+}
+
+// ValidateParent checks the fresh parent against the inputs to repository validation.
+// A changed path or execution mode can require another Git lookup outside the lock.
+func (p PreparedNewTicket) ValidateParent(parent *ticket.Ticket) error {
+	if parent.Kind != ticket.KindEpic {
+		return fmt.Errorf("%w: %s is not an epic", app.ErrNotAnEpic, parent.ID)
+	}
+	if p.parent == nil || parent.ID != p.parent.ID ||
+		(parent.IsAgentEpic() && (!p.parent.IsAgentEpic() || parent.Path != p.parent.Path)) {
+		return fmt.Errorf("%w: parent %s changed during creation; retry", app.ErrInvalidState, parent.ID)
+	}
+	return nil
+}
+
+func PrepareNewTicket(cfg *config.Config, opts NewOpts) (PreparedNewTicket, error) {
 	if opts.Title == "" {
-		return "", fmt.Errorf("title is required")
+		return PreparedNewTicket{}, fmt.Errorf("title is required")
 	}
 	if opts.ScheduledAt != "" {
 		at, err := ticket.ParseSchedule(opts.ScheduledAt)
 		if err != nil {
-			return "", err
+			return PreparedNewTicket{}, err
 		}
 		if ticket.SchedulePast(at, time.Now()) {
-			return "", fmt.Errorf("%s is in the past: %s", ticket.FieldScheduledAt, ticket.FormatSchedule(at))
+			return PreparedNewTicket{}, fmt.Errorf("%s is in the past: %s", ticket.FieldScheduledAt, ticket.FormatSchedule(at))
 		}
 		opts.ScheduledAt = ticket.FormatSchedule(at)
 		if opts.Status == "" {
 			opts.Status = "open"
 		} else if opts.Status != "open" {
-			return "", fmt.Errorf("a scheduled ticket is created open, not %q: the schedule is what moves it to todo", opts.Status)
+			return PreparedNewTicket{}, fmt.Errorf("a scheduled ticket is created open, not %q: the schedule is what moves it to todo", opts.Status)
 		}
 	}
 	isEpic := opts.Kind == string(ticket.KindEpic)
 	if err := checkEpicOpts(&opts); err != nil {
-		return "", err
+		return PreparedNewTicket{}, err
 	}
-	if err := resolveParent(cfg, &opts); err != nil {
-		return "", err
+	parent, err := resolveParent(cfg, &opts)
+	if err != nil {
+		return PreparedNewTicket{}, err
 	}
 	if opts.Path == "" {
-		return "", fmt.Errorf("-path is required")
+		return PreparedNewTicket{}, fmt.Errorf("-path is required")
 	}
 	if opts.Status == "" {
 		opts.Status = "todo"
 	}
 	if opts.Status != "open" && opts.Status != "todo" {
-		return "", fmt.Errorf("status must be \"open\" or \"todo\", got %q", opts.Status)
+		return PreparedNewTicket{}, fmt.Errorf("status must be \"open\" or \"todo\", got %q", opts.Status)
 	}
 
 	opts.resolveDefaults(cfg)
 	if err := cfg.ValidateNotifyFields(opts.Notify, opts.NotifyChannels); err != nil {
-		return "", fmt.Errorf("%w: %v", web.ErrInvalidNotify, err)
+		return PreparedNewTicket{}, fmt.Errorf("%w: %v", web.ErrInvalidNotify, err)
 	}
 
 	// A name the config does not know would otherwise sit in the frontmatter
 	// until the daemon picked the ticket up and paused it.
 	if opts.Pipeline != "" {
 		if _, ok := cfg.Pipelines[opts.Pipeline]; !ok {
-			return "", fmt.Errorf("unknown pipeline %q", opts.Pipeline)
+			return PreparedNewTicket{}, fmt.Errorf("unknown pipeline %q", opts.Pipeline)
 		}
 	}
 	if opts.Agent != "" {
 		if _, ok := cfg.Agents[opts.Agent]; !ok {
-			return "", fmt.Errorf("%w %q", app.ErrUnknownAgent, opts.Agent)
+			return PreparedNewTicket{}, fmt.Errorf("%w %q", app.ErrUnknownAgent, opts.Agent)
 		}
 	}
 
@@ -126,49 +167,30 @@ func NewContext(ctx context.Context, cfg *config.Config, opts NewOpts) (string, 
 	// rather than at a pickup nobody is watching.
 	if !isEpic && (opts.Status != "open" || opts.ScheduledAt != "") {
 		if err := CheckRepo(opts.Path, opts.BaseBranch); err != nil {
-			return "", err
+			return PreparedNewTicket{}, err
 		}
 	}
 
 	id := opts.ID
 	if id == "" {
-		var err error
 		id, err = GenerateID(cfg, opts.Path)
 		if err != nil {
-			return "", fmt.Errorf("generating id: %w", err)
+			return PreparedNewTicket{}, fmt.Errorf("generating id: %w", err)
 		}
 	}
 
 	if !ticket.IsSafeID(id) {
-		return "", fmt.Errorf("unsafe ticket id %q", id)
+		return PreparedNewTicket{}, fmt.Errorf("unsafe ticket id %q", id)
 	}
 	content, err := ticketFrontmatter(id, opts, time.Now().UTC().Format(time.RFC3339))
 	if err != nil {
-		return "", err
+		return PreparedNewTicket{}, err
 	}
-
-	dir := config.ExpandTilde(cfg.TicketsDir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("creating tickets dir: %w", err)
-	}
-	path := filepath.Join(dir, id+".md")
-	if err := ticket.CreateOfflineContext(ctx, path, []byte(content)); err != nil {
-		return "", fmt.Errorf("writing ticket file: %w", err)
-	}
-
-	if !opts.NoEdit {
-		if err := Edit(dir, cfg.Editor, id); err != nil {
-			return id, err
-		}
-	}
-
-	return id, nil
+	return PreparedNewTicket{ID: id, Data: []byte(content), parent: parent}, nil
 }
 
-// Every creation path reaches New, so this is the one place where the
-// project and top-level defaults are stamped into the ticket. An epic skips
-// them: it cannot have a pipeline, and supervisor defaults are resolved
-// only when it is explicitly started.
+// An epic skips the project and top-level defaults: it cannot have a pipeline,
+// and supervisor defaults are resolved only when it is explicitly started.
 func (opts *NewOpts) resolveDefaults(cfg *config.Config) {
 	if opts.Kind == string(ticket.KindEpic) {
 		return
@@ -272,30 +294,30 @@ func checkEpicOpts(opts *NewOpts) error {
 // argument does. Service.SetParent enforces the same rules on an existing
 // ticket; without this the creation path is the way around them, and a bad
 // parent reaches the file as a dangling reference nothing reports.
-func resolveParent(cfg *config.Config, opts *NewOpts) error {
+func resolveParent(cfg *config.Config, opts *NewOpts) (*ticket.Ticket, error) {
 	if opts.Parent == "" {
-		return nil
+		return nil, nil
 	}
 	repo := store.NewDiskRepo(cfg.TicketsDir)
 	parentID, err := repo.Resolve(opts.Parent)
 	if err != nil {
-		return fmt.Errorf("parent %s: %w", opts.Parent, err)
+		return nil, fmt.Errorf("parent %s: %w", opts.Parent, err)
 	}
 	st, err := repo.Get(parentID)
 	if err != nil {
-		return fmt.Errorf("parent %s: %w", parentID, err)
+		return nil, fmt.Errorf("parent %s: %w", parentID, err)
 	}
 	if st.Ticket.Kind != ticket.KindEpic {
-		return fmt.Errorf("%w: %s is not an epic", app.ErrNotAnEpic, parentID)
+		return nil, fmt.Errorf("%w: %s is not an epic", app.ErrNotAnEpic, parentID)
 	}
 	if opts.Path == "" {
 		opts.Path = st.Ticket.Path
 	}
 	if err := app.ValidateEpicChildRepository(st.Ticket, &ticket.Ticket{ID: opts.ID, Path: opts.Path}); err != nil {
-		return err
+		return nil, err
 	}
 	opts.Parent = parentID
-	return nil
+	return st.Ticket, nil
 }
 
 // ReadDescription reads the markdown a ticket body starts with. The path "-"

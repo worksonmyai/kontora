@@ -157,15 +157,13 @@ pauses if the new graph cannot hold the saved node, loop counts or last result,
 or if the workflow waits.
 `retry` preserves executable identity and loop counts and is refused at `end`.
 At a paused command condition, `retry` preserves producer evidence and reruns
-only the command. The daemon refuses Retry while a condition journal exists.
-Use `workflow-recover` only if the ticket asks you to acknowledge termination.
-`skip` and `set-stage` are refused for graphs.
+only the command. `skip` and `set-stage` are refused for graphs.
 
-`kontora workflow-restart ID` creates a new execution at entry with fresh visit
-and loop counters, retaining history and worktree.
-`kontora workflow-recover --execution-id ID --revision N TICKET_ID` acknowledges
-termination for inspected state. Inspect processes, journals, results and
-worktree first; recovery does not start work. Both controls require the daemon.
+`kontora workflow-restart ID` requires the daemon. It creates a new execution at
+entry with fresh visit and loop counters. It retains history and the worktree.
+The daemon handles cleanup for Retry and Restart. If it cannot confirm the prior
+work stopped, it reports the blocker and refuses replacement. Offline retry
+cannot clear interrupted executions. Use the dashboard or a daemon-backed CLI retry.
 Graph annotations and Plannotator rework are deferred and refused.
 
 See `kontora skills show config Compatibility` before enabling graphs or adding

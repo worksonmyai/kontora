@@ -195,19 +195,3 @@ func (s *Server) handleWorkflowRestartFrom(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, info)
 }
-
-func (s *Server) handleWorkflowRecover(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ExecutionID string `json:"execution_id"`
-		Revision    uint64 `json:"revision"`
-	}
-	if err := decodeWorkflowRelease(w, r, &body, []string{"execution_id", "revision"}); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if body.ExecutionID == "" {
-		writeJSONError(w, http.StatusBadRequest, "execution_id must not be empty")
-		return
-	}
-	s.handleAction(w, r, func(id string) error { return s.svc.WorkflowRecover(id, body.ExecutionID, body.Revision) })
-}

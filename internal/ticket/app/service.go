@@ -226,6 +226,12 @@ func (s *Service) setStatus(id string, status ticket.Status) (Result, error) {
 
 // Retry resets a ticket to todo with attempt=0 for re-processing.
 func (s *Service) Retry(id string) (Result, error) {
+	return s.RetryWithSetup(id, nil)
+}
+
+// RetryWithSetup lets the daemon settle interrupted work under the same lock as Retry.
+// Setup runs after validation and may update the stored ticket before Retry applies.
+func (s *Service) RetryWithSetup(id string, setup func(MutationRepository, *StoredTicket) error) (Result, error) {
 	resolved, err := s.repo.Resolve(id)
 	if err != nil {
 		return Result{}, err
@@ -242,7 +248,7 @@ func (s *Service) Retry(id string) (Result, error) {
 			}
 			return prepared.Validate(scoped.repo, t)
 		}
-		return scoped.retry(id)
+		return scoped.retry(id, setup)
 	})
 }
 
@@ -259,7 +265,7 @@ func validateRetry(t *ticket.Ticket, resolved string) error {
 	return nil
 }
 
-func (s *Service) retry(id string) (Result, error) {
+func (s *Service) retry(id string, setup func(MutationRepository, *StoredTicket) error) (Result, error) {
 	resolved, err := s.repo.Resolve(id)
 	if err != nil {
 		return Result{}, err
@@ -276,6 +282,11 @@ func (s *Service) retry(id string) (Result, error) {
 		return Result{}, err
 	}
 
+	if setup != nil {
+		if err := setup(s.repo, st); err != nil {
+			return Result{}, err
+		}
+	}
 	if err := retryWorkflow(s.cfg(), st.Ticket); err != nil {
 		return Result{}, err
 	}

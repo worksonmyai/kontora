@@ -121,7 +121,6 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("POST /api/tickets/{id}/workflow-restart", s.handleWorkflowRestart)
 	mux.HandleFunc("GET /api/tickets/{id}/workflow-restart-preview", s.handleWorkflowRestartPreview)
 	mux.HandleFunc("POST /api/tickets/{id}/workflow-restart-from", s.handleWorkflowRestartFrom)
-	mux.HandleFunc("POST /api/tickets/{id}/workflow-recover", s.handleWorkflowRecover)
 	mux.HandleFunc("POST /api/tickets/{id}/workflow-release", s.handleWorkflowRelease)
 	mux.HandleFunc("POST /api/workflow-events/deployment", s.handleDeploymentRelease)
 	mux.HandleFunc("POST /api/tickets/{id}/run", s.handleRun)

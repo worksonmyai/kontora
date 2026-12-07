@@ -21,6 +21,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/frontmatter"
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/notify"
@@ -96,18 +97,8 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 	}
 	defer release()
 	cfg := d.config()
-	var id string
-	var err error
-	id, err = cli.GenerateID(cfg, req.Path)
-	if err != nil {
-		return web.TicketInfo{}, fmt.Errorf("generating ticket id: %w", err)
-	}
-
-	filePath := filepath.Join(config.ExpandTilde(cfg.TicketsDir), id+".md")
-
-	// "none" is the opt-out sentinel, not a pipeline or agent name; cli.New
-	// clears it. Checking here rather than relying on cli.New keeps the API
-	// answering 400 instead of 500.
+	// "none" is the opt-out sentinel, not a pipeline or agent name.
+	// Checking here keeps the API answering 400 instead of 500.
 	if req.Pipeline != "" && req.Pipeline != config.NoneSentinel {
 		if _, ok := cfg.Pipelines[req.Pipeline]; !ok {
 			return web.TicketInfo{}, fmt.Errorf("%w %q", web.ErrUnknownPipeline, req.Pipeline)
@@ -119,13 +110,7 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 		}
 	}
 
-	// cli.New writes the file itself, so the content is not available to record
-	// up front. Suppressing the creation event loses nothing: the parse below
-	// registers the ticket that the event would have registered.
-	d.recordSelfWriteBlind(filePath)
-
-	opts := cli.NewOpts{
-		ID:             id,
+	prepared, err := cli.PrepareNewTicket(cfg, cli.NewOpts{
 		Path:           req.Path,
 		Pipeline:       req.Pipeline,
 		Agent:          req.Agent,
@@ -139,42 +124,54 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 		Parent:         req.Parent,
 		Notify:         req.Notify,
 		NotifyChannels: req.NotifyChannels,
-		NoEdit:         true,
-	}
-	_, err = cli.NewContext(ctx, cfg, opts)
+	})
 	if err != nil {
-		d.forgetSelfWrite(filePath)
 		return web.TicketInfo{}, fmt.Errorf("creating ticket: %w", mapAppError(err))
 	}
-
-	t, err := ticket.ParseFile(filePath)
+	t, err := ticket.ParseBytes(prepared.Data)
 	if err != nil {
-		return web.TicketInfo{}, fmt.Errorf("parsing created ticket: %w", err)
+		return web.TicketInfo{}, fmt.Errorf("parsing prepared ticket: %w", err)
 	}
-
-	d.mu.Lock()
-	ts := newTicketState(t, filePath)
-	d.tickets[id] = ts
-	// Seeded explicitly: recordSelfWriteBlind above ate the watcher event, and
-	// cli.New published the new file, so this path reaches
-	// neither handleFileChanged nor writeTicketFile.
-	d.observe(t, notify.OriginObserved)
-	d.warnUnmatchedNotifyLocked(cfg, t)
-	if t.Status == "todo" {
-		d.enqueue(t)
+	path := filepath.Join(config.ExpandTilde(cfg.TicketsDir), prepared.ID+".md")
+	var write event.PluginWrite
+	if name := pluginWriter(ctx); name != "" {
+		write = event.PluginWrite{Name: name, Kind: event.TicketCreated}
 	}
-	// A new child moves its epic; a new epic settles against whatever children
-	// already name it.
-	if t.Kind == ticket.KindEpic {
-		d.rederiveEpicLocked(id, "")
-	} else {
-		d.rederiveParentEpicLocked(t)
+	var info web.TicketInfo
+	err = d.withTicketMutationScope(ctx, notify.OriginObserved, func(repo app.MutationRepository) error {
+		if t.Parent != "" {
+			parent, err := repo.Get(t.Parent)
+			if err != nil {
+				return fmt.Errorf("parent %s: %w", t.Parent, err)
+			}
+			if err := prepared.ValidateParent(parent.Ticket); err != nil {
+				return err
+			}
+		}
+		ts, err := d.publishNewTicketLocked(ctx, t, path, prepared.Data, notify.OriginObserved, write)
+		if err != nil {
+			return err
+		}
+		d.warnUnmatchedNotifyLocked(cfg, t)
+		if t.Status == ticket.StatusTodo {
+			d.enqueue(t)
+		}
+		// A new child moves its epic; a new epic settles against whatever children
+		// already name it.
+		change := epicPluginChange{writer: write.Name}
+		if t.Kind == ticket.KindEpic {
+			d.rederiveEpicLocked(t.ID, "", change)
+		} else {
+			d.rederiveParentEpicLocked(t, change)
+		}
+		info = d.buildTicketInfo(cfg, ts, false)
+		d.broadcastTicketUpdate(t.ID)
+		d.signalSchedule()
+		return nil
+	})
+	if err != nil {
+		return web.TicketInfo{}, fmt.Errorf("creating ticket: %w", mapAppError(err))
 	}
-	info := d.buildTicketInfo(cfg, ts, false)
-	d.broadcastTicketUpdate(id)
-	d.signalSchedule()
-	d.mu.Unlock()
-
 	return info, nil
 }
 
@@ -252,38 +249,59 @@ func (d *Daemon) UploadTicket(content []byte) (web.TicketInfo, error) {
 }
 
 func (d *Daemon) createTicketFile(t *ticket.Ticket, path string) (web.TicketInfo, error) {
+	data, err := t.Marshal()
+	if err != nil {
+		return web.TicketInfo{}, err
+	}
+	ctx := context.Background()
 	var info web.TicketInfo
-	err := d.withTicketMutation(func(_ app.MutationRepository) error {
-		if err := d.checkTransferAdmissionLocked(t.ID); err != nil {
-			return err
-		}
-		if err := ticket.RejectImportedOwnership(t); err != nil {
-			return err
-		}
-		if _, err := os.Lstat(filepath.Join(filepath.Dir(path), t.ID+".notes.json")); !errors.Is(err, os.ErrNotExist) {
-			if err == nil {
-				err = os.ErrExist
-			}
-			return err
-		}
-		data, err := t.Marshal()
+	err = d.withTicketMutation(func(_ app.MutationRepository) error {
+		ts, err := d.publishNewTicketLocked(ctx, t, path, data, notify.OriginRequest, event.PluginWrite{})
 		if err != nil {
 			return err
 		}
-		d.recordSelfWrite(path, data)
-		if err := ticket.PublishNew(path, data, 0o644); err != nil {
-			d.forgetSelfWrite(path)
-			return err
-		}
-		ts := newTicketState(t, path)
-		d.tickets[t.ID] = ts
-		d.observe(t, notify.OriginRequest)
 		info = d.buildTicketInfo(d.config(), ts, false)
 		d.broadcastTicketUpdate(t.ID)
 		d.signalSchedule()
 		return nil
 	})
 	return info, err
+}
+
+// Keep the board mutation lock and d.mu held through first observation.
+func (d *Daemon) publishNewTicketLocked(ctx context.Context, t *ticket.Ticket, path string, data []byte, origin notify.Origin, write event.PluginWrite) (*ticketState, error) {
+	dir := expandTilde(d.config().TicketsDir)
+	if !ticket.IsSafeID(t.ID) || !ticket.IsCanonicalPath(path, t.ID) || filepath.Clean(filepath.Dir(path)) != filepath.Clean(dir) {
+		return nil, fmt.Errorf("ticket id does not match destination")
+	}
+	if err := d.checkTransferAdmissionLocked(t.ID); err != nil {
+		return nil, err
+	}
+	if err := ticket.RejectImportedOwnership(t); err != nil {
+		return nil, err
+	}
+	if _, tracked := d.tickets[t.ID]; tracked {
+		return nil, fmt.Errorf("ticket %s is already tracked: %w", t.ID, os.ErrExist)
+	}
+	for _, destination := range []string{path, filepath.Join(dir, t.ID+".notes.json")} {
+		if _, err := os.Lstat(destination); err == nil {
+			return nil, fmt.Errorf("%s: %w", destination, os.ErrExist)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d.recordSelfWrite(path, data)
+	if err := ticket.PublishNew(path, data, 0o644); err != nil {
+		d.forgetSelfWrite(path)
+		return nil, err
+	}
+	ts := newTicketState(t, path)
+	d.tickets[t.ID] = ts
+	d.observeTicket(t, origin, write)
+	return ts, nil
 }
 
 // Materialize root merges so DeleteField cannot expose inherited provenance or schedules.
@@ -608,7 +626,7 @@ func (d *Daemon) DeleteTicket(id string) error {
 		delete(d.tickets, id)
 		d.forgetNotifyLocked(id)
 		if current.Parent != "" {
-			d.rederiveEpicLocked(current.Parent, "")
+			d.rederiveEpicLocked(current.Parent, "", epicPluginChange{})
 		}
 		if err := os.Remove(sidecar); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -739,8 +757,7 @@ func (d *Daemon) RetryTicket(id string) error {
 		return admissionErr
 	}
 	defer release()
-	_, err := d.workflowRetryService(context.Background(), id, true).Retry(id)
-	return mapAppError(err)
+	return d.retryTicketRequest(context.Background(), id, true)
 }
 
 func (d *Daemon) prepareActiveEpicRun(svc *app.Service, cfg *config.Config, id string) (*app.PreparedExecutionSettings, error) {
@@ -781,7 +798,7 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 	initialCfg := d.config()
 	// Resolve Git identities outside the mutation lock. Validate the snapshot
 	// inside the lock before retargeting children.
-	svc := d.buildServiceContext(ctx, nil)
+	svc := d.buildServiceContext(ctx)
 	prepared, err := d.prepareActiveEpicRun(svc, initialCfg, id)
 	if err != nil {
 		return mapAppError(err)
@@ -967,8 +984,7 @@ func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) er
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_, err := d.workflowRetryService(ctx, id, false).Retry(id)
-		return mapAppError(err)
+		return d.retryTicketRequest(ctx, id, false)
 	default:
 		switch newStatus {
 		case "open", "done", "cancelled", "human_review":
@@ -978,7 +994,7 @@ func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) er
 				return fmt.Errorf("%w: unknown status %q", web.ErrInvalidState, newStatus)
 			}
 		}
-		_, err := d.buildServiceContext(ctx, nil).SetStatus(id, ticket.Status(newStatus))
+		_, err := d.buildServiceContext(ctx).SetStatus(id, ticket.Status(newStatus))
 		return mapAppError(err)
 	}
 }
@@ -2100,6 +2116,9 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 	info := web.TicketInfoFromView(v)
 	info.CanEdit = !ts.ticket.HasOwnershipMetadata()
 	info.CanControl = !ts.ticket.HasOwnershipMetadata()
+	if info.CanControl {
+		info.PluginRelease = d.pluginReleaseInfo(cfg, ts.ticket)
+	}
 	if strings.TrimSpace(info.Branch) == "" {
 		info.AutoBranch = autoTicketBranch(cfg, ts.ticket)
 	}
@@ -2148,6 +2167,22 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 		info.Blocks, info.Children = d.relatedLocked(cfg, ts.ticket.ID)
 	}
 	return info
+}
+
+func (d *Daemon) pluginReleaseInfo(cfg *config.Config, t *ticket.Ticket) *web.PluginReleaseInfo {
+	w := workflowWait(t)
+	if w == nil || !ticket.IsPluginWaitKind(w.Kind) || w.Disarmed || w.Phase != "pending" || w.Deadline.IsZero() ||
+		t.Status != ticket.StatusPaused || t.ClaimedBy != d.instanceName {
+		return nil
+	}
+	// Reload publishes the new graph before wait reconciliation can disarm the old wait.
+	if _, err := validatedWaitGraph(cfg, t); err != nil {
+		return nil
+	}
+	if ms := w.Deadline.Sub(d.waitNow()).Milliseconds(); ms > 0 {
+		return &web.PluginReleaseInfo{ConfigRevision: d.configRevision(cfg), RemainingMS: ms}
+	}
+	return nil
 }
 
 // decorateNotes fills in what the body alone cannot say: the author's kind,

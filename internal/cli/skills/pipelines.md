@@ -7,7 +7,7 @@ explicit nodes and edges; YAML list order does not determine execution order.
 
 Both kinds are supported, and `kontora setup` writes legacy pipelines. This
 reference calls the second kind a graph. "Workflow" also means a graph:
-`workflow-simulate`, `workflow-restart`, `workflow-recover` and `graph_state`
+`workflow-simulate`, `workflow-restart` and `graph_state`
 apply only to graphs.
 
 See [Pipelines](https://worksonmyai.github.io/kontora/configuration/#pipelines) for configuration examples.
@@ -28,7 +28,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
-| Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts again from `entry`, or from a node with `--from`. |
+| Retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts at `entry` by default. Use `--from NODE` to start at a selected node. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
 | Shell checks and conditions | No. | `check` and `condition` nodes. |
 | Waits and plugin actions | No. | `wait` and `action` nodes. |
@@ -314,27 +314,32 @@ observed exit codes. Blocked or malformed results pause the same visit.
 Timeout, interruption, provider or infrastructure errors, and uncertain termination
 pause rather than taking ordinary failure edges.
 
-Graph controls are listed below. Restart and recovery require a daemon.
-For an executable visit, local CLI retry only updates the ticket file. It
-refuses if the running daemon may still own the execution.
-
-- `kontora retry ID` repeats the same executable visit with a fresh invocation;
-  execution identity, visit identity and loop counts stay unchanged. Refused at
-  an `end` node.
-- `kontora workflow-restart ID` creates a new execution at entry with fresh visit
-  and loop counters. History, sidecar numbering and worktree stay intact.
-- `kontora workflow-restart --from NODE ID` starts that new execution at `NODE`
-  and follows the current graph from there. It refuses end nodes, conditions,
-  nodes that reach a condition without a producer, and tickets with a live wait,
-  continuation, probe, recovery journal or unresolved dependency.
-  `graph_state.start_node` records the selected node. A first agent with
-  `handoff: previous` runs without a handoff, and the preview warns about it.
-- `kontora workflow-recover --execution-id ID --revision N TICKET_ID`
-  acknowledges termination for the inspected saved state. First inspect
-  processes, invocation journals, results and worktree. Stale identity or revision
-  requires fresh inspection. Recovery does not launch work or reset counts;
-  retry is separate. A missing tmux window does not prove descendants stopped.
+- `kontora retry ID` repeats the same executable visit with a fresh invocation.
+  Execution identity, visit identity and loop counts stay unchanged. Retry is
+  refused at an `end` node.
+- `kontora workflow-restart ID` requires the daemon. It creates a new execution
+  at entry with fresh visit and loop counters. History, sidecar numbering and
+  the worktree stay intact.
+- `kontora workflow-restart --from NODE ID` starts the new execution at `NODE`
+  under the current graph. The `graph_state.start_node` field records the selected
+  node. If the first node to run is an agent with `handoff: previous`, the preview
+  warns that there is no earlier output to pass. The daemon requires a saved
+  execution and refuses an active wait, queued continuation, running probe or
+  pending recovery record.
+  See `kontora skills show cli 'kontora workflow-restart'` for target restrictions.
 - `skip` and `set-stage` are refused for graphs.
+
+On daemon restart, Kontora reapplies saved transitions. If a node was
+interrupted, Kontora requeues the same visit after it confirms the prior launch
+stopped or never started. Claude and Pi can resume the saved conversation.
+Unconfirmed termination, timeouts, and interrupted finalization still pause.
+Recovery can repeat unfinished checks, plugin actions, and start hooks.
+
+The daemon handles cleanup for Retry, Run again, and restart at entry. If prior
+work is still active or termination is uncertain, it reports the blocker and
+refuses replacement. A missing tmux window alone does not prove that detached
+processes stopped. Offline CLI retry cannot clear interrupted executions. Use
+the dashboard or a daemon-backed CLI retry.
 
 History's `workflow_execution_id` and `node_visit_id` distinguish intentional
 loop visits and new executions from failure retries. A positive run index alone
@@ -392,10 +397,14 @@ that fit in a result file, ordinary agent failures, declared wait outcomes,
 and plugin action ports.
 It keeps the preceding result through waits and reports witnesses for incompatible
 inputs. It warns when a reached condition never takes one of its branches.
+It also shows a witness when a deployment wait or a plugin wait that needs
+`worktree` or `commit` can be reached before an agent or check completes.
+Preflight assumes each earlier wait can release or time out. It does not look
+for a checkout. At runtime, an existing checkout can let the wait start; it does
+not release the wait. The checkout warning does not fail the command.
 If work remains when the step budget is exhausted, preflight reports
-`inconclusive` and omits untaken-branch warnings. Rejection witnesses still
-apply. Neither mode reads tickets or validates actual commands or release
-authority.
+`inconclusive` and omits untaken-branch warnings. Neither mode reads tickets or
+validates actual commands or release authority.
 
 To install the recipe, merge the YAML under `stages:` and `pipelines:` and set
 the agent on all three agent nodes. Replace `exit 2` on `tests` and
@@ -497,10 +506,9 @@ edges:
 Add one edge for each declared port. There is no automatic `timeout` edge.
 The callback uses one worker slot and can change external state. If it errors
 or times out, the ticket pauses without taking an edge. Inspect the action's
-effects and confirm the prior execution stopped. If recovery is required,
-acknowledge it with `workflow-recover` using the execution ID and revision.
-Retry separately only if repeating the action is safe. A later agent with
-`handoff: previous` can receive the accepted action summary.
+effects before retrying. Retry only if repeating the action is safe. The daemon
+keeps the launch reserved if it cannot confirm the action stopped. A later agent
+with `handoff: previous` can receive the accepted action summary.
 
 Supply `{"node":"package","port":"uploaded"}` in a simulation. Preflight explores
 each action port. Neither mode calls the action.
@@ -536,12 +544,12 @@ release. The evaluation adds no run history row. When evaluation itself takes
 the graph to an `end`, it does not start a final summary. Output goes to
 `<logs_dir>/<id>/conditions/<node>.<evaluation_id>.log`.
 
-Retry reruns the condition, not the preceding executable. A workflow restart can reach
-it again. After a daemon restart, the daemon requeues an interrupted evaluation
-once it confirms termination. The daemon refuses Retry while a condition journal
-exists at `<logs_dir>/<id>/workflow-condition.json`. Use `workflow-recover` only
-if the ticket asks you to acknowledge termination. Inspect the processes and
-journal before acknowledging termination, then retry separately.
+Retry reruns the condition, not the preceding executable. A workflow restart can
+reach it again. At startup, the daemon uses `<logs_dir>/<id>/workflow-condition.json`
+to replay saved results or requeue an interrupted evaluation after confirming
+termination. Keep the journal. Use the dashboard or a daemon-backed CLI retry
+for a paused condition. The daemon checks the journal before retrying and refuses
+replacement if it cannot confirm termination.
 
 See `kontora skills show cli 'Command condition environment'` for variables.
 Simulation takes a condition event with only `node` and `exit_code`. Preflight
@@ -591,7 +599,7 @@ sharing ordinary worker capacity without an LLM call:
 | Exit `1` | Schedule another poll from completion time. |
 | Other exit, confirmed timeout or runner failure | Wake with `error`. |
 | Overall deadline reached | Wake with `deadline`; deadline wins over late results. |
-| Uncertain termination | Require recovery before replacement. |
+| Uncertain termination | Block replacement until the daemon confirms the probe stopped. |
 
 Timer waits wake with `timer`. Missed polls are not replayed. Capacity can delay probes,
 but timer/deadline reconciliation needs no slot. Output keeps a UTF-8-safe excerpt up to 16 KiB,
@@ -608,18 +616,16 @@ Same-status changes do not send notifications, and a wake has no dedicated notif
 The API exposes wait kind, phase, deadline, next poll, wake allowance and diagnostics.
 The dashboard and TUI show release instructions.
 
-If probe termination is uncertain, inspect processes, worktree, results and journals.
-Run `kontora workflow-recover --execution-id EXECUTION_ID --revision N TICKET_ID` for the inspected state.
-Acknowledgement does not start work. Retry separately to re-arm a surviving wait.
-A cancelled workflow stays cancelled. An elapsed deadline does not bypass recovery.
+Retry re-arms an eligible wait only after the daemon confirms that any prior
+probe stopped. A cancelled wait stays cancelled. An elapsed deadline does not
+bypass the termination check.
 
 Branch reservations survive parking and queued continuation. Changed/missing worktrees block progress;
 Kontora does not silently recreate them. Queued continuations survive restarts and dependency blocking,
 even with `auto_pick_up: false`. Dependencies and ownership still apply.
 A config mismatch blocks wait progress without resetting the saved wake time, deadline, or next poll time.
 Restore the matching config and retry if Kontora paused the wait or continuation.
-Complete any required recovery before retrying. To use the new config, inspect the saved state
-and explicitly restart the workflow.
+To use the new config, inspect the saved state and explicitly restart the workflow.
 
 Human release requires inspected execution/wait identity, revision, request ID and reason.
 Deployment release requires repository, exact environment, full deployed commit and event ID.
@@ -660,8 +666,10 @@ Plugin probes run in the daemon and use no worker slot. A temporary error is
 recorded as `probe_error` and retried. A permanent error pauses the ticket.
 At the deadline, Kontora takes `timeout` only if the last recorded probe finished
 before the deadline and returned without error. Otherwise Kontora pauses the
-ticket. If the deadline expired without a successful last probe, inspect the wait
-and use `workflow-restart` instead of `retry`.
+ticket. After the deadline, retry can only take `timeout` and cannot run another
+probe. Let any saved transition or accepted release finish before deciding. If
+no probe result was recorded or the last probe returned an error, retry cannot
+rearm the wait. `workflow-restart` starts at entry and can repeat earlier actions.
 To release a pending, armed plugin wait, use `kontora release --port PORT` with
 the inspected identity. See `kontora skills show cli 'kontora release'`.
 
@@ -714,8 +722,9 @@ Graph controls and refusals are described above:
 - `kontora run ID` — enqueue an `open` or `todo` ticket.
 
 Daemon/API retry and skip queue dependency-ready work even with `auto_pick_up: false`.
-Local CLI retry and skip only update the ticket file; they do not enqueue.
-Use `kontora run TICKET_ID` afterward when automatic pickup is off.
+Offline CLI retry and skip only update the ticket file; they do not enqueue.
+Use `kontora run TICKET_ID` afterward when automatic pickup is off. Offline retry
+cannot clear interrupted executions. Use the dashboard or a daemon-backed CLI retry.
 
 `skip` and `set-stage` require a pipeline and stopped execution. Pause first,
 wait for termination, and close any active Plannotator review. A persisted
@@ -768,10 +777,10 @@ Kontora adds the reason as a system note. Session-backed runs match
 `failure_patterns` against assistant text only. If the run writes no session
 file, Kontora does not match patterns against its raw output.
 
-For unsupervised work, a daemon restart mid-stage puts the ticket back to `todo`
-and schedules the stage again. For `claude` and `pi` the run resumes the
-interrupted conversation and gets `resume_prompt` instead of the stage prompt,
-so the agent continues rather than starting over on its half-finished work.
+After a daemon restart, unsupervised work returns to `todo` only after Kontora
+confirms the previous launch stopped or never started. For `claude` and `pi`,
+the run can resume the interrupted conversation. A resumed run gets
+`resume_prompt` instead of the stage prompt, so the agent can continue its work.
 Supervised work first follows the reconciliation rules below.
 
 ## Supervised results and recovery

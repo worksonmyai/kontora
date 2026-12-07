@@ -16,6 +16,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
 func readWorkflowWaitTestProbeJournal(t *testing.T, h *testHarness) *workflowProbeJournal {
@@ -228,7 +229,7 @@ func TestWorkflowWaitProbeResultJournalRecovery(t *testing.T) {
 	}
 }
 
-func TestWorkflowWaitLaunchedProbeRequiresRecovery(t *testing.T) {
+func TestWorkflowWaitLaunchedProbeWithoutStopProofStaysBlocked(t *testing.T) {
 	for _, launchCommitted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("launch-ticket-committed-%t", launchCommitted), func(t *testing.T) {
 			h, _, clock, path := newWorkflowWaitTestFixture(t, "check")
@@ -241,6 +242,7 @@ func TestWorkflowWaitLaunchedProbeRequiresRecovery(t *testing.T) {
 				Revision: active.Revision, Path: path, Repository: w.Repository, Branch: w.Branch, RepoPath: before.Path,
 				Fingerprint: active.DefinitionFingerprint, Phase: "launched", Active: active.Clone()}
 			require.NoError(t, saveWorkflowProbe(h.cfg, journal))
+			saved := readWorkflowWaitTestProbeJournal(t, h)
 			if launchCommitted {
 				require.NoError(t, before.SetField("graph_state", active))
 				saveWorkflowWaitTestTicket(t, path, before)
@@ -251,6 +253,7 @@ func TestWorkflowWaitLaunchedProbeRequiresRecovery(t *testing.T) {
 				return workflowWaitTestResult(clock, 0), nil
 			}))
 			require.NoError(t, second.initialScan(h.tasksDir))
+			clock.Advance(w.Deadline.Sub(clock.Now()) + time.Minute)
 			for range 3 {
 				second.recoverWorkflowProbes()
 				second.reconcileWorkflowWaits(context.Background())
@@ -268,22 +271,15 @@ func TestWorkflowWaitLaunchedProbeRequiresRecovery(t *testing.T) {
 			require.Zero(t, calls.Load())
 			require.Equal(t, 1, second.sem.used, "unknown probe termination retains exactly one slot across repeated scans")
 			require.Empty(t, second.workflowProbeJobs)
-			require.Error(t, second.RetryTicket(got.ID), "Retry must not infer process termination")
-			require.Error(t, second.WorkflowRecover(got.ID, got.GraphState.ExecutionID, got.GraphState.Revision-1))
-			require.NoError(t, second.WorkflowRecover(got.ID, got.GraphState.ExecutionID, got.GraphState.Revision))
-			ack := h.readTask("tst-wait.md")
-			require.Equal(t, "pending", ack.GraphState.Wait.Phase)
-			require.True(t, ack.GraphState.Wait.Disarmed, "recovery acknowledgment alone must not launch a replacement")
-			require.Equal(t, w.Deadline, ack.GraphState.Wait.Deadline)
-			require.Zero(t, second.sem.used)
-			require.NoFileExists(t, workflowProbePath(h.cfg, got.ID))
-			require.NoError(t, second.RetryTicket(got.ID))
-			rearmed := h.readTask("tst-wait.md")
-			require.False(t, rearmed.GraphState.Wait.Disarmed)
-			require.Equal(t, w.ID, rearmed.GraphState.Wait.ID)
-			require.Equal(t, w.Deadline, rearmed.GraphState.Wait.Deadline)
+			require.ErrorIs(t, second.RetryTicket(got.ID), web.ErrInvalidState, "Retry must not infer process termination")
+			require.ErrorIs(t, second.WorkflowRestart(got.ID), web.ErrInvalidState, "Restart must not infer process termination")
 			second.reconcileWorkflowWaits(context.Background())
-			require.Len(t, second.workflowProbeJobs, 1)
+			require.Equal(t, got, h.readTask("tst-wait.md"))
+			require.Equal(t, saved, readWorkflowWaitTestProbeJournal(t, h))
+			require.Equal(t, 1, second.sem.used)
+			require.Zero(t, calls.Load())
+			require.Empty(t, second.workflowProbeJobs)
+			require.Empty(t, second.queuedIDs())
 		})
 	}
 }
@@ -316,7 +312,15 @@ func TestWorkflowWaitUncertainProbeDoesNotLaunchReplacement(t *testing.T) {
 	require.Equal(t, 1, d.sem.used)
 	require.Empty(t, d.workflowProbeJobs)
 	require.Empty(t, d.queuedIDs())
-	require.Equal(t, "recovery_required", readWorkflowWaitTestProbeJournal(t, h).Phase)
+	j := readWorkflowWaitTestProbeJournal(t, h)
+	require.Equal(t, "recovery_required", j.Phase)
+	require.NotNil(t, j.Result)
+	require.False(t, j.Result.Stopped)
+	require.ErrorIs(t, d.RetryTicket(got.ID), web.ErrInvalidState)
+	require.ErrorIs(t, d.WorkflowRestart(got.ID), web.ErrInvalidState)
+	require.Equal(t, got, h.readTask("tst-wait.md"))
+	require.Equal(t, j, readWorkflowWaitTestProbeJournal(t, h))
+	require.Equal(t, 1, d.sem.used)
 }
 
 func TestWorkflowWaitProbeDiagnosticIsBoundedAndInvocationQualified(t *testing.T) {

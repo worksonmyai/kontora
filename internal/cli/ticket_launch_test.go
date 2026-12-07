@@ -118,10 +118,117 @@ func TestLocalMutationDoesNotTreatPastClaimAsLaunchFree(t *testing.T) {
 	holdDaemonLock(t, cfg.DaemonLockPath())
 	const body = "---\nid: tst-001\nstatus: paused\nkontora: true\nstarted_at: 2026-03-16T12:00:00Z\n---\n# Ticket\n"
 	writeTicket(t, cfg.TicketsDir, "tst-001.md", body)
-	for _, run := range []func(*config.Config, string) error{Retry, Skip, Delete} {
+	cfg.Web.Enabled = new(false)
+	require.ErrorContains(t, Retry(cfg, "tst-001"), "local daemon API disabled")
+	for _, run := range []func(*config.Config, string) error{Skip, Delete} {
 		require.ErrorContains(t, run(cfg, "tst-001"), "cannot safely change ticket tst-001 locally")
 	}
 	data, err := os.ReadFile(filepath.Join(cfg.TicketsDir, "tst-001.md"))
+	require.NoError(t, err)
+	assert.Equal(t, body, string(data))
+}
+
+func TestLiveWaitRetryUsesVerifiedDaemon(t *testing.T) {
+	const body = `---
+id: %q
+status: paused
+kontora: true
+stage: ci
+graph_state:
+  version: 2
+  execution_id: execution
+  revision: 3
+  wait:
+    id: wait
+    execution_id: execution
+    node_id: ci
+    kind: github/checks
+    phase: pending
+    disarmed: true
+---
+# Ticket
+`
+	for _, tc := range []struct {
+		name, id, wantError string
+		otherBoard          bool
+	}{
+		{name: "verified board", id: "tst-001"},
+		{name: "hand-edited ID", id: "tst-?ci#1%2F"},
+		{name: "daemon refuses", id: "tst-001", wantError: "wait probe is still active"},
+		{name: "other board", id: "tst-001", wantError: "does not match requested board", otherBoard: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := loadAttachTestConfig(t, t.TempDir())
+			holdDaemonLock(t, cfg.DaemonLockPath())
+			filename, body := tc.id+".md", fmt.Sprintf(body, tc.id)
+			writeTicket(t, cfg.TicketsDir, filename, body)
+			board := cfg.TicketsDir
+			if tc.otherBoard {
+				board = t.TempDir()
+			}
+			var verified, retried atomic.Int32
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, _ *http.Request) {
+				verified.Add(1)
+				_ = json.NewEncoder(w).Encode(web.ConfigInfo{TicketsDir: board})
+			})
+			mux.HandleFunc("POST /api/tickets/{id}/retry", func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tc.id, r.PathValue("id"))
+				assert.Positive(t, verified.Load())
+				retried.Add(1)
+				if tc.wantError != "" {
+					w.WriteHeader(http.StatusConflict)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": tc.wantError})
+				} else {
+					w.WriteHeader(http.StatusNoContent)
+				}
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			configureTestAPI(cfg, srv)
+
+			err := Retry(cfg, "tst")
+			if tc.wantError == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantError)
+			}
+			if tc.otherBoard {
+				assert.Zero(t, retried.Load())
+			} else {
+				assert.EqualValues(t, 1, retried.Load())
+			}
+			data, err := os.ReadFile(filepath.Join(cfg.TicketsDir, filename))
+			require.NoError(t, err)
+			assert.Equal(t, body, string(data))
+		})
+	}
+}
+
+func TestLocalRetryUsesDaemonForInterruptedWorkflow(t *testing.T) {
+	cfg := loadAttachTestConfig(t, t.TempDir())
+	holdDaemonLock(t, cfg.DaemonLockPath())
+	const id = "tst-001"
+	const body = "---\nid: tst-001\nstatus: paused\nkontora: true\ninvocation_id: interrupted\n---\n# Ticket\n"
+	writeTicket(t, cfg.TicketsDir, id+".md", body)
+	var retries atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/config":
+			_ = json.NewEncoder(w).Encode(web.ConfigInfo{TicketsDir: cfg.TicketsDir})
+		case "POST /api/tickets/" + id + "/retry":
+			retries.Add(1)
+			_, _ = w.Write([]byte(`{"id":"tst-001","status":"todo"}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	configureTestAPI(cfg, srv)
+	require.NoError(t, Retry(cfg, "tst"))
+	require.EqualValues(t, 1, retries.Load())
+	data, err := os.ReadFile(filepath.Join(cfg.TicketsDir, id+".md"))
 	require.NoError(t, err)
 	assert.Equal(t, body, string(data))
 }

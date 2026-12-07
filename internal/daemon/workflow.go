@@ -29,7 +29,10 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
 
-var errWorkflowNoSpawn = errors.New("workflow admission did not select an executable node")
+var (
+	errWorkflowNoSpawn     = errors.New("workflow admission did not select an executable node")
+	errWorkflowControlOnly = errors.New("workflow admission reached a wait or end node")
+)
 
 type workflowExecutionKey struct{}
 
@@ -120,10 +123,10 @@ func (d *Daemon) initializeWorkflow(cfg *config.Config, t *ticket.Ticket, graph 
 	}
 	if rec, loadErr := loadExecution(cfg, t.ID); !errors.Is(loadErr, os.ErrNotExist) {
 		if loadErr != nil {
-			return pause("workflow invocation journal is unreadable; inspect before recovery: " + loadErr.Error())
+			return pause("cannot read the previous workflow invocation: " + loadErr.Error())
 		}
 		if rec.GraphBefore != nil {
-			return pause("workflow invocation journal requires recovery before another invocation")
+			return pause("previous workflow invocation has not been resolved; use Retry")
 		}
 	}
 	if workflowConditionJournalExists(cfg, t.ID) {
@@ -149,7 +152,10 @@ func (d *Daemon) initializeWorkflow(cfg *config.Config, t *ticket.Ticket, graph 
 		return err
 	}
 	if after.Next == nil && after.Condition == nil {
-		return errWorkflowNoSpawn
+		if after.Rejected {
+			return errWorkflowNoSpawn
+		}
+		return errWorkflowControlOnly
 	}
 	return nil
 }
@@ -170,7 +176,7 @@ func workflowPickupCursor(t *ticket.Ticket, graph *config.WorkflowGraph, fingerp
 		return &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newID(), DefinitionFingerprint: fingerprint}, "", nil
 	}
 	if t.InvocationID != "" {
-		return nil, "", errors.New("workflow execution requires recovery acknowledgement before another invocation")
+		return nil, "", errors.New("previous workflow invocation has not been resolved")
 	}
 	if state.DefinitionFingerprint != fingerprint {
 		// Wait journals and releases are matched by fingerprint.
@@ -275,7 +281,7 @@ func (d *Daemon) bindAgentExecution(t *ticket.Ticket, p spawnAgentParams, params
 	params.RequireTermination = true
 	params.TerminalReported = func() bool { return terminalReported(rec.Invocation.ResultPath) }
 	params.LogFile = graphLogPath(p.cfg, t)
-	rec.Phase = "running"
+	rec.Phase, rec.RunnerTermination = "running", process.TerminationUnknown
 	return rec, saveExecution(p.cfg, rec)
 }
 
@@ -371,7 +377,7 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 			d.pauseUncertainWorkflow(task, cfg, t, path, rec)
 			return
 		}
-		finishFailure("workflow preparation interrupted; inspect before recovery")
+		finishFailure("workflow preparation interrupted")
 		return
 	}
 	p.repoPath, p.wtPath = repoPath, wtPath
@@ -415,8 +421,13 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 			h.ExecutionID == rec.Invocation.WorkflowExecutionID && h.DestinationVisitID == rec.Invocation.NodeVisitID {
 			rendered += prompt.PreviousHandoff(h)
 		}
-		p.rendered = rendered + buildOperationalAppendix(t.ID, path, wtPath, true, checkpointKind(p.agentCfg)) + graphResultInstructions(node)
-		attempt := d.runAgentOnce(task, t, p, binary, nil)
+		p.rendered = rendered + buildOperationalAppendix(t.ID, path, wtPath, true, checkpointKind(p.agentCfg))
+		attempt, bound := d.runGraphAgent(task, t, p, binary)
+		if bound == nil {
+			return
+		}
+		rec, p.boundExecution = bound, bound
+		task = context.WithValue(task, workflowExecutionKey{}, rec)
 		if !attempt.started && attempt.run.Result.StartedAt.IsZero() {
 			attempt.run.Result = run.Result
 			attempt.run.Result.ExitedAt = time.Now()
@@ -442,6 +453,27 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 	d.finishGraphTicket(root, task, cfg, log, t, path, p, node, run, stageStartCompleted)
 }
 
+func (d *Daemon) runGraphAgent(ctx context.Context, t *ticket.Ticket, p spawnAgentParams, binary string) (agentAttempt, *executionRecord) {
+	previous := d.resumableRecord(p)
+	attempt := d.runAgentOnce(ctx, t, p, binary, previous)
+	if previous == nil || !resumeCanStartFresh(ctx, attempt) {
+		return attempt, p.boundExecution
+	}
+	p.log.Warn("resume failed during startup; retrying with a fresh conversation", "stage", p.stageName)
+	d.removeResumeRecord(p.cfg, t.ID, p.stageName)
+	replacement, err := d.bindExecution(t, p, &RunnerParams{}, p.supervisionID)
+	if err != nil {
+		if !errors.Is(err, errExecutionChanged) {
+			d.retainFinalizationReservation(ctx, t)
+			p.log.Error("persist replacement workflow invocation", "err", err)
+		}
+		return agentAttempt{}, nil
+	}
+	p.boundExecution = replacement
+	ctx = context.WithValue(ctx, workflowExecutionKey{}, replacement)
+	return d.runAgentOnce(ctx, t, p, binary, nil), replacement
+}
+
 func graphResultInstructions(node config.WorkflowNode) string {
 	version := 2
 	if node.Wake != nil {
@@ -463,18 +495,18 @@ func (d *Daemon) pauseUncertainWorkflow(ctx context.Context, cfg *config.Config,
 	if err := saveExecution(cfg, rec); err != nil {
 		d.ticketLog(t.ID).Error("persist uncertain workflow", "err", err)
 	}
-	d.pauseExecution(context.WithoutCancel(ctx), t, path, "workflow termination is unconfirmed; inspect processes before recovery acknowledgement")
+	d.pauseExecution(context.WithoutCancel(ctx), t, path, "cannot confirm the previous workflow run stopped")
 }
 
 func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Config, t *ticket.Ticket, path string, p spawnAgentParams, node config.WorkflowNode, run agentRun) {
 	rec := run.Execution
-	run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", "workflow interrupted; inspect execution before recovery acknowledgement"
+	run.ForcePause, run.Outcome, run.OutcomeReason = true, "failed", "workflow interrupted"
 	if ctx.Err() == nil && errors.Is(run.Result.Interruption, context.DeadlineExceeded) {
 		timeout := node.Timeout.Duration
 		if node.Type == "agent" {
 			timeout = p.stageCfg.Timeout.Duration
 		}
-		run.OutcomeReason = fmt.Sprintf("node %s timed out after %s; inspect execution before recovery acknowledgement", node.ID, timeout)
+		run.OutcomeReason = fmt.Sprintf("node %s timed out after %s", node.ID, timeout)
 	}
 	// The operator may have already paused the ticket, but the stopped run still counts.
 	interruption := run.Result.Interruption
@@ -511,6 +543,9 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		return
 	}
 	rec.RunnerTermination = run.Result.Termination
+	if d.preserveWorkflowOnShutdown(root, task, p, t, run) {
+		return
+	}
 	if run.Result.Interruption != nil || task.Err() != nil {
 		d.pauseInterruptedWorkflow(task, cfg, t, path, p, node, run)
 		return
@@ -539,7 +574,7 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 	}
 	completion := &pipeline.GraphCompletion{NodeID: node.ID, VisitID: t.GraphState.VisitID,
 		InvocationID: rec.Invocation.ID, Outcome: run.Outcome, Verdict: run.Verdict, Port: run.ActionPort, ExitCode: run.Result.ExitCode,
-		InfrastructureError: run.ForcePause, Interrupted: run.Result.Interruption != nil || task.Err() != nil,
+		InfrastructureError: run.ForcePause, Interrupted: task.Err() != nil,
 		HookWarnings: hookWarnings}
 	// For a successful graph agent, classifyGraphExecution sets OutcomeReason
 	// to the validated result summary, not the transcript's final message.

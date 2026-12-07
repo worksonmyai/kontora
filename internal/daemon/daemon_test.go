@@ -35,6 +35,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/testutil"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/tmux"
+	"github.com/worksonmyai/kontora/internal/watcher"
 	"github.com/worksonmyai/kontora/internal/web"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
@@ -753,10 +754,13 @@ func TestUserPause(t *testing.T) {
 
 func TestExternalSetOpen(t *testing.T) {
 	h := newHarness(t)
-	cfg := h.defaultConfig("sleep", "sleep")
-	cfg.Agents["agent1"] = config.Agent{Binary: "sleep", Args: []string{"10"}}
-	cfg.Stages["step1"] = config.Stage{Prompt: ""}
-	d := h.newDaemon(cfg)
+	started := make(chan struct{})
+	d := h.newDaemon(h.defaultConfig("echo", "echo"), WithRunner(func(ctx context.Context, _ RunnerParams) (process.Result, error) {
+		now := time.Now()
+		close(started)
+		<-ctx.Done()
+		return process.Result{StartedAt: now, ExitedAt: time.Now(), ExitCode: -1, Termination: process.TerminationProcessGroupGone}, ctx.Err()
+	}))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -764,22 +768,19 @@ func TestExternalSetOpen(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- d.Run(ctx) }()
 
-	time.Sleep(200 * time.Millisecond)
+	path := h.writeTicket("tst-open.md", h.taskMD("tst-open", "todo", "one-stage"))
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("agent did not start")
+	}
 
-	h.writeTicket("tst-open.md", h.taskMD("tst-open", "todo", "one-stage"))
-
-	// Wait for it to start running.
-	h.waitForStatus("tst-open.md", ticket.StatusInProgress, 5*time.Second)
-
-	// Externally set status to open.
-	time.Sleep(100 * time.Millisecond)
-	openContent := strings.Replace(
-		h.taskMD("tst-open", "todo", "one-stage"),
-		"status: todo",
-		"status: open",
-		1,
-	)
-	path := h.writeTicket("tst-open.md", openContent)
+	running := h.readTask("tst-open.md")
+	require.Equal(t, ticket.StatusInProgress, running.Status)
+	require.NoError(t, running.SetField("status", string(ticket.StatusOpen)))
+	data, err := running.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o644))
 	d.handleFileChanged(path)
 
 	// Wait for agent to be killed — the ticket should stay open.
@@ -4524,17 +4525,6 @@ func TestSelfWriteSuppression(t *testing.T) {
 			want: []bool{true, false, false},
 		},
 		{
-			name: "a creation whose content the daemon does not know",
-			run: func(t *testing.T, d *Daemon, path string) []bool {
-				d.recordSelfWriteBlind(path)
-				writeFile(t, path, "written by the cli")
-				first := d.isSelfWrite(path)
-				writeFile(t, path, "external")
-				return []bool{first, d.isSelfWrite(path)}
-			},
-			want: []bool{true, false},
-		},
-		{
 			name: "a removed file is forgotten",
 			run: func(t *testing.T, d *Daemon, path string) []bool {
 				d.recordSelfWrite(path, []byte("daemon"))
@@ -4553,6 +4543,18 @@ func TestSelfWriteSuppression(t *testing.T) {
 			assert.Equal(t, tc.want, tc.run(t, d, filepath.Join(h.tasksDir, "tst-sw.md")))
 		})
 	}
+}
+
+func TestSelfWriteDoesNotHideFirstExternalEditAfterCreate(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	info, err := d.CreateTicket(web.CreateTicketRequest{Title: "New ticket", Path: h.repoDir, Status: "open"})
+	require.NoError(t, err)
+	path := h.writeTicket(info.ID+".md", h.taskMD(info.ID, "human_review", "one-stage"))
+	d.handleEvent(watcher.Event{Op: watcher.OpChanged, Path: path})
+	got, err := d.GetTicket(info.ID)
+	require.NoError(t, err)
+	require.Equal(t, "human_review", got.Status)
 }
 
 // TestRemovalIsNeverSuppressed: deleting a ticket the daemon has just written

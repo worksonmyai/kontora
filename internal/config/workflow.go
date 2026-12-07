@@ -1,8 +1,8 @@
 package config
 
 import (
-	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -173,7 +173,17 @@ func (g *WorkflowGraph) UnmarshalYAML(value *yaml.Node) error {
 		return err
 	}
 	type plain WorkflowGraph
-	return strictWorkflowDecode(value, (*plain)(g))
+	return decodeWorkflowYAML(value, (*plain)(g), "version", "entry", "nodes", "edges", "summary_prompt")
+}
+
+func (e *WorkflowEdge) UnmarshalYAML(value *yaml.Node) error {
+	type plain WorkflowEdge
+	return decodeWorkflowYAML(value, (*plain)(e), "from", "to")
+}
+
+func (p *WorkflowPort) UnmarshalYAML(value *yaml.Node) error {
+	type plain WorkflowPort
+	return decodeWorkflowYAML(value, (*plain)(p), "node", "port")
 }
 
 type workflowNodeYAML struct {
@@ -183,6 +193,16 @@ type workflowNodeYAML struct {
 
 type workflowNodePlain WorkflowNode
 
+var workflowNodeFields = map[string][]string{
+	"agent":     {"stage", "agent", "verdicts", "wake", "handoff", "final_outcome"},
+	"wait":      {"mode", "timeout", "environment", "poll", "with"},
+	"check":     {"command", "timeout"},
+	"action":    {"mode", "timeout", "with"},
+	"condition": {"when", "command", "timeout"},
+	"loop":      {"max"},
+	"end":       {"status"},
+}
+
 func (n WorkflowNode) MarshalYAML() (any, error) {
 	with, err := settingsYAML(n.With)
 	return workflowNodeYAML{workflowNodePlain: workflowNodePlain(n), With: with}, err
@@ -190,46 +210,15 @@ func (n WorkflowNode) MarshalYAML() (any, error) {
 
 func (n *WorkflowNode) UnmarshalYAML(value *yaml.Node) error {
 	var input workflowNodeYAML
-	if err := strictWorkflowDecode(value, &input); err != nil {
+	if err := value.Decode(&input); err != nil {
 		return err
 	}
 	*n = WorkflowNode(input.workflowNodePlain)
-	allowed := map[string]bool{"id": true, "type": true}
-	var fields []string
-	switch n.Type {
-	case "agent":
-		fields = []string{"stage", "agent", "verdicts", "wake", "handoff", "final_outcome"}
-	case "wait":
-		fields = []string{"mode", "timeout"}
-		if IsPluginType(n.Mode) {
-			fields = append(fields, "poll", "with")
-		} else {
-			fields = append(fields, "environment")
-		}
-	case "check":
-		fields = []string{"command", "timeout"}
-	case "action":
-		fields = []string{"mode", "timeout", "with"}
-	case "condition":
-		fields = []string{"when", "command", "timeout"}
-	case "loop":
-		fields = []string{"max"}
-	case "end":
-		fields = []string{"status"}
-	default:
-		return fmt.Errorf("node %q: unknown type %q", n.ID, n.Type)
-	}
-	for _, field := range fields {
-		allowed[field] = true
+	if err := n.validateYAMLFields(value); err != nil {
+		return err
 	}
 	for i := 0; i < len(value.Content); i += 2 {
 		key := value.Content[i].Value
-		if !allowed[key] {
-			if n.Type == "wait" {
-				return fmt.Errorf("node %q: field %q is not supported for wait mode %q", n.ID, key, n.Mode)
-			}
-			return fmt.Errorf("node %q: field %q is not supported for type %q", n.ID, key, n.Type)
-		}
 		if key == "poll" && n.Poll == nil {
 			return fmt.Errorf("node %q: poll must be a duration", n.ID)
 		}
@@ -256,6 +245,55 @@ func (n *WorkflowNode) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
+func (n WorkflowNode) validateYAMLFields(value *yaml.Node) error {
+	fields, knownType := workflowNodeFields[n.Type]
+	var issues []string
+	typeLocation := value
+	for i := 0; i < len(value.Content); i += 2 {
+		key := value.Content[i]
+		switch key.Value {
+		case "id":
+			continue
+		case "type":
+			typeLocation = value.Content[i+1]
+			continue
+		}
+		if !knownType {
+			if !isWorkflowNodeField(key.Value) {
+				issues = append(issues, fmt.Sprintf("line %d, column %d: field %q not found", key.Line, key.Column, key.Value))
+			}
+			continue
+		}
+		allowed := slices.Contains(fields, key.Value)
+		if n.Type == "wait" {
+			switch key.Value {
+			case "environment":
+				allowed = !IsPluginType(n.Mode)
+			case "poll", "with":
+				allowed = IsPluginType(n.Mode)
+			}
+			if !allowed {
+				issues = append(issues, fmt.Sprintf("node %q: line %d, column %d: field %q is not supported for wait mode %q", n.ID, key.Line, key.Column, key.Value, n.Mode))
+			}
+		} else if !allowed {
+			issues = append(issues, fmt.Sprintf("node %q: line %d, column %d: field %q is not supported for type %q", n.ID, key.Line, key.Column, key.Value, n.Type))
+		}
+	}
+	if !knownType {
+		issues = append(issues, fmt.Sprintf("line %d, column %d: node %q: unknown type %q", typeLocation.Line, typeLocation.Column, n.ID, n.Type))
+	}
+	return workflowYAMLTypeErrors(issues, nil)
+}
+
+func isWorkflowNodeField(key string) bool {
+	for _, fields := range workflowNodeFields {
+		if slices.Contains(fields, key) {
+			return true
+		}
+	}
+	return false
+}
+
 func (n WorkflowNode) validateConditionYAMLField(key string) error {
 	switch key {
 	case "when":
@@ -277,14 +315,42 @@ func (n WorkflowNode) validateConditionYAMLField(key string) error {
 	return nil
 }
 
-func strictWorkflowDecode(value *yaml.Node, out any) error {
-	data, err := yaml.Marshal(value)
-	if err != nil {
-		return err
+func (w *WorkflowWake) UnmarshalYAML(value *yaml.Node) error {
+	type plain WorkflowWake
+	return decodeWorkflowYAML(value, (*plain)(w), "max", "check_timeout")
+}
+
+func (w *WorkflowCondition) UnmarshalYAML(value *yaml.Node) error {
+	type plain WorkflowCondition
+	return decodeWorkflowYAML(value, (*plain)(w), "field", "equals", "not_equals", "in")
+}
+
+// Check fields on the original node because Node.Decode does not support KnownFields.
+func decodeWorkflowYAML(node *yaml.Node, out any, fields ...string) error {
+	var issues []string
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i < len(node.Content); i += 2 {
+			key := node.Content[i]
+			if !slices.Contains(fields, key.Value) {
+				issues = append(issues, fmt.Sprintf("line %d, column %d: field %q not found", key.Line, key.Column, key.Value))
+			}
+		}
 	}
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	decoder.KnownFields(true)
-	return decoder.Decode(out)
+	return workflowYAMLTypeErrors(issues, node.Decode(out))
+}
+
+func workflowYAMLTypeErrors(issues []string, err error) error {
+	if err != nil {
+		if typeErr, ok := errors.AsType[*yaml.TypeError](err); ok {
+			issues = append(issues, typeErr.Errors...)
+		} else {
+			return err
+		}
+	}
+	if len(issues) != 0 {
+		return &yaml.TypeError{Errors: issues}
+	}
+	return nil
 }
 
 func validateGraphYAML(node *yaml.Node) error {
@@ -292,6 +358,10 @@ func validateGraphYAML(node *yaml.Node) error {
 		return fmt.Errorf("workflow graph on line %d: aliases are not supported", node.Line)
 	}
 	if node.Kind == yaml.MappingNode {
+		// The decoder skips UnmarshalYAML for null tags, even on mappings.
+		if node.ShortTag() == "!!null" {
+			return fmt.Errorf("workflow graph on line %d, column %d: a mapping cannot use the null tag", node.Line, node.Column)
+		}
 		seen := make(map[string]bool)
 		for i := 0; i < len(node.Content); i += 2 {
 			key := node.Content[i]
@@ -645,40 +715,6 @@ func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjace
 		}
 	}
 	return nil
-}
-
-// EntryDeploymentWaits lists deployment waits reachable before the first executable.
-// Arming them requires an existing worktree.
-func (g WorkflowGraph) EntryDeploymentWaits() []string {
-	nodes := make(map[string]WorkflowNode, len(g.Nodes))
-	adjacent := make(map[string][]WorkflowEdge)
-	for _, node := range g.Nodes {
-		nodes[node.ID] = node
-	}
-	for _, edge := range g.Edges {
-		adjacent[edge.From.Node] = append(adjacent[edge.From.Node], edge)
-	}
-	var waits []string
-	seen := make(map[string]bool)
-	var walk func(string)
-	walk = func(id string) {
-		node := nodes[id]
-		if seen[id] || node.Executable() || node.Type == "end" {
-			return
-		}
-		seen[id] = true
-		if node.Type == "wait" && node.Mode == "deployment" {
-			waits = append(waits, node.ID)
-		}
-		for _, edge := range adjacent[id] {
-			// A loop cannot exhaust before the first executable: control-only cycles are invalid.
-			if node.Type != "loop" || edge.From.Port != "exhausted" {
-				walk(edge.To)
-			}
-		}
-	}
-	walk(g.Entry)
-	return waits
 }
 
 func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workflowPortPolicy) (map[string]WorkflowNode, error) {

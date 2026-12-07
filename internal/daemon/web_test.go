@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,10 +20,12 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/cli/remote"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/stats"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/watcher"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -32,6 +35,7 @@ func TestDaemon_NewTicketPublicationRefusesCollisions(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/symlink=%t", suffix, symlink), func(t *testing.T) {
 				h := newHarness(t)
 				d := h.newDaemon(h.cfg)
+				events := capturePluginEvents(t, d)
 				id := "tst-collision"
 				path := filepath.Join(h.tasksDir, id+".md")
 				collision := filepath.Join(h.tasksDir, id+suffix)
@@ -44,6 +48,12 @@ func TestDaemon_NewTicketPublicationRefusesCollisions(t *testing.T) {
 				require.NoError(t, err)
 				_, err = d.createTicketFile(tk, path)
 				require.Error(t, err)
+				if suffix != ".md" || !symlink {
+					require.ErrorIs(t, err, os.ErrExist)
+				}
+				assert.NotContains(t, d.tickets, id)
+				d.events.Publish(event.Event{ID: "end"})
+				require.Equal(t, "end", receivePluginEvent(t, events, "sentinel end").ID)
 				if symlink {
 					target, err := os.Readlink(collision)
 					require.NoError(t, err)
@@ -56,6 +66,99 @@ func TestDaemon_NewTicketPublicationRefusesCollisions(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestDaemon_NewTicketPublicationRefusesTrackedID(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	const id = "tst-tracked"
+	seedPluginEventTicket(h, d, id, h.taskMD(id, "open", "one-stage"))
+	path := h.taskPath(id + ".md")
+	require.NoError(t, os.Remove(path))
+	out := capturePluginEvents(t, d)
+
+	existing := d.tickets[id]
+	_, err := d.createTicketFile(existing.ticket, path)
+	require.ErrorIs(t, err, os.ErrExist)
+	require.NoFileExists(t, path)
+	require.Same(t, existing, d.tickets[id])
+	d.events.Publish(event.Event{ID: "end"})
+	require.Equal(t, "end", receivePluginEvent(t, out, "sentinel end").ID)
+}
+
+func TestDaemon_CreateTicket_HoldsBoardLockThroughObservation(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	require.NoError(t, ticket.WithBoardMutation(h.tasksDir, func() error { return nil }))
+	contender, err := os.OpenFile(filepath.Join(h.tasksDir, ".kontora", "mutation.lock"), os.O_RDWR, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, contender.Close()) })
+
+	var observedID string
+	var lockErr error
+	d.events.SetConsumers([]event.Consumer{{Name: "probe", Accept: func(e event.Event) bool {
+		if e.Kind == event.TicketCreated {
+			// Accept runs during publication. Probe from a separate descriptor without waiting.
+			observedID = e.TicketID
+			lockErr = syscall.Flock(int(contender.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			if lockErr == nil {
+				_ = syscall.Flock(int(contender.Fd()), syscall.LOCK_UN)
+			}
+		}
+		return false
+	}}})
+	d.events.Start(t.Context())
+	t.Cleanup(d.events.Stop)
+
+	created, err := d.CreateTicket(web.CreateTicketRequest{Title: "Follow-up", Path: h.repoDir, Status: "open"})
+	require.NoError(t, err)
+	require.Equal(t, created.ID, observedID, "creation event was not published")
+	require.ErrorIs(t, lockErr, syscall.EWOULDBLOCK, "another writer could acquire the board lock during creation publication")
+}
+
+func TestPluginEventAttributionCreateThenMove(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	out := capturePluginEvents(t, d)
+
+	request, err := json.Marshal(web.CreateTicketRequest{Title: "Follow-up", Path: h.repoDir, Status: "open"})
+	require.NoError(t, err)
+	result, err := d.pluginHost("writer").CreateTicket(t.Context(), request)
+	require.NoError(t, err)
+	var info web.TicketInfo
+	require.NoError(t, json.Unmarshal(result, &info))
+	path := h.taskPath(info.ID + ".md")
+	require.True(t, d.isSelfWrite(path))
+	d.handleEvent(watcher.Event{Op: watcher.OpChanged, Path: path})
+	require.NoError(t, d.MoveTicket(info.ID, "human_review"))
+	d.handleEvent(watcher.Event{Op: watcher.OpChanged, Path: path})
+
+	edited := h.readTask(info.ID + ".md")
+	require.NoError(t, edited.SetField("status", "open"))
+	data, err := edited.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o644))
+	d.handleEvent(watcher.Event{Op: watcher.OpChanged, Path: path})
+	d.events.Publish(event.Event{ID: "end"})
+
+	for _, want := range []struct {
+		kind     event.Kind
+		from, to string
+		plugin   string
+	}{
+		{event.TicketCreated, "", "open", "writer"},
+		{event.StatusChanged, "open", "human_review", ""},
+		{event.StatusChanged, "human_review", "open", ""},
+	} {
+		got := receivePluginEvent(t, out, fmt.Sprintf("%s for %s (%s to %s)", want.kind, info.ID, want.from, want.to))
+		assert.Equal(t, info.ID, got.TicketID)
+		assert.Equal(t, want.kind, got.Kind)
+		assert.Equal(t, want.from, got.From)
+		assert.Equal(t, want.to, got.To)
+		assert.Equal(t, want.plugin, got.Plugin)
+		assert.Equal(t, want.plugin != "", got.ViaPlugin)
+	}
+	require.Equal(t, "end", receivePluginEvent(t, out, "sentinel end").ID)
 }
 
 func TestDaemon_ListTickets(t *testing.T) {
@@ -1594,16 +1697,10 @@ func TestDaemon_CreateTicket_WithBody(t *testing.T) {
 	require.NoError(t, <-errCh)
 }
 
-// TestDaemon_CreateTicket_FailureClearsReservation: creation reserves the
-// ticket path before the CLI writes it. When the write never happens, the
-// reservation must go too: the id is handed out again, and the next ticket's
-// creation event has to be acted on.
-func TestDaemon_CreateTicket_FailureClearsReservation(t *testing.T) {
+func TestDaemon_CreateTicket_InvalidRepoLeavesNoSelfWrite(t *testing.T) {
 	h := newHarness(t)
 	d := h.newDaemon(h.cfg)
 
-	// A path that is not a git repository fails inside the CLI, after the
-	// daemon has reserved the file.
 	_, err := d.CreateTicket(web.CreateTicketRequest{
 		Title:  "Not a repo",
 		Path:   t.TempDir(),

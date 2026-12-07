@@ -157,6 +157,7 @@ function harness() {
   ctx.boardLastActivity = boardLastActivity;
   const vmSource = file => source(file).replace(/^import .*;\n/gm, '').replaceAll('export function ', 'function ');
   vm.runInContext(vmSource('ui/board.js') + '\n' + vmSource('ui/epics.js'), ctx);
+  vm.runInContext(source('ui/activity_command.js').replaceAll('export function ', 'function '), ctx);
   vm.runInContext(source('ui/activity.js').replace(/^import .*;\n/gm, '').replaceAll('export function ', 'function ').replaceAll('export const ', 'const '), ctx);
   const state = ctx.kontoraBoard();
   Object.assign(state, ctx.kontoraEpics(), ctx.kontoraActivity(), {

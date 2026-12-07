@@ -37,7 +37,7 @@ func ValidateWorkflowReentry(cfg *config.Config, t *ticket.Ticket) error {
 		return nil
 	}
 	if t.InvocationID != "" {
-		return fmt.Errorf("%w: workflow invocation requires workflow-recover before re-entry", ErrInvalidState)
+		return fmt.Errorf("%w: workflow invocation %q is unresolved; retry through the dashboard or daemon-backed CLI", ErrInvalidState, t.InvocationID)
 	}
 	graph := definition.Graph
 	if t.GraphState == nil {
@@ -149,7 +149,7 @@ func validateWorkflowWait(t *ticket.Ticket) error {
 	needsVisit := w.Kind == "timer" || w.Kind == "check"
 	if state.Version != 2 || w.ID == "" || w.ExecutionID != state.ExecutionID ||
 		w.NodeID != t.Stage || w.VisitID != state.VisitID || (needsVisit && w.VisitID == "") || !validKind {
-		return fmt.Errorf("%w: invalid workflow wait identity; inspect before workflow-recover", ErrInvalidState)
+		return fmt.Errorf("%w: invalid workflow wait identity", ErrInvalidState)
 	}
 	return nil
 }
@@ -160,7 +160,7 @@ func retryWorkflowWait(cfg *config.Config, t *ticket.Ticket) error {
 	}
 	w := t.GraphState.Wait
 	if w.Phase != "pending" && w.Phase != "ready" {
-		return fmt.Errorf("%w: workflow wait requires workflow-recover before retry", ErrInvalidState)
+		return fmt.Errorf("%w: workflow wait %q has unresolved state (phase %q); retry through the dashboard or daemon-backed CLI", ErrInvalidState, w.ID, w.Phase)
 	}
 	// Validate the execution independently of the wait's admission barrier.
 	identity := t.Clone()
@@ -175,11 +175,8 @@ func retryWorkflowWait(cfg *config.Config, t *ticket.Ticket) error {
 	if !w.Disarmed && !readyToRetry {
 		return fmt.Errorf("%w: workflow wait is already armed", ErrInvalidState)
 	}
-	// After the deadline, the scheduler can only advance a plugin wait to
-	// timeout, and only if the last completed probe succeeded.
-	if w.Phase == "pending" && ticket.IsPluginWaitKind(w.Kind) && !w.Deadline.IsZero() && !time.Now().Before(w.Deadline) &&
-		(w.ProbeError != "" || w.PollCount == 0) {
-		return fmt.Errorf("%w: plugin wait deadline has expired without a successful last probe; use workflow-restart", ErrInvalidState)
+	if w.PluginRetryBlockedByDeadline(time.Now()) {
+		return fmt.Errorf("%w: after the plugin wait deadline, retry requires the last recorded probe to have returned without error; workflow-restart starts at entry", ErrInvalidState)
 	}
 	state := t.GraphState.Clone()
 	state.Wait.Disarmed = false

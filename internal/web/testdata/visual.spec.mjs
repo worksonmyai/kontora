@@ -390,9 +390,37 @@ async function activityScene(page) {
   if (phone) await phoneOutputView(page, 'Activity');
   else await page.getByRole('button', { name: 'Activity', exact: true }).click();
   const transcript = page.locator('#activity-scroll:visible');
-  await expect(transcript.getByRole('button', { name: '3 reads', exact: true })).toBeVisible();
-  await expect(transcript.getByText('File does not exist.', { exact: true })).toBeVisible();
-  if (phone) assert.ok((await transcript.boundingBox()).height >= page.viewportSize().height / 2);
+  const steps = transcript.locator('.activity-step[data-activity-row]');
+  const opening = steps.filter({ has: page.getByText('Opening commands', { exact: true }).filter({ visible: true }) });
+  const checks = steps.filter({ hasText: 'Checking files before running' });
+  const current = steps.filter({ hasText: 'The missing file is optional.' });
+  const openingToggle = opening.locator('.activity-step-toggle');
+  const failureName = /\bread\b.*\bmissing\.go\b.*\bfailed\b/i;
+  const failed = page.getByRole('button', { name: failureName });
+  await expect(openingToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(checks.locator('code')).toHaveText('go test < ./seed');
+  await expect(checks.getByRole('button', { name: '3 reads', exact: true })).toHaveAttribute('aria-expanded', 'false');
+  await expect(checks.getByRole('button', { name: failureName })).toHaveAttribute('aria-expanded', 'true');
+  await expect(current.locator('.activity-step-toggle')).toContainText(/\brunning\b/i);
+  await expect(current.locator('.activity-step-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(transcript.locator('.activity-capture')).toHaveCount(0);
+
+  // Pin the screenshot to the start of the timeline rather than the live tail.
+  const follow = page.getByRole('button', { name: 'Follow output', exact: true });
+  await follow.click();
+  await expect(follow).toHaveAttribute('aria-pressed', 'false');
+  if (phone) {
+    assert.ok((await transcript.boundingBox()).height >= page.viewportSize().height / 2);
+  } else {
+    await openingToggle.click();
+    const git = opening.getByRole('button', { name: /\bgit diff --stat\b/ });
+    await git.click();
+    await expect(git).toHaveAttribute('aria-expanded', 'true');
+    const failedRow = checks.locator('.activity-call').filter({ has: failed });
+    await failedRow.getByRole('button', { name: 'Captured input and result', exact: true }).click();
+    await expect(failedRow.getByText('File does not exist.', { exact: true })).toBeVisible();
+  }
+  await transcript.evaluate(el => { el.scrollTop = 0; });
 }
 
 async function phoneArchive(page) {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -66,20 +67,13 @@ func (d *Daemon) withTicketMutationScope(ctx context.Context, origin notify.Orig
 }
 
 func (d *Daemon) buildService() *app.Service {
-	return d.buildServiceContext(context.Background(), nil)
+	return d.buildServiceContext(context.Background())
 }
 
-func (d *Daemon) buildServiceContext(ctx context.Context, check func(app.MutationRepository) error) *app.Service {
+func (d *Daemon) buildServiceContext(ctx context.Context) *app.Service {
 	repo := store.NewDaemonRepo(store.DaemonRepoCallbacks{
 		WithMutation: func(fn func(app.MutationRepository) error) error {
-			return d.withTicketMutationContext(ctx, func(scoped app.MutationRepository) error {
-				if check != nil {
-					if err := check(scoped); err != nil {
-						return err
-					}
-				}
-				return fn(scoped)
-			})
+			return d.withTicketMutationContext(ctx, fn)
 		},
 		PathLookup: func(id string) (string, error) {
 			if err := lockWithContext(ctx, &d.mu); err != nil {
@@ -220,7 +214,11 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 			return err
 		}
 	}
-	modTime, err := r.d.writeOrdinaryTicketFile(t, st.FilePath, r.origin)
+	var write event.PluginWrite
+	if name := pluginWriter(r.ctx); name != "" && current.Ticket.Status != t.Status {
+		write = event.PluginWrite{Name: name, Kind: event.StatusChanged}
+	}
+	modTime, err := r.d.writeOrdinaryTicketFile(t, st.FilePath, r.origin, write)
 	if err != nil {
 		return err
 	}
@@ -233,9 +231,9 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 	r.d.reconcileDependenciesLocked(t.ID)
 	r.d.signalWorkflowWait()
 	if t.Kind == ticket.KindEpic {
-		r.d.rederiveEpicLocked(t.ID, "")
+		r.d.rederiveEpicLocked(t.ID, "", epicPluginChange{})
 	} else {
-		r.d.rederiveEpicMoveLocked(previous, t)
+		r.d.rederiveEpicMoveLocked(previous, t, epicPluginChange{writer: write.Name, beforeChild: current.Ticket})
 	}
 	return nil
 }

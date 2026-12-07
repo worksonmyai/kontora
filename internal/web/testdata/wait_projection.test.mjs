@@ -96,7 +96,7 @@ test('unrelated settings save preserves all wait graph YAML and comments', async
   const graph = parse(raw).pipelines.repair;
   graph.nodes[0].wake.check_timeout = '1m0s';
   const s = await settingsState(raw, {
-    state: { configCache: { pipelines: [{ name: 'repair', graph_definition: graph }] } },
+    state: { configCache: { pipelines: ['repair'], pipeline_infos: [{ name: 'repair', graph_definition: graph }] } },
     fetch: async (_url, options) => {
       if (!options) return { ok: true, json: async () => ({ content: raw }) };
       saved = JSON.parse(options.body).content;

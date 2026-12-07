@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/hook"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -145,39 +146,112 @@ func TestWorkflowResultClassification(t *testing.T) {
 	})
 }
 
-func TestWorkflowRecoveryNeverRepeatsInterruptedEffects(t *testing.T) {
-	for _, tc := range []struct{ kind, phase string }{
-		{"agent", "bound"}, {"agent", "running"}, {"agent", "finalizing"}, {"agent", "recovery_required"}, {"action", "running"},
+func TestWorkflowRestartRecoveryDisposition(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, phase, report, replay    string
+		changed, stopJournal, prior, preBind bool
+		want                                 ticket.Status
+		held                                 bool
+	}{
+		{name: "bound", kind: "agent", phase: "bound", want: ticket.StatusTodo},
+		{name: "running", kind: "agent", phase: "running", want: ticket.StatusTodo},
+		{name: "reported complete without finalization", kind: "agent", phase: "running", report: "complete", want: ticket.StatusTodo},
+		{name: "blocked", kind: "agent", phase: "running", report: "blocked", want: ticket.StatusPaused},
+		{name: "malformed report", kind: "agent", phase: "running", report: "malformed", want: ticket.StatusPaused},
+		{name: "finalizing", kind: "agent", phase: "finalizing", want: ticket.StatusPaused, held: true},
+		{name: "already interrupted", kind: "agent", phase: "recovery_required", want: ticket.StatusPaused, held: true},
+		{name: "definition changed", kind: "agent", phase: "running", changed: true, want: ticket.StatusPaused, held: true},
+		{name: "stopped check", kind: "check", phase: "running", stopJournal: true, want: ticket.StatusTodo},
+		{name: "stopped action", kind: "action", phase: "running", stopJournal: true, want: ticket.StatusTodo},
+		{name: "replacement already bound", kind: "agent", phase: "running", stopJournal: true, prior: true, want: ticket.StatusTodo},
+		{name: "replacement not yet bound", kind: "agent", phase: "bound", stopJournal: true, prior: true, preBind: true, want: ticket.StatusTodo},
+		{name: "replay before replacement binding", kind: "agent", phase: "bound", stopJournal: true, prior: true, preBind: true, replay: "frozen", want: ticket.StatusTodo},
+		{name: "committed requeue with stop journal", kind: "check", phase: "running", stopJournal: true, replay: "committed", want: ticket.StatusTodo},
 	} {
-		t.Run(tc.kind+"/"+tc.phase, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newWorkflowRecoveryFixture(t)
-			f.rec.Phase = tc.phase
-			if tc.kind == "action" {
-				f.h.cfg.Pipelines[f.tkt.Pipeline].Graph.Nodes[0].Type = "action"
-				f.rec.NodeKind, f.rec.Template = "action", ""
-				f.rec.RunnerTermination = process.TerminationProcessGroupGone
-				f.d.journalRunner = true
-				f.d.windows.list = func(string) ([]string, error) {
-					t.Fatal("an in-process action did not start a tmux runner")
-					return nil, nil
+			graph := f.h.cfg.Pipelines[f.tkt.Pipeline].Graph
+			graph.Nodes[0].Type = tc.kind
+			f.rec.NodeKind, f.rec.Phase = tc.kind, tc.phase
+			fingerprint, err := workflowFingerprint(f.h.cfg, f.tkt, graph)
+			require.NoError(t, err)
+			f.tkt.GraphState.DefinitionFingerprint = fingerprint
+			f.rec.GraphBefore = f.tkt.GraphState.Clone()
+			f.rec.Invocation.DefinitionFingerprint = fingerprint
+			require.NoError(t, f.tkt.SetField("graph_state", f.tkt.GraphState))
+			stoppedInvocation := f.rec.Invocation.ID
+			if tc.prior {
+				stoppedInvocation = "previous-invocation"
+				f.rec.PreviousInvocationID = new(stoppedInvocation)
+				if tc.preBind {
+					require.NoError(t, f.tkt.SetField("invocation_id", stoppedInvocation))
 				}
 			}
+			f.write(t)
+			if tc.changed {
+				f.h.cfg.ResumePrompt = "changed after the interruption"
+			}
+			if tc.stopJournal {
+				f.d.journalRunner = true
+				j, err := f.d.ticketLaunchJournal()
+				require.NoError(t, err)
+				require.NoError(t, j.Replace(nil, launchjournal.Record{TicketID: f.tkt.ID, Generation: "stopped-node", State: launchjournal.Stopped,
+					Instance: f.d.instanceName, Invocation: stoppedInvocation, Started: executionOf(f.tkt).started}))
+			}
 			require.NoError(t, saveExecution(f.h.cfg, f.rec))
-			_, err := session.PublishResult(f.rec.Invocation.ResultPath, session.Result{
-				Outcome: "complete", Summary: "done", Verdict: "approve",
-			}, session.GraphResultVersion)
-			require.NoError(t, err)
+			switch tc.report {
+			case "complete", "blocked":
+				result := session.Result{Outcome: tc.report, Summary: "reported before restart"}
+				if tc.report == "complete" {
+					result.Verdict = "approve"
+				} else {
+					result.NextStep = "ask the operator"
+				}
+				_, err := session.PublishResult(f.rec.Invocation.ResultPath, result, session.GraphResultVersion)
+				require.NoError(t, err)
+			case "malformed":
+				require.NoError(t, os.MkdirAll(filepath.Dir(f.rec.Invocation.ResultPath), 0o700))
+				require.NoError(t, os.WriteFile(f.rec.Invocation.ResultPath, []byte("{"), 0o600))
+			}
+			if tc.replay != "" {
+				require.NoError(t, freezeWorkflowRestartRecovery(f.h.cfg, f.tkt, f.rec))
+			}
+			if tc.replay == "committed" {
+				require.True(t, f.d.applyRecoveredExecutionLocked(f.tkt, f.rec))
+				require.NoError(t, f.tkt.SetField("invocation_id", ""))
+				f.write(t)
+			}
 			got := f.reconcile(t)
-			assert.Equal(t, ticket.StatusPaused, got.Status)
-			assert.Equal(t, f.rec.Invocation.ID, got.InvocationID)
-			assert.Equal(t, f.rec.GraphBefore, got.GraphState)
-			assert.Empty(t, got.History, "a report is not a committed graph transition")
-			assert.Contains(t, got.LastError, "inspect before Retry")
-			rec, err := loadExecution(f.h.cfg, got.ID)
-			require.NoError(t, err)
-			assert.Equal(t, "recovery_required", rec.Phase)
-			assert.Equal(t, ticket.StatusPaused, f.reconcile(t).Status)
-			assert.Zero(t, f.d.sem.used, "confirmed termination releases capacity, not the execution identity")
+			assert.Equal(t, tc.want, got.Status)
+			assert.Equal(t, f.rec.GraphBefore, got.GraphState, "recovery must not take a graph edge")
+			if tc.held {
+				assert.Equal(t, f.rec.Invocation.ID, got.InvocationID)
+				assert.Contains(t, got.LastError, "inspect before Retry")
+				rec, err := loadExecution(f.h.cfg, got.ID)
+				require.NoError(t, err)
+				assert.Equal(t, "recovery_required", rec.Phase)
+				return
+			}
+			assert.Empty(t, got.InvocationID)
+			require.NoFileExists(t, executionPath(f.h.cfg, got.ID))
+			require.Len(t, got.History, 1)
+			switch tc.report {
+			case "blocked":
+				assert.Equal(t, ticket.RunOutcomeBlocked, got.History[0].RunOutcome)
+				assert.Contains(t, got.LastError, "ask the operator")
+			case "malformed":
+				assert.Equal(t, ticket.RunOutcomeProtocolError, got.History[0].RunOutcome)
+			default:
+				assert.Equal(t, ticket.RunOutcomeFailed, got.History[0].RunOutcome)
+			}
+			if tc.stopJournal {
+				restarted := f.h.newDaemon(f.h.cfg)
+				restarted.journalRunner = true
+				require.NoError(t, restarted.initialScan(f.h.tasksDir))
+				assert.Zero(t, restarted.sem.used)
+				assert.Equal(t, []string{got.ID}, restarted.queuedIDs())
+				assert.Equal(t, got.History, f.h.readTask(got.ID+".md").History)
+			}
 		})
 	}
 }

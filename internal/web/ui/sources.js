@@ -17,6 +17,7 @@ export function kontoraSources() {
   let includedSources = new Set();
   let moveRunSequence = 0;
   let moveRunOrigin = null;
+  let moveRunFromBoard = false;
 
   return {
     ticketSources: [],
@@ -435,6 +436,7 @@ export function kontoraSources() {
       this.closeRunConfirm(false);
       this.closeAgentPicker(false);
       moveRunOrigin = origin;
+      moveRunFromBoard = fromBoard;
       this.moveRunLoading = true;
       this.moveRunError = '';
       this.moveRunReviewed = null;
@@ -483,6 +485,7 @@ export function kontoraSources() {
       this.moveRunLoading = false;
       this.moveRunError = '';
       moveRunOrigin = null;
+      moveRunFromBoard = false;
       if (restoreFocus && !modal) this.restoreUiFocus(origin);
     },
 
@@ -502,7 +505,8 @@ export function kontoraSources() {
       const view = this.moveRunView();
       if (!view.canMove || (run && !view.canRun) || this.moveRunLoading || this.claimSubmitting) return;
       const seq = moveRunSequence;
-      const ok = await this.claimTicket(this.moveRunReviewed, { run, confirmCurrent: () => seq === moveRunSequence });
+      const ok = await this.claimTicket(this.moveRunReviewed, { run, fromBoard: moveRunFromBoard,
+        confirmCurrent: () => seq === moveRunSequence });
       if (!ok && seq === moveRunSequence) {
         this.moveRunError = this.error || 'The ticket was not moved. Close this dialog and try again.';
         this.error = null;
@@ -512,7 +516,7 @@ export function kontoraSources() {
       return ok;
     },
 
-    async claimTicket(ticket = this.selectedTicket, { run = false, confirmCurrent } = {}) {
+    async claimTicket(ticket = this.selectedTicket, { run = false, fromBoard = false, confirmCurrent } = {}) {
       if (!this.ticketCanClaim(ticket) || this.claimSubmitting) return false;
       var key = this.ticketKey(ticket);
       const navigation = this._navigationSeq;
@@ -557,14 +561,16 @@ export function kontoraSources() {
         delete this._editorSaves[key];
         this.applyTicketUpdate(full);
         this.recomputeBoard();
-        const openPrimary = this.sameTicket(this.selectedTicket, ticket) ||
-          (confirmCurrent && navigation === this._navigationSeq && !this.selectedTicket && !this.selectedEpic);
+        const viewingSource = this.sameTicket(this.selectedTicket, ticket);
+        const sameNavigation = navigation === this._navigationSeq;
+        const openPrimary = !fromBoard && (viewingSource ||
+          (confirmCurrent && sameNavigation && !this.selectedTicket && !this.selectedEpic));
         if (this.sameTicket(this.moveRunTicket, ticket)) this.closeMoveRun(false);
+        if (viewingSource) {
+          this.editing = false;
+          this.closeDetail(!openPrimary);
+        }
         if (openPrimary) {
-          if (this.selectedTicket) {
-            this.editing = false;
-            this.closeDetail(false);
-          }
           if (this.isMobile) await this.openMobileTicket(full);
           else await this.selectTicket(full);
         }
@@ -582,7 +588,9 @@ export function kontoraSources() {
             ? 'Run settings changed. Review them before starting the ticket.' : result.error || 'Could not request the run.');
         } else {
           this.showToast(ticket.id + ': Moved here');
-          if (run && this.sameTicket(this.selectedTicket, full) && this.needsInitModal(full)) await this.openInitModal(full);
+          if (run && ((fromBoard && sameNavigation) || this.sameTicket(this.selectedTicket, full)) && this.needsInitModal(full)) {
+            await this.openInitModal(full);
+          }
         }
         return true;
       } catch (e) {

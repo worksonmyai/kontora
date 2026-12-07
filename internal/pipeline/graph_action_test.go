@@ -126,8 +126,12 @@ func TestSimulateGraphAction(t *testing.T) {
 }
 
 func TestPreflightGraphActionExploresEachPort(t *testing.T) {
-	result := PreflightGraph(actionGraph(), 10)
+	graph := actionGraph()
+	graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "deploy", Type: "wait", Mode: "deployment", Environment: "staging"})
+	graph.Edges[2].To = "deploy"
+	graph.Edges = append(graph.Edges, graphEdge("deploy", "released", "finish"))
+	result := PreflightGraph(graph, nil, 10)
 	require.False(t, result.Inconclusive)
 	require.Empty(t, result.Diagnostics)
-	require.Equal(t, 5, result.Explored) // Entry, two action ports, and two condition exits.
+	require.Equal(t, 6, result.Explored)
 }

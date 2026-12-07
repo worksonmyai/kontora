@@ -88,7 +88,6 @@ type TicketService interface {
 	PauseTicket(id string) error
 	RetryTicket(id string) error
 	WorkflowRestart(id string) error
-	WorkflowRecover(id, executionID string, revision uint64) error
 	RunTicket(id string) error
 	SkipStage(id string) error
 	SetStage(id string, stage string) error
@@ -478,6 +477,11 @@ func (r UpdateTicketRequest) ValidateDescription() error {
 type GraphDefinitionInfo = app.GraphDefinitionView
 type GraphExecutionInfo = app.GraphExecutionView
 
+type PluginReleaseInfo struct {
+	ConfigRevision int64 `json:"config_revision"`
+	RemainingMS    int64 `json:"remaining_ms"`
+}
+
 type PipelineInfo struct {
 	GraphDefinition *GraphDefinitionInfo `json:"graph_definition,omitempty"`
 	Name            string               `json:"name"`
@@ -732,6 +736,7 @@ type TicketInfo struct {
 	RunPreview      *RunPreview          `json:"run_preview,omitempty"`
 	GraphDefinition *GraphDefinitionInfo `json:"graph_definition,omitempty"`
 	GraphExecution  *GraphExecutionInfo  `json:"graph_execution,omitempty"`
+	PluginRelease   *PluginReleaseInfo   `json:"plugin_release,omitempty"`
 	Stages          []string             `json:"stages,omitempty"`
 	History         []HistoryInfo        `json:"history,omitempty"`
 	Body            string               `json:"body,omitempty"`

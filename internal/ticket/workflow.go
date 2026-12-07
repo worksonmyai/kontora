@@ -97,6 +97,13 @@ func (w *WorkflowWait) PluginOutput() string {
 	return strings.TrimPrefix(w.Output, w.ProbeSummary+"\n")
 }
 
+// PluginRetryBlockedByDeadline reports whether an expired pending plugin wait
+// lacks a recorded error-free probe. Other retry checks still apply.
+func (w *WorkflowWait) PluginRetryBlockedByDeadline(now time.Time) bool {
+	return w.Phase == "pending" && IsPluginWaitKind(w.Kind) && !w.Deadline.IsZero() && !now.Before(w.Deadline) &&
+		(w.ProbeError != "" || w.PollCount == 0)
+}
+
 func (w *WorkflowWait) PluginNextPoll() time.Time {
 	if !w.Disarmed && w.Phase == "pending" && w.NextPoll.Before(w.Deadline) {
 		return w.NextPoll

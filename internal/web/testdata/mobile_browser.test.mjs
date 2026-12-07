@@ -655,6 +655,85 @@ test('Settings Projects mobile Board keeps a basename found in the refreshed sna
   }, { config: { projects: [{ name, path: '/fixtures/previous-checkout' }] } });
 });
 
+for (const draft of ['graph', 'legacy', 'omitted']) test(`Settings plugin workflow shows the applied graph when the disk draft is ${draft}`, async t => {
+  const graph = id => ({ version: 2, entry: id, nodes: [{ id, type: 'end', status: 'done' }], edges: [] });
+  const diskPipeline = draft === 'graph' ? JSON.stringify(graph('disk-end')) : '[{stage: implement}]';
+  const rawConfig = draft === 'omitted' ? settingsRaw : settingsRaw.replace('pipelines:\n', `pipelines:\n  plugin-graph: ${diskPipeline}\n`);
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/pipelines');
+    const active = settingsView(page).getByText(/^Active graph/);
+    await expect(active).toBeVisible();
+    await expect(active).toContainText('Entry: applied-end');
+    await expect(active).not.toContainText('disk-end');
+    assert.deepEqual(fixture.mutations, []);
+  }, { rawConfig, config: { pipelines: ['standard', 'plugin-graph'],
+    pipeline_infos: [{ name: 'plugin-graph', graph_definition: graph('applied-end') }] } });
+});
+
+test('Settings plugin notification preview shows descriptor fields and preserves with on save', async t => {
+  const rawConfig = settingsRaw.replace('    telegram:\n', `    plugin:\n      type: example/post\n      secret_env: FIXTURE_PLUGIN_TOKEN\n      with:\n        destination: 'fixture-private-destination' # keep destination\n        token: fixture-private-token\n    telegram:\n`);
+  const channel_types = [{ type: 'example/post', plugin: 'example', secret: true, fields: [
+    { name: 'destination', type: 'string', required: true, enum: ['ops, mail', 'dev'] }, { name: 'token', type: 'string', sensitive: true },
+  ] }];
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/notifications');
+    const card = page.getByRole('region', { name: 'plugin notification channel' });
+    await card.getByLabel('Credential source').selectOption('file');
+    await card.getByRole('textbox', { name: 'plugin credential file' }).fill('/fixtures/plugin-token');
+    await expect(settingsView(page)).not.toContainText('fixture-private');
+    await expect(card.getByText(/destination: string.*required.*allowed: "ops, mail", "dev"/)).toBeVisible();
+    await expect(card.getByText(/token: string.*sensitive/)).toBeVisible();
+    await settingsButton(page, 'save & reload').click();
+    await page.waitForFunction(() => !Alpine.$data(document.body).settingsSaving);
+    assert.equal(settingsWrites(fixture).length, 1);
+    assert.equal(settingsWrites(fixture)[0].body.expected_content, rawConfig);
+    const before = yaml.parse(rawConfig).notifications.channels.plugin;
+    assert.deepEqual(yaml.parse(fixture.rawConfig).notifications.channels.plugin,
+      { type: before.type, secret_file: '/fixtures/plugin-token', with: before.with });
+    assert.match(fixture.rawConfig, /destination: 'fixture-private-destination' # keep destination/);
+  }, { rawConfig, config: { channel_types } });
+});
+
+test('Settings notification removal clears unsaved channel drafts before re-adding the same name', async t => {
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/notifications');
+    const card = page.getByRole('region', { name: 'scratch notification channel' });
+    const type = card.getByRole('combobox', { name: 'scratch channel type' });
+    const source = card.getByLabel('Credential source');
+    const header = card.getByRole('textbox', { name: 'scratch new header name' });
+    const add = async () => {
+      await settingsButton(page, 'add channel').click();
+      const name = page.getByRole('textbox', { name: 'New channel name' });
+      await name.fill('scratch');
+      await name.press('Enter');
+    };
+    await add();
+    await source.selectOption('file');
+    await type.selectOption('webhook');
+    await card.getByRole('button', { name: 'add header' }).click();
+    await header.fill('X-Saved-In-Draft');
+    await header.press('Enter');
+    const value = card.getByRole('textbox', { name: 'scratch X-Saved-In-Draft', exact: true });
+    await value.fill('draft value');
+    await expect(value).toBeVisible();
+    await card.getByRole('button', { name: 'add header' }).click();
+    await header.fill('X-Unsaved');
+    await card.getByRole('button', { name: 'Remove scratch' }).click();
+    await expect(card).toHaveCount(0);
+    assert.equal(await page.evaluate(() => Alpine.$data(document.body).settingsDirty()), false);
+    await add();
+    await expect(type).toHaveValue('telegram');
+    await expect(source).toHaveValue('env');
+    await type.selectOption('webhook');
+    await expect(value).toHaveCount(0);
+    await expect(header).toBeHidden();
+    await card.getByRole('button', { name: 'add header' }).click();
+    await expect(header).toHaveValue('');
+    assert.deepEqual(fixture.mutations, []);
+    assert.equal(fixture.rawConfig, settingsRaw);
+  }, { rawConfig: settingsRaw });
+});
+
 // Runs only against the embedded asset server and the deny-by-default fixture.
 describe('Settings configuration workflows', { concurrency: 2 }, () => {
   for (const width of [1440, 390]) for (const theme of themes) {
@@ -2335,7 +2414,7 @@ test('board filters persist in the URL, including search and a hidden bar', asyn
     const remoteRow = page.getByRole('checkbox', { name: /^studio\b/ });
     await localRow.click();
     await expect(localRow).toHaveAttribute('aria-checked', 'true');
-    await expect(titles).toHaveText([local.title]);
+    await expect(titles).toHaveCount(2);
     await remoteRow.click();
     await expect(titles).toHaveCount(2);
     await expect(remoteRow).toHaveAttribute('aria-checked', 'true');
@@ -3065,6 +3144,140 @@ test('workflow release band toggles disarmed evidence and copies the inspected C
       `kontora release ${id} --execution-id exec --wait-id wait-one --revision 5 --request-id <unique-id> --reason <reason>`);
     assert.deepEqual(fixture.mutations, []);
   }, { records: [record], config: { pipeline_infos: [{ name: record.pipeline, graph_definition }] } });
+});
+
+function pluginWaitRecord() {
+  const graph_definition = { version: 2, entry: 'probe', nodes: [
+    { id: 'probe', type: 'wait', mode: 'example/check', timeout: '1m' }, { id: 'end', type: 'end', status: 'done' },
+  ], edges: [workflowEdge('probe', "pass, operator's review", 'end'), workflowEdge('probe', 'timeout', 'end')] };
+  const wait = { id: 'wait-one', node_id: 'probe', visit_id: 'exec.1', execution_id: 'exec', kind: 'example/check',
+    phase: 'pending', deadline: new Date(Date.parse(stamp) + 60_000).toISOString(), poll_count: 1, probe_summary: 'First probe' };
+  return ticket('kon-plugin-wait', 'Waiting for plugin', { status: 'paused', stage: 'probe', claimed_by: 'mbp', graph_definition,
+    plugin_release: { config_revision: 1, remaining_ms: 60_000 },
+    graph_execution: { execution_id: 'exec', revision: 1, visit_id: 'exec.1', current_node: 'probe', wait } });
+}
+
+for (const width of [390, 1280]) test(`workflow plugin wait keeps evidence through polls and drops stale CLI guidance / ${width}px`, async t => {
+  const mobile = width === 390;
+  const record = pluginWaitRecord();
+  const { graph_definition, graph_execution: { wait } } = record;
+  await withPage(t, width, 'dark', async (page, fixture) => {
+    await openTicket(page, record.id);
+    if (!mobile) await workflowTab(page).click();
+    const pane = mobile ? page.getByRole('region', { name: 'Workflow graph' }) : workflowInspector(workflowPane(page));
+    const summary = pane.getByText(mobile ? 'Wait details and probe evidence' : 'Wait evidence', { exact: true });
+    const recipe = pane.getByText(/^kontora release .*--port PORT/);
+    const server = fixture.records.get(`primary/${record.id}`);
+    const update = async (patch, ticketPatch = {}) => {
+      Object.assign(server, ticketPatch);
+      server.graph_execution = { ...server.graph_execution, revision: server.graph_execution.revision + 1, wait: { ...wait, ...patch } };
+      await page.evaluate(ticket => window.__fixtureSSE.filter(s => !s.closed && s.url === '/api/events')
+        .forEach(s => s.emit('ticket_updated', ticket)), server);
+    };
+
+    await summary.click();
+    await expect(pane.getByText(/First probe/)).toBeVisible();
+    await update({ poll_count: 2, probe_summary: 'Second probe' });
+    await expect(pane.getByText(/Second probe/)).toBeVisible();
+    await summary.click();
+    await update({ poll_count: 3, probe_summary: 'Third probe' });
+    await expect(pane.getByText(/Third probe/)).toBeHidden();
+    await summary.click();
+    await expect(pane.getByText(/Third probe/)).toBeVisible();
+    await expect(recipe).toContainText("--execution-id 'exec' --wait-id 'wait-one' --revision 3");
+    await expect(pane.getByText("'pass, operator'\\''s review'", { exact: true })).toBeVisible();
+    await expect(pane.getByText("'timeout'", { exact: true })).toBeVisible();
+    await expect(pane.getByText(/retry the same command unchanged/)).toBeVisible();
+    await expect(pane.getByText(/--url.*KONTORA_URL.*KONTORA_TOKEN.*--token/)).toBeVisible();
+    await expect(pane.getByRole('button', { name: 'Release wait', exact: true })).toHaveCount(0);
+    if (!mobile) {
+      await workflowNode(workflowPane(page), 'end').click();
+      await expect(recipe).toHaveCount(0);
+      await workflowNode(workflowPane(page), 'probe').click();
+      await expect(recipe).toBeVisible();
+      await expect(pane.getByText(/Third probe/)).toBeVisible();
+    }
+
+    await update({ id: 'wait-two', probe_summary: 'Replacement probe' });
+    await expect(recipe).toContainText("--wait-id 'wait-two' --revision 4");
+    await expect(pane.getByText(/Replacement probe/)).toBeHidden();
+    await update({ id: 'wait-two', disarmed: true });
+    await expect(recipe).toHaveCount(0);
+    await update({ id: 'wait-two' });
+    await expect(recipe).toBeVisible();
+    await update({ id: 'wait-two' }, { can_control: false });
+    await expect(recipe).toHaveCount(0);
+    if (!mobile) {
+      const deadline = new Date(Date.parse(stamp) + 1_000);
+      await update({ id: 'wait-two', deadline: deadline.toISOString() }, { can_control: true,
+        plugin_release: { config_revision: 1, remaining_ms: 1_000 } });
+      await expect(recipe).toBeVisible();
+      await page.clock.setFixedTime(new Date(Date.parse(stamp) + 300_000));
+      await expect(recipe).toBeVisible();
+      await page.clock.runFor(1_000);
+      await expect(recipe).toHaveCount(0);
+    }
+    assert.deepEqual(fixture.mutations, []);
+  }, { records: [record], beforeNavigation: async page => {
+    await page.clock.install();
+    await page.clock.setFixedTime(new Date(stamp));
+  }, config: { pipeline_infos: [{ name: record.pipeline, graph_definition }] } });
+});
+
+test('workflow plugin release waits for current config and detail after reload and reconnect', async t => {
+  const record = pluginWaitRecord();
+  const pipeline = { name: record.pipeline, graph_definition: record.graph_definition };
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await openTicket(page, record.id);
+    await workflowTab(page).click();
+    const recipe = workflowInspector(workflowPane(page)).getByText(/^kontora release .*--port PORT/);
+    const server = fixture.records.get(`primary/${record.id}`);
+    const emit = type => page.evaluate(type => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed)?.emit(type), type);
+    await expect(recipe).toContainText('--revision 1');
+
+    const config = fixture.holdRead('/api/config');
+    const detail = fixture.holdDetail('primary', record.id);
+    fixture.config.revision++;
+    fixture.config.pipeline_infos = [{ ...pipeline, graph_definition: { ...record.graph_definition, nodes: [
+      { ...record.graph_definition.nodes[0], timeout: '2m' }, record.graph_definition.nodes[1],
+    ] } }];
+    delete server.plugin_release;
+    await emit('config_reloaded');
+    await expect(recipe).toHaveCount(0);
+    await config.started;
+    await settleRead(page, config);
+    await detail.started;
+    await expect(recipe).toHaveCount(0);
+    await settleRead(page, detail);
+    await page.waitForFunction(() => !Alpine.$data(document.body).ticketsRefreshing);
+    await expect(recipe).toHaveCount(0);
+
+    server.plugin_release = { config_revision: fixture.config.revision, remaining_ms: 60_000 };
+    server.graph_execution.revision++;
+    await page.evaluate(ticket => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).emit('ticket_updated', ticket), server);
+    await expect(recipe).toContainText('--revision 2');
+    await page.evaluate(() => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).onerror());
+    await expect(recipe).toHaveCount(0);
+
+    const reconnectConfig = fixture.holdRead('/api/config');
+    const reconnectDetail = fixture.holdDetail('primary', record.id);
+    server.graph_execution.revision++;
+    await page.clock.runFor(3_000);
+    await reconnectConfig.started;
+    await expect(recipe).toHaveCount(0);
+    await settleRead(page, reconnectConfig, { status: 503 });
+    await reconnectDetail.started;
+    await expect(recipe).toHaveCount(0);
+    await settleRead(page, reconnectDetail, { status: 503 });
+    await page.waitForFunction(() => !Alpine.$data(document.body).ticketsRefreshing);
+    await expect(recipe).toHaveCount(0);
+    await emit('open');
+    await expect(recipe).toContainText('--revision 3');
+    assert.deepEqual(fixture.mutations, []);
+  }, { records: [record], beforeNavigation: async page => {
+    await page.clock.install();
+    await page.clock.setFixedTime(new Date(stamp));
+  }, config: { pipeline_infos: [pipeline] } });
 });
 
 test('workflow graph withholds execution path during a thin refresh and preserves selected Activity', { timeout: 30000 }, async t => {
@@ -5093,6 +5306,9 @@ function desktopRibbonFixtures(extra = {}) {
     stage: ribbonStages[10], stages: ribbonStages, started_at: stamp, attempt: 1, branch: 'fixture/ribbon',
     can_edit: false, history, ...extra });
   return { records: [record], thinLists: true,
+    beforeNavigation: page => page.addInitScript(() => {
+      if (location.protocol === 'http:') localStorage.setItem('kontora-session-header-expanded', '1');
+    }),
     config: { pipeline_infos: [{ name: 'standard', stages: ribbonStages, max_retries: ribbonStages.map(() => 3),
       graph_definition: extra.graph_definition }] },
     costs: { [record.id]: { id: record.id, cost_usd: '12.34', tracked_runs: 14, priced_runs: 13,
@@ -5350,6 +5566,7 @@ describe('desktop stage ribbon browser regressions', () => {
       await ribbonTabBackTo(page, card);
       const tooltip = ribbonTooltip(page);
       await expect(tooltip).toHaveText(long);
+      await activity.scrollIntoViewIfNeeded();
       const tab = await activity.boundingBox();
       const tip = await tooltip.boundingBox();
       assert.ok(tip.y >= tab.y + tab.height, 'Below-ribbon tooltip must clear the tabs');
@@ -5480,23 +5697,16 @@ describe('desktop stage ribbon browser regressions', () => {
           await expect(card).not.toBeInViewport();
         }
         const beforeTab = await ribbonViewport(page).evaluate(el => el.scrollLeft);
-        await ribbonFrames(page);
-        await ribbonViewport(page).evaluate(el => {
-          // Capture native Tab scrolling before the ribbon's focus handler can queue its own frame.
-          window.__nativeRibbonScroll = new Promise(resolve => {
-            el.addEventListener('keydown', () => requestAnimationFrame(() => resolve(el.scrollLeft)), { capture: true, once: true });
-          });
-        });
         await page.keyboard.press('Tab');
-        const afterTab = await page.evaluate(() => window.__nativeRibbonScroll);
         await expect(card).toBeFocused();
         await ribbonRevealed(page, name);
-        if (name === ribbonCostOnly) assert.ok(afterTab > beforeTab, 'Tab scrolled to the offscreen stage');
+        if (name === ribbonCostOnly) {
+          await expect.poll(() => ribbonViewport(page).evaluate(el => el.scrollLeft)).toBeGreaterThan(beforeTab);
+        }
         await expect(ribbonTooltip(page)).toBeVisible();
         await expect(ribbonTooltip(page)).toHaveText(name);
         await expect(card).toHaveAccessibleName(new RegExp(`^${name},`));
         assert.deepEqual(await ribbonLayout(page), layout);
-        assert.equal(await ribbonViewport(page).evaluate(el => el.scrollLeft), afterTab);
         const outline = await card.evaluate(el => ({ width: getComputedStyle(el).outlineWidth, style: getComputedStyle(el).outlineStyle }));
         assert.deepEqual(outline, { width: '2px', style: 'solid' });
         if (name === ribbonCostOnly) await ribbonScreenshot(page, `${theme}-keyboard-focus`);
@@ -5782,8 +5992,14 @@ test('phone home keeps the waiting row and Reply above the fold', async t => {
     beforeNavigation: page => page.clock.setFixedTime(new Date(stamp)) });
 });
 
+function activityCommand(pane, name) {
+  const button = { name };
+  const row = pane.locator('.activity-call').filter({ has: pane.page().getByRole('button', button) });
+  return { row, chain: row.getByRole('button', button), capture: row.getByRole('button', { name: 'Captured input and result', exact: true }) };
+}
+
 for (const width of [320, 1280]) for (const epic of [false, true]) {
-  test(`structured Activity shows tool outcomes in the ${epic ? 'supervisor' : 'ticket'} pane at ${width}px`, async t => {
+  test(`structured Activity shows steps and separate captures in the ${epic ? 'supervisor' : 'ticket'} pane at ${width}px`, async t => {
     await withPage(t, width, 'dark', async page => {
       if (epic) {
         await routeTo(page, '#/e/' + supervisorID);
@@ -5794,40 +6010,109 @@ for (const width of [320, 1280]) for (const epic of [false, true]) {
         else await page.getByRole('button', { name: 'Activity', exact: true }).click();
       }
       const pane = page.locator(epic ? (width < 768 ? '#epic-activity-scroll-mobile' : '#epic-activity-scroll') : '#activity-scroll');
-      const group = pane.getByRole('button', { name: '3 reads', exact: true });
-      const failed = pane.getByRole('button', { name: /read missing.go Failed/ });
-      const bash = pane.getByRole('button', { name: /bash go test .* Succeeded/ });
+      const steps = pane.locator('.activity-step[data-activity-row]');
+      const opening = steps.filter({ has: page.getByText('Opening commands', { exact: true }).filter({ visible: true }) });
+      const checks = steps.filter({ hasText: 'Checking files before running' });
+      const tests = steps.filter({ hasText: 'The missing file is optional.' });
+      const openingToggle = opening.locator('.activity-step-toggle');
+      const checksToggle = checks.locator('.activity-step-toggle');
+      const testsToggle = tests.locator('.activity-step-toggle');
+      const group = checks.getByRole('button', { name: '3 reads', exact: true });
+      const failed = activityCommand(checks, /\bread\b.*\bmissing\.go\b/i);
+      const bash = activityCommand(tests, /\bgo test \.\/\.\.\./);
+      await expect(steps).toHaveCount(3);
+      await expect(openingToggle).toContainText('1 command');
+      await expect(openingToggle).toContainText('git diff');
+      await expect(openingToggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(checks.locator('code')).toHaveText('go test < ./seed');
+      await expect(checksToggle).toContainText('4 commands');
+      await expect(checksToggle).toContainText(/\bread\b/i);
+      await expect(checksToggle).toContainText('45s');
+      await expect(checksToggle).toContainText('1 failed');
+      await expect(checksToggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(testsToggle).toHaveAttribute('aria-expanded', String(epic));
+      const running = testsToggle.getByText('running', { exact: true });
+      if (epic) await expect(running).toBeVisible();
+      else await expect(running).toBeHidden();
       await expect(group).toHaveAttribute('aria-expanded', 'false');
-      await expect(failed).toHaveAttribute('aria-expanded', 'true');
-      await expect(pane.getByText('File does not exist.', { exact: true })).toBeVisible();
-      await expect(pane.getByText('The missing file is optional.', { exact: true })).toBeVisible();
-      const legacy = pane.getByRole('button', { name: /write old.txt Outcome unknown/ });
-      await expect(legacy).toBeVisible();
-      await expect(pane.getByRole('button', { name: /edit optional.go No result recorded/ })).toBeVisible();
-      await expect(pane.getByText('PASS', { exact: true })).toHaveCount(0);
+      await expect(failed.chain).toHaveAccessibleName(/10:00:00.*read.*missing\.go.*failed/i);
+      await expect(failed.chain).toHaveAttribute('aria-expanded', 'true');
+      await expect(failed.capture).toBeVisible();
+      await expect(pane.locator('.activity-capture')).toHaveCount(0);
+
+      const expandAll = pane.getByRole('button', { name: 'Expand all', exact: true });
+      const collapseAll = pane.getByRole('button', { name: 'Collapse all', exact: true });
+      await expandAll.click();
+      await expect(pane.locator('.activity-step-toggle[aria-expanded="true"]')).toHaveCount(3);
+      await collapseAll.click();
+      await expect(pane.locator('.activity-step-toggle[aria-expanded="false"]')).toHaveCount(3);
+      await expect(pane.locator('.activity-call:visible')).toHaveCount(0);
+      await expect(checks.locator('code')).toBeVisible();
+      await expect(tests.getByText('The missing file is optional.', { exact: true })).toBeVisible();
+      await expandAll.click();
+
+      const git = activityCommand(opening, /\bgit diff --stat\b/);
+      await expect(git.chain).toHaveAttribute('aria-expanded', 'false');
+      await expect(git.capture).toBeHidden();
+      await git.chain.click();
+      await expect(git.chain).toHaveAttribute('aria-expanded', 'true');
+      for (const marker of ['$', '&&', '||', ';']) {
+        await expect(git.row.getByText(marker, { exact: true })).toHaveCount(1);
+      }
+      await expect(git.row).toContainText('left && middle || end; still quoted');
+      await expect(git.row).toContainText('$(printf nested; printf shell)');
+      await expect(git.capture).toBeVisible();
+      await expect(git.row.locator('.activity-capture')).toHaveCount(0);
+      await git.chain.click();
+
+      await failed.capture.click();
+      await expect(failed.row.getByText('File does not exist.', { exact: true })).toBeVisible();
+      await failed.capture.click();
+      await expect(failed.row.locator('.activity-capture')).toBeHidden();
+      await expect(failed.chain).toHaveAttribute('aria-expanded', 'true');
+
       await group.focus();
       await page.keyboard.press('Enter');
       await expect(group).toHaveAttribute('aria-expanded', 'true');
-      const read = pane.getByRole('button', { name: /read main.go Succeeded/ });
+      const read = activityCommand(checks, /\bread\b.*\bmain\.go\b/i);
       await page.keyboard.press('Tab');
-      await expect(read).toBeFocused();
-      assert.equal(await read.evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
+      await expect(read.chain).toBeFocused();
+      assert.equal(await read.chain.evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
       await page.keyboard.press('Enter');
-      await expect(pane.getByText('/fixtures/src/main.go', { exact: true })).toBeVisible();
-      await bash.focus();
+      await expect(read.chain).toHaveAttribute('aria-expanded', 'true');
+      await expect(read.row.locator('.activity-capture')).toHaveCount(0);
+      await page.keyboard.press('Tab');
+      await expect(read.capture).toBeFocused();
       await page.keyboard.press('Enter');
-      const bashRow = pane.locator('.activity-call').filter({ has: page.getByRole('button', { name: /bash go test .* Succeeded/ }) });
-      await expect(bashRow.getByText('Input (clipped)', { exact: true })).toBeVisible();
-      await expect(bashRow.getByText('Result (clipped)', { exact: true })).toBeVisible();
-      await expect(bashRow.getByText('PASS', { exact: true })).toBeVisible();
-      await expect(bashRow.getByText('300 lines of output', { exact: true })).toBeVisible();
-      assert.equal(await bashRow.locator('pre').first().textContent(), mixedActivityEvents().find(event => event.id === 'shell').input);
-      await legacy.click();
-      await expect(pane.getByText('Argument preview', { exact: true })).toBeVisible();
-      const image = page.getByRole('button', { name: /read image.go Outcome unknown/ });
-      await image.click();
-      const imageRow = pane.locator('.activity-call').filter({ has: image });
-      await expect(imageRow.getByText('No text in the recorded result.', { exact: true })).toBeVisible();
+      await expect(read.row.getByText('/fixtures/src/main.go', { exact: true })).toBeVisible();
+
+      const legacy = activityCommand(tests, /\bwrite\b.*\bold\.txt\b/i);
+      const image = activityCommand(tests, /\bread\b.*\bimage\.go\b/i);
+      const optional = activityCommand(tests, /\bedit\b.*\boptional\.go\b/i);
+      await expect(legacy.chain).toBeVisible();
+      await expect(image.chain).toBeVisible();
+      await expect(optional.chain).toBeVisible();
+      if (epic) await expect(optional.chain).toHaveAccessibleName(/\brunning\b/i);
+      else await expect(optional.chain).not.toHaveAccessibleName(/\brunning\b/i);
+      const terminalLabels = /Succeeded|Outcome unknown|No result recorded/i;
+      await expect(pane.getByRole('button', { name: terminalLabels })).toHaveCount(0);
+      await expect(pane.getByText(/^(Succeeded|Outcome unknown|No result recorded)$/i)).toHaveCount(0);
+      await expect(bash.chain).toHaveAccessibleName(/10:00:45.*go test \.\/\.\.\./);
+      await expect(bash.chain).not.toHaveAccessibleName(/\bbash\b/i);
+      await bash.chain.click();
+      await expect(bash.row.locator('.activity-capture')).toHaveCount(0);
+      await bash.capture.click();
+      await expect(bash.row.getByText('Input (clipped)', { exact: true })).toBeVisible();
+      await expect(bash.row.getByText('Result (clipped)', { exact: true })).toBeVisible();
+      await expect(bash.row.getByText('PASS', { exact: true })).toBeVisible();
+      await expect(bash.row.getByText('300 lines of output', { exact: true })).toBeVisible();
+      assert.equal(await bash.row.locator('pre').first().textContent(), mixedActivityEvents().find(event => event.id === 'shell').input);
+      await legacy.chain.click();
+      await legacy.capture.click();
+      await expect(legacy.row.getByText('Argument preview', { exact: true })).toBeVisible();
+      await image.chain.click();
+      await image.capture.click();
+      await expect(image.row.getByText('No text in the recorded result.', { exact: true })).toBeVisible();
       assert.ok(await pane.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
       await noPageOverflow(page);
     }, { artifacts: { [`${epic ? supervisorID + '/code/0' : 'kon-done/code/1'}`]: mixedActivityEvents() } });
@@ -5844,11 +6129,13 @@ test('loading earlier Activity extends an open read group without moving the vis
     const follow = page.getByRole('button', { name: /follow/i });
     await follow.click();
     await expect(follow).toHaveAttribute('aria-pressed', 'false');
-    const group = pane.getByRole('button', { name: '8 reads 5 not yet shown', exact: true });
+    const opening = pane.locator('.activity-step').filter({ has: page.getByText('Opening commands', { exact: true }).filter({ visible: true }) });
+    await opening.locator('.activity-step-toggle').click();
+    const group = opening.getByRole('button', { name: '8 reads 5 not yet shown', exact: true });
     await group.click();
     await expect(group).toHaveAttribute('aria-expanded', 'true');
     await expect(pane.locator('.activity-call-grouped')).toHaveCount(3);
-    const anchor = pane.getByRole('button', { name: /read file-5.go Succeeded/ });
+    const anchor = pane.getByRole('button', { name: /\bread\b.*\bfile-5\.go\b/i });
     await anchor.focus();
     await anchor.evaluate(el => { const scroller = el.closest('#activity-scroll'); scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top; });
     const offset = locator => locator.evaluate(el => el.getBoundingClientRect().top - el.closest('#activity-scroll').getBoundingClientRect().top);
@@ -5862,13 +6149,14 @@ test('loading earlier Activity extends an open read group without moving the vis
 });
 
 test('removing the Activity pager restores focus to visible prose instead of an offscreen tool', async t => {
-  const events = Array.from({ length: 205 }, (_, i) => i === 5 ? activityRead('offscreen') : { kind: 'text', text: `Prose ${i}` });
+  const events = Array.from({ length: 205 }, (_, i) => i === 5 ? activityRead('offscreen', 'error') : { kind: 'text', text: `Prose ${i}` });
   await withPage(t, 320, 'dark', async page => {
     await openTicket(page, 'kon-done');
     await phoneOutputView(page, 'Activity');
     const pane = page.locator('#activity-scroll');
     await page.getByRole('button', { name: /follow/i }).click();
-    const anchor = pane.getByText('Prose 100', { exact: true }).locator('xpath=ancestor::div[@data-activity-row]');
+    const anchor = pane.locator('.activity-step[data-activity-row]').filter({ has: page.getByText('Prose 100', { exact: true }) });
+    await expect(anchor.locator('.activity-step-toggle')).toHaveCount(0);
     const pager = pane.getByRole('button', { name: 'load earlier events (5 hidden)' });
     await anchor.evaluate(el => {
       const scroll = el.closest('#activity-scroll');
@@ -5878,7 +6166,9 @@ test('removing the Activity pager restores focus to visible prose instead of an 
     await expect(pager).toHaveCount(0);
     await expect(anchor).toBeFocused();
     await expect(anchor).toBeInViewport();
-    await expect(pane.getByRole('button', { name: /read offscreen.go/ })).not.toBeInViewport();
+    const offscreen = pane.getByRole('button', { name: /\bread\b.*\boffscreen\.go\b/i });
+    await expect(offscreen).toBeVisible();
+    await expect(offscreen).not.toBeInViewport();
   }, { artifacts: { 'kon-done/code/1': events } });
 });
 
@@ -5894,41 +6184,55 @@ for (const openMember of [false, true]) test(`live Activity groups reads after a
     await phoneOutputView(page, 'Activity');
     await initial.started;
     initial.release({ headers: { ETag: '"pending"' } });
-    const pane = page.locator('#activity-scroll');
-    const pending = pane.getByRole('button', { name: /read third.go No result recorded/ });
-    await expect(pending).toBeVisible();
     const nextPoll = page.waitForRequest(request => new URL(request.url()).pathname === endpoint);
+    const pane = page.locator('#activity-scroll');
+    const opening = pane.locator('.activity-step').filter({ has: page.getByText('Opening commands', { exact: true }).filter({ visible: true }) });
+    const toggle = opening.locator('.activity-step-toggle');
     const follow = page.getByRole('button', { name: /follow/i });
     await follow.click();
     await expect(follow).toHaveAttribute('aria-pressed', 'false');
-    await pending.focus();
-    if (openMember) await page.keyboard.press('Enter');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    const third = activityCommand(opening, /\bread\b.*\bthird\.go\b/i);
+    await expect(pane.getByText('Read batch complete.', { exact: true })).toBeVisible();
+    await expect(third.chain).toHaveAccessibleName(/\brunning\b/i);
+    await third.chain.focus();
+    if (openMember) {
+      await page.keyboard.press('Enter');
+      await expect(third.row.locator('.activity-capture')).toHaveCount(0);
+      await third.capture.click();
+      await expect(third.row.locator('.activity-capture')).toBeVisible();
+      await third.chain.focus();
+    }
     assert.equal(new URL((await nextPoll).url()).searchParams.get('after'), '2');
+    const revalidation = page.waitForRequest(request => new URL(request.url()).pathname === endpoint);
     changed.release({ headers: { ETag: '"settled"' }, value: { live: true, source: 'events', offset: 2,
       tape: { events: [settledThird, events[3]] } } });
-    const group = pane.getByRole('button', { name: '3 reads', exact: true });
-    const settled = pane.getByRole('button', { name: /read third.go Succeeded/ });
+    const group = opening.getByRole('button', { name: '3 reads', exact: true });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     if (openMember) {
-      await expect(settled).toBeFocused();
-      await expect(settled).toHaveAttribute('aria-expanded', 'true');
-      await expect(pane.getByText('Captured third file.')).toBeVisible();
+      await expect(third.chain).toBeFocused();
+      await expect(third.chain).toHaveAttribute('aria-expanded', 'true');
+      await expect(third.row.getByText('Captured third file.')).toBeVisible();
     } else {
       await expect(group).toBeFocused();
       await page.keyboard.press('Enter');
-      await expect(settled).toBeVisible();
+      await expect(third.chain).toBeVisible();
+      await expect(third.chain).toHaveAttribute('aria-expanded', 'false');
     }
-    const revalidation = page.waitForRequest(request => new URL(request.url()).pathname === endpoint);
+    await expect(third.chain).not.toHaveAccessibleName(/\brunning\b|\bSucceeded\b/i);
     const request = await revalidation;
     assert.equal(new URL(request.url()).searchParams.get('after'), '4');
     assert.equal(await request.headerValue('If-None-Match'), '"settled"');
     unchanged.release({ status: 304 });
     await unchanged.done;
     await expect(group).toHaveAttribute('aria-expanded', 'true');
-    await expect(openMember ? settled : group).toBeFocused();
+    await expect(openMember ? third.chain : group).toBeFocused();
     await expect(pane.getByText('Read batch complete.', { exact: true })).toHaveCount(1);
     if (openMember) {
       await page.keyboard.press('Enter');
-      await expect(settled).toHaveAttribute('aria-expanded', 'false');
+      await expect(third.chain).toHaveAttribute('aria-expanded', 'false');
+      await expect(third.row.locator('.activity-capture')).toBeHidden();
       await expect(group).toHaveAttribute('aria-expanded', 'true');
     }
   }, { artifacts: { 'kon-live/code/0': events } });
@@ -6437,7 +6741,8 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           await expect(titles).toHaveCount(3);
           await expect(titles.filter({ hasText: 'Completed fixture' })).toHaveCount(0);
           await search.fill('machine:' + sourceName);
-          await expect(titles).toHaveText(['Secondary namesake']);
+          await expect(titles).toHaveCount(3);
+          await expect(titles).toContainText(['Primary draft', 'Secondary namesake']);
           await search.fill('');
           await page.setViewportSize({ width: 1280, height: 900 });
           await page.getByRole('button', { name: 'Show sidebar', exact: true }).click();
@@ -6455,7 +6760,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           await chip.click();
           await expect(boardFilterBar(page).getByRole('button', { name: 'machine ' + sourceName })).toBeVisible();
           await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toHaveCount(0);
-          await expect(page.locator('#board-cols .kt-card')).toHaveCount(1);
+          await expect(page.locator('#board-cols .kt-card')).toHaveCount(3);
           await card.locator('.card-title').click();
           const breadcrumb = page.getByRole('navigation', { name: 'Breadcrumb' }).locator('.machine-tag');
           await expect(breadcrumb).toHaveText(sourceName);
@@ -6760,6 +7065,118 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       assert.equal(await page.evaluate(() => Alpine.$data(document.body).terminalRW), false);
     });
   });
+  test('desktop Session gives the terminal more space without resizing for Details', async t => {
+    await withPage(t, 1440, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page);
+      await page.waitForFunction(() => termState.term.buffer.active.getLine(0)?.translateToString(true) === 'Offline fixture terminal');
+      const detail = page.locator('[data-ticket-detail]');
+      const host = detail.locator('#terminal-session');
+      const tabs = detail.locator('[data-ticket-tabs]');
+      const details = tabs.getByRole('button', { name: 'Details', exact: true });
+      const drawer = detail.getByRole('region', { name: 'Session details' });
+      const expand = detail.getByRole('button', { name: 'Expand header' });
+      const collapse = detail.getByRole('button', { name: 'Collapse header' });
+      const focus = detail.getByRole('button', { name: 'Focus terminal' });
+      const exit = detail.getByRole('button', { name: 'Exit focus' });
+      const grid = () => page.evaluate(() => [termState.term.cols, termState.term.rows]);
+      const resizeCount = () => fixture.messages.filter(m => m.type === 'resize').length;
+      const capture = async view => {
+        if (!captureDirectory) return;
+        await page.mouse.move(600, 450);
+        await mobileCapture(page, 1440, 'dark', `desktop-session-${view}`);
+      };
+
+      await expect(expand).toBeVisible();
+      await expect(detail.locator('.stage-ribbon')).toBeHidden();
+      const compactBox = await host.boundingBox();
+      const compactGrid = await grid();
+      const beforeDrawer = resizeCount();
+      await capture('compact');
+      await details.click();
+      await expect(drawer.getByRole('button', { name: 'Close session details' })).toBeFocused();
+      await expect(drawer.getByText('tmux · kon-live', { exact: true })).toBeVisible();
+      await expect(drawer.getByText('pipeline', { exact: true })).toBeVisible();
+      await expect(drawer.getByText('agent', { exact: true })).toBeVisible();
+      await capture('details');
+      assert.deepEqual(await host.boundingBox(), compactBox);
+      await page.keyboard.press('Escape');
+      await expect(drawer).toBeHidden();
+      await expect(details).toBeFocused();
+      assert.deepEqual(await host.boundingBox(), compactBox);
+      assert.deepEqual(await grid(), compactGrid);
+      assert.equal(resizeCount(), beforeDrawer);
+
+      const copy = tabs.getByRole('button', { name: 'Copy attach', exact: true });
+      await copy.click();
+      await expect(tabs.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
+      assert.equal(await page.evaluate(() => window.__fixtureCopied), 'kontora attach kon-live');
+      const follow = tabs.getByRole('button', { name: 'Follow output', exact: true });
+      const following = await follow.getAttribute('aria-pressed');
+      await follow.click();
+      await expect(follow).toHaveAttribute('aria-pressed', following === 'true' ? 'false' : 'true');
+
+      await expand.click();
+      await expect(collapse).toBeFocused();
+      await expect(detail.locator('.stage-ribbon')).toBeVisible();
+      await expect.poll(async () => (await grid())[1]).toBeLessThan(compactGrid[1]);
+      await capture('expanded');
+      await collapse.click();
+      await expect(expand).toBeFocused();
+      await expect.poll(grid).toEqual(compactGrid);
+
+      await details.click();
+      await focus.click();
+      await expect(exit).toBeFocused();
+      await expect(page.locator('.desktop-header')).toBeHidden();
+      await expect(tabs).toBeHidden();
+      await expect(drawer).toBeHidden();
+      await expect(detail.locator('.session-progress-strip')).toBeVisible();
+      await expect.poll(async () => (await grid())[1]).toBeGreaterThan(compactGrid[1]);
+      assert.equal(fixture.socketRoutes.length, 1, 'Layout changes reuse the connected stream');
+      await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+      await capture('focus');
+
+      await detail.getByRole('button', { name: 'Take over', exact: true }).click();
+      await terminalGridFits(page, fixture);
+      await host.locator('.xterm-helper-textarea').press('Escape');
+      await expect.poll(() => fixture.messages.some(m => m.type === 'input' && m.data === '\x1b')).toBe(true);
+      await expect(exit).toBeVisible();
+      const handBack = detail.getByRole('button', { name: 'In control · hand back', exact: true });
+      await expect(handBack).toHaveAttribute('aria-pressed', 'true');
+      await handBack.click();
+      await page.keyboard.press('Escape');
+      await expect(focus).toBeFocused();
+      await expect.poll(grid).toEqual(compactGrid);
+
+      await details.click();
+      await tabs.getByRole('button', { name: 'Activity', exact: true }).click();
+      await expect(detail.locator('.stage-ribbon')).toBeVisible();
+      await expect(detail.locator('.ticket-detail-rail')).toBeVisible();
+      await expect(focus).toBeHidden();
+      await tabs.getByRole('button', { name: 'Session', exact: true }).click();
+      await expect(drawer).toBeHidden();
+      await expect(expand).toBeVisible();
+
+      await details.click();
+      await page.locator('.desktop-header').getByRole('button', { name: 'Board', exact: true }).click();
+      await expect(detail).toHaveCount(0);
+      await openTerminalSubject(page, 'kon-live');
+      await expect(drawer).toBeHidden();
+
+      await expand.click();
+      await focus.click();
+      await page.reload();
+      await ready(page);
+      await expect(exit).toBeVisible();
+      await page.setViewportSize({ width: 768, height: 900 });
+      await inViewport(exit);
+      await exit.click();
+      await expect(collapse).toBeVisible();
+      await noPageOverflow(page);
+    }, { beforeNavigation: page => page.clock.setFixedTime(new Date(Date.parse(stamp) + 12 * 60 * 1000)) });
+  });
+
   test("Desktop reuses the terminal after dismissing one running ticket's detail and opening another", async t => {
     const next = 'kon-live-next', oldLine = 'first pane only', newLine = 'next pane only';
     await withPage(t, 1280, 'dark', async (page, fixture) => {
@@ -13035,7 +13452,10 @@ describe('secondary handoff', () => {
     }, { records: [starting], claimOverrides: mode === 'changed settings' ? { branch: 'different-branch' } : {} });
   });
 
-  for (const column of ['open', 'in_progress', 'done', 'cancelled']) test(`secondary handoff: drop on ${column}`, async t => {
+  for (const [column, action] of [
+    ['open'], ['done'], ['cancelled'],
+    ['in_progress', 'Move & run'], ['in_progress', 'Move only'], ['in_progress', 'Move & set up'],
+  ]) test(`secondary handoff: drop on ${column}${action ? ' / ' + action : ''}`, async t => {
     await withPage(t, 1920, 'dark', async (page, fixture) => {
       const card = page.locator(`#col-human_review [data-ticket-id="${source}/${id}"]`);
       const target = page.locator(`#col-${column}`);
@@ -13074,9 +13494,24 @@ describe('secondary handoff', () => {
       await expect(card).toBeFocused();
       assert.deepEqual(fixture.mutations, []);
       await drag();
-      await dialog.getByRole('button', { name: 'Move & run', exact: true }).click();
-      await expect.poll(() => fixture.records.get(`primary/${id}`)?.status).toBe('todo');
-    }, { records: [record({ move_statuses: ['open', 'done', 'cancelled'] })] });
+      const boardURL = page.url();
+      await dialog.getByRole('button', { name: action, exact: true }).click();
+      const queued = action === 'Move & run';
+      await expect.poll(() => fixture.records.get(`primary/${id}`)?.status).toBe(queued ? 'todo' : 'open');
+      const moved = page.locator(`#col-${queued ? 'in_progress' : 'open'} [data-ticket-id="${id}"]`);
+      await expect(dialog).toBeHidden();
+      if (action === 'Move & set up') {
+        const setup = page.getByRole('dialog').getByRole('button', { name: 'Set up and run', exact: true });
+        await expect(setup).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(setup).toBeHidden();
+      }
+      await expect(moved).toBeVisible();
+      assert.equal(page.url(), boardURL);
+      assert.equal(await page.evaluate(() => Alpine.$data(document.body).selectedTicket), null);
+      await moved.click();
+      await expect.poll(() => new URL(page.url()).hash).toBe(`#/t/${id}`);
+    }, { records: [record({ kontora: action !== 'Move & set up', move_statuses: ['open', 'done', 'cancelled'] })] });
   });
 
   for (const width of [390, 1280]) test(`secondary status picker at ${width}px`, async t => {

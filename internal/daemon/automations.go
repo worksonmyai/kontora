@@ -170,7 +170,6 @@ func (d *Daemon) runPluginAutomation(ctx context.Context, key, requestID string,
 	if requestID == "" {
 		requestID = "plugin:" + rand.Text()
 	}
-	defer d.enterHostWrite()()
 	return d.runAutomationLocked(id, "plugin", requestID, plugin, input)
 }
 

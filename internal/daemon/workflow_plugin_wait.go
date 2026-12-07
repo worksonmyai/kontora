@@ -96,14 +96,16 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 		}
 		if err := validatePluginWaitEvidence(cfg, w); err != nil {
 			st.Ticket.GraphState.Revision++
-			if err := pausePluginWait(st.Ticket, err.Error()); err != nil {
+			if err := disarmDeclaredWait(st.Ticket, err.Error()); err != nil {
 				return err
 			}
 			paused = true
 			return repo.Save(st)
 		}
+		// Convert the wait clock deadline to a real context timeout.
+		remaining := w.Deadline.Sub(d.waitNow())
 		pollCtx, cancel := context.WithCancel(ctx)
-		callCtx, cancelCall := context.WithCancel(pollCtx)
+		callCtx, cancelCall := context.WithTimeout(pollCtx, min(remaining, registry.ProbeBudget))
 		d.workflowPluginPolls[t.ID] = &pluginWaitPoll{waitID: w.ID, cancel: cancel, callCtx: callCtx, cancelCall: cancelCall}
 		input := pluginwire.ProbeInput{
 			Mode: w.Kind, Settings: node.With, WaitID: w.ID, TicketID: t.ID, NodeID: w.NodeID,
@@ -181,7 +183,7 @@ func (d *Daemon) pollPluginWait(ctx, callCtx context.Context, cfg *config.Config
 			return errExecutionChanged
 		}
 		if err := validateWaitWorkspaceProgress(current, w); err != nil {
-			return pausePluginWait(current, err.Error())
+			return disarmDeclaredWait(current, err.Error())
 		}
 		if !completedAt.Before(w.Deadline) {
 			return d.expirePluginWait(current, graph)
@@ -191,6 +193,9 @@ func (d *Daemon) pollPluginWait(ctx, callCtx context.Context, cfg *config.Config
 	if err == nil {
 		d.enqueueWorkflowContinuation(saved)
 	} else if !errors.Is(err, errExecutionChanged) {
+		if !completedAt.Before(t.GraphState.Wait.Deadline) {
+			d.deferWorkflowWaitRetry(currentWorkflowWaitKey(t))
+		}
 		d.ticketLog(t.ID).Error("save plugin wait result", "err", err)
 	}
 }
@@ -203,7 +208,7 @@ func (d *Daemon) applyPluginWaitResult(t *ticket.Ticket, graph *config.WorkflowG
 		var delay time.Duration
 		if callErr, ok := errors.AsType[*pluginwire.CallError](probeErr); ok {
 			if callErr.Permanent {
-				return pausePluginWait(t, w.ProbeError)
+				return disarmDeclaredWait(t, w.ProbeError)
 			}
 			delay = callErr.RetryAfter
 		}
@@ -222,15 +227,15 @@ func (d *Daemon) applyPluginWaitResult(t *ticket.Ticket, graph *config.WorkflowG
 func (d *Daemon) expirePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph) error {
 	w := t.GraphState.Wait
 	if w.ProbeError != "" {
-		return pausePluginWait(t, w.ProbeError)
+		return disarmDeclaredWait(t, w.ProbeError)
 	}
 	if w.PollCount == 0 {
-		return pausePluginWait(t, "plugin wait reached its deadline without a completed probe")
+		return disarmDeclaredWait(t, "plugin wait reached its deadline without a completed probe")
 	}
 	return d.releasePluginWait(t, graph, "timeout")
 }
 
-func pausePluginWait(t *ticket.Ticket, reason string) error {
+func disarmDeclaredWait(t *ticket.Ticket, reason string) error {
 	t.GraphState.Wait.Disarmed = true
 	if err := t.SetField("graph_state", t.GraphState); err != nil {
 		return err
@@ -245,7 +250,7 @@ func (d *Daemon) releasePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph
 	w := t.GraphState.Wait
 	after := pipeline.ReleaseGraphWait(graph, t.Stage, t.GraphState, port)
 	if after.Rejected {
-		return pausePluginWait(t, fmt.Sprintf("release plugin wait through %q: %s", port, after.Reason))
+		return disarmDeclaredWait(t, fmt.Sprintf("release plugin wait through %q: %s", port, after.Reason))
 	}
 	if after.Next != nil || after.Condition != nil {
 		after.State.Continuation = true
@@ -255,7 +260,7 @@ func (d *Daemon) releasePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph
 	}
 	err := d.finishControlAdvance(t, after)
 	if arming, ok := errors.AsType[*waitArmingError](err); ok {
-		return pausePluginWait(t, fmt.Sprintf("release plugin wait through %q: %v", port, arming))
+		return disarmDeclaredWait(t, fmt.Sprintf("release plugin wait through %q: %v", port, arming))
 	}
 	return err
 }

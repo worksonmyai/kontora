@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,6 +67,27 @@ func (c *matcherContext) Err() error {
 		return context.Canceled
 	}
 	return c.Context.Err()
+}
+
+func TestRemainingTime(t *testing.T) {
+	p := loadHostProbe(t, Options{}, `return {summary = tostring(k.remaining_time())}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	before := time.Until(deadline).Seconds()
+	got, err := hostProbe(ctx, t, p, nil)
+	after := time.Until(deadline).Seconds()
+	require.NoError(t, err)
+	seconds, err := strconv.ParseFloat(got.Summary, 64)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, seconds, after)
+	require.LessOrEqual(t, seconds, before)
+}
+
+func TestRemainingTimeRejectsLoad(t *testing.T) {
+	const path = "budget.lua"
+	_, _, err := Load(t.Context(), scriptFS(path, `require('kontora').remaining_time()`), path, Options{})
+	require.ErrorContains(t, err, "k.remaining_time is only available during a call")
 }
 
 func TestLogAndDuration(t *testing.T) {

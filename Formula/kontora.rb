@@ -4,8 +4,8 @@ class Kontora < Formula
   license "Apache-2.0"
 
   url "https://github.com/worksonmyai/kontora.git",
-      tag: "v0.40.0",
-      revision: "b52f29103593c9e81243bb83208843a83065f617",
+      tag: "v0.41.0",
+      revision: "2a04b48548ffad31ce9901dfc870688bd94b5514",
       using: :git
   head "https://github.com/worksonmyai/kontora.git", branch: "main", using: :git
 

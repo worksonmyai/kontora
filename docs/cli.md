@@ -985,10 +985,13 @@ answer a stopped run, and retrying without a change usually hits the same
 obstacle. The summary explains what you tried. `next_step` says what would let
 the work resume.
 
-`blocked`, or a missing/invalid result after a clean supervised run, pauses the
-same stage without consuming a retry or deleting the worktree. It does not enter
-pipeline `retry` or `back` policies. A complete report cannot override execution
-or provider failures, hooks, or epic child validation. The daemon owns lifecycle
+After runner checks pass, a graph agent's `blocked` result follows its
+[optional `blocked` edge](configuration.md#workflow-graphs). Without that edge,
+the result pauses the same visit. In a non-graph supervised run, a `blocked`
+result pauses the stage. A missing or invalid result after a clean supervised
+run also pauses it. These cases do not consume a retry, delete the
+worktree, or enter `retry` or `back` policies. A complete report cannot override
+execution or provider failures, hooks, or epic child validation. The daemon owns lifecycle
 transitions; do not mark your own ticket done. See [recovery](configuration.md#supervised-recovery)
 for interrupted runs and [Epics](tickets.md#epics) for questions and approval rules.
 
@@ -1145,7 +1148,9 @@ Field names match regardless of case. Each field can appear only once per event.
 - Check events route by exit code, reject `failed` with zero, and cannot supply a
   verdict.
 - Agent verdicts must be declared. A successful agent event must include a verdict
-  if the node declares any.
+  if the node declares any. An agent event with `outcome: blocked` must omit
+  `verdict`. It takes the `blocked` edge if configured. Otherwise the simulation
+  stops at that node with status `paused` and exits nonzero.
 - Action events supply only `node` and an outgoing `port`.
 - Human and deployment wait events use `wait: released` or, when configured,
   `wait: timeout`. Plugin wait events use any outgoing port, including `timeout`.
@@ -1173,9 +1178,10 @@ no supplied outcome, and an executable or command condition missing its next
 event exit zero. A rejected transition, including an unexpected node or extra
 event after an end, exits nonzero.
 
-Preflight explores agent verdicts that can fit in a result file and ordinary
-agent failures. It explores representative check exits in `0..255`, both
-command condition exits `0` and `1`, and declared release and timeout paths.
+Preflight explores agent verdicts that can fit in a result file, ordinary agent
+failures, and configured `blocked` edges. It explores representative check exits
+in `0..255`, both command condition exits `0` and `1`, and declared release and
+timeout paths.
 Preflight reports incompatible condition inputs with the preceding result (if any)
 and a witness path from entry. It warns if a reached condition never takes one
 of its branches.

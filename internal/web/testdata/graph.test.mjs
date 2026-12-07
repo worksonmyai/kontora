@@ -198,6 +198,18 @@ test('an action displays its mode, timeout, and configured ports', () => {
   assert.equal(graph.edges[0].state, 'taken');
 });
 
+test('the workflow graph shows a taken agent blocked edge', () => {
+  const t = graphTicket();
+  const blocked = { from: 'work', port: 'blocked', to: 'unused', revision: 4 };
+  t.graph_definition = { ...definition, edges: [...definition.edges, { from: { node: 'work', port: 'blocked' }, to: 'unused' }] };
+  t.graph_execution = { ...t.graph_execution, current_node: 'unused', transitions: [...t.graph_execution.transitions, blocked] };
+  const s = state(t);
+  const edge = s.workflowGraph(t).edges.find(e => e.port === 'blocked');
+  assert.equal(edge.label, 'blocked');
+  assert.equal(edge.state, 'taken');
+  assert.match(s.workflowTraceText(t.graph_execution), /work\.blocked -> unused/);
+});
+
 test('graph output navigation separates visits from retries and preserves artifact run indexes', () => {
   const s = state();
   const rows = s.outputRuns();

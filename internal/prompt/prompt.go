@@ -120,6 +120,9 @@ func PreviousHandoff(h *ticket.GraphHandoff) string {
 		if h.Verdict != "" {
 			fmt.Fprintf(&buf, "Validated verdict: %q\n", h.Verdict)
 		}
+		if h.NextStep != "" {
+			fmt.Fprintf(&buf, "Validated next step: %q\n", h.NextStep)
+		}
 	} else {
 		buf.WriteString("No accepted summary or verdict.\n")
 	}

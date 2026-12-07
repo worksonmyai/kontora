@@ -148,6 +148,8 @@ func TestAdvanceGraphExecutable(t *testing.T) {
 		{name: "agent success", kind: "agent", outcome: "complete", port: "complete"},
 		{name: "agent nonzero", kind: "agent", outcome: "complete", exit: 1, port: "failed", declared: []string{"approve"}},
 		{name: "agent failed outcome", kind: "agent", outcome: "failed", port: "failed"},
+		{name: "agent blocked", kind: "agent", outcome: "blocked", port: "blocked", declared: []string{"approve"}},
+		{name: "agent blocked nonzero", kind: "agent", outcome: "blocked", exit: 7, port: "blocked"},
 		{name: "changes is success", kind: "agent", outcome: "complete", verdict: "changes", declared: []string{"approve", "changes"}, port: "complete"},
 		{name: "check zero", kind: "check", outcome: "complete", port: "pass"},
 		{name: "check nonzero", kind: "check", outcome: "complete", exit: 7, port: "fail"},
@@ -155,6 +157,9 @@ func TestAdvanceGraphExecutable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			graph := executableGraph(tc.kind)
 			graph.Nodes[0].Verdicts = tc.declared
+			if tc.port == "blocked" {
+				graph.Edges = append(graph.Edges, graphEdge("run", "blocked", "yes"))
+			}
 			state := freshGraphState()
 			graphBefore, stateBefore := graphBytes(t, graph), state.Clone()
 			start := AdvanceGraph(graph, "", state, nil)
@@ -179,6 +184,7 @@ func TestAdvanceGraphExecutable(t *testing.T) {
 			require.Equal(t, tc.port, result.Edges[0].Port)
 			require.Equal(t, uint64(2), result.Edges[0].Revision)
 			require.Equal(t, result.Edges, result.State.Transitions)
+			require.Equal(t, tc.outcome, result.State.LastResult.Outcome)
 			require.Equal(t, tc.verdict, result.State.LastResult.Verdict)
 			require.Equal(t, tc.exit, *result.State.LastResult.ExitCode)
 			require.Equal(t, completionBefore, *completion)
@@ -254,14 +260,15 @@ func TestAdvanceGraphSafetyPrecedence(t *testing.T) {
 			name   string
 			change func(*GraphCompletion)
 		}{
-			{"blocked", func(c *GraphCompletion) { c.Outcome = "blocked" }},
+			{"blocked without edge", func(c *GraphCompletion) { c.Outcome = "blocked" }},
+			{"blocked with verdict", func(c *GraphCompletion) { c.Outcome, c.Verdict = "blocked", "approve" }},
 			{"protocol error", func(c *GraphCompletion) { c.Outcome = "protocol_error" }},
 			{"cancelled", func(c *GraphCompletion) { c.Outcome = "cancelled" }},
 			{"missing report", func(c *GraphCompletion) { c.Outcome = "" }},
 			{"unknown outcome", func(c *GraphCompletion) { c.Outcome = "unknown" }},
-			{"interrupted", func(c *GraphCompletion) { c.Interrupted = true }},
-			{"infrastructure", func(c *GraphCompletion) { c.InfrastructureError = true }},
-			{"uncertain termination", func(c *GraphCompletion) { c.TerminationUncertain = true }},
+			{"interrupted", func(c *GraphCompletion) { c.Outcome, c.Interrupted = "blocked", true }},
+			{"infrastructure", func(c *GraphCompletion) { c.Outcome, c.InfrastructureError = "blocked", true }},
+			{"uncertain termination", func(c *GraphCompletion) { c.Outcome, c.TerminationUncertain = "blocked", true }},
 			{"wrong producer", func(c *GraphCompletion) { c.NodeID = "other" }},
 			{"wrong visit", func(c *GraphCompletion) { c.VisitID = "execution.0" }},
 			{"missing invocation", func(c *GraphCompletion) { c.InvocationID = "" }},
@@ -270,6 +277,9 @@ func TestAdvanceGraphSafetyPrecedence(t *testing.T) {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				for _, exit := range []int{0, 1} {
 					graph := executableGraph(kind)
+					if kind == "agent" && tc.name != "blocked without edge" {
+						graph.Edges = append(graph.Edges, graphEdge("run", "blocked", "yes"))
+					}
 					start := AdvanceGraph(graph, "", freshGraphState(), nil)
 					completion := completeGraphNode(start)
 					completion.ExitCode = exit
@@ -278,6 +288,7 @@ func TestAdvanceGraphSafetyPrecedence(t *testing.T) {
 					require.Equal(t, ticket.StatusPaused, result.Status)
 					require.NotEmpty(t, result.Reason)
 					require.Equal(t, "run", result.Stage)
+					require.Equal(t, start.State.VisitID, result.State.VisitID)
 					require.Nil(t, result.Next)
 					require.Empty(t, result.Edges)
 					require.Nil(t, result.State.LastResult)

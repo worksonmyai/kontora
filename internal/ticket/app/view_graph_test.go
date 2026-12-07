@@ -34,6 +34,8 @@ func graphViewFixture() (*config.Config, *ticket.Ticket) {
 
 func TestBuildView_GraphTopologyAndExecution(t *testing.T) {
 	cfg, tk := graphViewFixture()
+	blocked := ticket.GraphTransition{From: "work", Port: "blocked", To: "again", Revision: 4}
+	tk.GraphState.Transitions = append(tk.GraphState.Transitions, blocked)
 	tk.GraphState.Overrides = []ticket.GraphOverride{{Kind: "set-stage", From: "stop", To: "work", Revision: 7}}
 	for _, detail := range []bool{false, true} {
 		t.Run(map[bool]string{false: "list", true: "detail"}[detail], func(t *testing.T) {
@@ -48,8 +50,9 @@ func TestBuildView_GraphTopologyAndExecution(t *testing.T) {
 			assert.Equal(t, "coder", v.Agent)
 			assert.Empty(t, v.GraphExecution.CurrentTemplate, "the current visit has no saved template yet")
 			assert.Equal(t, "exec.3", v.GraphExecution.VisitID)
-			require.Len(t, v.GraphExecution.SelectedEdges, 1)
+			require.Len(t, v.GraphExecution.SelectedEdges, 2)
 			assert.Equal(t, 2, v.GraphExecution.SelectedEdges[0].LoopCount)
+			assert.Contains(t, v.GraphExecution.SelectedEdges, blocked)
 			require.Len(t, v.GraphExecution.Loops, 1)
 			assert.Equal(t, 2, v.GraphExecution.Loops[0].Used)
 			assert.False(t, v.GraphExecution.Loops[0].Exhausted, "using the last allowance is not an exhausted transition")
@@ -57,7 +60,8 @@ func TestBuildView_GraphTopologyAndExecution(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotContains(t, string(data), `"start_node"`, "an older execution leaves its origin unknown")
 			if detail {
-				assert.Len(t, v.GraphExecution.Transitions, 2)
+				assert.Len(t, v.GraphExecution.Transitions, 3)
+				assert.Contains(t, v.GraphExecution.Transitions, blocked)
 				assert.Len(t, v.GraphExecution.PreviousExecutions, 1)
 				assert.Contains(t, string(data), `"transitions"`)
 				assert.Equal(t, tk.GraphState.Overrides, v.GraphExecution.Overrides)

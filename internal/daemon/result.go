@@ -391,7 +391,7 @@ func classifyGraphExecution(rec *executionRecord, run *agentRun, failure string)
 	}
 	run.Verdict = ""
 	if err == nil {
-		run.NextStep = report.NextStep
+		run.ResultSummary, run.NextStep = report.Summary, report.NextStep
 	}
 	switch {
 	case err != nil:

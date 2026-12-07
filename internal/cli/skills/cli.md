@@ -209,10 +209,13 @@ fallback. Check acknowledgement: identical resubmission is idempotent; conflicti
 replacement is rejected. Old results cannot finalize newer work.
 
 Notes, summaries, final prose, questions, and phase checkpoints are not terminal
-results. Missing/invalid reports after a clean run pause the same stage; blocked
-also pauses without consuming a retry, entering pipeline retry/back policies, or
-removing the worktree. Complete cannot override execution/provider errors, hooks,
-or epic child checks. Do not change your own lifecycle status.
+results. Missing or invalid reports after a clean run pause the same stage.
+After runner checks pass, a graph agent's `blocked` result follows its configured
+`blocked` edge or pauses the same visit if there is no edge. In a non-graph
+supervised run, `blocked` pauses the stage. Pausing in these cases does not
+consume a retry, enter pipeline `retry` or `back` policies, or remove the worktree.
+Complete cannot override execution or provider errors, hooks, or epic child checks.
+Do not change your own lifecycle status.
 
 Use `blocked` as a last resort. The user cannot answer a stopped run, and
 retrying without a change usually hits the same obstacle. Try permitted fixes
@@ -1358,7 +1361,9 @@ events accept `outcome: complete` or `failed` and an integer `exit_code` from
 `0` to `255`. Checks require an exit code; agents default to zero. Omitted
 outcome defaults to `complete` for zero and `failed` otherwise. Checks route by
 exit code, reject `failed` with zero, and cannot supply a verdict. A successful
-agent must supply a declared verdict if the node declares any. Action events
+agent must supply a declared verdict if the node declares any. An agent can also
+use `outcome: blocked` without a verdict. The simulation follows the `blocked`
+edge if configured and stops with status `paused` otherwise. Action events
 supply only `node` and an outgoing `port`. Human and deployment wait events use
 `wait: released` or, when configured, `wait: timeout`. Plugin wait events use any outgoing port,
 including `timeout`. Omit completion fields for all wait events. A command

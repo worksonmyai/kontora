@@ -11,10 +11,10 @@ import (
 )
 
 type GraphCompletion struct {
-	NodeID, VisitID, InvocationID, Outcome, Verdict, Summary, Port string
-	ExitCode                                                       int
-	HookWarnings                                                   []string
-	Interrupted, InfrastructureError, TerminationUncertain         bool
+	NodeID, VisitID, InvocationID, Outcome, Verdict, Summary, NextStep, Port string
+	ExitCode                                                                 int
+	HookWarnings                                                             []string
+	Interrupted, InfrastructureError, TerminationUncertain                   bool
 }
 
 type GraphConditionResult struct {
@@ -393,6 +393,11 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 	if reason := graphCompletionSafety(completion); reason != "" {
 		return reason
 	}
+	if completion.Outcome == "blocked" {
+		if _, ok := graph.Target(node.ID, "blocked"); node.Type != "agent" || !ok {
+			return "executable blocked"
+		}
+	}
 	if node.Type == "action" {
 		if completion.Port == "" {
 			return "action completion requires a port"
@@ -421,6 +426,8 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		if exitCode != 0 {
 			port = "fail"
 		}
+	case completion.Outcome == "blocked":
+		port = "blocked"
 	case exitCode != 0 || completion.Outcome == "failed":
 		port = "failed"
 	}
@@ -436,6 +443,8 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		switch {
 		case node.Type == "check":
 			handoff.Check = &ticket.GraphCheckHandoff{ExitCode: exitCode}
+		case port == "blocked" && node.Type == "agent":
+			handoff.Summary, handoff.NextStep = completion.Summary, completion.NextStep
 		case node.Type == "action" || port == "complete":
 			handoff.Summary, handoff.Verdict = completion.Summary, completion.Verdict
 		}
@@ -453,8 +462,6 @@ func graphCompletionSafety(completion *GraphCompletion) string {
 		return "executable interrupted"
 	case completion.InfrastructureError:
 		return "executable infrastructure error"
-	case completion.Outcome == "blocked":
-		return "executable blocked"
 	case completion.Outcome == "protocol_error":
 		return "executable protocol error"
 	}
@@ -610,7 +617,17 @@ func validateGraphResult(graph *config.WorkflowGraph, s *ticket.GraphState) stri
 	if !ok || !producer.Executable() {
 		return "result producer is not executable"
 	}
-	if r.ExitCode == nil || (r.Outcome != "complete" && r.Outcome != "failed") {
+	if r.ExitCode == nil {
+		return "invalid executable result"
+	}
+	switch r.Outcome {
+	case "complete", "failed":
+	case "blocked":
+		if producer.Type != "agent" || r.Verdict != "" {
+			return "invalid blocked result"
+		}
+		return ""
+	default:
 		return "invalid executable result"
 	}
 	if producer.Type == "check" {

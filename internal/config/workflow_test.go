@@ -213,6 +213,13 @@ func TestWorkflowValidation(t *testing.T) {
 		{"missing source", "node: test, port: pass", "node: missing, port: pass", "edge source"},
 		{"missing target", "to: test}", "to: missing}", "edge target"},
 		{"unknown port", "port: complete", "port: success", "unknown port"},
+		{"agent blocked port", "    edges:", "    edges:\n      - {from: {node: implement, port: blocked}, to: review}", ""},
+		{"agent complete required", "node: implement, port: complete", "node: implement, port: blocked", `port "complete": missing destination`},
+		{"agent failed required", "node: implement, port: failed", "node: implement, port: blocked", `port "failed": missing destination`},
+		{"agent blocked edge is unique", "node: implement, port: failed}, to: stop}", "node: implement, port: blocked}, to: stop}\n      - {from: {node: implement, port: blocked}, to: review}", `port "blocked": duplicate edge`},
+		{"blocked on check", "node: test, port: pass", "node: test, port: blocked", `unknown port "blocked"`},
+		{"blocked on condition", `node: approved, port: "true"`, "node: approved, port: blocked", `unknown port "blocked"`},
+		{"blocked on loop", "node: revise, port: repeat", "node: revise, port: blocked", `unknown port "blocked"`},
 		{"end port", "node: test, port: pass", "node: accept, port: pass", "unknown port"},
 		{"missing port", "      - {from: {node: test, port: pass}, to: review}\n", "", "missing destination"},
 		{"duplicate edge", "      - {from: {node: test, port: pass}, to: review}", "      - {from: {node: test, port: pass}, to: review}\n      - {from: {node: test, port: pass}, to: review}", "duplicate edge"},
@@ -421,6 +428,17 @@ func TestWorkflowDefinitionValidation(t *testing.T) {
 			g.Nodes[0].FinalOutcome = true
 			g.Edges[0].To, g.Edges[1].To = "accept", "test"
 		}, ""},
+		{"final outcome is reachable through a predecessor's blocked edge", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[2].FinalOutcome = true
+			g.Edges[2].To = "accept"
+			g.Edges = append(g.Edges, WorkflowEdge{From: WorkflowPort{Node: "implement", Port: "blocked"}, To: "review"})
+		}, ""},
+		{"final outcome cannot use its own blocked edge", func(c *Config) {
+			g := c.Pipelines["work"].Graph
+			g.Nodes[0].FinalOutcome = true
+			g.Edges = append(g.Edges, WorkflowEdge{From: WorkflowPort{Node: "implement", Port: "blocked"}, To: "accept"})
+		}, "final_outcome requires a path"},
 		{"final outcome cannot take the false branch with the only declared verdict", func(c *Config) {
 			g := c.Pipelines["work"].Graph
 			g.Nodes[2].FinalOutcome, g.Nodes[2].Verdicts = true, []string{"approve"}

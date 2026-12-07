@@ -968,9 +968,13 @@ assistant-only runs retain their existing result requirements. Graph agent nodes
 independently require version 2 results, or version 3 with `wake`. Completing a stage is not whole-ticket
 completion or human acceptance.
 
-Blocked results and missing/invalid results after a clean supervised run pause
-the same stage, retaining worktree and retry count. Complete reports do not
-override execution/provider failure, hooks, or child validation. History exposes
+After runner checks pass, a graph agent's `blocked` result follows its
+configured `blocked` edge or pauses the same visit if there is no edge. A
+`blocked` history row does not by itself mean the ticket paused. In a non-graph
+supervised run, a `blocked` result pauses the stage. A missing or invalid result
+after a clean supervised run also pauses. Pausing in these cases preserves the
+worktree and retry count. Complete reports do not override execution or provider
+failures, hooks, or child validation. History exposes
 optional `run_outcome`, `outcome_reason`, and `invocation_id` separately from
 `exit_code` (runner exit status, or `-1` when recovery could not observe it).
 Outcomes are final after hooks and child checks.
@@ -981,8 +985,9 @@ real history are not also counted as synthetic legacy runs.
 
 Recovery reconciles invocation metadata, reports, and finalization before
 replacement. It confirms termination first; uncertainty retains reservations and
-prevents branch reuse. A marker precedes hooks, and a replayable transition is
-persisted after hooks and child checks. Replay uses invocation identity to avoid
+prevents branch reuse. Recovery cannot advance a graph from a result report
+alone. A marker precedes hooks, and a replayable transition is persisted after
+hooks and child checks. Replay uses invocation identity to avoid
 duplicate history and does not rerun hooks. Unknown hook effects pause for
 inspection. Atomic ticket replacement must succeed before metadata is retired.
 Foreign ownership and operator lifecycle changes take precedence. See

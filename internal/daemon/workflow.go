@@ -575,16 +575,9 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 	completion := &pipeline.GraphCompletion{NodeID: node.ID, VisitID: t.GraphState.VisitID,
 		InvocationID: rec.Invocation.ID, Outcome: run.Outcome, Verdict: run.Verdict, Port: run.ActionPort, ExitCode: run.Result.ExitCode,
 		InfrastructureError: run.ForcePause, Interrupted: task.Err() != nil,
-		HookWarnings: hookWarnings}
-	// For a successful graph agent, classifyGraphExecution sets OutcomeReason
-	// to the validated result summary, not the transcript's final message.
-	if run.Outcome == "complete" {
-		switch {
-		case node.Type == "agent" && run.Reported:
-			completion.Summary = run.OutcomeReason
-		case node.Type == "action":
-			completion.Summary = run.OutcomeReason
-		}
+		Summary: run.ResultSummary, NextStep: run.NextStep, HookWarnings: hookWarnings}
+	if node.Type == "action" && run.Outcome == "complete" {
+		completion.Summary = run.OutcomeReason
 	}
 	var after pipeline.GraphAdvance
 	if run.Outcome == "waiting" && !run.ForcePause {

@@ -2719,6 +2719,7 @@ type agentRun struct {
 	Execution     *executionRecord
 	Outcome       string
 	OutcomeReason string
+	ResultSummary string
 	Reported      bool
 	ForcePause    bool
 	Verdict       string

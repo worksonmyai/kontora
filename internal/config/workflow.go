@@ -503,23 +503,6 @@ func (p PipelineDefinition) Resolve(nodeID, override string) (ResolvedNode, erro
 
 var workflowIDPattern = regexp.MustCompile(`^[a-z0-9_-]+$`)
 
-func workflowPorts(kind string) []string {
-	switch kind {
-	case "agent":
-		return []string{"complete", "failed"}
-	case "wait":
-		return []string{"released", "timeout"}
-	case "check":
-		return []string{"pass", "fail"}
-	case "condition":
-		return []string{"true", "false"}
-	case "loop":
-		return []string{"repeat", "exhausted"}
-	default:
-		return nil
-	}
-}
-
 func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 	if g.Version != 2 {
 		return fmt.Errorf("unsupported workflow version %d (must be 2)", g.Version)
@@ -738,7 +721,7 @@ func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workfl
 		case node.Type == "wait" && IsPluginType(node.Mode):
 			policy, err = c.pluginWaitPorts(node)
 		default:
-			policy.required = workflowNodePorts(node)
+			policy = workflowNodePorts(node)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("node %q: %w", node.ID, err)
@@ -750,6 +733,7 @@ func (c *Config) validateWorkflowNodes(g *WorkflowGraph, ports map[string]workfl
 
 type workflowPortPolicy struct {
 	required           []string
+	optional           []string
 	descriptorDeferred bool
 	excluded           []string
 }
@@ -758,7 +742,7 @@ func (p workflowPortPolicy) allows(port string) bool {
 	if p.descriptorDeferred {
 		return port != "" && !slices.Contains(p.excluded, port)
 	}
-	return slices.Contains(p.required, port)
+	return slices.Contains(p.required, port) || slices.Contains(p.optional, port)
 }
 
 func validateWorkflowEdges(g *WorkflowGraph, nodes map[string]WorkflowNode, ports map[string]workflowPortPolicy) (map[string][]WorkflowEdge, error) {
@@ -794,11 +778,24 @@ func validateWorkflowEdges(g *WorkflowGraph, nodes map[string]WorkflowNode, port
 	return adjacent, nil
 }
 
-func workflowNodePorts(node WorkflowNode) []string {
-	if node.Type == "wait" && node.Timeout.Duration == 0 {
-		return []string{"released"}
+func workflowNodePorts(node WorkflowNode) workflowPortPolicy {
+	switch node.Type {
+	case "agent":
+		return workflowPortPolicy{required: []string{"complete", "failed"}, optional: []string{"blocked"}}
+	case "wait":
+		if node.Timeout.Duration == 0 {
+			return workflowPortPolicy{required: []string{"released"}}
+		}
+		return workflowPortPolicy{required: []string{"released", "timeout"}}
+	case "check":
+		return workflowPortPolicy{required: []string{"pass", "fail"}}
+	case "condition":
+		return workflowPortPolicy{required: []string{"true", "false"}}
+	case "loop":
+		return workflowPortPolicy{required: []string{"repeat", "exhausted"}}
+	default:
+		return workflowPortPolicy{}
 	}
-	return workflowPorts(node.Type)
 }
 
 func validateWorkflowReachability(g *WorkflowGraph, adjacent map[string][]WorkflowEdge) error {

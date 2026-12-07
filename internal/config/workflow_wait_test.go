@@ -59,6 +59,7 @@ func TestWorkflowWaitConfiguration(t *testing.T) {
 		{"timeout required", "      - {from: {node: deploy, port: timeout}, to: stop}\n", "", `port "timeout": missing destination`},
 		{"timeout without duration", ", timeout: 168h", "", `unknown port "timeout"`},
 		{"unsupported port", "port: released", "port: complete", "unknown port"},
+		{"blocked on wait", "port: released", "port: blocked", `unknown port "blocked"`},
 		{"duplicate release", "      - {from: {node: deploy, port: released}, to: accept}", "      - {from: {node: deploy, port: released}, to: accept}\n      - {from: {node: deploy, port: released}, to: accept}", "duplicate edge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

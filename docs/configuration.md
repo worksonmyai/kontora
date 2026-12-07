@@ -162,7 +162,8 @@ On desktop, hover over a tag to see the folder path. On phone, open the ticket t
 see the folder path. On desktop, click a board-card tag or an available Machines
 sidebar row to toggle an exact match. On desktop or phone, type `machine:stu` for
 a partial match or `machine:=studio` for an exact match. The local sidebar row uses
-`instance_name`. The same name can represent more than one folder.
+`instance_name`. The same name can represent more than one folder. Machine filters
+leave open tickets visible from all folders. Other filters still apply.
 
 Primary execution and agent counts still use only `tickets_dir`.
 Links, parents, and children resolve within each folder. Primary dependencies also

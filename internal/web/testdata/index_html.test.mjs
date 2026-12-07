@@ -3070,6 +3070,9 @@ const FILTER_TICKETS = [
 const FILTER_ALL = ["kon-1", "kon-2", "kon-3", "kon-4", "kon-5"];
 
 test("recomputeBoard narrows the board by project, agent and machine tokens", () => {
+  const localOpen = { id: 'local-draft', status: 'open', title: 'Local draft', agent: 'writer', path: '/drafts' };
+  const remoteOpen = { id: 'remote-draft', status: 'open', title: 'Remote draft', source: 'team' };
+  const bothOpen = [localOpen.id, remoteOpen.id];
   const cases = [
     { name: "a configured project by its path", q: "project:=kontora", want: ["kon-1"] },
     { name: "a configured project by its resolved path", q: "project:=agento11y", want: ["kon-2"] },
@@ -3081,19 +3084,23 @@ test("recomputeBoard narrows the board by project, agent and machine tokens", ()
     { name: "a name that contains another name", q: "project:kontora", want: ["kon-1", "kon-4"] },
     { name: "an agent, exactly", q: "agent:=claude", want: ["kon-1"] },
     { name: "an agent, as a substring", q: "agent:claude", want: ["kon-1", "kon-4"] },
-    { name: "a machine, exactly", q: "machine:=STUDIO", want: ["kon-1", "kon-2"] },
-    { name: "a machine, as a substring", q: "machine:stu", want: ["kon-1", "kon-2", "kon-4"] },
-    { name: "the local machine", q: "machine:=mbp", want: ["kon-3", "kon-5"] },
+    { name: "a machine, exactly", q: "machine:=STUDIO", want: ["kon-1", "kon-2"], open: bothOpen },
+    { name: "a machine, as a substring", q: "machine:stu", want: ["kon-1", "kon-2", "kon-4"], open: bothOpen },
+    { name: "the local machine", q: "machine:=mbp", want: ["kon-3", "kon-5"], open: bothOpen },
+    { name: "an unknown machine", q: "machine:=unknown", want: [], open: bothOpen },
     { name: "machine and agent", q: "machine:=studio agent:codex", want: ["kon-2"] },
+    { name: "an open ticket matches the agent but not the machine", q: "machine:=studio agent:writer", want: [], open: [localOpen.id] },
+    { name: "machine and project", q: "machine:=studio project:=drafts", want: [], open: [localOpen.id] },
+    { name: "machine and free text", q: "machine:=studio Local draft", want: [], open: [localOpen.id] },
     { name: "both keys at once", q: "project:kontora agent:codex", want: [] },
     { name: "a token and free text", q: "project:kontora fonts", want: ["kon-1"] },
     { name: "free text alone", q: "fonts", want: ["kon-1", "kon-2"] },
     // A bare word must not reach the agent field: that split is what keeps the
     // command palette a wider search than the board filter.
     { name: "an agent name as free text", q: "pi-opus", want: [] },
-    { name: "a bare prefix", q: "project:", want: FILTER_ALL },
+    { name: "a bare prefix", q: "project:", want: FILTER_ALL, open: bothOpen },
     { name: "an unknown prefix", q: "foo:bar", want: [] },
-    { name: "an empty box", q: "", want: FILTER_ALL },
+    { name: "an empty box", q: "", want: FILTER_ALL, open: bothOpen },
   ];
 
   for (const c of cases) {
@@ -3107,8 +3114,9 @@ test("recomputeBoard narrows the board by project, agent and machine tokens", ()
       { id: 'missing', name: 'frost', path: '/missing', available: false },
       { id: 'synced', name: 'mbp', path: '/synced', available: true },
     ];
-    state.tickets = [FILTER_TICKETS[2]];
+    state.tickets = [FILTER_TICKETS[2], localOpen];
     state.secondaryTickets = [
+      remoteOpen,
       { ...FILTER_TICKETS[0], source: 'team' },
       { ...FILTER_TICKETS[1], source: 'mirror' },
       { ...FILTER_TICKETS[3], source: 'side' },
@@ -3119,12 +3127,14 @@ test("recomputeBoard narrows the board by project, agent and machine tokens", ()
     state.recomputeBoard();
 
     assert.deepEqual(bt(state, "in_progress").map(t => t.id).sort(), c.want, c.name);
-    assert.equal(state.filteredTicketCount(), c.want.length, c.name);
-    assert.deepEqual(Array.from(state.mobileMatchedRows(c.q), t => t.id).sort(), c.want, c.name);
+    assert.deepEqual(bt(state, "open").map(t => t.id).sort(), c.open ?? [], c.name);
+    const matches = [...c.want, ...(c.open ?? [])].sort();
+    assert.equal(state.filteredTicketCount(), matches.length, c.name);
+    assert.deepEqual(Array.from(state.mobileMatchedRows(c.q), t => t.id).sort(), matches, c.name);
     const machines = state.machineRows();
     assert.deepEqual(vmValue(machines).map(({ name, local, paths, available, count }) => ({ name, local, paths, available, count })), [
-      { name: 'MBP', local: true, paths: ['/local', '/synced'], available: true, count: 2 },
-      { name: 'Studio', local: false, paths: ['/team', '/mirror'], available: true, count: 2 },
+      { name: 'MBP', local: true, paths: ['/local', '/synced'], available: true, count: 3 },
+      { name: 'Studio', local: false, paths: ['/team', '/mirror'], available: true, count: 3 },
       { name: 'studio-lab', local: false, paths: ['/other/studio-lab'], available: true, count: 1 },
       { name: 'frost', local: false, paths: ['/missing'], available: false, count: 0 },
     ], c.name);
@@ -23432,7 +23442,7 @@ for (const secondary of [false, true]) {
 
 test('source refresh renders new names and matches their filters before ticket reads finish', async () => {
   const slowList = deferred();
-  const ticket = { id: 'stays', source: 'team', title: 'Last known ticket', status: 'open' };
+  const ticket = { id: 'stays', source: 'team', title: 'Last known ticket', status: 'in_progress' };
   const state = loadKontoraState({ fetch: async url => {
     if (url === '/api/ticket-sources') return { ok: true, json: async () => [
       { id: 'team', name: 'Studio', path: '/team', available: true },
@@ -23446,14 +23456,14 @@ test('source refresh renders new names and matches their filters before ticket r
   state.secondaryTickets = [ticket];
   state.searchQuery = 'machine:=studio';
   state.recomputeBoard();
-  assert.deepEqual(bt(state, 'open'), []);
+  assert.deepEqual(bt(state, 'in_progress'), []);
 
   const reading = state.fetchTicketSources();
   await flushMicrotasks();
   state.flushTicketUpdates();
   assert.equal(state.sourceName(ticket), 'Studio');
   assert.deepEqual(Array.from(state.machineRows(), row => row.name), ['this machine', 'Studio', 'Slow']);
-  assert.deepEqual(bt(state, 'open').map(row => row.id), ['stays']);
+  assert.deepEqual(bt(state, 'in_progress').map(row => row.id), ['stays']);
   assert.deepEqual(Array.from(state.mobileMatchedRows(state.searchQuery), row => row.id), ['stays']);
   assert.equal(state.secondaryTickets[0], ticket, 'catalog publish leaves the last ticket list alone');
   slowList.resolve({ tickets: [], archived_count: 0 });

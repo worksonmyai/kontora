@@ -119,7 +119,8 @@ export function kontoraFilter() {
       var parsed = typeof q === 'object' && q !== null ? q : this.parseFilterQuery(q);
       if (skipKey !== 'project' && parsed.project.length && !this._tokenMatches(parsed.project, this.ticketProjectName(ticket), true)) return false;
       if (parsed.agent.length && !this._tokenMatches(parsed.agent, ticket.agent)) return false;
-      if (skipKey !== 'machine' && parsed.machine.length && !this._tokenMatches(parsed.machine, this.sourceName(ticket))) return false;
+      if (ticket.status !== 'open' && skipKey !== 'machine' && parsed.machine.length &&
+          !this._tokenMatches(parsed.machine, this.sourceName(ticket))) return false;
       if (skipKey !== 'epic' && parsed.epic.length && !this._tokenMatches(parsed.epic, ticketEpicID(ticket))) return false;
       if (skipKey !== 'is' && parsed.is.length && !parsed.is.some(({ value }) => this.ticketMatchesBoardFlag(ticket, value))) return false;
       if (parsed.active.length) {

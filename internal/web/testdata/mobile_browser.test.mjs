@@ -2414,7 +2414,7 @@ test('board filters persist in the URL, including search and a hidden bar', asyn
     const remoteRow = page.getByRole('checkbox', { name: /^studio\b/ });
     await localRow.click();
     await expect(localRow).toHaveAttribute('aria-checked', 'true');
-    await expect(titles).toHaveText([local.title]);
+    await expect(titles).toHaveCount(2);
     await remoteRow.click();
     await expect(titles).toHaveCount(2);
     await expect(remoteRow).toHaveAttribute('aria-checked', 'true');
@@ -6667,7 +6667,8 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           await expect(titles).toHaveCount(3);
           await expect(titles.filter({ hasText: 'Completed fixture' })).toHaveCount(0);
           await search.fill('machine:' + sourceName);
-          await expect(titles).toHaveText(['Secondary namesake']);
+          await expect(titles).toHaveCount(3);
+          await expect(titles).toContainText(['Primary draft', 'Secondary namesake']);
           await search.fill('');
           await page.setViewportSize({ width: 1280, height: 900 });
           await page.getByRole('button', { name: 'Show sidebar', exact: true }).click();
@@ -6685,7 +6686,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           await chip.click();
           await expect(boardFilterBar(page).getByRole('button', { name: 'machine ' + sourceName })).toBeVisible();
           await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toHaveCount(0);
-          await expect(page.locator('#board-cols .kt-card')).toHaveCount(1);
+          await expect(page.locator('#board-cols .kt-card')).toHaveCount(3);
           await card.locator('.card-title').click();
           const breadcrumb = page.getByRole('navigation', { name: 'Breadcrumb' }).locator('.machine-tag');
           await expect(breadcrumb).toHaveText(sourceName);

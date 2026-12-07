@@ -22,18 +22,19 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 
 | | Legacy pipeline | Graph |
 |---|---|---|
-| Order | List order. `on_success: next` runs the next step. | `entry`, then one edge for each port. |
-| A stage succeeds when | The agent exits 0 within the stage timeout. Epic children must also submit a `complete` result. | The agent submits a `complete` result. Kontora adds the instructions to the prompt. |
-| Non-zero exit | The step's `on_failure`. | The node's `failed` edge. |
+| Order | List order. `on_success: next` runs the next step. | Starts at `entry` and follows configured edges. Agents require `complete` and `failed` edges. The `blocked` edge is optional. |
+| A stage succeeds when | The agent exits 0 within the stage timeout. Epic children must also submit a `complete` result. | The agent exits 0 and submits a valid `complete` result. Kontora adds the instructions to the prompt. |
+| Nonzero exit | The step's `on_failure`. | After runner checks pass, a valid `complete` result takes `failed`. A valid `blocked` result takes precedence over exit code. |
+| Valid `blocked` result | Pauses a supervised run. | After runner checks pass, takes `blocked` if configured. Otherwise, pauses the same visit. |
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
-| Retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts at `entry` by default. Use `--from NODE` to start at a selected node. |
+| Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. Use `set-stage` to keep the current execution, or `workflow-restart` for a fresh execution at `entry` or at a node selected with `--from NODE`. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
 | Shell checks and conditions | No. | `check` and `condition` nodes. |
 | Waits and plugin actions | No. | `wait` and `action` nodes. |
 | Ticket `stage` field | The stage name. | The node ID. |
-| `skip` and `set-stage` | Yes. | Refused. |
+| `skip` and `set-stage` | Yes. | Yes, through the owning daemon. See the [skip routing rules](https://worksonmyai.github.io/kontora/cli/#kontora-skip-ticket_id) and [`set-stage` selection rules](https://worksonmyai.github.io/kontora/cli/#kontora-set-stage-ticket_id-stage_or_node). |
 | Annotations and Plannotator rework | Yes. | Refused. |
 | `running_status` | Yes. | No. |
 | Simulation | No. | `kontora workflow-simulate`. |
@@ -225,8 +226,9 @@ pipelines:
       - {from: {node: fix-code, port: failed}, to: inspect}
 ```
 
-`entry` selects the first node. Every port needs exactly one edge. Agent ports
-are `complete`/`failed`; check ports are `pass`/`fail`; condition ports are
+`entry` selects the first node. Every required port needs exactly one edge.
+Agent ports are `complete`, `failed`, and optional `blocked`. Check ports are
+`pass`/`fail`; condition ports are
 `"true"`/`"false"`; loop ports are `repeat`/`exhausted`. End nodes have no ports
 and select `done`, `human_review`, `paused`, or a declared custom parked status.
 Checks require a nonempty command and positive timeout. An action takes one of
@@ -244,25 +246,29 @@ Every node has `id` and `type`. Each type accepts only these other fields:
 | `action` | `mode: <plugin-key>/<action>`, an optional positive `timeout` that defaults to `60s`, and `with` for action settings. |
 | `end` | `status`. |
 
-An agent node takes `failed` when its process exits non-zero. It takes
-`complete` when the agent submits a `complete` result. A clean exit without a
-valid result, a `blocked` result, a timeout or an infrastructure error pauses
-the ticket instead.
+After runner checks pass, a valid `blocked` result follows the agent's `blocked`
+edge regardless of exit code. Without that edge, the ticket pauses at the same
+visit. A valid `complete` result follows `complete` on exit zero or `failed` on
+nonzero exit. Runner errors and missing or invalid results still pause without
+taking an edge.
 
 `handoff: previous` adds the result of the executable node that ran before
 this agent node to its prompt, under "Workflow predecessor evidence". For a
-check, that is the exit code, the log path and an output excerpt. For an agent
-or an action, it is the validated summary and verdict. Use it on a node that
+check, that is the exit code, the log path and an output excerpt. For a complete
+agent result, it is the validated summary and any verdict. A routed `blocked`
+result supplies the summary and `next_step`. A plugin action supplies its summary.
+Use it on a node that
 fixes test failures or applies review findings. It is the only accepted value.
 For waits, see `kontora skills show pipelines 'Durable waits'` and
 `kontora skills show pipelines 'Plugin waits'`.
 
 Only an `agent` node can set `final_outcome: true`. At least one valid `complete`
 result must be able to reach a non-paused `end`. The path can be direct or
-pass through only `when` conditions and `loop` nodes. Kontora writes
-`final_summary` only if this run ends the workflow successfully. Kontora uses
-`kontora summary` text first, the agent's final message next, and the required
-`complete` result summary last.
+pass through only `when` conditions and `loop` nodes. Only a successful
+`complete` run that ends the workflow writes `final_summary`. A `blocked` run
+never writes it, even if its edge reaches `done`. Kontora uses `kontora summary`
+text first, the agent's final message next, and the required `complete` result
+summary last.
 
 A condition takes exactly one of `when` or `command`. A `when` condition reads
 only the latest executable result on the current path. It never falls back to
@@ -290,9 +296,9 @@ Positive `max` counts the total repeat transitions for that loop in one
 execution, not per nesting level. Aliases, merge keys and unknown fields are
 refused. Legacy policies and `running_status` are not graph-node fields.
 
-Graph state, history and errors use these terms. An execution is one pass
-through the graph from `entry`; `workflow-restart` starts a new one. Agent,
-check and action nodes are executable nodes. A visit is one arrival at an
+Graph state, history and errors use these terms. An execution normally starts
+at `entry`; `workflow-restart` starts a new one at `entry` or at a node selected
+with `--from NODE`. Agent, check and action nodes are executable nodes. A visit is one arrival at an
 executable node within an execution, so a loop that returns to a node starts a
 new visit. An invocation is one launch within a visit: `kontora retry` and a
 wake start a new invocation of the same visit. The fingerprint covers the graph
@@ -310,9 +316,10 @@ Graph agent nodes require version 2 results, or version 3 with `wake`, even
 outside epic supervision. If an agent node declares `verdicts`, a complete
 result must include one of the declared verdicts. A review that requests changes
 completes with a verdict and does not count as a runner failure. Checks use
-observed exit codes. Blocked or malformed results pause the same visit.
-Timeout, interruption, provider or infrastructure errors, and uncertain termination
-pause rather than taking ordinary failure edges.
+observed exit codes. Malformed results, timeouts, interruptions, infrastructure
+errors, and uncertain termination pause the same visit. The daemon checks for
+provider errors only after the agent exits with code 0. If it finds a provider
+error, the ticket pauses.
 
 - `kontora retry ID` repeats the same executable visit with a fresh invocation.
   Execution identity, visit identity and loop counts stay unchanged. Retry is
@@ -320,14 +327,25 @@ pause rather than taking ordinary failure edges.
 - `kontora workflow-restart ID` requires the daemon. It creates a new execution
   at entry with fresh visit and loop counters. History, sidecar numbering and
   the worktree stay intact.
-- `kontora workflow-restart --from NODE ID` starts the new execution at `NODE`
-  under the current graph. The `graph_state.start_node` field records the selected
-  node. If the first node to run is an agent with `handoff: previous`, the preview
+- `kontora workflow-restart --from NODE ID` starts a new execution at `NODE`
+  under the current graph. Earlier nodes are not marked complete. The selected
+  node is recorded in `graph_state.start_node`, and the old execution is retained.
+  If the first node to run is an agent with `handoff: previous`, the preview
   warns that there is no earlier output to pass. The daemon requires a saved
-  execution and refuses an active wait, queued continuation, running probe or
-  pending recovery record.
+  execution and refuses any current wait (even if disarmed), continuation,
+  running probe or pending recovery record.
   See `kontora skills show cli 'kontora workflow-restart'` for target restrictions.
-- `skip` and `set-stage` are refused for graphs.
+- `kontora set-stage ID NODE` selects an executable node without queueing work.
+  Only selecting the current executable visit is a no-op. Any other selection
+  creates a new visit in the same execution, even if the graph visited that node
+  before. Loop counts stay unchanged.
+- `kontora skip ID` follows `complete` for agents and `pass` for checks. All ports
+  of an action or condition must lead to the same node. The destination must be
+  executable or an `end`. Otherwise, use `set-stage`.
+- Both overrides require the owning daemon and stopped work. Pause an armed
+  wait to disarm it. An override that changes the node retires the wait and
+  keeps its evidence. Inspect nodes and the saved cursor with `kontora view ID`
+  or `kontora view --json ID`.
 
 On daemon restart, Kontora reapplies saved transitions. If a node was
 interrupted, Kontora requeues the same visit after it confirms the prior launch
@@ -393,8 +411,8 @@ kontora workflow-simulate --recipe implement-test-review --preflight
 
 The scenario should end at `handoff` without starting anything. Preflight checks
 reachable condition inputs using representative shell exit codes, agent verdicts
-that fit in a result file, ordinary agent failures, declared wait outcomes,
-and plugin action ports.
+that fit in a result file, ordinary agent failures, configured `blocked` edges,
+declared wait outcomes, and plugin action ports.
 It keeps the preceding result through waits and reports witnesses for incompatible
 inputs. It warns when a reached condition never takes one of its branches.
 It also shows a witness when a deployment wait or a plugin wait that needs
@@ -480,8 +498,9 @@ tickets that already started finish on the legacy pipeline. If you change the
 kind of an existing pipeline name instead:
 
 - A ticket without `graph_state` starts at `entry` if its `stage` is empty or
-  is the entry node ID. Any other stage pauses it with "a new graph workflow
-  must start at its entry". `kontora workflow-restart ID` starts it at `entry`.
+  is the entry node ID. Any other stage pauses the ticket with a message such as
+  `a new graph workflow must start at its entry "implement"; saved stage is "review"; use workflow-restart`.
+  Run `kontora workflow-restart ID` to start at `entry`.
 - A ticket with `graph_state` pauses when its pipeline becomes a legacy list,
   and the workflow controls refuse it. Restore the graph to continue it.
 
@@ -722,16 +741,17 @@ Graph controls and refusals are described above:
 - `kontora run ID` — enqueue an `open` or `todo` ticket.
 
 Daemon/API retry and skip queue dependency-ready work even with `auto_pick_up: false`.
-Offline CLI retry and skip only update the ticket file; they do not enqueue.
-Use `kontora run TICKET_ID` afterward when automatic pickup is off. Offline retry
-cannot clear interrupted executions. Use the dashboard or a daemon-backed CLI retry.
+Offline CLI retry and local legacy skip only update the ticket file. If automatic
+pickup is off, use `kontora run TICKET_ID` after an eligible offline retry or an
+intermediate local legacy skip. Offline retry cannot clear interrupted executions.
+Use the dashboard or a daemon-backed CLI retry.
 
 `skip` and `set-stage` require a pipeline and stopped execution. Pause first,
 wait for termination, and close any active Plannotator review. A persisted
-`paused` status does not prove teardown finished. The daemon refuses stage
-changes until execution stops. Local skip does not use the daemon API, and
-refuses if the daemon may still own the execution. Local set-stage can use the
-verified daemon API to check whether a stage change is safe without queueing.
+`paused` status does not prove teardown finished. Local legacy skip does not
+use the daemon API. It refuses if a launch is still reserved or the running
+daemon may still own the execution. Local legacy `set-stage` can use the verified
+daemon API to check whether a stage change is safe without queueing.
 
 ## Where the files are
 
@@ -798,10 +818,13 @@ schema, environment, CLI and native tool.
 
 Complete means the current stage's work, not whole-ticket acceptance. A clean
 runner exit without a valid result pauses the same stage with a protocol error.
-Blocked also pauses, preserves the worktree and retry count, and never enters
-pipeline `retry` or `back` policies. Complete cannot override execution/provider
-failures, hooks, or epic child checks. An early submitted blocked result prevents
-resume-to-fresh fallback. Each physical launch gets a fresh invocation identity.
+After runner checks pass, a graph agent's `blocked` result follows its
+configured `blocked` edge or pauses the same visit if there is no edge. In a
+non-graph supervised run, a `blocked` result pauses the stage. A pause in these
+cases preserves the worktree and retry count and does not enter pipeline `retry`
+or `back` policies. Complete cannot override execution or provider failures,
+hooks, or epic child checks. An early `blocked` result prevents resume-to-fresh
+fallback. Each physical launch gets a fresh invocation identity.
 
 The daemon persists active invocation metadata before launch independently of
 optional conversation resume records. Startup and stale-self-claim recovery
@@ -813,7 +836,8 @@ reconcile the recorded scope, report, and finalization before replacement:
 - No terminal report: resume the same stage under a fresh identity after confirmed
   termination. A complete report without confirmed finalization also resumes for
   inspection; it cannot advance from the report alone.
-- Blocked or malformed report: pause with its reason.
+- Blocked or malformed report without a persisted transition: pause with its
+  reason. A `blocked` report alone cannot advance a graph.
 - Persist a finalization marker before hooks and a replayable transition after
   hooks and child checks. Replay that transition idempotently, using invocation
   identity to prevent duplicate history, without rerunning hooks. Unknown hook

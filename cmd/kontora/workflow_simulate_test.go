@@ -160,6 +160,58 @@ pipelines:
 	require.Len(t, entries, 2, "no runtime artifacts or command side effects")
 }
 
+func TestWorkflowSimulateBlockedAgent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	scenario := filepath.Join(dir, "scenario.json")
+	require.NoError(t, os.WriteFile(scenario, []byte(`[{"node":"implement","outcome":"blocked","exit_code":7}]`), 0o600))
+	const data = `
+agents:
+  fake: {binary: does-not-exist}
+stages:
+  work: {prompt: implement}
+pipelines:
+  work:
+    version: 2
+    entry: implement
+    nodes:
+      - {id: implement, type: agent, stage: work, agent: fake}
+      - {id: review, type: agent, stage: work, agent: fake}
+      - {id: stop, type: end, status: paused}
+    edges:
+      - {from: {node: implement, port: complete}, to: review}
+      - {from: {node: implement, port: failed}, to: stop}
+      - {from: {node: review, port: complete}, to: stop}
+      - {from: {node: review, port: failed}, to: stop}
+`
+	for _, tc := range []struct {
+		name, edge, final string
+		steps             int
+	}{
+		{"no edge", "", "Final: implement (rejected, status=paused)", 5},
+		{"configured edge", "      - {from: {node: implement, port: blocked}, to: review}\n", "Final: review (missing input, status=todo)", 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, []byte(data+tc.edge), 0o600))
+			args := []string{"workflow-simulate", "--config", path, "--pipeline", "work"}
+			stdout, stderr, err := runCLISeparated(t, nil, nil, append(args, "--scenario", scenario)...)
+			if tc.edge == "" {
+				require.Error(t, err)
+				assert.Contains(t, stdout, "event 1: executable blocked")
+				assert.NotContains(t, stdout, "--blocked-->")
+			} else {
+				require.NoError(t, err, stderr)
+				assert.Contains(t, stdout, "implement --blocked--> review")
+			}
+			assert.Contains(t, stdout, tc.final)
+
+			stdout, stderr, err = runCLISeparated(t, nil, nil, append(args, "--preflight")...)
+			require.NoError(t, err, stderr)
+			assert.Contains(t, stdout, fmt.Sprintf("Preflight found no rejected paths in %d interpreter steps.", tc.steps))
+		})
+	}
+}
+
 func TestWorkflowSimulateCheckoutPreflight(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

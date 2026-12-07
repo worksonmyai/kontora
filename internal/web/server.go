@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/worksonmyai/kontora/internal/config"
 )
 
 //go:embed static
@@ -37,6 +39,7 @@ type Server struct {
 	assets       map[string]*staticAsset
 	orchestrator OrchestratorService
 	authority    *AuthorityConfig
+	bbOrigin     bbFrameOrigin
 
 	// browserSessionKey is per server, so a browser credential is not a shared
 	// API token or a credential for another daemon. Cookies still span ports.
@@ -61,6 +64,16 @@ func WithOrchestratorService(service OrchestratorService) ServerOption {
 
 func WithAuthority(authority AuthorityConfig) ServerOption {
 	return func(s *Server) error { s.authority = &authority; return nil }
+}
+
+func WithBBOrigin(origin string) ServerOption {
+	return func(s *Server) error {
+		if err := config.ValidateBBOrigin(origin, s.token); err != nil {
+			return err
+		}
+		s.bbOrigin = bbFrameOrigin(origin)
+		return nil
+	}
 }
 
 func New(svc TicketService, broker *SSEBroker, host string, port int, token string, allowedHosts []string, _ string, log *slog.Logger, options ...ServerOption) (*Server, error) {
@@ -88,6 +101,9 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	}
 	if s.orchestrator != nil && (s.authority == nil || len(s.authority.Operators) == 0) {
 		return nil, fmt.Errorf("orchestrator service requires transport-established operator authority")
+	}
+	if s.bbOrigin != "" && s.authority != nil {
+		return nil, fmt.Errorf("web.bb_origin cannot be used with operator authority")
 	}
 	if s.token != "" && s.authority == nil {
 		s.browserSessionKey = make([]byte, 32)
@@ -181,6 +197,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("POST /api/assistant/gate/{gid}", s.handleAssistantGate)
 	mux.HandleFunc("GET /api/events", s.handleSSE)
 	mux.HandleFunc("GET /ws/terminal/{id}", s.handleTerminalWS)
+	mux.HandleFunc("GET "+bbFramePath, s.serveBBFrame)
 	mux.Handle("GET /", s.staticHandler(http.HandlerFunc(s.serveAsset)))
 
 	routes := gzipMiddleware(mux)
@@ -193,7 +210,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	}
 	s.httpSrv = &http.Server{
 		Addr:              net.JoinHostPort(UnbracketHost(host), strconv.Itoa(port)),
-		Handler:           securityMiddleware(resolved, authenticated),
+		Handler:           securityMiddleware(resolved, s.bbOrigin, authenticated),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s, nil

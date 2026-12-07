@@ -103,7 +103,7 @@ func TestWorkflowControlsRefuseUnsafeChanges(t *testing.T) {
 		action  func(*Service) (Result, error)
 		message string
 	}{
-		{"retry end", func(t *ticket.Ticket) { _ = t.SetField("stage", "stop") }, func(s *Service) (Result, error) { return s.Retry("graph-1") }, "workflow-restart"},
+		{"retry end", func(t *ticket.Ticket) { _ = t.SetField("stage", "stop") }, func(s *Service) (Result, error) { return s.Retry("graph-1") }, "use set-stage to select an executable node and keep the current execution, or use workflow-restart to start at entry with a fresh execution"},
 		{"retry control", func(t *ticket.Ticket) { _ = t.SetField("stage", "budget") }, func(s *Service) (Result, error) { return s.Retry("graph-1") }, "workflow-restart"},
 		{"retry unresolved", func(t *ticket.Ticket) { _ = t.SetField("invocation_id", "unfinished") }, func(s *Service) (Result, error) { return s.Retry("graph-1") }, `workflow invocation "unfinished" is unresolved`},
 		{"retry overflow", func(t *ticket.Ticket) {
@@ -111,8 +111,8 @@ func TestWorkflowControlsRefuseUnsafeChanges(t *testing.T) {
 			state.Revision = math.MaxUint64
 			_ = t.SetField("graph_state", state)
 		}, func(s *Service) (Result, error) { return s.Retry("graph-1") }, "overflow"},
-		{"skip", func(*ticket.Ticket) {}, func(s *Service) (Result, error) { return s.Skip("graph-1") }, "not supported"},
-		{"set stage", func(*ticket.Ticket) {}, func(s *Service) (Result, error) { return s.SetStage("graph-1", "test") }, "not supported"},
+		{"skip", func(*ticket.Ticket) {}, func(s *Service) (Result, error) { return s.Skip("graph-1") }, "require the owning daemon"},
+		{"set stage", func(*ticket.Ticket) {}, func(s *Service) (Result, error) { return s.SetStage("graph-1", "test") }, "require the owning daemon"},
 		{"move end to todo", func(t *ticket.Ticket) { _ = t.SetField("stage", "stop") }, func(s *Service) (Result, error) { return s.SetStatus("graph-1", ticket.StatusTodo) }, "workflow-restart"},
 		{"move unresolved to todo", func(t *ticket.Ticket) { _ = t.SetField("invocation_id", "unfinished") }, func(s *Service) (Result, error) { return s.SetStatus("graph-1", ticket.StatusTodo) }, `workflow invocation "unfinished" is unresolved`},
 		{"retry graph as legacy", func(t *ticket.Ticket) { _ = t.SetField("pipeline", "default") }, func(s *Service) (Result, error) { return s.Retry("graph-1") }, "legacy"},

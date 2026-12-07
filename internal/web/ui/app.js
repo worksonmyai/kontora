@@ -91,7 +91,7 @@ export function kontoraApp() {
     scheduleError: null,
     deleteModal: false,
     detailMenuOpen: false,
-    copiedId: false,
+    copiedId: null,
     copiedBranch: null,
     // Summary cards folded shut, keyed "stage#run". A stage can run more than
     // once, so the run is part of the key or two attempts collapse together.

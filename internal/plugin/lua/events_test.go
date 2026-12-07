@@ -47,6 +47,7 @@ func TestEventHandlerResult(t *testing.T) {
 	for _, tc := range []struct{ name, body, wantError string }{
 		{name: "no return"},
 		{name: "explicit nil", body: `return nil`},
+		{name: "first result only", body: `return nil, 'ignored'`},
 		{name: "non-nil result", body: `return {port = 'done'}`, wantError: `event handler must return nil`},
 		{name: "Lua error", body: `error('subscriber failed')`, wantError: `subscriber failed`},
 	} {
@@ -55,12 +56,13 @@ func TestEventHandlerResult(t *testing.T) {
 return k.plugin {name = 'subscriber', on = {status_changed = function(e)
   assert(e.kind == 'status_changed' and e.ticket_id == 'ticket')
   assert(e.from == 'open' and e.to == 'done')
+  assert(e.plugin == nil)
   %s
 end}}`, tc.body)
 			p, _, err := Load(t.Context(), scriptFS("events.lua", source), "events.lua", Options{})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, p.Close(context.Background())) })
-			err = p.HandleEvent(t.Context(), event.Event{Kind: event.StatusChanged, TicketID: "ticket", From: "open", To: "done"})
+			err = p.HandleEvent(t.Context(), event.Event{Kind: event.StatusChanged, TicketID: "ticket", From: "open", To: "done"}, PluginContext{})
 			if tc.wantError == "" {
 				require.NoError(t, err)
 				return

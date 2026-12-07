@@ -827,6 +827,22 @@ func (d *Daemon) stoppedLaunchFromPreviousInstance(t *ticket.Ticket, rec *execut
 		r.Instance == rec.Instance && r.Invocation == rec.Invocation.ID && matchesLaunchClaim(t, r.Instance, r.Started, r.Invocation)
 }
 
+func (d *Daemon) stoppedClaimFromPreviousInstance(t *ticket.Ticket) bool {
+	if !d.isOtherInstance(t.ClaimedBy) {
+		return false
+	}
+	j, err := d.ticketLaunchJournal()
+	if err != nil {
+		return false
+	}
+	r, err := j.Load(t.ID)
+	if err != nil || r.State != launchjournal.Stopped || r.Supervisor || r.Poll != "" || r.Evaluation != "" {
+		return false
+	}
+	// The stopped launch can retain an invocation ID that the ticket has cleared.
+	return matchesLaunchClaim(t, r.Instance, r.Started, "") || matchesLaunchClaim(t, r.ClaimOwner, r.ClaimStarted, "")
+}
+
 // Keep a stopped tombstone until the next generation so crash recovery does
 // not confuse a missing journal with positive evidence. An existing stopped
 // workflow result remains usable on upgrade if it belongs to this invocation.

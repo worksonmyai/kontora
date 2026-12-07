@@ -16,7 +16,7 @@ import (
 // the response plus whether the wrapped handler ran.
 func serveThroughSecurity(allowedHosts []string, r *http.Request) (*httptest.ResponseRecorder, bool) {
 	reached := false
-	h := securityMiddleware(allowedHosts, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := securityMiddleware(allowedHosts, "", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reached = true
 		w.WriteHeader(http.StatusOK)
 	}))

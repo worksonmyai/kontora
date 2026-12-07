@@ -217,18 +217,20 @@ func (m *mockService) PauseTicket(id string) error     { return m.actionFn(id) }
 func (m *mockService) RetryTicket(id string) error     { return m.actionFn(id) }
 func (m *mockService) WorkflowRestart(id string) error { return m.actionFn(id) }
 func (m *mockService) RunTicket(id string) error       { return m.actionFn(id) }
-func (m *mockService) SkipStage(id string) error       { return m.actionFn(id) }
 func (m *mockService) ScheduleTicket(id string, req ScheduleTicketRequest) error {
 	if m.scheduleReq != nil {
 		*m.scheduleReq = req
 	}
 	return m.actionFn(id)
 }
-func (m *mockService) SetStage(id string, stage string) error {
-	if m.setStageStage != nil {
-		*m.setStageStage = stage
+func (m *mockService) ChangeTicketStage(id string, target *string, _ string) (TicketInfo, error) {
+	if m.setStageStage != nil && target != nil {
+		*m.setStageStage = *target
 	}
-	return m.actionFn(id)
+	if err := m.actionFn(id); err != nil {
+		return TicketInfo{}, err
+	}
+	return m.GetTicket(id)
 }
 func (m *mockService) MoveTicket(id string, _ string) error      { return m.actionFn(id) }
 func (m *mockService) ListArchivedTickets() []ArchivedTicketInfo { return m.archivedList }

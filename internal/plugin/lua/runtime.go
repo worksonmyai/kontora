@@ -33,7 +33,10 @@ type Options struct {
 	StateDir        string
 	HTTPClient      *http.Client
 	Host            pluginwire.Host
-	Env             []string // nil uses os.Environ()
+	Env             []string            // nil uses os.Environ()
+	LookupEnv       func(string) string // nil uses the filtered process environment
+	Exec            func(context.Context, ExecRequest) (ExecResult, error)
+	MemoryState     *MemoryState // overrides StateDir
 	Logger          *slog.Logger
 	CallStackSize   int
 	RegistryMaxSize int
@@ -331,7 +334,7 @@ func (v *vm) openLibraries(opts Options) *glua.LTable {
 			osLib.RawSet(name, glua.LNil)
 		}
 	})
-	osLib.RawSetString("getenv", L.NewFunction(pluginGetenv))
+	osLib.RawSetString("getenv", L.NewFunction(pluginGetenv(opts.LookupEnv)))
 
 	k := L.NewTable()
 	L.SetGlobal("require", L.NewFunction(func(L *glua.LState) int {
@@ -347,19 +350,29 @@ func (v *vm) openLibraries(opts Options) *glua.LTable {
 	return k
 }
 
-func pluginGetenv(l *glua.LState) int {
-	key := l.CheckString(1)
-	if key != "" && !strings.ContainsAny(key, "=\x00") {
-		// Use the same credential filter as k.exec without fetching blocked values.
-		if allowed, err := process.SanitizeEnvironment([]string{key + "="}, nil, nil); err == nil && len(allowed) != 0 {
-			if value := os.Getenv(key); value != "" {
-				l.Push(glua.LString(value))
+func pluginGetenv(lookup func(string) string) glua.LGFunction {
+	if lookup == nil {
+		lookup = livePluginEnv
+	}
+	return func(L *glua.LState) int {
+		key := L.CheckString(1)
+		if key != "" && !strings.ContainsAny(key, "=\x00") {
+			if value := lookup(key); value != "" {
+				L.Push(glua.LString(value))
 				return 1
 			}
 		}
+		L.Push(glua.LNil)
+		return 1
 	}
-	l.Push(glua.LNil)
-	return 1
+}
+
+func livePluginEnv(key string) string {
+	// Use the same credential filter as k.exec without fetching blocked values.
+	if allowed, err := process.SanitizeEnvironment([]string{key + "="}, nil, nil); err == nil && len(allowed) != 0 {
+		return os.Getenv(key)
+	}
+	return ""
 }
 
 func (v *vm) callOnly(name string, fn glua.LGFunction) *glua.LFunction {
@@ -376,8 +389,8 @@ func (v *vm) callOnly(name string, fn glua.LGFunction) *glua.LFunction {
 
 func (v *vm) registerHostModules(k *glua.LTable, opts Options) {
 	k.RawSetString("http", v.httpModule(opts.HTTPClient))
-	k.RawSetString("exec", v.callOnly("k.exec", execCommand(opts.Env)))
-	k.RawSetString("state", v.stateModule(opts.StateDir))
+	k.RawSetString("exec", v.callOnly("k.exec", execCommand(opts.Env, opts.Exec)))
+	k.RawSetString("state", v.stateModule(opts.StateDir, opts.MemoryState))
 }
 
 func pluginSource(name, path string) string {

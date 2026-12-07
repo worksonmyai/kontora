@@ -191,6 +191,13 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 			return err
 		}
 	}
+	workflowWrite, _ := r.ctx.Value(workflowRunWriteKey{}).(*workflowRunWrite)
+	guarded := workflowWrite != nil && workflowWrite.before != nil && workflowWrite.before.Ticket.ID == st.Ticket.ID
+	if guarded {
+		if err := workflowWrite.check(r.d.instanceName, current, st); err != nil {
+			return err
+		}
+	}
 	if err := r.pauseParkedContinuation(current.Ticket, st.Ticket); err != nil {
 		return err
 	}
@@ -223,10 +230,16 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 		return err
 	}
 	r.wrote = true
+	if guarded {
+		workflowWrite.expect(&app.StoredTicket{Ticket: t, FilePath: st.FilePath})
+	}
 	cached := r.d.replaceTicketStateLocked(t.ID, &ticketState{ticket: t, filePath: st.FilePath, modTime: modTime})
 	var previous *ticket.Ticket
 	if cached != nil {
 		previous = cached.ticket
+	}
+	if r.ctx.Value(terminalTransitionKey{}) == t.ID {
+		r.d.authorizeTerminalCleanupLocked(r.d.ticketLog(t.ID), current.Ticket, t, st.FilePath)
 	}
 	r.d.reconcileDependenciesLocked(t.ID)
 	r.d.signalWorkflowWait()

@@ -42,7 +42,7 @@ func ValidateWorkflowReentry(cfg *config.Config, t *ticket.Ticket) error {
 	graph := definition.Graph
 	if t.GraphState == nil {
 		if t.Stage != "" && t.Stage != graph.Entry {
-			return fmt.Errorf("%w: a new graph workflow must start at entry %q", ErrInvalidState, graph.Entry)
+			return fmt.Errorf("%w: a new graph workflow must start at entry %q; saved stage is %q; use workflow-restart", ErrInvalidState, graph.Entry, t.Stage)
 		}
 		return nil
 	}
@@ -66,7 +66,7 @@ func ValidateWorkflowReentry(cfg *config.Config, t *ticket.Ticket) error {
 		return fmt.Errorf("%w: unknown graph cursor %q", ErrInvalidState, t.Stage)
 	}
 	if node.Type == "end" {
-		return fmt.Errorf("%w: workflow is at an end node; use workflow-restart", ErrInvalidState)
+		return fmt.Errorf("%w: workflow is at an end node; use set-stage to select an executable node and keep the current execution, or use workflow-restart to start at entry with a fresh execution", ErrInvalidState)
 	}
 	for id, count := range state.LoopCounts {
 		loop, ok := graph.Node(id)

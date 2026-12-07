@@ -32,6 +32,7 @@ return k.plugin {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "ci.lua"), []byte(wait), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "invalid.lua"), []byte(strings.Replace(wait, "{'pass'}", "{'timeout'}", 1)), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.lua"), []byte("local = 1"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "unsupported.lua"), []byte(strings.Replace(wait, "version = '1'", "version = '1', api_version = 2", 1)), 0o600))
 	cfgPath := filepath.Join(dir, "config.yaml")
 	require.NoError(t, os.WriteFile(cfgPath, fmt.Appendf(nil, pluginTestAgent+"plugins_dir: %q\nplugins: {configured-ci: {path: ci.lua}, broken: {path: broken.lua}}\n", dir), 0o600))
 	for _, tc := range []struct {
@@ -45,6 +46,7 @@ return k.plugin {
 		{"check warning", []string{"check", "ci.lua"}, []string{"Warning:", "min_poll 5s", "OK:"}, false},
 		{"check invalid port", []string{"check", "invalid.lua"}, []string{"build", "timeout"}, true},
 		{"check syntax error", []string{"check", "broken.lua"}, []string{"broken.lua:1:"}, true},
+		{"check unsupported API version", []string{"check", "unsupported.lua"}, []string{"api_version must be the Lua number 1"}, true},
 		{"probe", []string{"call", "ci.lua", "probe", "--with", `{"job":"build"}`, "--input", `{"commit":"abc"}`}, []string{`"port": "pass"`, `"summary": "build:abc"`}, false},
 		{"probe error", []string{"call", "ci.lua", "probe", "--input", `{"commit":"bad"}`}, []string{`"error":`, "build unavailable", `"permanent": true`}, true},
 		{"probe rejects bad input", []string{"call", "ci.lua", "probe", "--input", `{"comit":"abc"}`}, []string{`unknown field "comit"`}, true},
@@ -214,6 +216,7 @@ return k.plugin {
   waits = {{mode='wait', ports={'pass'}, default_poll='1m',
     settings={{name='shared', type='string', default='wait-default'}},
     probe=function(input)
+      assert(input.plugin.api_version == nil)
       print('probe print', detail(input.plugin.settings))
       k.log.debug('probe debug', {settings=detail(input.settings)})
       if input.commit == 'fail' then error(k.retry_after('5s', 'try again')) end
@@ -222,9 +225,13 @@ return k.plugin {
   channels = {{type='send',
     settings={{name='shared', type='string', default='channel-default'}},
     deliver=function(channel)
+      assert(channel.plugin.api_version == nil)
       k.log.info('delivery settings', {plugin=detail(channel.plugin.settings), channel=detail(channel.settings)})
     end}},
-  doctor=function(plugin) return {{level='ok', name='settings', detail=detail(plugin.settings)}} end,
+  doctor=function(plugin)
+    assert(plugin.api_version == nil)
+    return {{level='ok', name='settings', detail=detail(plugin.settings)}}
+  end,
 }`
 	require.NoError(t, os.WriteFile(path, []byte(script), 0o600))
 	cfgPath := filepath.Join(dir, "config.yaml")

@@ -37,8 +37,8 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/workflow-restart-from` | Apply a preview (`{"node":"NODE","preview_token":"TOKEN"}` body). Returns the saved ticket. |
 | `POST /api/tickets/{id}/workflow-release` | Release a declared human or plugin wait using inspected execution/wait identity and revision. See [durable releases](#durable-wait-releases). |
 | `POST /api/workflow-events/deployment` | Record immutable deployment evidence for matching present or future waits. See [durable releases](#durable-wait-releases). |
-| `POST /api/tickets/{id}/skip` | Skip the current pipeline stage. |
-| `POST /api/tickets/{id}/set-stage` | Move ticket to a specific pipeline stage (`{"stage": "..."}` body). |
+| `POST /api/tickets/{id}/skip` | Skip the current stage or graph node. No request body. |
+| `POST /api/tickets/{id}/set-stage` | Select a stage or executable graph node (`{"stage": "..."}` body). |
 | `POST /api/tickets/{id}/schedule` | Set or clear the ticket's future pickup time (`{"scheduled_at": "<RFC 3339>"}` or `{"clear": true}` body). A `scheduled_at` that is malformed or already past answers 400. Clearing is refused only while the ticket is running. Answers the updated ticket. See [scheduled pickup](tickets.md#scheduled-pickup). |
 | `POST /api/tickets/{id}/move` | Set ticket status (`{"status": "..."}` body). |
 | `GET /api/tickets/archived` | List every primary Archive row. The response is unchanged for existing clients. |
@@ -163,18 +163,38 @@ reported `false` or `0` is a value; an omitted key is unavailable.
 entry lists `name`, `type`, and optional `required`, `enum`, and `sensitive`.
 The arrays expose schemas, not configured values or credentials.
 
-`GET /api/plugins` returns an array of status objects. Each includes `name`,
-`bundled`, `status` (`loaded` or `error`), and the counters `calls`, `errors`,
-`timeouts`, `state_resets`, and `events_dropped`. An entry may include `path`,
-`channel_types`, `wait_modes`, `actions`, `events`, `last_error`, and `failed_path`.
+`GET /api/plugins` returns an array of status objects. Each includes `name`
+(the config key), `bundled`, and `status` (`loaded` or `error`). An entry may
+include `path`, `channel_types`, `wait_modes`, `actions`, and `events`.
 `actions` lists qualified action modes. `events` lists the running plugin's
 [lifecycle event subscriptions](plugin-development.md#subscribe-to-lifecycle-events),
-without the plugin name as a prefix. `events_dropped` counts events rejected by
-a full queue for that plugin name since the daemon started.
+without the plugin name as a prefix.
 
-After a failed reload, `path` can still point to the running script while
-`failed_path` identifies the draft.
-A failed edit at the same path does not set `failed_path`.
+| Field | Meaning |
+|-------|---------|
+| `active_runtime` | The runtime selected for new calls. Contains an opaque `install_id`, the script's declared `name` and `version`, the hex `source_sha256` of the Lua source, and `api_version` if declared. The install ID changes when Kontora replaces the runtime. An unchanged or failed reload or a Lua VM reset keeps the ID. A callback can still be running on the previous runtime. A failed install with no prior runtime omits this field. |
+| `reload_error` | The last reload failure affecting this entry, with `message` and `scope`. The scope is `plugin` for a named candidate or `config` for a config-wide failure. A config-wide failure does not add a row when no plugin is installed. A successful reload clears the error. A draft rejected before saving does not set it. |
+| `calls`, `errors`, `timeouts` | Registry attempts and their errors or deadlines, including timeouts while waiting for a slot. Unavailable calls do not increment these counters. |
+| `callback_failures` | Calls that reached the Lua handler and returned an error. This includes invalid callback results and deadlines after the handler starts. |
+| `state_resets` | Lua VM resets. |
+| `last_registry_queue_delay_ms` | Time spent waiting for a busy registry slot, including waits that end in cancellation or timeout. If a notification switches plugins while waiting, each wait belongs to the plugin the notification waited for. |
+| `last_event_queue_delay_ms` | Time from accepted enqueue to worker dequeue, in milliseconds. This includes events rejected as stale after dequeue. Events dropped or discarded before handling do not produce samples. |
+| `events_dropped` | Events rejected by a full queue for that plugin name since the daemon started. |
+
+Each queue delay shows the last sample Kontora observed for that queue. The two
+samples can come from different calls. Kontora omits each delay until it has a
+sample.
+
+Registry counters survive runtime replacement for the same key. Removing the
+key and adding it again starts new registry counters.
+
+Path and settings validation can still set the legacy `status` and `last_error`
+fields on every active row. If validation rejects a named candidate, its row
+gets the `reload_error`.
+
+If `failed_path` is present, it identifies the rejected script and `path`
+still points to the running script. A failed edit at the same path does not
+set `failed_path`.
 The endpoint does not include unconfigured bundled scripts; the CLI adds them to `plugin list`.
 
 `POST /api/plugins/{name}/reload` takes no body. The name must appear in daemon
@@ -512,6 +532,25 @@ and `graph_execution` (execution ID, revision, fingerprint, current node/templat
 visit identity, loop usage, last result and selected edges). Detail includes the
 transition trace. These are projections of daemon-owned `graph_state`, not
 editable update fields. Do not derive ordinal progress from definition arrays.
+
+Ticket lists, detail responses, and `ticket_updated` events can include
+`workflow_card_progress` with an `index`, a `total`, and a `done` flag for each
+work node. For example, `{"index": 3, "total": 4, "done": [true, true, false, false]}`
+means the run is at the fourth of four work nodes and skipped the third. The
+index starts at zero.
+
+Work nodes are the agents, checks, and actions reachable from entry, with at
+least two in total. They are listed so that every edge points forward, except
+an edge that returns to an earlier node and closes a loop. Where edges allow
+more than one order, work nodes keep their declaration order. A node is done
+when the saved trace of the current execution leaves it at least once, so a
+retry or a loop can move the index back while later nodes stay done.
+
+The field requires an active primary claim outside recovery, and the claimed
+node must be a work node. Progress uses the definition at pickup, so a config
+reload does not change it during the claim. If a new snapshot omits the field,
+clients clear the previous position.
+
 Graph history adds `workflow_execution_id`,
 `node_visit_id`, `definition_fingerprint`, and agent `template` provenance.
 Wait-capable `graph_execution` also exposes `wait`, `wake`, `wake_count`, and
@@ -575,8 +614,31 @@ deployment wait requires an existing worktree. Older daemons answer `404` or
 
 Ordinary graph retry repeats the same executable identity with a fresh physical
 invocation, preserving execution ID, visit ID and loop counts. Retry at an `end`
-node is refused. `skip` and `set-stage` are refused for graphs even when stopped.
-Graph annotations and Plannotator rework are deferred and refused.
+node is refused. Use `set-stage` to select an executable node in the current
+execution, or `workflow-restart` to start at entry with a fresh execution.
+Graph annotations and Plannotator rework are refused.
+
+`POST /api/tickets/{id}/set-stage` takes an executable node ID in `stage`.
+It preserves status, attempt, schedule, worktree, and run history. Only selecting
+the current executable visit is a no-op. Any other selection creates a new visit
+in the same execution, even if the graph visited that node before. The request
+does not enqueue a run.
+
+`POST /api/tickets/{id}/skip` uses `complete` for agents and `pass` for checks.
+For actions and conditions, all ports must lead to the same node. Wait, loop,
+and end nodes cannot be skipped. A direct executable destination becomes
+`todo`. The daemon queues it if dependencies are ready, even with automatic
+pickup off. A direct end applies its configured status without removing the
+worktree. Both destinations clear `scheduled_at` and `last_error`. Other
+routes return `409 Conflict`.
+
+Both routes require stopped work. Pause an armed wait before changing nodes.
+Pause disarms the wait. The override that changes the node retires the wait
+without deleting its evidence. The daemon returns `409 Conflict` if work or a
+wait transition is unresolved.
+Ticket detail and `kontora view --json` show overrides under
+`graph_execution.overrides` with `kind`, `from`, `to`, and `revision`. Overrides
+do not appear as selected edges or new run history rows.
 
 On a paused [command condition](configuration.md#command-conditions), retry
 reruns the command without repeating the preceding agent or check. The daemon
@@ -788,8 +850,13 @@ capture limits. Each response receives detached events, timestamps, usage, and
 `skip` and `set-stage` return 409 while execution or Plannotator review owns the ticket.
 Pause first, wait for termination, and close the review. A `paused` response alone does not confirm teardown finished.
 
-For legacy list pipelines only, on a stopped ticket, `skip` queues the next stage. On the final stage, it marks the ticket done without successful run history.
-`set-stage` leaves status and attempt unchanged and does not retry. An existing `todo` ticket remains eligible for pickup.
+Both commands support legacy lists and graphs. For graphs, see the
+[graph routing and selection rules](#graph-workflows).
+
+For legacy lists, `skip` queues the next stage or marks the ticket done at the
+final stage without recording a successful run. `set-stage` leaves status and
+attempt unchanged and does not retry. An existing `todo` ticket remains eligible
+for pickup.
 
 A successful `retry` response does not mean work has started. The daemon queues
 eligible runs or re-arms an eligible wait. It checks for previous work before
@@ -901,9 +968,13 @@ assistant-only runs retain their existing result requirements. Graph agent nodes
 independently require version 2 results, or version 3 with `wake`. Completing a stage is not whole-ticket
 completion or human acceptance.
 
-Blocked results and missing/invalid results after a clean supervised run pause
-the same stage, retaining worktree and retry count. Complete reports do not
-override execution/provider failure, hooks, or child validation. History exposes
+After runner checks pass, a graph agent's `blocked` result follows its
+configured `blocked` edge or pauses the same visit if there is no edge. A
+`blocked` history row does not by itself mean the ticket paused. In a non-graph
+supervised run, a `blocked` result pauses the stage. A missing or invalid result
+after a clean supervised run also pauses. Pausing in these cases preserves the
+worktree and retry count. Complete reports do not override execution or provider
+failures, hooks, or child validation. History exposes
 optional `run_outcome`, `outcome_reason`, and `invocation_id` separately from
 `exit_code` (runner exit status, or `-1` when recovery could not observe it).
 Outcomes are final after hooks and child checks.
@@ -914,8 +985,9 @@ real history are not also counted as synthetic legacy runs.
 
 Recovery reconciles invocation metadata, reports, and finalization before
 replacement. It confirms termination first; uncertainty retains reservations and
-prevents branch reuse. A marker precedes hooks, and a replayable transition is
-persisted after hooks and child checks. Replay uses invocation identity to avoid
+prevents branch reuse. Recovery cannot advance a graph from a result report
+alone. A marker precedes hooks, and a replayable transition is persisted after
+hooks and child checks. Replay uses invocation identity to avoid
 duplicate history and does not rerun hooks. Unknown hook effects pause for
 inspection. Atomic ticket replacement must succeed before metadata is retired.
 Foreign ownership and operator lifecycle changes take precedence. See

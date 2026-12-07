@@ -74,6 +74,7 @@ func TestWorkflowActionConfiguration(t *testing.T) {
 		{"missing edge", "      - {from: {node: package, port: review}, to: inspect}\n", "", `port "review": missing destination`},
 		{"duplicate edge", "port: review", "port: uploaded", "duplicate edge"},
 		{"undeclared timeout edge", "port: review", "port: timeout", `unknown port "timeout"`},
+		{"undeclared blocked edge", "port: review", "port: blocked", `unknown port "blocked"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := loadActionWorkflow(strings.Replace(actionWorkflowConfig, tc.old, tc.replacement, 1), false)

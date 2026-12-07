@@ -315,7 +315,10 @@ export const DETAIL_WORKFLOW = `
       </aside>
     </div>
     <div class="workflow-recorded text-xs text-tx-3" x-show="!selectedTicket?._graphDetailPending">
-      <p x-show="selectedTicket?.graph_execution" class="${TRACE_TEXT}" x-text="workflowCursorText(selectedTicket)"></p>
+      <details x-show="selectedTicket?.graph_execution">
+        <summary>Debug info</summary>
+        <p class="${TRACE_TEXT}" x-text="workflowCursorText(selectedTicket)"></p>
+      </details>
       <details x-show="selectedTicket?.graph_execution?.wait && !graph.nodes.some(n => n.id === graph.current)" :open="workflowWaitEvidenceOpen()">
         <summary @click="workflowClickWaitEvidence(selectedTicket?.graph_execution?.wait, $event)">Current wait evidence</summary>
         <pre class="${TRACE_TEXT}" x-text="workflowWaitText(selectedTicket?.graph_execution?.wait)"></pre>

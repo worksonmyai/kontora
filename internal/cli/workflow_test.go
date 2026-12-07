@@ -92,27 +92,31 @@ func TestWorkflowViewUsesActualTransitions(t *testing.T) {
 		NodeTemplates: map[string]string{"write": "code"}, LoopLimits: map[string]int{"budget": 3},
 		Transitions: []ticket.GraphTransition{
 			{From: "budget", Port: "repeat", To: "write", LoopCount: 1, Revision: 4},
+			{From: "write", Port: "blocked", To: "budget", Revision: 8},
 			{From: "budget", Port: "repeat", To: "write", LoopCount: 2, Revision: 8},
 		},
+		Overrides: []ticket.GraphOverride{{Kind: "set-stage", From: "stop", To: "write", Revision: 9}},
 	}))
 	data, err := tkt.Marshal()
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(cfg.TicketsDir, "graph-1.md"), data, 0o600))
 	var out bytes.Buffer
 	require.NoError(t, View(cfg, "graph-1", &out))
-	for _, want := range []string{"execution: execution (revision 9)", "node:      write", "template:  code", "visit:     3 (execution.3)", "attempt:   1 (within this visit)", "budget 2/3", "loop count 1", "loop count 2", "inspected"} {
+	for _, want := range []string{"execution: execution (revision 9)", "node:      write", "template:  code", "visit:     3 (execution.3)", "attempt:   1 (within this visit)", "budget 2/3", "loop count 1", "loop count 2", "write.blocked -> budget", "inspected", "set-stage: stop -> write (revision 9)", "Nodes (definition order):", "stop (end)", "budget (loop)"} {
 		assert.Contains(t, out.String(), want)
 	}
-	assert.NotContains(t, out.String(), "stop ->")
+	assert.NotContains(t, out.String(), "Transitions:\n  stop")
 	assert.NotContains(t, out.String(), "stage:     ")
 }
 
 func TestWorkflowDefinitionHasNoPositionalProgress(t *testing.T) {
 	cfg := cliWorkflowConfig()
-	view := app.BuildView(cfg, &ticket.Ticket{Pipeline: "graph"}, true)
+	view := app.BuildView(cfg, &ticket.Ticket{Pipeline: "graph", Stage: "write"}, true)
 	var out bytes.Buffer
-	PrintWorkflow(&out, "graph-1", view.GraphDefinition, view.GraphExecution)
+	PrintWorkflow(&out, "graph-1", view.Stage, view.GraphDefinition, view.GraphExecution)
 	assert.Contains(t, out.String(), "execution: not started")
+	assert.Contains(t, out.String(), "stored node: write")
+	assert.Contains(t, out.String(), "workflow:  graph (entry write)")
 	assert.Contains(t, out.String(), "write (agent) template code")
 	assert.Contains(t, out.String(), "budget.repeat -> write")
 	assert.NotContains(t, out.String(), "0%")
@@ -127,7 +131,7 @@ func TestWorkflowWaitDisplay(t *testing.T) {
 			if ticket.IsPluginWaitKind(tc.kind) {
 				wait.ProbeError = "plugin unavailable"
 			}
-			PrintWorkflow(&out, "graph-1", nil, &app.GraphExecutionView{ExecutionID: "exec", Revision: 7, WakeCount: 1, Wait: wait})
+			PrintWorkflow(&out, "graph-1", "", nil, &app.GraphExecutionView{ExecutionID: "exec", Revision: 7, WakeCount: 1, Wait: wait})
 			if wait.ProbeError != "" {
 				assert.Contains(t, out.String(), "probe error: plugin unavailable")
 				assert.NotContains(t, out.String(), "kontora release")
@@ -164,7 +168,7 @@ func TestWorkflowPluginReleaseDisplay(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
 			wait := &ticket.WorkflowWait{ID: "wait", NodeID: "ci", Kind: "github/checks", Phase: tc.phase, Disarmed: tc.disarmed, Deadline: time.Now().Add(tc.deadlineIn)}
-			PrintWorkflow(&out, "graph-1", def, &app.GraphExecutionView{ExecutionID: "exec", Revision: 7, Wait: wait})
+			PrintWorkflow(&out, "graph-1", "", def, &app.GraphExecutionView{ExecutionID: "exec", Revision: 7, Wait: wait})
 			if tc.wantHint {
 				assert.Contains(t, out.String(), "release template: kontora release --execution-id 'exec' --wait-id 'wait' --revision 7 --request-id REQUEST --reason REASON --port PORT -- 'graph-1'")
 				assert.Contains(t, out.String(), "ports:     pass, fail, timeout\n")
@@ -190,7 +194,7 @@ func TestWorkflowPluginProbeDisplay(t *testing.T) {
 			var out bytes.Buffer
 			wait := &ticket.WorkflowWait{Kind: "ci/checks", Phase: "pending", Deadline: poll.Add(time.Minute), NextPoll: poll,
 				Poll: 17 * time.Second, ProbeSummary: tc.summary, Output: tc.combined, PollCount: 2}
-			PrintWorkflow(&out, "graph-1", nil, &app.GraphExecutionView{Wait: wait})
+			PrintWorkflow(&out, "graph-1", "", nil, &app.GraphExecutionView{Wait: wait})
 			got := out.String()
 			assert.Contains(t, got, "poll interval: 17s")
 			assert.Contains(t, got, "next poll: 2030-01-01T00:00:00Z (completed polls 2)")
@@ -237,7 +241,7 @@ func TestWorkflowWaitRetryAdvice(t *testing.T) {
 			wait := &ticket.WorkflowWait{ID: "wait-ci", Kind: kind, Phase: tc.phase, Disarmed: true,
 				Deadline: time.Now().Add(tc.deadlineIn), PollCount: tc.pollCount, ProbeError: tc.probeError}
 			var out bytes.Buffer
-			PrintWorkflow(&out, "graph-1", nil, &app.GraphExecutionView{Wait: wait})
+			PrintWorkflow(&out, "graph-1", "", nil, &app.GraphExecutionView{Wait: wait})
 			got := out.String()
 			assert.Contains(t, got, tc.advice)
 			for _, other := range []string{retry, restart, recovery, stop} {
@@ -273,7 +277,7 @@ func TestWorkflowRetainedWaitEvidence(t *testing.T) {
 	}
 	definition := &app.GraphDefinitionView{Entry: "ci", Edges: []app.GraphEdgeView{{From: app.GraphPortView{Node: "ci", Port: "pass"}, To: "done"}}}
 	var out bytes.Buffer
-	PrintWorkflow(&out, "graph-1", definition, execution)
+	PrintWorkflow(&out, "graph-1", "", definition, execution)
 	got := out.String()
 	for _, want := range []string{
 		"Historical wait: ci/checks (released, node ci, wait current-history)", "poll interval: 17s", "2 completed",
@@ -297,7 +301,7 @@ func TestWorkflowLoopLimitDisplay(t *testing.T) {
 	}{{"saved limit", 3, "3"}, {"missing snapshot", 0, "unknown"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			PrintWorkflow(&out, "graph-1", nil, &app.GraphExecutionView{Loops: []app.GraphLoopView{{NodeID: "budget", Used: 2, Max: tc.max}}})
+			PrintWorkflow(&out, "graph-1", "", nil, &app.GraphExecutionView{Loops: []app.GraphLoopView{{NodeID: "budget", Used: 2, Max: tc.max}}})
 			assert.Contains(t, out.String(), "budget 2/"+tc.limit)
 		})
 	}

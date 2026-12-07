@@ -52,6 +52,56 @@ func TestGraphDetailActualExecutionAndVisitNavigation(t *testing.T) {
 	assert.Contains(t, m.selectedLogTarget().label, "visit exec.2 · attempt 1")
 }
 
+func TestGraphTUISkipShortcutDirectsOperatorsToCLI(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		active     bool
+		wait       *ticket.WorkflowWait
+		needsPause bool
+	}{
+		{name: "active execution", active: true, needsPause: true},
+		{name: "armed wait", wait: &ticket.WorkflowWait{Kind: "human"}, needsPause: true},
+		{name: "disarmed wait", wait: &ticket.WorkflowWait{Kind: "human", Disarmed: true}},
+		{name: "paused execution"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := tuiGraphTicket()
+			info.ExecutionActive = tc.active
+			info.GraphExecution.Wait = tc.wait
+			src := &mockSource{connected: true}
+			m := newModel(src)
+			m.list.width, m.list.height = 160, 60
+			m.list.setTickets([]web.TicketInfo{info}, 0)
+			require.NotNil(t, m.list.selected())
+			m.detail = newDetailModel(info, 160, 60)
+			key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}}
+			for _, view := range []viewState{viewList, viewDetail} {
+				m.view = view
+				hint := "change graph nodes in CLI"
+				if tc.needsPause {
+					hint = "pause, wait for execution to stop, then use CLI"
+				}
+				assert.Contains(t, m.View(), hint)
+				assert.NotContains(t, m.View(), "s skip")
+				next, cmd := m.Update(key)
+				require.Nil(t, cmd)
+				updated := next.(model)
+				err := updated.list.err
+				if view == viewDetail {
+					err = updated.detail.err
+				}
+				assert.ErrorContains(t, err, "kontora skip or kontora set-stage in the CLI")
+				if tc.needsPause {
+					assert.ErrorContains(t, err, "pause first. Wait for execution to stop")
+				} else {
+					assert.ErrorContains(t, err, "wait for execution to stop. Use kontora view")
+				}
+			}
+			assert.Empty(t, src.actions)
+		})
+	}
+}
+
 func TestGraphTUIShowsLiveActionLogTarget(t *testing.T) {
 	info := tuiGraphTicket()
 	info.Status, info.ExecutionActive = "in_progress", true

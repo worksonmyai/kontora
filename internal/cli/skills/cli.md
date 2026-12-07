@@ -209,10 +209,13 @@ fallback. Check acknowledgement: identical resubmission is idempotent; conflicti
 replacement is rejected. Old results cannot finalize newer work.
 
 Notes, summaries, final prose, questions, and phase checkpoints are not terminal
-results. Missing/invalid reports after a clean run pause the same stage; blocked
-also pauses without consuming a retry, entering pipeline retry/back policies, or
-removing the worktree. Complete cannot override execution/provider errors, hooks,
-or epic child checks. Do not change your own lifecycle status.
+results. Missing or invalid reports after a clean run pause the same stage.
+After runner checks pass, a graph agent's `blocked` result follows its configured
+`blocked` edge or pauses the same visit if there is no edge. In a non-graph
+supervised run, `blocked` pauses the stage. Pausing in these cases does not
+consume a retry, enter pipeline `retry` or `back` policies, or remove the worktree.
+Complete cannot override execution or provider errors, hooks, or epic child checks.
+Do not change your own lifecycle status.
 
 Use `blocked` as a last resort. The user cannot answer a stopped run, and
 retrying without a change usually hits the same obstacle. Try permitted fixes
@@ -548,7 +551,7 @@ checked at creation the way a `todo` one does.
 
 ## kontora view
 
-`kontora view [--body | --notes | --last N] TICKET_ID` prints the ticket's
+`kontora view [--body | --notes | --last N | --json] TICKET_ID` prints the ticket's
 status, pipeline position, effective agent and body by default. A ticket's
 `agent` override takes precedence over the pipeline stage's agent.
 
@@ -557,6 +560,7 @@ status, pipeline position, effective agent and body by default. A ticket's
 | `--body` | Print only the stored markdown after the frontmatter, exactly what `kontora update --body-file` writes back. |
 | `--notes` | Print from the `## Notes` heading through the end of the body, including later sections. |
 | `--last N` | Print from the start of the Nth-last note through the end of the body. N must be a positive integer; implies `--notes`. |
+| `--json` | Print ticket detail as JSON without a pager. Cannot be combined with `--body`, `--notes`, or `--last`. |
 
 ```sh
 kontora view TICKET_ID
@@ -575,6 +579,18 @@ markdown without a pager in local and remote mode.
 `--notes` prints only the body from its `## Notes` heading to the end, unstyled
 and unpaged. Use it when you need the ticket history and the full output is too
 long to read in one tool call.
+
+For graphs, the default view lists all nodes in definition order and shows the
+saved node separately from the configured entry. These commands work locally
+and remotely:
+
+```sh
+kontora view --json TICKET_ID | jq -r '.graph_definition.nodes[]?.id'
+kontora view --json TICKET_ID | jq -r '(.graph_execution.current_node // .stage // "") | select(length > 0)'
+```
+
+If the second command prints no node, no node has been stored. The starting node
+is `.graph_definition.entry`.
 
 Default output for a paused ticket. `stage:` lists the pipeline's stages and
 puts the current one in brackets. `unknown/unverified` marks a run with no
@@ -857,12 +873,12 @@ untracked files, as for `done`.
 
 ## kontora move
 
-`kontora move TICKET_ID STATUS` — move a ticket to any status the config
-allows: `open`, `todo`, `paused`, `human_review`, `done`, `cancelled`, or a
-custom status from `statuses:`. This is the only way to reach `human_review` or
-a custom status from the command line. `archived` is not accepted; use
-`kontora archive`. Refused on your own ticket, whatever the target status: the
-run's history entry is lost with it.
+`kontora move TICKET_ID STATUS` sets ticket status directly without advancing
+the pipeline. It accepts `open`, `todo`, `paused`, `human_review`, `done`,
+`cancelled`, and custom statuses from `statuses:`. To advance to a graph end
+that applies its configured status, see [`skip`](#kontora-skip). For `archived`,
+use `kontora archive`. Refused on your own ticket, whatever the target status:
+the run's history entry is lost with it.
 
 ```sh
 kontora move TICKET_ID human_review
@@ -870,28 +886,38 @@ kontora move TICKET_ID human_review
 
 ## kontora skip
 
-Legacy lists only; graph skip is refused.
-`kontora skip TICKET_ID` — intermediate skip sets the next stage to `todo`.
-Daemon/API skip queues dependency-ready work even with `auto_pick_up: false`.
-Local skip does not enqueue; use `kontora run TICKET_ID` afterward when
-automatic pickup is off. Local skip refuses if a launch is still reserved or
-the running daemon may still own the execution. Final skip marks the ticket
-done without recording a successful run.
+`kontora skip TICKET_ID` advances a legacy list to the next stage or marks the
+ticket done at the final stage. Local legacy skip only updates the file. After
+an intermediate local legacy skip, use `kontora run TICKET_ID` if automatic
+pickup is off. Local legacy skip refuses if a launch is still reserved or the
+running daemon may still own the execution.
 
-Refused on your own ticket. Pause a running ticket first and wait for
-termination. Close any active Plannotator review before changing stages.
+For graphs, the owning daemon follows `complete` for agents and `pass` for
+checks. It skips an action or condition only if all ports lead to the same
+node. It cannot skip a wait, loop, or end node. The destination must be
+executable or an `end`. Otherwise, use `set-stage` to select an executable node.
+A skip to an end applies its configured status and keeps the worktree. Both
+graph destinations clear `scheduled_at` and `last_error`.
+
+Skip never records a successful run. Daemon-backed skip queues dependency-ready
+work even with `auto_pick_up: false`. If a graph skip response is uncertain,
+inspect the saved node before repeating the command.
 
 ## kontora set-stage
 
-Legacy lists only; graph set-stage is refused.
-`kontora set-stage TICKET_ID STAGE` — move the ticket to a named stage of its
-pipeline without retrying it. Status and attempt stay unchanged; a `todo` ticket
-remains eligible for pickup. Pause first and wait for termination. Close active
-Plannotator reviews. Refused on your own ticket.
+`kontora set-stage TICKET_ID STAGE_OR_NODE` selects a legacy stage or an
+executable graph node. Status, attempt, and schedule stay unchanged. The command
+never queues work, but a `todo` ticket remains eligible for pickup. A graph
+selection requires the owning daemon. Only selecting the current executable
+visit is a no-op. Any other selection creates a new visit in the same execution,
+even if the graph visited that node before. Use `kontora view` to find node IDs
+and `kontora retry` to run a paused selection.
 
-Graphs refuse `skip` and `set-stage`. Active waits also refuse run, move, schedule, init and done as bypasses.
-Cancel invalidates wake authority and stops a probe. Delete/transfer require cancellation first;
-upload strips resumable graph/wait authority.
+Both commands are refused on your own ticket. Pause running work or an armed
+workflow wait first. Wait for agents and probes to stop and close active
+Plannotator reviews. Pause disarms the wait. The override that changes the node
+retires the wait. If a journal still owns the previous work or wait transition,
+the daemon refuses the override.
 
 ## kontora note
 
@@ -1335,7 +1361,9 @@ events accept `outcome: complete` or `failed` and an integer `exit_code` from
 `0` to `255`. Checks require an exit code; agents default to zero. Omitted
 outcome defaults to `complete` for zero and `failed` otherwise. Checks route by
 exit code, reject `failed` with zero, and cannot supply a verdict. A successful
-agent must supply a declared verdict if the node declares any. Action events
+agent must supply a declared verdict if the node declares any. An agent can also
+use `outcome: blocked` without a verdict. The simulation follows the `blocked`
+edge if configured and stops with status `paused` otherwise. Action events
 supply only `node` and an outgoing `port`. Human and deployment wait events use
 `wait: released` or, when configured, `wait: timeout`. Plugin wait events use any outgoing port,
 including `timeout`. Omit completion fields for all wait events. A command
@@ -1388,7 +1416,7 @@ The other subcommands run locally:
 |---------|--------------|
 | `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if `min_poll` is below 10 seconds. |
-| `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor`. |
+| `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor`. Add `--fixture FILE` to run offline. `event` requires `--fixture`. |
 | `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
 
 For `describe` and `call`, use a configured name, a bundled name, or a script
@@ -1398,7 +1426,12 @@ path. A configured name takes priority over a file with the same name. Use
 Only call scripts you trust. Callbacks can use host modules, including commands
 and HTTP. State is temporary unless you pass `--state-dir PATH`.
 
-For `call`, `--plugin-with JSON` replaces the configured plugin-level settings.
+With `--fixture FILE`, use a `.lua` file or an embedded plugin name. The call
+ignores config and uses scripted hosts. Do not pass `--config`, `--input`,
+`--state-dir`, `--with`, or `--plugin-with`. See
+`kontora skills show plugins 'Test a callback offline'`.
+
+For an ordinary `call`, `--plugin-with JSON` replaces the configured plugin-level settings.
 Descriptor defaults still apply. Use `--with JSON` for wait, action, or channel settings.
 With `doctor`, use either `--plugin-with` or its alias `--with`.
 
@@ -1408,9 +1441,12 @@ and `action`, set `mode` if the script declares more than one choice for that
 method. For `deliver`, set `channel.type` if the script declares more than one
 channel. An action returns a declared `port` and can include `summary` and `output`.
 
-A callback error prints a JSON error and exits 1. Argument and script-load
-errors go to stderr without a JSON result. A `fail` row from `plugin call ... doctor`
-is a result, not a call error. Lua `print` and `k.log` output go to stderr.
+A callback error prints a JSON error and exits 1. Argument, script-load, and
+fixture errors go to stderr and leave stdout empty. If the callback also
+fails, a transcript mismatch or unused expectation takes precedence.
+
+A `fail` row from `plugin call ... doctor` is a result, not a call error.
+Lua `print` and `k.log` output go to stderr.
 
 ```sh
 kontora plugin new --action ./example-action.lua

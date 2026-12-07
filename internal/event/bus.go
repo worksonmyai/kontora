@@ -62,8 +62,15 @@ type Options struct {
 const queueCapacity = 64
 
 type delivery struct {
-	event  Event
-	handle func(context.Context, Event) error
+	event    Event
+	handle   func(context.Context, Event) error
+	enqueued time.Time
+}
+
+type QueueStats struct {
+	Dropped        int64
+	LastQueueDelay time.Duration
+	HasQueueDelay  bool
 }
 
 type worker struct {
@@ -77,7 +84,7 @@ type Bus struct {
 	mu       sync.Mutex
 	lastSeen map[string]string
 	workers  map[string]*worker
-	dropped  map[string]int64
+	stats    map[string]QueueStats
 	idPrefix string
 	sequence uint64
 	ctx      context.Context
@@ -93,7 +100,7 @@ func New(opts Options) *Bus {
 		log = slog.Default()
 	}
 	return &Bus{
-		lastSeen: make(map[string]string), workers: make(map[string]*worker), dropped: make(map[string]int64),
+		lastSeen: make(map[string]string), workers: make(map[string]*worker), stats: make(map[string]QueueStats),
 		idPrefix: rand.Text(), log: log, onResult: opts.OnResult,
 	}
 }
@@ -220,9 +227,11 @@ func (b *Bus) publishLocked(e Event) {
 			continue
 		}
 		select {
-		case w.queue <- delivery{e, handle}:
+		case w.queue <- delivery{e, handle, time.Now()}:
 		default:
-			b.dropped[name]++
+			stats := b.stats[name]
+			stats.Dropped++
+			b.stats[name] = stats
 			w.dropped.Add(1)
 		}
 	}
@@ -230,9 +239,28 @@ func (b *Bus) publishLocked(e Event) {
 
 // Dropped returns the number of events rejected by a full queue with this name.
 func (b *Bus) Dropped(name string) int64 {
+	return b.QueueStats(name).Dropped
+}
+
+// QueueStats returns the queue observations for a consumer name since the bus started.
+func (b *Bus) QueueStats(name string) QueueStats {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.dropped[name]
+	return b.stats[name]
+}
+
+func (b *Bus) recordDequeue(ctx context.Context, name string, enqueued time.Time) bool {
+	delay := time.Since(enqueued)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// SetConsumers cancels workers under b.mu. A canceled worker cannot overwrite a new worker's sample.
+	if ctx.Err() != nil {
+		return false
+	}
+	stats := b.stats[name]
+	stats.LastQueueDelay, stats.HasQueueDelay = delay, true
+	b.stats[name] = stats
+	return true
 }
 
 func (b *Bus) runWorkerLocked(name string, w *worker) {
@@ -258,7 +286,7 @@ func (b *Bus) runWorkerLocked(name string, w *worker) {
 			case <-ctx.Done():
 				return
 			case d := <-w.queue:
-				if ctx.Err() != nil {
+				if !b.recordDequeue(ctx, name, d.enqueued) {
 					return
 				}
 				logDrops(w.dropped.Swap(0))

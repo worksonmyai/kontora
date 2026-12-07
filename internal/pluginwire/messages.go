@@ -5,6 +5,7 @@ import "time"
 type Descriptor struct {
 	Name         string                  `json:"name"`
 	Version      string                  `json:"version"`
+	APIVersion   int                     `json:"api_version,omitempty"`
 	Settings     []Field                 `json:"settings"`
 	ChannelTypes []ChannelTypeDescriptor `json:"channel_types"`
 	WaitModes    []WaitModeDescriptor    `json:"wait_modes"`

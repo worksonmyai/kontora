@@ -80,10 +80,58 @@ func assertWorkflowExitReason(t *testing.T, exit *ticket.Ticket, reason, outcome
 		require.Contains(t, exit.LastError, "stage_end")
 		return
 	}
-	if outcome != "" {
+	if reason != "" && outcome != "" {
 		reason += ": " + exit.History[len(exit.History)-1].OutcomeReason
 	}
 	require.Equal(t, reason, exit.LastError)
+}
+
+func assertWorkflowHandoff(t *testing.T, args string, history []ticket.HistoryEntry, i int, repairHandoff, routeBlocked bool) {
+	t.Helper()
+	switch {
+	case routeBlocked && i == 1:
+		require.Contains(t, args, fmt.Sprintf("Producer invocation: %q", history[0].InvocationID))
+		require.Contains(t, args, `Validated summary: "need more evidence"`)
+		require.Contains(t, args, `Validated next step: "inspect worktree"`)
+	case repairHandoff && i > 0 && i%2 == 0:
+		require.Contains(t, args, fmt.Sprintf("Producer invocation: %q", history[i-1].InvocationID))
+		require.Contains(t, args, `Validated summary: "node finished"`)
+		require.Contains(t, args, `Validated verdict: "changes"`)
+	default:
+		require.NotContains(t, args, "Workflow predecessor evidence")
+	}
+}
+
+func assertWorkflowBlockedRouting(t *testing.T, got *ticket.Ticket, blockedNode string, blockedExit int, reviewBlockedEdge bool) {
+	t.Helper()
+	switch {
+	case blockedNode == "implement":
+		require.Equal(t, "accept", got.Stage)
+		transition := got.GraphState.Transitions[0]
+		require.Equal(t, [3]string{"implement", "blocked", "review"}, [3]string{transition.From, transition.Port, transition.To})
+		row := got.History[0]
+		require.Equal(t, ticket.RunOutcome("blocked"), row.RunOutcome)
+		require.Equal(t, blockedExit, row.ExitCode)
+		require.Equal(t, "need more evidence Next step: inspect worktree", row.OutcomeReason)
+		require.Equal(t, "inspect worktree", row.NextStep)
+	case reviewBlockedEdge || blockedNode == "review":
+		require.Equal(t, "review", got.Stage)
+		require.Equal(t, got.History[1].NodeVisitID, got.GraphState.VisitID)
+		require.Len(t, got.GraphState.Transitions, 1, "only the implement completion took an edge")
+		if !reviewBlockedEdge {
+			require.Equal(t, "executable blocked: need more evidence Next step: inspect worktree", got.LastError)
+		}
+	}
+}
+
+func addWorkflowBlockedEdges(graph *config.WorkflowGraph, implement, review bool) {
+	if implement {
+		graph.Edges = append(graph.Edges, config.WorkflowEdge{From: config.WorkflowPort{Node: "implement", Port: "blocked"}, To: "review"})
+		graph.Nodes[1].Handoff = config.WorkflowHandoffPrevious
+	}
+	if review {
+		graph.Edges = append(graph.Edges, config.WorkflowEdge{From: config.WorkflowPort{Node: "review", Port: "blocked"}, To: "accept"})
+	}
 }
 
 func TestWorkflowExecution(t *testing.T) {
@@ -96,7 +144,9 @@ func TestWorkflowExecution(t *testing.T) {
 		badVerdict    bool
 		missingReport bool
 		handoff       bool
-		blocked       bool
+		blockedNode   string
+		blockedExit   int
+		runnerErr     error
 		endStatus     string
 		dirty         bool
 		finalOutcome  bool
@@ -116,9 +166,12 @@ func TestWorkflowExecution(t *testing.T) {
 		{name: "exhaustion", status: ticket.StatusPaused, runs: 8, loops: 3, reason: "loop revise exhausted", finalOutcome: true},
 		{name: "hook pauses flagged review", approveAt: 1, status: ticket.StatusPaused, runs: 2, finalOutcome: true, hookPauses: true, outcome: "failure"},
 		{name: "invalid end status", approveAt: 1, endStatus: "todo", status: ticket.StatusPaused, runs: 2, reason: "invalid end status"},
-		{name: "undeclared verdict", status: ticket.StatusPaused, runs: 2, badVerdict: true, reason: "executable protocol error", outcome: "protocol_error"},
-		{name: "missing report", status: ticket.StatusPaused, runs: 2, missingReport: true, reason: "executable protocol error", outcome: "protocol_error"},
-		{name: "blocked review", status: ticket.StatusPaused, runs: 2, blocked: true, reason: "executable blocked", outcome: "blocked"},
+		{name: "undeclared verdict with blocked edge", status: ticket.StatusPaused, runs: 2, badVerdict: true, reason: "executable protocol error", outcome: "protocol_error"},
+		{name: "missing report with blocked edge", status: ticket.StatusPaused, runs: 2, missingReport: true, reason: "executable protocol error", outcome: "protocol_error"},
+		{name: "blocked review without edge", status: ticket.StatusPaused, runs: 2, blockedNode: "review", reason: "executable blocked", outcome: "blocked"},
+		{name: "runner error with blocked report and edge", status: ticket.StatusPaused, runs: 2, blockedNode: "review", runnerErr: errors.New("runner unavailable"), reason: "executable infrastructure error", outcome: "blocked"},
+		{name: "blocked implement with edge", status: ticket.StatusHumanReview, runs: 2, blockedNode: "implement", approveAt: 1, outcome: "blocked"},
+		{name: "blocked implement with edge and nonzero exit", status: ticket.StatusHumanReview, runs: 2, blockedNode: "implement", blockedExit: 7, approveAt: 1, outcome: "blocked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -127,6 +180,9 @@ func TestWorkflowExecution(t *testing.T) {
 			if tc.handoff {
 				graph.Nodes[0].Handoff = config.WorkflowHandoffPrevious
 			}
+			routeBlocked := tc.blockedNode == "implement"
+			reviewBlockedEdge := tc.badVerdict || tc.missingReport || tc.runnerErr != nil
+			addWorkflowBlockedEdges(graph, routeBlocked, reviewBlockedEdge)
 			graph.Nodes[1].FinalOutcome = tc.finalOutcome
 			if tc.customPrompt {
 				cfg.SystemPrompt = "Custom stage brief."
@@ -185,8 +241,10 @@ func TestWorkflowExecution(t *testing.T) {
 					require.NoError(t, err)
 					require.NoError(t, os.WriteFile(filepath.Join(h.tasksDir, "tst-graph.md"), data, 0o644))
 				}
-				if tc.blocked && verdict != "" {
-					report = session.Result{Outcome: "blocked", Summary: "review blocked", NextStep: "inspect worktree"}
+				exitCode := 0
+				if p.Env[session.ResultStageEnvVar] == tc.blockedNode {
+					report = session.Result{Outcome: "blocked", Summary: "need more evidence", NextStep: "inspect worktree"}
+					exitCode = tc.blockedExit
 				}
 				if !tc.missingReport || verdict == "" {
 					_, err = session.PublishResult(inv.ResultPath, report, 2)
@@ -194,8 +252,11 @@ func TestWorkflowExecution(t *testing.T) {
 				if tc.dirty {
 					require.NoError(t, os.WriteFile(filepath.Join(p.Dir, "keep.txt"), []byte("work"), 0o600))
 				}
+				if verdict != "" {
+					err = errors.Join(err, tc.runnerErr)
+				}
 				now := time.Now()
-				return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationProcessGroupGone}, err
+				return process.Result{ExitCode: exitCode, StartedAt: now, ExitedAt: now, Termination: process.TerminationProcessGroupGone}, err
 			}
 			d, collect := h.newMetricsDaemon(cfg, WithRunner(runner), WithFinalSummarySpawner(spawns.spawner("workflow summary")))
 			h.writeTicket("tst-graph.md", h.taskMD("tst-graph", "todo", "graph"))
@@ -208,6 +269,7 @@ func TestWorkflowExecution(t *testing.T) {
 			require.Len(t, got.History, tc.runs)
 			require.Equal(t, tc.loops, got.GraphState.LoopCounts["revise"])
 			assertWorkflowExitReason(t, got, tc.reason, tc.outcome, tc.hookPauses)
+			assertWorkflowBlockedRouting(t, got, tc.blockedNode, tc.blockedExit, reviewBlockedEdge)
 			wtPath := filepath.Join(h.wtDir, h.repoName, "tst-graph")
 			if tc.status == ticket.StatusDone && !tc.dirty {
 				require.Eventually(t, func() bool { _, err := os.Stat(wtPath); return os.IsNotExist(err) }, 5*time.Second, 10*time.Millisecond)
@@ -248,14 +310,7 @@ func TestWorkflowExecution(t *testing.T) {
 					require.Contains(t, launch.Args, "Custom stage brief.")
 				}
 				require.Equal(t, tc.finalOutcome && i%2 == 1, strings.Contains(args, "## Final outcome"))
-				if tc.handoff && i > 0 && i%2 == 0 {
-					producer := got.History[i-1]
-					require.Contains(t, args, fmt.Sprintf("Producer invocation: %q", producer.InvocationID))
-					require.Contains(t, args, `Validated summary: "node finished"`)
-					require.Contains(t, args, `Validated verdict: "changes"`)
-				} else {
-					require.NotContains(t, args, "Workflow predecessor evidence")
-				}
+				assertWorkflowHandoff(t, args, got.History, i, tc.handoff, routeBlocked)
 				require.Equal(t, "2", launch.Env[session.ResultVersionEnvVar])
 				require.NotContains(t, fmt.Sprint(launch.Args), "Supervised local delivery")
 				require.False(t, logs[launch.LogFile])
@@ -817,6 +872,7 @@ func TestGraphResultInstructions(t *testing.T) {
 func TestWorkflowAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
+		stage      string
 		annotation bool
 		supervisor bool
 		status     ticket.Status
@@ -824,6 +880,7 @@ func TestWorkflowAdmission(t *testing.T) {
 		{name: "terminal entry", status: ticket.StatusHumanReview},
 		{name: "annotation refused", annotation: true, status: ticket.StatusPaused},
 		{name: "epic supervisor refused", supervisor: true, status: ticket.StatusPaused},
+		{name: "legacy stage refused", stage: "step1", status: ticket.StatusPaused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -842,6 +899,9 @@ func TestWorkflowAdmission(t *testing.T) {
 			if tc.supervisor {
 				body = strings.Replace(body, "status: todo", "status: todo\nkind: epic\nepic_execution: agent", 1)
 			}
+			if tc.stage != "" {
+				body = strings.Replace(body, "status: todo", "status: todo\nstage: "+tc.stage, 1)
+			}
 			h.writeTicket("tst-entry.md", body)
 			ctx, cancel := context.WithCancel(context.Background())
 			errCh := make(chan error, 1)
@@ -853,6 +913,9 @@ func TestWorkflowAdmission(t *testing.T) {
 			require.Empty(t, got.InvocationID)
 			if tc.annotation || tc.supervisor {
 				require.Contains(t, got.LastError, "graph workflows do not support annotation runs or epic supervisors")
+			}
+			if tc.stage != "" {
+				require.Contains(t, got.LastError, `must start at its entry "end"; saved stage is "step1"; use workflow-restart`)
 			}
 			select {
 			case <-calls:

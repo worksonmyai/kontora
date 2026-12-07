@@ -27,7 +27,9 @@ const baselineCSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'
 // because the document carries inline style attributes, which no nonce or hash
 // covers. Neither concession weakens script-src: an injected <script> and an
 // external script both stay blocked.
-const documentCSP = "default-src 'self'; " +
+const documentCSP = documentCSPBase + "frame-ancestors 'none'"
+
+const documentCSPBase = "default-src 'self'; " +
 	"script-src 'self' 'unsafe-eval'; " +
 	"style-src 'self' 'unsafe-inline'; " +
 	"img-src 'self' data:; " +
@@ -35,8 +37,7 @@ const documentCSP = "default-src 'self'; " +
 	"connect-src 'self'; " +
 	"object-src 'none'; " +
 	"base-uri 'none'; " +
-	"form-action 'none'; " +
-	"frame-ancestors 'none'"
+	"form-action 'none'; "
 
 // resolveAllowedHosts folds the configured allowlist together with the hosts
 // this daemon answers to by definition: the bind address when it names one
@@ -67,13 +68,13 @@ func resolveAllowedHosts(bindHost string, configured []string) []string {
 // writes to a media type that cannot be sent cross-site without a preflight.
 // It runs ahead of authMiddleware so a rejected request never reaches a
 // handler, and it stands on its own — none of it needs a token or a cookie.
-func securityMiddleware(allowedHosts []string, next http.Handler) http.Handler {
+func securityMiddleware(allowedHosts []string, bbOrigin bbFrameOrigin, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Set before delegating: gzipResponseWriter defers WriteHeader, so a
 		// header written after next.ServeHTTP returns never reaches the client.
 		securityHeaders(w.Header())
 
-		if err := checkRequestOrigin(r, allowedHosts); err != nil {
+		if err := checkRequestOrigin(r, allowedHosts, bbOrigin); err != nil {
 			writeJSONError(w, http.StatusForbidden, err.Error())
 			return
 		}
@@ -93,7 +94,7 @@ func securityHeaders(header http.Header) {
 	header.Set("Content-Security-Policy", baselineCSP)
 }
 
-func checkRequestOrigin(r *http.Request, allowedHosts []string) error {
+func checkRequestOrigin(r *http.Request, allowedHosts []string, bbOrigin bbFrameOrigin) error {
 	host, port := splitAuthority(r.Host)
 	hostAllowed := slices.Contains(allowedHosts, strings.ToLower(host))
 	if !LoopbackHost(host) && !hostAllowed {
@@ -107,7 +108,7 @@ func checkRequestOrigin(r *http.Request, allowedHosts []string) error {
 	if origin := r.Header.Get("Origin"); origin != "" && !sameLocalOrigin(origin, port, allowedHosts) {
 		return fmt.Errorf("refused: cross-origin request from %q", origin)
 	}
-	return checkFetchMetadata(r)
+	return checkFetchMetadata(r, bbOrigin)
 }
 
 // splitAuthority is net.SplitHostPort with the portless case handled, which is
@@ -202,7 +203,7 @@ func defaultPortForScheme(scheme string) string {
 	}
 }
 
-func checkFetchMetadata(r *http.Request) error {
+func checkFetchMetadata(r *http.Request, bbOrigin bbFrameOrigin) error {
 	site := r.Header.Get("Sec-Fetch-Site")
 	switch site {
 	case "", "same-origin", "none":
@@ -210,11 +211,16 @@ func checkFetchMetadata(r *http.Request) error {
 	}
 
 	// A linking site cannot read a top-level tab, so following a link to the UI
-	// stays allowed. Frames and subresources keep the response inside the
-	// linking site's page and remain blocked.
+	// stays allowed. Other cross-site loads keep the response inside the
+	// linking site's page and need a separate policy.
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
 		r.Header.Get("Sec-Fetch-Mode") == "navigate" &&
 		r.Header.Get("Sec-Fetch-Dest") == "document" {
+		return nil
+	}
+	// The browser checks the full ancestor chain against the dashboard CSP.
+	if (site == "same-site" || site == "cross-site") && bbOrigin.allows(r) &&
+		r.Header.Get("Sec-Fetch-Mode") == "navigate" && r.Header.Get("Sec-Fetch-Dest") == "iframe" {
 		return nil
 	}
 	return fmt.Errorf("refused: cross-site request (Sec-Fetch-Site: %s)", site)

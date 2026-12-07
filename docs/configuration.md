@@ -472,6 +472,7 @@ web:
 | `port` | no | `8080` | Listen port from 1 to 65535. `0` selects the default. |
 | `theme` | no | `system` | Dashboard theme preference. Accepts `system`, `light`, or `dark` (lowercase). Reloads live. |
 | `allowed_hosts` | no | `[]` | Extra `Host` header values the server answers. |
+| `bb_origin` | no | `""` | Exact loopback bb origin that can embed the dashboard. Empty disables embedding. |
 | `token` | no | `""` | Shared bearer token. When set, `/api/*` and `/ws/*` require it (via `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query param); empty leaves the API open. `GET /health` and the static UI stay public. |
 
 Local commands such as `run` and `changes` require `web.enabled`. They connect
@@ -523,6 +524,17 @@ decides whether the auth cookie gets its `Secure` flag.
 
 Changing `allowed_hosts` or any other `web` setting except `web.theme`
 requires a daemon restart.
+
+### Embed Kontora in bb Desktop
+
+Set `web.bb_origin` to the trusted origin of your local bb server. Include the scheme, loopback hostname or IP address, and port. For example:
+
+```yaml
+web:
+  bb_origin: "http://127.0.0.1:38886"
+```
+
+Restart Kontora after changing the value. Only `/embed/bb` can be framed, and Kontora serves it only over loopback. The normal dashboard still blocks framing. Use this option only with a local daemon that does not require `web.token` or `KONTORA_WEB_TOKEN`. Do not remove authentication from a remote daemon to enable embedding.
 
 ### Content Security Policy
 
@@ -721,7 +733,7 @@ Unrelated tickets and dashboard assistant modes are unchanged.
 | Interrupted state | Recovery |
 |---|---|
 | No terminal report, confirmed termination | Resume the same stage under a fresh invocation identity. |
-| Blocked or malformed report | Pause and expose the reason; preserve worktree and retry count. |
+| Blocked or malformed report without a persisted transition | Pause and expose the reason; preserve worktree and retry count. A `blocked` report alone cannot advance a graph. |
 | Complete report without confirmed completion | Resume the same stage for inspection; do not advance from the report alone. |
 | Persisted replayable final transition | Apply idempotently without repeating history or hooks. |
 | Finalization interrupted with uncertain hook effects | Pause for inspection rather than rerunning hooks. |
@@ -733,10 +745,12 @@ These guarantees cover daemon-process recovery, not exactly-once arbitrary shell
 effects or host-power-loss durability. Metrics are emitted once per logical run
 within a live daemon; exactly-once telemetry across restarts is not promised.
 
-A blocked report, or a missing/invalid report after clean execution, pauses the
-same stage without entering `on_failure: retry` or `back`. Execution/provider
-failure cannot become success through a complete report. The supervisor saves
-the kickoff answers before starting work. Saving an answer, reading a notification,
+In a non-graph supervised run, a `blocked` report pauses the same stage. A missing
+or invalid report after clean execution also pauses it. Neither case enters
+`on_failure: retry` or `back`. See [Workflow graphs](#workflow-graphs) for graph
+routing.
+Execution or provider failure cannot become success through a complete report.
+The supervisor saves the kickoff answers before starting work. Saving an answer, reading a notification,
 or dismissing attention does not restart work. Retry requires explicit operator
 action, except that the supervisor may retry a stopped, failed child run once.
 Before resuming, inspect saved decisions, child state, worktrees, dirty files, and
@@ -874,9 +888,10 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 
 | | Legacy pipeline | Graph |
 |---|---|---|
-| Order | List order. `on_success: next` runs the next step. | `entry`, then one edge for each port. |
-| A stage succeeds when | The agent exits 0 within the stage timeout. Epic children must also submit a `complete` result. | The agent submits a `complete` result. Kontora adds the instructions to the prompt. |
-| Non-zero exit | The step's `on_failure`. | The node's `failed` edge. |
+| Order | List order. `on_success: next` runs the next step. | Starts at `entry` and follows configured edges. Agents require `complete` and `failed` edges. The `blocked` edge is optional. |
+| A stage succeeds when | The agent exits 0 within the stage timeout. Epic children must also submit a `complete` result. | The agent exits 0 and submits a valid `complete` result. Kontora adds the instructions to the prompt. |
+| Nonzero exit | The step's `on_failure`. | After runner checks pass, a valid `complete` result takes `failed`. A valid `blocked` result takes precedence over exit code. |
+| Valid `blocked` result | Pauses a supervised run. | After runner checks pass, takes `blocked` if configured. Otherwise, pauses the same visit. |
 | Timeout | The step's `on_failure`. | The ticket pauses. |
 | Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
@@ -885,7 +900,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Shell checks and conditions | No. | `check` and `condition` nodes. |
 | Waits and plugin actions | No. | `wait` and `action` nodes. |
 | Ticket `stage` field | The stage name. | The node ID. |
-| `skip` and `set-stage` | Yes. | Refused. |
+| `skip` and `set-stage` | Yes. | Yes, for stopped work through the owning daemon. |
 | Annotations and Plannotator rework | Yes. | Refused. |
 | [`running_status`](#running-in-a-custom-column) | Yes. | No. |
 | Simulation | No. | [`kontora workflow-simulate`](cli.md#kontora-workflow-simulate). |
@@ -1021,7 +1036,7 @@ do not count. `summary_prompt` changes only the background pass.
 ### Workflow graphs
 
 Graphs execute one node at a time in the ticket's shared worktree.
-`entry` selects the starting node; explicit edges select every subsequent node.
+`entry` selects the starting node. During normal execution, explicit edges select the next node.
 The order of `nodes` and `edges` in YAML has no execution meaning. There is no
 parallel fan-out or join. Set `summary_prompt` next to `entry` to override the
 top-level instructions for this graph. If both values are unset, Kontora uses
@@ -1033,6 +1048,9 @@ inspect its settings and visits. A human wait can be released from the band
 above the tabs. A release lets the workflow continue and does not approve a diff.
 If the daemon does not confirm a release, use **refresh wait** to look for its
 receipt. Do not send a new request for the same wait.
+
+Use `kontora view TICKET_ID` or `kontora view --json TICKET_ID` to inspect nodes
+and the saved cursor from the CLI.
 
 This complete example runs a check, tests its exit code, and allows two repair
 passes before parking for inspection. It does not authorize commits or pushes.
@@ -1085,9 +1103,10 @@ pipelines:
 
 An agent node can set `final_outcome: true` only if at least one valid `complete`
 result can reach an `end` with a status other than `paused`. The path can be
-direct or pass through only `when` conditions and `loop` nodes. If a run takes
-a path back to another agent or pauses, it does not write the final outcome.
-See [final outcomes](#final-outcomes) for the text Kontora saves.
+direct or pass through only `when` conditions and `loop` nodes. Only a successful
+`complete` run that ends the workflow writes `final_summary`. A `blocked` run
+never writes it, even if its edge reaches `done`. See
+[final outcomes](#final-outcomes) for the text Kontora saves.
 
 Kontora counts loop repeats from graph entry when checking this path. If Kontora
 cannot verify the path within 16,384 workflow states, it rejects the config.
@@ -1122,7 +1141,14 @@ preflight never takes.
 
 Quote `"true"` and `"false"` port names in YAML.
 
-Each port must have exactly one edge. All nodes must be reachable from `entry`.
+Each required port must have exactly one edge. An agent node can also have one
+`blocked` edge, for example:
+
+```yaml
+- {from: {node: implement, port: blocked}, to: review}
+```
+
+All nodes must be reachable from `entry`.
 IDs use lowercase letters, digits, `_` and `-`; `default`, `annotation`, `rework`
 and names ending in `-annotation` are reserved. Multiple agent nodes may reuse
 one stage template under distinct node IDs. Unknown fields, fields for the wrong
@@ -1135,10 +1161,13 @@ Graph agent nodes require invocation-bound version 2 results, or version 3 when
 `wake` is configured, even outside an epic.
 A complete result must include one of the node's `verdicts` when declared.
 For example, `{"outcome":"complete","summary":"Changes required","verdict":"changes_requested"}`
-reports a completed review, not a runner failure. `blocked` requires `next_step`
-and pauses the same visit. Missing or malformed reports, timeout, interruption,
-provider or infrastructure errors, and uncertain termination pause instead of
-following an ordinary failure edge. A check's observed nonzero exit follows
+reports a completed review, not a runner failure. A `blocked` result requires
+`next_step`. After runner checks pass, it follows the `blocked` edge, if
+configured, regardless of exit code. Without that edge, it pauses the same visit.
+Missing or malformed reports, timeouts, interruptions, infrastructure errors,
+and uncertain termination still pause without taking an edge. The daemon checks
+for provider errors only after the agent exits with code 0. If it finds a
+provider error, the ticket pauses. A check's observed nonzero exit follows
 `fail`; a successfully finalized agent failure follows `failed`.
 See [result submission](cli.md#supervised-results).
 
@@ -1157,8 +1186,9 @@ pauses an existing execution rather than silently adopting the new definition.
 Changing `summary_prompt` or `final_outcome` does not change the fingerprint.
 Use [workflow controls](cli.md#kontora-workflow-restart-ticket_id) after inspection.
 `retry` keeps the same executable visit and loop counts, or repeats a paused
-command condition. Retry refuses at an `end` node. `skip` and `set-stage` are
-refused for graphs.
+command condition. Retry refuses at an `end` node. Use [`set-stage`](cli.md#kontora-set-stage-ticket_id-stage_or_node)
+to select an executable node without starting a new execution. Use [`skip`](cli.md#kontora-skip-ticket_id)
+only when the daemon can choose a direct executable or end destination without a result.
 
 After a daemon restart, Kontora reapplies saved transitions without repeating
 completed work. If the daemon stopped during a node, Kontora returns the same
@@ -1289,7 +1319,8 @@ supplies its exit code and exact invocation log reference, plus a UTF-8 excerpt
 of the first 16 KiB at most. The prompt distinguishes unavailable, empty, and
 truncated output. Kontora never substitutes another attempt's visit log. A
 successful agent supplies the validated result summary and any declared verdict,
-not transcript text; an ordinary agent failure can identify the producer but
+not transcript text. An agent that takes a `blocked` edge supplies the validated
+summary and next step. An ordinary agent failure identifies the producer but
 has no accepted summary or verdict. An accepted plugin action supplies its
 summary but no verdict or check output. Suspension, interruption, a rejected
 completion, and failed finalization do not create new evidence. If a `stage_end`
@@ -1467,8 +1498,9 @@ tickets that already started finish on the legacy pipeline. If you change the
 kind of an existing pipeline name instead:
 
 - A ticket without `graph_state` starts at `entry` if its `stage` is empty or
-  is the entry node ID. Any other stage pauses it with "a new graph workflow
-  must start at its entry". `kontora workflow-restart ID` starts it at `entry`.
+  is the entry node ID. Any other stage pauses the ticket with a message such as
+  `a new graph workflow must start at its entry "implement"; saved stage is "review"; use workflow-restart`.
+  Run `kontora workflow-restart ID` to start at `entry`.
 - A ticket with `graph_state` pauses when its pipeline becomes a legacy list,
   and the workflow controls refuse it. Restore the graph to continue it.
 

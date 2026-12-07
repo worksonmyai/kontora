@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/event"
+	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
@@ -138,8 +139,8 @@ func (r *Registry) HandleEvent(ctx context.Context, name string, e event.Event) 
 func (r *Registry) handleEvent(ctx context.Context, name string, e event.Event, expected *entry) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	_, err := call(ctx, r, name, "on."+string(e.Kind), nil, expected, func(ctx context.Context, entry *entry, _ pluginwire.PluginContext) (struct{}, error) {
-		return struct{}{}, entry.Runtime.HandleEvent(ctx, e)
+	_, err := call(ctx, r, name, "on."+string(e.Kind), nil, expected, func(ctx context.Context, entry *entry, plugin pluginwire.PluginContext) (struct{}, error) {
+		return struct{}{}, entry.Runtime.HandleEvent(ctx, e, plugin)
 	})
 	return err
 }
@@ -223,13 +224,30 @@ func call[T any](ctx context.Context, r *Registry, name, method string, route *N
 	if err != nil {
 		return result, err
 	}
-	return invoke(ctx, e, pluginwire.PluginContext{Name: name, Instance: r.instance, KontoraVersion: r.version, Settings: settings})
+	var attempted bool
+	ctx = lua.WithCallbackAttempt(ctx, func() { attempted = true })
+	result, err = invoke(ctx, e, pluginwire.PluginContext{Name: name, Instance: r.instance, KontoraVersion: r.version, APIVersion: e.Descriptor.APIVersion, Settings: settings})
+	if attempted && err != nil {
+		e.counts.callbackFailures.Add(1)
+	}
+	return result, err
 }
 
 func (r *Registry) dispatch(ctx context.Context, name string, route *NotificationRoute, expected *entry) (string, *entry, *counters, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var counts *counters
+	var waitName string
+	var waitCounts *counters
+	var waitStart time.Time
+	endWait := func() {
+		if waitCounts != nil {
+			waitCounts.queueDelay = time.Since(waitStart)
+			waitCounts.hasQueueDelay = true
+			waitCounts = nil
+		}
+	}
+	defer endWait()
 	for {
 		if r.ctx.Err() != nil {
 			return name, nil, counts, &unavailableError{name: name, shuttingDown: true}
@@ -260,6 +278,11 @@ func (r *Registry) dispatch(ctx context.Context, name string, route *Notificatio
 			r.running[name] = make(chan struct{})
 			e.running = true
 			return name, e, counts, nil
+		}
+		// A new holder changes the wake channel, not the slot the caller needs.
+		if name != waitName || counts != waitCounts {
+			endWait()
+			waitName, waitCounts, waitStart = name, counts, time.Now()
 		}
 		r.mu.Unlock()
 		select {

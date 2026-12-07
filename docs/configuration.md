@@ -472,6 +472,7 @@ web:
 | `port` | no | `8080` | Listen port from 1 to 65535. `0` selects the default. |
 | `theme` | no | `system` | Dashboard theme preference. Accepts `system`, `light`, or `dark` (lowercase). Reloads live. |
 | `allowed_hosts` | no | `[]` | Extra `Host` header values the server answers. |
+| `bb_origin` | no | `""` | Exact loopback bb origin that can embed the dashboard. Empty disables embedding. |
 | `token` | no | `""` | Shared bearer token. When set, `/api/*` and `/ws/*` require it (via `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query param); empty leaves the API open. `GET /health` and the static UI stay public. |
 
 Local commands such as `run` and `changes` require `web.enabled`. They connect
@@ -523,6 +524,17 @@ decides whether the auth cookie gets its `Secure` flag.
 
 Changing `allowed_hosts` or any other `web` setting except `web.theme`
 requires a daemon restart.
+
+### Embed Kontora in bb Desktop
+
+Set `web.bb_origin` to the trusted origin of your local bb server. Include the scheme, loopback hostname or IP address, and port. For example:
+
+```yaml
+web:
+  bb_origin: "http://127.0.0.1:38886"
+```
+
+Restart Kontora after changing the value. Only `/embed/bb` can be framed, and Kontora serves it only over loopback. The normal dashboard still blocks framing. Use this option only with a local daemon that does not require `web.token` or `KONTORA_WEB_TOKEN`. Do not remove authentication from a remote daemon to enable embedding.
 
 ### Content Security Policy
 

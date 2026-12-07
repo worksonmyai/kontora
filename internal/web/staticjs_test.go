@@ -152,7 +152,7 @@ func (l *browserRequestLog) snapshot() []string {
 const browserEscapedRequestsPath = "/__visual/escaped-requests"
 
 func browserAssetHandler(s *Server, escaped *browserRequestLog) http.Handler {
-	secured := securityMiddleware(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	secured := securityMiddleware(nil, "", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == browserEscapedRequestsPath && r.Header.Get("X-Kontora-Visual-Diagnostics") == "1" {
 			writeJSON(w, http.StatusOK, escaped.snapshot())
 			return
@@ -163,7 +163,7 @@ func browserAssetHandler(s *Server, escaped *browserRequestLog) http.Handler {
 		}
 		s.serveAsset(w, r)
 	}))
-	deny := securityMiddleware(nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	deny := securityMiddleware(nil, "", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "browser fixture interception missed a request", http.StatusForbidden)
 	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

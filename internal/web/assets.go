@@ -320,6 +320,10 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = "index.html"
 	}
+	s.serveNamedAsset(w, r, name, "")
+}
+
+func (s *Server) serveNamedAsset(w http.ResponseWriter, r *http.Request, name string, frameOrigin bbFrameOrigin) {
 	a := s.assets[name]
 	switch {
 	case name == uiBundleAsset || name == uiSourceMapAsset:
@@ -351,11 +355,16 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request) {
 		} else if a != s.assets[name] && (mode == "light" || mode == "dark") {
 			a = newLazyAsset(name, themedDocument(a.body, mode))
 		}
-		// The one response that is a document, so the only one that needs to
-		// load anything. Everything else keeps the baseline policy.
-		h.Set("Content-Security-Policy", documentCSP)
+		if frameOrigin == "" {
+			h.Set("Content-Security-Policy", documentCSP)
+		} else {
+			h.Del("X-Frame-Options")
+			h.Set("Content-Security-Policy", documentCSPBase+"frame-ancestors "+string(frameOrigin))
+		}
 	}
-	if a.version != "" && r.URL.Query().Get("v") == a.version {
+	if frameOrigin != "" {
+		h.Set("Cache-Control", "no-store")
+	} else if a.version != "" && r.URL.Query().Get("v") == a.version {
 		h.Set("Cache-Control", cacheImmutable)
 	} else {
 		h.Set("Cache-Control", a.cacheControl)
@@ -370,11 +379,12 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request) {
 			etag, sendGzip = a.gzipETag, true
 		}
 	}
-	h.Set("Etag", etag)
-
-	if etagMatches(r.Header.Get("If-None-Match"), etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
+	if frameOrigin == "" {
+		h.Set("Etag", etag)
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
 
 	h.Set("Content-Type", a.contentType)

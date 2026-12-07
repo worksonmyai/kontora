@@ -240,6 +240,9 @@ func pinRestartOnly(cur, next *config.Config, configuredTicketsDir string, log *
 	if !slices.Equal(next.Web.AllowedHosts, cur.Web.AllowedHosts) {
 		warn("web.allowed_hosts", cur.Web.AllowedHosts, next.Web.AllowedHosts)
 	}
+	if next.Web.BBOrigin != cur.Web.BBOrigin {
+		warn("web.bb_origin", cur.Web.BBOrigin, next.Web.BBOrigin)
+	}
 	theme := next.Web.Theme
 	next.Web = cur.Web
 	next.Web.Theme = theme

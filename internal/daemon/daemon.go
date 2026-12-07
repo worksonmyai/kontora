@@ -908,7 +908,7 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 			d.log.Warn("web server binds every interface but answers only to loopback and this machine's hostname; list any other name or address you reach it by in web.allowed_hosts",
 				"host", cfg.Web.Host)
 		}
-		srv, err := web.New(d, d.broker, cfg.Web.Host, cfg.Web.Port, cfg.Web.Token, cfg.Web.AllowedHosts, d.tmuxSession, d.log)
+		srv, err := web.New(d, d.broker, cfg.Web.Host, cfg.Web.Port, cfg.Web.Token, cfg.Web.AllowedHosts, d.tmuxSession, d.log, web.WithBBOrigin(cfg.Web.BBOrigin))
 		if err != nil {
 			// Not transient: the UI baked into this binary does not compile,
 			// and nothing about running on will change that. Carrying on would

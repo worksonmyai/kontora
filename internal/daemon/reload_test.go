@@ -553,8 +553,11 @@ notifications:
   default: []
 `
 	reviewsDir := t.TempDir()
-	d := h.newDaemonWithConfig(t, h.yaml(configOpts{extra: metricsBefore, plannotator: "plannotator:\n  reviews_dir: " + reviewsDir + "\n"}))
+	initial := h.yaml(configOpts{extra: metricsBefore, plannotator: "plannotator:\n  reviews_dir: " + reviewsDir + "\n"})
+	initial = strings.Replace(initial, "  enabled: false", "  enabled: false\n  bb_origin: http://127.0.0.1:38886", 1)
+	d := h.newDaemonWithConfig(t, initial)
 	before := d.config()
+	require.Equal(t, "http://127.0.0.1:38886", before.Web.BBOrigin)
 
 	otherDir := t.TempDir()
 	changed := h.yaml(configOpts{extra: metricsAfter, plannotator: "plannotator:\n  reviews_dir: " + otherDir + "\n"}) + "\n"
@@ -590,7 +593,7 @@ notifications:
 	logs := h.logBuf.String()
 	for _, field := range []string{
 		"tickets_dir", "worktrees_dir", "logs_dir", "plugins_dir", "instance_name", "tmux_session",
-		"plannotator.reviews_dir", "web.host", "web.port", "web.token", "web.allowed_hosts",
+		"plannotator.reviews_dir", "web.host", "web.port", "web.token", "web.allowed_hosts", "web.bb_origin",
 		"metrics.enabled", "metrics.endpoint", "metrics.headers", "metrics.interval", "metrics.insecure",
 	} {
 		assert.Contains(t, logs, "field="+field, "expected a restart-only warning for %s", field)

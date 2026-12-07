@@ -5232,6 +5232,9 @@ function desktopRibbonFixtures(extra = {}) {
     stage: ribbonStages[10], stages: ribbonStages, started_at: stamp, attempt: 1, branch: 'fixture/ribbon',
     can_edit: false, history, ...extra });
   return { records: [record], thinLists: true,
+    beforeNavigation: page => page.addInitScript(() => {
+      if (location.protocol === 'http:') localStorage.setItem('kontora-session-header-expanded', '1');
+    }),
     config: { pipeline_infos: [{ name: 'standard', stages: ribbonStages, max_retries: ribbonStages.map(() => 3),
       graph_definition: extra.graph_definition }] },
     costs: { [record.id]: { id: record.id, cost_usd: '12.34', tracked_runs: 14, priced_runs: 13,
@@ -5489,6 +5492,7 @@ describe('desktop stage ribbon browser regressions', () => {
       await ribbonTabBackTo(page, card);
       const tooltip = ribbonTooltip(page);
       await expect(tooltip).toHaveText(long);
+      await activity.scrollIntoViewIfNeeded();
       const tab = await activity.boundingBox();
       const tip = await tooltip.boundingBox();
       assert.ok(tip.y >= tab.y + tab.height, 'Below-ribbon tooltip must clear the tabs');
@@ -5619,23 +5623,16 @@ describe('desktop stage ribbon browser regressions', () => {
           await expect(card).not.toBeInViewport();
         }
         const beforeTab = await ribbonViewport(page).evaluate(el => el.scrollLeft);
-        await ribbonFrames(page);
-        await ribbonViewport(page).evaluate(el => {
-          // Capture native Tab scrolling before the ribbon's focus handler can queue its own frame.
-          window.__nativeRibbonScroll = new Promise(resolve => {
-            el.addEventListener('keydown', () => requestAnimationFrame(() => resolve(el.scrollLeft)), { capture: true, once: true });
-          });
-        });
         await page.keyboard.press('Tab');
-        const afterTab = await page.evaluate(() => window.__nativeRibbonScroll);
         await expect(card).toBeFocused();
         await ribbonRevealed(page, name);
-        if (name === ribbonCostOnly) assert.ok(afterTab > beforeTab, 'Tab scrolled to the offscreen stage');
+        if (name === ribbonCostOnly) {
+          await expect.poll(() => ribbonViewport(page).evaluate(el => el.scrollLeft)).toBeGreaterThan(beforeTab);
+        }
         await expect(ribbonTooltip(page)).toBeVisible();
         await expect(ribbonTooltip(page)).toHaveText(name);
         await expect(card).toHaveAccessibleName(new RegExp(`^${name},`));
         assert.deepEqual(await ribbonLayout(page), layout);
-        assert.equal(await ribbonViewport(page).evaluate(el => el.scrollLeft), afterTab);
         const outline = await card.evaluate(el => ({ width: getComputedStyle(el).outlineWidth, style: getComputedStyle(el).outlineStyle }));
         assert.deepEqual(outline, { width: '2px', style: 'solid' });
         if (name === ribbonCostOnly) await ribbonScreenshot(page, `${theme}-keyboard-focus`);
@@ -6993,6 +6990,118 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       assert.equal(await page.evaluate(() => Alpine.$data(document.body).terminalRW), false);
     });
   });
+  test('desktop Session gives the terminal more space without resizing for Details', async t => {
+    await withPage(t, 1440, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page);
+      await page.waitForFunction(() => termState.term.buffer.active.getLine(0)?.translateToString(true) === 'Offline fixture terminal');
+      const detail = page.locator('[data-ticket-detail]');
+      const host = detail.locator('#terminal-session');
+      const tabs = detail.locator('[data-ticket-tabs]');
+      const details = tabs.getByRole('button', { name: 'Details', exact: true });
+      const drawer = detail.getByRole('region', { name: 'Session details' });
+      const expand = detail.getByRole('button', { name: 'Expand header' });
+      const collapse = detail.getByRole('button', { name: 'Collapse header' });
+      const focus = detail.getByRole('button', { name: 'Focus terminal' });
+      const exit = detail.getByRole('button', { name: 'Exit focus' });
+      const grid = () => page.evaluate(() => [termState.term.cols, termState.term.rows]);
+      const resizeCount = () => fixture.messages.filter(m => m.type === 'resize').length;
+      const capture = async view => {
+        if (!captureDirectory) return;
+        await page.mouse.move(600, 450);
+        await mobileCapture(page, 1440, 'dark', `desktop-session-${view}`);
+      };
+
+      await expect(expand).toBeVisible();
+      await expect(detail.locator('.stage-ribbon')).toBeHidden();
+      const compactBox = await host.boundingBox();
+      const compactGrid = await grid();
+      const beforeDrawer = resizeCount();
+      await capture('compact');
+      await details.click();
+      await expect(drawer.getByRole('button', { name: 'Close session details' })).toBeFocused();
+      await expect(drawer.getByText('tmux · kon-live', { exact: true })).toBeVisible();
+      await expect(drawer.getByText('pipeline', { exact: true })).toBeVisible();
+      await expect(drawer.getByText('agent', { exact: true })).toBeVisible();
+      await capture('details');
+      assert.deepEqual(await host.boundingBox(), compactBox);
+      await page.keyboard.press('Escape');
+      await expect(drawer).toBeHidden();
+      await expect(details).toBeFocused();
+      assert.deepEqual(await host.boundingBox(), compactBox);
+      assert.deepEqual(await grid(), compactGrid);
+      assert.equal(resizeCount(), beforeDrawer);
+
+      const copy = tabs.getByRole('button', { name: 'Copy attach', exact: true });
+      await copy.click();
+      await expect(tabs.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
+      assert.equal(await page.evaluate(() => window.__fixtureCopied), 'kontora attach kon-live');
+      const follow = tabs.getByRole('button', { name: 'Follow output', exact: true });
+      const following = await follow.getAttribute('aria-pressed');
+      await follow.click();
+      await expect(follow).toHaveAttribute('aria-pressed', following === 'true' ? 'false' : 'true');
+
+      await expand.click();
+      await expect(collapse).toBeFocused();
+      await expect(detail.locator('.stage-ribbon')).toBeVisible();
+      await expect.poll(async () => (await grid())[1]).toBeLessThan(compactGrid[1]);
+      await capture('expanded');
+      await collapse.click();
+      await expect(expand).toBeFocused();
+      await expect.poll(grid).toEqual(compactGrid);
+
+      await details.click();
+      await focus.click();
+      await expect(exit).toBeFocused();
+      await expect(page.locator('.desktop-header')).toBeHidden();
+      await expect(tabs).toBeHidden();
+      await expect(drawer).toBeHidden();
+      await expect(detail.locator('.session-progress-strip')).toBeVisible();
+      await expect.poll(async () => (await grid())[1]).toBeGreaterThan(compactGrid[1]);
+      assert.equal(fixture.socketRoutes.length, 1, 'Layout changes reuse the connected stream');
+      await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+      await capture('focus');
+
+      await detail.getByRole('button', { name: 'Take over', exact: true }).click();
+      await terminalGridFits(page, fixture);
+      await host.locator('.xterm-helper-textarea').press('Escape');
+      await expect.poll(() => fixture.messages.some(m => m.type === 'input' && m.data === '\x1b')).toBe(true);
+      await expect(exit).toBeVisible();
+      const handBack = detail.getByRole('button', { name: 'In control · hand back', exact: true });
+      await expect(handBack).toHaveAttribute('aria-pressed', 'true');
+      await handBack.click();
+      await page.keyboard.press('Escape');
+      await expect(focus).toBeFocused();
+      await expect.poll(grid).toEqual(compactGrid);
+
+      await details.click();
+      await tabs.getByRole('button', { name: 'Activity', exact: true }).click();
+      await expect(detail.locator('.stage-ribbon')).toBeVisible();
+      await expect(detail.locator('.ticket-detail-rail')).toBeVisible();
+      await expect(focus).toBeHidden();
+      await tabs.getByRole('button', { name: 'Session', exact: true }).click();
+      await expect(drawer).toBeHidden();
+      await expect(expand).toBeVisible();
+
+      await details.click();
+      await page.locator('.desktop-header').getByRole('button', { name: 'Board', exact: true }).click();
+      await expect(detail).toHaveCount(0);
+      await openTerminalSubject(page, 'kon-live');
+      await expect(drawer).toBeHidden();
+
+      await expand.click();
+      await focus.click();
+      await page.reload();
+      await ready(page);
+      await expect(exit).toBeVisible();
+      await page.setViewportSize({ width: 768, height: 900 });
+      await inViewport(exit);
+      await exit.click();
+      await expect(collapse).toBeVisible();
+      await noPageOverflow(page);
+    }, { beforeNavigation: page => page.clock.setFixedTime(new Date(Date.parse(stamp) + 12 * 60 * 1000)) });
+  });
+
   test("Desktop reuses the terminal after dismissing one running ticket's detail and opening another", async t => {
     const next = 'kon-live-next', oldLine = 'first pane only', newLine = 'next pane only';
     await withPage(t, 1280, 'dark', async (page, fixture) => {

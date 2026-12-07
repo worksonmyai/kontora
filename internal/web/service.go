@@ -673,8 +673,9 @@ type ConfigSettings struct {
 }
 
 type WorkflowCardProgress struct {
-	Index int `json:"index"`
-	Total int `json:"total"`
+	Index int    `json:"index"`
+	Total int    `json:"total"`
+	Done  []bool `json:"done"`
 }
 
 type TicketInfo struct {

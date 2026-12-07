@@ -534,21 +534,22 @@ transition trace. These are projections of daemon-owned `graph_state`, not
 editable update fields. Do not derive ordinal progress from definition arrays.
 
 Ticket lists, detail responses, and `ticket_updated` events can include
-`workflow_card_progress` with an `index` and `total`. For example,
-`{"index": 1, "total": 3}` means the second of three work nodes. The index starts
-at zero, and the total excludes end nodes.
+`workflow_card_progress` with an `index`, a `total`, and a `done` flag for each
+work node. For example, `{"index": 3, "total": 4, "done": [true, true, false, false]}`
+means the run is at the fourth of four work nodes and skipped the third. The
+index starts at zero.
 
-The field requires an active primary claim outside recovery. The graph must
-have a single path through all its work nodes, with at least two agents or
-checks in total. Agents must have no `wake` configuration and exactly two ports:
-`complete` and `failed`. Checks must have exactly `pass` and `fail`. Success
-edges form the path to an end node. Each failure edge must lead directly to an
-end node.
+Work nodes are the agents, checks, and actions reachable from entry, with at
+least two in total. They are listed so that every edge points forward, except
+an edge that returns to an earlier node and closes a loop. Where edges allow
+more than one order, work nodes keep their declaration order. A node is done
+when the saved trace of the current execution leaves it at least once, so a
+retry or a loop can move the index back while later nodes stay done.
 
-The full saved trace must match the path from entry to the claimed node, including
-the source, port, and destination of each edge in order. Progress uses the
-definition at pickup, so a config reload does not change it during the claim.
-If a new snapshot omits the field, clients clear the previous position.
+The field requires an active primary claim outside recovery, and the claimed
+node must be a work node. Progress uses the definition at pickup, so a config
+reload does not change it during the claim. If a new snapshot omits the field,
+clients clear the previous position.
 
 Graph history adds `workflow_execution_id`,
 `node_visit_id`, `definition_fingerprint`, and agent `template` provenance.

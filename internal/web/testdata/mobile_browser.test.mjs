@@ -3826,7 +3826,7 @@ describe('custom execution activity', () => {
   });
 });
 
-for (const width of [390, 1280]) test(`flat graph board-card progress / ${width}px`, async t => {
+for (const width of [390, 1280]) test(`graph board-card progress / ${width}px`, async t => {
   const finish = 'final-review-and-prepare-the-release-for-the-next-environment';
   const nodes = [
     { id: finish, type: 'agent', template: 'code' }, { id: 'done', type: 'end', status: 'done' },
@@ -3842,12 +3842,17 @@ for (const width of [390, 1280]) test(`flat graph board-card progress / ${width}
   const flat = ticket('kon-flat', 'Flat graph', {
     ...running, pipeline: 'flat', stage: 'verify', stages: undefined, graph_definition: graph,
     graph_execution: { execution_id: 'flat-run', revision: 2, current_node: 'verify', visit: 2, visit_id: 'flat-run.2' },
-    workflow_card_progress: { index: 1, total: 3 },
+    workflow_card_progress: { index: 1, total: 3, done: [true, false, false] },
   });
   const branching = ticket('kon-branching', 'Branching graph', {
-    ...running, pipeline: 'branching', stage: 'verify', stages: undefined,
+    ...running, pipeline: 'branching', stage: finish, stages: undefined,
     graph_definition: { ...graph, edges: edges.map((edge, i) => i === 1 ? { ...edge, to: finish } : edge) },
-    graph_execution: { execution_id: 'branching-run', revision: 2, current_node: 'verify', visit: 2 },
+    graph_execution: { execution_id: 'branching-run', revision: 2, current_node: finish, visit: 2 },
+    workflow_card_progress: { index: 2, total: 3, done: [true, false, false] },
+  });
+  const unprojected = ticket('kon-unprojected', 'Graph without progress', {
+    ...running, pipeline: 'flat', stage: 'verify', stages: undefined, graph_definition: graph,
+    graph_execution: { execution_id: 'unprojected-run', revision: 2, current_node: 'verify', visit: 2 },
   });
   const legacy = ticket('kon-legacy', 'Legacy pipeline', { ...running, stage: 'code' });
   await withPage(t, width, 'dark', async (page, fixture) => {
@@ -3869,8 +3874,9 @@ for (const width of [390, 1280]) test(`flat graph board-card progress / ${width}
     const flatCard = card(flat.id);
     await assertProgress(flatCard, 'Stage 2 of 3: verify', ['done', 'current', 'next']);
     if (!phone) await expect(flatCard.getByText('2/3', { exact: true })).toBeVisible();
-    await expect(stage(card(branching.id))).toHaveText('verify');
-    await expect(track(card(branching.id))).toBeHidden();
+    await assertProgress(card(branching.id), `Stage 3 of 3: ${finish}`, ['done', 'next', 'current']);
+    await expect(stage(card(unprojected.id))).toHaveText('verify');
+    await expect(track(card(unprojected.id))).toBeHidden();
     await assertProgress(card(legacy.id), 'Stage 2 of 2: code', ['done', 'current']);
 
     const record = fixture.records.get(`primary/${flat.id}`);
@@ -3879,7 +3885,7 @@ for (const width of [390, 1280]) test(`flat graph board-card progress / ${width}
     if (!phone) await flatCard.focus();
     record.stage = finish;
     record.graph_execution = { ...record.graph_execution, revision: 3, current_node: finish, visit: 3, visit_id: 'flat-run.3' };
-    record.workflow_card_progress = { index: 2, total: 3 };
+    record.workflow_card_progress = { index: 2, total: 3, done: [true, true, false] };
     await publish();
     await assertProgress(flatCard, `Stage 3 of 3: ${finish}`, ['done', 'done', 'current']);
     const menuButton = flatCard.getByRole('button', { name: 'More actions' });
@@ -3904,7 +3910,7 @@ for (const width of [390, 1280]) test(`flat graph board-card progress / ${width}
       await expect(flatCard.getByText('3/3', { exact: true })).toHaveCount(0);
       await expect(menuButton).toBeFocused();
     }
-  }, { records: [flat, branching, legacy] });
+  }, { records: [flat, branching, unprojected, legacy] });
 });
 
 describe('mobile desktop parity', () => {

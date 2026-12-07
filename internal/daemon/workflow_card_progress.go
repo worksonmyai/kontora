@@ -1,87 +1,109 @@
 package daemon
 
 import (
+	"slices"
+
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
-func flatWorkflowPosition(graph *config.WorkflowGraph, current string, state *ticket.GraphState) (index, total int) {
+// workflowCardPosition places the current node among the graph's work nodes.
+// A node is done when this execution's trace leaves it, so a skipped branch
+// stays empty even when it sits before the current node.
+func workflowCardPosition(graph *config.WorkflowGraph, current string, state *ticket.GraphState) web.WorkflowCardProgress {
 	if graph == nil || state == nil || current == "" {
-		return 0, 0
+		return web.WorkflowCardProgress{}
 	}
-	nodes := make(map[string]config.WorkflowNode, len(graph.Nodes))
-	workCount := 0
-	for _, n := range graph.Nodes {
-		if _, exists := nodes[n.ID]; exists || n.ID == "" {
-			return 0, 0
-		}
-		nodes[n.ID] = n
-		if n.Type != "end" {
-			workCount++
-		}
+	order := workflowWorkOrder(graph)
+	index := slices.Index(order, current)
+	if index < 0 || len(order) < 2 {
+		return web.WorkflowCardProgress{}
 	}
-	if workCount < 2 {
-		return 0, 0
+	left := make(map[string]bool, len(state.Transitions))
+	for _, edge := range state.Transitions {
+		left[edge.From] = true
 	}
-	outgoing := make(map[string]map[string]string, workCount)
-	for _, e := range graph.Edges {
-		from, ok := nodes[e.From.Node]
-		if !ok || from.Type == "end" || nodes[e.To].ID == "" {
-			return 0, 0
-		}
-		ports := outgoing[from.ID]
-		if ports == nil {
-			ports = make(map[string]string, 2)
-			outgoing[from.ID] = ports
-		}
-		if _, duplicate := ports[e.From.Port]; duplicate {
-			return 0, 0
-		}
-		ports[e.From.Port] = e.To
+	done := make([]bool, len(order))
+	for i, id := range order {
+		done[i] = left[id]
 	}
-
-	trace := state.Transitions
-	index = -1
-	for id := graph.Entry; ; {
-		node := nodes[id]
-		if node.Type == "end" {
-			break
-		}
-		if total == workCount {
-			return 0, 0 // The success path did not terminate.
-		}
-		success, failure := flatWorkflowPorts(node)
-		ports := outgoing[id]
-		next := ports[success]
-		if success == "" || len(ports) != 2 || next == "" || nodes[ports[failure]].Type != "end" {
-			return 0, 0
-		}
-		if id == current {
-			index = total
-		}
-		if total < len(trace) {
-			edge := trace[total]
-			if edge.From != id || edge.Port != success || edge.To != next {
-				return 0, 0
-			}
-		}
-		total++
-		id = next
-	}
-	if total != workCount || index != len(trace) {
-		return 0, 0
-	}
-	return index, total
+	return web.WorkflowCardProgress{Index: index, Total: len(order), Done: done}
 }
 
-func flatWorkflowPorts(node config.WorkflowNode) (success, failure string) {
-	switch node.Type {
-	case "agent":
-		if node.Wake == nil {
-			return "complete", "failed"
+// workflowWorkOrder lists the work nodes reachable from entry so that every
+// edge points forward, except an edge back to a node still on the walk, which
+// closes a loop. When edges allow more than one order, work nodes keep their
+// declaration order.
+func workflowWorkOrder(graph *config.WorkflowGraph) []string {
+	declared := make(map[string]int, len(graph.Nodes))
+	for i, n := range graph.Nodes {
+		if _, exists := declared[n.ID]; exists || n.ID == "" {
+			return nil
 		}
-	case "check":
-		return "pass", "fail"
+		declared[n.ID] = i
 	}
-	return "", ""
+	if _, ok := declared[graph.Entry]; !ok {
+		return nil
+	}
+	targets := make(map[string][]string, len(graph.Nodes))
+	for _, e := range graph.Edges {
+		_, from := declared[e.From.Node]
+		_, to := declared[e.To]
+		if !from || !to {
+			return nil
+		}
+		targets[e.From.Node] = append(targets[e.From.Node], e.To)
+	}
+
+	const onWalk, walked = 1, 2
+	marks := make(map[string]int, len(graph.Nodes))
+	forward := make(map[string][]string, len(graph.Nodes))
+	incoming := make(map[string]int, len(graph.Nodes))
+	var walk func(string)
+	walk = func(id string) {
+		marks[id] = onWalk
+		for _, to := range targets[id] {
+			if marks[to] == onWalk {
+				continue
+			}
+			forward[id] = append(forward[id], to)
+			incoming[to]++
+			if marks[to] == 0 {
+				walk(to)
+			}
+		}
+		marks[id] = walked
+	}
+	walk(graph.Entry)
+
+	// Control nodes go first, so every work node they lead to is ready before
+	// the next work node is chosen.
+	rank := func(id string) int {
+		if i := declared[id]; graph.Nodes[i].Executable() {
+			return i
+		}
+		return -1
+	}
+	var order []string
+	ready := []string{graph.Entry}
+	for len(ready) > 0 {
+		first := 0
+		for i := range ready {
+			if rank(ready[i]) < rank(ready[first]) {
+				first = i
+			}
+		}
+		id := ready[first]
+		ready = slices.Delete(ready, first, first+1)
+		if graph.Nodes[declared[id]].Executable() {
+			order = append(order, id)
+		}
+		for _, to := range forward[id] {
+			if incoming[to]--; incoming[to] == 0 {
+				ready = append(ready, to)
+			}
+		}
+	}
+	return order
 }

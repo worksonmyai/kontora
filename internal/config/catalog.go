@@ -77,6 +77,17 @@ type PluginField struct {
 
 type CatalogResolver func(*Config) (Catalog, error)
 
+// PluginCandidateError identifies the plugin entry that failed validation.
+// Path is the configured path, which may not resolve to a file.
+type PluginCandidateError struct {
+	Name string
+	Path string
+	Err  error
+}
+
+func (e *PluginCandidateError) Error() string { return e.Err.Error() }
+func (e *PluginCandidateError) Unwrap() error { return e.Err }
+
 type LoadOption func(*loadOptions)
 
 type loadOptions struct {
@@ -95,7 +106,7 @@ func (c *Config) ValidateWithResolver(resolve CatalogResolver) error {
 			return fmt.Errorf("invalid key %q under plugins", key)
 		}
 		if path := c.Plugins[key].Path; path != "" && (filepath.Ext(path) != ".lua" || strings.ContainsRune(path, '\x00')) {
-			return fmt.Errorf("plugin %q: path must name a .lua file", key)
+			return &PluginCandidateError{Name: key, Path: path, Err: fmt.Errorf("plugin %q: path must name a .lua file", key)}
 		}
 	}
 	if len(c.Plugins) > 0 && resolve != nil {

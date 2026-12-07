@@ -40,6 +40,11 @@ func TestCleanupWorktreePreservesReservedBranch(t *testing.T) {
 						<-ctx.Done()
 						return process.Result{Termination: process.TerminationProcessGroupGone}, ctx.Err()
 					}))
+					if termination == "uncertain" {
+						d.windows.list = func(string) ([]string, error) {
+							return nil, process.ErrTerminationUncertain
+						}
+					}
 					md := h.taskMD("tst-active", "todo", "one-stage")
 					if role == "supervisor" {
 						md = h.agentEpicMD("tst-active", "todo")

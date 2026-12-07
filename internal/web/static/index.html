@@ -724,7 +724,7 @@
     .workflow-restart-picker label { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; }
     .workflow-restart-picker select { max-width: 100%; }
     .workflow-restart-cancel { height: 26px; padding: 0 10px; border-radius: 7px; border: 1px solid rgb(var(--edge-input)); color: rgb(var(--tx-2)); }
-    .workflow-graph-body { display: grid; grid-template-columns: 540px minmax(0, 1fr); gap: 20px; align-items: start; }
+    .workflow-graph-body { display: grid; grid-template-columns: minmax(0, max-content) 320px; justify-content: start; gap: 20px; align-items: start; }
     @container (width < 790px) {
       .workflow-graph-body { grid-template-columns: minmax(0, 1fr); }
       .workflow-legend { margin-left: 0; }
@@ -1809,7 +1809,10 @@
             <span class="text-edge-faint" aria-hidden="true">/</span>
           </span>
         </template>
-        <span class="font-mono text-[12px] text-tx-2 truncate" x-text="selectedTicket?.id"></span>
+        <button type="button" @click="copyTicketId(selectedTicket?.id, 'crumb')"
+                class="font-mono text-[12px] text-tx-2 hover:text-tx-hi transition-colors truncate min-w-0"
+                data-tip-t="Copy ticket ID" aria-description="Copy ticket ID"
+                x-text="copiedId === 'crumb' ? '✓ copied' : selectedTicket?.id"></button>
         <span x-show="isSecondary(selectedTicket)" class="machine-tag" :data-pipe-color="machineHue(selectedTicket)" :title="sourceLabel(selectedTicket)">
           <span class="contents" x-html="machineIcon()"></span>
           <span class="truncate" x-text="sourceName(selectedTicket)"></span>
@@ -2539,7 +2542,10 @@
                   <span class="text-edge-faint" aria-hidden="true">/</span>
                 </span>
               </template>
-              <span class="font-mono text-[12px] text-tx-2 truncate" :title="selectedTicket?.id" x-text="selectedTicket?.id"></span>
+              <button type="button" @click="copyTicketId(selectedTicket?.id, 'crumb')"
+                      class="font-mono text-[12px] text-tx-2 hover:text-tx-hi truncate min-w-0"
+                      data-tip-t="Copy ticket ID" aria-description="Copy ticket ID"
+                      x-text="copiedId === 'crumb' ? '✓ copied' : selectedTicket?.id"></button>
             </nav>
             <span class="status-chip max-w-[25%] shrink-0 min-w-0" :data-status="selectedTicket?.status" :title="sessionFocusStatus()">
               <span class="truncate" x-text="sessionFocusStatus()"></span>
@@ -3131,7 +3137,7 @@
                 <span class="text-tx-log">id</span>
                 <button type="button" class="copyable text-tx-2 hover:text-tx-hi text-left truncate justify-self-start max-w-full"
                         aria-label="Copy ticket ID" :title="selectedTicket?.id" @click.stop="copyTicketId(selectedTicket?.id)"
-                        x-text="copiedId ? '✓ copied' : selectedTicket?.id"></button>
+                        x-text="copiedId === 'field' ? '✓ copied' : selectedTicket?.id"></button>
                 <template x-if="dependsOn().holder">
                   <span class="contents" x-data="{ get holder() { return dependsOn().holder }, get holderLabel() { return this.holder ? this.holder.id + ' · ' + (relationKnown(this.holder) ? statusLabel(this.holder.status) : 'not found') : '' } }">
                     <span class="text-tx-log">waits for</span>
@@ -4726,7 +4732,7 @@
               <div class="flex flex-wrap gap-2">
                 <button type="button" @click="copyTicketId(selectedTicket?.id)"
                         class="shrink-0 whitespace-nowrap h-7 px-2.5 rounded-[7px] bg-surface-900 border border-edge-input text-tx-2 font-mono text-[11.5px] hover:border-edge-hover transition-colors"
-                        x-text="copiedId ? '✓ copied' : 'copy id'"></button>
+                        x-text="copiedId === 'field' ? '✓ copied' : 'copy id'"></button>
                 <button type="button" x-show="selectedTicket?.branch" @click="copyBranch(selectedTicket?.branch)"
                         class="shrink-0 whitespace-nowrap h-7 px-2.5 rounded-[7px] bg-surface-900 border border-edge-input text-tx-2 font-mono text-[11.5px] hover:border-edge-hover transition-colors"
                         x-text="copiedBranch === selectedTicket?.branch ? '✓ copied' : 'copy branch'"></button>
@@ -6408,7 +6414,7 @@
                     <template x-if="executionActive(ticket)">
                       <span class="mobile-ios-stage">
                         <span x-show="cardStageProgress(ticket)" class="mobile-ios-segments" role="img" :aria-label="cardStageProgress(ticket)?.label">
-                          <template x-for="(stage, i) in cardStageProgress(ticket) ? ticket.stages : []" :key="i"><span :class="{ 'is-complete': i < ticket.stages.indexOf(ticket.stage), 'is-current': stage === ticket.stage }"></span></template>
+                          <template x-for="(segment, i) in (cardStageProgress(ticket)?.segments || [])" :key="i"><span :class="{ 'is-complete': segment === 'done', 'is-current': segment === 'current' }"></span></template>
                         </span>
                         <span class="mobile-ios-stage-name" x-text="ticket.stage"></span>
                         <span x-show="ticket.started_at" x-text="noteAgo(ticket.started_at)"></span>

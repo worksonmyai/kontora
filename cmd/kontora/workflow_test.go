@@ -2,18 +2,26 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/daemon"
+	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -82,6 +90,163 @@ func TestWorkflowRestartValidation(t *testing.T) {
 			out, err := runCLI(t, nil, tc.args...)
 			require.Error(t, err)
 			assert.Contains(t, out, tc.want)
+		})
+	}
+}
+
+func TestWorkflowViewNodesAndCursor(t *testing.T) {
+	for _, tc := range []struct {
+		name, stored, current string
+		ownershipMarker       bool
+	}{
+		{name: "no cursor"},
+		{name: "stored entry", stored: "check"},
+		{name: "selected node", stored: "check", current: "check"},
+		{name: "imported ownership marker", ownershipMarker: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cfgPath, ticketPath := localConditionFixture(t, t.TempDir())
+			const body = "# Workflow\n\n## Notes\n\none\n"
+			frontmatter := "---\nid: " + localConditionID + "\nkontora: true\nstatus: paused\npipeline: graph\n"
+			if tc.ownershipMarker {
+				frontmatter += "managed: null\n"
+			}
+			tkt, err := ticket.ParseBytes([]byte(frontmatter + "---\n" + body))
+			require.NoError(t, err)
+			if tc.stored != "" {
+				require.NoError(t, tkt.SetField("stage", tc.stored))
+			}
+			if tc.current != "" {
+				require.NoError(t, tkt.SetField("graph_state", &ticket.GraphState{
+					Version: 1, ExecutionID: "execution", Revision: 9, DefinitionFingerprint: "fingerprint", Visit: 1, VisitID: "execution.1",
+					Overrides: []ticket.GraphOverride{{Kind: "set-stage", From: "no", To: tc.current, Revision: 9}},
+					PreviousExecutions: []ticket.GraphEvidence{{
+						ExecutionID: "previous", Overrides: []ticket.GraphOverride{{Kind: "skip", From: "choose", To: "yes", Revision: 5}},
+					}},
+				}))
+			}
+			data, err := tkt.Marshal()
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(ticketPath, data, 0600))
+			url := startWorkflowTestServer(t, cfgPath)
+			var details []web.TicketInfo
+			for _, mode := range [][]string{{"--config", cfgPath}, {"--url", url}} {
+				args := append([]string{"view", localConditionID}, mode...)
+				out, err := runCLI(t, nil, args...)
+				require.NoError(t, err, out)
+				assert.Contains(t, out, "workflow:  graph (entry check)")
+				assert.Contains(t, out, "Nodes (definition order):\n  check (check)\n  choose (condition)\n  yes (end) status done\n  no (end) status paused")
+				if tc.current == "" {
+					assert.Contains(t, out, "execution: not started")
+					if tc.stored != "" {
+						assert.Contains(t, out, "stored node: check")
+					} else {
+						assert.NotContains(t, out, "stored node:")
+					}
+				} else {
+					assert.Contains(t, out, "node:      check")
+					assert.Contains(t, out, "Operator overrides for execution previous:\n  skip: choose -> yes (revision 5)")
+					assert.Contains(t, out, "Operator overrides for execution execution:\n  set-stage: no -> check (revision 9)")
+				}
+				out, err = runCLI(t, []string{"PAGER=false"}, append(args, "--json")...)
+				require.NoError(t, err, out)
+				var info web.TicketInfo
+				require.NoError(t, json.Unmarshal([]byte(out), &info))
+				assert.Equal(t, !tc.ownershipMarker, info.CanEdit)
+				assert.Equal(t, !tc.ownershipMarker, info.CanControl)
+				assert.Equal(t, body, info.Body)
+				assert.Equal(t, tc.stored, info.Stage)
+				require.NotNil(t, info.GraphDefinition)
+				assert.Equal(t, "check", info.GraphDefinition.Entry)
+				if tc.current == "" {
+					assert.NotContains(t, out, `"graph_execution"`)
+				} else {
+					require.NotNil(t, info.GraphExecution)
+					assert.Equal(t, tc.current, info.GraphExecution.CurrentNode)
+				}
+				details = append(details, info)
+			}
+			local, remote := details[0], details[1]
+			assert.Equal(t, remote.GraphDefinition, local.GraphDefinition)
+			assert.Equal(t, remote.GraphExecution, local.GraphExecution)
+			assert.Nil(t, local.UpdatedAt)
+			assert.NotNil(t, remote.UpdatedAt)
+		})
+	}
+}
+
+func startWorkflowTestServer(t *testing.T, cfgPath string) string {
+	t.Helper()
+	conf, err := os.ReadFile(cfgPath)
+	require.NoError(t, err)
+	cfg, err := config.LoadReader(bytes.NewReader(conf))
+	require.NoError(t, err)
+	cfg.Web.Enabled = new(false)
+	cfg.AutoPickUp = new(false)
+	cfg.WorktreesDir = t.TempDir()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	d := daemon.New(cfg, daemon.WithLogger(log), daemon.WithRunner(daemon.DirectRunner),
+		daemon.WithLockPath(filepath.Join(t.TempDir(), "lock")), daemon.WithAutomationRoot(t.TempDir()), daemon.WithSkipOrphanCleanup())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- d.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			assert.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Error("daemon did not stop")
+		}
+	})
+	require.Eventually(t, func() bool {
+		_, err := d.GetTicket(localConditionID)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+
+	srv, err := web.New(d, web.NewSSEBroker(), "127.0.0.1", 0, "", nil, "", log)
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		assert.NoError(t, srv.Shutdown(ctx))
+	})
+	return "http://" + srv.Addr()
+}
+
+func TestSkipConfirmsWithoutClaimingAnotherStage(t *testing.T) {
+	for _, mode := range []string{"local legacy", "remote graph"} {
+		t.Run(mode, func(t *testing.T) {
+			_, cfgPath, ticketPath := localConditionFixture(t, t.TempDir())
+			conf, err := os.ReadFile(cfgPath)
+			require.NoError(t, err)
+			var args []string
+			var fields string
+			if mode == "local legacy" {
+				conf = append(conf, []byte(`  legacy:
+    - {stage: write, agent: fake, on_success: done, on_failure: pause}
+stages:
+  write: {prompt: Write}
+`)...)
+				fields = "pipeline: legacy\nstage: write\n"
+				args = []string{"--config", cfgPath}
+			} else {
+				conf = []byte(strings.NewReplacer("port: pass}, to: choose", "port: pass}, to: yes", "port: fail}, to: no", "port: fail}, to: choose").Replace(string(conf)))
+				fields = "pipeline: graph\n"
+			}
+			require.NoError(t, os.WriteFile(cfgPath, conf, 0o600))
+			require.NoError(t, os.WriteFile(ticketPath, []byte("---\nid: "+localConditionID+"\nkontora: true\nstatus: paused\n"+fields+"---\n# Skip from the last stage\n"), 0o600))
+			if mode == "remote graph" {
+				args = []string{"--url", startWorkflowTestServer(t, cfgPath)}
+			}
+			out, err := runCLI(t, nil, append([]string{"skip", localConditionID}, args...)...)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "skip applied")
+			assert.NotContains(t, out, "next stage")
+			got, err := ticket.ParseFile(ticketPath)
+			require.NoError(t, err)
+			assert.Equal(t, ticket.StatusDone, got.Status)
 		})
 	}
 }

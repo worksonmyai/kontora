@@ -63,12 +63,14 @@ func TestWorkflowOperatorRestartIntegration(t *testing.T) {
 		func() error { return d.RetryTicket(before.ID) },
 		func() error { return d.MoveTicket(before.ID, "todo") },
 		func() error { return d.SkipStage(before.ID) },
-		func() error { return d.SetStage(before.ID, "implement") },
 	} {
 		require.ErrorIs(t, action(), web.ErrInvalidState)
 	}
 	require.NoError(t, d.MoveTicket(before.ID, "open"))
 	require.ErrorIs(t, d.RunTicket(before.ID), web.ErrInvalidState)
+	require.NoError(t, d.SetStage(before.ID, "review"))
+	selected := h.readTask("tst-restart.md")
+	require.Equal(t, []ticket.GraphOverride{{Kind: "set-stage", From: "stop", To: "review", Revision: selected.GraphState.Revision}}, selected.GraphState.Overrides)
 	approve.Store(true)
 	require.NoError(t, d.WorkflowRestart(before.ID))
 	after := h.waitForStatus("tst-restart.md", ticket.StatusHumanReview, 10*time.Second)
@@ -81,6 +83,7 @@ func TestWorkflowOperatorRestartIntegration(t *testing.T) {
 	assert.Empty(t, after.GraphState.LoopCounts)
 	require.Len(t, after.GraphState.PreviousExecutions, 1)
 	assert.Equal(t, before.GraphState.Transitions, after.GraphState.PreviousExecutions[0].Transitions)
+	assert.Equal(t, selected.GraphState.Overrides, after.GraphState.PreviousExecutions[0].Overrides)
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Len(t, logs, 10)

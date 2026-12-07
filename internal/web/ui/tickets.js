@@ -493,6 +493,7 @@ export function kontoraTickets() {
         if (!secondary) {
           // The list omits empty refs; a missing field clears the stored value.
           Object.assign(projection, this.liveWaitFields(current), this.changesRefs(current));
+          projection.workflow_card_progress = current.workflow_card_progress;
           if (this.isGraphTicket(selected) || this.isGraphTicket(current)) {
             const before = selected.graph_execution, after = current.graph_execution;
             const sameRun = before && after && before.execution_id === after.execution_id &&
@@ -961,6 +962,7 @@ export function kontoraTickets() {
             this.selectedTicket.attempt = ticket.attempt;
             this.selectedTicket.graph_definition = ticket.graph_definition;
             this.selectedTicket.graph_execution = ticket.graph_execution;
+            this.selectedTicket.workflow_card_progress = ticket.workflow_card_progress;
             this.selectedTicket.plugin_release = ticket.plugin_release;
             this.selectedTicket._pluginReleaseExpiresAt = ticket._pluginReleaseExpiresAt;
             this.selectedTicket._graphDetailPending = ticket._graphDetailPending;

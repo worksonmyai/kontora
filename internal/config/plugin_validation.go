@@ -20,20 +20,21 @@ func (c *Config) validatePluginSettings() error {
 		return errPluginCatalogRequired
 	}
 	for _, key := range slices.Sorted(maps.Keys(c.Plugins)) {
+		plugin := c.Plugins[key]
 		settings, err := c.catalog.PluginSettings(key)
 		if err != nil {
-			return err
+			return &PluginCandidateError{Name: key, Path: plugin.Path, Err: err}
 		}
 		if settings != nil {
-			if err := settings.Validate(c.Plugins[key].With); err != nil {
-				return fmt.Errorf("plugin %q: %w", key, err)
+			if err := settings.Validate(plugin.With); err != nil {
+				return &PluginCandidateError{Name: key, Path: plugin.Path, Err: fmt.Errorf("plugin %q: %w", key, err)}
 			}
 		}
 	}
 	return nil
 }
 
-// Validate checks a plugin's top-level with settings against its descriptor.
+// Validate checks with settings before the registry applies descriptor defaults.
 func (s PluginSettings) Validate(with json.RawMessage) error {
 	return validateSettings(with, s.Fields)
 }

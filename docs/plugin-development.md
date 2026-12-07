@@ -41,7 +41,8 @@ return k.plugin {
 | Plugin key | Value |
 |------------|-------|
 | `name` | Required nonempty string. The config key under `plugins` sets the namespace in a configured instance. |
-| `version` | Optional version string. |
+| `version` | Optional version string for the plugin. |
+| `api_version` | Optional Lua number `1`. Omit it or set it to `nil` for the unversioned contract. |
 | `settings` | Optional list of field declarations for the plugin's `with` map. |
 | `waits` | Optional list of wait mode declarations. |
 | `channels` | Optional list of channel type declarations. |
@@ -50,6 +51,13 @@ return k.plugin {
 | `doctor` | Optional `function(plugin)` that returns diagnostic rows. |
 
 Use nonempty names without `/` for wait `mode`, channel `type`, and action `name`. Names must be unique across all three lists. If you configure this script under `plugins.ci`, the mode is `ci/build` even though the script declares `name = "my-ci"`.
+
+API version 1 adds `api_version = 1` to the plugin context for probe, action,
+delivery, doctor, and lifecycle callbacks. Lifecycle handlers get that context
+in `e.plugin`. It does not change lifecycle data for hooks or automations.
+Upgrade the daemon and CLI before adding `api_version` to a script. Older
+binaries reject the descriptor key. `version` identifies the script release;
+`kontora_version` identifies the binary.
 
 ### Settings fields
 
@@ -134,13 +142,15 @@ return k.plugin {
 | `status_changed` | Kontora observes a change to an existing ticket's status. `from` and `to` are the previous and new status. |
 | `worktree_removed` | Kontora removes a ticket worktree. `worktree` is the path it removed. `from` and `to` are empty. |
 
-Each handler receives one event table without a `plugin` context:
+Each handler receives one event table. For API version 1, `e.plugin` contains
+the plugin context, including plugin settings with defaults. Unversioned scripts
+have no `e.plugin` field. The other fields are:
 
 - `id` is the event ID. `kind` is one of the event names above. `at` is a UTC timestamp string.
 - `ticket_id`, `title`, `project`, `repo_path`, `pipeline`, `stage`, `branch`, and `worktree` describe the ticket. `from` and `to` describe its status. String fields without a value are empty strings.
 - `via_plugin` is `true` when a plugin host write produced the event.
 
-Return no value or `nil`. If the handler raises an error, Kontora logs the failure without retrying. Each plugin processes its events in order. Its queue holds up to 64 pending events. If the queue is full, Kontora drops the incoming event. Kontora does not save or replay events after a restart. Do not use a handler for work that must happen on every event.
+Return no value or `nil` as the first result. Kontora ignores any later results. If the handler raises an error, Kontora logs the failure without retrying. Each plugin processes its events in order. Its queue holds up to 64 pending events. If the queue is full, Kontora drops the incoming event. Kontora does not save or replay events after a restart. Do not use a handler for work that must happen on every event.
 
 Previously, Lua handlers never received events with `via_plugin: true`. Now Kontora skips only the plugin that performed the [host write](#work-with-tickets-and-automations). Matching hooks, automations, and other plugins receive those events.
 
@@ -148,7 +158,9 @@ A plugin host call can mark `ticket_created` when it creates a ticket, or `statu
 
 Attribution stops when Kontora finishes the write and its immediate epic derivation. Unrelated edits and later worktree removals stay unmarked. Plugins must prevent loops between subscribers and across `k.exec`, hooks, and automation runs.
 
-`kontora plugin describe` lists the subscribed event names in `events`. `kontora plugin call` does not invoke event handlers. Test handlers with a scratch daemon and ticket store.
+`kontora plugin describe` lists the subscribed event names in `events`. Use
+[`plugin call ... event --fixture`](#test-a-callback-offline) to test one handler.
+Use a scratch daemon and ticket store to test event delivery.
 
 ### Deliver a notification
 
@@ -214,7 +226,9 @@ State is local to the daemon host and separate for each config key. For ordinary
 
 ### Work with tickets and automations
 
-These functions need a daemon-backed callback. They raise an error during script load, `kontora plugin call`, and local doctor callbacks.
+These functions run against the daemon in daemon callbacks. Fixture calls use
+scripted responses. The functions raise an error at script load and during
+ordinary local calls, including local doctor callbacks.
 
 | Function | Contract |
 |----------|----------|
@@ -230,7 +244,55 @@ These functions need a daemon-backed callback. They raise an error during script
 
 Kontora can call a probe more than once. Put ticket writes in an action or event handler. If a probe starts an automation, reuse the same `request_id` and `input` for each attempt to start the same run.
 
-## Test a plugin offline
+## Test a callback offline
+
+Run one callback with `kontora plugin call TARGET METHOD --fixture FILE`.
+`TARGET` must be a `.lua` file or an embedded plugin name. Fixture mode does
+not read config, look up aliases or credentials, connect to a daemon, make
+network requests, or start commands. State stays in memory. `os.getenv` reads
+only the fixture's `env` object.
+
+Download [`status-note.lua`](examples/plugins/status-note.lua) and its
+[`status-note.json`](examples/plugins/status-note.json) fixture. The script
+reads a ticket, starts an automation, and adds a note. The fixture supplies
+all three responses without changing a board:
+
+```sh
+kontora plugin call ./status-note.lua event --fixture ./status-note.json
+```
+
+The command prints `{}` on success. A fixture is one regular JSON file up to
+4 MiB. Use `version: 1` and an `input` object. Choose the input for the method:
+
+| Method | `input` |
+|--------|---------|
+| `probe`, `action` | The callback input fields above, except `plugin` and `settings`. |
+| `deliver` | `channel` and `event` objects. `channel` accepts `name`, `type`, and a literal `secret`. A channel that declares `secret = true` needs a nonempty string. Use a synthetic value. The fixture does not accept `secret_env` or `secret_file`. |
+| `event` | A lifecycle event with `id`, `ticket_id`, a UTC `at` timestamp, and a subscribed `kind`. Omit `via_plugin` or set it to `false`. Do not include `plugin`. |
+| `doctor` | `{}`. |
+
+Use local names from the descriptor in `input.mode` or `input.channel.type`,
+without a plugin name prefix. If you qualify a selector for a `.lua` file,
+use the script's declared `name` as the prefix, not its filename. For `probe`
+or `action`, set `input.mode` if the script declares multiple choices for
+that method. For `deliver`, set `input.channel.type` if it declares multiple
+channel types.
+
+Use `plugin_with` for plugin settings. Use `with` for the selected probe,
+action, or channel settings. Kontora checks both against the descriptor before
+applying defaults. Supply required fields even when they have defaults.
+
+The optional `expect` list scripts host effects in call order. See [Plugin
+fixture operations](plugin-fixture-operations.md) for request and result shapes,
+and for the optional `env` and `state` objects. An unexpected call or unused
+expectation fails the fixture. Fixture errors go to stderr with no JSON result.
+If the transcript matches, the command prints the usual result or callback error.
+
+Use trusted Lua. A fixture does not test daemon event delivery, ticket policy,
+or persistence. It dispatches no follow-up events. The clock and random values
+are not fixed. Use synthetic data for requests, responses, and settings.
+
+## Check a plugin and test live hosts
 
 | Command | What it verifies |
 |---------|------------------|
@@ -416,13 +478,19 @@ kontora plugin new --action ./example-action.lua
 kontora plugin call ./example-action.lua action
 ```
 
-The starter returns `{"port":"done","summary":"example action completed"}`. If the script declares multiple actions, set `mode` in `--input`.
+The starter returns `{"port":"done","summary":"example action completed"}`.
+
+Use local mode or channel type names in `--input`. For `probe` or `action`,
+set `mode` if the script declares multiple choices for that method. For
+`deliver`, set `channel.type` if it declares multiple channel types. If you
+qualify a selector for a `.lua` file, use the script's declared `name` as the
+prefix, not its filename.
 
 See the [`plugin call` reference](cli.md#kontora-plugin) for flags and output.
 
 ## Runtime limits and trust
 
-- Kontora runs plugins inside the daemon, with gopher-lua (Lua 5.1). There is no separate process or security sandbox. Trust plugins as you would a shell hook. `plugin call` also gives the script host access and can make real requests or run programs.
+- Kontora runs plugins inside the daemon, with gopher-lua (Lua 5.1). There is no separate process or security sandbox. Trust plugins as you would a shell hook. Ordinary `plugin call` also gives the script host access and can make real requests or run programs.
 - The runtime opens restricted base, `string`, `table`, `math`, and `coroutine` libraries. `os` only exposes `time`, `date`, `clock`, `difftime`, and `getenv`. There is no `io`, `package`, `debug`, `dofile`, `loadfile`, or `collectgarbage`. `require` only accepts `"kontora"`.
 - Config loads can run the script's top level to read the descriptor. Load has a 1-second deadline and cannot use the host functions. Keep the descriptor deterministic: a runtime reset checks it against the original.
 - Calls run one at a time per plugin, including across reloads. Different plugins can run in parallel. Time spent waiting for a turn counts against the deadline. Probes have up to 60 seconds, subject to the workflow wait deadline. Actions use the workflow node timeout, or 60 seconds for `plugin call`. Event handlers have 30 seconds. Doctor callbacks and local delivery calls have 10 seconds. Daemon deliveries use the notification attempt timeout.

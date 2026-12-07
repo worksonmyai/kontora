@@ -10,6 +10,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
 // Pause sets a ticket's status to paused.
@@ -69,10 +70,18 @@ func Done(cfg *config.Config, taskID string) error {
 	return SetStatus(cfg, taskID, string(ticket.StatusDone))
 }
 
-// SetStage moves a ticket to a specific pipeline stage by name.
+// SetStage selects a legacy stage or an executable graph node.
 func SetStage(cfg *config.Config, taskID, targetStage string) error {
 	repo := newLaunchMutationRepo(cfg, taskID)
+	repo.stageChange = true
 	_, err := app.New(app.Static(cfg), repo, app.NoopRuntime{}).SetStage(taskID, targetStage)
+	if graph, ok := errors.AsType[*graphStageMutation](err); ok {
+		client, clientErr := LocalClient(cfg)
+		if clientErr != nil {
+			return fmt.Errorf("%w: %w", graph, clientErr)
+		}
+		return client.SetStageInPipeline(graph.id, targetStage, web.StagePipelineGraph)
+	}
 	admission, ok := errors.AsType[*liveTicketMutation](err)
 	if !ok {
 		return err
@@ -82,7 +91,7 @@ func SetStage(cfg *config.Config, taskID, targetStage string) error {
 	if clientErr != nil {
 		return fmt.Errorf("daemon lock %q is held; cannot use the daemon API for board %q: %w", cfg.DaemonLockPath(), cfg.TicketsDir, clientErr)
 	}
-	return client.SetStage(admission.id, targetStage)
+	return client.SetStageInPipeline(admission.id, targetStage, web.StagePipelineLegacy)
 }
 
 // Run enqueues a ticket for processing via the local daemon API.
@@ -107,10 +116,18 @@ func Run(cfg *config.Config, taskID string) ([]string, error) {
 	return info.Blockers, nil
 }
 
-// Skip advances a ticket to the next pipeline stage, or marks it done
-// if it is on the final stage.
+// Skip delegates graph routing to the daemon and keeps legacy skips file-only.
 func Skip(cfg *config.Config, taskID string) error {
 	repo := newLaunchMutationRepo(cfg, taskID)
+	repo.stageChange = true
 	_, err := app.New(app.Static(cfg), repo, app.NoopRuntime{}).Skip(taskID)
-	return err
+	graph, ok := errors.AsType[*graphStageMutation](err)
+	if !ok {
+		return err
+	}
+	client, clientErr := LocalClient(cfg)
+	if clientErr != nil {
+		return fmt.Errorf("%w: %w", graph, clientErr)
+	}
+	return client.SkipGraph(graph.id)
 }

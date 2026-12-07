@@ -472,6 +472,7 @@ web:
 | `port` | no | `8080` | Listen port from 1 to 65535. `0` selects the default. |
 | `theme` | no | `system` | Dashboard theme preference. Accepts `system`, `light`, or `dark` (lowercase). Reloads live. |
 | `allowed_hosts` | no | `[]` | Extra `Host` header values the server answers. |
+| `bb_origin` | no | `""` | Exact loopback bb origin that can embed the dashboard. Empty disables embedding. |
 | `token` | no | `""` | Shared bearer token. When set, `/api/*` and `/ws/*` require it (via `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query param); empty leaves the API open. `GET /health` and the static UI stay public. |
 
 Local commands such as `run` and `changes` require `web.enabled`. They connect
@@ -523,6 +524,17 @@ decides whether the auth cookie gets its `Secure` flag.
 
 Changing `allowed_hosts` or any other `web` setting except `web.theme`
 requires a daemon restart.
+
+### Embed Kontora in bb Desktop
+
+Set `web.bb_origin` to the trusted origin of your local bb server. Include the scheme, loopback hostname or IP address, and port. For example:
+
+```yaml
+web:
+  bb_origin: "http://127.0.0.1:38886"
+```
+
+Restart Kontora after changing the value. Only `/embed/bb` can be framed, and Kontora serves it only over loopback. The normal dashboard still blocks framing. Use this option only with a local daemon that does not require `web.token` or `KONTORA_WEB_TOKEN`. Do not remove authentication from a remote daemon to enable embedding.
 
 ### Content Security Policy
 
@@ -885,7 +897,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | Shell checks and conditions | No. | `check` and `condition` nodes. |
 | Waits and plugin actions | No. | `wait` and `action` nodes. |
 | Ticket `stage` field | The stage name. | The node ID. |
-| `skip` and `set-stage` | Yes. | Refused. |
+| `skip` and `set-stage` | Yes. | Yes, for stopped work through the owning daemon. |
 | Annotations and Plannotator rework | Yes. | Refused. |
 | [`running_status`](#running-in-a-custom-column) | Yes. | No. |
 | Simulation | No. | [`kontora workflow-simulate`](cli.md#kontora-workflow-simulate). |
@@ -1021,7 +1033,7 @@ do not count. `summary_prompt` changes only the background pass.
 ### Workflow graphs
 
 Graphs execute one node at a time in the ticket's shared worktree.
-`entry` selects the starting node; explicit edges select every subsequent node.
+`entry` selects the starting node. During normal execution, explicit edges select the next node.
 The order of `nodes` and `edges` in YAML has no execution meaning. There is no
 parallel fan-out or join. Set `summary_prompt` next to `entry` to override the
 top-level instructions for this graph. If both values are unset, Kontora uses
@@ -1033,6 +1045,9 @@ inspect its settings and visits. A human wait can be released from the band
 above the tabs. A release lets the workflow continue and does not approve a diff.
 If the daemon does not confirm a release, use **refresh wait** to look for its
 receipt. Do not send a new request for the same wait.
+
+Use `kontora view TICKET_ID` or `kontora view --json TICKET_ID` to inspect nodes
+and the saved cursor from the CLI.
 
 This complete example runs a check, tests its exit code, and allows two repair
 passes before parking for inspection. It does not authorize commits or pushes.
@@ -1157,8 +1172,9 @@ pauses an existing execution rather than silently adopting the new definition.
 Changing `summary_prompt` or `final_outcome` does not change the fingerprint.
 Use [workflow controls](cli.md#kontora-workflow-restart-ticket_id) after inspection.
 `retry` keeps the same executable visit and loop counts, or repeats a paused
-command condition. Retry refuses at an `end` node. `skip` and `set-stage` are
-refused for graphs.
+command condition. Retry refuses at an `end` node. Use [`set-stage`](cli.md#kontora-set-stage-ticket_id-stage_or_node)
+to select an executable node without starting a new execution. Use [`skip`](cli.md#kontora-skip-ticket_id)
+only when the daemon can choose a direct executable or end destination without a result.
 
 After a daemon restart, Kontora reapplies saved transitions without repeating
 completed work. If the daemon stopped during a node, Kontora returns the same

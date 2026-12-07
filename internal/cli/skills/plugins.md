@@ -70,17 +70,54 @@ Edit the starter to fit the task:
   stops retries or pauses the wait. Return a normal outcome port such as
   `fail` when a check completed and reported failure.
 
-Test success, pending results, and errors with local fixtures before using a
-real integration. `plugin call` takes `--plugin-with` for plugin settings.
-`--with` replaces probe or action `settings`, or delivery `channel.settings`.
+Test success, pending results, and errors [offline](#test-a-callback-offline)
+before using a real integration. Ordinary `plugin call` takes `--plugin-with`
+for plugin settings. `--with` replaces probe or action `settings`, or delivery
+`channel.settings`.
 For probes and deliveries, omit the field or pass a JSON object. Explicit `null`,
 arrays, and scalars are invalid. Supply input such as a frozen `commit` with
 `--input`; `plugin call` does not discover it from Git. If the script
 has multiple types for the callback, set `mode` or `channel.type` in `--input`.
+Use local names. If you qualify a selector for a `.lua` file, use the script's
+name as the prefix, not its filename.
 State is temporary unless you pass `--state-dir`. Give each plugin instance
 its own scratch directory. A local call applies defaults. It does not read
 wait settings or channel credentials from the configured route. See
 `kontora skills show cli 'kontora plugin'`.
+
+## Test a callback offline
+
+Run `kontora plugin call TARGET METHOD --fixture FILE`. Set `TARGET` to a
+`.lua` file or an embedded plugin name. Fixture mode does not read config,
+contact the daemon, resolve credentials, connect to the network, or start a
+process. Do not combine `--fixture` with `--config`, `--input`, `--state-dir`,
+`--with`, or `--plugin-with`.
+
+The JSON fixture needs `version: 1` and an `input` object. Use the callback's
+input fields without `plugin` or `settings`. For `deliver`, supply `channel`
+and `event` objects and a synthetic `channel.secret` if the type requires it.
+For `doctor`, use `{}`. For `event`, set `id`, `ticket_id`, a UTC `at`
+timestamp, and a subscribed `kind`. Omit `via_plugin` or set it to `false`.
+
+Use local names in `input.mode` or `input.channel.type`. If you qualify a
+selector for a `.lua` file, use the script's declared `name` as the prefix,
+not its filename. For `probe` or `action`, set `input.mode` if the script
+declares multiple choices for that method. For `deliver`, set
+`input.channel.type` if it declares multiple channel types.
+
+Use `plugin_with` for plugin settings and `with` for probe, action, or channel
+settings. The fixture checks required fields before applying defaults. The
+optional `env` object supplies all values for `os.getenv`. The optional `state`
+object sets initial in-memory state.
+
+Use `expect` to script HTTP, exec, ticket, and automation calls. Each entry
+contains `op`, `request`, and one of `result` or `error`. An unexpected call or
+unused entry fails the fixture, even if Lua catches the error. See the [request
+and response shapes](https://worksonmyai.github.io/kontora/plugin-fixture-operations/).
+
+Use trusted Lua and synthetic values. A fixture does not test the daemon's
+policy, event delivery, or persistence. It runs one callback without follow-up
+events and does not fix clock or random values.
 
 ## Lua descriptor
 
@@ -89,7 +126,8 @@ Call `k.plugin { ... }` once and return its result. It takes these keys:
 | Key | Value |
 |-----|-------|
 | `name` | Required nonempty string. A configured instance uses its key under `plugins` as the namespace, not this name. |
-| `version` | Optional version string. |
+| `version` | Optional version string for the plugin. |
+| `api_version` | Optional Lua number `1`. Omit it or set it to `nil` for the unversioned contract. |
 | `settings` | Optional field declarations for the plugin's `with` map. |
 | `waits` | Optional list of wait modes. Each has `mode`, `ports`, `default_poll` and `probe`, and optionally `doc`, `needs`, `min_poll` and `settings`. |
 | `channels` | Optional list of channel types. Each has `type` and `deliver`, and optionally `doc`, `secret` and `settings`. |
@@ -119,6 +157,10 @@ declaration's settings.
 | `doc` | Optional description. |
 
 ## Callback inputs
+
+API version 1 includes `api_version = 1` in every plugin context and adds
+`e.plugin` to lifecycle callbacks. Upgrade the daemon and CLI before adding
+`api_version` to a script. Older binaries reject the descriptor key.
 
 A wait's `probe(input)` receives:
 
@@ -176,7 +218,8 @@ loads:
   the daemon host, separate for each config key. `update` can call `fn` more
   than once, so keep `fn` free of side effects. Do not store secrets there.
 
-`k.tickets` and `k.automations` need a running daemon. See
+`k.tickets` and `k.automations` use the running daemon or scripted fixture
+hosts. See
 `kontora skills show plugins 'Call the daemon from Lua'`.
 
 The runtime is Lua 5.1 with restricted `base`, `string`, `table`, `math` and
@@ -196,9 +239,11 @@ function that receives one event table.
 Use `e.id` for the event ID and `e.ticket_id` for the ticket ID. For
 `status_changed`, `e.from` and `e.to` are the previous and new status. The
 table also has `kind`, `at`, `title`, `project`, `repo_path`, `pipeline`,
-`stage`, `branch`, `worktree` and `via_plugin`. It has no `plugin` context, so
-a handler cannot read the plugin's `with` settings.
-Return no value or `nil`. The daemon logs handler errors and does not retry them.
+`stage`, `branch`, `worktree` and `via_plugin`. API version 1 provides plugin
+context and settings with defaults in `e.plugin`. Unversioned scripts have no
+`e.plugin` field.
+Return no value or `nil` as the first result. Kontora ignores later results.
+The daemon logs handler errors and does not retry them.
 
 Each plugin processes its events in order. The daemon drops incoming events
 when the plugin already has 64 pending. Events do not survive a restart.
@@ -218,13 +263,13 @@ Now Kontora skips only the writing plugin for those events. Matching hooks,
 automations, and other plugins receive them. Prevent loops between plugins and
 across `k.exec`, hooks, and automation runs in your own code.
 
-`plugin call` does not invoke event handlers. Test a subscription with a
-scratch daemon and ticket store.
+Use `plugin call ... event --fixture FILE` to test one handler. Test delivery
+with a scratch daemon and ticket store.
 
 ## Call the daemon from Lua
 
-`k.tickets` and `k.automations` work only in a callback with a running daemon.
-`plugin call` and local doctor callbacks cannot use these functions.
+`k.tickets` and `k.automations` work in daemon and fixture callbacks. Ordinary
+local calls, including local doctor callbacks, cannot use these functions.
 
 - Read ticket details with `k.tickets.get(id)`. List board tickets with
   `k.tickets.list()` or include hidden tickets with

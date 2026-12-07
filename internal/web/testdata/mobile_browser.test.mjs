@@ -3362,6 +3362,9 @@ test('workflow graph updates configured nodes without rewriting the recorded pat
     await expect(workflowNode(pane, 'original')).toHaveAttribute('aria-current', 'step');
     await expect(pass).toHaveAttribute('data-state', 'taken');
     await expect(mismatch).toBeHidden();
+    await expect(historical).toBeHidden();
+    await pane.getByText('Debug info', { exact: true }).click();
+    await expect(historical).toBeVisible();
     await pane.getByText('Current configuration', { exact: true }).click();
     await expect(pane.getByText(/^Entry: tests.*tests\.pass -> original/s)).toBeVisible();
     fixture.config.pipeline_infos = [{ name: record.pipeline, graph_definition: graph('reconfigured') }];
@@ -3449,6 +3452,7 @@ for (const [width, mode] of [[1280, 'confirm'], [320, 'confirm'], [320, 'lost ac
       assert.deepEqual(previews, ['fix-review', 'fix-review']);
       assert.equal(posts.length, 1, 'a lost response is not resent');
       if (width < 1024) assert.equal(await scope.evaluate(el => el.open), true, 'saving the restart keeps the disclosure open');
+      else await workflowPane(page).getByText('Debug info', { exact: true }).click();
       await expect(page.getByText(/Execution second · started at fix-review · revision 1/).filter({ visible: true })).toBeVisible();
     }, { records: [record], height: width >= 1024 ? 900 : 640, hasTouch: width < 1024,
       config: { pipeline_infos: [{ name: record.pipeline, graph_definition: record.graph_definition }] } });
@@ -3474,7 +3478,10 @@ for (const width of [390, 1280]) test(`workflow graph archive is read-only / ${w
     await expect(tab).toHaveAttribute('aria-pressed', 'false');
     await tab.click();
     await expect(tab).toHaveAttribute('aria-pressed', 'true');
-    await expect(pane.getByText(/Latest transition: r3: tests\.pass -> finished/)).toBeVisible();
+    const cursor = pane.getByText(/Latest transition: r3: tests\.pass -> finished/);
+    await expect(cursor).toBeHidden();
+    await pane.getByText('Debug info', { exact: true }).click();
+    await expect(cursor).toBeVisible();
     await workflowNode(pane, 'new').click();
     await expect(inspector.getByText('Not reached in this execution.')).toBeVisible();
     await workflowNode(pane, 'tests').click();
@@ -3817,6 +3824,93 @@ describe('custom execution activity', () => {
       await noPageOverflow(page);
     }, { config: { custom_statuses: ['awaiting_data'] }, records: [active, parked] });
   });
+});
+
+for (const width of [390, 1280]) test(`graph board-card progress / ${width}px`, async t => {
+  const finish = 'final-review-and-prepare-the-release-for-the-next-environment';
+  const nodes = [
+    { id: finish, type: 'agent', template: 'code' }, { id: 'done', type: 'end', status: 'done' },
+    { id: 'verify', type: 'check' }, { id: 'stop', type: 'end', status: 'paused' },
+    { id: 'write', type: 'agent', template: 'code' },
+  ];
+  const edges = [
+    ['verify', 'pass', finish], ['write', 'failed', 'stop'], [finish, 'complete', 'done'],
+    ['write', 'complete', 'verify'], ['verify', 'fail', 'stop'], [finish, 'failed', 'stop'],
+  ].map(([node, port, to]) => ({ from: { node, port }, to }));
+  const graph = { version: 2, entry: 'write', nodes, edges };
+  const running = { status: 'in_progress', execution_active: true, started_at: stamp };
+  const flat = ticket('kon-flat', 'Flat graph', {
+    ...running, pipeline: 'flat', stage: 'verify', stages: undefined, graph_definition: graph,
+    graph_execution: { execution_id: 'flat-run', revision: 2, current_node: 'verify', visit: 2, visit_id: 'flat-run.2' },
+    workflow_card_progress: { index: 1, total: 3, done: [true, false, false] },
+  });
+  const branching = ticket('kon-branching', 'Branching graph', {
+    ...running, pipeline: 'branching', stage: finish, stages: undefined,
+    graph_definition: { ...graph, edges: edges.map((edge, i) => i === 1 ? { ...edge, to: finish } : edge) },
+    graph_execution: { execution_id: 'branching-run', revision: 2, current_node: finish, visit: 2 },
+    workflow_card_progress: { index: 2, total: 3, done: [true, false, false] },
+  });
+  const unprojected = ticket('kon-unprojected', 'Graph without progress', {
+    ...running, pipeline: 'flat', stage: 'verify', stages: undefined, graph_definition: graph,
+    graph_execution: { execution_id: 'unprojected-run', revision: 2, current_node: 'verify', visit: 2 },
+  });
+  const legacy = ticket('kon-legacy', 'Legacy pipeline', { ...running, stage: 'code' });
+  await withPage(t, width, 'dark', async (page, fixture) => {
+    const phone = width < 768;
+    if (phone) await selectPhoneStatus(page, 'in_progress');
+    const card = id => phone ? phoneRow(page, id) : page.locator(`#col-in_progress [data-ticket-id="${id}"]`);
+    const stage = row => row.locator(phone ? '.mobile-ios-stage-name' : '.card-stage .truncate');
+    const track = row => row.locator(phone ? '.mobile-ios-segments' : '.card-stage-track');
+    const segmentStates = row => track(row).locator(':scope > span').evaluateAll(nodes => nodes.map(node =>
+      node.dataset.state || (node.classList.contains('is-complete') ? 'done' : node.classList.contains('is-current') ? 'current' : 'next')));
+    const assertProgress = async (row, label, expected) => {
+      await expect(row.getByRole('img', { name: label, exact: true })).toBeVisible();
+      await expect.poll(() => segmentStates(row)).toEqual(expected);
+      if (phone) {
+        await expect.poll(() => track(row).locator(':scope > span').evaluateAll(nodes =>
+          nodes.map(node => node.getBoundingClientRect().width > 0))).toEqual(expected.map(() => true));
+      }
+    };
+    const flatCard = card(flat.id);
+    await assertProgress(flatCard, 'Stage 2 of 3: verify', ['done', 'current', 'next']);
+    if (!phone) await expect(flatCard.getByText('2/3', { exact: true })).toBeVisible();
+    await assertProgress(card(branching.id), `Stage 3 of 3: ${finish}`, ['done', 'next', 'current']);
+    await expect(stage(card(unprojected.id))).toHaveText('verify');
+    await expect(track(card(unprojected.id))).toBeHidden();
+    await assertProgress(card(legacy.id), 'Stage 2 of 2: code', ['done', 'current']);
+
+    const record = fixture.records.get(`primary/${flat.id}`);
+    const publish = () => page.evaluate(update => window.__fixtureSSE.filter(s => !s.closed && s.url === '/api/events')
+      .forEach(s => s.emit('ticket_updated', update)), record);
+    if (!phone) await flatCard.focus();
+    record.stage = finish;
+    record.graph_execution = { ...record.graph_execution, revision: 3, current_node: finish, visit: 3, visit_id: 'flat-run.3' };
+    record.workflow_card_progress = { index: 2, total: 3, done: [true, true, false] };
+    await publish();
+    await assertProgress(flatCard, `Stage 3 of 3: ${finish}`, ['done', 'done', 'current']);
+    const menuButton = flatCard.getByRole('button', { name: 'More actions' });
+    if (!phone) {
+      await expect(flatCard.getByText('3/3', { exact: true })).toBeVisible();
+      await expect(flatCard).toBeFocused();
+      await menuButton.focus();
+    }
+
+    const held = fixture.holdSnapshot();
+    await page.evaluate(() => { void Alpine.$data(document.body).refreshScopedBoard(); });
+    await held.started;
+    fixture.behavior.boardFailure = 'Fixture board refresh failed';
+    delete record.workflow_card_progress;
+    await publish();
+    await expect(track(flatCard)).toBeHidden();
+    await settleRead(page, held);
+    await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).ticketsLoadError)).toBe('Failed to load board');
+    await expect(track(flatCard)).toBeHidden();
+    await expect(stage(flatCard)).toHaveText(finish);
+    if (!phone) {
+      await expect(flatCard.getByText('3/3', { exact: true })).toHaveCount(0);
+      await expect(menuButton).toBeFocused();
+    }
+  }, { records: [flat, branching, unprojected, legacy] });
 });
 
 describe('mobile desktop parity', () => {
@@ -10014,6 +10108,12 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await rail.getByRole('button', { name: label, exact: true }).click();
         assert.equal(await page.evaluate(() => window.__fixtureCopied), value);
       }
+      // The header crumb copies the same ID but ticks only itself.
+      const crumb = page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'kon-draft', exact: true });
+      await crumb.click();
+      assert.equal(await page.evaluate(() => window.__fixtureCopied), 'kon-draft');
+      await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: '✓ copied', exact: true })).toBeVisible();
+      await expect(copyID).toHaveText('kon-draft');
       await expect(rail).toContainText('/fixtures/repository-with-a-long-name');
       await expect(rail).toContainText('main');
       await expect(detail.getByText(`fixture-agent · ${branch}`, { exact: true })).toBeVisible();

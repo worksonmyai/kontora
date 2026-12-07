@@ -157,7 +157,8 @@ pauses if the new graph cannot hold the saved node, loop counts or last result,
 or if the workflow waits.
 `retry` preserves executable identity and loop counts and is refused at `end`.
 At a paused command condition, `retry` preserves producer evidence and reruns
-only the command. `skip` and `set-stage` are refused for graphs.
+only the command. For stopped graph tickets, `skip` and `set-stage` require the
+owning daemon. Use `kontora view --json TICKET_ID` to inspect nodes and the saved cursor.
 
 `kontora workflow-restart ID` requires the daemon. It creates a new execution at
 entry with fresh visit and loop counters. It retains history and the worktree.
@@ -598,6 +599,7 @@ The daemon's dashboard and HTTP API.
 | `port` | `8080` | Listen port. |
 | `token` | `""` | Shared bearer token for `/api/*` and `/ws/*`. Empty leaves the API open. |
 | `allowed_hosts` | `[]` | Extra `Host` header values the server answers. |
+| `bb_origin` | `""` | Exact loopback bb origin, including port, allowed to frame `/embed/bb`. Requires a restart. Incompatible with `web.token`. |
 | `theme` | `system` | Dashboard theme: `system`, `light` or `dark`. |
 
 Local commands such as `run` and `changes` require `web.enabled`. They connect

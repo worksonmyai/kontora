@@ -30,12 +30,27 @@ func (r *daemonRuntime) Enqueue(t *ticket.Ticket) {
 
 func (r *daemonRuntime) Cancel(ticketID string) {
 	r.d.mu.Lock()
-	cancel, ok := r.d.running[ticketID]
-	r.d.cancelWorkflowProbeLocked(ticketID)
-	r.d.signalWorkflowWait()
+	cancel := r.d.ticketCancellationLocked(ticketID)
 	r.d.mu.Unlock()
-	if ok {
-		cancel()
+	cancel()
+	r.d.signalWorkflowWait()
+}
+
+func (d *Daemon) ticketCancellationLocked(id string) func() {
+	run := d.running[id]
+	var plugin, probe func()
+	if p := d.workflowPluginPolls[id]; p != nil {
+		plugin = p.cancel
+	}
+	if p := d.workflowProbes[id]; p != nil {
+		probe = p.cancel
+	}
+	return func() {
+		for _, cancel := range [...]func(){run, plugin, probe} {
+			if cancel != nil {
+				cancel()
+			}
+		}
 	}
 }
 

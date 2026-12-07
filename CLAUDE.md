@@ -13,9 +13,9 @@ When investigating issues, do NOT fabricate answers. If search results or tool o
 ```bash
 make build          # Build binary to ./kontora
 make install        # go install ./cmd/kontora
-make test           # go test -timeout 10m ./...
-make test-race      # go test -race -timeout 10m ./...
-make test-scripts   # shell tests for the hack/ changelog scripts
+make test           # Run Go tests with the daemon package split across four processes
+make test-race      # Run the same suite with the race detector
+make test-scripts   # Run shell script tests
 make lint           # golangci-lint + go mod tidy -diff + govulncheck + deadcode
 make fmt            # golangci-lint fmt (gofmt + goimports)
 make css            # Rebuild static/app.css after changing Tailwind classes
@@ -85,6 +85,8 @@ This project uses Go 1.27. Notable language features:
 - `new(value)` is valid — returns a pointer to the given value (e.g., `new(true)` returns `*bool`).
 
 ## Git Operations
+
+Test failures and timeouts do not block an approved push to a branch for an existing or planned pull request. Report known failures and timeouts when asking for push approval. Lint failures still block the push. This exception does not apply to pushes to the default branch.
 
 After resolving merge/rebase conflicts, always do a second pass grep for leftover conflict markers (<<<<<<, >>>>>>, ======) before committing.
 

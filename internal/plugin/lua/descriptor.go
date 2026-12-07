@@ -18,7 +18,7 @@ import (
 func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	ctx := v.L.Context()
 	d := declaration{ctx: ctx, table: t}
-	d.checkKeys("name", "version", "settings", "waits", "channels", "actions", "on", "doctor")
+	d.checkKeys("name", "version", "api_version", "settings", "waits", "channels", "actions", "on", "doctor")
 	desc := pluginwire.Descriptor{
 		Name: d.text("name"), Version: d.text("version"),
 		Settings: []pluginwire.Field{}, ChannelTypes: []pluginwire.ChannelTypeDescriptor{},
@@ -34,6 +34,12 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	}
 	if desc.Name == "" {
 		return desc, errors.New("plugin name is required")
+	}
+	if version := t.RawGetString("api_version"); version != glua.LNil {
+		if version != glua.LNumber(1) {
+			return desc, errors.New("api_version must be the Lua number 1 or nil")
+		}
+		desc.APIVersion = 1
 	}
 	var err error
 	desc.Settings, err = d.settings()

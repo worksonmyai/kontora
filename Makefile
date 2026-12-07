@@ -17,10 +17,10 @@ css:
 	./hack/build-css.sh
 
 test:
-	go test -timeout 10m ./...
+	./hack/test-go.sh
 
 test-race:
-	go test -race -timeout 10m ./...
+	./hack/test-go.sh -race
 
 BROWSER_CACHE ?= $(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME),$(HOME)/.cache)/kontora-playwright
 BROWSER_ENGINE ?= chromium|webkit
@@ -30,7 +30,7 @@ test-browser-install:
 	PLAYWRIGHT_BROWSERS_PATH="$(BROWSER_CACHE)" node internal/web/testdata/node_modules/playwright/cli.js install chromium webkit
 
 test-browser:
-	KONTORA_TEST_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH="$(BROWSER_CACHE)" go test -count=1 -timeout 62m ./internal/web -run '^TestMobileBrowserJS$$/($(BROWSER_ENGINE))$$' -v
+	KONTORA_TEST_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH="$(BROWSER_CACHE)" go test -count=1 -timeout 62m ./internal/web -run '^(TestMobileBrowserJS|TestBBFrameBrowser)$$/($(BROWSER_ENGINE))$$' -v
 
 .PHONY: test-visual test-visual-update test-visual-repeat
 test-visual:
@@ -48,6 +48,7 @@ test-pi-sdk:
 test-scripts:
 	./hack/changelog-for-release.test.sh
 	./hack/update-model-prices.test.sh
+	./hack/test-go.test.sh
 	./hack/test-visual.test.sh
 
 # Refresh the committed catalog explicitly; normal builds and tests only read

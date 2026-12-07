@@ -1215,7 +1215,9 @@ The state is `merged` if any checked base meets one of these conditions:
 - One non-merge commit on the base matches the ticket branch's combined patch since the common ancestor.
 - A commit on the base after the common ancestor has the same title as the ticket branch tip. The daemon ignores a trailing PR number such as ` (#123)` when comparing titles.
 
-If the branch and base share history and no check finds a match, the state is `unmerged`. An edited squash with a different title can still show `unmerged`, as can merges not yet visible in local refs. Uncommitted changes do not affect the result. Unknown states omit both fields.
+If the direct check reports `unmerged`, the daemon also checks the parent agent epic if both tickets use the same checkout path. The epic's local branch must contain the child branch tip. The epic branch must also match its own base by ancestry or patch. A title match alone does not count. On success, the daemon returns `merge_state: merged` and `merge_via_epic: true`, with the epic's base as `merge_target`.
+
+If the branch and base share history and no check finds a match, the state is `unmerged`. An edited squash with a different title can still show `unmerged`, as can merges not yet visible in local refs. Uncommitted changes do not affect the result. Unknown states omit all merge fields.
 
 ## Board query
 

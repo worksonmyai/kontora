@@ -32,9 +32,8 @@ func (d *Daemon) primaryBoardInfo(cfg *config.Config, ts *ticketState) web.Ticke
 	if t.Parent != "" {
 		info.Parent = &web.TicketRef{ID: t.Parent}
 	}
-	if inputs, ok := mergeInputs(t); ok {
-		info.MergeState, info.MergeTarget = d.mergeStates[t.ID].result(inputs)
-	}
+	merge := d.ticketMergeState(t)
+	info.MergeState, info.MergeTarget, info.MergeViaEpic = merge.state, merge.target, merge.viaEpic
 	info.Project, _, _ = cfg.ProjectFor(t.Path)
 	_, info.WaitingForInput = d.waiting[t.ID]
 	return info

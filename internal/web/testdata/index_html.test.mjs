@@ -4090,6 +4090,7 @@ test("_cardHTML shows merge state only on Done cards with branch and target", ()
   for (const [key, patch, marker, label] of [
     ['done', {}, /class="merge-chip" data-state="open"[^>]*>.*→ main/, ', not merged into main'],
     ['done', { merge_state: 'merged' }, /class="merged-mark">.*merged → main/, ', merged into main'],
+    ['done', { merge_state: 'merged', merge_via_epic: true }, /class="merged-mark">.*merged via epic → main/, ', merged via epic into main'],
     ['done', { branch: '' }],
     ['done', { merge_state: '' }],
     ['done', { merge_target: '' }],
@@ -4111,7 +4112,7 @@ test("_cardHTML shows merge state only on Done cards with branch and target", ()
 test("_cardSig follows Done merge state and its branch inputs", () => {
   const state = loadKontoraState();
   const base = { id: 'm', status: 'done', branch: 'kontora/work', base_branch: 'main', merge_state: 'unmerged', merge_target: 'main' };
-  for (const [field, value] of Object.entries({ merge_state: 'merged', merge_target: 'develop', branch: 'other', base_branch: 'develop' })) {
+  for (const [field, value] of Object.entries({ merge_state: 'merged', merge_target: 'develop', merge_via_epic: true, branch: 'other', base_branch: 'develop' })) {
     assert.notEqual(state._cardSig(base, { key: 'done' }), state._cardSig({ ...base, [field]: value }, { key: 'done' }), field);
   }
 });

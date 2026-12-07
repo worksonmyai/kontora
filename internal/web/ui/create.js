@@ -153,11 +153,30 @@ export function kontoraCreate() {
       return label + ' (' + (defaults.pipeline || 'single run, no stages') + ')';
     },
 
+    _createParentLookup: null,
+
     createPipelineDefaults() {
       var parentID = this.createForm.parent;
-      var parent = (this.tickets || []).find(t => t.id === parentID);
-      if (!parent && this.selectedEpic?.id === parentID) parent = this.selectedEpic;
+      var parent = this.selectedEpic?.id === parentID ? this.selectedEpic : null;
+      if (!parent && parentID) parent = this.boardScoped
+        ? (this._createParentLookup?.id === parentID ? this._createParentLookup : null)
+        : (this.tickets || []).find(t => t.id === parentID);
       return this.projectDefaultsFor(this.createForm.path, parent?.kind === 'epic');
+    },
+
+    async createRefreshParentLookup() {
+      const parent = this.createForm.parent;
+      if (!this.boardScoped || !parent || (this.currentView !== 'new' && this.sheet?.type !== 'new')) return;
+      const owns = this._createContext();
+      const current = () => owns() && this.createForm.parent === parent && !this.createSubmitting &&
+        (this.currentView === 'new' || this.sheet?.type === 'new');
+      return this.ticketLookupRun('create-parent', { mode: 'refs', refs: [{ source: 'primary', id: parent }] }, {
+        current,
+        apply: data => {
+          this._createParentLookup = data.tickets?.find(t => t.id === parent && t.source === 'primary') || null;
+          this.syncCreateInheritedDefaults();
+        },
+      });
     },
 
     syncCreatePipeline() {
@@ -168,6 +187,7 @@ export function kontoraCreate() {
     onCreatePathChange() {
       this.syncCreatePipeline();
       this.syncCreateAgent();
+      void this.createRefreshParentLookup();
     },
 
     syncCreateInheritedDefaults() {
@@ -316,6 +336,9 @@ export function kontoraCreate() {
     // recomputeBoard fills instead of filtering the whole ticket array.
     agentRunningCount(agent) {
       if (!agent) return 0;
+      if (this.currentView === 'settings' && this.boardScoped) {
+        return Object.hasOwn(this._settingsTicketCounts?.agents || {}, agent) ? this._settingsTicketCounts.agents[agent] : 0;
+      }
       return this._agentRunning[agent] || 0;
     },
 
@@ -501,10 +524,9 @@ export function kontoraCreate() {
       return this.ticketCanControl(ticket) && (this.epicCanStart(ticket) || !ticket.kontora || ticket.status === 'open');
     },
 
-    async openInitModal(ticket) {
+    async openInitModal(ticket, command = this.lifecycleCommand(ticket, 'initialize')) {
       if (!this.ticketCanControl(ticket)) return;
       const origin = this.dialogTrigger?.('init', this.ticketKey(ticket));
-      const command = this.lifecycleCommand(ticket, 'initialize');
       this.closeAgentPicker(false);
       var seq = ++this._initContextSeq;
       var navigation = this._navigationSeq;
@@ -514,14 +536,14 @@ export function kontoraCreate() {
       this._initOpening = true;
       this.initSubmitting = false;
       try {
-        var res = await fetch('/api/tickets/' + ticket.id);
+        var res = await fetch(this.ticketURL(ticket), { cache: 'no-store' });
         if (res.status === 404 && current()) {
           this.error = 'Ticket no longer exists';
           return;
         }
         if (res.ok) {
           var fresh = await res.json();
-          if (fresh.id === ticket.id) ticket = fresh;
+          if (this.sameTicket(fresh, ticket)) ticket = fresh;
         }
       } catch (e) {
         // A failed preview refresh must not turn inheritance into a stored override.
@@ -529,7 +551,7 @@ export function kontoraCreate() {
         if (seq === this._initContextSeq) this._initOpening = false;
       }
       if (!current()) return;
-      if (!command || command.expected !== this._lifecycleState(ticket) || !this.needsInitModal(ticket)) {
+      if (!command || command.ticketKey !== this.ticketKey(ticket) || command.expected !== this._lifecycleState(ticket) || !this.needsInitModal(ticket)) {
         this.error = 'Ticket changed while opening initialization; refresh before starting it.';
         return;
       }
@@ -703,6 +725,7 @@ export function kontoraCreate() {
       const config = this.configCache;
       const branchGeneration = branchConfigGeneration;
       const command = this._lifecycleInitCommand;
+      const navigation = this._navigationSeq;
       if (!command || command.ticketKey !== form.ticketId) return { outcome: 'refused' };
       this.initSubmitting = true;
       try {
@@ -714,7 +737,10 @@ export function kontoraCreate() {
           branch: (form.branch || '').trim() || undefined,
           notify: form.notifyFollowsDefaults ? undefined : (form.notify || []).slice(),
           notify_channels: (form.notifyChannels || []).slice(),
-        } });
+        } }, this.boardScoped ? {
+          revalidateExact: true,
+          validateSubject: () => this.initModal && this.initForm === form && command === this._lifecycleInitCommand && navigation === this._navigationSeq,
+        } : undefined);
         if (form === this.initForm) {
           if (result.outcome === 'success') this.closeInitModal();
           else this.initError = result.error || 'Ticket could not start (' + result.outcome + ').';

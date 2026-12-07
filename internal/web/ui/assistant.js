@@ -1529,6 +1529,7 @@ export function kontoraAssistant() {
     // an "@" anywhere in it, and close it as soon as neither holds.
     assistantDraftChanged() {
       this._assistantDraftRevision++;
+      this.ticketLookupCancel?.('assistant-mention');
       if (this._assistantComposing) return;
       const draft = this.assistantDraft || '';
       if (this.companionThread()) { this.assistantMenu = null; return; }
@@ -1543,6 +1544,11 @@ export function kontoraAssistant() {
       const at = draft.lastIndexOf('@');
       if (at >= 0 && !/\s/.test(draft.slice(at + 1))) {
         const term = draft.slice(at + 1);
+        if (this.boardScoped) {
+          this.assistantMenu = { kind: 'mention', rows: [], index: 0, from: at + 1 };
+          this.assistantRefreshMentions();
+          return;
+        }
         const parsed = this.parseFilterQuery(term);
         const rows = (this.tickets || [])
           .filter((t) => !term || this.ticketMatchesQuery(t, parsed))
@@ -1552,6 +1558,25 @@ export function kontoraAssistant() {
         return;
       }
       this.assistantMenu = null;
+    },
+
+    assistantRefreshMentions() {
+      if (!this.boardScoped || this.assistantMenu?.kind !== 'mention' || this._assistantComposing) return;
+      const draft = this.assistantDraft || '';
+      const from = this.assistantMenu.from;
+      const revision = this._assistantDraftRevision;
+      const selection = this._assistantSelectionSeq;
+      const current = () => this.assistantMenu?.kind === 'mention' && this.assistantMenu.from === from &&
+        this.assistantDraft === draft && this._assistantDraftRevision === revision && this._assistantSelectionSeq === selection &&
+        !this._assistantComposing && !this.companionThread();
+      const apply = data => {
+        if (!Array.isArray(data.tickets)) { this.assistantMenu = null; return; }
+        const active = this.assistantMenu.rows[this.assistantMenu.index]?.id;
+        const rows = data.tickets.map(t => ({ id: 'mention:' + t.id, label: t.id, sub: t.title, insert: t.id + ' ' }));
+        this.assistantMenu = rows.length ? { kind: 'mention', rows, index: Math.max(0, rows.findIndex(row => row.id === active)), from } : null;
+      };
+      this.ticketLookupSearch('assistant-mention', draft.slice(from), { scope: 'primary', limit: 8, debounce: true,
+        current, apply, fail: () => { this.assistantMenu = null; } });
     },
 
     moveAssistantMenu(delta) {
@@ -1609,12 +1634,13 @@ export function kontoraAssistant() {
         return;
       }
       if (event.key === 'Enter' && event.shiftKey) return;
-      if (this.assistantMenu) {
+      const menu = this.assistantMenu;
+      if (menu?.rows.length) {
         if (event.key === 'ArrowDown') { event.preventDefault(); this.moveAssistantMenu(1); return; }
         if (event.key === 'ArrowUp') { event.preventDefault(); this.moveAssistantMenu(-1); return; }
-        if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); this.acceptAssistantMenu(); return; }
-        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation?.(); this.assistantMenu = null; return; }
+        if ((event.key === 'Enter' || event.key === 'Tab') && this.acceptAssistantMenu()) { event.preventDefault(); return; }
       }
+      if (menu && event.key === 'Escape') { event.preventDefault(); event.stopPropagation?.(); this.assistantMenu = null; return; }
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
         this.sendAssistantMessage();

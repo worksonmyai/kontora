@@ -108,6 +108,8 @@ export function highlightMarkdown(src) {
 // The highlighter above the mixin is pure: it feeds the ticket editor's
 // underlay, which must reproduce its source character for character.
 export function kontoraMarkdown() {
+  // Attempts follow the mounted element, without keeping unmounted prose alive.
+  const proseLookups = new WeakMap();
   return {
     // Parsing and sanitising a ticket body costs 4-13ms at the sizes agents
     // write (30-50KB), and the same text is asked for more than once: the
@@ -126,30 +128,44 @@ export function kontoraMarkdown() {
       return html;
     },
 
-    // Qualify primary refs too, so clicks cannot inherit a later selection's source.
-    // Hidden relation refs follow relations.js precedence.
-    _proseTicketById(id, subject) {
-      var hit = this.sourceTicketById(id, subject);
-      if (!hit) {
-        var rows = this.relationRows.call({ selectedTicket: subject });
-        for (var row of rows) {
-          hit = row.refs.find(r => r.id === id && !!r.status);
-          if (hit) break;
-        }
-      }
-      return hit ? { ...hit, source: hit.source || subject?.source || 'primary' } : null;
+    // A qualified relation may name another folder; a bare mention stays in
+    // the prose subject's folder. Keep the source on the chip through clicks.
+    _proseTicketById(id, subject, attempts) {
+      var relation = this._relationRefById(id, subject);
+      var source = relation?.source || subject?.source || 'primary';
+      var hit = this.boardScoped ? this.ticketLookupRef({ id, source }, !!attempts, attempts)
+        : this.sourceTicketById(id, subject);
+      hit ||= relation;
+      return hit ? { ...hit, source: hit.source || source } : null;
     },
 
     // Only chip inputs invalidate DOM, not object identity, timestamps or clock ticks.
     // Sanitized HTML remains text-keyed.
-    _proseFingerprint(text, summary, subject) {
-      var ids = [...new Set((text || '').match(new RegExp(TICKET_ID_RE, 'g')) || [])];
-      var refs = ids.map(id => {
-        var t = this._proseTicketById(id, subject);
+    _proseFingerprint(text, summary, subject, el) {
+      var ids = new Set();
+      for (var hit of (text || '').matchAll(new RegExp(TICKET_ID_RE, 'g'))) {
+        ids.add(hit[0]);
+        if (ids.size >= ENTITY_MAX) break;
+      }
+      var source = subject?.source || 'primary';
+      var subjectId = subject?.id || '';
+      var attempts;
+      if (el && this.boardScoped) {
+        var epoch = this._ticketLookupRefEpoch;
+        var lookup = proseLookups.get(el);
+        if (!lookup || lookup.text !== text || lookup.summary !== summary || lookup.source !== source ||
+            lookup.subjectId !== subjectId || lookup.epoch !== epoch) {
+          lookup = { text, summary, source, subjectId, epoch, attempts: new Map() };
+          proseLookups.set(el, lookup);
+        }
+        attempts = lookup.attempts;
+      }
+      var refs = [...ids].map(id => {
+        var t = this._proseTicketById(id, subject, attempts);
         return t ? [t.source, t.id, t.title, t.status, this.ticketTip(t), this.relationChipClass(t)] : [id, null];
       });
       var changes = summary ? this.ticketChanges : null;
-      return JSON.stringify([text || '', summary, subject?.source || 'primary', subject?.id || '', refs,
+      return JSON.stringify([text || '', summary, source, subjectId, refs,
         summary ? [subject?.branch || '', changes?.base,
           (changes?.commits || []).map(c => [c.sha, c.subject]),
           (changes?.files || []).map(f => [f.path, f.added, f.deleted]), changes?.remote] : null]);
@@ -162,7 +178,7 @@ export function kontoraMarkdown() {
     // because sanitized markdown carries no Alpine directives. An explicit
     // subject lets epic/other surfaces render without changing the selection.
     setProse(el, md, subject = this.selectedTicket || this.selectedEpic) {
-      var src = this._proseFingerprint(md, false, subject);
+      var src = this._proseFingerprint(md, false, subject, el);
       if (el._proseSrc === src) return;
       el._proseSrc = src;
       el.innerHTML = this.renderMarkdown(md || '');
@@ -174,7 +190,7 @@ export function kontoraMarkdown() {
     // it was typed. Ticket ids still become chips, so a note that answers
     // "blocked on kon-1234" points at that ticket.
     setNoteText(el, text, subject = this.selectedTicket || this.selectedEpic) {
-      var src = this._proseFingerprint(text, false, subject);
+      var src = this._proseFingerprint(text, false, subject, el);
       if (el._noteSrc === src) return;
       el._noteSrc = src;
       el.textContent = text || '';
@@ -186,7 +202,7 @@ export function kontoraMarkdown() {
     // ticket-id chips only, and chipping a sha or a filename inside a body
     // would rewrite what the reporter typed.
     setSummaryProse(el, md, subject = this.selectedTicket || this.selectedEpic) {
-      var src = this._proseFingerprint(md, true, subject);
+      var src = this._proseFingerprint(md, true, subject, el);
       if (el._proseSrc === src) return;
       el._proseSrc = src;
       el.innerHTML = this.renderMarkdown(md || '');
@@ -257,9 +273,7 @@ export function kontoraMarkdown() {
       // matches across the ticket corpus, 24 were env vars.
       parts.push('(?<env>\\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\\b)');
       parts.push('(?<attr>\\b[a-z_]+(?:\\.[a-z_]+){2,}\\b)');
-      // A ticket id is checked against the loaded board, not trusted from its
-      // shape: of 164 words of this shape across the ticket corpus, 87 were
-      // ordinary hyphenated words such as test-lisp and no-push.
+      // A ticket chip requires a resolved ticket, not just an ID-shaped word.
       parts.push('(?<ticket>' + TICKET_ID_RE + ')');
       // A pull request or issue number. The link behind it needs the project's
       // origin, so this one is declined on a repository that has none.
@@ -300,8 +314,8 @@ export function kontoraMarkdown() {
       var text = m[0];
       if (g.diff) return this._diffChip(text);
       if (g.ref) return this._refChip(text);
-      // A word shaped like a ticket id that names no ticket on the board is
-      // prose, and declining it here is what keeps test-lisp a plain word.
+      // Unknown words stay prose. Only the fingerprint may queue requests;
+      // rendering can use cached rows and relation metadata.
       var t = g.ticket ? this._proseTicketById(text, subject) : null;
       if (g.ticket && !t) return null;
       var span = document.createElement('span');

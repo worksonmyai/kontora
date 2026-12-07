@@ -3788,12 +3788,23 @@ test("_emptyStateHTML keeps the .empty-state class for Sortable's filter", () =>
   assert.match(html, /∅ nothing here/);
 });
 
-test("Sortable excludes the Done divider from drag starts", () => {
+test("Sortable excludes non-draggable board controls and busy cards", () => {
   let opts;
   const board = fakeBoard(['done']);
   const state = loadKontoraState({ document: board.document, Sortable: class { constructor(_el, options) { opts = options; } } });
+  state.lifecycleBusy = id => id === 'kon-busy';
   state.initSortable(board.els['col-done']);
-  assert.ok(opts.filter.split(', ').includes('.col-divider'));
+  for (const [selector, cardID, blocked] of [
+    ['.col-divider', null, true],
+    ['.card-menu-btn', 'kon-idle', true],
+    ['.archive-rail', null, false],
+    ['.kt-card', 'kon-idle', false],
+    ['.kt-card', 'kon-busy', true],
+  ]) {
+    const target = { closest: selectors => selectors.split(', ').includes(selector) ? target : null };
+    const card = cardID ? { dataset: { ticketId: cardID } } : null;
+    assert.equal(opts.filter({ target }, card), blocked, `${selector} inside ${cardID}`);
+  }
 });
 
 test("index.html error banner uses the --err token, not raw red palette classes", () => {
@@ -4666,8 +4677,10 @@ test('mobile rows keep their identity, content, and action hooks', () => {
   assert.match(row, /<li class="mobile-ios-row" :data-pipe-color="pipelineColorByName\(ticketProjectName\(ticket\)\)"/);
   assert.match(opener, /:data-mobile-ticket-key="ticketKey\(ticket\)"/);
   assert.match(opener, /:data-remote="[^"]+"/);
-  assert.match(opener, /:aria-pressed="mobileSelecting \? mobileSelection.includes\(ticketKey\(ticket\)\) : null"/);
+  assert.match(opener, /:aria-pressed="mobileSelecting \? mobileIsSelected\(ticket\) : null"/);
   assert.match(opener, /:disabled="mobileSelecting && !mobileSelectionAllowed\(ticket\)"/);
+  assert.match(row, /:class="\{ 'is-selected': mobileSelecting && mobileIsSelected\(ticket\) \}"/);
+  assert.match(row, /class="mobile-ios-selection-circle"[^>]*x-text="mobileIsSelected\(ticket\) \? '✓' : ''"/);
   assert.match(row, /class="mobile-card-row mobile-ios-meta"/);
   const title = row.slice(row.indexOf('<span class="mobile-card-title"'), row.indexOf('<span class="mobile-card-row'));
   assert.doesNotMatch(title, /class="title-tag"/);
@@ -4934,7 +4947,7 @@ function elementWithId(html, id) {
   return elementAt(html, idx);
 }
 
-test("index.html gates both empty-board panels on ticketBoardEmpty", () => {
+test("desktop and mobile empty states distinguish no tickets from no matches", () => {
   const html = htmlNoComments();
 
   const desktop = elementWithId(html, "board-empty-desktop");
@@ -4950,8 +4963,8 @@ test("index.html gates both empty-board panels on ticketBoardEmpty", () => {
   assert.ok(boardView.includes('id="board-empty-desktop"'), "desktop panel sits under the !loading board view");
   const mobileView = elementAt(html, html.indexOf('class="mobile-board-layer"'));
   assert.match(mobileView, /^<div x-show="!loading && currentView === 'board'"/);
-  assert.match(mobileView, /<template x-if="!mobileColumnKey && !needsInputOnly && ticketBoardEmpty\(\)">\s*<div id="board-empty-mobile"/);
-  assert.match(mobileView, /x-show="!mobileColumnKey && !ticketBoardEmpty\(\) && !ticketsLoadError && !ticketSourcesFailed\(\) && !mobileTicketList\(\)\.rows\.length && !mobileTicketList\(\)\.epics\.length"/);
+  assert.match(mobileView, /<template x-if="!mobileColumnKey && !needsInputOnly && mobileBoardEmpty\(\)">\s*<div id="board-empty-mobile"/);
+  assert.match(mobileView, /x-show="!mobileColumnKey && !mobileBoardEmpty\(\) && !ticketsLoadError && !ticketSourcesFailed\(\) && !mobileHomeTotal\(\) && !mobileTicketList\(\)\.epics\.length"/);
   assert.match(mobileView, /x-text="needsInputOnly \? 'No agents need input among tickets matching your filters\.' : 'No tickets match the current filters and search\.'"/);
 });
 
@@ -5462,7 +5475,7 @@ test('combined secondary statuses never count as primary execution', () => {
   state.searchQuery = '';
   state.mobileColumnKey = 'archived';
   assert.equal(state.mobileColumnCount(), '0 tickets in loaded tickets');
-  assert.match(htmlNoComments(), /!mobileColumnRows\(\).length[^>]*mobileColumnIncomplete\(\) \? 'No matches in loaded tickets.'/);
+  assert.match(htmlNoComments(), /!ticketsLoadError && !mobileColumnTotal\(\)[^>]*mobileColumnIncomplete\(\) \? 'No matches from available folders.'/);
   state.sourceFilter = 'primary';
   state.recomputeBoard();
   assert.equal(state.colCount('archived'), 0);
@@ -12937,29 +12950,61 @@ test("changing or closing the selected ticket clears Run confirmation", async ()
   assert.equal(state.runConfirmOpen, false);
 });
 
-test("a hash naming an unknown ticket falls back to the board", async () => {
-  const { state, location } = routerState("#/t/ghost");
-  state.tickets = [{ id: "kon-1", status: "todo" }];
+for (const { hash, id, url } of [
+  { hash: '#/t/ghost', id: 'ghost', url: '/api/tickets/ghost' },
+  { hash: '#/t/%', id: '%', url: '/api/tickets/%25' },
+]) {
+  test(`an exact 404 for ${hash} falls back to the board`, async () => {
+    const requests = [];
+    const { state, location } = routerState(hash, { fetch: async (url, options) => {
+      requests.push([options?.method || 'GET', url]);
+      return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
+    } });
+    state.tickets = [{ id: 'kon-1', status: 'todo' }];
 
-  await state.applyRoute();
+    // A malformed escape must not reject applyRoute and interrupt startup.
+    await state.applyRoute();
 
-  assert.equal(state.selectedTicket, null);
-  assert.equal(state.currentView, "board");
-  assert.equal(location.hash, "#/");
-});
+    assert.equal(state.parseHash(hash).ticketId, id);
+    assert.deepEqual(requests, [['GET', url]]);
+    assert.equal(state.selectedTicket, null);
+    assert.equal(state.currentView, 'board');
+    assert.equal(location.hash, '#/');
+    assert.ok(state.error.includes(`Historical ticket ${id} is missing`));
+  });
+}
 
-test("a malformed escape in the hash does not throw", async () => {
-  const { state, location } = routerState("#/t/%");
-  state.tickets = [{ id: "kon-1", status: "todo" }];
+for (const failure of ['network error', 'HTTP 503']) {
+  test(`an exact ticket lookup ${failure} preserves the deep link for retry`, async () => {
+    const hash = '#/t/kon-off-page';
+    const url = '/api/tickets/kon-off-page';
+    const ticket = { id: 'kon-off-page', status: 'open', body: 'Full detail' };
+    const requests = [];
+    const { state, location } = routerState(hash, { fetch: async (url, options) => {
+      requests.push([options?.method || 'GET', url]);
+      if (requests.length > 1) return { ok: true, json: async () => ticket };
+      if (failure === 'network error') throw new Error('offline');
+      return { ok: false, status: 503 };
+    } });
+    state.boardScoped = true;
+    state.fetchTicketCost = state.fetchChain = () => {};
 
-  // applyRoute is awaited in init() before the board is rendered, so a throw
-  // here would leave the page blank rather than just mis-routing.
-  await state.applyRoute();
+    await state.applyRoute();
+    assert.deepEqual(requests, [['GET', url]]);
+    assert.equal(state.selectedTicket, null);
+    assert.equal(state.currentView, 'board');
+    assert.equal(location.hash, hash);
+    assert.match(state.error, failure === 'network error' ? /offline/ : /Failed to look up ticket/);
+    assert.doesNotMatch(state.error, /missing/);
 
-  assert.equal(state.parseHash("#/t/%").ticketId, "%");
-  assert.equal(state.selectedTicket, null);
-  assert.equal(location.hash, "#/");
-});
+    await state.applyRoute();
+    assert.deepEqual(requests, [['GET', url], ['GET', url]]);
+    assert.equal(state.selectedTicket?.id, ticket.id);
+    assert.equal(state.selectedTicket.body, ticket.body);
+    assert.equal(location.hash, hash);
+    assert.equal(state.tickets.length, 0, 'exact lookup does not populate the board');
+  });
+}
 
 for (const row of [
   { name: 'completed phone', mobile: true, status: 'done', activity: 1 },
@@ -19891,7 +19936,7 @@ test("pulling a ticket in and moving one out write the child's parent", async ()
     "/api/tickets/kon-9b31/unparent",
   ]);
   assert.deepEqual(JSON.parse(posted[0].body), { parent: "kon-e7c1" });
-  assert.equal(posted[1].body, undefined, "unparent takes no body");
+  assert.deepEqual(JSON.parse(posted[1].body), { expected_parent: "kon-e7c1" });
 });
 
 test("the pull-in picker offers what could join the epic and nothing else", () => {
@@ -22185,7 +22230,7 @@ for (const delayed of ['response', 'json']) {
       const pending = deferred();
       const listeners = {};
       const posts = [];
-      const ticket = { id: 'kon-1', path: '~/elsewhere' };
+      const ticket = { id: 'kon-1', status: 'open', path: '~/elsewhere' };
       const stale = { default_notify: [], channels: ['tg'], default_channels: ['tg'] };
       const latest = { default_notify: ['done'], channels: ['tg'], default_channels: [] };
       let reads = 0;
@@ -22194,8 +22239,14 @@ for (const delayed of ['response', 'json']) {
           addEventListener(name, fn) { listeners[name] = fn; }
           close() {}
         },
+        location: { protocol: 'http:', host: 'localhost:8080', hash: '#/' },
         fetch: async (url, options) => {
-          if (options?.method === 'POST') { posts.push(JSON.parse(options.body)); return { ok: true }; }
+          // Startup POSTs read the board and epic rail; neither is an init write.
+          if (url === '/api/board/query' && options?.method === 'POST') return { ok: true, json: async () => ({
+            sources: [], total: 1, windows: [{ column: 'open', tickets: [ticket] }],
+          }) };
+          if (url === '/api/tickets/lookup' && options?.method === 'POST') return { ok: true, json: async () => ({ epics: [] }) };
+          if (options?.method === 'POST') { posts.push(url); return { ok: true }; }
           if (url !== '/api/config') return { ok: true, json: async () => ticket };
           if (++reads > 1) return { ok: true, json: async () => latest };
           return delayed === 'response' ? pending.promise : { ok: true, json: () => pending.promise };
@@ -22212,8 +22263,7 @@ for (const delayed of ['response', 'json']) {
         opening = state.loadCreateConfig();
       } else if (older === 'startup') {
         for (const name of ['initMobile', 'setupSettingsLifecycle', 'setupSettingsHistory', '_bindGlobalEvents',
-          'setupAgentPicker', 'fetchTasks', 'fetchTicketSources', 'automationsRefresh', 'initAssistant',
-          'companionInit', 'applyRoute', '_mountBoard']) state[name] = () => {};
+          'setupAgentPicker', 'automationsRefresh', 'initAssistant', 'companionInit', 'applyRoute', '_mountBoard']) state[name] = () => {};
         state.$watch = () => {};
         state.$nextTick = callback => { callback?.(); return Promise.resolve(); };
         opening = state.init();
@@ -24039,15 +24089,24 @@ for (const first of ['success', 'failure', 'network']) for (const second of ['su
         { ...original, title: 'Second response', status: 'done', execution_active: false },
       ];
       const intervening = { ...original, title: 'New authority' };
-      let requests = 0;
-      const state = loadKontoraState({ fetch: () => requests < 2 ? replies[requests++].promise
-        : Promise.resolve({ ok: true, json: async () => intervening }) });
+      let moveRequests = 0;
+      const refreshes = [], unexpected = [];
+      const state = loadKontoraState({ fetch: async (url, options) => {
+        const method = options?.method || 'GET';
+        if (method === 'POST' && url === '/api/tickets/drag/move') return replies[moveRequests++].promise;
+        if (method === 'POST' && url === '/api/tickets/drag/pause') return { ok: true, json: async () => intervening };
+        if (method === 'GET' && url === '/api/tickets/drag') {
+          refreshes.push(options?.cache);
+          // The exact read cannot establish authority while the server is unavailable.
+          // Isolate ordering of the acknowledgements and intervening updates.
+          return { ok: false, status: 503 };
+        }
+        unexpected.push([method, url]);
+        throw new Error(`Unexpected request: ${method} ${url}`);
+      } });
       state._boardRaf = 1;
       state.configCache = { custom_statuses: ['awaiting_data', 'parked'] };
       state.tickets = [{ ...original }];
-      // Stub canonical refreshes to isolate transport ordering.
-      let refreshes = 0;
-      state.resyncTickets = async () => { refreshes++; };
       const moves = [state._moveTaskTransport('drag', 'parked'), state._moveTaskTransport('drag', 'done')];
       const outcomes = [first, second];
       for (const [step, index] of order.entries()) {
@@ -24066,7 +24125,10 @@ for (const first of ['success', 'failure', 'network']) for (const second of ['su
       assert.equal(state.tickets[0].execution_active, expected.execution_active);
       assert.equal(state.tickets[0].title, expected.title);
       assert.equal(state.ticketMoves(state.tickets[0]).some(move => move.endpoint === 'pause'), expected.execution_active);
-      assert.equal(refreshes, [first, second].filter(outcome => outcome === 'network').length, 'every ambiguous transport asks for a canonical refresh');
+      assert.equal(moveRequests, 2);
+      assert.deepEqual(unexpected, [], 'ambiguous moves must not fall back to a board-wide read');
+      assert.deepEqual(refreshes, outcomes.filter(outcome => outcome === 'network').map(() => 'no-store'),
+        'every ambiguous move asks for a fresh exact read');
     });
   }
 }
@@ -24106,13 +24168,13 @@ for (const race of ['SSE during decode', 'deleted ticket']) test(`drag response 
   }
 });
 
-for (const { name, beforeMove, event, absent, newerRead, detail, expected } of [
+for (const { name, beforeMove, event, absent, newerRead, detail, missing, expected } of [
   { name: 'the old row', expected: 'move' },
   { name: 'an old detail', detail: true, expected: 'move' },
   { name: 'an event adding a missing row', beforeMove: true, event: 'add', absent: true, expected: 'move' },
   { name: 'an event updating the row', event: 'update', expected: 'newer' },
   { name: 'an event deleting the row', event: 'delete', expected: 'absent' },
-  { name: 'an authoritative deletion without an event', beforeMove: true, absent: true, expected: 'absent' },
+  { name: 'an exact 404 without a deletion event', beforeMove: true, missing: true, expected: 'absent' },
   { name: 'a list showing a newer write at the old status', newerRead: true, expected: 'newer' },
   { name: 'a detail showing a newer write at the old status', newerRead: true, detail: true, expected: 'newer' },
 ]) {
@@ -24121,8 +24183,14 @@ for (const { name, beforeMove, event, absent, newerRead, detail, expected } of [
     const original = { id: 'drag', title: 'Before move', status: 'in_progress', execution_active: true,
       kontora: true, updated_at: '2026-11-20T10:00:00.000000001Z' };
     const newer = { ...original, title: 'Newer write', updated_at: '2026-11-20T10:00:00.000000002Z' };
+    const expectedRead = detail || missing ? '/api/tickets/drag' : '/api/tickets';
+    const reads = [];
     const { state } = loadKontoraContext({ EventSource: makeEventSourceFake(streams), fetch: async (url, options) => {
-      if (url === '/api/tickets' || url === '/api/tickets/drag') return { ok: true, json: () => snapshot.promise };
+      if (options?.method !== 'POST') {
+        reads.push(url);
+        assert.equal(url, expectedRead);
+        return missing ? snapshot.promise : { ok: true, json: () => snapshot.promise };
+      }
       assert.equal(url, '/api/tickets/drag/move');
       assert.deepEqual(JSON.parse(options.body), { status: 'paused' });
       return { ok: true, json: () => reply.promise };
@@ -24132,7 +24200,7 @@ for (const { name, beforeMove, event, absent, newerRead, detail, expected } of [
     if (event !== 'add') state.tickets = [original];
     state.connectSSE();
 
-    const read = () => detail ? state.reloadTicketDetail() : state.fetchTasks();
+    const read = () => missing ? state._lifecycleRefresh(original.id) : detail ? state.reloadTicketDetail() : state.fetchTasks();
     let loading = beforeMove ? read() : null;
     if (event === 'add') streams[0].emit('ticket_updated', newer);
     const starting = state.tickets[0];
@@ -24153,8 +24221,10 @@ for (const { name, beforeMove, event, absent, newerRead, detail, expected } of [
     if (event === 'update') streams[0].emit('ticket_updated', newer);
     if (event === 'delete') streams[0].emit('ticket_deleted', { id: original.id });
     const row = newerRead ? newer : original;
-    snapshot.resolve(detail ? { ...row, body: 'Reviewed body' } : { tickets: absent ? [] : [row] });
+    snapshot.resolve(missing ? { ok: false, status: 404 }
+      : detail ? { ...row, body: 'Reviewed body' } : { tickets: absent ? [] : [row] });
     await loading;
+    assert.deepEqual(reads, [expectedRead]);
 
     const assertResult = moveTitle => {
       if (expected === 'absent') {

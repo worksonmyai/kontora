@@ -8,7 +8,11 @@ import { kontoraAutomations } from '../ui/automations.js';
 import { kontoraTickets } from '../ui/tickets.js';
 import { kontoraSources } from '../ui/sources.js';
 import { kontoraFilter } from '../ui/filter.js';
+import { kontoraBoard } from '../ui/board.js';
 import { kontoraBoardFilters } from '../ui/board_filters.js';
+import { kontoraBoardQuery } from '../ui/board_query.js';
+import { kontoraMobile } from '../ui/mobile.js';
+import { scopedQueries } from './browser_queries.mjs';
 
 // Use the shipped Alpine proxies: a guard target read back from component
 // state is not the plain destination object passed into gotoView.
@@ -808,83 +812,134 @@ test('positions belong to history entries, not the column key', async () => {
   assert.equal(top, 33);
 });
 
-function columnStartup(hash) {
+const CONFIG = '/api/config';
+const BOARD = '/api/board/query';
+const failedRead = () => ({ ok: false, status: 500 });
+
+function columnStartup(t, hash) {
   const h = columnHarness(hash, { reactive: true });
   const { state } = h;
+  for (const mixin of [kontoraBoard(), kontoraBoardQuery(), kontoraMobile()]) {
+    Object.defineProperties(state, Object.getOwnPropertyDescriptors(mixin));
+  }
   const config = { custom_statuses: ['release'] };
-  const folder = [{ id: 'kon-1', status: 'external_status' }];
-  const response = data => ({ ok: true, json: async () => data });
+  const folder = { id: 'team', available: true };
+  const ticket = { id: 'kon-1', source: folder.id, status: 'external_status' };
+  const records = new Map([[ticket.id, ticket]]);
+  const { board } = scopedQueries({ records, sources: () => [{ id: 'primary', available: true }, folder], config,
+    projectName: () => '', projectForPath: () => null, projectTicket: row => row });
+  const response = data => ({ ok: true, json: async () => structuredClone(data) });
+  const reads = [], boardQueries = [];
   const requests = {
-    '/api/config': () => response(config),
-    '/api/ticket-sources': () => response([{ id: 'team', available: true }]),
-    '/api/sources/team/tickets?archived=include': () => response({ tickets: folder, archived_count: 0 }),
+    [CONFIG]: () => response(config),
+    [BOARD]: query => response(board(query)),
+    '/api/board/activity': () => response({}),
   };
-  globalThis.fetch = url => requests[url]();
-  globalThis.document = {};
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    reads.push(url);
+    assert.ok(Object.hasOwn(requests, url), `unexpected startup read: ${url}`);
+    if (url !== BOARD) return requests[url]();
+    assert.equal(options.method, 'POST');
+    const query = JSON.parse(options.body);
+    boardQueries.push(query);
+    return requests[url](query);
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const noop = () => {};
+  const unwatch = [];
   Object.assign(state, {
     loading: true, ticketSourcesLoaded: false, ticketsLastLoaded: null, configCache: null,
-    isCollapsed: () => false,
+    searchQuery: '', now: Date.now(),
     initTheme: noop, initMobile: noop, setupSettingsLifecycle: noop,
     _bindGlobalEvents: noop, setupAgentPicker: noop, setupTicketRefresh: noop, applyConfigTheme: noop,
-    _mountBoard: noop, automationsRefresh: noop, initAssistant: noop, companionInit: noop,
+    syncAppliedProjectDefaults: noop, _mountBoard: noop, renderBoard: noop, updateFavicon: noop,
+    automationsRefresh: noop, initAssistant: noop, companionInit: noop,
+    mobileRestoreList: noop, mobileResetListInteraction: noop,
     $watch(key, callback) {
       const read = () => key.endsWith('()') ? this[key.slice(0, -2)]() : this[key];
-      return alpine.window.Alpine.watch(read, callback);
+      unwatch.push(alpine.window.Alpine.watch(read, callback));
     },
     $nextTick: callback => callback?.(),
-    recomputeBoard() { this._deriveColumns(); },
     scheduleBoardFlush() { this.recomputeBoard(); },
     connectSSE() { this._releaseInitialSnapshot(); },
-    async fetchTasks() { this.ticketsLastLoaded = 1; },
   });
-  return { ...h, config, folder, requests, response, async start() {
+  t.after(() => {
+    for (const stop of unwatch) stop();
+    state._appDestroyed = true;
+    state.destroyTicketRefresh();
+    state.destroySettingsHistory();
+    assert.deepEqual(reads.filter(url => !Object.hasOwn(requests, url)), [], 'no legacy snapshot reads');
+  });
+  return { ...h, config, folder, ticket, records, requests, reads, boardQueries, response, async start() {
     try { await state.init(); } finally { clearInterval(state._nowTimer); }
   } };
 }
 
-for (const [key, delayedRead] of [['release', '/api/config'], ['external_status', '/api/sources/team/tickets?archived=include']]) {
-  test(`startup waits for ${delayedRead} before validating ${key}`, async () => {
-    const h = columnStartup('#/column/' + key);
+for (const [key, delayedRead] of [['release', CONFIG], ['external_status', BOARD]]) {
+  test(`startup waits for ${delayedRead} before validating ${key}`, async t => {
+    const hash = '#/column/' + key;
+    const h = columnStartup(t, hash);
     const read = h.requests[delayedRead];
     let release;
-    h.requests[delayedRead] = () => new Promise(resolve => { release = () => resolve(read()); });
+    h.requests[delayedRead] = (...args) => new Promise(resolve => { release = () => resolve(read(...args)); });
     const startup = h.start();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(h.state.loading, true);
-    assert.equal(h.state.mobileColumnKey, '');
-    assert.equal(h.location.hash, '#/column/' + key);
-    release();
-    await startup;
+    try {
+      await h.flush();
+      assert.equal(typeof release, 'function', 'startup reached the delayed read');
+      assert.equal(h.state.loading, true);
+      assert.equal(h.state.ticketColumnRouteStatus(key), 'pending');
+      assert.equal(h.state.mobileColumnRouteError, '');
+      assert.equal(h.location.hash, hash);
+      assert.equal(h.entries.length, 1);
+    } finally {
+      release?.();
+      await startup;
+    }
     assert.equal(h.state.loading, false);
     assert.equal(h.state.mobileColumnKey, key);
     assert.equal(h.state.mobileColumnRouteError, '');
-    assert.equal(h.location.hash, '#/column/' + key);
+    assert.equal(h.location.hash, hash);
+    assert.equal(h.entries.length, 1);
+    assert.equal(h.boardQueries[0]?.view, 'phone-column');
+    assert.equal(h.boardQueries[0]?.column, key);
   });
 }
 
-for (const [failedRead, recoveredKey] of [['/api/config', 'release'], ['/api/ticket-sources', 'external_status'],
-  ['/api/sources/team/tickets?archived=include', 'external_status'], ['/api/config', '']]) {
-  test(`failed ${failedRead} keeps the column URL until Retry ${recoveredKey ? 'confirms it' : 'rules it out'}`, async () => {
+const FOLDER_OBSERVATION = 'folder observation';
+for (const [failure, recoveredKey] of [[CONFIG, 'release'], [FOLDER_OBSERVATION, 'external_status'],
+  [BOARD, 'external_status'], [CONFIG, '']]) {
+  test(`failed ${failure} keeps the column URL until Retry ${recoveredKey ? 'confirms it' : 'rules it out'}`, async t => {
     const key = recoveredKey || 'missing';
     // Noncanonical but equivalent escapes must not be rewritten on failure.
     const hash = '#/column/%' + key.charCodeAt(0).toString(16) + key.slice(1);
-    const h = columnStartup(hash);
-    const read = h.requests[failedRead];
-    h.requests[failedRead] = () => ({ ok: false, status: 500 });
+    const h = columnStartup(t, hash);
+    const unavailableFolder = failure === FOLDER_OBSERVATION;
+    const read = h.requests[failure];
+    if (unavailableFolder) {
+      h.folder.available = false;
+      const readBoard = h.requests[BOARD];
+      h.requests[BOARD] = query => {
+        // A normal query reads the cached folder health; a Retry re-observes it.
+        if (query.retry) h.folder.available = true;
+        return readBoard(query);
+      };
+    } else h.requests[failure] = failedRead;
     await h.start();
     assert.equal(h.state.mobileColumnKey, key);
     assert.equal(h.state.mobileColumnRouteError, 'Couldn’t verify this list');
     assert.equal(h.location.hash, hash);
-    h.requests[failedRead] = read;
-    let configReads = 0, ticketReads = 0;
-    const readConfig = h.requests['/api/config'];
-    h.requests['/api/config'] = () => { ++configReads; return readConfig(); };
-    h.state.fetchTasks = async () => { ++ticketReads; };
+    assert.equal(h.entries.length, 1);
+    if (!unavailableFolder) h.requests[failure] = read;
+    const readCount = h.reads.length;
+    const boardCount = h.boardQueries.length;
     await h.state.retryMobileColumnRoute();
     await h.flush();
-    assert.equal(configReads, 1);
-    assert.equal(ticketReads, 1);
+    assert.equal(h.reads.slice(readCount).filter(url => url === CONFIG).length, 1);
+    const queries = h.boardQueries.slice(boardCount);
+    assert.equal(queries.length, 1);
+    assert.equal(queries[0].view, 'phone-column');
+    assert.equal(queries[0].column, key);
+    if (unavailableFolder) assert.equal(queries[0].retry, true, 'Retry must ask the server to re-observe the folder');
     assert.equal(h.state.mobileColumnRouteError, '');
     assert.equal(h.state.mobileColumnKey, recoveredKey);
     assert.equal(h.location.hash, recoveredKey ? '#/column/' + key : '#/');
@@ -893,14 +948,22 @@ for (const [failedRead, recoveredKey] of [['/api/config', 'release'], ['/api/tic
 }
 
 for (const failedConfig of [false, true]) {
-  test(`losing the last inferred status row ${failedConfig ? 'offers list Retry after a failed read' : 'returns to Tickets'}`, async () => {
+  test(`losing the last inferred status row ${failedConfig ? 'offers list Retry after a failed read' : 'returns to Tickets'}`, async t => {
     const hash = '#/column/external_status';
-    const h = columnStartup(hash);
+    const h = columnStartup(t, hash);
     await h.start();
     assert.equal(h.state.mobileColumnKey, 'external_status');
-    h.state.ticketColumnConfigFailed = failedConfig;
-    h.state.queueTicketUpdate({ ...h.state.secondaryTickets[0], status: 'done' });
+    if (failedConfig) {
+      h.requests[CONFIG] = failedRead;
+      await h.state.readTicketColumnConfig();
+    }
+    const moved = { ...h.ticket, status: 'done' };
+    h.records.set(moved.id, moved);
+    h.state.queueTicketUpdate(moved);
+    assert.equal(h.location.hash, hash, 'the event alone does not establish that the column is empty');
+    t.mock.timers.runAll();
     await h.flush();
+    assert.equal(h.boardQueries.length, 2, 'the update re-queries the scoped list');
     assert.equal(h.location.hash, failedConfig ? hash : '#/');
     assert.equal(h.state.mobileColumnKey, failedConfig ? 'external_status' : '');
     assert.equal(h.state.mobileColumnRouteError, failedConfig ? 'Couldn’t verify this list' : '');
@@ -908,17 +971,19 @@ for (const failedConfig of [false, true]) {
   });
 }
 
-test('Retry cannot restore the failed column after a newer navigation', async () => {
-  const h = columnStartup('#/column/release');
-  h.requests['/api/config'] = () => ({ ok: false, status: 500 });
+test('Retry cannot restore the failed column after a newer navigation', async t => {
+  const h = columnStartup(t, '#/column/release');
+  h.requests[CONFIG] = failedRead;
   await h.start();
+  assert.equal(h.state.mobileColumnRouteError, 'Couldn’t verify this list');
   let finish;
-  h.requests['/api/config'] = () => new Promise(resolve => { finish = resolve; });
+  h.requests[CONFIG] = () => new Promise(resolve => { finish = resolve; });
   const retry = h.state.retryMobileColumnRoute();
   await h.state.openMobileColumn('done');
   finish(h.response(h.config));
   await retry;
   assert.equal(h.state.mobileColumnKey, 'done');
+  assert.equal(h.state.mobileColumnRouteError, '');
   assert.equal(h.location.hash, '#/column/done');
   assert.equal(h.entries.length, 2);
 });

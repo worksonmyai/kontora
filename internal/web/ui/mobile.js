@@ -1,5 +1,6 @@
 // The phone ticket list, detail panels, and navigation and action sheets.
 import { activeDialog, blockingInteraction, canReturnInteractionFocus, dialogFocusable, focusAvailable, stepDialogTab, syncInteractionCoverage } from './dialogs.js';
+import { boardDateInput } from './board_filter_time.js';
 import { isoWithOffset, localScheduleText, parseScheduleInput, pickerToScheduleText, schedulePresets } from './format.js';
 
 function intersectsList(el, bounds) {
@@ -17,12 +18,21 @@ export function kontoraMobile() {
   let columnProjection;
   let listRestoreSequence = 0;
   let restoringList = false;
+  let listFocusObserver;
+  const stopListFocusRecovery = () => {
+    listFocusObserver?.disconnect();
+    listFocusObserver = null;
+  };
   let rowGesture = null;
   let consumedClick = null;
   const listPageSize = 100;
+  const previewSize = 4;
   let terminalFocusSequence = 0;
   let duoListPosition = null;
   let moreRequest = null;
+  let batchRead = null;
+  let selectionScope = '';
+  let selectionRows = new Map();
 
   return {
     mobileLayout: 'desktop',
@@ -36,7 +46,49 @@ export function kontoraMobile() {
     mobileColumnPreferences: {},
     mobileSelecting: false,
     mobileSelection: [],
+    mobileSelectAllMatching: false,
+    mobileSelectionExcluded: [],
+    mobileSelectionBusy: false,
+    mobileBatchSubjects: Object.create(null),
     mobileRevealedRow: null,
+
+    mobileScopedBoardRequest() {
+      const facets = {
+        ...(this.mobileProjectFilter && { project_pick: this.mobileProjectFilter }),
+        ...(this.mobileAgentFilter && { agent_pick: this.mobileAgentFilter }),
+        ...(this.sourceFilter && { source: this.sourceFilter }),
+        ...(this.needsInputOnly && { needs_input: true }),
+      };
+      const column = this.mobileColumnKey;
+      if (column) {
+        const mode = this.mobileColumnMode();
+        const groups = this.mobileColumnGroupPreferences();
+        const expanded = [':first', ...Object.keys(groups || {}).sort().filter(key => groups[key].expanded)];
+        return {
+          view: 'phone-column', column, group_by: mode,
+          ...(mode === 'day' && { day: boardDateInput(new Date(this.now)), time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' }),
+          ...facets,
+          ...(this.mobileSelectAllMatching && this.mobileSelectionExcluded.length && { excluded: this.mobileSelectionExcluded }),
+          windows: expanded.map(group => ({ column, group, limit: listPageSize })),
+          textQuery: this.parseFilterQuery(this.mobileColumnPreference()?.query || ''),
+        };
+      }
+      const picked = ![':attention', ':all'].includes(this.mobileStatusFilter);
+      return {
+        view: 'phone-home', ...(picked && { column: this.mobileStatusFilter }), ...facets,
+        windows: this.mobileHomeFiltered() ? [{ column: ':results', limit: listPageSize }]
+          : [':input', ':progress', 'open'].map(column => ({ column, limit: previewSize })),
+        textQuery: this.parseFilterQuery(this.searchQuery),
+      };
+    },
+
+    mobileScopedPage(column, group = '') {
+      return this._scopedBoardPages?.[JSON.stringify([column, group])];
+    },
+
+    mobileScopedTotal(column) {
+      return this.mobileScopedPage(column)?.total ?? this.scopedBoard?.columns?.[column]?.total ?? 0;
+    },
 
     mobileFilterLabel() {
       if (this.mobileStatusFilter === ':attention') return 'Default';
@@ -50,30 +102,35 @@ export function kontoraMobile() {
     },
 
     mobileFacetOptions(key) {
-      const tickets = this.allBoardTickets();
       const configured = key === 'project' ? (this.configCache?.projects || []).map(project => project.name) : this.configCache?.agents || [];
-      const names = tickets.map(ticket => key === 'project' ? this.ticketProjectName(ticket) : ticket.agent);
+      const names = this.boardScoped ? Object.keys(this.scopedBoard?.facets?.[key] || {})
+        : this.allBoardTickets().map(ticket => key === 'project' ? this.ticketProjectName(ticket) : ticket.agent);
       const selected = key === 'project' ? this.mobileProjectFilter : this.mobileAgentFilter;
       return [...new Set([...configured, ...names, selected].filter(Boolean))].sort((a, b) => a.localeCompare(b));
     },
 
     reconcileMobileProjectFilter() {
       const name = this.mobileProjectFilter;
-      if (name && !(this.configCache?.projects || []).some(project => project.name === name) &&
-          !this.allBoardTickets().some(ticket => this.ticketProjectName(ticket) === name)) {
+      if (!name || (this.configCache?.projects || []).some(project => project.name === name)) return;
+      if (this.boardScoped) {
+        const known = this.scopedBoard?.facets?.project;
+        if (known && !Object.hasOwn(known, name)) this.mobileProjectFilter = '';
+      } else if (!this.allBoardTickets().some(ticket => this.ticketProjectName(ticket) === name)) {
         this.mobileProjectFilter = '';
       }
     },
 
     mobileTicketCountKnown() {
+      if (this.boardScoped) return !!this.scopedBoard;
       return !this.loading && (this.ticketsLastLoaded !== null || (this.ticketSourcesLoaded &&
         (this.secondaryTickets.length > 0 || this.ticketSources.some(source => source.id !== 'primary' && source.available))));
     },
 
     mobileIncompleteCount() {
       if (!this.ticketsLoadError && !this.ticketSourcesFailed()) return '';
-      const count = this.mobileTicketList().rows.length;
-      return count + (count === 1 ? ' match' : ' matches') + ' in loaded tickets';
+      if (this.boardScoped && !this.scopedBoard) return '';
+      const count = this.mobileHomeTotal();
+      return count + (count === 1 ? ' match' : ' matches') + (this.ticketsLoadError ? ' at last refresh' : ' from available folders');
     },
 
     mobileWindowKey() {
@@ -116,7 +173,8 @@ export function kontoraMobile() {
     },
 
     mobileHomeFiltered() {
-      return !!this.searchQuery.trim() || this.mobileStatusFilter !== ':attention' || this.needsInputOnly || !!this.mobileProjectFilter;
+      return !!this.searchQuery.trim() || this.mobileStatusFilter !== ':attention' || this.needsInputOnly ||
+        !!this.mobileProjectFilter || !!this.mobileAgentFilter || !!this.sourceFilter;
     },
 
     mobileClearFilters() {
@@ -130,6 +188,7 @@ export function kontoraMobile() {
     },
 
     mobileTicketList() {
+      if (this.boardScoped) return this.mobileScopedHomeProjection();
       const board = this._board;
       const columns = this.columns;
       const facets = this.mobileWindowKey();
@@ -149,13 +208,73 @@ export function kontoraMobile() {
       return listProjection;
     },
 
+    mobileScopedHomeEpics() {
+      // Epic summaries are a separate scoped resource, not part of the status windows.
+      const query = this.parseFilterQuery(this.searchQuery);
+      const statuses = this.columns.find(col => col.key === this.mobileStatusFilter)?.statuses;
+      return (this.epics || []).filter(epic => (!this.sourceFilter || this.sourceFilter === 'primary') &&
+        (!statuses || statuses.includes(epic.status)) && (!this.needsInputOnly || this.needsLiveInput(epic)) &&
+        (!this.mobileProjectFilter || this.ticketProjectName(epic) === this.mobileProjectFilter) &&
+        (!this.mobileAgentFilter || epic.agent?.toLowerCase() === this.mobileAgentFilter.toLowerCase()) &&
+        this.ticketMatchesQuery(epic, query));
+    },
+
+    mobileScopedHomeProjection() {
+      const columnByStatus = new Map(this.columns.flatMap(col => col.statuses.map(status => [status, col.key])));
+      const byColumn = new Map(this.columns.map(col => [col.key, []]));
+      const waiting = this.mobileScopedPage(':input')?.tickets || [];
+      const progress = this.mobileScopedPage(':progress')?.tickets || [];
+      const open = this.mobileScopedPage('open')?.tickets || [];
+      const tickets = this.mobileHomeFiltered() ? this.mobileScopedPage(':results')?.tickets || []
+        : [...waiting, ...progress, ...open];
+      const epics = new Map(this.mobileScopedHomeEpics().map(epic => [this.ticketKey(epic), epic]));
+      // Passive epics stay out of status groups. An epic supervisor still has a status row.
+      const seen = new Set();
+      for (const ticket of tickets) {
+        const key = this.ticketKey(ticket);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (ticket.kind === 'epic' && !this.isSecondary(ticket)) {
+          epics.set(key, ticket);
+          if (!this.epicIsAgent(ticket)) continue;
+        }
+        byColumn.get(columnByStatus.get(ticket.status))?.push(ticket);
+      }
+      const results = this.columns.map(col => ({ ...col, rows: byColumn.get(col.key) })).filter(col => col.rows.length);
+      return { waiting, progress, open, byColumn, results, rows: results.flatMap(col => col.rows), epics: [...epics.values()] };
+    },
+
+    mobileHomeTotal() {
+      if (!this.boardScoped) return this.mobileTicketList().rows.length;
+      return this.mobileHomeFiltered() ? this.mobileScopedTotal(':results') : this.scopedBoard?.total ?? 0;
+    },
+
+    mobileBoardEmpty() {
+      if (!this.boardScoped) return this.ticketBoardEmpty();
+      return !!this.scopedBoard && !this.ticketsLoadError && !this.ticketSourcesFailed() && !(this.epics || []).length &&
+        !(this.scopedBoard.total > 0) && !Object.values(this.scopedBoard.source_counts || {}).some(count => count > 0) &&
+        !Object.values(this.scopedBoard.columns || {}).some(column => column.unfiltered > 0);
+    },
+
     mobileBoardChanged() {
+      if (this.boardScoped) return;
       if (listProjection) this.mobileTicketList();
       this.mobilePruneSelection();
     },
 
     mobileHomeGroups() {
       const projection = this.mobileTicketList();
+      if (this.boardScoped) {
+        if (!this.scopedBoard) return [];
+        if (this.mobileHomeFiltered()) return projection.results;
+        const preview = (key, label, column, rows) => ({ key, label, rows, windowColumn: column,
+          size: rows.length, count: this.mobileScopedTotal(column), hasMore: column !== 'open' && !this.boardQueryDirty && !!this.mobileScopedPage(column)?.continue });
+        return [
+          ...(projection.waiting.length ? [preview('input', 'Needs input', ':input', projection.waiting)] : []),
+          preview('in_progress', 'In progress', ':progress', projection.progress),
+          preview('open', 'Open', 'open', projection.open),
+        ];
+      }
       if (!this.mobileHomeFiltered()) return [
         ...(projection.waiting.length ? [{ key: 'input', label: 'Needs input', rows: projection.waiting }] : []),
         { key: 'in_progress', label: 'In progress', rows: projection.progress.filter(t => !this.needsLiveInput(t)) },
@@ -171,7 +290,7 @@ export function kontoraMobile() {
 
     mobileListGroups() {
       if (this.mobileColumnKey) return this.mobileColumnGroups();
-      return this.ticketBoardEmpty() ? [] : this.mobileHomeGroups();
+      return this.mobileBoardEmpty() ? [] : this.mobileHomeGroups();
     },
 
     mobileColumnDefinition() {
@@ -196,6 +315,11 @@ export function kontoraMobile() {
       return this.mobileColumnPreference()?.mode || 'day';
     },
 
+    mobileColumnGroupPreferences() {
+      const groups = this.mobileColumnPreference()?.groups?.[this.mobileColumnMode()];
+      return groups && Object.keys(groups).length ? groups : null;
+    },
+
     mobileColumnModeChange(mode) {
       if (mode === this.mobileColumnMode()) return;
       const position = this.mobileCaptureList();
@@ -213,6 +337,7 @@ export function kontoraMobile() {
     },
 
     mobileColumnRows() {
+      if (this.boardScoped) return this.mobileColumnGroups().flatMap(group => group.rows);
       const key = this.mobileColumnKey;
       const col = this.mobileColumnDefinition();
       const query = this.mobileColumnPreference()?.query || '';
@@ -233,10 +358,23 @@ export function kontoraMobile() {
 
     mobileColumnIncomplete() {
       return !!this.ticketsLoadError || this.ticketSourcesFailed() ||
-        (this.mobileColumnKey === 'archived' && this.secondaryArchivedCount(this.sourceFilter) > 0);
+        (!this.boardScoped && this.mobileColumnKey === 'archived' && this.secondaryArchivedCount(this.sourceFilter) > 0);
+    },
+
+    mobileColumnTotal() {
+      return this.boardScoped ? this.mobileScopedTotal(this.mobileColumnKey) : this.mobileColumnRows().length;
     },
 
     mobileColumnCount() {
+      if (this.boardScoped) {
+        if (!this.scopedBoard) return '';
+        const count = this.mobileColumnTotal();
+        const oldest = this.mobileColumnKey === 'human_review' && this.scopedBoard.columns?.human_review?.oldest;
+        const scope = this.ticketsLoadError ? ' at last refresh' : this.ticketSourcesFailed() ? ' from available folders' : '';
+        const label = scope ? (count === 1 ? 'match' : 'matches') : (count === 1 ? 'ticket' : 'tickets');
+        return `${count} ${label}${scope}` +
+          (oldest ? ' · Oldest ' + this.noteAgo(oldest) : '');
+      }
       const rows = this.mobileColumnRows();
       const oldest = this.mobileColumnKey === 'human_review' && rows.reduce((min, ticket) => {
         const time = this.mobileColumnTime(ticket);
@@ -246,8 +384,27 @@ export function kontoraMobile() {
         (oldest && Number.isFinite(oldest) ? ' · Oldest ' + this.noteAgo(new Date(oldest).toISOString()) : '');
     },
 
+    mobileScopedColumnGroups() {
+      const column = this.mobileColumnKey;
+      const mode = this.mobileColumnMode();
+      const prefs = this.mobileColumnGroupPreferences();
+      const labels = { today: 'Today', yesterday: 'Yesterday', week: '2–6 days ago', older: 'Older', undated: 'Undated' };
+      const first = this.scopedBoard?.groups?.[0]?.key;
+      return (this._scopedBoardGroups || this.scopedBoard?.groups || []).map(({ key, order, count, staleOnly }) => {
+        const expanded = prefs?.[key]?.expanded ?? (key === first || !!staleOnly);
+        const page = expanded && this.mobileScopedPage(column, key);
+        const label = key.startsWith('project:') ? key.slice('project:'.length) || 'No project'
+          : key.startsWith('month:') ? new Date(order).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+            : (Object.hasOwn(labels, key) ? labels[key] : key);
+        const rows = page?.tickets || [];
+        return { key: mode + '/' + key, groupKey: key, label, order, count, expanded, rows, size: rows.length,
+          windowColumn: column, windowGroup: key, hasMore: !this.boardQueryDirty && !!page?.continue };
+      });
+    },
+
     mobileColumnGroups() {
       if (!this.mobileColumnDefinition() || this.mobileColumnRouteError) return [];
+      if (this.boardScoped) return this.mobileScopedColumnGroups();
       const mode = this.mobileColumnMode();
       const now = new Date();
       const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -283,32 +440,42 @@ export function kontoraMobile() {
         const expanded = state?.expanded ?? index === 0;
         const size = state?.size || listPageSize;
         return { ...group, key: mode + '/' + group.key, groupKey: group.key, expanded,
-          count: group.rows.length, size, rows: expanded ? group.rows.slice(0, size) : [] };
+          count: group.rows.length, size, rows: expanded ? group.rows.slice(0, size) : [], hasMore: expanded && group.rows.length > size };
       });
     },
 
     mobileSetColumnGroup(group, patch) {
       const mode = this.mobileColumnMode();
       const groups = this.mobileColumnPreference()?.groups || {};
+      const previous = this.mobileColumnGroupPreferences();
       this.mobileSetColumnPreference({ groups: { ...groups,
-        [mode]: { ...groups[mode], [group.groupKey]: { expanded: group.expanded, size: group.size, ...patch } } } });
+        [mode]: { ...previous,
+          [group.groupKey]: { expanded: group.expanded, size: group.size, ...patch } } } });
     },
 
-    mobileShowMoreInGroup(group, event) {
+    async mobileShowMoreInGroup(group, event) {
       const list = event.currentTarget.closest('ul');
       const next = group.rows.length;
-      this.mobileSetColumnGroup(group, { size: group.size + listPageSize });
-      if (event.detail === 0) this.$nextTick(() => {
+      const keyboard = event.detail === 0;
+      if (this.boardScoped) {
+        if (!group.hasMore) return;
+        await this.showMoreBoardWindow(group.windowColumn, group.windowGroup || '');
+        const page = this.mobileScopedPage(group.windowColumn, group.windowGroup || '');
+        if (!(page?.tickets?.length > next)) return;
+      } else this.mobileSetColumnGroup(group, { size: group.size + listPageSize });
+      if (keyboard) this.$nextTick(() => {
+        if (!list.isConnected) return;
         const added = [...list.querySelectorAll('[data-mobile-ticket-key]')].slice(next);
         (added.find(focusAvailable) || list.previousElementSibling?.querySelector('button'))?.focus();
       });
     },
 
     mobileHomeLinks() {
-      const { byColumn, epics } = this.mobileTicketList();
+      const projection = this.mobileTicketList();
       return this.columns.filter(col => ['done', 'cancelled'].includes(col.key))
-        .map(col => ({ key: col.key, label: col.label, count: byColumn.get(col.key)?.length || 0 }))
-        .concat({ key: ':epics', label: 'Epics', count: epics.length });
+        .map(col => ({ key: col.key, label: col.label, count: this.boardScoped ? this.mobileScopedTotal(col.key)
+          : projection.byColumn.get(col.key)?.length || 0 }))
+        .concat({ key: ':epics', label: 'Epics', count: projection.epics.length });
     },
 
     mobileHomeLink(item) {
@@ -344,6 +511,16 @@ export function kontoraMobile() {
     },
 
     mobileHomeTiles() {
+      if (this.boardScoped) {
+        const input = this.mobileScopedPage(':input')?.total ?? this.scopedBoard?.needs_input ?? 0;
+        const progress = this.mobileScopedTotal(':progress');
+        return [
+          { key: 'in_progress', label: 'In progress', count: progress + input },
+          { key: 'input', label: 'Needs input', count: input },
+          { key: 'open', label: 'Open', count: this.mobileOpenTotal() },
+          { key: 'human_review', label: 'Human review', count: this.mobileScopedTotal('human_review') },
+        ];
+      }
       const { progress, waiting, open, byColumn } = this.mobileTicketList();
       return [
         { key: 'in_progress', label: 'In progress', count: progress.length },
@@ -356,8 +533,9 @@ export function kontoraMobile() {
     mobileHomeTile(tile) {
       if (tile.key === 'human_review') return this.openMobileColumn(tile.key, false, tile.key);
       if (tile.key === 'input') {
-        const { waiting } = this.mobileTicketList();
-        if (waiting.length === 1) return this.openMobileTicket(waiting[0]);
+        const rows = this.boardScoped ? this.mobileScopedPage(':input')?.tickets ||
+          this.mobileScopedPage(':results')?.tickets?.filter(ticket => this.needsLiveInput(ticket)) || [] : this.mobileTicketList().waiting;
+        if (tile.count === 1 && rows.length === 1) return this.openMobileTicket(rows[0]);
         return this.toggleNeedsInput();
       }
       this.mobileJumpTo(tile.key);
@@ -370,9 +548,9 @@ export function kontoraMobile() {
     },
 
     mobileMoreLinks() {
-      const done = this._statusCounts.done;
+      const done = this.boardScoped ? this.scopedBoard?.status_counts?.done : this._statusCounts.done;
       return [
-        { key: 'stats', icon: 'stats', label: 'Stats', count: this.mobileTicketCountKnown() ? done.toLocaleString() + ' done' : '' },
+        { key: 'stats', icon: 'stats', label: 'Stats', count: this.mobileTicketCountKnown() ? (done ?? 0).toLocaleString() + ' done' : '' },
         { key: 'archive', icon: ':archive', label: 'Archive', count: this.mobileArchiveCount?.toLocaleString() ?? '' },
         { key: 'settings', icon: 'settings', label: 'Settings' },
       ];
@@ -383,17 +561,29 @@ export function kontoraMobile() {
       this.mobileArchiveCount = null;
       const request = moreRequest = new AbortController();
       try {
-        const { tickets } = await this.ticketRead(signal => this.readTicketJSON('/api/tickets/archived', signal, 'Could not load Archive.'), request);
-        if (request === moreRequest && !request.signal.aborted && Array.isArray(tickets)) this.mobileArchiveCount = tickets.length;
+        const { count } = await this.ticketRead(signal => this.readTicketJSON('/api/archive/count', signal, 'Could not load Archive count.'), request);
+        if (request === moreRequest && !request.signal.aborted && Number.isSafeInteger(count) && count >= 0) this.mobileArchiveCount = count;
       } catch { /* The Archive page reports errors and offers a retry. */ }
+      finally { if (moreRequest === request) moreRequest = null; }
+    },
+
+    mobileOpenTotal() {
+      return this.boardScoped ? this.mobileScopedTotal('open') : this.mobileTicketList().open.length;
+    },
+
+    mobileHasMore() {
+      return this.boardScoped ? !this.boardQueryDirty && !!this.mobileScopedPage(':results')?.continue
+        : this.mobileTickets().length < this.mobileTicketList().rows.length;
     },
 
     mobileTickets() {
+      if (this.boardScoped) return this.mobileTicketList().rows;
       const size = this._mobileWindowKey === this.mobileWindowKey() ? this._mobileWindowSize : listPageSize;
       return this.mobileTicketList().rows.slice(0, size);
     },
 
     mobileLoadMore() {
+      if (this.boardScoped) return this.showMoreBoardWindow(':results');
       const key = this.mobileWindowKey();
       this._mobileWindowSize = (this._mobileWindowKey === key ? this._mobileWindowSize : listPageSize) + listPageSize;
       this._mobileWindowKey = key;
@@ -403,7 +593,9 @@ export function kontoraMobile() {
       this._mobileWindowKey = '';
       if (this.$refs?.mobileCardList) this.$refs.mobileCardList.scrollTop = 0;
       this.mobileClearGesture();
-      this.mobilePruneSelection();
+      if (this.boardScoped) {
+        if (this.mobileSelecting && selectionScope !== this.mobileSelectionScope()) this.mobileResetSelection();
+      } else this.mobilePruneSelection();
     },
 
     mobileListSignature() {
@@ -436,8 +628,16 @@ export function kontoraMobile() {
       return restoringList;
     },
 
+    _mobileListFocusFallback(list) {
+      const bounds = list.getBoundingClientRect();
+      return [list.querySelector('[data-mobile-list-heading]'), list.querySelector('[data-mobile-column-back]')]
+        .find(el => this.mobileVisibleListControl(el, bounds)) ||
+        [...list.querySelectorAll('button, input, select')].find(el => this.mobileVisibleListControl(el, bounds)) || list;
+    },
+
     mobileRestoreList(position, focus = true) {
       if (!this.isMobile) return;
+      stopListFocusRecovery();
       const sequence = ++listRestoreSequence;
       const column = this.mobileColumnKey;
       restoringList = true;
@@ -462,11 +662,20 @@ export function kontoraMobile() {
         const controls = rows.concat([...list.querySelectorAll('[data-mobile-list-key]')]);
         const opener = position?.opener && controls.find(el => (el.dataset.mobileListKey || el.dataset.mobileTicketKey) === position.opener &&
           this.mobileVisibleListControl(el, bounds));
-        const heading = list.querySelector('[data-mobile-list-heading]');
-        const fallback = [heading, list.querySelector('[data-mobile-column-back]')]
-          .find(el => this.mobileVisibleListControl(el, bounds)) ||
-          [...list.querySelectorAll('button, input, select')].find(el => this.mobileVisibleListControl(el, bounds));
-        (opener || fallback || list).focus({ preventScroll: true });
+        const target = opener || this._mobileListFocusFallback(list);
+        target.focus({ preventScroll: true });
+        if (!this.boardScoped || target === list || document.activeElement !== target) return;
+        // Back can restore from cached rows before the scoped refresh arrives.
+        // If that refresh removes the focused row, keep focus in the scrolled
+        // list, but leave it alone if the user has focused anything else.
+        listFocusObserver = new MutationObserver(() => {
+          if (target.isConnected) return;
+          stopListFocusRecovery();
+          if (document.activeElement !== document.body || !list.isConnected || this._appDestroyed ||
+              this.currentView !== 'board' || !this.mobileBoardListVisible() || blockingInteraction(this)) return;
+          this._mobileListFocusFallback(list).focus({ preventScroll: true });
+        });
+        listFocusObserver.observe(list, { childList: true, subtree: true });
       });
     },
 
@@ -544,8 +753,8 @@ export function kontoraMobile() {
     },
 
     mobileResetListInteraction() {
-      this.mobileSelecting = false;
-      this.mobileSelection = [];
+      stopListFocusRecovery();
+      this.mobileEndSelection();
       this.mobileClearGesture();
       this.closeSheet(false);
     },
@@ -588,40 +797,101 @@ export function kontoraMobile() {
       return this.mobileColumnRows().filter(ticket => this.mobileSelectionAllowed(ticket)).map(ticket => this.ticketKey(ticket));
     },
 
+    mobileSelectionScope() {
+      return JSON.stringify([this.mobileColumnKey, this.mobileColumnPreference()?.query || '',
+        this.mobileProjectFilter, this.mobileAgentFilter, this.sourceFilter, this.needsInputOnly]);
+    },
+
+    mobileResetSelection() {
+      batchRead = null;
+      selectionRows = new Map();
+      selectionScope = this.mobileSelectionScope();
+      this.mobileSelectionBusy = false;
+      this.mobileSelection = [];
+      this.mobileSelectAllMatching = false;
+      this.mobileSelectionExcluded = [];
+    },
+
     mobileStartSelection() {
       if (!['open', 'human_review'].includes(this.mobileColumnKey)) return;
       this.mobileClearGesture();
-      this.mobileSelection = [];
+      this.mobileResetSelection();
       this.mobileSelecting = true;
     },
 
     mobileEndSelection() {
       this.mobileSelecting = false;
-      this.mobileSelection = [];
+      this.mobileResetSelection();
     },
 
     mobilePruneSelection() {
-      if (!this.mobileSelecting || !this.mobileSelection.length) return;
+      if (this.boardScoped || !this.mobileSelecting || !this.mobileSelection.length) return;
       const eligible = new Set(this.mobileEligibleSelection());
       this.mobileSelection = this.mobileSelection.filter(key => eligible.has(key));
     },
 
-    mobileAllSelected(eligible = this.mobileEligibleSelection()) {
+    mobileSelectedCount() {
+      if (!this.boardScoped || !this.mobileSelectAllMatching) return this.mobileSelection.length;
+      const checked = new Set(this.scopedBoard?.checkedExclusions);
+      const eligible = new Set(this.scopedBoard?.eligible_excluded);
+      const excluded = this.mobileSelectionExcluded.filter(key => !checked.has(key) || eligible.has(key));
+      return Math.max(0, (this.scopedBoard?.eligible ?? 0) - excluded.length);
+    },
+
+    mobileIsSelected(ticket) {
+      const key = this.ticketKey(ticket);
+      return this.boardScoped && this.mobileSelectAllMatching
+        ? this.mobileSelectionAllowed(ticket) && !this.mobileSelectionExcluded.includes(key) : this.mobileSelection.includes(key);
+    },
+
+    mobileCanSelectAll() {
+      return !this.mobileSelectionBusy && (this.boardScoped ? (this.scopedBoard?.eligible ?? 0) > 0 : this.mobileEligibleSelection().length > 0);
+    },
+
+    mobileAllSelected(eligible) {
+      if (this.boardScoped) {
+        return this.mobileSelectedCount() > 0 && this.mobileSelectedCount() === this.scopedBoard?.eligible;
+      }
+      eligible ??= this.mobileEligibleSelection();
       return eligible.length > 0 && eligible.length === this.mobileSelection.length;
     },
 
     mobileToggleSelectAll() {
+      if (this.boardScoped) {
+        if (!this.mobileSelecting || this.mobileSelectionBusy || selectionScope !== this.mobileSelectionScope()) return;
+        const select = !this.mobileAllSelected() && this.mobileCanSelectAll();
+        this.mobileResetSelection();
+        this.mobileSelectAllMatching = select;
+        return;
+      }
       const eligible = this.mobileEligibleSelection();
       this.mobileSelection = this.mobileAllSelected(eligible) ? [] : eligible;
     },
 
     mobileToggleSelected(ticket) {
-      if (!this.mobileSelectionAllowed(ticket)) return;
+      if (this.mobileSelectionBusy || !this.mobileSelectionAllowed(ticket)) return;
       const key = this.ticketKey(ticket);
+      if (this.boardScoped) {
+        if (selectionScope !== this.mobileSelectionScope()) return;
+        if (this.mobileSelectAllMatching) {
+          this.mobileSelectionExcluded = this.mobileSelectionExcluded.includes(key)
+            ? this.mobileSelectionExcluded.filter(excluded => excluded !== key) : [...this.mobileSelectionExcluded, key];
+          return;
+        }
+        if (this.mobileSelection.includes(key)) selectionRows.delete(key);
+        else selectionRows.set(key, { ...ticket });
+      }
       this.mobileSelection = this.mobileSelection.includes(key) ? this.mobileSelection.filter(selected => selected !== key) : [...this.mobileSelection, key];
     },
 
     mobileSelectionProjects() {
+      if (this.boardScoped) {
+        const response = this.scopedBoard;
+        const projects = Object.entries(response?.facets?.project_pick || {})
+          .filter(([name, count]) => name && (count > 0 || name === this.mobileProjectFilter));
+        return [{ name: '', label: 'All', count: response?.project_pick_total ?? 0 }, ...projects.sort(([a], [b]) => a.localeCompare(b))
+          .map(([name, count]) => ({ name, label: name, count }))];
+      }
       const rows = this.mobileMatchedRows(this.mobileColumnPreference()?.query || '', { column: this.mobileColumnKey, ignoreProject: true })
         .filter(ticket => this.isSecondary(ticket) || ticket.kind !== 'epic' || this.epicIsAgent(ticket));
       const counts = new Map();
@@ -634,22 +904,97 @@ export function kontoraMobile() {
     },
 
     mobileBulkDestinations() {
-      const [first, ...rest] = this.mobileSelection;
+      const [first, ...rest] = this.boardScoped ? this.sheet?.subjectKeys || [] : this.mobileSelection;
       if (!first) return [];
-      return this.lifecycleDestinations(first).filter(command => !['todo', 'cancelled', 'paused'].includes(command.status) &&
-        rest.every(key => this.lifecycleDestinations(key).some(destination => destination.id === command.id)));
+      const destinations = key => this.lifecycleDestinations(key, this.mobileBatchSubjects[key]);
+      let common = destinations(first).filter(command => !['todo', 'cancelled', 'paused'].includes(command.status));
+      for (const key of rest) {
+        if (!common.length) break;
+        const allowed = new Set(destinations(key).map(destination => destination.id));
+        common = common.filter(command => allowed.has(command.id));
+      }
+      return common;
+    },
+
+    mobileOpenBulkMore() {
+      if (!this.boardScoped) {
+        this.sheet = { type: 'bulk-more' };
+        return;
+      }
+      return this.mobileReviewSubjects(subjects => this.sheet = { type: 'bulk-more', subjectKeys: this.mobileRememberBatchSubjects(subjects) });
+    },
+
+    mobileRememberBatchSubjects(rows) {
+      // Retain these exact reviewed rows for off-page lifecycle subjects. The
+      // batch's item identities, titles and descriptors never follow a refetch.
+      this.mobileBatchSubjects = { __proto__: null, ...Object.fromEntries(rows.map(row => [this.ticketKey(row), { ...row }])) };
+      return rows.map(row => this.ticketKey(row));
+    },
+
+    mobileReviewSubjects(review) {
+      if (!this.mobileSelecting || this.mobileSelectionBusy || this._appDestroyed || this.needsAuth ||
+          selectionScope !== this.mobileSelectionScope()) return;
+      if (!this.mobileSelectAllMatching) {
+        const rows = this.mobileSelection.map(key => this.lifecycleResolve(key) || selectionRows.get(key))
+          .filter(row => row && this.mobileSelectionAllowed(row));
+        if (rows.length) return review(rows);
+        this.error = 'No selected tickets are still eligible.';
+        return;
+      }
+      return this.mobileReadAllSelected(review);
+    },
+
+    async mobileReadAllSelected(review) {
+      const request = batchRead = {};
+      const scope = selectionScope;
+      const excluded = new Set(this.mobileSelectionExcluded);
+      const sheet = this.sheet;
+      const current = () => batchRead === request && !this._appDestroyed && !this.needsAuth && this.mobileSelecting &&
+        this.sheet === sheet && this.mobileSelectionScope() === scope;
+      this.mobileSelectionBusy = true;
+      try {
+        const rows = await this.loadBoardSubjects(current);
+        if (!current()) return;
+        if (!Array.isArray(rows)) throw new Error('Eligible ticket list unavailable');
+        const subjects = new Map();
+        for (const ticket of rows) {
+          const key = this.ticketKey(ticket);
+          if (key && !excluded.has(key) && this.mobileSelectionAllowed(ticket)) subjects.set(key, ticket);
+        }
+        if (subjects.size) review([...subjects.values()]);
+        else this.error = 'No selected tickets are still eligible.';
+      } catch {
+        if (current()) this.error = 'Could not load eligible tickets. Try again.';
+      } finally {
+        if (batchRead === request) {
+          batchRead = null;
+          this.mobileSelectionBusy = false;
+        }
+      }
     },
 
     mobileOpenBatch(id = 'queue-saved', atTime = false) {
+      if (this.boardScoped) {
+        if (this.sheet?.type === 'bulk-more') {
+          const rows = (this.sheet.subjectKeys || []).map(key => this.mobileBatchSubjects[key]).filter(Boolean);
+          return this.mobileReviewBatch(rows, id, atTime);
+        }
+        return this.mobileReviewSubjects(rows => this.mobileReviewBatch(rows, id, atTime));
+      }
       this.mobilePruneSelection();
-      if (!this.mobileSelection.length) return;
+      return this.mobileReviewBatch(this.mobileSelection.map(key => this.lifecycleResolve(key)).filter(Boolean), id, atTime);
+    },
+
+    mobileReviewBatch(rows, id, atTime) {
+      if (!rows.length) return;
       this.mobileClearGesture();
       this.scheduleDraft = '';
       this.scheduleError = null;
-      const items = this.mobileSelection.map(key => {
-        const ticket = this.lifecycleResolve(key);
+      if (this.boardScoped) this.mobileRememberBatchSubjects(rows);
+      const items = rows.map(ticket => {
+        const key = this.ticketKey(ticket);
         return { key, id: ticket.id, title: ticket.title || ticket.id, pipeline: ticket.pipeline,
-          command: this.lifecycleCommand(key, id), result: null };
+          command: this.lifecycleCommand(key, { id, expected: this._lifecycleState(ticket) }), result: null };
       });
       const count = this.mobileBatchTicketCount(items);
       const title = id === 'queue-saved' ? 'Queue ' + count :
@@ -673,7 +1018,7 @@ export function kontoraMobile() {
     mobileBatchCanRetryCommand(item) {
       if (!item.result || ['success', 'cancelled', 'expired'].includes(item.result.outcome) ||
           (item.result.resolution && item.result.resolution !== 'retryable')) return false;
-      const ticket = this.lifecycleResolve(item.key);
+      const ticket = this.lifecycleResolve(item.key) || this.mobileBatchSubjects[item.key];
       return ticket && item.command.expected === this._lifecycleState(ticket) && this._lifecycleAllowed(ticket, item.command);
     },
 
@@ -714,7 +1059,8 @@ export function kontoraMobile() {
       try {
         for (const item of items) {
           if (!isOwner()) return;
-          const result = await this.dispatchLifecycle(item.key, item.command, { isOwner, suppressToast: true });
+          const result = await this.dispatchLifecycle(item.key, item.command, { isOwner, suppressToast: true,
+            ...(this.boardScoped && { reviewedTicket: this.mobileBatchSubjects[item.key] }) });
           if (!isOwner()) return;
           item.result = result;
         }
@@ -768,6 +1114,8 @@ export function kontoraMobile() {
       }
     },
 
+    // Shared by the list template and scoped board reads: split ticket detail
+    // leaves Tickets interactive, but single-pane or epic detail replaces it.
     mobileBoardListVisible() {
       return !this.selectedEpic && (!this.selectedTicket || this.mobileLayout === 'duo-split');
     },
@@ -795,6 +1143,7 @@ export function kontoraMobile() {
       this.mobileLayout = layout;
       this.mobileRailSide = side;
       if (!changed) return;
+      if (!mobile || !this.mobileBoardListVisible()) stopListFocusRecovery();
       this.$nextTick(() => {
         if (this._appDestroyed || this.mobileLayout !== layout || this.mobileRailSide !== side) return;
         const restoreList = this.currentView === 'board' && this.mobileBoardListVisible() && duoListPosition;
@@ -864,6 +1213,7 @@ export function kontoraMobile() {
       listen(viewport, 'scroll', update);
       listen(document, 'keydown', e => this._mobileSheetKeydown(e), true);
       listen(document, 'focusin', e => {
+        stopListFocusRecovery();
         this._mobileSheetFocusin(e);
         this._mobileTerminalFocusin(e);
         update();
@@ -903,6 +1253,7 @@ export function kontoraMobile() {
     destroyMobile() {
       const owner = lifecycle;
       lifecycle = null;
+      stopListFocusRecovery();
       ++descriptionSequence;
       moreRequest?.abort();
       this.mobileResetTerminalInput();
@@ -1651,7 +2002,7 @@ export function kontoraMobile() {
     },
 
     mobileNavigationCount(view) {
-      if (view === 'board') return (this.tickets || []).length;
+      if (view === 'board') return this.boardScoped ? this.scopedBoard?.source_counts?.primary ?? '' : (this.tickets || []).length;
       if (view === 'automations') return (this.automations || []).length;
       if (view === 'archive') return (this.archiveRows || []).length;
       if (view === 'settings' && (this.settingsDirty() || this._settingsHasDrafts())) return 'Unsaved changes';
@@ -1662,6 +2013,7 @@ export function kontoraMobile() {
       const type = this.sheet?.type;
       this.closeAgentPicker(false);
       this.sheet = null;
+      if (type === 'queue' || type === 'bulk-more') this.mobileBatchSubjects = Object.create(null);
       if (type === 'run') this.closeRunConfirm(false);
       this._releaseMobileSheetFocus(restoreFocus);
     },

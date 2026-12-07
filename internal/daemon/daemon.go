@@ -1295,8 +1295,8 @@ func (d *Daemon) adoptObservedTicket(t *ticket.Ticket, path string, observed os.
 		return
 	}
 
-	prev, known := d.tickets[t.ID]
-	d.tickets[t.ID] = newTicketState(t, path)
+	prev := d.replaceTicketStateLocked(t.ID, newTicketState(t, path))
+	known := prev != nil
 	// An external edit, the local CLI writing a ticket file itself for example,
 	// sends only with notifications.all_changes. The watcher debounces, so a
 	// burst arrives as one settling point rather than as every status it passed through.
@@ -3573,11 +3573,22 @@ func (d *Daemon) setTicketState(id string, t *ticket.Ticket, path string) {
 	if ts, ok := d.tickets[id]; ok {
 		modTime = ts.modTime
 	}
-	d.tickets[id] = &ticketState{ticket: t, filePath: path, modTime: modTime}
+	d.replaceTicketStateLocked(id, &ticketState{ticket: t, filePath: path, modTime: modTime})
 	d.reconcileDependenciesLocked(id)
 	// Every daemon write path funnels through here, which makes it the one
 	// place a child's new status can reach the epic that derives from it.
 	d.rederiveParentEpicLocked(t, epicPluginChange{})
+}
+
+// replaceTicketStateLocked reports when an existing row leaves Archive. Its
+// membership is based on stored status, not archive metadata or board visibility.
+func (d *Daemon) replaceTicketStateLocked(id string, next *ticketState) *ticketState {
+	prev := d.tickets[id]
+	d.tickets[id] = next
+	if prev != nil && prev.ticket.Status == ticket.StatusArchived && next.ticket.Status != ticket.StatusArchived {
+		d.broadcastTicketRestored(id)
+	}
+	return prev
 }
 
 func (d *Daemon) stageLogPath(ticketID, stageName string) string {

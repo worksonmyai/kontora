@@ -6,17 +6,16 @@ const RESOLVED_DEP_STATUSES = new Set(['human_review', 'done', 'cancelled', 'arc
 // The relation rail and the sub-ticket tree.
 export function kontoraRelations() {
   return {
-    // A chip needs a record behind the id. The board is the first place to
-    // look; the open ticket's relations are the second, because the daemon
-    // resolves those from every file on disk and so covers the tickets the
-    // board hides (archived, or a status with no column).
+    // Relation metadata from detail is available without a lookup. Resolve an
+    // otherwise unknown ID in the selected ticket's folder, never across it.
     _ticketById(id) {
-      var hit = this.sourceTicketById(id);
-      return hit || this._relationRefById(id);
+      var ref = this._relationRefById(id);
+      if (this.boardScoped) return this.ticketLookupRef({ id, source: ref?.source || this.selectedTicket?.source }) || ref;
+      return this.sourceTicketById(id) || ref;
     },
 
-    _relationRefById(id) {
-      var rows = this.relationRows();
+    _relationRefById(id, subject = this.selectedTicket) {
+      var rows = this.relationRows(subject);
       for (var i = 0; i < rows.length; i++) {
         var hit = rows[i].refs.find(function (r) { return r.id === id && !!r.status; });
         if (hit) return hit;
@@ -25,8 +24,7 @@ export function kontoraRelations() {
     },
 
     // Lookup order for resolving ticket IDs in prose.
-    relationRows() {
-      var t = this.selectedTicket;
+    relationRows(t = this.selectedTicket) {
       if (!t) return [];
       return [
         { key: 'parent', label: 'parent', refs: t.parent ? [t.parent] : [] },
@@ -208,9 +206,6 @@ export function kontoraRelations() {
       };
     },
 
-    // Open a ticket named by a relation. The board entry is preferred when there
-    // is one, so the card behind the panel shows as selected; a ticket the board
-    // hides is opened from the ref itself and the detail fetch fills it in.
     async openTicketRef(ref) {
       if (!this.relationKnown(ref)) return;
       var source = ref.source || this.selectedTicket?.source;

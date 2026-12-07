@@ -333,7 +333,8 @@ export function kontoraBoard() {
         sourceChip = '<button type="button" class="machine-tag' + (remoteOwner && remoteOwner === machine ? ' remote-owner-tag' : '')
           + '" data-pipe-color="' + esc(this.machineHue(ticket)) + '"'
           + ' data-machine="' + machineLabel + '" title="' + sourceRestriction + '" aria-label="Filter by machine ' + machineLabel + '">'
-          + this.machineIcon() + '<span class="truncate">' + machineLabel + '</span></button>';
+          + this.machineIcon() + '<span class="truncate">' + machineLabel + '</span></button>'
+          + (ticket._boardStale ? '<span class="text-warn" title="Folder unavailable">Stale</span>' : '');
       }
       if (remoteOwner && remoteOwner !== machine) {
         var ownerLabel = esc(remoteOwner);
@@ -500,7 +501,7 @@ export function kontoraBoard() {
       var machine = secondary ? this.sourceName(ticket, source) : '';
       var reviewAt = this.reviewFinishedAt(ticket);
       return [col.key, ticket.id, ticket.source, sourcePath, machine, this.remoteRunOwner(ticket), ticket.can_control, ticket.can_claim,
-              secondary && this.sourceAvailable(ticket), ticket.move_statuses?.join(','), ticket.title, ticket.status, ticket.execution_active, ticket.stage,
+              secondary && this.sourceAvailable(ticket), ticket._boardStale, ticket.move_statuses?.join(','), ticket.title, ticket.status, ticket.execution_active, ticket.stage,
               ticket.pipeline, ticket.path, ticket.agent, ticket.attempt,
               ticket.kontora ? 1 : 0, ticket.started_at, ticket.created_at,
               ticket.waiting_for_input ? 1 : 0, ticket.waiting_since,
@@ -1156,7 +1157,11 @@ export function kontoraBoard() {
         animation: 150,
         ghostClass: 'sortable-ghost',
         dragClass: 'sortable-drag',
-        filter: '.empty-state, .col-divider, [data-no-drag], .card-menu-btn, .card-menu',
+        filter(event, card) {
+          const target = event.composedPath?.()[0] || event.target;
+          return !!target?.closest?.('.empty-state, .col-divider, [data-no-drag], .card-menu-btn, .card-menu') ||
+            !!self.lifecycleBusy?.(card?.dataset.ticketId);
+        },
         preventOnFilter: false,
         onStart: function(evt) {
           const ticket = self.lifecycleResolve?.(evt.item.dataset.ticketId);
@@ -1243,6 +1248,12 @@ export function kontoraBoard() {
     // SSE flush, delete, debounced search) so the filter+sort runs once per
     // logical change rather than on every reactive template read.
     recomputeBoard() {
+      if (this.boardScoped) {
+        this._deriveColumns();
+        this._renderScopedColumns();
+        this.invalidateBoardQuery();
+        return;
+      }
       var cols = this._deriveColumns();
       // Parsed once for the whole pass rather than per ticket.
       const query = this.prepareFilterQuery(this.boardQuery());
@@ -1331,10 +1342,16 @@ export function kontoraBoard() {
 
     colNote(key) {
       if (key === 'done') {
-        const count = this.boardTickets(key).filter(t => t.merge_state === 'unmerged').length;
+        const count = this.boardScoped ? this.scopedBoard?.columns?.[key]?.unmerged :
+          this.boardTickets(key).filter(t => t.merge_state === 'unmerged').length;
         return count ? count + ' unmerged' : '';
       }
       if (key !== 'human_review') return '';
+      if (this.boardScoped) {
+        const oldest = this.scopedBoard?.columns?.[key]?.oldest;
+        const ago = oldest ? this.timeAgo(Date.parse(oldest)) : '';
+        return ago && ago !== 'just now' ? 'oldest ' + ago : '';
+      }
       var oldest = Infinity;
       for (const ticket of this.boardTickets(key)) {
         const at = Date.parse(this.reviewFinishedAt(ticket));
@@ -1345,11 +1362,13 @@ export function kontoraBoard() {
     },
 
     colCount(key) {
+      if (this.boardScoped) return this.scopedBoard?.columns?.[key]?.total || 0;
       const loaded = this.boardTickets(key).length;
       if (key !== 'archived' || (this.isMobile && this.needsInputOnly) || !this.filterQueryEmpty(this.boardQuery())) return loaded;
       return loaded + this.secondaryArchivedCount(this.sourceFilter);
     },
     railCount(key) {
+      if (this.boardScoped) return this.scopedBoard?.columns?.[key]?.unfiltered || 0;
       return (this._boardColumnTotals[key] || 0) + (key === 'archived' ? this.secondaryArchivedCount(this.sourceFilter) : 0);
     },
     boardTickets(key) {
@@ -1363,6 +1382,7 @@ export function kontoraBoard() {
     // Coalescing on the frame still collapses a fast burst of keystrokes into
     // one pass.
     debounceRecomputeBoard() {
+      if (this.boardScoped) return this.scopedBoardQueryChanged();
       if (this._searchRaf !== null) return;
       this._searchRaf = requestAnimationFrame(() => {
         this._searchRaf = null;

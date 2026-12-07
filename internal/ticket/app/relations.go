@@ -350,10 +350,19 @@ func (s *Service) setParent(ticketID, epicID string) (RelationResult, error) {
 // ClearParent takes a ticket out of its epic. Clearing a parent a ticket does
 // not have succeeds and writes nothing.
 func (s *Service) ClearParent(ticketID string) (RelationResult, error) {
-	return mutate(s, func(scoped *Service) (RelationResult, error) { return scoped.clearParent(ticketID) })
+	return mutate(s, func(scoped *Service) (RelationResult, error) { return scoped.clearParent(ticketID, "") })
 }
 
-func (s *Service) clearParent(ticketID string) (RelationResult, error) {
+// ClearParentIf clears only the reviewed membership, comparing the exact
+// parent ID inside the same mutation as the write.
+func (s *Service) ClearParentIf(ticketID, expectedParent string) (RelationResult, error) {
+	if expectedParent == "" {
+		return RelationResult{}, fmt.Errorf("%w: expected parent is required", ErrInvalidState)
+	}
+	return mutate(s, func(scoped *Service) (RelationResult, error) { return scoped.clearParent(ticketID, expectedParent) })
+}
+
+func (s *Service) clearParent(ticketID, expectedParent string) (RelationResult, error) {
 	resolved, err := s.repo.Resolve(ticketID)
 	if err != nil {
 		return RelationResult{}, err
@@ -365,6 +374,9 @@ func (s *Service) clearParent(ticketID string) (RelationResult, error) {
 	was := st.Ticket.Parent
 	if err := ordinary(st); err != nil {
 		return RelationResult{}, err
+	}
+	if expectedParent != "" && was != expectedParent {
+		return RelationResult{}, fmt.Errorf("%w: parent of %s changed; review its epic membership again", ErrInvalidState, resolved)
 	}
 	if err := s.ordinaryFormerParent(was); err != nil {
 		return RelationResult{}, err

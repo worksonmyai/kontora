@@ -209,11 +209,10 @@ export function kontoraCompanion() {
     },
     async companionOpenTicket(item) {
       if (!item.ticket_id) return;
-      if (this.isMobile && this.currentView === 'assistant') {
+      if (this.boardScoped || (this.isMobile && this.currentView === 'assistant')) {
         return this.navigateDestination({ view: 'board', ticketId: item.ticket_id });
       }
-      const ticket = this.tickets.find(t => t.id === item.ticket_id) || { id: item.ticket_id };
-      return this._paletteOpenTicket(ticket);
+      return this._paletteOpenTicket(this.tickets.find(t => t.id === item.ticket_id) || { id: item.ticket_id });
     },
     async companionPatch(path, body) {
       if (!this.companionCanWrite()) return;

@@ -1,0 +1,305 @@
+package web
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"time"
+)
+
+const boardRequestMax = 64 << 10
+const BoardPageMax = 100
+
+// MillisRange uses inclusive bounds. A missing bound is open.
+type MillisRange struct {
+	From *int64 `json:"from_ms,omitempty"`
+	To   *int64 `json:"to_ms,omitempty"`
+}
+
+func (r MillisRange) Valid() bool {
+	return (r.From != nil || r.To != nil) && (r.From == nil || r.To == nil || *r.From <= *r.To)
+}
+
+func (r MillisRange) Contains(ms int64) bool {
+	return (r.From == nil || ms >= *r.From) && (r.To == nil || ms <= *r.To)
+}
+
+type BoardToken struct {
+	Value string `json:"value"`
+	Exact bool   `json:"exact,omitempty"`
+}
+
+type BoardQueryRequest struct {
+	View        string        `json:"view"`
+	Text        string        `json:"text,omitempty"`
+	Activity    []MillisRange `json:"activity,omitempty"`
+	Project     []BoardToken  `json:"project,omitempty"`
+	Agent       []BoardToken  `json:"agent,omitempty"`
+	Epic        []BoardToken  `json:"epic,omitempty"`
+	Machine     []BoardToken  `json:"machine,omitempty"`
+	Flags       []string      `json:"flags,omitempty"`
+	Source      string        `json:"source,omitempty"`
+	Column      string        `json:"column,omitempty"`
+	ProjectPick string        `json:"project_pick,omitempty"`
+	AgentPick   string        `json:"agent_pick,omitempty"`
+	NeedsInput  bool          `json:"needs_input,omitempty"`
+	GroupBy     string        `json:"group_by,omitempty"`
+	Day         string        `json:"day,omitempty"`
+	TimeZone    string        `json:"time_zone,omitempty"`
+	Retry       bool          `json:"retry,omitempty"`
+	Excluded    []string      `json:"excluded,omitempty"`
+	Windows     []BoardWindow `json:"windows"`
+}
+
+type BoardWindow struct {
+	Column   string `json:"column"`
+	Group    string `json:"group,omitempty"`
+	Limit    int    `json:"limit"`
+	Continue string `json:"continue,omitempty"`
+}
+
+type BoardPage struct {
+	Column   string       `json:"column"`
+	Group    string       `json:"group,omitempty"`
+	Tickets  []TicketInfo `json:"tickets"`
+	Total    int          `json:"total"`
+	Continue string       `json:"continue,omitempty"`
+}
+
+type BoardCount struct {
+	Total      int        `json:"total"`
+	Unfiltered int        `json:"unfiltered"`
+	Unmerged   int        `json:"unmerged,omitempty"`
+	Oldest     *time.Time `json:"oldest,omitempty"`
+}
+
+type BoardGroup struct {
+	Key   string `json:"key"`
+	Order int64  `json:"order"`
+	Count int    `json:"count"`
+}
+
+type BoardQueryResponse struct {
+	Windows      []BoardPage           `json:"windows"`
+	Columns      map[string]BoardCount `json:"columns"`
+	Statuses     []string              `json:"statuses"`
+	Sources      []TicketSourceInfo    `json:"sources"`
+	SourceCounts map[string]int        `json:"source_counts"`
+	BoardActivity
+	Facets           map[string]map[string]int `json:"facets"`
+	Groups           []BoardGroup              `json:"groups,omitempty"`
+	Total            int                       `json:"total"`
+	NeedsInput       int                       `json:"needs_input"`
+	Eligible         int                       `json:"eligible"`
+	EligibleExcluded []string                  `json:"eligible_excluded"`
+	ProjectPickTotal int                       `json:"project_pick_total"`
+	Stale            bool                      `json:"-"`
+}
+
+type BoardActivity struct {
+	StatusCounts     map[string]int `json:"status_counts"`
+	RunningAgents    int            `json:"running_agents"`
+	AgentRunning     map[string]int `json:"agent_running"`
+	GlobalNeedsInput int            `json:"global_needs_input"`
+}
+
+func (t TicketInfo) LastActivity() *time.Time {
+	var latest *time.Time
+	for _, at := range [...]*time.Time{t.UpdatedAt, t.FinishedAt, t.StartedAt, t.CreatedAt} {
+		if at != nil && (latest == nil || at.After(*latest)) {
+			latest = at
+		}
+	}
+	return latest
+}
+
+func (q BoardQueryRequest) MatchesActivity(t TicketInfo) bool {
+	if len(q.Activity) == 0 {
+		return true
+	}
+	if latest := t.LastActivity(); latest != nil {
+		for _, r := range q.Activity {
+			if r.Contains(latest.UnixMilli()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (q BoardQueryRequest) Validate() error {
+	switch q.View {
+	case "desktop", "phone-home":
+		if q.GroupBy != "" || q.Day != "" || q.TimeZone != "" {
+			return fmt.Errorf("grouping requires the phone-column view")
+		}
+	case "phone-column":
+		if q.Column == "" || (q.GroupBy != "day" && q.GroupBy != "project") {
+			return fmt.Errorf("phone-column requires a column and a group_by value")
+		}
+		if q.GroupBy == "day" {
+			if _, _, err := q.LocalDay(); err != nil {
+				return err
+			}
+		}
+	default:
+		return fmt.Errorf("invalid board view")
+	}
+	if err := q.validateFilters(); err != nil {
+		return err
+	}
+	return q.validateWindows()
+}
+
+func (q BoardQueryRequest) validateFilters() error {
+	if len(q.Excluded) != 0 && q.View != "phone-column" {
+		return fmt.Errorf("exclusions require the phone-column view")
+	}
+	if len(q.Activity) > 32 || len(q.Flags) > 32 || len(q.Text) > 4096 {
+		return fmt.Errorf("too many board query terms")
+	}
+	for _, tokens := range [][]BoardToken{q.Project, q.Agent, q.Epic, q.Machine} {
+		if len(tokens) > 32 {
+			return fmt.Errorf("too many board query tokens")
+		}
+		for _, token := range tokens {
+			if token.Value == "" || len(token.Value) > 1024 {
+				return fmt.Errorf("invalid board token")
+			}
+		}
+	}
+	for _, flag := range q.Flags {
+		switch flag {
+		case "needs-input", "unmerged", "retry", "scheduled":
+		default:
+			return fmt.Errorf("unknown board flag %q", flag)
+		}
+	}
+	for _, r := range q.Activity {
+		if !r.Valid() {
+			return fmt.Errorf("invalid activity range")
+		}
+	}
+	return nil
+}
+
+func (q BoardQueryRequest) validateWindows() error {
+	if len(q.Windows) > 128 {
+		return fmt.Errorf("too many board query windows")
+	}
+	type windowKey struct{ column, group string }
+	seen := make(map[windowKey]bool, len(q.Windows))
+	for _, w := range q.Windows {
+		key := windowKey{w.Column, w.Group}
+		if w.Column == "" || len(w.Column) > 256 || len(w.Group) > 1024 || w.Limit < 1 || w.Limit > BoardPageMax || seen[key] {
+			return fmt.Errorf("invalid or duplicate board window")
+		}
+		if q.View != "phone-column" && w.Group != "" {
+			return fmt.Errorf("window groups require the phone-column view")
+		}
+		if q.View == "phone-column" && w.Column != q.Column && w.Column != ":eligible" {
+			return fmt.Errorf("window does not match phone column")
+		}
+		seen[key] = true
+		if _, err := q.PageOffset(w); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (q BoardQueryRequest) LocalDay() (time.Time, *time.Location, error) {
+	if q.TimeZone == "" || q.TimeZone == "Local" || len(q.TimeZone) > 128 {
+		return time.Time{}, nil, fmt.Errorf("invalid time_zone")
+	}
+	location, err := time.LoadLocation(q.TimeZone)
+	if err != nil {
+		return time.Time{}, nil, fmt.Errorf("invalid time_zone")
+	}
+	day, err := time.ParseInLocation(time.DateOnly, q.Day, location)
+	if err != nil || day.Format(time.DateOnly) != q.Day {
+		return time.Time{}, nil, fmt.Errorf("invalid local day")
+	}
+	return day, location, nil
+}
+
+func (q BoardQueryRequest) pageKey(w BoardWindow) [sha256.Size]byte {
+	q.Windows, q.Retry, q.Excluded = nil, false, nil
+	payload, _ := json.Marshal(struct {
+		Query         BoardQueryRequest
+		Column, Group string
+	}{q, w.Column, w.Group})
+	return sha256.Sum256(payload)
+}
+
+func (q BoardQueryRequest) PageOffset(w BoardWindow) (int, error) {
+	if w.Continue == "" {
+		return 0, nil
+	}
+	if len(w.Continue) != base64.RawURLEncoding.EncodedLen(36) {
+		return 0, fmt.Errorf("invalid board continuation")
+	}
+	data, err := base64.RawURLEncoding.DecodeString(w.Continue)
+	key := q.pageKey(w)
+	if err != nil || len(data) != 36 || [16]byte(data[:16]) != [16]byte(key[:16]) {
+		return 0, fmt.Errorf("continuation does not match the query and window")
+	}
+	offset := binary.BigEndian.Uint32(data[16:])
+	if offset > math.MaxInt32-BoardPageMax {
+		return 0, fmt.Errorf("invalid board offset")
+	}
+	return int(offset), nil
+}
+
+func (q BoardQueryRequest) Continuation(w BoardWindow, offset int, snapshot [sha256.Size]byte) string {
+	key := q.pageKey(w)
+	var data [36]byte
+	copy(data[:16], key[:16])
+	binary.BigEndian.PutUint32(data[16:20], uint32(offset))
+	copy(data[20:], snapshot[:16])
+	return base64.RawURLEncoding.EncodeToString(data[:])
+}
+
+type boardQueryService interface {
+	QueryBoard(context.Context, BoardQueryRequest) BoardQueryResponse
+}
+
+func (s *Server) handleBoardQuery(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.svc.(boardQueryService)
+	if !ok {
+		writeJSONError(w, http.StatusNotImplemented, "Board query is unavailable")
+		return
+	}
+	var req BoardQueryRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, boardRequestMax))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.Decode(new(any)) != io.EOF {
+		writeJSONError(w, http.StatusBadRequest, "Invalid board query JSON")
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	result := svc.QueryBoard(r.Context(), req)
+	if result.Stale {
+		writeJSONError(w, http.StatusConflict, "Board results changed; restart from the first page")
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleBoardActivity(w http.ResponseWriter, _ *http.Request) {
+	svc, ok := s.svc.(interface{ BoardActivity() BoardActivity })
+	if !ok {
+		writeJSONError(w, http.StatusNotImplemented, "Board activity is unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, svc.BoardActivity())
+}

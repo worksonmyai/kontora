@@ -237,6 +237,71 @@ test('Run blocker first uses the saved-settings, start-form and retry paths', as
   }
 });
 
+test('a cold scoped detail loads and revalidates the off-page blocker before running it', async t => {
+  for (const changed of [false, true]) await t.test(changed ? 'still paused at another stage' : 'unchanged', async st => {
+    const node = { ...holder, source: 'primary', status: 'paused' };
+    const app = setup({ blockers: [holder.id] });
+    app.tickets = [];
+    app.boardScoped = true;
+    app.applyTicketUpdate = () => {};
+    let blocker = { id: holder.id, status: 'paused', stage: 'plan', kontora: true, can_control: true };
+    const requests = [];
+    st.mock.method(globalThis, 'fetch', async (url, opts) => {
+      requests.push([opts?.method || 'GET', url]);
+      if (url === '/api/tickets/subject/chain') return { ok: true, json: async () => ({ nodes: [node] }) };
+      if (url === '/api/tickets/subject') return { ok: true, json: async () => app.selectedTicket };
+      if (url === '/api/tickets/prereq') assert.equal(opts.cache, 'no-store');
+      else assert.equal(url, '/api/tickets/prereq/retry');
+      return { ok: true, json: async () => blocker };
+    });
+
+    await app.fetchChain('subject');
+    assert.equal(app.chainResumeMove().endpoint, 'retry');
+    assert.equal(app.tickets.length, 0, 'retaining the action subject must not insert a board row');
+    await app.openRunConfirm(app.selectedTicket);
+    assert.equal(app.runConfirmView().blocker.action, 'Run prereq first');
+    if (changed) blocker = { ...blocker, stage: 'code' };
+    assert.equal((await app.runBlockerFirst()).outcome, changed ? 'obsolete' : 'success');
+    const expected = [['GET', '/api/tickets/subject/chain'], ['GET', '/api/tickets/prereq'],
+      ['GET', '/api/tickets/subject'], ['GET', '/api/tickets/prereq']];
+    if (changed) assert.match(app.error, /review it before trying again/i);
+    else expected.push(['POST', '/api/tickets/prereq/retry']);
+    assert.deepEqual(requests, expected);
+  });
+});
+
+test('scoped palette Set up and run uses the verified off-page subject and rechecks it on submit', async t => {
+  for (const changed of [false, true]) await t.test(changed ? 'changed before submit' : 'unchanged', async st => {
+    const app = setup();
+    const reviewed = { id: 'outside', status: 'open', title: 'Off-page ticket', path: '/repo', kontora: false, can_control: true };
+    let stored = reviewed;
+    app.boardScoped = true;
+    app.paletteScope = reviewed.id;
+    app._paletteScopeTicket = reviewed;
+    app.applyTicketUpdate = () => {};
+    const reads = [], posts = [];
+    st.mock.method(globalThis, 'fetch', async (url, opts) => {
+      if (opts?.method === 'POST') posts.push(url);
+      else reads.push([url, opts?.cache]);
+      return { ok: true, json: async () => stored };
+    });
+
+    const move = app.paletteMoves(reviewed).find(command => command.id === 'start');
+    assert.match(move.label, /Set up and run/);
+    await app._paletteRunAction({ ticketId: reviewed.id, move, fromStatus: reviewed.status });
+    assert.equal(app.initModal, true, app.error);
+    assert.equal(app.initForm.ticketId, reviewed.id);
+    assert.equal(app.lifecycleResolve(reviewed.id), null);
+    if (changed) {
+      stored = { ...stored, status: 'paused' };
+      app.tickets.push(reviewed); // A stale row may come into the window while the modal is open.
+    }
+    assert.equal((await app.submitInitTicket()).outcome, changed ? 'obsolete' : 'success');
+    assert.deepEqual(posts, changed ? [] : ['/api/tickets/outside/init']);
+    assert.deepEqual(reads, Array(3).fill(['/api/tickets/outside', 'no-store']));
+  });
+});
+
 test('a stale, missing or non-primary chain holder cannot start a primary namesake', async t => {
   const primary = { id: holder.id, kontora: true };
   const cases = [

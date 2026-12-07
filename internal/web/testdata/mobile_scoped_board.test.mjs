@@ -242,6 +242,45 @@ test('hiding an active board read keeps the same query dirty until a fresh respo
   app.destroyScopedBoard();
 });
 
+test('in-flight board reads keep event progress only for the matching visit', async () => {
+  const graphRow = (id, progress, { execution = 'run', visit = 'run.2', ...extra } = {}) =>
+    row(id, 'in_progress', { graph_execution: { execution_id: execution, visit_id: visit },
+      ...(progress && { workflow_card_progress: progress }), ...extra });
+  const old = { index: 1, total: 3 };
+  const updated = { index: 1, total: 4 };
+  const rows = ['withdrawn', 'updated', 'new-visit', 'new-execution'].map(id => graphRow(id, old));
+  const board = tickets => ({ groups: [{ key: 'today', order: now, count: tickets.length }], windows: [page(':first', tickets)] });
+  let reads = 0;
+  let finish;
+  const deferred = new Promise(resolve => { finish = resolve; });
+  const app = coordinator(async () => {
+    if (++reads === 1) return board(rows);
+    if (reads === 2) return deferred;
+    throw new Error('Follow-up failed');
+  });
+  app.boardEntry = ticket => ticket;
+  try {
+    await app.refreshScopedBoard();
+    const pending = app.refreshScopedBoard();
+    for (const ticket of [graphRow('withdrawn'), graphRow('updated', updated), graphRow('new-visit'), graphRow('new-execution')]) {
+      app.patchScopedBoardRow(ticket);
+      app.invalidateBoardQuery();
+    }
+    finish(board([
+      graphRow('withdrawn', old, { title: 'Snapshot title' }), graphRow('updated', old),
+      graphRow('new-visit', old, { visit: 'run.3' }), graphRow('new-execution', old, { execution: 'new-run' }),
+      graphRow('unrelated', old),
+    ]));
+    await pending;
+    await assert.rejects(app.refreshScopedBoard(), /Follow-up failed/);
+    const visible = app.mobileScopedPage('open', 'today').tickets;
+    assert.deepEqual(visible.map(t => [t.id, t.workflow_card_progress]),
+      [['withdrawn', undefined], ['updated', updated], ['new-visit', old], ['new-execution', old], ['unrelated', old]]);
+    assert.equal(visible[0].title, 'Snapshot title');
+    assert.equal(Object.hasOwn(visible[0], 'workflow_card_progress'), false);
+  } finally { app.destroyScopedBoard(); }
+});
+
 test('More uses the count endpoint and ignores a retired response', async () => {
   const reads = [];
   const app = state({

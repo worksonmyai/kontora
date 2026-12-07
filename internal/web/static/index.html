@@ -6408,7 +6408,7 @@
                     <template x-if="executionActive(ticket)">
                       <span class="mobile-ios-stage">
                         <span x-show="cardStageProgress(ticket)" class="mobile-ios-segments" role="img" :aria-label="cardStageProgress(ticket)?.label">
-                          <template x-for="(stage, i) in cardStageProgress(ticket) ? ticket.stages : []" :key="i"><span :class="{ 'is-complete': i < ticket.stages.indexOf(ticket.stage), 'is-current': stage === ticket.stage }"></span></template>
+                          <template x-for="(segment, i) in (cardStageProgress(ticket)?.total || 0)" :key="i"><span :class="{ 'is-complete': i < cardStageProgress(ticket)?.index, 'is-current': i === cardStageProgress(ticket)?.index }"></span></template>
                         </span>
                         <span class="mobile-ios-stage-name" x-text="ticket.stage"></span>
                         <span x-show="ticket.started_at" x-text="noteAgo(ticket.started_at)"></span>

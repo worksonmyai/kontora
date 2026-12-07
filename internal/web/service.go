@@ -672,6 +672,11 @@ type ConfigSettings struct {
 	AssistantStream     *bool   `json:"assistant.stream,omitempty"`
 }
 
+type WorkflowCardProgress struct {
+	Index int `json:"index"`
+	Total int `json:"total"`
+}
+
 type TicketInfo struct {
 	Source        string   `json:"source,omitempty"`
 	Revision      string   `json:"revision,omitempty"`
@@ -732,6 +737,8 @@ type TicketInfo struct {
 	WaitingSince    *time.Time `json:"waiting_since,omitempty"`
 	WaitingTool     string     `json:"waiting_tool,omitempty"`
 	WaitingQuestion string     `json:"waiting_question,omitempty"`
+
+	WorkflowCardProgress *WorkflowCardProgress `json:"workflow_card_progress,omitempty"`
 
 	// GetTicket includes RunPreview for managed, unscheduled drafts other than epics.
 	RunPreview      *RunPreview          `json:"run_preview,omitempty"`

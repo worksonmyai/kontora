@@ -409,11 +409,11 @@
   .mobile-ios-meta .mobile-card-id { min-width:0; max-width:42%; color:rgb(var(--tx-log)); font:12px var(--font-technical); }
   .mobile-ios-dot { flex:none; width:7px; height:7px; border-radius:50%; background:hsl(var(--pipe-h,var(--st-open))); }
   .mobile-ios-stage { display:flex; align-items:center; gap:8px; width:100%; color:rgb(var(--tx-3)); font:12px/1.3 var(--font-body); }
-  .mobile-ios-stage-name { color:hsl(var(--st-progress)); font-family:var(--font-technical); }
+  .mobile-ios-stage-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:hsl(var(--st-progress)); font-family:var(--font-technical); }
   .mobile-ios-list .mobile-card-state { font:inherit; flex:none; }
   .mobile-ios-row-open[data-remote] .mobile-ios-meta > .mobile-ios-machine { flex:none; max-width:50%; }
   .mobile-ios-row-open[data-remote] .mobile-ios-meta > .mobile-card-state { min-width:0; flex-shrink:1; }
-  .mobile-ios-segments { flex:1; display:flex; gap:3px; }
+  .mobile-ios-stage > .mobile-ios-segments { flex:1; min-width:56px; display:flex; gap:3px; }
   .mobile-ios-segments > span { flex:1; height:4px; border-radius:2px; background:rgb(var(--surface-700)); }
   .mobile-ios-segments > .is-complete { background:hsl(var(--st-progress) / .5); }
   .mobile-ios-segments > .is-current { background:hsl(var(--st-progress)); }

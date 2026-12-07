@@ -3819,6 +3819,87 @@ describe('custom execution activity', () => {
   });
 });
 
+for (const width of [390, 1280]) test(`flat graph board-card progress / ${width}px`, async t => {
+  const finish = 'final-review-and-prepare-the-release-for-the-next-environment';
+  const nodes = [
+    { id: finish, type: 'agent', template: 'code' }, { id: 'done', type: 'end', status: 'done' },
+    { id: 'verify', type: 'check' }, { id: 'stop', type: 'end', status: 'paused' },
+    { id: 'write', type: 'agent', template: 'code' },
+  ];
+  const edges = [
+    ['verify', 'pass', finish], ['write', 'failed', 'stop'], [finish, 'complete', 'done'],
+    ['write', 'complete', 'verify'], ['verify', 'fail', 'stop'], [finish, 'failed', 'stop'],
+  ].map(([node, port, to]) => ({ from: { node, port }, to }));
+  const graph = { version: 2, entry: 'write', nodes, edges };
+  const running = { status: 'in_progress', execution_active: true, started_at: stamp };
+  const flat = ticket('kon-flat', 'Flat graph', {
+    ...running, pipeline: 'flat', stage: 'verify', stages: undefined, graph_definition: graph,
+    graph_execution: { execution_id: 'flat-run', revision: 2, current_node: 'verify', visit: 2, visit_id: 'flat-run.2' },
+    workflow_card_progress: { index: 1, total: 3 },
+  });
+  const branching = ticket('kon-branching', 'Branching graph', {
+    ...running, pipeline: 'branching', stage: 'verify', stages: undefined,
+    graph_definition: { ...graph, edges: edges.map((edge, i) => i === 1 ? { ...edge, to: finish } : edge) },
+    graph_execution: { execution_id: 'branching-run', revision: 2, current_node: 'verify', visit: 2 },
+  });
+  const legacy = ticket('kon-legacy', 'Legacy pipeline', { ...running, stage: 'code' });
+  await withPage(t, width, 'dark', async (page, fixture) => {
+    const phone = width < 768;
+    if (phone) await selectPhoneStatus(page, 'in_progress');
+    const card = id => phone ? phoneRow(page, id) : page.locator(`#col-in_progress [data-ticket-id="${id}"]`);
+    const stage = row => row.locator(phone ? '.mobile-ios-stage-name' : '.card-stage .truncate');
+    const track = row => row.locator(phone ? '.mobile-ios-segments' : '.card-stage-track');
+    const segmentStates = row => track(row).locator(':scope > span').evaluateAll(nodes => nodes.map(node =>
+      node.dataset.state || (node.classList.contains('is-complete') ? 'done' : node.classList.contains('is-current') ? 'current' : 'next')));
+    const assertProgress = async (row, label, expected) => {
+      await expect(row.getByRole('img', { name: label, exact: true })).toBeVisible();
+      await expect.poll(() => segmentStates(row)).toEqual(expected);
+      if (phone) {
+        await expect.poll(() => track(row).locator(':scope > span').evaluateAll(nodes =>
+          nodes.map(node => node.getBoundingClientRect().width > 0))).toEqual(expected.map(() => true));
+      }
+    };
+    const flatCard = card(flat.id);
+    await assertProgress(flatCard, 'Stage 2 of 3: verify', ['done', 'current', 'next']);
+    if (!phone) await expect(flatCard.getByText('2/3', { exact: true })).toBeVisible();
+    await expect(stage(card(branching.id))).toHaveText('verify');
+    await expect(track(card(branching.id))).toBeHidden();
+    await assertProgress(card(legacy.id), 'Stage 2 of 2: code', ['done', 'current']);
+
+    const record = fixture.records.get(`primary/${flat.id}`);
+    const publish = () => page.evaluate(update => window.__fixtureSSE.filter(s => !s.closed && s.url === '/api/events')
+      .forEach(s => s.emit('ticket_updated', update)), record);
+    if (!phone) await flatCard.focus();
+    record.stage = finish;
+    record.graph_execution = { ...record.graph_execution, revision: 3, current_node: finish, visit: 3, visit_id: 'flat-run.3' };
+    record.workflow_card_progress = { index: 2, total: 3 };
+    await publish();
+    await assertProgress(flatCard, `Stage 3 of 3: ${finish}`, ['done', 'done', 'current']);
+    const menuButton = flatCard.getByRole('button', { name: 'More actions' });
+    if (!phone) {
+      await expect(flatCard.getByText('3/3', { exact: true })).toBeVisible();
+      await expect(flatCard).toBeFocused();
+      await menuButton.focus();
+    }
+
+    const held = fixture.holdSnapshot();
+    await page.evaluate(() => { void Alpine.$data(document.body).refreshScopedBoard(); });
+    await held.started;
+    fixture.behavior.boardFailure = 'Fixture board refresh failed';
+    delete record.workflow_card_progress;
+    await publish();
+    await expect(track(flatCard)).toBeHidden();
+    await settleRead(page, held);
+    await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).ticketsLoadError)).toBe('Failed to load board');
+    await expect(track(flatCard)).toBeHidden();
+    await expect(stage(flatCard)).toHaveText(finish);
+    if (!phone) {
+      await expect(flatCard.getByText('3/3', { exact: true })).toHaveCount(0);
+      await expect(menuButton).toBeFocused();
+    }
+  }, { records: [flat, branching, legacy] });
+});
+
 describe('mobile desktop parity', () => {
   for (const width of [320, 390]) for (const theme of themes) {
     test(`parity review title geometry and run evidence / ${width}px / ${theme}`, async t => {

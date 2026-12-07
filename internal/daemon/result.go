@@ -1193,9 +1193,13 @@ func (d *Daemon) retainFinalizationReservation(ctx context.Context, t *ticket.Ti
 
 func (d *Daemon) retainFinalizationReservationLocked(ctx context.Context, t *ticket.Ticket) {
 	retainOrdinaryReservation(ctx)
+	hadPosition := d.workflowCardProgressLocked(d.tickets[t.ID]) != nil
 	delete(d.running, t.ID)
 	transferred := ctx.Value(dispatchPoolKey{}) != nil
 	d.reserveRecoveredExecutionLocked(t, transferred)
+	if hadPosition {
+		d.publishTicketSnapshotLocked(t.ID)
+	}
 }
 
 func (d *Daemon) branchHolderLocked(key string) (string, bool) {

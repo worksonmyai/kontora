@@ -817,6 +817,16 @@ func (d *Daemon) conditionLaunchStopped(condition *workflowConditionJournal) (bo
 	return true, nil
 }
 
+func (d *Daemon) stoppedLaunchFromPreviousInstance(t *ticket.Ticket, rec *executionRecord) bool {
+	j, err := d.ticketLaunchJournal()
+	if err != nil {
+		return false
+	}
+	r, err := j.Load(t.ID)
+	return err == nil && r.State == launchjournal.Stopped && r.Poll == "" && r.Evaluation == "" &&
+		r.Instance == rec.Instance && r.Invocation == rec.Invocation.ID && matchesLaunchClaim(t, r.Instance, r.Started, r.Invocation)
+}
+
 // Keep a stopped tombstone until the next generation so crash recovery does
 // not confuse a missing journal with positive evidence. An existing stopped
 // workflow result remains usable on upgrade if it belongs to this invocation.

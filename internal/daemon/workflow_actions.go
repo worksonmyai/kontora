@@ -148,8 +148,8 @@ func (d *Daemon) WorkflowRestart(id string) error {
 func (d *Daemon) prepareWorkflowRunLocked(cfg *config.Config, repo app.MutationRepository, st *app.StoredTicket, retry bool) error {
 	t := st.Ticket
 	id := t.ID
-	if d.claimedElsewhere(t) || t.HasOwnershipMetadata() {
-		return fmt.Errorf("%w: workflow is owned by another instance or orchestrator", web.ErrInvalidState)
+	if t.HasOwnershipMetadata() {
+		return fmt.Errorf("%w: workflow is managed by an orchestrator", web.ErrInvalidState)
 	}
 	probePending := d.workflowProbeActiveLocked(id) || d.workflowProbeRecoveryPendingLocked(id)
 	if d.workflowPluginPolls[id] != nil || d.launchHeld[id] != nil {
@@ -173,6 +173,9 @@ func (d *Daemon) prepareWorkflowRunLocked(cfg *config.Config, repo app.MutationR
 		if retained {
 			return fmt.Errorf("%w: previous workflow run is still reserved", web.ErrInvalidState)
 		}
+		if d.claimedElsewhere(t) {
+			return fmt.Errorf("%w: workflow is claimed by %q and has no local execution record", web.ErrInvalidState, t.ClaimedBy)
+		}
 		if probePending {
 			return d.reconcileProbeForRunLocked(cfg, repo, st)
 		}
@@ -192,10 +195,17 @@ func (d *Daemon) prepareWorkflowRunLocked(cfg *config.Config, repo app.MutationR
 
 func (d *Daemon) reconcileInvocationForRunLocked(cfg *config.Config, repo app.MutationRepository, st *app.StoredTicket, rec *executionRecord) error {
 	t, id := st.Ticket, st.Ticket.ID
-	if rec.Instance != d.instanceName {
-		return fmt.Errorf("%w: previous invocation journal belongs to another instance", web.ErrInvalidState)
+	acknowledged := rec.Phase == "acknowledged" && workflowAcknowledgementMatches(t, rec)
+	renamed := rec.Instance != d.instanceName
+	if renamed {
+		adopted := acknowledged && t.ClaimedBy == "" && t.InvocationID == "" && t.GraphState.Revision == rec.RecoveryState.Revision
+		if rec.Instance == "" || t.ClaimedBy != rec.Instance && !adopted {
+			return fmt.Errorf("%w: local invocation journal does not match the workflow claim", web.ErrInvalidState)
+		}
+	} else if d.claimedElsewhere(t) {
+		return fmt.Errorf("%w: workflow is claimed by %q, not the owner of the local invocation journal", web.ErrInvalidState, t.ClaimedBy)
 	}
-	if rec.Phase == "acknowledged" && workflowAcknowledgementMatches(t, rec) {
+	if acknowledged {
 		d.reconcileWorkflowAcknowledgementLocked(t, st.FilePath, rec)
 		if _, err := os.Lstat(executionPath(cfg, id)); !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: could not finish reconciling the previous workflow invocation", web.ErrInvalidState)
@@ -209,9 +219,14 @@ func (d *Daemon) reconcileInvocationForRunLocked(cfg *config.Config, repo app.Mu
 	if rec.HookTermination == "pending" {
 		return fmt.Errorf("%w: previous workflow hook is not confirmed stopped", web.ErrInvalidState)
 	}
-	if rec.RunnerTermination != process.TerminationNotStarted && rec.RunnerTermination != process.TerminationProcessGroupGone &&
-		(!d.journalRunner || !d.ticketLaunchStopped(t)) {
-		return fmt.Errorf("%w: previous workflow invocation is not confirmed stopped", web.ErrInvalidState)
+	if rec.RunnerTermination != process.TerminationNotStarted && rec.RunnerTermination != process.TerminationProcessGroupGone {
+		stopped := d.journalRunner && !renamed && d.ticketLaunchStopped(t)
+		if renamed {
+			stopped = d.stoppedLaunchFromPreviousInstance(t, rec)
+		}
+		if !stopped {
+			return fmt.Errorf("%w: previous workflow invocation is not confirmed stopped", web.ErrInvalidState)
+		}
 	}
 	d.removeResumeRecord(cfg, id, t.Stage)
 	return d.retireInterruptedWorkflowLocked(cfg, repo, st, rec)
@@ -223,7 +238,7 @@ func (d *Daemon) reconcileConditionForRunLocked(cfg *config.Config, st *app.Stor
 	if err != nil {
 		return fmt.Errorf("%w: read previous workflow condition: %v", web.ErrInvalidState, err)
 	}
-	if j.Instance != d.instanceName || !j.matches(t, st.FilePath) || j.Fingerprint != t.GraphState.DefinitionFingerprint {
+	if d.claimedElsewhere(t) || j.Instance != d.instanceName || !j.matches(t, st.FilePath) || j.Fingerprint != t.GraphState.DefinitionFingerprint {
 		return fmt.Errorf("%w: previous condition journal does not match the workflow", web.ErrInvalidState)
 	}
 	if retry {
@@ -237,6 +252,10 @@ func (d *Daemon) reconcileConditionForRunLocked(cfg *config.Config, st *app.Stor
 	}
 	if j.Result == nil || j.Result.TerminationUncertain || j.Result.EvaluationID != j.EvaluationID || j.Result.NodeID != j.NodeID {
 		stopped, err := d.conditionLaunchStopped(j)
+		if !stopped && err == nil && j.Window != nil {
+			err = d.confirmConditionWindow(cfg, j, false)
+			stopped = err == nil
+		}
 		if err != nil || !stopped {
 			return fmt.Errorf("%w: previous workflow condition is not confirmed stopped", web.ErrInvalidState)
 		}
@@ -260,7 +279,7 @@ func (d *Daemon) retireInterruptedWorkflowLocked(cfg *config.Config, repo app.Mu
 	if err := saveExecution(cfg, rec); err != nil {
 		return err
 	}
-	if err := installRecoveryAcknowledgement(t, rec); err != nil {
+	if err := d.installRecoveryAcknowledgement(t, rec); err != nil {
 		return err
 	}
 	if err := repo.Save(st); err != nil {
@@ -274,7 +293,12 @@ func (d *Daemon) retireInterruptedWorkflowLocked(cfg *config.Config, repo app.Mu
 	return nil
 }
 
-func installRecoveryAcknowledgement(t *ticket.Ticket, rec *executionRecord) error {
+func (d *Daemon) installRecoveryAcknowledgement(t *ticket.Ticket, rec *executionRecord) error {
+	if rec.Instance != d.instanceName && t.ClaimedBy == rec.Instance {
+		if err := t.DeleteField("claimed_by"); err != nil {
+			return err
+		}
+	}
 	if err := t.SetField("graph_state", rec.RecoveryState.Clone()); err != nil {
 		return err
 	}
@@ -351,7 +375,7 @@ func (d *Daemon) reconcileWorkflowAcknowledgementLocked(t *ticket.Ticket, path s
 	before := t.Clone()
 	var err error
 	if !committed {
-		err = installRecoveryAcknowledgement(t, rec)
+		err = d.installRecoveryAcknowledgement(t, rec)
 	} else {
 		// A saved acknowledgement may still lack the pending history.
 		err = preserveWorkflowRecoveryHistory(t, rec)

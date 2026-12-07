@@ -35,6 +35,13 @@ func TestWorkflowRetryAndRestartRetainedLiveRun(t *testing.T) {
 			{mode: "reviewing"},
 			{mode: "stale execution"},
 			{mode: "stale revision"},
+			{mode: "renamed instance with stopped runner", canResume: true},
+			{mode: "renamed instance with stopped launch", canResume: true},
+			{mode: "renamed instance before acknowledgement save", canResume: true},
+			{mode: "renamed instance after acknowledgement save", canResume: true},
+			{mode: "renamed instance with wrong launch"},
+			{mode: "renamed instance with unfinished hook"},
+			{mode: "foreign claim with local journal"},
 		} {
 			t.Run(control.name+"/"+tc.mode, func(t *testing.T) {
 				f := workflowActionFixture(t)
@@ -76,6 +83,36 @@ func TestWorkflowRetryAndRestartRetainedLiveRun(t *testing.T) {
 					f.write(t)
 				case "stale revision":
 					f.rec.GraphBefore.Revision--
+				case "foreign claim with local journal":
+					require.NoError(t, f.tkt.SetField("claimed_by", "other-machine"))
+					f.write(t)
+				case "renamed instance with stopped runner", "renamed instance with stopped launch", "renamed instance with wrong launch",
+					"renamed instance with unfinished hook", "renamed instance before acknowledgement save", "renamed instance after acknowledgement save":
+					f.rec.Instance = "previous-name"
+					require.NoError(t, f.tkt.SetField("claimed_by", f.rec.Instance))
+					switch tc.mode {
+					case "renamed instance with stopped launch", "renamed instance with wrong launch":
+						f.rec.RunnerTermination = process.TerminationUnknown
+						f.d.journalRunner = true
+						launches, err := f.d.ticketLaunchJournal()
+						require.NoError(t, err)
+						r := launchjournal.Record{TicketID: f.tkt.ID, Instance: f.rec.Instance, Generation: "former-launch",
+							State: launchjournal.Stopped, Invocation: f.rec.Invocation.ID, Started: executionOf(f.tkt).started}
+						if tc.mode == "renamed instance with wrong launch" {
+							r.Invocation = "other-invocation"
+						}
+						require.NoError(t, launches.Replace(nil, r))
+					case "renamed instance with unfinished hook":
+						f.rec.HookTermination = "pending"
+					case "renamed instance before acknowledgement save", "renamed instance after acknowledgement save":
+						f.rec.Phase = "acknowledged"
+						f.rec.RecoveryState = f.tkt.GraphState.Clone()
+						f.rec.RecoveryState.Revision++
+						if tc.mode == "renamed instance after acknowledgement save" {
+							require.NoError(t, f.d.installRecoveryAcknowledgement(f.tkt, f.rec))
+						}
+					}
+					f.write(t)
 				}
 				require.NoError(t, saveExecution(f.h.cfg, f.rec))
 				before := f.h.readTask(f.tkt.ID + ".md")
@@ -99,6 +136,9 @@ func TestWorkflowRetryAndRestartRetainedLiveRun(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, ticket.StatusTodo, got.Status)
 				assert.Empty(t, got.InvocationID)
+				if f.rec.Instance != f.d.instanceName {
+					assert.Empty(t, got.ClaimedBy)
+				}
 				if control.name == "retry" {
 					assert.Equal(t, before.GraphState.ExecutionID, got.GraphState.ExecutionID)
 					assert.Equal(t, before.GraphState.VisitID, got.GraphState.VisitID)
@@ -221,7 +261,7 @@ func TestWorkflowAcknowledgementReplayPreservesPendingHistory(t *testing.T) {
 			f.rec.RecoveryState = f.tkt.GraphState.Clone()
 			f.rec.RecoveryState.Revision++
 			if point != "before ticket save" {
-				require.NoError(t, installRecoveryAcknowledgement(f.tkt, f.rec))
+				require.NoError(t, f.d.installRecoveryAcknowledgement(f.tkt, f.rec))
 				require.NoError(t, f.tkt.SetField("last_error", "workflow recovery acknowledged; retry the node or restart the workflow explicitly"))
 				if point != "after ticket save" {
 					require.NoError(t, f.tkt.SetField("history", []ticket.HistoryEntry{}))

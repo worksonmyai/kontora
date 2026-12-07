@@ -101,7 +101,7 @@ func TestWorkflowRecoveryAcknowledgementReplay(t *testing.T) {
 			f.rec.RecoveryState = f.tkt.GraphState.Clone()
 			f.rec.RecoveryState.Revision++
 			if point != "before ticket save" {
-				require.NoError(t, installRecoveryAcknowledgement(f.tkt, f.rec))
+				require.NoError(t, f.d.installRecoveryAcknowledgement(f.tkt, f.rec))
 				if point == "operator move after save" {
 					require.NoError(t, f.tkt.SetField("status", "open"))
 				}

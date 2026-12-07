@@ -565,7 +565,10 @@ not undo prior effects.
 
 For **Retry**, **Run again**, and **Restart workflow**, the daemon handles cleanup
 and clears eligible recovery records once it confirms the prior work stopped.
-Otherwise, it reports what is still active or uncertain and blocks replacement.
+For an interrupted workflow invocation, a change to `instance_name` does not
+prevent recovery when the local journal matches the old claim and confirms it
+stopped. Otherwise, the daemon reports what is still active or uncertain and
+blocks replacement.
 A missing tmux window does not prove that detached processes stopped. Offline
 retry cannot clear interrupted executions. Use the dashboard or a
 [daemon-backed CLI retry](cli.md#kontora-retry-ticket_id).

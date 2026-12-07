@@ -79,6 +79,92 @@ func AdvanceGraph(graph *config.WorkflowGraph, stage string, state *ticket.Graph
 	return a
 }
 
+type GraphSelection struct {
+	Stage  string
+	State  *ticket.GraphState // nil for a same-visit selection
+	Status ticket.Status      // empty for set-stage
+}
+
+func SelectGraphNode(graph *config.WorkflowGraph, stage string, state *ticket.GraphState, target string) (GraphSelection, error) {
+	return selectGraphCursor(graph, stage, state, target, "set-stage")
+}
+
+func SkipGraphNode(graph *config.WorkflowGraph, stage string, state *ticket.GraphState) (GraphSelection, error) {
+	return selectGraphCursor(graph, stage, state, "", "skip")
+}
+
+func selectGraphCursor(graph *config.WorkflowGraph, stage string, state *ticket.GraphState, target, kind string) (GraphSelection, error) {
+	a := GraphAdvance{Stage: stage, State: state.Clone()}
+	if reason := a.validateInput(graph); reason != "" {
+		return GraphSelection{}, fmt.Errorf("%s", reason)
+	}
+	source, reason := a.prepareCursor(graph, nil)
+	if reason != "" {
+		return GraphSelection{}, fmt.Errorf("%s", reason)
+	}
+	skip := kind == "skip"
+	if skip {
+		stage = source.ID
+		target = graphSkipTarget(graph, source)
+	}
+	node, found := graph.Node(target)
+	var status ticket.Status
+	switch {
+	case found && node.Executable():
+		if !skip && node.ID == stage && state.Visit != 0 {
+			return GraphSelection{}, nil
+		}
+		if !allocateGraphVisit(a.State) {
+			return GraphSelection{}, fmt.Errorf("graph visit overflow")
+		}
+		if skip {
+			status = ticket.StatusTodo
+		}
+	case skip && found && node.Type == "end":
+		status = graphEndStatus(node)
+		if status == "" {
+			return GraphSelection{}, fmt.Errorf("invalid end status")
+		}
+	case skip:
+		return GraphSelection{}, fmt.Errorf("cannot skip node %q directly to an executable or end node; use set-stage", source.ID)
+	default:
+		return GraphSelection{}, fmt.Errorf("node %q is not an executable node in this workflow; use kontora view to list nodes", target)
+	}
+	s := a.State
+	if s.Wait != nil {
+		s.WaitHistory = append(s.WaitHistory, *s.Wait)
+	}
+	s.Wait, s.LastResult, s.Handoff, s.Wake = nil, nil, nil, nil
+	s.WakeCount, s.Continuation = 0, false
+	s.Overrides = append(s.Overrides, ticket.GraphOverride{Kind: kind, From: stage, To: target, Revision: s.Revision})
+	return GraphSelection{Stage: target, State: s, Status: status}, nil
+}
+
+func graphSkipTarget(graph *config.WorkflowGraph, node config.WorkflowNode) string {
+	switch node.Type {
+	case "agent":
+		target, _ := graph.Target(node.ID, "complete")
+		return target
+	case "check":
+		target, _ := graph.Target(node.ID, "pass")
+		return target
+	case "action", "condition":
+		var target string
+		for _, edge := range graph.Edges {
+			if edge.From.Node != node.ID {
+				continue
+			}
+			if target != "" && target != edge.To {
+				return ""
+			}
+			target = edge.To
+		}
+		return target
+	default:
+		return ""
+	}
+}
+
 // ReleaseGraphWait follows a port of a registered declared wait. The caller owns release authority, timing and
 // evidence; this interpreter only validates identity and chooses graph edges.
 func ReleaseGraphWait(graph *config.WorkflowGraph, stage string, state *ticket.GraphState, port string) GraphAdvance {
@@ -278,7 +364,8 @@ func StartGraphAt(graph *config.WorkflowGraph, start string, state *ticket.Graph
 }
 
 func hasExecutionEvidence(s *ticket.GraphState) bool {
-	return s.Visit != 0 || s.LastResult != nil || s.Handoff != nil || len(s.LoopCounts) != 0 || len(s.Transitions) != 0 || s.Wait != nil || s.Wake != nil || s.WakeCount != 0 || len(s.WaitHistory) != 0 || s.Continuation
+	return s.Visit != 0 || s.LastResult != nil || s.Handoff != nil || len(s.LoopCounts) != 0 || len(s.Transitions) != 0 || len(s.Overrides) != 0 ||
+		s.Wait != nil || s.Wake != nil || s.WakeCount != 0 || len(s.WaitHistory) != 0 || s.Continuation
 }
 
 func (a *GraphAdvance) prepareCursor(graph *config.WorkflowGraph, completion *GraphCompletion) (config.WorkflowNode, string) {
@@ -383,11 +470,9 @@ func (a GraphAdvance) traverse(graph *config.WorkflowGraph) GraphAdvance {
 		}
 		switch {
 		case node.Executable():
-			if s.Visit == math.MaxUint64 {
+			if !allocateGraphVisit(s) {
 				return a.pause("graph visit overflow")
 			}
-			s.Visit++
-			s.VisitID = graphVisitID(s)
 			if node.Type == "agent" && node.Handoff == config.WorkflowHandoffPrevious && matchesPendingHandoff(s) {
 				s.Handoff.DestinationVisitID = s.VisitID
 			} else {
@@ -426,8 +511,8 @@ func (a GraphAdvance) traverse(graph *config.WorkflowGraph) GraphAdvance {
 				return a.pause(reason)
 			}
 		case node.Type == "end":
-			status := ticket.Status(node.Status)
-			if status != ticket.StatusDone && status != ticket.StatusHumanReview && status != ticket.StatusPaused && !ticket.IsCustomRunningStatus(status) {
+			status := graphEndStatus(node)
+			if status == "" {
 				return a.pause("invalid end status")
 			}
 			s.Handoff = nil
@@ -479,6 +564,23 @@ func (a *GraphAdvance) follow(graph *config.WorkflowGraph, from, port string, lo
 	a.Edges = append(a.Edges, edge)
 	a.State.Transitions = append(a.State.Transitions, edge)
 	a.Stage = to
+	return true
+}
+
+func graphEndStatus(node config.WorkflowNode) ticket.Status {
+	status := ticket.Status(node.Status)
+	if status == ticket.StatusDone || status == ticket.StatusHumanReview || status == ticket.StatusPaused || ticket.IsCustomRunningStatus(status) {
+		return status
+	}
+	return ""
+}
+
+func allocateGraphVisit(s *ticket.GraphState) bool {
+	if s.Visit == math.MaxUint64 {
+		return false
+	}
+	s.Visit++
+	s.VisitID = graphVisitID(s)
 	return true
 }
 

@@ -51,6 +51,152 @@ func (d *Daemon) checkWorkflowActionLocked(t *ticket.Ticket, reconcile bool) err
 	return nil
 }
 
+func (d *Daemon) overrideWorkflowStageLocked(cfg *config.Config, repo app.MutationRepository, st *app.StoredTicket, target *string) (bool, error) {
+	t := st.Ticket
+	if err := app.ValidateWorkflowIdentity(cfg, t); err != nil {
+		return false, err
+	}
+	if err := d.checkWorkflowActionLocked(t, false); err != nil {
+		return false, err
+	}
+	if t.HasOwnershipMetadata() || d.claimedElsewhere(t) {
+		return false, fmt.Errorf("%w: workflow is owned by another instance or orchestrator", web.ErrInvalidState)
+	}
+	if t.Kind == ticket.KindEpic {
+		return false, fmt.Errorf("%w: cannot override an epic's stage", web.ErrInvalidState)
+	}
+	if err := d.checkWorkflowOverrideStoppedLocked(cfg, st); err != nil {
+		return false, err
+	}
+	graph := cfg.Pipelines[t.Pipeline].Graph
+	fingerprint, err := workflowFingerprint(cfg, t, graph)
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", web.ErrInvalidState, err)
+	}
+	state := t.GraphState
+	if state == nil {
+		if target == nil && t.Stage != "" && t.Stage != graph.Entry {
+			return false, fmt.Errorf("%w: stage %q predates the graph execution; use set-stage to select a node or workflow-restart to start at %q", web.ErrInvalidState, t.Stage, graph.Entry)
+		}
+		state = &ticket.GraphState{Version: workflowStateVersion(graph), ExecutionID: newSessionID(), DefinitionFingerprint: fingerprint}
+	} else if state.DefinitionFingerprint != fingerprint {
+		return false, fmt.Errorf("%w: workflow definition changed; restore it or use workflow-restart", web.ErrInvalidState)
+	}
+	var selection pipeline.GraphSelection
+	if target == nil {
+		selection, err = pipeline.SkipGraphNode(graph, t.Stage, state)
+	} else {
+		selection, err = pipeline.SelectGraphNode(graph, t.Stage, state, *target)
+	}
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", web.ErrInvalidState, err)
+	}
+	if selection.State == nil {
+		return false, nil
+	}
+	populateWorkflowDisplay(selection.State, graph)
+	if err := t.SetField("graph_state", selection.State); err != nil {
+		return false, err
+	}
+	if err := t.SetField("stage", selection.Stage); err != nil {
+		return false, err
+	}
+	if target == nil {
+		if err := d.applyWorkflowSkip(cfg, t, selection.Status); err != nil {
+			return false, err
+		}
+	}
+	if err := repo.Save(st); err != nil {
+		return false, err
+	}
+	if target == nil {
+		if selection.Status == ticket.StatusTodo {
+			if pickupDependenciesResolved(cfg, repo, t.Deps) {
+				d.enqueueReadyLocked(t, true)
+			} else {
+				d.removeQueuedLocked(t.ID)
+			}
+		} else {
+			d.removeQueuedLocked(t.ID)
+		}
+	}
+	return true, nil
+}
+
+func (d *Daemon) checkWorkflowOverrideStoppedLocked(cfg *config.Config, st *app.StoredTicket) error {
+	t, id := st.Ticket, st.Ticket.ID
+	if _, retained := d.recoveredReservations[id]; retained || d.executions[id] != nil || d.workflowPluginPolls[id] != nil || d.workflowProbeRecoveryPendingLocked(id) {
+		return fmt.Errorf("%w: previous workflow run or probe has not stopped or retired", web.ErrInvalidState)
+	}
+	if _, err := loadExecution(cfg, id); t.InvocationID != "" || !errors.Is(err, os.ErrNotExist) || workflowConditionJournalExists(cfg, id) {
+		return fmt.Errorf("%w: previous workflow invocation or condition is unresolved; inspect ticket detail and logs, and use retry only to resume work", web.ErrInvalidState)
+	}
+	if workflowControlPending(cfg, id) {
+		return d.workflowControlJournalConflict(id)
+	}
+	s := t.GraphState
+	if s == nil {
+		return nil
+	}
+	if w := s.Wait; w != nil {
+		if !w.Disarmed {
+			return fmt.Errorf("%w: pause the workflow wait before changing nodes", web.ErrInvalidState)
+		}
+		if w.Phase != "pending" && w.Phase != "ready" {
+			return fmt.Errorf("%w: previous workflow probe is not confirmed stopped", web.ErrInvalidState)
+		}
+		switch {
+		case ticket.IsPluginWaitKind(w.Kind):
+			if d.pluginReleasePending(t) {
+				return workflowReleaseConflict("plugin wait has a release journal to replay")
+			}
+		case w.Kind == "human" || w.Kind == "deployment":
+			return d.checkWorkflowOverrideReleaseLocked(t, st.FilePath)
+		}
+	} else if s.Continuation && t.Status == ticket.StatusTodo {
+		return fmt.Errorf("%w: pause the workflow continuation before changing nodes", web.ErrInvalidState)
+	}
+	return nil
+}
+
+func (d *Daemon) checkWorkflowOverrideReleaseLocked(t *ticket.Ticket, path string) error {
+	err := d.scanBoardWorkflowEvents(func(event *workflowEvent) error {
+		for _, application := range event.Applications {
+			if application.matchesWaitRevision(t, path) {
+				return workflowReleaseConflict("wait already has an accepted release receipt")
+			}
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, web.ErrInvalidState) {
+		return workflowReleaseConflict(fmt.Sprintf("cannot confirm release state: %v", err))
+	}
+	return err
+}
+
+func (d *Daemon) applyWorkflowSkip(cfg *config.Config, t *ticket.Ticket, status ticket.Status) error {
+	if status == ticket.StatusTodo {
+		if _, err := app.ApplyNotifyDefaults(cfg, t); err != nil {
+			return err
+		}
+		if err := t.SetField("attempt", 0); err != nil {
+			return err
+		}
+	}
+	if err := t.SetField("status", string(status)); err != nil {
+		return err
+	}
+	if status == ticket.StatusDone {
+		if err := t.SetField("completed_at", d.waitNow().UTC()); err != nil {
+			return err
+		}
+	}
+	if err := t.SetField("last_error", ""); err != nil {
+		return err
+	}
+	return t.ClearSchedule()
+}
+
 func (d *Daemon) retryTicketRequest(ctx context.Context, id string, explicit bool) error {
 	_, err := d.buildServiceContext(ctx).RetryWithSetup(id, func(scoped app.MutationRepository, st *app.StoredTicket) error {
 		if d.launchBlocksPickup(id) {

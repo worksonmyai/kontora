@@ -404,7 +404,7 @@ func (s *Service) skip(id string) (Result, error) {
 
 func (s *Service) stageChangePipeline(t *ticket.Ticket) (config.Pipeline, error) {
 	if t.GraphState != nil || s.cfg().Pipelines[t.Pipeline].IsGraph() {
-		return nil, fmt.Errorf("%w: skip and set-stage are not supported for graph workflows; use retry or workflow-restart", ErrInvalidState)
+		return nil, fmt.Errorf("%w: skip and set-stage for graph workflows require the owning daemon", ErrInvalidState)
 	}
 	if t.IsRunning() {
 		return nil, fmt.Errorf("%w: cannot change the stage of ticket %s while it is running; pause first and wait for the agent to stop", ErrInvalidState, t.ID)

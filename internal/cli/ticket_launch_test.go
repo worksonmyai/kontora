@@ -205,6 +205,71 @@ graph_state:
 	}
 }
 
+func TestLocalGraphStageActionsRequireVerifiedDaemon(t *testing.T) {
+	for _, tc := range []struct{ name, fields, wantError string }{
+		{name: "configured graph", fields: "pipeline: graph\n"},
+		{name: "saved graph without definition", fields: "graph_state: {version: 1}\n"},
+		{name: "wrong board", fields: "pipeline: graph\n", wantError: "does not match requested board"},
+		{name: "offline", fields: "pipeline: graph\n", wantError: "local daemon API disabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := loadAttachTestConfig(t, t.TempDir())
+			cfg.Pipelines = map[string]config.PipelineDefinition{"graph": {Graph: &config.WorkflowGraph{Version: 2}}}
+			const filename = "tst-001.md"
+			body := "---\nid: tst-001\nstatus: paused\nkontora: true\n" + tc.fields + "---\n# Ticket\n"
+			writeTicket(t, cfg.TicketsDir, filename, body)
+			var verified, posted atomic.Int32
+			board := cfg.TicketsDir
+			if tc.name == "wrong board" {
+				board = t.TempDir()
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, _ *http.Request) {
+				verified.Add(1)
+				_ = json.NewEncoder(w).Encode(web.ConfigInfo{TicketsDir: board})
+			})
+			mux.HandleFunc("POST /api/tickets/tst-001/{action}", func(w http.ResponseWriter, r *http.Request) {
+				assert.Positive(t, verified.Load())
+				assert.Equal(t, web.StagePipelineGraph, r.URL.Query().Get(web.ExpectedStagePipelineKind))
+				posted.Add(1)
+				switch r.PathValue("action") {
+				case "set-stage":
+					var payload map[string]string
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+					assert.Equal(t, map[string]string{"stage": "review"}, payload)
+				case "skip":
+					assert.Zero(t, r.ContentLength)
+				default:
+					t.Errorf("unexpected action: %s", r.URL.Path)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			configureTestAPI(cfg, srv)
+			if tc.name == "offline" {
+				cfg.Web.Enabled = new(false)
+			}
+			for _, err := range []error{SetStage(cfg, "tst", "review"), Skip(cfg, "tst")} {
+				if tc.wantError == "" {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, "requires the owning daemon")
+					require.ErrorContains(t, err, tc.wantError)
+				}
+			}
+			if tc.wantError == "" {
+				assert.EqualValues(t, 2, posted.Load())
+			} else {
+				assert.Zero(t, posted.Load())
+			}
+			data, err := os.ReadFile(filepath.Join(cfg.TicketsDir, filename))
+			require.NoError(t, err)
+			assert.Equal(t, body, string(data))
+		})
+	}
+}
+
 func TestLocalRetryUsesDaemonForInterruptedWorkflow(t *testing.T) {
 	cfg := loadAttachTestConfig(t, t.TempDir())
 	holdDaemonLock(t, cfg.DaemonLockPath())

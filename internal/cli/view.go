@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
 // historyStage labels a history row with its stage, marking a run that rewrote
@@ -47,7 +49,7 @@ func View(cfg *config.Config, taskID string, w io.Writer) error {
 		}
 	}
 	view := app.BuildView(cfg, t, true)
-	PrintWorkflow(w, t.ID, view.GraphDefinition, view.GraphExecution)
+	PrintWorkflow(w, t.ID, t.Stage, view.GraphDefinition, view.GraphExecution)
 	if t.Path != "" {
 		fmt.Fprintf(w, "path:      %s\n", t.Path)
 	}
@@ -105,6 +107,17 @@ func View(cfg *config.Config, taskID string, w io.Writer) error {
 
 	fmt.Fprintf(w, "\n%s", t.Body)
 	return nil
+}
+
+func ViewJSON(cfg *config.Config, taskID string, w io.Writer) error {
+	t, err := readTicketByID(cfg, taskID)
+	if err != nil {
+		return err
+	}
+	v := app.BuildView(cfg, t, true)
+	info := web.TicketInfoFromView(v)
+	info.CanEdit, info.CanControl = v.OwnershipAllowsMutation, v.OwnershipAllowsMutation
+	return json.NewEncoder(w).Encode(info)
 }
 
 // ViewBody prints the ticket's stored markdown body and nothing else: no

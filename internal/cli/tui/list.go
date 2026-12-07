@@ -503,9 +503,13 @@ func (m listModel) View() string {
 	hints := []string{"h/l columns", "j/k navigate", "enter detail", "d done", "/ filter"}
 	if m.connected {
 		hints = append(hints, "n new", "p pause", "r retry")
-		if sel := m.selected(); sel != nil && sel.IsRunning() {
+		sel := m.selected()
+		switch {
+		case sel != nil && isGraph(*sel):
+			hints = append(hints, graphStageChangeHint(*sel))
+		case sel != nil && sel.IsRunning():
 			hints = append(hints, "pause first to change stages")
-		} else {
+		default:
 			hints = append(hints, "s skip")
 		}
 	}

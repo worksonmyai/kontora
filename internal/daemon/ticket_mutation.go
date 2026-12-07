@@ -228,6 +228,9 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 	if cached != nil {
 		previous = cached.ticket
 	}
+	if r.ctx.Value(terminalTransitionKey{}) == t.ID {
+		r.d.authorizeTerminalCleanupLocked(r.d.ticketLog(t.ID), current.Ticket, t, st.FilePath)
+	}
 	r.d.reconcileDependenciesLocked(t.ID)
 	r.d.signalWorkflowWait()
 	if t.Kind == ticket.KindEpic {

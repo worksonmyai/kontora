@@ -157,7 +157,8 @@ pauses if the new graph cannot hold the saved node, loop counts or last result,
 or if the workflow waits.
 `retry` preserves executable identity and loop counts and is refused at `end`.
 At a paused command condition, `retry` preserves producer evidence and reruns
-only the command. `skip` and `set-stage` are refused for graphs.
+only the command. For stopped graph tickets, `skip` and `set-stage` require the
+owning daemon. Use `kontora view --json TICKET_ID` to inspect nodes and the saved cursor.
 
 `kontora workflow-restart ID` requires the daemon. It creates a new execution at
 entry with fresh visit and loop counters. It retains history and the worktree.

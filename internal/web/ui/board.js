@@ -399,8 +399,9 @@ export function kontoraBoard() {
           mergeLabel = ', not merged into ' + ticket.merge_target;
         } else if (ticket.merge_state === 'merged') {
           cls.push('is-merged');
-          chips += '<span class="merged-mark">' + MERGE_SVG + 'merged → ' + esc(ticket.merge_target) + '</span>';
-          mergeLabel = ', merged into ' + ticket.merge_target;
+          var merged = ticket.merge_via_epic ? 'merged via epic' : 'merged';
+          chips += '<span class="merged-mark">' + MERGE_SVG + merged + ' → ' + esc(ticket.merge_target) + '</span>';
+          mergeLabel = ', ' + merged + ' into ' + ticket.merge_target;
         }
       }
       var statusRow = status || chips ? '<div class="flex items-center gap-2 flex-wrap min-w-0">' + status + chips + '</div>' : '';
@@ -507,7 +508,7 @@ export function kontoraBoard() {
               ticket.waiting_for_input ? 1 : 0, ticket.waiting_since,
               ticket.waiting_tool, ticket.waiting_question,
               ticket.scheduled_at,
-              ...(col.key === 'done' ? [ticket.merge_state, ticket.merge_target, ticket.branch, ticket.base_branch] : []),
+              ...(col.key === 'done' ? [ticket.merge_state, ticket.merge_target, ticket.merge_via_epic, ticket.branch, ticket.base_branch] : []),
               reviewAt, reviewAt && this._cardReviewTimeKind(ticket),
               (ticket.stages || []).join('>'), JSON.stringify(ticket.graph_execution || null), !!ticket.graph_definition,
               this._cardRelationSummary(ticket),

@@ -136,9 +136,26 @@ func (r Refs) MergeBases(base, branch string) (target string, bases []string) {
 	return "", nil
 }
 
+func IsCommitAncestor(ctx context.Context, repo, ancestor, descendant string) (bool, error) {
+	_, err := mergeGit(ctx, repo, "merge-base", "--is-ancestor", "--", ancestor, descendant)
+	if gitExitOne(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // BranchMergeState returns an empty state when no base shares history with the tip.
 // Callers can pass object IDs to compare refs from a single snapshot.
 func BranchMergeState(ctx context.Context, repo, tip string, bases []string) (string, error) {
+	return branchMergeState(ctx, repo, tip, bases, true)
+}
+
+func BranchMergedByAncestryOrPatch(ctx context.Context, repo, tip string, bases []string) (bool, error) {
+	state, err := branchMergeState(ctx, repo, tip, bases, false)
+	return state == "merged", err
+}
+
+func branchMergeState(ctx context.Context, repo, tip string, bases []string, matchTitles bool) (string, error) {
 	if repo == "" {
 		return "", errors.New("merge state repository path is required")
 	}
@@ -149,11 +166,11 @@ func BranchMergeState(ctx context.Context, repo, tip string, bases []string) (st
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		_, err := mergeGit(ctx, repo, "merge-base", "--is-ancestor", "--", tip, base)
+		merged, err := IsCommitAncestor(ctx, repo, tip, base)
 		switch {
-		case err == nil:
+		case merged:
 			return "merged", nil
-		case gitExitOne(err):
+		case err == nil:
 			patchBases = append(patchBases, base)
 		default:
 			failed = errors.Join(failed, err)
@@ -180,11 +197,13 @@ func BranchMergeState(ctx context.Context, repo, tip string, bases []string) (st
 		}
 		failed = errors.Join(failed, err)
 
-		merged, err = mergeTitlesMatch(ctx, repo, mb, base, tip)
-		if merged {
-			return "merged", nil
+		if matchTitles {
+			merged, err = mergeTitlesMatch(ctx, repo, mb, base, tip)
+			if merged {
+				return "merged", nil
+			}
+			failed = errors.Join(failed, err)
 		}
-		failed = errors.Join(failed, err)
 	}
 	if failed != nil {
 		return "", failed

@@ -2146,9 +2146,8 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 	if strings.TrimSpace(info.Branch) == "" {
 		info.AutoBranch = autoTicketBranch(cfg, ts.ticket)
 	}
-	if inputs, ok := mergeInputs(ts.ticket); ok {
-		info.MergeState, info.MergeTarget = d.mergeStates[ts.ticket.ID].result(inputs)
-	}
+	merge := d.ticketMergeState(ts.ticket)
+	info.MergeState, info.MergeTarget, info.MergeViaEpic = merge.state, merge.target, merge.viaEpic
 	info.CanAnnotate = d.annotateRefusal(ts.ticket) == nil
 	info.Project, _, _ = cfg.ProjectFor(ts.ticket.Path)
 	if parent := d.tickets[ts.ticket.Parent]; parent != nil && ts.ticket.Kind != ticket.KindEpic {

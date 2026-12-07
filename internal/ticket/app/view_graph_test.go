@@ -34,6 +34,7 @@ func graphViewFixture() (*config.Config, *ticket.Ticket) {
 
 func TestBuildView_GraphTopologyAndExecution(t *testing.T) {
 	cfg, tk := graphViewFixture()
+	tk.GraphState.Overrides = []ticket.GraphOverride{{Kind: "set-stage", From: "stop", To: "work", Revision: 7}}
 	for _, detail := range []bool{false, true} {
 		t.Run(map[bool]string{false: "list", true: "detail"}[detail], func(t *testing.T) {
 			v := BuildView(cfg, tk, detail)
@@ -58,11 +59,14 @@ func TestBuildView_GraphTopologyAndExecution(t *testing.T) {
 				assert.Len(t, v.GraphExecution.Transitions, 2)
 				assert.Len(t, v.GraphExecution.PreviousExecutions, 1)
 				assert.Contains(t, string(data), `"transitions"`)
+				assert.Equal(t, tk.GraphState.Overrides, v.GraphExecution.Overrides)
+				assert.Contains(t, string(data), `"overrides"`)
 			} else {
 				assert.Empty(t, v.GraphExecution.Transitions)
 				assert.Empty(t, v.GraphExecution.PreviousExecutions)
 				assert.Empty(t, v.History)
 				assert.NotContains(t, string(data), `"transitions"`)
+				assert.NotContains(t, string(data), `"overrides"`)
 			}
 		})
 	}

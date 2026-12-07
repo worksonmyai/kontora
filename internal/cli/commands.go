@@ -57,6 +57,7 @@ var Commands = []Command{
 		{Name: "body", Desc: "Print only the ticket body"},
 		{Name: "notes", Desc: "Print the Notes section and all later sections"},
 		{Name: "last", Desc: "Print the last N notes and all later sections", Value: "text"},
+		{Name: "json", Desc: "Print ticket details as JSON"},
 	}},
 	{Name: "edit", Group: "Tickets", Desc: "Open a ticket in $EDITOR", Config: true, Store: true, TicketID: true},
 	{Name: "update", Group: "Tickets", Desc: "Update ticket body/frontmatter fields", Config: true, Store: true, Remote: true, TicketID: true, Flags: []Flag{
@@ -105,8 +106,8 @@ var Commands = []Command{
 		{Name: "rev", Desc: "Full deployed commit ID", Value: "text"},
 		{Name: "event-id", Desc: "Unique deployment event ID", Value: "text"},
 	}},
-	{Name: "skip", Group: "Running work", Desc: "Skip to the next pipeline stage", Config: true, Store: true, Remote: true, TicketID: true},
-	{Name: "set-stage", Group: "Running work", Desc: "Move ticket to a specific pipeline stage", Config: true, Store: true, Remote: true, TicketID: true, Args: "STAGE"},
+	{Name: "skip", Group: "Running work", Desc: "Skip a stage or graph node (graphs require the daemon)", Config: true, Store: true, Remote: true, TicketID: true},
+	{Name: "set-stage", Group: "Running work", Desc: "Select a stage or executable graph node (graphs require the daemon)", Config: true, Store: true, Remote: true, TicketID: true, Args: "STAGE_OR_NODE"},
 	{Name: "cancel", Group: "Running work", Desc: "Cancel a ticket", Config: true, Store: true, Remote: true, TicketID: true},
 	{Name: "dep", Group: "Tickets", Desc: "Make a ticket wait on another one", Config: true, Store: true, Remote: true, TicketID: true, Args: "DEPENDENCY_ID"},
 	{Name: "undep", Group: "Tickets", Desc: "Drop a dependency from a ticket", Config: true, Store: true, Remote: true, TicketID: true, Args: "DEPENDENCY_ID"},

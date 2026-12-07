@@ -444,13 +444,14 @@ func (m *mockTerminalService) ThemePreference() string { return "system" }
 func (m *mockTerminalService) PutThemePreference(theme string) (ThemeSnapshot, error) {
 	return ThemeSnapshot{Preference: theme}, nil
 }
-func (m *mockTerminalService) DeleteTicket(_ string) error                            { return nil }
-func (m *mockTerminalService) PauseTicket(_ string) error                             { return nil }
-func (m *mockTerminalService) RetryTicket(_ string) error                             { return nil }
-func (m *mockTerminalService) WorkflowRestart(_ string) error                         { return nil }
-func (m *mockTerminalService) RunTicket(_ string) error                               { return nil }
-func (m *mockTerminalService) SkipStage(_ string) error                               { return nil }
-func (m *mockTerminalService) SetStage(_ string, _ string) error                      { return nil }
+func (m *mockTerminalService) DeleteTicket(_ string) error    { return nil }
+func (m *mockTerminalService) PauseTicket(_ string) error     { return nil }
+func (m *mockTerminalService) RetryTicket(_ string) error     { return nil }
+func (m *mockTerminalService) WorkflowRestart(_ string) error { return nil }
+func (m *mockTerminalService) RunTicket(_ string) error       { return nil }
+func (m *mockTerminalService) ChangeTicketStage(_ string, _ *string, _ string) (TicketInfo, error) {
+	return TicketInfo{}, nil
+}
 func (m *mockTerminalService) ScheduleTicket(_ string, _ ScheduleTicketRequest) error { return nil }
 func (m *mockTerminalService) MoveTicket(_ string, _ string) error                    { return nil }
 func (m *mockTerminalService) ListArchivedTickets() []ArchivedTicketInfo              { return nil }

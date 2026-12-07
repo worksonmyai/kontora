@@ -60,16 +60,16 @@ func ParseWorkflowRelease(executionID, waitID, revision, requestID, reason, port
 
 // PrintWorkflow renders shared projections without treating definition order as
 // progress. Transitions are the actual selected edges, including repetitions.
-func PrintWorkflow(w io.Writer, id string, definition *app.GraphDefinitionView, execution *app.GraphExecutionView) {
-	printWorkflow(w, id, definition, execution, false)
+func PrintWorkflow(w io.Writer, id, stage string, definition *app.GraphDefinitionView, execution *app.GraphExecutionView) {
+	printWorkflow(w, id, stage, definition, execution, false)
 }
 
 // PrintRemoteWorkflow includes a URL placeholder in plugin release templates.
-func PrintRemoteWorkflow(w io.Writer, id string, definition *app.GraphDefinitionView, execution *app.GraphExecutionView) {
-	printWorkflow(w, id, definition, execution, true)
+func PrintRemoteWorkflow(w io.Writer, id, stage string, definition *app.GraphDefinitionView, execution *app.GraphExecutionView) {
+	printWorkflow(w, id, stage, definition, execution, true)
 }
 
-func printWorkflow(w io.Writer, id string, definition *app.GraphDefinitionView, execution *app.GraphExecutionView, remoteView bool) {
+func printWorkflow(w io.Writer, id, stage string, definition *app.GraphDefinitionView, execution *app.GraphExecutionView, remoteView bool) {
 	if definition == nil && execution == nil {
 		return
 	}
@@ -78,8 +78,13 @@ func printWorkflow(w io.Writer, id string, definition *app.GraphDefinitionView, 
 	}
 	if execution == nil {
 		fmt.Fprintln(w, "execution: not started")
-		if definition != nil {
-			printWorkflowDefinition(w, definition)
+		if stage != "" {
+			fmt.Fprintf(w, "stored node: %s\n", stage)
+		}
+		printWorkflowNodes(w, definition)
+		fmt.Fprintln(w, "Edges (definition):")
+		for _, edge := range definition.Edges {
+			fmt.Fprintf(w, "  %s.%s -> %s\n", edge.From.Node, edge.From.Port, edge.To)
 		}
 		return
 	}
@@ -94,6 +99,9 @@ func printWorkflow(w io.Writer, id string, definition *app.GraphDefinitionView, 
 	}
 	printWorkflowWait(w, id, definition, execution, remoteView)
 	printWorkflowTrace(w, execution)
+	if definition != nil {
+		printWorkflowNodes(w, definition)
+	}
 }
 
 // QuoteShellArg prevents expansion when an operator copies a generated command.
@@ -269,7 +277,9 @@ func printWorkflowTrace(w io.Writer, execution *app.GraphExecutionView) {
 		for _, edge := range previous.Transitions {
 			fmt.Fprintf(w, "  %s.%s -> %s (revision %d)\n", edge.From, edge.Port, edge.To, edge.Revision)
 		}
+		printWorkflowOverrides(w, previous.ExecutionID, previous.Overrides)
 	}
+	printWorkflowOverrides(w, execution.ExecutionID, execution.Overrides)
 	edges := execution.Transitions
 	if len(edges) == 0 {
 		edges = execution.SelectedEdges
@@ -286,8 +296,22 @@ func printWorkflowTrace(w io.Writer, execution *app.GraphExecutionView) {
 	}
 }
 
-func printWorkflowDefinition(w io.Writer, definition *app.GraphDefinitionView) {
-	fmt.Fprintln(w, "Nodes (definition, not execution order):")
+func printWorkflowOverrides(w io.Writer, executionID string, overrides []ticket.GraphOverride) {
+	if len(overrides) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "Operator overrides for execution %s:\n", executionID)
+	for _, override := range overrides {
+		from := override.From
+		if from == "" {
+			from = "(no stored node)"
+		}
+		fmt.Fprintf(w, "  %s: %s -> %s (revision %d)\n", override.Kind, from, override.To, override.Revision)
+	}
+}
+
+func printWorkflowNodes(w io.Writer, definition *app.GraphDefinitionView) {
+	fmt.Fprintln(w, "Nodes (definition order):")
 	for _, node := range definition.Nodes {
 		fmt.Fprintf(w, "  %s (%s)", node.ID, node.Type)
 		if node.Template != "" {
@@ -303,9 +327,5 @@ func printWorkflowDefinition(w io.Writer, definition *app.GraphDefinitionView) {
 			fmt.Fprintf(w, " status %s", node.Status)
 		}
 		fmt.Fprintln(w)
-	}
-	fmt.Fprintln(w, "Edges (definition):")
-	for _, edge := range definition.Edges {
-		fmt.Fprintf(w, "  %s.%s -> %s\n", edge.From.Node, edge.From.Port, edge.To)
 	}
 }

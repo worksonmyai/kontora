@@ -72,10 +72,7 @@ func (d *Daemon) GetTicket(id string) (web.TicketInfo, error) {
 	}
 	cfg := d.config()
 	info := d.buildTicketInfo(cfg, ts, true)
-	var snapshot *ticket.Ticket
-	if t := ts.ticket; t.Kontora && t.Kind != ticket.KindEpic && t.Status == ticket.StatusOpen && t.ScheduledAt == "" {
-		snapshot = t.Clone()
-	}
+	snapshot := runPreviewSnapshot(ts.ticket)
 	path := ts.filePath
 	d.mu.Unlock()
 
@@ -83,6 +80,13 @@ func (d *Daemon) GetTicket(id string) (web.TicketInfo, error) {
 		info.RunPreview = d.buildRunPreview(cfg, snapshot, path)
 	}
 	return info, nil
+}
+
+func runPreviewSnapshot(t *ticket.Ticket) *ticket.Ticket {
+	if t.Kontora && t.Kind != ticket.KindEpic && t.Status == ticket.StatusOpen && t.ScheduledAt == "" {
+		return t.Clone()
+	}
+	return nil
 }
 
 // CreateTicket creates a new ticket file and registers it in the daemon.
@@ -705,11 +709,7 @@ func (d *Daemon) guardDeletePath(filePath string) error {
 	return nil
 }
 
-// PauseTicket cancels a running ticket's agent and sets its status to paused.
-// It writes the paused status via a fresh ticket copy to avoid racing with
-// the runTicket goroutine that holds a reference to the same *ticket.Ticket.
-// Intentionally not using the shared app.Service: it needs to cancel the
-// running agent and re-read from disk to avoid racing with runTicket.
+// PauseTicket parks a running ticket or disarms its workflow wait.
 func (d *Daemon) PauseTicket(id string) error {
 	return d.pauseTicketRequest(context.Background(), id)
 }
@@ -720,7 +720,13 @@ func (d *Daemon) pauseTicketRequest(ctx context.Context, id string) error {
 		return admissionErr
 	}
 	defer release()
-	if err := d.mutateTicketContext(ctx, id, func(t *ticket.Ticket) error {
+	var cancel func()
+	err := d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
+		st, err := repo.Get(id)
+		if err != nil {
+			return err
+		}
+		t := st.Ticket
 		if t.IsPassiveEpic() {
 			return fmt.Errorf("%w: %s is an epic, its status is derived from its children", web.ErrInvalidState, id)
 		}
@@ -741,12 +747,19 @@ func (d *Daemon) pauseTicketRequest(ctx context.Context, id string) error {
 		if err := t.SetField("status", "paused"); err != nil {
 			return err
 		}
-		return t.SetField("last_error", "")
-	}); err != nil {
-		return err
+		if err := t.SetField("last_error", ""); err != nil {
+			return err
+		}
+		// Once Pause is saved, another operator can start a different visit.
+		cancel = d.ticketCancellationLocked(id)
+		return repo.Save(st)
+	})
+	if err != nil {
+		return mapAppError(err)
 	}
-	(&daemonRuntime{d: d}).Cancel(id)
+	cancel()
 	d.signalWorkflowWait()
+	d.broadcastTicketUpdateLocking(id)
 	return nil
 }
 
@@ -782,9 +795,8 @@ func (d *Daemon) prepareActiveEpicRun(svc *app.Service, cfg *config.Config, id s
 // open one to todo first and dropping any schedule it was waiting on: an
 // explicit run is the answer to "now", so the timestamp has nothing left to do.
 //
-// The whole read-modify-write holds d.mu for the reason SetStage does. Enqueue
-// runs after commit against current state: an explicit run queues the ticket
-// whether or not auto_pick_up is on.
+// The mutation holds d.mu so it cannot overwrite a scheduler claim. An explicit
+// run queues the saved ticket even when auto_pick_up is off.
 func (d *Daemon) RunTicket(id string) error {
 	return d.runTicketRequest(context.Background(), id)
 }
@@ -896,41 +908,56 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 	return nil
 }
 
-// SkipStage advances a ticket to the next pipeline stage, or completes it
-// if already on the last stage.
 func (d *Daemon) SkipStage(id string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
-	if admissionErr != nil {
-		return admissionErr
-	}
-	defer release()
-	_, err := d.stageChangeService(id).Skip(id)
-	return mapAppError(err)
+	_, err := d.ChangeTicketStage(id, nil, "")
+	return err
 }
 
-// SetStage moves a ticket to a specific pipeline stage by name.
-//
-// The whole read-modify-write holds d.mu, because a scheduler pickup takes the
-// same lock to claim a ticket. Without that, a pickup could claim the ticket
-// between the read and the write, and this write would then put back a ticket
-// parsed before the claim, dropping status, started_at and claimed_by.
 func (d *Daemon) SetStage(id string, stage string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
-	if admissionErr != nil {
-		return admissionErr
-	}
-	defer release()
-	_, err := d.stageChangeService(id).SetStage(id, stage)
-	return mapAppError(err)
+	_, err := d.ChangeTicketStage(id, &stage, "")
+	return err
 }
 
-func (d *Daemon) stageChangeService(id string) *app.Service {
+func (d *Daemon) ChangeTicketStage(id string, target *string, expectedKind string) (web.TicketInfo, error) {
+	var graphChanged bool
+	var noOp *ticketState
+	var noOpConfig *config.Config
+	var noOpInfo web.TicketInfo
+	runtime := &daemonRuntime{d: d}
 	repo := store.NewDaemonRepo(store.DaemonRepoCallbacks{
-		WithMutation: func(fn func(app.MutationRepository) error) error {
+		WithMutation: func(legacy func(app.MutationRepository) error) error {
+			// Release acceptance takes this lock before board and ticket admission.
+			workflowEventsMu.Lock()
+			defer workflowEventsMu.Unlock()
+			release, err := d.ordinaryMutationAdmission(id)
+			if err != nil {
+				return err
+			}
+			defer release()
 			return d.withTicketMutation(func(scoped app.MutationRepository) error {
-				// running covers startup, shutdown, and unconfirmed termination even
-				// when the ticket file already says paused. Check under the same
-				// lock as the stage write so a scheduler claim cannot slip between.
+				st, err := scoped.Get(id)
+				if err != nil {
+					return err
+				}
+				cfg := d.config()
+				graph := st.Ticket.GraphState != nil || cfg.Pipelines[st.Ticket.Pipeline].IsGraph()
+				kind := web.StagePipelineLegacy
+				if graph {
+					kind = web.StagePipelineGraph
+				}
+				if expectedKind != "" && expectedKind != kind {
+					return fmt.Errorf("%w: expected a %s pipeline, but the daemon has a %s pipeline; check kontora view and retry after config reload", web.ErrInvalidState, expectedKind, kind)
+				}
+				if graph {
+					graphChanged, err = d.overrideWorkflowStageLocked(cfg, scoped, st, target)
+					if err == nil && !graphChanged {
+						noOp = newTicketState(st.Ticket, st.FilePath)
+						noOpConfig = cfg
+						noOpInfo = d.buildTicketInfo(cfg, noOp, true)
+					}
+					return err
+				}
+				// A paused file does not prove that the runner or review has stopped.
 				_, running := d.running[id]
 				_, live := d.liveRuns[id]
 				_, annotating := d.plannotator[id]
@@ -940,11 +967,31 @@ func (d *Daemon) stageChangeService(id string) *app.Service {
 				if err := d.GuardTicketLaunch(id, "", "", ""); err != nil {
 					return fmt.Errorf("%w: %w", app.ErrInvalidState, err)
 				}
-				return fn(scoped)
+				return legacy(scoped)
 			})
 		},
 	})
-	return app.New(d.config, repo, &daemonRuntime{d: d})
+	svc := app.New(d.config, repo, runtime)
+	var err error
+	if target == nil {
+		_, err = svc.Skip(id)
+	} else {
+		_, err = svc.SetStage(id, *target)
+	}
+	if err != nil {
+		return web.TicketInfo{}, mapAppError(err)
+	}
+	if noOp != nil {
+		if snapshot := runPreviewSnapshot(noOp.ticket); snapshot != nil {
+			noOpInfo.RunPreview = d.buildRunPreview(noOpConfig, snapshot, noOp.filePath)
+		}
+		return noOpInfo, nil
+	}
+	if graphChanged {
+		d.signalSchedule()
+		runtime.BroadcastUpdated(id)
+	}
+	return d.GetTicket(id)
 }
 
 // MoveTicket sets a ticket's status to newStatus with transition validation.
@@ -994,7 +1041,11 @@ func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) er
 				return fmt.Errorf("%w: unknown status %q", web.ErrInvalidState, newStatus)
 			}
 		}
-		_, err := d.buildServiceContext(ctx).SetStatus(id, ticket.Status(newStatus))
+		status := ticket.Status(newStatus)
+		if isTerminalOverride(status) {
+			ctx = context.WithValue(ctx, terminalTransitionKey{}, id)
+		}
+		_, err := d.buildServiceContext(ctx).SetStatus(id, status)
 		return mapAppError(err)
 	}
 }
@@ -1069,7 +1120,8 @@ func (d *Daemon) ArchiveTicket(id string, note string) error {
 		return admissionErr
 	}
 	defer release()
-	_, err := d.svc.ArchiveTicket(id, note, app.ArchivedByWeb)
+	ctx := context.WithValue(context.Background(), terminalTransitionKey{}, id)
+	_, err := d.buildServiceContext(ctx).ArchiveTicket(id, note, app.ArchivedByWeb)
 	return mapAppError(err)
 }
 
@@ -2114,8 +2166,7 @@ func (d *Daemon) broadcastTerminalReady(id string) {
 func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBody bool) web.TicketInfo {
 	v := app.BuildView(cfg, ts.ticket, includeBody)
 	info := web.TicketInfoFromView(v)
-	info.CanEdit = !ts.ticket.HasOwnershipMetadata()
-	info.CanControl = !ts.ticket.HasOwnershipMetadata()
+	info.CanEdit, info.CanControl = v.OwnershipAllowsMutation, v.OwnershipAllowsMutation
 	if info.CanControl {
 		info.PluginRelease = d.pluginReleaseInfo(cfg, ts.ticket)
 	}

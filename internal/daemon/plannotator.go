@@ -588,7 +588,7 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 	stageEndCtx.Event = config.HookStageEnd
 	stageEndCtx.ExitCode = &result.ExitCode
 	stageEndCtx.RunOutcome = run.Outcome
-	guard := exitGuardParams{log: log, ticketID: ticketID, filePath: filePath, repoPath: repoPath, wtPath: wtPath,
+	guard := exitGuardParams{log: log, ticketID: ticketID, filePath: filePath,
 		execution: execution, claim: executionFrom(taskCtx), snapshot: t}
 	if !d.checkReworkRunnerExit(taskCtx, cfg, guard, stageEndCtx, runnerErr) {
 		return

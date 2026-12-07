@@ -550,8 +550,16 @@ Saved `node_templates` and `loop_limits` describe the execution's configuration,
 not the latest configuration. Older evidence without saved limits shows `unknown`
 until admission verifies the matching configuration.
 Retry repeats the same executable visit with a fresh physical invocation; it
-keeps execution identity, visit identity and loop counts. Retry at an `end` node
-is refused, as are graph `skip` and `set-stage`.
+keeps execution identity, visit identity and loop counts. To retry from an
+`end` node, first use `kontora set-stage TICKET_ID NODE_ID` to select an
+executable node. The selection records a new visit without running it.
+
+The owning daemon records `set-stage` and `skip` under `graph_state.overrides`,
+separately from transitions and run history. The override preserves execution
+identity and loop counts. Pause armed waits before overriding a node. Kontora
+keeps the previous wait in `wait_history` but does not let it advance the ticket.
+To find node IDs and the saved cursor, use `kontora view TICKET_ID` or
+`kontora view --json TICKET_ID`.
 
 A daemon restart keeps the execution, current visit, and loop counts. Kontora
 requeues an interrupted visit once it confirms the previous launch stopped or

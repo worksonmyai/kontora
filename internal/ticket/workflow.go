@@ -21,6 +21,7 @@ type GraphState struct {
 	LastResult            *GraphResult      `yaml:"last_result,omitempty" json:"last_result,omitempty"`
 	Handoff               *GraphHandoff     `yaml:"handoff,omitempty" json:"handoff,omitempty"`
 	Transitions           []GraphTransition `yaml:"transitions,omitempty" json:"transitions,omitempty"`
+	Overrides             []GraphOverride   `yaml:"overrides,omitempty" json:"overrides,omitempty"`
 	PreviousExecutions    []GraphEvidence   `yaml:"previous_executions,omitempty" json:"previous_executions,omitempty"`
 	Wait                  *WorkflowWait     `yaml:"wait,omitempty" json:"wait,omitempty"`
 	Wake                  *WakeContext      `yaml:"wake,omitempty" json:"wake,omitempty"`
@@ -41,6 +42,7 @@ type GraphEvidence struct {
 	LoopLimits            map[string]int    `yaml:"loop_limits,omitempty" json:"loop_limits,omitempty"`
 	LoopCounts            map[string]int    `yaml:"loop_counts,omitempty" json:"loop_counts,omitempty"`
 	Transitions           []GraphTransition `yaml:"transitions,omitempty" json:"transitions,omitempty"`
+	Overrides             []GraphOverride   `yaml:"overrides,omitempty" json:"overrides,omitempty"`
 	Wait                  *WorkflowWait     `yaml:"wait,omitempty" json:"wait,omitempty"`
 	Wake                  *WakeContext      `yaml:"wake,omitempty" json:"wake,omitempty"`
 	WakeCount             int               `yaml:"wake_count,omitempty" json:"wake_count,omitempty"`
@@ -172,7 +174,7 @@ func (s *GraphState) RetainExecution(previous *GraphState) {
 	s.PreviousExecutions = append(s.PreviousExecutions, GraphEvidence{
 		ExecutionID: cloned.ExecutionID, DefinitionFingerprint: cloned.DefinitionFingerprint,
 		NodeTemplates: cloned.NodeTemplates, LoopLimits: cloned.LoopLimits,
-		LoopCounts: cloned.LoopCounts, Transitions: cloned.Transitions,
+		LoopCounts: cloned.LoopCounts, Transitions: cloned.Transitions, Overrides: cloned.Overrides,
 		Wait: cloned.Wait, Wake: cloned.Wake, WakeCount: cloned.WakeCount,
 		WaitHistory: cloned.WaitHistory, Continuation: cloned.Continuation,
 	})
@@ -232,6 +234,13 @@ type GraphTransition struct {
 	EvaluationID string `yaml:"evaluation_id,omitempty" json:"evaluation_id,omitempty"`
 }
 
+type GraphOverride struct {
+	Kind     string `yaml:"kind" json:"kind"`
+	From     string `yaml:"from" json:"from"`
+	To       string `yaml:"to" json:"to"`
+	Revision uint64 `yaml:"revision" json:"revision"`
+}
+
 func (s *GraphState) Clone() *GraphState {
 	if s == nil {
 		return nil
@@ -241,6 +250,7 @@ func (s *GraphState) Clone() *GraphState {
 	out.LoopLimits = maps.Clone(s.LoopLimits)
 	out.LoopCounts = maps.Clone(s.LoopCounts)
 	out.Transitions = slices.Clone(s.Transitions)
+	out.Overrides = slices.Clone(s.Overrides)
 	out.Handoff = s.Handoff.Clone()
 	out.Wait = s.Wait.Clone()
 	out.Wake = s.Wake.Clone()
@@ -251,6 +261,7 @@ func (s *GraphState) Clone() *GraphState {
 		out.PreviousExecutions[i].LoopLimits = maps.Clone(s.PreviousExecutions[i].LoopLimits)
 		out.PreviousExecutions[i].LoopCounts = maps.Clone(s.PreviousExecutions[i].LoopCounts)
 		out.PreviousExecutions[i].Transitions = slices.Clone(s.PreviousExecutions[i].Transitions)
+		out.PreviousExecutions[i].Overrides = slices.Clone(s.PreviousExecutions[i].Overrides)
 		out.PreviousExecutions[i].Wait = s.PreviousExecutions[i].Wait.Clone()
 		out.PreviousExecutions[i].Wake = s.PreviousExecutions[i].Wake.Clone()
 		out.PreviousExecutions[i].WaitHistory = cloneWaitHistory(s.PreviousExecutions[i].WaitHistory)

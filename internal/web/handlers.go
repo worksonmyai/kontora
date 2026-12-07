@@ -81,12 +81,10 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSkip(w http.ResponseWriter, r *http.Request) {
-	s.handleAction(w, r, func(id string) error { return s.svc.SkipStage(id) })
+	s.handleStageChange(w, r, nil)
 }
 
 func (s *Server) handleSetStage(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-
 	var body struct {
 		Stage string `json:"stage"`
 	}
@@ -99,11 +97,16 @@ func (s *Server) handleSetStage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.svc.SetStage(id, body.Stage); err != nil {
-		writeServiceError(w, err)
+	s.handleStageChange(w, r, &body.Stage)
+}
+
+func (s *Server) handleStageChange(w http.ResponseWriter, r *http.Request, target *string) {
+	expectedKind := r.URL.Query().Get(ExpectedStagePipelineKind)
+	if expectedKind != "" && expectedKind != StagePipelineGraph && expectedKind != StagePipelineLegacy {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected_pipeline_kind must be graph or legacy"})
 		return
 	}
-	tkt, err := s.svc.GetTicket(id)
+	tkt, err := s.svc.ChangeTicketStage(r.PathValue("id"), target, expectedKind)
 	if err != nil {
 		writeServiceError(w, err)
 		return

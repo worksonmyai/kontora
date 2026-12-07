@@ -602,14 +602,28 @@ func (c *Client) Run(id string) (web.TicketInfo, error) {
 	return info, nil
 }
 
-// Skip advances a ticket to the next pipeline stage.
+// Skip advances a legacy pipeline or follows the graph's skip routing rules.
+// A final legacy stage or a graph end can change status without starting work.
 func (c *Client) Skip(id string) error {
 	return c.doTicketJSON(http.MethodPost, id, "/skip", nil, nil)
 }
 
-// SetStage moves a ticket to a specific pipeline stage by name.
+// SetStage selects a legacy stage or executable graph node without queueing work.
 func (c *Client) SetStage(id, stage string) error {
-	return c.doTicketJSON(http.MethodPost, id, "/set-stage", map[string]string{"stage": stage}, nil)
+	return c.SetStageInPipeline(id, stage, "")
+}
+
+// SkipGraph rejects the request if the daemon sees a legacy pipeline.
+func (c *Client) SkipGraph(id string) error {
+	return c.doTicketJSON(http.MethodPost, id, "/skip?"+web.ExpectedStagePipelineKind+"="+web.StagePipelineGraph, nil, nil)
+}
+
+func (c *Client) SetStageInPipeline(id, stage, expectedKind string) error {
+	path := "/set-stage"
+	if expectedKind != "" {
+		path += "?" + web.ExpectedStagePipelineKind + "=" + url.QueryEscape(expectedKind)
+	}
+	return c.doTicketJSON(http.MethodPost, id, path, map[string]string{"stage": stage}, nil)
 }
 
 // Schedule sets or clears a ticket's pickup time.

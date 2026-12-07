@@ -13,7 +13,10 @@ import (
 // View is the domain-level projection of a ticket.
 // Adapters (HTTP handlers, TUI renderers) convert from this.
 type View struct {
-	Managed         *ticket.ManagedOwnership
+	Managed *ticket.ManagedOwnership
+	// OwnershipAllowsMutation is false even for an empty or null managed marker.
+	OwnershipAllowsMutation bool
+
 	ID              string
 	Title           string
 	Status          string
@@ -207,6 +210,7 @@ type GraphExecutionView struct {
 	WaitAuthority      bool                     `json:"wait_authority"`
 	AtEnd              bool                     `json:"at_end"`
 	Transitions        []ticket.GraphTransition `json:"transitions,omitempty"`
+	Overrides          []ticket.GraphOverride   `json:"overrides,omitempty"`
 	PreviousExecutions []ticket.GraphEvidence   `json:"previous_executions,omitempty"`
 	omitAttempt        bool
 }
@@ -372,6 +376,7 @@ func buildGraphExecution(t *ticket.Ticket, detail bool, node config.WorkflowNode
 		}
 		v.WaitHistory = s.WaitHistory
 		v.Transitions = s.Transitions
+		v.Overrides = s.Overrides
 		v.PreviousExecutions = s.PreviousExecutions
 	}
 	return v
@@ -448,7 +453,9 @@ func ResolveViewAgent(cfg *config.Config, t *ticket.Ticket) string {
 func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
 	t = t.Clone()
 	v := View{
-		Managed:         t.Managed,
+		Managed:                 t.Managed,
+		OwnershipAllowsMutation: !t.HasOwnershipMetadata(),
+
 		ID:              t.ID,
 		Title:           t.Title(),
 		Status:          string(t.Status),

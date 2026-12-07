@@ -13055,7 +13055,10 @@ describe('secondary handoff', () => {
     }, { records: [starting], claimOverrides: mode === 'changed settings' ? { branch: 'different-branch' } : {} });
   });
 
-  for (const column of ['open', 'in_progress', 'done', 'cancelled']) test(`secondary handoff: drop on ${column}`, async t => {
+  for (const [column, action] of [
+    ['open'], ['done'], ['cancelled'],
+    ['in_progress', 'Move & run'], ['in_progress', 'Move only'], ['in_progress', 'Move & set up'],
+  ]) test(`secondary handoff: drop on ${column}${action ? ' / ' + action : ''}`, async t => {
     await withPage(t, 1920, 'dark', async (page, fixture) => {
       const card = page.locator(`#col-human_review [data-ticket-id="${source}/${id}"]`);
       const target = page.locator(`#col-${column}`);
@@ -13094,9 +13097,24 @@ describe('secondary handoff', () => {
       await expect(card).toBeFocused();
       assert.deepEqual(fixture.mutations, []);
       await drag();
-      await dialog.getByRole('button', { name: 'Move & run', exact: true }).click();
-      await expect.poll(() => fixture.records.get(`primary/${id}`)?.status).toBe('todo');
-    }, { records: [record({ move_statuses: ['open', 'done', 'cancelled'] })] });
+      const boardURL = page.url();
+      await dialog.getByRole('button', { name: action, exact: true }).click();
+      const queued = action === 'Move & run';
+      await expect.poll(() => fixture.records.get(`primary/${id}`)?.status).toBe(queued ? 'todo' : 'open');
+      const moved = page.locator(`#col-${queued ? 'in_progress' : 'open'} [data-ticket-id="${id}"]`);
+      await expect(dialog).toBeHidden();
+      if (action === 'Move & set up') {
+        const setup = page.getByRole('dialog').getByRole('button', { name: 'Set up and run', exact: true });
+        await expect(setup).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(setup).toBeHidden();
+      }
+      await expect(moved).toBeVisible();
+      assert.equal(page.url(), boardURL);
+      assert.equal(await page.evaluate(() => Alpine.$data(document.body).selectedTicket), null);
+      await moved.click();
+      await expect.poll(() => new URL(page.url()).hash).toBe(`#/t/${id}`);
+    }, { records: [record({ kontora: action !== 'Move & set up', move_statuses: ['open', 'done', 'cancelled'] })] });
   });
 
   for (const width of [390, 1280]) test(`secondary status picker at ${width}px`, async t => {

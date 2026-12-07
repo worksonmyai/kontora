@@ -196,7 +196,8 @@ var Commands = []Command{
 		{Name: "list", Desc: "Show live plugin status and unconfigured bundled plugins", Config: true, Remote: true},
 		{Name: "describe", Desc: "Print a plugin descriptor", Args: "NAME|PATH", Config: true},
 		{Name: "check", Desc: "Check a Lua script and its descriptor", Args: "PATH"},
-		{Name: "call", Desc: "Run one probe, action, deliver, or doctor call locally", Args: "NAME|PATH METHOD", Config: true, Flags: []Flag{
+		{Name: "call", Desc: "Run one probe, action, deliver, or doctor call locally (event requires --fixture)", Args: "NAME|PATH METHOD", Config: true, Flags: []Flag{
+			{Name: "fixture", Desc: "Run offline with scripted host responses", Value: "path"},
 			{Name: "with", Desc: "Settings for the wait mode, action, channel, or doctor call", Value: "json"},
 			{Name: "plugin-with", Desc: "Override plugin-level settings", Value: "json"},
 			{Name: "input", Desc: "Probe, action, or delivery input", Value: "json"},

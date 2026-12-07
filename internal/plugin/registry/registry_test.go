@@ -2,8 +2,10 @@ package registry
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/metrics"
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/process"
 )
 
 const testScript = `
@@ -46,7 +49,12 @@ return k.plugin {
 
 func loadSpec(t *testing.T, script, path, with string) Spec {
 	t.Helper()
-	p, desc, err := lua.Load(t.Context(), fstest.MapFS{path: &fstest.MapFile{Data: []byte(script)}}, path, lua.Options{Name: "ci"})
+	return loadSpecWithOptions(t, script, path, with, lua.Options{Name: "ci"})
+}
+
+func loadSpecWithOptions(t *testing.T, script, path, with string, opts lua.Options) Spec {
+	t.Helper()
+	p, desc, err := lua.Load(t.Context(), fstest.MapFS{path: &fstest.MapFile{Data: []byte(script)}}, path, opts)
 	require.NoError(t, err)
 	return Spec{Path: path, Descriptor: desc, With: json.RawMessage(with), Runtime: p}
 }
@@ -95,9 +103,109 @@ return k.plugin {
 	require.ErrorContains(t, err, `unknown action mode "ci/missing"`)
 	_, err = caller.Action(t.Context(), "ci/report", pluginwire.ActionInput{Settings: json.RawMessage(`[]`)})
 	require.ErrorContains(t, err, "plugin settings must be a JSON object")
-	require.Equal(t, []Status{{Name: "ci", Path: "ci.lua", State: "loaded", Calls: 4, Errors: 2, Actions: []string{"ci/report"}}}, caller.List())
+	status := caller.List()[0]
+	require.Equal(t, []string{"ci/report"}, status.Actions)
+	require.EqualValues(t, 4, status.Calls)
+	require.EqualValues(t, 2, status.Errors)
+	require.Zero(t, status.CallbackFailures)
+	require.Nil(t, status.LastRegistryQueueDelayMS)
 	r.Replace(map[string]Spec{"ci": loadSpec(t, testScript, "ci.lua", "")})
 	require.Empty(t, caller.List()[0].Actions)
+}
+
+const actionFailureScript = `
+local k = require('kontora')
+return k.plugin {name = 'script', actions = {{name = 'report', ports = {'pass'}, run = function(i)
+  if i.ticket_id == 'raise' then error('handler error') end
+  if i.ticket_id == 'invalid' then return {port = 'unknown'} end
+  if i.ticket_id == 'exec' then
+    local ok = pcall(k.exec, {cmd = {'fake'}})
+    assert(not ok)
+  end
+  return {port = 'pass'}
+end}}}
+`
+
+func TestCallbackFailureRequiresHandlerAttempt(t *testing.T) {
+	r := newRegistry(t, "", nil)
+	spec := loadSpecWithOptions(t, actionFailureScript, "ci.lua", "", lua.Options{
+		Name: "ci", Exec: func(context.Context, lua.ExecRequest) (lua.ExecResult, error) {
+			return lua.ExecResult{}, process.ErrTerminationUncertain
+		},
+	})
+	r.Replace(map[string]Spec{"ci": spec})
+	preflightErr := errors.New("action was not recorded")
+	_, err := r.PrepareAction("ci/report")(t.Context(), pluginwire.ActionInput{TicketID: "raise"}, func(context.Context) error {
+		return preflightErr
+	})
+	require.ErrorIs(t, err, preflightErr)
+	_, err = r.Action(t.Context(), "ci/report", pluginwire.ActionInput{Settings: json.RawMessage(`{`)})
+	require.ErrorContains(t, err, "encode input")
+	status := r.List()[0]
+	require.EqualValues(t, 2, status.Errors)
+	require.Zero(t, status.CallbackFailures)
+
+	for _, tc := range []struct{ ticket, message string }{
+		{"raise", "handler error"}, {"invalid", `returned undeclared port "unknown"`}, {"exec", process.ErrTerminationUncertain.Error()},
+	} {
+		_, err := r.Action(t.Context(), "ci/report", pluginwire.ActionInput{TicketID: tc.ticket})
+		require.ErrorContains(t, err, tc.message)
+		if tc.ticket == "exec" {
+			require.ErrorIs(t, err, process.ErrTerminationUncertain)
+		}
+	}
+	status = r.List()[0]
+	require.EqualValues(t, 5, status.Errors)
+	require.EqualValues(t, 3, status.CallbackFailures)
+	require.Nil(t, status.LastRegistryQueueDelayMS)
+}
+
+func TestRetiredCallbackFailureCounterLifetime(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		t.Run(fmt.Sprintf("remove=%t", remove), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRegistry(t, "", nil)
+				release := make(chan struct{})
+				spec := loadSpecWithOptions(t, actionFailureScript, "ci.lua", "", lua.Options{
+					Name: "ci", Exec: func(ctx context.Context, _ lua.ExecRequest) (lua.ExecResult, error) {
+						select {
+						case <-release:
+							return lua.ExecResult{}, process.ErrTerminationUncertain
+						case <-ctx.Done():
+							return lua.ExecResult{}, ctx.Err()
+						}
+					},
+				})
+				r.Replace(map[string]Spec{"ci": spec})
+				old := r.List()[0].ActiveRuntime
+				done := make(chan error, 1)
+				go func() {
+					_, err := r.Action(t.Context(), "ci/report", pluginwire.ActionInput{TicketID: "exec"})
+					done <- err
+				}()
+				synctest.Wait()
+				if remove {
+					r.Replace(nil)
+					require.Empty(t, r.List())
+				}
+				r.Replace(map[string]Spec{"ci": loadSpec(t, actionFailureScript, "ci.lua", `{"new":true}`)})
+				status := r.List()[0]
+				require.NotEqual(t, old.InstallID, status.ActiveRuntime.InstallID)
+				require.Equal(t, old.SourceSHA256, status.ActiveRuntime.SourceSHA256)
+				require.Zero(t, status.CallbackFailures)
+				close(release)
+				require.ErrorIs(t, <-done, process.ErrTerminationUncertain)
+				want := 1
+				if remove {
+					want = 0
+				}
+				status = r.List()[0]
+				require.EqualValues(t, want, status.Calls)
+				require.EqualValues(t, want, status.Errors)
+				require.EqualValues(t, want, status.CallbackFailures)
+			})
+		})
+	}
 }
 
 func TestCallsAndStatus(t *testing.T) {
@@ -135,8 +243,13 @@ func TestCallsAndStatus(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnavailable)
 	require.EqualError(t, err, `plugin "missing" is not loaded`)
 
+	active := r.List()[0].ActiveRuntime
 	r.ReloadFailed("ci", "ci.lua", errors.New("ci.lua:12: syntax error"))
-	require.Equal(t, []Status{{Name: "ci", Path: "ci.lua", State: "error", Calls: 4, Errors: 1, LastError: "ci.lua:12: syntax error", ChannelTypes: []string{"ci/post"}, WaitModes: []string{"ci/build"}}}, r.List())
+	require.Equal(t, []Status{{
+		Name: "ci", Path: "ci.lua", State: "error", Calls: 4, Errors: 1, CallbackFailures: 1,
+		LastError: "ci.lua:12: syntax error", ChannelTypes: []string{"ci/post"}, WaitModes: []string{"ci/build"},
+		ActiveRuntime: active, ReloadError: &ReloadError{Message: "ci.lua:12: syntax error", Scope: "plugin"},
+	}}, r.List())
 	out, err = r.Probe(t.Context(), input)
 	require.NoError(t, err)
 	require.Equal(t, "test2!", out.Summary)
@@ -151,6 +264,14 @@ func TestCallsAndStatus(t *testing.T) {
 	require.Equal(t, int64(2), status.Errors)
 	require.Equal(t, int64(1), status.Timeouts)
 	require.Equal(t, int64(1), status.StateResets)
+	require.EqualValues(t, 2, status.CallbackFailures)
+	require.Equal(t, active, status.ActiveRuntime)
+	require.Nil(t, status.LastRegistryQueueDelayMS)
+	input.TicketID = ""
+	out, err = r.Probe(t.Context(), input)
+	require.NoError(t, err)
+	require.Equal(t, "test1!", out.Summary)
+	require.Equal(t, active, r.List()[0].ActiveRuntime)
 
 	require.NoError(t, r.Close(t.Context()))
 	var snapshot metricdata.ResourceMetrics
@@ -169,7 +290,7 @@ func TestCallsAndStatus(t *testing.T) {
 		gotCalls[[3]string{name.AsString(), method.AsString(), result.AsString()}] = dp.Value
 	}
 	require.Equal(t, map[[3]string]int64{
-		{"ci", "probe", "ok"}: 2, {"ci", "probe", "timeout"}: 1,
+		{"ci", "probe", "ok"}: 3, {"ci", "probe", "timeout"}: 1,
 		{"ci", "doctor", "ok"}: 1, {"ci", "deliver", "ok"}: 1, {"ci", "deliver", "error"}: 1,
 		{"missing", "probe", "unavailable"}: 1,
 	}, gotCalls)
@@ -177,7 +298,7 @@ func TestCallsAndStatus(t *testing.T) {
 	for _, dp := range metricsByName["kontora.plugin.call.duration"].(metricdata.Histogram[float64]).DataPoints {
 		durationCount += dp.Count
 	}
-	require.Equal(t, uint64(7), durationCount)
+	require.Equal(t, uint64(8), durationCount)
 	gotReloads := map[string]int64{}
 	for _, dp := range metricsByName["kontora.plugin.reloads"].(metricdata.Sum[int64]).DataPoints {
 		name, _ := dp.Attributes.Value("plugin")
@@ -197,16 +318,37 @@ func TestReplaceIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRegistry(t, "", nil)
-			r.Replace(map[string]Spec{"ci": loadSpec(t, testScript, "ci.lua", "")})
+			const api = "name = 'script', api_version = 1"
+			versioned := func(script string) string { return strings.Replace(script, "name = 'script'", api, 1) }
+			r.Replace(map[string]Spec{"ci": loadSpec(t, versioned(testScript), "ci.lua", "")})
+			active := r.List()[0].ActiveRuntime
+			require.NotEmpty(t, active.InstallID)
+			require.Equal(t, &RuntimeIdentity{
+				InstallID: active.InstallID, Name: "script", Version: "1", APIVersion: 1,
+				SourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(versioned(testScript)))),
+			}, active)
 			input := pluginwire.ProbeInput{Mode: "ci/build"}
 			_, err := r.Probe(t.Context(), input)
 			require.NoError(t, err)
 			r.ReloadFailed("ci", "ci.lua", errors.New("broken"))
-			r.Replace(map[string]Spec{"ci": loadSpec(t, tc.script, tc.path, tc.with)})
+			require.Equal(t, active, r.List()[0].ActiveRuntime)
+			require.True(t, r.Replace(map[string]Spec{"ci": loadSpec(t, versioned(tc.script), tc.path, tc.with)}))
 			out, err := r.Probe(t.Context(), input)
 			require.NoError(t, err)
 			require.Equal(t, tc.summary, out.Summary)
-			require.Equal(t, []Status{{Name: "ci", Path: tc.path, State: "loaded", Calls: 2, ChannelTypes: []string{"ci/post"}, WaitModes: []string{"ci/build"}}}, r.List())
+			next := r.List()[0].ActiveRuntime
+			if tc.name == "unchanged" {
+				require.Equal(t, active, next)
+			} else {
+				require.NotEqual(t, active.InstallID, next.InstallID)
+			}
+			require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(versioned(tc.script)))), next.SourceSHA256)
+			require.Equal(t, []Status{{
+				Name: "ci", Path: tc.path, State: "loaded", Calls: 2, ChannelTypes: []string{"ci/post"},
+				WaitModes: []string{"ci/build"}, ActiveRuntime: next,
+			}}, r.List())
+			require.False(t, r.Replace(map[string]Spec{"ci": loadSpec(t, versioned(tc.script), tc.path, tc.with)}))
+			require.Equal(t, next, r.List()[0].ActiveRuntime)
 		})
 	}
 }
@@ -240,7 +382,11 @@ func TestReloadFailurePathsAndStaleRows(t *testing.T) {
 	_, err := r.Probe(t.Context(), input)
 	require.NoError(t, err)
 	r.ReloadFailed("ci", "draft.lua", errors.New("syntax error"))
-	want := Status{Name: "ci", Path: "active.lua", FailedPath: "draft.lua", State: "error", Calls: 1, LastError: "syntax error", ChannelTypes: []string{"ci/post"}, WaitModes: []string{"ci/build"}}
+	want := Status{
+		Name: "ci", Path: "active.lua", FailedPath: "draft.lua", State: "error", Calls: 1, LastError: "syntax error",
+		ChannelTypes: []string{"ci/post"}, WaitModes: []string{"ci/build"}, ActiveRuntime: r.List()[0].ActiveRuntime,
+		ReloadError: &ReloadError{Message: "syntax error", Scope: "plugin"},
+	}
 	require.Equal(t, []Status{want}, r.List())
 	out, err := r.Probe(t.Context(), input)
 	require.NoError(t, err)
@@ -248,13 +394,26 @@ func TestReloadFailurePathsAndStaleRows(t *testing.T) {
 	want.Calls++
 
 	r.ReloadFailed("new", "new.lua", errors.New("missing file"))
-	require.Equal(t, []Status{want, {Name: "new", Path: "new.lua", State: "error", LastError: "missing file"}}, r.List())
+	require.Equal(t, []Status{want, {
+		Name: "new", Path: "new.lua", State: "error", LastError: "missing file",
+		ReloadError: &ReloadError{Message: "missing file", Scope: "plugin"},
+	}}, r.List())
 	r.ReloadFailed("other", "other.lua", errors.New("bad descriptor"))
-	require.Equal(t, []Status{want, {Name: "other", Path: "other.lua", State: "error", LastError: "bad descriptor"}}, r.List())
+	require.Equal(t, []Status{want, {
+		Name: "other", Path: "other.lua", State: "error", LastError: "bad descriptor",
+		ReloadError: &ReloadError{Message: "bad descriptor", Scope: "plugin"},
+	}}, r.List())
 	r.ReloadFailed("", "", errors.New("bad config"))
 	want.FailedPath = ""
 	want.LastError = "bad config"
+	want.ReloadError = &ReloadError{Message: "bad config", Scope: "config"}
 	require.Equal(t, []Status{want}, r.List())
+	require.False(t, r.ReloadFailed("", "", errors.New("bad config")))
+	require.True(t, r.ReloadFailed("ci", "active.lua", errors.New("bad config")))
+	require.Equal(t, "plugin", r.List()[0].ReloadError.Scope)
+	r.Replace(nil)
+	require.False(t, r.ReloadFailed("", "", errors.New("bad config")))
+	require.Empty(t, r.List())
 }
 
 type probeOutcome struct {
@@ -271,12 +430,12 @@ func startProbe(invoke func() (pluginwire.ProbeResult, error)) <-chan probeOutco
 	return ch
 }
 
-func holdProbe(ctx context.Context, r *Registry, finish <-chan struct{}) <-chan probeOutcome {
+func holdProbe(ctx context.Context, r *Registry, name string, finish <-chan struct{}) <-chan probeOutcome {
 	return startProbe(func() (pluginwire.ProbeResult, error) {
-		return call(ctx, r, "ci", "probe", nil, nil, func(ctx context.Context, e *entry, p pluginwire.PluginContext) (pluginwire.ProbeResult, error) {
+		return call(ctx, r, name, "probe", nil, nil, func(ctx context.Context, e *entry, p pluginwire.PluginContext) (pluginwire.ProbeResult, error) {
 			select {
 			case <-finish:
-				return e.Runtime.Probe(ctx, pluginwire.ProbeInput{Mode: "ci/build", Plugin: p, Settings: json.RawMessage(`{"suffix":"!"}`)})
+				return e.Runtime.Probe(ctx, pluginwire.ProbeInput{Mode: name + "/build", Plugin: p, Settings: json.RawMessage(`{"suffix":"!"}`)})
 			case <-ctx.Done():
 				return pluginwire.ProbeResult{}, ctx.Err()
 			}
@@ -292,7 +451,7 @@ func TestDispatchAcrossGenerations(t *testing.T) {
 				old := loadSpec(t, testScript, "ci.lua", "")
 				r.Replace(map[string]Spec{"ci": old})
 				finish := make(chan struct{})
-				active := holdProbe(t.Context(), r, finish)
+				active := holdProbe(t.Context(), r, "ci", finish)
 				synctest.Wait()
 
 				probe := func() (pluginwire.ProbeResult, error) {
@@ -342,6 +501,50 @@ func TestDispatchAcrossGenerations(t *testing.T) {
 	}
 }
 
+func TestRegistryWaitAcrossSlotHolders(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reinstall  bool
+		firstDelay *float64
+		lastDelay  float64
+	}{
+		{name: "same counters", firstDelay: new(3000.0), lastDelay: 5000},
+		{name: "remove and re-add", reinstall: true, lastDelay: 2000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRegistry(t, "", nil)
+				install := func() { r.Replace(map[string]Spec{"ci": loadSpec(t, testScript, "ci.lua", "")}) }
+				install()
+				finishActive, finishQueued := make(chan struct{}), make(chan struct{})
+				active := holdProbe(t.Context(), r, "ci", finishActive)
+				synctest.Wait()
+
+				first := holdProbe(t.Context(), r, "ci", finishQueued)
+				second := holdProbe(t.Context(), r, "ci", finishQueued)
+				synctest.Wait()
+				time.Sleep(3 * time.Second)
+				if tc.reinstall {
+					r.Replace(nil)
+					install()
+				}
+				close(finishActive)
+				require.NoError(t, (<-active).err)
+				synctest.Wait()
+				require.Equal(t, tc.firstDelay, r.List()[0].LastRegistryQueueDelayMS)
+
+				time.Sleep(2 * time.Second)
+				close(finishQueued)
+				require.NoError(t, (<-first).err)
+				require.NoError(t, (<-second).err)
+				delay := r.List()[0].LastRegistryQueueDelayMS
+				require.NotNil(t, delay)
+				require.Equal(t, tc.lastDelay, *delay)
+			})
+		})
+	}
+}
+
 func TestWaitingNotificationCannotUseReloadedChannelAndRuntime(t *testing.T) {
 	for _, change := range []string{"runtime", "credential", "remove and re-add", "unchanged"} {
 		t.Run(change, func(t *testing.T) {
@@ -355,13 +558,14 @@ func TestWaitingNotificationCannotUseReloadedChannelAndRuntime(t *testing.T) {
 				}
 				original := publish(testScript, channel)
 				finish := make(chan struct{})
-				active := holdProbe(t.Context(), r, finish)
+				active := holdProbe(t.Context(), r, "ci", finish)
 				synctest.Wait()
 
 				queued := make(chan error, 1)
 				go func() { queued <- r.DeliverNotification(t.Context(), original, pluginwire.Event{Ticket: "old"}) }()
 				synctest.Wait()
 				require.Empty(t, queued, "delivery must wait for the probe")
+				time.Sleep(time.Second)
 
 				script := testScript
 				switch change {
@@ -372,7 +576,7 @@ func TestWaitingNotificationCannotUseReloadedChannelAndRuntime(t *testing.T) {
 					next.Secret = "new-token"
 					channel = &next
 				case "remove and re-add":
-					r.ReplaceWithNotifications(nil, nil, nil)
+					r.Replace(nil)
 				}
 				next := publish(script, channel)
 				synctest.Wait()
@@ -385,10 +589,17 @@ func TestWaitingNotificationCannotUseReloadedChannelAndRuntime(t *testing.T) {
 					require.ErrorIs(t, <-queued, ErrNotificationRouteChanged)
 					require.ErrorIs(t, r.DeliverNotification(t.Context(), original, pluginwire.Event{}), ErrNotificationRouteChanged)
 				}
+				time.Sleep(2 * time.Second)
 				close(finish)
 				require.NoError(t, (<-active).err)
-				if change == "unchanged" {
+				switch change {
+				case "unchanged":
 					require.NoError(t, <-queued)
+					require.Equal(t, new(3000.0), r.List()[0].LastRegistryQueueDelayMS)
+				case "remove and re-add":
+					require.Nil(t, r.List()[0].LastRegistryQueueDelayMS)
+				default:
+					require.Equal(t, new(1000.0), r.List()[0].LastRegistryQueueDelayMS)
 				}
 				require.NoError(t, r.DeliverNotification(t.Context(), next, pluginwire.Event{Ticket: "new"}))
 			})
@@ -413,7 +624,7 @@ func TestQueuedCallDeadlineAndShutdown(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, r.Close(context.Background())) })
 		old := loadSpec(t, testScript, "ci.lua", "")
 		r.Replace(map[string]Spec{"ci": old})
-		active := holdProbe(t.Context(), r, nil)
+		active := holdProbe(t.Context(), r, "ci", nil)
 		synctest.Wait()
 
 		deadline, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -421,7 +632,25 @@ func TestQueuedCallDeadlineAndShutdown(t *testing.T) {
 		input := pluginwire.ProbeInput{Mode: "ci/build"}
 		_, err := r.Probe(deadline, input)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.Equal(t, []Status{{Name: "ci", Path: "ci.lua", State: "loaded", Calls: 1, Errors: 1, Timeouts: 1, ChannelTypes: []string{"ci/post"}, WaitModes: []string{"ci/build"}}}, r.List())
+		status := r.List()[0]
+		require.EqualValues(t, 1, status.Calls)
+		require.EqualValues(t, 1, status.Errors)
+		require.EqualValues(t, 1, status.Timeouts)
+		require.Zero(t, status.CallbackFailures)
+		require.Equal(t, new(1000.0), status.LastRegistryQueueDelayMS)
+
+		waiting, cancelWaiting := context.WithCancel(t.Context())
+		canceled := startProbe(func() (pluginwire.ProbeResult, error) { return r.Probe(waiting, input) })
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		cancelWaiting()
+		require.ErrorIs(t, (<-canceled).err, context.Canceled)
+		status = r.List()[0]
+		require.EqualValues(t, 2, status.Calls)
+		require.EqualValues(t, 2, status.Errors)
+		require.EqualValues(t, 1, status.Timeouts)
+		require.Zero(t, status.CallbackFailures)
+		require.Equal(t, new(2000.0), status.LastRegistryQueueDelayMS)
 
 		queued := startProbe(func() (pluginwire.ProbeResult, error) { return r.Probe(t.Context(), input) })
 		synctest.Wait()

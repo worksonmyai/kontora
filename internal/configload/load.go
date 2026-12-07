@@ -117,6 +117,10 @@ func (l Loader) resolver(ctx context.Context, plugins Plugins) config.CatalogRes
 // is empty. The caller chooses stateDir and owns the returned runtime on
 // success, including closing it when done.
 func LoadScript(ctx context.Context, name, path, stateDir string) (LoadedPlugin, error) {
+	return LoadScriptWithOptions(ctx, name, path, lua.Options{StateDir: stateDir})
+}
+
+func LoadScriptWithOptions(ctx context.Context, name, path string, opts lua.Options) (LoadedPlugin, error) {
 	var files fs.FS
 	var file string
 	if path == "" {
@@ -128,9 +132,8 @@ func LoadScript(ctx context.Context, name, path, stateDir string) (LoadedPlugin,
 	} else {
 		files, file = scriptFile(path), filepath.Base(path)
 	}
-	runtime, desc, err := lua.Load(ctx, files, file, lua.Options{
-		Name: name, SourcePath: path, StateDir: stateDir,
-	})
+	opts.Name, opts.SourcePath = name, path
+	runtime, desc, err := lua.Load(ctx, files, file, opts)
 	if err != nil {
 		return LoadedPlugin{}, err
 	}

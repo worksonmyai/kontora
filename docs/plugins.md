@@ -126,7 +126,18 @@ The daemon watches the config and configured script files. Save the config or se
 
 A successful reload updates [lifecycle event subscriptions](plugin-development.md#subscribe-to-lifecycle-events). If you remove a plugin's last subscription, the daemon cancels its event worker and discards its pending events. When a reload replaces a script, the replacement does not receive events queued for the old script. A failed reload keeps the previous subscriptions.
 
-`kontora plugin list` shows the running subscriptions under `events`. `events_dropped` counts events that arrived when that plugin's queue was full. The count survives reloads for the same plugin name and resets when the daemon restarts. Look for `lifecycle events dropped: queue full` or `lifecycle event failed` in the daemon log.
+`kontora plugin list` and [`GET /api/plugins`](api.md#plugins) report the same runtime diagnostics. Compare `active_runtime.install_id` before and after reload to tell whether the runtime changed. `active_runtime` also lists the script's declared name, version, source hash, and API version if declared. If `reload_error` is present, check its message and scope before assuming a new script is running. An installed plugin can show both fields at once when a reload fails.
+
+The queue delays show where calls waited:
+
+- `last_registry_queue_delay_ms` measures the wait for a busy plugin slot. A call can time out here without reaching Lua.
+- `last_event_queue_delay_ms` measures the wait between accepting a lifecycle event and taking it from the worker queue. The registry can reject a stale event after dequeue.
+
+Each delay shows the last sample Kontora observed for that queue. The two samples can come from different calls. Kontora omits each delay until it has a sample.
+
+`events` lists the running subscriptions. `events_dropped` counts events rejected by a full queue for that plugin name since the daemon started. Look for `lifecycle events dropped: queue full` or `lifecycle event failed` in the daemon log.
+
+`callback_failures` counts errors after a call enters the Lua handler, including invalid results. The `kontora.plugin.calls` metric still counts registry attempts by outcome, including attempts that fail before Lua starts. The `kontora.plugin.call.duration` metric still measures the whole registry attempt, including the registry wait. It does not include time in the lifecycle worker queue.
 
 | Symptom | What to check |
 |---------|---------------|

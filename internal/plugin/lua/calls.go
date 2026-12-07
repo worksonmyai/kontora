@@ -25,6 +25,13 @@ type (
 	CallError     = pluginwire.CallError
 )
 
+type callbackAttemptKey struct{}
+
+// WithCallbackAttempt reports when a call reaches the Lua handler, after input conversion.
+func WithCallbackAttempt(ctx context.Context, mark func()) context.Context {
+	return context.WithValue(ctx, callbackAttemptKey{}, mark)
+}
+
 type raisedError struct {
 	message    string
 	permanent  bool
@@ -128,7 +135,7 @@ func (v *vm) actionResult(value glua.LValue, ports []string) (ActionResult, erro
 	return result, nil
 }
 
-func (p *Plugin) HandleEvent(ctx context.Context, e event.Event) error {
+func (p *Plugin) HandleEvent(ctx context.Context, e event.Event, plugin PluginContext) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	return p.call(ctx, "on."+string(e.Kind), 0, func(v *vm) error {
@@ -136,7 +143,15 @@ func (p *Plugin) HandleEvent(ctx context.Context, e event.Event) error {
 		if fn == nil {
 			return fmt.Errorf("no handler for event %q", e.Kind)
 		}
-		return v.invoke(fn, []any{e}, 1, func(value glua.LValue) error {
+		var input any = e
+		if plugin.APIVersion != 0 {
+			plugin.Settings = settingsOrEmpty(plugin.Settings)
+			input = struct {
+				event.Event
+				Plugin PluginContext `json:"plugin"`
+			}{e, plugin}
+		}
+		return v.invoke(fn, []any{input}, 1, func(value glua.LValue) error {
 			if value != glua.LNil {
 				return errors.New("event handler must return nil")
 			}
@@ -314,6 +329,9 @@ func (v *vm) invoke(fn *glua.LFunction, args []any, returns int, read func(glua.
 			return fmt.Errorf("decode input: %w", err)
 		}
 		L.Push(value)
+	}
+	if mark, ok := ctx.Value(callbackAttemptKey{}).(func()); ok {
+		mark()
 	}
 	if err := L.PCall(len(args), returns, nil); err != nil {
 		return err

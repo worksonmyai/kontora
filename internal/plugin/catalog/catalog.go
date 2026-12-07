@@ -110,7 +110,7 @@ func ConfiguredScriptPath(cfg *config.Config, key string) (string, error) {
 	}
 	resolved, err := scriptPath(dir, path)
 	if err != nil {
-		return "", fmt.Errorf("plugin %q (%s): %w", key, path, err)
+		return "", &config.PluginCandidateError{Name: key, Path: path, Err: fmt.Errorf("plugin %q (%s): %w", key, path, err)}
 	}
 	return resolved, nil
 }
@@ -140,13 +140,13 @@ func scriptPath(dir, path string) (string, error) {
 
 func describeEntry(d pluginwire.Descriptor) (entry, error) {
 	p := entry{
-		settings: config.PluginSettings{Fields: fields(d.Settings)},
+		settings: config.PluginSettings{Fields: Fields(d.Settings)},
 		channels: make(map[string]config.PluginChannelType, len(d.ChannelTypes)),
 		waits:    make(map[string]config.PluginWaitMode, len(d.WaitModes)),
 		actions:  make(map[string]config.PluginActionMode, len(d.Actions)),
 	}
 	for _, ch := range d.ChannelTypes {
-		p.channels[ch.Type] = config.PluginChannelType{Fields: fields(ch.Fields), Secret: ch.Secret}
+		p.channels[ch.Type] = config.PluginChannelType{Fields: Fields(ch.Fields), Secret: ch.Secret}
 	}
 	for _, mode := range d.WaitModes {
 		minPoll, err := time.ParseDuration(mode.MinPoll)
@@ -161,17 +161,17 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 			return entry{}, fmt.Errorf("wait mode %q: default_poll must be at least min_poll", mode.Mode)
 		}
 		p.waits[mode.Mode] = config.PluginWaitMode{
-			Fields: fields(mode.Fields), Ports: slices.Clone(mode.Ports), Needs: slices.Clone(mode.Needs),
+			Fields: Fields(mode.Fields), Ports: slices.Clone(mode.Ports), Needs: slices.Clone(mode.Needs),
 			DefaultPoll: defaultPoll, MinPoll: minPoll,
 		}
 	}
 	for _, action := range d.Actions {
-		p.actions[action.Name] = config.PluginActionMode{Fields: fields(action.Fields), Ports: slices.Clone(action.Ports)}
+		p.actions[action.Name] = config.PluginActionMode{Fields: Fields(action.Fields), Ports: slices.Clone(action.Ports)}
 	}
 	return p, nil
 }
 
-func fields(in []pluginwire.Field) []config.PluginField {
+func Fields(in []pluginwire.Field) []config.PluginField {
 	out := make([]config.PluginField, 0, len(in))
 	for _, f := range in {
 		out = append(out, config.PluginField{

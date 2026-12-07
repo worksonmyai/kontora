@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -281,7 +282,7 @@ func receivePluginEvent(t *testing.T, out <-chan event.Event, want string) event
 }
 
 func TestPluginEventsOverflowStatus(t *testing.T) {
-	d, _, _ := startBlockedPluginEvent(t)
+	d := startBlockedPluginEvent(t, newReloadHarness(t)).daemon
 	before := d.ListPlugins()
 	require.Len(t, before, 1)
 	require.Equal(t, []string{"status_changed"}, before[0].Events)
@@ -299,38 +300,96 @@ func TestPluginEventsOverflowStatus(t *testing.T) {
 	require.Equal(t, "subscriber", after[0].Name)
 	require.Equal(t, "loaded", after[0].State)
 	require.EqualValues(t, overflow, after[0].EventsDropped)
+	require.NotNil(t, before[0].LastEventQueueDelayMS)
+	require.Equal(t, before[0].LastEventQueueDelayMS, after[0].LastEventQueueDelayMS)
+	require.Zero(t, after[0].CallbackFailures)
 }
 
 func TestPluginEventsReloadRemovesSubscription(t *testing.T) {
-	d, path, canceled := startBlockedPluginEvent(t)
+	blocked := startBlockedPluginEvent(t, newReloadHarness(t))
+	d := blocked.daemon
 	before := d.ListPlugins()
 	require.Len(t, before, 1)
 	require.Equal(t, []string{"status_changed"}, before[0].Events)
 
 	d.events.Publish(event.Event{Kind: event.StatusChanged, TicketID: "pending-at-reload"})
-	require.NoError(t, atomicWriteFile(path, []byte(`return require('kontora').plugin {name = 'subscriber'}`), 0o600))
+	require.NoError(t, atomicWriteFile(blocked.path, []byte(`return require('kontora').plugin {name = 'subscriber'}`), 0o600))
 	require.NoError(t, d.ReloadPlugin(t.Context(), "subscriber"))
-	waitForPluginEventSignal(t, canceled, "reload to cancel the event callback")
+	waitForPluginEventSignal(t, blocked.canceled, "reload to cancel the event callback")
 	after := d.ListPlugins()
 	require.Len(t, after, 1)
 	require.Equal(t, "loaded", after[0].State)
 	require.Empty(t, after[0].Events)
+	require.Equal(t, before[0].LastEventQueueDelayMS, after[0].LastEventQueueDelayMS)
 }
 
-func startBlockedPluginEvent(t *testing.T) (*Daemon, string, <-chan struct{}) {
+func TestPluginEventsQueueDelayAfterDequeue(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stale=%t", stale), func(t *testing.T) {
+			h := newReloadHarness(t)
+			blocked := startBlockedPluginEvent(t, h)
+			d := blocked.daemon
+			before := d.ListPlugins()[0]
+			d.events.Publish(event.Event{Kind: event.StatusChanged, TicketID: "queued-error"})
+			if stale {
+				// Keep the subscription so the worker dequeues the event for the retired runtime.
+				require.NoError(t, atomicWriteFile(blocked.path, []byte(`return require('kontora').plugin {
+  name = 'subscriber', on = {status_changed = function() error('replacement should not run') end},
+}`), 0o600))
+				require.NoError(t, d.ReloadPlugin(t.Context(), "subscriber"))
+				require.NotEqual(t, before.ActiveRuntime.InstallID, d.ListPlugins()[0].ActiveRuntime.InstallID)
+			}
+			const queued = 20 * time.Millisecond
+			time.Sleep(queued)
+			require.Equal(t, before.LastEventQueueDelayMS, d.ListPlugins()[0].LastEventQueueDelayMS)
+			blocked.release()
+
+			wantCalls, wantFailures := int64(2), int64(1)
+			message := "queued handler error"
+			if stale {
+				wantCalls, wantFailures = 1, 0
+				message = "changed since the call was scheduled"
+			}
+			require.Eventually(t, func() bool { return strings.Contains(h.logBuf.String(), message) }, 5*time.Second, 10*time.Millisecond)
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				status := d.ListPlugins()[0]
+				if assert.NotNil(c, status.LastEventQueueDelayMS) {
+					assert.GreaterOrEqual(c, *status.LastEventQueueDelayMS, float64(queued.Milliseconds()))
+					assert.NotEqual(c, before.LastEventQueueDelayMS, status.LastEventQueueDelayMS)
+				}
+				assert.Equal(c, wantCalls, status.Calls)
+				assert.Equal(c, wantFailures, status.CallbackFailures)
+				assert.Nil(c, status.LastRegistryQueueDelayMS)
+				assert.Zero(c, status.EventsDropped)
+			}, 5*time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+type blockedPluginEvent struct {
+	daemon   *Daemon
+	path     string
+	canceled <-chan struct{}
+	release  func()
+}
+
+func startBlockedPluginEvent(t *testing.T, h *reloadHarness) blockedPluginEvent {
 	t.Helper()
-	h := newReloadHarness(t)
-	started, canceled := make(chan struct{}), make(chan struct{})
+	started, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		close(started)
-		<-r.Context().Done()
-		close(canceled)
+		select {
+		case <-r.Context().Done():
+			close(canceled)
+		case <-release:
+		}
 	}))
 	t.Cleanup(srv.Close)
 	path := writePluginEventScript(t, fmt.Sprintf(`
 local k = require('kontora')
 return k.plugin {name = 'subscriber', on = {status_changed = function(e)
   if e.ticket_id == 'hold' then k.http.request {url = %q} end
+  if e.ticket_id == 'queued-error' then error('queued handler error') end
 end}}
 `, srv.URL))
 	cfg := h.yaml(configOpts{extra: fmt.Sprintf("auto_pick_up: false\nplugins: {subscriber: {path: %q}}\n", path)})
@@ -339,7 +398,7 @@ end}}
 	startPluginHostTestDaemon(t, h, d)
 	d.events.Publish(event.Event{Kind: event.StatusChanged, TicketID: "hold"})
 	waitForPluginEventSignal(t, started, "event callback to start")
-	return d, path, canceled
+	return blockedPluginEvent{d, path, canceled, func() { close(release) }}
 }
 
 func waitForPluginEventSignal(t *testing.T, signal <-chan struct{}, want string) {
@@ -360,10 +419,11 @@ local k = require('kontora')
 local rows = {}
 local function record(e)
   assert(e.id ~= '' and e.at ~= '' and type(e.via_plugin) == 'boolean')
+  %s
   table.insert(rows, {level = 'ok', name = e.ticket_id,
     detail = table.concat({e.kind, e.from, e.to, tostring(e.via_plugin)}, '|')})
 end
-return k.plugin {name = 'subscriber', on = {
+return k.plugin {name = 'subscriber', %s on = {
   ticket_created = record,
   status_changed = function(e)
     record(e)
@@ -372,16 +432,22 @@ return k.plugin {name = 'subscriber', on = {
 }, doctor = function() return rows end}
 `
 	writer := writePluginEventScript(t, fmt.Sprintf(subscriber, `
+  assert(e.plugin.api_version == 1 and e.plugin.name == 'writer')
+  assert(e.plugin.settings.enabled == false and e.plugin.settings.label == 'default')`, `
+  api_version = 1, settings = {
+    {name = 'enabled', type = 'bool', default = true},
+    {name = 'label', type = 'string', default = 'default'},
+  },`, `
     if e.ticket_id == 'tst-source' and e.from == 'open' and e.to == 'human_review' then
       local followup = k.tickets.create {title = 'Event follow-up', path = e.repo_path, status = 'open'}
       k.tickets.move(followup.id, 'done')
     end`))
-	observer := writePluginEventScript(t, fmt.Sprintf(subscriber, ""))
+	observer := writePluginEventScript(t, fmt.Sprintf(subscriber, `assert(e.plugin == nil)`, "", ""))
 	hookLog := filepath.Join(t.TempDir(), "events.log")
 	hook := fmt.Sprintf(`printf '%%s|%%s|%%s|%%s\n' "$KONTORA_EVENT" "$KONTORA_TICKET_ID" "$KONTORA_FROM_STATUS" "$KONTORA_TO_STATUS" >> %s`, shellQuote(hookLog))
 	cfg := h.yaml(configOpts{extra: fmt.Sprintf(`auto_pick_up: false
 plugins:
-  writer: {path: %q}
+  writer: {path: %q, with: {enabled: false}}
   observer: {path: %q}
 hooks:
   ticket_created: [{name: created, run: %q}]
@@ -436,6 +502,7 @@ automations:
 		require.Equal(t, tc.to, input["to"])
 		require.Equal(t, tc.via, input["via_plugin"])
 		require.NotContains(t, input, "Plugin")
+		require.NotContains(t, input, "plugin")
 	}
 	require.Equal(t, []string{
 		"status_changed|" + source + "|open|human_review",

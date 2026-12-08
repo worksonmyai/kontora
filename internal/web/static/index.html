@@ -2731,8 +2731,8 @@
                 class="font-mono text-[11px] px-2 py-0.5 rounded-full border border-warn/20 bg-warn/10 text-warn shrink-0">not a kontora ticket</span>
         </div>
         <h1 class="m-0 text-[20px] font-semibold leading-[1.35] text-tx-hi [text-wrap:pretty] min-w-0" x-text="parseTitleTag(selectedTicket || {}).rest"></h1>
-        <!-- Where the work lives, read at a glance. Each value appears once on
-             the page; edits happen in the Run settings popover. -->
+        <!-- Where the work lives, read at a glance. Edits happen in the Run
+             settings popover. -->
         <div class="ticket-meta" x-show="selectedTicket" data-ticket-meta>
           <dl class="ticket-meta-list">
             <div class="ticket-meta-item">
@@ -3230,9 +3230,8 @@
               <div x-html="detailRunsMarkup"></div>
             </template>
 
-            <!-- Outside a live session the header and the Run settings popover
-                 carry these; the drawer keeps them because the header is folded. -->
-            <div data-ticket-details class="flex flex-col gap-[9px]" x-show="desktopSessionActive()"
+            <!-- On every tab with the rail, and in the live session's drawer. -->
+            <div data-ticket-details class="flex flex-col gap-[9px]"
                  :inert="detailLoading || lifecycleBusy(selectedTicket) || editorClaimLocked()">
               <div class="h-px bg-surface-700" x-show="railRuns().length > 0"></div>
               <span class="side-label">details</span>

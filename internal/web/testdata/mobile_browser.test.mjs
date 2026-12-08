@@ -3738,8 +3738,8 @@ describe('custom execution activity', () => {
     ['legacy active secondary', source, { status: 'in_progress' }, true],
     ['terminal secondary', source, { status: 'done' }, true],
   ]) {
-    // A running primary opens the desktop Session. Only there does the rail keep
-    // a Details drawer; on every other tab the header's Run settings carry these.
+    // A running primary opens the desktop Session, where the rail is a Details
+    // drawer. The ticket surface edits through the header's Run settings.
     const session = folder === 'primary' && (fields.execution_active || fields.status === 'in_progress');
     if (surface === 'sidebar' && !session) continue;
     test(`notification editor respects activity and source / ${surface} / ${name}`, async t => {
@@ -10168,7 +10168,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       assert.equal(await page.evaluate(() => Alpine.$data(document.body).activeTab), tab);
       await header.getByRole('button', { name: 'Copy branch', exact: true }).click();
       assert.equal(await page.evaluate(() => window.__fixtureCopied), branch);
-      // The breadcrumb is the one place that shows and copies the ID.
+      // The breadcrumb copies the ID on every tab.
       const crumb = page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'kon-draft', exact: true });
       await crumb.click();
       assert.equal(await page.evaluate(() => window.__fixtureCopied), 'kon-draft');
@@ -10177,7 +10177,12 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       await expect(header).toContainText('main');
       await expect(header).toContainText('fixture-agent');
       await expect(detail.getByText(`fixture-agent · ${branch}`, { exact: true })).toHaveCount(0);
-      await expect(detail.locator('[data-ticket-details]')).toBeHidden();
+      // The rail keeps its Details block to copy from on every tab.
+      const details = detail.locator('[data-ticket-details]');
+      for (const [label, value] of [['Copy ticket ID', 'kon-draft'], ['Copy branch', branch], ['Copy log path', log]]) {
+        await details.getByRole('button', { name: label, exact: true }).click();
+        assert.equal(await page.evaluate(() => window.__fixtureCopied), value);
+      }
       if (captureDirectory) await mobileCapture(page, width, theme, `desktop-header-${tab}`);
       const settings = await openRunSettings(page);
       await settings.getByRole('button', { name: log, exact: true }).click();

@@ -189,10 +189,11 @@ export function kontoraDetailMarkup() {
       else if (this.activeTab !== 'summary' && this.showSummaryTab()) this.switchTab('summary');
     },
 
-    // Whether the runs rail takes its column. In a live session the rail is
-    // the Details drawer instead, and a ticket with no runs has no rail.
+    // Whether the rail takes its column. In a live session the rail is the
+    // Details drawer instead. The rail always holds the Details block, so a
+    // ticket with no runs still has one.
     railVisible() {
-      return this.activeTab !== 'workflow' && !this.desktopSessionActive() && this.railRuns().length > 0;
+      return this.activeTab !== 'workflow' && !this.desktopSessionActive();
     },
   };
 }

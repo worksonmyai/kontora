@@ -15846,6 +15846,27 @@ test("the runs rail lists every run oldest first, and the live run last", () => 
   assert.equal(live.some((r) => r.latest), false);
 });
 
+test("the rail and its Details block show on every tab but Workflow, even with no runs", () => {
+  const draft = { id: "kon-new", status: "open", stages: ["plan"], history: [] };
+  for (const [ticket, tab, session, rail] of [
+    [RETRY_TICKET, "summary", false, true],
+    [RETRY_TICKET, "activity", false, true],
+    [RETRY_TICKET, "diff", false, true],
+    [RETRY_TICKET, "notes", false, true],
+    [RETRY_TICKET, "ticket", false, true],
+    [RETRY_TICKET, "workflow", false, false],
+    [draft, "summary", false, true],
+    [draft, "ticket", false, true],
+    // The live session's drawer, not the rail column, holds them there.
+    [RETRY_TICKET, "session", true, false],
+  ]) {
+    const state = pageState(ticket, { activeTab: tab, desktopSessionActive: () => session });
+    assert.equal(state.railVisible(), rail, `${ticket.id} / ${tab}`);
+  }
+  // Nothing hides the block inside the rail.
+  assert.match(indexMarkup(), /<div data-ticket-details class="flex flex-col gap-\[9px\]"\s+:inert=/);
+});
+
 test("picking a run shows it on the Overview, or its log while a log is open", () => {
   const calls = [];
   const state = pageState(SUMMARY_TICKET, { activeTab: "summary" });

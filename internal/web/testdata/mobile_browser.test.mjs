@@ -6077,6 +6077,9 @@ test('small phone review tile, group fold and first row accept taps without scro
     await expect(row).toBeHidden();
     await tapPhoneFold(page, group, 0.03);
     await expect(group).toHaveAttribute('aria-expanded', 'true');
+    // Expanding the group adds its window to the board query. Tap the row after
+    // that read, which can otherwise re-render the list during the tap.
+    await page.waitForFunction(() => !Alpine.$data(document.body).boardQueryDirty);
     assert.equal(await phoneList(page).evaluate(el => el.scrollTop), 0);
     await tapPhoneFold(page, row);
     await expect(page).toHaveURL(/#\/t\/kon-attention$/);

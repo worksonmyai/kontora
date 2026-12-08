@@ -1291,7 +1291,6 @@ export async function unloadFixtureDocuments(context) {
 
 export function fixtureSession(context, environment, options = {}, fixture = fixtures(environment, options)) {
   const errors = [];
-  let unloading = false;
   const { base } = environment;
 
   async function preparePage() {
@@ -1325,8 +1324,11 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
     page.on('console', msg => {
       if (msg.type() !== 'error') return;
       if (msg.text().startsWith('Failed to load resource:') && fixture.expectedHTTPFailures.includes(msg.location().url)) return;
-      // WebKit reports a fetch that the teardown navigation cancels as an access control failure.
-      if (unloading && /^Fetch API cannot load \S+ due to access control checks\./.test(msg.text())) return;
+      // WebKit reports a same-origin fetch that a reload, an abort or the teardown
+      // navigation cancels as an access control failure. Same-origin requests have no
+      // access control checks, and routing still records every unexpected request.
+      const cancelled = /^Fetch API cannot load (\S+) due to access control checks\./.exec(msg.text());
+      if (cancelled && new URL(cancelled[1]).origin === base) return;
       errors.push(msg.text());
     });
     return page;
@@ -1345,7 +1347,6 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
   }
 
   async function unload() {
-    unloading = true;
     fixture.releaseConfig();
     try {
       await fixture.releaseReads();

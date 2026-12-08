@@ -11,6 +11,7 @@ const dialogStates = [
   ['init', 'initModal'],
   ['move-run', 'moveRunModal'],
   ['archive-mobile', 'archiveMobilePicker'],
+  ['whats-new', 'whatsNewOpen'],
 ];
 const tabbable = 'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]';
 const mobileDetail = '.mobile-detail, .mobile-epic, .mobile-duo-ticket-controls';
@@ -88,7 +89,7 @@ export function syncInteractionCoverage(app, sheet = !!(app.isMobile && app.shee
   if (root || sheet) add('[data-mobile-sheet-background]', !root && document.querySelector?.('[data-mobile-sheet-dialog]'));
   if (root) {
     add('[data-dialog-background]');
-    add('.mobile-sheet-viewport');
+    add('.mobile-sheet-viewport:not([data-dialog-layer])');
   }
   // Also cover a closed layer while its exit transition is still visible.
   document.querySelectorAll?.('[data-dialog-layer]').forEach(layer => {
@@ -171,7 +172,8 @@ export function kontoraDialogs() {
             const paletteOrigin = layer === 'settings' && previous === 'palette' && !this.paletteOpen ? closed?.origin : null;
             // Use each dialog's explicit trigger if set. Dialogs first observed
             // together without triggers share the current focus as their fallback.
-            records.set(layer, { origin: nextTriggers.get(layer) || paletteOrigin || before });
+            const whatsNewOrigin = layer === 'whats-new' ? closed?.origin : null;
+            records.set(layer, { origin: nextTriggers.get(layer) || paletteOrigin || whatsNewOrigin || before });
             nextTriggers.delete(layer);
           } else if (!this[key]) records.delete(layer);
         }
@@ -245,6 +247,7 @@ export function kontoraDialogs() {
               case 'delete': this.closeDeleteModal(); break;
               case 'init': this.closeInitModal(); break;
               case 'move-run': if (!this.claimSubmitting) this.closeMoveRun(true); break;
+              case 'whats-new': this.whatsNewClose(); break;
               // Sign-in has no cancel action.
             }
           }

@@ -13,6 +13,7 @@ import { expect } from 'playwright/test';
 import * as yaml from '../static/vendor/yaml@2.8.1/yaml.mjs';
 import { registerIOSPwaTests } from './ios_pwa_browser.mjs';
 import { registerDuoTests } from './mobile_duo_browser.mjs';
+import { registerWhatsNewTests } from './whats_new_browser.mjs';
 import {
   fixtureSession, fixtures as createFixtures, unloadFixtureDocuments, boardQueryPath, archiveQueryPath, archiveCountPath, ticketLookupPath,
   source, sourcePath, sourceName, secondSource, unavailablePath, longID, tail, stamp, liveTitle, liveBranch, liveAgent,
@@ -99,6 +100,7 @@ async function closeFixtureContext(context) {
 
 registerIOSPwaTests(test, withPage);
 registerDuoTests(test, withPage);
+registerWhatsNewTests(test, withPage);
 
 // Bindings are used only to locate existing controls; tests never call mutating
 // component methods or replace application state. :visible excludes x-show's inactive UI.

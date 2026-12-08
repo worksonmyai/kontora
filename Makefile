@@ -3,7 +3,7 @@
 all: build
 
 build:
-	go build -o kontora ./cmd/kontora
+	go build $(if $(VERSION),-ldflags '-X main.version=$(VERSION)') -o kontora ./cmd/kontora
 
 # Re-download all vendored web assets and rebuild app.css. Run after bumping a
 # version in hack/vendor-assets.sh. Not a build dependency: the outputs are

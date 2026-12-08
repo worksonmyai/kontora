@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -139,6 +140,11 @@ var handlers = map[string]func(){
 }
 
 func main() {
+	if version == "dev" {
+		if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+			version = info.Main.Version
+		}
+	}
 	if len(os.Args) < 2 {
 		if isatty.IsTerminal(os.Stdout.Fd()) {
 			cmdLs()

@@ -1,0 +1,70 @@
+[
+  {
+    "version": "0.42.0",
+    "date": "2026-12-08",
+    "items": [
+      {
+        "area": "workflows", "pipe": "amber",
+        "title": "Restart a workflow from a selected node",
+        "body": "Pick a node in a workflow graph and run again from that point instead of from the top."
+      },
+      {
+        "area": "workflows", "pipe": "amber",
+        "title": "Runs can survive a daemon restart",
+        "body": "When the daemon comes back, it resumes interrupted workflows and recovers agents when it can verify their runs."
+      },
+      {
+        "area": "board", "pipe": "indigo",
+        "title": "Big boards load faster",
+        "body": "Filtering and paging now happen on the daemon, so the board fetches only the tickets it shows."
+      },
+      {
+        "area": "tickets", "pipe": "mauve",
+        "title": "Copy a ticket ID from the breadcrumb",
+        "body": "Click the ID in the ticket page header to copy it."
+      }
+    ]
+  },
+  {
+    "version": "0.41.0",
+    "date": "2026-12-07",
+    "items": [
+      {
+        "area": "board", "pipe": "indigo",
+        "title": "Filters live in the URL",
+        "body": "Bookmark a filtered board or share the link. It opens with the same filters."
+      },
+      {
+        "area": "tickets", "pipe": "mauve",
+        "title": "A clearer Summary and Activity",
+        "body": "Summary is organized around each stopped run. Activity groups the transcript into steps."
+      },
+      {
+        "area": "epics", "pipe": "rose",
+        "title": "Epics finish as one pull request",
+        "body": "A supervised epic runs its child tickets through to a single pull request without pausing between them."
+      }
+    ]
+  },
+  {
+    "version": "0.40.0",
+    "date": "2026-12-05",
+    "items": [
+      {
+        "area": "plugins", "pipe": "green",
+        "title": "Plugins",
+        "body": "Extend Kontora with Lua plugins. Slack and GitHub checks plugins come bundled."
+      },
+      {
+        "area": "mobile", "pipe": "cyan",
+        "title": "Kontora on your phone",
+        "body": "Install the board as an app. Tickets, the live terminal, and replies to agents are built for touch."
+      },
+      {
+        "area": "board", "pipe": "indigo",
+        "title": "Merge state on Done cards",
+        "body": "Done cards show whether each branch is merged, so unmerged work stands out."
+      }
+    ]
+  }
+]

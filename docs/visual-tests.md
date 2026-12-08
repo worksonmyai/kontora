@@ -157,6 +157,10 @@ and `automation-desktop-sidebar-dark`.
 On December 7, 2026, Alexander Akhmetov approved the Activity timeline baselines
 `activity-desktop-light` and `activity-mobile-dark`.
 
+On December 9, 2026, Alexander Akhmetov approved `ticket-panel-desktop-light`,
+`activity-desktop-light`, and `assistant-recorded-desktop-light` for the desktop
+ticket layout in [#192](https://github.com/worksonmyai/kontora/pull/192).
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

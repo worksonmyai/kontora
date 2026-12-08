@@ -1728,6 +1728,67 @@
     </div>
   </div>
 
+  <div data-dialog-layer="whats-new" class="whats-new-layer" :class="isMobile ? 'mobile-sheet-viewport' : ''"
+       x-show="activeBlockingDialog() === 'whats-new'" x-transition.opacity x-cloak @click.self="whatsNewClose()">
+    <div x-show="isMobile" class="mobile-sheet-scrim sheet-scrim" aria-hidden="true" @click="whatsNewClose()"></div>
+    <section class="whats-new-panel" :class="isMobile ? 'mobile-sheet-panel sheet-panel' : 'slide-up'"
+             role="dialog" aria-modal="true" aria-labelledby="whats-new-title" data-dialog-panel tabindex="-1">
+      <div x-show="isMobile" class="mobile-sheet-handle" aria-hidden="true"></div>
+      <header class="whats-new-header">
+        <div class="whats-new-heading">
+          <div>
+            <h2 id="whats-new-title">What's new</h2>
+            <p class="whats-new-range" x-text="whatsNewRange()"></p>
+          </div>
+          <button type="button" class="whats-new-close" :class="isMobile ? 'mobile-sheet-close' : ''"
+                  :data-dialog-initial="isMobile ? '' : null" aria-label="Close" @click="whatsNewClose()">
+            <span x-show="isMobile">Close</span>
+            <svg x-show="!isMobile" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div class="whats-new-intro" :data-kotik="companionEnabled()">
+          <span x-show="companionEnabled()" class="companion-cat" aria-hidden="true"></span>
+          <p x-text="whatsNewIntro()"></p>
+        </div>
+      </header>
+      <div class="whats-new-releases" role="region" aria-label="Release highlights" tabindex="0">
+        <template x-for="release in whatsNewUpdate?.releases || []" :key="release.version">
+          <section :data-installed="release.version === whatsNewUpdate?.version">
+            <div class="whats-new-release-heading">
+              <h3 x-text="release.version"></h3>
+              <time :datetime="release.date" x-text="whatsNewDate(release.date)"></time>
+              <span x-show="release.version === whatsNewUpdate?.version" class="whats-new-installed" x-text="isMobile ? 'Installed' : 'installed'"></span>
+            </div>
+            <ul class="whats-new-items">
+              <template x-for="item in release.items" :key="item.title">
+                <li>
+                  <h4 x-text="item.title"></h4>
+                  <p x-text="item.body"></p>
+                  <span class="whats-new-area" :data-pipe-color="item.pipe" x-text="item.area"></span>
+                </li>
+              </template>
+            </ul>
+          </section>
+        </template>
+      </div>
+      <footer class="whats-new-footer">
+        <button type="button" role="checkbox" :aria-checked="whatsNewOptOut" class="whats-new-opt-out" @click="whatsNewOptOut = !whatsNewOptOut">
+          <span class="board-filter-checkbox" aria-hidden="true"><span x-show="whatsNewOptOut">&#10003;</span></span>
+          Don't show after updates
+        </button>
+        <div class="whats-new-actions">
+          <a href="https://github.com/worksonmyai/kontora/blob/main/CHANGELOG.md" target="_blank" rel="noopener"
+             class="whats-new-changelog" :class="isMobile ? 'mobile-control' : ''">
+            <span x-text="isMobile ? 'Full changelog' : 'full changelog'"></span>
+            <svg x-show="!isMobile" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6m0-6-9 9m6 1v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+          </a>
+          <button type="button" class="whats-new-done" :class="isMobile ? 'mobile-sheet-primary' : ''"
+                  :data-dialog-initial="isMobile ? null : ''" @click="whatsNewClose()" x-text="isMobile ? 'Got it' : 'got it'"></button>
+        </div>
+      </footer>
+    </section>
+  </div>
+
   <!-- Mobile Archive uses the global dialog owner. Only a press that starts
        on the scrim can dismiss it: a long press can release onto the scrim. -->
   <div x-show="isMobile && archiveMobilePicker" x-cloak data-dialog-layer="archive-mobile" class="mobile-archive-picker"

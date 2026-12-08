@@ -68,6 +68,7 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
   const streams = [];
   const timers = [];
   const listeners = new Map();
+  const storage = new Map();
   let boardWatch;
   let now = Date.now();
   const location = { protocol: 'http:', host: 'localhost', search, hash,
@@ -100,7 +101,7 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
     setInterval() {}, clearInterval() {},
     requestAnimationFrame(fn) { return ctx.setTimeout(fn, 16); },
     cancelAnimationFrame(id) { ctx.clearTimeout(id); },
-    localStorage: { getItem() { return null; }, setItem() {} },
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     matchMedia() { return media; },
     window: {
       innerWidth: width,
@@ -145,6 +146,7 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
         assert.equal(options?.method ?? 'GET', 'GET');
         return json(boardActivityFixture(tickets, config));
       case '/api/config': return json(config);
+      case '/api/whats-new?since=': return json({});
       case '/api/archive/query':
         assert.equal(options?.method, 'POST');
         return json(queries.archive(JSON.parse(options.body)));
@@ -294,6 +296,37 @@ test('online, a restored page and reconnect coalesce one trailing board read', a
   assert.equal(h.count(BOARD), 3);
   assert.equal(h.state.tickets[0]?.title, 'Changed while the board read was pending');
   assert.equal(h.state.ticketsLoadError, null);
+});
+
+test('reconnects recheck release highlights without publishing an older in-flight response', async () => {
+  const path = '/api/whats-new?since=0.39.0';
+  const pending = [];
+  const h = harness({ read(url) {
+    if (url === '/api/whats-new?since=') return json({ version: '0.39.0' });
+    if (url === path) return new Promise(resolve => pending.push(resolve));
+  } });
+  const reconnect = () => {
+    h.streams.at(-1).fail();
+    h.fireTimer(3000);
+    h.streams.at(-1).emit('open');
+  };
+  await openStartup(h);
+  await h.flushWork();
+  assert.equal(h.count('/api/whats-new?since='), 1);
+  assert.equal(h.state.whatsNewOpen, false);
+
+  reconnect();
+  assert.equal(pending.length, 1);
+  reconnect();
+  assert.equal(pending.length, 1, 'a reconnect must not overlap a release check');
+  pending[0](json({ version: '0.41.0', releases: [{ version: '0.41.0' }] }));
+  await h.flushWork();
+  assert.equal(pending.length, 2, 'the latest connection needs a fresh check');
+  assert.equal(h.state.whatsNewOpen, false, 'a reply from an older check must not open the popup');
+  pending[1](json({ version: '0.42.0', releases: [{ version: '0.42.0' }] }));
+  await h.flushWork();
+  assert.equal(h.state.whatsNewOpen, true);
+  assert.equal(h.state.whatsNewRange(), '0.39.0 → 0.42.0');
 });
 
 test('a reconnect under a detail keeps the same board query dirty until the list returns', async () => {
@@ -534,7 +567,7 @@ for (const [view, width, windows] of [
     h.streams[0].emit('open');
     await init;
     await h.flushWork();
-    assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD]);
+    assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD, '/api/whats-new?since=']);
     assert.equal(h.boardRequests[0].view, view);
     assert.deepEqual(h.boardRequests[0].windows, windows);
     assert.equal(h.state.loading, false);
@@ -548,7 +581,7 @@ test('a phone column deep link starts with a grouped query instead of Home', asy
   const h = harness({ hash: '#/column/open', width: 390 });
   await openStartup(h);
   await h.flushWork();
-  assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD]);
+  assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD, '/api/whats-new?since=']);
   const [{ view, column, group_by, day, time_zone, windows }] = h.boardRequests;
   assert.deepEqual([view, column, group_by], ['phone-column', 'open', 'day']);
   assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
@@ -566,7 +599,7 @@ for (const [name, hash, endpoint, verify] of [
     const h = harness({ hash });
     await openStartup(h);
     await h.flushWork();
-    assert.deepEqual(h.requests, ['/api/config', ACTIVITY, endpoint]);
+    assert.deepEqual(h.requests, ['/api/config', ACTIVITY, endpoint, '/api/whats-new?since=']);
     assert.equal(h.state.scopedBoard, null);
     verify(h);
   });

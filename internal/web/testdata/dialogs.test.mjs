@@ -193,7 +193,7 @@ test('sheet and detail coverage compose with dialogs and pending detail focus ca
   detail.querySelector = () => detailButton;
   const sheetRoot = node(doc.body), sheetPanel = node(sheetRoot), sheetButton = node(sheetPanel, { 'data-mobile-sheet-initial-focus': '' });
   f.bySelector.set('.mobile-detail', [detail]);
-  f.bySelector.set('.mobile-sheet-viewport', [sheetRoot]);
+  f.bySelector.set('.mobile-sheet-viewport:not([data-dialog-layer])', [sheetRoot]);
   f.bySelector.set('[data-mobile-sheet-dialog]', [sheetPanel]);
   win.innerWidth = 440;
   state.ticketKey = t => t?.id;

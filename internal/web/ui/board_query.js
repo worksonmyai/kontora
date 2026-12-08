@@ -211,7 +211,9 @@ export function kontoraBoardQuery() {
       this._scopedBoardGroups = [...groups.values()].sort((a, b) => b.order - a.order ||
         a.key.replace(/^project:/, '').toLowerCase().localeCompare(b.key.replace(/^project:/, '').toLowerCase()));
       this._scopedBoardPages = pages;
-      this.ticketSources = sources;
+      // Alpine before 3.16.2 drops a binding's second run in one flush. A new but equal list
+      // runs the source chips before their x-for row refresh, so they keep the previous row.
+      if (JSON.stringify(sources) !== JSON.stringify(this.ticketSources)) this.ticketSources = sources;
       this.ticketSourcesLoaded = true;
       this.sourcesError = null;
       this.ticketsLoadError = null;

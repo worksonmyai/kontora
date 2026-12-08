@@ -1320,16 +1320,22 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
     const page = await context.newPage();
     page.setDefaultTimeout(4000);
     page.setDefaultNavigationTimeout(15000);
-    page.on('pageerror', error => errors.push(error.stack || error.message));
+    // WebKit reports a same-origin fetch that a reload, an abort or the teardown
+    // navigation cancels as an access control failure, sometimes as a page error.
+    // Same-origin requests have no access control checks, and routing still
+    // records every unexpected request.
+    const cancelledFetch = text => {
+      const match = /^Fetch API cannot load (\S+) due to access control checks\./.exec(text);
+      return !!match && new URL(match[1]).origin === base;
+    };
+    page.on('pageerror', error => {
+      const text = error.stack || error.message;
+      if (!cancelledFetch(text)) errors.push(text);
+    });
     page.on('console', msg => {
       if (msg.type() !== 'error') return;
       if (msg.text().startsWith('Failed to load resource:') && fixture.expectedHTTPFailures.includes(msg.location().url)) return;
-      // WebKit reports a same-origin fetch that a reload, an abort or the teardown
-      // navigation cancels as an access control failure. Same-origin requests have no
-      // access control checks, and routing still records every unexpected request.
-      const cancelled = /^Fetch API cannot load (\S+) due to access control checks\./.exec(msg.text());
-      if (cancelled && new URL(cancelled[1]).origin === base) return;
-      errors.push(msg.text());
+      if (!cancelledFetch(msg.text())) errors.push(msg.text());
     });
     return page;
   }

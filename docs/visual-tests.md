@@ -175,3 +175,8 @@ its lockfile. In `hack/visual.Dockerfile`, update the Playwright image tag,
 digest, and `KONTORA_VISUAL_PLAYWRIGHT_VERSION` together. Match the Go image tag,
 digest, and `KONTORA_VISUAL_GO_VERSION` to `go.mod`. Capture and review candidates
 with the upgraded renderer. Do not reuse images from a different renderer.
+
+On December 8, 2026, Alexander Akhmetov asked to add the `board-bb-desktop-dark`
+and `board-bb-desktop-light` baselines for the [bb layout in
+#186](https://github.com/worksonmyai/kontora/pull/186) to fix CI on `main`. He
+did not review the images first. They match the layout that #186 describes.

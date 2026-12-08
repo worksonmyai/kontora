@@ -13,6 +13,41 @@
 - Let Lua plugins read and change Kontora state, run automations with input, and handle lifecycle events.
 - Reject graph conditions that can run without a compatible result. Verdict comparisons must use declared values, and exit-code comparisons must use integers from 0 to 255. An invalid config prevents startup. If a reload fails, the daemon keeps its previous config.
 
+## [0.42.0](https://github.com/worksonmyai/kontora/compare/v0.41.0...v0.42.0) - 2026-12-08
+
+- Ignore WebKit's cancelled fetch errors in browser tests
+- Recover graph agents after uncertain daemon shutdown
+- Add bb layout visual baselines and an Assistant preference test (#189)
+- Add baselines for the bb board screenshots
+- Fix secondary handoff setup and stale browser tests
+- Fix flaky PTY scan and notification tests
+- Sort test-go script calls in byte order
+- Retry failed tmux window checks while an agent runs (#188)
+- Add a bb dashboard layout to the web board (#186)
+- Add an optional blocked port to graph agent nodes (#184)
+- Accept former daemon claims for graph recovery (#185)
+- Allow bb Desktop to embed the local dashboard
+- Support stage overrides and node inspection in workflow graphs (#182)
+- Show board progress for branching workflow graphs
+- Allow approved PR pushes despite test failures
+- Test plugins offline and expose runtime diagnostics (#183)
+- Speed up the Go test suite (#181)
+- Narrow the workflow inspector and hide the cursor text
+- Copy the ticket ID from the header breadcrumb
+- Show board progress for flat workflow graphs (#180)
+- Make blocked results a last resort
+- Restart workflow graphs from a selected node (#179)
+- Detect child branches merged through an epic
+- Filter and page ticket lists on the server (#177)
+- Keep open tickets visible when filtering by machine
+- Attribute lifecycle events to plugin writes (#178)
+- Test condition recovery without a recorded window
+- Allow workflow recovery after an instance rename
+- Resume interrupted workflows after daemon restart
+- Give the desktop Session terminal more space (#176)
+- Fix plugin waits, notification retries, and graph diagnostics (#175)
+- Keep the board open after dragging a secondary ticket to In progress
+
 ## [0.41.0](https://github.com/worksonmyai/kontora/compare/v0.40.0...v0.41.0) - 2026-12-07
 
 - Remove manual workflow recovery

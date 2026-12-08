@@ -14331,4 +14331,32 @@ describe('bb dashboard layout', () => {
       }
     }, { search: '?ui=bb', onlyRecords: true, records: [record] });
   });
+
+  test('opening, resizing, collapsing and closing the Assistant keep the saved preferences', async t => {
+    await withPage(t, 1280, 'dark', async page => {
+      const saved = () => page.evaluate(() => ['open', 'rail', 'width'].map(key => localStorage.getItem(`kontora-assistant-${key}`)));
+      const before = await saved();
+      assert.deepEqual(before, ['1', null, null]);
+      const pane = page.locator('#assistant-pane');
+      await expect(pane).toHaveCount(0);
+
+      await page.keyboard.press('ControlOrMeta+j');
+      await expect(pane).toBeVisible();
+      const start = await pane.boundingBox();
+      const edge = await page.locator('#assistant-resize').boundingBox();
+      const y = edge.y + edge.height / 2;
+      await page.mouse.move(edge.x + edge.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(edge.x - 120, y, { steps: 4 });
+      await page.mouse.up();
+      await expect.poll(async () => (await pane.boundingBox()).width).toBeGreaterThan(start.width + 100);
+
+      await pane.getByRole('button', { name: 'Collapse the assistant to a rail', exact: true }).click();
+      await page.getByRole('button', { name: 'Expand the assistant', exact: true }).click();
+      await expect(pane).toBeVisible();
+      await page.keyboard.press('ControlOrMeta+j');
+      await expect(pane).toHaveCount(0);
+      assert.deepEqual(await saved(), before);
+    }, { search: '?ui=bb', assistantOpen: true, onlyRecords: true, records: [record] });
+  });
 });

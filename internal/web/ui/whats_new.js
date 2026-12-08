@@ -4,6 +4,29 @@ const counts = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', '
 const releaseDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
 export function kontoraWhatsNew() {
+  let checking = false;
+  let recheck = false;
+
+  async function read(app) {
+    const current = () => !recheck && !app._appDestroyed && !app.needsAuth;
+    try {
+      if (!current() || localStorage.getItem(optOutKey) === 'true') return;
+      const since = localStorage.getItem(seenKey) || '';
+      const data = await app.ticketRead(signal => app.readTicketJSON(
+        '/api/whats-new?since=' + encodeURIComponent(since), signal, 'Could not load release highlights', current));
+      if (!current() || localStorage.getItem(optOutKey) === 'true' || (localStorage.getItem(seenKey) || '') !== since) return;
+      if (!data.releases?.length) {
+        app.whatsNewUpdate = null;
+        app.whatsNewOptOut = false;
+        if (data.version) localStorage.setItem(seenKey, data.version);
+        return;
+      }
+      app.whatsNewUpdate = { ...data, since };
+    } catch {
+      // A failed check or unavailable storage must not interrupt the board.
+    }
+  }
+
   return {
     whatsNewUpdate: null,
     whatsNewOptOut: false,
@@ -14,20 +37,18 @@ export function kontoraWhatsNew() {
     },
 
     async whatsNewLoad() {
+      if (checking) {
+        recheck = true;
+        return;
+      }
+      checking = true;
       try {
-        if (this._appDestroyed || this.needsAuth || localStorage.getItem(optOutKey) === 'true') return;
-        const since = localStorage.getItem(seenKey) || '';
-        const data = await this.ticketRead(signal => this.readTicketJSON(
-          '/api/whats-new?since=' + encodeURIComponent(since), signal, 'Could not load release highlights'));
-        if (!data.version || this._appDestroyed || this.needsAuth || localStorage.getItem(optOutKey) === 'true' ||
-            (localStorage.getItem(seenKey) || '') !== since) return;
-        if (!data.releases?.length) {
-          localStorage.setItem(seenKey, data.version);
-          return;
-        }
-        this.whatsNewUpdate = { ...data, since };
-      } catch {
-        // A failed check or unavailable storage must not interrupt the board.
+        do {
+          recheck = false;
+          await read(this);
+        } while (recheck);
+      } finally {
+        checking = false;
       }
     },
 

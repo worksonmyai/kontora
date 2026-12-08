@@ -1121,6 +1121,7 @@ export function kontoraTickets() {
           if (this.boardScoped) this.ticketLookupRefresh?.();
           else this.scheduleBoardFlush();
           void this.resyncTickets();
+          if (!this.loading) void this.whatsNewLoad?.();
           this._settingsRefreshForm();
         }
       });

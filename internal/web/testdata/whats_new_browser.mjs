@@ -56,6 +56,20 @@ export function registerWhatsNewTests(test, withPage) {
     }, { whatsNew: { version: '0.39.0' }, height: 820 });
   });
 
+  test("What's new opens after a daemon upgrade without reloading the board", async t => {
+    await withPage(t, 1280, 'dark', async (page, fixture) => {
+      await expect.poll(() => getStored(page, seenKey)).toBe('0.39.0');
+      await expect(popup(page)).toBeHidden();
+      fixture.behavior.whatsNew = { version: '0.42.0', releases };
+      await page.evaluate(() => window.__fixtureSSE.at(-1).onerror(new Event('error')));
+      const dialog = popup(page);
+      await expect(dialog.getByText('0.39.0 → 0.42.0 · 3 releases')).toBeVisible({ timeout: 8000 });
+      await dialog.getByRole('button', { name: 'got it' }).click();
+      await expect(dialog).toBeHidden();
+      assert.equal(await getStored(page, seenKey), '0.42.0');
+    }, { whatsNew: { version: '0.39.0' } });
+  });
+
   for (const [theme, count] of [['dark', 3], ['light', 1]]) {
     test(`What's new phone sheet scrolls and saves opt-out on close / ${theme}`, async t => {
       await withPage(t, 390, theme, async (page, fixture) => {

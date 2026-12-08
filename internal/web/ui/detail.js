@@ -393,29 +393,40 @@ export function kontoraDetail() {
       return id.length > 8 ? id.slice(0, 8) + '…' : id;
     },
 
+    // One run as the Overview renders it. summaryCards keeps only the runs that
+    // recorded something to read; the Overview's selected run is built here
+    // whether or not it did, so picking any row in the runs rail shows it.
+    _summaryCard({ key, stage, run, historyIndex, history: h, imported }) {
+      const outcome = this.runOutcomeLabel(h);
+      const stopped = outcome === 'blocked' || outcome === 'waiting';
+      const summary = h.summary || (stopped ? '' : h.outcome_reason || '');
+      const why = this.whyStopped(h);
+      return {
+        key, stage, run, historyIndex, imported, outcome,
+        attempt: h.node_visit_id ? (h.visit_attempt || 1) : run + 1,
+        continuation: !!h.continuation,
+        summary,
+        why: why !== summary ? why : '',
+        nextStep: h.next_step?.trim() || '',
+        verdict: (h.verdict || '').replace(/_/g, ' '),
+        failed: outcome === 'failed' || outcome === 'protocol_error',
+        ids: [['visit', h.node_visit_id], ['invocation', h.invocation_id]].filter(([, id]) => id),
+        settings: [h.agent, this.historySettings(h), h.template && 'template ' + h.template,
+          Number.isInteger(h.exit_code) ? 'exit ' + h.exit_code : ''].filter(Boolean),
+        when: [h.started_at, h.completed_at].filter(Boolean).map(at => this.formatAbsDate(at)).join(' → '),
+        seconds: runSeconds(h),
+      };
+    },
+
     summaryCards() {
       const t = this.selectedTicket;
       if (!t) return [];
       const cards = [];
-      for (const { key, stage, run, historyIndex, history: h, imported } of this.historyArtifactRuns(t).reverse()) {
-        const outcome = this.runOutcomeLabel(h);
-        const stopped = outcome === 'blocked' || outcome === 'waiting';
+      for (const row of this.historyArtifactRuns(t).reverse()) {
+        const h = row.history;
+        const stopped = ['blocked', 'waiting'].includes(this.runOutcomeLabel(h));
         if (!h.summary && !h.outcome_reason && !(stopped && h.next_step)) continue;
-        const summary = h.summary || (stopped ? '' : h.outcome_reason);
-        const why = this.whyStopped(h);
-        cards.push({
-          key, stage, run, historyIndex, imported, outcome,
-          attempt: h.node_visit_id ? (h.visit_attempt || 1) : run + 1,
-          continuation: !!h.continuation,
-          summary,
-          why: why !== summary ? why : '',
-          nextStep: h.next_step?.trim() || '',
-          failed: outcome === 'failed' || outcome === 'protocol_error',
-          ids: [['visit', h.node_visit_id], ['invocation', h.invocation_id]].filter(([, id]) => id),
-          settings: [h.agent, this.historySettings(h), h.template && 'template ' + h.template,
-            Number.isInteger(h.exit_code) ? 'exit ' + h.exit_code : ''].filter(Boolean),
-          seconds: runSeconds(h),
-        });
+        cards.push(this._summaryCard(row));
       }
       // A manually set summary may not belong to any run.
       const top = t.summary || '';
@@ -595,7 +606,9 @@ export function kontoraDetail() {
       if (!cost) return '';
       var label = this.formatCostUSD(cost.cost_usd);
       if (!label) {
-        return cost.cost_usd == null && cost.tracked_runs > 0 && cost.priced_runs === 0 ? 'unknown' : '';
+        // A dash, not "unknown": the tooltip says why, and a word here reads
+        // like a value next to the dollar amounts on either side.
+        return cost.cost_usd == null && cost.tracked_runs > 0 && cost.priced_runs === 0 ? '—' : '';
       }
       return label + (cost.priced_runs < cost.tracked_runs ? '+' : '');
     },
@@ -1761,6 +1774,21 @@ export function kontoraDetail() {
       if (typeof ticket?.description_tail === 'string') return ticket.description_tail;
       var body = ticket?.body || '';
       return body.slice(this.descriptionText(ticket).length);
+    },
+
+    // The tail without its "## Notes" section: the Notes tab owns notes, so the
+    // Description tab shows only the sections that follow them.
+    descriptionAfterNotes(ticket) {
+      const tail = this.descriptionTail(ticket);
+      const notes = /^[^\S\n]*## Notes[^\S\n]*$/m.exec(tail);
+      if (!notes) return tail.trim();
+      const rest = tail.slice(notes.index + notes[0].length);
+      const next = /^[^\S\n]*## (?!#)/m.exec(rest);
+      return (tail.slice(0, notes.index) + (next ? rest.slice(next.index) : '')).trim();
+    },
+
+    descriptionHasNotes(ticket) {
+      return /^[^\S\n]*## Notes[^\S\n]*$/m.test(this.descriptionTail(ticket));
     },
 
     _sameEditorDraft(a, b) {

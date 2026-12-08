@@ -58,6 +58,32 @@ export const DETAIL_BLOCKER = `
   </section>
 </template>`;
 
+// Desktop runs rail: one compact row per run. The row's words carry the state
+// (an outcome other than complete, live, a verdict), so color is never the only
+// signal. The full outcome text lives on the Overview, not here.
+export const DETAIL_RUNS = `
+<section class="runs-rail" aria-labelledby="runs-rail-title">
+  <div class="runs-rail-head"><h2 id="runs-rail-title" class="side-label">Runs</h2><span class="num font-mono text-[10.5px] text-tx-log" x-text="railRuns().length"></span></div>
+  <ol class="runs-rail-list">
+    <template x-for="row in railRuns()" :key="row.key">
+      <li><button type="button" class="run-row" :data-run-key="row.key" :aria-current="row.key === railRunKey() ? 'true' : null" :aria-label="runRowAria(row)" @click="pickRailRun(row)">
+        <span class="run-row-line">
+          <span class="run-row-dot" :data-state="row.state" aria-hidden="true"></span>
+          <span class="run-row-name" x-text="row.name"></span>
+          <span x-show="row.live" class="run-row-tag" data-live>live</span>
+          <span x-show="row.latest" class="run-row-tag">latest</span>
+          <span class="flex-1"></span>
+          <span class="run-row-time num" x-text="row.time"></span>
+          <span class="run-row-cost num" :title="costTooltip(row.cost)" x-text="costLabel(row.cost)"></span>
+        </span>
+        <span class="run-row-meta" :title="row.metaTitle" x-text="row.meta"></span>
+        <span x-show="!row.live && row.outcome !== 'complete'" class="run-row-outcome" :class="runOutcomeClass({ run_outcome: row.outcome })" x-text="row.outcome"></span>
+        <span x-show="row.verdict" class="run-row-verdict" x-text="row.verdict"></span>
+      </button></li>
+    </template>
+  </ol>
+</section>`;
+
 export const DETAIL_HISTORY = `
 <section class="detail-history detail-shared flex flex-col gap-2" aria-label="Run history">
   <h2 class="side-label">History</h2>

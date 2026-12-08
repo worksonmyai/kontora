@@ -103,6 +103,33 @@ registerDuoTests(test, withPage);
 // Bindings are used only to locate existing controls; tests never call mutating
 // component methods or replace application state. :visible excludes x-show's inactive UI.
 const model = (page, name) => page.locator(`[x-model="${name}"]:visible`);
+// Desktop Run settings live in a popover under the header's Run settings button.
+async function openRunSettings(page) {
+  const trigger = page.locator('[data-ticket-meta]').getByRole('button', { name: 'Run settings', exact: true });
+  if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click();
+  const popover = page.getByRole('dialog', { name: 'Run settings', exact: true });
+  await expect(popover).toBeVisible();
+  // The disclosure opens on the next tick; its summary is hidden in the popover.
+  await expect(popover.locator('details.detail-disclosure')).toHaveAttribute('open', '');
+  return popover.getByRole('region', { name: 'Run settings', exact: true });
+}
+// The desktop picks runs in the runs rail; the phone keeps the Run select.
+const isPhone = page => page.evaluate(() => !!Alpine.$data(document.body).isMobile);
+const runSelect = page => page.getByRole('combobox', { name: 'Run', exact: true }).filter({ visible: true });
+const runRow = (page, key) => page.locator(`.runs-rail .run-row[data-run-key="${key}"]`).filter({ visible: true });
+async function pickRun(page, key) {
+  if (await isPhone(page)) await runSelect(page).selectOption(key);
+  else await runRow(page, key).click();
+}
+async function expectRun(page, key) {
+  if (await isPhone(page)) await expect(runSelect(page)).toHaveValue(key);
+  else await expect(runRow(page, key)).toHaveAttribute('aria-current', 'true');
+}
+// Newest first, as the phone's Run select lists them.
+async function runKeys(page) {
+  if (await isPhone(page)) return runSelect(page).locator('option').evaluateAll(els => els.map(el => el.value).filter(Boolean));
+  return (await page.locator('.runs-rail .run-row:visible').evaluateAll(els => els.map(el => el.dataset.runKey))).reverse();
+}
 const phoneNav = page => page.locator('.mobile-bottom-nav');
 const phoneDestination = (page, name) => phoneNav(page).getByRole('button', { name, exact: true });
 const assistantPage = page => page.getByRole('region', { name: 'Assistant', exact: true });
@@ -2337,27 +2364,30 @@ for (const [width, theme] of [[390, 'dark'], [768, 'light'], [1440, 'dark']]) {
         if (captureDirectory) await mobileCapture(page, width, theme, 'blocked-run-summary');
         return;
       }
-      const rail = detail.locator('.summary-rail');
-      await expect(rail.getByRole('button', { name: 'Copy commit abc1234' })).toBeVisible();
-      const blockerBox = await blocker.boundingBox(), railBox = await rail.boundingBox();
-      if (width === 1440) {
-        assert.equal(railBox.y, blockerBox.y, 'Commit rail aligns with the top of the Summary');
-        assert.ok(railBox.x >= blockerBox.x + blockerBox.width, 'Commit rail sits beside the Summary');
-      } else {
-        assert.ok(railBox.y > blockerBox.y + blockerBox.height, 'Commit rail moves below the Summary in a narrow pane');
-      }
+      // The commit sits in the header now, so nothing stands beside the Summary.
+      const header = page.locator('[data-ticket-meta]');
+      await expect(header.getByRole('button', { name: 'Copy commit abc1234' })).toBeVisible();
+      const headerBox = await header.boundingBox(), blockerBox = await blocker.boundingBox();
+      assert.ok(headerBox.y + headerBox.height <= blockerBox.y, 'The header commit sits above the Summary');
+      await expect(detail.locator('.summary-rail')).toHaveCount(0);
       const ribbon = detail.getByRole('button', { name: /^code, blocked, 2 runs,/ });
       await expect(ribbon).toBeEnabled();
       await expect(ribbon.getByText('✓', { exact: true })).toBeHidden();
-      const cards = detail.locator('.summary-timeline .stage-card');
-      await expect(cards.locator('.stage-card-title')).toHaveText(['Attempt 2', 'Attempt 1']);
-      await expect(cards.first().locator('.stage-card-head')).toContainText('6m 35s');
-      await expect(cards.first().locator('.stage-card-head')).toContainText('$0.24');
-      await expect(cards.last().locator('.stage-card-head')).toContainText('7m 32s');
+      // The runs rail lists every attempt; the Overview shows one in full.
+      const rows = detail.getByRole('region', { name: 'Runs', exact: true }).getByRole('button');
+      await expect(rows).toHaveCount(2);
+      await expect(rows.first()).toHaveAccessibleName('code, attempt 1 · model · high, blocked, 7m 32s, $0.41');
+      await expect(rows.last()).toHaveAccessibleName('code, attempt 2 · model · high, blocked, 6m 35s, $0.24');
+      await expect(rows.last()).toHaveAttribute('aria-current', 'true');
+      const shown = detail.locator('[data-overview-run]');
+      const head = shown.locator('.overview-run-head');
+      await expect(shown.getByRole('heading', { name: 'Latest run', exact: true })).toBeVisible();
+      await expect(head).toContainText('attempt 2');
+      await expect(head).toContainText('6m 35s');
+      await expect(head).toContainText('$0.24');
       if (captureDirectory) await mobileCapture(page, width, theme, 'blocked-run-summary');
-      await expect(cards.last().getByText('The test environment was unavailable.', { exact: true })).toBeVisible();
       await expect(detail.getByRole('region', { name: 'Run history' })).toBeHidden();
-      const copy = cards.first().getByRole('button', { name: 'Copy invocation ID' });
+      const copy = shown.getByRole('button', { name: 'Copy invocation ID' });
       await expect(copy).toHaveText('invocation d83a4401…');
       await expect(copy).toHaveAttribute('title', invocation);
       await page.evaluate(() => {
@@ -2367,13 +2397,19 @@ for (const [width, theme] of [[390, 'dark'], [768, 'light'], [1440, 'dark']]) {
       await copy.press('Enter');
       await expect(copy).toHaveText('✓ copied');
       assert.equal(await page.evaluate(() => window.copiedInvocation), invocation);
-      const earlier = cards.last().getByRole('button', { name: /^Attempt 1/ });
-      await earlier.click();
-      await expect(earlier).toHaveAttribute('aria-expanded', 'false');
-      await expect(cards.last().getByText('The test environment was unavailable.', { exact: true })).toBeHidden();
+      await rows.first().click();
+      await expect(rows.first()).toHaveAttribute('aria-current', 'true');
+      await expect(shown.getByRole('heading', { name: 'Selected run', exact: true })).toBeVisible();
+      await expect(head).toContainText('attempt 1');
+      await expect(head).toContainText('7m 32s');
+      await expect(shown.getByText('The test environment was unavailable.', { exact: true })).toBeVisible();
+      // The blocker already gives the next step; the picked run does not repeat it.
+      await expect(detail.getByText(next, { exact: false }).filter({ visible: true })).toHaveCount(1);
+      assert.equal(await page.evaluate(() => Alpine.$data(document.body).activeTab), 'summary');
       await noPageOverflow(page);
       await ribbon.click();
-      await expect(detail.getByRole('region', { name: 'Run history' })).toBeVisible();
+      await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).activeTab)).toBe('activity');
+      await expect(rows.last()).toHaveAttribute('aria-current', 'true');
       assert.ok(fixture.requests.some(r => activityRead(r, 'kon-draft', 'code', 1)));
     }, { ticket: { status: 'paused', execution_active: false, stage: 'code', stages: ['code'], summary, history,
       branch: 'fixture/blocked', last_error: 'executable blocked: ' + history[1].outcome_reason },
@@ -3701,24 +3737,26 @@ describe('custom execution activity', () => {
     ['custom active secondary', source, { status: 'awaiting_data', execution_active: true }, true],
     ['legacy active secondary', source, { status: 'in_progress' }, true],
     ['terminal secondary', source, { status: 'done' }, true],
-  ]) test(`notification editor respects activity and source / ${surface} / ${name}`, async t => {
+  ]) {
+    // A running primary opens the desktop Session. Only there does the rail keep
+    // a Details drawer; on every other tab the header's Run settings carry these.
+    const session = folder === 'primary' && (fields.execution_active || fields.status === 'in_progress');
+    if (surface === 'sidebar' && !session) continue;
+    test(`notification editor respects activity and source / ${surface} / ${name}`, async t => {
     const record = ticket(folder === 'primary' ? 'kon-live' : 'kon-draft', name,
       { source: folder, can_edit: true, notify: [], notify_channels: [], ...fields });
     await withPage(t, 1280, 'dark', async (page, fixture) => {
       await openTicket(page, record.id, folder);
-      const metadata = surface === 'ticket' ? page.locator('[data-detail-metadata]:visible') : page.locator('[data-ticket-details]');
+      let metadata = page.locator('[data-ticket-details]');
       if (surface === 'ticket') {
         await detailPanel(page, 'Ticket');
-        await metadata.locator('summary').filter({ hasText: /^Details$/ }).click();
+        metadata = await openRunSettings(page);
       }
       const notify = metadata.locator('[x-text="notifyRailLabel()"]:visible');
       const modes = metadata.getByRole('radiogroup', { name: 'notify me', exact: true }).filter({ visible: true });
       if (surface === 'sidebar') {
-        // A running primary opens the desktop Session, where the rail is a drawer behind Details.
-        if (folder === 'primary' && (fields.execution_active || fields.status === 'in_progress')) {
-          await page.locator('[data-ticket-tabs]').getByRole('button', { name: 'Details', exact: true }).click();
-          await visible(page.getByRole('region', { name: 'Session details', exact: true }));
-        }
+        await page.locator('[data-ticket-tabs]').getByRole('button', { name: 'Details', exact: true }).click();
+        await visible(page.getByRole('region', { name: 'Session details', exact: true }));
         const changeStage = metadata.getByRole('button', { name: 'Change stage', exact: true });
         if (folder === 'primary' && editable) await expect(changeStage).toBeEnabled();
         else await expect(changeStage).toBeDisabled();
@@ -3737,7 +3775,8 @@ describe('custom execution activity', () => {
         assert.deepEqual(fixture.mutations, []);
       }
     }, { config: { custom_statuses: ['awaiting_data'], channels: ['tg'], default_channels: ['tg'] }, records: [record] });
-  });
+    });
+  }
 
   for (const width of [390, 1280]) test(`custom running_status Settings display and unrelated save / ${width}px`, async t => {
     const yaml = `auto_pick_up: false\nagents:\n  fixture-agent:\n    binary: pi\nstatuses: [ awaiting_data ]\nstages:\n  code:\n    prompt: Wait for data.\npipelines:\n  research:\n    - stage: code\n      agent: fixture-agent\n      running_status: awaiting_data # keep this comment\n      on_success: awaiting_data\n      on_failure: pause\n`;
@@ -5618,7 +5657,8 @@ describe('desktop stage ribbon browser regressions', () => {
     const below = placement === 'below';
     // With no graph disclosure above the ribbon, use a shorter clipped name for
     // the above placement and a multi-line tooltip that cannot fit there for below.
-    const long = below ? 'unbroken-name-'.repeat(25) : 'stage-01-descriptive-name-for-local-review';
+    // The header's metadata strip leaves room above for a shorter tooltip.
+    const long = below ? 'unbroken-name-'.repeat(45) : 'stage-01-descriptive-name-for-local-review';
     const options = desktopRibbonFixtures();
     options.records[0].stages = [long, ...ribbonStages.slice(1)];
     options.records[0].history[0].stage = long;
@@ -5661,7 +5701,8 @@ describe('desktop stage ribbon browser regressions', () => {
   });
 
   test('desktop stage ribbon tooltip leaves tabs and newly visible arrows clickable', async t => {
-    const long = 'unbroken-name-'.repeat(25);
+    // Too tall to fit between the header's metadata strip and the ribbon.
+    const long = 'unbroken-name-'.repeat(45);
     const options = compactRibbonFixtures();
     const record = options.records[0];
     record.stages = [long];
@@ -7871,16 +7912,16 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
             await page.getByRole('button', { name: 'Ticket', exact: true }).click();
             await visible(page.getByText('Second code run complete.', { exact: true }).filter({ visible: true }));
           } else {
-            const cards = page.locator('.stage-card-head:visible');
-            await visible(cards.first());
-            assert.equal(await cards.count(), 2, 'Repeated code runs have independent cards');
-            const earlierBody = page.locator('.stage-card-body').last();
-            await cards.last().click();
-            await earlierBody.waitFor({ state: 'hidden' });
-            assert.equal(await page.locator('.stage-card-body:visible').count(), 1);
-            await cards.last().click();
-            await visible(earlierBody);
-            assert.equal(await page.locator('.stage-card-body:visible').count(), 2);
+            const rows = page.locator('.runs-rail .run-row:visible');
+            await visible(rows.first());
+            assert.equal(await rows.count(), 2, 'Repeated code runs have their own rows');
+            const shown = page.locator('[data-overview-run]');
+            await expect(shown.locator('.overview-run-head')).toContainText('attempt 2');
+            await visible(shown.getByText('Second code run complete.', { exact: true }));
+            await rows.first().click();
+            await expect(shown.locator('.overview-run-head')).toContainText('attempt 1');
+            await visible(shown.getByText('First code run needs changes.', { exact: true }));
+            await expect(shown.getByText('Second code run complete.', { exact: true })).toHaveCount(0);
           }
           const socketsBefore = fixture.sockets.length;
           await backToBoard(page);
@@ -10041,7 +10082,7 @@ async function openDetailNotifications(page) {
   await detailPanel(page, 'Ticket');
   if (await mobileDetail(page).isVisible()) {
     await mobileDetail(page).getByRole('button', { name: /^Run settings\b/ }).click();
-  }
+  } else await openRunSettings(page);
   const metadata = page.locator('[data-detail-metadata]:visible');
   const disclosure = metadata.locator('details').filter({ has: page.locator('summary', { hasText: /^Details$/ }) });
   if (await disclosure.getAttribute('open') === null) await disclosure.locator('summary').click();
@@ -10059,7 +10100,7 @@ const coreHistory = () => [
 const coreChanges = { base: 'main', branch: 'fixture/core', commits: [{ sha: 'b0123456789', subject: 'Independent Changes fixture commit' }],
   files: [{ path: 'internal/core-fixture.go', added: 17, deleted: 4 }] };
 
-for (const [width, entry] of [[390, 'Changes tab'], [1280, 'sidebar overflow']]) {
+for (const [width, entry] of [[390, 'Changes tab'], [1280, 'header commits']]) {
   test(`ticket Changes shows committed branch details via ${entry}`, async t => {
     const title = 'Export report update';
     const branch = 'fixture/export-report', baseRef = 'release/2.x';
@@ -10074,12 +10115,14 @@ for (const [width, entry] of [[390, 'Changes tab'], [1280, 'sidebar overflow']])
       { path: 'internal/export/legacy.go', added: 0, deleted: 5 },
     ];
     await withPage(t, width, 'light', async (page, fixture) => {
-      if (entry === 'sidebar overflow') {
+      if (entry === 'header commits') {
         await page.getByRole('listitem', { name: `Ticket kon-export: ${title}`, exact: true }).click();
-        const more = page.getByRole('button', { name: '1 more file in Changes', exact: true });
-        await expect(more).toBeVisible();
+        // The header names the newest commit and links the rest to Changes.
+        const header = page.locator('[data-ticket-meta]');
+        await expect(header.getByRole('button', { name: `Copy commit ${commits[0].sha}`, exact: true })).toBeVisible();
+        await expect(header.getByText(commits[0].subject, { exact: true })).toBeVisible();
         await expect(page.getByText('docs/export.md', { exact: true }).filter({ visible: true })).toHaveCount(0);
-        await more.click();
+        await header.getByRole('button', { name: '1 more commit in Changes', exact: true }).click();
       } else {
         await openTicket(page, 'kon-export');
         await detailPanel(page, 'Changes');
@@ -10115,35 +10158,35 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
     [1280, 'light', 'summary', 'done'],
     [1280, 'dark', 'activity', 'paused'],
     [1280, 'light', 'ticket', 'open'],
-  ]) test(`desktop sidebar details stay available / ${tab} / ${width}px`, async t => {
+  ]) test(`desktop header details stay available / ${tab} / ${width}px`, async t => {
     const branch = 'fixture/sidebar-details', log = '/fixtures/logs/sidebar-details.jsonl';
     await withPage(t, width, theme, async (page, fixture) => {
       await openTicket(page, 'kon-draft');
       await detailPanel(page, tab[0].toUpperCase() + tab.slice(1));
       const detail = page.locator('[data-ticket-detail]');
-      const rail = detail.locator('.ticket-detail-rail');
-      const copyID = rail.getByRole('button', { name: 'Copy ticket ID', exact: true });
-      await copyID.click();
-      assert.equal(await page.evaluate(() => window.__fixtureCopied), 'kon-draft');
-      await expect(copyID).toHaveText('✓ copied');
+      const header = detail.locator('[data-ticket-meta]');
       assert.equal(await page.evaluate(() => Alpine.$data(document.body).activeTab), tab);
-      await expect(page.locator('[data-detail-metadata] details')).not.toHaveAttribute('open', '');
-      for (const [label, value] of [['Copy branch', branch], ['Copy log path', log]]) {
-        await rail.getByRole('button', { name: label, exact: true }).click();
-        assert.equal(await page.evaluate(() => window.__fixtureCopied), value);
-      }
-      // The header crumb copies the same ID but ticks only itself.
+      await header.getByRole('button', { name: 'Copy branch', exact: true }).click();
+      assert.equal(await page.evaluate(() => window.__fixtureCopied), branch);
+      // The breadcrumb is the one place that shows and copies the ID.
       const crumb = page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'kon-draft', exact: true });
       await crumb.click();
       assert.equal(await page.evaluate(() => window.__fixtureCopied), 'kon-draft');
       await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: '✓ copied', exact: true })).toBeVisible();
-      await expect(copyID).toHaveText('kon-draft');
-      await expect(rail).toContainText('/fixtures/repository-with-a-long-name');
-      await expect(rail).toContainText('main');
-      await expect(detail.getByText(`fixture-agent · ${branch}`, { exact: true })).toBeVisible();
-      if (captureDirectory) await mobileCapture(page, width, theme, `desktop-sidebar-${tab}`);
-      await expect(rail.getByText('waits for', { exact: true })).toBeVisible();
-      await rail.getByRole('button', { name: 'kon-blocker · paused', exact: true }).click();
+      await expect(header).toContainText('/fixtures/repository-with-a-long-name');
+      await expect(header).toContainText('main');
+      await expect(header).toContainText('fixture-agent');
+      await expect(detail.getByText(`fixture-agent · ${branch}`, { exact: true })).toHaveCount(0);
+      await expect(detail.locator('[data-ticket-details]')).toBeHidden();
+      if (captureDirectory) await mobileCapture(page, width, theme, `desktop-header-${tab}`);
+      const settings = await openRunSettings(page);
+      await settings.getByRole('button', { name: log, exact: true }).click();
+      assert.equal(await page.evaluate(() => window.__fixtureCopied), log);
+      await expect(settings.getByText('ID', { exact: true })).toBeHidden();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog', { name: 'Run settings', exact: true })).toBeHidden();
+      await expect(header.getByRole('button', { name: 'Run settings', exact: true })).toBeFocused();
+      await header.getByRole('button', { name: 'kon-blocker · paused', exact: true }).click();
       await expect.poll(() => new URL(page.url()).hash).toBe('#/t/kon-blocker');
       assert.deepEqual(fixture.mutations, []);
       await noPageOverflow(page);
@@ -10184,26 +10227,28 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         });
         await openTicket(page, 'kon-draft');
         await detailPanel(page, 'Ticket');
-        const settings = page.getByRole('region', { name: 'Run settings', exact: true });
+        let settings = await openRunSettings(page);
         const select = settings.getByRole('combobox', { name: 'Start at stage', exact: true });
         await expect(select).toHaveValue(stage);
         await expect(select.getByRole('option', { name: 'plan (first)', exact: true })).toHaveAttribute('value', stage ? 'plan' : '');
         await select.selectOption(targetStage);
         await expect.poll(() => fixture.mutations.length).toBe(1);
+        // The popover follows the ticket, not the tab.
         await detailPanel(page, 'Summary');
-        const rail = page.locator('[data-ticket-details]');
-        await rail.getByRole('button', { name: 'Edit scheduled start', exact: true }).click();
+        settings = await openRunSettings(page);
+        const rail = settings.locator('.detail-field').filter({ hasText: /^Schedule/ });
+        await rail.getByRole('button', { name: 'Not scheduled', exact: true }).click();
         await rail.getByLabel('Scheduled start', { exact: true }).fill('2099-10-01T10:00');
         await rail.getByRole('button', { name: 'Save', exact: true }).click();
         await expect.poll(() => record.scheduled_at).toBe('2099-10-01T10:00:00Z');
-        await rail.getByRole('button', { name: 'Clear', exact: true }).click();
+        await rail.getByRole('button', { name: 'Clear schedule', exact: true }).click();
         await expect.poll(() => record.scheduled_at).toBeUndefined();
         assert.deepEqual(fixture.mutations.map(m => m.path), [
           '/api/tickets/kon-draft/set-stage', '/api/tickets/kon-draft/schedule', '/api/tickets/kon-draft/schedule',
         ]);
         assert.equal(record.attempt, 3);
         assert.deepEqual(fixture.enqueued, []);
-        await rail.getByRole('button', { name: 'Edit scheduled start', exact: true }).click();
+        await rail.getByRole('button', { name: 'Not scheduled', exact: true }).click();
         await rail.getByLabel('Scheduled start', { exact: true }).fill('2099-10-01T10:00');
         await rail.getByRole('button', { name: 'Save', exact: true }).click();
         await expect.poll(() => record.scheduled_at).toBe('2099-10-01T10:00:00Z');
@@ -10313,17 +10358,13 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
     await withPage(t, width, 'dark', async page => {
       await openTicket(page, id);
       const detail = page.locator('[data-ticket-detail]');
-      await detail.getByRole('button', { name: 'Summary', exact: true }).click();
+      await detail.getByRole('button', { name: 'Overview', exact: true }).click();
       const final = detail.locator('.final-card');
       await expect(final).toContainText(outcome);
       await inViewport(final);
-      await expect(detail.locator('.stage-card-name')).toHaveText(['review', 'code', 'plan']);
-      await detail.getByRole('button', { name: 'collapse all', exact: true }).click();
-      for (const card of await detail.locator('.stage-card').all()) {
-        await inViewport(card);
-        await expect(card).toBeInViewport({ ratio: 0.99 });
-      }
-      await inViewport(detail.getByText('$1.84', { exact: true }));
+      await expect(detail.locator('.runs-rail .run-row-name')).toHaveText(['plan', 'code', 'review']);
+      await inViewport(detail.locator('[data-overview-run] .overview-run-head'));
+      await inViewport(detail.locator('.runs-rail').getByText('$1.84', { exact: true }));
       await capture(page, 'dark', 'readme-summary');
     }, { ...options, height: 820 });
 
@@ -10742,7 +10783,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       await withPage(t, width, 'dark', async (page, fixture) => {
         await openTicket(page, 'kon-draft'); await detailPanel(page, 'Ticket');
         const settingsRow = mobileDetail(page).getByRole('button', { name: /^Run settings\b/ });
-        if (width < 768) await settingsRow.click();
+        if (width < 768) await settingsRow.click(); else await openRunSettings(page);
         const metadata = page.locator('[data-detail-metadata]:visible');
         const edit = metadata.getByRole('button', { name: 'Edit details', exact: true });
         if (await edit.isVisible()) await edit.click();
@@ -10763,7 +10804,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         assert.deepEqual(fixture.mutations.map(m => Object.keys(m.body).sort()), [['pipeline'], ['agent'], ['branch']]);
         if (width < 768) await page.keyboard.press('Escape');
         await openTicket(page, 'kon-draft', source); await detailPanel(page, 'Ticket');
-        if (width < 768) await settingsRow.click();
+        if (width < 768) await settingsRow.click(); else await openRunSettings(page);
         const secondaryEdit = metadata.getByRole('button', { name: 'Edit details', exact: true });
         if (await secondaryEdit.isVisible()) await secondaryEdit.click();
         if (!await metadata.locator('details').evaluate(el => el.open)) await metadata.getByText('Details', { exact: true }).click();
@@ -10840,16 +10881,15 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
     test(`kon91cx legacy annotation imported artifact addressing / ${width}px`, async t => {
       await withPage(t, width, 'dark', async (page, fixture) => {
         await openTicket(page, 'kon-evidence'); await detailPanel(page, 'Output');
-        const selector = page.getByRole('combobox', { name: 'Run', exact: true }).filter({ visible: true });
-        assert.deepEqual(await selector.locator('option').evaluateAll(els => els.map(el => el.value).filter(Boolean)), ['code#3', 'code#2', 'code#1', 'plan#0', 'code#0']);
+        assert.deepEqual(await runKeys(page), ['code#3', 'code#2', 'code#1', 'plan#0', 'code#0']);
         for (const run of [0, 1, 3]) {
           const before = fixture.artifactReads.length;
-          await selector.selectOption(`code#${run}`);
+          await pickRun(page, `code#${run}`);
           await visible(page.getByText(`Artifact occurrence ${run}`, { exact: true }).filter({ visible: true }));
           assert.deepEqual(fixture.artifactReads.slice(before), [{ id: 'kon-evidence', stage: 'code', run }], 'Explicit selection fetches exactly one distinct artifact');
         }
         const beforeImported = fixture.artifactReads.length;
-        await selector.selectOption('code#2');
+        await pickRun(page, 'code#2');
         await visible(page.getByText('Imported evidence without local artifacts.', { exact: true }).filter({ visible: true }).first());
         assert.equal(fixture.artifactReads.length, beforeImported);
         assert.equal(new URL(page.url()).hash, '#/t/kon-evidence', 'No panel/run URL extension');
@@ -10888,7 +10928,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
   for (const width of [390, 1280]) test(`kon91cx local panel run and scroll restore without URL extension / ${width}px`, async t => {
     await withPage(t, width, 'dark', async (page, fixture) => {
       await openTicket(page, 'kon-evidence'); await detailPanel(page, 'Output');
-      await page.getByRole('combobox', { name: 'Run', exact: true }).filter({ visible: true }).selectOption('code#1');
+      await pickRun(page, 'code#1');
       const scroller = page.locator('#activity-scroll:visible');
       await visible(scroller.getByText('Restorable activity row 79', { exact: true }));
       const follow = page.getByRole('button', { name: /follow/i }).filter({ visible: true }).first();
@@ -10906,7 +10946,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       await detailPanel(page, 'Output');
       await visible(scroller.getByText('Restorable activity row 79', { exact: true }));
       assert.equal(await page.evaluate(() => Alpine.$data(document.body).outputRunKey()), 'code#1');
-      await expect(page.getByRole('combobox', { name: 'Run', exact: true }).filter({ visible: true })).toHaveValue('code#1');
+      await expectRun(page, 'code#1');
       await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBe(top);
       assert.equal(new URL(page.url()).hash, '#/t/kon-evidence');
       await detailPanel(page, 'Notes');
@@ -10954,7 +10994,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       const mountedWatches = await page.evaluate(() => window.__fixtureRestorationWatches.active);
       await detailPanel(page, panel);
       if (panel === 'Output') {
-        await page.getByRole('combobox', { name: 'Run', exact: true }).filter({ visible: true }).selectOption('code#1');
+        await pickRun(page, 'code#1');
         const follow = page.getByRole('button', { name: /follow/i }).filter({ visible: true }).first();
         if (await follow.getAttribute('aria-pressed') === 'true') await follow.click();
       }
@@ -11003,7 +11043,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
           }), { message: `${panel} at ${width}px` }).toBe(({ Notes: 'notes', Changes: 'diff', Output: 'activity' })[panel]);
           if (panel === 'Output') {
             assert.equal(state.run, 'code#1');
-            await expect(page.getByRole('combobox', { name: 'Run', exact: true }).filter({ visible: true })).toHaveValue('code#1');
+            await expectRun(page, 'code#1');
           }
           await visible(page.getByText(({ Notes: 'No notes yet', Changes: 'Independent Changes fixture commit', Output: 'Artifact occurrence 1' })[panel], { exact: true }).filter({ visible: true }).first());
           assert.ok(await page.locator('#activity-scroll').count() <= 1);
@@ -11044,7 +11084,8 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         if (panel === 'Notes') {
           await visible(page.getByText('Secondary conversation evidence.', { exact: true }).filter({ visible: true }));
         } else {
-          await visible(page.locator('[data-detail-metadata]:visible'));
+          // Desktop Description: the details sit in the header strip.
+          await visible(page.locator('[data-ticket-meta]:visible'));
           await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).activeTab)).toBe('ticket');
         }
         await page.setViewportSize({ width, height: 900 });
@@ -11054,7 +11095,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         await page.setViewportSize({ width: 1280, height: 900 });
         await page.goBack(); await ready(page);
         await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).activeTab)).toBe(panel === 'Notes' ? 'notes' : 'ticket');
-        await visible(page.locator(panel === 'Notes' ? '.detail-notes:visible' : '[data-detail-metadata]:visible'));
+        await visible(page.locator(panel === 'Notes' ? '.detail-notes:visible' : '[data-ticket-meta]:visible'));
         await page.setViewportSize({ width, height: 900 });
         await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).isMobile)).toBe(true);
       }
@@ -11072,7 +11113,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       for (const panel of ['Ticket', 'Notes', 'Output', 'Changes']) {
         await detailPanel(page, panel);
         if (panel === 'Output') {
-          await page.getByRole('combobox', { name: 'Run', exact: true }).filter({ visible: true }).selectOption('code#1');
+          await pickRun(page, 'code#1');
           await visible(page.getByText('Artifact occurrence 1', { exact: true }).filter({ visible: true }));
         } else if (panel === 'Changes') await visible(page.getByText('Independent Changes fixture commit', { exact: true }).filter({ visible: true }).first());
         else if (panel === 'Notes') await visible(page.getByText('No notes yet', { exact: true }).filter({ visible: true }));
@@ -11261,13 +11302,13 @@ for (const width of [390, 1280]) test(`audit32-notes queued legacy reply follows
 for (const [name, preference] of [['unset', {}], ['Off', { notify: [] }]]) test(`audit32-notify repeated channel edits preserve ${name}`, async t => {
   await withPage(t, 1280, 'light', async (page, fixture) => {
     await openTicket(page, 'kon-draft');
-    const rail = page.locator('[data-ticket-details]');
+    const rail = await openRunSettings(page);
     for (const [index, channel] of ['ops', 'team', 'ops'].entries()) {
       await rail.locator('[x-text="notifyRailLabel()"]:visible').click();
       await rail.getByRole('button', { name: channel, exact: true }).click();
       await expect.poll(() => fixture.mutations.length).toBe(index + 1);
       await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).notifySaving)).toBe(false);
-      await rail.getByRole('button', { name: 'done', exact: true }).click();
+      await rail.getByRole('button', { name: 'Done', exact: true }).click();
     }
     assert.equal(fixture.mutations.length, 3);
     for (const m of fixture.mutations) {
@@ -11755,7 +11796,7 @@ test('Raw reserves a popup while the selected log request is pending', async t =
   await withPage(t, 1280, 'light', async (page, fixture) => {
     await openTicket(page, 'kon-done');
     await detailPanel(page, 'Activity');
-    await page.getByRole('region', { name: 'Run history' }).getByRole('button', { name: /failed code/ }).click();
+    await runRow(page, 'code#0').click(); // the failed first run
     const held = fixture.holdRead('/api/tickets/kon-done/logs');
     try {
       const pendingPopup = page.waitForEvent('popup');
@@ -11781,7 +11822,7 @@ test('audit32-export selected Raw bytes and separately requested latest stage', 
     });
     await openTicket(page, 'kon-done');
     await detailPanel(page, 'Activity');
-    await page.getByRole('region', { name: 'Run history' }).getByRole('button', { name: /failed code/ }).click();
+    await runRow(page, 'code#0').click(); // the failed first run
     const raw = page.getByRole('button', { name: /raw/i }).filter({ visible: true });
     await raw.click();
     await expect.poll(() => page.evaluate(() => Promise.all(window.rawExports))).toEqual([fixture.rawOutputs.get('kon-done/code/0')]);
@@ -13882,8 +13923,7 @@ test('desktop Run confirmation ignores repeated Enter until the next deliberate 
 test('desktop Run confirmation waits for a Branch save before showing the preview', async t => {
   await withPage(t, 1280, 'dark', async (page, fixture) => {
     await openTicket(page, 'kon-draft');
-    const settings = page.getByRole('region', { name: 'Run settings', exact: true });
-    await settings.getByText('Details', { exact: true }).click();
+    const settings = await openRunSettings(page);
     const branch = settings.getByRole('textbox', { name: 'Branch', exact: true });
     await expect(branch).toBeVisible();
     const held = deferred();
@@ -13926,7 +13966,7 @@ test('desktop Run confirmation names a removed pipeline and allows a saved stage
     await expect(dialog.getByText('Single run, no stages', { exact: true })).toBeHidden();
     await expect(dialog.getByRole('button', { name: 'Run', exact: true })).toBeDisabled();
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-    const stage = page.getByRole('combobox', { name: 'Start at stage', exact: true });
+    const stage = (await openRunSettings(page)).getByRole('combobox', { name: 'Start at stage', exact: true });
     await expect(stage).toHaveValue('removed-stage');
     await stage.selectOption('code');
     await expect.poll(() => fixture.mutations.find(m => m.path.endsWith('/set-stage'))?.body).toEqual({ stage: 'code' });

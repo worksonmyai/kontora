@@ -65,8 +65,8 @@ export const DETAIL_METADATA = `
             </div>
           </template>
         </div>
-        <div class="detail-field"><span>ID</span><button type="button" class="detail-value text-left" @click="copyTicketId(selectedTicket?.id)" x-text="copiedId === 'field' ? '✓ copied' : selectedTicket?.id"></button></div>
-        <div class="detail-field"><span>Created</span><span class="detail-value" x-text="formatAbsDate(selectedTicket?.created_at)"></span></div>
+        <div class="detail-field" data-field="id"><span>ID</span><button type="button" class="detail-value text-left" @click="copyTicketId(selectedTicket?.id)" x-text="copiedId === 'field' ? '✓ copied' : selectedTicket?.id"></button></div>
+        <div class="detail-field" data-field="created"><span>Created</span><span class="detail-value" x-text="formatAbsDate(selectedTicket?.created_at)"></span></div>
         <div class="detail-field" x-show="selectedTicket?.scheduled_at || canSchedule(selectedTicket)"><span>Schedule</span>
           <button type="button" class="detail-value text-left" :disabled="!canSchedule(selectedTicket)" @click="isMobile ? openScheduleSheet(selectedTicket) : openScheduleEditor()" x-text="scheduleLabel(selectedTicket) || 'Not scheduled'"></button>
           <template x-if="!isMobile && canSchedule(selectedTicket) && scheduleEditing"><div class="flex flex-wrap gap-2"><input type="datetime-local" aria-label="Scheduled start" x-model="scheduleDraft" :min="scheduleMin()"><button type="button" :disabled="scheduleSubmitting" @click="submitSchedule()">Save</button><button type="button" @click="closeScheduleEditor()">Cancel</button></div></template>

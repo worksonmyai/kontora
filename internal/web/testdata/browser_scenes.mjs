@@ -96,8 +96,12 @@ export function iosPwaOptions(now) {
 }
 
 export async function detailPanel(page, name) {
-  const phone = page.viewportSize().width < 768;
-  const label = name === 'Changes' ? /^Changes(?:\s+\d+)?$/ : !phone && name === 'Output' ? 'Activity' : name;
+  // A Duo split is a phone layout wider than the phone breakpoint.
+  const phone = await page.evaluate(() => !!Alpine.$data(document.body).isMobile);
+  // Desktop tab labels differ from the phone's: Summary is Overview, Ticket is
+  // Description, and Output is Activity. Changes and Notes carry a count.
+  const desktop = { Output: 'Activity', Summary: 'Overview', Ticket: 'Description' };
+  const label = name === 'Changes' ? /^Changes(?:\s+\d+)?$/ : !phone && name === 'Notes' ? /^Notes(?:\s+\d+)?$/ : !phone && desktop[name] || name;
   await page.getByRole('button', { name: label, exact: true }).filter({ visible: true }).first().click();
 }
 export async function phoneOutputView(page, view) {

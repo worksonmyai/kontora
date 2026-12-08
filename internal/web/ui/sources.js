@@ -593,7 +593,8 @@ export function kontoraSources() {
         } else {
           this.showToast(ticket.id + ': Moved here');
           if (run && ((fromBoard && sameNavigation) || this.sameTicket(this.selectedTicket, full)) && this.needsInitModal(full)) {
-            await this.openInitModal(full);
+            // A scoped board lists the claimed ticket only after its next read.
+            await this.openInitModal(full, this.lifecycleCommand(full, 'initialize', full));
           }
         }
         return true;

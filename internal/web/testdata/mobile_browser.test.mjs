@@ -3714,6 +3714,11 @@ describe('custom execution activity', () => {
       const notify = metadata.locator('[x-text="notifyRailLabel()"]:visible');
       const modes = metadata.getByRole('radiogroup', { name: 'notify me', exact: true }).filter({ visible: true });
       if (surface === 'sidebar') {
+        // A running primary opens the desktop Session, where the rail is a drawer behind Details.
+        if (folder === 'primary' && (fields.execution_active || fields.status === 'in_progress')) {
+          await page.locator('[data-ticket-tabs]').getByRole('button', { name: 'Details', exact: true }).click();
+          await visible(page.getByRole('region', { name: 'Session details', exact: true }));
+        }
         const changeStage = metadata.getByRole('button', { name: 'Change stage', exact: true });
         if (folder === 'primary' && editable) await expect(changeStage).toBeEnabled();
         else await expect(changeStage).toBeDisabled();
@@ -4605,6 +4610,14 @@ async function mobileTerminalLayout(page, typing, height, top = 0) {
       `Dock control geometry: ${JSON.stringify(box)}`);
   }
   await noPageOverflow(page);
+}
+
+// The desktop Session opens with a compact header that shows a live question
+// only as the needs-input chip's title. The full header shows its text.
+function expandedSessionHeader(page) {
+  return page.addInitScript(() => {
+    if (location.protocol === 'http:') localStorage.setItem('kontora-session-header-expanded', '1');
+  });
 }
 
 async function openTerminalSubject(page, id) {
@@ -7256,7 +7269,13 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       await expect(exit).toBeVisible();
       const handBack = detail.getByRole('button', { name: 'In control · hand back', exact: true });
       await expect(handBack).toHaveAttribute('aria-pressed', 'true');
-      await handBack.click();
+      // The control shrinks under a parked pointer, so its data-tip-t card can
+      // reopen there, and an open card takes the first Escape.
+      await page.mouse.move(600, 450);
+      await handBack.focus();
+      await page.keyboard.press('Enter');
+      await expect(detail.getByRole('button', { name: 'Take over', exact: true })).toBeFocused();
+      await expect(page.locator('#global-tip-t')).toHaveAttribute('aria-hidden', 'true');
       await page.keyboard.press('Escape');
       await expect(focus).toBeFocused();
       await expect.poll(grid).toEqual(compactGrid);
@@ -7823,10 +7842,12 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
               });
               assert.deepEqual(decoration.hostPadding, ['0px', '0px', '0px', '0px']);
               assert.deepEqual(decoration.hostBorder, ['0px', '0px', '0px', '0px']);
-              assert.equal(decoration.frameRing, true);
+              // The desktop ticket Session frame is borderless and marks control with an inset shadow.
+              const ticketSession = id !== supervisorID;
+              assert.equal(decoration.frameRing, !ticketSession);
               assert.notEqual(decoration.frameShadow, 'none');
-              assert.deepEqual(decoration.framePadding, ['14px', '18px']);
-              assert.equal(decoration.frameBorder, '1px');
+              assert.deepEqual(decoration.framePadding, ticketSession ? ['10px', '18px'] : ['14px', '18px']);
+              assert.equal(decoration.frameBorder, ticketSession ? '0px' : '1px');
               await page.getByRole('button', { name: id === supervisorID ? 'activity' : 'Activity', exact: true }).click();
               await page.getByRole('button', { name: id === supervisorID ? 'session' : 'Session', exact: true }).click();
               await terminalGridFits(page, fixture);
@@ -10603,7 +10624,8 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       }
       await noPageOverflow(page);
       assert.deepEqual(fixture.mutations, []);
-    }, { onlyRecords: true, hasTouch: width < 768, config: { custom_statuses: ['waiting_external'] }, records: [
+    }, { onlyRecords: true, hasTouch: width < 768, beforeNavigation: expandedSessionHeader,
+      config: { custom_statuses: ['waiting_external'] }, records: [
       ticket('kon-question', 'Question worker', { status: 'waiting_external', ...wait }),
       ticket('kon-question', 'Secondary question namesake', { source, status: 'waiting_external', ...wait }),
       ticket('kon-supervisor', 'Question supervisor', { kind: 'epic', epic_mode: 'agent', epic_execution: 'agent', status: 'in_progress', ...wait, waiting_question: '' }),
@@ -10646,7 +10668,7 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         });
         assert.ok(geometry.textRects > 1 && geometry.scrollWidth <= geometry.width + 1, JSON.stringify(geometry));
       }
-    }, { records: [
+    }, { beforeNavigation: expandedSessionHeader, records: [
       ticket('kon-live', 'Question worker', wait),
       ticket(supervisorID, 'Question supervisor', { ...wait, kind: 'epic', epic_mode: 'agent', epic_execution: 'agent' }),
     ] });

@@ -47,12 +47,12 @@ chmod +x "$tmp/bin/go"
 status=0
 ./hack/test-go.sh -race || status=$?
 [[ $status == 0 ]]
-sort "$tmp"/call-* > "$tmp/actual"
+LC_ALL=C sort "$tmp"/call-* > "$tmp/actual"
 diff -u - "$tmp/actual" <<'EXPECTED'
 test -timeout 10m -race -run ^(ExampleFoo)$ example.com/project/internal/daemon
 test -timeout 10m -race -run ^(FuzzFoo)$ example.com/project/internal/daemon
-test -timeout 10m -race -run ^(TestFoo|TestLast)$ example.com/project/internal/daemon
 test -timeout 10m -race -run ^(TestFoobar|TestEnd)$ example.com/project/internal/daemon
+test -timeout 10m -race -run ^(TestFoo|TestLast)$ example.com/project/internal/daemon
 test -timeout 10m -race example.com/project/cmd example.com/project/internal/web
 EXPECTED
 

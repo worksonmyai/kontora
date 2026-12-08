@@ -8,12 +8,9 @@ import (
 	"strconv"
 )
 
-func ValidateBBOrigin(origin, token string) error {
+func ValidateBBOrigin(origin string) error {
 	if origin == "" {
 		return nil
-	}
-	if token != "" {
-		return errors.New("web.bb_origin cannot be used with web.token")
 	}
 
 	invalid := errors.New("web.bb_origin must be a loopback HTTP or HTTPS origin with an explicit port and no path, query, or fragment")

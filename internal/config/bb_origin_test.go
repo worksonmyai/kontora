@@ -8,14 +8,13 @@ import (
 
 func TestValidateBBOrigin(t *testing.T) {
 	for _, tc := range []struct {
-		name, origin, token string
-		wantError           string
+		name, origin string
+		wantError    string
 	}{
-		{name: "disabled with token", token: "token"},
+		{name: "disabled"},
 		{name: "IPv4", origin: "http://127.0.0.1:38886"},
 		{name: "IPv6", origin: "http://[::1]:38886"},
 		{name: "hostname", origin: "https://localhost:443"},
-		{name: "token", origin: "http://127.0.0.1:38886", token: "token", wantError: "web.token"},
 		{name: "non-loopback", origin: "http://192.168.1.1:38886", wantError: "loopback"},
 		{name: "wildcard", origin: "http://*:38886", wantError: "loopback"},
 		{name: "missing port", origin: "https://localhost", wantError: "explicit port"},
@@ -29,7 +28,7 @@ func TestValidateBBOrigin(t *testing.T) {
 		{name: "CSP separator", origin: "http://localhost:38886;https://example.test", wantError: "web.bb_origin"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateBBOrigin(tc.origin, tc.token)
+			err := ValidateBBOrigin(tc.origin)
 			if tc.wantError == "" {
 				require.NoError(t, err)
 			} else {

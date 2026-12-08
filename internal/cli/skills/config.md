@@ -602,7 +602,7 @@ The daemon's dashboard and HTTP API.
 | `port` | `8080` | Listen port. |
 | `token` | `""` | Shared bearer token for `/api/*` and `/ws/*`. Empty leaves the API open. |
 | `allowed_hosts` | `[]` | Extra `Host` header values the server answers. |
-| `bb_origin` | `""` | Exact loopback bb origin, including port, allowed to frame `/embed/bb`. Requires a restart. Incompatible with `web.token`. |
+| `bb_origin` | `""` | Exact loopback bb origin, including port, allowed to frame `/embed/bb`. Requires a restart. With a token, every accepted host can serve `/embed/bb`; a remote daemon needs HTTPS. |
 | `theme` | `system` | Dashboard theme: `system`, `light` or `dark`. |
 
 Local commands such as `run` and `changes` require `web.enabled`. They connect

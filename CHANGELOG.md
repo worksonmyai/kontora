@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Embed a daemon that requires `web.token` in bb Desktop, including a remote daemon over HTTPS. Sign in from the dashboard prompt inside bb.
 - Retry tmux window checks after an uncertain shutdown so eligible workflow agent visits can resume.
 - Let graph Retry and Restart at entry clear a former instance claim when a matching local launch record proves the work stopped or never started. Point legacy-stage refusals to `kontora workflow-restart`.
 - Compare legacy pipelines and graphs in the built-in reference and the configuration docs, and show how to convert a legacy pipeline to a graph.

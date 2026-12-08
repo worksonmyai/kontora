@@ -713,12 +713,14 @@ export function kontoraTickets() {
     // HttpOnly kontora_token cookie, and redirects back with the query param
     // stripped. A redirect with no fragment inherits the requested fragment;
     // use the actual URL here because the initial route may not have run yet.
+    // The bb frame signs in on its own path: the dashboard at / refuses frames.
     submitToken() {
       var t = (this.tokenInput || '').trim();
       if (!t) return;
       const params = new URLSearchParams(location.search);
       params.set('token', t);
-      window.location.assign('/?' + params + (location.hash || ''));
+      const path = location.pathname === '/embed/bb' ? '/embed/bb' : '/';
+      window.location.assign(path + '?' + params + (location.hash || ''));
     },
 
     _cssVar(name, styles) {

@@ -1179,7 +1179,7 @@ func (c *Config) Validate() error {
 	if err := c.Web.ValidateConnection(); err != nil {
 		return err
 	}
-	if err := ValidateBBOrigin(c.Web.BBOrigin, c.Web.Token); err != nil {
+	if err := ValidateBBOrigin(c.Web.BBOrigin); err != nil {
 		return err
 	}
 	if err := ValidateWebTheme(cmp.Or(c.Web.Theme, WebThemeSystem)); err != nil {

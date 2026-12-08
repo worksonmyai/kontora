@@ -472,7 +472,7 @@ web:
 | `port` | no | `8080` | Listen port from 1 to 65535. `0` selects the default. |
 | `theme` | no | `system` | Dashboard theme preference. Accepts `system`, `light`, or `dark` (lowercase). Reloads live. |
 | `allowed_hosts` | no | `[]` | Extra `Host` header values the server answers. |
-| `bb_origin` | no | `""` | Exact loopback bb origin that can embed the dashboard. Empty disables embedding. |
+| `bb_origin` | no | `""` | Exact loopback bb origin that can embed the dashboard. Empty disables embedding. See [Embed Kontora in bb Desktop](#embed-kontora-in-bb-desktop). |
 | `token` | no | `""` | Shared bearer token. When set, `/api/*` and `/ws/*` require it (via `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query param); empty leaves the API open. `GET /health` and the static UI stay public. |
 
 Local commands such as `run` and `changes` require `web.enabled`. They connect
@@ -534,7 +534,14 @@ web:
   bb_origin: "http://127.0.0.1:38886"
 ```
 
-Restart Kontora after changing the value. Only `/embed/bb` can be framed, and Kontora serves it only over loopback. The normal dashboard still blocks framing. Use this option only with a local daemon that does not require `web.token` or `KONTORA_WEB_TOKEN`. Do not remove authentication from a remote daemon to enable embedding.
+Restart Kontora after changing the value. Only `/embed/bb` can be framed. The normal dashboard still blocks framing.
+
+`web.bb_origin` must be a loopback origin, so bb Desktop must use a bb server on the same device. The Kontora daemon can run on another machine:
+
+- Without `web.token` or `KONTORA_WEB_TOKEN`, Kontora serves `/embed/bb` only to loopback clients that use a loopback host name.
+- With a token, Kontora serves `/embed/bb` on every host it accepts, such as a name in `web.allowed_hosts`. The dashboard shows its sign-in prompt inside bb. Enter the token there. The session lasts as long as a [browser session](remote.md#connect-from-a-browser).
+
+A remote daemon must use HTTPS. bb and a remote daemon are different sites, and a browser keeps a session cookie in a cross-site frame only if the cookie is `Secure`. Over HTTPS, Kontora sets the cookie for a sign-in inside the frame with `SameSite=None` and `Partitioned`, so the browser sends it only inside bb. Do not remove authentication from a remote daemon to enable embedding.
 
 ### Content Security Policy
 

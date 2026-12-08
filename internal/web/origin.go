@@ -68,13 +68,13 @@ func resolveAllowedHosts(bindHost string, configured []string) []string {
 // writes to a media type that cannot be sent cross-site without a preflight.
 // It runs ahead of authMiddleware so a rejected request never reaches a
 // handler, and it stands on its own — none of it needs a token or a cookie.
-func securityMiddleware(allowedHosts []string, bbOrigin bbFrameOrigin, next http.Handler) http.Handler {
+func securityMiddleware(allowedHosts []string, frame bbFrame, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Set before delegating: gzipResponseWriter defers WriteHeader, so a
 		// header written after next.ServeHTTP returns never reaches the client.
 		securityHeaders(w.Header())
 
-		if err := checkRequestOrigin(r, allowedHosts, bbOrigin); err != nil {
+		if err := checkRequestOrigin(r, allowedHosts, frame); err != nil {
 			writeJSONError(w, http.StatusForbidden, err.Error())
 			return
 		}
@@ -94,7 +94,7 @@ func securityHeaders(header http.Header) {
 	header.Set("Content-Security-Policy", baselineCSP)
 }
 
-func checkRequestOrigin(r *http.Request, allowedHosts []string, bbOrigin bbFrameOrigin) error {
+func checkRequestOrigin(r *http.Request, allowedHosts []string, frame bbFrame) error {
 	host, port := splitAuthority(r.Host)
 	hostAllowed := slices.Contains(allowedHosts, strings.ToLower(host))
 	if !LoopbackHost(host) && !hostAllowed {
@@ -108,7 +108,7 @@ func checkRequestOrigin(r *http.Request, allowedHosts []string, bbOrigin bbFrame
 	if origin := r.Header.Get("Origin"); origin != "" && !sameLocalOrigin(origin, port, allowedHosts) {
 		return fmt.Errorf("refused: cross-origin request from %q", origin)
 	}
-	return checkFetchMetadata(r, bbOrigin)
+	return checkFetchMetadata(r, frame)
 }
 
 // splitAuthority is net.SplitHostPort with the portless case handled, which is
@@ -203,7 +203,7 @@ func defaultPortForScheme(scheme string) string {
 	}
 }
 
-func checkFetchMetadata(r *http.Request, bbOrigin bbFrameOrigin) error {
+func checkFetchMetadata(r *http.Request, frame bbFrame) error {
 	site := r.Header.Get("Sec-Fetch-Site")
 	switch site {
 	case "", "same-origin", "none":
@@ -219,7 +219,7 @@ func checkFetchMetadata(r *http.Request, bbOrigin bbFrameOrigin) error {
 		return nil
 	}
 	// The browser checks the full ancestor chain against the dashboard CSP.
-	if (site == "same-site" || site == "cross-site") && bbOrigin.allows(r) &&
+	if (site == "same-site" || site == "cross-site") && frame.allows(r) &&
 		r.Header.Get("Sec-Fetch-Mode") == "navigate" && r.Header.Get("Sec-Fetch-Dest") == "iframe" {
 		return nil
 	}

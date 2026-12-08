@@ -39,7 +39,7 @@ type Server struct {
 	assets       map[string]*staticAsset
 	orchestrator OrchestratorService
 	authority    *AuthorityConfig
-	bbOrigin     bbFrameOrigin
+	bbFrame      bbFrame
 
 	// browserSessionKey is per server, so a browser credential is not a shared
 	// API token or a credential for another daemon. Cookies still span ports.
@@ -68,10 +68,10 @@ func WithAuthority(authority AuthorityConfig) ServerOption {
 
 func WithBBOrigin(origin string) ServerOption {
 	return func(s *Server) error {
-		if err := config.ValidateBBOrigin(origin, s.token); err != nil {
+		if err := config.ValidateBBOrigin(origin); err != nil {
 			return err
 		}
-		s.bbOrigin = bbFrameOrigin(origin)
+		s.bbFrame = bbFrame{origin: bbFrameOrigin(origin), tokenRequired: s.token != ""}
 		return nil
 	}
 }
@@ -102,7 +102,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	if s.orchestrator != nil && (s.authority == nil || len(s.authority.Operators) == 0) {
 		return nil, fmt.Errorf("orchestrator service requires transport-established operator authority")
 	}
-	if s.bbOrigin != "" && s.authority != nil {
+	if s.bbFrame.origin != "" && s.authority != nil {
 		return nil, fmt.Errorf("web.bb_origin cannot be used with operator authority")
 	}
 	if s.token != "" && s.authority == nil {
@@ -210,7 +210,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	}
 	s.httpSrv = &http.Server{
 		Addr:              net.JoinHostPort(UnbracketHost(host), strconv.Itoa(port)),
-		Handler:           securityMiddleware(resolved, s.bbOrigin, authenticated),
+		Handler:           securityMiddleware(resolved, s.bbFrame, authenticated),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s, nil
@@ -221,9 +221,12 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 func (s *Server) browserAuth(sharedAuth, routes http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if requiresAuth(r.URL.Path) && !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-			if c, err := r.Cookie(tokenCookieName); err == nil && s.validBrowserSession(c.Value, time.Now()) {
-				routes.ServeHTTP(w, r)
-				return
+			// A frame can send its partitioned cookie next to a first-party one.
+			for _, c := range r.CookiesNamed(tokenCookieName) {
+				if s.validBrowserSession(c.Value, time.Now()) {
+					routes.ServeHTTP(w, r)
+					return
+				}
 			}
 		}
 		sharedAuth.ServeHTTP(w, r)
@@ -261,34 +264,48 @@ func (s *Server) sessionMAC(payload []byte) []byte {
 
 func (s *Server) staticHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.browserSessionKey != nil {
-			vals := r.URL.Query()
-			if tokenMatches(s.token, vals.Get("token")) {
-				http.SetCookie(w, &http.Cookie{
-					Name:     tokenCookieName,
-					Value:    s.browserSession(time.Now()),
-					Path:     "/",
-					MaxAge:   int(tokenCookieMaxAge.Seconds()),
-					HttpOnly: true,
-					Secure:   isHTTPS(r),
-					SameSite: http.SameSiteLaxMode,
-				})
-				vals.Del("token")
-				// Use the encoded path so path data cannot become delimiters.
-				dest := r.URL.EscapedPath()
-				if !strings.HasPrefix(dest, "/") || strings.HasPrefix(dest, "//") || strings.ContainsRune(dest, '\\') {
-					dest = "/"
-				}
-				if enc := vals.Encode(); enc != "" {
-					dest += "?" + enc
-				}
-				w.Header().Set("Cache-Control", "no-store")
-				http.Redirect(w, r, dest, http.StatusSeeOther)
-				return
-			}
+		if s.signIn(w, r, false) {
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// signIn trades a ?token= query for a browser session cookie and redirects to
+// the same URL without the token. It reports whether it answered the request.
+func (s *Server) signIn(w http.ResponseWriter, r *http.Request, framed bool) bool {
+	vals := r.URL.Query()
+	if s.browserSessionKey == nil || !tokenMatches(s.token, vals.Get("token")) {
+		return false
+	}
+	cookie := &http.Cookie{
+		Name:     tokenCookieName,
+		Value:    s.browserSession(time.Now()),
+		Path:     "/",
+		MaxAge:   int(tokenCookieMaxAge.Seconds()),
+		HttpOnly: true,
+		Secure:   isHTTPS(r),
+		SameSite: http.SameSiteLaxMode,
+	}
+	// A cross-site frame, such as bb Desktop framing a remote daemon, neither
+	// stores nor sends a Lax cookie. Partitioned keys it to the framing site.
+	if framed && cookie.Secure {
+		cookie.SameSite = http.SameSiteNoneMode
+		cookie.Partitioned = true
+	}
+	http.SetCookie(w, cookie)
+	vals.Del("token")
+	// Use the encoded path so path data cannot become delimiters.
+	dest := r.URL.EscapedPath()
+	if !strings.HasPrefix(dest, "/") || strings.HasPrefix(dest, "//") || strings.ContainsRune(dest, '\\') {
+		dest = "/"
+	}
+	if enc := vals.Encode(); enc != "" {
+		dest += "?" + enc
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, dest, http.StatusSeeOther)
+	return true
 }
 
 func (s *Server) Start() error {

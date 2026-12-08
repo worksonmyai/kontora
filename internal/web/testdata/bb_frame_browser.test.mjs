@@ -4,8 +4,8 @@ import { chromium } from 'playwright';
 
 const frameURL = process.env.KONTORA_FRAME_URL;
 
-async function openFrame(browser, origin) {
-  const page = await browser.newPage();
+async function openFrame(browser, origin, src = frameURL) {
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
   await page.goto(origin);
   await page.evaluate((src) => new Promise((resolve) => {
     const frame = document.createElement('iframe');
@@ -14,7 +14,7 @@ async function openFrame(browser, origin) {
     frame.src = src;
     frame.addEventListener('load', resolve, { once: true });
     document.body.append(frame);
-  }), frameURL);
+  }), src);
   return page;
 }
 
@@ -42,6 +42,31 @@ test('only the configured parent origin can use the Kontora dashboard', { timeou
     const other = await openFrame(browser, process.env.KONTORA_OTHER_PARENT);
     assert.equal(other.frames().some((frame) => frame.url().startsWith(frameURL)), false);
     await other.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a cross-site frame signs in with the token and keeps the session', { timeout: 30_000 }, async () => {
+  const tokenFrameURL = process.env.KONTORA_TOKEN_FRAME_URL;
+  const browser = await chromium.launch();
+  try {
+    const page = await openFrame(browser, process.env.KONTORA_TOKEN_PARENT, tokenFrameURL);
+    const frame = () => page.frames().find((f) => f.url().startsWith(new URL(tokenFrameURL).origin));
+    await frame().waitForFunction(() => !!window.Alpine);
+    assert.equal(await frame().evaluate(async () => (await fetch('/api/tickets')).status), 401);
+
+    const input = frame().locator('input[x-model="tokenInput"]');
+    await input.fill('secret');
+    // The sign-in redirect ends on the URL the frame started with.
+    const signedIn = page.waitForEvent('framenavigated', (f) => f === frame());
+    await input.press('Enter');
+    const url = new URL((await signedIn).url());
+    assert.equal(url.pathname, '/embed/bb');
+    assert.equal(url.searchParams.has('token'), false);
+    await frame().waitForLoadState();
+    await frame().waitForFunction(() => !!window.Alpine);
+    assert.equal(await frame().evaluate(async () => (await fetch('/api/tickets')).status), 200);
   } finally {
     await browser.close();
   }

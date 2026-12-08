@@ -315,14 +315,17 @@ test('palette Tab uses the dialog trap when a composition key cannot drill', () 
   state.destroyDialogs();
 });
 
-test('token submission preserves the filters and route of the current deep link', () => {
-  const { state, location } = fixture();
-  location.search = '?filters=active%3Atoday&token=old';
-  state.tokenInput = '  token&#+  ';
-  state.currentView = 'board';
-  state.submitToken();
-  assert.equal(location.assigned, '/?filters=active%3Atoday&token=token%26%23%2B' + location.hash);
-});
+for (const [pathname, target] of [['/', '/'], ['/embed/bb', '/embed/bb'], ['/embed/other', '/']]) {
+  test(`token submission from ${pathname} preserves the filters and route of the current deep link`, () => {
+    const { state, location } = fixture();
+    location.pathname = pathname;
+    location.search = '?filters=active%3Atoday&token=old';
+    state.tokenInput = '  token&#+  ';
+    state.currentView = 'board';
+    state.submitToken();
+    assert.equal(location.assigned, target + '?filters=active%3Atoday&token=token%26%23%2B' + location.hash);
+  });
+}
 
 test('identical raw Archive chips deduplicate, while distinct same-key terms retain OR', () => {
   const rows = ['pi', 'codex', 'other'].map(agent => ({ id: agent, agent }));

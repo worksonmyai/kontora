@@ -133,7 +133,7 @@ func TestExecutionRealTmuxFailurePatternsBeyondLogCap(t *testing.T) {
 			h := newHarness(t)
 			marker := filepath.Join(t.TempDir(), "first-attempt")
 			agent := filepath.Join(t.TempDir(), "agent")
-			flood := "dd if=/dev/zero bs=1048576 count=17 2>/dev/null\n"
+			flood := "dd if=/dev/zero bs=1048576 count=1 2>/dev/null\n"
 			script := "#!/bin/sh\n"
 			pipeline := "one-stage"
 			if tc.retry {
@@ -161,13 +161,16 @@ func TestExecutionRealTmuxFailurePatternsBeyondLogCap(t *testing.T) {
 			var seed sync.Once
 			runner := func(ctx context.Context, p RunnerParams) (process.Result, error) {
 				var seedErr error
-				if tc.retry {
-					seed.Do(func() {
-						if seedErr = os.WriteFile(p.LogFile, []byte("provider rejected\n"), 0o600); seedErr == nil {
-							seedErr = os.Truncate(p.LogFile, 16<<20)
-						}
-					})
-				}
+				seed.Do(func() {
+					// Seeding below the cap crosses it in this run without pushing 16 MiB through the race-built sink.
+					content, size := "existing output\n", int64(16<<20-4096)
+					if tc.retry {
+						content, size = "provider rejected\n", 16<<20
+					}
+					if seedErr = os.WriteFile(p.LogFile, []byte(content), 0o600); seedErr == nil {
+						seedErr = os.Truncate(p.LogFile, size)
+					}
+				})
 				if seedErr != nil {
 					return process.Result{}, seedErr
 				}

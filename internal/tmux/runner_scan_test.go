@@ -76,7 +76,8 @@ func TestRunFailurePatterns(t *testing.T) {
 		captureFailure bool
 		exitCode       int
 	}{
-		{name: "late provider error", command: fmt.Sprintf("head -c %d /dev/zero; printf 'provider error\\n'", maxPaneLogBytes+4096), patterns: []string{"provider error"}, want: new("provider error")},
+		// Seeding below the cap crosses it in this run without pushing 16 MiB through the race-built sink.
+		{name: "late provider error", command: "head -c 1048576 /dev/zero; printf 'provider error\\n'", existing: maxPaneLogBytes - 4096, patterns: []string{"provider error"}, want: new("provider error")},
 		{name: "already capped", command: "printf 'provider error\\n'", existing: maxPaneLogBytes, patterns: []string{"provider error"}, want: new("provider error")},
 		{name: "already oversized", command: "printf 'provider error\\n'", existing: 45_778_216_576, patterns: []string{"provider error"}, want: new("provider error")},
 		{name: "empty pattern", command: "printf 'output\\n'", existing: maxPaneLogBytes, patterns: []string{""}, want: new("")},

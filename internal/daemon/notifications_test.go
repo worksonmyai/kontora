@@ -95,6 +95,17 @@ func (r *notifyRecorder) sends(t *testing.T) []notify.Event {
 	return out
 }
 
+// waitObserved waits until the notifier has seen status. The daemon observes a
+// write after the file shows it, so waitForStatus alone races Observe.
+func (r *notifyRecorder) waitObserved(t *testing.T, id string, status ticket.Status) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return slices.ContainsFunc(r.all(), func(obs notify.Observation) bool {
+			return obs.ID == id && obs.Status == string(status)
+		})
+	}, 5*time.Second, 10*time.Millisecond, "%s was never observed as %s", id, status)
+}
+
 // lastFor returns the last observation recorded for one ticket.
 func (r *notifyRecorder) lastFor(t *testing.T, id string) notify.Observation {
 	t.Helper()
@@ -193,6 +204,7 @@ func TestNotifyOnPipelineOutcome(t *testing.T) {
 
 			h.writeTicket("n-1.md", notifyTaskMD(h, "n-1", "todo", tt.pipeline, tt.notify, nil))
 			h.waitForStatus("n-1.md", tt.want, 10*time.Second)
+			rec.waitObserved(t, "n-1", tt.want)
 
 			var got []string
 			for _, e := range rec.sends(t) {
@@ -220,6 +232,7 @@ func TestNotifyDoneCarriesTheRunSummary(t *testing.T) {
 
 	h.writeTicket("n-2.md", notifyTaskMD(h, "n-2", "todo", "one-stage", []string{"done"}, nil))
 	h.waitForStatus("n-2.md", ticket.StatusDone, 10*time.Second)
+	rec.waitObserved(t, "n-2", ticket.StatusDone)
 
 	sends := rec.sends(t)
 	require.Len(t, sends, 1)
@@ -494,6 +507,7 @@ func TestNotifyResolvesChannels(t *testing.T) {
 
 			h.writeTicket("n-8.md", notifyTaskMD(h, "n-8", "todo", "one-stage", []string{"done"}, tt.ticketChannels))
 			h.waitForStatus("n-8.md", ticket.StatusDone, 10*time.Second)
+			rec.waitObserved(t, "n-8", ticket.StatusDone)
 
 			sends := rec.sends(t)
 			if tt.want == nil {

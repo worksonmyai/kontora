@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -278,14 +279,17 @@ func TestDispatchPoolsRunIndependently(t *testing.T) {
 
 func TestEpicUncertainExecutionRetainsOnlySupervisorPool(t *testing.T) {
 	h := newHarness(t)
+	ticketsDir, err := filepath.EvalSymlinks(h.tasksDir)
+	require.NoError(t, err)
+	h.tasksDir, h.cfg.TicketsDir = ticketsDir, ticketsDir
 	h.cfg.MaxConcurrentAgents = 1
 	h.cfg.MaxConcurrentEpicSupervisors = 1
 	epicMD := func(id string) string {
 		return strings.Replace(h.epicMD(id, "todo"), "kind: epic\n", "kind: epic\nepic_execution: agent\n", 1)
 	}
-	h.writeTicket("uncertain.md", epicMD("uncertain"))
+	uncertainPath := h.writeTicket("uncertain.md", epicMD("uncertain"))
 	calls := make(chan string, 3)
-	d := h.newDaemon(h.cfg, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+	d := h.newDaemon(h.cfg, WithDebounce(time.Hour), WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
 		calls <- p.TicketID
 		result := process.Result{StartedAt: time.Now(), ExitedAt: time.Now()}
 		if p.TicketID == "uncertain" {
@@ -294,6 +298,8 @@ func TestEpicUncertainExecutionRetainsOnlySupervisorPool(t *testing.T) {
 		result.Termination = process.TerminationProcessGroupGone
 		return result, nil
 	}))
+	// Recovery must not infer that the fake runner stopped from an empty window list.
+	d.windows.list = func(string) ([]string, error) { return nil, process.ErrTerminationUncertain }
 	stop := startDaemon(t, d)
 	defer stop()
 	select {
@@ -302,6 +308,13 @@ func TestEpicUncertainExecutionRetainsOnlySupervisorPool(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("supervisor did not start")
 	}
+	require.Eventually(t, func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		_, retained := d.recoveredReservations["uncertain"]
+		return retained
+	}, 5*time.Second, time.Millisecond)
+	d.handleFileChanged(uncertainPath)
 	d.handleFileChanged(h.writeTicket("replacement.md", epicMD("replacement")))
 	d.handleFileChanged(h.writeTicket("worker.md", h.taskMD("worker", "todo", "one-stage")))
 	select {

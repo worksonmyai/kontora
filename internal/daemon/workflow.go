@@ -444,10 +444,7 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 		}
 	}
 	if ordinaryReservationRetained(task) {
-		if node.Type == "action" {
-			rec.PendingHistory = newRunHistory(t, run, p.agentName, p.stageName, p.run)
-		}
-		d.pauseUncertainWorkflow(task, cfg, t, path, rec)
+		d.handleUncertainWorkflowStop(root, task, p, t, run)
 		return
 	}
 	d.finishGraphTicket(root, task, cfg, log, t, path, p, node, run, stageStartCompleted)

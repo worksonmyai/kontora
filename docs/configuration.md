@@ -1191,13 +1191,21 @@ to select an executable node without starting a new execution. Use [`skip`](cli.
 only when the daemon can choose a direct executable or end destination without a result.
 
 After a daemon restart, Kontora reapplies saved transitions without repeating
-completed work. If the daemon stopped during a node, Kontora returns the same
+completed work. If the daemon stopped during a node, Kontora can return the same
 visit to `todo` after confirming the prior launch stopped or never started.
 With auto-pickup enabled, it runs that visit with a fresh invocation. Claude and
-Pi can [resume their saved conversations](#resuming-after-a-restart). Kontora
-does not resume if termination is unconfirmed, the workflow definition changed,
-or finalization began without a saved transition. Operator pauses and node
-timeouts still require action.
+Pi can [resume their saved conversations](#resuming-after-a-restart).
+
+If shutdown interrupts an agent and cannot confirm the stop, Kontora checks the
+tmux window recorded for that invocation after restart. The visit stays in
+progress until Kontora confirms the window is gone. Kontora can then requeue the
+visit. A saved `blocked` result or an unreadable or invalid result file still
+pauses the ticket. An unconfirmed stop without a recorded window also pauses
+the ticket.
+
+Operator pauses stay in effect. Timeouts and unconfirmed stops of checks,
+actions or hooks still pause the ticket. Kontora does not resume a visit if the
+workflow definition changed or finalization began without a saved transition.
 
 Graphs refuse annotations and Plannotator rework, and epic supervisors cannot
 use graphs. Use YAML for graph authoring, not a

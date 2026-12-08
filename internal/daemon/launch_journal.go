@@ -817,6 +817,15 @@ func (d *Daemon) conditionLaunchStopped(condition *workflowConditionJournal) (bo
 	return true, nil
 }
 
+func (d *Daemon) launchRecordsWindow(id string, rec *executionRecord) bool {
+	j, err := d.ticketLaunchJournal()
+	if err != nil {
+		return false
+	}
+	r, err := j.Load(id)
+	return err == nil && r.HasWindow() && r.Invocation == rec.Invocation.ID
+}
+
 func (d *Daemon) stoppedLaunchFromPreviousInstance(t *ticket.Ticket, rec *executionRecord) bool {
 	j, err := d.ticketLaunchJournal()
 	if err != nil {

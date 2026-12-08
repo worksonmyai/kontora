@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -88,17 +89,28 @@ func InspectWindowIdentityContext(ctx context.Context, id WindowIdentity) (bool,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := id.command(ctx, "display-message", "-p", "#{pid}\t#{start_time}", ";", "list-windows", "-a", "-F", "#{window_id}").CombinedOutput()
+	cmd := id.command(ctx, "display-message", "-p", "#{pid}\t#{start_time}", ";", "list-windows", "-a", "-F", "#{window_id}")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	header := fmt.Sprintf("%d\t%d", id.ServerPID, id.ServerStartedAt)
 	if err != nil {
+		// list-windows needs a session target even with -a.
+		if tmuxRejected(ctx, err) && string(out) == header+"\n" && stderr.String() == "no current target\n" {
+			return false, nil
+		}
 		// An unreachable socket alone says nothing about the processes behind it.
 		// Only a dead server PID supplies absence evidence here.
 		if errors.Is(syscall.Kill(id.ServerPID, 0), syscall.ESRCH) {
 			return false, nil
 		}
-		return false, errors.Join(process.ErrTerminationUncertain, fmt.Errorf("inspecting tmux identity: %s: %w", strings.TrimSpace(string(out)), err))
+		return false, errors.Join(process.ErrTerminationUncertain, fmt.Errorf("inspecting tmux identity: %s: %w", strings.TrimSpace(string(out)+stderr.String()), err))
+	}
+	if stderr.Len() != 0 {
+		return false, errors.Join(process.ErrTerminationUncertain, fmt.Errorf("unexpected tmux inspection diagnostics: %q", stderr.String()))
 	}
 	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-	if lines[0] != fmt.Sprintf("%d\t%d", id.ServerPID, id.ServerStartedAt) {
+	if lines[0] != header {
 		return false, errors.Join(process.ErrTerminationUncertain, fmt.Errorf("tmux server identity changed"))
 	}
 	present := false

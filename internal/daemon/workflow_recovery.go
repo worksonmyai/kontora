@@ -30,6 +30,24 @@ func (d *Daemon) preserveWorkflowOnShutdown(root, task context.Context, p spawnA
 	return true
 }
 
+func (d *Daemon) handleUncertainWorkflowStop(root, task context.Context, p spawnAgentParams, t *ticket.Ticket, run agentRun) {
+	rec := run.Execution
+	interruption := run.Result.Interruption
+	if root.Err() != nil && errors.Is(interruption, context.Canceled) && !errors.Is(interruption, context.DeadlineExceeded) &&
+		rec.NodeKind == "agent" && rec.Phase == "running" && rec.HookTermination != "pending" && d.launchRecordsWindow(t.ID, rec) {
+		// Startup needs the original ticket claim to recover the visit.
+		rec.PendingHistory = newRunHistory(t, run, p.agentName, p.stageName, p.run)
+		if err := saveExecution(p.cfg, rec); err != nil {
+			p.log.Error("persist uncertain workflow shutdown", "err", err)
+		}
+		return
+	}
+	if rec.NodeKind == "action" {
+		rec.PendingHistory = newRunHistory(t, run, p.agentName, p.stageName, p.run)
+	}
+	d.pauseUncertainWorkflow(task, p.cfg, t, p.filePath, rec)
+}
+
 func matchingRecoveryGraph(cfg *config.Config, t *ticket.Ticket) bool {
 	graph := cfg.Pipelines[t.Pipeline].Graph
 	if graph == nil {

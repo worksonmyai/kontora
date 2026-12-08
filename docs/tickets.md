@@ -565,10 +565,19 @@ To find node IDs and the saved cursor, use `kontora view TICKET_ID` or
 `kontora view --json TICKET_ID`.
 
 A daemon restart keeps the execution, current visit, and loop counts. Kontora
-requeues an interrupted visit once it confirms the previous launch stopped or
-never started. It reapplies a saved transition instead of rerunning the node.
-If termination or finalization is uncertain, the ticket stays paused for
-inspection.
+can requeue an interrupted visit once it confirms the previous launch stopped
+or never started. It reapplies a saved transition instead of rerunning the node.
+
+If shutdown interrupts an agent and cannot confirm the stop, Kontora checks the
+tmux window recorded for that invocation after restart. The visit stays in
+progress until Kontora confirms the window is gone. Kontora can then requeue the
+visit. A saved `blocked` result or an unreadable or invalid result file still
+pauses the ticket. An unconfirmed stop without a recorded window also pauses
+the ticket.
+
+Operator pauses stay in effect. Timeouts, unconfirmed stops of checks, actions
+or hooks, and interrupted finalization without a saved transition still pause
+for inspection.
 
 `kontora workflow-restart TICKET_ID` starts a new execution at `entry` with fresh
 visit and loop counters. It retains history and the existing worktree. It does

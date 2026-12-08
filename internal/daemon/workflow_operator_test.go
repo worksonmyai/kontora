@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -224,6 +225,168 @@ func TestWorkflowDaemonRestartResumesVisit(t *testing.T) {
 			} else if tc.resumeFlag != "" {
 				assert.NotContains(t, resumed.Args, tc.resumeFlag)
 			}
+		})
+	}
+}
+
+func TestWorkflowDaemonRestartAfterUncertainStop(t *testing.T) {
+	for _, tc := range []struct {
+		name                                    string
+		noWindow, delayedProof, operator, check bool
+		timeout, noInterruption                 bool
+	}{
+		{name: "window recorded"},
+		{name: "no window recorded", noWindow: true},
+		{name: "startup cannot inspect window", delayedProof: true},
+		{name: "operator pause races shutdown", operator: true},
+		{name: "check node", check: true},
+		{name: "stage deadline fires before shutdown", timeout: true},
+		{name: "runner reports no interruption", noInterruption: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			cfg := h.defaultConfig(agentKindClaude, "true")
+			claudeDir := t.TempDir()
+			cfg.Environment = map[string]string{"CLAUDE_CONFIG_DIR": claudeDir}
+			graph := workflowAdmissionGraph()
+			if tc.check {
+				graph.Nodes[0] = config.WorkflowNode{ID: "work", Type: "check", Command: "exit 0", Timeout: config.Duration{Duration: time.Minute}}
+				graph.Edges[0].From.Port, graph.Edges[1].From.Port = "pass", "fail"
+			}
+			cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: graph}
+			cfg = loadWorkflowTestConfig(t, cfg)
+			file := resumeTicketID + ".md"
+			window := tmux.WindowIdentity{SocketPath: "/tmp/workflow-restart-test", ServerPID: 1, ServerStartedAt: 1, SessionID: "$1", WindowID: "@1"}
+			started := make(chan RunnerParams, 1)
+			release := make(chan struct{})
+			first := h.newDaemon(cfg, WithRunner(func(ctx context.Context, p RunnerParams) (process.Result, error) {
+				if !tc.noWindow {
+					require.NoError(t, p.OnWindowCreated(window))
+					require.NoError(t, p.BeforeRelease())
+					p.OnReady()
+				}
+				now := time.Now()
+				stageCtx := ctx
+				if tc.timeout {
+					var cancel context.CancelFunc
+					stageCtx, cancel = context.WithTimeout(ctx, 0)
+					defer cancel()
+				}
+				started <- p
+				<-stageCtx.Done()
+				<-release
+				result := process.Result{StartedAt: now, ExitedAt: time.Now(), ExitCode: -1}
+				if tc.timeout {
+					return result, errors.Join(process.ErrTerminationUncertain, stageCtx.Err(), ctx.Err())
+				}
+				if !tc.noInterruption {
+					result.Interruption = ctx.Err()
+				}
+				return result, process.ErrTerminationUncertain
+			}))
+			first.journalRunner = true
+			path := h.writeTicket(file, h.taskMD(resumeTicketID, "todo", "graph"))
+			first.tickets[resumeTicketID] = newTicketState(h.readTask(file), path)
+			ctx, cancel := context.WithCancel(t.Context())
+			stop := sync.OnceFunc(func() { cancel(); close(release) })
+			defer stop()
+			stopped := make(chan struct{})
+			go func() { defer close(stopped); first.runTicket(ctx, resumeTicketID) }()
+			var launch RunnerParams
+			select {
+			case launch = <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("first visit did not start")
+			}
+			before := h.readTask(file)
+			require.NotEmpty(t, before.InvocationID)
+			if !tc.check && !tc.noWindow {
+				plantClaudeSession(t, claudeDir, launch.SessionID)
+			}
+			if tc.operator {
+				require.NoError(t, first.PauseTicket(resumeTicketID))
+			}
+			stop()
+			select {
+			case <-stopped:
+			case <-time.After(5 * time.Second):
+				t.Fatal("first visit did not stop")
+			}
+
+			interrupted := h.readTask(file)
+			require.Equal(t, before.InvocationID, interrupted.InvocationID)
+			rec, err := loadExecution(cfg, resumeTicketID)
+			require.NoError(t, err)
+			switch {
+			case tc.noWindow || tc.check || tc.timeout || tc.noInterruption:
+				require.Equal(t, ticket.StatusPaused, interrupted.Status)
+				require.Equal(t, "cannot confirm the previous workflow run stopped", interrupted.LastError)
+				require.Equal(t, "recovery_required", rec.Phase)
+			case tc.operator:
+				require.Equal(t, ticket.StatusPaused, interrupted.Status)
+			default:
+				require.Equal(t, ticket.StatusInProgress, interrupted.Status)
+				require.Equal(t, "running", rec.Phase)
+				require.NotNil(t, rec.PendingHistory)
+			}
+
+			var launches []RunnerParams
+			second := h.newDaemon(cfg, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+				launches = append(launches, p)
+				require.NoError(t, p.OnWindowCreated(window))
+				require.NoError(t, p.BeforeRelease())
+				p.OnReady()
+				now := time.Now()
+				return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationWindowGone},
+					publishWorkflowWaitTestResult(p, session.Result{Outcome: "complete", Summary: "continued"})
+			}))
+			second.journalRunner = true
+			absent := func(id tmux.WindowIdentity) (bool, error) {
+				require.Equal(t, window, id)
+				return false, nil
+			}
+			second.windows.inspectIdentity = absent
+			if tc.delayedProof {
+				second.windows.inspectIdentity = func(id tmux.WindowIdentity) (bool, error) {
+					require.Equal(t, window, id)
+					return false, process.ErrTerminationUncertain
+				}
+			}
+			require.NoError(t, second.reconcileTicketLaunchesContext(t.Context(), true))
+			require.NoError(t, second.initialScan(h.tasksDir))
+			if interrupted.Status == ticket.StatusPaused {
+				require.Equal(t, ticket.StatusPaused, h.readTask(file).Status)
+				require.Empty(t, second.queuedIDs())
+				return
+			}
+			if tc.delayedProof {
+				require.Equal(t, ticket.StatusInProgress, h.readTask(file).Status)
+				require.Equal(t, 1, second.sem.used)
+				require.Empty(t, second.queuedIDs())
+				require.NoError(t, second.reconcileTicketLaunchesWithInspection(t.Context(), false, absent))
+			}
+			j, err := second.ticketLaunchJournal()
+			require.NoError(t, err)
+			stoppedLaunch, err := j.Load(resumeTicketID)
+			require.NoError(t, err)
+			require.Equal(t, launchjournal.Stopped, stoppedLaunch.State)
+			queued := h.readTask(file)
+			require.Equal(t, ticket.StatusTodo, queued.Status)
+			require.Empty(t, queued.InvocationID)
+			require.Equal(t, []string{resumeTicketID}, second.queuedIDs())
+			require.Zero(t, second.sem.used)
+			require.Len(t, queued.History, 1)
+			assert.Equal(t, before.InvocationID, queued.History[0].InvocationID)
+			assert.Equal(t, ticket.RunOutcomeFailed, queued.History[0].RunOutcome)
+			assert.Equal(t, workflowRestartReason, queued.History[0].OutcomeReason)
+
+			second.runTicket(t.Context(), resumeTicketID)
+			require.Len(t, launches, 1)
+			args := launches[0].Args
+			i := slices.Index(args, "--resume")
+			require.GreaterOrEqual(t, i, 0, "%v", args)
+			require.Less(t, i+1, len(args), "%v", args)
+			assert.Equal(t, launch.SessionID, args[i+1])
 		})
 	}
 }

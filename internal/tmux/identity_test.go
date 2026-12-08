@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -97,27 +98,48 @@ func TestInspectWindowIdentityFailsClosed(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(`#!/bin/sh
 if [ "$1" != -S ] || [ "$2" != /tmp/expected-socket ] || [ "$3" != -N ]; then exit 99; fi
+if [ "$TEST_TMUX_STDERR_FIRST" = true ]; then
+  printf '%s' "$TEST_TMUX_STDERR" >&2
+fi
 printf '%s' "$TEST_TMUX_OUTPUT"
+if [ "$TEST_TMUX_STDERR_FIRST" != true ]; then
+  printf '%s' "$TEST_TMUX_STDERR" >&2
+fi
 exit "$TEST_TMUX_CODE"
 `), 0o755))
 	t.Setenv("PATH", dir)
 	id := WindowIdentity{SocketPath: "/tmp/expected-socket", ServerPID: os.Getpid(), ServerStartedAt: 123, SessionID: "$1", WindowID: "@3"}
 	header := fmt.Sprintf("%d\t123\n", id.ServerPID)
+	otherPID := fmt.Sprintf("%d\t123\n", id.ServerPID+1)
+	otherStart := fmt.Sprintf("%d\t124\n", id.ServerPID)
+	const noTarget = "no current target\n"
 	for _, tt := range []struct {
-		name, output, code string
-		present, uncertain bool
+		name, stdout, stderr, code      string
+		present, uncertain, stderrFirst bool
 	}{
-		{"present anywhere", header + "@2\n@3\n", "0", true, false},
-		{"gone", header + "@2\n", "0", false, false},
-		{"not a prefix", header + "@30\n", "0", false, false},
-		{"restarted server", "999\t123\n@3\n", "0", false, true},
-		{"same pid new server", fmt.Sprintf("%d\t124\n@3\n", id.ServerPID), "0", false, true},
-		{"missing socket but live server", "no server running on /tmp/expected-socket\n", "1", false, true},
-		{"query denied", "permission denied\n", "1", false, true},
-		{"malformed", "", "0", false, true},
+		{name: "present anywhere", stdout: header + "@2\n@3\n", code: "0", present: true},
+		{name: "gone", stdout: header + "@2\n", code: "0"},
+		{name: "not a prefix", stdout: header + "@30\n", code: "0"},
+		{name: "restarted server", stdout: otherPID + "@3\n", code: "0", uncertain: true},
+		{name: "same pid new server", stdout: otherStart + "@3\n", code: "0", uncertain: true},
+		{name: "missing socket but live server", stderr: "no server running on /tmp/expected-socket\n", code: "1", uncertain: true},
+		{name: "query denied", stdout: header, stderr: "permission denied\n", code: "1", uncertain: true},
+		{name: "malformed", code: "0", uncertain: true},
+		{name: "no sessions", stdout: header, stderr: noTarget, code: "1"},
+		{name: "no sessions stderr first", stdout: header, stderr: noTarget, code: "1", stderrFirst: true},
+		{name: "no target on different pid", stdout: otherPID, stderr: noTarget, code: "1", uncertain: true},
+		{name: "no target on different start time", stdout: otherStart, stderr: noTarget, code: "1", uncertain: true},
+		{name: "no target without header", stderr: noTarget, code: "1", uncertain: true},
+		{name: "no target on stdout", stdout: header + noTarget, code: "1", uncertain: true},
+		{name: "no target with window line", stdout: header + "@2\n", stderr: noTarget, code: "1", uncertain: true},
+		{name: "no target with extra diagnostics", stdout: header, stderr: noTarget + "other error\n", code: "1", uncertain: true},
+		{name: "unexpected exit code", stdout: header, stderr: noTarget, code: "2", uncertain: true},
+		{name: "success with diagnostics", stdout: header, stderr: noTarget, code: "0", uncertain: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("TEST_TMUX_OUTPUT", tt.output)
+			t.Setenv("TEST_TMUX_OUTPUT", tt.stdout)
+			t.Setenv("TEST_TMUX_STDERR", tt.stderr)
+			t.Setenv("TEST_TMUX_STDERR_FIRST", strconv.FormatBool(tt.stderrFirst))
 			t.Setenv("TEST_TMUX_CODE", tt.code)
 			present, err := InspectWindowIdentity(id)
 			assert.Equal(t, tt.present, present)
@@ -126,6 +148,9 @@ exit "$TEST_TMUX_CODE"
 				require.ErrorIs(t, KillWindowIdentity(id), process.ErrTerminationUncertain)
 			} else {
 				require.NoError(t, err)
+				if !tt.present {
+					require.NoError(t, KillWindowIdentity(id))
+				}
 			}
 		})
 	}

@@ -348,9 +348,18 @@ error, the ticket pauses.
   or `kontora view --json ID`.
 
 On daemon restart, Kontora reapplies saved transitions. If a node was
-interrupted, Kontora requeues the same visit after it confirms the prior launch
-stopped or never started. Claude and Pi can resume the saved conversation.
-Unconfirmed termination, timeouts, and interrupted finalization still pause.
+interrupted, Kontora can requeue the same visit after it confirms the prior
+launch stopped or never started. Claude and Pi can resume the saved conversation.
+
+If shutdown interrupts an agent and cannot confirm the stop, Kontora checks the
+tmux window recorded for that invocation after restart. The visit stays in
+progress until Kontora confirms the window is gone. Kontora can then requeue the
+visit. A saved `blocked` result or an unreadable or invalid result file still
+pauses the ticket. An unconfirmed stop without a recorded window also pauses
+the ticket.
+
+Operator pauses stay in effect. Timeouts, unconfirmed stops of checks, actions
+or hooks, and interrupted finalization without a saved transition still pause.
 Recovery can repeat unfinished checks, plugin actions, and start hooks.
 
 The daemon handles cleanup for Retry, Run again, and restart at entry. If prior

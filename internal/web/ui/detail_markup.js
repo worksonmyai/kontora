@@ -2,8 +2,11 @@ import { DETAIL_METADATA } from './detail_markup/metadata.js';
 import { DETAIL_RELATIONSHIPS } from './detail_markup/relationships.js';
 import { DETAIL_NOTES } from './detail_markup/notes.js';
 import { DETAIL_SESSION_CONTROLS } from './detail_markup/session.js';
-import { DETAIL_RUN_EVIDENCE, DETAIL_CHANGES, DETAIL_HISTORY, DETAIL_BLOCKER } from './detail_markup/results.js';
+import { DETAIL_RUN_EVIDENCE, DETAIL_CHANGES, DETAIL_HISTORY, DETAIL_BLOCKER, DETAIL_RUNS } from './detail_markup/results.js';
 import { DETAIL_WORKFLOW, DETAIL_WORKFLOW_RELEASE, DETAIL_WORKFLOW_TRACE } from './detail_markup/workflow.js';
+import { runSeconds } from './format.js';
+
+const RUN_STATE = { complete: 'done', failed: 'failed', protocol_error: 'failed', blocked: 'paused', waiting: 'paused' };
 
 // Constant x-html companions, like the Agent picker. No editor, request or
 // terminal ownership here; responsive shells mount only one set at a time.
@@ -16,10 +19,18 @@ export function kontoraDetailMarkup() {
     detailRunEvidenceMarkup: DETAIL_RUN_EVIDENCE,
     detailChangesMarkup: DETAIL_CHANGES,
     detailHistoryMarkup: DETAIL_HISTORY,
+    detailRunsMarkup: DETAIL_RUNS,
     detailBlockerMarkup: DETAIL_BLOCKER,
     detailWorkflowMarkup: DETAIL_WORKFLOW,
     detailWorkflowReleaseMarkup: DETAIL_WORKFLOW_RELEASE,
     detailWorkflowTraceMarkup: DETAIL_WORKFLOW_TRACE,
+
+    // Which ticket's Run settings popover is open. Keyed by ticket so moving
+    // to another ticket closes it without a reset hook.
+    runSettingsTicket: null,
+    // The run the Overview shows, chosen in the runs rail. Keyed by ticket for
+    // the same reason; without a choice the Overview shows the latest run.
+    overviewRun: null,
 
     detailSelectedRun() {
       if (this.outputTab() === 'session') return null;
@@ -31,6 +42,157 @@ export function kontoraDetailMarkup() {
       if (!entry || entry.imported || this.isSecondary(this.selectedTicket)) return null;
       const index = (this.outputSubject()?.history || []).indexOf(entry);
       return index < 0 ? null : this.ticketRunCost(index);
+    },
+
+    runSettingsShown() {
+      const t = this.selectedTicket;
+      return !!t && this.runSettingsTicket !== null && this.runSettingsTicket === this.ticketKey(t);
+    },
+
+    toggleRunSettings() {
+      if (this.runSettingsShown()) {
+        this.closeRunSettings();
+        return;
+      }
+      const t = this.selectedTicket;
+      if (!t) return;
+      this.runSettingsTicket = this.ticketKey(t);
+      // The settings used to sit on the Ticket tab, which started the editor
+      // on entry. The popover owns them now, so opening it does the same.
+      if (!this.editing) this.startEditing();
+    },
+
+    closeRunSettings(focusTrigger = false) {
+      if (this.runSettingsTicket === null) return;
+      this.runSettingsTicket = null;
+      if (focusTrigger) this.$nextTick?.(() => this.$refs?.runSettingsTrigger?.focus());
+    },
+
+    // The branch's base for the header: the base the changes were compared
+    // against, else the stored base. Empty when neither is known.
+    ticketMetaBase() {
+      const t = this.selectedTicket;
+      if (!t?.branch) return '';
+      return (!this.isSecondary(t) && this.ticketChanges?.base) || t.base_branch || '';
+    },
+
+    // The newest commit on the branch, for the header. The daemon lists
+    // commits newest first.
+    ticketMetaCommit() {
+      const commits = (!this.isSecondary(this.selectedTicket) && this.ticketChanges?.commits) || [];
+      if (!commits.length) return null;
+      return { sha: commits[0].sha, subject: commits[0].subject || '', more: commits.length - 1 };
+    },
+
+    // One row per run for the runs rail, oldest first like the stage ribbon,
+    // plus the run in flight. The rail is the only list of runs on desktop.
+    railRuns() {
+      const t = this.selectedTicket;
+      if (!t) return [];
+      const secondary = this.isSecondary(t);
+      const rows = this.historyArtifactRuns(t).map(row => {
+        const h = row.history;
+        const outcome = this.runOutcomeLabel(h);
+        const seconds = runSeconds(h);
+        // The provider prefix repeats on every row; the title keeps it.
+        const settings = [(h.model || '').split('/').pop(), h.effort].filter(Boolean).join(' · ');
+        const attempt = 'attempt ' + (h.node_visit_id ? (h.visit_attempt || 1) : row.run + 1) + (h.continuation ? ' · continuation' : '');
+        return {
+          key: row.key, stage: row.stage, run: row.run, historyIndex: row.historyIndex, imported: row.imported, live: false,
+          name: h.kind === 'annotation' ? row.stage + ' · annotation' : row.stage,
+          meta: [attempt, settings, row.imported ? 'imported' : ''].filter(Boolean).join(' · '),
+          metaTitle: [this.historyLabel(h), this.historySettings(h)].filter(Boolean).join(' · '),
+          outcome, state: RUN_STATE[outcome] || 'unknown',
+          time: seconds > 0 ? this.formatSeconds(seconds) : '',
+          cost: secondary || row.imported ? null : this.ticketRunCost(row.historyIndex),
+          verdict: (h.verdict || '').replace(/_/g, ' '),
+        };
+      });
+      const live = secondary ? null : this.runningRun();
+      if (live) {
+        const graph = t.graph_execution;
+        rows.push({
+          key: live.stage + '#' + live.run, stage: live.stage, run: live.run, historyIndex: null, imported: false, live: true,
+          name: live.stage,
+          meta: 'attempt ' + (graph ? (graph.attempt || 0) + 1 : live.run + 1),
+          metaTitle: '', outcome: 'running', state: 'running',
+          time: this.formatDuration(t), cost: null, verdict: '',
+        });
+      }
+      rows.forEach((row, i) => { row.latest = !row.live && i === rows.length - 1; });
+      return rows;
+    },
+
+    // The ticket this one waits on. While it is queued the line under the
+    // header already names the holder, so the strip leaves it out.
+    ticketMetaHolder() {
+      const holder = this.dependsOn().holder;
+      if (!holder || this.queueReason(this.selectedTicket)?.id) return null;
+      const known = this.relationKnown(holder);
+      return { ref: holder, known, label: holder.id + ' · ' + (known ? this.statusLabel(holder.status) : 'not found') };
+    },
+
+    runRowAria(row) {
+      return [row.name, row.meta, row.live ? 'running' : row.outcome, row.verdict, row.time,
+        this.costLabel(row.cost) && this.costLabel(row.cost) !== '—' ? this.costLabel(row.cost) : ''].filter(Boolean).join(', ');
+    },
+
+    // The highlighted row: the run on screen in Activity or the live session,
+    // otherwise the run the Overview shows.
+    railRunKey() {
+      if (this.activeTab === 'activity' || this.activeTab === 'session') {
+        const key = this.outputRunKey();
+        if (key) return key;
+        const target = this.activityTarget();
+        return target ? target.stage + '#' + target.run : '';
+      }
+      return this.overviewRunKey();
+    },
+
+    overviewRunKey() {
+      const t = this.selectedTicket;
+      if (!t) return '';
+      const keys = this.historyArtifactRuns(t).map(row => row.key);
+      const picked = this.overviewRun && this.overviewRun.ticket === this.ticketKey(t) ? this.overviewRun.key : '';
+      return keys.includes(picked) ? picked : (keys.at(-1) || '');
+    },
+
+    overviewCard() {
+      const t = this.selectedTicket;
+      if (!t) return null;
+      const rows = this.historyArtifactRuns(t);
+      const key = this.overviewRunKey();
+      const row = rows.find(r => r.key === key);
+      if (!row) return null;
+      return { ...this._summaryCard(row), latest: row === rows.at(-1) };
+    },
+
+    // A summary set by hand belongs to no run, so it stays above the run.
+    overviewTicketSummary() {
+      const first = this.summaryCards()[0];
+      return first && first.run < 0 ? first : null;
+    },
+
+    // A row opens its log while a log is on screen, and its summary otherwise.
+    pickRailRun(row) {
+      const t = this.selectedTicket;
+      if (!t || !row) return;
+      const secondary = this.isSecondary(t);
+      if (row.live) {
+        if (this.hasLiveTerminal(t)) this.switchTab('session');
+        else this.openActivity(row.stage, row.run);
+        return;
+      }
+      this.overviewRun = { ticket: this.ticketKey(t), key: row.key };
+      const toLog = this.activeTab === 'activity' || this.activeTab === 'session' || !this.showSummaryTab();
+      if (toLog && !secondary) this.openActivity(row.stage, row.run);
+      else if (this.activeTab !== 'summary' && this.showSummaryTab()) this.switchTab('summary');
+    },
+
+    // Whether the runs rail takes its column. In a live session the rail is
+    // the Details drawer instead, and a ticket with no runs has no rail.
+    railVisible() {
+      return this.activeTab !== 'workflow' && !this.desktopSessionActive() && this.railRuns().length > 0;
     },
   };
 }

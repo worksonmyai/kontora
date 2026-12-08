@@ -7850,9 +7850,11 @@ test("index.html renders every prose block through the idempotent write", () => 
   // rebuild-per-effect would ruin; the archive's read-only ticket tab renders
   // its body through it too; and the notes tab's own note and reply bodies
   // are markdown like every other authored block; and the epic page renders
-  // both its brief and its own notes the same way in both layouts.
-  assert.equal(html.match(/x-effect="setProse\(\$el, /g).length, 23);
-  assert.equal(html.match(/setSummaryProse\(\$el, /g).length, 2);
+  // both its brief and its own notes the same way in both layouts. The
+  // read-only Description renders the sections after Notes on their own, and
+  // the Overview renders a hand-set ticket summary apart from the picked run.
+  assert.equal(html.match(/x-effect="setProse\(\$el, /g).length, 24);
+  assert.equal(html.match(/setSummaryProse\(\$el, /g).length, 3);
   assert.match(html, /card\.imported \? setProse\(\$el, card\.summary\) : setSummaryProse/);
   // Nothing in the markup writes a note as plain text any more: the rail block
   // that did is gone and the notes tab renders markdown.
@@ -13267,7 +13269,8 @@ test("cost formatting distinguishes zero, small values and unknown estimates", (
   assert.equal(state.formatCostUSD("10000000000000.000000"), "$10000000000000.00");
   assert.equal(state.formatCostUSD("invalid"), "");
   assert.equal(state.costLabel({ cost_usd: "0.420000", priced_runs: 1, tracked_runs: 2 }), "$0.42+");
-  assert.equal(state.costLabel({ cost_usd: null, priced_runs: 0, tracked_runs: 1 }), "unknown");
+  // A dash, not a word: it sits between dollar amounts and the tooltip says why.
+  assert.equal(state.costLabel({ cost_usd: null, priced_runs: 0, tracked_runs: 1 }), "—");
   assert.equal(state.costLabel({ cost_usd: null }), "", "an unpriced History row shows no value");
   assert.equal(
     state.costTooltip({ cost_usd: "0.000000499" }),
@@ -13490,7 +13493,7 @@ test("mobile costs remain visible for running, retried and unpriced tickets", ()
   assert.equal(state.mobileHasRun(state.selectedTicket), true);
   assert.equal(state.mobileTicketCostLabel(), "est. $0.10+ (1/2 runs priced)");
   assert.deepEqual(Array.from(state.stageRibbon(), (seg) => state.mobileStageLabel(seg)),
-    ["plan: $0.10", "code", "retired: unknown (0/1 runs priced)"]);
+    ["plan: $0.10", "code", "retired: — (0/1 runs priced)"]);
 
   state.selectedTicket.status = "todo";
   assert.equal(state.mobileHasRun(state.selectedTicket), true, "a retried ticket keeps its run tabs");
@@ -14723,12 +14726,13 @@ test("Changes explains a missing repository instead of reporting an empty compar
   assert.match(markup, /x-if="canCompareChanges\(\) && !ticketChangesLoading && !ticketChangesError"/);
 });
 
-test("changed-file overflow names the omitted files", () => {
-  const button = indexMarkup().match(/<button type="button" x-show="churn\(\)\.more > 0"[^>]*x-text="([^"]+)"/);
-  assert.ok(button);
-  for (const [more, name] of [[1, '1 more file in Changes'], [2, '2 more files in Changes']]) {
-    assert.equal(vm.runInNewContext(button[1], { churn: () => ({ more }) }), name);
-  }
+test("the desktop rail no longer repeats the Changes tab", () => {
+  const html = indexMarkup();
+  const rail = html.slice(html.indexOf('id="ticket-detail-rail"'), html.indexOf('data-ticket-details'));
+
+  // The tab label carries the file count and the tab carries the files.
+  assert.doesNotMatch(rail, /churn\(\)/);
+  assert.match(html, /Changes <span class="font-mono text-\[10\.5px\] text-tx-log" x-text="churn\(\)\.count \|\| ''"><\/span>/);
 });
 
 test("the churn block bounds a large change set", () => {
@@ -15289,12 +15293,13 @@ test("index.html renders the ribbon, transcript and rail the page needs", () => 
   // flex-grow carries the duration; the floor and basis stay in Tailwind.
   assert.match(html, /:style="'flex-grow:' \+ seg\.seconds"/);
   assert.match(html, /min-w-\[136px\] basis-0/);
-  // A 308px rail, and a churn block whose height does not follow the file count.
+  // A 308px rail that holds the runs list.
   assert.match(html, /w-\[308px\] border-l border-surface-700\/50/);
-  assert.match(html, /class="flex flex-col gap-\[9px\] h-\[152px\] shrink-0"/);
-  // Desktop ribbons and History lists use costLabel; mobile labels also show pricing coverage.
+  assert.match(html, /<template x-if="railRuns\(\)\.length > 0">\s*<div[^>]*>\s*<section class="runs-rail"/);
+  // Desktop ribbons, runs and History lists use costLabel; mobile labels also show pricing coverage.
   assert.equal((html.match(/costLabel\(seg\.cost\)/g) || []).length, 4);
-  assert.equal((html.match(/costLabel\(ticketRunCost\(hi\)\)/g) || []).length, 5, 'primary desktop, primary phone, imported phone and archive expose history cost coverage');
+  assert.equal((html.match(/costLabel\(row\.cost\)/g) || []).length, 1, 'the desktop runs rail');
+  assert.equal((html.match(/costLabel\(ticketRunCost\(hi\)\)/g) || []).length, 4, 'primary phone, imported phone and archive expose history cost coverage');
   assert.match(html, /x-text="mobileTicketCostLabel\(\)"/);
   assert.match(html, /aria-label="Stages and cost estimates"/);
   assert.match(html, /x-text="mobileStageLabel\(seg\)"/);
@@ -15417,9 +15422,11 @@ test("the notes tab is always present and its composer is never gated on status"
   const tabBar = html.slice(html.indexOf("<!-- Tab bar -->"), html.indexOf("<!-- Content column -->"));
 
   // No x-show: an open ticket with no runs can still carry a note.
-  const notesTab = tabBar.match(/<button\b[^>]*@click="switchTab\('notes'\)"[^>]*>Notes<\/button>/)?.[0];
+  const notesTab = tabBar.match(/<button\b[^>]*@click="switchTab\('notes'\)"[^>]*>\s*Notes\b[\s\S]*?<\/button>/)?.[0];
   assert.ok(notesTab);
   assert.doesNotMatch(notesTab, /x-show=/);
+  // Like Changes, the label counts what the tab holds.
+  assert.match(notesTab, /x-text="noteCount\(\) \|\| ''"/);
 
   const pane = html.slice(html.indexOf("<!-- Notes: the ticket's conversation"), html.indexOf('id="ticket-detail-rail"'));
   // Header, scrolling feed, pinned composer.
@@ -15529,7 +15536,9 @@ test("semantic outcomes stay separate from runner exits in summary and lifecycle
     }
   }
   const html = indexMarkup();
-  assert.equal((html.match(/x-text="runOutcomeLabel\(h\)"/g) || []).length, 4, 'desktop, primary phone, imported phone and archive history all show semantics');
+  assert.equal((html.match(/x-text="runOutcomeLabel\(h\)"/g) || []).length, 3, 'primary phone, imported phone and archive history all show semantics');
+  // The desktop runs rail names any outcome other than complete in words.
+  assert.match(html, /x-show="!row\.live && row\.outcome !== 'complete'" class="run-row-outcome"[^>]*x-text="row\.outcome"/);
   assert.doesNotMatch(html, /h\.exit_code === 0 \? '✓'/);
 });
 
@@ -15774,36 +15783,179 @@ test("collapse state survives a refresh and resets between tickets", async () =>
   assert.deepEqual(vmValue(state.collapsedStages), {}, "closing detail starts clean");
 });
 
-test("the summary tab renders one card per run and a commit rail", () => {
+test("the Overview shows the run picked in the runs rail, and the header shows the commit", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
   const tab = html.slice(html.indexOf(`x-show="activeTab === 'summary'"`), html.indexOf("<!-- Diff:"));
 
-  // One card per summarised run, keyed stage#run so a retried stage keeps two.
-  assert.match(tab, /x-for="\(card, ci\) in cards" :key="card\.key"/);
+  // One run in full. The rail is the list, so the tab keeps no list of cards
+  // and no collapse state of its own.
+  assert.match(tab, /<template x-if="overviewCard\(\)">/);
+  // The getter outlives the x-if by one pass when the ticket changes, so it
+  // falls back to an empty card rather than null.
+  assert.match(tab, /x-data="\{ get card\(\) \{ return overviewCard\(\) \|\| \{\} \} \}"/);
+  assert.doesNotMatch(tab, /x-for="\(card, ci\) in cards"|toggleStageCard|collapsedStages|earlierAllCollapsed/);
   // The hue rides a custom property, the same shape the board columns use for
   // --col-tint, so no per-hue Tailwind opacity utility is needed.
-  assert.match(tab, /:style="'--stage-h: var\(' \+ stageHue\(card, ci\) \+ '\)'"/);
-  // Collapse is Alpine state, not a style.display mutation, so it survives the
-  // re-render an SSE update triggers.
-  assert.match(tab, /@click="toggleStageCard\(card\)"/);
-  assert.match(tab, /x-show="!collapsedStages\[card\.key\]"/);
-  assert.match(tab, /:aria-expanded="!collapsedStages\[card\.key\]"/);
-  assert.match(tab, /x-text="earlierAllCollapsed\(\) \? 'expand all' : 'collapse all'"/);
+  assert.match(tab, /:style="'--stage-h: var\(' \+ stageHue\(card, card\.latest \? 0 : 1\) \+ '\)'"/);
+  assert.match(tab, /x-text="card\.latest \? 'Latest run' : 'Selected run'"/);
+  assert.match(tab, /@click="openActivity\(card\.stage, card\.run\)"/);
   assert.match(tab, /x-html="detailBlockerMarkup"/);
   assert.match(tab, /x-show="!summaryBlocker && selectedTicket\?\.last_error"/);
   assert.match(tab, /@click="copyCmd\(id\)"/);
+  // A complete run's reason restates its summary, so only a stopped run shows it.
+  assert.match(tab, /x-show="card\.why && card\.why !== summaryBlocker\?\.why && card\.outcome !== 'complete'"/);
+  // A hand-set summary belongs to no run and keeps its own block.
+  assert.match(tab, /<template x-if="overviewTicketSummary\(\)">/);
 
-  // The rail is dropped, not hidden, when the branch has no commit, and every
-  // fact on it comes out of the one changes payload.
-  assert.match(tab, /<template x-if="!isSecondary\(selectedTicket\) && ticketChanges\?\.commits\?\.length">/);
-  assert.match(tab, /x-text="ticketChanges\?\.branch"/);
-  assert.match(tab, /x-text="ticketChanges\?\.base"/);
-  // copyBranch stores the copied string, so each sha chip ticks on its own;
+  // The commit chip moved to the header; the tab's commit rail is gone.
+  assert.doesNotMatch(tab, /summary-rail|ticketChanges\?\.commits/);
+  const meta = html.slice(html.indexOf('data-ticket-meta'), html.indexOf('<template x-if="queueReason(selectedTicket)">'));
+  // copyBranch stores the copied string, so the sha chip ticks on its own;
   // copiedId is one boolean and would tick every chip at once.
-  assert.match(tab, /@click="copyBranch\(c\.sha\)"/);
-  assert.match(tab, /copiedBranch === c\.sha/);
+  assert.match(meta, /@click="copyBranch\(ticketMetaCommit\(\)\.sha\)"/);
+  assert.match(meta, /copiedBranch === ticketMetaCommit\(\)\.sha/);
+  assert.match(meta, /@click="switchTab\('diff'\)"/);
   // The old centered card and its details disclosure are gone.
   assert.equal(/earlierSummaries|max-w-3xl mx-auto px-6 py-6[\s\S]{0,80}last_error/.test(tab), false);
+});
+
+test("the runs rail lists every run oldest first, and the live run last", () => {
+  const plain = pageState(RETRY_TICKET).railRuns();
+  assert.deepEqual(plain.map((r) => r.key), ["implement#0", "review#0", "review#1"]);
+  assert.deepEqual(plain.map((r) => r.latest), [false, false, true]);
+  assert.deepEqual(plain.map((r) => r.time), ["5m 00s", "30m 00s", "20m 00s"]);
+  assert.deepEqual(plain.map((r) => r.meta), ["attempt 1", "attempt 1", "attempt 2"]);
+
+  // The provider prefix repeats on every row, so the row drops it and the
+  // title keeps it. A verdict reads as words.
+  const reviewed = pageState({ id: "kon-rr", status: "human_review", stages: ["review"], history: [
+    { stage: "review", run: 0, model: "anthropic/claude-opus-5-5", effort: "xhigh", verdict: "changes_requested",
+      run_outcome: "complete", started_at: "2026-08-08T11:00:00Z", completed_at: "2026-08-08T11:34:13Z" },
+  ] }).railRuns()[0];
+  assert.equal(reviewed.meta, "attempt 1 · claude-opus-5-5 · xhigh");
+  assert.equal(reviewed.metaTitle, "review · anthropic/claude-opus-5-5 · xhigh");
+  assert.equal(reviewed.verdict, "changes requested");
+  assert.equal(reviewed.state, "done");
+
+  // The run in flight comes last and is the newest, so nothing else is latest.
+  const live = pageState({ ...RETRY_TICKET, id: "kon-live", status: "in_progress", execution_active: true,
+    stage: "review", started_at: "2026-08-08T11:50:00Z" }).railRuns();
+  assert.deepEqual(live.map((r) => r.key), ["implement#0", "review#0", "review#1", "review#2"]);
+  assert.equal(live.at(-1).live, true);
+  assert.equal(live.at(-1).state, "running");
+  assert.equal(live.some((r) => r.latest), false);
+});
+
+test("picking a run shows it on the Overview, or its log while a log is open", () => {
+  const calls = [];
+  const state = pageState(SUMMARY_TICKET, { activeTab: "summary" });
+  state.switchTab = (tab) => { state.activeTab = tab; calls.push(["tab", tab]); };
+  state.openActivity = (stage, run) => { calls.push(["log", stage, run]); };
+  const row = (key) => state.railRuns().find((r) => r.key === key);
+
+  // Without a pick, the Overview shows the latest run.
+  assert.equal(state.overviewRunKey(), "commit#0");
+  assert.equal(state.overviewCard().latest, true);
+
+  state.pickRailRun(row("review#0"));
+  assert.equal(state.overviewRunKey(), "review#0");
+  assert.equal(state.railRunKey(), "review#0");
+  assert.equal(state.overviewCard().stage, "review");
+  assert.equal(state.overviewCard().latest, false);
+  assert.deepEqual(calls, [], "already on the Overview");
+
+  state.activeTab = "notes";
+  state.pickRailRun(row("implement#0"));
+  assert.deepEqual(calls.splice(0), [["tab", "summary"]]);
+  assert.equal(state.overviewRunKey(), "implement#0");
+
+  state.activeTab = "activity";
+  state.pickRailRun(row("commit#0"));
+  assert.deepEqual(calls.splice(0), [["log", "commit", 0]]);
+
+  // The pick belongs to its ticket: another ticket opens on its latest run.
+  state.selectedTicket = RETRY_TICKET;
+  state.activeTab = "summary";
+  assert.equal(state.overviewRunKey(), "review#1");
+});
+
+test("the header reads the base and newest commit from the changes payload", () => {
+  const changes = { base: "main", commits: [{ sha: "abc1234", subject: "feat: newest" }, { sha: "def5678", subject: "older" }] };
+  const state = pageState(SUMMARY_TICKET, { ticketChanges: changes });
+  assert.equal(state.ticketMetaBase(), "main");
+  assert.deepEqual(vmValue(state.ticketMetaCommit()), { sha: "abc1234", subject: "feat: newest", more: 1 });
+
+  // Without a comparison the stored base stands in; without a branch, nothing.
+  assert.equal(pageState({ ...SUMMARY_TICKET, base_branch: "release" }).ticketMetaBase(), "release");
+  assert.equal(pageState({ ...SUMMARY_TICKET, branch: "" }, { ticketChanges: changes }).ticketMetaBase(), "");
+  assert.equal(pageState(SUMMARY_TICKET, { ticketChanges: { base: "main", commits: [] } }).ticketMetaCommit(), null);
+});
+
+test("the header names the ticket an upstream holder keeps this one waiting on", () => {
+  const holder = { id: "kon-blocker", status: "paused", source: "primary", direction: "upstream", holds_chain: true };
+  const chain = { verdict: "blocked", nodes: [holder] };
+  const state = pageState({ ...SUMMARY_TICKET, status: "done" }, { chain });
+  const shown = state.ticketMetaHolder();
+  assert.equal(shown.label, "kon-blocker · " + state.statusLabel("paused"));
+  assert.equal(shown.known, true);
+  assert.equal(shown.ref.id, "kon-blocker");
+
+  // A missing holder stays named but cannot be opened.
+  const gone = pageState({ ...SUMMARY_TICKET, status: "done" }, { chain: { verdict: "blocked", nodes: [{ ...holder, missing: true }] } });
+  assert.equal(gone.ticketMetaHolder().label, "kon-blocker · not found");
+  assert.equal(gone.ticketMetaHolder().known, false);
+
+  // A queued ticket names it on the line under the header instead.
+  const queued = pageState({ ...SUMMARY_TICKET, status: "todo", blockers: ["kon-blocker"], deps: [{ id: "kon-blocker", status: "paused", source: "primary" }] }, { chain });
+  assert.ok(queued.queueReason(queued.selectedTicket)?.id);
+  assert.equal(queued.ticketMetaHolder(), null);
+  assert.equal(pageState(SUMMARY_TICKET).ticketMetaHolder(), null);
+
+  const html = fs.readFileSync(htmlPath, "utf8");
+  assert.match(html, /<template x-if="ticketMetaHolder\(\)">[\s\S]*?<dt>waits for<\/dt>[\s\S]*?@click="openTicketRef\(ticketMetaHolder\(\)\?\.ref\)"/);
+});
+
+test("Description leaves the Notes section to the Notes tab", () => {
+  const body = "# Title\n\nGoal text.\n\n## Notes\n\nA note.\n\n### Reply\n\nStill a note.\n\n## Audit\nKeep this.\n";
+  const state = pageState({ id: "kon-desc", status: "open", body });
+  assert.equal(state.descriptionText(state.selectedTicket), "# Title\n\nGoal text.\n\n");
+  assert.equal(state.descriptionHasNotes(state.selectedTicket), true);
+  assert.equal(state.descriptionAfterNotes(state.selectedTicket), "## Audit\nKeep this.");
+
+  const plain = pageState({ id: "kon-plain", status: "open", body: "# Title\n\nOnly a goal.\n" });
+  assert.equal(plain.descriptionHasNotes(plain.selectedTicket), false);
+  assert.equal(plain.descriptionAfterNotes(plain.selectedTicket), "");
+
+  // The header shows the title the body's first heading holds.
+  assert.match(fs.readFileSync(htmlPath, "utf8"), /\.ticket-desc > h1:first-of-type \{ display: none; \}/);
+});
+
+test("Run settings opens for one ticket and starts the editor like the Ticket tab did", () => {
+  let started = 0;
+  const state = pageState(SUMMARY_TICKET, { editing: false });
+  state.startEditing = () => { started++; state.editing = true; };
+
+  state.toggleRunSettings();
+  assert.equal(state.runSettingsShown(), true);
+  assert.equal(started, 1);
+
+  // Another ticket does not inherit the open popover.
+  state.selectedTicket = RETRY_TICKET;
+  assert.equal(state.runSettingsShown(), false);
+  state.selectedTicket = SUMMARY_TICKET;
+  state.toggleRunSettings();
+  assert.equal(state.runSettingsShown(), false);
+  assert.equal(started, 1, "an editor that is already open is not restarted");
+
+  const html = fs.readFileSync(htmlPath, "utf8");
+  const popover = html.slice(html.indexOf('class="run-settings-anchor"'), html.indexOf('<template x-if="queueReason(selectedTicket)">'));
+  assert.match(popover, /@click\.outside="closeRunSettings\(\)" @keydown\.escape\.stop="closeRunSettings\(true\)"/);
+  assert.match(popover, /:aria-expanded="runSettingsShown\(\)"/);
+  assert.match(popover, /role="dialog" aria-label="Run settings"/);
+  assert.match(popover, /x-html="detailMetadataMarkup"/);
+  // The Ticket tab no longer carries a second copy of the settings.
+  const ticketTab = html.slice(html.indexOf(`x-show="activeTab === 'ticket'"`), html.indexOf("<!-- Notes: the ticket's conversation"));
+  assert.doesNotMatch(ticketTab, /detailMetadataMarkup/);
 });
 
 // The same finished run, with the ticket-level summary the daemon synthesizes
@@ -15894,9 +16046,9 @@ test("both summary views put the ticket-level outcome above the stage summaries"
   const html = fs.readFileSync(htmlPath, "utf8");
   const tab = html.slice(html.indexOf(`x-show="activeTab === 'summary'"`), html.indexOf("<!-- Diff:"));
 
-  // Desktop: its own block above the cards, with no collapse control of its own.
-  assert.ok(tab.indexOf('x-if="finalSummary()"') < tab.indexOf('x-for="(card, ci) in cards"'));
-  assert.equal(/final-card[\s\S]{0,400}toggleStageCard/.test(tab), false);
+  // Desktop: its own block above the picked run, with no collapse control.
+  assert.ok(tab.indexOf('x-if="finalSummary()"') < tab.indexOf('x-if="overviewCard()"'));
+  assert.equal(/toggleStageCard/.test(tab), false);
 
   // Mobile: the outcome above the last run's summary, which keeps its stage.
   const mobile = html.slice(html.indexOf(`x-show="detailTab==='ticket'"`));
@@ -15906,14 +16058,15 @@ test("both summary views put the ticket-level outcome above the stage summaries"
   assert.match(mobile, /<small x-text="summaryStage\(\)"/);
 });
 
-test("the summary rail wraps on a container query, not a viewport one", () => {
+test("the Overview column pads from the pane, not the window", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
 
   // The ticket page keeps a fixed 308px rail, so the pane is ~300px narrower
   // than the window and a viewport breakpoint would fire far too late.
   assert.match(html, /\.summary-scroll \{ container-type: inline-size; \}/);
-  assert.match(html, /@container \(max-width: 1000px\) \{\s*\.summary-layout:has\(\.summary-rail\) \{ grid-template-columns: minmax\(0, 1fr\); max-width: 880px;/);
-  assert.match(html, /\.summary-rail \{[^}]*position: sticky/);
+  assert.match(html, /padding: 36px clamp\(16px, 4cqi, 40px\) 64px; max-width: 880px; margin-inline: auto;/);
+  // The commit rail that needed its own breakpoint is gone.
+  assert.doesNotMatch(html, /\.summary-rail/);
 });
 
 test("desktop ticket panes keep their first row close to the rail's first label", () => {
@@ -15937,7 +16090,8 @@ test("one rule closes the tab row across the pane and the rail", () => {
   assert.match(html, /<div data-ticket-tabs class="shrink-0 flex items-stretch border-b border-surface-700\/70"/);
   // The rail's header cell is a bare spacer: painting it would start the frame
   // colour a tab row above the pane's.
-  assert.match(html, /<div x-show="activeTab !== 'workflow' && !desktopSessionActive\(\)" class="ticket-detail-rail-cap shrink-0 w-\[308px\] border-l border-surface-700\/50"><\/div>/);
+  // It shows exactly when the runs rail does.
+  assert.match(html, /<div x-show="railVisible\(\)" class="ticket-detail-rail-cap shrink-0 w-\[308px\] border-l border-surface-700\/50"><\/div>/);
 });
 
 test("the UI sources no longer define earlierSummaries", () => {

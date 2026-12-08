@@ -325,6 +325,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
     automationFailure: null, automationReadFailure: null, automationWait: null, automationsAvailable: true, loseCreate: false, loseRun: false,
     unavailableFolder: false, sourcesFailure: false, ticketSources: options.ticketSources,
     boardFailure: null, configFailure: options.configFailure || false,
+    whatsNew: options.whatsNew, whatsNewWait: options.whatsNewWait,
     rawConfigUnavailable: options.rawConfigUnavailable || false, rawReadWait: null, configRefreshWait: null,
     saveWait: null, saveResponse: null, conflictOnSave: false, themeWait: null, themeFailure: null,
     assistantConfig: options.assistantConfig || { enabled: true, hint: '', autonomy: 'ask' },
@@ -415,6 +416,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
     requests.push(`${method} ${path}`);
     const allowedQuery = /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
+      : path === '/api/whats-new' ? ['since']
       : /\/runs$/.test(path) ? ['offset', 'limit']
       : /\/runs\/\d+\/log$/.test(path) ? ['raw']
       : /^\/api\/assistant\/threads\/[^/]+\/activity$/.test(path) ? ['after']
@@ -425,8 +427,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
       assert.ok(!['/api/tickets', '/api/tickets/archived'].includes(path) &&
         !/^\/api\/sources\/[^/]+\/tickets$/.test(path), `Unexpected legacy scope read: ${path}`);
     }
-    if (behavior.authRequired && ['/api/config', '/api/assistant', boardQueryPath, boardActivityPath, archiveQueryPath, archiveCountPath, ticketLookupPath].includes(path)) {
-      expectedHTTPFailures.push(base + path);
+    if (behavior.authRequired && ['/api/config', '/api/assistant', '/api/whats-new', boardQueryPath, boardActivityPath, archiveQueryPath, archiveCountPath, ticketLookupPath].includes(path)) {
+      expectedHTTPFailures.push(url.href);
       return json(route, { error: 'Fixture authentication required' }, 401);
     }
     if (method === 'POST' && path === boardQueryPath) {
@@ -581,6 +583,13 @@ export function fixtures({ base, assets, engine }, options = {}) {
         // Selected secondary details still refresh folder health independently;
         // board views receive the same catalog as part of the scoped reply.
         case '/api/ticket-sources': return json(route, sources());
+        case '/api/whats-new': {
+          if (behavior.whatsNewWait) await behavior.whatsNewWait;
+          const since = url.searchParams.get('since');
+          const update = behavior.whatsNew;
+          if (!update || since === update.version) return json(route, {});
+          return json(route, since ? update : { version: update.version });
+        }
         case '/api/assistant': return readResponse(route, path, behavior.assistantConfig);
         case '/api/assistant/threads': return json(route, { threads: [...assistantThreads.values()].map(({ messages, ...thread }) => thread) });
         case '/api/assistant/companion':

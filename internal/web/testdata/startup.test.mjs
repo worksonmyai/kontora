@@ -145,6 +145,7 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
         assert.equal(options?.method ?? 'GET', 'GET');
         return json(boardActivityFixture(tickets, config));
       case '/api/config': return json(config);
+      case '/api/whats-new?since=': return json({});
       case '/api/archive/query':
         assert.equal(options?.method, 'POST');
         return json(queries.archive(JSON.parse(options.body)));
@@ -534,7 +535,7 @@ for (const [view, width, windows] of [
     h.streams[0].emit('open');
     await init;
     await h.flushWork();
-    assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD]);
+    assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD, '/api/whats-new?since=']);
     assert.equal(h.boardRequests[0].view, view);
     assert.deepEqual(h.boardRequests[0].windows, windows);
     assert.equal(h.state.loading, false);
@@ -548,7 +549,7 @@ test('a phone column deep link starts with a grouped query instead of Home', asy
   const h = harness({ hash: '#/column/open', width: 390 });
   await openStartup(h);
   await h.flushWork();
-  assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD]);
+  assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', ACTIVITY, BOARD, '/api/whats-new?since=']);
   const [{ view, column, group_by, day, time_zone, windows }] = h.boardRequests;
   assert.deepEqual([view, column, group_by], ['phone-column', 'open', 'day']);
   assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
@@ -566,7 +567,7 @@ for (const [name, hash, endpoint, verify] of [
     const h = harness({ hash });
     await openStartup(h);
     await h.flushWork();
-    assert.deepEqual(h.requests, ['/api/config', ACTIVITY, endpoint]);
+    assert.deepEqual(h.requests, ['/api/config', ACTIVITY, endpoint, '/api/whats-new?since=']);
     assert.equal(h.state.scopedBoard, null);
     verify(h);
   });

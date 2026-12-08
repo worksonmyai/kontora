@@ -12,7 +12,8 @@ class Kontora < Formula
   depends_on "go" => :build
 
   def install
-    system "make", "build"
+    args = build.head? ? [] : ["VERSION=#{version}"]
+    system "make", "build", *args
     bin.install "kontora"
   end
 

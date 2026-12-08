@@ -356,7 +356,7 @@ func WithNotifier(n Notifier) Option {
 	return func(d *Daemon) { d.notifier = n }
 }
 
-// WithVersion sets the build version reported as service.version.
+// WithVersion sets the build version for the web UI and telemetry.
 func WithVersion(v string) Option {
 	return func(d *Daemon) { d.version = v }
 }
@@ -908,7 +908,8 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 			d.log.Warn("web server binds every interface but answers only to loopback and this machine's hostname; list any other name or address you reach it by in web.allowed_hosts",
 				"host", cfg.Web.Host)
 		}
-		srv, err := web.New(d, d.broker, cfg.Web.Host, cfg.Web.Port, cfg.Web.Token, cfg.Web.AllowedHosts, d.tmuxSession, d.log, web.WithBBOrigin(cfg.Web.BBOrigin))
+		srv, err := web.New(d, d.broker, cfg.Web.Host, cfg.Web.Port, cfg.Web.Token, cfg.Web.AllowedHosts, d.tmuxSession, d.log,
+			web.WithBBOrigin(cfg.Web.BBOrigin), web.WithVersion(d.version))
 		if err != nil {
 			// Not transient: the UI baked into this binary does not compile,
 			// and nothing about running on will change that. Carrying on would

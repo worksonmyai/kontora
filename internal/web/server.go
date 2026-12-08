@@ -40,6 +40,7 @@ type Server struct {
 	orchestrator OrchestratorService
 	authority    *AuthorityConfig
 	bbFrame      bbFrame
+	version      string
 
 	// browserSessionKey is per server, so a browser credential is not a shared
 	// API token or a credential for another daemon. Cookies still span ports.
@@ -132,6 +133,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("GET /api/plugins", s.handleListPlugins)
 	mux.HandleFunc("POST /api/plugins/{name}/reload", s.handleReloadPlugin)
 	mux.HandleFunc("GET /api/config", s.handleConfig)
+	mux.HandleFunc("GET /api/whats-new", s.handleWhatsNew)
 	mux.HandleFunc("GET /api/config/raw", s.handleGetRawConfig)
 	mux.HandleFunc("PUT /api/config/raw", s.handlePutRawConfig)
 	mux.HandleFunc("PUT /api/config/theme", s.handlePutThemePreference)

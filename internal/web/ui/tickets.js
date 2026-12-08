@@ -436,6 +436,7 @@ export function kontoraTickets() {
       this._boardScopeStarting = false;
       this.scopedBoardQueryChanged();
       if (opensBoard) this.epicRefreshLookup?.();
+      void this.whatsNewLoad?.();
       // The board DOM (column containers) is created by Alpine once loading
       // flips false; render cards into it on the next tick, then bind the one
       // delegated handler that drives card select / menu interactions.

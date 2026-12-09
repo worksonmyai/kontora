@@ -308,15 +308,19 @@ See `kontora skills show pipelines 'Command conditions'` for command permissions
 See [Remote access](https://worksonmyai.github.io/kontora/remote/) to configure the daemon and connect a client.
 
 `KONTORA_URL` (or `--url`) points client commands at a daemon over HTTP.
-Remote mode does not check local `tickets_dir`. Paths in `--path` name
-directories on the daemon host.
+Remote mode uses `--token` or `KONTORA_TOKEN`, not `web.token`. It does not
+check local `tickets_dir`. Paths in `--path` name directories on the daemon host.
 
 Without a URL, commands that need the daemon, such as `run` and `changes`,
-require `web.enabled` and connect over loopback. They send `web.token`, or
-`KONTORA_TOKEN` when `web.token` is empty.
-Before acting, they check `/api/config` for the same ticket directory. A symlink
-to the same directory counts as a match. If verification fails, the command
-exits instead of falling back to ticket files.
+require `web.enabled` and connect over loopback. The local CLI and TUI prefer
+a nonempty literal `web.token`. If it is unset, empty, or a file reference,
+they use `KONTORA_TOKEN`. Neither client opens the referenced file. Before
+replacing a literal with a file reference, set `KONTORA_TOKEN` to the token
+the daemon will use.
+
+Before acting, local clients check `/api/config` for the same ticket directory.
+A symlink to the same directory counts as a match. If verification fails, a
+command that requires the daemon exits. The TUI opens in read-only file mode.
 
 For a daemon listening only on a non-loopback address, set `--url` or
 `KONTORA_URL`, even on the daemon host. If the daemon requires a bearer token,
@@ -1339,6 +1343,11 @@ compaction by replaying completed pi session traces. Read-only, local only.
 foreground. One instance per config directory; a second exits on the file lock.
 Local only, and it does not return.
 
+The daemon reads a `web.token` file reference only at startup. It skips the
+read if the web listener is disabled or `KONTORA_WEB_TOKEN` is nonblank after
+trimming. Restart the daemon to apply a new token. See
+`kontora skills show config 'Web token file'` for the file requirements.
+
 ## kontora setup
 
 `kontora setup [--agent | --recipe NAME]` — all setup modes are local-only.
@@ -1482,9 +1491,10 @@ to the script API.
 
 ## kontora config
 
-In local mode, `kontora config` reads the saved configuration, applies defaults
-and masks `web.token`. In remote mode it lists the daemon's pipelines, agents
-and custom statuses.
+In local mode, `kontora config` reads the saved configuration and applies
+defaults. It masks literal `web.token` values and shows file references without
+resolving them. In remote mode it lists the daemon's pipelines, agents and custom
+statuses.
 
 `kontora config get KEY` reads one setting from the running daemon and prints
 one JSON scalar. Use `--url` or `KONTORA_URL` to select a remote daemon. If it
@@ -1505,8 +1515,12 @@ The assistant settings require a configured chat agent. If the key is unknown,
 the value is unavailable, or the request fails, the command exits nonzero and
 prints no value.
 
-`kontora config edit` opens the config in `$EDITOR`. Interactive: never run it
-from an agent, and it is classified as a change.
+`kontora config edit` opens the config in `$EDITOR`. Use it to change a web
+token file reference, which is read-only in guided Settings. In local mode, the
+editor saves directly to disk. The daemon validates the saved config on reload
+or startup. In remote mode, the CLI validates the draft before upload. This
+checks the token file path's form without opening the file. The command is
+interactive and classified as a change. Do not run it from an agent.
 
 ## kontora skills
 

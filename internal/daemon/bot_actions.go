@@ -72,11 +72,16 @@ type botCapability struct {
 	run         automation.Run
 }
 
-func botLaunchURL(cfg *config.Config, addr *string) (string, error) {
-	if addr == nil || *addr == "" || cfg.Web.Token == "" {
-		return "", fmt.Errorf("%w: bot tools require a running web listener with web.token configured", web.ErrBotUnavailable)
+func (d *Daemon) botLaunchURL() (string, error) {
+	addr := d.webAddr.Load()
+	if addr == nil || *addr == "" || d.webToken == "" {
+		return "", fmt.Errorf("%w: bot tools require a running web listener with a web token", web.ErrBotUnavailable)
 	}
 	return "http://" + assistantLoopbackAddr(*addr), nil
+}
+
+func (d *Daemon) matchesWebToken(cfg *config.Config, value string) bool {
+	return value != "" && (value == d.webToken || value == cfg.Web.Token.Literal)
 }
 
 func (d *Daemon) botChatEnv(ctx context.Context, cfg *config.Config, thread assistant.Thread, nonce string) (map[string]string, error) {
@@ -89,7 +94,7 @@ func (d *Daemon) botRunEnv(ctx context.Context, run automation.Run) (map[string]
 }
 
 func (d *Daemon) botExecutionEnv(cfg *config.Config, capability botCapability) (map[string]string, error) {
-	url, err := botLaunchURL(cfg, d.webAddr.Load())
+	url, err := d.botLaunchURL()
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +111,7 @@ func (d *Daemon) botExecutionEnv(cfg *config.Config, capability botCapability) (
 		"KONTORA_CONFIG": "", "KONTORA_TICKETS_DIR": "", "TICKETS_DIR": "",
 	}
 	strip := func(key, value string) {
-		if value == cfg.Web.Token {
+		if d.matchesWebToken(cfg, value) {
 			env[key] = ""
 		}
 	}

@@ -1336,7 +1336,7 @@ func (d *Daemon) assistantEnv(cfg *config.Config, agentCfg config.Agent, thread 
 	if addr := d.webAddr.Load(); addr != nil && *addr != "" {
 		env[assistantURLEnv] = "http://" + assistantLoopbackAddr(*addr)
 	}
-	env[assistantTokenEnv] = cfg.Web.Token
+	env[assistantTokenEnv] = d.webToken
 	env[assistantThreadEnv] = thread.ID
 	if agentCfg.Kind() == config.AgentKindClaude {
 		env[assistantNonceEnv] = nonce

@@ -160,7 +160,7 @@ func (d *Daemon) prepareAutomationAdmission(run automation.Run, cfg *config.Conf
 			return prepared, errors.New("missing or mismatched automation bot context")
 		}
 		prepared.Bot = bot
-		if _, err := botLaunchURL(cfg, d.webAddr.Load()); err != nil {
+		if _, err := d.botLaunchURL(); err != nil {
 			return prepared, err
 		}
 	}
@@ -263,7 +263,7 @@ func (d *Daemon) resolveAutomationLaunch(run automation.Run, cfg *config.Config,
 	project, _, _ := cfg.ProjectFor(run.Spec.Path)
 	launch := automationLaunch{Version: 1, AutomationID: run.AutomationID, Number: run.N, InvocationID: run.InvocationID, SpecHash: automationSpecHash(run.Spec),
 		Executable: binary, Agent: automationLaunchAgent{Binary: agent.Binary, Args: slices.Clone(agent.Args), FailurePatterns: slices.Clone(agent.FailurePatterns), Effort: agent.Effort, CheckpointCompactionTokens: agent.CheckpointCompactionTokens},
-		Env: automationLaunchEnv(cfg, agent, d.configPath, run), Model: model, Effort: effort, Project: project, RepoPath: repo, Checkout: checkout, Worktree: repo, Timeout: timeout, Paths: paths, Hooks: map[string][]hook.Spec{}}
+		Env: d.automationLaunchEnv(cfg, agent, run), Model: model, Effort: effort, Project: project, RepoPath: repo, Checkout: checkout, Worktree: repo, Timeout: timeout, Paths: paths, Hooks: map[string][]hook.Spec{}}
 	if run.Spec.Workspace == "worktree" {
 		launch.Worktree, err = filepath.Abs(d.worktrees.Path(filepath.Base(repo), fmt.Sprintf("%s-%d", run.AutomationID, run.N)))
 		if err != nil {
@@ -283,8 +283,8 @@ func automationReservedEnv(key string) bool {
 	return strings.HasPrefix(key, "KONTORA_RESULT_") || strings.HasPrefix(key, "KONTORA_OPERATOR_") || strings.HasPrefix(key, "KONTORA_MANAGED_") || strings.HasPrefix(key, "KONTORA_ASSISTANT_") || strings.HasPrefix(key, "KONTORA_BOT_") || key == "KONTORA_TICKET_ID" || key == "KONTORA_TICKET_FILE" || key == "KONTORA_STAGE" || key == "KONTORA_INVOCATION_ID" || key == "KONTORA_CHECKPOINT_FILE" || key == "KONTORA_AUTOMATION_ID" || key == "KONTORA_RUN_NUMBER"
 }
 
-func automationLaunchEnv(cfg *config.Config, agent config.Agent, configPath string, run automation.Run) map[string]string {
-	env := agentEnv(cfg, agent, configPath, run.Spec.Agent, "", "")
+func (d *Daemon) automationLaunchEnv(cfg *config.Config, agent config.Agent, run automation.Run) map[string]string {
+	env := agentEnv(cfg, agent, d.configPath, run.Spec.Agent, "", "")
 	// Empty agent values must also clear inherited variables, not merely remove a global override.
 	for key, value := range agent.Environment {
 		if value == "" {
@@ -298,7 +298,7 @@ func automationLaunchEnv(cfg *config.Config, agent config.Agent, configPath stri
 	}
 	if run.Spec.BotID != "" {
 		for key, value := range env {
-			if cfg.Web.Token != "" && value == cfg.Web.Token {
+			if d.matchesWebToken(cfg, value) {
 				env[key] = ""
 			}
 		}

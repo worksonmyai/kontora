@@ -161,6 +161,11 @@ On December 9, 2026, Alexander Akhmetov approved `ticket-panel-desktop-light`,
 `activity-desktop-light`, and `assistant-recorded-desktop-light` for the desktop
 ticket layout in [#192](https://github.com/worksonmyai/kontora/pull/192).
 
+On December 9, 2026, Alexander Akhmetov approved the updated
+`settings-general-mobile-light` baseline and three new desktop scenes:
+`settings-general-desktop-dark`, `settings-agents-desktop-dark`, and
+`settings-access-desktop-light`.
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

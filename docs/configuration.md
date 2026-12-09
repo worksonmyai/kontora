@@ -189,7 +189,7 @@ keeps names for unchanged paths. Changes require a restart. See
 
 Open **Bots** on the board to create a specialist. On a phone, find **Bots** under **More**.
 A bot has its own chats and learned notes. The ordinary `assistant.agent` can be unset.
-Opening a bot or a saved chat does not start a turn. Bot turns and attached runs require an authenticated web listener with `web.token` set.
+Opening a bot or a saved chat does not start a turn. Bot turns and attached runs require a running web listener that has loaded a [web token](#web-token-file).
 
 ```yaml
 bots:
@@ -402,7 +402,7 @@ pipelines:
 
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
-| `tickets_dir` | no | `~/.kontora/tickets` | Directory containing ticket markdown files. Overridden by `$TICKETS_DIR`, then `$KONTORA_TICKETS_DIR`, then `--tickets-dir`: for this one field the environment beats the file (see [environment variables](cli.md#environment-variables)). |
+| `tickets_dir` | no | `~/.kontora/tickets` | Directory containing ticket markdown files. Overridden by `$TICKETS_DIR`, then `$KONTORA_TICKETS_DIR`, then `--tickets-dir` (see [environment variables](cli.md#environment-variables)). |
 | `secondary_tickets_dirs` | no | `[]` | Additional folders for browsing, editing, and changing idle tickets to non-running statuses. Each entry is a path string or a mapping with required string `path` and optional string `name`. No other keys are accepted. Entries matching the selected primary folder are ignored. Requires restart. See [secondary folders](#secondary-ticket-folders). |
 | `branch_prefix` | no | `kontora` | Git branch prefix. A project can override it (see [projects](#projects)). |
 | `branch_naming` | no | `mode: slug` | How the daemon names a ticket with an empty `branch` field (see [branch naming](#branch-naming)). |
@@ -500,15 +500,23 @@ web:
 | `theme` | no | `system` | Dashboard theme preference. Accepts `system`, `light`, or `dark` (lowercase). Reloads live. |
 | `allowed_hosts` | no | `[]` | Extra `Host` header values the server answers. |
 | `bb_origin` | no | `""` | Exact loopback bb origin that can embed the dashboard. Empty disables embedding. See [Embed Kontora in bb Desktop](#embed-kontora-in-bb-desktop). |
-| `token` | no | `""` | Shared bearer token. When set, `/api/*` and `/ws/*` require it (via `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query param); empty leaves the API open. `GET /health` and the static UI stay public. |
+| `token` | no | `""` | Shared bearer token as a literal string or a [file reference](#web-token-file). At startup, the daemon trims `KONTORA_WEB_TOKEN` and uses it if nonblank, overriding either form. With no token, the API is open. |
+
+When the daemon has a token, `/api/*` and `/ws/*` require it via
+`Authorization: Bearer`, a `kontora_token` cookie, or a `token` query parameter.
+`GET /health` and the static UI stay public.
 
 Local commands such as `run` and `changes` require `web.enabled`. The TUI
 uses the daemon API when it can verify the local board. Both connect to
-`web.port` over loopback and send `web.token`. If `web.token` is empty, they
-send `KONTORA_TOKEN`, so a daemon started with `KONTORA_WEB_TOKEN` needs the
-same value in `KONTORA_TOKEN` for local clients. If `web.host` is
-`0.0.0.0`, the CLI connects to `127.0.0.1`. If `web.host` is `::`, the daemon
-listens on the IPv6 wildcard and the local CLI connects to `::1`.
+`web.port` over loopback. They use a nonempty literal `web.token` first.
+If `web.token` is unset, empty, or a file reference, they use `KONTORA_TOKEN`.
+Neither client opens the daemon's token file. Set `KONTORA_TOKEN` to the
+same value the daemon uses when its token comes from a file or the service
+environment and there is no literal in the client's config.
+
+If `web.host` is `0.0.0.0`, the CLI connects to `127.0.0.1`. If `web.host`
+is `::`, the daemon listens on the IPv6 wildcard and the local CLI connects
+to `::1`.
 
 Before acting, the CLI reads `/api/config` and checks that the daemon serves
 the same directory as the CLI's effective `tickets_dir`. A symlink to the same
@@ -523,6 +531,45 @@ The dashboard saves the theme preference to `web.theme` in `config.yaml`, so
 it is shared by all browsers connected to the daemon. With `system`, each
 browser follows its own device appearance without changing the file. The
 dashboard ignores old browser-local theme choices. Theme saves preserve the surrounding formatting for ordinary block-style edits; more complex YAML layouts may be re-emitted.
+
+### Web token file
+
+Use a file reference to keep the shared token out of `config.yaml`:
+
+```yaml
+web:
+  token: { file: /run/secrets/kontora-web-token }
+```
+
+The mapping must contain exactly one key, `file`, with a nonblank string
+path. Use an absolute path or a path beginning with `~/`. The daemon resolves
+the path on its host and expands `~/` using the daemon user's home directory.
+Keep the file outside the checkout and limit access to the daemon user and
+administrators.
+
+The daemon reads the file at startup. It skips the read if the web listener
+is disabled or a nonblank `KONTORA_WEB_TOKEN` overrides the reference. The
+file must be a regular file of at most 8 KiB. A symlink to a regular file is
+allowed. After trimming surrounding whitespace, the token must be nonempty
+and contain only printable ASCII characters without spaces. If the selected
+file is missing, unreadable, or invalid, startup fails without printing its
+contents.
+
+Config and draft validation check the path's form without opening the file.
+A successful Settings save does not confirm that the daemon can read the
+file on restart. To rotate the token, replace the file and restart the daemon.
+A config reload keeps the token from startup.
+
+`kontora config` masks literal tokens and shows file references. Raw Settings
+shows the saved YAML, including any literal still in the file. It never inserts
+the token resolved from a file reference or the service environment. Guided
+Settings shows the reference as read-only. Use `kontora config edit` to change it.
+
+Before adding a file reference, upgrade the daemon and all clients that read
+the YAML. Older versions reject the mapping. If you are replacing a literal,
+set `KONTORA_TOKEN` for the local CLI and TUI before removing the literal.
+If you are switching from `KONTORA_WEB_TOKEN`, remove the override from the
+daemon's startup environment so it reads the file on restart.
 
 ### Host and origin checks
 
@@ -567,7 +614,7 @@ Restart Kontora after changing the value. Only `/embed/bb` can be framed. The no
 
 `web.bb_origin` must be a loopback origin, so bb Desktop must use a bb server on the same device. The Kontora daemon can run on another machine:
 
-- Without `web.token` or `KONTORA_WEB_TOKEN`, Kontora serves `/embed/bb` only to loopback clients that use a loopback host name.
+- Without a daemon token, Kontora serves `/embed/bb` only to loopback clients that use a loopback host name.
 - With a token, Kontora serves `/embed/bb` on every host it accepts, such as a name in `web.allowed_hosts`. The dashboard shows its sign-in prompt inside bb. Enter the token there. The session lasts as long as a [browser session](remote.md#connect-from-a-browser).
 
 A remote daemon must use HTTPS. bb and a remote daemon are different sites, and a browser keeps a session cookie in a cross-site frame only if the cookie is `Secure`. Over HTTPS, Kontora sets the cookie for a sign-in inside the frame with `SameSite=None` and `Partitioned`, so the browser sends it only inside bb. Do not remove authentication from a remote daemon to enable embedding.

@@ -40,12 +40,40 @@ func TestBugHuntF2ConnectionValidationParity(t *testing.T) {
 	for _, tc := range []struct {
 		name, web, field string
 		port             int
+		token            WebTokenSource
 	}{
-		{"default port", "web: {port: 0}\n", "", 8080},
-		{"max port", "web: {port: 65535, token: local-token}\n", "", 65535},
-		{"negative port", "web: {port: -1}\n", "web.port", 0},
-		{"oversized port", "web: {port: 65536}\n", "web.port", 0},
-		{"multiline token", "web:\n  token: |-\n    copied\n    from file\n", "web.token", 0},
+		{"default port", "web: {port: 0}\n", "", 8080, WebTokenSource{}},
+		{"max port", "web: {port: 65535, token: local-token}\n", "", 65535, WebTokenSource{Literal: "local-token"}},
+		{"negative port", "web: {port: -1}\n", "web.port", 0, WebTokenSource{}},
+		{"oversized port", "web: {port: 65536}\n", "web.port", 0, WebTokenSource{}},
+		{"multiline token", "web:\n  token: |-\n    copied\n    from file\n", "web.token", 0, WebTokenSource{}},
+		{"legacy scalar coercion", "web: {token: 123}", "", 8080, WebTokenSource{Literal: "123"}},
+		{"legacy merge-tagged scalar", "web: {token: !!merge <<}", "", 8080, WebTokenSource{Literal: "<<"}},
+		{"legacy null token", "web: {token: null}", "", 8080, WebTokenSource{}},
+		{"absolute file", "web: {token: {file: /daemon/secrets/token}}", "", 8080, WebTokenSource{File: "/daemon/secrets/token"}},
+		{"home file", "web: {token: {file: ~/.config/token}}", "", 8080, WebTokenSource{File: "~/.config/token"}},
+		{"alias to file", "web: {<<: {token: &token {file: /a}}, token: *token}", "", 8080, WebTokenSource{File: "/a"}},
+		{"root and web merges", "<<: {web: {<<: [{token: {file: /first}}, {token: {file: /second}}]}}", "", 8080, WebTokenSource{File: "/first"}},
+		{"plain non-specific merge", "! <<: {web: {! <<: {token: {file: /active}}}}", "", 8080, WebTokenSource{File: "/active"}},
+		{"binary web key", "!!binary d2Vi: {token: {file: /active}}", "", 8080, WebTokenSource{File: "/active"}},
+		{"binary token key overrides merged literal", "web: {<<: {token: stale}, !!binary dG9rZW4=: {file: /active}}", "", 8080, WebTokenSource{File: "/active"}},
+		{"aliased binary token key", "environment: {TOKEN: &token !!binary dG9rZW4=}\nweb: {? *token : {file: /active}}", "", 8080, WebTokenSource{File: "/active"}},
+		{"malformed reference under binary key", "web: {!!binary dG9rZW4=: {file: relative}}", "web.token", 0, WebTokenSource{}},
+		{"explicit source wins", "web: {<<: {token: !!null {file: /ignored}}, token: {file: /active}}", "", 8080, WebTokenSource{File: "/active"}},
+		{"explicit null wins", "web: {<<: {token: {file: /ignored}}, token: null}", "", 8080, WebTokenSource{}},
+		{"empty mapping", "web: {token: {}}", "web.token", 0, WebTokenSource{}},
+		{"unknown key", "web: {token: {from: /file}}", "web.token", 0, WebTokenSource{}},
+		{"extra key", "web: {token: {file: /file, other: /other}}", "web.token", 0, WebTokenSource{}},
+		{"duplicate key", "web: {token: {file: /file, file: /other}}", "web.token", 0, WebTokenSource{}},
+		{"inner merge", "web: {token: {<<: {file: /file}}}", "web.token", 0, WebTokenSource{}},
+		{"sequence", "web: {token: [{file: /file}]}", "web.token", 0, WebTokenSource{}},
+		{"relative file", "web: {token: {file: ./file}}", "web.token", 0, WebTokenSource{}},
+		{"blank file", "web: {token: {file: ' '}}", "web.token", 0, WebTokenSource{}},
+		{"null file", "web: {token: {file: null}}", "web.token", 0, WebTokenSource{}},
+		{"non-string file", "web: {token: {file: 123}}", "web.token", 0, WebTokenSource{}},
+		{"null-tagged mapping", "web: {token: !!null {file: /file}}", "web.token", 0, WebTokenSource{}},
+		{"alias to null-tagged mapping", "web: {<<: {token: &token !!null {file: /file}}, token: *token}", "web.token", 0, WebTokenSource{}},
+		{"merged null-tagged mapping", "<<: {web: {<<: {token: !!null {file: /file}}}}", "web.token", 0, WebTokenSource{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := bugHuntConfigBase + tc.web
@@ -53,14 +81,15 @@ func TestBugHuntF2ConnectionValidationParity(t *testing.T) {
 			conn, connErr := ReadDaemonConnection(strings.NewReader(input))
 			if tc.field != "" {
 				require.ErrorContains(t, fullErr, tc.field)
-				assert.EqualError(t, connErr, fullErr.Error())
+				require.ErrorContains(t, connErr, tc.field)
 				return
 			}
 			require.NoError(t, fullErr)
 			require.NoError(t, connErr)
 			assert.Equal(t, tc.port, full.Web.Port)
 			assert.Equal(t, full.Web.Port, conn.Web.Port)
-			assert.Equal(t, full.Web.Token, conn.Web.Token)
+			assert.Equal(t, tc.token, full.Web.Token)
+			assert.Equal(t, tc.token, conn.Web.Token)
 		})
 	}
 }

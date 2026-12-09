@@ -41,10 +41,11 @@ func TestNewSourceBoardIdentity(t *testing.T) {
 		connected   bool
 		requested   string
 		diagnostic  string
-		configToken string
+		configToken config.WebTokenSource
 	}{
 		{name: "same directory with environment token", advertised: requested, connected: true},
-		{name: "configured token takes precedence", advertised: requested, connected: true, configToken: "configured-token"},
+		{name: "configured token takes precedence", advertised: requested, connected: true, configToken: config.WebTokenSource{Literal: "configured-token"}},
+		{name: "file reference uses environment token", advertised: requested, connected: true, configToken: config.WebTokenSource{File: filepath.Join(root, "daemon-secret")}},
 		{name: "directory alias", advertised: alias, connected: true},
 		{name: "different board with identical ID", advertised: other, diagnostic: "does not match requested board"},
 		{name: "symlink before parent", advertised: other, requested: root + "/link/../board", diagnostic: "does not match requested board"},
@@ -56,7 +57,7 @@ func TestNewSourceBoardIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("KONTORA_TOKEN", "env-token")
 			wantAuth := "Bearer env-token"
-			if tc.configToken != "" {
+			if tc.configToken.Literal != "" {
 				wantAuth = "Bearer configured-token"
 			}
 			var unexpected atomic.Int32

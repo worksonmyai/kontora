@@ -313,6 +313,11 @@ func WithLoadedPlugins(plugins configload.Plugins) Option {
 	return func(d *Daemon) { d.startupPlugins = plugins }
 }
 
+// WithWebTokenOverride sets the trimmed startup credential from the service environment.
+func WithWebTokenOverride(token string) Option {
+	return func(d *Daemon) { d.webTokenOverride = token }
+}
+
 // WithConfigOverride registers the caller's command-line overrides. New applies
 // fn to the starting config and every reload applies it again, so the running
 // config and a freshly loaded one never disagree about a flag.
@@ -486,6 +491,9 @@ type Daemon struct {
 	// configOverride re-applies the caller's command-line overrides to every
 	// config a reload loads. Set once at construction, read without a lock.
 	configOverride func(*config.Config)
+
+	webTokenOverride string
+	webToken         string // Resolved before the listener and workers start.
 
 	startupPlugins configload.Plugins
 	pluginRuntime  atomic.Pointer[registry.Registry]
@@ -756,10 +764,15 @@ func (d *Daemon) ticketLog(ticketID string) *slog.Logger {
 	return d.log.With("ticket", ticketID)
 }
 
-func prepareStartupBoard(cfg *config.Config) (string, error) {
+func (d *Daemon) prepareStartup(cfg *config.Config) (string, error) {
 	if err := cfg.Web.ValidateConnection(); err != nil {
 		return "", err
 	}
+	token, err := cfg.Web.ResolveToken(d.webTokenOverride)
+	if err != nil {
+		return "", err
+	}
+	d.webToken = token
 	tasksDir := expandTilde(cfg.TicketsDir)
 	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
 		return "", fmt.Errorf("creating tickets dir: %w", err)
@@ -799,7 +812,7 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	// lifetime, which is why reloadConfig pins them (see pinRestartOnly).
 	startup := *d.config()
 	cfg := &startup
-	tasksDir, err := prepareStartupBoard(cfg)
+	tasksDir, err := d.prepareStartup(cfg)
 	if err != nil {
 		return err
 	}
@@ -901,7 +914,7 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	d.log.Info("daemon started", "dir", tasksDir, "tasks", taskCount, "queued", queuedCount, "tmux_session", d.tmuxSession)
 
 	if cfg.Web.Enabled != nil && *cfg.Web.Enabled {
-		if cfg.Web.Token == "" && !web.LoopbackHost(cfg.Web.Host) {
+		if d.webToken == "" && !web.LoopbackHost(cfg.Web.Host) {
 			// The origin checks stop a browser on another site and a rebound
 			// hostname. They do not stop a direct client on the network, and
 			// agents run with --dangerously-skip-permissions.
@@ -915,7 +928,7 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 			d.log.Warn("web server binds every interface but answers only to loopback and this machine's hostname; list any other name or address you reach it by in web.allowed_hosts",
 				"host", cfg.Web.Host)
 		}
-		srv, err := web.New(d, d.broker, cfg.Web.Host, cfg.Web.Port, cfg.Web.Token, cfg.Web.AllowedHosts, d.tmuxSession, d.log,
+		srv, err := web.New(d, d.broker, cfg.Web.Host, cfg.Web.Port, d.webToken, cfg.Web.AllowedHosts, d.tmuxSession, d.log,
 			web.WithBBOrigin(cfg.Web.BBOrigin), web.WithVersion(d.version))
 		if err != nil {
 			// Not transient: the UI baked into this binary does not compile,

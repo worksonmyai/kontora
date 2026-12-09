@@ -29,19 +29,20 @@ func TestBotChatScopedAdmission(t *testing.T) {
 	cfg.Assistant.Agent = ""
 	cfg.Assistant.Model = "ordinary-model"
 	cfg.Assistant.Autonomy = config.AutonomyAuto
-	cfg.Web.Token = "operator-secret-not-for-bots"
+	const webToken = "operator-secret-not-for-bots"
 	cfg.Agents["bot-runtime"] = config.Agent{Binary: "pi", Args: []string{"--model=original-model", "--thinking", "high", "--tools", "bash"}}
 	cfg.Bots = map[string]config.BotProfile{
 		"scout": {Name: "Scout", Brief: "Operator brief", Agent: "bot-runtime"},
 		"other": {Name: "Other", Brief: "Other brief", Agent: "bot-runtime"},
 	}
-	t.Setenv("KONTORA_TOKEN", cfg.Web.Token)
+	t.Setenv("KONTORA_TOKEN", webToken)
+	t.Setenv("LEGACY_TOKEN_ALIAS", webToken)
 	t.Setenv("KONTORA_CONFIG", "/secret/board/config.yaml")
 	t.Setenv("KONTORA_ASSISTANT_NONCE", "ordinary-nonce")
 
 	runtimeReady := make(chan TurnParams, 1)
 	unblock := make(chan struct{})
-	d := h.newDaemon(cfg, WithTurnSpawner(func(ctx context.Context, p TurnParams) (string, error) {
+	d := h.newDaemon(cfg, WithWebTokenOverride(webToken), WithTurnSpawner(func(ctx context.Context, p TurnParams) (string, error) {
 		runtimeReady <- p
 		select {
 		case <-unblock:
@@ -49,6 +50,8 @@ func TestBotChatScopedAdmission(t *testing.T) {
 		}
 		return "", nil
 	}))
+	_, err := d.prepareStartup(cfg)
+	require.NoError(t, err)
 	t.Cleanup(func() {
 		close(unblock)
 		d.background.Wait()
@@ -118,6 +121,8 @@ func TestBotChatScopedAdmission(t *testing.T) {
 	require.Contains(t, string(privateContext), "private learned rule")
 	require.Contains(t, string(privateContext), req.Context)
 	require.Empty(t, p.Env["KONTORA_TOKEN"])
+	require.Contains(t, p.Env, "LEGACY_TOKEN_ALIAS")
+	require.Empty(t, p.Env["LEGACY_TOKEN_ALIAS"])
 	require.Empty(t, p.Env["KONTORA_URL"])
 	require.Empty(t, p.Env["KONTORA_CONFIG"])
 	require.Empty(t, p.Env[assistantNonceEnv])
@@ -158,7 +163,6 @@ func TestBotChatScopedAdmission(t *testing.T) {
 func TestBotChatSubmissionSurvivesFailedTurnAndRestart(t *testing.T) {
 	h := newHarness(t)
 	cfg := h.assistantConfig("pi")
-	cfg.Web.Token = "operator-token"
 	cfg.Bots = map[string]config.BotProfile{"scout": {Name: "Scout", Agent: cfg.Assistant.Agent}}
 	failed := errors.New("agent failed after writing to the board")
 	spawned := make(chan struct{}, 2)
@@ -167,6 +171,7 @@ func TestBotChatSubmissionSurvivesFailedTurnAndRestart(t *testing.T) {
 		return "", failed
 	})
 	d := h.newDaemon(cfg, spawn)
+	d.webToken = "operator-token"
 	d.webAddr.Store(new("127.0.0.1:1234"))
 	thread, err := d.CreateBotThread("scout", web.CreateAssistantThreadRequest{})
 	require.NoError(t, err)
@@ -187,6 +192,7 @@ func TestBotChatSubmissionSurvivesFailedTurnAndRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(filepath.Join(dir, "turns.jsonl")))
 	restarted := h.newDaemon(cfg, spawn)
+	restarted.webToken = "operator-token"
 	restarted.webAddr.Store(new("127.0.0.1:1234"))
 	req.Autonomy = config.AutonomyRead
 	require.NoError(t, restarted.PostBotMessage("scout", thread.ID, req))

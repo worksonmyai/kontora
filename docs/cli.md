@@ -27,8 +27,8 @@ Commands that take a `TICKET_ID` accept a unique prefix, except for `result`, wh
 |----------|---------|-------------|
 | `KONTORA_CONFIG` | every command | Config file path. The daemon exports it to the agents it spawns, so `kontora note` inside a worktree writes to the daemon's own config. |
 | `KONTORA_URL` | client commands | Remote daemon URL; setting it turns on remote mode. |
-| `KONTORA_TOKEN` | client commands | Bearer token sent to the remote daemon. |
-| `KONTORA_WEB_TOKEN` | `kontora start` only | Overrides `web.token` on the daemon side, so a deployment can inject the secret instead of writing it into the config file. |
+| `KONTORA_TOKEN` | client commands | Default bearer token for remote connections. Local CLI and TUI connections use it unless `web.token` is a nonempty literal. |
+| `KONTORA_WEB_TOKEN` | `kontora start` only | The daemon trims the value at startup. If nonblank, it overrides a literal or [file-backed `web.token`](configuration.md#web-token-file). |
 | `KONTORA_TICKETS_DIR` | every command that reads the local ticket store | Overrides `tickets_dir` from the config file. The daemon exports its resolved value to the agents it spawns. |
 | `TICKETS_DIR` | the same commands | Compatibility alias for the standalone `ticket` CLI. Read only when `KONTORA_TICKETS_DIR` is unset or blank. |
 | `KONTORA_AGENT` | `kontora note` | The configured name of the agent the run belongs to. The daemon exports it to the agents it spawns, so an agent's own note is signed with the name it runs as. `--author` outranks it. |
@@ -51,7 +51,7 @@ Commands that take a `TICKET_ID` accept a unique prefix, except for `result`, wh
 
 The tickets dir is resolved `--tickets-dir` → `$KONTORA_TICKETS_DIR` → `$TICKETS_DIR` → `tickets_dir:` → `~/.kontora/tickets`, and the pager `$KONTORA_PAGER` → `$TICKET_PAGER` → `$PAGER` → `pager:` → none.
 
-Note that unlike every other setting, the environment beats the config file for the tickets dir. A stray export therefore changes which store every command reads, and a daemon that cannot see the variable — one started by launchd or systemd, which pass a minimal environment — keeps reading the file. `kontora doctor` names the source that won and warns when the two disagree.
+The ticket directory environment variables override the config file. A stray export can change which store a command reads. If the daemon's service environment lacks that variable, the daemon may use a different store. `kontora doctor` names the source that won and warns when the two disagree.
 
 ### Command condition environment
 
@@ -75,13 +75,17 @@ Unavailable `KONTORA_LAST_*` values are empty strings.
 ## Local daemon connections
 
 Without a remote URL, commands that need the daemon require `web.enabled` and
-connect over loopback. They send `web.token`, or `KONTORA_TOKEN` when
-`web.token` is empty. On the initial connection,
-the CLI checks `/api/config` to verify that the daemon serves the requested
-`tickets_dir`. If verification fails, the command exits instead of falling
-back to ticket files.
+connect over loopback. The local CLI and TUI prefer a nonempty literal
+`web.token`. If it is unset, empty, or a file reference, they use `KONTORA_TOKEN`.
+Neither client opens the referenced file. Before replacing a literal with a
+file reference, set `KONTORA_TOKEN` to the token the daemon will use.
 
-Explicit [remote mode](#remote-mode) does not check local `tickets_dir`.
+On the initial connection, the CLI checks `/api/config` to verify that the
+daemon serves the requested `tickets_dir`. If verification fails, the command
+exits instead of falling back to ticket files.
+
+Explicit [remote mode](#remote-mode) uses `--token` or `KONTORA_TOKEN`, not
+`web.token`. It does not check local `tickets_dir`.
 
 ## Tickets
 
@@ -1106,6 +1110,10 @@ Runs the daemon in the foreground. Only one instance per config directory: a sec
 | `--address HOST` | Web server listen address, overriding `web.host`. |
 | `--port PORT` | Web server port, overriding `web.port`. |
 
+The daemon reads a [web token file](configuration.md#web-token-file) only at
+startup. It skips the read if the listener is disabled or a nonblank
+`KONTORA_WEB_TOKEN` overrides the file. Restart the daemon to apply a new token.
+
 ### `kontora setup [--agent | --recipe NAME]`
 
 All setup modes are local-only. Plain `setup` runs the interactive wizard to write a fresh config. `setup --agent` prints a brief for a coding agent without writing a config. The brief describes the schema the installed version accepts.
@@ -1255,9 +1263,9 @@ for the Lua API and a test example.
 
 ### `kontora config` / `kontora config get KEY` / `kontora config edit`
 
-In local mode, `config` reads the saved configuration, applies defaults and
-masks `web.token`. In remote mode it lists the daemon's pipelines, agents and
-custom statuses.
+In local mode, `config` reads the saved configuration and applies defaults.
+It masks literal `web.token` values and shows file references without resolving
+them. In remote mode it lists the daemon's pipelines, agents and custom statuses.
 
 `config get` reads one setting from the running daemon and prints one JSON
 scalar followed by a newline:
@@ -1283,7 +1291,15 @@ The command exits nonzero without printing a value if the key is unknown, the
 request fails, or the daemon does not report the setting. The assistant settings
 require a configured chat agent. The command never falls back to saved YAML values.
 
-`config edit` opens the config in `$EDITOR`. In remote mode it fetches the daemon's file, checks the draft locally, and uploads it. Local checks do not load plugin scripts or validate descriptor-specific settings. The daemon validates those before saving and reloading.
+`config edit` opens the config in `$EDITOR`. Use it to change a web token file
+reference, which is read-only in guided Settings.
+
+In local mode, the editor saves directly to disk. The daemon validates the
+saved config on reload or startup.
+
+In remote mode, `config edit` validates the draft before upload. This checks the
+token file path's form without opening the file. The daemon validates plugin
+settings before saving and reloading.
 
 ## Utilities
 

@@ -22,8 +22,13 @@ import (
 func TestAutomationBotRunUsesFrozenContextAndScopedEnv(t *testing.T) {
 	_, d, def, cfg := frozenAutomationFixture(t, "repo")
 	cfg.Bots = map[string]config.BotProfile{"review": {Name: "Reviewer", Brief: "private original brief"}}
-	cfg.Web.Token = "web-token-not-for-bots"
-	cfg.Environment = map[string]string{"LEGACY_TOKEN_ALIAS": cfg.Web.Token}
+	const webToken = "web-token-not-for-bots"
+	cfg.Web.Enabled = new(true)
+	cfg.Web.Token.File = filepath.Join(t.TempDir(), "web-token")
+	require.NoError(t, os.WriteFile(cfg.Web.Token.File, []byte(webToken+"\n"), 0o600))
+	cfg.Environment = map[string]string{"LEGACY_TOKEN_ALIAS": webToken}
+	_, err := d.prepareStartup(cfg)
+	require.NoError(t, err)
 	d.webAddr.Store(new("127.0.0.1:8943"))
 	d.agentLookup = func(string) (string, error) { return "/bin/true", nil }
 	spec := def.Spec
@@ -38,7 +43,7 @@ func TestAutomationBotRunUsesFrozenContextAndScopedEnv(t *testing.T) {
 	launch, err := os.ReadFile(filepath.Join(filepath.Dir(run.ResultPath), "launch.json"))
 	require.NoError(t, err)
 	require.NotContains(t, string(launch), "private original")
-	require.NotContains(t, string(launch), cfg.Web.Token)
+	require.NotContains(t, string(launch), webToken)
 
 	_, err = d.bots().WriteMemory("review", memory.Revision, "edited memory", bot.Source{})
 	require.NoError(t, err)
@@ -58,6 +63,7 @@ func TestAutomationBotRunUsesFrozenContextAndScopedEnv(t *testing.T) {
 		require.Equal(t, "http://127.0.0.1:8943", p.Env["KONTORA_BOT_URL"])
 		require.Equal(t, run.InvocationID, p.Env["KONTORA_INVOCATION_ID"])
 		require.Empty(t, p.Env["KONTORA_CONFIG"])
+		require.Empty(t, p.Env["LEGACY_TOKEN_ALIAS"])
 		prompt := readAutomationPromptForTest(t, run)
 		for _, part := range []string{"private original brief", "private original memory", "read-only", "kontora bot-tool", "question.submit"} {
 			require.Contains(t, prompt, part)

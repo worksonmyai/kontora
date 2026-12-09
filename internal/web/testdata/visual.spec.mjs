@@ -385,8 +385,31 @@ async function settingsGeneral(page) {
   await routeTo(page, '#/settings/general');
   const general = page.locator('#settings-section-general');
   await expect(general.getByRole('heading', { name: 'Execution', exact: true })).toBeVisible();
-  await expect(general.locator('#gen-max_concurrent_agents')).toHaveValue('3');
+  const worker = general.locator('#gen-max_concurrent_agents');
+  await expect(worker).toHaveValue('3');
+  if (page.viewportSize().width >= 768) {
+    await worker.fill('2');
+    await worker.blur();
+    await expect(page.getByRole('button', { name: 'Review changes' })).toHaveAccessibleDescription('1 unsaved change');
+  }
 }
+
+async function settingsAgents(page) {
+  await routeTo(page, '#/settings/agents');
+  await page.getByRole('button', { name: 'draft-only', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'draft-only', exact: true })).toBeVisible();
+  await page.locator('#settings-view [data-compact-scroll]').evaluate(el => { el.scrollTop = 0; });
+}
+
+async function settingsAccess(page) {
+  await routeTo(page, '#/settings/web');
+  await expect(page.getByRole('radio', { name: 'Loopback', exact: true })).toBeChecked();
+  await expect(page.getByRole('heading', { name: 'Authentication', exact: true })).toBeVisible();
+}
+
+const settingsVisualRaw = settingsRaw.replace('max_concurrent_epic_supervisors: 9007199254740993', 'max_concurrent_epic_supervisors: 4')
+  .replace('auto_pick_up: false', 'auto_pick_up: true').replace('  token: never-search-web-token\n', '');
+const desktopSettingsOptions = () => ({ rawConfig: settingsVisualRaw, sidebar: true });
 
 const activityOptions = () => ({ artifacts: { 'kon-live/code/0': mixedActivityEvents() } });
 
@@ -556,7 +579,10 @@ const scenes = [
     options: () => ({ records: [ticket('kon-archived', 'Archived fixture', { status: 'done', archived_at: stamp, path: '' })] }) },
   { name: 'stats-mobile-light', width: 390, height: 844, theme: 'light', options: () => ({ populatedStats: true }), run: statsView },
   { name: 'stats-desktop-light', width: 1280, theme: 'light', options: () => ({ populatedStats: true }), run: statsView },
-  { name: 'settings-general-mobile-light', width: 390, theme: 'light', options: () => ({ rawConfig: settingsRaw }), run: settingsGeneral },
+  { name: 'settings-general-mobile-light', width: 390, theme: 'light', options: () => ({ rawConfig: settingsVisualRaw }), run: settingsGeneral },
+  { name: 'settings-general-desktop-dark', width: 1440, height: 1240, theme: 'dark', options: desktopSettingsOptions, run: settingsGeneral },
+  { name: 'settings-agents-desktop-dark', width: 1440, height: 1240, theme: 'dark', options: desktopSettingsOptions, run: settingsAgents },
+  { name: 'settings-access-desktop-light', width: 1440, height: 920, theme: 'light', options: desktopSettingsOptions, run: settingsAccess },
   { name: 'automation-list-mobile-dark', width: 390, height: 844, theme: 'dark', run: phoneAutomations },
   { name: 'automation-desktop-sidebar-dark', width: 1321, theme: 'dark', options: () => ({ sidebar: true }), run: automationDetail },
   { name: 'automation-completed-log-mobile-light', width: 390, theme: 'light', run: automationCompletedLog },

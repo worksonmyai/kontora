@@ -82,7 +82,7 @@ func TestAutomationLargeAttachedPromptUsesPrivateInput(t *testing.T) {
 			cfg.Agents[def.Agent] = config.Agent{Binary: binary, Args: []string{"expected-configured-argument"}}
 			cfg.Agents["bot-pi"] = config.Agent{Binary: "pi"}
 			cfg.Bots = map[string]config.BotProfile{"review": {Name: "Reviewer", Agent: "bot-pi", Brief: brief}}
-			cfg.Web.Token = "web-token-not-for-bots"
+			d.webToken = "web-token-not-for-bots"
 			d.webAddr.Store(new("127.0.0.1:8943"))
 			spec := def.Spec
 			spec.BotID, spec.Prompt = "review", task
@@ -212,7 +212,7 @@ func TestAutomationExecutionRetainsRepoLeaseAfterUncertainTermination(t *testing
 func TestAutomationExecutionRevokesBotCredentialsBeforeEndHook(t *testing.T) {
 	h, d, def, cfg := frozenAutomationFixture(t, "repo")
 	cfg.Bots = map[string]config.BotProfile{"review": {Name: "Reviewer"}}
-	cfg.Web.Token = "web-token-not-for-bots"
+	d.webToken = "web-token-not-for-bots"
 	d.webAddr.Store(new("127.0.0.1:8943"))
 	spec := def.Spec
 	spec.BotID = "review"

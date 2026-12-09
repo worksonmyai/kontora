@@ -229,7 +229,6 @@ func cmdStart() {
 	parseArgs(fs, os.Args[2:], 0)
 
 	cfg, plugins, ticketsDirNote := loadConfigOrSetup(*configPath)
-	cfg.ApplyServerEnvOverrides()
 
 	// The daemon runs agents against whatever store it resolved, unattended and
 	// for as long as it is up, so a stale exported variable pointing somewhere
@@ -251,12 +250,12 @@ func cmdStart() {
 		}
 	}
 
-	if err := runDaemon(cfg, plugins, *configPath, override); err != nil {
+	if err := runDaemon(cfg, plugins, *configPath, strings.TrimSpace(os.Getenv(config.ServerTokenEnvVar)), override); err != nil {
 		log.Fatalf("daemon: %v", err)
 	}
 }
 
-func runDaemon(cfg *config.Config, plugins configload.Plugins, configPath string, override func(*config.Config)) error {
+func runDaemon(cfg *config.Config, plugins configload.Plugins, configPath, webTokenOverride string, override func(*config.Config)) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -274,6 +273,7 @@ func runDaemon(cfg *config.Config, plugins configload.Plugins, configPath string
 		daemon.WithConfigPath(configPath),
 		daemon.WithLoadedPlugins(plugins),
 		daemon.WithConfigOverride(override),
+		daemon.WithWebTokenOverride(webTokenOverride),
 		daemon.WithVersion(version),
 	)
 	return d.Run(ctx)

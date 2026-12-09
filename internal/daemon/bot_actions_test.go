@@ -43,9 +43,9 @@ func TestBotTicketCreateDefaultIsInApprovedArguments(t *testing.T) {
 func TestBotChatApprovalAndActionReceipts(t *testing.T) {
 	h := newHarness(t)
 	cfg := h.defaultConfig("pi", "claude")
-	cfg.Web.Token = "operator-token"
 	cfg.Bots = map[string]config.BotProfile{"scout": {Name: "Scout", Agent: "agent1"}, "scribe": {Name: "Scribe", Agent: "agent2"}}
 	d := h.newDaemon(cfg)
+	d.webToken = "operator-token"
 	d.webAddr.Store(new("127.0.0.1:8943"))
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
@@ -107,7 +107,7 @@ func TestBotChatApprovalAndActionReceipts(t *testing.T) {
 		row, err := d.GetTicket(created.ID)
 		require.NoError(t, err)
 		require.Equal(t, "open", row.Status)
-		srv, err := web.New(d, d.broker, "127.0.0.1", 0, cfg.Web.Token, nil, "test", d.log)
+		srv, err := web.New(d, d.broker, "127.0.0.1", 0, d.webToken, nil, "test", d.log)
 		require.NoError(t, err)
 		require.NoError(t, srv.Start())
 		t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
@@ -215,6 +215,8 @@ func TestUnattendedWriteRechecksAuthorizationAfterWaitingForMutation(t *testing.
   scout: {name: Scout, agent: agent1}
 `})
 			d := h.newDaemonWithConfig(t, strings.Replace(content, "web:\n", "web:\n  token: operator-token\n", 1))
+			_, err := d.prepareStartup(d.config())
+			require.NoError(t, err)
 			t.Cleanup(d.startAutomations(h.tasksDir))
 			require.NoError(t, d.automationErr)
 			d.webAddr.Store(new("127.0.0.1:8943"))
@@ -306,8 +308,8 @@ func TestBotAutomationGrantAndRetainedQuestion(t *testing.T) {
 		t.Run(policy, func(t *testing.T) {
 			h, d, def, cfg := frozenAutomationFixture(t, "repo")
 			cfg.Agents["bot-pi"] = config.Agent{Binary: "pi"}
-			cfg.Web.Token = "operator-token"
 			cfg.Bots = map[string]config.BotProfile{"scout": {Name: "Scout", Agent: "bot-pi"}, "scribe": {Name: "Scribe", Agent: "bot-pi"}}
+			d.webToken = "operator-token"
 			d.webAddr.Store(new("127.0.0.1:8943"))
 			spec := def.Spec
 			spec.BotID, spec.Unattended = "scout", policy != "disabled"

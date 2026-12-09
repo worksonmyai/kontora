@@ -8385,7 +8385,7 @@ agents:
 // A Settings view with the fixture parsed, using the real vendored yaml module
 // in place of the dynamic import() the browser resolves.
 async function settingsState(text = SETTINGS_FIXTURE, overrides = {}) {
-  const state = loadKontoraState(overrides);
+  const state = loadKontoraState({ URL, ...overrides });
   state._settingsYAML = await import(yamlPath);
   await state._settingsParse(text);
   return state;
@@ -8817,8 +8817,8 @@ test("a model and an effort round-trip in both of their shapes", async () => {
   assert.equal(state.settingsPerAgentLabel("stages.plan.effort"), "low");
   assert.equal(state.settingsPerAgentLabel("stages.plan.model"), "");
   assert.equal(state.settingsPerAgentLabel("stages.implement.model"), "claude: opus, pi: anthropic/claude-opus-5");
-  const closed = fs.readFileSync(htmlPath, "utf8").split(`x-if="settingsOpenStage !== name"`)[1].split("</button>")[0];
-  assert.match(closed, /x-for="field in \['model', 'effort'\]"/);
+  const stages = settingsSectionMarkup(fs.readFileSync(htmlPath, "utf8"), "stages");
+  assert.match(stages, /x-for="field in \['model', 'effort'\]"/);
 
   // Nothing was edited, so nothing is written.
   assert.deepEqual(vmValue(state.settingsChangedPaths()), []);
@@ -9542,7 +9542,7 @@ test("the Settings markup has no stale notification or worker restart markers", 
   assert.ok(workers, "worker and supervisor limit controls must remain present");
   assert.doesNotMatch(workers, /restart/i);
   const plannotator = html.split("<!-- ===== plannotator ===== -->")[1].split("<!-- =====")[0];
-  assert.match(plannotator, /x-show="settingsIsRestartOnly\('plannotator\.' \+ f\.key\)"[^>]*>restart<\/span>/);
+  assert.match(plannotator, /<header[\s\S]*?>Reviews directory needs a restart<\/span>[\s\S]*?<\/header>/);
 });
 
 test("discard restores the baseline without writing", async () => {
@@ -9737,7 +9737,7 @@ test("index.html wires the settings shell to the guard and the section rail", ()
   assert.match(html, /else if \(automationsDeleteOpen\) automationsCloseDelete\(\);[\s\S]*?else if \(sheet\) closeSheet\(\); else if \(currentView === 'new'\)/);
 
   assert.match(html, /<template x-if="!loading && currentView === 'settings'">/);
-  assert.match(html, /w-\[214px\][^"]*bg-surface-frame border-r border-surface-700\/50/);
+  assert.match(html, /<nav class="settings-section-rail" aria-label="Settings sections">/);
 
   // The 501 state offers no way to edit or save: it renders before the
   // settingsState === 'ok' template, and every editable control is inside it.
@@ -9773,21 +9773,29 @@ test("index.html renders every settings section the rail lists", () => {
   assert.equal(html.includes(`x-model="settingsConfig.stages[name].timeout"`), true);
   assert.equal(/settingsConfig\.stages\[name\]\.timeout"[\s\S]{0,300}?placeholder="30m"/.test(html), false);
 
-  // The daemon token is the credential for every /api and /ws call, so it is
-  // masked until asked for.
-  assert.match(html, /id="web-token" :type="settingsShowToken \? 'text' : 'password'"/);
-
   const assistant = settingsSectionMarkup(html, "assistant");
   assert.match(assistant, /pickerHost: 'settings-assistant'/);
-  assert.match(assistant, /<label for="as-autonomy"/);
-  assert.match(assistant, /<select id="as-autonomy" x-model="settingsConfig\.assistant\.autonomy"/);
+  assert.match(assistant, /id="as-autonomy" role="radiogroup" tabindex="-1"/);
+  assert.match(assistant, /type="radio" name="settings-assistant-autonomy"[^>]+x-model="settingsConfig\.assistant\.autonomy"/);
+});
+
+test("Settings shows either the read-only token file path or a masked literal token", () => {
+  const web = settingsSectionMarkup(fs.readFileSync(htmlPath, "utf8"), "web");
+  const file = web.match(/<template x-if="settingsConfig\.web\.tokenFile !== null">([\s\S]*?)<\/template>/)?.[1];
+  const literal = web.match(/<template x-if="settingsConfig\.web\.tokenFile === null">([\s\S]*?)<\/template>/)?.[1];
+  assert.ok(file && literal);
+  assert.match(web, /<label for="web-token"/);
+  assert.match(file, /<input id="web-token" type="text" :value="settingsConfig\.web\.tokenFile" readonly/);
+  assert.match(file, /On the daemon host, run <code>kontora config edit --config PATH<\/code> with the daemon’s config path/);
+  assert.doesNotMatch(file, /x-model|settingsShowToken/);
+  assert.match(literal, /id="web-token" :type="settingsShowToken \? 'text' : 'password'" x-model="settingsConfig\.web\.token"/);
+  assert.match(literal, /@click="settingsShowToken = !settingsShowToken"/);
 });
 
 test("replacement picker and permission controls retain unset and repair stale values", async () => {
   const html = fs.readFileSync(htmlPath, "utf8");
-  const autonomy = html.match(/<select id="as-autonomy"[\s\S]*?<\/select>/)?.[0];
-  assert.ok(autonomy);
-  assert.match(autonomy, /<option value=""/);
+  const assistant = settingsSectionMarkup(html, "assistant");
+  assert.match(assistant, /key: '', label: 'Default: ask first'/);
 
   // A missing default agent remains visible and repairable. Choosing the
   // blank picker option removes the key rather than materializing inference.
@@ -9826,23 +9834,23 @@ test("the rail summarizes each section from the loaded config", async () => {
   assert.deepEqual(
     Object.fromEntries(state.settingsSections.map((s) => [s.key, state.settingsSectionSummary(s.key)])),
     {
-      general: "paths, concurrency",
+      general: "3 workers · auto pickup on",
       environment: "1 variable injected",
-      agents: "claude, pi",
+      agents: "default claude · 1 claude, 1 pi",
       stages: "3 prompt templates",
-      pipelines: "1 · 2 steps",
-      projects: "kontora",
-      web: "127.0.0.1:8080 · no token",
+      pipelines: "1 pipeline",
+      projects: "1 repository",
+      web: "127.0.0.1:8080 · YAML token unset",
       assistant: "disabled",
-      plannotator: "review + annotate",
+      plannotator: "plannotator · 30m timeout",
       notifications: "no channels",
-      statuses: "7 built-in · 0 custom",
-      display: "badges, system theme",
+      statuses: "7 built-in · no custom",
+      display: "system theme · card badges",
     },
   );
 
   state.settingsConfig.web.token = "s3cret";
-  assert.equal(state.settingsSectionSummary("web"), "127.0.0.1:8080 · token set");
+  assert.equal(state.settingsSectionSummary("web"), "127.0.0.1:8080 · YAML token set");
   state.settingsConfig.assistant.agent = "claude";
   assert.equal(state.settingsSectionSummary("assistant"), "claude · ask first");
 });
@@ -9871,21 +9879,34 @@ test("the rail and catalogue read a config whose collections are all empty", asy
   const state = await settingsState(SETTINGS_BARE_FIXTURE);
 
   assert.equal(state.settingsSectionSummary("environment"), "0 variables injected");
-  assert.equal(state.settingsSectionSummary("pipelines"), "0 · 0 steps");
-  assert.equal(state.settingsSectionSummary("statuses"), "7 built-in · 0 custom");
-  assert.equal(state.settingsSectionSummary("web"), "127.0.0.1:8080 · no token");
+  assert.equal(state.settingsSectionSummary("pipelines"), "0 pipelines");
+  assert.equal(state.settingsSectionSummary("statuses"), "7 built-in · no custom");
+  assert.equal(state.settingsSectionCount("statuses"), 7);
+  assert.equal(state.settingsSectionSummary("web"), "127.0.0.1:8080 · YAML token unset");
   assert.equal(state.settingsFieldCatalogue().filter(field => field.section === "pipelines").length, 0);
   assert.deepEqual([...state.settingsAgentStages("claude")], []);
   assert.equal(state.settingsSectionMatches("agents"), true);
 });
 
-test("settings does not render repeated overview tiles, choice cards or the slot wall", () => {
-  const html = fs.readFileSync(htmlPath, "utf8");
-  const settings = html.slice(html.indexOf('id="settings-view"'));
-  assert.doesNotMatch(settings, /settingsOverviewTiles\(|settingsSlots\(|settingsSlotsLabel\(|settingsSetConcurrency\(/);
-  for (const key of ["general", "assistant"]) {
-    assert.doesNotMatch(settingsSectionMarkup(html, key), /role="radiogroup"/);
-  }
+test("settings badges reflect draft, validation and restart state without exposing values", async () => {
+  const state = await settingsState();
+  state.configCache = { config_path: '/fixtures/home/.config/kontora/config.yaml', home_dir: '/fixtures/home' };
+  assert.equal(state.settingsConfigDisplayPath(), '~/.config/kontora/config.yaml');
+  assert.equal(state.settingsConfigStatus().tone, 'ok');
+
+  state.settingsConfig.general.max_concurrent_agents = '12';
+  assert.equal(state.settingsSectionChanges('general'), 1);
+  assert.equal(state.settingsReviewPreview().after, '12');
+  state.settingsResetField('max_concurrent_agents');
+  assert.equal(state.settingsSectionChanges('general'), 0);
+
+  state.settingsConfig.web.token = 'fixture-token';
+  assert.equal(state.settingsSectionChanges('web'), 1);
+  assert.equal(state.settingsReviewPreview().keys, 'web.token');
+  assert.equal(state.settingsReviewPreview().after, undefined);
+  assert.match(state.settingsConfigStatus().text, /restart required/);
+  state.settingsConfig.web.port = 'not-a-port';
+  assert.equal(state.settingsConfigStatus().tone, 'err');
 });
 
 test("the header counts only the unsaved edits a reload would not pick up", async () => {
@@ -9962,7 +9983,8 @@ test("every general field is drawn exactly once in the recomposed form", () => {
   for (const match of general.matchAll(/settingsGeneralFields\.filter\(f => [^"\[]*(\[[^\]]+\])\.includes\(f\.key\)\)/g)) {
     placed.push(...[...match[1].matchAll(/'([^']+)'/g)].map(key => key[1]));
   }
-  placed.push(...[...general.matchAll(/settingsGeneralFields\.find\(x => x\.key === '([^']+)'\)/g)].map(match => match[1]));
+  assert.match(general, /x-data="\{ pickerHost: 'settings-default' \}"/);
+  placed.push('default_agent');
   placed.push(...[...general.matchAll(/x-model="settingsConfig\.general\.([a-z_]+)"/g)].map(match => match[1]));
   // The mobile storage disclosure and the desktop Paths disclosure alternate.
   assert.match(general, /f\.key === 'tickets_dir' && !isMobile/);
@@ -10380,7 +10402,7 @@ test("a rejected save leaves the notifications form as it was typed", async () =
 test("the notifications summary and the advisory say what the daemon will do", async () => {
   const state = await settingsState(SETTINGS_NOTIFY_FIXTURE);
 
-  assert.equal(state.settingsSectionSummary("notifications"), "2 channels · default tg-me");
+  assert.equal(state.settingsSectionSummary("notifications"), "telegram · tg-me");
   assert.match(state.settingsNotifAdvisory(), /applies notification changes without a restart/);
   assert.match(state.settingsNotifAdvisory(), /A new or changed channel whose secret cannot be read is skipped/);
   assert.match(state.settingsNotifAdvisory(), /Unchanged channel definitions keep their running credentials/);

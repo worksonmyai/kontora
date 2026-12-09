@@ -156,6 +156,79 @@ request_logging = false
 
 Set `OAUTH2_PROXY_CLIENT_SECRET` to the Pocket ID client secret in the proxy's service environment. Set `OAUTH2_PROXY_COOKIE_SECRET` to a separate random value. Generate it with `openssl rand -base64 32 | tr '+/' '-_'` and store it as a secret. Start OAuth2 Proxy with `oauth2-proxy --config=/path/to/oauth2-proxy.cfg`. Do not configure bearer, IP, or route exemptions.
 
+#### Read the client credentials from files
+
+Use this option if you provision Pocket ID credentials as files. OAuth2 Proxy
+7.15.0 reads the client secret from a file, but has no `client_id_file` setting.
+The launcher sets `OAUTH2_PROXY_CLIENT_ID` from the ID file and passes the secret
+file path to OAuth2 Proxy.
+
+1. Put the credentials in two files outside the checkout. Put only the client ID
+   on one line in `/run/secrets/pocket-id-client-id`. Put the exact secret for that
+   client in `/run/secrets/pocket-id-client-secret`, with no trailing newline.
+   Give the OAuth2 Proxy service account read access to both files. Limit access
+   to the secret file to that account and administrators.
+2. Remove `client_id` and any `client_secret` or `client_secret_file` entries
+   from `oauth2-proxy.cfg`. Remove `OAUTH2_PROXY_CLIENT_ID`,
+   `OAUTH2_PROXY_CLIENT_SECRET`, and `OAUTH2_PROXY_CLIENT_SECRET_FILE` from the
+   proxy's service environment. Remove any `--client-id`, `--client-secret`,
+   or `--client-secret-file` service arguments. Keep `OAUTH2_PROXY_COOKIE_SECRET`
+   unchanged.
+3. Save this launcher as an executable file and use it as the OAuth2 Proxy start
+   command. Adjust the paths to match your deployment.
+
+```sh
+#!/bin/sh
+set -eu
+
+id_file=/run/secrets/pocket-id-client-id
+secret_file=/run/secrets/pocket-id-client-secret
+
+for file in "$id_file" "$secret_file"; do
+    if [ ! -f "$file" ] || [ ! -r "$file" ] || [ ! -s "$file" ]; then
+        printf 'Expected a readable, nonempty credential file: %s\n' "$file" >&2
+        exit 1
+    fi
+done
+
+client_id=$(cat "$id_file")
+case "$client_id" in
+    ''|*[[:space:][:cntrl:]]*)
+        printf 'Invalid Pocket ID client ID in %s\n' "$id_file" >&2
+        exit 1
+        ;;
+esac
+
+unset OAUTH2_PROXY_CLIENT_SECRET
+export OAUTH2_PROXY_CLIENT_ID="$client_id"
+exec oauth2-proxy --config=/path/to/oauth2-proxy.cfg \
+    --client-secret-file="$secret_file" "$@"
+```
+
+Run the launcher with `--config-test` as the proxy service account. Use the same
+service environment as normal startup, including `OAUTH2_PROXY_COOKIE_SECRET`.
+To verify that Pocket ID accepts the credentials, start the proxy without
+`--config-test` and [sign in](#sign-in-again-or-sign-out) from a fresh browser
+session.
+
+##### Replace the client credentials
+
+Schedule a maintenance window. Nginx cannot authorize new board requests while
+OAuth2 Proxy is stopped. Regenerating the secret for the current client also
+prevents new sign-ins until OAuth2 Proxy uses the new secret.
+
+1. If the client ID changes, configure the replacement client with the same
+   callback URL, PKCE, re-authentication, and allowed operator group.
+2. Stop OAuth2 Proxy before generating the new secret or replacing either file.
+   The launcher reads the ID at startup. OAuth2 Proxy can read the secret file
+   during sign-in, so stopping the proxy prevents it from using the old ID with
+   the new secret.
+3. Generate the new secret in Pocket ID for the client you will use. Replace the
+   secret file and, if the client ID changed, the ID file. Keep the file
+   permissions unchanged.
+4. Start OAuth2 Proxy. Sign in with a passkey from a fresh browser session and
+   check that the board loads. You do not need to restart Kontora or reload Nginx.
+
 ### Configure Nginx
 
 Use Nginx with the [`http_auth_request_module`](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html). Put the following in a file included from Nginx's `http` block. Replace `100.64.0.10` with the host's address on the operator network. If clients outside that network can route to the address, restrict port `443` to the operator network with a firewall rule. Replace both TLS file paths.

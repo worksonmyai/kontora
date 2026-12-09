@@ -2,6 +2,8 @@ package assistant
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"github.com/worksonmyai/kontora/internal/config"
 )
@@ -11,6 +13,10 @@ import (
 const (
 	StreamFlag   = "--include-partial-messages"
 	piStreamFlag = "--mode"
+
+	BotTool      = "kontora_action"
+	BotMCPServer = "kontora"
+	BotMCPTool   = "mcp__" + BotMCPServer + "__" + BotTool
 )
 
 // StreamFlagFor names the flag that asks kind for the message as it is written.
@@ -33,7 +39,7 @@ func StreamFlagFor(kind string) string {
 type TurnSpec struct {
 	// Prompt is the user's message. It goes last, as the positional argument.
 	Prompt string
-	// SystemPrompt is appended to the agent's own.
+	// SystemPrompt is appended for assistant chats and replaces it for bots.
 	SystemPrompt string
 	// SessionID is the session this turn runs against. Resume decides whether
 	// it opens that session or continues it.
@@ -45,6 +51,12 @@ type TurnSpec struct {
 	// GateFile is the per-turn settings JSON (claude) or extension (pi) that
 	// routes every tool call through the gate.
 	GateFile string
+	// BotToolFile selects the restricted bot adapter instead of the assistant
+	// gate. It names a Claude MCP config or a Pi extension.
+	BotToolFile string
+	// BotPromptFile is Claude's private per-turn prompt file. Keep live bot
+	// context out of argv and below OS argument limits.
+	BotPromptFile string
 	// AddDirs are the directories claude may reach outside its cwd. A thread
 	// runs in the tickets dir, so run logs and worktrees need naming.
 	AddDirs []string
@@ -57,6 +69,13 @@ type TurnSpec struct {
 // cannot run together is rejected here as well as in config validation, because
 // the assistant's model and effort are only paired with the agent at spawn time.
 func BuildArgs(agentCfg config.Agent, model, effort string, spec TurnSpec) ([]string, error) {
+	bot := spec.BotToolFile != ""
+	if bot {
+		if spec.GateFile != "" || len(spec.AddDirs) != 0 {
+			return nil, fmt.Errorf("bot tools cannot be combined with assistant hooks or extra workspace access")
+		}
+		agentCfg = BotLauncher(agentCfg)
+	}
 	if err := agentCfg.CheckEffort(model, effort); err != nil {
 		return nil, err
 	}
@@ -64,6 +83,13 @@ func BuildArgs(agentCfg config.Agent, model, effort string, spec TurnSpec) ([]st
 
 	switch agentCfg.Kind() {
 	case config.AgentKindClaude:
+		if bot {
+			args = append(args, "--tools", "", "--allowedTools", BotMCPTool,
+				"--restricted", "--setting-sources", "", "--disable-slash-commands", "--no-chrome",
+				"--permission-mode", "dontAsk", "--permission-prompts", "none",
+				"--strict-mcp-config", "--mcp-config", spec.BotToolFile,
+				"--system-prompt-snapshot", "off")
+		}
 		if spec.GateFile != "" {
 			args = append(args, "--settings", spec.GateFile)
 		}
@@ -73,8 +99,14 @@ func BuildArgs(agentCfg config.Agent, model, effort string, spec TurnSpec) ([]st
 			args = append(args, "--add-dir")
 			args = append(args, spec.AddDirs...)
 		}
-		if spec.SystemPrompt != "" {
-			args = append(args, "--append-system-prompt", spec.SystemPrompt)
+		if bot && spec.BotPromptFile != "" {
+			args = append(args, "--system-prompt-file", spec.BotPromptFile)
+		} else if spec.SystemPrompt != "" {
+			flag := "--append-system-prompt"
+			if bot {
+				flag = "--system-prompt"
+			}
+			args = append(args, flag, spec.SystemPrompt)
 		}
 		args = append(args, "--print", "--output-format", "stream-json", "--verbose")
 		if spec.Stream {
@@ -86,11 +118,20 @@ func BuildArgs(agentCfg config.Agent, model, effort string, spec TurnSpec) ([]st
 			args = append(args, "--session-id", spec.SessionID)
 		}
 	case config.AgentKindPi:
+		if bot {
+			args = append(args, "--no-tools", "--tools", BotTool, "--no-extensions", "--no-mcp", "--no-skills",
+				"--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--offline",
+				"-e", spec.BotToolFile)
+		}
 		if spec.GateFile != "" {
 			args = append(args, "-e", spec.GateFile)
 		}
 		if spec.SystemPrompt != "" {
-			args = append(args, "--append-system-prompt", spec.SystemPrompt)
+			flag := "--append-system-prompt"
+			if bot {
+				flag = "--system-prompt"
+			}
+			args = append(args, flag, spec.SystemPrompt)
 		}
 		// pi resumes by naming the same session id every turn, so there is no
 		// separate resume flag. The transcript is read from --session-dir, not
@@ -105,7 +146,54 @@ func BuildArgs(agentCfg config.Agent, model, effort string, spec TurnSpec) ([]st
 	}
 
 	if spec.Prompt != "" {
-		args = append(args, spec.Prompt)
+		prompt := spec.Prompt
+		if bot {
+			args = append(args, "--")
+			switch {
+			case agentCfg.IsClaude():
+				// Claude expands @mentions anywhere in the prompt using an
+				// internal Read tool, even with --tools ''. Disable that route.
+				prompt = strings.ReplaceAll(prompt, "@", "＠")
+			case strings.HasPrefix(prompt, "@"):
+				// Pi treats a positional @file as an attachment even after --.
+				prompt = " " + prompt
+			}
+		}
+		args = append(args, prompt)
 	}
 	return args, nil
+}
+
+// BotLauncher retains the launcher and Pi provider selection but does not
+// carry over ordinary agent arguments: they can enable code execution, load
+// settings or extensions, or even terminate option parsing. Model and effort
+// are resolved separately and pinned when a bot thread is created.
+func BotLauncher(agentCfg config.Agent) config.Agent {
+	launch := config.Agent{Binary: agentCfg.Binary}
+	args := agentCfg.Args
+	switch filepath.Base(agentCfg.Binary) {
+	case "op", "nono":
+		for i, arg := range args {
+			if arg == "--" && i+1 < len(args) {
+				launch.Args = append(launch.Args, args[:i+2]...)
+				args = args[i+2:]
+				break
+			}
+		}
+	}
+	if agentCfg.IsPi() {
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+			if arg == "--" {
+				break
+			}
+			if val, ok := strings.CutPrefix(arg, "--provider="); ok && val != "" && !strings.HasPrefix(val, "-") {
+				launch.Args = append(launch.Args, "--provider", val)
+			} else if arg == "--provider" && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+				launch.Args = append(launch.Args, arg, args[i])
+			}
+		}
+	}
+	return launch
 }

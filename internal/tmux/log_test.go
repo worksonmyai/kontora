@@ -64,7 +64,7 @@ func TestLivePaneLogCap(t *testing.T) {
 				first, second := filepath.Join(dir, "first"), filepath.Join(dir, "second")
 				flood := "i=0; while [ \"$i\" -lt 512 ]; do printf '%s' " + shellQuote(strings.Repeat("0123456789abcdef", 256)) + "; i=$((i+1)); done"
 				command := fmt.Sprintf("%s; printf done > %s; while [ ! -f %s ]; do sleep 0.05; done; %s; printf done > %s; sleep 999", flood, shellQuote(first), shellQuote(resume), flood, shellQuote(second))
-				script, err := writeInteractiveWrapper([]string{"sh", "-c", command}, start, nil, nil)
+				script, err := writeInteractiveWrapper(dir, []string{"sh", "-c", command}, start, nil, nil)
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = os.Remove(script) })
 				p := RunParams{SessionName: testSession, TicketID: "logcap-" + randomSuffix(), Dir: dir, StableWindowIdentity: stable}

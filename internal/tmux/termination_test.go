@@ -124,9 +124,9 @@ case "$1" in
 new-window)
   for script; do :; done
   case "$TEST_TMUX_MODE" in
-    flaky) (sleep 0.5; /bin/sh "$script") >/dev/null 2>&1 & ;;
+    flaky) (sleep 0.5; /bin/sh -c "$script") >/dev/null 2>&1 & ;;
     down) ;;
-    *) /bin/sh "$script" ;;
+    *) /bin/sh -c "$script" ;;
   esac
   ;;
 kill-window) exit 0 ;;

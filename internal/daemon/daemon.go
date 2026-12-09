@@ -30,6 +30,7 @@ import (
 	"go.opentelemetry.io/otel/metric/noop"
 
 	"github.com/worksonmyai/kontora/internal/automation"
+	"github.com/worksonmyai/kontora/internal/bot"
 	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
@@ -593,6 +594,11 @@ type Daemon struct {
 	automationLogLock         *os.File
 	automationRecoveryBlocked bool
 	configMutationMu          sync.Mutex
+	botStoreOnce              sync.Once
+	botRoot                   string
+	botStore                  *bot.Store
+	botCapabilities           sync.Map
+	botActions                sync.Map
 
 	// webAddr is the address the web server listens on, so an assistant turn
 	// can tell its agent where to send its own kontora calls. Empty until the
@@ -802,10 +808,11 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	if err := discoverControlAuthority(tasksDir); err != nil {
 		return err
 	}
-	logsDir := expandTilde(cfg.LogsDir)
-	if err := os.MkdirAll(logsDir, 0o755); err != nil {
-		return fmt.Errorf("creating logs dir: %w", err)
+	botStateLock, err := d.prepareBoardLogs(cfg)
+	if err != nil {
+		return err
 	}
+	defer d.releaseLock(botStateLock)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -3427,7 +3434,7 @@ func (d *Daemon) resolvePath(t *ticket.Ticket) (repoName, repoPath string, err e
 }
 
 func (d *Daemon) writeTicket(t *ticket.Ticket, path string, origin notify.Origin) error {
-	modTime, err := d.writeTicketFile(t, path, origin, event.PluginWrite{})
+	modTime, err := d.writeTicketFile(t, path, origin, ticketWrite{})
 	if err != nil {
 		return err
 	}
@@ -3443,10 +3450,10 @@ func (d *Daemon) writeTicket(t *ticket.Ticket, path string, origin notify.Origin
 
 // writeTicketLocked is writeTicket for callers that already hold d.mu.
 func (d *Daemon) writeTicketLocked(t *ticket.Ticket, path string, origin notify.Origin) error {
-	return d.writeAttributedTicketLocked(t, path, origin, event.PluginWrite{})
+	return d.writeAttributedTicketLocked(t, path, origin, ticketWrite{})
 }
 
-func (d *Daemon) writeAttributedTicketLocked(t *ticket.Ticket, path string, origin notify.Origin, write event.PluginWrite) error {
+func (d *Daemon) writeAttributedTicketLocked(t *ticket.Ticket, path string, origin notify.Origin, write ticketWrite) error {
 	modTime, err := d.writeTicketFile(t, path, origin, write)
 	if err != nil {
 		return err
@@ -3455,7 +3462,7 @@ func (d *Daemon) writeAttributedTicketLocked(t *ticket.Ticket, path string, orig
 	return nil
 }
 
-func (d *Daemon) writeTicketFile(t *ticket.Ticket, path string, origin notify.Origin, write event.PluginWrite) (time.Time, error) {
+func (d *Daemon) writeTicketFile(t *ticket.Ticket, path string, origin notify.Origin, write ticketWrite) (time.Time, error) {
 	var modTime time.Time
 	err := ticket.WithOrdinaryRouting(expandTilde(d.config().TicketsDir), func() error {
 		var err error
@@ -3465,7 +3472,7 @@ func (d *Daemon) writeTicketFile(t *ticket.Ticket, path string, origin notify.Or
 	return modTime, err
 }
 
-func (d *Daemon) writeOrdinaryTicketFile(t *ticket.Ticket, path string, origin notify.Origin, write event.PluginWrite) (time.Time, error) {
+func (d *Daemon) writeOrdinaryTicketFile(t *ticket.Ticket, path string, origin notify.Origin, write ticketWrite) (time.Time, error) {
 	if err := d.checkPendingTransfer(t.ID); err != nil {
 		return time.Time{}, err
 	}

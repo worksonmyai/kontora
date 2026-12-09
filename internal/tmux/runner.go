@@ -255,22 +255,22 @@ func Run(ctx context.Context, p RunParams) (process.Result, error) {
 		p.logScan = scan
 		defer scan.close()
 	}
+	// Keep wrappers (which can carry live credentials), the release signal,
+	// and the exit file together under a private directory even with a shared TMPDIR.
+	launchDir, err := os.MkdirTemp("", "kontora-launch-*")
+	if err != nil {
+		return notStartedResult(), fmt.Errorf("preparing private tmux launch directory: %w", err)
+	}
+	defer os.RemoveAll(launchDir)
 	var gate string
 	if p.stableIdentity() {
-		gateDir, err := os.MkdirTemp("", "kontora-gate-*")
-		if err != nil {
-			return notStartedResult(), fmt.Errorf("preparing launch gate: %w", err)
-		}
-		defer os.RemoveAll(gateDir)
-		// Start with an absent signal, without relying on an initial unlink.
-		gate = filepath.Join(gateDir, "release")
+		gate = filepath.Join(launchDir, "release")
 	}
 	var result process.Result
-	var err error
 	if p.Interactive {
-		result, err = runInteractive(ctx, p, gate)
+		result, err = runInteractive(ctx, p, launchDir, gate)
 	} else {
-		result, err = runStandard(ctx, p, gate)
+		result, err = runStandard(ctx, p, launchDir, gate)
 	}
 	if p.WaitForLog && err == nil {
 		// The pane can disappear before its separate sink finishes writing the capture.
@@ -291,16 +291,16 @@ func Run(ctx context.Context, p RunParams) (process.Result, error) {
 // idle over a tmux wait-for channel. Once the window is up, idleLoop decides
 // what each signal means: without an OnIdle callback the first one ends the run
 // with /exit.
-func runInteractive(ctx context.Context, p RunParams, gate string) (process.Result, error) {
+func runInteractive(ctx context.Context, p RunParams, launchDir, gate string) (process.Result, error) {
 	cmd := append([]string{p.Binary}, p.Args...)
-	scriptPath, err := writeInteractiveWrapper(cmd, gate, p.Env, p.PathDirs)
+	scriptPath, err := writeInteractiveWrapper(launchDir, cmd, gate, p.Env, p.PathDirs)
 	if err != nil {
 		return notStartedResult(), fmt.Errorf("writing wrapper: %w", err)
 	}
 	defer os.Remove(scriptPath)
 
 	startedAt := time.Now()
-	tm, err := launchRunWindow(ctx, p, scriptPath, gate)
+	tm, err := launchRunWindow(ctx, p, shellQuote(scriptPath), gate)
 	if err != nil {
 		return failedRunLaunch(tm, startedAt, err)
 	}
@@ -329,25 +329,17 @@ func runInteractive(ctx context.Context, p RunParams, gate string) (process.Resu
 
 // runStandard executes a non-interactive command in tmux, polling an exit
 // file for the process exit code.
-func runStandard(ctx context.Context, p RunParams, gate string) (process.Result, error) {
-	exitFile, err := os.CreateTemp("", "kontora-exit-*")
-	if err != nil {
-		return notStartedResult(), fmt.Errorf("creating exit file: %w", err)
-	}
-	exitPath := exitFile.Name()
-	exitFile.Close()
-	os.Remove(exitPath) // Remove so we can detect when the script writes it.
-	defer os.Remove(exitPath)
-
+func runStandard(ctx context.Context, p RunParams, launchDir, gate string) (process.Result, error) {
+	exitPath := filepath.Join(launchDir, "exit")
 	cmd := append([]string{p.Binary}, p.Args...)
-	scriptPath, err := writeStandardWrapper(cmd, exitPath, gate, p.Env, p.PathDirs, p.RequireTermination)
+	scriptPath, err := writeStandardWrapper(launchDir, cmd, exitPath, gate, p.Env, p.PathDirs, p.RequireTermination)
 	if err != nil {
 		return notStartedResult(), fmt.Errorf("writing wrapper: %w", err)
 	}
 	defer os.Remove(scriptPath)
 
 	startedAt := time.Now()
-	tm, err := launchRunWindow(ctx, p, scriptPath, gate)
+	tm, err := launchRunWindow(ctx, p, shellQuote(scriptPath), gate)
 	if err != nil {
 		return failedRunLaunch(tm, startedAt, err)
 	}

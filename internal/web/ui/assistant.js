@@ -47,10 +47,9 @@ const ASSISTANT_SLASH = [
   { name: 'logs', hint: 'read a run transcript', text: 'Show me the last run of ticket ' },
 ];
 
-// Off the component, like termState: Alpine's deep proxy would wrap the
-// EventSource and fire on every token appended to the buffer. Module scope is
-// safe because only one kontora() component exists.
-export const assistantStream = {
+// Keep native EventSource handles outside Alpine's deep proxy. The ordinary
+// dock and each mounted bot chat have separate stream owners.
+const newAssistantStream = () => ({
   es: null,
   // The thread the open connection belongs to, so a second call for it is a
   // no-op rather than a reconnect.
@@ -70,7 +69,9 @@ export const assistantStream = {
   retry: null,
   retryAt: 0,
   exhausted: false,
-};
+});
+const ordinaryAssistantStream = newAssistantStream();
+export const assistantStream = ordinaryAssistantStream;
 
 function assistantStored(key, fallback) {
   try {
@@ -105,7 +106,10 @@ function assistantFitWidth(preference, available) {
   return Math.min(preference, available, Math.max(ASSISTANT_WIDTH_MIN, available - ASSISTANT_MAIN_RESERVE));
 }
 
-export function kontoraAssistant() {
+export function kontoraAssistant(botID = '') {
+  const assistantStream = botID ? newAssistantStream() : ordinaryAssistantStream;
+  const threadPath = '/api/' + (botID ? 'bots/' + encodeURIComponent(botID) : 'assistant') + '/threads';
+  const mentionLane = botID ? 'bot-mention' : 'assistant-mention';
   let widthOwner = null, widthDrag = null;
   let presentationBound = false;
   let configSeq = 0;
@@ -116,6 +120,7 @@ export function kontoraAssistant() {
   // Native request handles must not pass through Alpine's deep proxy.
   const lane = { epoch: 0, owner: {}, sends: new Set(), flight: null, again: false, destroyed: false, resolved: new Map() };
   let history = { events: null, messages: null, rows: [], visible: null, start: -1 };
+  let botRetry = null, botAnswerDraft = null, botAdmissions = {};
   return {
     // bb is itself an agent chat: its layout starts with the pane closed and keeps the standalone choice.
     assistantOpen: globalThis.document?.documentElement?.dataset?.ui !== 'bb' && assistantStored('kontora-assistant-open', '0') === '1',
@@ -131,6 +136,7 @@ export function kontoraAssistant() {
     assistantViewIntent: '',
     assistantAutonomy: assistantStored('kontora-assistant-autonomy', 'ask'),
     assistantFutureAutonomy: assistantStored('kontora-assistant-autonomy', 'ask'),
+    _assistantBotNextAutonomy: null,
     // The GET /api/assistant payload. enabled false is what drives the
     // configure hint in place of the composer.
     assistantAgent: null,
@@ -281,7 +287,7 @@ export function kontoraAssistant() {
     },
 
     assistantComposerID(name) {
-      return (this.isMobile ? 'assistant-page-' : 'assistant-') + name;
+      return (botID ? 'bot-assistant-' : this.isMobile ? 'assistant-page-' : 'assistant-') + name;
     },
 
     // --- scrolling -------------------------------------------------------
@@ -336,6 +342,20 @@ export function kontoraAssistant() {
     },
 
     // --- lifecycle -------------------------------------------------------
+
+    assistantMountBot(thread, profile, draft) {
+      this.assistantAgent = { enabled: true, agent: thread.agent || profile.agent };
+      this.assistantOpen = true;
+      // A prepared follow-up draft is only for the first admission. A failed
+      // or interrupted turn is still admitted, even without a transcript.
+      this.assistantDraft = thread.turns ? '' : draft || '';
+      this._assistantAdopt({ ...thread }, thread.messages || []);
+      if (thread.answer_submission_id) {
+        botAnswerDraft = { raw: this.assistantDraft, revision: this._assistantDraftRevision };
+      }
+      void this._assistantResume();
+      this._assistantScrollToEnd(true);
+    },
 
     // Fetch the assistant config and, when the pane was left open, the thread
     // it was left on. Called from the component's init.
@@ -462,7 +482,8 @@ export function kontoraAssistant() {
 
     assistantDestroy() {
       lane.destroyed = true;
-      this.closeAssistant();
+      this.closeAssistant({ persist: !botID && !this.isMobile && !this.uiBB });
+      if (botID) this.ticketLookupCancel?.(mentionLane);
       lane.resolved.clear();
       history = { events: null, messages: null, rows: [], visible: null, start: -1 };
     },
@@ -648,7 +669,7 @@ export function kontoraAssistant() {
       const context = this._assistantContextToken();
       const current = () => this._assistantContextCurrent(context);
       try {
-        const res = await this._assistantFetch('/api/assistant/threads', undefined, current);
+        const res = await this._assistantFetch(threadPath, undefined, current);
         const data = await res.json();
         if (current()) this.assistantThreads = (data && data.threads) || [];
       } catch (e) {
@@ -698,7 +719,7 @@ export function kontoraAssistant() {
       const current = () => this._assistantContextCurrent(context);
       this.assistantError = null;
       try {
-        const res = await this._assistantFetch('/api/assistant/threads', {
+        const res = await this._assistantFetch(threadPath, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ autonomy }),
@@ -735,7 +756,7 @@ export function kontoraAssistant() {
       this._assistantCloseStream();
       this._assistantClearPartial();
       try {
-        const res = await this._assistantFetch('/api/assistant/threads/' + encodeURIComponent(id), undefined, current);
+        const res = await this._assistantFetch(threadPath + '/' + encodeURIComponent(id), undefined, current);
         const thread = await res.json();
         if (thread.purpose === 'companion') {
           if (quiet && this.mobileAssistantContext) {
@@ -778,7 +799,7 @@ export function kontoraAssistant() {
       const context = this._assistantContextToken();
       const current = () => this._assistantContextCurrent(context);
       try {
-        await this._assistantFetch('/api/assistant/threads/' + encodeURIComponent(id), { method: 'DELETE' }, current);
+        await this._assistantFetch(threadPath + '/' + encodeURIComponent(id), { method: 'DELETE' }, current);
       } catch (e) {
         if (current()) this.assistantError = String(e.message || e);
         return;
@@ -812,7 +833,7 @@ export function kontoraAssistant() {
       this._assistantResetReadRecovery();
       lane.resolved.clear();
       history = { events: null, messages: null, rows: [], visible: null, start: -1 };
-      assistantStore('kontora-assistant-thread', '');
+      if (!botID) assistantStore('kontora-assistant-thread', '');
     },
 
     _assistantAdopt(thread, messages) {
@@ -820,6 +841,11 @@ export function kontoraAssistant() {
       // owner even for the same ID (for example after authenticating again).
       this._assistantResetReadRecovery();
       if (thread?.id !== this.assistantThread?.id) {
+        if (botID) {
+          this._assistantBotNextAutonomy = null;
+          botRetry = botAnswerDraft = null;
+          botAdmissions = {};
+        }
         this._assistantRetireActivity();
         partialSettled = false;
         this._assistantSetStreaming(false);
@@ -838,7 +864,7 @@ export function kontoraAssistant() {
       this.assistantMessages = messages || [];
       this._assistantSetStreaming(!!(thread && thread.running));
       if (thread && thread.autonomy && thread.purpose !== 'companion') this.assistantAutonomy = thread.autonomy;
-      if (thread && thread.id) assistantStore('kontora-assistant-thread', thread.id);
+      if (!botID && thread?.id) assistantStore('kontora-assistant-thread', thread.id);
     },
 
     // --- page context ----------------------------------------------------
@@ -852,6 +878,7 @@ export function kontoraAssistant() {
     // Collected fresh for every message, so the agent is told the page as of
     // that message rather than the one the chat opened on.
     _assistantPageContext() {
+      if (botID) return ''; // The server supplies the profile and recorded run context.
       const lines = [];
       for (const name of this._assistantContextHooks) {
         if (typeof this[name] !== 'function') continue;
@@ -885,6 +912,21 @@ export function kontoraAssistant() {
       this.assistantMenu = null;
     },
 
+    _assistantReconcileBotSubmissions(submissions) {
+      if (submissions) botAdmissions = submissions;
+      const accepted = id => id && Object.hasOwn(botAdmissions, id);
+      if (accepted(this.assistantThread?.answer_submission_id)) {
+        delete this.assistantThread.answer_submission_id;
+        if (botAnswerDraft) this._assistantClearSubmittedDraft(botAnswerDraft.raw, botAnswerDraft.revision);
+        botAnswerDraft = null;
+      }
+      if (botRetry?.threadID === this.assistantThread?.id && accepted(botRetry?.id)) {
+        this._assistantClearSubmittedDraft(botRetry.raw, botRetry.revision);
+        if (this.assistantError === botRetry.error) this.assistantError = null;
+        botRetry = null;
+      }
+    },
+
     _assistantSyncSending() {
       this.assistantSending = [...lane.sends].some(send => send.id
         ? send.id === this.assistantThread?.id : send.owner === lane.owner);
@@ -903,7 +945,7 @@ export function kontoraAssistant() {
     },
 
     assistantSecondaryContext() {
-      return this.isSecondary(this.currentView === 'assistant' ? this.mobileAssistantContext : this.selectedTicket);
+      return !botID && this.isSecondary(this.currentView === 'assistant' ? this.mobileAssistantContext : this.selectedTicket);
     },
 
     async sendAssistantMessage() {
@@ -929,9 +971,19 @@ export function kontoraAssistant() {
           if (!thread) return;
           sending.id = thread.id;
         }
+        if (botID) {
+          // Reuse the ID only for the same unchanged draft. Retyping even
+          // identical text is a new intent, not a transport retry.
+          const retry = botRetry?.threadID === thread.id && botRetry.revision === revision && botRetry.raw === raw;
+          payload.submission_id = thread.answer_submission_id || (retry ? botRetry.id :
+            crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join(''));
+          botRetry = null;
+        }
         this._assistantClearSubmittedDraft(raw, revision);
         this.assistantError = null;
-        this.assistantMessages = this.assistantMessages.concat([{ n: this.assistantMessages.length + 1, text, at: new Date().toISOString() }]);
+        const pending = { n: this.assistantMessages.length + 1, text, at: new Date().toISOString() };
+        if (botID) pending.submissionID = payload.submission_id;
+        this.assistantMessages = this.assistantMessages.concat([pending]);
         partialSettled = false;
         this._assistantResetReadRecovery();
         this._assistantSetStreaming(true, Date.now());
@@ -939,7 +991,7 @@ export function kontoraAssistant() {
         const context = this._assistantContextToken();
         const current = () => this._assistantContextCurrent(context);
         try {
-          await this._assistantFetch('/api/assistant/threads/' + encodeURIComponent(thread.id) + '/messages', {
+          await this._assistantFetch(threadPath + '/' + encodeURIComponent(thread.id) + '/messages', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -948,8 +1000,21 @@ export function kontoraAssistant() {
           if (!this._assistantRetainedContextCurrent(context)) return;
           this._assistantSetStreaming(!!this.assistantThread?.running);
           this.assistantError = String(e.message || e);
+          if (botID) {
+            this.assistantMessages = this.assistantMessages.filter(message => message.submissionID !== payload.submission_id);
+            if (this._assistantDraftRevision === revision + 1 && !this.assistantDraft) this.assistantDraft = raw;
+            // A lost response can mean admission already happened. Reconcile
+            // by ID; if the operator retries before the read, reuse that ID.
+            botRetry = { id: payload.submission_id, threadID: thread.id, raw, revision: revision + 1, error: this.assistantError };
+            this._assistantReconcileBotSubmissions();
+            void this._loadAssistantActivity({ fresh: true });
+          }
           this._armAssistantPoll();
           return;
+        }
+        if (botID && this._assistantRetainedContextCurrent(context) && thread.answer_submission_id === payload.submission_id) {
+          delete thread.answer_submission_id;
+          botAnswerDraft = null;
         }
         // A hidden badge may already have observed the pre-write idle state.
         if (current() || (!this.assistantOpen && this._assistantRetainedContextCurrent(context))) {
@@ -966,7 +1031,7 @@ export function kontoraAssistant() {
       const context = this._assistantContextToken();
       const current = () => this._assistantContextCurrent(context);
       try {
-        await this._assistantFetch('/api/assistant/threads/' + encodeURIComponent(context.id) + '/stop', { method: 'POST' }, current);
+        await this._assistantFetch(threadPath + '/' + encodeURIComponent(context.id) + '/stop', { method: 'POST' }, current);
         if (current() || (!this.assistantOpen && this._assistantRetainedContextCurrent(context))) {
           await this._loadAssistantActivity({ fresh: true });
         }
@@ -987,14 +1052,15 @@ export function kontoraAssistant() {
 
     setAssistantAutonomy(mode) {
       if (this.companionThread()) return;
-      this.assistantAutonomy = mode;
+      if (botID) this._assistantBotNextAutonomy = mode;
+      else this.assistantAutonomy = mode;
       this.assistantFutureAutonomy = mode;
       this.assistantAutonomyOpen = false;
-      assistantStore('kontora-assistant-autonomy', mode);
+      if (!botID) assistantStore('kontora-assistant-autonomy', mode);
     },
 
     assistantEffectiveAutonomy() {
-      return this.assistantThread ? this.assistantAutonomy : this.assistantFutureAutonomy;
+      return this.assistantThread ? this._assistantBotNextAutonomy || this.assistantAutonomy : this.assistantFutureAutonomy;
     },
 
     assistantAutonomyLabel() {
@@ -1102,7 +1168,7 @@ export function kontoraAssistant() {
           const headers = {};
           if (this._assistantETag) headers['If-None-Match'] = this._assistantETag;
           const res = await this._assistantFetch(
-            '/api/assistant/threads/' + encodeURIComponent(context.id) + '/activity?after=' + this._assistantCursor,
+            threadPath + '/' + encodeURIComponent(context.id) + '/activity?after=' + this._assistantCursor,
             { headers, signal: flight.controller.signal }, current,
           );
           if (!current()) return;
@@ -1163,7 +1229,8 @@ export function kontoraAssistant() {
         }
       }
       this.assistantGate = data.gate && !lane.resolved.has(data.gate.id) ? data.gate : null;
-      if (data.messages) this.assistantMessages = this._assistantMergeMessages(data.messages);
+      if (botID) this._assistantReconcileBotSubmissions(data.submissions);
+      if (data.messages || (botID && data.submissions)) this.assistantMessages = this._assistantMergeMessages(data.messages || []);
       if (data.autonomy && !this.companionThread()) this.assistantAutonomy = data.autonomy;
       if (this.assistantThread) {
         this.assistantThread.running = !!data.running;
@@ -1181,12 +1248,16 @@ export function kontoraAssistant() {
     // is kept until the recorded list catches up with it.
     _assistantMergeMessages(recorded) {
       const highest = recorded.length ? recorded[recorded.length - 1].n : 0;
-      const pending = this.assistantMessages.filter((m) => m.n > highest);
+      const messages = botID ? this.assistantMessages.map(m => {
+        const id = m.submissionID;
+        return id && Object.hasOwn(botAdmissions, id) ? { ...m, n: botAdmissions[id] } : m;
+      }) : this.assistantMessages;
+      const pending = messages.filter(m => m.n > highest);
       const merged = recorded.concat(pending);
       const previous = this.assistantMessages;
       if (merged.length === previous.length && merged.every((m, i) =>
         m.n === previous[i].n && m.text === previous[i].text && m.at === previous[i].at &&
-        m.error === previous[i].error)) return previous;
+        m.error === previous[i].error && m.submissionID === previous[i].submissionID)) return previous;
       return merged;
     },
 
@@ -1241,7 +1312,7 @@ export function kontoraAssistant() {
       const self = this;
       let es;
       try {
-        es = new EventSource('/api/assistant/threads/' + encodeURIComponent(thread.id) + '/stream');
+        es = new EventSource(threadPath + '/' + encodeURIComponent(thread.id) + '/stream');
       } catch (e) {
         return;
       }
@@ -1533,7 +1604,7 @@ export function kontoraAssistant() {
     // an "@" anywhere in it, and close it as soon as neither holds.
     assistantDraftChanged() {
       this._assistantDraftRevision++;
-      this.ticketLookupCancel?.('assistant-mention');
+      this.ticketLookupCancel?.(mentionLane);
       if (this._assistantComposing) return;
       const draft = this.assistantDraft || '';
       if (this.companionThread()) { this.assistantMenu = null; return; }
@@ -1579,7 +1650,7 @@ export function kontoraAssistant() {
         const rows = data.tickets.map(t => ({ id: 'mention:' + t.id, label: t.id, sub: t.title, insert: t.id + ' ' }));
         this.assistantMenu = rows.length ? { kind: 'mention', rows, index: Math.max(0, rows.findIndex(row => row.id === active)), from } : null;
       };
-      this.ticketLookupSearch('assistant-mention', draft.slice(from), { scope: 'primary', limit: 8, debounce: true,
+      this.ticketLookupSearch(mentionLane, draft.slice(from), { scope: 'primary', limit: 8, debounce: true,
         current, apply, fail: () => { this.assistantMenu = null; } });
     },
 

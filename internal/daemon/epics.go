@@ -47,8 +47,9 @@ func (d *Daemon) ticketIndexLocked() map[string]*ticket.Ticket {
 }
 
 type epicPluginChange struct {
-	writer      string
-	beforeChild *ticket.Ticket
+	writer       string
+	beforeChild  *ticket.Ticket
+	triggerChain []string
 }
 
 // rederiveParentEpicLocked recomputes the epic a ticket belongs to, if it
@@ -76,7 +77,7 @@ func (d *Daemon) rederiveEpicMoveLocked(prev, t *ticket.Ticket, change epicPlugi
 	if prev == nil || prev.Parent == "" || prev.Parent == t.Parent {
 		return
 	}
-	d.rederiveEpicLocked(prev.Parent, "", epicPluginChange{})
+	d.rederiveEpicLocked(prev.Parent, "", epicPluginChange{triggerChain: change.triggerChain})
 }
 
 // rederiveEpicLocked recomputes a passive epic's status from its children and writes
@@ -122,7 +123,7 @@ func (d *Daemon) rederiveEpicLocked(epicID, lastChild string, change epicPluginC
 		return
 	}
 
-	var write event.PluginWrite
+	write := ticketWrite{triggerChain: change.triggerChain}
 	if change.writer != "" {
 		// With no lastChild, the plugin created the passive epic itself.
 		if lastChild != "" {
@@ -133,7 +134,7 @@ func (d *Daemon) rederiveEpicLocked(epicID, lastChild string, change epicPluginC
 			}
 		}
 		if lastChild == "" || ticket.DeriveEpicStatus(index, epicID) != derived {
-			write = event.PluginWrite{Name: change.writer, Kind: event.StatusChanged}
+			write.plugin = event.PluginWrite{Name: change.writer, Kind: event.StatusChanged}
 		}
 	}
 

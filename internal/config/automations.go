@@ -22,6 +22,13 @@ func (c *Config) applyAutomationDefaults() {
 func (c *Config) validateAutomations() error {
 	for _, key := range slices.Sorted(maps.Keys(c.Automations)) {
 		spec := c.Automations[key]
+		if spec.BotID != "" {
+			if _, ok := c.Bots[spec.BotID]; !ok {
+				return fmt.Errorf("automations.%s.bot_id: unknown bot %q", key, spec.BotID)
+			}
+		} else if spec.Unattended {
+			return fmt.Errorf("automations.%s.unattended: requires bot_id", key)
+		}
 		if err := automation.ValidateKey(key); err != nil {
 			return fmt.Errorf("automations.%s: %w", key, err)
 		}

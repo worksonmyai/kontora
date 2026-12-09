@@ -93,7 +93,7 @@ func MarshalSecondaryStatusMove(t *ticket.Ticket, status ticket.Status) ([]byte,
 			return nil, err
 		}
 	}
-	if err := validateSecondaryChanges(t, moved, "status", "running_status", ticket.FieldScheduledAt, "completed_at"); err != nil {
+	if err := validateSecondaryChanges(t, moved, "status", "running_status", ticket.FieldScheduledAt, ticket.FieldScheduledTrigger, "completed_at"); err != nil {
 		return nil, err
 	}
 	return moved.Marshal()

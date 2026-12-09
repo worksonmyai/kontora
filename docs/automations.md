@@ -119,6 +119,38 @@ Dashboard edits preserve unrelated YAML comments and follow a configuration syml
 Entries with anchors, aliases, or merge keys require a direct configuration edit.
 Revision checks and conditional writes refuse stale edits rather than overwrite an external change.
 
+## Attach a bot
+
+Select a bot in the automation editor, set `bot_id: scout` in the YAML, or run
+`kontora automation update morning-report --bot-id scout`. The automation keeps
+its own agent, repository, prompt, and schedule. Each accepted run receives a
+copy of the bot's brief and current learned notes. Edits affect later runs.
+Custom launchers for attached runs must read the prompt from standard input.
+
+Attaching a bot does not grant board writes. Enable **Allow unattended board
+changes** or set `unattended: true` on the attached definition. From the CLI, run
+`kontora automation update morning-report --unattended=true` after attaching the
+bot. A duplicate or a changed attachment starts without a grant. Removing the
+grant denies subsequent bot tool writes from already running jobs. Editing the
+definition also invalidates its running jobs' grant. The grant limits bot tools.
+It does not restrict what the agent process can access on the host. A skipped
+slot does not run an agent.
+
+A run can use `kontora bot-tool` to call the board. It can read its frozen notes,
+but cannot change them. To record a question, use:
+
+```sh
+kontora bot-tool question.submit '{"text":"Which branch should I report on?"}'
+```
+
+If you omit `--request-id`, the command prints one to standard error before
+sending. To retry, use the same ID, operation, and exact JSON text.
+
+The question appears in **Bots** after the run finishes. Open its answer chat
+and send the saved answer there. The run stays terminal. **Ask about this run**
+also works for a retained report after its automation is deleted. The chat uses
+that run's result summary and links to the logs.
+
 ## Schedules
 
 `schedule` accepts numeric five-field cron or a positive whole-minute duration:

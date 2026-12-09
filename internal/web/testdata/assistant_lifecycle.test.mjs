@@ -759,15 +759,15 @@ test('a reader holding older history keeps the visible start when new rows arriv
   assert.equal(h.state.assistantThreadRows().length, 201);
 });
 
-test('shipped desktop tool bodies use x-if, and both histories expose load-earlier controls', () => {
+test('shipped chat tool bodies use x-if, and every history exposes load-earlier controls', () => {
   const html = source('static/index.html');
   const fragments = kontoraAssistantMarkup();
-  for (const name of ['assistantTranscriptMarkup', 'assistantPageTranscriptMarkup']) {
+  for (const name of ['assistantTranscriptMarkup', 'assistantPageTranscriptMarkup', 'assistantBotTranscriptMarkup']) {
     assert.match(html, new RegExp(`x-html="${name}"`));
     assert.match(fragments[name], /<template x-if="assistantToolExpanded\(row.event, row.index\)">/);
     assert.doesNotMatch(fragments[name], /<div x-show="assistantToolExpanded/);
   }
-  assert.equal((html.match(/@click="assistantLoadEarlier\(\)"/g) || []).length, 2);
+  assert.equal((html.match(/@click="assistantLoadEarlier\(\)"/g) || []).length, 3);
 });
 
 // Opt-in because ordinary Go tests do not install browser dependencies.

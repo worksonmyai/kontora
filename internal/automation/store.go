@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -46,13 +47,35 @@ type receipt struct {
 	ScheduledFor time.Time `json:"scheduled_for"`
 }
 
-type snapshot struct {
+type snapshotData[R any] struct {
 	Version     int                         `json:"version"`
 	Scope       string                      `json:"scope"`
 	Definitions map[string]storedDefinition `json:"definitions"`
-	Runs        map[string]Run              `json:"runs"`
+	Runs        map[string]R                `json:"runs"`
 	Counters    map[string]uint64           `json:"counters"`
 	Receipts    map[string]receipt          `json:"receipts"`
+}
+
+type snapshot = snapshotData[Run]
+
+// The private snapshot includes bot context and trigger ancestry in addition
+// to the public run fields.
+type snapshotEncoding = snapshotData[storedRun]
+
+func mapSnapshotRuns[R, S any](st snapshotData[R], convert func(R) S) snapshotData[S] {
+	mapped := snapshotData[S]{Version: st.Version, Scope: st.Scope, Definitions: st.Definitions,
+		Runs: make(map[string]S, len(st.Runs)), Counters: st.Counters, Receipts: st.Receipts}
+	for key, run := range st.Runs {
+		mapped.Runs[key] = convert(run)
+	}
+	return mapped
+}
+
+type storedRun struct {
+	Run
+	Bot                *BotContext `json:"bot,omitempty"`
+	TriggerChain       []string    `json:"trigger_chain,omitempty"`
+	DefinitionRevision uint64      `json:"definition_revision,omitempty"`
 }
 
 type Store struct {
@@ -199,19 +222,28 @@ func decodeSnapshot(data []byte, state *snapshot) error {
 	if !utf8.Valid(data) {
 		return errors.New("invalid snapshot UTF-8")
 	}
-	if err := json.Unmarshal(data, state); err != nil {
+	var encoded snapshotEncoding
+	if err := json.Unmarshal(data, &encoded); err != nil {
 		return err
 	}
-	if err := strictShape(data, reflect.TypeFor[snapshot]()); err != nil {
+	if err := strictShape(data, reflect.TypeFor[snapshotEncoding]()); err != nil {
 		return err
 	}
-	for key, run := range state.Runs {
+	decoded := mapSnapshotRuns(encoded, func(stored storedRun) Run {
+		run := stored.Run
+		run.Bot = stored.Bot
+		run.TriggerChain = stored.TriggerChain
+		run.DefinitionRevision = stored.DefinitionRevision
 		if len(run.Input) != 0 {
 			run.Input = restoreSnapshotInput(run.Input)
-			state.Runs[key] = run
 		}
+		return run
+	})
+	if err := validateSnapshot(decoded); err != nil {
+		return err
 	}
-	return validateSnapshot(*state)
+	*state = decoded
+	return nil
 }
 
 func snapshotObject(data []byte) (map[string]json.RawMessage, error) {
@@ -262,8 +294,11 @@ func strictShape(data []byte, typ reflect.Type) error {
 		if err != nil {
 			return err
 		}
-		for field := range typ.Fields() {
+		for _, field := range reflect.VisibleFields(typ) {
 			name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if field.Anonymous || name == "-" {
+				continue
+			}
 			value, ok := fields[name]
 			if !ok {
 				if options == "omitempty" {
@@ -312,6 +347,12 @@ func validateRun(r Run) error {
 	if !validID(r.AutomationID) || ValidateKey(r.Key) != nil || r.N == 0 || r.Revision == 0 || r.InvocationID == "" || !validInstant(r.AcceptedAt) || r.Spec.Validate() != nil {
 		return validation("invalid run identity or frozen spec")
 	}
+	if r.Bot != nil && (r.Spec.BotID == "" || r.Bot.ID != r.Spec.BotID) {
+		return validation("bot context does not match frozen spec")
+	}
+	if r.Bot == nil && r.Spec.BotID != "" && (r.Phase != "terminal" || !r.StartedAt.IsZero() || r.Outcome == "complete") {
+		return validation("attached run is missing its frozen bot context")
+	}
 	if !validRunTrigger(r.Trigger) {
 		return validation("invalid run trigger")
 	}
@@ -321,6 +362,25 @@ func validateRun(r Run) error {
 	if err := ValidateInput(r.Input); err != nil {
 		return err
 	}
+	seen := make(map[string]bool, len(r.TriggerChain))
+	for _, id := range r.TriggerChain {
+		if !validID(id) || id == r.AutomationID || seen[id] {
+			return validation("invalid automation trigger chain")
+		}
+		seen[id] = true
+	}
+	if err := validateRunLifecycle(r); err != nil {
+		return err
+	}
+	if r.Cost != nil {
+		if _, ok := parseCost(*r.Cost); !ok {
+			return validation("cost must be a nonnegative decimal")
+		}
+	}
+	return nil
+}
+
+func validateRunLifecycle(r Run) error {
 	switch r.Phase {
 	case "queued", "preparing", "running", "stopping", "recovery_required":
 		if r.Outcome != "" || !r.CompletedAt.IsZero() {
@@ -342,13 +402,9 @@ func validateRun(r Run) error {
 	if !r.CompletedAt.IsZero() && (r.CompletedAt.Before(r.AcceptedAt) || (!r.StartedAt.IsZero() && r.CompletedAt.Before(r.StartedAt))) {
 		return validation("invalid completed_at")
 	}
-	if r.Cost != nil {
-		if _, ok := parseCost(*r.Cost); !ok {
-			return validation("cost must be a nonnegative decimal")
-		}
-	}
 	return nil
 }
+
 func validRunTrigger(trigger string) bool {
 	return trigger == "manual" || trigger == "schedule" || trigger == "event" || trigger == "plugin"
 }
@@ -594,6 +650,9 @@ func (s *Store) Reconcile(specs map[string]Spec, now time.Time) error {
 			continue
 		}
 		d := st.Definitions[id]
+		if d.Spec.BotID != "" && d.Spec.BotID != spec.BotID && spec.Unattended {
+			return validation("%s: clear unattended when changing bot_id; grant writes in a separate update", key)
+		}
 		if d.Spec.Equal(spec) {
 			continue
 		}
@@ -735,6 +794,24 @@ func (s *Store) Runs(id string) ([]Run, error) {
 	return s.runs(id), nil
 }
 
+// BotRuns finds runs by their frozen attachment, including runs from deleted
+// definitions and runs that did not start or could not freeze bot context.
+func (s *Store) BotRuns(id string) ([]Run, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.available(); err != nil {
+		return nil, err
+	}
+	out := []Run{}
+	for _, run := range s.state.Runs {
+		if id != "" && run.Spec.BotID == id {
+			out = append(out, cloneRun(run))
+		}
+	}
+	sortRunsNewest(out)
+	return out, nil
+}
+
 // UnfinishedRuns includes tombstoned automations so deletion cannot hide a process that still needs recovery.
 func (s *Store) UnfinishedRuns() ([]Run, error) {
 	s.mu.Lock()
@@ -748,6 +825,11 @@ func (s *Store) UnfinishedRuns() ([]Run, error) {
 			out = append(out, cloneRun(run))
 		}
 	}
+	sortRunsNewest(out)
+	return out, nil
+}
+
+func sortRunsNewest(out []Run) {
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].AcceptedAt.Equal(out[j].AcceptedAt) {
 			return out[i].AcceptedAt.After(out[j].AcceptedAt)
@@ -757,7 +839,6 @@ func (s *Store) UnfinishedRuns() ([]Run, error) {
 		}
 		return out[i].N > out[j].N
 	})
-	return out, nil
 }
 
 func (s *Store) GetRun(id string, n uint64) (Run, error) {
@@ -819,14 +900,8 @@ func (s *Store) allocate(id, trigger, requestID string, scheduledFor, next, now 
 	if !ok || d.Deleted {
 		return Run{}, false, ErrNotFound
 	}
-	if !validInstant(now) {
-		return Run{}, false, validation("now is out of range")
-	}
-	if trigger == "schedule" && d.Spec.Schedule == "" {
-		return Run{}, false, validation("automation has no schedule")
-	}
-	if !next.IsZero() && (!validInstant(next) || next.Before(d.Next) || trigger != "schedule") {
-		return Run{}, false, validation("invalid next cursor")
+	if err := validateAllocationTiming(d, trigger, next, now); err != nil {
+		return Run{}, false, err
 	}
 	last := s.state.Counters[d.Key]
 	if opts.NumberFloor != nil {
@@ -839,8 +914,16 @@ func (s *Store) allocate(id, trigger, requestID string, scheduledFor, next, now 
 		decision = opts.Decide(d.Spec.Overlap, s.unfinishedRunsLocked(id))
 	}
 	r := Run{AutomationID: id, Key: d.Key, N: last + 1, Revision: 1, InvocationID: "inv-" + newID(), Phase: "queued", Trigger: trigger, ScheduledFor: scheduledFor.UTC(), AcceptedAt: now.UTC(), Spec: d.Spec, Input: input}
+	r.TriggerChain = slices.Clone(opts.TriggerChain)
+	if r.Spec.BotID != "" {
+		r.DefinitionRevision = d.Revision
+	}
 	if decision.SkipReason != "" {
 		r.Phase, r.Outcome, r.Result, r.CompletedAt = "terminal", "skipped", decision.SkipReason, now.UTC()
+	} else if err := prepareAllocatedRun(&r, opts.Prepare); err != nil {
+		r.Phase, r.Outcome, r.Result, r.CompletedAt = "terminal", "failed", err.Error(), now.UTC()
+		// A failed replacement must not affect earlier runs.
+		decision = Admission{}
 	}
 	st := s.copyState()
 	if err := applyAdmission(st, id, decision, now); err != nil {
@@ -879,6 +962,41 @@ func validateAllocationRequest(trigger, requestID, plugin string, scheduledFor t
 	if trigger == "schedule" && !validInstant(scheduledFor) {
 		return validation("scheduled_for is required")
 	}
+	return nil
+}
+
+func validateAllocationTiming(d storedDefinition, trigger string, next, now time.Time) error {
+	if !validInstant(now) {
+		return validation("now is out of range")
+	}
+	if trigger == "schedule" && d.Spec.Schedule == "" {
+		return validation("automation has no schedule")
+	}
+	if !next.IsZero() && (!validInstant(next) || next.Before(d.Next) || trigger != "schedule") {
+		return validation("invalid next cursor")
+	}
+	return nil
+}
+
+func prepareAllocatedRun(r *Run, prepare func(Run) (PreparedRun, error)) error {
+	var prepared PreparedRun
+	var err error
+	if prepare != nil {
+		prepared, err = prepare(cloneRun(*r))
+	}
+	if prepared.Bot != nil {
+		if r.Spec.BotID == "" || prepared.Bot.ID != r.Spec.BotID {
+			return validation("bot context does not match frozen spec")
+		}
+		r.Bot = new(*prepared.Bot)
+	}
+	if err != nil {
+		return err
+	}
+	if r.Spec.BotID != "" && prepared.Bot == nil {
+		return validation("attached run is missing its frozen bot context")
+	}
+	r.LogPath, r.ResultPath = prepared.LogPath, prepared.ResultPath
 	return nil
 }
 
@@ -968,7 +1086,10 @@ func (s *Store) UpdateRun(id string, n uint64, fn func(*Run) error) (Run, error)
 	if err := fn(&r); err != nil {
 		return Run{}, err
 	}
-	if r.AutomationID != old.AutomationID || r.Key != old.Key || r.N != old.N || r.Revision != old.Revision || r.InvocationID != old.InvocationID || !r.Spec.Equal(old.Spec) || !bytes.Equal(r.Input, old.Input) || r.Trigger != old.Trigger || !r.AcceptedAt.Equal(old.AcceptedAt) || !r.ScheduledFor.Equal(old.ScheduledFor) {
+	if r.AutomationID != old.AutomationID || r.Key != old.Key || r.N != old.N || r.Revision != old.Revision || r.InvocationID != old.InvocationID || !r.Spec.Equal(old.Spec) || !equalBotContext(r.Bot, old.Bot) || !bytes.Equal(r.Input, old.Input) || r.Trigger != old.Trigger || !r.AcceptedAt.Equal(old.AcceptedAt) || !r.ScheduledFor.Equal(old.ScheduledFor) {
+		return Run{}, ErrConflict
+	}
+	if r.DefinitionRevision != old.DefinitionRevision || !slices.Equal(r.TriggerChain, old.TriggerChain) {
 		return Run{}, ErrConflict
 	}
 	if old.Phase == "terminal" && (r.Phase != "terminal" || r.Outcome != old.Outcome) {
@@ -986,6 +1107,14 @@ func (s *Store) UpdateRun(id string, n uint64, fn func(*Run) error) (Run, error)
 	}
 	return cloneRun(r), nil
 }
+
+func equalBotContext(a, b *BotContext) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func (s *Store) SetNext(id string, next time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1102,6 +1231,9 @@ func (s *Store) save(st snapshot) error {
 	if err := validateSnapshot(st); err != nil {
 		return fmt.Errorf("%w: %v", ErrValidation, err)
 	}
+	encoded := mapSnapshotRuns(st, func(run Run) storedRun {
+		return storedRun{Run: run, Bot: run.Bot, TriggerChain: run.TriggerChain, DefinitionRevision: run.DefinitionRevision}
+	})
 	opts := json.DefaultOptionsV1()
 	for _, run := range st.Runs {
 		if len(run.Input) != 0 {
@@ -1110,7 +1242,7 @@ func (s *Store) save(st snapshot) error {
 			break
 		}
 	}
-	data, err := jsonv2.Marshal(st, opts)
+	data, err := jsonv2.Marshal(encoded, opts)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrValidation, err)
 	}

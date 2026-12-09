@@ -417,8 +417,8 @@ func TestAutomationCommandMetadata(t *testing.T) {
 	}
 	expected := map[string][]string{
 		"ls": {"state", "query", "project", "agent"}, "view": {},
-		"new":       {"name", "prompt-file", "path", "agent", "model", "schedule", "timezone", "workspace", "overlap", "timeout", "enabled", "key", "request-id"},
-		"update":    {"name", "prompt-file", "path", "agent", "model", "schedule", "timezone", "workspace", "overlap", "timeout", "enabled", "revision"},
+		"new":       {"name", "prompt-file", "path", "agent", "model", "schedule", "timezone", "workspace", "overlap", "timeout", "bot-id", "unattended", "enabled", "key", "request-id"},
+		"update":    {"name", "prompt-file", "path", "agent", "model", "schedule", "timezone", "workspace", "overlap", "timeout", "bot-id", "unattended", "enabled", "revision"},
 		"duplicate": {"name", "key", "enabled", "request-id"},
 		"delete":    {"yes", "f", "revision"}, "pause": {"revision"}, "resume": {"revision"},
 		"run": {"request-id", "input-file"}, "stop": {"run"}, "runs": {"offset", "limit"},

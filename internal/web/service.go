@@ -270,6 +270,8 @@ type AssistantThreadInfo struct {
 	Writes    int                     `json:"writes"`
 	Running   bool                    `json:"running"`
 	Messages  []AssistantMessage      `json:"messages,omitempty"`
+	// AnswerSubmissionID identifies a saved run answer still awaiting its first send.
+	AnswerSubmissionID string `json:"answer_submission_id,omitempty"`
 }
 
 // AssistantMessage is one user turn. The agent's side of the conversation comes
@@ -296,6 +298,8 @@ type AssistantMessageRequest struct {
 	Text     string `json:"text"`
 	Autonomy string `json:"autonomy,omitempty"`
 	Context  string `json:"context,omitempty"`
+	// SubmissionID is required by bot chats and ignored by ordinary Assistant.
+	SubmissionID string `json:"submission_id,omitempty"`
 }
 
 // AssistantActivityQuery is one poll of a thread, running or idle. After is the
@@ -329,6 +333,8 @@ type AssistantActivityInfo struct {
 	Tape     *logfmt.Tape            `json:"tape,omitempty"`
 	Gate     *assistant.Pending      `json:"gate,omitempty"`
 	Messages []AssistantMessage      `json:"messages,omitempty"`
+	// Submissions maps bot submission IDs to admitted turn numbers, even while running.
+	Submissions map[string]int `json:"submissions,omitempty"`
 
 	// Partial is the message being written, empty once the session file carries
 	// it. PartialGen is bumped by a new block, so a reader replaces rather than
@@ -684,17 +690,18 @@ type WorkflowCardProgress struct {
 }
 
 type TicketInfo struct {
-	Source        string   `json:"source,omitempty"`
-	Revision      string   `json:"revision,omitempty"`
-	CanEdit       bool     `json:"can_edit"`
-	CanControl    bool     `json:"can_control"`
-	CanClaim      bool     `json:"can_claim"`
-	MoveStatuses  []string `json:"move_statuses,omitempty"`
-	RefusalReason string   `json:"refusal_reason,omitempty"`
-	ClaimWarnings []string `json:"claim_warnings,omitempty"`
-	ID            string   `json:"id"`
-	Title         string   `json:"title"`
-	Status        string   `json:"status"`
+	Source        string            `json:"source,omitempty"`
+	Revision      string            `json:"revision,omitempty"`
+	CanEdit       bool              `json:"can_edit"`
+	CanControl    bool              `json:"can_control"`
+	CanClaim      bool              `json:"can_claim"`
+	MoveStatuses  []string          `json:"move_statuses,omitempty"`
+	RefusalReason string            `json:"refusal_reason,omitempty"`
+	ClaimWarnings []string          `json:"claim_warnings,omitempty"`
+	BotActions    []BotTicketAction `json:"bot_actions,omitempty"`
+	ID            string            `json:"id"`
+	Title         string            `json:"title"`
+	Status        string            `json:"status"`
 	// ExecutionActive describes ticket lifecycle, not OS-process liveness.
 	ExecutionActive bool   `json:"execution_active"`
 	Kontora         bool   `json:"kontora"`

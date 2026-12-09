@@ -33,11 +33,14 @@ func frozenAutomationFixture(t *testing.T, workspace string) (*testHarness, *Dae
 
 func freezeTestAutomation(t *testing.T, d *Daemon, definition automation.Definition, cfg *config.Config, request string) automation.Run {
 	t.Helper()
-	run, replay, err := d.automationStore.Allocate(definition.ID, "manual", request, time.Time{}, time.Time{}, time.Now())
+	run, replay, err := d.automationStore.AllocateWithOptions(definition.ID, "manual", request, time.Time{}, time.Time{}, time.Now(), automation.AllocationOptions{
+		Prepare: func(run automation.Run) (automation.PreparedRun, error) {
+			return d.prepareAutomationAdmission(run, cfg)
+		},
+	})
 	require.NoError(t, err)
 	require.False(t, replay)
-	run, err = d.freezeAutomationRun(run, cfg)
-	require.NoError(t, err)
+	require.Equal(t, "queued", run.Phase, run.Result)
 	return run
 }
 
@@ -50,10 +53,21 @@ func executeFrozenAutomation(d *Daemon, run automation.Run) bool {
 	return d.executeAutomation(execution)
 }
 
+func readAutomationPromptForTest(t *testing.T, run automation.Run) string {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(run.ResultPath), "prompt.txt")
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(raw)
+}
+
 func TestAutomationLaunchFreezesSelectedConfiguration(t *testing.T) {
 	h, d, definition, cfg := frozenAutomationFixture(t, "repo")
 	marker := filepath.Join(t.TempDir(), "hook")
-	cfg.Environment = map[string]string{"LAUNCH_VALUE": "global", "ERASE_ME": "global", "KONTORA_RESULT_TICKET": "wrong-ticket", "KONTORA_OPERATOR_TOKEN": "wrong-credential"}
+	cfg.Environment = map[string]string{"LAUNCH_VALUE": "global", "ERASE_ME": "global", "KONTORA_RESULT_TICKET": "wrong-ticket", "KONTORA_OPERATOR_TOKEN": "wrong-credential", "KONTORA_BOT_TOKEN": "wrong-bot-token"}
 	cfg.Web.Token = "unrelated-web-secret"
 	cfg.Agents[definition.Agent] = config.Agent{Binary: "pi", Args: []string{"--model", "claude-haiku-4-5", "--thinking", "low"}, Effort: "medium", Environment: map[string]string{"LAUNCH_VALUE": "selected", "ERASE_ME": ""}, FailurePatterns: []string{}}
 	cfg.Agents["unselected"] = config.Agent{Binary: "pi", Environment: map[string]string{"SECRET": "unrelated-agent-secret"}}
@@ -67,6 +81,7 @@ func TestAutomationLaunchFreezesSelectedConfiguration(t *testing.T) {
 	d.agentLookup = func(string) (string, error) { return "/bin/true", nil }
 	t.Setenv("KONTORA_RESULT_FILE", "/not/this/run")
 	t.Setenv("KONTORA_MANAGED_NONCE", "inherited-credential")
+	t.Setenv("KONTORA_BOT_URL", "inherited-bot-url")
 	t.Setenv("KONTORA_CHECKPOINT_FILE", "inherited-checkpoint")
 	run := freezeTestAutomation(t, d, definition, cfg, "frozen")
 	launch, err := readAutomationLaunch(run)
@@ -82,7 +97,7 @@ func TestAutomationLaunchFreezesSelectedConfiguration(t *testing.T) {
 	}
 	raw, err := os.ReadFile(filepath.Join(launch.Paths.Dir, "launch.json"))
 	require.NoError(t, err)
-	for _, secret := range []string{"unrelated-web-secret", "unrelated-agent-secret", "wrong-credential", "inherited-credential", "inherited-checkpoint"} {
+	for _, secret := range []string{"unrelated-web-secret", "unrelated-agent-secret", "wrong-credential", "inherited-credential", "inherited-checkpoint", "wrong-bot-token", "inherited-bot-url"} {
 		require.NotContains(t, string(raw), secret)
 	}
 	for _, path := range []string{launch.Paths.Dir, filepath.Join(launch.Paths.Dir, "launch.json"), launch.Paths.Capture, launch.Paths.Composed} {
@@ -109,7 +124,7 @@ func TestAutomationLaunchFreezesSelectedConfiguration(t *testing.T) {
 	require.Equal(t, "/bin/true", captured.Binary)
 	require.Equal(t, "selected", captured.Env["LAUNCH_VALUE"])
 	require.Equal(t, "", captured.Env["ERASE_ME"])
-	for _, key := range []string{"KONTORA_RESULT_TICKET", "KONTORA_TICKET_ID", "KONTORA_STAGE", "KONTORA_OPERATOR_TOKEN", "KONTORA_MANAGED_NONCE", "KONTORA_CHECKPOINT_FILE"} {
+	for _, key := range []string{"KONTORA_RESULT_TICKET", "KONTORA_TICKET_ID", "KONTORA_STAGE", "KONTORA_OPERATOR_TOKEN", "KONTORA_MANAGED_NONCE", "KONTORA_CHECKPOINT_FILE", "KONTORA_BOT_TOKEN", "KONTORA_BOT_URL"} {
 		require.Empty(t, captured.Env[key])
 	}
 	require.Equal(t, run.InvocationID, captured.Env["KONTORA_INVOCATION_ID"])
@@ -130,12 +145,14 @@ func TestAutomationLaunchMissingSnapshotFailsClosed(t *testing.T) {
 	for _, frozen := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unfrozen allocation", true: "missing snapshot"}[frozen], func(t *testing.T) {
 			_, d, definition, cfg := frozenAutomationFixture(t, "repo")
-			run, _, err := d.automationStore.Allocate(definition.ID, "manual", "run", time.Time{}, time.Time{}, time.Now())
-			require.NoError(t, err)
+			var run automation.Run
 			if frozen {
-				run, err = d.freezeAutomationRun(run, cfg)
-				require.NoError(t, err)
+				run = freezeTestAutomation(t, d, definition, cfg, "run")
 				require.NoError(t, os.Remove(filepath.Join(filepath.Dir(run.ResultPath), "launch.json")))
+			} else {
+				var err error
+				run, _, err = d.automationStore.Allocate(definition.ID, "manual", "run", time.Time{}, time.Time{}, time.Now())
+				require.NoError(t, err)
 			}
 			called := false
 			d.runner = func(context.Context, RunnerParams) (process.Result, error) {
@@ -155,14 +172,12 @@ func TestAutomationLaunchMissingSnapshotFailsClosed(t *testing.T) {
 func TestAutomationLaunchAcceptanceFailureIsDurable(t *testing.T) {
 	_, d, definition, cfg := frozenAutomationFixture(t, "repo")
 	delete(cfg.Agents, definition.Agent)
-	run, _, err := d.automationStore.Allocate(definition.ID, "manual", "request", time.Time{}, time.Time{}, time.Now())
+	run, err := d.RunAutomation(definition.ID, "request", nil)
 	require.NoError(t, err)
-	run, err = d.freezeAutomationRun(run, cfg)
-	require.ErrorContains(t, err, "not configured")
 	require.Equal(t, "terminal", run.Phase)
 	require.Equal(t, "failed", run.Outcome)
-	_, err = os.Stat(filepath.Join(filepath.Dir(run.ResultPath), "launch.json"))
-	require.ErrorIs(t, err, os.ErrNotExist)
+	require.Contains(t, run.Result, "not configured")
+	require.Empty(t, run.ResultPath)
 	replay, found, err := d.automationStore.Allocate(definition.ID, "manual", "request", time.Time{}, time.Time{}, time.Now())
 	require.NoError(t, err)
 	require.True(t, found)
@@ -181,8 +196,8 @@ func TestAutomationLaunchSnapshotBindingAndPrivacy(t *testing.T) {
 	mismatch.InvocationID = "different-invocation"
 	_, err = readAutomationLaunch(mismatch)
 	require.ErrorContains(t, err, "identity")
-	_, err = d.freezeAutomationRun(run, cfg)
-	require.ErrorIs(t, err, automation.ErrConflict)
+	_, err = d.freezeAutomationLaunch(run, cfg)
+	require.ErrorContains(t, err, "reserving run artifacts")
 	second := freezeTestAutomation(t, d, definition, cfg, "second")
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)

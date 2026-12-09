@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -9,9 +10,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/automation"
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
@@ -26,7 +29,13 @@ type automationCreateIntent struct {
 func contentHash(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
 func (d *Daemon) CreateAutomation(requestID, key string, input automation.Spec) (automation.Definition, error) {
-	d.configMutationMu.Lock()
+	return d.createAutomation(context.Background(), requestID, key, input)
+}
+
+func (d *Daemon) createAutomation(ctx context.Context, requestID, key string, input automation.Spec) (automation.Definition, error) {
+	if err := lockWithContext(ctx, &d.configMutationMu); err != nil {
+		return automation.Definition{}, err
+	}
 	defer d.configMutationMu.Unlock()
 	input = input.Normalize()
 	if err := input.Validate(); err != nil {
@@ -74,7 +83,7 @@ func (d *Daemon) CreateAutomation(requestID, key string, input automation.Spec) 
 			return *intent.Result, nil
 		}
 		if contentHash(before) == intent.After {
-			if err := d.reloadConfig(); err != nil {
+			if err := d.reloadAutomationConfig(ctx); err != nil {
 				return automation.Definition{}, err
 			}
 			return d.finishAutomationCreate(path, intent)
@@ -103,8 +112,7 @@ func (d *Daemon) CreateAutomation(requestID, key string, input automation.Spec) 
 	if err := saveAutomationIntent(path, intent); err != nil {
 		return automation.Definition{}, err
 	}
-	expected := string(before)
-	if err := d.replaceConfig(string(after), &expected); err != nil {
+	if _, err := d.replaceScopedConfig(ctx, before, after); err != nil {
 		return automation.Definition{}, err
 	}
 	return d.finishAutomationCreate(path, intent)
@@ -148,17 +156,28 @@ func (d *Daemon) UpdateAutomation(id string, revision uint64, input automation.S
 		return row, automation.ErrConflict
 	}
 	input = input.Normalize()
+	// Changing an existing attachment and granting writes are separate steps,
+	// even when the previous bot did not have a grant.
+	if row.BotID != "" && input.BotID != row.BotID {
+		input.Unattended = false
+	}
 	if err := input.Validate(); err != nil {
 		return row, err
 	}
-	if err := d.mutateAutomationConfig(row, &input); err != nil {
+	if err := d.mutateAutomationConfig(context.Background(), row, &input); err != nil {
 		return row, err
 	}
 	return d.GetAutomation(id)
 }
 
 func (d *Daemon) DeleteAutomation(id string, revision uint64) error {
-	d.configMutationMu.Lock()
+	return d.deleteAutomation(context.Background(), id, revision)
+}
+
+func (d *Daemon) deleteAutomation(ctx context.Context, id string, revision uint64) error {
+	if err := lockWithContext(ctx, &d.configMutationMu); err != nil {
+		return err
+	}
 	defer d.configMutationMu.Unlock()
 	row, err := d.GetAutomation(id)
 	if err != nil {
@@ -167,10 +186,10 @@ func (d *Daemon) DeleteAutomation(id string, revision uint64) error {
 	if row.Revision != revision {
 		return automation.ErrConflict
 	}
-	return d.mutateAutomationConfig(row, nil)
+	return d.mutateAutomationConfig(ctx, row, nil)
 }
 
-func (d *Daemon) mutateAutomationConfig(row automation.Definition, input *automation.Spec) error {
+func (d *Daemon) mutateAutomationConfig(ctx context.Context, row automation.Definition, input *automation.Spec) error {
 	_, before, _, err := d.configDocument()
 	if err != nil {
 		return err
@@ -196,8 +215,7 @@ func (d *Daemon) mutateAutomationConfig(row automation.Definition, input *automa
 	if err := saveAutomationIntent(path, intent); err != nil {
 		return err
 	}
-	expected := string(before)
-	if err := d.replaceConfig(string(after), &expected); err != nil {
+	if _, err := d.replaceScopedConfig(ctx, before, after); err != nil {
 		return err
 	}
 	if input == nil {
@@ -212,4 +230,44 @@ func (d *Daemon) mutateAutomationConfig(row automation.Definition, input *automa
 	}
 	d.automationChanged()
 	return os.Remove(path)
+}
+
+// A bot config save must check authorization after taking reloadMu and keep
+// automationMu through the durable write. Release automationMu before reload,
+// which also needs it to publish the next definition and config snapshots.
+// The caller holds configMutationMu.
+func (d *Daemon) replaceScopedConfig(ctx context.Context, before, after []byte) (*config.Config, error) {
+	expected := string(before)
+	if botOperation(ctx).capability.botID == "" {
+		return d.replaceConfigSnapshot(string(after), &expected)
+	}
+	if err := lockWithContext(ctx, &d.reloadMu); err != nil {
+		return nil, err
+	}
+	defer d.reloadMu.Unlock()
+	unlock, err := d.lockBotMutation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unlock = sync.OnceFunc(unlock)
+	defer unlock()
+	return d.replaceConfigAndReload(string(after), &expected, func() (*config.Config, error) {
+		unlock() // Called only after the config write is durable.
+		return d.reloadConfigLocked()
+	})
+}
+
+func (d *Daemon) reloadAutomationConfig(ctx context.Context) error {
+	if err := lockWithContext(ctx, &d.reloadMu); err != nil {
+		return err
+	}
+	defer d.reloadMu.Unlock()
+	unlock, err := d.lockBotMutation(ctx)
+	if err != nil {
+		return err
+	}
+	// The config was already durably accepted; this is only its recovery.
+	unlock()
+	_, err = d.reloadConfigLocked()
+	return err
 }

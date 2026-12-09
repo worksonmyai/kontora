@@ -702,6 +702,7 @@ export function kontoraTickets() {
           if (!this.editing) {
             this.selectedTicket = this.isSecondary(previous) && !this.detailLoading ? { ...full, revision: previous.revision } : full;
           }
+          if (this.editing) this.selectedTicket.bot_actions = full.bot_actions;
           this.supersedeTicketHydration();
           this.scheduleBoardFlush();
           return;
@@ -866,7 +867,7 @@ export function kontoraTickets() {
     // Board entries omit detail-only data: keeping the body and notes would
     // pin the full text in memory, and Run reviews saved settings from detail.
     boardEntry(ticket) {
-      var { body, notes, description, description_tail, run_preview, ...rest } = ticket;
+      var { body, notes, description, description_tail, run_preview, bot_actions, ...rest } = ticket;
       return rest;
     },
 
@@ -875,6 +876,7 @@ export function kontoraTickets() {
       ['body', 'description', 'description_tail'].forEach(key => {
         if (key in previous) merged[key] = previous[key];
       });
+      if (!('bot_actions' in update) && 'bot_actions' in previous) merged.bot_actions = previous.bot_actions;
       // A secondary revision authorizes Claim of the displayed document, not an unseen SSE update.
       if (this.isSecondary(previous)) merged.revision = previous.revision;
       return merged;
@@ -1103,6 +1105,7 @@ export function kontoraTickets() {
         this.daemonConnected = true;
         this.companionRefresh();
         this.automationsRefresh();
+        void this.botsRefreshActivity?.();
         if (this.currentView === 'archive') {
           this.archiveLoad();
           if (this.archiveDetailOpen()) {
@@ -1125,12 +1128,19 @@ export function kontoraTickets() {
           this._settingsRefreshForm();
         }
       });
-      on('automations_updated', () => { this.automationsRefresh(); });
+      on('automations_updated', () => { this.automationsRefresh(); void this.botsRefreshActivity?.(); });
       on('companion_updated', () => { this.companionRefresh(); });
       on('ticket_sources_changed', () => {
         if (this.boardScoped) this.ticketLookupRefresh?.();
         if (this.boardScoped && this.scopedBoardPlan()) this.invalidateBoardQuery();
         else this.resyncTickets();
+      });
+      on('ticket_bot_actions_updated', e => {
+        const selected = this.selectedTicket || this.selectedEpic;
+        if (!selected || this.isSecondary(selected) || selected.id !== JSON.parse(e.data).id) return;
+        ++this._selectedTicketUpdateSeq;
+        if (this.currentView === 'archive') void this.refreshSelectedTicket({ fresh: true })?.catch(() => {});
+        else void this.reloadTicketDetail({ fresh: true });
       });
       on('ticket_updated', (e) => {
         this.queueTicketUpdate(stampPluginRelease(JSON.parse(e.data)));

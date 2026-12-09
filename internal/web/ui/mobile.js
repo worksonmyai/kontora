@@ -504,6 +504,7 @@ export function kontoraMobile() {
         board: '<rect x="3" y="4" width="7" height="16" rx="2"/><rect x="14" y="4" width="7" height="10" rx="2"/>',
         settings: '<path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',
         automations: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+        bots: '<rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 7V4M8 13h.01M16 13h.01"/>',
         more: '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
       };
       const icon = Object.hasOwn(paths, key) ? paths[key] : paths.open;
@@ -553,6 +554,7 @@ export function kontoraMobile() {
         { key: 'stats', icon: 'stats', label: 'Stats', count: this.mobileTicketCountKnown() ? (done ?? 0).toLocaleString() + ' done' : '' },
         { key: 'archive', icon: ':archive', label: 'Archive', count: this.mobileArchiveCount?.toLocaleString() ?? '' },
         { key: 'settings', icon: 'settings', label: 'Settings' },
+        { key: 'bots', icon: 'bots', label: 'Bots' },
       ];
     },
 

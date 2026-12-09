@@ -137,6 +137,10 @@ func (d *Daemon) plannotatorReviewRefusal(t *ticket.Ticket) error {
 //
 // After the session starts, failures go over SSE as plannotator_finished(outcome=error).
 func (d *Daemon) StartPlannotatorReview(id string) error {
+	return d.startPlannotatorReview(context.Background(), id)
+}
+
+func (d *Daemon) startPlannotatorReview(requestCtx context.Context, id string) error {
 	log := d.ticketLog(id)
 
 	if !ticket.IsSafeID(id) {
@@ -163,7 +167,7 @@ func (d *Daemon) StartPlannotatorReview(id string) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var review *plannotatorReview
-	err = d.withTicketMutation(func(repo app.MutationRepository) error {
+	err = d.withTicketMutationContext(requestCtx, func(repo app.MutationRepository) error {
 		if _, running := d.plannotator[id]; running {
 			return web.ErrPlannotatorInFlight
 		}

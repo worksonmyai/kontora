@@ -21,7 +21,10 @@ func TestRunBeforeReleaseFailsClosed(t *testing.T) {
 		for _, cancelInCallback := range []bool{false, true} {
 			t.Run(fmt.Sprintf("interactive=%v/cancel=%v", interactive, cancelInCallback), func(t *testing.T) {
 				dir := t.TempDir()
-				t.Setenv("TMPDIR", dir)
+				shared := filepath.Join(dir, "shared tmp's")
+				require.NoError(t, os.Mkdir(shared, 0o777))
+				require.NoError(t, os.Chmod(shared, 0o777|os.ModeSticky))
+				t.Setenv("TMPDIR", shared)
 				marker := filepath.Join(dir, "started")
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -32,6 +35,7 @@ func TestRunBeforeReleaseFailsClosed(t *testing.T) {
 					SessionName: testSession, TicketID: "release-" + randomSuffix(), Dir: dir,
 					Binary: "/usr/bin/touch", Args: []string{marker}, LogFile: filepath.Join(dir, "pane.log"),
 					Interactive: interactive, IdleChannel: "idle-" + randomSuffix(),
+					Env: map[string]string{"KONTORA_BOT_TOKEN": "live-credential"},
 					OnWindowCreated: func(created WindowIdentity) error {
 						id = created
 						t.Cleanup(func() { _ = KillWindowIdentity(id) })
@@ -40,13 +44,22 @@ func TestRunBeforeReleaseFailsClosed(t *testing.T) {
 					BeforeRelease: func() error {
 						called = true
 						assert.Equal(t, "1", controlTmux(t, "display-message", "-p", "-t", id.WindowID, "#{pane_pipe}"))
-						gate, err := filepath.Glob(filepath.Join(dir, "kontora-gate-*"))
+						launch, err := filepath.Glob(filepath.Join(shared, "kontora-launch-*"))
 						require.NoError(t, err)
-						require.Len(t, gate, 1)
-						assert.DirExists(t, gate[0])
-						files, err := os.ReadDir(gate[0])
+						require.Len(t, launch, 1)
+						info, err := os.Stat(launch[0])
 						require.NoError(t, err)
-						assert.Empty(t, files, "gate must begin with no signal file")
+						assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+						files, err := os.ReadDir(launch[0])
+						require.NoError(t, err)
+						require.Len(t, files, 1, "gate and exit files must initially be absent")
+						wrapper := filepath.Join(launch[0], files[0].Name())
+						info, err = os.Stat(wrapper)
+						require.NoError(t, err)
+						assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+						raw, err := os.ReadFile(wrapper)
+						require.NoError(t, err)
+						assert.Contains(t, string(raw), "export KONTORA_BOT_TOKEN='live-credential'")
 						assert.NoFileExists(t, marker)
 						if cancelInCallback {
 							cancel()
@@ -67,6 +80,9 @@ func TestRunBeforeReleaseFailsClosed(t *testing.T) {
 				require.NoError(t, err)
 				assert.False(t, present)
 				assert.NoFileExists(t, marker)
+				launch, err := filepath.Glob(filepath.Join(shared, "kontora-launch-*"))
+				require.NoError(t, err)
+				assert.Empty(t, launch)
 			})
 		}
 	}

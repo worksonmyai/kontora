@@ -414,23 +414,23 @@ func TestAutomationPromptContext(t *testing.T) {
 	spec.Workspace = "repo"
 	def, err = d.UpdateAutomation(def.ID, def.Revision, spec)
 	require.NoError(t, err)
-	captured := make(chan RunnerParams, 1)
-	d.runner = func(_ context.Context, p RunnerParams) (process.Result, error) {
-		captured <- p
-		return process.Result{ExitCode: 0, Termination: process.TerminationProcessGroupGone}, nil
-	}
 	run, err := d.RunAutomation(def.ID, "current", []byte(`{"ticket_id":"tst-input"}`))
 	require.NoError(t, err)
+	var p RunnerParams
+	d.runner = func(_ context.Context, params RunnerParams) (process.Result, error) {
+		p = params
+		return process.Result{ExitCode: 0, Termination: process.TerminationProcessGroupGone}, nil
+	}
 	assert.True(t, automationTakeJob(t, d).run(context.Background()))
-	p := <-captured
 	require.NotEmpty(t, p.Args)
+	prompt := p.Args[len(p.Args)-1]
 	saved, err := d.automationStore.GetRun(def.ID, run.N)
 	require.NoError(t, err)
-	assert.Contains(t, p.Args[len(p.Args)-1], fmt.Sprintf(`daily-report|3|manual|%s|Previous report|repository context|tst-input|{"ticket_id":"tst-input"}`, saved.Branch))
-	assert.Contains(t, p.Args[len(p.Args)-1], "kontora result --input-file")
-	assert.Contains(t, p.Args[len(p.Args)-1], "If you cannot ask, record why.")
-	assert.Contains(t, p.Args[len(p.Args)-1], "Use blocked only when none of these steps lets you finish the required work.")
-	assert.Contains(t, p.Args[len(p.Args)-1], def.ID)
+	assert.Contains(t, prompt, fmt.Sprintf(`daily-report|3|manual|%s|Previous report|repository context|tst-input|{"ticket_id":"tst-input"}`, saved.Branch))
+	assert.Contains(t, prompt, "kontora result --input-file")
+	assert.Contains(t, prompt, "If you cannot ask, record why.")
+	assert.Contains(t, prompt, "Use blocked only when none of these steps lets you finish the required work.")
+	assert.Contains(t, prompt, def.ID)
 	repo, err := filepath.EvalSymlinks(h.repoDir)
 	require.NoError(t, err)
 	assert.Equal(t, repo, p.Dir)

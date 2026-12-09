@@ -25,18 +25,20 @@ var (
 )
 
 type Spec struct {
-	Name      string    `json:"name" yaml:"name"`
-	Prompt    string    `json:"prompt" yaml:"prompt"`
-	Path      string    `json:"path" yaml:"path"`
-	Agent     string    `json:"agent" yaml:"agent"`
-	Model     string    `json:"model" yaml:"model"`
-	Schedule  string    `json:"schedule" yaml:"schedule"`
-	Timezone  string    `json:"timezone" yaml:"timezone"`
-	Workspace string    `json:"workspace" yaml:"workspace"`
-	Overlap   string    `json:"overlap" yaml:"overlap"`
-	Timeout   string    `json:"timeout" yaml:"timeout"`
-	Enabled   bool      `json:"enabled" yaml:"enabled"`
-	On        []Trigger `json:"on,omitempty" yaml:"on,omitempty"`
+	Name       string    `json:"name" yaml:"name"`
+	Prompt     string    `json:"prompt" yaml:"prompt"`
+	Path       string    `json:"path" yaml:"path"`
+	Agent      string    `json:"agent" yaml:"agent"`
+	Model      string    `json:"model" yaml:"model"`
+	Schedule   string    `json:"schedule" yaml:"schedule"`
+	Timezone   string    `json:"timezone" yaml:"timezone"`
+	Workspace  string    `json:"workspace" yaml:"workspace"`
+	Overlap    string    `json:"overlap" yaml:"overlap"`
+	Timeout    string    `json:"timeout" yaml:"timeout"`
+	Enabled    bool      `json:"enabled" yaml:"enabled"`
+	On         []Trigger `json:"on,omitempty" yaml:"on,omitempty"`
+	BotID      string    `json:"bot_id,omitempty" yaml:"bot_id,omitempty"`
+	Unattended bool      `json:"unattended,omitempty" yaml:"unattended,omitempty"`
 }
 
 const (
@@ -105,7 +107,7 @@ func (s Spec) Equal(other Spec) bool {
 	return s.Name == other.Name && s.Prompt == other.Prompt && s.Path == other.Path &&
 		s.Agent == other.Agent && s.Model == other.Model && s.Schedule == other.Schedule &&
 		s.Timezone == other.Timezone && s.Workspace == other.Workspace && s.Overlap == other.Overlap &&
-		s.Timeout == other.Timeout && s.Enabled == other.Enabled &&
+		s.Timeout == other.Timeout && s.Enabled == other.Enabled && s.BotID == other.BotID && s.Unattended == other.Unattended &&
 		slices.EqualFunc(s.On, other.On, func(a, b Trigger) bool {
 			return a.Event == b.Event && a.Project == b.Project && slices.Equal(a.To, b.To) && slices.Equal(a.From, b.From)
 		})
@@ -134,6 +136,9 @@ func (s Spec) Validate() error {
 		if !textValid(f.value, f.limit, f.multiline) || (f.required && strings.TrimSpace(f.value) == "") {
 			return validation("invalid %s", f.name)
 		}
+	}
+	if s.Unattended && s.BotID == "" {
+		return validation("unattended requires bot_id")
 	}
 	if s.Workspace != "worktree" && s.Workspace != "repo" {
 		return validation("workspace must be worktree or repo")
@@ -196,10 +201,21 @@ type SchedulingRow struct {
 type AllocationOptions struct {
 	Plugin string
 	Input  json.RawMessage
-	// Decide receives unfinished runs newest first. Neither callback may call the store.
+	// TriggerChain contains the ancestor automation IDs of a bot-triggered run.
+	TriggerChain []string
+	// Callbacks run inside the allocation transaction and must not call the store.
+	// Decide receives unfinished runs newest first.
 	Decide func(overlap string, unfinished []Run) Admission
 	// NumberFloor accounts for existing artifacts outside this store.
 	NumberFloor func(key string, spec Spec) uint64
+	// Prepare freezes launch inputs for a new, non-skipped run before replacing
+	// any older runs. Failure consumes the receipt as a terminal failed run.
+	Prepare func(run Run) (PreparedRun, error)
+}
+
+type PreparedRun struct {
+	Bot                 *BotContext
+	LogPath, ResultPath string
 }
 
 type Admission struct {
@@ -207,6 +223,14 @@ type Admission struct {
 	Supersede  []uint64
 	StopQueued []uint64
 	Input      json.RawMessage
+}
+
+type BotContext struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Brief          string `json:"brief"`
+	MemoryRevision uint64 `json:"memory_revision"`
+	Memory         string `json:"memory"`
 }
 
 type Run struct {
@@ -240,6 +264,13 @@ type Run struct {
 	StopReason       string          `json:"stop_reason"`
 	Termination      string          `json:"termination"`
 	Input            json.RawMessage `json:"input,omitempty"`
+	// TriggerChain is immutable ancestry persisted only in the store snapshot.
+	TriggerChain []string `json:"-" yaml:"-"`
+	// Private context is serialized only in the store snapshot, not in run responses.
+	Bot *BotContext `json:"-" yaml:"-"`
+	// DefinitionRevision binds the frozen bot grant to the admitted definition.
+	// Revision above changes with the run's lifecycle and cannot serve this purpose.
+	DefinitionRevision uint64 `json:"-" yaml:"-"`
 }
 
 func ValidateInput(input json.RawMessage) error {
@@ -299,6 +330,10 @@ func validInstant(t time.Time) bool { return !t.IsZero() && t.Year() >= 1 && t.Y
 func cloneRun(r Run) Run {
 	r.Spec = r.Spec.clone()
 	r.Input = bytes.Clone(r.Input)
+	r.TriggerChain = slices.Clone(r.TriggerChain)
+	if r.Bot != nil {
+		r.Bot = new(*r.Bot)
+	}
 	if r.ExitCode != nil {
 		r.ExitCode = new(*r.ExitCode)
 	}

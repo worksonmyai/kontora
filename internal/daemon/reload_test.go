@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,6 +66,7 @@ func newReloadHarness(t *testing.T) *reloadHarness {
 	// exported TICKETS_DIR would otherwise replace the harness's own store.
 	t.Setenv(config.TicketsDirEnvVar, "")
 	t.Setenv(config.LegacyTicketsDirEnvVar, "")
+	t.Setenv(config.ServerTokenEnvVar, "")
 	rh := &reloadHarness{
 		testHarness: h,
 		configPath:  filepath.Join(t.TempDir(), "config.yaml"),
@@ -184,19 +187,18 @@ func (h *reloadHarness) newDaemonWithConfig(t *testing.T, content string, opts .
 	cfg, plugins, err := (configload.Loader{}).LoadPlugins(t.Context(), h.configPath)
 	require.NoError(t, err, "initial config must load")
 	cfg.ApplyEnvOverrides()
-	cfg.ApplyServerEnvOverrides()
 
-	base := make([]Option, 0, 7+len(opts))
-	base = append(base,
+	base := []Option{
+		WithWebTokenOverride(strings.TrimSpace(os.Getenv(config.ServerTokenEnvVar))),
 		WithLogger(slog.New(slog.NewTextHandler(h.logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))),
-		WithDebounce(50*time.Millisecond),
+		WithDebounce(50 * time.Millisecond),
 		WithLockPath(h.lockPath),
 		WithConfigPath(h.configPath),
 		WithLoadedPlugins(plugins),
 		WithRunner(DirectRunner),
 		WithAgentLookup(passthroughAgentLookup),
 		WithSkipOrphanCleanup(),
-	)
+	}
 	return New(cfg, append(base, opts...)...)
 }
 
@@ -602,6 +604,100 @@ notifications:
 	assert.NotContains(t, logs, "KONTORA_TG_", "notification credentials must never be logged")
 	assert.NotContains(t, logs, "field=notifications.")
 	assert.NotContains(t, logs, "field=max_concurrent_")
+}
+
+func TestReload_WebTokenFileRotation(t *testing.T) {
+	h := newReloadHarness(t)
+	path := filepath.Join(t.TempDir(), "web-token")
+	const first, second = "first-private-token", "second-private-token"
+	require.NoError(t, os.WriteFile(path, []byte(first+"\n"), 0o600))
+	initial := h.yaml(configOpts{agent1Binary: "pi", extra: "assistant: {agent: agent1}\n"})
+	initial = strings.Replace(initial, "web:\n  enabled: false", fmt.Sprintf("web:\n  token: {file: %q}", path), 1)
+
+	stub := &stubTurns{turns: make(chan spawnedTurn, 1)}
+	start := func(content string) (*Daemon, func()) {
+		t.Helper()
+		d := h.newDaemonWithConfig(t, content, WithConfigOverride(func(cfg *config.Config) { cfg.Web.Port = 0 }), WithTurnSpawner(stub.spawn))
+		return d, runDaemon(t, d)
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	request := func(d *Daemon, method, path, token string, body io.Reader, wantStatus int) string {
+		t.Helper()
+		addr := d.webAddr.Load()
+		require.NotNil(t, addr)
+		req, err := http.NewRequestWithContext(t.Context(), method, "http://"+*addr+path, body)
+		require.NoError(t, err)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := client.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+		require.Equal(t, wantStatus, res.StatusCode, "%s %s: %s", method, path, data)
+		return string(data)
+	}
+	checkAssistant := func(d *Daemon, wantToken string) {
+		t.Helper()
+		thread, err := d.CreateAssistantThread(web.CreateAssistantThreadRequest{})
+		require.NoError(t, err)
+		require.NoError(t, d.PostAssistantMessage(thread.ID, web.AssistantMessageRequest{Text: "list tickets"}))
+		env := stub.next(t).env
+		assert.Equal(t, "http://"+*d.webAddr.Load(), env[assistantURLEnv])
+		assert.Equal(t, wantToken, env[assistantTokenEnv])
+		waitIdle(t, d, thread.ID)
+	}
+
+	d, stop := start(initial)
+	request(d, http.MethodGet, "/api/config", "", nil, http.StatusUnauthorized)
+	request(d, http.MethodGet, "/api/config", first, nil, http.StatusOK)
+	var raw map[string]string
+	require.NoError(t, json.Unmarshal([]byte(request(d, http.MethodGet, "/api/config/raw", first, nil, http.StatusOK)), &raw))
+	assert.Equal(t, initial, raw["content"])
+	assert.NotContains(t, raw["content"], first)
+	checkAssistant(d, first)
+
+	require.NoError(t, os.Remove(path))
+	changed := strings.Replace(initial, "max_concurrent_agents: 4", "max_concurrent_agents: 7", 1)
+	body, err := json.Marshal(map[string]string{"content": changed, "expected_content": initial})
+	require.NoError(t, err)
+	request(d, http.MethodPut, "/api/config/raw", first, bytes.NewReader(body), http.StatusNoContent)
+	assert.Equal(t, 7, d.config().MaxConcurrentAgents)
+	assert.Equal(t, config.WebTokenSource{File: path}, d.config().Web.Token)
+	request(d, http.MethodGet, "/api/config", first, nil, http.StatusOK)
+	checkAssistant(d, first)
+
+	require.NoError(t, os.WriteFile(path, []byte(second), 0o600))
+	request(d, http.MethodGet, "/api/config", second, nil, http.StatusUnauthorized)
+	stop()
+
+	d, _ = start(changed)
+	request(d, http.MethodGet, "/api/config", first, nil, http.StatusUnauthorized)
+	request(d, http.MethodGet, "/api/config", second, nil, http.StatusOK)
+	checkAssistant(d, second)
+}
+
+func TestReload_WebTokenOverrideSuppressesReferenceWarning(t *testing.T) {
+	h := newReloadHarness(t)
+	t.Setenv(config.ServerTokenEnvVar, " override-token \n")
+	initial := h.yaml(configOpts{})
+	withReference := func(path string) string {
+		return strings.Replace(initial, "web:\n  enabled: false", fmt.Sprintf("web:\n  token: {file: %q}", path), 1)
+	}
+	first := filepath.Join(t.TempDir(), "first")
+	second := filepath.Join(t.TempDir(), "second")
+	d := h.newDaemonWithConfig(t, withReference(first), WithConfigOverride(func(cfg *config.Config) { cfg.Web.Port = 0 }))
+	runDaemon(t, d)
+	h.writeConfigAtomic(t, withReference(second))
+	require.NoError(t, d.reloadConfig())
+	assert.NotContains(t, h.logBuf.String(), "field=web.token")
+	assert.NotContains(t, h.logBuf.String(), "override-token")
+	assert.Equal(t, config.WebTokenSource{File: first}, d.config().Web.Token)
 }
 
 func TestReload_PinsSecondaryTicketsDirs(t *testing.T) {

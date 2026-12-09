@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"io"
-	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -15,10 +14,10 @@ func ReadDaemonConnection(r io.Reader) (*Config, error) {
 	var fields struct {
 		TicketsDir string `yaml:"tickets_dir"`
 		Web        struct {
-			Enabled *bool  `yaml:"enabled"`
-			Host    string `yaml:"host"`
-			Port    int    `yaml:"port"`
-			Token   string `yaml:"token"`
+			Enabled *bool     `yaml:"enabled"`
+			Host    string    `yaml:"host"`
+			Port    int       `yaml:"port"`
+			Token   yaml.Node `yaml:"token"`
 		} `yaml:"web"`
 	}
 	var doc yaml.Node
@@ -28,8 +27,12 @@ func ReadDaemonConnection(r io.Reader) (*Config, error) {
 	if err := projectDaemonConnection(&doc).Decode(&fields); err != nil {
 		return nil, fmt.Errorf("parsing daemon connection settings: %w", err)
 	}
+	var token WebTokenSource
+	if err := token.UnmarshalYAML(&fields.Web.Token); err != nil {
+		return nil, err
+	}
 	cfg := &Config{TicketsDir: fields.TicketsDir, Web: Web{
-		Enabled: fields.Web.Enabled, Host: fields.Web.Host, Port: fields.Web.Port, Token: fields.Web.Token,
+		Enabled: fields.Web.Enabled, Host: fields.Web.Host, Port: fields.Web.Port, Token: token,
 	}}
 	cfg.applyDaemonConnectionDefaults()
 	if err := cfg.Web.ValidateConnection(); err != nil {
@@ -42,10 +45,7 @@ func (w Web) ValidateConnection() error {
 	if w.Port < 0 || w.Port > 65535 {
 		return fmt.Errorf("web.port must be between 1 and 65535 (or 0 for the default)")
 	}
-	if strings.ContainsFunc(w.Token, func(r rune) bool { return (r < ' ' && r != '\t') || r == 0x7f }) {
-		return fmt.Errorf("web.token contains an invalid HTTP header character")
-	}
-	return nil
+	return validateWebTokenHeader(w.Token.Literal, "web.token")
 }
 
 // YAML decoding rejects duplicate keys even for fields the destination ignores.
@@ -76,17 +76,19 @@ func projectDaemonConnection(root *yaml.Node) *yaml.Node {
 		case yaml.MappingNode:
 			for i := 0; i < len(node.Content); i += 2 {
 				field, value := node.Content[i], node.Content[i+1]
-				name := field
-				if name.Kind == yaml.AliasNode {
-					name = name.Alias
+				if field.Kind == yaml.ScalarNode && field.ShortTag() == "!!merge" && field.Value == "<<" {
+					out.Content = append(out.Content, field, project(value, web))
+					continue
+				}
+				var name string
+				if unalias(field).Kind != yaml.ScalarNode || field.Decode(&name) != nil {
+					continue
 				}
 				switch {
-				case field.ShortTag() == "!!merge" && field.Value == "<<":
-					value = project(value, web)
-				case !web && name.Value == "web":
+				case !web && name == "web":
 					value = project(value, true)
-				case !web && name.Value == "tickets_dir":
-				case web && (name.Value == "enabled" || name.Value == "host" || name.Value == "port" || name.Value == "token"):
+				case !web && name == "tickets_dir":
+				case web && (name == "enabled" || name == "host" || name == "port" || name == "token"):
 				default:
 					continue
 				}

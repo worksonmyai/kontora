@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -74,11 +73,7 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 		return nil, err
 	}
 	defer func() { plugins.Close() }()
-	// Same order as startup: the file, then the environment, then the
-	// command-line overrides. The environment runs before the restart-only pin
-	// below, so the pin still compares like with like.
 	next.ApplyEnvOverrides()
-	next.ApplyServerEnvOverrides()
 	if d.configOverride != nil {
 		d.configOverride(next)
 	}
@@ -90,7 +85,7 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	}
 
 	cur := d.config()
-	pinRestartOnly(cur, next, d.configuredTicketsDir, d.log)
+	d.pinRestartOnly(cur, next)
 	// Clock adjustments must not move revisions backwards within a daemon.
 	next.RuntimeRevision = max(d.configRevision(cur)+1, time.Now().UnixMicro())
 	// Plugin wait probes must select and validate against the same published config and runtime.
@@ -181,16 +176,16 @@ func (d *Daemon) pluginReloadFailed(err error) {
 // change would strand every existing log file. Applying half of one of these
 // settings, writing new tickets to a directory nothing watches for example, is
 // worse than ignoring it.
-func pinRestartOnly(cur, next *config.Config, configuredTicketsDir string, log *slog.Logger) {
+func (d *Daemon) pinRestartOnly(cur, next *config.Config) {
 	warn := func(field string, running, onDisk any) {
-		log.Warn("config field needs a daemon restart, keeping the running value",
+		d.log.Warn("config field needs a daemon restart, keeping the running value",
 			"field", field, "running", running, "on_disk", onDisk)
 	}
 	warnRedacted := func(field string) {
-		log.Warn("config field needs a daemon restart, keeping the running value", "field", field)
+		d.log.Warn("config field needs a daemon restart, keeping the running value", "field", field)
 	}
 
-	if next.TicketsDir != configuredTicketsDir {
+	if next.TicketsDir != d.configuredTicketsDir {
 		warn("tickets_dir", cur.TicketsDir, next.TicketsDir)
 	}
 	next.SetEffectiveTicketsDir(cur.TicketsDir)
@@ -234,7 +229,7 @@ func pinRestartOnly(cur, next *config.Config, configuredTicketsDir string, log *
 	if next.Web.Port != cur.Web.Port {
 		warn("web.port", cur.Web.Port, next.Web.Port)
 	}
-	if next.Web.Token != cur.Web.Token {
+	if d.webTokenOverride == "" && next.Web.Token != cur.Web.Token {
 		warnRedacted("web.token")
 	}
 	if !slices.Equal(next.Web.AllowedHosts, cur.Web.AllowedHosts) {

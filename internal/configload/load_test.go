@@ -37,8 +37,11 @@ pipelines:
 `
 
 func TestLoadRemoteDraft(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "daemon-only-token")
 	for _, tc := range []struct{ name, old, replacement, want string }{
 		{"accepts descriptor-dependent settings and port", "", "", ""},
+		{"accepts missing daemon token file", "agents:", fmt.Sprintf("web: {token: {file: %q}}\nagents:", missing), ""},
+		{"rejects relative token file", "agents:", "web: {token: {file: daemon-only-token}}\nagents:", "web.token"},
 		{"rejects unknown YAML field", "with: {token: placeholder}", "environment: {}", "field environment not found"},
 		{"rejects unknown alias", "mode: ci/checks", "mode: missing/checks", `plugin "missing" is not configured`},
 		{"requires timeout", ", timeout: 1h", "", "timeout is required for plugin wait modes"},
@@ -90,7 +93,7 @@ plugins: {ci: {path: missing.lua}}
 	cfg, err := LoadDaemonConnection(path)
 	require.NoError(t, err)
 	require.Equal(t, "/file-board", cfg.TicketsDir)
-	require.Equal(t, config.Web{Enabled: new(true), Host: "localhost", Port: 4321, Token: "on-disk"}, cfg.Web)
+	require.Equal(t, config.Web{Enabled: new(true), Host: "localhost", Port: 4321, Token: config.WebTokenSource{Literal: "on-disk"}}, cfg.Web)
 	require.Empty(t, cfg.Plugins)
 	_, err = Load(path)
 	require.Error(t, err)
@@ -102,7 +105,7 @@ plugins: {ci: {path: missing.lua}}
 	t.Setenv(config.TicketsDirEnvVar, " /preferred-board ")
 	require.Equal(t, config.TicketsDirEnvVar, cfg.ApplyEnvOverrides())
 	require.Equal(t, "/preferred-board", cfg.TicketsDir)
-	require.Equal(t, "on-disk", cfg.Web.Token)
+	require.Equal(t, "on-disk", cfg.Web.Token.Literal)
 }
 
 func TestLoadDaemonConnectionDefaultsAndValidation(t *testing.T) {

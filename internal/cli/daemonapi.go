@@ -31,13 +31,13 @@ func LocalClient(cfg *config.Config) (*remote.Client, error) {
 	return client, err
 }
 
-// localTokenEnv names the client token that local mode sends when web.token is
-// empty. Remote mode reads the same variable through --token.
+// localTokenEnv supplies the client token when web.token is unset or refers to
+// a daemon-host file. Remote mode reads the same variable through --token.
 const localTokenEnv = "KONTORA_TOKEN"
 
 func LocalDaemonToken(cfg *config.Config) string {
-	if cfg.Web.Token != "" {
-		return cfg.Web.Token
+	if cfg.Web.Token.Literal != "" {
+		return cfg.Web.Token.Literal
 	}
 	return os.Getenv(localTokenEnv)
 }
@@ -58,7 +58,10 @@ func LocalClientWithConfig(cfg *config.Config) (*remote.Client, web.ConfigInfo, 
 	identity, err := remote.VerifyBoard(ctx, client, cfg.TicketsDir)
 	if err != nil {
 		if remote.IsUnauthorized(err) {
-			return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401. Set %s to the daemon's token, or set web.token in the local config, and retry. %s", client.Base(), localTokenEnv, remoteWarning)
+			if cfg.Web.Token.File != "" {
+				return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401. Keep the web.token file reference. Set %s to the running daemon's token and retry. %s", client.Base(), localTokenEnv, remoteWarning)
+			}
+			return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401. Set %s to the daemon's token, or set a literal web.token in the local config, and retry. %s", client.Base(), localTokenEnv, remoteWarning)
 		}
 		if probe, ok := errors.AsType[*remote.BoardProbeError](err); ok {
 			hint := ""

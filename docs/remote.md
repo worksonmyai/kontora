@@ -15,7 +15,10 @@ web:
   port: 8080
 ```
 
-Provide a long random secret through `KONTORA_WEB_TOKEN` when starting the daemon. Supply it through your shell or service manager without storing it in a shared config or shell history. This variable overrides `web.token`.
+Give the daemon a long random token. Use a [private web token file](configuration.md#web-token-file)
+or supply `KONTORA_WEB_TOKEN` through your shell or service manager. Keep the token
+out of shared config and shell history. At startup, a nonblank `KONTORA_WEB_TOKEN`
+overrides `web.token`, including a file reference.
 
 ```sh
 kontora start
@@ -101,7 +104,25 @@ web:
     - kontora.example.com
 ```
 
-Remove any old `web.token` from YAML before you restart Kontora. Raw Settings can read the YAML even if an environment variable overrides the token. Set `KONTORA_WEB_TOKEN` in the daemon's service environment. Use the same value in the private Nginx include below.
+Choose how the daemon gets its token. Raw Settings can show a literal token in
+YAML even if an environment variable overrides it. If you are removing a literal,
+first set `KONTORA_TOKEN` for the local CLI and TUI to the token the daemon will use.
+
+- Service environment: Remove `web.token` from YAML. Set `KONTORA_WEB_TOKEN` in
+  the daemon's service environment.
+- Private file: First upgrade the daemon and any clients that read the config.
+  Put the token in `/run/secrets/kontora-web-token` or another path outside the
+  checkout. Limit access to the daemon user and administrators. Add this line
+  inside the existing `web` block, replacing any literal `token` entry:
+
+    ```yaml
+    token: { file: /run/secrets/kontora-web-token }
+    ```
+
+    If set, remove `KONTORA_WEB_TOKEN` from the daemon's service environment.
+    See [Web token file](configuration.md#web-token-file) for file requirements.
+
+Prepare the private Nginx include below with the same token before restarting Kontora.
 
 Save this OAuth2 Proxy configuration as `oauth2-proxy.cfg`. Replace the entire `oidc_issuer_url` value with your Pocket ID issuer URL. Set `redirect_url` to the exact callback URL registered in Pocket ID. Use TLS certificates that the browser and OAuth2 Proxy trust.
 
@@ -241,7 +262,10 @@ server {
 }
 ```
 
-Create `/etc/nginx/kontora-token.conf` through your secret manager. Replace `REPLACE_WITH_DAEMON_TOKEN` with the value of `KONTORA_WEB_TOKEN`. Restrict this file to the Nginx service and its administrators.
+Create `/etc/nginx/kontora-token.conf` through your secret manager. Replace
+`REPLACE_WITH_DAEMON_TOKEN` with the same token you supplied in the daemon's
+service environment or token file. Restrict the include to the Nginx service
+and its administrators.
 
 ```nginx
 proxy_set_header Authorization "Bearer REPLACE_WITH_DAEMON_TOKEN";
@@ -249,11 +273,26 @@ proxy_set_header Authorization "Bearer REPLACE_WITH_DAEMON_TOKEN";
 
 Use a random token with a config-safe alphabet such as hex. Do not put the token in URLs, tickets, or YAML. Keep debug logging off and do not share Nginx config dumps. If you enable access logging, omit query strings and credential headers. Do not cache protected responses at the proxy.
 
-Run `nginx -t` before reloading. The `/oauth2/` handlers never forward to Kontora. The proxy redirects only a top-level browser navigation to `/`. Requests to `/api/` and `/ws/` without a session get `401`, even if the request includes the daemon token. The board hostname returns `404` for `/health`.
+Run `nginx -t` before restarting Kontora or reloading Nginx. If the test
+passes, restart Kontora and reload Nginx together. If the token changed,
+signed-in requests return `401` until both services use the new token.
+
+The `/oauth2/` handlers never forward to Kontora. The proxy redirects only a top-level browser navigation to `/`. Requests to `/api/` and `/ws/` without a session get `401`, even if the request includes the daemon token. The board hostname returns `404` for `/health`.
 
 `satisfy all` keeps other Nginx access rules from substituting for the OAuth2 Proxy session check. The `10m` body limit allows ticket imports and raw Settings saves within Kontora's own limits. The session check has short timeouts so a stalled auth service does not tie up new requests for the stream idle period.
 
 The long idle timeouts apply to the board event stream (`/api/events`), the Assistant thread stream (`/api/assistant/threads/{id}/stream`), and both WebSocket routes (`/ws/terminal/{id}` and `/ws/automations/{id}/{n}`). The board stream has no heartbeat, so Nginx closes it after the read timeout if it receives no data. After reloading, open a ticket terminal and an automation terminal in the browser. Confirm each connects and exchanges data.
+
+### Rotate the daemon token
+
+Schedule the restart and Nginx reload together. If Nginx sends a token that
+does not match the running daemon, protected requests return `401` even after
+Pocket ID sign-in.
+
+1. Replace the token in the daemon's secret file or service environment.
+2. Put the same token in the private Nginx include and run `nginx -t`.
+3. Restart Kontora and reload Nginx.
+4. Update `KONTORA_TOKEN` for CLI, TUI, and CI clients that use it before reconnecting.
 
 ### Sign in again or sign out
 
@@ -261,13 +300,21 @@ Open `https://kontora.example.com/` and sign in with a Pocket ID passkey. The pr
 
 To sign out, open `https://kontora.example.com/oauth2/sign_out?rd=/signed-out`. OAuth2 Proxy clears its cookie in that browser. It does not sign you out of Pocket ID, revoke a copied cookie, or close streams or terminals that are already open. Removing an operator from the group prevents new sign-ins but does not immediately invalidate an existing session.
 
-If sign-in ends on a Pocket ID access error, check the client's selected group and the user's membership. If the board shows its token prompt immediately after sign-in, check the Nginx secret include against `KONTORA_WEB_TOKEN`. For upstream `403` responses, check `web.allowed_hosts` and the forwarded `Host`, `Origin`, and `X-Forwarded-Proto` headers.
+If sign-in ends on a Pocket ID access error, check the client's selected group
+and the user's membership. If the board shows its token prompt immediately
+after sign-in, check that Nginx and the running daemon use the same token.
+For upstream `403` responses, check `web.allowed_hosts` and the forwarded
+`Host`, `Origin`, and `X-Forwarded-Proto` headers.
 
 ### Keep CLI and CI on a separate route
 
 Keep `KONTORA_URL` pointed at a private bearer-authenticated route, not at `https://kontora.example.com/`. For example, forward a local SSH port to the daemon host's `127.0.0.1:8080` and point `KONTORA_URL` at that local port. An internal HTTPS proxy can also forward bearer credentials unchanged over a private network. Do not let the private route become reachable from the browser network.
 
-Set `KONTORA_TOKEN` in the CLI or CI environment to the daemon's `KONTORA_WEB_TOKEN` value. On the daemon host, the TUI and local CLI also use `KONTORA_TOKEN` when `web.token` is empty. Neither client needs Pocket ID, and the local clients still verify the daemon's board before enabling actions.
+Set `KONTORA_TOKEN` in the CLI or CI environment to the token the daemon loaded
+at startup. On the daemon host, the TUI and local CLI use `KONTORA_TOKEN` when
+`web.token` is unset, empty, or a file reference. Neither client reads the
+referenced file or needs Pocket ID. Local clients still verify the daemon's
+board before enabling actions.
 
 ## Install on a phone
 

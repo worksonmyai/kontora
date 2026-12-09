@@ -111,11 +111,20 @@ func (d *Daemon) validateConfigDraft(content string) error {
 	if _, err := parseConfigYAML([]byte(content)); err != nil {
 		return err
 	}
-	cfg, err := d.configLoader().LoadReader(strings.NewReader(content))
+	next, err := d.configLoader().LoadReader(strings.NewReader(content))
 	if err != nil {
 		return err
 	}
-	return d.reconcileBotProfiles(cfg, true)
+	if d.pocketIDConfigPath != "" {
+		next.ApplyEnvOverrides()
+		if d.configOverride != nil {
+			d.configOverride(next)
+		}
+		if err := d.validatePocketIDMutation(d.config(), next); err != nil {
+			return err
+		}
+	}
+	return d.reconcileBotProfiles(next, true)
 }
 
 func parseConfigYAML(b []byte) (*yaml.Node, error) {

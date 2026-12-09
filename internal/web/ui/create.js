@@ -446,6 +446,7 @@ export function kontoraCreate() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
+      this.checkTicketWriteAuth?.(res);
       if (!current()) return false;
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -492,6 +493,7 @@ export function kontoraCreate() {
           headers: { 'X-Kontora-Confirm': 'upload-tickets' },
           body: form,
         });
+        this.checkTicketWriteAuth?.(res);
         const data = await res.json().catch(() => null);
         const details = [typeof data?.error === 'string' ? data.error.trim() : ''];
         if (Array.isArray(data?.errors)) {

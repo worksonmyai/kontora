@@ -1242,6 +1242,8 @@ export function kontoraDetail() {
         this.mobileColumnRouteError = '';
       };
       if (this.currentView === 'settings') ++this._settingsRevealSeq;
+      // A ticket link can resolve to Archive without showing the board list.
+      if (r.view === 'board' && r.ticketId && this.currentView !== 'board') this._boardTicketNavigation = navigation;
       this._applyingRoute = navigation;
       let lookupTouched;
       try {
@@ -1372,6 +1374,7 @@ export function kontoraDetail() {
         return true;
       } finally {
         if (lookupTouched) this._endSnapshot(lookupTouched);
+        if (this._boardTicketNavigation === navigation) this._boardTicketNavigation = null;
         if (this._applyingRoute === navigation) this._applyingRoute = null;
         if (mine()) this.writeHash({ replace: !!r.replace });
       }
@@ -1634,6 +1637,7 @@ export function kontoraDetail() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ status: newStatus }),
         });
+        this.checkTicketWriteAuth?.(res);
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
           if (res.status >= 500) throw new Error(data.error || 'Move failed');
@@ -1896,6 +1900,7 @@ export function kontoraDetail() {
             var res = await fetch(this.ticketURL(id, '', 'PUT'), {
               method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
             });
+            this.checkTicketWriteAuth?.(res);
             if (!res.ok) {
               var failure = await res.json().catch(() => ({}));
               throw new Error(failure.error || 'Failed to save');

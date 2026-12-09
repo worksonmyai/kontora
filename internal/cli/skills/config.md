@@ -625,10 +625,14 @@ The daemon's dashboard and HTTP API.
 | `enabled` | `true` | Start the dashboard and the HTTP API with the daemon. |
 | `host` | `127.0.0.1` | Bind address. |
 | `port` | `8080` | Listen port. |
-| `token` | `""` | Shared bearer token for `/api/*` and `/ws/*`. Accepts a literal string or a file reference. Without a daemon token, the API is open. |
+| `token` | `""` | Daemon token as a literal string or file reference. In native Pocket ID mode, it grants loopback bearer access only. |
 | `allowed_hosts` | `[]` | Extra `Host` header values the server answers. |
-| `bb_origin` | `""` | Exact loopback bb origin, including port, allowed to frame `/embed/bb`. Requires a restart. With a token, every accepted host can serve `/embed/bb`; a remote daemon needs HTTPS. |
+| `bb_origin` | `""` | Exact loopback bb origin, including port, allowed to frame `/embed/bb`. Requires a restart and cannot be used with native Pocket ID. With a legacy shared token, every accepted host can serve `/embed/bb`; a remote daemon needs HTTPS. |
 | `theme` | `system` | Dashboard theme: `system`, `light` or `dark`. |
+
+In legacy shared-token mode, the daemon token protects `/api/*` and `/ws/*`.
+Without a token in that mode, those routes require no credentials. With native
+Pocket ID, the HTTPS board requires a browser session even if no token is set.
 
 Local commands such as `run` and `changes` require `web.enabled`. The local
 CLI and TUI connect to `web.port` over loopback. They prefer a nonempty literal
@@ -642,9 +646,13 @@ the same directory as the CLI's effective `tickets_dir`. A symlink to the same
 directory counts as a match. The daemon keeps using the directory it resolved
 at startup, even if the configured symlink points elsewhere later.
 
-For a daemon listening only on a non-loopback address, set `--url` or
-`KONTORA_URL`, even on the daemon host. If the daemon requires a bearer token,
-supply it with `--token` or `KONTORA_TOKEN`.
+With native Pocket ID, configure a daemon token for CLI and TUI access. The
+daemon accepts that bearer token only over a real loopback connection with a
+loopback `Host`. The HTTPS board hostname does not accept a bearer token.
+
+In legacy shared-token mode, use `--url` or `KONTORA_URL` if the daemon listens
+only on a non-loopback address. This also applies on the daemon host. Supply
+the token with `--token` or `KONTORA_TOKEN` if the daemon requires one.
 
 ### Web token file
 

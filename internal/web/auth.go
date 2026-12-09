@@ -55,11 +55,10 @@ func extractToken(r *http.Request) string {
 	return r.URL.Query().Get("token")
 }
 
-// isHTTPS reports whether the browser's connection to us is HTTPS. It is true
-// for a direct TLS connection and also when a TLS-terminating proxy (Tailscale
-// Serve, nginx, Caddy) forwards plain HTTP with X-Forwarded-Proto: https. We
-// only use this to decide the cookie's Secure flag, so trusting the header is
-// safe: a spoofed value can at worst mark a client's own cookie Secure.
+// isHTTPS reports direct TLS or HTTPS reported by a TLS-terminating proxy.
+// Legacy auth uses this check to set the cookie's Secure flag. Native Pocket ID
+// always sets Secure cookies and uses this check to admit board requests.
+// The trusted ingress must overwrite X-Forwarded-Proto in native mode.
 func isHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true

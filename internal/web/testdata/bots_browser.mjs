@@ -74,8 +74,15 @@ export function registerBotsTests(test, withPage) {
         await bots.getByRole('link', { name: 'Bot overview' }).click();
         await bots.getByText('Saved answers (1)', { exact: true }).click();
         await expect(bots.getByText('Answer: Check release 2.')).toBeVisible();
+        const queries = fixture.boardQueries.length;
+        const lookup = fixture.holdDetail('primary', 'kon-linked');
         await bots.getByRole('link', { name: 'kon-linked', exact: true }).click();
+        await lookup.started;
+        assert.equal(await page.evaluate(() => Alpine.$data(document.body).scopedBoardSignature()), '',
+          'Do not query the board while resolving the ticket destination');
+        lookup.release();
         await expect(page).toHaveURL(/#\/archive\/t\/kon-linked$/);
+        assert.equal(fixture.boardQueries.length, queries);
         await page.reload();
         await ready(page);
         await expect(page.getByText('Ticket filed by Scout', { exact: true }).filter({ visible: true }).first()).toBeVisible();

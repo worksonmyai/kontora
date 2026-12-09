@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -226,7 +227,13 @@ func cmdStart() {
 	configPath, ticketsDir := addStoreFlags(fs)
 	address := fs.String("address", "", "web server listen address (overrides config)")
 	port := fs.Int("port", 0, "web server port (overrides config)")
+	pocketIDConfig := fs.String("pocket-id-config", "", cli.PocketIDConfigHelp)
 	parseArgs(fs, os.Args[2:], 0)
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "pocket-id-config" && !filepath.IsAbs(*pocketIDConfig) {
+			log.Fatal("--pocket-id-config requires an absolute path")
+		}
+	})
 
 	cfg, plugins, ticketsDirNote := loadConfigOrSetup(*configPath)
 
@@ -250,12 +257,12 @@ func cmdStart() {
 		}
 	}
 
-	if err := runDaemon(cfg, plugins, *configPath, strings.TrimSpace(os.Getenv(config.ServerTokenEnvVar)), override); err != nil {
+	if err := runDaemon(cfg, plugins, *configPath, strings.TrimSpace(os.Getenv(config.ServerTokenEnvVar)), *pocketIDConfig, override); err != nil {
 		log.Fatalf("daemon: %v", err)
 	}
 }
 
-func runDaemon(cfg *config.Config, plugins configload.Plugins, configPath, webTokenOverride string, override func(*config.Config)) error {
+func runDaemon(cfg *config.Config, plugins configload.Plugins, configPath, webTokenOverride, pocketIDConfig string, override func(*config.Config)) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -274,6 +281,7 @@ func runDaemon(cfg *config.Config, plugins configload.Plugins, configPath, webTo
 		daemon.WithLoadedPlugins(plugins),
 		daemon.WithConfigOverride(override),
 		daemon.WithWebTokenOverride(webTokenOverride),
+		daemon.WithPocketIDConfig(pocketIDConfig),
 		daemon.WithVersion(version),
 	)
 	return d.Run(ctx)

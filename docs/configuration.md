@@ -5,7 +5,7 @@ For a first run, see [Getting started](getting-started.md). For ticket fields, s
 Sections: [Examples](#minimal-example), [Top-level fields](#top-level-fields),
 [Agents](#agents), [Pipelines](#pipelines), [Projects](#projects), [Reloading](#reloading-the-config).
 
-Kontora reads one YAML file, selected in this order:
+Kontora reads one main YAML file, selected in this order:
 
 1. `--config`.
 2. `$KONTORA_CONFIG`.
@@ -500,11 +500,13 @@ web:
 | `theme` | no | `system` | Dashboard theme preference. Accepts `system`, `light`, or `dark` (lowercase). Reloads live. |
 | `allowed_hosts` | no | `[]` | Extra `Host` header values the server answers. |
 | `bb_origin` | no | `""` | Exact loopback bb origin that can embed the dashboard. Empty disables embedding. See [Embed Kontora in bb Desktop](#embed-kontora-in-bb-desktop). |
-| `token` | no | `""` | Shared bearer token as a literal string or a [file reference](#web-token-file). At startup, the daemon trims `KONTORA_WEB_TOKEN` and uses it if nonblank, overriding either form. With no token, the API is open. |
+| `token` | no | `""` | Daemon token as a literal string or a [file reference](#web-token-file). At startup, a nonblank `KONTORA_WEB_TOKEN` overrides either form. |
 
-When the daemon has a token, `/api/*` and `/ws/*` require it via
-`Authorization: Bearer`, a `kontora_token` cookie, or a `token` query parameter.
-`GET /health` and the static UI stay public.
+In legacy shared-token mode, `/api/*` and `/ws/*` need no credentials if no
+token is set. Host and origin checks still apply. With a token, those routes
+require `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query
+parameter. For [native Pocket ID sign-in](#pocket-id-config-file), see the
+session and loopback rules below. `GET /health` and the static UI stay public.
 
 Local commands such as `run` and `changes` require `web.enabled`. The TUI
 uses the daemon API when it can verify the local board. Both connect to
@@ -523,9 +525,9 @@ the same directory as the CLI's effective `tickets_dir`. A symlink to the same
 directory counts as a match. The daemon keeps using the directory it resolved
 at startup, even if the configured symlink points elsewhere later.
 
-For a daemon listening only on a non-loopback address, set `--url` or
-`KONTORA_URL`, even on the daemon host. If the daemon requires a bearer token,
-supply it with `--token` or `KONTORA_TOKEN`.
+In legacy shared-token mode, use `--url` or `KONTORA_URL` if the daemon listens
+only on a non-loopback address. This also applies on the daemon host. If the
+daemon requires a bearer token, supply it with `--token` or `KONTORA_TOKEN`.
 
 The dashboard saves the theme preference to `web.theme` in `config.yaml`, so
 it is shared by all browsers connected to the daemon. With `system`, each
@@ -534,7 +536,7 @@ dashboard ignores old browser-local theme choices. Theme saves preserve the surr
 
 ### Web token file
 
-Use a file reference to keep the shared token out of `config.yaml`:
+Use a file reference to keep the daemon token out of `config.yaml`:
 
 ```yaml
 web:
@@ -571,6 +573,64 @@ set `KONTORA_TOKEN` for the local CLI and TUI before removing the literal.
 If you are switching from `KONTORA_WEB_TOKEN`, remove the override from the
 daemon's startup environment so it reads the file on restart.
 
+### Pocket ID config file
+
+Enable [native Pocket ID sign-in](remote.md#sign-in-with-pocket-id) with
+`kontora start --pocket-id-config /absolute/path/to/pocket-id.yaml`.
+The private file is separate from `config.yaml`. Set these three fields:
+
+```yaml
+issuer_url: https://id.example.com
+client_id: "YOUR_CLIENT_ID"
+client_secret: "YOUR_CLIENT_SECRET"
+```
+
+Use your Pocket ID HTTPS issuer URL without user info, a query, or a fragment.
+Use the credentials for the confidential client. Either credential can use a
+string or a file reference:
+
+```yaml
+issuer_url: https://id.example.com
+client_id: { file: /run/secrets/pocket-id-client-id }
+client_secret: { file: /run/secrets/pocket-id-client-secret }
+```
+
+Each reference must contain only `file` and an absolute path on the daemon
+host. The decoded YAML string and the file contents follow the same rules.
+Use one nonblank UTF-8 line with no control characters or Unicode line
+separators. A final LF or CRLF is optional.
+
+The private YAML file and each referenced file must be regular files, not
+symlinks. Make the daemon user the owner and use mode `0600` or `0400`.
+On macOS, the files must also have no extended access control list (ACL).
+The YAML file can hold up to 64 KiB. Each credential file can hold up to 8 KiB.
+Keep these files outside Git. Do not put credentials in `config.yaml` or
+command arguments. Pocket ID settings and credentials do not appear in Raw
+Settings. Startup errors do not print their values.
+
+Kontora reads the private config and referenced credentials at startup. Missing,
+blank, unknown, or duplicate fields fail startup without printing their values.
+Unreadable or invalid files and failed issuer discovery also stop startup.
+Replace the private files and restart the daemon to rotate credentials. A
+config reload does not reread them. A restart ends existing board sessions.
+
+Native Pocket ID requires `web.enabled: true` and one DNS hostname in
+`web.allowed_hosts` for the HTTPS board. Enter the hostname alone, without a
+scheme, port, path, or wildcard. Do not use an IP address or loopback name.
+The public HTTPS route must use port 443. The daemon can listen on a different
+`web.port`. Kontora appends `/auth/pocket-id/callback` to the HTTPS board URL.
+
+Native sign-in cannot run with restricted authority mode or `web.bb_origin`.
+Kontora rejects incompatible settings at startup, on Settings saves, and on reload.
+Kontora also rejects a hostname change while the daemon is running. To change
+the hostname, stop the daemon and update `web.allowed_hosts`, the HTTPS route,
+and the registered Pocket ID callback before starting it again.
+
+In native mode, the board hostname requires a Pocket ID session for `/api/*`
+and `/ws/*`. Browsers do not need a daemon token. Local clients do: Kontora
+accepts the token only as a bearer on a real loopback connection with a
+loopback `Host`.
+
 ### Host and origin checks
 
 Every request must carry a `Host` header naming this machine: loopback, the
@@ -592,16 +652,23 @@ to the UI still opens. A client that sends neither header, the CLI or `curl`,
 is unaffected. Writes that carry a body must be `application/json`; the upload
 route takes `multipart/form-data` and an `X-Kontora-Confirm` header.
 
-Behind a TLS-terminating reverse proxy, forward `X-Forwarded-Proto`. Without it
-the daemon cannot tell which port an `Origin` that omits its own port means, so
-it accepts only the default port of the origin's own scheme. The header also
-decides whether the auth cookie gets its `Secure` flag.
+At the ingress that terminates TLS, overwrite `X-Forwarded-Proto` with `https`.
+Do not pass through or append to a client-supplied value. If the daemon cannot
+infer the request port, the origin check accepts only the default port for the
+`Origin` scheme.
+
+In native Pocket ID mode, Kontora checks the request scheme before allowing
+sign-in or accepting a browser session. Native cookies always have the `Secure`
+flag. In legacy shared-token mode, Kontora uses the scheme to decide whether
+to set `Secure` on the sign-in cookie.
 
 Changing `allowed_hosts` or any other `web` setting except `web.theme`
-requires a daemon restart. See [Sign in with Pocket ID](remote.md#sign-in-with-pocket-id)
-for a reverse proxy that preserves these checks.
+requires a daemon restart. See [HTTPS ingress for native Pocket ID](remote.md#keep-the-existing-https-route)
+or the [OAuth2 Proxy recipe](remote.md#sign-in-through-oauth2-proxy) for proxy setup.
 
 ### Embed Kontora in bb Desktop
+
+bb embedding cannot be used with [native Pocket ID sign-in](#pocket-id-config-file).
 
 Set `web.bb_origin` to the trusted origin of your local bb server. Include the scheme, loopback hostname or IP address, and port. For example:
 

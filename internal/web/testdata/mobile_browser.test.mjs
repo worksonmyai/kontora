@@ -16,7 +16,7 @@ import { registerDuoTests } from './mobile_duo_browser.mjs';
 import { registerWhatsNewTests } from './whats_new_browser.mjs';
 import { registerBotsTests } from './bots_browser.mjs';
 import {
-  fixtureSession, fixtures as createFixtures, unloadFixtureDocuments, boardQueryPath, archiveQueryPath, archiveCountPath, ticketLookupPath,
+  fixtureSession, fixtures as createFixtures, servePocketIDFixture, unloadFixtureDocuments, boardQueryPath, archiveQueryPath, archiveCountPath, ticketLookupPath,
   source, sourcePath, sourceName, secondSource, unavailablePath, longID, tail, stamp, liveTitle, liveBranch, liveAgent,
   supervisorID, ticket, settingsRaw, deferred, detailPath, ready, routeTo, openTicket, populatedStats, activityRead, mixedActivityEvents,
 } from './browser_fixture.mjs';
@@ -66,7 +66,7 @@ async function withPage(t, width, theme, run, options = {}) {
   const context = await browser.newContext({ viewport, colorScheme: theme,
     ...(videoPath ? { recordVideo: { dir: join(options.video, engine), size: viewport } } : {}),
     reducedMotion: options.reducedMotion || 'reduce', hasTouch: options.hasTouch || false, serviceWorkers: 'block', locale: 'en-US', timezoneId: 'UTC' });
-  const session = fixtureSession(context, fixtureEnvironment, { themePreference: theme, ...options });
+  const session = fixtureSession(context, options.environment ?? fixtureEnvironment, { themePreference: theme, ...options });
   let video;
   try {
     const page = await session.preparePage();
@@ -355,6 +355,7 @@ async function openProjectCard(card) {
   if (!(await projectInput(card, 'Repository path').isVisible())) {
     const id = await card.getAttribute('id');
     await settingsView(card.page()).locator(`button[aria-controls=${JSON.stringify(id)}]`).click();
+    await expect(card.getByRole('heading', { level: 2 })).toBeFocused();
   }
   await expect(projectInput(card, 'Repository path')).toBeVisible();
 }
@@ -527,6 +528,7 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
         const card = projectCards(writer);
         await openProjectCard(card);
         await projectInput(card, 'Project name').fill(renamedProject);
+        await expect(projectInput(projectCard(writer, renamedProject), 'Project name')).toHaveValue(renamedProject);
         await card.getByRole('combobox', { name: 'Pipeline', exact: true }).selectOption('expedited');
         assert.deepEqual(fixture.mutations, [], 'Unsaved edits are local to the writer');
 
@@ -12268,6 +12270,201 @@ test('phone sign-in remains hittable in the visual viewport', async t => {
     await submit.tap();
     await expect(dialog).toBeHidden();
   }, { hasTouch: true, authRequired: true });
+});
+
+const pocketIDDialog = page => page.getByRole('dialog', { name: 'Sign in to Kontora', exact: true });
+const pocketIDSignIn = page => pocketIDDialog(page).getByRole('link', { name: 'Sign in with Pocket ID', exact: true });
+const pocketIDSignOut = page => page.getByRole('button', { name: 'Sign out', exact: true });
+
+async function withPocketIDBoard(t, width, run, { signedIn = false, ...options } = {}) {
+  const server = await servePocketIDFixture(fixtureEnvironment, { signedIn });
+  try {
+    await withPage(t, width, 'dark', (page, fixture) => run(page, fixture, server),
+      { hasTouch: width < 768, ...options, environment: server.environment, pocketID: server.pocketID });
+  } finally { await server.close(); }
+}
+
+test('Pocket ID gates the phone board and navigates to the native sign-in route', async t => {
+  await withPocketIDBoard(t, 390, async (page, fixture, server) => {
+    const signIn = pocketIDSignIn(page);
+    await expect(signIn).toBeFocused();
+    await expect(pocketIDDialog(page).locator('input[type="password"]')).toHaveCount(0);
+    await expect(page.getByText('That token was rejected.', { exact: false })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(pocketIDDialog(page)).toBeVisible();
+    await expect(signIn).toHaveAttribute('href', '/auth/pocket-id/start');
+    await signIn.tap();
+    await expect(page).toHaveURL(server.environment.base + '/');
+    await ready(page);
+    await expect(pocketIDDialog(page)).toBeHidden();
+    await expect(phoneRow(page, 'kon-draft')).toBeVisible();
+    assert.deepEqual(server.pocketID.requests.map(({ method, path }) => [method, path]), [['GET', '/auth/pocket-id/start']]);
+    assert.deepEqual(fixture.authNavigations, []);
+  }, { search: '?token=fixture-token' });
+});
+
+test('Pocket ID checks config after a dropped stream and only gates on confirmed expiry', async t => {
+  await withPocketIDBoard(t, 1280, async (page, fixture, server) => {
+    await expect(pocketIDSignOut(page)).toBeVisible();
+    await page.clock.install();
+    const streamCount = () => fixture.requests.filter(request => request === 'GET /api/events').length;
+    const disconnect = () => page.evaluate(() => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).onerror());
+    const initialStreams = streamCount();
+    const transient = fixture.holdRead('/api/config');
+    const dropped = disconnect();
+    await transient.started;
+    await expect(pocketIDDialog(page)).toBeHidden();
+    transient.release({ failure: 'http' });
+    await dropped;
+    await page.clock.runFor(3100);
+    await expect.poll(streamCount).toBe(initialStreams + 1);
+    await page.waitForFunction(() => Alpine.$data(document.body).daemonConnected);
+    await expect(pocketIDDialog(page)).toBeHidden();
+
+    server.pocketID.signedIn = false;
+    const confirmed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/config' && response.status() === 401);
+    await disconnect();
+    await confirmed;
+    await expect(pocketIDSignIn(page)).toBeFocused();
+    await expect(pocketIDSignOut(page)).toBeHidden();
+    await page.clock.runFor(3100);
+    assert.equal(streamCount(), initialStreams + 1, 'No reconnect after a confirmed 401');
+  }, { signedIn: true });
+});
+
+test('Pocket ID gates ticket creation on a write 401 while the board stream is open', async t => {
+  await withPocketIDBoard(t, 390, async (page, fixture, server) => {
+    await routeTo(page, '#/new');
+    const title = model(page, 'createForm.title');
+    await title.fill('Draft after session expiry');
+    await model(page, 'createForm.path').fill('/fixtures/repository');
+    const streamClosed = () => page.evaluate(() => window.__fixtureSSE.findLast(s => s.url === '/api/events').closed);
+    assert.equal(await streamClosed(), false);
+    server.pocketID.signedIn = false;
+    await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+    await expect(pocketIDSignIn(page)).toBeFocused();
+    assert.equal(server.pocketID.rejectedAPI[0], 'POST /api/tickets');
+    assert.equal(await streamClosed(), true);
+    assert.deepEqual(fixture.mutations, []);
+    await expect(title).toHaveValue('Draft after session expiry');
+  }, { signedIn: true });
+});
+
+for (const width of [390, 1280]) {
+  test(`Pocket ID signs out with a same-origin POST and stays on the page at ${width}px`, async t => {
+    await withPocketIDBoard(t, width, async (page, _fixture, server) => {
+      if (width < 768) await phoneDestination(page, 'More').tap();
+      const signOut = pocketIDSignOut(page);
+      await expect(signOut).toBeVisible();
+      const { pocketID, environment: { base: origin } } = server;
+      if (width >= 768) {
+        pocketID.logoutStatus = 503;
+        await signOut.click();
+        await expect(page.getByText('Could not sign out. Try again.', { exact: true })).toBeVisible();
+        await expect(signOut).toBeEnabled();
+        await expect(pocketIDDialog(page)).toBeHidden();
+        pocketID.logoutStatus = 204;
+      }
+      const loadedAt = await page.evaluate(() => performance.timeOrigin);
+      await signOut.click();
+      await expect(pocketIDSignIn(page)).toBeFocused();
+      assert.equal(await page.evaluate(() => performance.timeOrigin), loadedAt);
+      assert.equal(pocketID.signedIn, false);
+      assert.deepEqual(pocketID.requests, Array.from({ length: width < 768 ? 1 : 2 }, () => ({ method: 'POST', path: '/auth/pocket-id/logout', origin })));
+    }, { signedIn: true });
+  });
+}
+
+for (const save of [false, true]) {
+  test(`Pocket ID waits for Settings to ${save ? 'save' : 'discard'} edits before sign-out`, async t => {
+    await withPocketIDBoard(t, 1280, async (page, fixture, { pocketID }) => {
+      await routeTo(page, '#/settings/general');
+      const limit = page.locator('#gen-max_concurrent_agents');
+      await limit.fill('5');
+      const signOut = pocketIDSignOut(page);
+      const guard = page.getByRole('dialog', { name: 'Leave settings?' });
+      await signOut.click();
+      await expect(guard).toBeVisible();
+      assert.deepEqual(pocketID.requests, []);
+      await guard.getByRole('button', { name: 'keep editing', exact: true }).click();
+      await expect(signOut).toBeEnabled();
+      await expect(limit).toHaveValue('5');
+      await expect(pocketIDDialog(page)).toBeHidden();
+      assert.equal(pocketID.signedIn, true);
+
+      await signOut.click();
+      if (save) {
+        const saveButton = guard.getByRole('button', { name: 'save & leave', exact: true });
+        let release;
+        fixture.behavior.saveWait = new Promise(resolve => { release = resolve; });
+        try {
+          const writing = page.waitForRequest(request => request.method() === 'PUT' && new URL(request.url()).pathname === '/api/config/raw');
+          await saveButton.click();
+          await writing;
+          assert.deepEqual(pocketID.requests, [], 'Wait for the Settings save to finish');
+        } finally { release(); }
+      } else {
+        await guard.getByRole('button', { name: 'discard changes', exact: true }).click();
+      }
+      await expect(pocketIDSignIn(page)).toBeFocused();
+      await expect(page).toHaveURL(/#\/settings\/general$/);
+      assert.equal(pocketID.signedIn, false);
+      assert.equal(pocketID.requests.length, 1);
+      assert.equal(settingsWrites(fixture).length, save ? 1 : 0);
+    }, { signedIn: true, rawConfig: settingsRaw });
+  });
+}
+
+test('Pocket ID asks before discarding automation edits to sign out', async t => {
+  await withPocketIDBoard(t, 1280, async (page, _fixture, { pocketID }) => {
+    await routeTo(page, '#/automations/new');
+    const prompt = model(page, 'automationsDraft.prompt');
+    await prompt.fill('Unsaved automation prompt');
+    const signOut = pocketIDSignOut(page);
+    for (const accept of [false, true]) {
+      const confirmation = page.waitForEvent('dialog');
+      const signingOut = signOut.click();
+      const dialog = await confirmation;
+      try {
+        assert.equal(dialog.type(), 'confirm');
+        assert.equal(dialog.message(), 'Discard unsaved automation changes?');
+        assert.deepEqual(pocketID.requests, []);
+      } finally {
+        if (accept) await dialog.accept();
+        else await dialog.dismiss();
+        await signingOut;
+      }
+      if (!accept) {
+        await expect(prompt).toHaveValue('Unsaved automation prompt');
+        await expect(signOut).toBeEnabled();
+        assert.equal(pocketID.signedIn, true);
+      }
+    }
+    await expect(pocketIDSignIn(page)).toBeFocused();
+    assert.equal(pocketID.signedIn, false);
+    assert.equal(pocketID.requests.length, 1);
+  }, { signedIn: true });
+});
+
+test('Pocket ID Settings separates browser sessions from the optional loopback token', async t => {
+  const rawConfig = settingsRaw.replace('  token: never-search-web-token\n', '');
+  await withPocketIDBoard(t, 390, async page => {
+    await routeTo(page, '#/settings/web');
+    const view = settingsView(page);
+    await view.getByRole('radio', { name: 'All interfaces', exact: true }).check();
+    const policy = view.getByRole('heading', { name: 'Pocket ID session required', exact: true });
+    const auth = view.getByRole('region', { name: 'Authentication', exact: true });
+    const token = auth.getByLabel('Loopback bearer token', { exact: true });
+    await expect(policy).toBeVisible();
+    await expect(view.getByText('Verify a daemon token first', { exact: true })).toBeHidden();
+    await expect(view.getByRole('button', { name: 'Copy direct listener URL' })).toBeHidden();
+    await expect(token).toHaveValue('');
+    await expect(auth).toContainText('The daemon bearer token is optional and only works over loopback.');
+    await token.fill('fixture-loopback-token');
+    await expect(policy).toBeVisible();
+    await expect(auth.getByText('YAML token set', { exact: true })).toBeVisible();
+    await settingsButton(page, 'Discard').click();
+  }, { signedIn: true, rawConfig });
 });
 
 test('audit32-dialog short Archive traps focus and returns to the card kebab', async t => {

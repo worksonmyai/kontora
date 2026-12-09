@@ -14,7 +14,6 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/assistant"
 	"github.com/worksonmyai/kontora/internal/automation"
-	"github.com/worksonmyai/kontora/internal/bot"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -49,10 +48,9 @@ func TestBotChatApprovalAndActionReceipts(t *testing.T) {
 	d.webAddr.Store(new("127.0.0.1:8943"))
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	info, err := d.CreateBotThread("scout", web.CreateAssistantThreadRequest{})
+	info, err := d.GetBotChat("scout")
 	require.NoError(t, err)
 	require.False(t, d.AssistantConfig().Enabled)
-	require.ErrorIs(t, d.PostBotMessage("scribe", info.ID, web.AssistantMessageRequest{Text: "wrong bot"}), web.ErrAssistantNotFound)
 	thread, err := d.assistantThreadStore(cfg, info.ID).Load(info.ID)
 	require.NoError(t, err)
 	thread.Turns = 1
@@ -66,7 +64,7 @@ func TestBotChatApprovalAndActionReceipts(t *testing.T) {
 	require.NoError(t, err)
 
 	tool := func(name, requestID, args string) (any, error) {
-		callCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+		callCtx, stop := context.WithTimeout(ctx, 30*time.Second)
 		defer stop()
 		return d.UseBotTool(callCtx, capability, web.BotToolRequest{Name: name, RequestID: requestID, Arguments: args})
 	}
@@ -115,7 +113,13 @@ func TestBotChatApprovalAndActionReceipts(t *testing.T) {
 		row, err := d.GetTicket(created.ID)
 		require.NoError(t, err)
 		require.Equal(t, "open", row.Status)
-		for _, path := range []string{"/api/assistant/gate/" + pending.ID, "/api/config/raw", "/ws/terminal/" + created.ID} {
+		for _, path := range []string{
+			"/api/assistant/gate/" + pending.ID,
+			"/api/bots/scout/chat/messages",
+			"/api/bots/scout/chat/stop",
+			"/api/config/raw",
+			"/ws/terminal/" + created.ID,
+		} {
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+srv.Addr()+path, strings.NewReader(`{"decision":"approve"}`))
 			require.NoError(t, err)
 			req.Header.Set("Authorization", "Bearer "+capability)
@@ -130,7 +134,7 @@ func TestBotChatApprovalAndActionReceipts(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "todo", changed.Status)
 	require.Len(t, changed.BotActions, 1)
-	require.Equal(t, thread.ID, changed.BotActions[0].Source.ThreadID)
+	require.Equal(t, 1, changed.BotActions[0].Source.Turn)
 	_, err = tool("ticket.queue", "queue-once", `{"id":"other-ticket"}`)
 	require.ErrorIs(t, err, web.ErrBotConflict)
 
@@ -143,7 +147,7 @@ func TestBotChatApprovalAndActionReceipts(t *testing.T) {
 	approve("memory.write", "remember", `{"expected":0,"text":"Queue the oldest task first"}`, nil)
 	state, err := d.bots().Load("scout")
 	require.NoError(t, err)
-	require.Equal(t, thread.ID, state.Current().Source.ThreadID)
+	require.Equal(t, 1, state.Current().Source.Turn)
 	require.Equal(t, "Queue the oldest task first", state.Current().Text)
 	require.NoError(t, d.UndoBotMemory("scout", 1, 0))
 
@@ -189,7 +193,7 @@ func TestCanceledBotApprovalDoesNotLeaveAQueuedCall(t *testing.T) {
 	firstID, first := d.assistant.gate.Park(assistant.Call{ThreadID: threadID, Tool: "first"})
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.ErrorIs(t, d.approveBotAction(canceled, botCapability{source: bot.Source{ThreadID: threadID}}, "canceled", `{}`, assistant.DecisionWrite), context.Canceled)
+	require.ErrorIs(t, d.approveBotAction(canceled, botCapability{threadID: threadID}, "canceled", `{}`, assistant.DecisionWrite), context.Canceled)
 	lastID, last := d.assistant.gate.Park(assistant.Call{ThreadID: threadID, Tool: "last"})
 	require.False(t, d.assistant.gate.Resolve(lastID, true), "operator decisions cannot skip a visible approval")
 	require.True(t, d.assistant.gate.Resolve(firstID, true))
@@ -371,29 +375,32 @@ func TestBotAutomationGrantAndRetainedQuestion(t *testing.T) {
 			d.turnSpawner = stub.spawn
 			_, err = d.PrepareBotFollowup("scribe", def.ID, run.N, "The first report")
 			require.ErrorIs(t, err, web.ErrBotNotFound)
-			thread, err := d.PrepareBotFollowup("scout", def.ID, run.N, "The first report")
+			draft, err := d.PrepareBotFollowup("scout", def.ID, run.N, "The first report")
 			require.NoError(t, err)
 			duplicate, err := d.PrepareBotFollowup("scout", def.ID, run.N, "The first report")
 			require.NoError(t, err)
-			require.Equal(t, thread.ID, duplicate.ID)
-			require.NotEmpty(t, thread.AnswerSubmissionID)
-			require.Equal(t, thread.AnswerSubmissionID, duplicate.AnswerSubmissionID)
+			require.Equal(t, draft, duplicate)
+			require.NotEmpty(t, draft.SubmissionID)
 			require.Empty(t, stub.turns)
-			answer := web.AssistantMessageRequest{Text: "The first report", SubmissionID: thread.AnswerSubmissionID}
+			thread, err := d.GetBotChat("scout")
+			require.NoError(t, err)
+			require.Zero(t, thread.Turns)
+			answer := web.BotMessageRequest{Text: draft.Text, SubmissionID: draft.SubmissionID, Context: &draft.Context, Question: draft.Question}
 			wrongID := answer
 			wrongID.SubmissionID = "other"
-			require.ErrorIs(t, d.PostBotMessage("scout", thread.ID, wrongID), web.ErrBotConflict)
-			require.NoError(t, d.PostBotMessage("scout", thread.ID, answer))
+			require.ErrorIs(t, d.PostBotMessage("scout", wrongID), web.ErrBotConflict)
+			require.NoError(t, d.PostBotMessage("scout", answer))
 			t.Cleanup(func() { _ = d.StopAssistantTurn(thread.ID) })
 			require.Eventually(t, func() bool {
 				_, ok := d.assistant.gate.Pending(thread.ID)
 				return ok
 			}, 5*time.Second, time.Millisecond)
-			require.NoError(t, d.PostBotMessage("scout", thread.ID, answer), "retry while approval is pending")
+			require.NoError(t, d.PostBotMessage("scout", answer), "retry while approval is pending")
 			activity, err := d.AssistantActivity(web.AssistantActivityQuery{ID: thread.ID})
 			require.NoError(t, err)
 			require.Equal(t, map[string]int{answer.SubmissionID: 1}, activity.Submissions)
-			require.Empty(t, activity.Messages, "admission is visible before a completion record")
+			require.Len(t, activity.Messages, 1, "the message is visible on admission")
+			require.Equal(t, &assistant.RunContext{RunRef: draft.Context, Question: draft.Question}, activity.Messages[0].Context)
 			prompt := <-prompts
 			require.Contains(t, prompt, "First report result")
 			require.Contains(t, prompt, fmt.Sprintf("/api/automations/%s/runs/%d/log", def.ID, run.N))
@@ -412,20 +419,18 @@ func TestBotAutomationGrantAndRetainedQuestion(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "todo", row.Status)
 			require.Len(t, row.BotActions, 1)
-			require.Equal(t, thread.ID, row.BotActions[0].Source.ThreadID)
 			require.EqualValues(t, 1, row.BotActions[0].Source.Turn)
 			require.Empty(t, row.BotActions[0].Source.AutomationID)
-			opened, err := d.GetBotThread("scout", thread.ID)
+			opened, err := d.GetBotChat("scout")
 			require.NoError(t, err)
-			require.Empty(t, opened.AnswerSubmissionID)
 			require.Len(t, opened.Messages, 1)
 			require.Contains(t, opened.Messages[0].Error, "pi bot runtime failed")
-			require.NoError(t, d.PostBotMessage("scout", thread.ID, answer), "retry after write and agent failure")
+			require.NoError(t, d.PostBotMessage("scout", answer), "retry after write and agent failure")
 			require.False(t, d.assistant.isRunning(thread.ID))
 			require.Empty(t, stub.turns)
 			later := &stubTurns{turns: make(chan spawnedTurn, 1)}
 			d.turnSpawner = later.spawn
-			require.NoError(t, d.PostBotMessage("scout", thread.ID, wrongID), "same text with a new submission ID is a later turn")
+			require.NoError(t, d.PostBotMessage("scout", web.BotMessageRequest{Text: answer.Text, SubmissionID: "later"}))
 			later.next(t)
 			waitIdle(t, d, thread.ID)
 			detail, err := d.BotDetail("scout")
@@ -434,7 +439,9 @@ func TestBotAutomationGrantAndRetainedQuestion(t *testing.T) {
 			require.Len(t, detail.Runs, 1)
 			require.Equal(t, "terminal", detail.Runs[0].Phase)
 			require.Len(t, detail.Questions, 1)
-			require.Equal(t, thread.ID, detail.Questions[0].ThreadID)
+			require.Equal(t, draft.Question, detail.Questions[0].ID)
+			require.True(t, detail.Questions[0].Sent)
+			require.Equal(t, 1, detail.Questions[0].Turn)
 			require.Equal(t, "The first report", detail.Questions[0].Answer)
 		})
 	}

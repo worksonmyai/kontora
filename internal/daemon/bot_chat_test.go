@@ -57,54 +57,35 @@ func TestBotChatScopedAdmission(t *testing.T) {
 		d.background.Wait()
 	})
 
-	created, err := d.CreateBotThread("scout", web.CreateAssistantThreadRequest{})
+	created, err := d.GetBotChat("scout")
 	require.NoError(t, err)
 	require.Equal(t, assistant.PurposeBot, created.Purpose)
 	require.True(t, assistant.IsBotID(created.ID))
 	require.Equal(t, config.AutonomyAsk, created.Autonomy)
 	require.Equal(t, "original-model", created.Model)
 	require.Empty(t, runtimeReady, "opening a chat must not spawn work")
-	other, err := d.CreateBotThread("other", web.CreateAssistantThreadRequest{})
+	other, err := d.GetBotChat("other")
 	require.NoError(t, err)
-	threads, err := d.ListBotThreads("scout")
+	require.NotEqual(t, other.ID, created.ID)
+	opened, err := d.GetBotChat("scout")
 	require.NoError(t, err)
-	require.Len(t, threads, 1)
-	require.Equal(t, created.ID, threads[0].ID)
+	require.Equal(t, created, opened)
 	all, err := d.ListAssistantThreads()
 	require.NoError(t, err)
 	require.Empty(t, all)
 	_, err = d.GetAssistantThread(created.ID)
 	require.ErrorIs(t, err, web.ErrAssistantNotFound)
-	_, err = d.GetBotThread("scout", other.ID)
-	require.ErrorIs(t, err, web.ErrAssistantNotFound)
 	require.ErrorIs(t, d.DeleteAssistantThread(created.ID), web.ErrAssistantNotFound)
 
-	req := web.AssistantMessageRequest{Text: "hello", Context: "public conversation context", SubmissionID: "operator-send"}
-	require.ErrorIs(t, d.PostBotMessage("scout", created.ID, req), web.ErrBotUnavailable)
-	require.ErrorIs(t, d.PostAssistantMessage(created.ID, req), web.ErrAssistantNotFound)
+	req := web.BotMessageRequest{Text: "hello", SubmissionID: "operator-send"}
+	require.ErrorIs(t, d.PostBotMessage("scout", req), web.ErrBotUnavailable)
+	require.ErrorIs(t, d.PostAssistantMessage(created.ID, web.AssistantMessageRequest{Text: req.Text}), web.ErrAssistantNotFound)
 	d.webAddr.Store(new("127.0.0.1:1234"))
 	_, err = d.bots().WriteMemory("scout", 0, "private learned rule", bot.Source{})
 	require.NoError(t, err)
 
-	// A changed model setting affects newly created chats, not the existing one.
-	next := *cfg
-	next.Agents = maps.Clone(cfg.Agents)
-	next.Agents["bot-runtime"] = config.Agent{Binary: "pi", Args: []string{"--model=changed-model", "--thinking", "low", "-e", "/another-extension.js"}}
-	d.cfg.Store(&next)
 	store := d.assistantThreadStore(cfg, created.ID)
-	stagingErr := errors.New("could not stage answer")
-	prepare := func(used *assistant.Store, thread assistant.Thread, r *web.AssistantMessageRequest) error {
-		require.Equal(t, store.Root(), used.Root())
-		require.Equal(t, "scout", thread.BotID)
-		require.Equal(t, req.Text, r.Text)
-		return stagingErr
-	}
-	d.assistant.lifecycle.Lock()
-	err = d.postBotMessageLocked("scout", created.ID, req, prepare)
-	d.assistant.lifecycle.Unlock()
-	require.ErrorIs(t, err, stagingErr)
-	require.Empty(t, runtimeReady, "failed preparation must not start a turn")
-	require.NoError(t, d.PostBotMessage("scout", created.ID, req))
+	require.NoError(t, d.PostBotMessage("scout", req))
 	var p TurnParams
 	select {
 	case p = <-runtimeReady:
@@ -113,13 +94,11 @@ func TestBotChatScopedAdmission(t *testing.T) {
 	}
 	require.Equal(t, "original-model", flagValue(p.Args, "--model"))
 	require.Equal(t, "high", flagValue(p.Args, "--thinking"))
-	require.NotContains(t, p.Args, "/another-extension.js")
 	require.Contains(t, p.Args, "--no-tools")
 	privateContextPath := p.Env["KONTORA_BOT_CONTEXT_FILE"]
 	privateContext, err := os.ReadFile(privateContextPath)
 	require.NoError(t, err)
 	require.Contains(t, string(privateContext), "private learned rule")
-	require.Contains(t, string(privateContext), req.Context)
 	require.Empty(t, p.Env["KONTORA_TOKEN"])
 	require.Contains(t, p.Env, "LEGACY_TOKEN_ALIAS")
 	require.Empty(t, p.Env["LEGACY_TOKEN_ALIAS"])
@@ -127,11 +106,17 @@ func TestBotChatScopedAdmission(t *testing.T) {
 	require.Empty(t, p.Env["KONTORA_CONFIG"])
 	require.Empty(t, p.Env[assistantNonceEnv])
 	require.True(t, d.CheckBotToken(p.Env["KONTORA_BOT_TOKEN"]))
-	require.ErrorIs(t, d.PostBotMessage("other", created.ID, req), web.ErrAssistantNotFound)
-	require.NoError(t, d.PostBotMessage("scout", created.ID, req), "same submission is accepted while its turn runs")
+	rows, err := d.ListBots()
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, "scout", rows[1].ID)
+	require.True(t, rows[1].Running)
+	require.Equal(t, 1, rows[1].ChatTurns)
+	require.ErrorIs(t, d.PostBotMessage("missing", req), web.ErrBotNotFound)
+	require.NoError(t, d.PostBotMessage("scout", req), "same submission is accepted while its turn runs")
 	otherReq := req
 	otherReq.SubmissionID = "other-send"
-	require.ErrorIs(t, d.PostBotMessage("scout", created.ID, otherReq), web.ErrAssistantBusy)
+	require.ErrorIs(t, d.PostBotMessage("scout", otherReq), web.ErrAssistantBusy)
 
 	d.assistant.mu.Lock()
 	nonce := d.assistant.nonces[created.ID]
@@ -140,24 +125,19 @@ func TestBotChatScopedAdmission(t *testing.T) {
 	require.ErrorIs(t, err, web.ErrAssistantGateDenied)
 	require.NoError(t, d.StopAssistantTurn(created.ID))
 	waitIdle(t, d, created.ID)
+	rows, err = d.ListBots()
+	require.NoError(t, err)
+	require.False(t, rows[1].Running)
 	require.NoFileExists(t, privateContextPath)
 	require.False(t, d.CheckBotToken(p.Env["KONTORA_BOT_TOKEN"]))
 	turns, err := store.Turns(created.ID)
 	require.NoError(t, err)
 	require.Len(t, turns, 1)
-	require.Equal(t, req.Context, turns[0].Context)
 	require.Equal(t, req.Text, turns[0].Text)
-	opened, err := d.GetBotThread("scout", created.ID)
+	opened, err = d.GetBotChat("scout")
 	require.NoError(t, err)
 	require.Len(t, opened.Messages, 1)
 	require.Equal(t, req.Text, opened.Messages[0].Text)
-
-	stale := next
-	stale.Agents = maps.Clone(next.Agents)
-	stale.Agents["bot-runtime"] = config.Agent{Binary: "/replacement/pi"}
-	d.cfg.Store(&stale)
-	require.NoError(t, d.PostBotMessage("scout", created.ID, req), "retries need not pass the runtime checks again")
-	require.ErrorIs(t, d.PostBotMessage("scout", created.ID, otherReq), web.ErrAssistantStale)
 }
 
 func TestBotChatSubmissionSurvivesFailedTurnAndRestart(t *testing.T) {
@@ -173,11 +153,11 @@ func TestBotChatSubmissionSurvivesFailedTurnAndRestart(t *testing.T) {
 	d := h.newDaemon(cfg, spawn)
 	d.webToken = "operator-token"
 	d.webAddr.Store(new("127.0.0.1:1234"))
-	thread, err := d.CreateBotThread("scout", web.CreateAssistantThreadRequest{})
+	thread, err := d.GetBotChat("scout")
 	require.NoError(t, err)
-	req := web.AssistantMessageRequest{Text: "Update the board", SubmissionID: "first", Autonomy: config.AutonomyAuto}
-	require.ErrorIs(t, d.PostBotMessage("scout", thread.ID, web.AssistantMessageRequest{Text: req.Text}), web.ErrInvalidBot)
-	require.NoError(t, d.PostBotMessage("scout", thread.ID, req))
+	req := web.BotMessageRequest{Text: "Update the board", SubmissionID: "first", Autonomy: config.AutonomyAuto}
+	require.ErrorIs(t, d.PostBotMessage("scout", web.BotMessageRequest{Text: req.Text}), web.ErrInvalidBot)
+	require.NoError(t, d.PostBotMessage("scout", req))
 	waitIdle(t, d, thread.ID)
 	store := d.botChatStore(cfg)
 	turns, err := store.Turns(thread.ID)
@@ -195,22 +175,72 @@ func TestBotChatSubmissionSurvivesFailedTurnAndRestart(t *testing.T) {
 	restarted.webToken = "operator-token"
 	restarted.webAddr.Store(new("127.0.0.1:1234"))
 	req.Autonomy = config.AutonomyRead
-	require.NoError(t, restarted.PostBotMessage("scout", thread.ID, req))
-	replayed, err := restarted.GetBotThread("scout", thread.ID)
+	require.NoError(t, restarted.PostBotMessage("scout", req))
+	replayed, err := restarted.GetBotChat("scout")
 	require.NoError(t, err)
+	require.Equal(t, thread.ID, replayed.ID)
 	require.Equal(t, 1, replayed.Turns)
+	require.Equal(t, req.Text, replayed.Messages[0].Text)
 	require.Equal(t, config.AutonomyAuto, replayed.Autonomy, "retry cannot change the prior turn's mode")
 	changed := req
 	changed.Text = "Another update"
-	require.ErrorIs(t, restarted.PostBotMessage("scout", thread.ID, changed), web.ErrBotConflict)
+	require.ErrorIs(t, restarted.PostBotMessage("scout", changed), web.ErrBotConflict)
 	req.SubmissionID = "second"
-	require.NoError(t, restarted.PostBotMessage("scout", thread.ID, req))
+	require.NoError(t, restarted.PostBotMessage("scout", req))
 	waitIdle(t, restarted, thread.ID)
-	opened, err := restarted.GetBotThread("scout", thread.ID)
+	opened, err := restarted.GetBotChat("scout")
 	require.NoError(t, err)
 	require.Equal(t, 2, opened.Turns)
 	require.Equal(t, config.AutonomyRead, opened.Autonomy)
 	require.Len(t, spawned, 2, "identical text with a new submission ID starts a new turn")
+}
+
+func TestBotChatRuntimeEditKeepsTranscript(t *testing.T) {
+	h := newHarness(t)
+	cfg := h.assistantConfig("pi")
+	cfg.Agents["claude-bot"] = config.Agent{Binary: "claude", Args: []string{"--model=sonnet"}}
+	cfg.Bots = map[string]config.BotProfile{"scout": {Name: "Scout", Agent: cfg.Assistant.Agent}}
+	stub := &stubTurns{turns: make(chan spawnedTurn, 1), session: piSessionJSONL}
+	d := h.newDaemon(cfg, WithTurnSpawner(stub.spawn))
+	d.webToken = "operator-token"
+	d.webAddr.Store(new("127.0.0.1:1234"))
+	chat, err := d.GetBotChat("scout")
+	require.NoError(t, err)
+	require.NoError(t, d.PostBotMessage("scout", web.BotMessageRequest{Text: "First prompt", SubmissionID: "first"}))
+	first := stub.next(t)
+	waitIdle(t, d, chat.ID)
+	activity, err := d.AssistantActivity(web.AssistantActivityQuery{ID: chat.ID})
+	require.NoError(t, err)
+	require.NotEmpty(t, activity.Tape.Events)
+
+	next := *cfg
+	next.Bots = maps.Clone(cfg.Bots)
+	next.Bots["scout"] = config.BotProfile{Name: "Scout", Agent: "claude-bot"}
+	d.cfg.Store(&next)
+	stub.claudeDir = d.botClaudeDir(&next, chat.ID)
+	stub.claudeSession = claudeTextJSONL("Second reply")
+	require.NoError(t, d.PostBotMessage("scout", web.BotMessageRequest{Text: "Second prompt", SubmissionID: "second"}))
+	second := stub.next(t)
+	waitIdle(t, d, chat.ID)
+	require.Equal(t, "sonnet", flagValue(second.args, "--model"))
+	require.NotEmpty(t, flagValue(second.args, "--session-id"))
+	require.NotEqual(t, flagValue(first.args, "--session-id"), flagValue(second.args, "--session-id"))
+	require.NotContains(t, second.args, "-r")
+
+	restarted := h.newDaemon(&next)
+	reopened, err := restarted.GetBotChat("scout")
+	require.NoError(t, err)
+	require.Equal(t, chat.ID, reopened.ID)
+	require.Equal(t, "claude-bot", reopened.Agent)
+	require.Equal(t, 2, reopened.Turns)
+	require.Equal(t, "First prompt", reopened.Messages[0].Text)
+	combined, err := restarted.AssistantActivity(web.AssistantActivityQuery{ID: chat.ID})
+	require.NoError(t, err)
+	require.Equal(t, activity.Tape.Events, combined.Tape.Events[:len(activity.Tape.Events)])
+	require.Equal(t, "Second reply", combined.Tape.Events[len(combined.Tape.Events)-1].Text)
+	detail, err := restarted.BotDetail("scout")
+	require.NoError(t, err)
+	require.Equal(t, "Second reply", detail.Chat.LatestReply)
 }
 
 func TestClaudeBotMCPConfig(t *testing.T) {

@@ -54,7 +54,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/today/briefing` | Write or replace the briefing for today's board or the optional `project` filter. |
 | `POST /api/tickets/{id}/archive` | Archive a closed ticket (optional `{"note": "..."}` body). |
 | `POST /api/tickets/{id}/restore` | Return an archived ticket to the status it was archived from. |
-| `GET /api/config` | Available pipelines, agents, and projects (JSON). `agents` remains the sorted agent-name list; `agent_infos` adds sorted `{name, model, effort}` metadata for each agent. The top-level `default_pipeline` exposes the global pipeline default. Projects are sorted by name and carry `name`, `path`, `resolved_path` (`~` expanded), `pipeline`, `epic_child_pipeline`, `agent`, optional `notify`, and `notify_channels`. Optional top-level `default_notify` exposes `notifications.default_statuses`. `channels` and `default_channels` are the configured notification channel names and `notifications.default`; names only, never a chat id or a webhook URL. |
+| `GET /api/config` | Available pipelines, agents, and projects (JSON). `agents` remains the sorted agent-name list; `agent_infos` adds sorted `{name, model, effort}` metadata for each agent. `bot_agents` lists the configured agents that can run bot chats. The top-level `default_pipeline` exposes the global pipeline default. Projects are sorted by name and carry `name`, `path`, `resolved_path` (`~` expanded), `pipeline`, `epic_child_pipeline`, `agent`, optional `notify`, and `notify_channels`. Optional top-level `default_notify` exposes `notifications.default_statuses`. `channels` and `default_channels` are the configured notification channel names and `notifications.default`; names only, never a chat id or a webhook URL. |
 | `GET /api/whats-new` | Read bundled release highlights. Optional `since` is the last acknowledged version. Returns `version` and any `releases` newer than `since` through the running version, newest first. Without a valid `since`, returns only `version`. Returns `{}` for a development build, prerelease, or no upgrade. |
 | `GET /api/config/raw` | Read the full on-disk YAML configuration as JSON `content`, without redaction. See [Raw configuration](#raw-configuration). |
 | `PUT /api/config/raw` | Validate, replace, and reload the configuration using `content` and optional `expected_content`. See [Raw configuration](#raw-configuration). |
@@ -270,19 +270,41 @@ credentials cannot call these routes or approve an Assistant action.
 
 | Method and path | Behavior |
 |-----------------|----------|
-| `GET /api/bots` | List profiles and report whether this board supports bots. |
-| `GET /api/bots/{botID}` | Get chats, attached definitions, retained runs, terminal questions, action receipts, and memory history. |
+| `GET /api/bots` | Return `{available, bots}`. Each row has the profile fields and activity counts. |
+| `GET /api/bots/{botID}` | Get the `chat` summary, attached definitions, retained runs, terminal questions, action receipts, and memory history. `chat.latest_message` and `chat.latest_reply` contain previews when available. |
 | `PUT /api/bots/{botID}` | Create or edit a profile with `name`, `agent`, optional `brief`, and optional `project`. Set `create_only: true` to get `409` if the profile already exists. |
 | `DELETE /api/bots/{botID}` | Delete an unattached profile and retire its ID. |
-| `GET`, `POST /api/bots/{botID}/threads` | List or create chats. Creation starts no model work. |
-| `GET /api/bots/{botID}/threads/{id}` | Get a chat. A thread for another bot returns `404`. |
-| `POST /api/bots/{botID}/threads/{id}/messages` | Submit a turn using the Assistant message format. Reuse its `submission_id` and original input when retrying the same turn. For a saved answer, use the thread's `answer_submission_id`. |
+| `GET /api/bots/{botID}/chat` | Get the bot's chat in the Assistant format. The chat has one stable `id` per bot. Opening it does not start a turn. |
+| `POST /api/bots/{botID}/chat/messages` | Send a message with `text`, `submission_id`, and optional `autonomy`, `context`, and `question`. Returns `202` on admission or a matching retry. |
+| `GET /api/bots/{botID}/chat/activity` | Read messages, transcript events, and pending approvals in the Assistant activity format. |
+| `GET /api/bots/{botID}/chat/stream` | Stream the current reply in the Assistant stream format. |
+| `POST /api/bots/{botID}/chat/stop` | Stop the bot's current chat turn. |
 | `POST /api/bots/{botID}/memory/undo` | Restore `revision` as a new revision. `expected` must match the current revision. |
-| `POST /api/bots/{botID}/runs/{automationID}/{n}/followup` | Prepare a chat linked to the exact run when its `followup_available` field is true. If `answer` is supplied, save it and return the same chat for a matching retry. Send a message separately. |
+| `POST /api/bots/{botID}/runs/{automationID}/{n}/followup` | Return a chat draft for a run with `followup_available: true`. Supply `answer` to save an answer to that run's question. This route never sends the draft. |
 
-Chat activity, stream, and stop use the bot-scoped thread URL followed by
-`/activity`, `/stream`, and `/stop`. Ticket details include `bot_actions` for
-linked actions. Each receipt names the source chat turn or automation run.
+List rows include `open_questions`, `chat_turns`, `automation_count`, `last_activity`,
+`run_outcomes`, and `running`. `run_outcomes` holds up to 14 entries in run order, oldest first.
+`automations_updated` signals changes to bot activity as well as automation activity.
+
+To discuss a run, send `context: {"automation_id":"…","run":1}` for a retained,
+finished run owned by the bot. Chat and activity responses include the same `context` on
+admitted messages, with `question` if the message answers a question. Get the run
+name and result from the bot detail. Reuse the same `submission_id`, text,
+run context, and question when retrying a Send. Changing a message under the
+same submission ID returns `409`.
+
+The follow-up route returns `{text, context}` and, for a saved answer, `question`
+and `submission_id`. Send those fields with the saved text to link the answer
+to the admitted turn. Saving an answer does not restart the automation or make a
+model request. The question stays open until Send admits the turn. The detail
+response includes each question's `id`, `answer`, `sent`, and, once sent, `turn`.
+Ticket `bot_actions`, receipts, and memory revisions name their source as `{turn}`
+or `{automation_id, run}`.
+
+The next Send uses the current bot settings. If the agent, launcher settings,
+model, or effort change, the bot starts a new runtime session. The chat still
+shows earlier turns. The new session gets the current brief and memory, but it
+does not replay messages from earlier sessions.
 
 The runtime receives a short-lived bearer credential for `POST /api/bot-tool`
 and the bot tool's Model Context Protocol route at `POST /api/bot-mcp`. Tool

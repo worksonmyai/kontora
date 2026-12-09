@@ -4,7 +4,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { kontoraAssistantMarkup } from '../ui/assistant_markup.js';
+import { assistantBotWorkspaceMarkup, kontoraAssistantMarkup } from '../ui/assistant_markup.js';
 import { stableTapeCount, toolResultRecorded } from '../ui/tape.js';
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -762,12 +762,19 @@ test('a reader holding older history keeps the visible start when new rows arriv
 test('shipped chat tool bodies use x-if, and every history exposes load-earlier controls', () => {
   const html = source('static/index.html');
   const fragments = kontoraAssistantMarkup();
-  for (const name of ['assistantTranscriptMarkup', 'assistantPageTranscriptMarkup', 'assistantBotTranscriptMarkup']) {
+  const chats = {
+    assistantTranscriptMarkup: fragments.assistantTranscriptMarkup,
+    assistantPageTranscriptMarkup: fragments.assistantPageTranscriptMarkup,
+    assistantBotWorkspaceMarkup,
+  };
+  for (const [name, markup] of Object.entries(chats)) {
     assert.match(html, new RegExp(`x-html="${name}"`));
-    assert.match(fragments[name], /<template x-if="assistantToolExpanded\(row.event, row.index\)">/);
-    assert.doesNotMatch(fragments[name], /<div x-show="assistantToolExpanded/);
+    assert.match(markup, /<template x-if="assistantToolExpanded\(row.event, row.index\)">/, name);
+    assert.doesNotMatch(markup, /<div x-show="assistantToolExpanded/, name);
   }
-  assert.equal((html.match(/@click="assistantLoadEarlier\(\)"/g) || []).length, 3);
+  const loadEarlier = /@click="assistantLoadEarlier\(\)"/g;
+  assert.equal([...html.matchAll(loadEarlier)].length, 2);
+  assert.equal([...assistantBotWorkspaceMarkup.matchAll(loadEarlier)].length, 1);
 });
 
 // Opt-in because ordinary Go tests do not install browser dependencies.

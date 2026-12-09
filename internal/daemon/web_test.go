@@ -1599,13 +1599,16 @@ func TestDaemon_GetConfig_ReturnsAgents(t *testing.T) {
 		Binary: "nono",
 		Args:   []string{"run", "--", "pi", "--model=openai/gpt-5.4", "--thinking", "medium"},
 	}
+	h.cfg.Agents["agent3"] = config.Agent{Binary: "custom-agent"}
 	d := h.newDaemon(h.cfg)
 
 	cfg := d.GetConfig()
-	assert.Equal(t, []string{"agent1", "agent2"}, cfg.Agents, "the legacy name list remains available and sorted")
+	assert.Equal(t, []string{"agent1", "agent2", "agent3"}, cfg.Agents, "the legacy name list remains available and sorted")
+	assert.Equal(t, []string{"agent1", "agent2"}, cfg.BotAgents)
 	assert.Equal(t, []web.AgentInfo{
 		{Name: "agent1", Model: "claude-sonnet-4-5", Effort: "high"},
 		{Name: "agent2", Model: "openai/gpt-5.4", Effort: "medium"},
+		{Name: "agent3"},
 	}, cfg.AgentInfos, "metadata uses each agent's effective defaults in the same order")
 }
 

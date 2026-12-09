@@ -23,7 +23,6 @@ var ErrNotDurable = errors.New("bot state replaced without confirmed durability"
 const MaxText = 64 << 10
 
 type Source struct {
-	ThreadID     string `json:"thread_id,omitempty"`
 	Turn         int    `json:"turn,omitempty"`
 	AutomationID string `json:"automation_id,omitempty"`
 	Run          uint64 `json:"run,omitempty"`
@@ -52,18 +51,19 @@ type RunRef struct {
 	Run          uint64 `json:"run"`
 }
 
+func (r RunRef) QuestionID() string { return fmt.Sprintf("%s:%d", r.AutomationID, r.Run) }
+
 type Question struct {
 	RunRef
-	Text     string `json:"text"`
-	Answer   string `json:"answer,omitempty"`
-	ThreadID string `json:"thread_id,omitempty"`
+	Text       string    `json:"text"`
+	Answer     string    `json:"answer,omitempty"`
+	AnsweredAt time.Time `json:"answered_at,omitzero"`
 }
 
 type State struct {
-	Memory    []Revision        `json:"memory,omitempty"`
-	Receipts  []Receipt         `json:"receipts,omitempty"`
-	Questions []Question        `json:"questions,omitempty"`
-	Followups map[string]RunRef `json:"followups,omitempty"`
+	Memory    []Revision `json:"memory,omitempty"`
+	Receipts  []Receipt  `json:"receipts,omitempty"`
+	Questions []Question `json:"questions,omitempty"`
 }
 
 func (s State) Current() Revision {

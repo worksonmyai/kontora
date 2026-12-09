@@ -94,10 +94,14 @@ func (d *Daemon) signalAutomations() {
 	}
 }
 func (d *Daemon) automationChanged() {
+	d.broadcastAutomationsUpdated()
+	d.signalAutomations()
+}
+
+func (d *Daemon) broadcastAutomationsUpdated() {
 	if d.broker != nil {
 		d.broker.Broadcast(web.TicketEvent{Type: "automations_updated"})
 	}
-	d.signalAutomations()
 }
 
 func (d *Daemon) ListAutomations() ([]automation.Definition, error) {

@@ -15,14 +15,16 @@ type botMockService struct {
 	calls []string
 }
 
-func (s *botMockService) ListBots() []BotProfile {
-	return []BotProfile{{ID: "scout", Name: "Scout"}}
+func (s *botMockService) ListBots() ([]BotListRow, error) {
+	row := BotListRow{OpenQuestions: 1, RunOutcomes: []string{"complete"}}
+	row.ID, row.Name = "scout", "Scout"
+	return []BotListRow{row}, nil
 }
 func (s *botMockService) BotDetail(id string) (BotDetail, error) {
 	s.calls = append(s.calls, "detail:"+id)
-	question := bot.Question{Text: "Which release?"}
+	question := BotQuestion{ID: "a1:9", Text: "Which release?"}
 	question.AutomationID, question.Run = "a1", 9
-	return BotDetail{Profile: BotProfile{ID: id, Name: "Scout"}, Questions: []bot.Question{question}}, nil
+	return BotDetail{Profile: BotProfile{ID: id, Name: "Scout"}, Chat: AssistantThreadInfo{ID: "botchat", Purpose: "bot"}, Questions: []BotQuestion{question}}, nil
 }
 func (s *botMockService) PutBot(id string, profile BotProfile, createOnly bool) error {
 	s.calls = append(s.calls, fmt.Sprintf("put:%s:%s:%s:%t", id, profile.ID, profile.Name, createOnly))
@@ -35,26 +37,25 @@ func (s *botMockService) DeleteBot(id string) error {
 	s.calls = append(s.calls, "delete:"+id)
 	return nil
 }
-func (s *botMockService) ListBotThreads(id string) ([]AssistantThreadInfo, error) {
-	s.calls = append(s.calls, "threads:"+id)
-	return nil, nil
-}
-func (s *botMockService) CreateBotThread(id string, req CreateAssistantThreadRequest) (AssistantThreadInfo, error) {
-	s.calls = append(s.calls, "create:"+id+":"+req.Autonomy)
-	return AssistantThreadInfo{ID: "botchat", Purpose: "bot"}, nil
-}
-func (s *botMockService) GetBotThread(id, threadID string) (AssistantThreadInfo, error) {
-	s.calls = append(s.calls, "thread:"+id+":"+threadID)
-	if id != "scout" || threadID != "botchat" {
-		return AssistantThreadInfo{}, ErrAssistantNotFound
+func (s *botMockService) BotChatID(id string) (string, error) {
+	s.calls = append(s.calls, "scope:"+id)
+	if id != "scout" {
+		return "", ErrBotNotFound
 	}
-	return AssistantThreadInfo{ID: threadID, Purpose: "bot"}, nil
+	return "botchat", nil
 }
-func (s *botMockService) PostBotMessage(id, threadID string, req AssistantMessageRequest) error {
-	if _, err := s.GetBotThread(id, threadID); err != nil {
+func (s *botMockService) GetBotChat(id string) (AssistantThreadInfo, error) {
+	threadID, err := s.BotChatID(id)
+	return AssistantThreadInfo{ID: threadID, Purpose: "bot"}, err
+}
+func (s *botMockService) PostBotMessage(id string, req BotMessageRequest) error {
+	if _, err := s.BotChatID(id); err != nil {
 		return err
 	}
 	s.calls = append(s.calls, "send:"+req.SubmissionID+":"+req.Text)
+	if req.Context != nil {
+		s.calls = append(s.calls, "context:"+req.Context.QuestionID()+":"+req.Question)
+	}
 	return nil
 }
 func (s *botMockService) UndoBotMemory(id string, expected, revision uint64) error {
@@ -64,9 +65,10 @@ func (s *botMockService) UndoBotMemory(id string, expected, revision uint64) err
 	}
 	return nil
 }
-func (s *botMockService) PrepareBotFollowup(id, automationID string, run uint64, answer string) (AssistantThreadInfo, error) {
+func (s *botMockService) PrepareBotFollowup(id, automationID string, run uint64, answer string) (BotFollowupDraft, error) {
 	s.calls = append(s.calls, fmt.Sprintf("prepare:%s:%s:%d:%s", id, automationID, run, answer))
-	return AssistantThreadInfo{ID: "botchat", Purpose: "bot"}, nil
+	ref := bot.RunRef{AutomationID: automationID, Run: run}
+	return BotFollowupDraft{Text: answer, Context: ref, Question: ref.QuestionID(), SubmissionID: "saved-answer"}, nil
 }
 func (s *botMockService) AssistantActivity(q AssistantActivityQuery) (AssistantActivityInfo, error) {
 	s.calls = append(s.calls, fmt.Sprintf("activity:%s:%d", q.ID, q.After))
@@ -104,21 +106,24 @@ func TestBotRoutes(t *testing.T) {
 		{"wrong ID", "PUT", "/api/bots/scout", `{"id":"other"}`, 400, nil},
 		{"trailing body", "PUT", "/api/bots/scout", `{} {}`, 400, nil},
 		{"delete", "DELETE", "/api/bots/scout", "", 204, []string{"delete:scout"}},
-		{"list threads", "GET", "/api/bots/scout/threads", "", 200, []string{"threads:scout"}},
-		{"create is idle", "POST", "/api/bots/scout/threads", `{"autonomy":"ask"}`, 201, []string{"create:scout:ask"}},
-		{"wrong bot", "GET", "/api/bots/other/threads/botchat", "", 404, []string{"thread:other:botchat"}},
-		{"wrong bot activity", "GET", "/api/bots/other/threads/botchat/activity", "", 404, []string{"thread:other:botchat"}},
-		{"wrong bot stream", "GET", "/api/bots/other/threads/botchat/stream", "", 404, []string{"thread:other:botchat"}},
-		{"wrong bot stop", "POST", "/api/bots/other/threads/botchat/stop", "", 404, []string{"thread:other:botchat"}},
-		{"wrong bot message", "POST", "/api/bots/other/threads/botchat/messages", `{"text":"Continue"}`, 404, []string{"thread:other:botchat"}},
-		{"scoped activity", "GET", "/api/bots/scout/threads/botchat/activity?after=4", "", 200, []string{"thread:scout:botchat", "activity:botchat:4"}},
-		{"scoped stream", "GET", "/api/bots/scout/threads/botchat/stream", "", 204, []string{"thread:scout:botchat", "partial:botchat"}},
-		{"scoped stop", "POST", "/api/bots/scout/threads/botchat/stop", "", 204, []string{"thread:scout:botchat", "stop:botchat"}},
+		{"chat opens idle", "GET", "/api/bots/scout/chat", "", 200, []string{"scope:scout"}},
+		{"legacy thread create removed", "POST", "/api/bots/scout/threads", `{}`, 405, nil},
+		{"legacy activity removed", "GET", "/api/bots/scout/threads/botchat/activity", "", 404, nil},
+		{"wrong bot", "GET", "/api/bots/other/chat", "", 404, []string{"scope:other"}},
+		{"wrong bot activity", "GET", "/api/bots/other/chat/activity", "", 404, []string{"scope:other"}},
+		{"wrong bot stream", "GET", "/api/bots/other/chat/stream", "", 404, []string{"scope:other"}},
+		{"wrong bot stop", "POST", "/api/bots/other/chat/stop", "", 404, []string{"scope:other"}},
+		{"wrong bot message", "POST", "/api/bots/other/chat/messages", `{"text":"Continue","submission_id":"one"}`, 404, []string{"scope:other"}},
+		{"scoped activity", "GET", "/api/bots/scout/chat/activity?after=4", "", 200, []string{"scope:scout", "activity:botchat:4"}},
+		{"scoped stream", "GET", "/api/bots/scout/chat/stream", "", 204, []string{"scope:scout", "partial:botchat"}},
+		{"scoped stop", "POST", "/api/bots/scout/chat/stop", "", 204, []string{"scope:scout", "stop:botchat"}},
 		{"ordinary activity cannot see bot", "GET", "/api/assistant/threads/botchat/activity", "", 404, nil},
 		{"ordinary message cannot reach bot", "POST", "/api/assistant/threads/botchat/messages", `{"text":"Continue"}`, 404, nil},
-		{"no blank message", "POST", "/api/bots/scout/threads/botchat/messages", `{"text":"  "}`, 400, nil},
-		{"no oversized message", "POST", "/api/bots/scout/threads/botchat/messages", `{"text":"` + strings.Repeat("x", assistantTextMax+1) + `"}`, 400, nil},
-		{"explicit message submits", "POST", "/api/bots/scout/threads/botchat/messages", `{"text":"Continue","submission_id":"operator-send"}`, 202, []string{"thread:scout:botchat", "send:operator-send:Continue"}},
+		{"no blank message", "POST", "/api/bots/scout/chat/messages", `{"text":"  "}`, 400, nil},
+		{"no oversized message", "POST", "/api/bots/scout/chat/messages", `{"text":"` + strings.Repeat("x", assistantTextMax+1) + `"}`, 400, nil},
+		{"no arbitrary prompt context", "POST", "/api/bots/scout/chat/messages", `{"text":"Continue","context":"client text"}`, 400, nil},
+		{"no client thread ID", "POST", "/api/bots/scout/chat/messages", `{"text":"Continue","thread_id":"botchat"}`, 400, nil},
+		{"send with context", "POST", "/api/bots/scout/chat/messages", `{"text":"Continue","submission_id":"operator-send","context":{"automation_id":"a1","run":9},"question":"a1:9"}`, 202, []string{"scope:scout", "send:operator-send:Continue", "context:a1:9:a1:9"}},
 		{"undo", "POST", "/api/bots/scout/memory/undo", `{"expected":5,"revision":1}`, 204, []string{"undo:scout:5:1"}},
 		{"undo conflict", "POST", "/api/bots/scout/memory/undo", `{"expected":4,"revision":1}`, 409, []string{"undo:scout:4:1"}},
 		{"undo requires explicit zero", "POST", "/api/bots/scout/memory/undo", `{"expected":5}`, 400, nil},
@@ -131,8 +136,15 @@ func TestBotRoutes(t *testing.T) {
 			w := automationRequest(automationTestServer(t, svc, ""), tc.method, tc.path, tc.body, nil)
 			require.Equal(t, tc.status, w.Code, w.Body.String())
 			require.Equal(t, tc.calls, svc.calls)
-			if tc.name == "detail reads only" {
-				require.Contains(t, w.Body.String(), `"questions":[{"automation_id":"a1","run":9,"text":"Which release?"}]`)
+			switch tc.name {
+			case "detail reads only":
+				require.Contains(t, w.Body.String(), `"questions":[{"automation_id":"a1","run":9,"id":"a1:9","text":"Which release?","answer":"","sent":false}]`)
+				require.NotContains(t, w.Body.String(), `"chats"`)
+			case "chat opens idle":
+				require.Contains(t, w.Body.String(), `"id":"botchat"`)
+				require.Contains(t, w.Body.String(), `"turns":0`)
+			case "prepare saves answer but does not send":
+				require.JSONEq(t, `{"text":"The last release.","context":{"automation_id":"a1","run":9},"question":"a1:9","submission_id":"saved-answer"}`, w.Body.String())
 			}
 		})
 	}
@@ -141,8 +153,19 @@ func TestBotRoutes(t *testing.T) {
 func TestBotRoutesUseOperatorAuth(t *testing.T) {
 	svc := &botMockService{}
 	srv := automationTestServer(t, svc, "secret")
-	w := automationRequest(srv, "PUT", "/api/bots/scout", `{"name":"Scout"}`, nil)
-	require.Equal(t, http.StatusUnauthorized, w.Code)
+	for _, req := range []struct{ method, path string }{
+		{"PUT", "/api/bots/scout"},
+		{"GET", "/api/bots/scout/chat"},
+		{"GET", "/api/bots/scout/chat/activity"},
+		{"GET", "/api/bots/scout/chat/stream"},
+		{"POST", "/api/bots/scout/chat/stop"},
+		{"POST", "/api/bots/scout/chat/messages"},
+	} {
+		w := automationRequest(srv, req.method, req.path, "", nil)
+		require.Equal(t, http.StatusUnauthorized, w.Code)
+	}
+	w := automationRequest(srv, "GET", "/api/bots", "", map[string]string{"Authorization": "Bearer secret"})
+	require.JSONEq(t, `{"available":true,"bots":[{"id":"scout","name":"Scout","brief":"","project":"","agent":"","open_questions":1,"chat_turns":0,"automation_count":0,"last_activity":null,"run_outcomes":["complete"],"running":false}]}`, w.Body.String())
 	w = automationRequest(srv, "PUT", "/api/bots/scout", `{"name":"Scout"}`, map[string]string{
 		"Authorization": "Bearer secret", "Origin": "http://wrong.example:8080",
 	})

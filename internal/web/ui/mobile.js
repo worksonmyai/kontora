@@ -554,7 +554,7 @@ export function kontoraMobile() {
         { key: 'stats', icon: 'stats', label: 'Stats', count: this.mobileTicketCountKnown() ? (done ?? 0).toLocaleString() + ' done' : '' },
         { key: 'archive', icon: ':archive', label: 'Archive', count: this.mobileArchiveCount?.toLocaleString() ?? '' },
         { key: 'settings', icon: 'settings', label: 'Settings' },
-        { key: 'bots', icon: 'bots', label: 'Bots' },
+        { key: 'bots', icon: 'bots', label: 'Bots', badge: this.botsOpenQuestions?.() || 0 },
       ];
     },
 

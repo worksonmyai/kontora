@@ -7,6 +7,7 @@
 // sharing state with the ticket detail view.
 
 import { resourceOwner } from './board.js';
+import { assistantBotWorkspaceMarkup } from './assistant_markup.js';
 import { stableTapeCount, toolResultRecorded } from './tape.js';
 
 const ASSISTANT_POLL_MS = 1500;
@@ -106,9 +107,20 @@ function assistantFitWidth(preference, available) {
   return Math.min(preference, available, Math.max(ASSISTANT_WIDTH_MIN, available - ASSISTANT_MAIN_RESERVE));
 }
 
+function botMessageContext(value) {
+  if (!value?.automation_id || !value.run) return null;
+  return { automation_id: value.automation_id, run: value.run, ...(value.question && { question: value.question }) };
+}
+
+function botToolJSON(value) {
+  try { return JSON.parse(value); } catch { return null; }
+}
+
 export function kontoraAssistant(botID = '') {
   const assistantStream = botID ? newAssistantStream() : ordinaryAssistantStream;
-  const threadPath = '/api/' + (botID ? 'bots/' + encodeURIComponent(botID) : 'assistant') + '/threads';
+  const threadPath = '/api/assistant/threads';
+  const botChatPath = botID && '/api/bots/' + encodeURIComponent(botID) + '/chat';
+  const chatPath = id => botChatPath || threadPath + '/' + encodeURIComponent(id);
   const mentionLane = botID ? 'bot-mention' : 'assistant-mention';
   let widthOwner = null, widthDrag = null;
   let presentationBound = false;
@@ -120,8 +132,10 @@ export function kontoraAssistant(botID = '') {
   // Native request handles must not pass through Alpine's deep proxy.
   const lane = { epoch: 0, owner: {}, sends: new Set(), flight: null, again: false, destroyed: false, resolved: new Map() };
   let history = { events: null, messages: null, rows: [], visible: null, start: -1 };
-  let botRetry = null, botAnswerDraft = null, botAdmissions = {};
+  let botRetry = null, botPreparedDraft = null, botAdmissions = {};
+  let botTurnJump = null, botTurnScrollTop = null, botName = '';
   return {
+    ...(botID ? { assistantBotWorkspaceMarkup } : {}),
     // bb is itself an agent chat: its layout starts with the pane closed and keeps the standalone choice.
     assistantOpen: globalThis.document?.documentElement?.dataset?.ui !== 'bb' && assistantStored('kontora-assistant-open', '0') === '1',
     assistantRail: assistantStored('kontora-assistant-rail', '0') === '1',
@@ -298,8 +312,12 @@ export function kontoraAssistant(botID = '') {
 
     // Read before the tape is spliced: a reader who has scrolled up to a tool
     // row keeps their place, and everyone else is carried along.
-    _assistantNoteScroll() {
+    _assistantNoteScroll(scrolled = false) {
       const el = this._assistantScrollEl();
+      if (botID && (botTurnJump !== null || botTurnScrollTop !== null)) {
+        if (botTurnJump !== null || !scrolled || !el || Math.abs(el.scrollTop - botTurnScrollTop) < 1) return;
+        botTurnScrollTop = null;
+      }
       // Hidden or unmounted transcripts have no meaningful scroll metrics.
       if (this.assistantView === 'thread' && el?.clientHeight > 0) {
         this._assistantStick = (el.scrollHeight - el.scrollTop - el.clientHeight) < 60;
@@ -310,7 +328,7 @@ export function kontoraAssistant(botID = '') {
     // read sees the grown scrollHeight against a scrollTop $nextTick has not
     // written yet, and silently un-sticks the transcript mid-reply.
     assistantThreadScrolled() {
-      this._assistantNoteScroll();
+      this._assistantNoteScroll(true);
     },
 
     assistantPageScrollOwner() {
@@ -331,28 +349,86 @@ export function kontoraAssistant(botID = '') {
     },
 
     _assistantScrollToEnd(force) {
-      if (!force && !this._assistantStick) return;
+      if ((botID && botTurnJump !== null) || (!force && !this._assistantStick)) return;
       const self = this;
       const context = this._assistantContextToken();
       this.$nextTick(function () {
-        if (!self._assistantContextCurrent(context) || self.assistantView !== 'thread' || (!force && !self._assistantStick)) return;
+        if (!self._assistantContextCurrent(context) || self.assistantView !== 'thread' ||
+            (botID && botTurnJump !== null) || (!force && !self._assistantStick)) return;
         const el = self._assistantScrollEl();
         if (el?.clientHeight > 0) el.scrollTop = el.scrollHeight;
       });
     },
 
+    _assistantResetBotScrollPadding() {
+      const style = this._assistantScrollEl()?.style;
+      style?.removeProperty('--bot-chat-turn-before');
+      style?.removeProperty('--bot-chat-turn-space');
+    },
+
+    assistantBotFocusTurn(turn) {
+      if (lane.destroyed || this._appDestroyed) return;
+      const next = Number(turn);
+      botTurnJump = Number.isSafeInteger(next) && next > 0 ? next : null;
+      botTurnScrollTop = null;
+      this._assistantResetBotScrollPadding();
+      if (botTurnJump === null) return;
+      this._assistantStick = false;
+      this._assistantPlaceBotTurn();
+    },
+
+    _assistantPlaceBotTurn() {
+      const turn = botTurnJump;
+      if (turn === null) return;
+      const rows = this._assistantHistoryRows();
+      const index = rows.findIndex(row => row.msg?.n === turn);
+      if (index < 0) return;
+      this.assistantWindow = Math.max(this.assistantWindow, rows.length - index);
+      const context = this._assistantContextToken();
+      this.$nextTick(() => {
+        if (!this._assistantContextCurrent(context) || botTurnJump !== turn) return;
+        const el = this._assistantScrollEl();
+        const target = el?.querySelector('[data-bot-turn="' + turn + '"]');
+        if (!target || !el.clientHeight) return;
+        const top = el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - 80;
+        if (top < 0) {
+          el.style.setProperty('--bot-chat-turn-before', Math.ceil(-top) + 'px');
+        } else if (top > el.scrollHeight - el.clientHeight) {
+          const transcript = el.querySelector('[data-assistant-transcript]');
+          const padding = getComputedStyle(el);
+          const end = transcript.offsetHeight + parseFloat(padding.paddingTop) + parseFloat(padding.paddingBottom);
+          el.style.setProperty('--bot-chat-turn-space', Math.ceil(top + el.clientHeight - end) + 'px');
+        }
+        el.scrollTop = Math.max(0, top);
+        botTurnScrollTop = el.scrollTop;
+        botTurnJump = null;
+      });
+    },
+
+    assistantBotOpenTurn(turn) {
+      if (this.botsChatHighlight === turn) this.assistantBotFocusTurn(turn);
+      else return this.botsOpen(botID, { chat: true, turn });
+    },
+
     // --- lifecycle -------------------------------------------------------
 
     assistantMountBot(thread, profile, draft) {
+      botName = profile.name || botID;
       this.assistantAgent = { enabled: true, agent: thread.agent || profile.agent };
       this.assistantOpen = true;
-      // A prepared follow-up draft is only for the first admission. A failed
-      // or interrupted turn is still admitted, even without a transcript.
-      this.assistantDraft = thread.turns ? '' : draft || '';
       this._assistantAdopt({ ...thread }, thread.messages || []);
-      if (thread.answer_submission_id) {
-        botAnswerDraft = { raw: this.assistantDraft, revision: this._assistantDraftRevision };
-      }
+      const prepared = this.botsChatContext;
+      this._assistantPrepareBotDraft(prepared, thread.turns ? '' : draft);
+      this.$watch?.('botsChatContext', context => {
+        if (!lane.destroyed && context && assistantRaw(context) !== botPreparedDraft?.context) {
+          this._assistantDraftRevision++;
+          this._assistantPrepareBotDraft(context);
+          this._assistantReconcileBotSubmissions();
+          this._assistantScrollToEnd();
+        }
+      });
+      this.$watch?.('botsChatHighlight', turn => this.assistantBotFocusTurn(turn));
+      this.assistantBotFocusTurn(this.botsChatHighlight);
       void this._assistantResume();
       this._assistantScrollToEnd(true);
     },
@@ -844,7 +920,7 @@ export function kontoraAssistant(botID = '') {
       if (thread?.id !== this.assistantThread?.id) {
         if (botID) {
           this._assistantBotNextAutonomy = null;
-          botRetry = botAnswerDraft = null;
+          botRetry = botPreparedDraft = null;
           botAdmissions = {};
         }
         this._assistantRetireActivity();
@@ -913,19 +989,63 @@ export function kontoraAssistant(botID = '') {
       this.assistantMenu = null;
     },
 
+    _assistantPrepareBotDraft(prepared, fallback) {
+      this.assistantDraft = prepared?.text ?? fallback ?? '';
+      this.assistantMenu = null;
+      botPreparedDraft = {
+        context: assistantRaw(prepared) || null,
+        id: prepared?.submission_id,
+        raw: this.assistantDraft,
+        revision: this._assistantDraftRevision,
+      };
+    },
+
+    assistantBotSavedAnswer() {
+      return !!this.botsChatContext?.question;
+    },
+
+    _assistantClearBotContext(prepared) {
+      if (prepared && assistantRaw(this.botsChatContext) === prepared) this.botsChatContext = null;
+      if (prepared && botPreparedDraft?.context === prepared) botPreparedDraft = null;
+    },
+
+    assistantBotRemoveContext() {
+      if (this.assistantSending) return;
+      this._assistantClearBotContext(assistantRaw(this.botsChatContext));
+      this._assistantDraftRevision++;
+      this.$nextTick(() => document.getElementById(this.assistantComposerID('input'))?.focus());
+    },
+
     _assistantReconcileBotSubmissions(submissions) {
-      if (submissions) botAdmissions = submissions;
+      if (submissions) {
+        botAdmissions = submissions;
+        if (this.assistantThread) {
+          const turns = Object.values(submissions).reduce((max, turn) => Math.max(max, turn), this.assistantThread.turns || 0);
+          if (turns > (this.assistantThread.turns || 0)) this.assistantThread.turns = turns;
+        }
+      }
       const accepted = id => id && Object.hasOwn(botAdmissions, id);
-      if (accepted(this.assistantThread?.answer_submission_id)) {
-        delete this.assistantThread.answer_submission_id;
-        if (botAnswerDraft) this._assistantClearSubmittedDraft(botAnswerDraft.raw, botAnswerDraft.revision);
-        botAnswerDraft = null;
+      let refresh = false;
+      if (accepted(botPreparedDraft?.id)) {
+        const { raw, revision, context } = botPreparedDraft;
+        this._assistantClearSubmittedDraft(raw, revision);
+        this._assistantClearBotContext(context);
+        refresh = true;
       }
       if (botRetry?.threadID === this.assistantThread?.id && accepted(botRetry?.id)) {
-        this._assistantClearSubmittedDraft(botRetry.raw, botRetry.revision);
-        if (this.assistantError === botRetry.error) this.assistantError = null;
+        const { id, raw, revision, context, pending, error } = botRetry;
+        this._assistantClearSubmittedDraft(raw, revision);
+        this._assistantClearBotContext(context);
+        if (this.assistantError === error) this.assistantError = null;
+        const turn = botAdmissions[id];
+        if (turn > (this.assistantMessages.at(-1)?.n || 0)) {
+          this.assistantMessages = this.assistantMessages.concat({ ...pending, n: turn });
+        }
         botRetry = null;
+        refresh = true;
       }
+      if (refresh) void this.botsRefreshActivity?.();
+      return refresh;
     },
 
     _assistantSyncSending() {
@@ -963,11 +1083,19 @@ export function kontoraAssistant(botID = '') {
       if (!text || !this.assistantEnabled() || this.assistantStreaming) return;
       // Identical retyping is a newer draft; text equality cannot authorize clearing.
       const autonomy = this.assistantEffectiveAutonomy();
-      const payload = { text, autonomy, context: this._assistantPageContext() };
+      const payload = { text, autonomy };
+      const prepared = botID ? assistantRaw(this.botsChatContext) || null : null;
+      const runContext = botMessageContext(prepared?.context);
+      if (!botID) payload.context = this._assistantPageContext();
+      else if (runContext) {
+        payload.context = { automation_id: runContext.automation_id, run: runContext.run };
+        if (prepared.question) payload.question = prepared.question;
+      }
       const sending = this._assistantStartSend();
       try {
         let thread = this.assistantThread;
         if (!thread) {
+          if (botID) return;
           thread = await this.assistantNewThread(autonomy);
           if (!thread) return;
           sending.id = thread.id;
@@ -975,15 +1103,23 @@ export function kontoraAssistant(botID = '') {
         if (botID) {
           // Reuse the ID only for the same unchanged draft. Retyping even
           // identical text is a new intent, not a transport retry.
-          const retry = botRetry?.threadID === thread.id && botRetry.revision === revision && botRetry.raw === raw;
-          payload.submission_id = thread.answer_submission_id || (retry ? botRetry.id :
-            crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join(''));
+          const retry = botRetry?.threadID === thread.id && botRetry.revision === revision && botRetry.raw === raw && botRetry.context === prepared;
+          const preparedID = botPreparedDraft?.context === prepared && botPreparedDraft.revision === revision ? botPreparedDraft.id : null;
+          payload.submission_id = retry ? botRetry.id : preparedID ||
+            crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
           botRetry = null;
+          botTurnJump = botTurnScrollTop = null;
+          this._assistantResetBotScrollPadding();
+          this._assistantStick = true;
         }
         this._assistantClearSubmittedDraft(raw, revision);
         this.assistantError = null;
-        const pending = { n: this.assistantMessages.length + 1, text, at: new Date().toISOString() };
-        if (botID) pending.submissionID = payload.submission_id;
+        const number = botID ? this.assistantBotTurnCount() : this.assistantMessages.length;
+        const pending = { n: number + 1, text, at: new Date().toISOString() };
+        if (botID) {
+          pending.submissionID = payload.submission_id;
+          if (runContext) pending.context = botMessageContext({ ...runContext, question: prepared.question });
+        }
         this.assistantMessages = this.assistantMessages.concat([pending]);
         partialSettled = false;
         this._assistantResetReadRecovery();
@@ -992,7 +1128,7 @@ export function kontoraAssistant(botID = '') {
         const context = this._assistantContextToken();
         const current = () => this._assistantContextCurrent(context);
         try {
-          await this._assistantFetch(threadPath + '/' + encodeURIComponent(thread.id) + '/messages', {
+          await this._assistantFetch(chatPath(thread.id) + '/messages', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -1006,16 +1142,17 @@ export function kontoraAssistant(botID = '') {
             if (this._assistantDraftRevision === revision + 1 && !this.assistantDraft) this.assistantDraft = raw;
             // A lost response can mean admission already happened. Reconcile
             // by ID; if the operator retries before the read, reuse that ID.
-            botRetry = { id: payload.submission_id, threadID: thread.id, raw, revision: revision + 1, error: this.assistantError };
+            botRetry = { id: payload.submission_id, threadID: thread.id, raw, revision: revision + 1,
+              context: prepared, pending, error: this.assistantError };
             this._assistantReconcileBotSubmissions();
             void this._loadAssistantActivity({ fresh: true });
           }
           this._armAssistantPoll();
           return;
         }
-        if (botID && this._assistantRetainedContextCurrent(context) && thread.answer_submission_id === payload.submission_id) {
-          delete thread.answer_submission_id;
-          botAnswerDraft = null;
+        if (botID && this._assistantRetainedContextCurrent(context)) {
+          this._assistantClearBotContext(prepared);
+          void this.botsRefreshActivity?.();
         }
         // A hidden badge may already have observed the pre-write idle state.
         if (current() || (!this.assistantOpen && this._assistantRetainedContextCurrent(context))) {
@@ -1032,7 +1169,7 @@ export function kontoraAssistant(botID = '') {
       const context = this._assistantContextToken();
       const current = () => this._assistantContextCurrent(context);
       try {
-        await this._assistantFetch(threadPath + '/' + encodeURIComponent(context.id) + '/stop', { method: 'POST' }, current);
+        await this._assistantFetch(chatPath(context.id) + '/stop', { method: 'POST' }, current);
         if (current() || (!this.assistantOpen && this._assistantRetainedContextCurrent(context))) {
           await this._loadAssistantActivity({ fresh: true });
         }
@@ -1169,7 +1306,7 @@ export function kontoraAssistant(botID = '') {
           const headers = {};
           if (this._assistantETag) headers['If-None-Match'] = this._assistantETag;
           const res = await this._assistantFetch(
-            threadPath + '/' + encodeURIComponent(context.id) + '/activity?after=' + this._assistantCursor,
+            chatPath(context.id) + '/activity?after=' + this._assistantCursor,
             { headers, signal: flight.controller.signal }, current,
           );
           if (!current()) return;
@@ -1209,7 +1346,8 @@ export function kontoraAssistant(botID = '') {
     // own cursor, which walks back over tool rows whose results arrived late.
     _mergeAssistantActivity(data) {
       const loaded = this._assistantActivityLoaded;
-      this._assistantNoteScroll();
+      const botFinished = botID && this.assistantStreaming && !data.running;
+      if (!botID) this._assistantNoteScroll();
       const previousCount = loaded && !this._assistantStick ? this._assistantHistoryRows().length : 0;
       const events = (data.tape && data.tape.events) || [];
       const offset = data.offset || 0;
@@ -1230,7 +1368,7 @@ export function kontoraAssistant(botID = '') {
         }
       }
       this.assistantGate = data.gate && !lane.resolved.has(data.gate.id) ? data.gate : null;
-      if (botID) this._assistantReconcileBotSubmissions(data.submissions);
+      const botAcknowledged = botID && this._assistantReconcileBotSubmissions(data.submissions);
       if (data.messages || (botID && data.submissions)) this.assistantMessages = this._assistantMergeMessages(data.messages || []);
       if (data.autonomy && !this.companionThread()) this.assistantAutonomy = data.autonomy;
       if (this.assistantThread) {
@@ -1241,7 +1379,11 @@ export function kontoraAssistant(botID = '') {
         this.assistantWindow += Math.max(0, this._assistantHistoryRows().length - previousCount);
       }
       this._assistantActivityLoaded = true;
-      this._assistantScrollToEnd();
+      if (botID) this._assistantPlaceBotTurn();
+      if (botFinished) void this.botsRefreshActivity?.();
+      const botShouldStick = !!botID && botTurnJump === null && botTurnScrollTop === null && (!loaded || botFinished || botAcknowledged);
+      if (botShouldStick) this._assistantStick = true;
+      this._assistantScrollToEnd(botShouldStick);
     },
 
     // The daemon only records a turn once the agent has exited, so from turn 2
@@ -1258,7 +1400,8 @@ export function kontoraAssistant(botID = '') {
       const previous = this.assistantMessages;
       if (merged.length === previous.length && merged.every((m, i) =>
         m.n === previous[i].n && m.text === previous[i].text && m.at === previous[i].at &&
-        m.error === previous[i].error && m.submissionID === previous[i].submissionID)) return previous;
+        m.error === previous[i].error && m.submissionID === previous[i].submissionID &&
+        (!botID || assistantEqual(m.context, previous[i].context)))) return previous;
       return merged;
     },
 
@@ -1313,7 +1456,7 @@ export function kontoraAssistant(botID = '') {
       const self = this;
       let es;
       try {
-        es = new EventSource(threadPath + '/' + encodeURIComponent(thread.id) + '/stream');
+        es = new EventSource(chatPath(thread.id) + '/stream');
       } catch (e) {
         return;
       }
@@ -1497,12 +1640,24 @@ export function kontoraAssistant(botID = '') {
       if (history.events === rawEvents && history.messages === rawMessages) return history.rows;
       const rows = [];
       history = { events: rawEvents, messages: rawMessages, rows, visible: null, start: -1 };
-      const message = (m, i) => ({ key: 'm' + m.n + '-' + i, msg: m });
-      const event = (e, i) => ({ key: 'e' + i, index: i, event: e });
+      let day = null, turn = null;
+      const message = (m, i) => {
+        const row = { key: 'm' + m.n + '-' + i, msg: m };
+        if (botID) {
+          turn = m.n;
+          const time = assistantMs(m.at);
+          const next = time === null ? null : new Date(time).toDateString();
+          if (next && next !== day) row.day = day = next;
+          row.context = botMessageContext(m.context);
+        }
+        return row;
+      };
+      const event = (e, i) => ({ key: 'e' + i, index: i, event: e, ...(botID && { turn }) });
       let mi = 0;
 
       if (!events.some((e) => assistantMs(e.time) !== null)) {
         for (; mi < messages.length; mi++) rows.push(message(messages[mi], mi));
+        if (messages.length > 1) turn = null;
         for (let i = 0; i < events.length; i++) rows.push(event(events[i], i));
         return rows;
       }
@@ -1552,6 +1707,61 @@ export function kontoraAssistant(botID = '') {
       });
     },
 
+    assistantBotDayLabel(day) {
+      if (day === new Date().toDateString()) return 'Today';
+      return new Date(day).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    },
+
+    assistantBotName() {
+      return this.botsDetail?.profile?.name || botName;
+    },
+
+    assistantBotRunName(ref) {
+      const run = this.botsFindRun(ref);
+      return run?.spec?.name || run?.key || ref.automation_id;
+    },
+
+    assistantBotRunTitle(ref) {
+      if (!ref) return '';
+      const run = this.botsFindRun(ref);
+      return run ? this.botsRunTitle(run) : ref.automation_id + ' · run #' + ref.run;
+    },
+
+    assistantBotTurnCount() {
+      return Math.max(this.assistantThread?.turns || 0, this.assistantMessages.at(-1)?.n || 0);
+    },
+
+    assistantBotReceipts() {
+      return (this.botsDetail?.receipts || []).filter(r => r.source?.turn > 0 && !r.source.automation_id);
+    },
+
+    assistantBotChanges() {
+      const revisions = new Map();
+      for (const rev of [...(this.botsDetail?.memory || [])].sort((a, b) => a.revision - b.revision)) {
+        if (rev.revision && rev.source?.turn > 0 && !rev.source.automation_id) {
+          if (!revisions.has(rev.source.turn)) revisions.set(rev.source.turn, []);
+          revisions.get(rev.source.turn).push(rev.revision);
+        }
+      }
+      return [...this.assistantBotReceipts()].sort((a, b) => a.source.turn - b.source.turn ||
+        (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)).map(receipt => {
+        const turn = receipt.source.turn;
+        const revision = receipt.action === 'memory.write' && receipt.outcome === 'committed' ? revisions.get(turn)?.shift() : null;
+        return { receipt, turn, target: receipt.ticket_id || (revision ? 'r' + revision : ''), revision };
+      });
+    },
+
+    assistantBotRunsDiscussed() {
+      const refs = new Map();
+      for (const message of this.assistantMessages) {
+        const ref = botMessageContext(message.context);
+        if (!ref) continue;
+        const key = this.botsRunKey(ref);
+        if (!refs.has(key)) refs.set(key, ref);
+      }
+      return [...refs.values()];
+    },
+
     // --- tool rows -------------------------------------------------------
 
     // Pi can reuse call IDs, so include the tape index in the disclosure key.
@@ -1573,6 +1783,37 @@ export function kontoraAssistant(botID = '') {
       if (event.result_state === 'error' || event.is_error) return 'Failed';
       if (event.result_state === 'ok') return 'Succeeded';
       return toolResultRecorded(event) ? 'Outcome unknown' : 'No result recorded';
+    },
+
+    assistantBotToolResult(row) {
+      const event = row.event;
+      if (event.is_error || event.result_state === 'error' || !toolResultRecorded(event)) return null;
+      const wrapped = event.tool === 'kontora_action' || event.tool === 'mcp__kontora__kontora_action';
+      const call = botToolJSON(event.input) || botToolJSON(event.arg);
+      const action = wrapped ? call?.name : event.tool;
+      let result = botToolJSON(event.result);
+      if (Array.isArray(result) && result.length === 1 && result[0]?.type === 'text') result = botToolJSON(result[0].text);
+      const memoryTool = action?.startsWith('memory.') || (wrapped && typeof result?.text === 'string');
+      const matching = row.turn && action ? this.assistantBotReceipts().filter(receipt =>
+        receipt.source.turn === row.turn && receipt.action === action && receipt.outcome === 'committed') : [];
+      const receipt = matching.length === 1 ? matching[0] : null;
+      const revision = memoryTool ? Number(result?.revision || (receipt &&
+        this.assistantBotChanges().find(change => change.receipt.id === receipt.id)?.revision)) : 0;
+      if (Number.isSafeInteger(revision) && revision > 0) {
+        return { label: 'memory r' + revision, href: this.botsHash(botID, { tab: 'memory', revision }), revision };
+      }
+      const ticketTool = action?.startsWith('ticket.');
+      const ticket = ticketTool ? (result?.ticket_id || result?.id || receipt?.ticket_id) :
+        wrapped && !action && (result?.ticket_id || (result?.title && result?.status ? result.id : null));
+      if (typeof ticket === 'string' && /^[\w.-]+$/.test(ticket)) {
+        return { label: ticket, href: '#/t/' + encodeURIComponent(ticket), ticket };
+      }
+      return null;
+    },
+
+    assistantBotOpenToolResult(result) {
+      if (result.revision) return this.botsOpen(botID, { tab: 'memory', revision: result.revision });
+      return this.navigateDestination({ view: 'board', ticketId: result.ticket });
     },
 
     assistantEventTime(event) {
@@ -1604,6 +1845,7 @@ export function kontoraAssistant(botID = '') {
     // Open a menu when the caret sits on a "/" at the start of the draft or on
     // an "@" anywhere in it, and close it as soon as neither holds.
     assistantDraftChanged() {
+      if (botID && this.assistantBotSavedAnswer()) return;
       this._assistantDraftRevision++;
       this.ticketLookupCancel?.(mentionLane);
       if (this._assistantComposing) return;

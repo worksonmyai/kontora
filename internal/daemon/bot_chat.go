@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -13,7 +15,10 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/assistant"
+	"github.com/worksonmyai/kontora/internal/bot"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/logfmt"
+	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -32,167 +37,135 @@ func botChatProfile(cfg *config.Config, botID string) (config.BotProfile, error)
 	return config.BotProfile{}, web.ErrBotNotFound
 }
 
-func (d *Daemon) ListBotThreads(botID string) ([]web.AssistantThreadInfo, error) {
-	cfg := d.config()
-	if _, err := botChatProfile(cfg, botID); err != nil {
-		return nil, err
-	}
-	threads, err := d.botChatStore(cfg).List()
+// loadBotChat returns empty metadata if the bot has never opened its chat.
+func loadBotChat(cfg *config.Config, store *assistant.Store, botID string) (assistant.Thread, error) {
+	profile, err := botChatProfile(cfg, botID)
 	if err != nil {
-		return nil, err
+		return assistant.Thread{}, err
 	}
-	out := make([]web.AssistantThreadInfo, 0)
-	for _, thread := range threads {
-		if thread.Purpose == assistant.PurposeBot && thread.BotID == botID {
-			out = append(out, d.assistantThreadInfo(thread, nil))
+	id := assistant.BotChatID(botID)
+	thread, err := store.Load(id)
+	if err == nil {
+		if thread.Purpose != assistant.PurposeBot || thread.BotID != botID {
+			return assistant.Thread{}, web.ErrAssistantNotFound
 		}
+		return thread, nil
 	}
-	return out, nil
+	if !errors.Is(err, assistant.ErrThreadNotFound) {
+		return assistant.Thread{}, err
+	}
+	dir, err := store.Dir(id)
+	if err != nil {
+		return assistant.Thread{}, err
+	}
+	// Only scoped tools can act on the configured project or ticket store.
+	thread = assistant.Thread{ID: id, Purpose: assistant.PurposeBot, BotID: botID,
+		Title: "New chat", Cwd: filepath.Join(dir, "work"), Autonomy: config.AutonomyAsk}
+	_, _ = configureBotChatRuntime(cfg, profile, &thread)
+	return thread, nil
 }
 
-func (d *Daemon) CreateBotThread(botID string, req web.CreateAssistantThreadRequest) (web.AssistantThreadInfo, error) {
-	d.assistant.lifecycle.Lock()
-	defer d.assistant.lifecycle.Unlock()
-	return d.createBotThreadLocked(botID, req)
-}
-
-// createBotThreadLocked creates metadata only. The caller holds assistant.lifecycle.
-func (d *Daemon) createBotThreadLocked(botID string, req web.CreateAssistantThreadRequest) (web.AssistantThreadInfo, error) {
+func (d *Daemon) ensureBotChatLocked(cfg *config.Config, botID string) (assistant.Thread, error) {
+	store := d.botChatStore(cfg)
+	thread, err := loadBotChat(cfg, store, botID)
+	if err != nil || !thread.CreatedAt.IsZero() {
+		return thread, err
+	}
 	d.assistant.mu.Lock()
 	closed := d.assistant.closed
 	d.assistant.mu.Unlock()
 	if closed {
-		return web.AssistantThreadInfo{}, web.ErrAssistantBusy
+		return assistant.Thread{}, web.ErrAssistantBusy
 	}
-	cfg := d.config()
-	profile, err := botChatProfile(cfg, botID)
-	if err != nil {
-		return web.AssistantThreadInfo{}, err
-	}
-	agentCfg, ok := cfg.Agents[profile.Agent]
-	if !ok || agentCfg.Kind() == "" {
-		return web.AssistantThreadInfo{}, fmt.Errorf("%w: bot agent %q must be a configured Claude or Pi agent", web.ErrInvalidBot, profile.Agent)
-	}
-	model, effort := agentCfg.Effective("", "")
-	if err := agentCfg.CheckEffort(model, effort); err != nil {
-		return web.AssistantThreadInfo{}, fmt.Errorf("%w: %v", web.ErrInvalidBot, err)
-	}
-	autonomy := req.Autonomy
-	if autonomy == "" {
-		autonomy = config.AutonomyAsk
-	} else if !slices.Contains(config.Autonomies, autonomy) {
-		return web.AssistantThreadInfo{}, fmt.Errorf("%w: unknown chat approval mode", web.ErrInvalidBot)
-	}
-	store := d.botChatStore(cfg)
-	id := assistant.NewBotID()
-	dir, err := store.Dir(id)
-	if err != nil {
-		return web.AssistantThreadInfo{}, err
-	}
-	// Never start in the configured project or the ticket store. Project
-	// selection belongs to scoped actions, not to the runtime's local tools.
-	cwd := filepath.Join(dir, "work")
-	now := time.Now().UTC()
-	thread := assistant.Thread{
-		Purpose: assistant.PurposeBot, BotID: botID, ID: id,
-		Title: "New chat", CreatedAt: now, UpdatedAt: now,
-		Agent: profile.Agent, Kind: agentCfg.Kind(), RuntimeKey: botRuntimeKey(agentCfg),
-		Model: model, Effort: effort, Cwd: cwd, Autonomy: autonomy,
-	}
-	if err := store.Save(thread); err != nil {
-		return web.AssistantThreadInfo{}, err
-	}
-	return d.assistantThreadInfo(thread, []web.AssistantMessage{}), nil
+	thread.CreatedAt = time.Now().UTC()
+	thread.UpdatedAt = thread.CreatedAt
+	return thread, store.Save(thread)
 }
 
-func (d *Daemon) GetBotThread(botID, threadID string) (web.AssistantThreadInfo, error) {
-	cfg := d.config()
-	if _, err := botChatProfile(cfg, botID); err != nil {
-		return web.AssistantThreadInfo{}, err
-	}
-	store := d.botChatStore(cfg)
-	thread, err := loadBotChatThread(store, botID, threadID)
-	if err != nil {
-		return web.AssistantThreadInfo{}, err
-	}
-	info := d.assistantThreadInfo(thread, assistantMessages(store, threadID))
-	if thread.Turns == 0 {
-		state, err := d.bots().Load(botID)
-		if err != nil {
-			return web.AssistantThreadInfo{}, err
-		}
-		if ref, ok := state.Followups[threadID]; ok {
-			if question, ok := state.Question(ref); ok && question.ThreadID == threadID {
-				info.AnswerSubmissionID = botAnswerSubmissionID
-			}
-		}
-	}
-	return info, nil
-}
-
-func loadBotChatThread(store *assistant.Store, botID, id string) (assistant.Thread, error) {
-	if botID == "" || !assistant.IsBotID(id) {
-		return assistant.Thread{}, web.ErrAssistantNotFound
-	}
-	thread, err := store.Load(id)
-	if err != nil {
-		return assistant.Thread{}, assistantErr(err)
-	}
-	if thread.Purpose != assistant.PurposeBot || thread.BotID != botID {
-		return assistant.Thread{}, web.ErrAssistantNotFound
-	}
-	return thread, nil
-}
-
-func (d *Daemon) PostBotMessage(botID, threadID string, req web.AssistantMessageRequest) error {
+func (d *Daemon) botChat(botID string) (assistant.Thread, error) {
 	d.assistant.lifecycle.Lock()
 	defer d.assistant.lifecycle.Unlock()
-	return d.postBotMessageLocked(botID, threadID, req, d.prepareBotFollowupMessage)
+	return d.ensureBotChatLocked(d.config(), botID)
 }
 
-// An empty digest means this submission was already admitted.
-func checkBotChatSubmission(cfg *config.Config, store *assistant.Store, botID, threadID, text string, req web.AssistantMessageRequest) (string, error) {
-	if _, err := botChatProfile(cfg, botID); err != nil {
-		return "", err
-	}
-	thread, err := loadBotChatThread(store, botID, threadID)
+func (d *Daemon) BotChatID(botID string) (string, error) {
+	thread, err := d.botChat(botID)
+	return thread.ID, err
+}
+
+func (d *Daemon) GetBotChat(botID string) (web.AssistantThreadInfo, error) {
+	thread, err := d.botChat(botID)
 	if err != nil {
-		return "", err
+		return web.AssistantThreadInfo{}, err
+	}
+	return d.assistantThreadInfo(thread, assistantMessages(d.botChatStore(d.config()), thread)), nil
+}
+
+func (d *Daemon) PostBotMessage(botID string, req web.BotMessageRequest) error {
+	req.Text = strings.TrimSpace(req.Text)
+	if req.Text == "" || len(req.Text) > web.BotTextMax || !bot.ValidText(req.Text) {
+		return fmt.Errorf("%w: message text must be non-blank and at most 32 KiB", web.ErrInvalidBot)
 	}
 	if !botRequestIDPattern.MatchString(req.SubmissionID) {
-		return "", fmt.Errorf("%w: a valid submission_id is required", web.ErrInvalidBot)
-	}
-	digest := botChatSubmissionDigest(text, req.Context)
-	if prior, ok := thread.Submissions[req.SubmissionID]; ok {
-		if prior.Digest != digest {
-			return "", fmt.Errorf("%w: submission_id already used for a different message", web.ErrBotConflict)
-		}
-		return "", nil
-	}
-	return digest, nil
-}
-
-func botChatSubmissionDigest(text, context string) string {
-	// Mode applies at admission, not to the submission's identity: a retry of
-	// an admitted message does no work, and an unadmitted one uses the new mode.
-	data, _ := json.Marshal([2]string{text, context})
-	return fmt.Sprintf("%x", sha256.Sum256(data))
-}
-
-// postBotMessageLocked gives server-authored follow-ups a preparation step
-// after scope and capacity checks but before saving/spawning the admitted turn.
-// The caller holds assistant.lifecycle; prepare must not reacquire it.
-func (d *Daemon) postBotMessageLocked(botID, threadID string, req web.AssistantMessageRequest, prepare func(*assistant.Store, assistant.Thread, *web.AssistantMessageRequest) error) error {
-	if botID == "" {
-		return web.ErrBotNotFound
-	}
-	if req.Source != "" && req.Source != "primary" {
-		return fmt.Errorf("%w: secondary ticket context is not supported by bot chats", web.ErrInvalidBot)
+		return fmt.Errorf("%w: a valid submission_id is required", web.ErrInvalidBot)
 	}
 	if req.Autonomy != "" && !slices.Contains(config.Autonomies, req.Autonomy) {
 		return fmt.Errorf("%w: unknown chat approval mode", web.ErrInvalidBot)
 	}
-	return d.postChatMessageLocked(threadID, req, false, botID, prepare)
+	if (req.Context == nil && req.Question != "") || (req.Context != nil &&
+		(!botRequestIDPattern.MatchString(req.Context.AutomationID) || req.Context.Run == 0)) {
+		return fmt.Errorf("%w: a run context requires an automation_id and a positive run number", web.ErrInvalidBot)
+	}
+	d.assistant.lifecycle.Lock()
+	defer d.assistant.lifecycle.Unlock()
+	cfg := d.config()
+	thread, err := d.ensureBotChatLocked(cfg, botID)
+	if err != nil {
+		return err
+	}
+	digest := botChatSubmissionDigest(req)
+	if prior, ok := thread.Submissions[req.SubmissionID]; ok {
+		if prior.Digest != digest {
+			return fmt.Errorf("%w: submission_id already used for a different message", web.ErrBotConflict)
+		}
+		return nil
+	}
+	return d.postChatMessageLocked(cfg, thread.ID, web.AssistantMessageRequest{Text: req.Text, Autonomy: req.Autonomy}, false, &req, digest, nil)
+}
+
+func (d *Daemon) recordBotSubmission(ctx context.Context, cfg *config.Config, thread *assistant.Thread, req *web.BotMessageRequest, nonce, digest string, runContext *assistant.RunContext) (map[string]string, error) {
+	if req == nil {
+		return nil, nil
+	}
+	env, err := d.botChatEnv(ctx, cfg, *thread, nonce)
+	if err != nil {
+		return nil, err
+	}
+	if thread.Submissions == nil {
+		thread.Submissions = make(map[string]assistant.Submission)
+	}
+	thread.Submissions[req.SubmissionID] = assistant.Submission{
+		Turn: thread.Turns, Digest: digest, Text: req.Text, At: thread.UpdatedAt, Context: runContext,
+	}
+	return env, nil
+}
+
+func botSubmissionTurns(thread assistant.Thread) map[string]int {
+	if len(thread.Submissions) == 0 {
+		return nil
+	}
+	turns := make(map[string]int, len(thread.Submissions))
+	for id, submission := range thread.Submissions {
+		turns[id] = submission.Turn
+	}
+	return turns
+}
+
+func botChatSubmissionDigest(req web.BotMessageRequest) string {
+	// A retry cannot change the mode of an admitted turn.
+	req.Autonomy, req.SubmissionID = "", ""
+	data, _ := json.Marshal(req)
+	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 func botRuntimeKey(agentCfg config.Agent) string {
@@ -201,12 +174,108 @@ func botRuntimeKey(agentCfg config.Agent) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func botChatThreadAgent(cfg *config.Config, thread assistant.Thread) (config.Agent, error) {
-	agentCfg, ok := cfg.Agents[thread.Agent]
-	if !ok || agentCfg.Kind() != thread.Kind || botRuntimeKey(agentCfg) != thread.RuntimeKey {
-		return config.Agent{}, fmt.Errorf("%w: this bot chat's launcher changed or is no longer configured; start a new chat", web.ErrAssistantStale)
+func configureBotChatRuntime(cfg *config.Config, profile config.BotProfile, thread *assistant.Thread) (config.Agent, error) {
+	thread.Agent = profile.Agent
+	agentCfg, ok := cfg.Agents[profile.Agent]
+	if !ok || agentCfg.Kind() == "" {
+		return config.Agent{}, fmt.Errorf("%w: bot agent %q must be a configured Claude or Pi agent", web.ErrInvalidBot, profile.Agent)
 	}
+	model, effort := agentCfg.Effective("", "")
+	if err := agentCfg.CheckEffort(model, effort); err != nil {
+		return config.Agent{}, fmt.Errorf("%w: %v", web.ErrInvalidBot, err)
+	}
+	thread.Kind, thread.RuntimeKey = agentCfg.Kind(), botRuntimeKey(agentCfg)
+	thread.Model, thread.Effort = model, effort
 	return agentCfg, nil
+}
+
+func botChatRuntimeChanged(a, b assistant.Thread) bool {
+	return a.Agent != b.Agent || a.Kind != b.Kind || a.RuntimeKey != b.RuntimeKey || a.Model != b.Model || a.Effort != b.Effort
+}
+
+func (d *Daemon) configureBotChatTurn(cfg *config.Config, thread *assistant.Thread) (config.Agent, string, bool, error) {
+	previous := *thread
+	agentCfg, err := configureBotChatRuntime(cfg, cfg.Bots[thread.BotID], thread)
+	if err != nil {
+		return config.Agent{}, "", false, err
+	}
+	privateContext, err := d.botChatContext(cfg, thread.BotID)
+	if err != nil {
+		return config.Agent{}, "", false, err
+	}
+	rotate := botChatRuntimeChanged(previous, *thread)
+	if rotate && previous.SessionID != "" {
+		thread.BotSessions = append(thread.BotSessions, assistant.BotSession{Kind: previous.Kind, ID: previous.SessionID})
+		thread.SessionID = ""
+	}
+	return agentCfg, privateContext, rotate, nil
+}
+
+func assistantPiSessionDir(store *assistant.Store, thread assistant.Thread) (string, error) {
+	dir, err := store.PiSessionDir(thread.ID)
+	if err != nil || thread.Purpose != assistant.PurposeBot || thread.Kind != config.AgentKindPi {
+		return dir, err
+	}
+	if !session.SafeRef(session.KindClaude, thread.SessionID) {
+		return "", errors.New("invalid bot session reference")
+	}
+	return filepath.Join(dir, thread.SessionID), nil
+}
+
+func (d *Daemon) readPastBotSession(cfg *config.Config, thread assistant.Thread, past assistant.BotSession) (logfmt.Tape, string, error) {
+	thread.Kind, thread.SessionID = past.Kind, past.ID
+	path, err := d.assistantSessionPathStrict(cfg, thread)
+	if assistantMissingSessionDir(err, thread) || (path == "" && err == nil) {
+		// An admitted turn may have failed before the runtime wrote a session file.
+		return logfmt.Tape{}, "empty", nil
+	}
+	if err != nil {
+		return logfmt.Tape{}, "", err
+	}
+	return d.transcripts.read(path, thread.Kind == config.AgentKindPi)
+}
+
+func (d *Daemon) prependBotHistory(cfg *config.Config, thread assistant.Thread, tape *logfmt.Tape, version string) (string, error) {
+	var history []logfmt.Event
+	for _, past := range thread.BotSessions {
+		earlier, pastVersion, err := d.readPastBotSession(cfg, thread, past)
+		if err != nil {
+			return "", err
+		}
+		history = append(history, earlier.Events...)
+		if version == "" || pastVersion == "" {
+			version = ""
+		} else {
+			version += ":" + pastVersion
+		}
+	}
+	tape.PrependEvents(history)
+	return version, nil
+}
+
+func (d *Daemon) botLatestReply(cfg *config.Config, thread assistant.Thread) string {
+	find := func(tape logfmt.Tape) string {
+		for _, event := range slices.Backward(tape.Events) {
+			if event.Kind == "text" && strings.TrimSpace(event.Text) != "" {
+				runes := []rune(event.Text)
+				return string(runes[:min(240, len(runes))])
+			}
+		}
+		return ""
+	}
+	if thread.SessionID != "" {
+		tape, _, err := d.readPastBotSession(cfg, thread, assistant.BotSession{Kind: thread.Kind, ID: thread.SessionID})
+		if reply := find(tape); err == nil && reply != "" {
+			return reply
+		}
+	}
+	for _, past := range slices.Backward(thread.BotSessions) {
+		tape, _, err := d.readPastBotSession(cfg, thread, past)
+		if reply := find(tape); err == nil && reply != "" {
+			return reply
+		}
+	}
+	return ""
 }
 
 func botChatPromptContext(botContext, pageContext string) string {

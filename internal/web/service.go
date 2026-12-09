@@ -256,31 +256,32 @@ type AssistantConfigInfo struct {
 // AssistantThreadInfo is one chat as the history list and the pane header read
 // it. Messages is filled only by the single-thread reads.
 type AssistantThreadInfo struct {
-	Purpose   string                  `json:"purpose,omitempty"`
-	Evidence  []CompanionEvidenceInfo `json:"evidence,omitempty"`
-	ID        string                  `json:"id"`
-	Title     string                  `json:"title"`
-	CreatedAt time.Time               `json:"created_at"`
-	UpdatedAt time.Time               `json:"updated_at"`
-	Agent     string                  `json:"agent,omitempty"`
-	Kind      string                  `json:"kind,omitempty"`
-	Model     string                  `json:"model,omitempty"`
-	Autonomy  string                  `json:"autonomy"`
-	Turns     int                     `json:"turns"`
-	Writes    int                     `json:"writes"`
-	Running   bool                    `json:"running"`
-	Messages  []AssistantMessage      `json:"messages,omitempty"`
-	// AnswerSubmissionID identifies a saved run answer still awaiting its first send.
-	AnswerSubmissionID string `json:"answer_submission_id,omitempty"`
+	Purpose       string                  `json:"purpose,omitempty"`
+	Evidence      []CompanionEvidenceInfo `json:"evidence,omitempty"`
+	ID            string                  `json:"id"`
+	Title         string                  `json:"title"`
+	CreatedAt     time.Time               `json:"created_at"`
+	UpdatedAt     time.Time               `json:"updated_at"`
+	Agent         string                  `json:"agent,omitempty"`
+	Kind          string                  `json:"kind,omitempty"`
+	Model         string                  `json:"model,omitempty"`
+	Autonomy      string                  `json:"autonomy"`
+	Turns         int                     `json:"turns"`
+	Writes        int                     `json:"writes"`
+	Running       bool                    `json:"running"`
+	Messages      []AssistantMessage      `json:"messages,omitempty"`
+	LatestReply   string                  `json:"latest_reply,omitempty"`
+	LatestMessage string                  `json:"latest_message,omitempty"`
 }
 
 // AssistantMessage is one user turn. The agent's side of the conversation comes
 // from the tape, not from here.
 type AssistantMessage struct {
-	N     int       `json:"n"`
-	Text  string    `json:"text"`
-	At    time.Time `json:"at"`
-	Error string    `json:"error,omitempty"`
+	N       int                   `json:"n"`
+	Text    string                `json:"text"`
+	At      time.Time             `json:"at"`
+	Error   string                `json:"error,omitempty"`
+	Context *assistant.RunContext `json:"context,omitempty"`
 }
 
 type CreateAssistantThreadRequest struct {
@@ -298,8 +299,6 @@ type AssistantMessageRequest struct {
 	Text     string `json:"text"`
 	Autonomy string `json:"autonomy,omitempty"`
 	Context  string `json:"context,omitempty"`
-	// SubmissionID is required by bot chats and ignored by ordinary Assistant.
-	SubmissionID string `json:"submission_id,omitempty"`
 }
 
 // AssistantActivityQuery is one poll of a thread, running or idle. After is the
@@ -657,6 +656,7 @@ type ConfigInfo struct {
 	// in the same sorted order.
 	Agents          []string      `json:"agents"`
 	AgentInfos      []AgentInfo   `json:"agent_infos"`
+	BotAgents       []string      `json:"bot_agents"`
 	Projects        []ProjectInfo `json:"projects,omitempty"`
 	DefaultAgent    string        `json:"default_agent,omitempty"`
 	DefaultPipeline string        `json:"default_pipeline"`

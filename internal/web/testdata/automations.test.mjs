@@ -103,6 +103,56 @@ for (const kind of ['update', 'duplicate']) {
   });
 }
 
+test('unattended grants require a saved attachment and clear when a bot is picked', async () => {
+  const state = previewState(), requests = [];
+  Object.assign(state, {
+    botsRows: [{ id: 'scout', name: 'Scout', agent: 'coder' }, { id: 'review', name: 'Review', agent: 'coder' }],
+    automationsDraftChanged() {},
+    async automationsRequest(_path, options) {
+      const body = JSON.parse(options.body);
+      requests.push(body.definition);
+      return { id: 'auto-a', key: 'report', revision: requests.length, ...body.definition };
+    },
+  });
+  Object.assign(state.automationsDraft, { schedule: '', on: [{ event: 'ticket_created' }] });
+
+  assert.deepEqual(state.automationsBotOptions().map(bot => bot.id), ['', 'scout', 'review']);
+  assert.match(state.automationsGrantHelp(), /^Attach a bot first/);
+  state.automationsPickBot('scout');
+  state.automationsToggleGrant();
+  assert.equal(state.automationsGrantOn(), false);
+  assert.match(state.automationsGrantHelp(), /^Save the attachment/);
+  await state.automationsSaveDraft();
+  assert.equal(requests[0].bot_id, 'scout');
+  assert.equal(requests[0].unattended, undefined);
+
+  assert.match(state.automationsGrantHelp(), /^Off\. Runs get Scout/);
+  state.automationsToggleGrant();
+  assert.match(state.automationsGrantHelp(), /^On\./);
+  await state.automationsSaveDraft();
+  assert.equal(requests[1].unattended, true);
+
+  state.automationsPickBot('scout');
+  assert.equal(state.automationsGrantOn(), false);
+  state.automationsToggleGrant();
+  state.automationsPickBot('review');
+  state.automationsToggleGrant();
+  assert.equal(state.automationsDraft.unattended, false);
+  assert.equal(state.automationsCanGrant(), false);
+  await state.automationsSaveDraft();
+  assert.equal(requests[2].bot_id, 'review');
+  assert.equal(requests[2].unattended, undefined);
+  assert.equal(state.automationsCanGrant(), true);
+
+  state.botsRows = [];
+  assert.deepEqual(state.automationsBotOptions().map(bot => bot.id), ['', 'review']);
+  state.automationsPickBot('');
+  assert.equal(state.automationsCanGrant(), false);
+  await state.automationsSaveDraft();
+  assert.equal(requests[3].bot_id, undefined);
+  assert.equal(requests[3].unattended, undefined);
+});
+
 test('event triggers are displayed as read-only in the editor and detail', () => {
   const html = readFileSync(new URL('../static/index.html', import.meta.url), 'utf8');
   assert.match(html, /aria-label="Read-only event triggers"/);

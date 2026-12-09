@@ -326,15 +326,11 @@ export function fixtures({ base, assets, engine }, options = {}) {
   const records = new Map();
   const assistantThreads = new Map((options.assistantThreads || []).map(thread => [thread.id, structuredClone(thread)]));
   const botDetails = new Map((options.botDetails || []).map(detail => [detail.profile.id, structuredClone(detail)]));
-  const botThreads = new Map((options.botThreads || []).map(thread => [thread.id, structuredClone(thread)]));
-  let botThreadCounter = 0;
-  const newBotThread = (botID, autonomy = 'ask') => {
-    const id = 'bot-new-' + ++botThreadCounter;
-    const thread = { id, bot_id: botID, purpose: 'bot', title: 'New chat', agent: botDetails.get(botID).profile.agent,
-      autonomy, messages: [], turns: 0, writes: 0, running: false };
-    botThreads.set(id, thread);
-    return thread;
-  };
+  const botChats = new Map(Object.entries(structuredClone(options.botChats || {})));
+  const deletedBots = new Set();
+  const botChat = id => botChats.get(id) || { id: `bot-fixture-${id}`, purpose: 'bot', title: botDetails.get(id).profile.name,
+    agent: botDetails.get(id).profile.agent, autonomy: 'ask', turns: 0, writes: 0, running: false,
+    created_at: stamp, updated_at: stamp, messages: [], events: [], submissions: {} };
   const key = (folder, id) => `${folder}/${id}`;
   const put = t => records.set(key(t.source, t.id), t);
   put(ticket('kon-draft', 'Primary draft', options.ticket));
@@ -395,7 +391,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
   }
   const behavior = { createFailure: null, createWait: null, saveFailure: null, outputRevision: 0, activityEvents: null, bracketedPaste: false,
     descriptionWait: null, descriptionFailure: null, editWait: null, holdResizes: false,
-    epicWait: null, epicFailure: null, assistantMessageFailure: null, assistantGateWait: null,
+    epicWait: null, epicFailure: null, assistantMessageFailure: null, assistantGateWait: null, botLostMessageAck: false,
     changesWait: null, changesFailure: null, lifecycleWait: null, lifecycleFailure: null,
     // Keys are exact request paths. Refusals persist; post-write failures are consumed once.
     lifecycleRefusals: new Map(), lifecyclePostWriteFailures: new Map(), lifecycleAckWait: null,
@@ -424,6 +420,26 @@ export function fixtures({ base, assets, engine }, options = {}) {
     schedule: '0 9 * * 1-5', schedule_human: 'Every weekday at 09:00', timezone: 'Europe/Berlin', workspace: 'worktree', overlap: 'skip', timeout: '30m',
     enabled: false, running: false, created_at: stamp, next: fires[0], next_runs: fires, last_run: runs[0], runs_total: 214, success_rate: 95, avg_wall: 252,
     spend_30d: '12.34', priced_runs: 19, tracked_runs: 20 }]]);
+  const botAutomations = id => [...definitions.values()].filter(definition => definition.bot_id === id);
+  const botRun = (automation, n, detail) => (detail.runs || []).find(run => run.automation_id === automation && run.n === n);
+  const botAnswerSubmission = question => `run-answer:${question.id}`;
+  const botTime = at => at ? Date.parse(at) || 0 : 0;
+  const botProfiles = () => [...botDetails.values()].map(({ profile, questions = [], runs: history = [], memory = [], receipts = [] }) => {
+    const chat = botChat(profile.id), automations = botAutomations(profile.id);
+    const ordered = [...history].sort((a, b) => botTime(a.accepted_at) - botTime(b.accepted_at));
+    const lastActivity = Math.max(0, botTime(chat.turns && chat.updated_at),
+      ...history.flatMap(run => [run.accepted_at, run.started_at, run.completed_at]).map(botTime),
+      ...[...memory, ...receipts].map(item => botTime(item.at)));
+    return { ...profile, open_questions: questions.filter(question => !question.sent).length, chat_turns: chat.turns,
+      automation_count: automations.length, last_activity: lastActivity ? new Date(lastActivity).toISOString() : null,
+      run_outcomes: ordered.slice(-14).map(run => run.phase === 'terminal' ? run.outcome : 'running'),
+      running: chat.running || history.some(run => ['preparing', 'running', 'stopping'].includes(run.phase)) };
+  });
+  const botSnapshot = detail => {
+    const { messages, events, submissions, ...chat } = botChat(detail.profile.id);
+    return { runs: [], receipts: [], questions: [], memory: [], ...detail, automations: botAutomations(detail.profile.id),
+      chat: { ...chat, latest_message: messages?.at(-1)?.text, latest_reply: events?.findLast(event => event.kind === 'text')?.text } };
+  };
   const receipts = new Map(), runReceipts = new Map();
   const specFields = ['agent', 'enabled', 'model', 'name', 'overlap', 'path', 'prompt', 'schedule', 'timeout', 'timezone', 'workspace'];
   const spec = value => {
@@ -506,7 +522,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       : path === '/api/whats-new' ? ['since']
       : /\/runs$/.test(path) ? ['offset', 'limit']
       : /\/runs\/\d+\/log$/.test(path) ? ['raw']
-      : /^\/api\/assistant\/threads\/[^/]+\/activity$/.test(path) ? ['after']
+      : /^\/api\/(?:assistant\/threads\/[^/]+|bots\/[^/]+\/chat)\/activity$/.test(path) ? ['after']
       : /\/logs$/.test(path) ? ['stage', 'run', 'stage_only']
       : /\/activity$/.test(path) ? ['stage', 'run', 'offset', 'limit', 'after', 'log_tail_bytes'] : [];
     assert.ok([...url.searchParams.keys()].every(k => allowedQuery.includes(k)), `Unexpected query: ${url}`);
@@ -553,7 +569,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       }
       return readResponse(route, path, scoped.lookup(query));
     }
-    if (path === '/api/bots' && method === 'GET') return json(route, { available: !!options.botDetails, bots: [...botDetails.values()].map(detail => detail.profile) });
+    if (path === '/api/bots' && method === 'GET') return readResponse(route, path, { available: !!options.botDetails, bots: botProfiles() });
     const botMatch = path.match(/^\/api\/bots\/([^/]+)(.*)$/);
     if (botMatch) {
       const botID = decodeURIComponent(botMatch[1]), suffix = botMatch[2], detail = botDetails.get(botID);
@@ -565,24 +581,19 @@ export function fixtures({ base, assets, engine }, options = {}) {
         const body = request.postDataJSON();
         const { create_only, ...profile } = body;
         assert.equal(body.id, botID);
-        if (create_only && detail) return failure(409, 'That bot ID is already in use');
+        if (deletedBots.has(botID) || (create_only && detail)) return failure(409, 'That bot ID is already in use or was used before. Pick another.');
         botDetails.set(botID, { ...detail, profile });
         mutations.push({ method, path, body });
         return route.fulfill({ status: 204 });
       }
       if (!detail) return failure(404, 'Bot not found');
-      const chats = () => [...botThreads.values()].filter(thread => thread.bot_id === botID);
-      if (!suffix && method === 'GET') return readResponse(route, path, { ...detail, chats: chats() });
+      if (!suffix && method === 'GET') return readResponse(route, path, botSnapshot(detail));
       if (!suffix && method === 'DELETE') {
         botDetails.delete(botID);
+        botChats.delete(botID);
+        deletedBots.add(botID);
         mutations.push({ method, path });
         return route.fulfill({ status: 204 });
-      }
-      if (suffix === '/threads' && method === 'GET') return json(route, { threads: chats() });
-      if (suffix === '/threads' && method === 'POST') {
-        const body = request.postDataJSON();
-        mutations.push({ method, path, body });
-        return json(route, newBotThread(botID, body.autonomy), 201);
       }
       if (suffix === '/memory/undo' && method === 'POST') {
         const body = request.postDataJSON(), memory = detail.memory || [];
@@ -596,40 +607,66 @@ export function fixtures({ base, assets, engine }, options = {}) {
       const followup = suffix.match(/^\/runs\/([^/]+)\/(\d+)\/followup$/);
       if (followup && method === 'POST') {
         const automation_id = decodeURIComponent(followup[1]), n = Number(followup[2]), body = request.postDataJSON();
-        const recorded = (detail.runs || []).find(run => run.automation_id === automation_id && run.n === n && run.followup_available);
-        if (!recorded) return failure(404, 'Run not recorded');
-        const question = (detail.questions || []).find(q => q.automation_id === automation_id && q.run === n);
-        const thread = botThreads.get(question?.thread_id) || newBotThread(botID);
-        if (question && body.answer) {
-          Object.assign(question, { answer: body.answer, thread_id: thread.id });
-          if (!thread.turns) thread.answer_submission_id = 'run-answer';
+        if (!botRun(automation_id, n, detail)?.followup_available) return failure(404, 'Run not recorded');
+        const context = { automation_id, run: n };
+        const draft = { text: 'What did this run find, and what should we do next?', context };
+        if (body.answer?.trim()) {
+          const question = detail.questions?.find(q => q.automation_id === automation_id && q.run === n);
+          if (!question) return failure(404, 'Question not found');
+          if (question.answer && question.answer !== body.answer.trim()) return failure(409, 'This question already has a saved answer');
+          question.answer = draft.text = body.answer.trim();
+          draft.question = question.id;
+          draft.submission_id = botAnswerSubmission(question);
         }
-        (detail.followups ||= {})[thread.id] = { automation_id, run: n };
         mutations.push({ method, path, body });
-        return json(route, thread);
+        return json(route, draft);
       }
-      const threadMatch = suffix.match(/^\/threads\/([^/]+)(?:\/(activity|stream|stop|messages))?$/);
-      if (threadMatch) {
-        const thread = botThreads.get(decodeURIComponent(threadMatch[1])), action = threadMatch[2];
-        if (thread?.bot_id !== botID) return failure(404, 'Assistant thread not found');
-        if (!action && method === 'GET') return readResponse(route, path, thread);
-        if (action === 'activity' && method === 'GET') return readResponse(route, path, {
-          messages: thread.messages, running: thread.running, autonomy: thread.autonomy, tape: { events: thread.events || [] },
-          submissions: Object.fromEntries(thread.messages.filter(m => m.submission_id).map(m => [m.submission_id, m.n])),
-        });
-        if (action === 'stream' && method === 'GET') return route.fulfill({ status: 204 });
+      const chatMatch = suffix.match(/^\/chat(?:\/(activity|stream|stop|messages))?$/);
+      if (chatMatch) {
+        const chat = botChat(botID), action = chatMatch[1];
+        const { events, submissions, ...info } = chat;
+        if (!action && method === 'GET') return readResponse(route, path, info);
+        if (action === 'activity' && method === 'GET') {
+          const after = url.searchParams.get('after');
+          assert.ok(after !== null && /^\d+$/.test(after), 'Bot chat activity requires a numeric cursor');
+          const offset = Math.min(Number(after), events?.length ?? 0);
+          return readResponse(route, path, { messages: chat.messages, running: chat.running, autonomy: chat.autonomy,
+            offset, tape: { events: events?.slice(offset) || [] }, submissions: submissions || {} });
+        }
+        if (action === 'stream' && method === 'GET') return route.fulfill({ contentType: 'text/event-stream', body: chat.running
+          ? 'retry: 3600000\n\nevent: reset\ndata: {"gen":1,"text":"An explanation is still running."}\n\n'
+          : 'event: done\ndata: {}\n\n' });
         if (action === 'messages' && method === 'POST') {
           const body = request.postDataJSON();
-          assert.ok(body.text?.trim());
-          assert.ok(body.submission_id);
+          const { text, autonomy, submission_id, context, question: questionID, ...extra } = body;
+          assert.deepEqual(extra, {});
+          assert.ok(text?.trim());
+          assert.ok(typeof submission_id === 'string' && submission_id);
+          if (autonomy !== undefined) assert.ok(['read', 'ask', 'auto'].includes(autonomy));
+          if (context !== undefined) {
+            assert.deepEqual(Object.keys(context).sort(), ['automation_id', 'run']);
+            assert.ok(botRun(context.automation_id, context.run, detail)?.followup_available, 'Chat context must name a recorded run');
+          }
+          const question = questionID === undefined ? null : detail.questions?.find(q => q.id === questionID);
+          if (questionID !== undefined) {
+            assert.ok(question?.answer, 'A question submission must refer to a saved answer');
+            assert.deepEqual(context, { automation_id: question.automation_id, run: question.run });
+            assert.equal(text, question.answer);
+            assert.equal(submission_id, botAnswerSubmission(question));
+          }
           mutations.push({ method, path, body });
           if (behavior.assistantMessageFailure) return failure(503, behavior.assistantMessageFailure);
-          if (thread.messages.some(m => m.submission_id === body.submission_id)) return route.fulfill({ status: 202 });
-          if (thread.answer_submission_id) assert.equal(body.submission_id, thread.answer_submission_id);
-          delete thread.answer_submission_id;
-          thread.autonomy = body.autonomy;
-          thread.messages.push({ n: ++thread.turns, text: body.text, at: stamp, submission_id: body.submission_id });
-          thread.events = [{ kind: 'text', text: 'Recorded bot reply.' }];
+          if (Object.hasOwn(submissions || {}, submission_id)) return route.fulfill({ status: 202 });
+          const n = ++chat.turns;
+          const at = new Date(Math.max(Date.parse(chat.messages.at(-1)?.at ?? stamp), Date.parse(stamp)) + 60_000).toISOString();
+          const replyAt = new Date(Date.parse(at) + 1_000).toISOString();
+          chat.autonomy = autonomy ?? chat.autonomy;
+          chat.updated_at = replyAt;
+          chat.messages.push({ n, text, at, ...(context && { context: { ...context, ...(question && { question: question.id }) } }) });
+          (chat.events ||= []).push({ kind: 'text', time: replyAt, text: `Recorded reply to turn ${n}.` });
+          (chat.submissions ||= {})[submission_id] = n;
+          if (question) Object.assign(question, { sent: true, turn: n });
+          botChats.set(botID, chat);
           if (behavior.botLostMessageAck) {
             behavior.botLostMessageAck = false;
             return failure(503, 'Bot message response lost after admission');
@@ -637,7 +674,9 @@ export function fixtures({ base, assets, engine }, options = {}) {
           return route.fulfill({ status: 202 });
         }
         if (action === 'stop' && method === 'POST') {
-          thread.running = false;
+          assert.ok(chat.running, 'Stop must target a running bot chat');
+          assert.equal(request.postData(), null);
+          chat.running = false;
           mutations.push({ method, path });
           return route.fulfill({ status: 204 });
         }
@@ -689,17 +728,21 @@ export function fixtures({ base, assets, engine }, options = {}) {
     }
     const automationMatch = path.match(/^\/api\/automations\/([^/]+)(?:\/(run|stop|pause|resume|runs)(?:\/(\d+)\/(log|terminal))?)?$/);
     if (automationMatch) {
-      const definition = definitions.get(automationMatch[1]), action = automationMatch[2];
-      if (!definition) { expectedHTTPFailures.push(base + path); return json(route, { error: 'Automation not found' }, 404); }
+      const [, id, action, occurrence, output] = automationMatch;
+      const definition = definitions.get(id);
+      // A deleted automation can still have a retained run log.
+      const retained = !definition && method === 'GET' && output === 'log' &&
+        [...botDetails.values()].map(detail => botRun(id, Number(occurrence), detail)).find(Boolean);
+      if (!definition && !retained) { expectedHTTPFailures.push(base + path); return json(route, { error: 'Automation not found' }, 404); }
       if (method === 'GET' && action === 'runs') {
-        const history = runs.filter(run => run.automation_id === definition.id);
+        const history = retained ? [retained] : runs.filter(run => run.automation_id === id);
         if (automationMatch[3]) {
           const n = Number(automationMatch[3]); assert.ok(history.some(run => run.n === n));
           if (automationMatch[4] === 'terminal') {
             assert.ok(definition.running && definition.current_run.n === n);
             return json(route, { session: 'fixture-automation-session', window: '@7', identity: { window_id: '@7', session_id: '$3' } });
           }
-          const lines = [{ at: fires[0], source: 'kontora', kind: 'lifecycle', text: `automation ${definition.id} · run #${n} · trigger schedule` },
+          const lines = [{ at: fires[0], source: 'kontora', kind: 'lifecycle', text: `automation ${id} · run #${n} · trigger schedule` },
             { at: fires[0], source: 'agent', kind: 'tool_call', text: 'Inspect repository' },
             { at: fires[0], source: 'agent', kind: 'success', text: 'No regressions <script>not markup</script>' }];
           const raw = lines.map(line => line.text).join('\n') + '\n';

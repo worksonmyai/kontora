@@ -6,16 +6,42 @@ import { DETAIL_RUN_EVIDENCE, DETAIL_CHANGES, DETAIL_HISTORY, DETAIL_BLOCKER, DE
 import { DETAIL_WORKFLOW, DETAIL_WORKFLOW_RELEASE, DETAIL_WORKFLOW_TRACE } from './detail_markup/workflow.js';
 import { runSeconds } from './format.js';
 
+const botActionsLink = `:href="botsHash(receipt.bot_id, { tab: 'actions' })" @click.prevent="botsOpen(receipt.bot_id, { tab: 'actions' })"`;
+const botSourceLink = `:href="botsSourceHash(receipt.bot_id, receipt.source)" @click.prevent="botsOpenSource(receipt.bot_id, receipt.source)" x-text="botsSourceLabel(receipt.source)"`;
+const botTile = size => `<span class="bot-tile bot-tile-${size}" :data-pipe-color="botsIdentityHue(receipt.bot_id)" aria-hidden="true" x-text="botsMonogram(receipt.name || receipt.bot_id)"></span>`;
+
+const DETAIL_BOT_ATTRIBUTION = `
+<template x-if="detailBotFiler()">
+  <div x-data="{ get receipt() { return detailBotFiler() || {} } }"
+       class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-tx-3 [overflow-wrap:anywhere]">
+    ${botTile('inline')}
+    <span>Filed by <a ${botActionsLink} class="font-semibold text-tx-hi hover:text-accent hover:underline" x-text="receipt.name || receipt.bot_id"></a></span>
+    <template x-if="detailBotHasSource(receipt.source)">
+      <span>from <a ${botSourceLink} class="text-accent hover:underline"></a></span>
+    </template>
+    <span x-show="receipt.at" class="font-mono text-[11px] text-tx-4"><span aria-hidden="true">· </span><time :datetime="receipt.at" x-text="botsAge(receipt.at)"></time></span>
+  </div>
+</template>`;
+
 const DETAIL_BOT_ACTIONS = `
 <template x-if="selectedTicket?.bot_actions?.length">
-  <section class="flex flex-col gap-2 text-sm" aria-label="Bot actions">
-    <h2 class="side-label">Bot actions</h2>
-    <ul class="divide-y divide-surface-700">
-      <template x-for="receipt in selectedTicket.bot_actions" :key="receipt.bot_id + ':' + receipt.id">
-        <li class="flex flex-wrap items-center gap-2 py-2">
-          <a :href="botsHash(receipt.bot_id, receipt.source?.thread_id || '', botsReceiptRun(receipt.source))" @click.prevent="botsOpenReceipt(receipt)" class="text-accent"
-             x-text="receipt.name + (receipt.source?.thread_id ? ' · Chat' + (receipt.source.turn ? ' · turn ' + receipt.source.turn : '') : receipt.source?.run ? ' · Run #' + receipt.source.run : '')"></a>
-          <span class="text-tx-3 break-words" x-text="receipt.action + ' · ' + receipt.outcome"></span>
+  <section aria-label="Bot actions" class="[overflow-wrap:anywhere]">
+    <div class="flex items-center gap-2.5 mb-1">
+      <h2 class="side-label">Bot actions <span class="font-normal text-tx-4" x-text="selectedTicket?.bot_actions?.length"></span></h2>
+      <span class="flex-1 h-px bg-surface-700/80" aria-hidden="true"></span>
+    </div>
+    <ul>
+      <template x-for="receipt in selectedTicket?.bot_actions || []" :key="receipt.bot_id + ':' + receipt.id">
+        <li class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 py-[9px] border-b border-surface-700/[.45]">
+          ${botTile('xs')}
+          <a ${botActionsLink} class="text-[13px] font-semibold text-tx-hi hover:text-accent hover:underline" x-text="receipt.name || receipt.bot_id"></a>
+          <code class="rounded border border-edge-input bg-surface-850 px-1.5 py-px font-mono text-[10.5px] text-tx-2" x-text="receipt.action"></code>
+          <span class="font-mono text-[11px]" :class="receipt.outcome === 'committed' ? 'text-ok' : 'text-tx-3'" x-text="receipt.outcome"></span>
+          <span class="flex-1" aria-hidden="true"></span>
+          <template x-if="detailBotHasSource(receipt.source)">
+            <a ${botSourceLink} class="font-mono text-[11px] text-accent hover:underline"></a>
+          </template>
+          <time x-show="receipt.at" :datetime="receipt.at" class="font-mono text-[10.5px] text-tx-4" x-text="botsAge(receipt.at)"></time>
         </li>
       </template>
     </ul>
@@ -37,6 +63,7 @@ export function kontoraDetailMarkup() {
     detailHistoryMarkup: DETAIL_HISTORY,
     detailRunsMarkup: DETAIL_RUNS,
     detailBlockerMarkup: DETAIL_BLOCKER,
+    detailBotAttributionMarkup: DETAIL_BOT_ATTRIBUTION,
     detailBotActionsMarkup: DETAIL_BOT_ACTIONS,
     detailWorkflowMarkup: DETAIL_WORKFLOW,
     detailWorkflowReleaseMarkup: DETAIL_WORKFLOW_RELEASE,
@@ -48,6 +75,13 @@ export function kontoraDetailMarkup() {
     // The run the Overview shows, chosen in the runs rail. Keyed by ticket for
     // the same reason; without a choice the Overview shows the latest run.
     overviewRun: null,
+
+    detailBotFiler() {
+      return this.selectedTicket?.bot_actions?.find(receipt => receipt.action === 'ticket.create' && receipt.outcome === 'committed');
+    },
+    detailBotHasSource(source) {
+      return !!(source?.turn || (source?.automation_id && source.run));
+    },
 
     detailSelectedRun() {
       if (this.outputTab() === 'session') return null;

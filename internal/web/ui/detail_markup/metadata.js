@@ -25,12 +25,12 @@ export const DETAIL_METADATA = `
       </div>
       <label class="detail-field"><span x-text="['open', 'todo'].includes(selectedTicket?.status) ? 'Start at stage' : 'Stage'"></span>
         <template x-if="canSetStage() && selectedTicket?.stages?.length">
-          <select @change="setStage($event.target.value)" x-effect="const stage = selectedTicket.stage || ''; $nextTick(() => { $el.value = stage; })">
-            <template x-if="selectedTicket.stage && !selectedTicket.stages.includes(selectedTicket.stage)">
-              <option :value="selectedTicket.stage" selected disabled x-text="selectedTicket.stage + ' (saved)'"></option>
+          <select @change="setStage($event.target.value)" x-effect="const stage = selectedTicket?.stage || ''; $nextTick(() => { $el.value = stage; })">
+            <template x-if="selectedTicket?.stage && !selectedTicket.stages?.includes(selectedTicket.stage)">
+              <option :value="selectedTicket?.stage" selected disabled x-text="selectedTicket?.stage + ' (saved)'"></option>
             </template>
-            <template x-for="(s, i) in selectedTicket.stages" :key="s">
-              <option :value="i === 0 && !selectedTicket.stage ? '' : s" :selected="s === displayStage()" x-text="i === 0 ? s + ' (first)' : s"></option>
+            <template x-for="(s, i) in selectedTicket?.stages || []" :key="s">
+              <option :value="i === 0 && !selectedTicket?.stage ? '' : s" :selected="s === displayStage()" x-text="i === 0 ? s + ' (first)' : s"></option>
             </template>
           </select>
         </template>

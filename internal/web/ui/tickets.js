@@ -1238,6 +1238,7 @@ export function kontoraTickets() {
         this.scheduleBoardActivityRefresh();
         this._assistantRefreshConfig();
         this.companionRefresh();
+        void this.botsRefreshActivity?.();
         this.invalidateConfigReads();
         this._runOwnerIdentityStale = true;
         ++this._selectedTicketUpdateSeq;

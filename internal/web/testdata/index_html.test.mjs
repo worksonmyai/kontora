@@ -4860,7 +4860,7 @@ test("_mountBoard rebuilds the board and binds the delegated handler per mount",
   assert.equal(state._boardInit, true);
   assert.deepEqual(board.ids("in_progress"), ["kon-a"]);
   assert.deepEqual(board.els["board-cols"].listeners, ["click", "keydown"]);
-  assert.deepEqual(board.documentEvents, ["click", "keydown"]);
+  assert.deepEqual(board.documentEvents, ["visibilitychange", "click", "keydown"]);
 
   // Crossing the breakpoint: Alpine replaces the layer, so the cache must reset
   // and the fresh root must get its own listeners without duplicating the
@@ -4875,7 +4875,7 @@ test("_mountBoard rebuilds the board and binds the delegated handler per mount",
     ["innerHTML:open", "innerHTML:in_progress", "innerHTML:human_review", "innerHTML:done"]);
   assert.deepEqual(board.ids("in_progress"), ["kon-a"]);
   assert.deepEqual(board.els["board-cols"].listeners, ["click", "keydown"]);
-  assert.deepEqual(board.documentEvents, ["click", "keydown"]);
+  assert.deepEqual(board.documentEvents, ["visibilitychange", "click", "keydown"]);
 });
 
 test("crossing the breakpoint closes the terminal before the replacement board mounts", () => {
@@ -7853,7 +7853,7 @@ test("index.html renders every prose block through the idempotent write", () => 
   // both its brief and its own notes the same way in both layouts. The
   // read-only Description renders the sections after Notes on their own, and
   // the Overview renders a hand-set ticket summary apart from the picked run.
-  assert.equal(html.match(/x-effect="setProse\(\$el, /g).length, 25);
+  assert.equal(html.match(/x-effect="setProse\(\$el, /g).length, 26);
   assert.equal(html.match(/setSummaryProse\(\$el, /g).length, 3);
   assert.match(html, /card\.imported \? setProse\(\$el, card\.summary\) : setSummaryProse/);
   // Nothing in the markup writes a note as plain text any more: the rail block
@@ -17819,9 +17819,9 @@ for (const boundary of ['Tickets tab', 'new', 'breakpoint', 'companion ticket', 
     if (boundary === 'Tickets tab') await state.mobileNavigate('board');
     if (boundary === 'new') await state.openNewSheet();
     if (boundary === 'breakpoint') {
-      // Widening converts the page to the desktop route with its dock.
+      // Widening converts the page to the desktop route with its floating window.
       state.isMobile = false;
-      state.toggleAssistant = () => {};
+      state.assistantOpenWindow = () => {};
       state.mobileBreakpointChanged();
       await flushMicrotasks();
     }
@@ -17847,7 +17847,7 @@ for (const boundary of ['Tickets tab', 'new', 'breakpoint', 'companion ticket', 
   });
 }
 
-test("the pane opens and closes, and remembers that it was open", async () => {
+test("the floating window opens and collapses, and remembers that it was open", async () => {
   const { state, store } = assistantState();
   await state.initAssistant();
 
@@ -17865,55 +17865,22 @@ test("the pane opens and closes, and remembers that it was open", async () => {
   assert.equal(reopened.state.assistantOpen, true);
 });
 
-test("the rail keeps the pane mounted at icon width", () => {
-  const { state, store } = assistantState();
-  state.toggleAssistant();
-  state.toggleAssistantRail();
-
-  assert.equal(state.assistantRail, true);
-  assert.equal(state.assistantOpen, true, "the rail is collapsed, not closed");
-  assert.equal(store["kontora-assistant-rail"], "1");
-
-  // Toggling from the rail expands rather than closing, so ⌘J never hides a
-  // running turn behind one keystroke the user did not mean.
-  state.toggleAssistant();
-  assert.equal(state.assistantRail, false);
-  assert.equal(state.assistantOpen, true);
-});
-
-test("the pane width is clamped into 340-640 and persisted", () => {
-  const { state, store } = assistantState();
-
-  assert.equal(state.setAssistantWidth(200), 340);
-  assert.equal(state.setAssistantWidth(9000), 640);
-  assert.equal(state.setAssistantWidth(500), 500);
-  assert.equal(store["kontora-assistant-width"], "500");
-  // Junk in storage falls back rather than laying the pane out at NaN pixels.
-  assert.equal(state.setAssistantWidth("nonsense"), 420);
-
-  const restored = assistantState({ store: { "kontora-assistant-width": "9000" } });
-  assert.equal(restored.state.assistantWidth, 640, "a stored width past the bound is clamped on read");
-});
-
-test("dragging the left edge widens the pane and persists once", () => {
-  const { state, store, listeners } = assistantState();
-  state.assistantWidth = 400;
-
-  state.startAssistantResize({ clientX: 800 });
-  const move = listeners.find((l) => l.type === "mousemove");
-  const up = listeners.find((l) => l.type === "mouseup");
-
-  // The pane is on the right, so dragging left widens it.
-  move.handler({ clientX: 700 });
-  assert.equal(state.assistantWidth, 500);
-  assert.equal(store["kontora-assistant-width"], undefined, "a drag does not hammer storage");
-
-  move.handler({ clientX: 100 });
-  assert.equal(state.assistantWidth, 640, "the drag is clamped too");
-
-  up.handler();
-  assert.equal(store["kontora-assistant-width"], "640");
-  assert.equal(listeners.filter((l) => l.type === "mousemove").length, 0, "the drag listeners are removed");
+test("floating chat is unavailable on phones, in focused sessions, and on full bot chats", () => {
+  const { state } = assistantState();
+  state.isMobile = false;
+  state.sessionFocused = () => false;
+  assert.equal(state.assistantFloatingAvailable(), true);
+  state.sessionFocused = () => true;
+  assert.equal(state.assistantFloatingAvailable(), false);
+  state.sessionFocused = () => false;
+  state.currentView = 'bots';
+  state.botsChat = false;
+  assert.equal(state.assistantFloatingAvailable(), true, 'a bot profile does not hide floating chat');
+  state.botsChat = true;
+  assert.equal(state.assistantFloatingAvailable(), false);
+  state.currentView = 'board';
+  state.isMobile = true;
+  assert.equal(state.assistantFloatingAvailable(), false);
 });
 
 test("⌘J toggles the pane from the same capture-phase listener as ⌘K", () => {
@@ -18040,16 +18007,13 @@ test("the body escape chain reaches the pane after sheets and ticket details", (
   assert.ok(chain.indexOf("palettePop()") < chain.indexOf("assistantEscape()"));
 });
 
-test("the docked pane is desktop only and the phone gets a routed page", () => {
-  const html = fs.readFileSync(htmlPath, "utf8");
-
-  assert.match(html, /x-if="!isMobile && assistantOpen && !assistantRail"/);
-  assert.match(html, /x-if="!isMobile && assistantOpen && assistantRail"/);
+test("floating chat keeps the desktop triggers and the routed phone page", () => {
+  const html = indexMarkup();
+  for (const id of ['assistant-trigger', 'assistant-pane', 'assistant-collapse', 'assistant-launcher', 'floating-bot-assistant-thread']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.doesNotMatch(html, /id="assistant-(close|rail|resize)"/);
   assert.match(html, /x-if="isMobile && currentView === 'assistant'"/);
-  // A flex sibling of the views rather than an overlay, so the board narrows
-  // and stays visible.
-  assert.match(html, /id="assistant-pane"[\s\S]{0,200}?shrink-0/);
-  assert.equal(/id="assistant-pane"[\s\S]{0,300}?(fixed|absolute) inset-0/.test(html), false);
 });
 
 test("tool rows with a reused or missing call ID expand independently", () => {
@@ -18105,7 +18069,7 @@ test("approval labels distinguish deletion, writes and unclassified calls", () =
     state.assistantGate = { kind };
     assert.equal(state.assistantApprovalLabel(), label);
   }
-  assert.equal((html.match(/x-text="assistantApprovalLabel\(\)"/g) || []).length, 2);
+  assert.equal((html.match(/x-text="assistantApprovalLabel\(\)"/g) || []).length, 3);
   state.assistantGate = { tool: 'move_ticket', arg: 'al-6ukh → todo' };
   assert.deepEqual(vmValue(state.mobileAssistantProposal()), { ticket: 'al-6ukh', status: 'Queued' });
   state.assistantGate = { tool: 'Bash', arg: 'kontora move al-6ukh todo' };
@@ -18154,7 +18118,7 @@ test("a config reload re-reads the assistant payload without touching the open c
   assert.deepEqual(vmValue(state.assistantThread), { id: "t1" }, "the open chat survives a reload");
   assert.equal(state._assistantCursor, 12);
   assert.equal(state.assistantEvents.length, 1);
-  assert.deepEqual(seen, ["/api/assistant", "/api/assistant"]);
+  assert.deepEqual(seen, ["/api/assistant", "/api/assistant/threads", "/api/assistant"]);
   assert.equal(requests.length, 0);
 });
 
@@ -18377,7 +18341,7 @@ test("the assistant send buttons do not mix a static style with a bound one", ()
   const html = indexMarkup();
 
   const tags = [...html.matchAll(/<button[^>]*sendAssistantMessage\(\)[^>]*>/g)].map((m) => m[0]);
-  assert.equal(tags.length, 3, 'expected a send button for the pane, phone page, and bot chat');
+  assert.equal(tags.length, 4, 'expected a send button for each Assistant and bot chat surface');
   for (const tag of tags) {
     if (!tag.includes(":style=")) continue;
     assert.ok(!/(^|\s)style="/.test(tag), "a bound :style would blank this static style");
@@ -18750,11 +18714,11 @@ test("deleting the open chat stops the pane saying it is working", async () => {
 
 test("the tool being called is previewed in every chat and clears with the partial", () => {
   const html = indexMarkup();
-  assert.equal([...html.matchAll(/x-if="assistantPartialTool"/g)].length, 3);
-  assert.equal([...html.matchAll(/x-text="assistantPartialTool"/g)].length, 3);
-  assert.match(html, /id="assistant-partial-tool"/);
-  assert.match(html, /id="assistant-page-partial-tool"/);
-  assert.match(html, /id="bot-assistant-partial-tool"/);
+  assert.equal([...html.matchAll(/x-if="assistantPartialTool"/g)].length, 4);
+  assert.equal([...html.matchAll(/x-text="assistantPartialTool"/g)].length, 4);
+  for (const id of ['assistant', 'assistant-page', 'bot-assistant', 'floating-bot-assistant']) {
+    assert.match(html, new RegExp(`id="${id}-partial-tool"`));
+  }
 
   const { state, streams } = assistantState();
   state.assistantOpen = true;
@@ -18797,28 +18761,32 @@ test("all chat row windows can load earlier rows without replacing the transcrip
     assert.match(host, /x-show="assistantView === 'thread'(?: && assistantThreadVisible\(\))?"/);
     assert.match(host, /<button type="button" x-show="(?:assistantThreadVisible\(\) && )?assistantHiddenRows\(\)" @click="assistantLoadEarlier\(\)"/);
     assert.match(host, /Load earlier messages and events<\/button>/);
-    assert.match(host, /class="assistant-fragment"/);
+    assert.match(host, /data-assistant-transcript\b/);
   }
   const mounted = indexMarkup();
-  assert.match(mounted, /<div id="bot-assistant-thread"[^>]*>\s*<div[^>]*data-assistant-transcript>\s*<button\b[^>]*x-show="assistantHiddenRows\(\)"[^>]*@click="assistantLoadEarlier\(\)"[^>]*>Load earlier messages<\/button>/);
-  assert.equal([...mounted.matchAll(/@click="assistantLoadEarlier\(\)"/g)].length, 3);
+  for (const id of ['bot-assistant-thread', 'floating-bot-assistant-thread']) {
+    const host = mounted.match(new RegExp(`<div id="${id}"[^>]*>\\s*<div[^>]*data-assistant-transcript>\\s*<button[^>]*>Load earlier messages</button>`))?.[0];
+    assert.ok(host, id);
+    assert.match(host, /x-show="assistantHiddenRows\(\)"[^>]*@click="assistantLoadEarlier\(\)"/);
+  }
+  assert.equal([...mounted.matchAll(/@click="assistantLoadEarlier\(\)"/g)].length, 4);
 });
 
 test("every transcript latches the scroll on its own scroll event", () => {
   const html = indexMarkup();
-  assert.equal([...html.matchAll(/@scroll\.passive="(?:if \(assistantThreadVisible\(\)\) )?assistantThreadScrolled\(\)"/g)].length, 3);
+  assert.equal([...html.matchAll(/@scroll\.passive="(?:if \(assistantThreadVisible\(\)\) )?assistantThreadScrolled\(\)"/g)].length, 4);
 });
 
-test("the text being typed is in the pane, phone page, and bot chat", () => {
+test("the text being typed is visible in both Assistant and both bot chat surfaces", () => {
   const html = indexMarkup();
 
   const at = (needle) => [...html.matchAll(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"))].map((m) => m.index);
   const rows = at('x-for="row in assistantThreadRows()"');
   const working = at('x-if="assistantStreaming && !assistantGate"');
   const partial = at('x-if="assistantPartial"');
-  assert.equal(partial.length, 3);
-  assert.equal(rows.length, 3);
-  assert.equal(working.length, 3);
+  assert.equal(partial.length, 4);
+  assert.equal(rows.length, 4);
+  assert.equal(working.length, 4);
   for (let i = 0; i < partial.length; i++) {
     // Between the two, so the swap to the settled row does not move the text
     // sideways: both land immediately above the working row.
@@ -18827,11 +18795,11 @@ test("the text being typed is in the pane, phone page, and bot chat", () => {
     // swallowing the rest of the reply, so the partial stays plain text.
     assert.doesNotMatch(html.slice(partial[i], working[i]), /setProse/, "the typed text must not go through the markdown renderer");
   }
-  assert.match(html, /id="assistant-partial"/);
-  assert.match(html, /id="assistant-page-partial"/);
-  assert.match(html, /id="bot-assistant-partial"/);
-  assert.equal([...html.matchAll(/x-text="assistantPartial"/g)].length, 3);
-  assert.equal([...html.matchAll(/x-show="assistantPartialTyping"/g)].length, 3);
+  for (const id of ['assistant', 'assistant-page', 'bot-assistant', 'floating-bot-assistant']) {
+    assert.match(html, new RegExp(`id="${id}-partial"`));
+  }
+  assert.equal([...html.matchAll(/x-text="assistantPartial"/g)].length, 4);
+  assert.equal([...html.matchAll(/x-show="assistantPartialTyping"/g)].length, 4);
 });
 
 test("the poll carries the parked write alongside the tape", () => {
@@ -18915,9 +18883,9 @@ test("the working row is in every chat", () => {
   // x-if, not x-show: Alpine's x-show strips the display property when it
   // shows an element again, and the sheet's row carries its display inline.
   const rows = [...html.matchAll(/<template x-if="assistantStreaming && !assistantGate">([\s\S]*?)<\/template>/g)].map(([, row]) => row);
-  assert.equal(rows.length, 3);
+  assert.equal(rows.length, 4);
   assert.equal(rows.filter(row => row.includes('x-text="assistantWorkingLabel()"')).length, 2);
-  assert.equal(rows.filter(row => /x-text="assistantBotName\(\) \+ ' is working'"/.test(row)).length, 1);
+  assert.equal(rows.filter(row => /x-text="assistantBotName\(\) \+ ' is working'"/.test(row)).length, 2);
   assert.match(html, /id="assistant-page-thread"/, "the page's thread is named so the autoscroll finds it");
 });
 
@@ -23327,15 +23295,15 @@ test("desktop and mobile reuse the companion inbox, state text, evidence, and mi
   assert.match(state.companionHeaderMarkup, /x-show="companionEnabled\(\)" x-cloak @click="companionOpenInbox\(\)"/);
   assert.match(state.companionHeaderMarkup, /@click="assistantShowChat\(\)"/);
   assert.match(state.companionHeaderMarkup, /@click="assistantShowHistory\(\)"/);
-  assert.match(html, /id="assistant-history" @click="assistantView === 'history' \? assistantShowChat\(\) : assistantShowHistory\(\)"/);
+  assert.match(html, /id="assistant-history"[^>]*@click="assistantView === 'history' \? assistantShowChat\(\) : assistantShowHistory\(\)"/);
   assert.match(state.companionHeaderMarkup, /x-text="companionEnabled\(\) && companionThread\(\) \? companionName\(\) \+ ' chat' : 'Chat'"/);
   assert.match(state.companionHeaderMarkup, /x-show="companionThread\(\) && assistantStreaming" @click="stopAssistantTurn\(\)"/);
   assert.match(state.companionHeaderMarkup, /x-show="companionEnabled\(\) && companionThread\(\) && !companionSnapshot\?\.ai_available"/);
-  assert.equal(html.split(`x-show="companionEnabled() && assistantView === 'inbox'" x-cloak`).length - 1, 1);
+  assert.match(html, /class="companion-inbox-view" x-show="companionEnabled\(\) && assistantView === 'inbox'"/);
   assert.match(html, /id="assistant-page-thread"[^>]*x-show="assistantView === 'thread'"/);
   assert.match(fs.readFileSync(htmlPath, 'utf8'), /x-show="assistantThreadVisible\(\)" x-html="assistantPageTranscriptMarkup"/);
   assert.equal(html.split(`x-for="t in assistantVisibleThreads()"`).length - 1, 2);
-  assert.match(html, /class="companion-rail-cat" x-show="companionEnabled\(\)" x-cloak/);
+  assert.match(html, /<template x-if="!assistantActiveBot">\s*<div[^>]*>\s*<div[^>]*x-html="companionHeaderMarkup"/);
   assert.match(state.companionEvidenceMarkup, /x-show="companionEnabled\(\) && companionThread\(\)" x-cloak/);
   assert.match(state.companionInboxMarkup, /Reading an item does not answer a question or change a ticket/);
   assert.match(state.companionInboxMarkup, /companionSnapshot\?\.hint/);

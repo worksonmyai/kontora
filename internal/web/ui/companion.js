@@ -282,6 +282,7 @@ export function kontoraCompanion() {
         this.assistantViewIntent = 'thread';
         this.assistantView = 'thread';
         this.assistantAutonomyOpen = false;
+        this.assistantNewDivider = null;
         await this._assistantResume();
         if (this._assistantContextCurrent(completionContext)) this._assistantScrollToEnd(true);
       } catch (e) {

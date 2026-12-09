@@ -7,6 +7,8 @@
 .bot-tile-lg { width: 48px; height: 48px; border-radius: 12px; font-size: 16px; }
 .bot-tile-preview { width: 40px; height: 40px; font-size: 14px; }
 .bot-tile-sm { width: 28px; height: 28px; border-radius: 8px; font-size: 10px; }
+.bot-tile-chat { width: 32px; height: 32px; border-radius: 9px; font-size: 10.5px; font-weight: 600; }
+.bot-tile-chat-header { width: 26px; height: 26px; border-radius: 7px; font-size: 9.5px; font-weight: 600; }
 .bot-tile-xs { width: 22px; height: 22px; border-radius: 6px; font-size: 9px; }
 .bot-tile-inline { width: 20px; height: 20px; border-radius: 6px; font-size: 8.5px; }
 .bot-heading { margin: 0; font-size: 19px; line-height: 1.35; font-weight: 600; color: rgb(var(--tx-hi)); overflow-wrap: anywhere; }

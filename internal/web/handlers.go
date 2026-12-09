@@ -894,7 +894,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			}
 			var data []byte
 			switch ev.Type {
-			case "config_reloaded", "companion_updated", "automations_updated", "plugins_updated":
+			case "config_reloaded", "companion_updated", "automations_updated", "plugins_updated", "assistant_chat_updated":
 				// Carries no ticket. Without this the zero TicketInfo would go
 				// out and read as an event about a ticket with an empty id.
 				data = []byte("{}")
@@ -1003,7 +1003,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrAssistantAtCapacity):
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
-	case errors.Is(err, ErrAssistantStale):
+	case errors.Is(err, ErrAssistantStale), errors.Is(err, ErrChatReadSnapshot):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	case errors.Is(err, ErrAssistantGateDenied):
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})

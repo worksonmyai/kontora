@@ -74,6 +74,11 @@ func (s *botMockService) AssistantActivity(q AssistantActivityQuery) (AssistantA
 	s.calls = append(s.calls, fmt.Sprintf("activity:%s:%d", q.ID, q.After))
 	return AssistantActivityInfo{}, nil
 }
+func (s *botMockService) MarkChatRead(id, snapshot string) error {
+	s.calls = append(s.calls, "read:"+id+":"+snapshot)
+	return nil
+}
+
 func (s *botMockService) AssistantPartial(id string) (AssistantPartialInfo, error) {
 	s.calls = append(s.calls, "partial:"+id)
 	return AssistantPartialInfo{}, nil
@@ -111,12 +116,17 @@ func TestBotRoutes(t *testing.T) {
 		{"legacy activity removed", "GET", "/api/bots/scout/threads/botchat/activity", "", 404, nil},
 		{"wrong bot", "GET", "/api/bots/other/chat", "", 404, []string{"scope:other"}},
 		{"wrong bot activity", "GET", "/api/bots/other/chat/activity", "", 404, []string{"scope:other"}},
+		{"wrong bot read", "PATCH", "/api/bots/other/chat/read", `{"read_through":"snapshot"}`, 404, []string{"scope:other"}},
 		{"wrong bot stream", "GET", "/api/bots/other/chat/stream", "", 404, []string{"scope:other"}},
 		{"wrong bot stop", "POST", "/api/bots/other/chat/stop", "", 404, []string{"scope:other"}},
 		{"wrong bot message", "POST", "/api/bots/other/chat/messages", `{"text":"Continue","submission_id":"one"}`, 404, []string{"scope:other"}},
 		{"scoped activity", "GET", "/api/bots/scout/chat/activity?after=4", "", 200, []string{"scope:scout", "activity:botchat:4"}},
 		{"scoped stream", "GET", "/api/bots/scout/chat/stream", "", 204, []string{"scope:scout", "partial:botchat"}},
 		{"scoped stop", "POST", "/api/bots/scout/chat/stop", "", 204, []string{"scope:scout", "stop:botchat"}},
+		{"scoped read", "PATCH", "/api/bots/scout/chat/read", `{"read_through":"snapshot"}`, 204, []string{"scope:scout", "read:botchat:snapshot"}},
+		{"ordinary read cannot reach bot", "PATCH", "/api/assistant/threads/botchat/read", `{"read_through":"snapshot"}`, 404, nil},
+		{"ordinary read", "PATCH", "/api/assistant/threads/chat1/read", `{"read_through":"snapshot"}`, 204, []string{"read:chat1:snapshot"}},
+		{"read requires a snapshot", "PATCH", "/api/assistant/threads/chat1/read", `{}`, 400, nil},
 		{"ordinary activity cannot see bot", "GET", "/api/assistant/threads/botchat/activity", "", 404, nil},
 		{"ordinary message cannot reach bot", "POST", "/api/assistant/threads/botchat/messages", `{"text":"Continue"}`, 404, nil},
 		{"no blank message", "POST", "/api/bots/scout/chat/messages", `{"text":"  "}`, 400, nil},
@@ -157,6 +167,7 @@ func TestBotRoutesUseOperatorAuth(t *testing.T) {
 		{"PUT", "/api/bots/scout"},
 		{"GET", "/api/bots/scout/chat"},
 		{"GET", "/api/bots/scout/chat/activity"},
+		{"PATCH", "/api/bots/scout/chat/read"},
 		{"GET", "/api/bots/scout/chat/stream"},
 		{"POST", "/api/bots/scout/chat/stop"},
 		{"POST", "/api/bots/scout/chat/messages"},
@@ -165,7 +176,7 @@ func TestBotRoutesUseOperatorAuth(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, w.Code)
 	}
 	w := automationRequest(srv, "GET", "/api/bots", "", map[string]string{"Authorization": "Bearer secret"})
-	require.JSONEq(t, `{"available":true,"bots":[{"id":"scout","name":"Scout","brief":"","project":"","agent":"","open_questions":1,"chat_turns":0,"automation_count":0,"last_activity":null,"run_outcomes":["complete"],"running":false}]}`, w.Body.String())
+	require.JSONEq(t, `{"available":true,"bots":[{"id":"scout","name":"Scout","brief":"","project":"","agent":"","open_questions":1,"chat_turns":0,"automation_count":0,"last_activity":null,"run_outcomes":["complete"],"running":false,"chat_running":false,"unread":0}]}`, w.Body.String())
 	w = automationRequest(srv, "PUT", "/api/bots/scout", `{"name":"Scout"}`, map[string]string{
 		"Authorization": "Bearer secret", "Origin": "http://wrong.example:8080",
 	})

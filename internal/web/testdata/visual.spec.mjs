@@ -353,6 +353,38 @@ async function recordedAssistant(page) {
   for (const output of results) await expect(output).toBeInViewport();
 }
 
+function floatingChatOptions(collapsed = false) {
+  const profile = (id, name) => ({ id, name, agent: 'claude', brief: 'Check the release notes.', project: 'Web' });
+  const scout = profile('scout', 'Scout');
+  const captain = profile('release', 'Release Captain');
+  return {
+    records: polishRecords(),
+    botDetails: [{ profile: scout }, { profile: captain }],
+    botChats: {
+      scout: {
+        id: 'botscout', purpose: 'bot', title: scout.name, agent: scout.agent, autonomy: 'ask', turns: 1,
+        created_at: stamp, updated_at: stamp, unread: collapsed ? 2 : 0,
+        messages: [{ n: 1, text: 'Group the failures by package.', at: fixedTime.toISOString() }],
+        events: [
+          { kind: 'tool', id: 'tests', tool: 'read_ticket', arg: 'kon-draft', time: fixedTime.toISOString(), result: 'Three failures in internal/web.' },
+          { kind: 'text', text: 'All three failures are in `internal/web`. The remaining packages passed.', time: fixedTime.toISOString() },
+        ],
+        runs: [{ automation_id: 'a-sweep', n: 14, name: 'Nightly test sweep', result: 'Found three failures in internal/web.', at: '2026-11-08T19:00:00Z' }],
+      },
+      release: { id: 'botrelease', purpose: 'bot', title: captain.name, unread: 1 },
+    },
+  };
+}
+
+async function floatingBotChat(page) {
+  await page.getByRole('button', { name: 'Open chat, 1 unread', exact: true }).click();
+  const surface = assistantSurface(page);
+  await surface.getByRole('button', { name: 'Scout', exact: true }).click();
+  await expect(surface.getByRole('link', { name: /Nightly test sweep/ })).toBeVisible();
+  await expect(surface.getByRole('combobox', { name: 'Message the bot' })).toBeVisible();
+  await expect(surface.getByRole('button', { name: 'Release Captain, 1 unread' })).toBeVisible();
+}
+
 async function assistantApprovalWithDraft(page) {
   await openTicket(page, 'kon-draft');
   await openAssistantControl(page);
@@ -579,6 +611,9 @@ const scenes = [
   { name: 'epic-overview-mobile-dark', width: 390, theme: 'dark', options: () => ({ records: parityEpicRecords() }), run: epicOverview },
   { name: 'assistant-recorded-desktop-light', width: 1280, theme: 'light', options: parityAssistantOptions, run: recordedAssistant },
   { name: 'assistant-recorded-mobile-dark', width: 390, theme: 'dark', options: parityAssistantOptions, run: recordedAssistant },
+  { name: 'chat-bot-desktop-dark', width: 924, height: 540, theme: 'dark', options: floatingChatOptions, run: floatingBotChat },
+  { name: 'chat-launcher-unread-desktop-dark', width: 924, height: 540, theme: 'dark', options: () => floatingChatOptions(true),
+    run: page => expect(page.getByRole('button', { name: 'Open chat, 3 unread', exact: true })).toBeVisible() },
   { name: 'assistant-approval-mobile-short-dark', width: 390, height: 360, theme: 'dark', options: parityAssistantOptions, run: assistantApprovalWithDraft },
   { name: 'activity-mobile-dark', width: 390, height: 844, theme: 'dark', options: activityOptions, run: activityScene },
   { name: 'activity-desktop-light', width: 1280, theme: 'light', options: activityOptions, run: activityScene },

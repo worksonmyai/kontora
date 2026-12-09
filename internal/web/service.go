@@ -48,6 +48,7 @@ var (
 	// error the UI would show as a failure.
 	ErrAssistantDisabled = errors.New("assistant is not configured")
 	ErrAssistantNotFound = errors.New("assistant thread not found")
+	ErrChatReadSnapshot  = errors.New("invalid chat read snapshot; reload chat activity")
 	ErrAssistantBusy     = errors.New("this thread is already running a turn")
 	// ErrAssistantAtCapacity is the global turn cap, which is not the same
 	// refusal as a thread that is already busy: this chat can run, just not yet.
@@ -135,6 +136,7 @@ type TicketService interface {
 	GetAssistantThread(id string) (AssistantThreadInfo, error)
 	DeleteAssistantThread(id string) error
 	AssistantActivity(q AssistantActivityQuery) (AssistantActivityInfo, error)
+	MarkChatRead(id, readThrough string) error
 	AssistantPartial(id string) (AssistantPartialInfo, error)
 	PostAssistantMessage(id string, req AssistantMessageRequest) error
 	StopAssistantTurn(id string) error
@@ -269,6 +271,7 @@ type AssistantThreadInfo struct {
 	Turns         int                     `json:"turns"`
 	Writes        int                     `json:"writes"`
 	Running       bool                    `json:"running"`
+	Unread        int                     `json:"unread"`
 	Messages      []AssistantMessage      `json:"messages,omitempty"`
 	LatestReply   string                  `json:"latest_reply,omitempty"`
 	LatestMessage string                  `json:"latest_message,omitempty"`
@@ -334,6 +337,11 @@ type AssistantActivityInfo struct {
 	Messages []AssistantMessage      `json:"messages,omitempty"`
 	// Submissions maps bot submission IDs to admitted turn numbers, even while running.
 	Submissions map[string]int `json:"submissions,omitempty"`
+
+	Unread      *int          `json:"unread,omitempty"`
+	FirstUnread string        `json:"first_unread,omitempty"`
+	ReadThrough string        `json:"read_through,omitempty"`
+	Runs        *[]BotChatRun `json:"runs,omitempty"`
 
 	// Partial is the message being written, empty once the session file carries
 	// it. PartialGen is bumped by a new block, so a reader replaces rather than

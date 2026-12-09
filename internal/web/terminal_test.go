@@ -519,6 +519,8 @@ func (m *mockTerminalService) GetAssistantThread(_ string) (AssistantThreadInfo,
 	return AssistantThreadInfo{}, ErrAssistantNotFound
 }
 func (m *mockTerminalService) DeleteAssistantThread(_ string) error { return nil }
+func (m *mockTerminalService) MarkChatRead(_, _ string) error       { return nil }
+
 func (m *mockTerminalService) AssistantActivity(_ AssistantActivityQuery) (AssistantActivityInfo, error) {
 	return AssistantActivityInfo{}, nil
 }

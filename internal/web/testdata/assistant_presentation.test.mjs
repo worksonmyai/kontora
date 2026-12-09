@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import { kontoraAssistant } from '../ui/assistant.js';
+import { kontoraAssistantFloating } from '../ui/assistant_floating.js';
 import { kontoraAssistantMarkup } from '../ui/assistant_markup.js';
 
 const html = fs.readFileSync(new URL('../static/index.html', import.meta.url), 'utf8');
@@ -21,141 +22,69 @@ const alpine = vm.createContext({
 vm.runInContext(fs.readFileSync(new URL('../static/vendor/alpinejs@3.14.8/cdn.min.js', import.meta.url), 'utf8'), alpine);
 alpine.queueMicrotask = queueMicrotask;
 
-function assistantWidthFixture(t, hostWidth = 1100, sidebarWidth = 220) {
-  const frames = new Map(), listeners = new Map(), observers = [], writes = [];
-  let frameID = 0, reads = 0;
-  const state = assistant();
-  state.assistantOpen = true;
-  state.sidebarHidden = false;
-  state.assistantWidth = 640;
-  const sidebar = { getBoundingClientRect: () => ({ width: sidebarWidth }) };
-  const host = {
-    getBoundingClientRect() { reads++; return { width: hostWidth }; },
-    querySelector(selector) {
-      assert.equal(selector, '[data-assistant-sidebar]');
-      return sidebar;
-    },
-  };
-  const pane = { parentElement: host, isConnected: true };
-  const globals = {
-    requestAnimationFrame: cb => { frames.set(++frameID, cb); return frameID; },
-    cancelAnimationFrame: id => frames.delete(id),
-    ResizeObserver: class {
-      constructor(callback) { this.callback = callback; this.targets = []; observers.push(this); }
-      observe(target) { this.targets.push(target); }
-      disconnect() { this.targets.length = 0; }
-    },
-    window: {
-      addEventListener(type, callback) { assert.ok(!listeners.has(type), type); listeners.set(type, callback); },
-      removeEventListener(type, callback) { if (listeners.get(type) === callback) listeners.delete(type); },
-    },
-    localStorage: { setItem(key, value) { if (key === 'kontora-assistant-width') writes.push(value); } },
-  };
-  for (const [key, value] of Object.entries(globals)) {
-    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-    t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]);
+function floatingFixture(t, initial) {
+  const key = 'kontora-chat-position';
+  const writes = [], captured = [];
+  const globals = { innerWidth: 1280, innerHeight: 900, localStorage: {
+    getItem: name => name === key ? initial : null,
+    setItem(name, json) { if (name === key) writes.push(JSON.parse(json)); },
+  } };
+  for (const [name, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
   }
-  // Exercise the same init/destroy contract as the desktop x-data owner.
-  const mount = () => {
-    const owner = state.assistantWidthOwner();
-    owner.$el = pane;
-    owner.init();
-    return owner;
-  };
-  const flush = () => {
-    for (const [id, run] of [...frames]) { frames.delete(id); run(); }
-  };
-  return { state, mount, flush, frames, listeners, observers, writes, host, sidebar,
-    reads: () => reads, resize(width, sidebarSize) {
-      hostWidth = width;
-      sidebarWidth = sidebarSize;
-      observers.at(-1).callback();
-    },
-  };
+  const state = Object.defineProperties(assistant(), Object.getOwnPropertyDescriptors(kontoraAssistantFloating()));
+  const pointer = (extra = {}) => ({ button: 0, isPrimary: true, pointerId: 1, clientX: 700, clientY: 400,
+    target: { closest: () => null }, currentTarget: { setPointerCapture: id => captured.push(id) }, ...extra });
+  return { state, pointer, writes, captured };
 }
 
-test('Assistant width follows available host space without rewriting the saved preference', t => {
-  const { state, mount, flush, resize, observers, writes, frames, host, sidebar, reads } = assistantWidthFixture(t);
-  assert.match(state.assistantPaneStyle(), /min\(640px,.*var\(--assistant-sidebar-width/);
-  const owner = mount();
-  assert.deepEqual(observers[0].targets, [host, sidebar]);
-  for (const [width, side, rendered] of [[1100, 220, 560], [1100, 0, 640], [800, 180, 340], [500, 180, 320], [150, 180, 0], [1200, 220, 640]]) {
-    const before = reads();
-    resize(width, side);
-    resize(width, side);
-    assert.equal(frames.size, 1, 'repeated notifications coalesce');
-    assert.equal(reads(), before, 'DOM is measured in the frame, not the observer');
-    flush();
-    assert.equal(state.assistantRenderedWidth, rendered, `host ${width}, sidebar ${side}`);
-    assert.equal(state.assistantPaneStyle(), `width:${rendered}px`);
-    assert.equal(state.assistantWidth, 640);
-  }
+test('Floating Assistant clamps stored and dragged positions without rewriting the preference during viewport resize', t => {
+  const { state, pointer, writes } = floatingFixture(t, '{"right":9000,"bottom":-10}');
+  assert.deepEqual(state.assistantFloatingStyle(), { right: '824px', bottom: '8px' });
+  globalThis.innerWidth = 800;
+  state.assistantFloatingResize();
+  assert.deepEqual(state.assistantFloatingStyle(), { right: '344px', bottom: '8px' });
   assert.deepEqual(writes, []);
-  owner.destroy();
+  state.assistantFloatingPosition(pointer());
+  state.assistantFloatingEnd(pointer({ type: 'pointerup' }));
+  assert.deepEqual(writes, [], 'a click must not overwrite a saved preference');
+  state.assistantFloatingPosition(pointer());
+  state.assistantFloatingMove(pointer({ clientX: 730, clientY: 376 }));
+  assert.deepEqual(state.assistantFloatingStyle(), { right: '314px', bottom: '32px' }, 'drag starts at the displayed position');
+  assert.deepEqual(writes, []);
+  state.assistantFloatingEnd(pointer({ type: 'pointerup' }));
+  assert.deepEqual(writes, [{ right: 314, bottom: 32 }]);
 });
 
-test('Assistant drag starts at rendered width and only persists an explicit resize', t => {
-  const { state, mount, flush, listeners, writes } = assistantWidthFixture(t);
-  const owner = mount();
-  flush();
-  assert.equal(state.assistantRenderedWidth, 560);
-  state.startAssistantResize({ clientX: 700 });
-  listeners.get('mouseup')();
-  assert.deepEqual(writes, [], 'press/release leaves the saved 640px preference intact');
-  state.startAssistantResize({ clientX: 700 });
-  listeners.get('mousemove')({ clientX: 660 });
-  listeners.get('mouseup')();
-  assert.equal(state.assistantWidth, 640, 'dragging against the layout limit leaves the preference intact');
-  assert.deepEqual(writes, []);
-  state.startAssistantResize({ clientX: 700 });
-  listeners.get('mousemove')({ clientX: 730 });
-  assert.equal(state.assistantWidth, 530, '30px inward from the visible width, not the preference');
-  assert.equal(state.assistantRenderedWidth, 530);
-  assert.deepEqual(writes, []);
-  listeners.get('mouseup')();
-  assert.deepEqual(writes, ['530']);
-  assert.equal(listeners.size, 0);
-  owner.destroy();
-});
-
-for (const reason of ['close', 'collapse', 'responsive removal', 'destroy']) {
-  test(`Assistant width resources retire on ${reason}`, t => {
-    const { state, mount, flush, resize, observers, frames, listeners, writes, reads } = assistantWidthFixture(t);
-    const owner = mount();
-    flush();
-    state.startAssistantResize({ clientX: 700 });
-    const staleMove = listeners.get('mousemove'), staleUp = listeners.get('mouseup');
-    staleMove({ clientX: 720 });
-    assert.equal(state.assistantWidth, 540, 'the interrupted drag was in progress');
-    resize(1000, 220);
-    const staleFrame = frames.values().next().value;
-    const before = reads();
-    if (reason === 'close') state.closeAssistant();
-    if (reason === 'collapse') state.toggleAssistantRail();
-    if (reason === 'responsive removal') { state.isMobile = true; owner.destroy(); }
-    if (reason === 'destroy') state.assistantDestroy();
-    assert.equal(frames.size, 0);
-    assert.deepEqual(observers[0].targets, []);
-    assert.equal(listeners.size, 0);
-    observers[0].callback();
-    staleFrame();
-    staleMove({ clientX: 600 });
-    staleUp();
-    assert.equal(frames.size, 0, 'a retired observer cannot schedule a frame');
-    assert.equal(reads(), before, 'a retired frame cannot read layout');
-    assert.deepEqual(writes, []);
-    assert.equal(state.assistantWidth, 640);
+for (const reason of ['pointercancel', 'lostpointercapture', 'collapse', 'destroy']) {
+  test(`Floating Assistant discards interrupted drags on ${reason}`, t => {
+    const { state, pointer, writes, captured } = floatingFixture(t, 'bad storage');
+    state.assistantOpen = true;
+    assert.deepEqual(state.assistantFloatingStyle(), { right: '20px', bottom: '20px' });
+    for (const extra of [{ button: 2 }, { isPrimary: false }, { target: { closest: () => ({}) } }]) {
+      state.assistantFloatingPosition(pointer(extra));
+    }
+    assert.deepEqual(captured, [], 'secondary pointers and header controls never start a drag');
+    state.assistantFloatingPosition(pointer());
+    state.assistantFloatingMove(pointer({ pointerId: 2, clientX: 500 }));
+    assert.deepEqual(state.assistantFloatingStyle(), { right: '20px', bottom: '20px' });
+    state.assistantFloatingMove(pointer({ clientX: 630, clientY: 380 }));
+    assert.deepEqual(state.assistantFloatingStyle(), { right: '90px', bottom: '40px' });
+    if (reason === 'collapse') state.closeAssistant();
+    else if (reason === 'destroy') state.assistantDestroy();
+    else state.assistantFloatingEnd(pointer({ type: reason }));
+    state.assistantFloatingMove(pointer({ clientX: 600 }));
+    state.assistantFloatingEnd(pointer({ type: 'pointerup' }));
+    assert.deepEqual(state.assistantFloatingStyle(), { right: '20px', bottom: '20px' });
+    assert.deepEqual(writes, [], 'late events must not persist a retired drag');
     if (reason !== 'destroy') {
-      state.assistantOpen = true;
-      state.assistantRail = false;
-      state.isMobile = false;
-      const replacement = mount();
-      owner.destroy(); // Late cleanup must not dispose the replacement.
-      flush();
-      assert.equal(state.assistantRenderedWidth, 460);
-      assert.equal(observers[1].targets.length, 2);
-      replacement.destroy();
+      state.assistantFloatingPosition(pointer({ pointerId: 2 }));
+      state.assistantFloatingEnd(pointer({ type: 'lostpointercapture' }));
+      state.assistantFloatingMove(pointer({ pointerId: 2, clientX: 680 }));
+      state.assistantFloatingEnd(pointer({ pointerId: 2, type: 'pointerup' }));
+      assert.deepEqual(writes, [{ right: 40, bottom: 20 }], 'stale cleanup must not retire a replacement drag');
     }
   });
 }
@@ -168,11 +97,11 @@ const press = (state, init = {}) => {
 
 test('Assistant shells mount constant fragments and keep exclusive scroll hosts', () => {
   const hosts = [...html.matchAll(/x-html="(assistant\w+Markup)"/g)].map(match => match[1]);
-  assert.deepEqual(hosts, [
+  assert.deepEqual(hosts.sort(), [
+    'assistantBotWorkspaceMarkup', 'assistantFloatingBotMarkup',
     'assistantContextMarkup', 'assistantHistoryMarkup', 'assistantTranscriptMarkup', 'assistantConfigureMarkup', 'assistantComposerMarkup',
-    'assistantBotWorkspaceMarkup',
     'assistantContextMarkup', 'assistantPageTranscriptMarkup', 'assistantPageConfigureMarkup', 'assistantHistoryMarkup', 'assistantPageComposerMarkup',
-  ]);
+  ].sort());
   const bot = kontoraAssistant('test-bot');
   const { assistantBotWorkspaceMarkup: workspace } = bot;
   assert.equal(typeof workspace, 'string');
@@ -181,9 +110,13 @@ test('Assistant shells mount constant fragments and keep exclusive scroll hosts'
     assert.equal(typeof fragments[name], 'string', name);
   }
   for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(fragments))) assert.equal(descriptor.get, undefined);
-  assert.match(html, /x-if="!isMobile && assistantOpen && !assistantRail"/);
+  assert.match(html, /x-if="assistantFloatingAvailable\(\) && assistantOpen"/);
   assert.match(html, /x-if="isMobile && currentView === 'assistant'"/);
   assert.match(html, /<div\b[^>]*x-data="botAssistant\(\)"[^>]*x-html="assistantBotWorkspaceMarkup"/);
+  assert.match(html, /<div\b[^>]*x-data="floatingBotAssistant\(botID\)"[^>]*x-html="assistantFloatingBotMarkup"/);
+  assert.match(fragments.assistantFloatingBotMarkup, /id="floating-bot-assistant-thread"[^>]*@scroll\.passive="assistantThreadScrolled\(\)"/);
+  assert.match(fragments.assistantFloatingBotMarkup, /id="floating-bot-assistant-input"[^>]*x-model="assistantDraft"/);
+  assert.doesNotMatch(fragments.assistantFloatingBotMarkup, /class="bot-chat-(header|rail)\b/);
   for (const [id, name] of [['assistant-thread', 'assistantTranscriptMarkup'], ['assistant-page-thread', 'assistantPageTranscriptMarkup']]) {
     const host = html.match(new RegExp(`<div id="${id}"[^>]*>[\\s\\S]*?x-html="${name}"`))?.[0];
     assert.ok(host, id);

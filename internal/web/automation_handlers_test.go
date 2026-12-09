@@ -438,7 +438,7 @@ func TestAutomationServiceErrorsAndAvailability(t *testing.T) {
 	}
 }
 
-func TestAutomationInvalidationSSE(t *testing.T) {
+func TestBoardInvalidationSSE(t *testing.T) {
 	broker := NewSSEBroker()
 	srv := startTestServer(t, &mockService{}, broker, "", "test")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -453,15 +453,17 @@ func TestAutomationInvalidationSSE(t *testing.T) {
 		defer broker.mu.Unlock()
 		return len(broker.clients) > 0
 	}, time.Second, time.Millisecond)
-	broker.Broadcast(TicketEvent{Type: "automations_updated", Ticket: TicketInfo{ID: "must-not-leak"}})
 	scanner := bufio.NewScanner(response.Body)
-	var event bytes.Buffer
-	for scanner.Scan() {
-		if scanner.Text() == "" {
-			break
+	for _, name := range []string{"automations_updated", "assistant_chat_updated"} {
+		broker.Broadcast(TicketEvent{Type: name, Ticket: TicketInfo{ID: "must-not-leak"}})
+		var event bytes.Buffer
+		for scanner.Scan() {
+			if scanner.Text() == "" {
+				break
+			}
+			event.WriteString(scanner.Text() + "\n")
 		}
-		event.WriteString(scanner.Text() + "\n")
+		require.NoError(t, scanner.Err())
+		assert.Equal(t, "event: "+name+"\ndata: {}\n", event.String())
 	}
-	require.NoError(t, scanner.Err())
-	assert.Equal(t, "event: automations_updated\ndata: {}\n", event.String())
 }

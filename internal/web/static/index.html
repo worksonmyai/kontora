@@ -1324,6 +1324,7 @@
       @keydown.escape.window="if (_agentPickerOpenHost) closeAgentPicker(true); else if (paletteOpen) palettePop(); else if (deleteModal) closeDeleteModal(); else if (noteDeleteTarget) noteCloseDelete(); else if (initModal || _initOpening) closeInitModal(); else if (settingsGuard) { if (!settingsSaving) settingsGuardKeepEditing(); } else if (automationsDeleteOpen) automationsCloseDelete(); else if (automationsMenu) automationsMenu = false; else if (currentView === 'automations' && (automationsDetail || automationsEditing)) { if (terminalRW && terminalWanted()) toggleTerminalRW(); else automationsBack(); } else if (sheet) closeSheet(); else if (currentView === 'new') closeCreateModal(); else if (moveRunTicket) { if (!claimSubmitting) closeMoveRun(true); } else if (runConfirmOpen) closeRunConfirm(true); else if (detailMenuOpen) detailMenuOpen = false; else if (colMenuOpen) colMenuOpen = null; else if (archivePromptId) closeArchivePrompt(); else if (sessionEscape($event)) {} else if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (archiveDetailOpen()) archiveCloseDetail(); else if (isMobile && currentView === 'assistant') assistantEscape(); else if (selectedTicket) { if (dismissStageTooltip($event.repeat)) $event.preventDefault(); else if (isMobile) mobileDetailBack(); else closeDetail(); } else if (selectedEpic) { if (isMobile) mobileDetailBack(); else closeEpic(); } else if (isMobile && currentView === 'board' && mobileColumnKey) mobileColumnBack(); else if (assistantEscape()) {}"
       @keyup.escape.window.capture="_stageTooltipEscapeHeld = false"
       @blur.window="_stageTooltipEscapeHeld = false"
+      @resize.window="assistantFloatingResize()"
       @dragenter="onUploadDragEnter($event)"
       @dragover="onUploadDragOver($event)"
       @drop="onUploadDrop($event)">
@@ -2013,7 +2014,8 @@
         <span class="running-pill-count num" x-text="runningAgents + automationsRunningCount()"></span>
         <span>running</span>
       </button>
-      <button type="button" id="assistant-trigger" x-show="!uiBB && !(currentView === 'bots' && botsChat)" @click="toggleAssistant()" data-pipe-color="mauve"
+      <button type="button" id="assistant-trigger" x-show="!uiBB && assistantFloatingAvailable()" @click="toggleAssistant()" data-pipe-color="mauve"
+              :aria-expanded="assistantOpen" :aria-controls="assistantOpen ? 'assistant-pane' : null"
               :aria-description="assistantLaunchHint()" :data-assistant-state="assistantLaunchLabel()"
               class="assistant-launch w-[30px] h-[30px] rounded-[7px] border border-edge-input transition-colors flex items-center justify-center hover:border-edge-hover"
               :class="assistantOpen ? '' : 'text-tx-4 hover:text-tx-2'"
@@ -7110,90 +7112,6 @@
     </div>
     </template>
 
-    <!-- ============================================================= -->
-    <!-- Assistant pane. A flex sibling of the views, not an overlay:  -->
-    <!-- the board narrows and stays visible while a chat is open.     -->
-    <!-- Phones use a separate routed Assistant page.                 -->
-    <!-- ============================================================= -->
-    <template x-if="!isMobile && assistantOpen && !assistantRail">
-    <aside id="assistant-pane" x-show="!sessionFocused() && !(currentView === 'bots' && botsChat)" x-data="assistantWidthOwner()" class="relative shrink-0 flex flex-col min-w-0 min-h-0 border-l border-surface-700 bg-surface-rail"
-           :style="assistantPaneStyle()"
-           data-pipe-color="mauve" aria-label="Assistant">
-
-      <!-- Drag the left edge to resize. The width is clamped and persisted. -->
-      <div id="assistant-resize" @mousedown.prevent="startAssistantResize($event)"
-           class="absolute left-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-[hsl(var(--pipe-h))] transition-colors"
-           role="separator" aria-orientation="vertical" aria-label="Resize the assistant"></div>
-
-      <!-- Header -->
-      <div class="flex items-center gap-2 h-[38px] px-3 shrink-0 border-b border-surface-700">
-        <span class="w-4 h-4 flex items-center justify-center" style="color: hsl(var(--pipe-h))" aria-hidden="true">
-          <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>
-        </span>
-        <span class="font-mono text-[12px] font-semibold text-tx-2 truncate flex-1 min-w-0"
-              x-text="assistantView === 'history' ? 'chats' : (assistantThread && assistantThreadVisible() ? assistantThread.title : 'assistant')"></span>
-        <span x-show="assistantStreaming" class="w-1.5 h-1.5 rounded-full pulse-dot shrink-0" style="background: hsl(var(--pipe-h))" aria-label="working"></span>
-        <button id="assistant-new" @click="assistantNewThread()" x-show="assistantEnabled()"
-                class="w-6 h-6 rounded text-surface-600 hover:text-tx-2 transition-colors flex items-center justify-center shrink-0"
-                aria-label="New chat" title="New chat">
-          <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
-        </button>
-        <button id="assistant-history" @click="assistantView === 'history' ? assistantShowChat() : assistantShowHistory()"
-                class="w-6 h-6 rounded transition-colors flex items-center justify-center shrink-0"
-                :class="assistantView === 'history' ? 'text-tx-2' : 'text-surface-600 hover:text-tx-2'"
-                aria-label="Chat history" title="Chat history">
-          <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
-        </button>
-        <button id="assistant-collapse" @click="toggleAssistantRail()"
-                class="w-6 h-6 rounded text-surface-600 hover:text-tx-2 transition-colors flex items-center justify-center shrink-0"
-                aria-label="Collapse the assistant to a rail" title="Collapse to a rail">
-          <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
-        </button>
-        <button id="assistant-close" @click="closeAssistant()"
-                class="w-6 h-6 rounded text-surface-600 hover:text-tx-2 transition-colors flex items-center justify-center shrink-0"
-                aria-label="Close the assistant" title="Close (⌘J)">
-          <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-        </button>
-      </div>
-
-      <div class="companion-surface" x-html="companionHeaderMarkup"></div>
-      <div class="companion-inbox-view" x-show="companionEnabled() && assistantView === 'inbox'" x-cloak x-html="companionInboxMarkup"></div>
-
-      <div class="assistant-fragment" x-html="assistantContextMarkup"></div>
-
-      <!-- Chat history -->
-      <div x-show="assistantView === 'history'" x-cloak class="flex-1 min-h-0 overflow-y-auto p-2" x-html="assistantHistoryMarkup"></div>
-
-      <!-- Thread -->
-      <div id="assistant-thread" x-show="assistantView === 'thread' && assistantThreadVisible()" @scroll.passive="assistantThreadScrolled()" class="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-3">
-        <button type="button" x-show="assistantHiddenRows()" @click="assistantLoadEarlier()" class="font-mono text-[11px] text-tx-3">Load earlier messages and events</button>
-        <div class="assistant-fragment" x-html="assistantTranscriptMarkup"></div>
-      </div>
-
-      <div class="assistant-fragment" x-html="assistantConfigureMarkup"></div>
-
-      <div class="assistant-fragment" x-html="assistantComposerMarkup"></div>
-
-      <p x-show="assistantError" x-cloak role="status" class="font-mono text-[10.5px] text-err mt-1.5 m-0" x-text="assistantError"></p>
-    </aside>
-    </template>
-
-    <!-- Collapsed rail. Keeps a running turn visible without squeezing the board. -->
-    <template x-if="!isMobile && assistantOpen && assistantRail">
-    <aside id="assistant-rail" x-show="!sessionFocused() && !(currentView === 'bots' && botsChat)" class="w-9 shrink-0 flex flex-col items-center gap-2 py-3 border-l border-surface-700 bg-surface-rail"
-           data-pipe-color="mauve" aria-label="Assistant, collapsed">
-      <button @click="toggleAssistantRail()" class="w-6 h-6 rounded flex items-center justify-center transition-colors"
-              style="color: hsl(var(--pipe-h))" aria-label="Expand the assistant" title="Expand the assistant">
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>
-      </button>
-      <span x-show="assistantStreaming" class="w-1.5 h-1.5 rounded-full pulse-dot" style="background: hsl(var(--pipe-h))" aria-label="working"></span>
-      <button type="button" class="companion-rail-cat" x-show="companionEnabled()" x-cloak @click="toggleAssistantRail(); companionOpenInbox()" :aria-label="companionName() + ': ' + companionState() + ', ' + companionCounts()" :title="companionState() + ': ' + companionCounts()">
-        <span class="companion-cat" :data-state="companionState()" aria-hidden="true"></span>
-        <span x-text="(companionSnapshot?.items || []).filter(i => i.active).length + '/' + (companionSnapshot?.items || []).filter(i => !i.read).length" aria-hidden="true"></span>
-      </button>
-      <span x-show="assistantGate" x-cloak class="w-1.5 h-1.5 rounded-full bg-warn" aria-label="waiting for your approval"></span>
-    </aside>
-    </template>
   <!-- ============================================================= -->
   <!-- Bot routes share the same workspace on desktop and phone. -->
   <template x-if="!loading && currentView === 'bots'">
@@ -8364,6 +8282,97 @@
     </template>
   </main>
 
+  <template x-if="assistantFloatingAvailable() && assistantOpen">
+    <aside id="assistant-pane" data-dialog-background :style="assistantFloatingStyle()" aria-label="Chat"
+           :data-pipe-color="assistantActiveBot ? botsIdentityHue(assistantActiveBot) : 'mauve'">
+      <nav class="assistant-window-rail" aria-label="Conversations">
+        <template x-for="chat in [{ id: '', name: 'Assistant' }, ...botsRows]" :key="chat.id">
+          <button type="button" class="assistant-window-chat" :data-chat-id="chat.id" :title="chat.name"
+                  :aria-pressed="assistantActiveBot === chat.id" :aria-label="assistantChatLabel(chat.name, assistantChatUnread(chat.id))"
+                  :aria-description="assistantChatWorking(chat.id) ? 'Working' : null" @click="assistantPickChat(chat.id)">
+            <span class="bot-tile bot-tile-chat" :data-pipe-color="chat.id ? botsIdentityHue(chat.id) : 'mauve'" aria-hidden="true">
+              <template x-if="!chat.id">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>
+              </template>
+              <span x-show="chat.id" x-text="chat.id ? botsMonogram(chat.name) : ''"></span>
+            </span>
+            <template x-for="count in [assistantChatUnread(chat.id)].filter(Boolean)" :key="count">
+              <span class="assistant-chat-badge" aria-hidden="true" x-text="assistantChatBadge(count)"></span>
+            </template>
+            <span x-show="assistantChatWorking(chat.id)" class="assistant-chat-dot pulse-dot" aria-hidden="true"></span>
+          </button>
+        </template>
+      </nav>
+
+      <div class="assistant-window-main">
+        <header class="assistant-window-header" @pointerdown="assistantFloatingPosition($event)" @pointermove="assistantFloatingMove($event)"
+                @pointerup="assistantFloatingEnd($event)" @pointercancel="assistantFloatingEnd($event)" @lostpointercapture="assistantFloatingEnd($event)">
+          <span class="bot-tile bot-tile-chat-header" aria-hidden="true">
+            <template x-if="!assistantActiveBot">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>
+            </template>
+            <span x-show="assistantActiveBot" x-text="assistantActiveBot ? botsMonogram(assistantBotHeader?.name || assistantActiveBot) : ''"></span>
+          </span>
+          <div class="assistant-window-identity bot-chat-identity">
+            <h2 x-text="assistantActiveBot ? (assistantBotHeader?.name || assistantActiveBot) : ((assistantThreadVisible() && assistantThread?.title) || 'New chat')"></h2>
+            <span x-text="assistantActiveBot
+              ? ['one continuous chat', assistantBotHeader?.agent, 'autonomy ' + (assistantBotHeader?.autonomy || 'ask')].filter(Boolean).join(' · ')
+              : ['assistant', assistantAgent?.agent, companionThread() ? 'observation only' : assistantAutonomyLabel()].filter(Boolean).join(' · ')"></span>
+          </div>
+          <span x-show="assistantChatWorking(assistantActiveBot)" class="assistant-window-working pulse-dot" role="img" aria-label="Working"></span>
+          <button type="button" id="assistant-new" x-show="!assistantActiveBot && assistantEnabled()" @click="assistantNewThread()"
+                  class="assistant-window-action" aria-label="New chat" title="New chat">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14m-7-7v14"/></svg>
+          </button>
+          <button type="button" id="assistant-history" x-show="!assistantActiveBot" @click="assistantView === 'history' ? assistantShowChat() : assistantShowHistory()"
+                  class="assistant-window-action" :aria-pressed="assistantView === 'history'" aria-label="Chat history" title="Chat history">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5m4-1v5l4 2"/></svg>
+          </button>
+          <a x-show="assistantActiveBot" :href="botsHash(assistantActiveBot, { chat: true })" @click.prevent="botsOpen(assistantActiveBot, { chat: true })"
+             class="assistant-window-action" aria-label="Open full chat" title="Open full chat">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6m0-6-7 7M9 21H3v-6m0 6 7-7"/></svg>
+          </a>
+          <button type="button" id="assistant-collapse" @click="assistantCollapseWindow()"
+                  class="assistant-window-action" aria-label="Collapse chat" :title="isMac ? 'Collapse (⌘J)' : 'Collapse (Ctrl+J)'">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </header>
+
+        <template x-if="!assistantActiveBot">
+          <div class="assistant-window-body">
+            <div class="companion-surface" x-html="companionHeaderMarkup"></div>
+            <div class="companion-inbox-view" x-show="companionEnabled() && assistantView === 'inbox'" x-html="companionInboxMarkup"></div>
+            <div class="assistant-fragment" x-html="assistantContextMarkup"></div>
+            <div x-show="assistantView === 'history'" class="assistant-window-history p-2" x-html="assistantHistoryMarkup"></div>
+            <div id="assistant-thread" x-show="assistantView === 'thread' && assistantThreadVisible()" role="region" aria-label="Chat transcript" tabindex="0" @scroll.passive="assistantThreadScrolled()">
+              <button type="button" x-show="assistantHiddenRows()" @click="assistantLoadEarlier()" class="bot-chat-earlier">Load earlier messages and events</button>
+              <div class="assistant-fragment" data-assistant-transcript x-html="assistantTranscriptMarkup"></div>
+            </div>
+            <div class="assistant-fragment" x-html="assistantConfigureMarkup"></div>
+            <div class="assistant-fragment" x-html="assistantComposerMarkup"></div>
+            <p x-show="assistantError" role="status" class="assistant-window-error text-err" x-text="assistantError"></p>
+          </div>
+        </template>
+
+        <template x-for="botID in [assistantActiveBot].filter(Boolean)" :key="botID">
+          <div class="assistant-window-body" x-data="floatingBotAssistant(botID)" x-init="assistantMountFloatingBot()" x-html="assistantFloatingBotMarkup"></div>
+        </template>
+      </div>
+    </aside>
+  </template>
+
+  <template x-if="!uiBB && assistantFloatingAvailable() && !assistantOpen">
+    <button type="button" id="assistant-launcher" data-dialog-background data-pipe-color="mauve" @click="toggleAssistant()" title="Open chat"
+            :aria-label="assistantChatLabel('Open chat', assistantChatTotalUnread())"
+            :aria-description="assistantChatAnyWorking() ? 'A chat is working' : null" aria-expanded="false">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>
+      <template x-for="count in [assistantChatTotalUnread()].filter(Boolean)" :key="count">
+        <span class="assistant-chat-badge" aria-hidden="true" x-text="assistantChatBadge(count)"></span>
+      </template>
+      <span x-show="assistantChatAnyWorking()" class="assistant-chat-dot pulse-dot" aria-hidden="true"></span>
+    </button>
+  </template>
+
   <template x-if="mobileRailSide && !loading && !selectedEpic">
     <aside class="mobile-duo-controls" data-mobile-sheet-background aria-label="Vertical controls">
       <template x-if="currentView === 'board' && !selectedTicket && !mobileColumnKey && mobileLayout !== 'duo-split'">
@@ -8393,8 +8402,14 @@
         <span class="mobile-nav-icon" aria-hidden="true"><span x-html="mobileListIcon('board')"></span><span x-show="globalNeedsInputCount" class="mobile-nav-badge" x-text="globalNeedsInputCount"></span></span>
         <span>Tickets</span>
       </button>
-      <button type="button" id="assistant-mobile-trigger" @click="mobileOpenAssistant()" :aria-current="currentView === 'assistant' ? 'page' : null" :aria-description="assistantLaunchHint()" :data-assistant-state="assistantLaunchLabel()">
-        <span class="mobile-nav-icon" aria-hidden="true" x-html="mobileListIcon('input')"></span><span>Assistant</span>
+      <button type="button" id="assistant-mobile-trigger" @click="mobileOpenAssistant()" :aria-current="currentView === 'assistant' ? 'page' : null"
+              :aria-description="assistantLaunchHint() + (assistantChatTotalUnread() ? '; ' + assistantChatLabel('Chats', assistantChatTotalUnread()) : '')" :data-assistant-state="assistantLaunchLabel()">
+        <span class="mobile-nav-icon" aria-hidden="true">
+          <span x-html="mobileListIcon('input')"></span>
+          <template x-for="count in [assistantChatTotalUnread()].filter(Boolean)" :key="count">
+            <span class="mobile-nav-badge assistant-chat-badge" x-text="assistantChatBadge(count)"></span>
+          </template>
+        </span><span>Assistant</span>
       </button>
       <button type="button" @click="mobileNavigate('automations')" :aria-current="currentView === 'automations' ? 'page' : null">
         <span class="mobile-nav-icon" aria-hidden="true" x-html="mobileListIcon('automations')"></span><span>Automations</span>

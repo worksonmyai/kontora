@@ -209,7 +209,10 @@ export function kontoraToday() {
       if (this.isMobile) {
         if (await this.mobileOpenAssistant() === false || this.currentView !== 'assistant') return;
         this.todayFollowupContext = context;
-      } else if (!this.assistantOpen || this.assistantRail) this.toggleAssistant();
+      } else {
+        this.assistantPickChat('', false);
+        this.assistantOpenWindow();
+      }
       if (this.companionThread()) this._assistantEmptyThread();
       this.assistantShowChat();
       this.$nextTick(() => document.getElementById(this.assistantComposerID('input'))?.focus());

@@ -2092,9 +2092,14 @@ writes while it runs. Only the annotation run reads it, so an ordinary
 
 ## assistant
 
-The dashboard's assistant pane. It answers questions about the board and drives
-Kontora through the same verbs the CLI uses, running one of the agents already
-listed under `agents:`.
+The Assistant answers questions about the board and uses the same actions as the
+Kontora CLI. It runs one of the agents listed under `agents:`.
+
+On desktop, open chat with the sparkle button or `⌘J` (`Ctrl+J` on Windows and
+Linux). Drag the header to move the window. Use the rail to switch between the
+Assistant and bot conversations. The launcher shows the total unread count when
+chat is collapsed. Read state is shared across devices connected to the same
+board.
 
 ```yaml
 assistant:

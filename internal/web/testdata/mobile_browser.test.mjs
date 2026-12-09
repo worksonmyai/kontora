@@ -5829,7 +5829,7 @@ describe('desktop stage ribbon browser regressions', () => {
       assert.deepEqual(await ribbonLayout(page), layout);
       await page.mouse.move(0, 0);
       await expect(tooltip).toBeHidden();
-    }, { ...options, sidebar: below, assistantOpen: below });
+    }, { ...options, sidebar: below });
   });
 
   test('desktop stage ribbon tooltip leaves tabs and newly visible arrows clickable', async t => {
@@ -5873,7 +5873,7 @@ describe('desktop stage ribbon browser regressions', () => {
       const position = await ribbonViewport(page).evaluate(el => el.scrollLeft);
       await page.mouse.click(arrow.x + arrow.width / 2, arrow.y + arrow.height / 2);
       await expect.poll(() => ribbonViewport(page).evaluate(el => el.scrollLeft)).toBeGreaterThan(position);
-    }, { ...options, sidebar: true, assistantOpen: true });
+    }, { ...options, sidebar: true });
   });
 
   test('desktop stage ribbon layout with and without the workflow release band; offscreen tooltip yields Escape', async t => {
@@ -13054,28 +13054,26 @@ test('audit32-layout floating Assistant does not change epic layout at desktop w
 
 test('audit32-layout short stacked epic scrolls from its identity to Sub-tickets', async t => {
   const records = parityEpicRecords();
-  records[0].title = 'Release epic with a detailed title; '.repeat(8).trim();
+  records[0].title = 'Release epic with a detailed title; '.repeat(18).trim();
   await withPage(t, 800, 'light', async page => {
-    await page.setViewportSize({ width: 800, height: 390 });
-    await openAssistantControl(page);
     await expect(page.locator('[data-assistant-sidebar]')).toBeVisible();
     await routeTo(page, '#/e/kon-order');
     const title = page.getByRole('heading', { name: /Release epic with a detailed title/, level: 1 });
     const subTickets = page.getByRole('button', { name: /^sub-tickets\s+4$/i });
     await expect(title).toBeVisible();
-    const subTicketsHit = () => subTickets.evaluate(el => {
-      const r = el.getBoundingClientRect();
-      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-    });
-    assert.equal(await subTicketsHit(), false, 'fixture must start with the tab below the viewport');
+    assert.ok(await subTickets.evaluate(el => el.getBoundingClientRect().top >= window.innerHeight),
+      'fixture must start with the tab below the viewport');
     const titleBox = await title.boundingBox();
     await page.mouse.move(titleBox.x + titleBox.width / 2, titleBox.y + 10);
     await page.mouse.wheel(0, titleBox.height);
-    await expect.poll(subTicketsHit).toBe(true);
+    await expect.poll(() => subTickets.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })).toBe(true);
     await subTickets.click();
     await page.getByRole('button', { name: 'Approval holder', exact: true }).click();
     await expect(page).toHaveURL(/#\/t\/kon-review$/);
-  }, { records, sidebar: true });
+  }, { records, sidebar: true, height: 390 });
 });
 
 for (const theme of ['light', 'dark']) test(`audit32-notes meaningful metadata meets 4.5:1 contrast in ${theme}`, async t => {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/worksonmyai/kontora/internal/assistant"
 	"github.com/worksonmyai/kontora/internal/automation"
@@ -39,31 +40,68 @@ type BotRun struct {
 	FollowupAvailable bool `json:"followup_available"`
 }
 
-type BotDetail struct {
-	Profile     BotProfile              `json:"profile"`
-	Chats       []AssistantThreadInfo   `json:"chats"`
-	Runs        []BotRun                `json:"runs"`
-	Automations []automation.Definition `json:"automations"`
-	Receipts    []bot.Receipt           `json:"receipts"`
-	Questions   []bot.Question          `json:"questions"`
-	Memory      []bot.Revision          `json:"memory"`
-	Followups   map[string]bot.RunRef   `json:"followups,omitempty"`
+type BotListRow struct {
+	BotProfile
+	OpenQuestions   int        `json:"open_questions"`
+	ChatTurns       int        `json:"chat_turns"`
+	AutomationCount int        `json:"automation_count"`
+	LastActivity    *time.Time `json:"last_activity"`
+	RunOutcomes     []string   `json:"run_outcomes"`
+	Running         bool       `json:"running"`
 }
 
-// BotService is an optional operator capability on Service. Its read methods
-// and PrepareBotFollowup must never submit a model turn. All thread methods
-// must reject a thread owned by a different bot, even when its ID exists.
+type BotQuestion struct {
+	bot.RunRef
+	ID     string `json:"id"`
+	Text   string `json:"text"`
+	Answer string `json:"answer"`
+	Sent   bool   `json:"sent"`
+	Turn   int    `json:"turn,omitempty"`
+}
+
+type BotReceipt struct {
+	bot.Receipt
+	TicketTitle string `json:"ticket_title,omitempty"`
+}
+
+type BotDetail struct {
+	Profile     BotProfile              `json:"profile"`
+	Chat        AssistantThreadInfo     `json:"chat"`
+	Runs        []BotRun                `json:"runs"`
+	Automations []automation.Definition `json:"automations"`
+	Receipts    []BotReceipt            `json:"receipts"`
+	Questions   []BotQuestion           `json:"questions"`
+	Memory      []bot.Revision          `json:"memory"`
+}
+
+const BotTextMax = assistantTextMax
+
+type BotMessageRequest struct {
+	Text         string      `json:"text"`
+	Autonomy     string      `json:"autonomy,omitempty"`
+	SubmissionID string      `json:"submission_id"`
+	Context      *bot.RunRef `json:"context,omitempty"`
+	Question     string      `json:"question,omitempty"`
+}
+
+type BotFollowupDraft struct {
+	Text         string     `json:"text"`
+	Context      bot.RunRef `json:"context"`
+	Question     string     `json:"question,omitempty"`
+	SubmissionID string     `json:"submission_id,omitempty"`
+}
+
+// BotService exposes the operator's bot routes. Only PostBotMessage admits a model turn.
 type BotService interface {
-	ListBots() []BotProfile
+	ListBots() ([]BotListRow, error)
 	PutBot(id string, profile BotProfile, createOnly bool) error
 	DeleteBot(id string) error
 	BotDetail(id string) (BotDetail, error)
-	ListBotThreads(botID string) ([]AssistantThreadInfo, error)
-	CreateBotThread(botID string, req CreateAssistantThreadRequest) (AssistantThreadInfo, error)
-	GetBotThread(botID, threadID string) (AssistantThreadInfo, error)
-	PostBotMessage(botID, threadID string, req AssistantMessageRequest) error
+	GetBotChat(botID string) (AssistantThreadInfo, error)
+	BotChatID(botID string) (string, error)
+	PostBotMessage(botID string, req BotMessageRequest) error
 	UndoBotMemory(id string, expected, revision uint64) error
-	PrepareBotFollowup(id, automationID string, run uint64, answer string) (AssistantThreadInfo, error)
+	PrepareBotFollowup(id, automationID string, run uint64, answer string) (BotFollowupDraft, error)
 }
 
 func (s *Server) registerBotRoutes(mux *http.ServeMux) {
@@ -81,13 +119,11 @@ func (s *Server) registerBotRoutes(mux *http.ServeMux) {
 	operator("GET /api/bots/{botID}", s.handleBotDetail)
 	operator("PUT /api/bots/{botID}", s.handlePutBot)
 	operator("DELETE /api/bots/{botID}", s.handleDeleteBot)
-	operator("GET /api/bots/{botID}/threads", s.handleBotThreads)
-	operator("POST /api/bots/{botID}/threads", s.handleCreateBotThread)
-	operator("GET /api/bots/{botID}/threads/{id}", s.handleBotThread)
-	operator("POST /api/bots/{botID}/threads/{id}/messages", s.handleBotMessage)
-	operator("GET /api/bots/{botID}/threads/{id}/activity", botThreadRoute(s.handleAssistantActivity))
-	operator("GET /api/bots/{botID}/threads/{id}/stream", botThreadRoute(s.handleAssistantStream))
-	operator("POST /api/bots/{botID}/threads/{id}/stop", botThreadRoute(s.handleAssistantStop))
+	operator("GET /api/bots/{botID}/chat", s.handleBotChat)
+	operator("POST /api/bots/{botID}/chat/messages", s.handleBotMessage)
+	operator("GET /api/bots/{botID}/chat/activity", botChatRoute(s.handleAssistantActivity))
+	operator("GET /api/bots/{botID}/chat/stream", botChatRoute(s.handleAssistantStream))
+	operator("POST /api/bots/{botID}/chat/stop", botChatRoute(s.handleAssistantStop))
 	operator("POST /api/bots/{botID}/memory/undo", s.handleUndoBotMemory)
 	operator("POST /api/bots/{botID}/runs/{automationID}/{n}/followup", s.handleBotFollowup)
 }
@@ -103,22 +139,28 @@ func ordinaryAssistantThread(handle http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// Verify ownership before using the shared Assistant activity/stream/stop paths.
-func botThreadRoute(handle http.HandlerFunc) func(BotService, http.ResponseWriter, *http.Request) {
+func botChatRoute(handle http.HandlerFunc) func(BotService, http.ResponseWriter, *http.Request) {
 	return func(svc BotService, w http.ResponseWriter, r *http.Request) {
-		if _, err := svc.GetBotThread(r.PathValue("botID"), r.PathValue("id")); err != nil {
+		id, err := svc.BotChatID(r.PathValue("botID"))
+		if err != nil {
 			writeBotError(w, err)
 			return
 		}
+		r.SetPathValue("id", id)
 		handle(w, r)
 	}
 }
 
 func (s *Server) handleBots(w http.ResponseWriter, _ *http.Request) {
 	svc, ok := s.svc.(BotService)
-	rows := []BotProfile{}
+	rows := []BotListRow{}
 	if ok {
-		rows = append(rows, svc.ListBots()...)
+		list, err := svc.ListBots()
+		if err != nil {
+			writeBotError(w, err)
+			return
+		}
+		rows = append(rows, list...)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"available": ok, "bots": rows})
 }
@@ -149,38 +191,21 @@ func (s *Server) handleDeleteBot(svc BotService, w http.ResponseWriter, r *http.
 	writeBotResponse(w, http.StatusNoContent, nil, svc.DeleteBot(r.PathValue("botID")))
 }
 
-func (s *Server) handleBotThreads(svc BotService, w http.ResponseWriter, r *http.Request) {
-	threads, err := svc.ListBotThreads(r.PathValue("botID"))
-	if threads == nil {
-		threads = []AssistantThreadInfo{}
-	}
-	writeBotResponse(w, http.StatusOK, map[string]any{"threads": threads}, err)
-}
-
-func (s *Server) handleCreateBotThread(svc BotService, w http.ResponseWriter, r *http.Request) {
-	var req CreateAssistantThreadRequest
-	if r.ContentLength != 0 && !decodeBotJSON(w, r, &req) {
-		return
-	}
-	thread, err := svc.CreateBotThread(r.PathValue("botID"), req)
-	writeBotResponse(w, http.StatusCreated, thread, err)
-}
-
-func (s *Server) handleBotThread(svc BotService, w http.ResponseWriter, r *http.Request) {
-	thread, err := svc.GetBotThread(r.PathValue("botID"), r.PathValue("id"))
-	writeBotResponse(w, http.StatusOK, thread, err)
+func (s *Server) handleBotChat(svc BotService, w http.ResponseWriter, r *http.Request) {
+	chat, err := svc.GetBotChat(r.PathValue("botID"))
+	writeBotResponse(w, http.StatusOK, chat, err)
 }
 
 func (s *Server) handleBotMessage(svc BotService, w http.ResponseWriter, r *http.Request) {
-	var req AssistantMessageRequest
+	var req BotMessageRequest
 	if !decodeBotJSON(w, r, &req) {
 		return
 	}
-	if strings.TrimSpace(req.Text) == "" || len(req.Text) > assistantTextMax || len(req.Context) > assistantContextMax {
-		writeJSONError(w, http.StatusBadRequest, "message text is required and message/context lengths are limited")
+	if strings.TrimSpace(req.Text) == "" || len(req.Text) > assistantTextMax {
+		writeJSONError(w, http.StatusBadRequest, "message text is required and must be at most 32 KiB")
 		return
 	}
-	writeBotResponse(w, http.StatusAccepted, nil, svc.PostBotMessage(r.PathValue("botID"), r.PathValue("id"), req))
+	writeBotResponse(w, http.StatusAccepted, nil, svc.PostBotMessage(r.PathValue("botID"), req))
 }
 
 func (s *Server) handleUndoBotMemory(svc BotService, w http.ResponseWriter, r *http.Request) {
@@ -214,8 +239,8 @@ func (s *Server) handleBotFollowup(svc BotService, w http.ResponseWriter, r *htt
 		writeJSONError(w, http.StatusBadRequest, "answer is too long")
 		return
 	}
-	thread, err := svc.PrepareBotFollowup(r.PathValue("botID"), r.PathValue("automationID"), n, strings.TrimSpace(req.Answer))
-	writeBotResponse(w, http.StatusOK, thread, err)
+	draft, err := svc.PrepareBotFollowup(r.PathValue("botID"), r.PathValue("automationID"), n, strings.TrimSpace(req.Answer))
+	writeBotResponse(w, http.StatusOK, draft, err)
 }
 
 func decodeBotJSON(w http.ResponseWriter, r *http.Request, dst any) bool {

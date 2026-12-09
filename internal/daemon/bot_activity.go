@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/worksonmyai/kontora/internal/assistant"
 	"github.com/worksonmyai/kontora/internal/automation"
@@ -13,29 +16,127 @@ import (
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
+func (d *Daemon) ListBots() ([]web.BotListRow, error) {
+	cfg := d.config()
+	rows := make([]web.BotListRow, 0, len(cfg.Bots))
+	if len(cfg.Bots) == 0 {
+		return rows, nil
+	}
+	defs, err := d.ListAutomations()
+	if err != nil && !errors.Is(err, automation.ErrUnavailable) {
+		return nil, err
+	}
+	counts := make(map[string]int)
+	for _, def := range defs {
+		counts[def.BotID]++
+	}
+	store := d.botChatStore(cfg)
+	for _, id := range slices.Sorted(maps.Keys(cfg.Bots)) {
+		thread, err := loadBotChat(cfg, store, id)
+		if err != nil {
+			return nil, err
+		}
+		state, err := d.bots().Load(id)
+		if err != nil {
+			return nil, err
+		}
+		runs, err := d.botRuns(id)
+		if err != nil && !errors.Is(err, automation.ErrUnavailable) {
+			return nil, err
+		}
+		row := web.BotListRow{
+			BotProfile: botProfile(id, cfg.Bots[id]), AutomationCount: counts[id], ChatTurns: thread.Turns,
+			Running: d.assistant.isRunning(thread.ID), RunOutcomes: []string{},
+		}
+		var last time.Time
+		consider := func(at time.Time) {
+			if at.After(last) {
+				last = at
+			}
+		}
+		if thread.Turns > 0 {
+			consider(thread.UpdatedAt)
+		}
+		for _, run := range runs {
+			consider(run.AcceptedAt)
+			consider(run.StartedAt)
+			consider(run.CompletedAt)
+			row.Running = row.Running || botRunOutcome(run) == "running"
+		}
+		for _, run := range slices.Backward(runs[:min(14, len(runs))]) {
+			row.RunOutcomes = append(row.RunOutcomes, botRunOutcome(run))
+		}
+		for _, q := range botQuestions(id, state, thread, runs) {
+			if !q.Sent {
+				row.OpenQuestions++
+			}
+		}
+		for _, q := range state.Questions {
+			consider(q.AnsweredAt)
+		}
+		for _, receipt := range state.Receipts {
+			consider(receipt.At)
+		}
+		consider(state.Current().At)
+		if !last.IsZero() {
+			row.LastActivity = &last
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
+func botQuestions(id string, state bot.State, thread assistant.Thread, runs []automation.Run) []web.BotQuestion {
+	terminal := make(map[bot.RunRef]bool)
+	for _, run := range runs {
+		terminal[bot.RunRef{AutomationID: run.AutomationID, Run: run.N}] = botRunFollowupAvailable(run, id)
+	}
+	var questions []web.BotQuestion
+	for _, q := range state.Questions {
+		if !terminal[q.RunRef] {
+			continue
+		}
+		info := web.BotQuestion{RunRef: q.RunRef, ID: q.QuestionID(), Text: q.Text, Answer: q.Answer}
+		// The admission receipt proves Send succeeded even if the turn did not finish.
+		sub := thread.Submissions[botAnswerSubmissionID(q.RunRef)]
+		if sub.Context != nil && sub.Context.RunRef == q.RunRef && sub.Context.Question == info.ID {
+			info.Sent, info.Turn = true, sub.Turn
+		}
+		questions = append(questions, info)
+	}
+	return questions
+}
+
 func (d *Daemon) BotDetail(id string) (web.BotDetail, error) {
-	profile, ok := d.config().Bots[id]
+	cfg := d.config()
+	profile, ok := cfg.Bots[id]
 	if !ok {
 		return web.BotDetail{}, web.ErrBotNotFound
 	}
 	out := web.BotDetail{Profile: botProfile(id, profile)}
+	thread, err := loadBotChat(cfg, d.botChatStore(cfg), id)
+	if err != nil {
+		return out, err
+	}
 	state, err := d.bots().Load(id)
 	if err != nil {
 		return out, err
 	}
-	out.Chats, err = d.ListBotThreads(id)
-	if err != nil {
-		return out, err
+	out.Chat = d.assistantThreadInfo(thread, nil)
+	out.Chat.LatestReply = d.botLatestReply(cfg, thread)
+	for _, message := range thread.Submissions {
+		if message.Turn == thread.Turns {
+			runes := []rune(message.Text)
+			out.Chat.LatestMessage = string(runes[:min(240, len(runes))])
+			break
+		}
 	}
 	runs, err := d.botRuns(id)
 	if err != nil && !errors.Is(err, automation.ErrUnavailable) {
 		return out, err
 	}
-	terminal := make(map[bot.RunRef]bool)
 	for _, run := range runs {
-		available := botRunFollowupAvailable(run, id)
-		terminal[bot.RunRef{AutomationID: run.AutomationID, Run: run.N}] = available
-		out.Runs = append(out.Runs, web.BotRun{Run: run, FollowupAvailable: available})
+		out.Runs = append(out.Runs, web.BotRun{Run: run, FollowupAvailable: botRunFollowupAvailable(run, id)})
 	}
 	defs, err := d.ListAutomations()
 	if err != nil && !errors.Is(err, automation.ErrUnavailable) {
@@ -46,18 +147,28 @@ func (d *Daemon) BotDetail(id string) (web.BotDetail, error) {
 			out.Automations = append(out.Automations, row)
 		}
 	}
-	for _, question := range state.Questions {
-		if terminal[question.RunRef] {
-			out.Questions = append(out.Questions, question)
-		}
-	}
-	out.Receipts = botReceipts(state.Receipts, "")
+	out.Questions = botQuestions(id, state, thread, runs)
+	out.Receipts = d.botDetailReceipts(state.Receipts)
 	out.Memory = state.Memory
 	if len(out.Memory) > 0 {
 		out.Memory = append([]bot.Revision{{}}, out.Memory...)
 	}
-	out.Followups = state.Followups
 	return out, nil
+}
+
+func (d *Daemon) botDetailReceipts(receipts []bot.Receipt) []web.BotReceipt {
+	rows := botReceipts(receipts, "")
+	out := make([]web.BotReceipt, 0, len(rows))
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, receipt := range rows {
+		row := web.BotReceipt{Receipt: receipt}
+		if state := d.tickets[receipt.TicketID]; state != nil {
+			row.TicketTitle = state.ticket.Title()
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 func botReceipts(receipts []bot.Receipt, ticketID string) []bot.Receipt {
@@ -75,14 +186,15 @@ func botReceipts(receipts []bot.Receipt, ticketID string) []bot.Receipt {
 
 func (d *Daemon) botTicketActions(ticketID string) []web.BotTicketAction {
 	var out []web.BotTicketAction
-	for _, profile := range d.ListBots() {
-		state, err := d.bots().Load(profile.ID)
+	profiles := d.config().Bots
+	for _, id := range slices.Sorted(maps.Keys(profiles)) {
+		state, err := d.bots().Load(id)
 		if err != nil {
-			d.log.Warn("reading bot ticket links", "bot", profile.ID, "err", err)
+			d.log.Warn("reading bot ticket links", "bot", id, "err", err)
 			continue
 		}
 		for _, receipt := range botReceipts(state.Receipts, ticketID) {
-			out = append(out, web.BotTicketAction{BotID: profile.ID, Name: profile.Name, Receipt: receipt})
+			out = append(out, web.BotTicketAction{BotID: id, Name: profiles[id].Name, Receipt: receipt})
 		}
 	}
 	return out
@@ -103,6 +215,19 @@ func (d *Daemon) submitBotQuestion(capability botCapability, text string) (bot.Q
 		return nil
 	})
 	return question, botError(err)
+}
+
+func botRunOutcome(run automation.Run) string {
+	switch run.Phase {
+	case "terminal":
+		return run.Outcome
+	case "preparing", "running", "stopping":
+		return "running"
+	case "recovery_required":
+		return "failed"
+	default:
+		return run.Phase
+	}
 }
 
 func botRunFollowupAvailable(run automation.Run, id string) bool {
@@ -128,94 +253,84 @@ func (d *Daemon) terminalBotRun(id string, ref bot.RunRef) (automation.Run, erro
 	return run, nil
 }
 
-func (d *Daemon) PrepareBotFollowup(id, automationID string, n uint64, answer string) (web.AssistantThreadInfo, error) {
+func (d *Daemon) PrepareBotFollowup(id, automationID string, n uint64, answer string) (web.BotFollowupDraft, error) {
 	d.assistant.lifecycle.Lock()
 	defer d.assistant.lifecycle.Unlock()
-	if _, ok := d.config().Bots[id]; !ok {
-		return web.AssistantThreadInfo{}, web.ErrBotNotFound
+	if _, err := botChatProfile(d.config(), id); err != nil {
+		return web.BotFollowupDraft{}, err
 	}
 	ref := bot.RunRef{AutomationID: automationID, Run: n}
 	if _, err := d.terminalBotRun(id, ref); err != nil {
-		return web.AssistantThreadInfo{}, err
+		return web.BotFollowupDraft{}, err
 	}
 	answer = strings.TrimSpace(answer)
-	if !bot.ValidText(answer) {
-		return web.AssistantThreadInfo{}, fmt.Errorf("%w: invalid answer text", web.ErrInvalidBot)
+	if !bot.ValidText(answer) || len(answer) > web.BotTextMax {
+		return web.BotFollowupDraft{}, fmt.Errorf("%w: invalid answer text", web.ErrInvalidBot)
 	}
-	if answer != "" {
-		state, err := d.bots().Load(id)
-		if err != nil {
-			return web.AssistantThreadInfo{}, err
-		}
-		question, ok := state.Question(ref)
-		if !ok {
-			return web.AssistantThreadInfo{}, fmt.Errorf("%w: this run did not submit a question", web.ErrBotNotFound)
-		}
-		if question.ThreadID != "" {
-			if question.Answer != answer {
-				return web.AssistantThreadInfo{}, fmt.Errorf("%w: this question already has an answer", web.ErrBotConflict)
-			}
-			return d.GetBotThread(id, question.ThreadID)
-		}
+	if answer == "" {
+		return web.BotFollowupDraft{Context: ref, Text: "What did this run find, and what should we do next?"}, nil
 	}
-	thread, err := d.createBotThreadLocked(id, web.CreateAssistantThreadRequest{})
-	if err != nil {
-		return web.AssistantThreadInfo{}, err
-	}
-	if err := d.bots().Update(id, func(s *bot.State) error {
-		if s.Followups == nil {
-			s.Followups = make(map[string]bot.RunRef)
+	changed := false
+	err := d.bots().Update(id, func(s *bot.State) error {
+		i := slices.IndexFunc(s.Questions, func(q bot.Question) bool { return q.RunRef == ref })
+		if i < 0 {
+			return fmt.Errorf("%w: this run did not submit a question", web.ErrBotNotFound)
 		}
-		s.Followups[thread.ID] = ref
-		if answer != "" {
-			for i := range s.Questions {
-				if s.Questions[i].RunRef == ref {
-					s.Questions[i].Answer, s.Questions[i].ThreadID = answer, thread.ID
-				}
-			}
+		q := &s.Questions[i]
+		if q.Answer != "" && q.Answer != answer {
+			return fmt.Errorf("%w: this question already has a saved answer", web.ErrBotConflict)
+		}
+		if q.Answer == "" {
+			q.Answer, q.AnsweredAt = answer, time.Now().UTC()
+			changed = true
 		}
 		return nil
-	}); err != nil {
-		return web.AssistantThreadInfo{}, err
+	})
+	if err != nil {
+		return web.BotFollowupDraft{}, err
 	}
-	if answer != "" {
-		thread.AnswerSubmissionID = botAnswerSubmissionID
+	if changed {
+		d.broadcastAutomationsUpdated()
 	}
-	return thread, nil
+	return web.BotFollowupDraft{Text: answer, Context: ref, Question: ref.QuestionID(), SubmissionID: botAnswerSubmissionID(ref)}, nil
 }
 
-// The saved answer is the first submission in its own thread. Give every
-// composer opened on that pending answer the same ID, including across reloads.
-const botAnswerSubmissionID = "run-answer"
+const botAnswerSubmissionPrefix = "run-answer:"
 
-func (d *Daemon) prepareBotFollowupMessage(_ *assistant.Store, thread assistant.Thread, req *web.AssistantMessageRequest) error {
-	state, err := d.bots().Load(thread.BotID)
-	if err != nil {
-		return err
+func botAnswerSubmissionID(ref bot.RunRef) string {
+	return fmt.Sprintf("%s%x", botAnswerSubmissionPrefix, sha256.Sum256([]byte(ref.QuestionID())))
+}
+
+func (d *Daemon) prepareBotRunContext(botID string, req web.BotMessageRequest) (string, *assistant.RunContext, error) {
+	if req.Question == "" && strings.HasPrefix(req.SubmissionID, botAnswerSubmissionPrefix) {
+		return "", nil, fmt.Errorf("%w: a saved answer submission requires its question", web.ErrBotConflict)
 	}
-	ref, ok := state.Followups[thread.ID]
+	if req.Context == nil {
+		return "", nil, nil
+	}
+	ref := *req.Context
+	run, err := d.terminalBotRun(botID, ref)
+	if err != nil {
+		return "", nil, err
+	}
+	state, err := d.bots().Load(botID)
+	if err != nil {
+		return "", nil, err
+	}
 	question, hasQuestion := state.Question(ref)
-	pendingAnswer := ok && hasQuestion && question.ThreadID == thread.ID && thread.Turns == 0
-	if pendingAnswer {
-		if req.SubmissionID != botAnswerSubmissionID || strings.TrimSpace(req.Text) != question.Answer {
-			return fmt.Errorf("%w: send the saved answer before adding another message", web.ErrBotConflict)
+	if req.Question != "" {
+		if req.Question != ref.QuestionID() || !hasQuestion {
+			return "", nil, fmt.Errorf("%w: that question does not belong to this run", web.ErrBotNotFound)
 		}
-	} else if req.SubmissionID == botAnswerSubmissionID {
-		// An admitted answer retry was already handled by the receipt lookup.
-		return fmt.Errorf("%w: this chat has no pending saved answer", web.ErrBotConflict)
-	}
-	if !ok {
-		return nil
-	}
-	run, err := d.terminalBotRun(thread.BotID, ref)
-	if err != nil {
-		return err
+		if req.SubmissionID != botAnswerSubmissionID(ref) || question.Answer == "" || question.Answer != req.Text {
+			return "", nil, fmt.Errorf("%w: send the saved answer with its submission_id", web.ErrBotConflict)
+		}
 	}
 	var questionText string
 	if hasQuestion {
 		questionText = "\nRecorded question: " + question.Text
 	}
-	req.Context = fmt.Sprintf("Automation %s, run #%d (%s).\nLogs: /api/automations/%s/runs/%d/log?raw=1\nRecorded result: %s%s",
+	prompt := fmt.Sprintf("Automation %s, run #%d (%s).\nLogs: /api/automations/%s/runs/%d/log?raw=1\nRecorded result: %s%s",
 		run.Spec.Name, run.N, run.Outcome, url.PathEscape(run.AutomationID), run.N, run.Result, questionText)
-	return nil
+	return prompt, &assistant.RunContext{RunRef: ref, Question: req.Question}, nil
 }

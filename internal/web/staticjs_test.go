@@ -45,6 +45,12 @@ func TestSettingsJS(t *testing.T) {
 	}
 }
 
+func TestBotsJS(t *testing.T) {
+	if out, err := nodeTest(t, "bots.test.mjs").CombinedOutput(); err != nil {
+		t.Fatalf("node bot tests failed:\n%s", out)
+	}
+}
+
 func TestStatsOutcomesJS(t *testing.T) {
 	if out, err := nodeTest(t, "stats_outcomes.test.mjs").CombinedOutput(); err != nil {
 		t.Fatalf("node stats outcome tests failed:\n%s", out)

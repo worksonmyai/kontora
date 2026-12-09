@@ -11,6 +11,8 @@
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/automations.css">
+  <link rel="stylesheet" href="/bots.css">
+  <link rel="stylesheet" href="/bot-chat.css">
   <!-- The fonts are reachable only through an @font-face inside fonts.css, so
        without these the browser cannot start them until that file has parsed.
        Only the latin subsets are preloaded; latin-ext loads on demand. -->
@@ -1889,7 +1891,7 @@
     <!-- Board filter. Jumping somewhere is the command palette's job (⌘K); this
          input only narrows the board. A ticket page has nothing to filter, so
          the slot carries its breadcrumb instead. -->
-    <template x-if="!boardDetailOpen() && !epicPageOpen() && !(currentView === 'automations' && (automationsDetail || automationsEditing))">
+    <template x-if="currentView !== 'bots' && !boardDetailOpen() && !epicPageOpen() && !(currentView === 'automations' && (automationsDetail || automationsEditing))">
       <div class="contents">
         <div class="desktop-board-search flex-1 min-w-[140px] max-w-[320px] relative">
           <div class="relative flex items-center">
@@ -1970,6 +1972,20 @@
       </div>
     </template>
 
+    <template x-if="currentView === 'bots'">
+      <nav aria-label="Breadcrumb" class="flex items-center gap-2 min-w-0 font-mono text-xs text-tx-3">
+        <a x-show="botsId || botsMode" href="#/bots" @click.prevent="botsOpen()" class="hover:text-accent">bots</a>
+        <span x-show="!botsId && !botsMode" aria-current="page" class="text-tx-2">bots</span>
+        <span x-show="botsId || botsMode" aria-hidden="true" class="text-edge-faint">/</span>
+        <a x-show="botsId && (botsChat || botsRun || botsMode)" :href="botsHash(botsId, {})" @click.prevent="botsOpen(botsId)" class="truncate hover:text-accent" x-text="botsId"></a>
+        <span x-show="botsId && !botsChat && !botsRun && !botsMode" aria-current="page" class="truncate text-tx-2" x-text="botsId"></span>
+        <span x-show="botsId && (botsChat || botsRun || botsMode)" aria-hidden="true" class="text-edge-faint">/</span>
+        <template x-if="botsRun"><a :href="botsHash(botsId, {})" @click.prevent="botsOpen(botsId)" class="hover:text-accent">runs</a></template>
+        <span x-show="botsRun" aria-hidden="true" class="text-edge-faint">/</span>
+        <span x-show="botsChat || botsRun || botsMode" aria-current="page" class="truncate text-tx-2" x-text="botsChat ? 'chat' : botsRun ? (botsSelectedRun()?.key || botsRun.automation_id) + ' #' + botsRun.run : botsMode"></span>
+      </nav>
+    </template>
+
     <!-- Epic breadcrumb: board / epics / <id>. "epics" is the rail section the
          page was opened from, so it closes back to it rather than filtering. -->
     <template x-if="epicPageOpen()">
@@ -1997,7 +2013,7 @@
         <span class="running-pill-count num" x-text="runningAgents + automationsRunningCount()"></span>
         <span>running</span>
       </button>
-      <button type="button" id="assistant-trigger" x-show="!uiBB && !(currentView === 'bots' && botsThreadId)" @click="toggleAssistant()" data-pipe-color="mauve"
+      <button type="button" id="assistant-trigger" x-show="!uiBB && !(currentView === 'bots' && botsChat)" @click="toggleAssistant()" data-pipe-color="mauve"
               :aria-description="assistantLaunchHint()" :data-assistant-state="assistantLaunchLabel()"
               class="assistant-launch w-[30px] h-[30px] rounded-[7px] border border-edge-input transition-colors flex items-center justify-center hover:border-edge-hover"
               :class="assistantOpen ? '' : 'text-tx-4 hover:text-tx-2'"
@@ -2014,7 +2030,7 @@
       </button>
       <button type="button" x-show="pocketIDAuth && !needsAuth && !loading" x-cloak class="btn-outline"
               :disabled="pocketIDSigningOut" @click="signOutPocketID()" x-text="pocketIDSigningOut ? 'Signing out…' : 'Sign out'"></button>
-      <template x-if="!uiBB && !boardDetailOpen() && !epicPageOpen() && !(currentView === 'automations' && (automationsDetail || automationsEditing))">
+      <template x-if="!uiBB && currentView !== 'bots' && !boardDetailOpen() && !epicPageOpen() && !(currentView === 'automations' && (automationsDetail || automationsEditing))">
         <div class="desktop-ticket-tools flex items-center gap-2" :data-board="String(currentView === 'board')">
           <span class="w-px h-[18px] bg-surface-700 mx-0.5 shrink-0" aria-hidden="true"></span>
           <button type="button" @click="$refs.uploadInput.click()" class="btn-outline">
@@ -2350,9 +2366,11 @@
         <button type="button" @click="botsOpen()"
                 class="flex items-center gap-2.5 h-[30px] px-2.5 rounded-[6px] text-[13px] transition-colors"
                 :aria-current="currentView === 'bots' ? 'page' : null"
+                :aria-description="botsOpenQuestions() ? botsCount(botsOpenQuestions(), 'open question') : null"
                 :class="currentView === 'bots' ? 'bg-surface-850 text-tx-hi' : 'text-tx-3 hover:bg-surface-900 hover:text-tx-2'">
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 7V4M8 13h.01M16 13h.01"/></svg>
           <span>Bots</span>
+          <span x-show="botsOpenQuestions()" aria-hidden="true" class="bot-nav-count inline-flex items-center gap-1"><span class="bot-dot"></span><span x-text="botsOpenQuestions()"></span></span>
         </button>
         <button type="button" @click="gotoView('stats')"
                 class="flex items-center gap-2.5 h-[30px] px-2.5 rounded-[6px] text-[13px] transition-colors"
@@ -2815,6 +2833,7 @@
                 class="font-mono text-[11px] px-2 py-0.5 rounded-full border border-warn/20 bg-warn/10 text-warn shrink-0">not a kontora ticket</span>
         </div>
         <h1 class="m-0 text-[20px] font-semibold leading-[1.35] text-tx-hi [text-wrap:pretty] min-w-0" x-text="parseTitleTag(selectedTicket || {}).rest"></h1>
+        <div x-show="detailBotFiler()" x-html="detailBotAttributionMarkup"></div>
         <!-- Where the work lives, read at a glance. Edits happen in the Run
              settings popover. -->
         <div class="ticket-meta" x-show="selectedTicket" data-ticket-meta>
@@ -4226,11 +4245,35 @@
                   <div><span id="automation-overlap-label" class="text-[13px] font-mono text-tx-3 mb-1 block">If still running</span><div role="group" aria-labelledby="automation-overlap-label" class="inline-flex gap-1 bg-surface-900 border border-edge-card rounded-[7px] p-[3px]"><template x-for="value in ['skip', 'queue', 'replace']" :key="value"><button type="button" @click="automationsDraft.overlap = value; automationsDraftChanged()" :aria-pressed="automationsDraft.overlap === value" class="font-mono text-[11px] px-[11px] py-[3px] rounded-[5px]" :class="automationsDraft.overlap === value ? 'bg-surface-850 text-tx-hi font-bold' : 'text-tx-3 hover:text-tx-2'" x-text="value"></button></template></div><p class="mt-1.5 text-[11px] text-surface-600" x-text="({ skip: 'A run that comes due while the previous one is active is recorded as skipped.', queue: 'A due run waits for the active one and starts right after it. At most one waits.', replace: 'The active run is stopped and the new one starts.' })[automationsDraft.overlap]"></p></div>
                 </section>
                 <section aria-labelledby="automation-bot-heading" class="automations-editor-section flex flex-col gap-3">
-                  <h2 id="automation-bot-heading" class="side-label">Bot</h2>
-                  <div class="flex flex-col gap-1"><label for="automation-bot" class="text-[13px] font-mono text-tx-3">Bot ID (optional)</label><input id="automation-bot" list="automation-bots" x-model.trim="automationsDraft.bot_id" @input="automationsDraft.unattended = false" class="bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:border-accent/40" placeholder="No bot"><datalist id="automation-bots"><template x-for="bot in botsRows" :key="bot.id"><option :value="bot.id" x-text="bot.name"></option></template></datalist><p class="text-[11px] text-tx-3">The run receives this bot’s brief and read-only memory. Its own agent and repository stay the same.</p></div>
-                  <label class="flex items-center gap-2 text-sm text-tx-2"><input type="checkbox" x-model="automationsDraft.unattended" :disabled="!automationsDraft.bot_id?.trim() || (automationsSelected && automationsRow()?.bot_id !== automationsDraft.bot_id.trim())"> Allow unattended board changes</label>
-                  <p x-show="automationsSelected && automationsDraft.bot_id?.trim() && automationsRow()?.bot_id !== automationsDraft.bot_id.trim()" class="text-[11px] text-tx-3">Save the attachment before granting unattended changes.</p>
-                  <p class="text-[11px] text-tx-3">This grant lets bot tools change or delete board records without asking. It does not restrict the agent process.</p>
+                  <div class="flex items-baseline gap-2.5"><h2 id="automation-bot-heading" class="text-sm font-semibold text-tx-hi">Bot</h2><span class="font-mono text-[11px] text-tx-4">optional</span></div>
+                  <p id="automation-bot-description" class="-mt-1 text-[12px] leading-normal text-tx-3">Each run receives the bot’s brief and a read-only copy of its memory. The automation keeps its own agent, repository, prompt and schedule.</p>
+                  <div id="automation-bot" class="automations-bot-grid" role="radiogroup" aria-labelledby="automation-bot-heading" aria-describedby="automation-bot-description">
+                    <template x-for="bot in automationsBotOptions()" :key="bot.id">
+                      <label class="automations-bot-card">
+                        <span x-show="!bot.id" class="automations-bot-placeholder" aria-hidden="true">—</span>
+                        <span x-show="bot.id" class="bot-tile bot-tile-sm" :data-pipe-color="botsIdentityHue(bot.id)" aria-hidden="true" x-text="botsMonogram(bot.name)"></span>
+                        <span class="flex flex-1 flex-col gap-px min-w-0">
+                          <span class="truncate text-[13px] text-tx-hi" :title="bot.name" x-text="bot.name"></span>
+                          <span class="truncate font-mono text-[10.5px] text-tx-4" :id="'automation-bot-info-' + bot.id" x-text="bot.id ? [bot.id, bot.agent].filter(Boolean).join(' · ') : 'no brief or memory'"></span>
+                        </span>
+                        <input type="radio" name="automation-bot" class="automations-bot-radio" :value="bot.id" :checked="automationsDraft.bot_id === bot.id"
+                               :aria-label="bot.name" :aria-describedby="'automation-bot-info-' + bot.id" @click="automationsPickBot(bot.id)">
+                      </label>
+                    </template>
+                  </div>
+                  <button type="button" class="automations-switch automations-bot-grant" role="switch" :aria-checked="automationsGrantOn()"
+                          aria-labelledby="automation-grant-title" :aria-describedby="automationsGrantOn() ? 'automation-grant-help automation-grant-warning' : 'automation-grant-help'"
+                          :disabled="!automationsCanGrant()" @click="automationsToggleGrant()">
+                    <span class="automations-bot-switch" aria-hidden="true"><span class="automations-switch-track"><span class="automations-switch-thumb"></span></span></span>
+                    <span class="flex flex-col min-w-0 gap-[3px]">
+                      <span id="automation-grant-title" class="text-[13.5px] text-tx-hi">Allow unattended board changes</span>
+                      <span id="automation-grant-help" class="text-[12px] leading-normal text-tx-3" x-text="automationsGrantHelp()"></span>
+                    </span>
+                  </button>
+                  <p id="automation-grant-warning" x-show="automationsGrantOn()" class="flex gap-2 text-[12px] leading-normal text-warn">
+                    <span class="automations-bot-warning" aria-hidden="true">!</span>
+                    <span>The grant limits bot tools only. It does not restrict what the agent process can reach on this machine. Editing the automation or changing its bot removes the grant from running jobs.</span>
+                  </p>
                 </section>
                 <section aria-labelledby="automation-schedule-heading" class="automations-editor-section flex flex-col gap-3">
                   <h2 id="automation-schedule-heading" class="text-sm font-semibold text-tx-hi">Timing</h2>
@@ -4251,7 +4294,16 @@
                 </section>
               </fieldset>
               <p x-show="automationsNotice" role="status" class="font-mono text-[12px] text-warn" x-text="automationsNotice"></p>
-              <footer class="automations-editor-actions flex flex-wrap items-center gap-2 pt-3 border-t border-surface-700/30"><button x-show="automationsSelected" type="button" data-automations-delete-trigger @click="automationsOpenDelete($event.currentTarget)" :disabled="automationsPending" class="h-8 px-3 rounded bg-err/15 border border-err/25 text-err font-mono text-[11px]">delete</button><div class="flex-1"></div><button type="button" @click="automationsSaveDraft(true)" :disabled="!automationsCanSave()" class="h-8 px-3 rounded bg-surface-900 border border-surface-700/60 text-tx-3 font-mono text-[11px]">▷ save &amp; run now</button><button type="button" @click="automationsBack()" :disabled="automationsPending" class="h-8 px-4 rounded bg-surface-900 border border-surface-700/60 text-tx-3 font-mono text-[11px]">cancel</button><button type="submit" :disabled="!automationsCanSave()" class="h-8 px-4 rounded bg-accent text-accent-fg border border-accent font-mono text-[11px] font-medium" x-text="automationsPending ? 'saving…' : automationsCreate ? 'retry save' : automationsSelected ? 'save changes' : 'create automation'"></button></footer>
+              <footer class="automations-editor-actions flex flex-wrap items-center gap-2 pt-3 border-t border-surface-700/30">
+                <button x-show="automationsSelected" type="button" data-automations-delete-trigger @click="automationsOpenDelete($event.currentTarget)" :disabled="automationsPending" class="h-8 px-3 rounded bg-err/15 border border-err/25 text-err font-mono text-[11px]">delete</button>
+                <div class="automations-editor-actions-spacer flex-1"></div>
+                <button type="button" @click="automationsSaveDraft(true)" :disabled="!automationsCanSave()" class="h-8 px-3 rounded bg-surface-900 border border-surface-700/60 text-tx-3 font-mono text-[11px]">▷ save &amp; run now</button>
+                <button type="button" @click="automationsBack()" :disabled="automationsPending" class="h-8 px-4 rounded bg-surface-900 border border-surface-700/60 text-tx-3 font-mono text-[11px]">cancel</button>
+                <div class="automations-editor-save flex items-center gap-2.5">
+                  <button type="submit" :disabled="!automationsCanSave()" class="h-8 px-4 rounded bg-accent text-accent-fg border border-accent font-mono text-[11px] font-medium" x-text="automationsPending ? 'saving…' : automationsCreate ? 'retry save' : automationsSelected ? 'save changes' : 'create automation'"></button>
+                  <span x-show="automationsSelected || automationsDirty()" class="font-mono text-[11px]" :class="automationsDirty() ? 'text-warn' : 'text-tx-4'" x-text="automationsDirty() ? 'unsaved changes' : 'saved'"></span>
+                </div>
+              </footer>
             </form>
             <aside class="automations-editor-preview bg-surface-deep"><div class="px-5 py-4 border-b border-surface-700/50"><h2 class="side-label mb-1">config preview</h2><span class="font-mono text-[10px] text-surface-600 break-all" x-text="automationsConfigPath()"></span></div><pre class="flex-1 overflow-auto p-5 whitespace-pre-wrap break-words font-mono text-[12px] leading-[1.75] text-tx-3"><template x-for="(line, index) in automationsYAMLLines()" :key="index"><span class="block" :class="line.class" x-text="line.text"></span></template></pre></aside>
           </div>
@@ -4971,6 +5023,7 @@
                     x-text="'[' + parseTitleTag(selectedTicket || {}).tag + ']'"></span>
               <span x-text="parseTitleTag(selectedTicket || {}).rest"></span>
             </h2>
+            <div x-show="detailBotFiler()" x-html="detailBotAttributionMarkup"></div>
           </div>
         </div>
 
@@ -5003,8 +5056,8 @@
               <div x-show="archiveTab === 'ticket'" class="max-w-[760px] flex flex-col gap-[11px]">
                 <span class="font-mono text-[10.5px] text-tx-4" x-text="selectedTicket?.id ? selectedTicket.id + '.md' : ''"></span>
                 <div x-show="archiveDetailLoading" class="font-mono text-[11.5px] text-surface-600">loading…</div>
-                <div class="ticket-prose ticket-read" x-effect="setProse($el, selectedTicket?.body || '')"></div>
                 <div x-show="selectedTicket?.bot_actions?.length" x-html="detailBotActionsMarkup"></div>
+                <div class="ticket-prose ticket-read" x-effect="setProse($el, selectedTicket?.body || '')"></div>
                 <div class="flex gap-[9px] items-stretch min-w-0" x-show="stageRibbon().length">
                   <template x-for="seg in stageRibbon()" :key="seg.name">
                     <div class="flex-1 min-w-0 flex flex-col gap-[7px]" :class="seg.state === 'done' || seg.stopped ? '' : 'opacity-50'">
@@ -7063,7 +7116,7 @@
     <!-- Phones use a separate routed Assistant page.                 -->
     <!-- ============================================================= -->
     <template x-if="!isMobile && assistantOpen && !assistantRail">
-    <aside id="assistant-pane" x-show="!sessionFocused() && !(currentView === 'bots' && botsThreadId)" x-data="assistantWidthOwner()" class="relative shrink-0 flex flex-col min-w-0 min-h-0 border-l border-surface-700 bg-surface-rail"
+    <aside id="assistant-pane" x-show="!sessionFocused() && !(currentView === 'bots' && botsChat)" x-data="assistantWidthOwner()" class="relative shrink-0 flex flex-col min-w-0 min-h-0 border-l border-surface-700 bg-surface-rail"
            :style="assistantPaneStyle()"
            data-pipe-color="mauve" aria-label="Assistant">
 
@@ -7127,7 +7180,7 @@
 
     <!-- Collapsed rail. Keeps a running turn visible without squeezing the board. -->
     <template x-if="!isMobile && assistantOpen && assistantRail">
-    <aside id="assistant-rail" x-show="!sessionFocused() && !(currentView === 'bots' && botsThreadId)" class="w-9 shrink-0 flex flex-col items-center gap-2 py-3 border-l border-surface-700 bg-surface-rail"
+    <aside id="assistant-rail" x-show="!sessionFocused() && !(currentView === 'bots' && botsChat)" class="w-9 shrink-0 flex flex-col items-center gap-2 py-3 border-l border-surface-700 bg-surface-rail"
            data-pipe-color="mauve" aria-label="Assistant, collapsed">
       <button @click="toggleAssistantRail()" class="w-6 h-6 rounded flex items-center justify-center transition-colors"
               style="color: hsl(var(--pipe-h))" aria-label="Expand the assistant" title="Expand the assistant">
@@ -7144,161 +7197,238 @@
   <!-- ============================================================= -->
   <!-- Bot routes share the same workspace on desktop and phone. -->
   <template x-if="!loading && currentView === 'bots'">
-    <section id="bots-view" :style="isMobile ? 'padding-top:env(safe-area-inset-top)' : ''" class="flex flex-col flex-1 min-w-0 min-h-0 bg-surface-950" aria-labelledby="bots-title">
-      <header class="shrink-0 flex flex-col gap-2 border-b border-surface-700 px-4 py-3">
-        <a x-show="botsId" href="#/bots" @click.prevent="botsOpen()" class="self-start text-sm text-accent">All bots</a>
-        <button x-show="isMobile && !botsId" type="button" @click="mobileNavigate('more')" class="self-start text-sm text-accent">Back to More</button>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h1 id="bots-title" x-ref="botsHeading" tabindex="-1" class="text-lg font-semibold text-tx-hi" x-text="botsDetail?.profile?.name || 'Bots'"></h1>
-          <div class="flex flex-wrap gap-2">
-            <button type="button" x-show="!botsId && botsAvailable && !botsProfileDraft" @click="botsEdit()" :disabled="botsLoading || botsPending" class="btn-accent">New bot</button>
-            <button type="button" x-show="botsDetail && !botsThreadId && !botsRun && !botsProfileDraft" @click="botsEdit(botsDetail.profile)" :disabled="botsPending" class="btn-outline">Edit profile</button>
-            <button type="button" x-show="!botsProfileDraft && !botsThreadId && !botsAnswerTarget" @click="botsRefresh()" :disabled="botsLoading || botsPending" class="btn-outline">Refresh</button>
-          </div>
-        </div>
-        <p x-show="botsDetail && !botsThreadId" class="font-mono text-xs text-tx-3 break-words" x-text="[botsDetail?.profile.agent, botsDetail?.profile.project].filter(Boolean).join(' · ')"></p>
-        <p x-show="botsLoading" role="status" class="text-sm text-tx-3">Loading…</p>
-        <p x-show="botsError" role="alert" class="text-sm text-err"><span x-text="botsError"></span> <button type="button" x-show="botsThreadId && !botsThread" @click="botsRefresh()" class="text-accent">Retry</button></p>
-      </header>
-      <template x-if="botsThread && botsDetail">
-        <div x-data="botAssistant()" x-init="assistantMountBot(botsThread, botsDetail.profile, botsInitialDraft)" class="w-full max-w-2xl mx-auto flex flex-col flex-1 min-w-0 min-h-0">
-          <header class="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
-            <a :href="botsHash(botsId, '', null)" @click.prevent="botsOpen(botsId)" class="text-accent">Bot overview</a>
-            <span class="font-medium text-tx-hi break-words" x-text="assistantThread?.title"></span>
-            <template x-if="botsChatRun()">
-              <a :href="botsHash(botsId, '', botsChatRun())" @click.prevent="botsOpen(botsId, '', botsChatRun())" class="text-accent">Source run</a>
-            </template>
-          </header>
-          <div id="bot-assistant-thread" x-data="assistantPageScrollOwner()" @scroll.passive="assistantThreadScrolled()" class="flex-1 min-h-0 overflow-y-auto px-4 py-3" role="region" aria-label="Bot chat transcript" tabindex="0">
-            <button type="button" x-show="assistantHiddenRows()" @click="assistantLoadEarlier()" class="text-sm text-accent">Load earlier messages and events</button>
-            <div data-assistant-transcript class="flex flex-col gap-3" x-html="assistantBotTranscriptMarkup"></div>
-          </div>
-          <p x-show="assistantError" role="alert" class="px-4 py-2 text-sm text-err" x-text="assistantError"></p>
-          <div class="assistant-fragment" x-html="assistantBotComposerMarkup"></div>
-        </div>
+    <section id="bots-view" :style="isMobile ? 'padding-top:env(safe-area-inset-top)' : ''" class="flex flex-col flex-1 min-w-0 min-h-0 bg-surface-950" aria-label="Bots">
+      <p x-show="botsLoading" role="status" class="px-4 py-3 text-sm text-tx-3">Loading…</p>
+      <template x-if="botsError && !botsProfileDraft">
+        <p role="alert" class="px-4 py-3 text-sm text-err"><span x-text="botsError"></span> <button type="button" @click="botsRefresh()" class="text-accent">Retry</button></p>
       </template>
-      <template x-if="!botsThreadId">
-        <div data-compact-scroll class="flex-1 min-h-0 overflow-y-auto w-full">
-          <div class="max-w-2xl mx-auto flex flex-col gap-6 px-4 py-5 text-sm">
-            <template x-if="botsProfileDraft">
-              <form @submit.prevent="botsSaveProfile()" class="flex flex-col gap-4">
-                <h2 class="font-semibold text-tx-hi" x-text="botsId ? 'Edit bot profile' : 'Create a bot profile'"></h2>
-                <fieldset :disabled="botsPending" class="flex flex-col gap-3 min-w-0">
-                  <label class="flex flex-col gap-1 text-tx-3">Bot ID<input x-model.trim="botsProfileDraft.id" :readonly="!!botsId" required pattern="[a-z][a-z0-9\-]{0,62}" maxlength="63" :class="botsInputClass" aria-describedby="bot-profile-id-help"></label>
-                  <p id="bot-profile-id-help" class="text-xs text-tx-3">Start with a lowercase letter; use lowercase letters, digits and hyphens. The ID cannot be changed or reused after deletion.</p>
-                  <label class="flex flex-col gap-1 text-tx-3">Name<input x-ref="botsProfileName" x-model.trim="botsProfileDraft.name" required maxlength="200" :class="botsInputClass"></label>
-                  <label class="flex flex-col gap-1 text-tx-3">Brief<textarea x-model="botsProfileDraft.brief" rows="6" maxlength="65536" :class="botsInputClass"></textarea></label>
-                  <div class="flex flex-col gap-1 text-tx-3"><label for="bot-profile-agent">Agent</label><select id="bot-profile-agent" x-model="botsProfileDraft.agent" required :class="botsInputClass"><option value="">Select a Claude or Pi agent</option><template x-for="agent in (configCache?.agents || [])" :key="agent"><option :value="agent" :selected="agent === botsProfileDraft.agent" x-text="agent"></option></template></select></div>
-                  <div class="flex flex-col gap-1 text-tx-3"><label for="bot-profile-project">Default project for chat tickets</label><select id="bot-profile-project" x-model="botsProfileDraft.project" :class="botsInputClass"><option value="">No default project</option><template x-for="project in (configCache?.projects || [])" :key="project.name"><option :value="project.name" :selected="project.name === botsProfileDraft.project" x-text="project.name"></option></template></select></div>
-                </fieldset>
-                <div class="flex flex-wrap gap-2">
-                  <button type="submit" :disabled="botsPending" class="btn-accent" x-text="botsId ? 'Save changes' : 'Create bot'"></button>
-                  <button type="button" @click="botsProfileDraft = null; botsError = ''" :disabled="botsPending" class="btn-outline">Cancel</button>
-                  <button type="button" x-show="botsId" @click="botsDeleteProfile()" :disabled="botsPending" class="btn-outline text-err">Delete bot</button>
-                </div>
-              </form>
-            </template>
-            <template x-if="!botsId && !botsProfileDraft && !botsLoading && !botsError">
-              <div>
-                <p x-show="!botsAvailable" class="text-tx-3">Bots are unavailable on this daemon.</p>
-                <p x-show="botsAvailable && !botsRows.length" class="text-tx-3">Create a bot to give it a brief, chat with it, or attach automations.</p>
-                <ul class="divide-y divide-surface-700">
-                  <template x-for="bot in botsRows" :key="bot.id">
-                    <li><a :href="botsHash(bot.id, '', null)" @click.prevent="botsOpen(bot.id)" class="flex flex-col gap-1 py-3 text-tx-3 hover:text-accent"><span class="font-semibold text-tx-hi" x-text="bot.name"></span><span class="font-mono text-xs" x-text="[bot.id, bot.agent, bot.project].filter(Boolean).join(' · ')"></span></a></li>
-                  </template>
-                </ul>
-              </div>
-            </template>
-            <p x-show="botsRun && botsDetail && !botsLoading && !botsSelectedRun()" class="text-tx-3">This run is not recorded for this bot.</p>
-            <template x-for="run in (botsRun && botsSelectedRun() ? [botsSelectedRun()] : [])" :key="botsRunKey(run)">
-              <section class="flex flex-col gap-3" aria-label="Run details">
-                <a :href="botsHash(botsId, '', null)" @click.prevent="botsOpen(botsId)" class="self-start text-accent">Bot overview</a>
-                <h2 class="font-semibold text-tx-hi break-words" x-text="botsRunTitle(run)"></h2>
-                <p class="font-mono text-xs text-tx-3" x-text="automationsOutcome(run) + (!(botsDetail.automations || []).some(row => row.id === run.automation_id) ? ' · Retained run' : '')"></p>
-                <p class="whitespace-pre-wrap break-words text-tx-2" x-text="run.result || 'No result summary recorded.'"></p>
-                <div class="flex flex-wrap items-center gap-3">
-                  <a :href="botsRunLog(run)" target="_blank" rel="noopener" class="text-accent">View run log</a>
-                  <button type="button" x-show="run.followup_available" @click="botsFollowup(run)" :disabled="botsPending" class="btn-accent">Ask about this run</button>
-                </div>
-              </section>
-            </template>
-            <template x-if="botsDetail && !botsRun && !botsProfileDraft">
-              <div class="flex flex-col gap-6">
-                <section aria-labelledby="bots-questions" class="flex flex-col gap-2">
-                  <h2 id="bots-questions" class="font-semibold text-tx-hi">Open questions <span class="text-tx-3" x-text="botsQuestions().length"></span></h2>
-                  <p x-show="!botsQuestions().length" class="text-tx-3">No questions waiting for an answer.</p>
-                  <template x-for="q in botsQuestions()" :key="botsRunKey(q)">
-                    <article class="border-l-2 border-warn pl-3 py-2 flex flex-col gap-2">
-                      <p class="whitespace-pre-wrap break-words text-tx-hi" x-text="q.text"></p>
-                      <div class="flex flex-wrap items-center gap-3">
-                        <a :href="botsHash(botsId, '', q)" @click.prevent="botsOpen(botsId, '', q)" class="text-accent" x-text="'Run #' + q.run"></a>
-                        <button type="button" @click="botsAnswerOpen(q)" :disabled="botsPending" class="btn-accent">Answer</button>
-                      </div>
-                      <template x-if="botsAnswerTarget === botsRunKey(q)">
-                        <form @submit.prevent="botsFollowup(q, botsAnswer.trim())" class="flex flex-col gap-2">
-                          <label for="bots-answer" class="text-tx-3">Your answer</label>
-                          <textarea id="bots-answer" x-model="botsAnswer" required maxlength="32768" rows="3" :class="botsInputClass" :disabled="botsPending"></textarea>
-                          <p class="text-xs text-tx-3">Saving opens a follow-up chat. Select Send there to submit the answer. The run will not restart.</p>
-                          <div class="flex flex-wrap gap-2"><button type="submit" :disabled="botsPending || !botsAnswer.trim()" class="btn-accent">Save answer and open chat</button><button type="button" @click="botsAnswerTarget = null" :disabled="botsPending" class="btn-outline">Cancel</button></div>
-                        </form>
+      <template x-if="!botsLoading && botsChat && botsThread && botsDetail">
+        <div x-data="botAssistant()" x-init="assistantMountBot(botsThread, botsDetail.profile, botsInitialDraft)" class="bots-chat-layout" x-html="assistantBotWorkspaceMarkup"></div>
+      </template>
+      <template x-if="!botsChat && !botsLoading">
+        <div x-ref="botsScroll" data-compact-scroll class="w-full flex-1 min-h-0 overflow-y-auto">
+          <template x-if="!botsId && !botsMode">
+            <div>
+              <template x-if="isMobile">
+                <header class="bot-mobile-title"><button type="button" class="text-[15px] text-accent py-2" @click="mobileNavigate('more')">‹ More</button><h1 x-ref="botsHeading" class="mobile-page-title" tabindex="-1">Bots</h1></header>
+              </template>
+              <template x-if="botsAvailable">
+                <div>
+                  <div class="bot-toolbar">
+                    <template x-if="!isMobile"><h1 x-ref="botsHeading" tabindex="-1" class="side-label">Bots</h1></template>
+                    <span x-show="!isMobile" class="w-px h-4 bg-surface-700" aria-hidden="true"></span>
+                    <label class="bot-filter">
+                      <span class="sr-only">Filter bots</span>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg>
+                      <input type="search" x-model="botsQuery" placeholder="Filter by name, ID, agent or project">
+                    </label>
+                    <p class="ml-auto font-mono text-[11px] text-tx-4" x-text="botsCount(botsRows.length, 'bot') + ' · ' + botsCount(botsOpenQuestions(), 'open question')"></p>
+                    <a href="#/bots/new" @click.prevent="botsOpen('', {mode: 'new'})" class="btn-accent bot-normal-button gap-1 font-mono"><span aria-hidden="true">+</span> New bot</a>
+                  </div>
+                  <template x-if="botsRows.length">
+                    <div class="bot-grid">
+                      <template x-for="row in botsFilteredRows()" :key="row.id">
+                        <a :href="botsHash(row.id, {})" @click.prevent="botsOpen(row.id)" class="bot-card">
+                          <div class="flex items-start gap-3">
+                            <span class="bot-tile" aria-hidden="true" :data-pipe-color="botsIdentityHue(row.id)" x-text="botsMonogram(row.name)"></span>
+                            <div class="min-w-0 flex-1"><h2 class="bot-card-title" x-text="row.name"></h2><p class="truncate font-mono text-[11px] text-tx-3 mt-0.5" x-text="[row.id, row.agent, row.project].filter(Boolean).join(' · ')"></p></div>
+                            <span x-show="row.open_questions || row.running" class="bot-chip" :data-questions="row.open_questions ? '' : null" :data-outcome="!row.open_questions && row.running ? 'running' : null">
+                              <span class="bot-dot" :class="!row.open_questions && row.running && 'pulse-dot'" aria-hidden="true"></span>
+                              <span x-text="row.open_questions ? botsCount(row.open_questions, 'question') : 'running'"></span>
+                            </span>
+                          </div>
+                          <p class="bot-card-brief" x-text="row.brief || 'No brief'"></p>
+                          <div class="bot-card-footer">
+                            <span x-text="botsCount(row.chat_turns, 'chat turn') + ' · ' + botsCount(row.automation_count, 'automation')"></span>
+                            <span class="bot-run-strip" role="img" :aria-label="row.run_outcomes?.length ? 'Recent runs: ' + row.run_outcomes.join(', ') : 'No runs'">
+                              <template x-for="(outcome, i) in botsStrip(row)" :key="i"><span :data-outcome="outcome" :title="outcome || null"></span></template>
+                            </span>
+                            <time :datetime="row.last_activity" x-text="botsAge(row.last_activity)"></time>
+                          </div>
+                        </a>
                       </template>
-                    </article>
+                      <p x-show="!botsFilteredRows().length" class="text-sm text-tx-3 self-center">No bots match this filter.</p>
+                      <a href="#/bots/new" @click.prevent="botsOpen('', {mode: 'new'})" class="bot-card bot-card-new"><span class="font-mono text-xs text-accent">+ new bot</span><span class="text-xs text-tx-3">Give it a brief, then chat with it or attach automations.</span></a>
+                    </div>
                   </template>
-                  <details x-show="botsQuestions(true).length" class="text-tx-3">
-                    <summary class="cursor-pointer" x-text="'Saved answers (' + botsQuestions(true).length + ')'"></summary>
-                    <template x-for="q in botsQuestions(true)" :key="botsRunKey(q)">
-                      <article class="flex flex-col gap-1 py-2">
-                        <p class="whitespace-pre-wrap break-words text-tx-2" x-text="q.text"></p>
-                        <p class="whitespace-pre-wrap break-words" x-text="(botsAnswerSent(q) ? 'Answer: ' : 'Saved answer (not sent): ') + q.answer"></p>
-                        <div class="flex gap-3"><a :href="botsHash(botsId, '', q)" @click.prevent="botsOpen(botsId, '', q)" class="text-accent" x-text="'Run #' + q.run"></a><a x-show="q.thread_id" :href="botsHash(botsId, q.thread_id, null)" @click.prevent="botsOpen(botsId, q.thread_id)" class="text-accent">Open follow-up chat</a></div>
-                      </article>
-                    </template>
-                  </details>
-                </section>
-                <section aria-labelledby="bots-chats" class="flex flex-col gap-2">
-                  <div class="flex flex-wrap items-center justify-between gap-2"><h2 id="bots-chats" class="font-semibold text-tx-hi">Chats</h2><button type="button" @click="botsNewChat()" :disabled="botsPending" class="btn-accent">New chat</button></div>
-                  <p x-show="!botsDetail.chats?.length" class="text-tx-3">No chats yet.</p>
-                  <ul class="divide-y divide-surface-700">
-                    <template x-for="chat in botsDetail.chats || []" :key="chat.id"><li><a :href="botsHash(botsId, chat.id, null)" @click.prevent="botsOpen(botsId, chat.id)" class="flex flex-wrap items-center justify-between gap-2 py-2 text-accent"><span class="break-words" x-text="chat.title"></span><span class="font-mono text-xs text-tx-3" x-text="chat.running ? 'Working' : chat.turns + (chat.turns === 1 ? ' turn' : ' turns')"></span></a></li></template>
-                  </ul>
-                </section>
-                <section aria-labelledby="bots-automations" class="flex flex-col gap-2">
-                  <h2 id="bots-automations" class="font-semibold text-tx-hi">Automations</h2>
-                  <p x-show="!botsDetail.automations?.length" class="text-tx-3">No automations attached. Set the Bot ID in the automation editor to attach one.</p>
-                  <ul class="divide-y divide-surface-700">
-                    <template x-for="row in botsDetail.automations || []" :key="row.id"><li class="flex flex-wrap items-center justify-between gap-2 py-2"><a :href="'#/automations/' + encodeURIComponent(row.id)" @click.prevent="botsOpenAutomation(row)" class="text-accent" x-text="row.name"></a><span class="text-xs text-tx-3" x-text="row.unattended ? 'Unattended changes allowed' : 'No unattended changes'"></span></li></template>
-                  </ul>
-                  <h3 class="font-medium text-tx-2">Run history</h3>
-                  <p x-show="!botsDetail.runs?.length" class="text-tx-3">No runs recorded.</p>
-                  <ul class="divide-y divide-surface-700">
-                    <template x-for="run in botsDetail.runs || []" :key="botsRunKey(run)"><li><a :href="botsHash(botsId, '', run)" @click.prevent="botsOpen(botsId, '', { automation_id: run.automation_id, run: run.n })" class="flex flex-wrap items-center justify-between gap-2 py-2 text-accent"><span class="break-words" x-text="botsRunTitle(run)"></span><span class="font-mono text-xs text-tx-3" x-text="automationsOutcome(run)"></span></a></li></template>
-                  </ul>
-                </section>
-                <section aria-labelledby="bots-tickets" class="flex flex-col gap-2">
-                  <h2 id="bots-tickets" class="font-semibold text-tx-hi">Linked tickets and actions</h2>
-                  <p x-show="!botsDetail.receipts?.length" class="text-tx-3">No actions recorded.</p>
-                  <ul class="divide-y divide-surface-700">
-                    <template x-for="receipt in botsDetail.receipts || []" :key="receipt.id"><li class="flex flex-wrap gap-3 py-2"><a x-show="receipt.ticket_id" :href="'#/t/' + encodeURIComponent(receipt.ticket_id)" @click.prevent="navigateDestination({ view: 'board', ticketId: receipt.ticket_id })" class="font-mono text-accent" x-text="receipt.ticket_id"></a><span class="text-tx-2 break-words" x-text="receipt.action + ' · ' + receipt.outcome"></span><a x-show="receipt.source?.thread_id" :href="botsHash(botsId, receipt.source?.thread_id || '', null)" @click.prevent="botsOpen(botsId, receipt.source.thread_id)" class="text-accent" x-text="receipt.source?.turn ? 'Chat · turn ' + receipt.source.turn : 'Source chat'"></a><template x-if="receipt.source?.automation_id && receipt.source?.run"><a :href="botsHash(botsId, '', receipt.source)" @click.prevent="botsOpen(botsId, '', receipt.source)" class="text-accent" x-text="'Run #' + receipt.source.run"></a></template></li></template>
-                  </ul>
-                </section>
-                <section aria-labelledby="bots-memory" class="flex flex-col gap-2">
-                  <h2 id="bots-memory" class="font-semibold text-tx-hi">Memory history</h2>
-                  <p x-show="!botsMemory().length" class="text-tx-3">No learned notes yet.</p>
-                  <template x-for="(rev, index) in botsMemory()" :key="rev.revision">
-                    <details :open="index === 0" class="border border-edge-card rounded-lg p-3">
-                      <summary class="cursor-pointer text-tx-2" x-text="'Revision ' + rev.revision + (index === 0 ? ' · Current' : '')"></summary>
-                      <p class="whitespace-pre-wrap break-words py-2 text-tx-3" x-text="rev.text || 'Empty memory'"></p>
-                      <div class="flex flex-wrap gap-3 items-center">
-                        <time x-show="rev.revision" class="text-xs text-tx-3" x-text="rev.revision ? automationsDateLabel(rev.at) : ''"></time>
-                        <template x-if="rev.source?.thread_id"><a :href="botsHash(botsId, rev.source.thread_id, null)" @click.prevent="botsOpen(botsId, rev.source.thread_id)" class="text-accent" x-text="'Source chat · turn ' + rev.source.turn"></a></template>
-                        <button x-show="index > 0" type="button" @click="botsUndo(rev.revision)" :disabled="botsPending" class="btn-outline">Restore this revision</button>
-                      </div>
-                    </details>
+                  <template x-if="!botsRows.length && !botsError">
+                    <section class="bot-empty" aria-labelledby="bots-empty-title"><h2 id="bots-empty-title" class="text-tx-hi font-semibold">No bots yet</h2>
+                      <p class="text-sm text-tx-2">A bot is a named agent with a brief and a memory. Chat with it about the board, or attach it to automations so every run gets its brief and learned notes.</p>
+                      <pre class="w-full whitespace-pre-wrap rounded-md border border-edge-card bg-surface-950 p-3 font-mono text-xs text-tx-3">bots:
+  scout:
+    name: Scout
+    agent: claude
+    brief: Summarize the board.</pre>
+                      <a href="#/bots/new" @click.prevent="botsOpen('', {mode: 'new'})" class="btn-accent bot-normal-button">Create a bot</a>
+                    </section>
                   </template>
+                </div>
+              </template>
+              <template x-if="!botsAvailable && !botsError">
+                <section class="bot-empty" data-unavailable aria-labelledby="bots-unavailable-title"><h2 id="bots-unavailable-title" class="text-tx-hi font-semibold">Bots are unavailable on this daemon</h2>
+                  <p class="text-sm text-tx-2">Tickets and automations still work. Bot chats, questions and memory come back when the daemon can read bot storage again.</p>
+                  <button type="button" @click="botsRefresh()" class="btn-outline">Retry</button>
                 </section>
+              </template>
+            </div>
+          </template>
+
+          <template x-if="botsProfileDraft">
+            <form class="bot-editor" @submit.prevent="botsSaveProfile()">
+              <header class="flex items-start justify-between gap-3">
+                <div><h1 x-ref="botsHeading" tabindex="-1" class="bot-heading !text-base" x-text="botsId ? 'Edit bot' : 'New bot'"></h1><p class="font-mono text-[10px] uppercase tracking-[.08em] text-tx-4" x-text="'Writes under bots: in ' + (configCache?.config_path || 'the daemon config')"></p></div>
+                <a :href="botsHash(botsId, {})" @click.prevent="botsOpen(botsId)" class="text-accent text-[13px]">Back</a>
+              </header>
+              <p x-show="botsError" class="bot-error text-sm" role="alert" x-text="botsError"></p>
+              <div class="bot-card !flex-row flex-wrap items-center" aria-label="Profile preview">
+                <span class="bot-tile bot-tile-preview" aria-hidden="true" :data-pipe-color="botsIdentityHue(botsProfileDraft.id)" x-text="botsMonogram(botsProfileDraft.name)"></span>
+                <div class="min-w-0"><p class="bot-card-title" x-text="botsProfileDraft.name || 'Bot name'"></p><p class="font-mono text-[11px] text-tx-3 break-all" x-text="[botsProfileDraft.id, botsProfileDraft.agent, botsProfileDraft.project].filter(Boolean).join(' · ')"></p></div>
+                <p class="ml-auto font-mono text-[10.5px] text-tx-4">Color follows the ID. Initials follow the name.</p>
               </div>
-            </template>
-          </div>
+              <fieldset :disabled="botsPending" class="flex flex-col gap-4 min-w-0">
+                <div class="flex flex-col gap-1">
+                  <label for="bot-profile-id">Bot ID <span class="text-accent" aria-hidden="true">*</span></label>
+                  <div class="relative"><input id="bot-profile-id" x-model.trim="botsProfileDraft.id" :readonly="!!botsId" required pattern="[a-z][a-z0-9\-]{0,62}" maxlength="63" class="bot-field font-mono" :aria-invalid="!!botsProfileDraft.id && !botsProfileIDValid()" aria-describedby="bot-profile-id-help"><span x-show="botsId" class="absolute right-3 top-2 font-mono text-[10px] text-tx-4" aria-hidden="true">locked</span></div>
+                  <p x-show="botsProfileDraft.id && !botsProfileIDValid()" class="text-xs text-err">Start with a lowercase letter, then use lowercase letters, digits and hyphens.</p>
+                  <p id="bot-profile-id-help" class="text-[11px] text-tx-3">Start with a lowercase letter. Use lowercase letters, digits and hyphens. The ID cannot be changed or reused after deletion.</p>
+                </div>
+                <div class="flex flex-col gap-1"><label for="bot-profile-name">Name <span class="text-accent" aria-hidden="true">*</span></label><input id="bot-profile-name" x-model.trim="botsProfileDraft.name" required maxlength="200" class="bot-field"></div>
+                <div class="flex flex-col gap-1">
+                  <div class="flex items-center justify-between gap-2"><label for="bot-profile-brief">Brief</label><span class="font-mono text-[10.5px]" :class="botsProfileBriefBytes() > 65536 ? 'text-err' : 'text-tx-4'" x-text="botsProfileBriefBytes().toLocaleString() + ' / 65,536 bytes'"></span></div>
+                  <textarea id="bot-profile-brief" x-model="botsProfileDraft.brief" rows="7" maxlength="65536" class="bot-field" aria-describedby="bot-profile-brief-help"></textarea>
+                  <p id="bot-profile-brief-help" class="text-[11px] text-tx-3">Every chat turn and every attached run gets a copy. Edits apply to later turns and runs.</p>
+                </div>
+                <fieldset class="flex flex-col gap-1" aria-describedby="bot-profile-agent-help"><legend class="bot-field-label mb-1">Agent <span class="text-accent" aria-hidden="true">*</span></legend>
+                  <div class="flex flex-wrap gap-1.5"><template x-for="agent in botsProfileAgents()" :key="agent"><label class="bot-choice"><input type="radio" name="bot-profile-agent" class="sr-only" required x-model="botsProfileDraft.agent" :value="agent"><span x-text="agent"></span></label></template></div>
+                  <p id="bot-profile-agent-help" class="text-[11px] text-tx-3">A configured Claude or Pi agent.</p>
+                </fieldset>
+                <div class="flex flex-col gap-1"><label for="bot-profile-project">Default project for chat tickets</label><select id="bot-profile-project" x-model="botsProfileDraft.project" class="bot-field" aria-describedby="bot-profile-project-help"><option value="">No default project</option><template x-for="project in configCache?.projects || []" :key="project.name"><option :value="project.name" :selected="project.name === botsProfileDraft.project" x-text="project.name"></option></template></select><p id="bot-profile-project-help" class="text-[11px] text-tx-3">Tickets filed from chat go here unless you name another project.</p></div>
+              </fieldset>
+              <div class="flex flex-wrap gap-2"><button type="submit" :disabled="botsPending || !botsProfileIDValid() || !botsProfileDraft.name.trim() || !botsProfileDraft.agent || botsProfileBriefBytes() > 65536" class="btn-accent font-mono" x-text="botsId ? 'Save changes' : 'Create bot'"></button><a :href="botsHash(botsId, {})" @click.prevent="botsOpen(botsId)" class="btn-outline bot-normal-button">Cancel</a></div>
+              <template x-if="botsId">
+                <section class="bot-delete flex flex-col gap-2 items-start" aria-labelledby="bot-delete-title"><h2 id="bot-delete-title" class="font-semibold text-sm text-tx-hi">Delete bot</h2><p class="text-xs text-tx-3" x-text="'Removes the profile from your config. The ID ' + botsId + ' cannot be reused.'"></p>
+                  <button x-show="!botsConfirmDelete" type="button" @click="botsConfirmDelete = true; $nextTick(() => $refs.botsKeep?.focus())" :disabled="botsPending" class="btn-outline bot-delete-button">Delete bot</button>
+                  <div x-show="botsConfirmDelete" class="bot-delete-confirm flex flex-col gap-2" role="group" aria-label="Confirm deletion"><p class="text-sm" x-text="'Delete ' + botsDetail?.profile?.name + ' for good?'"></p><div class="flex flex-wrap gap-2"><button type="button" @click="botsDeleteProfile()" :disabled="botsPending" class="btn-outline bot-delete-button" data-confirm x-text="'Delete ' + botsId"></button><button type="button" x-ref="botsKeep" @click="botsConfirmDelete = false" :disabled="botsPending" class="btn-outline">Keep</button></div></div>
+                </section>
+              </template>
+            </form>
+          </template>
+
+          <template x-if="botsDetail && !botsRun && !botsMode">
+            <div>
+              <a x-show="isMobile" href="#/bots" @click.prevent="botsOpen()" class="bot-mobile-back">‹ All bots</a>
+              <header class="bot-head">
+                <div class="flex items-center gap-3 min-w-0">
+                  <span class="bot-tile bot-tile-lg" aria-hidden="true" :data-pipe-color="botsIdentityHue(botsId)" x-text="botsMonogram(botsDetail.profile.name)"></span>
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 mb-1">
+                      <span class="bot-chip bot-chip-main" :data-questions="botsPendingQuestions() ? '' : null" x-text="botsPendingQuestions() ? botsCount(botsPendingQuestions(), 'open question') : 'nothing waiting'"></span>
+                      <span x-show="botsDetail.profile.project" class="pipe-tag" :data-pipe-color="botsIdentityHue(botsId)" x-text="botsDetail.profile.project"></span>
+                      <span class="font-mono text-[11px] text-tx-4 break-all" x-text="botsId + ' · ' + botsDetail.profile.agent"></span>
+                    </div>
+                    <h1 x-ref="botsHeading" tabindex="-1" class="bot-heading" x-text="botsDetail.profile.name"></h1>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2"><a :href="botsHash(botsId, {mode: 'edit'})" @click.prevent="botsOpen(botsId, {mode: 'edit'})" class="btn-outline bot-normal-button">Edit profile</a><a :href="botsHash(botsId, {chat: true})" @click.prevent="botsOpen(botsId, {chat: true})" class="btn-accent bot-normal-button gap-2"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 11.5a8 8 0 0 1-8 8H5l1-4a8 8 0 1 1 14-4Z"/></svg>Chat</a></div>
+              </header>
+              <div class="bot-split">
+                <div class="bot-main">
+                  <section aria-labelledby="bots-needs-you">
+                    <div class="bot-section-rule"><h2 id="bots-needs-you" class="side-label">Needs you</h2><span class="font-mono text-[11px] text-tx-4" x-text="botsPendingQuestions()"></span><span class="bot-rule" aria-hidden="true"></span></div>
+                    <p x-show="!botsQuestions().length" class="text-sm text-tx-3" x-text="botsPendingQuestions() ? 'Open a saved answer below to send it.' : 'No questions waiting for an answer. Runs that need a decision show up here.'"></p>
+                    <div class="flex flex-col gap-2.5"><template x-for="q in botsQuestions()" :key="botsRunKey(q)"><div x-html="botsQuestionMarkup"></div></template></div>
+                    <button x-show="botsQuestions(true).length" type="button" class="font-mono text-[11px] text-tx-3 mt-2.5" :aria-expanded="botsShowAnswered" aria-controls="bots-answered" @click="botsShowAnswered = !botsShowAnswered"><span aria-hidden="true" x-text="botsShowAnswered ? '▾' : '▸'"></span> <span x-text="'answered · ' + botsQuestions(true).length"></span></button>
+                    <div x-show="botsShowAnswered" id="bots-answered" class="flex flex-col gap-2.5 mt-2"><template x-for="q in botsQuestions(true)" :key="botsRunKey(q)"><div x-html="botsQuestionMarkup"></div></template></div>
+                  </section>
+                  <section aria-labelledby="bots-chat-preview">
+                    <div class="bot-section-rule"><h2 id="bots-chat-preview" class="side-label">Chat</h2><span x-show="botsDetail.chat?.turns" class="font-mono text-[11px] text-tx-4" x-text="[botsCount(botsDetail.chat?.turns, 'turn'), botsCount(botsDetail.chat?.writes, 'change'), botsAge(botsDetail.chat?.updated_at)].filter(Boolean).join(' · ')"></span><span class="bot-rule" aria-hidden="true"></span><a :href="botsHash(botsId, {chat: true})" @click.prevent="botsOpen(botsId, {chat: true})" class="font-mono text-[11px] text-accent">open chat <span aria-hidden="true">›</span></a></div>
+                    <a :href="botsHash(botsId, {chat: true})" @click.prevent="botsOpen(botsId, {chat: true})" class="bot-chat-preview" aria-label="Open bot conversation">
+                      <p x-show="!botsDetail.chat?.turns" class="text-[13px] text-tx-3" x-text="'One conversation with ' + botsDetail.profile.name + '. Ask about the board, answer its questions, or tell it what to remember.'"></p>
+                      <p x-show="botsDetail.chat?.latest_message" class="bot-chat-preview-user truncate text-[13px]" x-text="botsDetail.chat?.latest_message"></p>
+                      <div x-show="botsDetail.chat?.latest_reply" class="flex items-start gap-2"><span class="bot-tile bot-tile-inline" aria-hidden="true" :data-pipe-color="botsIdentityHue(botsId)" x-text="botsMonogram(botsDetail.profile.name)"></span><p class="bot-clamp-two text-[13px] text-tx-2" x-text="botsDetail.chat?.latest_reply"></p></div>
+                      <div class="bot-fake-composer text-[13px]" aria-hidden="true"><span x-text="'Message ' + botsDetail.profile.name + '…'"></span><span class="font-mono text-[11px]">Send</span></div>
+                    </a>
+                  </section>
+                  <section aria-label="Bot history" class="flex flex-col gap-3">
+                    <nav class="bot-tabs" aria-label="Bot history sections">
+                      <template x-for="tab in botsTabLabels()" :key="tab.key"><a :href="botsHash(botsId, {tab: tab.key})" @click.prevent="botsOpen(botsId, {tab: tab.key})" :aria-current="botsTab === tab.key ? 'page' : null"><span x-text="tab.label"></span> <span class="font-normal text-tx-4" x-text="tab.count"></span></a></template>
+                    </nav>
+                    <template x-if="botsTab === 'runs'">
+                      <div><p x-show="!botsDetail?.runs?.length" class="text-sm text-tx-3">No runs recorded.</p>
+                        <ul><template x-for="run in botsDetail?.runs || []" :key="botsRunKey(run)"><li>
+                          <a :href="botsHash(botsId, {run})" @click.prevent="botsOpen(botsId, {run})" class="bot-run-row">
+                            <span class="row-span-2 text-tx-3 font-mono text-[11.5px]" x-text="'#' + run.n"></span>
+                            <span class="flex flex-wrap items-center gap-1.5 min-w-0"><span class="truncate text-[13px] text-tx" x-text="run.spec?.name || run.key || run.automation_id"></span><span x-show="botsRunRetained(run)" class="bot-action-label">retained</span><span x-show="botsRunQuestion(run) && !botsRunQuestion(run).sent" class="bot-question-mark" aria-label="Open question">?</span></span>
+                            <span class="bot-outcome font-mono text-[11px] text-right" :data-outcome="botsStatus(run)"><span x-show="botsStatus(run) === 'running'" class="bot-dot pulse-dot" aria-hidden="true"></span> <span x-text="botsStatus(run)"></span></span>
+                            <span class="truncate text-[12.5px] text-tx-3" x-text="run.result || 'No result summary'"></span>
+                            <span class="text-right font-mono text-[10.5px] text-tx-4" x-text="[run.trigger, botsAge(automationsRunTimestamp(run, true))].filter(Boolean).join(' · ')"></span>
+                          </a>
+                        </li></template></ul>
+                      </div>
+                    </template>
+                    <template x-if="botsTab === 'actions'"><div><p x-show="!botsDetail.receipts?.length" class="text-sm text-tx-3">No actions recorded.</p><div x-html="botsReceiptsMarkup"></div></div></template>
+                    <template x-if="botsTab === 'memory'"><div>
+                      <p x-show="!botsMemory().length" class="text-sm text-tx-3">No learned notes yet.</p>
+                      <template x-if="botsMemoryRevision()"><div class="bot-memory">
+                        <nav class="bot-revisions" aria-label="Memory revisions">
+                          <template x-for="(rev, i) in botsMemory()" :key="rev.revision"><a :href="botsHash(botsId, {tab: 'memory', revision: rev.revision})" @click.prevent="botsOpen(botsId, {tab: 'memory', revision: rev.revision})" :aria-current="botsMemoryRevision()?.revision === rev.revision ? 'page' : null" class="bot-revision"><span class="font-semibold" x-text="'r' + rev.revision"></span><span x-show="i === 0" class="bot-chip" data-granted>current</span><time class="ml-auto text-[10.5px] text-tx-4" :datetime="rev.at" x-text="botsAge(rev.at)"></time></a></template>
+                        </nav>
+                        <template x-for="rev in (botsMemoryRevision() ? [botsMemoryRevision()] : [])" :key="rev.revision"><div class="bot-memory-detail flex flex-col gap-2.5">
+                          <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-mono text-xs text-tx-2" x-text="'revision ' + rev.revision + (rev.revision === botsMemory()[0]?.revision ? ' · current' : '')"></h3><div class="flex items-center gap-1 font-mono text-[11px]" role="group" aria-label="Memory display"><button type="button" @click="botsMemoryMode = 'changes'" :aria-pressed="botsMemoryMode === 'changes'" class="btn-outline" :class="{'bg-surface-850 text-tx-hi': botsMemoryMode === 'changes'}">changes</button><button type="button" @click="botsMemoryMode = 'full'" :aria-pressed="botsMemoryMode === 'full'" class="btn-outline" :class="{'bg-surface-850 text-tx-hi': botsMemoryMode === 'full'}">full text</button></div></div>
+                          <div class="bot-memory-content">
+                            <p x-show="!botsMemoryLines(rev).length" class="px-3 text-tx-3">Empty memory</p>
+                            <template x-for="(line, i) in botsMemoryLines(rev)" :key="i"><div class="bot-memory-line" :data-kind="line.kind"><span :class="line.kind === 'add' ? 'text-ok' : 'text-err'" :aria-label="line.kind === 'add' ? 'Added' : line.kind === 'del' ? 'Removed' : null" x-text="line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ''"></span><span x-text="line.text || ' '"></span></div></template>
+                          </div>
+                          <div class="flex flex-wrap items-center gap-2 font-mono text-[11px] text-tx-4"><time :datetime="rev.at" x-text="botsAge(rev.at)"></time><a x-show="botsSourceLabel(rev.source)" :href="botsSourceHash(botsId, rev.source)" @click.prevent="botsOpenSource(botsId, rev.source)" class="text-accent" x-text="botsSourceLabel(rev.source)"></a></div>
+                          <div x-show="rev.revision !== botsMemory()[0]?.revision" class="flex flex-wrap items-center gap-2"><button type="button" @click="botsUndo(rev.revision)" :disabled="botsPending" class="btn-outline" x-text="'Restore as revision ' + (botsMemory()[0]?.revision + 1)"></button><p class="text-xs text-tx-3">Saves this text as a new revision. History is kept.</p></div>
+                        </div></template>
+                      </div></template>
+                    </div></template>
+                  </section>
+                </div>
+                <aside class="bot-rail" aria-label="Bot details">
+                  <section><div class="bot-side-heading"><h2 class="side-label">Brief</h2><a :href="botsHash(botsId, {mode: 'edit'})" @click.prevent="botsOpen(botsId, {mode: 'edit'})" class="font-mono text-[11px] text-accent">edit <span aria-hidden="true">›</span></a></div><p class="whitespace-pre-wrap break-words text-[13px] leading-[1.65] text-tx-2" x-text="botsDetail.profile.brief || 'No brief'"></p></section>
+                  <section><div class="bot-side-heading"><h2 class="side-label">Automations <span class="text-tx-4" x-text="botsDetail.automations?.length || 0"></span></h2></div>
+                    <p x-show="!botsDetail.automations?.length" class="text-[13px] text-tx-3" x-text="'None attached. Pick ' + botsDetail.profile.name + ' in an automation’s editor to give its runs this brief and memory.'"></p>
+                    <ul class="flex flex-col gap-3"><template x-for="row in botsDetail.automations || []" :key="row.id"><li class="flex flex-col items-start gap-1">
+                      <a :href="'#/automations/' + encodeURIComponent(row.id)" @click.prevent="botsOpenAutomation(row)" class="text-[13px] text-tx-hi hover:text-accent"><span x-show="row.running" class="bot-dot pulse-dot text-st-progress" title="Running"></span> <span x-text="row.name"></span></a>
+                      <p class="font-mono text-[11px] text-tx-3" x-text="[automationsTimingLabel(row), row.schedule && row.timezone].filter(Boolean).join(' · ')"></p>
+                      <span class="bot-chip" :data-granted="row.unattended ? '' : null" x-text="row.unattended ? 'unattended changes allowed' : 'no unattended changes'"></span>
+                    </li></template></ul>
+                    <a href="#/automations" @click.prevent="botsOpenAutomation()" class="inline-block mt-2 font-mono text-[11px] text-accent">attach from an automation <span aria-hidden="true">›</span></a>
+                  </section>
+                  <section><h2 class="side-label mb-2">Details</h2><dl class="bot-side-details"><dt>id</dt><dd x-text="botsId"></dd><dt>agent</dt><dd x-text="botsDetail.profile.agent"></dd><dt>project</dt><dd x-text="botsDetail.profile.project || 'None'"></dd><dt>config</dt><dd x-text="'bots.' + botsId"></dd><dt>memory</dt><dd x-text="'r' + (botsMemory()[0]?.revision || 0) + ' · ' + botsCount(botsBriefLines(botsMemory()[0]?.text), 'line')"></dd></dl></section>
+                </aside>
+              </div>
+            </div>
+          </template>
+
+          <p x-show="botsRun && botsDetail && !botsSelectedRun()" class="px-4 py-3 text-sm text-tx-3">This run is not recorded for this bot.</p>
+          <template x-for="run in (botsRun && botsSelectedRun() ? [botsSelectedRun()] : [])" :key="botsRunKey(run)">
+            <div>
+              <a x-show="isMobile" :href="botsHash(botsId, {})" @click.prevent="botsOpen(botsId)" class="bot-mobile-back" x-text="'‹ ' + botsDetail.profile.name"></a>
+              <header class="bot-head !flex-col !items-start !gap-2" aria-label="Run details">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="bot-chip bot-chip-main" :data-outcome="botsStatus(run)"><span x-show="botsStatus(run) === 'running'" class="bot-dot pulse-dot" aria-hidden="true"></span><span x-text="botsStatus(run)"></span></span>
+                  <span class="pipe-tag" data-pipe-color="cyan" x-text="run.key || run.automation_id"></span><span x-show="botsRunRetained(run)" class="bot-chip">Retained run</span>
+                  <span class="font-mono text-[11px] text-tx-4" x-text="[run.trigger, automationsDateLabel(automationsRunTimestamp(run), run.spec?.timezone), automationsWall(run), run.cost && automationsCost(run.cost) + ' est.'].filter(Boolean).join(' · ')"></span>
+                </div>
+                <h1 x-ref="botsHeading" tabindex="-1" class="bot-heading" x-text="botsRunTitle(run)"></h1>
+                <p class="flex items-center gap-2 text-[12.5px] text-tx-3"><span class="bot-tile bot-tile-inline" aria-hidden="true" :data-pipe-color="botsIdentityHue(botsId)" x-text="botsMonogram(botsDetail.profile.name)"></span><span>Ran with <a :href="botsHash(botsId, {})" @click.prevent="botsOpen(botsId)" class="text-accent" x-text="botsDetail.profile.name + '’s'"></a> brief and memory, frozen when the run was accepted.</span></p>
+              </header>
+              <div class="bot-split">
+                <div class="bot-main bot-run-main">
+                  <section aria-labelledby="bot-run-result"><div class="bot-section-rule"><h2 id="bot-run-result" class="side-label">Result</h2><span class="bot-rule" aria-hidden="true"></span><a :href="botsRunLog(run)" target="_blank" rel="noopener" class="font-mono text-[11px] text-accent" aria-label="Open raw run log">view run log <span aria-hidden="true">↗</span></a></div><p class="bot-card bot-result text-tx-2" x-text="run.result || 'No result summary recorded.'"></p></section>
+                  <template x-for="q in (botsRunQuestion(run) ? [botsRunQuestion(run)] : [])" :key="botsRunKey(q)"><section aria-labelledby="bot-run-question"><div class="bot-section-rule"><h2 id="bot-run-question" class="side-label">Question</h2><span class="bot-rule" aria-hidden="true"></span></div><div x-html="botsQuestionMarkup"></div></section></template>
+                  <section x-show="botsRunReceipts(run).length" aria-labelledby="bot-run-actions"><div class="bot-section-rule"><h2 id="bot-run-actions" class="side-label">Board actions</h2><span class="bot-rule" aria-hidden="true"></span></div><div x-html="botsReceiptsMarkup"></div></section>
+                  <div class="flex flex-col gap-2"><div class="flex flex-wrap items-center gap-2"><button type="button" x-show="run.followup_available" @click="botsFollowup(run)" :disabled="botsPending" class="btn-accent">Ask about this run</button><a :href="botsRunLog(run)" target="_blank" rel="noopener" class="btn-outline bot-normal-button">View run log <span aria-hidden="true" class="ml-1">↗</span></a>
+                    <div class="ml-auto flex gap-2 font-mono text-[11px]"><button type="button" :disabled="!botsRunNeighbor(run, -1)" @click="botsOpen(botsId, {run: botsRunNeighbor(run, -1)})" class="btn-outline">↑ newer</button><button type="button" :disabled="!botsRunNeighbor(run, 1)" @click="botsOpen(botsId, {run: botsRunNeighbor(run, 1)})" class="btn-outline">↓ older</button></div>
+                  </div><p x-show="run.followup_available" class="text-xs text-tx-3">Asking opens the bot’s chat with this run’s result and a link to its log. It works after the automation is deleted.</p></div>
+                </div>
+                <aside class="bot-rail" aria-label="Run metadata"><section><h2 class="side-label mb-2">Run</h2><dl class="bot-side-details"><dt>automation</dt><dd x-text="run.key || run.automation_id"></dd><dt>run</dt><dd x-text="'#' + run.n"></dd><dt>trigger</dt><dd x-text="run.trigger"></dd><dt>started</dt><dd x-text="automationsDateLabel(run.started_at, run.spec?.timezone)"></dd><dt>wall</dt><dd x-text="automationsWall(run)"></dd><dt>exit</dt><dd x-text="run.exit_code ?? '—'"></dd><dt>cost</dt><dd x-text="automationsCost(run.cost)"></dd><dt>branch</dt><dd x-text="run.branch || '—'"></dd></dl></section></aside>
+              </div>
+            </div>
+          </template>
         </div>
       </template>
     </section>
@@ -7311,9 +7441,9 @@
       <ul class="mobile-ios-inset mobile-more-links">
         <template x-for="item in mobileMoreLinks()" :key="item.key">
           <li>
-            <button type="button" class="mobile-ios-list-link" :aria-label="item.count ? item.label + ', ' + item.count : item.label" @click="mobileNavigate(item.key)">
+            <button type="button" class="mobile-ios-list-link" :aria-label="item.count ? item.label + ', ' + item.count : item.label" :aria-description="item.badge ? botsCount(item.badge, 'open question') : null" @click="mobileNavigate(item.key)">
               <span class="mobile-ios-tile-icon" :data-more-icon="item.key" aria-hidden="true" x-html="mobileListIcon(item.icon)"></span>
-              <span x-text="item.label"></span><span class="mobile-ios-count" x-text="item.count || ''"></span><span aria-hidden="true">›</span>
+              <span x-text="item.label"></span><span class="mobile-ios-count" :class="item.badge && 'text-warn'" x-text="item.badge || item.count || ''"></span><span aria-hidden="true">›</span>
             </button>
           </li>
         </template>
@@ -8019,6 +8149,7 @@
           <section class="mobile-ticket-summary" :aria-label="mobileRunningOverview() ? 'Running ticket overview' : null">
             <div class="mobile-ticket-hero">
               <h1 class="mobile-ticket-title" x-text="parseTitleTag(selectedTicket || {}).rest || selectedTicket?.id"></h1>
+              <div x-show="detailBotFiler()" x-html="detailBotAttributionMarkup"></div>
               <div class="mobile-ticket-status-line">
                 <button type="button" class="mobile-ticket-status-button" :data-status="selectedTicket?.status"
                         :disabled="!lifecycleDestinations(selectedTicket).length || lifecycleBusy(selectedTicket) || lifecycleNeedsReconciliation(selectedTicket)" @click="openMoveSheet(selectedTicket)" aria-haspopup="dialog" :aria-label="mobileTicketStatusWord(selectedTicket) + '. Set status'">
@@ -8269,8 +8400,8 @@
       <button type="button" @click="mobileNavigate('automations')" :aria-current="currentView === 'automations' ? 'page' : null">
         <span class="mobile-nav-icon" aria-hidden="true" x-html="mobileListIcon('automations')"></span><span>Automations</span>
       </button>
-      <button type="button" @click="mobileNavigate('more')" :aria-current="['more', 'settings', 'stats', 'archive'].includes(currentView) ? 'page' : null">
-        <span class="mobile-nav-icon" aria-hidden="true" x-html="mobileListIcon('more')"></span><span>More</span>
+      <button type="button" @click="mobileNavigate('more')" :aria-current="['more', 'settings', 'stats', 'archive', 'bots'].includes(currentView) ? 'page' : null" :aria-description="botsOpenQuestions() ? botsCount(botsOpenQuestions(), 'open bot question') : null">
+        <span class="mobile-nav-icon" aria-hidden="true"><span x-html="mobileListIcon('more')"></span><span x-show="botsOpenQuestions()" class="mobile-nav-badge" x-text="botsOpenQuestions()"></span></span><span>More</span>
       </button>
     </nav>
   </template>

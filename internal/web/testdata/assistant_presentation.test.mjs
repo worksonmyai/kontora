@@ -170,19 +170,28 @@ test('Assistant shells mount constant fragments and keep exclusive scroll hosts'
   const hosts = [...html.matchAll(/x-html="(assistant\w+Markup)"/g)].map(match => match[1]);
   assert.deepEqual(hosts, [
     'assistantContextMarkup', 'assistantHistoryMarkup', 'assistantTranscriptMarkup', 'assistantConfigureMarkup', 'assistantComposerMarkup',
-    'assistantBotTranscriptMarkup', 'assistantBotComposerMarkup',
+    'assistantBotWorkspaceMarkup',
     'assistantContextMarkup', 'assistantPageTranscriptMarkup', 'assistantPageConfigureMarkup', 'assistantHistoryMarkup', 'assistantPageComposerMarkup',
   ]);
-  for (const name of hosts) assert.equal(typeof fragments[name], 'string', name);
+  const bot = kontoraAssistant('test-bot');
+  const { assistantBotWorkspaceMarkup: workspace } = bot;
+  assert.equal(typeof workspace, 'string');
+  assert.equal(Object.getOwnPropertyDescriptor(bot, 'assistantBotWorkspaceMarkup').get, undefined);
+  for (const name of hosts.filter(name => name !== 'assistantBotWorkspaceMarkup')) {
+    assert.equal(typeof fragments[name], 'string', name);
+  }
   for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(fragments))) assert.equal(descriptor.get, undefined);
   assert.match(html, /x-if="!isMobile && assistantOpen && !assistantRail"/);
   assert.match(html, /x-if="isMobile && currentView === 'assistant'"/);
-  for (const [id, name] of [['assistant-thread', 'assistantTranscriptMarkup'], ['assistant-page-thread', 'assistantPageTranscriptMarkup'], ['bot-assistant-thread', 'assistantBotTranscriptMarkup']]) {
+  assert.match(html, /<div\b[^>]*x-data="botAssistant\(\)"[^>]*x-html="assistantBotWorkspaceMarkup"/);
+  for (const [id, name] of [['assistant-thread', 'assistantTranscriptMarkup'], ['assistant-page-thread', 'assistantPageTranscriptMarkup']]) {
     const host = html.match(new RegExp(`<div id="${id}"[^>]*>[\\s\\S]*?x-html="${name}"`))?.[0];
     assert.ok(host, id);
     assert.match(host, /@scroll\.passive="(?:if \(assistantThreadVisible\(\)\) )?assistantThreadScrolled\(\)"/);
-    assert.match(host, new RegExp(`x-html="${name}"`));
   }
+  assert.match(workspace, /<div id="bot-assistant-thread"[^>]*@scroll\.passive="assistantThreadScrolled\(\)"[^>]*>\s*<div[^>]*data-assistant-transcript>/);
+  assert.match(workspace, /x-for="row in assistantThreadRows\(\)"/);
+  assert.match(workspace, /<textarea\b[^>]*id="bot-assistant-input"[^>]*x-model="assistantDraft"/);
   assert.doesNotMatch(html, /x-for="row in assistantThreadRows\(\)"/);
 });
 

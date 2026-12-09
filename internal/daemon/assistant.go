@@ -471,7 +471,7 @@ func (d *Daemon) GetAssistantThread(id string) (web.AssistantThreadInfo, error) 
 	if err != nil {
 		return web.AssistantThreadInfo{}, assistantErr(err)
 	}
-	info := d.assistantThreadInfo(thread, assistantMessages(store, id))
+	info := d.assistantThreadInfo(thread, assistantMessages(store, thread))
 	info.Evidence = d.companionEvidenceInfo(id)
 	return info, nil
 }
@@ -527,16 +527,11 @@ func (d *Daemon) AssistantActivity(q web.AssistantActivityQuery) (web.AssistantA
 	}
 
 	info := web.AssistantActivityInfo{
-		Evidence: d.companionEvidenceInfo(q.ID),
-		Running:  stamp.running,
-		Autonomy: thread.Autonomy,
-		Messages: assistantMessages(store, q.ID),
-	}
-	if len(thread.Submissions) > 0 {
-		info.Submissions = make(map[string]int, len(thread.Submissions))
-		for id, submission := range thread.Submissions {
-			info.Submissions[id] = submission.Turn
-		}
+		Evidence:    d.companionEvidenceInfo(q.ID),
+		Running:     stamp.running,
+		Autonomy:    thread.Autonomy,
+		Messages:    assistantMessages(store, thread),
+		Submissions: botSubmissionTurns(thread),
 	}
 	if pending, ok := d.assistant.gate.Pending(q.ID); ok {
 		info.Gate = &pending
@@ -546,10 +541,10 @@ func (d *Daemon) AssistantActivity(q web.AssistantActivityQuery) (web.AssistantA
 	info.PartialTool = partial.Tool
 
 	preSession := !stamp.sessionSeen && ((thread.Turns == 0 && thread.SessionID == "") ||
-		(stamp.boundary != nil && stamp.boundary.preSession))
+		(stamp.boundary != nil && stamp.boundary.preSession) || thread.Purpose == assistant.PurposeBot)
 	path, err := d.assistantSessionPathStrict(cfg, thread)
 	// A new thread can precede its agent's session directory.
-	if err != nil && (!preSession || !assistantMissingSessionDir(err)) {
+	if err != nil && (!preSession || !assistantMissingSessionDir(err, thread)) {
 		return web.AssistantActivityInfo{}, fmt.Errorf("%w: %v", web.ErrAssistantActivityUnavailable, err)
 	}
 	if path == "" && !preSession {
@@ -568,6 +563,10 @@ func (d *Daemon) AssistantActivity(q web.AssistantActivityQuery) (web.AssistantA
 		if suffix, ok := stamp.boundary.suffix(path, tape); ok {
 			landed = assistantPartialLanded(suffix, info.Partial, partial.Sealed, partial.Truncated)
 		}
+	}
+	version, err = d.prependBotHistory(cfg, thread, &tape, version)
+	if err != nil {
+		return web.AssistantActivityInfo{}, fmt.Errorf("%w: %v", web.ErrAssistantActivityUnavailable, err)
 	}
 	// Turn admission and suppression share this lock. No disk reads run under it.
 	d.assistant.mu.Lock()
@@ -670,7 +669,7 @@ func (d *Daemon) assistantSessionPathStrict(cfg *config.Config, thread assistant
 }
 
 func (d *Daemon) assistantSessionPathLookup(cfg *config.Config, thread assistant.Thread, strict bool) (string, error) {
-	if thread.SessionID == "" && thread.Kind == config.AgentKindClaude {
+	if thread.SessionID == "" && (thread.Kind == config.AgentKindClaude || thread.Purpose == assistant.PurposeBot) {
 		return "", nil
 	}
 	var claudeConfigDir string
@@ -687,7 +686,7 @@ func (d *Daemon) assistantSessionPathLookup(cfg *config.Config, thread assistant
 			claudeConfigDir = d.botClaudeDir(cfg, thread.ID)
 		}
 	}
-	piDir, err := d.assistantThreadStore(cfg, thread.ID).PiSessionDir(thread.ID)
+	piDir, err := assistantPiSessionDir(d.assistantThreadStore(cfg, thread.ID), thread)
 	if err != nil {
 		return "", err
 	}
@@ -697,13 +696,14 @@ func (d *Daemon) assistantSessionPathLookup(cfg *config.Config, thread assistant
 	return assistant.SessionPath(thread.Kind, thread.SessionID, claudeConfigDir, piDir), nil
 }
 
-func assistantMissingSessionDir(err error) bool {
+func assistantMissingSessionDir(err error, thread assistant.Thread) bool {
 	var pe *os.PathError
 	if !errors.As(err, &pe) || !errors.Is(err, os.ErrNotExist) || pe.Op != "open" {
 		return false
 	}
 	base := filepath.Base(pe.Path)
-	if base != "projects" && base != "pi-sessions" {
+	isBotPiDir := thread.Purpose == assistant.PurposeBot && thread.Kind == config.AgentKindPi && base == thread.SessionID
+	if base != "projects" && base != "pi-sessions" && !isBotPiDir {
 		return false
 	}
 	// A broken directory symlink is unavailable, even before the first session.
@@ -736,9 +736,9 @@ func (b *assistantTranscriptBoundary) suffix(path string, tape logfmt.Tape) (log
 func (d *Daemon) assistantTurnBoundary(cfg *config.Config, thread assistant.Thread) *assistantTranscriptBoundary {
 	previous, _ := d.assistant.sampleActivity(thread.ID)
 	preSession := !previous.sessionSeen && ((thread.Turns == 0 && thread.SessionID == "") ||
-		(previous.boundary != nil && previous.boundary.preSession))
+		(previous.boundary != nil && previous.boundary.preSession) || thread.Purpose == assistant.PurposeBot)
 	path, err := d.assistantSessionPathStrict(cfg, thread)
-	if path == "" && (err == nil || (preSession && assistantMissingSessionDir(err))) {
+	if path == "" && (err == nil || (preSession && assistantMissingSessionDir(err, thread))) {
 		if preSession {
 			return &assistantTranscriptBoundary{preSession: true}
 		}
@@ -785,11 +785,11 @@ func (d *Daemon) postAssistantMessagePrepared(id string, req web.AssistantMessag
 }
 
 func (d *Daemon) postAssistantMessagePreparedLocked(id string, req web.AssistantMessageRequest, companionRequest bool, prepare func(*assistant.Store, assistant.Thread, *web.AssistantMessageRequest) error) error {
-	return d.postChatMessageLocked(id, req, companionRequest, "", prepare)
+	return d.postChatMessageLocked(d.config(), id, req, companionRequest, nil, "", prepare)
 }
 
-func (d *Daemon) postChatMessageLocked(id string, req web.AssistantMessageRequest, companionRequest bool, botID string, prepare func(*assistant.Store, assistant.Thread, *web.AssistantMessageRequest) error) error {
-	bot := botID != ""
+func (d *Daemon) postChatMessageLocked(cfg *config.Config, id string, req web.AssistantMessageRequest, companionRequest bool, botReq *web.BotMessageRequest, submissionDigest string, prepare func(*assistant.Store, assistant.Thread, *web.AssistantMessageRequest) error) error {
+	bot := botReq != nil
 	if !bot && assistant.IsBotID(id) {
 		return web.ErrAssistantNotFound
 	}
@@ -797,18 +797,9 @@ func (d *Daemon) postChatMessageLocked(id string, req web.AssistantMessageReques
 	if text == "" {
 		return fmt.Errorf("%w: the message is empty", web.ErrInvalidConfig)
 	}
+	store := d.assistantThreadStore(cfg, id)
 	if err := d.checkAssistantConnection(); err != nil {
 		return err
-	}
-	cfg := d.config()
-	store := d.assistantThreadStore(cfg, id)
-	var submissionDigest string
-	if bot {
-		digest, err := checkBotChatSubmission(cfg, store, botID, id, text, req)
-		if err != nil || digest == "" {
-			return err
-		}
-		submissionDigest = digest
 	}
 	nonce, err := assistantNonce()
 	if err != nil {
@@ -840,10 +831,12 @@ func (d *Daemon) postChatMessageLocked(id string, req web.AssistantMessageReques
 	}
 	var agentCfg config.Agent
 	var privateBotContext string
+	var runContext *assistant.RunContext
+	var rotate bool
 	if bot {
-		agentCfg, err = botChatThreadAgent(cfg, thread)
+		agentCfg, privateBotContext, rotate, err = d.configureBotChatTurn(cfg, &thread)
 		if err == nil {
-			privateBotContext, err = d.botChatContext(cfg, botID)
+			req.Context, runContext, err = d.prepareBotRunContext(thread.BotID, *botReq)
 		}
 	} else {
 		agentCfg, err = assistantThreadAgent(cfg, thread)
@@ -859,7 +852,12 @@ func (d *Daemon) postChatMessageLocked(id string, req web.AssistantMessageReques
 	if slices.Contains(config.Autonomies, req.Autonomy) {
 		thread.Autonomy = req.Autonomy
 	}
-	boundary := d.assistantTurnBoundary(cfg, thread)
+	var boundary *assistantTranscriptBoundary
+	if rotate {
+		boundary = &assistantTranscriptBoundary{preSession: true}
+	} else {
+		boundary = d.assistantTurnBoundary(cfg, thread)
+	}
 	if thread.SessionID == "" {
 		thread.SessionID = newSessionID()
 	}
@@ -867,27 +865,24 @@ func (d *Daemon) postChatMessageLocked(id string, req web.AssistantMessageReques
 	// before the agent writes one leaves nothing to resume, and claude answers
 	// -r on a session it never created with "No conversation found", which
 	// would fail every later message in the thread.
-	resume := thread.Turns > 0 && d.assistantSessionPath(cfg, thread) != ""
+	resume := !rotate && thread.Turns > 0 && d.assistantSessionPath(cfg, thread) != ""
 	thread.Turns++
 	if thread.Turns == 1 {
 		thread.Title = assistant.Title(text)
 	}
 	thread.UpdatedAt = time.Now().UTC()
 
-	var scopedBotEnv map[string]string
-	if bot {
-		scopedBotEnv, err = d.botChatEnv(ctx, cfg, thread, nonce)
-		if err != nil {
-			return err
-		}
-		if thread.Submissions == nil {
-			thread.Submissions = make(map[string]assistant.Submission)
-		}
-		thread.Submissions[req.SubmissionID] = assistant.Submission{Turn: thread.Turns, Digest: submissionDigest}
+	scopedBotEnv, err := d.recordBotSubmission(ctx, cfg, &thread, botReq, nonce, submissionDigest, runContext)
+	if err != nil {
+		return err
 	}
-	// Written before the turn starts, so the gate and the poll both read the
-	// autonomy and the session this turn actually runs with.
-	if err := store.Save(thread); err != nil {
+	// The admission receipt, context marker and session update share one durable write.
+	if rotate {
+		err = store.RotateBotSession(thread)
+	} else {
+		err = store.Save(thread)
+	}
+	if err != nil {
 		return err
 	}
 	// Failed validation/preparation must not erase the previous streamed answer.
@@ -895,11 +890,17 @@ func (d *Daemon) postChatMessageLocked(id string, req web.AssistantMessageReques
 	d.assistant.live.Start(id)
 	d.assistant.nextActivity++
 	stamp := d.assistant.activity[id]
+	if rotate {
+		stamp.sessionSeen = false
+	}
 	stamp.revision, stamp.ready, stamp.boundary = d.assistant.nextActivity, true, boundary
 	d.assistant.activity[id] = stamp
 	d.assistant.mu.Unlock()
 
 	admitted = true
+	if bot {
+		d.broadcastAutomationsUpdated()
+	}
 	d.background.Go(func() {
 		defer cancel()
 		d.runAssistantTurn(ctx, cfg, agentCfg, store, thread, text, req.Context, nonce, resume, privateBotContext, scopedBotEnv)
@@ -1080,7 +1081,13 @@ func assistantPageLines(raw string) []string {
 
 // runAssistantTurn spawns one headless agent process and records what it did.
 func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agentCfg config.Agent, store *assistant.Store, thread assistant.Thread, text, pageContext, nonce string, resume bool, privateBotContext string, scopedBotEnv map[string]string) {
-	defer d.assistant.release(thread.ID)
+	bot := thread.Purpose == assistant.PurposeBot
+	defer func() {
+		d.assistant.release(thread.ID)
+		if bot {
+			d.broadcastAutomationsUpdated()
+		}
+	}()
 
 	log := d.log.With("assistant_thread", thread.ID, "turn", thread.Turns)
 	turn := assistant.Turn{N: thread.Turns, Text: text, Context: pageContext, StartedAt: time.Now().UTC()}
@@ -1111,7 +1118,6 @@ func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agent
 		}
 	}
 
-	bot := thread.Purpose == assistant.PurposeBot
 	spec := assistant.TurnSpec{Prompt: text, SessionID: thread.SessionID, Resume: resume}
 	var env map[string]string
 	if bot {
@@ -1156,7 +1162,7 @@ func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agent
 		}
 	}
 	if agentCfg.IsPi() {
-		dir, err := store.PiSessionDir(thread.ID)
+		dir, err := assistantPiSessionDir(store, thread)
 		if err != nil {
 			finish(err)
 			return
@@ -1562,12 +1568,19 @@ func assistantCallArg(input map[string]any) string {
 	return ""
 }
 
-// assistantMessages reads the thread's turn log for the pane, which shows what
-// was asked alongside the agent's own tape.
-func assistantMessages(store *assistant.Store, id string) []web.AssistantMessage {
-	turns, err := store.Turns(id)
-	if err != nil {
-		return []web.AssistantMessage{}
+func assistantMessages(store *assistant.Store, thread assistant.Thread) []web.AssistantMessage {
+	turns, _ := store.Turns(thread.ID)
+	if thread.Purpose == assistant.PurposeBot {
+		turnErrors := make(map[int]string, len(turns))
+		for _, turn := range turns {
+			turnErrors[turn.N] = turn.Error
+		}
+		messages := make([]web.AssistantMessage, 0, len(thread.Submissions))
+		for _, sub := range thread.Submissions {
+			messages = append(messages, web.AssistantMessage{N: sub.Turn, Text: sub.Text, At: sub.At, Error: turnErrors[sub.Turn], Context: sub.Context})
+		}
+		slices.SortFunc(messages, func(a, b web.AssistantMessage) int { return a.N - b.N })
+		return messages
 	}
 	out := make([]web.AssistantMessage, 0, len(turns))
 	for _, t := range turns {

@@ -65,6 +65,7 @@ func (d *Daemon) botMutationAllowedLocked(ctx context.Context) error {
 type botCapability struct {
 	ctx         context.Context
 	botID       string
+	threadID    string
 	source      bot.Source
 	nonce       string
 	autonomy    string
@@ -86,7 +87,7 @@ func (d *Daemon) matchesWebToken(cfg *config.Config, value string) bool {
 
 func (d *Daemon) botChatEnv(ctx context.Context, cfg *config.Config, thread assistant.Thread, nonce string) (map[string]string, error) {
 	project := cfg.Bots[thread.BotID].Project
-	return d.botExecutionEnv(cfg, botCapability{ctx: ctx, botID: thread.BotID, source: bot.Source{ThreadID: thread.ID, Turn: thread.Turns}, nonce: nonce, autonomy: thread.Autonomy, defaultPath: cfg.Projects[project].Path})
+	return d.botExecutionEnv(cfg, botCapability{ctx: ctx, botID: thread.BotID, threadID: thread.ID, source: bot.Source{Turn: thread.Turns}, nonce: nonce, autonomy: thread.Autonomy, defaultPath: cfg.Projects[project].Path})
 }
 
 func (d *Daemon) botRunEnv(ctx context.Context, run automation.Run) (map[string]string, error) {
@@ -154,7 +155,7 @@ func (d *Daemon) botCapability(token string) (botCapability, error) {
 }
 
 func (d *Daemon) checkBotCapability(capability botCapability, boardWrite bool) error {
-	if capability.source.ThreadID == "" {
+	if capability.threadID == "" {
 		d.automationMu.Lock()
 		defer d.automationMu.Unlock()
 	}
@@ -171,8 +172,8 @@ func (d *Daemon) checkBotCapabilityLocked(capability botCapability, boardWrite b
 	if _, ok := cfg.Bots[capability.botID]; !ok {
 		return web.ErrBotCredential
 	}
-	if capability.source.ThreadID != "" {
-		if !d.assistant.nonceMatches(capability.source.ThreadID, capability.nonce) {
+	if capability.threadID != "" {
+		if !d.assistant.nonceMatches(capability.threadID, capability.nonce) {
 			return web.ErrBotCredential
 		}
 		if boardWrite && capability.autonomy == config.AutonomyRead {
@@ -243,7 +244,7 @@ func (d *Daemon) UseBotTool(ctx context.Context, token string, req web.BotToolRe
 		state, err := d.bots().Load(capability.botID)
 		return state.Current(), err
 	case "memory.write":
-		if capability.source.ThreadID == "" {
+		if capability.threadID == "" {
 			return nil, fmt.Errorf("%w: automation memory is read-only", web.ErrBotActionDenied)
 		}
 		var input struct {
@@ -321,8 +322,8 @@ func botTicketCreateDefaults(args json.RawMessage, path string) (json.RawMessage
 }
 
 func (d *Daemon) applyBotAction(ctx context.Context, capability botCapability, req web.BotToolRequest, args json.RawMessage, action botBoardAction, boardWrite bool) (any, error) {
-	source, _ := json.Marshal(capability.source)
-	key := fmt.Sprintf("bot:%x", sha256.Sum256(append(source, req.RequestID...)))
+	identity, _ := json.Marshal([]any{capability.botID, capability.source, req.RequestID})
+	key := fmt.Sprintf("bot:%x", sha256.Sum256(identity))
 	digest := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%s\n%s", req.Name, args)))
 	if _, loaded := d.botActions.LoadOrStore(key, struct{}{}); loaded {
 		return nil, fmt.Errorf("%w: this action is already pending", web.ErrBotConflict)
@@ -351,7 +352,7 @@ func (d *Daemon) applyBotAction(ctx context.Context, capability botCapability, r
 	defer cancel()
 	stop := context.AfterFunc(capability.ctx, cancel)
 	defer stop()
-	if capability.source.ThreadID != "" && boardWrite {
+	if capability.threadID != "" && boardWrite {
 		kind := assistant.DecisionWrite
 		switch req.Name {
 		case "ticket.delete", "ticket.delete-note", "automation.delete":
@@ -412,11 +413,12 @@ func (d *Daemon) applyBotAction(ctx context.Context, capability botCapability, r
 	if receipt.TicketID != "" {
 		d.broadcastBotTicketActions(receipt.TicketID)
 	}
+	d.broadcastAutomationsUpdated()
 	return result, err
 }
 
 func (d *Daemon) approveBotAction(ctx context.Context, capability botCapability, action, args string, kind assistant.Decision) error {
-	id, done := d.assistant.gate.Park(assistant.Call{ThreadID: capability.source.ThreadID, Tool: action, Arg: args, Kind: kind})
+	id, done := d.assistant.gate.Park(assistant.Call{ThreadID: capability.threadID, Tool: action, Arg: args, Kind: kind})
 	select {
 	case allow := <-done:
 		if allow {

@@ -9,21 +9,24 @@ package assistant
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/worksonmyai/kontora/internal/bot"
 )
 
-// Thread is one chat, which is one agent session. Every field but the counters
-// is fixed when the thread is created: the agent, the model and the working
-// directory cannot move between turns without breaking session resume.
+// Thread is one chat. Ordinary chats pin one agent session. Bot chats
+// keep the earlier sessions when a runtime change requires a new one.
 type Thread struct {
 	// Purpose is fixed at creation. Empty preserves ordinary assistant chats.
 	Purpose string `json:"purpose,omitempty"`
@@ -49,12 +52,26 @@ type Thread struct {
 	// Submissions is bot-only. Save the receipt in the same metadata write as
 	// the turn counter, before the runtime can make any board changes.
 	Submissions map[string]Submission `json:"submissions,omitempty"`
+	BotSessions []BotSession          `json:"bot_sessions,omitempty"`
 }
 
-// Submission records admission, independently of whether a turn completes.
+type BotSession struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+type RunContext struct {
+	bot.RunRef
+	Question string `json:"question,omitempty"`
+}
+
+// Submission records the user message even if the daemon stops before the turn completes.
 type Submission struct {
-	Turn   int    `json:"turn"`
-	Digest string `json:"digest"`
+	Turn    int         `json:"turn"`
+	Digest  string      `json:"digest"`
+	Text    string      `json:"text"`
+	At      time.Time   `json:"at"`
+	Context *RunContext `json:"context,omitempty"`
 }
 
 // Turn is one user message and what running it did.
@@ -124,8 +141,11 @@ func NewID() string {
 // NewCompanionID reserves a namespace disjoint from the general hex IDs.
 func NewCompanionID() string { return "k" + NewID() }
 
-// NewBotID reserves a namespace disjoint from general and companion IDs.
-func NewBotID() string { return botIDPrefix + NewID() }
+// BotChatID is stable within a board's bot store, where bot IDs cannot be reused.
+func BotChatID(botID string) string {
+	hash := sha256.Sum256([]byte(botID))
+	return fmt.Sprintf("%s%x", botIDPrefix, hash[:14])
+}
 
 // TitleMax is where a thread title taken from the first message is cut.
 const TitleMax = 48
@@ -199,7 +219,12 @@ func (s *Store) TurnLogPath(id string, n int) (string, error) {
 }
 
 // Save writes the thread metadata, replacing what was there.
-func (s *Store) Save(t Thread) error {
+func (s *Store) Save(t Thread) error { return s.save(t, false) }
+
+// RotateBotSession saves a bot admission without reusing the previous runtime's session.
+func (s *Store) RotateBotSession(t Thread) error { return s.save(t, true) }
+
+func (s *Store) save(t Thread, rotate bool) error {
 	dir, err := s.Dir(t.ID)
 	if err != nil {
 		return err
@@ -208,8 +233,11 @@ func (s *Store) Save(t Thread) error {
 		return ErrThreadPurpose
 	}
 	previous, loadErr := s.Load(t.ID)
+	if rotate && (loadErr != nil || t.Purpose != PurposeBot || !rotatedBotSession(previous, t)) {
+		return ErrThreadPurpose
+	}
 	if loadErr == nil && (previous.Purpose != t.Purpose || previous.BotID != t.BotID ||
-		(t.Purpose == PurposeBot && !sameBotSession(previous, t))) {
+		(t.Purpose == PurposeBot && !rotate && !sameBotSession(previous, t))) {
 		return ErrThreadPurpose
 	}
 	if loadErr != nil && !errors.Is(loadErr, ErrThreadNotFound) {
@@ -221,6 +249,18 @@ func (s *Store) Save(t Thread) error {
 	}
 	if err := os.MkdirAll(dir, mode); err != nil {
 		return err
+	}
+	if t.Purpose == PurposeBot && errors.Is(loadErr, ErrThreadNotFound) {
+		// Sync the new chat directory and store entries before admitting turns.
+		for _, parent := range []string{s.root, filepath.Dir(s.root)} {
+			f, err := os.Open(parent)
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(f.Sync(), f.Close()); err != nil {
+				return err
+			}
+		}
 	}
 	data, err := json.MarshalIndent(t, "", "  ")
 	if err != nil {
@@ -235,7 +275,23 @@ func (s *Store) Save(t Thread) error {
 func sameBotSession(a, b Thread) bool {
 	return a.Agent == b.Agent && a.Kind == b.Kind && a.RuntimeKey == b.RuntimeKey &&
 		a.Model == b.Model && a.Effort == b.Effort && a.Cwd == b.Cwd &&
-		(a.SessionID == "" || a.SessionID == b.SessionID)
+		(a.SessionID == "" || a.SessionID == b.SessionID) && slices.Equal(a.BotSessions, b.BotSessions)
+}
+
+func rotatedBotSession(a, b Thread) bool {
+	if a.Cwd != b.Cwd || b.SessionID == "" || b.SessionID == a.SessionID || b.Turns != a.Turns+1 {
+		return false
+	}
+	for _, session := range a.BotSessions {
+		if session.ID == b.SessionID {
+			return false
+		}
+	}
+	if a.SessionID == "" {
+		return slices.Equal(a.BotSessions, b.BotSessions)
+	}
+	return len(b.BotSessions) == len(a.BotSessions)+1 && slices.Equal(a.BotSessions, b.BotSessions[:len(a.BotSessions)]) &&
+		b.BotSessions[len(a.BotSessions)] == (BotSession{Kind: a.Kind, ID: a.SessionID})
 }
 
 // Load reads one thread.

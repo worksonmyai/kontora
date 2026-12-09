@@ -6,7 +6,7 @@ import vm from "node:vm";
 import { webcrypto } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { kontoraDetailMarkup } from '../ui/detail_markup.js';
-import { kontoraAssistantMarkup } from '../ui/assistant_markup.js';
+import { assistantBotWorkspaceMarkup, kontoraAssistantMarkup } from '../ui/assistant_markup.js';
 import { kontoraActivityMarkup } from '../ui/activity_markup.js';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -26,9 +26,9 @@ const uiSource = fs
 // The compiled bundle, written by staticjs_test.go. Testing what the daemon
 // serves means the source split cannot drift from what the browser runs.
 // Expand the shared, constant fragments at their actual mounting sites for
-// source assertions about both responsive shells (not runtime ticket content).
+// source assertions about both responsive shells and the bot workspace.
 function indexMarkup() {
-  const fragments = { ...kontoraDetailMarkup(), ...kontoraAssistantMarkup(), ...kontoraActivityMarkup() };
+  const fragments = { ...kontoraDetailMarkup(), ...kontoraAssistantMarkup(), ...kontoraActivityMarkup(), assistantBotWorkspaceMarkup };
   return fs.readFileSync(htmlPath, 'utf8').replace(
     /x-html="((?:detail|assistant|activity)\w+Markup)"><\/div>/g,
     (_, name) => `>${fragments[name]}</div>`,
@@ -17432,7 +17432,7 @@ test("Run settings labels the start stage without saving an implicit first stage
   assert.match(metadata, /\['open', 'todo'\]\.includes\(selectedTicket\?\.status\) \? 'Start at stage' : 'Stage'/);
   assert.match(metadata, /<template x-if="[^\"]*canSetStage\(\)[^\"]*">\s*<select\b[^>]*@change="setStage\(\$event\.target\.value\)"/);
   assert.match(metadata, /x-text="displayStage\(\) \|\| '—'"/);
-  assert.match(metadata, /<option\b[^>]*:value="i === 0 && !selectedTicket\.stage \? '' : s"[^>]*x-text="i === 0 \? s \+ ' \(first\)' : s"/);
+  assert.match(metadata, /<option\b[^>]*:value="i === 0 && !selectedTicket\?\.stage \? '' : s"[^>]*x-text="i === 0 \? s \+ ' \(first\)' : s"/);
   assert.match(metadata, /Pause and wait for the agent to stop before changing stages/);
   assert.match(metadata, /<summary>Details<\/summary>[\s\S]*?>Schedule</);
 });
@@ -18100,7 +18100,7 @@ test("approving a parked write answers the gate and clears the card", async () =
 
 test("approval labels distinguish deletion, writes and unclassified calls", () => {
   const html = indexMarkup();
-  const { state } = assistantState();
+  const { state, requests } = assistantState();
   for (const [kind, label] of [["delete", "delete"], ["write", "change"], ["unknown", "unclassified call"], ["unexpected", "unclassified call"]]) {
     state.assistantGate = { kind };
     assert.equal(state.assistantApprovalLabel(), label);
@@ -18113,6 +18113,7 @@ test("approval labels distinguish deletion, writes and unclassified calls", () =
   state.assistantGate = { tool: 'Bash', arg: 'kontora move al-6ukh todo && other-command' };
   assert.equal(state.mobileAssistantProposal().text, state.assistantGate.arg, 'never hide extra arguments in a proposed command');
   assert.match(state.assistantAutonomies().find((a) => a.key === "auto").hint, /asks for deletes and unclassified calls/);
+  assert.deepEqual(requests, [], "rendering approval labels does not fetch");
 });
 
 test("skipping a parked write sends the refusal", async () => {
@@ -18215,29 +18216,41 @@ test("a refresh that cannot reach the daemon leaves a working pane alone", async
   assert.equal(cold.state.assistantAgent.hint, "The daemon did not answer.");
 });
 
-test("config_reloaded refreshes the assistant payload and the board's config cache", async () => {
+test("config_reloaded refreshes the assistant payload, bot list, and board config cache", async () => {
   const listeners = {};
-  const urls = [];
+  const requests = [];
+  const routes = {
+    "/api/assistant": { enabled: true, agent: "cl", autonomy: "auto" },
+    "/api/assistant/companion": { enabled: false },
+    "/api/bots": { available: true, bots: [{ id: "triage", name: "Triage" }] },
+    "/api/config": { pipelines: ["review"] },
+  };
   const state = loadKontoraState({
     EventSource: class {
       addEventListener(name, fn) { listeners[name] = fn; }
       close() {}
     },
-    fetch: async (url) => {
-      urls.push(url);
-      return { ok: true, status: 200, json: async () => ({ enabled: true, agent: "cl", autonomy: "auto" }) };
+    fetch: async (url, init) => {
+      const method = init?.method || "GET";
+      requests.push(`${method} ${url}`);
+      assert.ok(method === "GET" && Object.hasOwn(routes, url), `unexpected request: ${method} ${url}`);
+      return { ok: true, status: 200, json: async () => routes[url] };
     },
   });
+  state.configCache = { pipelines: ["old"] };
+  state.botsRows = [{ id: "old" }];
   state.connectSSE();
 
   listeners.config_reloaded({ data: "{}" });
   await flushMicrotasks();
 
-  // The real handlers, not stubs: the two mixins that own them are merged into
-  // the same object connectSSE runs on, and a rename would break this.
-  assert.deepEqual(urls, ["/api/assistant", "/api/assistant/companion", "/api/config"]);
+  // The real refresh handlers are merged into the same object connectSSE runs on.
+  assert.deepEqual(requests, ["GET /api/assistant", "GET /api/assistant/companion", "GET /api/bots", "GET /api/config"]);
   assert.equal(state.assistantAgent.agent, "cl");
   assert.equal(state.assistantAutonomy, "auto");
+  assert.equal(state.botsAvailable, true);
+  assert.deepEqual(vmValue(state.botsRows), routes["/api/bots"].bots);
+  assert.deepEqual(vmValue(state.configCache), routes["/api/config"]);
 });
 
 test("the autonomy switch persists and names itself", () => {
@@ -18777,7 +18790,7 @@ test("the pending tool row clears when the message lands in the tape", () => {
   assert.equal(state.assistantPartialTool, "");
 });
 
-test("both assistant row windows can load earlier rows without replacing the shared transcript fragments", () => {
+test("all chat row windows can load earlier rows without replacing the transcript", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
   for (const [id, fragment] of [['assistant-thread', 'assistantTranscriptMarkup'], ['assistant-page-thread', 'assistantPageTranscriptMarkup']]) {
     const host = html.slice(html.indexOf(`id="${id}"`), html.indexOf(`x-html="${fragment}"`));
@@ -18786,11 +18799,13 @@ test("both assistant row windows can load earlier rows without replacing the sha
     assert.match(host, /Load earlier messages and events<\/button>/);
     assert.match(host, /class="assistant-fragment"/);
   }
-  assert.equal([...html.matchAll(/@click="assistantLoadEarlier\(\)"/g)].length, 3);
+  const mounted = indexMarkup();
+  assert.match(mounted, /<div id="bot-assistant-thread"[^>]*>\s*<div[^>]*data-assistant-transcript>\s*<button\b[^>]*x-show="assistantHiddenRows\(\)"[^>]*@click="assistantLoadEarlier\(\)"[^>]*>Load earlier messages<\/button>/);
+  assert.equal([...mounted.matchAll(/@click="assistantLoadEarlier\(\)"/g)].length, 3);
 });
 
 test("every transcript latches the scroll on its own scroll event", () => {
-  const html = fs.readFileSync(htmlPath, "utf8");
+  const html = indexMarkup();
   assert.equal([...html.matchAll(/@scroll\.passive="(?:if \(assistantThreadVisible\(\)\) )?assistantThreadScrolled\(\)"/g)].length, 3);
 });
 
@@ -18808,18 +18823,15 @@ test("the text being typed is in the pane, phone page, and bot chat", () => {
     // Between the two, so the swap to the settled row does not move the text
     // sideways: both land immediately above the working row.
     assert.ok(rows[i] < partial[i] && partial[i] < working[i], "copy " + i + " has the partial out of order");
+    // Mid-stream markdown can render an unterminated fence as a code block
+    // swallowing the rest of the reply, so the partial stays plain text.
+    assert.doesNotMatch(html.slice(partial[i], working[i]), /setProse/, "the typed text must not go through the markdown renderer");
   }
   assert.match(html, /id="assistant-partial"/);
   assert.match(html, /id="assistant-page-partial"/);
   assert.match(html, /id="bot-assistant-partial"/);
   assert.equal([...html.matchAll(/x-text="assistantPartial"/g)].length, 3);
   assert.equal([...html.matchAll(/x-show="assistantPartialTyping"/g)].length, 3);
-
-  // Plain text, not setProse: the markdown cache holds 16 entries keyed on
-  // their source, and mid-stream markdown renders an unterminated fence as a
-  // code block swallowing the rest of the reply.
-  const block = html.slice(partial[0], working[0]);
-  assert.ok(!block.includes("setProse"), "the typed text must not go through the markdown renderer");
 });
 
 test("the poll carries the parked write alongside the tape", () => {
@@ -18902,8 +18914,10 @@ test("the working row is in every chat", () => {
   // for, so the row is off while the gate is up.
   // x-if, not x-show: Alpine's x-show strips the display property when it
   // shows an element again, and the sheet's row carries its display inline.
-  assert.equal([...html.matchAll(/x-if="assistantStreaming && !assistantGate"/g)].length, 3);
-  assert.equal([...html.matchAll(/assistantWorkingLabel\(\)/g)].length, 3);
+  const rows = [...html.matchAll(/<template x-if="assistantStreaming && !assistantGate">([\s\S]*?)<\/template>/g)].map(([, row]) => row);
+  assert.equal(rows.length, 3);
+  assert.equal(rows.filter(row => row.includes('x-text="assistantWorkingLabel()"')).length, 2);
+  assert.equal(rows.filter(row => /x-text="assistantBotName\(\) \+ ' is working'"/.test(row)).length, 1);
   assert.match(html, /id="assistant-page-thread"/, "the page's thread is named so the autoscroll finds it");
 });
 

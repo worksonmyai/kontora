@@ -10,7 +10,7 @@ import (
 
 func TestBotThreadIdentityIsImmutable(t *testing.T) {
 	store := NewStore(t.TempDir())
-	thread := Thread{ID: NewBotID(), Purpose: PurposeBot, BotID: "scout", RuntimeKey: "launcher", Agent: "scout-agent", Model: "sonnet"}
+	thread := Thread{ID: BotChatID("scout"), Purpose: PurposeBot, BotID: "scout", RuntimeKey: "launcher", Agent: "scout-agent", Model: "sonnet"}
 	require.NoError(t, store.Save(thread))
 	loaded, err := store.Load(thread.ID)
 	require.NoError(t, err)

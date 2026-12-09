@@ -48,6 +48,19 @@ const MOBILE_ASSISTANT_PROPOSAL = `
   </section>
 </template>`;
 
+const BOT_RUN_CARD = `
+<template x-if="row.context">
+  <a class="bot-chat-run-card" :href="botsHash(botsId, { run: row.context })" @click.prevent="botsOpen(botsId, { run: row.context })">
+    <span class="bot-chat-run-head">
+      <span class="pipe-tag" data-pipe-color="cyan" x-text="'Run #' + row.context.run"></span>
+      <span class="bot-chat-run-name" x-text="assistantBotRunName(row.context)"></span>
+      <span class="bot-chat-run-note" x-text="row.context.question ? 'answering its question' : 'asking about this run'"></span>
+      <span class="bot-chat-run-go" aria-hidden="true">run ›</span>
+    </span>
+    <span class="bot-chat-run-result" x-show="botsFindRun(row.context)?.result" x-text="botsFindRun(row.context)?.result"></span>
+  </a>
+</template>`;
+
 const assistantTranscript = (mobile = false, bot = false) => `
 <div x-show="assistantReadError" x-cloak role="status" class="font-mono text-[11px] text-warn">
   <span x-text="'Transcript updates unavailable. ' + assistantReadError"></span>
@@ -55,8 +68,11 @@ const assistantTranscript = (mobile = false, bot = false) => `
 </div>
 ${bot ? '' : '<div x-show="companionThread()" x-html="companionEvidenceMarkup"></div>'}
 <template x-if="!assistantMessages.length && !assistantEvents.length">
-  <div class="m-auto max-w-[300px] text-center flex flex-col gap-2">
-    ${bot ? '<p class="text-[13px] text-tx-2 m-0">Send a message when you’re ready to start.</p>' : `
+  <div class="${bot ? 'bot-chat-empty' : 'm-auto max-w-[300px] text-center flex flex-col gap-2'}">
+    ${bot ? `
+    <span class="bot-tile bot-tile-preview" :data-pipe-color="botsIdentityHue(botsId)" x-text="botsMonogram(assistantBotName())" aria-hidden="true"></span>
+    <p x-text="'This is your one conversation with ' + assistantBotName() + '. It keeps everything you tell it, in order.'"></p>
+    <p>Answers to run questions and “Ask about this run” land here too.</p>` : `
     <p class="text-[13px] text-tx-2 m-0" x-text="companionThread() ? 'Ask about the captured records.' : 'Ask about the board.'"></p>
     <p x-show="companionThread()" class="companion-note">Explanations use recorded evidence. The companion cannot run commands or change tickets.</p>
     <p x-show="!companionThread()" class="text-[11.5px] leading-[1.6] text-surface-600 m-0">Ask what is running, why a ticket is stuck, or what the last run changed. Writes use the same API as the CLI.</p>
@@ -66,12 +82,17 @@ ${bot ? '' : '<div x-show="companionThread()" x-html="companionEvidenceMarkup"><
   </div>
 </template>
 <template x-for="row in assistantThreadRows()" :key="row.key">
-  <div :class="${mobile ? "row.msg ? 'mobile-assistant-bubble' : row.event?.kind === 'tool' ? 'mobile-assistant-tool' : 'min-w-0'" : "row.msg ? 'self-end max-w-[85%] rounded-[10px] px-2.5 py-1.5 bg-surface-850 border border-edge-input' : 'min-w-0'"}">
+  <div ${bot ? 'class="bot-chat-row" x-show="row.event?.kind !== \'model\'"' : `:class="${mobile ? "row.msg ? 'mobile-assistant-bubble' : row.event?.kind === 'tool' ? 'mobile-assistant-tool' : 'min-w-0'" : "row.msg ? 'self-end max-w-[85%] rounded-[10px] px-2.5 py-1.5 bg-surface-850 border border-edge-input' : 'min-w-0'"}"`}>
+    ${bot ? `
+    <template x-if="row.day"><div class="bot-chat-day" x-text="assistantBotDayLabel(row.day)"></div></template>
+    ${BOT_RUN_CARD}` : ''}
     <template x-if="row.msg">
-      <div>
-        <span class="block text-[12.5px] leading-[1.5] text-tx whitespace-pre-wrap" x-text="row.msg.text"></span>
+      ${bot ? `<div class="bot-chat-user" :data-bot-turn="row.msg.n" :class="{ 'is-highlighted': Number(botsChatHighlight) === row.msg.n }">
+        <span class="bot-chat-turn" x-text="'turn ' + row.msg.n"></span>
+        <div class="bot-chat-bubble">` : '<div>'}
+        <span class="${bot ? 'bot-chat-user-text' : 'block text-[12.5px] leading-[1.5] text-tx whitespace-pre-wrap'}" x-text="row.msg.text"></span>
         <span x-show="row.msg.error" class="block font-mono text-[10.5px] text-err mt-1" x-text="row.msg.error"></span>
-      </div>
+      ${bot ? '</div>' : ''}</div>
     </template>
     <template x-if="row.event">
       <div class="min-w-0">
@@ -83,18 +104,25 @@ ${bot ? '' : '<div x-show="companionThread()" x-html="companionEvidenceMarkup"><
         </template>
         <template x-if="row.event.kind === 'tool'">
           <div class="assistant-tool-row rounded-[7px] border border-edge-input bg-surface-900">
+            ${bot ? '<div class="bot-chat-tool-line">' : ''}
             <button type="button" @click="toggleAssistantTool(row.event, row.index)" class="w-full flex items-center gap-2 px-2 py-1 text-left min-w-0" :aria-expanded="assistantToolExpanded(row.event, row.index) ? 'true' : 'false'">
               <span class="font-mono text-[10.5px] shrink-0" aria-hidden="true"
                     :class="{ Failed: 'text-err', Succeeded: 'text-ok' }[assistantToolOutcome(row.event)] || 'text-tx-3'"
                     x-text="{ Failed: '✗', Succeeded: '${mobile ? '✓' : '▸'}', 'Outcome unknown': '?' }[assistantToolOutcome(row.event)] || '-'"></span>
               <span class="sr-only" x-text="assistantToolOutcome(row.event)"></span>
-              <span class="font-mono text-[11px] text-tx-3 shrink-0" x-text="row.event.tool"></span>
+              <span class="font-mono text-[11px] text-tx-3 shrink-0${bot ? ' bot-chat-tool-name' : ''}" ${bot ? ':title="row.event.tool"' : ''} x-text="row.event.tool"></span>
               <span class="font-mono text-[11px] text-surface-600 truncate min-w-0" x-text="row.event.arg"></span>
-              <span class="font-mono text-[10px] text-tx-faint shrink-0 ml-auto" x-text="assistantEventTime(row.event)"></span>
+              ${bot ? '' : '<span class="font-mono text-[10px] text-tx-faint shrink-0 ml-auto" x-text="assistantEventTime(row.event)"></span>'}
               <template x-if="assistantToolOutcome(row.event) === 'No result recorded'">
                 <span class="assistant-tool-status" aria-hidden="true">No result recorded</span>
               </template>
             </button>
+            ${bot ? `
+              <template x-for="result in [assistantBotToolResult(row)].filter(Boolean)" :key="result.href">
+                <a class="bot-chat-tool-result" :href="result.href" @click.prevent="assistantBotOpenToolResult(result)" x-text="result.label + ' ›'"></a>
+              </template>
+              <span class="bot-chat-tool-time" x-text="assistantEventTime(row.event).slice(0, 5)"></span>
+            </div>` : ''}
             <template x-if="assistantToolExpanded(row.event, row.index)">
               <div class="px-2 pb-1.5">
                 <pre class="font-mono text-[10.5px] leading-[1.5] text-tx-3 whitespace-pre-wrap m-0 max-h-[240px] overflow-y-auto" x-text="row.event.result || row.event.summary"></pre>
@@ -114,7 +142,7 @@ ${bot ? '' : '<div x-show="companionThread()" x-html="companionEvidenceMarkup"><
   <div id="assistant-partial-tool" class="flex items-center gap-2 font-mono text-[11px] text-surface-600"><span class="shrink-0">▸</span><span x-text="assistantPartialTool"></span></div>
 </template>
 <template x-if="assistantStreaming && !assistantGate">
-  <div class="flex items-center gap-2 font-mono text-[11px] text-surface-600" aria-live="polite"><span x-text="assistantWorkingLabel()"></span></div>
+  <div class="flex items-center gap-2 font-mono text-[11px] text-surface-600" aria-live="polite">${bot ? `<span x-text="assistantBotName() + ' is working'"></span><span class="kblink" aria-hidden="true">▋</span>` : '<span x-text="assistantWorkingLabel()"></span>'}</div>
 </template>
 ${mobile ? MOBILE_ASSISTANT_PROPOSAL : `
 <template x-if="assistantGate">
@@ -151,12 +179,24 @@ const ASSISTANT_SUGGESTIONS = `
     </div>`;
 
 const ASSISTANT_INPUT = `id="assistant-input" x-model="assistantDraft" @input="assistantDraftChanged()" @keydown="assistantComposerKey($event)" @compositionstart="assistantCompositionStart()" @compositionend="assistantCompositionEnd()" @blur="assistantCompositionReset()" aria-label="Message the assistant" role="combobox" aria-multiline="true" :aria-controls="assistantComposerID('menu')" :aria-expanded="!!assistantMenu" :aria-activedescendant="assistantMenu ? assistantComposerID('suggestion-' + assistantMenu.index) : null" aria-autocomplete="list"`;
-const ASSISTANT_COMPOSER = `
+const BOT_COMPOSER_CONTEXT = `
+<template x-if="botsChatContext?.context">
+  <div class="bot-chat-context-bar">
+    <span class="bot-chat-context-chip" data-pipe-color="cyan">
+      <a :href="botsHash(botsId, { run: botsChatContext?.context })" @click.prevent="botsOpen(botsId, { run: botsChatContext?.context })" x-text="'about ' + assistantBotRunTitle(botsChatContext?.context)"></a>
+      <button type="button" aria-label="Remove run context" :disabled="assistantSending" @click="assistantBotRemoveContext()">×</button>
+    </span>
+    <span class="bot-chat-saved-answer" x-show="assistantBotSavedAnswer()" id="assistant-saved-answer">your saved answer · Send submits it; the run will not restart</span>
+  </div>
+</template>`;
+
+const assistantComposer = (bot = false) => `
 <!-- Composer -->
 <template x-if="(assistantEnabled() || companionThread()) && assistantView === 'thread' && assistantThreadVisible()">
-  <div class="assistant-composer shrink-0 border-t border-surface-700 p-2 relative" @keydown.escape="if (assistantMenu || assistantAutonomyOpen) { $event.preventDefault(); $event.stopPropagation(); assistantMenu = null; assistantAutonomyOpen = false; }">
+  <div class="${bot ? 'bot-chat-composer' : 'assistant-composer shrink-0 border-t border-surface-700 p-2 relative'}" @keydown.escape="if (assistantMenu || assistantAutonomyOpen) { $event.preventDefault(); $event.stopPropagation(); assistantMenu = null; assistantAutonomyOpen = false; }">
     ${ASSISTANT_SUGGESTIONS}
-    <textarea ${ASSISTANT_INPUT} rows="2" placeholder="Ask about the board. / for commands, @ for a ticket" class="w-full resize-none rounded-[8px] bg-surface-900 border border-edge-input px-2.5 py-2 text-[12.5px] leading-[1.5] text-tx placeholder:text-surface-600 outline-none focus:border-edge-hover transition-colors"></textarea>
+    ${bot ? BOT_COMPOSER_CONTEXT : ''}
+    <textarea ${bot ? ASSISTANT_INPUT.replace('Message the assistant', 'Message the bot') : ASSISTANT_INPUT} rows="2" ${bot ? `:readonly="assistantBotSavedAnswer()" :aria-describedby="assistantBotSavedAnswer() && botsChatContext ? assistantComposerID('saved-answer') : null" :placeholder="'Message ' + assistantBotName() + '…'" class="bot-chat-input"` : 'placeholder="Ask about the board. / for commands, @ for a ticket" class="w-full resize-none rounded-[8px] bg-surface-900 border border-edge-input px-2.5 py-2 text-[12.5px] leading-[1.5] text-tx placeholder:text-surface-600 outline-none focus:border-edge-hover transition-colors"'}></textarea>
     <div class="assistant-composer-actions flex items-center gap-2 mt-1.5">
       <div class="relative">
         <span x-show="companionThread()" class="companion-note">Observation only</span>
@@ -170,13 +210,14 @@ const ASSISTANT_COMPOSER = `
           </template>
         </div>
       </div>
-      <span class="assistant-agent font-mono text-[10px] text-tx-faint truncate min-w-0" x-text="assistantAgent ? assistantAgent.agent : ''"></span>
+      <span class="assistant-agent font-mono text-[10px] text-tx-faint truncate min-w-0" x-text="${bot ? `assistantAgent.agent + ' · ⏎ send · ⇧⏎ newline'` : `assistantAgent ? assistantAgent.agent : ''`}"></span>
       <button type="button" x-show="assistantStreaming" @click="stopAssistantTurn()" class="ml-auto font-mono text-[11px] h-[24px] px-2.5 rounded-[6px] bg-surface-900 border border-edge-input text-tx-3 hover:text-err">Stop</button>
       <button type="button" id="assistant-send" x-show="!assistantStreaming" @click="sendAssistantMessage()" :disabled="assistantSending || !assistantDraft.trim() || (companionThread() ? !companionCanAsk() : assistantSecondaryContext())" class="ml-auto font-mono text-[11.5px] h-[24px] px-3 rounded-[6px] bg-accent text-accent-fg hover:bg-accent-bright disabled:opacity-40">Send</button>
     </div>
   </div>
 </template>`;
 
+const ASSISTANT_COMPOSER = assistantComposer();
 const MOBILE_ASSISTANT_COMPOSER = `
 <template x-if="(assistantEnabled() || companionThread()) && assistantView === 'thread' && assistantThreadVisible()">
   <div class="mobile-assistant-compose">
@@ -197,6 +238,55 @@ const MOBILE_ASSISTANT_COMPOSER = `
 const pageIDs = markup => markup.replace(/((?:id|aria-describedby|aria-labelledby)="assistant-)/g, '$1page-');
 const botIDs = markup => markup.replace(/((?:id|aria-describedby|aria-labelledby)=")assistant-/g, '$1bot-assistant-');
 
+const BOT_ASSISTANT_TRANSCRIPT = botIDs(assistantTranscript(false, true));
+const BOT_ASSISTANT_COMPOSER = botIDs(assistantComposer(true));
+
+export const assistantBotWorkspaceMarkup = `
+<section class="bot-chat-main" aria-label="Bot chat">
+  <header class="bot-chat-header" :class="{ 'is-mobile': isMobile }">
+    <a class="bot-chat-back" x-show="isMobile" :href="botsHash(botsId, {})" @click.prevent="botsOpen(botsId)" aria-label="Back to bot">‹</a>
+    <span class="bot-tile bot-tile-sm" :data-pipe-color="botsIdentityHue(botsId)" x-text="botsMonogram(assistantBotName())" aria-hidden="true"></span>
+    <div class="bot-chat-identity">
+      <a :href="botsHash(botsId, {})" @click.prevent="botsOpen(botsId)" x-text="assistantBotName()"></a>
+      <span x-text="'one continuous chat · ' + assistantAgent.agent + ' · autonomy ' + assistantEffectiveAutonomy()"></span>
+    </div>
+  </header>
+  <div id="bot-assistant-thread" class="bot-chat-scroll" role="region" aria-label="Bot chat transcript" tabindex="0" x-data="assistantPageScrollOwner()" @scroll.passive="assistantThreadScrolled()">
+    <div class="bot-chat-transcript" data-assistant-transcript>
+      <button type="button" class="bot-chat-earlier" x-show="assistantHiddenRows()" @click="assistantLoadEarlier()">Load earlier messages</button>
+      ${BOT_ASSISTANT_TRANSCRIPT}
+    </div>
+  </div>
+  <div class="bot-chat-compose-panel">
+    <p x-show="assistantError" class="bot-chat-error" role="alert" x-text="assistantError"></p>
+    ${BOT_ASSISTANT_COMPOSER}
+  </div>
+</section>
+<aside class="bot-chat-rail" aria-label="In this chat" x-show="!isMobile">
+  <section class="bot-chat-summary">
+    <h2>This chat</h2>
+    <p class="bot-chat-count" x-text="assistantBotTurnCount() + (assistantBotTurnCount() === 1 ? ' turn' : ' turns') + ' · ' + assistantBotReceipts().length + (assistantBotReceipts().length === 1 ? ' change' : ' changes')"></p>
+    <p x-text="assistantBotName() + ' keeps one conversation. Run follow-ups and answers are threaded in by date.'"></p>
+  </section>
+  <section>
+    <h2>Changes made here</h2>
+    <p x-show="!assistantBotReceipts().length">Nothing changed from chat yet.</p>
+    <template x-for="change in assistantBotChanges()" :key="change.receipt.id">
+      <a class="bot-chat-change" :href="botsHash(botsId, { chat: true, turn: change.turn })" @click.prevent="assistantBotOpenTurn(change.turn)">
+        <span :title="change.receipt.action" x-text="change.receipt.action"></span>
+        <span :title="change.target" x-text="change.target"></span>
+        <span x-text="'turn ' + change.turn"></span>
+      </a>
+    </template>
+  </section>
+  <section x-show="assistantBotRunsDiscussed().length">
+    <h2>Runs discussed</h2>
+    <template x-for="run in assistantBotRunsDiscussed()" :key="botsRunKey(run)">
+      <a class="bot-chat-discussed-run" :href="botsHash(botsId, { run })" @click.prevent="botsOpen(botsId, { run })" x-text="assistantBotRunTitle(run)"></a>
+    </template>
+  </section>
+</aside>`;
+
 export function kontoraAssistantMarkup() {
   return {
     assistantContextMarkup: ASSISTANT_CONTEXT,
@@ -207,7 +297,7 @@ export function kontoraAssistantMarkup() {
     assistantPageTranscriptMarkup: pageIDs(assistantTranscript(true)),
     assistantPageConfigureMarkup: pageIDs(ASSISTANT_CONFIGURE),
     assistantPageComposerMarkup: pageIDs(MOBILE_ASSISTANT_COMPOSER),
-    assistantBotTranscriptMarkup: botIDs(assistantTranscript(false, true)),
-    assistantBotComposerMarkup: botIDs(ASSISTANT_COMPOSER).replace('Message the assistant', 'Message the bot').replace('Ask about the board. / for commands, @ for a ticket', 'Message the bot…'),
+    assistantBotTranscriptMarkup: BOT_ASSISTANT_TRANSCRIPT,
+    assistantBotComposerMarkup: BOT_ASSISTANT_COMPOSER,
   };
 }

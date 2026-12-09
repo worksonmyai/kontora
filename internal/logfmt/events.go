@@ -116,6 +116,17 @@ func (t *Tape) markUnstable(i int) {
 	}
 }
 
+// PrependEvents adds a completed session before the current tape.
+func (t *Tape) PrependEvents(events []Event) {
+	if len(events) == 0 {
+		return
+	}
+	t.Events = slices.Concat(events, t.Events)
+	if t.unstableRow != nil {
+		t.unstableRow = new(*t.unstableRow + len(events))
+	}
+}
+
 // StableCount is the number of leading events that can no longer change. A tool
 // event's result is written onto the event when the tool returns, so everything
 // from the earliest tool still awaiting its result onward may still be

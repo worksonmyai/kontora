@@ -512,8 +512,12 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 	}
 	agents := slices.Sorted(maps.Keys(cfg.Agents))
 	agentInfos := make([]web.AgentInfo, len(agents))
+	botAgents := make([]string, 0, len(agents))
 	for i, name := range agents {
 		agent := cfg.Agents[name]
+		if agent.Kind() != "" {
+			botAgents = append(botAgents, name)
+		}
 		model, effort := agent.Effective("", "")
 		agentInfos[i] = web.AgentInfo{
 			Name:   name,
@@ -568,6 +572,7 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		PipelineInfos:   infos,
 		Agents:          agents,
 		AgentInfos:      agentInfos,
+		BotAgents:       botAgents,
 		Projects:        projects,
 		DefaultAgent:    cfg.DefaultAgent,
 		DefaultPipeline: cfg.DefaultPipeline,

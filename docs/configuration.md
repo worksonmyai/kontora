@@ -188,8 +188,8 @@ keeps names for unchanged paths. Changes require a restart. See
 ## Bots
 
 Open **Bots** on the board to create a specialist. On a phone, find **Bots** under **More**.
-A bot has its own chats and learned notes. The ordinary `assistant.agent` can be unset.
-Opening a bot or a saved chat does not start a turn. Bot turns and attached runs require a running web listener that has loaded a [web token](#web-token-file).
+Each bot has one conversation and its own learned notes. The ordinary `assistant.agent` can be unset.
+Opening a bot or its conversation does not start a turn. Bot turns and attached runs require a running web listener that has loaded a [web token](#web-token-file).
 
 ```yaml
 bots:
@@ -204,8 +204,9 @@ bots:
 The map key is the permanent ID. Use a lowercase letter first, then lowercase
 letters, digits, or hyphens, up to 63 characters. `agent` names a configured
 Claude or Pi agent. `project`, if set, is the default project for tickets created
-from bot chats. Attached runs keep their own repository. `brief` is the operator's instruction for future turns
-and runs. Changing the profile's agent does not move an existing chat to a new session.
+from chat. Attached runs keep their own repository. `brief` gives instructions for
+future turns and runs. Changing the chat agent starts a new model session on the
+next turn. The board keeps the transcript, but the new session does not replay old turns.
 
 Bots use the guarded configuration editor. You must detach a bot's automations
 before deleting the profile. A deleted ID cannot be reused. Back up the private

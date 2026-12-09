@@ -11,7 +11,7 @@ import (
 func TestMemoryRevisionAndUndo(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "state")
 	store := NewStore(root)
-	source := Source{ThreadID: "chat", Turn: 1}
+	source := Source{Turn: 1}
 	first, err := store.WriteMemory("scout", 0, "first rule", source)
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), first.Revision)

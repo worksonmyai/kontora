@@ -72,15 +72,6 @@ func botProfile(id string, profile config.BotProfile) web.BotProfile {
 	return web.BotProfile{ID: id, Name: profile.Name, Brief: profile.Brief, Agent: profile.Agent, Project: profile.Project}
 }
 
-func (d *Daemon) ListBots() []web.BotProfile {
-	profiles := d.config().Bots
-	out := make([]web.BotProfile, 0, len(profiles))
-	for _, id := range slices.Sorted(maps.Keys(profiles)) {
-		out = append(out, botProfile(id, profiles[id]))
-	}
-	return out
-}
-
 func (d *Daemon) PutBot(id string, profile web.BotProfile, createOnly bool) error {
 	if !config.ValidBotID(id) || (profile.ID != "" && profile.ID != id) {
 		return fmt.Errorf("%w: invalid profile ID", web.ErrInvalidBot)
@@ -159,5 +150,8 @@ func (d *Daemon) UndoBotMemory(id string, expected, revision uint64) error {
 		return web.ErrBotNotFound
 	}
 	_, err := d.bots().UndoMemory(id, expected, revision)
+	if err == nil {
+		d.broadcastAutomationsUpdated()
+	}
 	return botError(err)
 }

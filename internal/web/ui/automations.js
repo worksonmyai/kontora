@@ -248,6 +248,43 @@ export function kontoraAutomations() {
       return (/^[a-z]/.test(slug) ? slug : 'automation-' + slug).slice(0, 100).replace(/-$/, '');
     },
     automationsDirty() { return this.automationsEditing && JSON.stringify(this.automationsDraft) !== this.automationsBaseline; },
+    automationsBotOptions() {
+      const bots = this.botsRows || [];
+      const id = this.automationsDraft.bot_id;
+      const options = [{ id: '', name: 'No bot' }, ...bots];
+      // Keep the attachment visible when the bot list has not loaded.
+      if (id && !bots.some(bot => bot.id === id)) options.push({ id, name: id });
+      return options;
+    },
+    automationsPickBot(id) {
+      this.automationsDraft.bot_id = id;
+      this.automationsDraft.unattended = false;
+      this.automationsDraftChanged();
+    },
+    automationsCanGrant() {
+      const { id, bot_id: botID } = this.automationsDraft;
+      const saved = this.automationsRow();
+      return !!(id && botID && saved?.id === id && saved.bot_id === botID);
+    },
+    automationsGrantOn() {
+      return this.automationsCanGrant() && this.automationsDraft.unattended;
+    },
+    automationsToggleGrant() {
+      if (!this.automationsCanGrant() || this.automationsPending || this.automationsCreate) return;
+      this.automationsDraft.unattended = !this.automationsDraft.unattended;
+      this.automationsDraftChanged();
+    },
+    automationsGrantHelp() {
+      const id = this.automationsDraft.bot_id;
+      if (!id) return 'Attach a bot first. A grant belongs to one attachment.';
+      if (!this.automationsCanGrant()) return 'Save the attachment before granting unattended changes. A new or changed attachment starts without a grant.';
+      if (this.automationsGrantOn()) return 'On. Bot tools in this automation’s runs can change or delete board records without asking.';
+      const name = this.botsRows?.find(bot => bot.id === id)?.name || id;
+      return 'Off. Runs get ' + name + '’s brief and memory and can ask questions, but cannot change the board.';
+    },
+    automationsDraftSpec() {
+      return automationsSpec({ ...this.automationsDraft, unattended: this.automationsGrantOn() });
+    },
     automationsConfirmReplace() {
       if (this.automationsPending) return false;
       return (!this.automationsDirty() && !this.automationsCreate) || window.confirm(this.automationsCreate
@@ -490,7 +527,7 @@ export function kontoraAutomations() {
       this.automationsSchedulePreview();
       const seq = ++this.automationsYAMLSeq;
       const key = this.automationsKey();
-      const spec = automationsSpec(this.automationsDraft);
+      const spec = this.automationsDraftSpec();
       try {
         const yaml = await import('/vendor/yaml@2.8.1/yaml.mjs');
         const text = yaml.stringify({ automations: { [key]: spec } }, { lineWidth: 0 });
@@ -513,14 +550,14 @@ export function kontoraAutomations() {
       if (!this.automationsCanSave()) return;
       const draft = this.automationsDraft;
       const seq = this.automationsEditorSeq;
-      if (!draft.id && !this.automationsCreate) this.automationsCreate = { request_id: automationsID(), key: this.automationsKey(), definition: automationsSpec(draft), runNow };
+      if (!draft.id && !this.automationsCreate) this.automationsCreate = { request_id: automationsID(), key: this.automationsKey(), definition: this.automationsDraftSpec(), runNow };
       const create = this.automationsCreate;
       this.automationsPending = true;
       this.automationsNotice = '';
       let saved;
       try {
         const payload = create ? { request_id: create.request_id, key: create.key, definition: create.definition }
-          : { revision: draft.revision, definition: automationsSpec(draft) };
+          : { revision: draft.revision, definition: this.automationsDraftSpec() };
         saved = this.automationsUpsert(await this.automationsRequest(draft.id ? '/' + encodeURIComponent(draft.id) : '', this.automationsJSON(draft.id ? 'PUT' : 'POST', payload)));
         if (seq !== this.automationsEditorSeq) return;
         this.automationsCreate = null;

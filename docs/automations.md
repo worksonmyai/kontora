@@ -146,10 +146,13 @@ kontora bot-tool question.submit '{"text":"Which branch should I report on?"}'
 If you omit `--request-id`, the command prints one to standard error before
 sending. To retry, use the same ID, operation, and exact JSON text.
 
-The question appears in **Bots** after the run finishes. Open its answer chat
-and send the saved answer there. The run stays terminal. **Ask about this run**
-also works for a retained report after its automation is deleted. The chat uses
-that run's result summary and links to the logs.
+The question appears under **Needs you** after the run finishes. Saving an
+answer opens the bot's chat with the answer as a draft. Select **Send** to
+submit it. The automation run does not restart.
+
+Each bot has one conversation. Answers and **Ask about this run** add a linked
+run card to the conversation when you send the message. You can ask about a
+retained run after its automation is deleted.
 
 ## Schedules
 

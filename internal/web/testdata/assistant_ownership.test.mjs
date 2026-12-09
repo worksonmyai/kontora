@@ -127,24 +127,31 @@ for (const storageFails of [false, true]) {
 for (const answer of [false, true]) {
   test(`bot retries reuse the submission ID for ${answer ? 'a saved answer' : 'an ordinary message'}`, async () => {
     const sent = [], admitted = {};
+    const draft = { text: 'Same text', context: { automation_id: 'auto-release', run: 9 }, question: 'release-question', submission_id: 'run-answer' };
     let showAdmission = false;
     const h = harness((url, options) => {
       if (!url.endsWith('/messages')) return response(showAdmission ? { autonomy: 'auto', submissions: { ...admitted } } : { autonomy: 'auto' });
+      assert.equal(url, '/api/bots/scout/chat/messages');
       const body = JSON.parse(options.body);
       sent.push(body);
       admitted[body.submission_id] ||= Object.keys(admitted).length + 1;
       if (sent.length === 1) throw Error('lost accepted response');
       return response({}, 202);
     }, { botID: 'scout' });
-    const thread = { id: 'botsaved', autonomy: 'auto', ...(answer ? { answer_submission_id: 'run-answer' } : {}) };
-    h.state.assistantMountBot(thread, {}, 'Same text');
+    if (answer) h.state.botsChatContext = draft;
+    h.state.assistantMountBot({ id: 'botsaved', autonomy: 'auto', turns: 1 }, {});
+    if (!answer) h.edit('Same text');
     await flush();
     await h.state.sendAssistantMessage();
     await flush();
     assert.equal(h.state.assistantDraft, 'Same text');
     assert.match(h.state.assistantError, /lost accepted response/);
     assert.ok(sent[0].submission_id);
-    if (answer) assert.equal(sent[0].submission_id, thread.answer_submission_id);
+    if (answer) {
+      assert.equal(sent[0].submission_id, draft.submission_id);
+      assert.deepEqual(sent[0].context, draft.context);
+      assert.equal(sent[0].question, draft.question);
+    }
 
     h.state.setAssistantAutonomy('read');
     h.state._mergeAssistantActivity({ running: true, autonomy: 'auto' });
@@ -153,14 +160,15 @@ for (const answer of [false, true]) {
     h.state._mergeAssistantActivity({ running: false, autonomy: 'auto' });
     showAdmission = true;
     await h.state.sendAssistantMessage();
-    assert.equal(sent[1].submission_id, sent[0].submission_id);
-    assert.equal(sent[1].autonomy, 'read');
+    assert.deepEqual(sent[1], { ...sent[0], autonomy: 'read' });
     assert.equal(h.state.assistantDraft, '');
 
     h.edit('Same text');
     await h.state.sendAssistantMessage();
     assert.notEqual(sent[2].submission_id, sent[0].submission_id);
     assert.equal(sent[2].autonomy, 'read');
+    assert.equal(sent[2].context, undefined);
+    assert.equal(sent[2].question, undefined);
     h.state.assistantDestroy();
   });
 }
@@ -193,10 +201,16 @@ test('bot activity acknowledges an accepted submission by ID without clearing a 
   }
 });
 
-test('bot mount cannot restore a saved answer after admission but before a usable transcript', () => {
-  const h = harness(() => response({}), { botID: 'scout' });
-  h.state.assistantMountBot({ id: 'botsaved', turns: 1, autonomy: 'ask' }, {}, 'Prepared saved answer');
+test('bot activity clears a saved answer already admitted to the chat without waiting for the transcript', async () => {
+  const h = harness(() => response({ submissions: { 'run-answer': 2 } }), { botID: 'scout' });
+  h.state.botsChatContext = { text: 'Prepared saved answer', context: { automation_id: 'auto-release', run: 9 },
+    question: 'release-question', submission_id: 'run-answer' };
+  h.state.assistantMountBot({ id: 'botsaved', turns: 2, autonomy: 'ask' }, {});
+  await flush();
   assert.equal(h.state.assistantDraft, '');
+  assert.equal(h.state.botsChatContext, null);
+  assert.ok(h.requests.some(r => r.url.startsWith('/api/bots/scout/chat/activity?')));
+  assert.ok(h.requests.every(r => r.options?.method !== 'POST'));
   h.state.assistantDestroy();
 });
 

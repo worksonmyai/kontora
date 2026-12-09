@@ -166,6 +166,15 @@ On December 9, 2026, Alexander Akhmetov approved the updated
 `settings-general-desktop-dark`, `settings-agents-desktop-dark`, and
 `settings-access-desktop-light`.
 
+On December 9, 2026, Alexander Akhmetov approved seven updates for Bots
+navigation and the sign-in wording in Server & access:
+
+- `board-bb-desktop-dark` and `board-bb-desktop-light`
+- `automation-desktop-sidebar-dark`
+- `more-mobile-dark`
+- `settings-general-desktop-dark`, `settings-agents-desktop-dark`, and
+  `settings-access-desktop-light`
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

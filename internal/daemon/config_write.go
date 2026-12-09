@@ -115,7 +115,7 @@ func (d *Daemon) validateConfigDraft(content string) error {
 	if err != nil {
 		return err
 	}
-	if d.pocketIDConfigPath != "" {
+	if d.pocketIDConfigPath != "" || next.PocketIDConfigPath != "" {
 		next.ApplyEnvOverrides()
 		if d.configOverride != nil {
 			d.configOverride(next)

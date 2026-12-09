@@ -26,6 +26,7 @@ For setup and examples, see the [Configuration reference](https://worksonmyai.gi
 | `logs_dir` | `~/.kontora/logs` | Where agent logs, assistant chats and plugin logs are stored. |
 | `plugins_dir` | `~/.kontora/plugins` | Base for relative plugin paths and local state. Requires a restart. |
 | `plugins` | none | Named Lua scripts. See Plugins. |
+| `pocket_id` | none | Private Pocket ID YAML path, absolute or relative to the selected config directory. Enables native sign-in at startup. |
 | `branch_prefix` | `kontora` | Prefix of a ticket's work branch. A project can override it. |
 | `branch_naming` | `mode: slug` | How a ticket with an empty `branch` is named. `off` uses `<prefix>/<id>`. |
 | `default_agent` | inferred | Agent for tickets with no pipeline. Defaults to `claude` when an agent has that name, otherwise the only agent. |
@@ -849,6 +850,9 @@ These need a restart: `tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`,
 the `web` block except for `web.theme`, and the whole `metrics` block. A reload
 keeps the running value and logs a warning naming each ignored field. A file
 that fails to load leaves the running configuration in place.
+
+To add, change, or remove `pocket_id`, stop the daemon and edit `config.yaml`
+directly. Raw Settings saves and config reloads refuse changes to this field.
 
 ## Compatibility
 

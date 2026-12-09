@@ -1114,18 +1114,18 @@ Runs the daemon in the foreground. Only one instance per config directory: a sec
 |------|-------------|
 | `--address HOST` | Web server listen address, overriding `web.host`. |
 | `--port PORT` | Web server port, overriding `web.port`. |
-| `--pocket-id-config PATH` | Enable native Pocket ID browser sign-in. Pass the absolute path to the [private Pocket ID config file](configuration.md#pocket-id-config-file). |
+| `--pocket-id-config PATH` | Enable native Pocket ID browser sign-in with an absolute path to the [private Pocket ID config file](configuration.md#pocket-id-config-file). Overrides `pocket_id`. |
 
 The daemon reads a [web token file](configuration.md#web-token-file) only at
 startup. It skips the read if the listener is disabled or a nonblank
 `KONTORA_WEB_TOKEN` overrides the file. Restart the daemon to apply a new token.
 
-`--pocket-id-config` requires an enabled web listener and one HTTPS board
-hostname in `web.allowed_hosts`. The public HTTPS route must use port 443.
-The daemon can listen on a different port. Native sign-in cannot run with
-restricted authority mode or bb embedding (`web.bb_origin`). Restart the daemon
-to apply updated Pocket ID credentials. Omit the flag for legacy shared-token
-or OAuth2 Proxy setups.
+Native sign-in requires an enabled web listener and one HTTPS board hostname
+in `web.allowed_hosts`. The public HTTPS route must use port 443. The daemon
+can listen on a different port. Native sign-in cannot run with restricted
+authority mode or bb embedding (`web.bb_origin`). Restart the daemon to apply
+updated Pocket ID credentials. Omit both `pocket_id` and `--pocket-id-config`
+for legacy shared-token or OAuth2 Proxy setups.
 
 ### `kontora setup [--agent | --recipe NAME]`
 

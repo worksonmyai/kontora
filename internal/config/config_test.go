@@ -1319,6 +1319,33 @@ func TestLoadWebTheme(t *testing.T) {
 	}
 }
 
+func TestLoadPocketIDConfigPath(t *testing.T) {
+	base := "agents:\n  claude:\n    binary: claude\n"
+	for _, tc := range []struct {
+		name, input, want string
+		invalid           bool
+	}{
+		{name: "omitted"},
+		{name: "relative", input: "pocket_id: ./pocket-id/pocket-id.yaml\n", want: "./pocket-id/pocket-id.yaml"},
+		{name: "absolute", input: "pocket_id: /config/pocket-id.yaml\n", want: "/config/pocket-id.yaml"},
+		{name: "null", input: "pocket_id:\n", invalid: true},
+		{name: "blank", input: "pocket_id: ' '\n", invalid: true},
+		{name: "boolean", input: "pocket_id: false\n", invalid: true},
+		{name: "mapping", input: "pocket_id: {client_secret: private}\n", invalid: true},
+		{name: "merged null", input: "<<: {pocket_id: null}\n", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadReader(strings.NewReader(base + tc.input))
+			if tc.invalid {
+				require.EqualError(t, err, "pocket_id must be a nonempty path to a private Pocket ID YAML file")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.PocketIDConfigPath)
+		})
+	}
+}
+
 func TestLoadMetrics(t *testing.T) {
 	base := `
 tickets_dir: /tmp/tasks

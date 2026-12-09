@@ -118,6 +118,7 @@ type Config struct {
 	Author                       string                        `yaml:"author"`
 	TmuxSession                  string                        `yaml:"tmux_session"`
 	Web                          Web                           `yaml:"web"`
+	PocketIDConfigPath           string                        `yaml:"pocket_id,omitempty"`
 	Agents                       map[string]Agent              `yaml:"agents"`
 	Stages                       map[string]Stage              `yaml:"stages"`
 	Pipelines                    map[string]PipelineDefinition `yaml:"pipelines"`
@@ -800,7 +801,7 @@ func LoadReader(r io.Reader, options ...LoadOption) (*Config, error) {
 	if err := validateGraphAliases(&document); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
-	if err := validateWebYAML(&document); err != nil {
+	if err := validateWebSettingsYAML(&document); err != nil {
 		return nil, err
 	}
 	var cfg Config
@@ -827,14 +828,19 @@ func LoadReader(r io.Reader, options ...LoadOption) (*Config, error) {
 	return &cfg, nil
 }
 
-// Inspect the effective nodes before the typed decoder can coerce a theme
-// scalar or handle a null-tagged token without calling its decoder.
-func validateWebYAML(document *yaml.Node) error {
+// Inspect effective YAML nodes before the typed decoder can coerce scalars or
+// skip null values for security settings.
+func validateWebSettingsYAML(document *yaml.Node) error {
 	var fields struct {
-		Web struct{ Theme, Token yaml.Node }
+		PocketID yaml.Node `yaml:"pocket_id"`
+		Web      struct{ Theme, Token yaml.Node }
 	}
 	if err := document.Decode(&fields); err != nil {
 		return fmt.Errorf("parsing config: %w", err)
+	}
+	if path := unalias(&fields.PocketID); !path.IsZero() && (path.Kind != yaml.ScalarNode || path.ShortTag() != "!!str" ||
+		strings.TrimSpace(path.Value) == "" || strings.ContainsAny(path.Value, "\x00\r\n")) {
+		return errors.New("pocket_id must be a nonempty path to a private Pocket ID YAML file")
 	}
 	if token := unalias(&fields.Web.Token); token.ShortTag() == "!!null" && token.Kind != yaml.ScalarNode && !token.IsZero() {
 		return invalidWebTokenSource()

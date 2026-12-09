@@ -575,9 +575,17 @@ daemon's startup environment so it reads the file on restart.
 
 ### Pocket ID config file
 
-Enable [native Pocket ID sign-in](remote.md#sign-in-with-pocket-id) with
-`kontora start --pocket-id-config /absolute/path/to/pocket-id.yaml`.
-The private file is separate from `config.yaml`. Set these three fields:
+To enable [native Pocket ID sign-in](remote.md#sign-in-with-pocket-id), set
+`pocket_id` at the top level of `config.yaml`:
+
+```yaml
+pocket_id: ./pocket-id/pocket-id.yaml
+```
+
+Use an absolute path or a path relative to the directory containing the selected
+`config.yaml`. Kontora does not look for the file if the setting is omitted.
+`kontora start --pocket-id-config /absolute/path/to/pocket-id.yaml` overrides the
+setting. The private file is separate from `config.yaml`. Set these three fields:
 
 ```yaml
 issuer_url: https://id.example.com
@@ -605,14 +613,16 @@ symlinks. Make the daemon user the owner and use mode `0600` or `0400`.
 On macOS, the files must also have no extended access control list (ACL).
 The YAML file can hold up to 64 KiB. Each credential file can hold up to 8 KiB.
 Keep these files outside Git. Do not put credentials in `config.yaml` or
-command arguments. Pocket ID settings and credentials do not appear in Raw
-Settings. Startup errors do not print their values.
+command arguments. Raw Settings shows only the `pocket_id` path if set in
+`config.yaml`, not the contents of the private file or the credentials. Startup
+errors do not print credential values.
 
 Kontora reads the private config and referenced credentials at startup. Missing,
 blank, unknown, or duplicate fields fail startup without printing their values.
 Unreadable or invalid files and failed issuer discovery also stop startup.
 Replace the private files and restart the daemon to rotate credentials. A
-config reload does not reread them. A restart ends existing board sessions.
+config reload does not reread them. To add, change, or remove `pocket_id`, stop
+the daemon and edit `config.yaml` directly. A restart ends existing board sessions.
 
 Native Pocket ID requires `web.enabled: true` and one DNS hostname in
 `web.allowed_hosts` for the HTTPS board. Enter the hostname alone, without a

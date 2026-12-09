@@ -318,7 +318,7 @@ func WithWebTokenOverride(token string) Option {
 	return func(d *Daemon) { d.webTokenOverride = token }
 }
 
-// WithPocketIDConfig opts into native browser sign-in using a startup-only private file.
+// WithPocketIDConfig overrides the configured path to the private Pocket ID file.
 func WithPocketIDConfig(path string) Option {
 	return func(d *Daemon) { d.pocketIDConfigPath = path }
 }
@@ -499,7 +499,7 @@ type Daemon struct {
 
 	webTokenOverride   string
 	webToken           string // Resolved before the listener and workers start.
-	pocketIDConfigPath string // Startup-only; not part of Config or Raw Settings.
+	pocketIDConfigPath string
 
 	startupPlugins configload.Plugins
 	pluginRuntime  atomic.Pointer[registry.Registry]
@@ -734,6 +734,9 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 	// the file's own value.
 	if d.configOverride != nil {
 		d.configOverride(cfg)
+	}
+	if d.pocketIDConfigPath == "" {
+		d.pocketIDConfigPath = cfg.PocketIDConfigPath
 	}
 	d.configuredTicketsDir = cfg.TicketsDir
 	d.queueCond = sync.NewCond(&d.mu)

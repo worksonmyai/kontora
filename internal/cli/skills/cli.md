@@ -1355,8 +1355,10 @@ read if the web listener is disabled or `KONTORA_WEB_TOKEN` is nonblank after
 trimming. Restart the daemon to apply a new token. See
 `kontora skills show config 'Web token file'` for the file requirements.
 
-`--pocket-id-config PATH` enables native Pocket ID browser sign-in. Use an
-absolute path to an owner-only YAML file outside Git. Set `issuer_url`,
+Set `pocket_id` in `config.yaml` to enable native Pocket ID browser sign-in.
+Use an absolute path or a path relative to the selected config directory.
+`--pocket-id-config PATH` overrides the setting and requires an absolute path.
+Keep the owner-only YAML file outside Git. Set `issuer_url`,
 `client_id`, and `client_secret`. For each credential, use a YAML string or
 `{file: /absolute/path}` to read from an owner-only regular file. Both forms
 accept one nonblank UTF-8 line with no control characters or Unicode line
@@ -1367,8 +1369,9 @@ The daemon loads these files at startup. Restart it to rotate credentials.
 Native sign-in requires `web.enabled: true` and one HTTPS board hostname
 in `web.allowed_hosts`. The public HTTPS route must use port 443. The daemon
 can listen on a different port. Native sign-in cannot run with restricted
-authority mode or bb embedding (`web.bb_origin`). Omit the flag to keep legacy
-shared-token access or an existing OAuth2 Proxy deployment. See
+authority mode or bb embedding (`web.bb_origin`). Omit both `pocket_id` and
+`--pocket-id-config` to keep legacy shared-token access or an existing OAuth2
+Proxy deployment. See
 [Native Pocket ID setup](https://worksonmyai.github.io/kontora/remote/#sign-in-with-pocket-id).
 
 ## kontora setup

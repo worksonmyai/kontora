@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/worksonmyai/kontora/internal/config"
@@ -22,7 +23,19 @@ func (d *Daemon) prepareWebAuth(ctx context.Context, cfg *config.Config, tasksDi
 	if err := checkPocketIDAuthority(tasksDir); err != nil {
 		return nil, err
 	}
-	credentials, err := config.LoadPocketID(d.pocketIDConfigPath)
+	path := d.pocketIDConfigPath
+	if !filepath.IsAbs(path) {
+		if d.configPath == "" {
+			return nil, errors.New("a relative pocket_id path requires a main config file")
+		}
+		dir, _ := filepath.Split(d.configPath)
+		base, err := config.DirectoryIdentity(dir + ".")
+		if err != nil {
+			return nil, errors.New("cannot resolve pocket_id relative to the main config file")
+		}
+		path = strings.TrimSuffix(base, string(filepath.Separator)) + string(filepath.Separator) + path
+	}
+	credentials, err := config.LoadPocketID(path)
 	if err != nil {
 		return nil, err
 	}
@@ -42,6 +55,9 @@ func checkPocketIDAuthority(dir string) error {
 }
 
 func (d *Daemon) validatePocketIDMutation(cur, next *config.Config) error {
+	if next.PocketIDConfigPath != cur.PocketIDConfigPath {
+		return errors.New("change pocket_id in the config file while the daemon is stopped")
+	}
 	if d.pocketIDConfigPath == "" {
 		return nil
 	}

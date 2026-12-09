@@ -3,7 +3,7 @@ package cli
 const (
 	WorkflowScenarioHelp  = "Path to JSON scenario (command condition events require node and exit_code only)"
 	WorkflowPreflightHelp = "Check modeled routes for rejections (command condition exits: 0 and 1)"
-	PocketIDConfigHelp    = "Absolute path to a private Pocket ID credentials YAML file"
+	PocketIDConfigHelp    = "Absolute path to a private Pocket ID credentials YAML file (overrides pocket_id)"
 )
 
 // Commands is the CLI's command table: the one description of every verb

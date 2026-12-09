@@ -99,11 +99,13 @@ If you already use [OAuth2 Proxy](#sign-in-through-oauth2-proxy), you can keep t
 2. In Pocket ID, create a confidential OpenID Connect (OIDC) client. Leave **Public Client** off and enable **PKCE** (Proof Key for Code Exchange). Register `https://kontora.example.com/auth/pocket-id/callback`. Replace `kontora.example.com` with your board hostname in lowercase. Kontora derives the callback from `web.allowed_hosts`.
 3. Restrict the client to a [group of trusted operators](https://pocket-id.org/docs/configuration/allowed-groups). Do not select **All Users**. Every admitted operator gets full board access, including agent launch, writable terminals, and Raw Settings. Native sign-in does not provide per-operator permissions or named approvals.
 4. Save the issuer URL, client ID, and client secret in a [private Pocket ID config file](configuration.md#pocket-id-config-file). Each credential can also come from its own private file.
-5. Check the ingress requirements below. Then start Kontora as the daemon user with the path to the private config:
+5. Set the private file path in `config.yaml`. For a file next to the main config in a `pocket-id` subdirectory, use:
 
-    ```sh
-    kontora start --pocket-id-config /absolute/path/to/pocket-id.yaml
+    ```yaml
+    pocket_id: ./pocket-id/pocket-id.yaml
     ```
+
+    Check the ingress requirements below before starting Kontora as the daemon user.
 
 Native sign-in requires `web.enabled` and cannot run with restricted authority mode or bb embedding (`web.bb_origin`). Kontora fails startup if the private config is invalid or Pocket ID discovery fails.
 
@@ -137,7 +139,7 @@ After an approved rollout, check that a group member can sign in and a nonmember
 
 ## Sign in through OAuth2 Proxy
 
-Keep this option for existing proxy deployments. Start Kontora without `--pocket-id-config` for this recipe. Nginx checks the OAuth2 Proxy session on each new request. After a successful check, Nginx sends the daemon token to Kontora.
+Keep this option for existing proxy deployments. Omit `pocket_id` from `config.yaml` and start Kontora without `--pocket-id-config`. Nginx checks the OAuth2 Proxy session on each new request. After a successful check, Nginx sends the daemon token to Kontora.
 
 Every admitted operator gets full board access, including agent launch, writable terminals, and raw Settings. The proxy keeps the daemon token out of browser traffic. It does not isolate operators who can run commands as the daemon's operating system user. Kontora does not receive the Pocket ID identity or use it to attribute approvals. Use this setup for a board with a shared bearer token. A board that requires separate operator credentials needs a different setup.
 

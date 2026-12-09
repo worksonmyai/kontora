@@ -112,6 +112,7 @@ func TestDaemon_PocketIDStartupFailsClosed(t *testing.T) {
 		{"restricted authority", "cannot use Pocket ID with restricted authority"},
 		{"unverifiable authority", "cannot verify Pocket ID board authority"},
 		{"discovery failure", "Pocket ID discovery"},
+		{"flag overrides configured path", "Pocket ID discovery"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -131,7 +132,12 @@ func TestDaemon_PocketIDStartupFailsClosed(t *testing.T) {
 			case "discovery failure":
 				path = writePocketIDConfig(t, pocketIDIssuer(t, http.StatusBadGateway))
 			}
-			d := h.newDaemon(h.cfg, WithPocketIDConfig(path))
+			h.cfg.PocketIDConfigPath = path
+			var opts []Option
+			if tc.name == "flag overrides configured path" {
+				opts = append(opts, WithPocketIDConfig(writePocketIDConfig(t, pocketIDIssuer(t, http.StatusBadGateway))))
+			}
+			d := h.newDaemon(h.cfg, opts...)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			err := d.Run(ctx)
@@ -156,7 +162,8 @@ const pocketIDTestWeb = "web:\n  enabled: true\n  allowed_hosts: [board.example.
 func TestDaemon_PocketIDConfigMutationGuards(t *testing.T) {
 	h := newReloadHarness(t)
 	initial := strings.Replace(h.yaml(configOpts{}), "web:\n  enabled: false\n", pocketIDTestWeb, 1)
-	d := h.newDaemonWithConfig(t, initial, WithPocketIDConfig("/startup-only.yaml"))
+	initial += "\npocket_id: /startup-only.yaml\n"
+	d := h.newDaemonWithConfig(t, initial)
 	before := d.config()
 	root := t.TempDir()
 	restrictedDir := filepath.Join(root, "actual", "board")
@@ -168,6 +175,8 @@ func TestDaemon_PocketIDConfigMutationGuards(t *testing.T) {
 	unverifiableDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(unverifiableDir, ".kontora"), nil, 0o600))
 	for _, tc := range []struct{ name, old, next, want string }{
+		{"remove Pocket ID", "pocket_id: /startup-only.yaml\n", "", "change pocket_id in the config file while the daemon is stopped"},
+		{"change Pocket ID", "/startup-only.yaml", "/new.yaml", "change pocket_id in the config file while the daemon is stopped"},
 		{"disable web", "enabled: true", "enabled: false", "enable web.enabled to use Pocket ID"},
 		{"remove hostname", "allowed_hosts: [board.example.test]", "allowed_hosts: []", "exactly one DNS hostname"},
 		{"add hostname", "allowed_hosts: [board.example.test]", "allowed_hosts: [board.example.test, other.example.test]", "exactly one DNS hostname"},
@@ -199,6 +208,23 @@ func TestDaemon_PocketIDConfigMutationGuards(t *testing.T) {
 			require.Same(t, before, d.config(), "invalid reload must not publish the draft")
 		})
 	}
+}
+
+func TestDaemon_PocketIDCannotEnableOnLiveBoard(t *testing.T) {
+	h := newReloadHarness(t)
+	initial := h.yaml(configOpts{})
+	d := h.newDaemonWithConfig(t, initial)
+	draft := initial + "\npocket_id: ./pocket-id.yaml\n"
+	err := d.PutRawConfigIf(draft, initial)
+	require.ErrorIs(t, err, web.ErrInvalidConfig)
+	require.ErrorContains(t, err, "change pocket_id")
+	raw, err := d.GetRawConfig()
+	require.NoError(t, err)
+	require.Equal(t, initial, raw)
+
+	h.writeConfig(t, draft)
+	require.ErrorContains(t, d.reloadConfig(), "change pocket_id")
+	require.Empty(t, d.config().PocketIDConfigPath)
 }
 
 func TestDaemon_PocketIDConfigMutationAllowsResolvedOrdinaryBoard(t *testing.T) {
@@ -306,7 +332,9 @@ func TestDaemon_PocketIDRawSettingsAndReload(t *testing.T) {
 	h := newReloadHarness(t)
 	initial := strings.Replace(h.yaml(configOpts{}), "web:\n  enabled: false\n", pocketIDTestWeb, 1)
 	privatePath := writePocketIDConfig(t, pocketIDIssuer(t, http.StatusOK))
-	d := h.newDaemonWithConfig(t, initial, WithPocketIDConfig(privatePath), WithWebTokenOverride("local-token"),
+	h.configPath = filepath.Join(filepath.Dir(privatePath), "config.yaml")
+	initial += "\npocket_id: ./pocket-id.yaml\n"
+	d := h.newDaemonWithConfig(t, initial, WithWebTokenOverride("local-token"),
 		WithConfigOverride(func(cfg *config.Config) { cfg.Web.Port = 0 }))
 	runDaemon(t, d)
 	addr := d.webAddr.Load()

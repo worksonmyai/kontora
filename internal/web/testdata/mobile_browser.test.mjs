@@ -6536,11 +6536,74 @@ test('phone Activity gets half the viewport with long ticket metadata', async t 
   ] });
 });
 
+test('Today desktop filters the snapshot and rewrites only on request', async t => {
+  const write = deferred();
+  await withPage(t, 1440, 'dark', async (page, fixture) => {
+    const today = page.getByRole('region', { name: 'Today', exact: true });
+    const nav = page.locator('[data-assistant-sidebar]').getByRole('button', { name: 'Today', exact: true });
+    const sidebar = page.getByRole('button', { name: 'Show sidebar' });
+    if (await sidebar.isVisible()) await sidebar.click();
+    await expect(nav).not.toHaveAttribute('aria-current', 'page');
+    await nav.click();
+    await page.waitForURL('**/#/today');
+    await expect(today.getByRole('heading', { name: '4 tickets need your attention.' })).toBeVisible();
+    await expect(today.getByRole('heading', { name: 'Shape of the day' })).toBeVisible();
+    await expect(today.getByText('$6.15', { exact: true })).toBeVisible();
+    await expect(today.locator('.today-row')).toHaveCount(5);
+    assert.equal(fixture.requests.filter(s => s === 'POST /api/today/briefing').length, 0);
+    fixture.behavior.todayRewriteWait = write.promise;
+    try {
+      await today.getByRole('button', { name: 'Write briefing' }).click();
+      await expect(today.getByRole('button', { name: 'Writing…' })).toBeDisabled();
+      write.resolve();
+      await expect(today.getByRole('heading', { name: 'Four tickets shipped today.' })).toBeVisible();
+      await expect(today.getByText('Written 16:07')).toBeVisible();
+    } finally { write.resolve(); }
+    await today.getByRole('combobox', { name: 'Project' }).selectOption('Fixture repository');
+    await expect(today.locator('[data-kind="shipped"] .today-figure')).toHaveText('2');
+    await expect(today.getByRole('button', { name: 'Write briefing' })).toBeVisible();
+    await today.locator('[data-kind="shipped"]').getByRole('button', { name: 'Show on Board' }).click();
+    await page.waitForURL(url => url.hash === '#/' && url.searchParams.has('filters'));
+    const filters = new URL(page.url()).searchParams.get('filters');
+    assert.match(filters, /project:="Fixture repository"/);
+    assert.match(filters, /is:shipped-today/);
+    await noPageOverflow(page);
+  });
+});
+
+test('Today mobile keeps the Tickets badge and passes briefing context to Assistant', async t => {
+  await withPage(t, 390, 'light', async (page, fixture) => {
+    const today = page.getByRole('region', { name: 'Today', exact: true });
+    const badge = phoneDestination(page, 'Tickets').locator('.mobile-nav-badge');
+    await expect(badge).toHaveText('1');
+    await phoneDestination(page, 'Today').tap();
+    await expect(phoneDestination(page, 'Today')).toHaveAttribute('aria-current', 'page');
+    await expect(today.getByRole('heading', { name: 'Four tickets shipped today.' })).toBeVisible();
+    await expect(today.getByRole('heading', { name: 'Waiting on you' })).toBeVisible();
+    await expect(today.getByRole('heading', { name: 'Shape of the day' })).toBeHidden();
+    await expect(badge).toHaveText('1');
+    await noPageOverflow(page);
+    await today.getByRole('button', { name: 'Ask a follow-up' }).tap();
+    await page.waitForURL('**/#/assistant');
+    assert.equal(fixture.mutations.filter(m => m.path.endsWith('/messages')).length, 0);
+    const composer = page.getByLabel('Message the assistant', { exact: true });
+    await composer.fill('What needs my attention?');
+    await assistantPage(page).getByRole('button', { name: 'Send', exact: true }).click();
+    await expect.poll(() => fixture.mutations.find(m => m.path.endsWith('/messages'))?.body.context).toContain('Four tickets shipped today.');
+    await page.goBack();
+    await expect(today).toBeVisible();
+    await today.locator('[data-kind="waiting"]').getByRole('button', { name: 'Show in Tickets' }).tap();
+    await expect(phoneSearch(page)).toHaveValue('is:waiting');
+  }, { todayBriefing: true, height: 844, hasTouch: true, records: [ticket('kon-awaiting', 'Waiting fixture', {
+    status: 'in_progress', waiting_for_input: true, execution_active: true,
+  })] });
+});
+
 describe('phone ticket navigation and recovery', () => {
   test('phone tabs share global Needs input and use page history', async t => {
     await withPage(t, 390, 'dark', async (page, fixture) => {
-      await expect(phoneNav(page).getByRole('button')).toHaveCount(4);
-      for (const [i, name] of ['Tickets', 'Assistant', 'Automations', 'More'].entries()) {
+      await expect(phoneNav(page).getByRole('button')).toHaveCount(5);
+      for (const [i, name] of ['Today', 'Tickets', 'Assistant', 'Automations', 'More'].entries()) {
         await expect(phoneNav(page).getByRole('button').nth(i)).toHaveAccessibleName(name);
       }
       const badge = phoneDestination(page, 'Tickets').locator('.mobile-nav-badge');

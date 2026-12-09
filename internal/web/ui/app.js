@@ -343,6 +343,7 @@ export function kontoraApp() {
       this.destroySettingsHistory?.();
       if (this._routeListener) window.removeEventListener('hashchange', this._routeListener);
       this.closeStats();
+      this.closeToday();
       this.automationsDispose();
       this.botsLeave();
       this.closeTerminal();

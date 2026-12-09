@@ -81,7 +81,7 @@ function statsTokenBreakdown(rec) {
 // 4h 12m, 3d 04h. Zero means "not measured" and renders as an em dash; a span
 // too short to round to a minute is written as such, so a fast stage is not
 // mistaken for one that recorded nothing.
-function statsDuration(ms) {
+export function statsDuration(ms) {
   const raw = Number(ms) || 0;
   if (raw <= 0) return '—';
   const total = Math.round(raw / 60000);

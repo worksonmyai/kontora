@@ -7,6 +7,11 @@ export const boardFlags = [
   { key: 'unmerged', label: 'Unmerged' },
   { key: 'retry', label: 'Retried' },
   { key: 'scheduled', label: 'Scheduled' },
+  { key: 'shipped-today', label: 'Shipped today', shortcut: true },
+  { key: 'waiting', label: 'Waiting', shortcut: true },
+  { key: 'scheduled-today', label: 'Scheduled today', shortcut: true },
+  { key: 'failed-today', label: 'Failed today', shortcut: true },
+  { key: 'running', label: 'Running', shortcut: true },
 ];
 
 export function filterToken(term) {
@@ -105,6 +110,8 @@ export function kontoraFilter() {
         case 'unmerged': return ticket.status === 'done' && ticket.merge_state === 'unmerged';
         case 'retry': return ticket.attempt > 0;
         case 'scheduled': return ticket.status === 'open' && !!ticket.scheduled_at;
+        // Today links use scoped reads. The browser's local day and the
+        // board card's display timestamps are not authoritative for them.
         default: return false;
       }
     },

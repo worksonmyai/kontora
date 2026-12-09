@@ -367,6 +367,13 @@ async function assistantApprovalWithDraft(page) {
   }
 }
 
+async function todayView(page) {
+  await routeTo(page, '#/today');
+  const today = page.getByRole('region', { name: 'Today', exact: true });
+  await expect(today.getByRole('heading', { name: 'Four tickets shipped today.' })).toBeVisible();
+  await expect(today.getByRole('heading', { name: 'Waiting on you' })).toBeVisible();
+}
+
 async function statsView(page) {
   await routeTo(page, '#/stats');
   await page.waitForFunction(() => {
@@ -577,6 +584,8 @@ const scenes = [
   { name: 'activity-desktop-light', width: 1280, theme: 'light', options: activityOptions, run: activityScene },
   { name: 'archive-list-mobile-light', width: 390, height: 844, theme: 'light', run: phoneArchive,
     options: () => ({ records: [ticket('kon-archived', 'Archived fixture', { status: 'done', archived_at: stamp, path: '' })] }) },
+  { name: 'today-mobile-light', width: 390, height: 844, theme: 'light', options: () => ({ todayBriefing: true }), run: todayView },
+  { name: 'today-desktop-dark', width: 1440, height: 900, theme: 'dark', options: () => ({ todayBriefing: true, sidebar: true }), run: todayView },
   { name: 'stats-mobile-light', width: 390, height: 844, theme: 'light', options: () => ({ populatedStats: true }), run: statsView },
   { name: 'stats-desktop-light', width: 1280, theme: 'light', options: () => ({ populatedStats: true }), run: statsView },
   { name: 'settings-general-mobile-light', width: 390, theme: 'light', options: () => ({ rawConfig: settingsVisualRaw }), run: settingsGeneral },

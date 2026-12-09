@@ -38,6 +38,7 @@ import { kontoraSettings } from './settings.js';
 import { statsDerive, kontoraStats } from './stats.js';
 import { kontoraTerminal, termState } from './terminal.js';
 import { kontoraTickets } from './tickets.js';
+import { kontoraToday } from './today.js';
 import { kontoraTicketLookup } from './ticket_lookup.js';
 import { kontoraSources } from './sources.js';
 import { kontoraWhatsNew } from './whats_new.js';
@@ -93,6 +94,7 @@ function kontora() {
     kontoraMobile(),
     kontoraSettings(),
     kontoraStats(),
+    kontoraToday(),
     kontoraArchive(),
     kontoraEpics(),
     kontoraAssistant(),

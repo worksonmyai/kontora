@@ -2324,6 +2324,13 @@
       </template>
       <!-- Nav -->
       <nav class="p-2.5 flex flex-col gap-0.5">
+        <button type="button" @click="navigateDestination({ view: 'today' })"
+                class="flex items-center gap-2.5 h-[30px] px-2.5 rounded-[6px] text-[13px] transition-colors"
+                :aria-current="currentView === 'today' ? 'page' : null"
+                :class="currentView === 'today' ? 'bg-surface-850 text-tx-hi' : 'text-tx-3 hover:bg-surface-900 hover:text-tx-2'">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" class="opacity-85" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42m-11.3 11.3-1.42 1.42"/></svg>
+          <span>Today</span>
+        </button>
         <button type="button" @click="gotoView('board')"
                 class="flex items-center gap-2.5 h-[30px] px-2.5 rounded-[6px] text-[13px] transition-colors"
                 :aria-current="currentView === 'board' ? 'page' : null"
@@ -4250,6 +4257,122 @@
           </div>
         </template>
         <div x-show="automationsToast" x-cloak role="status" class="fixed bottom-[22px] left-1/2 -translate-x-1/2 z-[110] max-w-[calc(100vw-24px)] px-4 py-3 rounded-[9px] bg-surface-800 border border-surface-700 shadow-[0_10px_30px_-12px_rgba(0,0,0,.6)] font-mono text-[11.5px] text-tx-2"><span class="text-accent mr-2">▸</span><span x-text="automationsToast"></span></div>
+      </section>
+    </template>
+
+    <!-- Today -->
+    <template x-if="!loading && currentView === 'today'">
+      <section id="today-view" class="flex flex-col flex-1 min-w-0 min-h-0 bg-surface-frame gap-2.5 px-4 py-3.5 overflow-y-auto"
+               :class="{ 'today-mobile mobile-ios-list': isMobile }" aria-labelledby="today-title" :aria-busy="todayLoading">
+        <header class="today-toolbar">
+          <div class="today-title-row">
+            <h1 id="today-title" :class="{ 'stats-title text-[11px]': !isMobile }">Today</h1>
+            <button type="button" x-show="isMobile" class="mobile-ios-icon-button mobile-ios-add" aria-label="New ticket" @click="mobileNavigate('new')">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
+          <p x-show="isMobile && today" class="mobile-ios-home-status">
+            <span class="today-status-dot" :class="{ 'pulse-dot': today?.running }" aria-hidden="true"></span>
+            <span><strong x-text="today?.running || 0"></strong> running</span>
+            <span class="text-err" x-show="todayDerived.totalWait" x-text="todayDerived.totalWait + (todayDerived.totalWait === 1 ? ' needs attention' : ' need attention')"></span>
+            <span class="today-mobile-date" x-text="todayDerived.date"></span>
+          </p>
+          <div class="today-filters">
+            <span x-show="!isMobile" class="w-px h-4 bg-surface-700"></span>
+            <span x-show="!isMobile" class="today-date" x-text="todayDerived.date"></span>
+            <label class="today-project relative flex items-center gap-[7px] h-7 px-2.5 rounded-[7px] bg-surface-900 border border-edge-card text-[12px] text-tx-2">
+              <span x-show="!isMobile" class="font-mono text-[10px] uppercase tracking-[.1em] text-tx-4">Project</span>
+              <span x-text="todayProject || (isMobile ? 'All projects' : 'All')"></span>
+              <svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" class="text-tx-4" aria-hidden="true"><path d="M3 4.5 6 8l3-3.5"/></svg>
+              <select aria-label="Project" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" @change="setTodayProject($event.target.value)"
+                      x-effect="const project = todayProject; todayProjectOptions(); $nextTick(() => { $el.value = project })">
+                <template x-for="p in todayProjectOptions()" :key="p"><option :value="p" :selected="p === todayProject" x-text="p || 'All projects'"></option></template>
+              </select>
+            </label>
+            <span class="today-updated" x-text="todayLoading ? 'Loading…' : (today ? 'Since ' + todayDerived.since + ' · updated ' + todayDerived.updated : '')"></span>
+          </div>
+        </header>
+        <p x-show="todayError" class="today-error" role="alert" x-text="todayError"></p>
+        <div class="today-layout" :class="{ 'today-loading': todayLoading }">
+          <article class="today-article">
+            <div class="today-lead">
+              <div class="today-kicker">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l1.9 6.1L20 10l-6.1 1.9L12 18l-1.9-6.1L4 10l6.1-1.9L12 2ZM20 16v6m-3-3h6"/></svg>
+                <span class="stats-title" x-text="today?.briefing ? (isMobile ? 'Brief' : 'Briefing') : 'Snapshot'"></span>
+                <span class="stats-cap" x-show="todayDerived.written" x-text="'Written ' + todayDerived.written"></span>
+              </div>
+              <h2 class="today-headline" x-text="todayDerived.headline"></h2>
+              <p class="today-lede" x-text="todayDerived.lede"></p>
+            </div>
+            <template x-for="row in todayDerived.rows" :key="row.key">
+              <section class="today-row" :class="{ 'mobile-ios-section': isMobile }" :data-kind="row.key">
+                <h3 x-show="isMobile" class="today-mobile-section-title" x-text="row.label"></h3>
+                <div class="today-row-summary">
+                  <h3 x-show="!isMobile" x-text="row.label"></h3>
+                  <span class="today-figure num" x-text="row.figure"></span>
+                  <span class="today-row-sub" x-show="row.sub" x-text="row.sub"></span>
+                </div>
+                <div class="today-row-copy">
+                  <p x-text="row.text"></p>
+                  <div class="today-row-links" x-show="today && (row.flag || row.automation)">
+                    <button type="button" class="today-link" x-show="row.flag" @click="todayOpenBoard(row)" x-text="isMobile ? 'Show in Tickets' : 'Show on Board'"></button>
+                    <button type="button" class="today-link" x-show="row.automation" @click="todayOpenAutomations(row)" x-text="row.automationID ? 'Open automation' : 'Open Automations'"></button>
+                  </div>
+                </div>
+              </section>
+            </template>
+            <footer class="today-footer">
+              <span x-text="todayDerived.sources"></span>
+              <div class="today-actions">
+                <button type="button" class="btn-outline" x-show="today?.briefing_enabled" :disabled="todayRewriting" @click="rewriteToday()"
+                        x-text="todayRewriting ? 'Writing…' : (today?.briefing ? 'Rewrite now' : 'Write briefing')"></button>
+                <button type="button" class="btn-outline" x-show="today && assistantEnabled()" @click="todayAskFollowup()">Ask a follow-up</button>
+              </div>
+              <p x-show="todayRewriteError" class="today-error" role="alert" x-text="todayRewriteError"></p>
+            </footer>
+          </article>
+          <aside class="today-side" aria-label="Today in numbers">
+            <section class="stats-card today-activity">
+              <div class="today-card-heading"><h2 class="stats-title">Shape of the day</h2><span class="stats-cap">Slot-hours</span></div>
+              <div class="today-chart" role="list" aria-label="Agent time and scheduled work by hour">
+                <template x-for="hour in todayDerived.hours" :key="hour.start">
+                  <div class="today-hour" role="listitem" :aria-label="hour.description" :title="hour.description" :data-hour="hour.current ? 'current' : (hour.future ? 'future' : 'past')">
+                    <div class="today-track" aria-hidden="true">
+                      <div class="today-working" :style="{ height: hour.workingPct + '%' }"></div>
+                      <div class="today-waiting" :style="{ height: hour.waitingPct + '%' }"></div>
+                      <span x-show="hour.scheduled" class="today-scheduled"></span>
+                    </div>
+                    <span class="today-tick" aria-hidden="true" x-text="hour.tick || hour.current ? hour.label.slice(0, 2) : ''"></span>
+                  </div>
+                </template>
+              </div>
+              <div class="today-legend">
+                <span><i class="today-working"></i>Working</span><span><i class="today-waiting"></i>Waiting now</span><span><i class="today-scheduled"></i>Scheduled</span>
+              </div>
+            </section>
+            <section class="stats-card today-spend">
+              <h2 class="stats-title">Spend</h2>
+              <div class="today-amount"><span class="today-figure num" x-text="todayDerived.spendTotal || '–'"></span><span class="stats-cap" x-text="todayDerived.spendMeta"></span></div>
+              <div class="today-spend-bar" aria-hidden="true">
+                <template x-for="part in todayDerived.spend" :key="part.key"><span x-show="part.percent > 0" :data-spend="part.key" :style="{ flexGrow: part.percent }"></span></template>
+              </div>
+              <template x-for="part in todayDerived.spend" :key="part.key">
+                <div class="today-spend-row"><span><i :data-spend="part.key" aria-hidden="true"></i><span x-text="part.label"></span></span><span x-text="part.amount"></span></div>
+              </template>
+              <p class="stats-cap" x-show="todayDerived.spendNote" x-text="todayDerived.spendNote"></p>
+            </section>
+            <section class="stats-card today-projects">
+              <h2 class="stats-title">By project</h2>
+              <template x-for="project in todayDerived.projects" :key="project.name">
+                <div class="today-project-row" :data-pipe-color="pipelineColorByName(project.name)">
+                  <span><i aria-hidden="true"></i><span x-text="project.name || 'No project'"></span></span>
+                  <span class="stats-cap" x-text="project.detail"></span>
+                </div>
+              </template>
+              <p x-show="today && !todayDerived.projects.length" class="stats-cap">No project activity today.</p>
+            </section>
+          </aside>
+        </div>
       </section>
     </template>
 
@@ -8133,6 +8256,9 @@
 
   <template x-if="isMobile">
     <nav x-show="!mobileSelecting" class="mobile-bottom-nav" data-mobile-board-background data-mobile-sheet-background aria-label="Main navigation">
+      <button type="button" @click="mobileNavigate('today')" :aria-current="currentView === 'today' ? 'page' : null">
+        <span class="mobile-nav-icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42m-11.3 11.3-1.42 1.42"/></svg></span><span>Today</span>
+      </button>
       <button type="button" @click="mobileNavigate('board')" :aria-current="currentView === 'board' ? 'page' : null" :aria-description="globalNeedsInputCount ? globalNeedsInputCount + (globalNeedsInputCount === 1 ? ' needs input' : ' need input') : null" data-mobile-focus-fallback>
         <span class="mobile-nav-icon" aria-hidden="true"><span x-html="mobileListIcon('board')"></span><span x-show="globalNeedsInputCount" class="mobile-nav-badge" x-text="globalNeedsInputCount"></span></span>
         <span>Tickets</span>
@@ -8208,7 +8334,7 @@
 
           <template x-if="sheet.type === 'navigation'">
             <nav class="mobile-navigation" aria-label="Main navigation">
-              <template x-for="view in [{ key: 'board', label: 'Board' }, { key: 'new', label: 'New ticket' }, { key: 'automations', label: 'Automations' }, { key: 'stats', label: 'Stats' }, { key: 'archive', label: 'Archive' }, { key: 'settings', label: 'Settings' }]" :key="view.key">
+              <template x-for="view in [{ key: 'today', label: 'Today' }, { key: 'board', label: 'Board' }, { key: 'new', label: 'New ticket' }, { key: 'automations', label: 'Automations' }, { key: 'stats', label: 'Stats' }, { key: 'archive', label: 'Archive' }, { key: 'settings', label: 'Settings' }]" :key="view.key">
                 <button type="button" @click="mobileNavigate(view.key)"
                         :aria-current="currentView === view.key ? 'page' : null">
                   <span x-text="view.label"></span><span class="mobile-navigation-count" x-text="mobileNavigationCount(view.key)"></span>

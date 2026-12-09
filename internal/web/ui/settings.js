@@ -2374,6 +2374,7 @@ export function kontoraSettings() {
       }
       if (this.currentView === 'bots' && view !== 'bots') this.botsLeave();
       if (this.currentView === 'stats' && view !== 'stats') this.closeStats();
+      if (this.currentView === 'today' && view !== 'today') this.closeToday();
       if (this.currentView === 'archive' && view !== 'archive') this.closeArchive();
       if (view !== 'board' && this.selectedTicket && this.epicIsAgent(this.selectedTicket)) this.closeDetail(false);
       if (view === 'automations') {
@@ -2392,6 +2393,7 @@ export function kontoraSettings() {
         return true;
       }
       if (view === 'stats') { this.currentView = 'stats'; this.openStats(); this.writeHash(); return; }
+      if (view === 'today') { this.currentView = 'today'; this.openToday(); this.writeHash(); return true; }
       if (view === 'more') { this.currentView = 'more'; void this.mobileLoadMorePage(); this.writeHash(); return; }
       if (view === 'archive') { this.currentView = 'archive'; this.openArchive(); this.writeHash(); return; }
       if (view === 'settings') { await this.openSettings(); this.writeHash(); return; }

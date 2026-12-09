@@ -50,6 +50,8 @@ When the web server is enabled, the following endpoints are exposed:
 | `GET /api/archive/count` | Count primary archived tickets. Returns `{"count": 123}` without rows. |
 | `POST /api/archive/query` | Read a filtered, sorted Archive page. See [Archive](#archive). |
 | `GET /api/stats` | Aggregate ticket and run statistics (JSON). Optional filters: `range` (`1d`, `1w`, `30d`, `90d`, or `all`; default `90d`), `project`, and `pipeline`. |
+| `GET /api/today` | Read today's primary-board activity and any cached briefing. Accepts an optional `project` filter. |
+| `POST /api/today/briefing` | Write or replace the briefing for today's board or the optional `project` filter. |
 | `POST /api/tickets/{id}/archive` | Archive a closed ticket (optional `{"note": "..."}` body). |
 | `POST /api/tickets/{id}/restore` | Return an archived ticket to the status it was archived from. |
 | `GET /api/config` | Available pipelines, agents, and projects (JSON). `agents` remains the sorted agent-name list; `agent_infos` adds sorted `{name, model, effort}` metadata for each agent. The top-level `default_pipeline` exposes the global pipeline default. Projects are sorted by name and carry `name`, `path`, `resolved_path` (`~` expanded), `pipeline`, `epic_child_pipeline`, `agent`, optional `notify`, and `notify_channels`. Optional top-level `default_notify` exposes `notifications.default_statuses`. `channels` and `default_channels` are the configured notification channel names and `notifications.default`; names only, never a chat id or a webhook URL. |
@@ -139,6 +141,23 @@ need the advertised `tmux_session` or `tmux_socket`. If the initial connection
 does not report a matching `tickets_dir`, the TUI opens read-only file mode. If
 a refresh detects a different board later, the TUI disables attachment until
 you restart it. Explicit remote clients do not require these identity fields.
+
+### Today
+
+Today uses the daemon's local calendar day. Activity from secondary ticket
+sources is not included. Spend is estimated from recorded token usage and
+known prices. The hourly chart shows measured time waiting on current live
+questions. Completed runs do not have a full history of live waits.
+
+`GET /api/today` never calls the assistant. `POST /api/today/briefing` uses the
+configured assistant model and sends aggregate counts, without ticket text. The
+briefing runs without tools. It requires a direct Claude or Pi executable and
+supported provider credentials in the daemon or agent environment. If the
+assistant cannot write a briefing, Today still shows the live counts.
+
+A successful write returns the briefing. The daemon keeps it in memory by day
+and project. An unknown project returns `400`. A concurrent write returns
+`409`, and an unavailable assistant returns `503`.
 
 ### Running settings
 

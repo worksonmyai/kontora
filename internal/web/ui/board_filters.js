@@ -242,7 +242,7 @@ export function kontoraBoardFilters() {
         this.machineRows().forEach(machine => add(machine.name, machine.name, machine.available));
       }
       if (key === 'epic') this.epics.forEach(epic => add(epic.id, epic.title || epic.id));
-      if (key === 'is') FLAGS.forEach(flag => add(flag.key, flag.label));
+      if (key === 'is') FLAGS.filter(flag => !flag.shortcut).forEach(flag => add(flag.key, flag.label));
       for (const { value, exact } of selected) {
         if (exact || key === 'is') add(value, this.boardFilterFacetLabel(key, value));
         else values.set('partial:' + value, { id: 'partial:' + value, value, label: value, count: 0, available: true, exact });

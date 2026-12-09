@@ -1,13 +1,135 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
+
+var ErrUnknownPipeline = errors.New("unknown pipeline")
+
+// WorkflowAssignmentMismatch reports a known format or cursor mismatch in a
+// saved ticket. With no graph state, an empty or matching entry is ambiguous
+// on a cold start, not evidence that the definition used to be a legacy list.
+// This is a diagnostic, not a check that a run is currently ready to start.
+func WorkflowAssignmentMismatch(cfg *config.Config, t *ticket.Ticket) string {
+	return workflowAssignmentMismatch(cfg, t, t.Pipeline)
+}
+
+func workflowAssignmentMismatch(cfg *config.Config, t *ticket.Ticket, name string) string {
+	definition, defined := cfg.Pipelines[name]
+	if graph := definition.Graph; graph != nil {
+		if t.IsAgentEpic() || t.AnnotationReturnStatus != "" {
+			return "graph workflows do not support epic supervisors or annotation runs"
+		}
+		if t.GraphState == nil {
+			if t.Stage != "" && t.Stage != graph.Entry {
+				return fmt.Sprintf("saved stage %q does not match graph entry %q", t.Stage, graph.Entry)
+			}
+		} else if _, ok := graph.Node(t.Stage); !ok {
+			return fmt.Sprintf("saved graph cursor %q does not exist in the definition", t.Stage)
+		}
+		return ""
+	}
+	if t.GraphState != nil {
+		if name != "" && !defined {
+			return "saved graph execution has no defined pipeline"
+		}
+		return "saved graph execution cannot run as a legacy list or standalone run"
+	}
+	if name == "" {
+		return "" // Standalone runs have no pipeline cursor to diagnose.
+	}
+	if !defined || len(definition.Legacy) == 0 {
+		return "pipeline is not defined"
+	}
+	if t.Stage != "" && t.AnnotationReturnStatus == "" && stageIndex(definition.Legacy, t.Stage) < 0 && !builtinReworkCursor(cfg, t.Stage) {
+		return fmt.Sprintf("saved stage %q does not exist in the legacy list", t.Stage)
+	}
+	return ""
+}
+
+func builtinReworkCursor(cfg *config.Config, stage string) bool {
+	return cfg.ReworkIsBuiltin && stage == config.ReworkStageName
+}
+
+// ValidatePipelineEdit checks a name-only reassignment without resetting the
+// ticket. Call it with fresh state, before changing the pipeline or any other
+// fields. Initialization is the supported way to assign a fresh cursor.
+func ValidatePipelineEdit(cfg *config.Config, t *ticket.Ticket, target string) error {
+	if target == t.Pipeline {
+		return nil
+	}
+	if t.Kind == ticket.KindEpic && target != "" {
+		return fmt.Errorf("%w: epics have no pipeline", ErrInvalidState)
+	}
+	definition, defined := cfg.Pipelines[target]
+	if target != "" && !defined {
+		return fmt.Errorf("%w %q", ErrUnknownPipeline, target)
+	}
+	if reason := pipelineEditMismatch(cfg, t, target, definition); reason != "" {
+		guidance := "keep the existing execution on a compatible definition"
+		if t.NeverRan() && (!t.Kontora || t.Status == ticket.StatusOpen) {
+			guidance = "use the dashboard initialization form to assign a fresh stage, or create a new draft"
+			if !t.Kontora && t.ScheduledAt == "" && workflowAssignmentMismatch(cfg, t, target) == "" {
+				guidance = "use kontora init --pipeline or the dashboard initialization form to initialize the draft"
+			}
+		}
+		return fmt.Errorf("%w: cannot change pipeline from %q to %q: %s; %s. See the workflow migration guide: kontora skills show pipelines 'Migrate a pipeline safely'", ErrInvalidState, t.Pipeline, target, reason, guidance)
+	}
+	return nil
+}
+
+func pipelineEditMismatch(cfg *config.Config, t *ticket.Ticket, target string, definition config.PipelineDefinition) string {
+	if reason := workflowAssignmentMismatch(cfg, t, target); reason != "" {
+		return reason
+	}
+	if t.InvocationID != "" || t.HasWorkflowWaitAuthority() || t.AnnotationReturnStatus != "" {
+		return "an invocation, workflow wait, or annotation still owns this execution"
+	}
+	if target == "" && t.Stage != "" && !builtinReworkCursor(cfg, t.Stage) {
+		return fmt.Sprintf("saved stage %q cannot be carried into a standalone run", t.Stage)
+	}
+	graph := definition.Graph
+	if graph == nil {
+		return ""
+	}
+	if t.GraphState == nil {
+		// An ordinary edit does not initialize graph state or re-arm a
+		// schedule. In particular a same-spelled legacy stage is not a new
+		// graph entry merely because the operator selected a different name.
+		if t.ScheduledAt != "" {
+			return "a saved schedule without graph state cannot be carried into a graph by a pipeline-only edit"
+		}
+		if t.Stage != "" {
+			return fmt.Sprintf("saved stage %q without graph state cannot be carried into a graph by a pipeline-only edit", t.Stage)
+		}
+		if t.StartedAt != nil || t.ClaimedBy != "" || len(t.History) > 0 || t.ImportedHistoryCount > 0 {
+			return "saved run evidence without graph state cannot be carried into a graph"
+		}
+		return ""
+	}
+	if source := cfg.Pipelines[t.Pipeline].Graph; source != nil {
+		before, known := source.Node(t.Stage)
+		after, _ := graph.Node(t.Stage)
+		if known && before.Type != after.Type {
+			return fmt.Sprintf("saved graph cursor %q changes node type from %q to %q", t.Stage, before.Type, after.Type)
+		}
+		if known && before.CommandCondition() != after.CommandCondition() {
+			// Retry can resume a command condition, but not a declarative one.
+			return fmt.Sprintf("saved graph cursor %q changes between a command and a declarative condition", t.Stage)
+		}
+	}
+	if err := pipeline.ValidateSavedGraphAssignment(graph, t.Stage, t.GraphState); err != nil {
+		return err.Error()
+	}
+	return ""
+}
 
 // ValidateWorkflowIdentity prevents saved graph evidence from being interpreted
 // as a legacy pipeline or standalone run. It also applies to execution edits.

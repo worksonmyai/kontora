@@ -817,7 +817,15 @@ func cmdUpdate() {
 		log.Fatal("nothing to update: pass at least one of --body-file, --pipeline, --path, --agent, --branch, --base-branch, --notify, --notify-channels")
 	}
 
-	if rc := remoteClient(*urlFlag, *tokenFlag); rc != nil {
+	rc := remoteClient(*urlFlag, *tokenFlag)
+	if rc == nil && req.Pipeline != nil {
+		var err error
+		rc, err = localPipelineUpdateClient(*configPath, *ticketsDir)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+	if rc != nil {
 		id := mustResolveRemote(rc, taskID)
 		if err := rc.UpdateTicket(id, req); err != nil {
 			log.Fatal(err)
@@ -833,6 +841,24 @@ func cmdUpdate() {
 		log.Fatal(err)
 	}
 	confirm(id, "updated")
+}
+
+func localPipelineUpdateClient(configPath, ticketsDir string) (*remote.Client, error) {
+	// The disk draft may have a pipeline definition the live daemon rejected.
+	connection, err := configload.LoadDaemonConnection(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("load local daemon connection: %w", err)
+	}
+	if connection.Web.Enabled != nil && !*connection.Web.Enabled {
+		return nil, nil
+	}
+	connection.ApplyEnvOverrides()
+	connection.SetTicketsDir(ticketsDir)
+	client, err := cli.LocalClient(connection)
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return nil, nil
+	}
+	return client, err
 }
 
 func readBodyFile(path string) (string, error) {

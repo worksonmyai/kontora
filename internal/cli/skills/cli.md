@@ -116,8 +116,9 @@ stage-agent context because they are not scoped to one ticket. Kontora owns the
 next status. For unsupervised execution, exit 0 when the stage's work is done and
 non-zero when it is not. Activated epic supervisors
 and their children must also submit an explicit result; exit zero alone cannot
-advance supervised work. Graph agents require result v2, or v3 with `wake`, even outside epic supervision.
-See `kontora skills show cli 'kontora result'`.
+advance supervised work. Graph agents also report by default: use result v2,
+or v3 with `wake`. Only eligible `completion: exit_code` nodes can use the
+exit-code fallback. See `kontora skills show cli 'kontora result'`.
 
 Use `kontora wait` only when the invocation permits it; publication does not directly change ticket status.
 
@@ -165,7 +166,12 @@ kontora result TICKET_ID < /absolute/path/result.json
 Mandatory for activated epic supervisors and their actual children, including
 fresh, resumed, and rework runs. Unrelated tickets, passive-epic children,
 annotations, and assistant-only runs retain their existing requirements.
-Graph agent nodes always require results: version 2, or version 3 with `wake`.
+Graph agent nodes require invocation-bound results by default: version 2, or
+version 3 with `wake`. A node without `verdicts` or `wake` can opt into
+`completion: exit_code`. Children of activated epics cannot use that mode.
+The fallback applies only after a confirmed normal stop of a live run. Safety
+checks must pass. Kontora must have observed neither a report nor a pending
+question. An invalid, unreadable, or previously observed report prevents fallback.
 
 Automation runs always require a result. Pass the automation ID in place of the
 ticket ID: `kontora result --input-file /absolute/path/result.json AUTOMATION_ID`.
@@ -202,30 +208,39 @@ The daemon supplies `KONTORA_RESULT_VERSION` (`1`, `2`, or `3`), `KONTORA_INVOCA
 after configured environment merging. Graph context also binds `KONTORA_WORKFLOW_EXECUTION_ID`,
 `KONTORA_NODE_VISIT_ID`, `KONTORA_DEFINITION_FINGERPRINT` and JSON `KONTORA_RESULT_VERDICTS`.
 Version 3 adds positive `KONTORA_WAKE_MAX` and `KONTORA_CHECK_TIMEOUT` (Go duration).
-Do not select or override invocation
-identity. Missing context or an incompatible version is an error, not a no-op.
+The daemon sets `KONTORA_EXIT_CODE_COMPLETION=1` for `completion: exit_code`.
+Configure that mode in the workflow definition, not the environment.
+Do not override invocation identity. Missing context or an incompatible version is an error.
 Each physical launch gets a fresh identity, including retry and resume-to-fresh
 fallback. Check acknowledgement: identical resubmission is idempotent; conflicting
 replacement is rejected. Old results cannot finalize newer work.
 
 Notes, summaries, final prose, questions, and phase checkpoints are not terminal
-results. Missing or invalid reports after a clean run pause the same stage.
-After runner checks pass, a graph agent's `blocked` result follows its configured
-`blocked` edge or pauses the same visit if there is no edge. In a non-graph
-supervised run, `blocked` pauses the stage. Pausing in these cases does not
-consume a retry, enter pipeline `retry` or `back` policies, or remove the worktree.
+results. An invalid graph report or a missing required graph report pauses the
+same visit. After runner checks pass, a graph agent's valid `blocked` result
+follows its configured `blocked` edge or pauses the same visit if there is no edge.
+A valid `blocked` result also pauses a non-graph supervised run. In a legacy
+pipeline, a normal nonzero exit without a valid `blocked` report follows the
+step's `on_failure` policy. A clean exit without a valid required report pauses
+the stage. These report-related pauses do not consume a retry, enter pipeline
+`retry` or `back` policies, or remove the worktree.
 Complete cannot override execution or provider errors, hooks, or epic child checks.
 Do not change your own lifecycle status.
 
 Use `blocked` as a last resort. The user cannot answer a stopped run, and
 retrying without a change usually hits the same obstacle. Try permitted fixes
-and finish independent work. If the user can help, ask one concrete question
-and wait for an answer before submitting a terminal result.
-Explain what you tried, the options and costs, and what you recommend. For a
-ticket, save the question and answer together immediately and confirm the save.
+and finish independent work. If a live reply could unblock required work, ask
+one concrete question before reporting `blocked`. Say what decision, access,
+or evidence you need. Explain what you tried. If there is a choice, explain the
+options and costs and say what you recommend. Wait for the reply in the same
+invocation, within the stage deadline.
+Continue if the reply resolves the obstacle. For a ticket, save the question
+and answer together immediately and confirm the save.
+
 Do not weaken requirements or substitute emulation for required device evidence.
-Use `blocked` only when these steps cannot resolve the obstacle. Describe what
-you tried and name what would let the work resume. Retry requires explicit
+If no live reply is possible or the obstacle remains, report `blocked` in either
+completion mode. Describe what you tried in `summary`. Say what would let the
+work resume in `next_step`. Retry requires explicit
 operator action; saving an answer, reading a notification, or dismissing
 attention does not restart work.
 On Retry inspect saved decisions, current children, worktrees, dirty files, and
@@ -657,6 +672,11 @@ kontora update TICKET_ID --pipeline default --base-branch release-2.0
 
 Read the complete body before you replace it. Keep its title heading and its
 `## Notes` section.
+
+Local `update --pipeline` verifies the daemon's ticket store and uses its applied
+config. The CLI uses the config on disk only when it can acquire the local daemon
+lock. A pipeline change that cannot preserve the saved cursor or schedule is
+refused before any field is saved.
 
 A passive epic's brief is editable in every status, including `in_progress`,
 through `--body-file`. Agent epics and ordinary tickets reject edits while

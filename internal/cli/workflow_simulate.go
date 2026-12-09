@@ -38,10 +38,16 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 		}
 		result := pipeline.PreflightGraph(graph, catalog, pipeline.GraphPreflightLimit)
 		var rejected bool
+		var diagnostics int
 		for _, d := range result.Diagnostics {
-			if d.Warning {
+			switch {
+			case d.PausedInPlace:
+				fmt.Fprintf(report, "Paused at %q: %s\n", d.Node, d.Reason)
+			case d.Warning:
+				diagnostics++
 				fmt.Fprintf(report, "Warning at %q: %s\n", d.Node, d.Reason)
-			} else {
+			default:
+				diagnostics++
 				rejected = true
 				fmt.Fprintf(report, "Rejected at %q: %s\n", d.Node, d.Reason)
 				if p := d.Producer; p != nil {
@@ -63,8 +69,8 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 		case result.Inconclusive:
 			fmt.Fprintf(report, "Preflight inconclusive: exploration cap reached (%d interpreter steps).\n", result.Explored)
 			resultErr = errors.New("preflight inconclusive")
-		case len(result.Diagnostics) != 0:
-			fmt.Fprintf(report, "Preflight found %d diagnostic(s) in %d interpreter steps.\n", len(result.Diagnostics), result.Explored)
+		case diagnostics != 0:
+			fmt.Fprintf(report, "Preflight found %d diagnostic(s) in %d interpreter steps.\n", diagnostics, result.Explored)
 			if rejected {
 				resultErr = errors.New("preflight found rejected paths")
 			}

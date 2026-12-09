@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -758,6 +759,106 @@ func TestScheduleSurvivesRestart(t *testing.T) {
 }
 
 // The loop must stop with the daemon rather than hold shutdown open.
+func TestScheduleReloadReportsMismatchAndWakesWhenFixed(t *testing.T) {
+	h := newReloadHarness(t)
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{pipelines: migrationGraphPipeline("one-stage", "step1")}))
+	now := time.Now()
+	scheduled := ticket.FormatSchedule(now.Add(-time.Hour))
+	text := strings.Replace(h.schedTaskMD("sch-reload", "open", scheduled), "created:", "stage: step1\ncreated:", 1)
+	path := h.writeTicket("sch-reload.md", text)
+	require.NoError(t, d.initialScan(h.tasksDir))
+	assert.NotContains(t, h.logBuf.String(), "saved workflow assignment is incompatible")
+
+	h.writeConfig(t, h.yaml(configOpts{pipelines: migrationGraphPipeline("one-stage", "step2")}))
+	require.NoError(t, d.reloadConfig())
+	require.Len(t, d.scheduleWake, 1)
+	<-d.scheduleWake
+	log := h.logBuf.String()
+	assert.Contains(t, log, "saved workflow assignment is incompatible")
+	assert.Contains(t, log, "ticket=sch-reload pipeline=one-stage")
+	assert.Contains(t, log, `saved stage \"step1\" does not match graph entry \"step2\"`)
+	for range 3 {
+		d.promoteDueSchedules(now)
+		assert.Equal(t, scheduleIdle, d.nextScheduleWait(now))
+	}
+	assert.Equal(t, log, h.logBuf.String(), "timer scans do not report assignment diagnostics")
+	onDisk, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, text, string(onDisk), "a mismatch must not clear, promote or rewrite the ticket")
+
+	require.NoError(t, d.reloadConfig())
+	assert.Equal(t, 1, strings.Count(h.logBuf.String(), "saved workflow assignment is incompatible"), "an unchanged mismatch must not be reported again on reload")
+	<-d.scheduleWake
+	h.writeConfig(t, h.yaml(configOpts{pipelines: migrationGraphPipeline("one-stage", "step1")}))
+	require.NoError(t, d.reloadConfig())
+	require.Len(t, d.scheduleWake, 1, "an applied fix must wake a sleeping scheduler")
+	d.promoteDueSchedules(now)
+	promoted := h.readTask("sch-reload.md")
+	assert.Equal(t, ticket.StatusTodo, promoted.Status)
+	assert.Empty(t, promoted.ScheduledAt)
+	assert.Equal(t, "step1", promoted.Stage)
+}
+
+func TestScheduleReportsKnownMismatchesAtStartupAndTicketObservation(t *testing.T) {
+	h := newReloadHarness(t)
+	pipelines := migrationGraphPipeline("one-stage", "step1") + strings.Replace(migrationLegacyPipeline, "one-stage", "old-list", 1)
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{pipelines: pipelines}))
+	now := time.Now()
+	scheduled := ticket.FormatSchedule(now.Add(-time.Hour))
+	for _, tc := range []struct{ id, fields string }{
+		{"sch-empty", ""},
+		{"sch-entry", "stage: step1\n"},
+		{"sch-mismatch", "stage: old-stage\n"},
+	} {
+		text := strings.Replace(h.schedTaskMD(tc.id, "open", scheduled), "created:", tc.fields+"created:", 1)
+		h.writeTicket(tc.id+".md", text)
+	}
+	legacy := strings.Replace(h.taskMD("legacy-mismatch", "paused", "old-list"), "created:", "stage: step1\ngraph_state: {version: 1, execution_id: saved}\ncreated:", 1)
+	h.writeTicket("legacy-mismatch.md", legacy)
+	require.NoError(t, d.initialScan(h.tasksDir))
+	log := h.logBuf.String()
+	assert.Equal(t, 2, strings.Count(log, "saved workflow assignment is incompatible"))
+	assert.Contains(t, log, "ticket=sch-mismatch pipeline=one-stage")
+	assert.Contains(t, log, `saved stage \"old-stage\" does not match graph entry \"step1\"`)
+	assert.Contains(t, log, "ticket=legacy-mismatch pipeline=old-list")
+	assert.Contains(t, log, "saved graph execution cannot run as a legacy list")
+	assert.NotContains(t, log, "ticket=sch-empty pipeline=one-stage")
+	assert.NotContains(t, log, "ticket=sch-entry pipeline=one-stage")
+
+	changed := strings.Replace(h.schedTaskMD("sch-empty", "open", scheduled), "created:", "stage: unseen-stage\ncreated:", 1)
+	path := h.writeTicket("sch-empty.md", changed)
+	d.handleFileChanged(path)
+	d.handleFileChanged(path)
+	d.promoteDueSchedules(now)
+	log = h.logBuf.String()
+	assert.Equal(t, 3, strings.Count(log, "saved workflow assignment is incompatible"))
+	assert.Contains(t, log, "ticket=sch-empty pipeline=one-stage")
+	assert.Contains(t, log, `saved stage \"unseen-stage\" does not match graph entry \"step1\"`)
+	onDisk, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, changed, string(onDisk))
+}
+
+func TestScheduleFreshObservationReportsMismatchOnce(t *testing.T) {
+	h := newReloadHarness(t)
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{pipelines: migrationGraphPipeline("one-stage", "step1")}))
+	now := time.Now()
+	text := h.schedTaskMD("sch-observe", "open", ticket.FormatSchedule(now.Add(-time.Hour)))
+	h.writeTicket("sch-observe.md", text) // Empty saved stage is admissible on a cold start.
+	require.NoError(t, d.initialScan(h.tasksDir))
+	assert.NotContains(t, h.logBuf.String(), "saved workflow assignment is incompatible")
+
+	changed := strings.Replace(text, "created:", "stage: old-stage\ncreated:", 1)
+	path := h.writeTicket("sch-observe.md", changed)
+	d.promoteDueSchedules(now) // The disk changed before the watcher updated the cache.
+	d.promoteDueSchedules(now)
+	assert.Equal(t, 1, strings.Count(h.logBuf.String(), "saved workflow assignment is incompatible"))
+	assert.Contains(t, h.logBuf.String(), `saved stage \"old-stage\" does not match graph entry \"step1\"`)
+	onDisk, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, changed, string(onDisk))
+}
+
 func TestScheduleLoopStopsWithTheDaemon(t *testing.T) {
 	h := newHarness(t)
 	h.writeTicket("sch-a.md", h.schedTaskMD("sch-a", "open", ticket.FormatSchedule(time.Now().Add(24*time.Hour))))

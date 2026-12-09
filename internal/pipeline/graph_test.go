@@ -200,6 +200,66 @@ func TestAdvanceGraphExecutable(t *testing.T) {
 	}
 }
 
+func TestAdvanceGraphFailureWithoutEdge(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, outcome, reason string
+		exitCode                    int
+	}{
+		{"reported failure with zero exit", "agent", "failed", `agent "run" reported failure (no failed edge)`, 0},
+		{"nonzero agent exit", "agent", "complete", `agent "run" exited with code 7 (no failed edge)`, 7},
+		{"nonzero check exit", "check", "failed", `check "run" exited with code 2 (no fail edge)`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			graph := executableGraph(tc.kind)
+			graph.Entry = "prepare"
+			graph.Edges = append(graph.Edges[:1], graphEdge("prepare", "complete", "budget"),
+				graphEdge("budget", "repeat", "run"), graphEdge("budget", "exhausted", "no"))
+			graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "prepare", Type: "agent"}, config.WorkflowNode{ID: "budget", Type: "loop", Max: 1})
+			if tc.kind == "agent" {
+				graph.Nodes[0].Handoff = config.WorkflowHandoffPrevious
+			}
+			start := AdvanceGraph(graph, "", freshGraphState(), nil)
+			prepare := completeGraphNode(start)
+			prepare.Summary = "incoming context"
+			current := AdvanceGraph(graph, start.Stage, start.State, prepare)
+			require.Equal(t, "run", current.Stage)
+			require.Equal(t, 1, current.State.LoopCounts["budget"])
+			if tc.kind == "agent" {
+				require.NotNil(t, current.State.Handoff)
+				require.Equal(t, prepare.Summary, current.State.Handoff.Summary)
+			}
+
+			failure := completeGraphNode(current)
+			failure.Outcome, failure.ExitCode, failure.Summary = tc.outcome, tc.exitCode, "not a downstream handoff"
+			before := current.State.Clone()
+			paused := AdvanceGraph(graph, current.Stage, current.State, failure)
+			require.True(t, paused.PausedInPlace)
+			require.False(t, paused.Rejected)
+			require.Equal(t, ticket.StatusPaused, paused.Status)
+			require.Equal(t, tc.reason, paused.Reason)
+			require.Equal(t, current.Stage, paused.Stage)
+			require.Empty(t, paused.Edges)
+			require.Nil(t, paused.Next)
+			require.Nil(t, paused.Wait)
+			require.Nil(t, paused.Condition)
+			require.Equal(t, before, current.State)
+			before.Revision++
+			require.Equal(t, before, paused.State, "only the revision changes on pause")
+
+			retry := AdvanceGraph(graph, paused.Stage, paused.State, nil)
+			require.Equal(t, current.Next, retry.Next)
+			require.Equal(t, current.State.VisitID, retry.State.VisitID)
+			require.Equal(t, current.State.Handoff, retry.State.Handoff)
+			success := completeGraphNode(retry)
+			success.InvocationID += "-retry"
+			end := AdvanceGraph(graph, retry.Stage, retry.State, success)
+			require.Equal(t, "yes", end.Stage)
+			require.Equal(t, ticket.StatusDone, end.Status)
+			require.Equal(t, success.InvocationID, end.State.LastResult.InvocationID)
+		})
+	}
+}
+
 func TestGraphPredecessorHandoffVisits(t *testing.T) {
 	graph := &config.WorkflowGraph{Version: 2, Entry: "tests", Nodes: []config.WorkflowNode{
 		{ID: "tests", Type: "check"},
@@ -277,6 +337,9 @@ func TestAdvanceGraphSafetyPrecedence(t *testing.T) {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				for _, exit := range []int{0, 1} {
 					graph := executableGraph(kind)
+					if exit != 0 {
+						graph.Edges = graph.Edges[:1] // Safety rejection still wins over the default failure pause.
+					}
 					if kind == "agent" && tc.name != "blocked without edge" {
 						graph.Edges = append(graph.Edges, graphEdge("run", "blocked", "yes"))
 					}
@@ -285,6 +348,8 @@ func TestAdvanceGraphSafetyPrecedence(t *testing.T) {
 					completion.ExitCode = exit
 					tc.change(completion)
 					result := AdvanceGraph(graph, start.Stage, start.State, completion)
+					require.True(t, result.Rejected)
+					require.False(t, result.PausedInPlace)
 					require.Equal(t, ticket.StatusPaused, result.Status)
 					require.NotEmpty(t, result.Reason)
 					require.Equal(t, "run", result.Stage)

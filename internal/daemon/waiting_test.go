@@ -273,6 +273,90 @@ func TestWaiting_TimeoutNamesTheQuestion(t *testing.T) {
 	require.NoError(t, <-errCh)
 }
 
+func TestWorkflowQuestionAtRunnerStop(t *testing.T) {
+	for _, tc := range []struct {
+		name, question string
+		answered       bool
+		timeout        bool
+		uncertain      bool
+		unpolled       bool
+	}{
+		{name: "answer before the next poll lets the same invocation finish", question: "Which option?", answered: true},
+		{name: "timeout names a question that opened after the last poll", question: "Which option?", timeout: true, unpolled: true},
+		{name: "timeout names the tool if no text", timeout: true},
+		{name: "timeout with uncertain stop still names the question", question: "Which option?", timeout: true, uncertain: true},
+		{name: "clean exit with an observed question cannot complete", question: "Which option?"},
+		{name: "clean exit with an unpolled open question cannot complete", question: "Which option?", unpolled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.cfg = h.defaultConfig("pi", "true")
+			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: "work",
+				Nodes: []config.WorkflowNode{
+					{ID: "work", Type: "agent", Stage: "step1", Agent: "agent1", Completion: config.WorkflowCompletionExitCode},
+					{ID: "end", Type: "end", Status: "human_review"},
+				}, Edges: []config.WorkflowEdge{{From: config.WorkflowPort{Node: "work", Port: "complete"}, To: "end"}},
+			}}
+			const id = "tst-graph-question"
+			marker := stageWaitPath(h.cfg, id, "work")
+			var d *Daemon
+			calls := 0
+			d = h.newDaemon(loadWorkflowTestConfig(t, h.cfg), WithWaitPollInterval(time.Hour), WithRunner(func(_ context.Context, _ RunnerParams) (process.Result, error) {
+				calls++
+				writeWaitMarker(t, marker, "question", "call-1", tc.question, time.Now())
+				if !tc.unpolled {
+					d.applyWaitMarker(id, readWaitMarker(marker, time.Now()))
+				}
+				if tc.answered {
+					require.NoError(t, os.Remove(marker))
+					_, stale := d.pendingWait(id)
+					require.True(t, stale)
+				}
+				current := h.readTask(id + ".md")
+				require.Empty(t, current.History)
+				require.Empty(t, current.GraphState.Transitions)
+				now := time.Now()
+				result := process.Result{StartedAt: now, ExitedAt: now, NormalExit: !tc.timeout, Termination: process.TerminationWindowGone}
+				if tc.uncertain {
+					result.Termination = process.TerminationUnknown
+				}
+				if tc.timeout {
+					return result, context.DeadlineExceeded
+				}
+				return result, nil
+			}))
+			path := h.writeTicket(id+".md", h.taskMD(id, "todo", "graph"))
+			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			d.runTicket(context.Background(), id)
+			got := h.readTask(id + ".md")
+			require.Equal(t, 1, calls)
+			if tc.uncertain {
+				require.Empty(t, got.History)
+				require.NotEmpty(t, got.InvocationID)
+			} else {
+				require.Len(t, got.History, 1)
+			}
+			require.NoFileExists(t, marker)
+			if tc.answered {
+				require.Equal(t, ticket.StatusHumanReview, got.Status)
+				require.Equal(t, ticket.RunOutcomeComplete, got.History[0].RunOutcome)
+				require.Len(t, got.GraphState.Transitions, 1)
+				return
+			}
+			require.Equal(t, ticket.StatusPaused, got.Status)
+			require.Equal(t, "work", got.Stage)
+			require.Empty(t, got.GraphState.Transitions)
+			require.Contains(t, got.LastError, "agent was waiting on question")
+			require.Contains(t, got.LastError, tc.question)
+			if tc.uncertain {
+				require.Contains(t, got.LastError, "cannot confirm")
+			} else if tc.timeout {
+				require.Contains(t, got.LastError, "timed out")
+			}
+		})
+	}
+}
+
 // TestWaiting_NoMarkerForOtherAgents covers the runs that must be unchanged: a
 // non-pi agent is passed no marker path at all, and a pi run that never calls a
 // question tool never reports a wait.

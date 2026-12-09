@@ -304,8 +304,8 @@ func TestWorkflowExecution(t *testing.T) {
 				idleChannels[launch.IdleChannel] = true
 				args := strings.Join(launch.Args, "\n")
 				require.Contains(t, renderedPrompt(launch), "The user usually cannot fix the obstacle from a paused ticket.")
-				require.Contains(t, renderedPrompt(launch), "Wait for the reply before submitting a terminal result.")
-				require.Contains(t, renderedPrompt(launch), "Use blocked only when none of these steps lets you finish the required work.")
+				require.Contains(t, renderedPrompt(launch), "Wait for the reply in the same invocation, within the stage deadline.")
+				require.Contains(t, renderedPrompt(launch), "If no live reply is possible or the obstacle remains, report blocked")
 				if tc.customPrompt {
 					require.Contains(t, launch.Args, "Custom stage brief.")
 				}
@@ -856,9 +856,190 @@ func TestWorkflowFinalizationMetrics(t *testing.T) {
 	}
 }
 
+func TestWorkflowExitCodeCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload, wantStage, reason  string
+		status                            ticket.Status
+		outcome                           ticket.RunOutcome
+		exit                              int
+		termination                       process.TerminationEvidence
+		runnerErr                         error
+		providerErr, hookErr, blockedEdge bool
+		uncertain, unverifiedExit         bool
+	}{
+		{name: "zero follows complete", wantStage: "end", status: ticket.StatusHumanReview, outcome: ticket.RunOutcomeComplete},
+		{name: "nonzero follows failed", exit: 7, wantStage: "stop", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed},
+		{name: "confirmed high exit follows failed", exit: 143, wantStage: "stop", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed},
+		{name: "synthetic idle success cannot complete", unverifiedExit: true, wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed, reason: "does not confirm a normal agent exit"},
+		{name: "synthetic window loss cannot take failed", unverifiedExit: true, exit: 1, wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed, reason: "does not confirm a normal agent exit"},
+		{name: "valid blocked follows edge despite nonzero", exit: 7, payload: `{"outcome":"blocked","summary":"need access","next_step":"grant access"}`, blockedEdge: true, wantStage: "end", status: ticket.StatusHumanReview, outcome: ticket.RunOutcomeBlocked},
+		{name: "valid blocked pauses without edge", payload: `{"outcome":"blocked","summary":"need access","next_step":"grant access"}`, wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeBlocked, reason: "grant access"},
+		{name: "complete report cannot hide nonzero", exit: 7, payload: `{"outcome":"complete","summary":"done"}`, wantStage: "stop", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed},
+		{name: "invalid report", payload: `{`, wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeProtocolError, reason: "result protocol"},
+		{name: "nonregular report", payload: "directory", wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeProtocolError, reason: "not a regular file"},
+		{name: "observed report disappeared", payload: "disappeared", wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeProtocolError, reason: "previously observed report is missing"},
+		{name: "runner error despite zero", runnerErr: errors.New("launch failed"), wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeProtocolError, reason: "executable infrastructure error"},
+		{name: "not started", termination: process.TerminationNotStarted, wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed, reason: "did not start"},
+		{name: "shell launch status", unverifiedExit: true, exit: 127, wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed, reason: "does not confirm a normal agent exit"},
+		{name: "shell signal status", unverifiedExit: true, exit: 143, wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed, reason: "does not confirm a normal agent exit"},
+		{name: "unconfirmed stop", uncertain: true, wantStage: "work", status: ticket.StatusPaused, reason: "cannot confirm"},
+		{name: "provider error despite zero", providerErr: true, wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed, reason: "agent error"},
+		{name: "end hook failure despite zero", hookErr: true, wantStage: "work", status: ticket.StatusPaused, outcome: ticket.RunOutcomeFailed, reason: "stage_end"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			graph := &config.WorkflowGraph{Version: 2, Entry: "work", Nodes: []config.WorkflowNode{
+				{ID: "work", Type: "agent", Stage: "step1", Agent: "agent1", Completion: config.WorkflowCompletionExitCode},
+				{ID: "end", Type: "end", Status: "human_review"}, {ID: "stop", Type: "end", Status: "paused"},
+			}, Edges: []config.WorkflowEdge{
+				{From: config.WorkflowPort{Node: "work", Port: "complete"}, To: "end"},
+				{From: config.WorkflowPort{Node: "work", Port: "failed"}, To: "stop"},
+			}}
+			if tc.blockedEdge {
+				graph.Edges = append(graph.Edges, config.WorkflowEdge{From: config.WorkflowPort{Node: "work", Port: "blocked"}, To: "end"})
+			}
+			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: graph}
+			h.cfg.Agents["agent1"] = config.Agent{Binary: "true", Environment: map[string]string{session.ExitCodeCompletionEnvVar: "0"}, FailurePatterns: []string{"provider unavailable"}}
+			if tc.hookErr {
+				h.cfg.Hooks = config.Hooks{config.HookStageEnd: {{Run: "exit 7", OnFailure: "pause"}}}
+			}
+			d := h.newDaemon(loadWorkflowTestConfig(t, h.cfg), WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+				inv, err := session.InvocationFromEnv(func(key string) string { return p.Env[key] })
+				require.NoError(t, err)
+				require.True(t, inv.ExitCodeCompletion)
+				require.True(t, p.RequireTermination)
+				require.True(t, p.ObservePayloadExit)
+				switch tc.payload {
+				case "":
+				case "directory":
+					require.NoError(t, os.MkdirAll(inv.ResultPath, 0o700))
+				case "disappeared":
+					_, err := session.PublishResult(inv.ResultPath, session.Result{Outcome: "complete", Summary: "done"}, inv.Version)
+					require.NoError(t, err)
+					require.True(t, p.TerminalReported())
+					require.NoError(t, os.Remove(inv.ResultPath))
+				default:
+					require.NoError(t, os.MkdirAll(filepath.Dir(inv.ResultPath), 0o700))
+					require.NoError(t, os.WriteFile(inv.ResultPath, []byte(tc.payload), 0o600))
+				}
+				if tc.providerErr {
+					require.NoError(t, os.MkdirAll(filepath.Dir(p.LogFile), 0o700))
+					require.NoError(t, os.WriteFile(p.LogFile, []byte("provider unavailable\n"), 0o600))
+				}
+				evidence := tc.termination
+				if evidence == process.TerminationUnknown && !tc.uncertain {
+					evidence = process.TerminationProcessGroupGone
+				}
+				now := time.Now()
+				return process.Result{ExitCode: tc.exit, NormalExit: !tc.unverifiedExit, StartedAt: now, ExitedAt: now, Termination: evidence}, tc.runnerErr
+			}))
+			const id = "tst-exit-code"
+			path := h.writeTicket(id+".md", h.taskMD(id, "todo", "graph"))
+			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			d.runTicket(context.Background(), id)
+			got := h.readTask(id + ".md")
+			require.Equal(t, tc.status, got.Status)
+			require.Equal(t, tc.wantStage, got.Stage)
+			require.Contains(t, got.LastError, tc.reason)
+			if tc.outcome != "" {
+				require.Len(t, got.History, 1)
+				require.Equal(t, tc.outcome, got.History[0].RunOutcome)
+			}
+			if tc.wantStage == "work" {
+				require.Empty(t, got.GraphState.Transitions)
+			}
+		})
+	}
+}
+
+func TestWorkflowFailureWithoutEdgeRetry(t *testing.T) {
+	for _, mode := range []string{"check", "report", config.WorkflowCompletionExitCode} {
+		t.Run(mode, func(t *testing.T) {
+			h := newHarness(t)
+			const id = "tst-retry-visit"
+			const nodeID = "work"
+			node := config.WorkflowNode{ID: nodeID, Type: "agent", Stage: "step1", Agent: "agent1"}
+			passPort, failPort := "complete", "failed"
+			exitCode := mode == config.WorkflowCompletionExitCode
+			switch mode {
+			case "check":
+				node = config.WorkflowNode{ID: nodeID, Type: "check", Command: "true", Timeout: config.Duration{Duration: time.Minute}}
+				passPort, failPort = "pass", "fail"
+			case config.WorkflowCompletionExitCode:
+				node.Completion = config.WorkflowCompletionExitCode
+			}
+			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: nodeID, Nodes: []config.WorkflowNode{
+				node, {ID: "end", Type: "end", Status: "human_review"},
+			}, Edges: []config.WorkflowEdge{{From: config.WorkflowPort{Node: nodeID, Port: passPort}, To: "end"}}}}
+			h.cfg.Agents["agent1"] = config.Agent{Binary: "pi", Environment: map[string]string{session.ExitCodeCompletionEnvVar: "1"}}
+			var launches []RunnerParams
+			d := h.newDaemon(loadWorkflowTestConfig(t, h.cfg), WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+				launches = append(launches, p)
+				inv, err := session.InvocationFromEnv(func(key string) string { return p.Env[key] })
+				require.NoError(t, err)
+				require.Equal(t, exitCode, inv.ExitCodeCompletion)
+				if mode == "report" {
+					_, err := session.PublishResult(inv.ResultPath, session.Result{Outcome: "complete", Summary: "done"}, inv.Version)
+					require.NoError(t, err)
+				}
+				now := time.Now()
+				result := process.Result{StartedAt: now, ExitedAt: now, NormalExit: true, Termination: process.TerminationProcessGroupGone}
+				if len(launches) == 1 {
+					result.ExitCode = 7
+				}
+				return result, nil
+			}), WithFinalSummarySpawner(func(context.Context, FinalSummaryParams) (string, error) {
+				return "workflow summary", nil
+			}))
+			path := h.writeTicket(id+".md", h.taskMD(id, "todo", "graph"))
+			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			d.runTicket(context.Background(), id)
+			paused := h.readTask(id + ".md")
+			require.Equal(t, ticket.StatusPaused, paused.Status)
+			require.Equal(t, nodeID, paused.Stage)
+			require.Contains(t, paused.LastError, "exited with code 7 (no "+failPort+" edge)")
+			require.Empty(t, paused.GraphState.Transitions)
+			require.Nil(t, paused.GraphState.LastResult)
+			require.Empty(t, paused.GraphState.LoopCounts)
+			require.Empty(t, paused.InvocationID)
+			require.Len(t, paused.History, 1)
+			require.Equal(t, ticket.RunOutcomeFailed, paused.History[0].RunOutcome)
+
+			if mode != "check" {
+				p := spawnAgentParams{cfg: d.config(), ticketID: id, stageName: nodeID, wtPath: launches[0].Dir,
+					graphState: paused.GraphState, log: d.ticketLog(id)}
+				require.True(t, d.writeResumeRecord(p, agentKindPi, "", ""))
+				plantPiSession(t, p.cfg, id, p.sessionStage(nil), "interrupted.jsonl", time.Now().Add(time.Second))
+				d.windows.list = nil
+			}
+			require.NoError(t, d.RetryTicket(id))
+			d.runTicket(context.Background(), id)
+			got := h.readTask(id + ".md")
+			require.Equal(t, ticket.StatusHumanReview, got.Status)
+			require.Len(t, got.History, 2)
+			require.Equal(t, paused.History[0], got.History[0])
+			require.Equal(t, got.History[0].NodeVisitID, got.History[1].NodeVisitID)
+			require.NotEqual(t, got.History[0].InvocationID, got.History[1].InvocationID)
+			require.Len(t, got.GraphState.Transitions, 1)
+			if mode != "check" {
+				require.NotContains(t, launches[0].Args, "--session")
+				require.Contains(t, launches[1].Args, "--session")
+				for _, launch := range launches {
+					text := renderedPrompt(launch)
+					require.Contains(t, text, "ask one concrete question")
+					require.Contains(t, text, "within the stage deadline")
+					require.Contains(t, text, "If no live reply is possible or the obstacle remains, report blocked")
+					require.Equal(t, exitCode, strings.Contains(text, "normal runner exit with status 0 can complete this node"))
+					require.Equal(t, !exitCode, strings.Contains(text, "Publish an invocation-bound version 2 result"))
+				}
+			}
+		})
+	}
+}
+
 func TestGraphResultInstructions(t *testing.T) {
 	for _, verdicts := range [][]string{nil, {"needs changes", "approve"}, {"修正", "quote\"and\\slash"}} {
-		text := graphResultInstructions(config.WorkflowNode{Verdicts: verdicts})
+		text := graphResultInstructions(session.Invocation{Version: session.GraphResultVersion, Verdicts: verdicts})
 		if len(verdicts) == 0 {
 			require.NotContains(t, text, "declared verdict")
 			continue

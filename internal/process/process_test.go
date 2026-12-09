@@ -19,6 +19,7 @@ func TestRun(t *testing.T) {
 		params   RunParams
 		wantCode int
 		wantErr  bool
+		signaled bool
 	}{
 		{
 			name:     "true exits 0",
@@ -31,9 +32,15 @@ func TestRun(t *testing.T) {
 			wantCode: 1,
 		},
 		{
-			name:     "custom exit code",
-			params:   RunParams{Binary: "sh", Args: []string{"-c", "exit 42"}},
-			wantCode: 42,
+			name:     "explicit exit matching a shell signal status",
+			params:   RunParams{Binary: "sh", Args: []string{"-c", "exit 143"}},
+			wantCode: 143,
+		},
+		{
+			name:     "terminated by signal",
+			params:   RunParams{Binary: "sh", Args: []string{"-c", `kill -TERM "$$"`}},
+			wantCode: 143,
+			signaled: true,
 		},
 		{
 			name:    "nonexistent binary",
@@ -45,6 +52,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			result, err := Run(context.Background(), tt.params)
+			assert.Equal(t, !tt.wantErr && !tt.signaled, result.NormalExit)
 			if tt.wantErr {
 				require.Error(t, err)
 				return

@@ -30,6 +30,53 @@ func commandConditionSimulationGraph() *config.WorkflowGraph {
 	}}
 }
 
+func TestSimulateGraphExecutableFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, completion, port string
+		failure                      GraphScenarioEvent
+	}{
+		{"agent report", "agent", "", "failed", GraphScenarioEvent{Node: "run", Outcome: "failed"}},
+		{"agent exit code", "agent", config.WorkflowCompletionExitCode, "failed", GraphScenarioEvent{Node: "run", ExitCode: new(7)}},
+		{"check exit code", "check", "", "fail", GraphScenarioEvent{Node: "run", ExitCode: new(7)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			graph := executableGraph(tc.kind)
+			graph.Nodes[0].Completion = tc.completion
+			withEdge := SimulateGraph(graph, []GraphScenarioEvent{tc.failure})
+			require.Equal(t, "end", withEdge.Stop)
+			require.Equal(t, "no", withEdge.Cursor)
+			require.Equal(t, ticket.StatusPaused, withEdge.Status)
+			require.Len(t, withEdge.Transitions, 1)
+			require.Equal(t, tc.port, withEdge.Transitions[0].Port)
+			require.Empty(t, PreflightGraph(graph, nil, GraphPreflightLimit).Diagnostics)
+
+			graph.Edges = graph.Edges[:1]
+			graph.Nodes = graph.Nodes[:2]
+			withoutEdge := SimulateGraph(graph, []GraphScenarioEvent{tc.failure})
+			require.Equal(t, "paused", withoutEdge.Stop)
+			require.Equal(t, "run", withoutEdge.Cursor)
+			require.Equal(t, ticket.StatusPaused, withoutEdge.Status)
+			require.Contains(t, withoutEdge.Reason, "no "+tc.port+" edge")
+			require.Empty(t, withoutEdge.Transitions)
+			trailing := SimulateGraph(graph, []GraphScenarioEvent{tc.failure, {Node: "run", ExitCode: new(0)}})
+			require.Equal(t, "rejected", trailing.Stop)
+			require.Contains(t, trailing.Reason, `event 2: no input expected after pause at node "run"`)
+
+			preflight := PreflightGraph(graph, nil, GraphPreflightLimit)
+			require.False(t, preflight.Inconclusive)
+			require.Equal(t, 3, preflight.Explored, "entry, failure and success")
+			require.Empty(t, preflightRejections(preflight))
+			require.Len(t, preflight.Diagnostics, 1)
+			d := preflight.Diagnostics[0]
+			require.True(t, d.PausedInPlace)
+			require.Equal(t, "run", d.Node)
+			require.Contains(t, d.Reason, "no "+tc.port+" edge")
+			require.Nil(t, d.Producer)
+			require.Equal(t, []ticket.GraphTransition{}, d.Path())
+		})
+	}
+}
+
 func TestSimulateGraphCommandCondition(t *testing.T) {
 	graph := commandConditionSimulationGraph()
 	for _, tc := range []struct {
@@ -311,7 +358,7 @@ func TestPreflightVerdictResultSize(t *testing.T) {
 func preflightRejections(result GraphPreflightResult) []GraphPreflightDiagnostic {
 	var diagnostics []GraphPreflightDiagnostic
 	for _, diagnostic := range result.Diagnostics {
-		if !diagnostic.Warning {
+		if !diagnostic.Warning && !diagnostic.PausedInPlace {
 			diagnostics = append(diagnostics, diagnostic)
 		}
 	}

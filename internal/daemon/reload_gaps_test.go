@@ -298,6 +298,98 @@ func TestReload_SaveRawConfig_PreWriteFailure(t *testing.T) {
 	}
 }
 
+func TestReload_SaveRawConfig_RejectsEffectivePipelineFormatBeforeWrite(t *testing.T) {
+	for _, tc := range []struct{ name, before, after, direction string }{
+		{"conditional list to graph with matching entry", migrationLegacyPipeline, migrationGraphPipeline("one-stage", "step1"), "legacy list to graph"},
+		{"ordinary graph to list", migrationGraphPipeline("one-stage", "step1"), migrationLegacyPipeline, "graph to legacy list"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReloadHarness(t)
+			original := h.yaml(configOpts{pipelines: tc.before})
+			d := h.newDaemonWithConfig(t, original)
+			before := d.config()
+			draft := h.yaml(configOpts{pipelines: tc.after})
+			var err error
+			if tc.direction == "legacy list to graph" {
+				err = d.PutRawConfigIf(draft, original)
+			} else {
+				err = d.PutRawConfig(draft)
+			}
+			require.ErrorIs(t, err, web.ErrInvalidConfig)
+			assert.ErrorContains(t, err, tc.direction)
+			assert.ErrorContains(t, err, "new pipeline name")
+			var savedErr *web.ConfigSavedReloadError
+			assert.False(t, errors.As(err, &savedErr))
+			onDisk, err := os.ReadFile(h.configPath)
+			require.NoError(t, err)
+			assert.Equal(t, original, string(onDisk))
+			assert.Same(t, before, d.config())
+		})
+	}
+
+	t.Run("override changes effective kind despite unchanged YAML kind", func(t *testing.T) {
+		h := newReloadHarness(t)
+		original := h.yaml(configOpts{pipelines: migrationLegacyPipeline})
+		override := WithConfigOverride(func(cfg *config.Config) {
+			if cfg.BranchPrefix == "changed" {
+				cfg.Pipelines["one-stage"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Entry: "step1"}}
+			}
+		})
+		d := h.newDaemonWithConfig(t, original, override)
+		before := d.config()
+		draft := h.yaml(configOpts{pipelines: migrationLegacyPipeline, branchPrefix: "changed"})
+		err := d.PutRawConfigIf(draft, original)
+		require.ErrorIs(t, err, web.ErrInvalidConfig)
+		assert.ErrorContains(t, err, "legacy list to graph")
+		onDisk, err := os.ReadFile(h.configPath)
+		require.NoError(t, err)
+		assert.Equal(t, original, string(onDisk))
+
+		h.writeConfig(t, draft)
+		require.ErrorContains(t, d.reloadConfig(), "legacy list to graph")
+		assert.Same(t, before, d.config())
+	})
+}
+
+func TestReload_SaveRawConfig_HoldsReloadLockBeforeWriteThroughApply(t *testing.T) {
+	h := newReloadHarness(t)
+	original := h.yaml(configOpts{})
+	draft := h.yaml(configOpts{branchPrefix: "changed"})
+	entered := make(chan struct{}, 2)
+	proceed := make(chan struct{})
+	defer close(proceed)
+	d := h.newDaemonWithConfig(t, original, WithConfigOverride(func(cfg *config.Config) {
+		if cfg.BranchPrefix == "changed" {
+			entered <- struct{}{}
+			<-proceed
+		}
+	}))
+	saved := make(chan error, 1)
+	go func() { saved <- d.PutRawConfigIf(draft, original) }()
+
+	// The override runs once in pre-save validation and again in reload. Both
+	// must exclude a SIGHUP or watcher reload of a different snapshot.
+	for _, wantDisk := range []string{original, draft} {
+		select {
+		case <-entered:
+		case err := <-saved:
+			t.Fatalf("save ended before validation/reload: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("save did not reach validation/reload")
+		}
+		if d.reloadMu.TryLock() {
+			d.reloadMu.Unlock()
+			t.Error("a live reload could enter during the config save")
+		}
+		onDisk, err := os.ReadFile(h.configPath)
+		require.NoError(t, err)
+		assert.Equal(t, wantDisk, string(onDisk))
+		proceed <- struct{}{}
+	}
+	require.NoError(t, <-saved)
+	assert.Equal(t, "changed", d.config().BranchPrefix)
+}
+
 func TestReload_KeepsPendingReview(t *testing.T) {
 	h := newReloadHarness(t)
 	reviews := t.TempDir()

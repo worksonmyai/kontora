@@ -357,8 +357,8 @@ func TestEpicAgentRoleSurvivesFreshAndCustomResumePrompts(t *testing.T) {
 			assert.Contains(t, got, "## Supervised local delivery")
 			assert.Contains(t, got, "## Mandatory supervised result")
 			assert.Contains(t, got, "## Questions and retry")
-			assert.Contains(t, got, "Wait for the reply before submitting a terminal result.")
-			assert.Contains(t, got, "Use blocked only when none of these steps lets you finish the required work.")
+			assert.Contains(t, got, "Wait for the reply in the same invocation, within the stage deadline.")
+			assert.Contains(t, got, "If no live reply is possible or the obstacle remains, report blocked")
 			assert.NotContains(t, got, "rebase local branches owned by this epic")
 			for _, clause := range []string{
 				"### Kickoff",

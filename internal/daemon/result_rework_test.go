@@ -227,7 +227,7 @@ func TestSupervisedReworkOutcomes(t *testing.T) {
 				calls++
 				assert.True(t, p.RequireTermination)
 				assert.Contains(t, renderedPrompt(p), "## Mandatory supervised result")
-				assert.Contains(t, renderedPrompt(p), "Wait for the reply before submitting a terminal result.")
+				assert.Contains(t, renderedPrompt(p), "Wait for the reply in the same invocation, within the stage deadline.")
 				inv, err := session.InvocationFromEnv(func(k string) string { return p.Env[k] })
 				require.NoError(t, err)
 				assert.Equal(t, config.ReworkStageName, inv.Stage)

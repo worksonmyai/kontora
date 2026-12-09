@@ -419,6 +419,56 @@ path: ~/repo
 	assert.Contains(t, err.Error(), "unknown pipeline")
 }
 
+func TestUpdate_ValidatesPipelineAssignment(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, target, saved, want string
+		uninitialized                     bool
+	}{
+		{"idle draft to graph", "one-stage", "graph", "", "", false},
+		{"same entry is not initialization", "one-stage", "graph", "stage: s1\n", "dashboard initialization form", false},
+		{"matching cursor on uninitialized draft", "one-stage", "graph", "stage: s1\n", "kontora init --pipeline", true},
+		{"schedule without a cursor", "one-stage", "graph", "scheduled_at: 2090-01-02T03:04:05Z\n", "saved schedule", false},
+		{"legacy run without a cursor", "one-stage", "graph", "started_at: 2026-01-02T03:04:05Z\n", "workflow migration guide", false},
+		{"missing legacy cursor", "two-stage", "one-stage", "stage: s2\n", "does not exist in the legacy list", false},
+		{"legacy cursor to standalone", "two-stage", "none", "stage: s2\n", "standalone run", false},
+		{"compatible legacy cursor and schedule", "one-stage", "two-stage", "stage: s1\nscheduled_at: 2090-01-02T03:04:05Z\n", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := updateTestConfig(dir)
+			cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Entry: "s1"}}
+			text := fmt.Sprintf("---\nid: tst-pipeline\nstatus: open\nkontora: %t\npipeline: %s\n%s---\n# Original\n", !tc.uninitialized, tc.source, tc.saved)
+			writeTicket(t, dir, "tst-pipeline.md", text)
+			path := filepath.Join(dir, "tst-pipeline.md")
+			body := "# Updated\n"
+			err := Update(cfg, "tst-pipeline", web.UpdateTicketRequest{Pipeline: &tc.target, Body: &body})
+			if tc.want != "" {
+				require.ErrorIs(t, err, app.ErrInvalidState)
+				assert.ErrorContains(t, err, tc.want)
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, text, string(data))
+				require.NoError(t, Update(cfg, "tst-pipeline", web.UpdateTicketRequest{Pipeline: &tc.source, Body: &body}))
+			} else {
+				require.NoError(t, err)
+			}
+			updated, err := ticket.ParseFile(path)
+			require.NoError(t, err)
+			before, err := ticket.ParseBytes([]byte(text))
+			require.NoError(t, err)
+			wantPipeline := tc.target
+			if tc.want != "" {
+				wantPipeline = tc.source
+			}
+			assert.Equal(t, wantPipeline, updated.Pipeline)
+			assert.Equal(t, body, updated.Body)
+			assert.Equal(t, before.Stage, updated.Stage)
+			assert.Equal(t, before.ScheduledAt, updated.ScheduledAt)
+			assert.Equal(t, before.StartedAt, updated.StartedAt)
+		})
+	}
+}
+
 func TestUpdate_UnknownAgent(t *testing.T) {
 	dir := t.TempDir()
 	writeTicket(t, dir, "tst-ua.md", `---

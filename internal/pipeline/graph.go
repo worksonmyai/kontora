@@ -34,7 +34,10 @@ type GraphAdvance struct {
 	Status   ticket.Status
 	Reason   string
 	Rejected bool `json:"rejected,omitempty"`
-	Edges    []ticket.GraphTransition
+	// PausedInPlace is an accepted failure with no outgoing failure edge.
+	// It keeps the current visit and its incoming handoff, unlike an end node.
+	PausedInPlace bool `json:"paused_in_place,omitempty"`
+	Edges         []ticket.GraphTransition
 }
 
 // The persisted state format is independent of the definition version. Do not use this to upgrade existing state.
@@ -63,6 +66,9 @@ func AdvanceGraph(graph *config.WorkflowGraph, stage string, state *ticket.Graph
 	if completion != nil {
 		if reason := a.complete(graph, node, completion, entering); reason != "" {
 			return a.pause(reason)
+		}
+		if a.PausedInPlace {
+			return a
 		}
 	} else if node.Executable() && !entering {
 		if a.State.Visit == 0 || a.State.LastResult != nil {
@@ -417,21 +423,20 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		s.LastResult = nil
 		return reason
 	}
-	port := "complete"
-	switch {
-	case node.Type == "action":
-		port = completion.Port
-	case node.Type == "check":
-		port = "pass"
-		if exitCode != 0 {
-			port = "fail"
-		}
-	case completion.Outcome == "blocked":
-		port = "blocked"
-	case exitCode != 0 || completion.Outcome == "failed":
-		port = "failed"
-	}
+	port := graphCompletionPort(node.Type, completion)
 	if !a.follow(graph, node.ID, port, 0) {
+		if (node.Type == "agent" && port == "failed") || (node.Type == "check" && port == "fail") {
+			// The caller records the failed run. It is not a producer for
+			// graph routing or handoff, and Retry can reuse this visit.
+			s.LastResult = nil
+			a.Status, a.PausedInPlace = ticket.StatusPaused, true
+			failure := "reported failure"
+			if exitCode != 0 {
+				failure = fmt.Sprintf("exited with code %d", exitCode)
+			}
+			a.Reason = fmt.Sprintf("%s %q %s (no %s edge)", node.Type, node.ID, failure, port)
+			return ""
+		}
 		return "missing executable transition"
 	}
 	s.Handoff = nil
@@ -451,6 +456,24 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		s.Handoff = handoff
 	}
 	return ""
+}
+
+func graphCompletionPort(kind string, completion *GraphCompletion) string {
+	switch {
+	case kind == "action":
+		return completion.Port
+	case kind == "check":
+		if completion.ExitCode != 0 {
+			return "fail"
+		}
+		return "pass"
+	case completion.Outcome == "blocked":
+		return "blocked"
+	case completion.ExitCode != 0 || completion.Outcome == "failed":
+		return "failed"
+	default:
+		return "complete"
+	}
 }
 
 func graphCompletionSafety(completion *GraphCompletion) string {

@@ -1515,7 +1515,6 @@ func (d *Daemon) updateTicket(ctx context.Context, id string, req web.UpdateTick
 		return admissionErr
 	}
 	defer release()
-	cfg := d.config()
 	var prepared *app.PreparedExecutionSettings
 	if req.Path != nil || req.Branch != nil {
 		if err := lockWithContext(ctx, &d.mu); err != nil {
@@ -1532,8 +1531,8 @@ func (d *Daemon) updateTicket(ctx context.Context, id string, req web.UpdateTick
 		if err != nil {
 			return err
 		}
-		if err := applyTicketUpdate(cfg, proposal, req); err != nil {
-			return err
+		if err := applyTicketUpdate(d.config(), proposal, req); err != nil {
+			return mapAppError(err)
 		}
 		prepared, err = d.buildServiceContext(ctx).PrepareExecutionSettings(proposal)
 		if err != nil {
@@ -1546,6 +1545,7 @@ func (d *Daemon) updateTicket(ctx context.Context, id string, req web.UpdateTick
 			return err
 		}
 		t := st.Ticket
+		cfg := d.config() // Reload publishes under the same d.mu held by this mutation.
 		if !t.IsPassiveEpic() && (t.IsRunning() || !cfg.StatusAllowsEdit(string(t.Status))) {
 			return fmt.Errorf("%w: cannot edit ticket %s in status %s", web.ErrInvalidState, id, t.Status)
 		}
@@ -1572,16 +1572,13 @@ func applyTicketUpdate(cfg *config.Config, t2 *ticket.Ticket, req web.UpdateTick
 	}
 	if req.Pipeline != nil {
 		pipeline := config.ClearNone(*req.Pipeline)
-		if t2.Kind == ticket.KindEpic && pipeline != "" {
-			return fmt.Errorf("%w: epics have no pipeline", web.ErrInvalidState)
-		}
-		if pipeline != "" {
-			if _, ok := cfg.Pipelines[pipeline]; !ok {
-				return fmt.Errorf("%w %q", web.ErrUnknownPipeline, pipeline)
+		if pipeline != t2.Pipeline {
+			if err := app.ValidatePipelineEdit(cfg, t2, pipeline); err != nil {
+				return err
 			}
-		}
-		if err := t2.SetField("pipeline", pipeline); err != nil {
-			return err
+			if err := t2.SetField("pipeline", pipeline); err != nil {
+				return err
+			}
 		}
 	}
 	if req.Path != nil {
@@ -2175,24 +2172,27 @@ func (d *Daemon) GetRawConfig() (string, error) {
 func (d *Daemon) PutRawConfig(content string) error {
 	d.configMutationMu.Lock()
 	defer d.configMutationMu.Unlock()
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
 	if d.configPath == "" {
 		return web.ErrConfigPathNotSet
 	}
 	if _, err := os.Lstat(d.configPath); os.IsNotExist(err) {
 		if err := d.validateConfigDraft(content); err != nil {
-			return fmt.Errorf("%w: %s", web.ErrInvalidConfig, err)
+			return fmt.Errorf("%w: %w", web.ErrInvalidConfig, err)
 		}
 		if err := durableConfigWrite(d.configPath, []byte(content), 0o644); err != nil {
 			return err
 		}
-		if err := d.reloadConfig(); err != nil {
+		if _, err := d.reloadConfigLocked(); err != nil {
 			return &web.ConfigSavedReloadError{Err: err}
 		}
 		return nil
 	} else if err != nil {
 		return err
 	}
-	return d.replaceConfig(content, nil)
+	_, err := d.replaceConfigAndReload(content, nil, d.reloadConfigLocked)
+	return err
 }
 
 // atomicWriteFile writes data to a temp file in the same directory and renames
@@ -2542,6 +2542,7 @@ func mapAppError(err error) error {
 		{app.ErrNotFound, web.ErrTicketNotFound},
 		{app.ErrInvalidState, web.ErrInvalidState},
 		{app.ErrUnknownAgent, web.ErrUnknownAgent},
+		{app.ErrUnknownPipeline, web.ErrUnknownPipeline},
 		// A refused relation is a conflict with the graph the store already
 		// holds, not a malformed request, so it maps to the same 409 as every
 		// other "the store will not allow this" rejection.

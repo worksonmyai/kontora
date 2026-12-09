@@ -22,12 +22,12 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 
 | | Legacy pipeline | Graph |
 |---|---|---|
-| Order | List order. `on_success: next` runs the next step. | Starts at `entry` and follows configured edges. Agents require `complete` and `failed` edges. The `blocked` edge is optional. |
-| A stage succeeds when | The agent exits 0 within the stage timeout. Epic children must also submit a `complete` result. | The agent exits 0 and submits a valid `complete` result. Kontora adds the instructions to the prompt. |
-| Nonzero exit | The step's `on_failure`. | After runner checks pass, a valid `complete` result takes `failed`. A valid `blocked` result takes precedence over exit code. |
+| Order | List order. `on_success: next` runs the next step. | Starts at `entry` and follows configured edges. Agents require `complete`. The `failed` and `blocked` edges are optional. |
+| A stage succeeds when | The agent exits 0 within the stage timeout. Activated epic children must also submit a `complete` result. | By default, the agent exits 0 and submits a valid `complete` result. An eligible agent can opt into `completion: exit_code`. |
+| Nonzero exit | The step's `on_failure`. | After runner checks pass, a valid `complete` result or an allowed exit-code fallback takes `failed` if configured. Otherwise, the visit pauses. A valid `blocked` result takes precedence. |
 | Valid `blocked` result | Pauses a supervised run. | After runner checks pass, takes `blocked` if configured. Otherwise, pauses the same visit. |
 | Timeout | The step's `on_failure`. | The ticket pauses. |
-| Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
+| Exit 0 without a result | Success, except for activated epic children. | The visit pauses by default. `completion: exit_code` can take `complete` after a confirmed normal stop and successful safety checks. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
 | Manual retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. Use `set-stage` to keep the current execution, or `workflow-restart` for a fresh execution at `entry` or at a node selected with `--from NODE`. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
@@ -39,8 +39,8 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | `running_status` | Yes. | No. |
 | Simulation | No. | `kontora workflow-simulate`. |
 
-To convert a legacy pipeline, see
-`kontora skills show pipelines 'Convert a legacy pipeline to a graph'`.
+To try a graph without changing existing assignments, run
+`kontora skills show pipelines 'Migrate a pipeline safely'`.
 
 ## Default selection
 
@@ -223,22 +223,27 @@ pipelines:
       - {from: {node: budget, port: repeat}, to: fix-code}
       - {from: {node: budget, port: exhausted}, to: inspect}
       - {from: {node: fix-code, port: complete}, to: tests}
-      - {from: {node: fix-code, port: failed}, to: inspect}
 ```
 
 `entry` selects the first node. Every required port needs exactly one edge.
-Agent ports are `complete`, `failed`, and optional `blocked`. Check ports are
-`pass`/`fail`; condition ports are
-`"true"`/`"false"`; loop ports are `repeat`/`exhausted`. End nodes have no ports
-and select `done`, `human_review`, `paused`, or a declared custom parked status.
-Checks require a nonempty command and positive timeout. An action takes one of
-its plugin's declared ports. See `kontora skills show pipelines 'Plugin actions'`.
+Agents require `complete` and accept optional `failed` and `blocked` edges.
+Checks require `pass` and accept an optional `fail` edge. An ordinary failure
+without `failed` or `fail` pauses the current visit. Retry starts a fresh
+invocation of that visit and preserves its incoming handoff and loop counts.
+For example, a failed repair pauses at `fix-code`. Budget exhaustion goes to
+`inspect`, an end node where Retry is refused.
+
+Condition ports are `"true"`/`"false"`. Loop ports are `repeat`/`exhausted`.
+End nodes have no ports and select `done`, `human_review`, `paused`, or a declared
+custom parked status. Checks require a nonempty command and positive timeout.
+An action takes one of its plugin's declared ports. See
+`kontora skills show pipelines 'Plugin actions'`.
 
 Every node has `id` and `type`. Each type accepts only these other fields:
 
 | Type | Fields |
 |------|--------|
-| `agent` | `stage` names a prompt template and `agent` names a configured agent. Optional `verdicts` declares the allowed verdicts, `wake` permits suspension, `handoff: previous` supplies predecessor evidence, and `final_outcome: true` saves the agent's summary when the node ends the pipeline successfully. |
+| `agent` | `stage` names a prompt template and `agent` names a configured agent. Optional `completion: exit_code` allows exit-code completion without a report. Optional `verdicts` declares the allowed verdicts, `wake` permits suspension, `handoff: previous` supplies predecessor evidence, and `final_outcome: true` saves the agent's summary when the node ends the pipeline successfully. |
 | `check` | `command` runs in the worktree. `timeout` must be positive. |
 | `condition` | Exactly one of `when` or a nonblank `command`. Only `command` accepts a `timeout`, which defaults to `1m`. |
 | `loop` | A positive `max`. |
@@ -246,11 +251,29 @@ Every node has `id` and `type`. Each type accepts only these other fields:
 | `action` | `mode: <plugin-key>/<action>`, an optional positive `timeout` that defaults to `60s`, and `with` for action settings. |
 | `end` | `status`. |
 
-After runner checks pass, a valid `blocked` result follows the agent's `blocked`
-edge regardless of exit code. Without that edge, the ticket pauses at the same
-visit. A valid `complete` result follows `complete` on exit zero or `failed` on
-nonzero exit. Runner errors and missing or invalid results still pause without
-taking an edge.
+Graph agents require invocation-bound version 2 results by default, or version 3
+with `wake`, even outside epic supervision. After runner checks pass, a valid
+`complete` result takes `complete` on exit zero. Nonzero exit uses the `failed`
+behavior. If the node declares `verdicts`, a `complete` result must include one.
+A review with findings completes with a verdict and does not count as a runner
+failure. Checks use observed exit codes.
+
+An agent node can opt into `completion: exit_code` only without `verdicts` or
+`wake`. Kontora refuses to launch it for a child of an activated epic. If the
+first result inspection finds no file, Kontora uses the live runner's exit code
+only after a confirmed normal stop, successful safety checks, and no observed
+pending question. Exit zero takes `complete`; a confirmed normal nonzero exit
+uses the `failed` behavior. In tmux, window closure alone does not confirm a
+payload exit. Shell statuses `126` and higher are also inconclusive because
+they can indicate launch failure or a signal. A clean stop can mean the agent
+ended its turn without finishing the work.
+
+A submitted report takes precedence. After runner checks pass, a valid
+`blocked` result follows the `blocked` edge regardless of exit code. If there is
+no edge, the visit pauses. Invalid or unreadable results, timeouts,
+interruptions, infrastructure errors, and uncertain termination never use the
+exit-code fallback. Recovery cannot infer an exit result. Kontora checks for
+provider errors after a zero exit and pauses if it finds one.
 
 `handoff: previous` adds the result of the executable node that ran before
 this agent node to its prompt, under "Workflow predecessor evidence". For a
@@ -262,13 +285,13 @@ fixes test failures or applies review findings. It is the only accepted value.
 For waits, see `kontora skills show pipelines 'Durable waits'` and
 `kontora skills show pipelines 'Plugin waits'`.
 
-Only an `agent` node can set `final_outcome: true`. At least one valid `complete`
-result must be able to reach a non-paused `end`. The path can be direct or
+Only an `agent` node can set `final_outcome: true`. At least one successful
+`complete` outcome must be able to reach a non-paused `end`. The path can be direct or
 pass through only `when` conditions and `loop` nodes. Only a successful
 `complete` run that ends the workflow writes `final_summary`. A `blocked` run
 never writes it, even if its edge reaches `done`. Kontora uses `kontora summary`
-text first, the agent's final message next, and the required `complete` result
-summary last.
+text first, the agent's final message next, and any `complete` result summary
+last.
 
 A condition takes exactly one of `when` or `command`. A `when` condition reads
 only the latest executable result on the current path. It never falls back to
@@ -312,21 +335,13 @@ a loop count or the last result no longer fits the graph, or if the workflow
 waits. `summary_prompt` and `final_outcome` do not affect the fingerprint. Do not edit or clear graph
 state to bypass recovery.
 
-Graph agent nodes require version 2 results, or version 3 with `wake`, even
-outside epic supervision. If an agent node declares `verdicts`, a complete
-result must include one of the declared verdicts. A review that requests changes
-completes with a verdict and does not count as a runner failure. Checks use
-observed exit codes. Malformed results, timeouts, interruptions, infrastructure
-errors, and uncertain termination pause the same visit. The daemon checks for
-provider errors only after the agent exits with code 0. If it finds a provider
-error, the ticket pauses.
-
 - `kontora retry ID` repeats the same executable visit with a fresh invocation.
   Execution identity, visit identity and loop counts stay unchanged. Retry is
   refused at an `end` node.
 - `kontora workflow-restart ID` requires the daemon. It creates a new execution
   at entry with fresh visit and loop counters. History, sidecar numbering and
-  the worktree stay intact.
+  the worktree stay intact. It does not change the pipeline name or undo earlier
+  effects.
 - `kontora workflow-restart --from NODE ID` starts a new execution at `NODE`
   under the current graph. Earlier nodes are not marked complete. The selected
   node is recorded in `graph_state.start_node`, and the old execution is retained.
@@ -421,7 +436,8 @@ kontora workflow-simulate --recipe implement-test-review --preflight
 The scenario should end at `handoff` without starting anything. Preflight checks
 reachable condition inputs using representative shell exit codes, agent verdicts
 that fit in a result file, ordinary agent failures, configured `blocked` edges,
-declared wait outcomes, and plugin action ports.
+declared wait outcomes, and plugin action ports. An ordinary failure without
+`failed` or `fail` is an accepted pause in both modes.
 It keeps the preceding result through waits and reports witnesses for incompatible
 inputs. It warns when a reached condition never takes one of its branches.
 It also shows a witness when a deployment wait or a plugin wait that needs
@@ -448,70 +464,87 @@ with `kontora new --status open --pipeline implement-test-review "TITLE"`.
 
 ## Convert a legacy pipeline to a graph
 
-Each legacy policy has a graph equivalent:
+Use `entry` for the first stage and `complete` edges for `on_success: next`.
+Use an `end` node for `done`, `human_review`, or a custom parked status.
 
-| Legacy | Graph |
-|--------|-------|
-| `on_success: next` | A `complete` edge to the next agent node. |
-| `on_success: done`, `human_review` or a custom status | A `complete` edge to an `end` node with that status. |
-| `on_failure: pause`, `human_review` or a custom status | A `failed` edge to an `end` node with that status. |
-| `on_failure: retry` with `max_retries: N` | A `failed` edge to a `loop` with `max: N`. Its `repeat` edge returns to the same agent node, and `exhausted` goes to a `paused` end. |
-| `on_failure: back` | A `failed` edge to a `loop` whose `repeat` edge goes to the previous agent node. `back` has no limit, but every graph cycle needs a loop. |
+- For `on_failure: pause` or `retry` with `max_retries` omitted or zero, omit
+  `failed`. Retry can then run the same visit.
+- For `on_failure: human_review` or a custom status, route `failed` to an end
+  with that status. Retry cannot leave an end node, even if its status is `paused`.
+- For a positive `max_retries`, route `failed` to a loop. Return to the agent
+  on `repeat` and choose an `exhausted` destination. The loop counts repeats
+  across the execution. Legacy `back` is unbounded, unlike a graph loop.
 
-`max_retries` starts again at each step, but a loop's `max` counts every repeat
-in the execution. A timeout pauses a graph instead of taking `failed`. Stage
-prompts need no change: Kontora adds the result instructions and the declared
-verdicts to each graph agent prompt.
+Graph timeouts pause the current visit without taking `failed`. Graphs refuse
+annotations and Plannotator rework and do not support custom running columns
+(`running_status`). See `kontora skills show pipelines 'Workflow graphs'` for
+report requirements and the opt-in `completion: exit_code` mode.
 
-This graph replaces the `implement-review-commit` pipeline that `kontora setup`
-writes. The legacy version always runs `fix-review` after `review`. The graph
-runs `fix-review` only on a `changes_requested` verdict, then reviews again,
-at most once. It drops the single retries, so a failure pauses the ticket at
-`inspect`.
+## Migrate a pipeline safely
 
-```yaml
-pipelines:
-  implement-review-commit-graph:
-    version: 2
-    entry: implement
-    nodes:
-      - {id: implement, type: agent, stage: implement, agent: claude}
-      - {id: review, type: agent, stage: review, agent: claude, verdicts: [approved, changes_requested]}
-      - {id: is-approved, type: condition, when: {field: verdict, equals: approved}}
-      - {id: fix-budget, type: loop, max: 1}
-      - {id: fix-review, type: agent, stage: fix-review, agent: claude}
-      - {id: commit, type: agent, stage: commit, agent: claude}
-      - {id: handoff, type: end, status: human_review}
-      - {id: inspect, type: end, status: paused}
-    edges:
-      - {from: {node: implement, port: complete}, to: review}
-      - {from: {node: implement, port: failed}, to: inspect}
-      - {from: {node: review, port: complete}, to: is-approved}
-      - {from: {node: review, port: failed}, to: inspect}
-      - {from: {node: is-approved, port: "true"}, to: commit}
-      - {from: {node: is-approved, port: "false"}, to: fix-budget}
-      - {from: {node: fix-budget, port: repeat}, to: fix-review}
-      - {from: {node: fix-budget, port: exhausted}, to: inspect}
-      - {from: {node: fix-review, port: complete}, to: review}
-      - {from: {node: fix-review, port: failed}, to: inspect}
-      - {from: {node: commit, port: complete}, to: handoff}
-      - {from: {node: commit, port: failed}, to: inspect}
-```
+See the [migration guide](https://worksonmyai.github.io/kontora/workflow-migration/)
+for a before-and-after example that keeps the stage order.
 
-Check it with
-`kontora workflow-simulate --config FILE --pipeline implement-review-commit-graph --preflight`.
+1. Add the graph under a new name. Keep the legacy definition and its stages
+   and agents. Leave the defaults unchanged for the trial.
+2. Run `kontora workflow-simulate --config FILE --pipeline NAME --preflight` on
+   the candidate config. An ordinary failure with no failure edge is an accepted
+   pause. Preflight does not read tickets, run commands, validate prompts, or
+   prove results, runtime behavior, or release authority. Inconclusive means
+   the exploration did not finish.
+3. Choose where to run the trial. Use a test repository for either option.
 
-Add the graph under a new name, then point `default_pipeline` or the project's
-`pipeline` at it. Each ticket keeps the pipeline name in its frontmatter, so
-tickets that already started finish on the legacy pipeline. If you change the
-kind of an existing pipeline name instead:
+   - Live-board pilot: Upgrade the daemon and clients that share the board.
+     Apply the candidate config to the existing daemon and confirm it reloaded.
+     Keep the defaults unchanged. Use the dashboard or pass the live daemon's
+     config explicitly to each local command. If the daemon uses a different
+     store or port than the config lists, use the dashboard.
+   - Standalone scratch trial: Save a separate config in a fresh directory.
+     Set `tickets_dir`, `logs_dir`, and `worktrees_dir` to separate absolute
+     paths under that directory. Leave `secondary_tickets_dirs` unset. Use an
+     unused `tmux_session` and keep the web server enabled on an unused
+     loopback port. In both terminals, run
+     `unset KONTORA_TICKETS_DIR TICKETS_DIR KONTORA_URL`. Do not pass
+     `--tickets-dir` or `--url`. Use the same explicit `--config FILE` for
+     every command, from preflight and `kontora start` to draft creation,
+     inspection, and `kontora run`.
 
-- A ticket without `graph_state` starts at `entry` if its `stage` is empty or
-  is the entry node ID. Any other stage pauses the ticket with a message such as
-  `a new graph workflow must start at its entry "implement"; saved stage is "review"; use workflow-restart`.
-  Run `kontora workflow-restart ID` to start at `entry`.
-- A ticket with `graph_state` pauses when its pipeline becomes a legacy list,
-  and the workflow controls refuse it. Restore the graph to continue it.
+   For local commands, clear the overrides listed above. Create one draft
+   with `kontora new --config FILE --status open --pipeline NAME "Trial"`.
+   Inspect the draft, run it explicitly, and check the transitions, pause
+   reasons, and worktree. Stop the scratch daemon when you finish.
+4. After the live-board pilot, point `default_pipeline` or the project's `pipeline` to the graph for new
+   assignments. Old tickets, including scheduled tickets, keep their stored
+   names. Epic activation, Run, and Retry can retarget `open` or `todo` children
+   without recorded run activity or a pending annotation via `epic_child_pipeline`.
+   Activated epic children still need reports and cannot run exit-code nodes.
+5. Roll back by restoring the old defaults. Keep both definitions so tickets
+   already assigned to either name can still run or retry.
+
+Live reload refuses a same-name format change, even for an unused name. Settings
+refuses before writing the file. If you wrote the rejected file outside Settings,
+restore it before restarting. A cold start has no previous config to compare.
+It can report graph state saved under a list. For a graph ticket without
+`graph_state`, it can report a nonempty stage that differs from `entry`. A
+mismatched open scheduled ticket keeps its schedule and cursor and does not
+queue. An empty or matching stage without `graph_state` cannot identify the
+previous format and can start at the graph entry.
+
+A pipeline-only edit cannot move incompatible saved state. Use `kontora init --pipeline`
+for an uninitialized draft without saved execution or schedule state, or create a
+new draft. Do not edit the cursor or `graph_state` by hand. `workflow-restart`
+starts a fresh execution under the current graph name. It does not migrate names
+or undo prior effects.
+
+When a reply could unblock required work, ask one concrete question through an
+enabled live tool and wait within the stage deadline. Only live Pi questions
+from enabled tools can appear on the board. Kontora does not install a question
+tool or infer a reply from the marker. It does not promise Claude or headless
+question detection. A live question occupies a worker slot and is not a durable
+workflow wait. A timeout with an observed open question pauses the visit and
+names the question or tool. Shutdown can clear the marker before Kontora reads
+it. If there is no reply channel or the obstacle remains, report `blocked` with
+`next_step` in either completion mode.
 
 ## Plugin actions
 
@@ -819,14 +852,16 @@ submit `complete` or `blocked` for each invocation. Scope comes from actual
 membership, not display order or whether the supervisor is running, and is
 snapshotted for recovery. Non-graph unrelated tickets and passive-epic children,
 annotations, and assistant-only runs retain their existing result requirements.
-Graph agent nodes independently require version 2 results, or version 3 with `wake`. Instructions
-for local authority, results, questions, and hard failures apply to fresh, resumed, and rework
-execution independently of a custom `system_prompt`; stored pipelines and review
-stages are unchanged. See `kontora skills show cli 'kontora result'` for the
+Graph agents require version 2 results by default, or version 3 with `wake`.
+See `kontora skills show pipelines 'Workflow graphs'` for the limited
+`completion: exit_code` fallback. Instructions for local authority, results,
+questions, and hard failures apply to fresh, resumed, and rework runs even with
+a custom `system_prompt`. Kontora does not change stored pipelines or review stages. See `kontora skills show cli 'kontora result'` for the
 schema, environment, CLI and native tool.
 
-Complete means the current stage's work, not whole-ticket acceptance. A clean
-runner exit without a valid result pauses the same stage with a protocol error.
+Complete means the current stage's work, not whole-ticket acceptance. If a
+report is required, a clean runner exit without a valid result pauses the same
+stage with a protocol error.
 After runner checks pass, a graph agent's `blocked` result follows its
 configured `blocked` edge or pauses the same visit if there is no edge. In a
 non-graph supervised run, a `blocked` result pauses the stage. A pause in these
@@ -885,6 +920,8 @@ or prove reported completion. See `kontora skills show pipelines Compatibility` 
 ## Compatibility
 
 - Workflow graphs: Upgrade all clients and daemons sharing config or tickets together before enabling graphs.
+  Upgrade before adding `completion: exit_code` or omitting failure ports. Leaving
+  `completion` unset preserves the report contract and definition fingerprint.
 - Graph conditions: Upgrade the daemon and every CLI that reads the config before
   adding command conditions. Older versions reject `command` on `condition` nodes.
   Versions that support only `equals` also reject `not_equals` and `in`.

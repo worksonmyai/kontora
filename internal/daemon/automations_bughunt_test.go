@@ -50,11 +50,15 @@ func TestBugHuntDeleteAutomationWithStoreLostDuringReload(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, files, 1)
 
-	// The revision check has succeeded and YAML has been written by the time
-	// reload applies overrides, but automation reconciliation has not run yet.
+	// Both pre-save validation and reload apply overrides. Lose the store
+	// only after writing the YAML but before automation reconciliation.
 	d.configOverride = func(next *config.Config) {
 		require.NotContains(t, next.Automations, def.Key)
-		require.NoError(t, os.Rename(files[0], files[0]+".backup"))
+		saved, err := config.Load(d.configPath)
+		require.NoError(t, err)
+		if _, present := saved.Automations[def.Key]; !present {
+			require.NoError(t, os.Rename(files[0], files[0]+".backup"))
+		}
 	}
 	err = d.DeleteAutomation(def.ID, def.Revision)
 	require.ErrorIs(t, err, automation.ErrUnavailable)

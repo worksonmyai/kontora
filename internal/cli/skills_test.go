@@ -513,11 +513,36 @@ func TestSkills(t *testing.T) {
 			want: []string{"Upgrade every daemon", "can overwrite supervisor status", "Do not run mixed versions", "kontora skills show config Compatibility"},
 		},
 		{
+			name: "migration section explains rollout and rollback",
+			args: []string{"show", "pipelines", "Migrate a pipeline safely"},
+			want: []string{
+				"## Migrate a pipeline safely", "workflow-migration/", "under a new name",
+				"--preflight", "Preflight does not read tickets", "new --config FILE --status open --pipeline NAME",
+				"Live-board pilot", "Standalone scratch trial", "`tickets_dir`, `logs_dir`, and `worktrees_dir`",
+				"unset KONTORA_TICKETS_DIR TICKETS_DIR KONTORA_URL", "same explicit `--config FILE`",
+				"keep their stored", "epic_child_pipeline", "Roll back by restoring the old defaults",
+				"A cold start has no previous config to compare", "does not migrate names",
+				"worker slot",
+			},
+			notWant: []string{"## Convert a legacy pipeline to a graph", "## Plugin actions"},
+		},
+		{
 			name: "pipeline compatibility explains versioned graphs and waits",
 			args: []string{"show", "pipelines", "Compatibility"},
 			want: []string{
 				"before enabling graphs", "result v3 or graph-state v2", "Fingerprints stay unchanged for workflows without waits",
 				"Version 1 graph state, version 1 and 2 results, and existing recovery contracts remain compatible",
+			},
+		},
+		{
+			name: "cli result distinguishes graph reporting from legacy failures",
+			args: []string{"show", "cli", "kontora result"},
+			want: []string{
+				"require invocation-bound results by default", "`completion: exit_code`",
+				"confirmed normal stop of a live run", "previously observed report prevents fallback",
+				"`blocked` report follows the\nstep's `on_failure` policy",
+				"decision, access,\nor evidence you need", "within the stage deadline",
+				"If no live reply is possible or the obstacle remains", "work resume in `next_step`",
 			},
 		},
 		{

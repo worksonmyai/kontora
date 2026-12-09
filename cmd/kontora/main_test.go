@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -106,6 +107,113 @@ func TestLocalRunChecksBoard(t *testing.T) {
 				assert.Contains(t, out, want)
 			}
 			assert.Zero(t, posts.Load())
+		})
+	}
+}
+
+func TestLocalUpdatePipelineUsesAppliedConfig(t *testing.T) {
+	const id = "tst-update"
+	const original = "---\nid: " + id + "\nstatus: paused\nkontora: true\npipeline: old\n---\n# Original\n"
+	board, other := t.TempDir(), t.TempDir()
+	path := filepath.Join(board, id+".md")
+	var puts atomic.Int32
+	serve := func(advertised string) *httptest.Server {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(web.ConfigInfo{TicketsDir: advertised})
+		})
+		mux.HandleFunc("GET /api/tickets", func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"tickets": []web.TicketInfo{{ID: id}}})
+		})
+		mux.HandleFunc("PUT /api/tickets/"+id, func(w http.ResponseWriter, r *http.Request) {
+			puts.Add(1)
+			var req web.UpdateTicketRequest
+			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) || !assert.NotNil(t, req.Pipeline) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			assert.Equal(t, new("# Edited\n"), req.Body)
+			if *req.Pipeline != "applied-only" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "unknown pipeline in the applied config"})
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		return httptest.NewServer(mux)
+	}
+	live, wrong := serve(board), serve(other)
+	defer live.Close()
+	defer wrong.Close()
+	stopped := serve(board)
+	stoppedPort := stopped.Listener.Addr().(*net.TCPAddr).Port
+	stopped.Close()
+	const draft = `agents:
+  claude: {binary: "true"}
+stages:
+  work: {prompt: Work}
+pipelines:
+  draft-only:
+    - {stage: work, agent: claude, on_success: done, on_failure: pause}
+`
+	for _, tc := range []struct {
+		name, target, wantError string
+		server                  *httptest.Server
+		invalid, held           bool
+		wantPUT, wantDisk       bool
+	}{
+		{name: "reject disk-only pipeline", target: "draft-only", server: live, wantPUT: true, wantError: "unknown pipeline in the applied config"},
+		{name: "accept applied-only pipeline", target: "applied-only", server: live, wantPUT: true},
+		{name: "invalid draft still reaches matching daemon", target: "applied-only", server: live, invalid: true, wantPUT: true},
+		{name: "wrong board fails closed", target: "draft-only", server: wrong, wantError: "does not match requested board"},
+		{name: "daemon lock held without API", target: "draft-only", held: true, wantError: "cannot edit a pipeline from disk while daemon lock"},
+		{name: "offline valid draft", target: "draft-only", wantDisk: true},
+		{name: "offline invalid draft", target: "draft-only", invalid: true, wantError: "loading config:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			puts.Store(0)
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+			dir := t.TempDir()
+			cfgPath := filepath.Join(dir, "config.yaml")
+			port := stoppedPort
+			if tc.server != nil {
+				port = tc.server.Listener.Addr().(*net.TCPAddr).Port
+			}
+			content := fmt.Sprintf("tickets_dir: %q\nweb: {port: %d}\n", other, port) + draft
+			if tc.invalid {
+				prefix, _, _ := strings.Cut(content, "pipelines:\n")
+				content = prefix + "pipelines: [invalid]\n"
+			}
+			require.NoError(t, os.WriteFile(cfgPath, []byte(content), 0o600))
+			if tc.held {
+				lock, err := os.Create(filepath.Join(dir, "lock"))
+				require.NoError(t, err)
+				defer lock.Close()
+				require.NoError(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+			}
+			out, err := runCLIWithStdin(t, nil, strings.NewReader("# Edited\n"), "update", "tst-upd", "--config", cfgPath, "--tickets-dir", board, "--pipeline", tc.target, "--body-file", "-")
+			if tc.wantError != "" {
+				require.Error(t, err, out)
+				assert.Contains(t, out, tc.wantError)
+			} else {
+				require.NoError(t, err, out)
+				assert.Contains(t, out, id+" updated")
+			}
+			if tc.wantPUT {
+				assert.EqualValues(t, 1, puts.Load())
+			} else {
+				assert.Zero(t, puts.Load())
+			}
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			if tc.wantDisk {
+				updated, err := ticket.ParseBytes(data)
+				require.NoError(t, err)
+				assert.Equal(t, tc.target, updated.Pipeline)
+				assert.Equal(t, "# Edited\n", updated.Body)
+			} else {
+				assert.Equal(t, original, string(data), "must not fall back to a disk save")
+			}
 		})
 	}
 }

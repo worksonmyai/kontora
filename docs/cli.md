@@ -41,6 +41,7 @@ Commands that take a `TICKET_ID` accept a unique prefix, except for `result`, wh
 | `KONTORA_NODE_VISIT_ID` | graph results | Current executable visit identity, retained on retry. |
 | `KONTORA_DEFINITION_FINGERPRINT` | graph results | Bound effective workflow definition fingerprint. |
 | `KONTORA_RESULT_VERDICTS` | graph results | JSON array of this node's declared verdicts. |
+| `KONTORA_EXIT_CODE_COMPLETION` | graph results and Pi | The daemon sets `1` for an invocation bound to `completion: exit_code`. Set the mode in the workflow definition, not the environment. |
 | `KONTORA_INVOCATION_ID` | `result` | Identity of this physical invocation; changes on retry and resume-to-fresh fallback. |
 | `KONTORA_RESULT_TICKET` | `result` | Exact ticket identity bound to this invocation. |
 | `KONTORA_RESULT_STAGE` | `result` | Stage identity bound to this invocation. |
@@ -286,6 +287,16 @@ Empty values clear fields except `--notify ""`, which stores persistent Off.
 | `--branch NAME` | Set the work branch (`""` clears it). |
 | `--base-branch NAME` | Set the base branch (`""` clears it). |
 
+An edit that changes the pipeline must leave the saved state compatible with the target.
+For example, Kontora refuses to move a graph execution to a list or standalone run,
+or a legacy cursor or schedule to a graph. If the assignment is incompatible,
+Kontora saves none of the requested changes. Edits that leave the pipeline name
+unchanged do not run this check. Local `update --pipeline` uses the daemon's applied
+config after verifying that it serves the selected ticket store. The CLI uses the
+config on disk only when it can acquire the local daemon lock. If the daemon is
+running but its API is unavailable, use the dashboard or stop the daemon before
+editing the assignment. See [Migrate a pipeline safely](workflow-migration.md).
+
 A passive epic's brief is editable in every status. An activated agent epic uses ordinary edit restrictions while running or terminal. Epics never accept a pipeline.
 
 ### `kontora delete TICKET_ID -f`
@@ -318,7 +329,9 @@ Pass `--pipeline none` for standalone execution.
 `--pipeline none` leaves a blank pipeline for this request. Kontora does not store
 the opt-out; a later initialization can fill the blank unless you pass `none` again.
 Config changes, reparenting, and path edits do not replace stored pipelines.
-To change one directly, use `kontora update --pipeline`.
+To change a compatible assignment, use [`kontora update --pipeline`](#kontora-update-ticket_id-flags).
+For a migration, use a fresh draft or initialize an uninitialized draft without
+saved execution or schedule state. See [Migrate a pipeline safely](workflow-migration.md).
 
 For an epic, explicit `--status todo` activates a supervisor. The epic's project must set `epic_child_pipeline`, and every child must use the epic's repository. Omit `--pipeline` and `--stage`; use `--agent` to select the supervisor. Passive epic initialization without explicit `--status todo` is refused. Starting an epic through local `init` requires a running daemon, so it queues the supervisor even with `auto_pick_up: false`.
 
@@ -369,8 +382,9 @@ On an agent epic, pause stops only the supervisor. Running children continue.
 
 For legacy execution, resets an initialized ticket to `todo` with the attempt counter cleared.
 For a graph, repeats the same executable visit with a fresh invocation, preserving
-execution identity, visit identity and loop counts. Retry is refused at an `end`
-node. Use [`set-stage`](#kontora-set-stage-ticket_id-stage_or_node) to select a
+execution identity, visit identity, incoming handoff, and loop counts. For example,
+an ordinary failure with no agent `failed` or check `fail` edge pauses at that visit.
+Retry is refused at an `end` node, even if its status is `paused`. Use [`set-stage`](#kontora-set-stage-ticket_id-stage_or_node) to select a
 node in the current execution, or [`workflow-restart`](#kontora-workflow-restart-ticket_id)
 to start at entry with a fresh execution. Retry is also refused for tickets in
 `in_progress`, `todo`, or `archived`, and for passive epics.
@@ -411,10 +425,13 @@ Requires a running daemon.
 kontora workflow-restart TICKET_ID
 ```
 
-`workflow-restart` starts a new execution at the graph's `entry`. It resets visit
-and loop counters, but retains history, sidecar numbering and the existing
-worktree. It invalidates old wait IDs and does not undo shell effects or discard
-files. A restart at entry uses the same daemon cleanup as Retry. If prior work is
+`workflow-restart` starts a new execution at `entry` under the ticket's current
+graph name. It does not change the pipeline assignment or migrate legacy state.
+It resets visit and loop counters, but retains history, sidecar numbering and the
+existing worktree. It invalidates old wait IDs. Earlier actions can run again;
+restarting does not undo their effects or discard files. See
+[Migrate a pipeline safely](workflow-migration.md) for rollback steps.
+A restart at entry uses the same daemon cleanup as Retry. If prior work is
 active or its termination is uncertain, the daemon reports the blocker and
 refuses replacement. Use workflow restart when a changed definition can no longer
 continue the saved execution.
@@ -962,8 +979,13 @@ undeclared verdicts are refused. For example:
 
 This completes the review node; it does not mean the ticket is accepted. A
 condition can compare the verdict and follow an explicit rework loop. Graph
-agent nodes always require results, independently of epic membership. Check nodes
-use observed process exit codes rather than agent result submission. Invocation,
+agents require reports by default, independently of epic membership. An agent
+without `verdicts` or `wake` can use [`completion: exit_code`](configuration.md#workflow-graphs).
+The fallback applies only to a live run with a confirmed normal stop and
+successful safety checks. Kontora must have observed neither a report nor a
+pending question. An invalid, unreadable, or previously observed report prevents
+fallback. Kontora refuses exit-code nodes for children of activated epics.
+Check nodes use observed process exit codes instead of agent results. Invocation,
 workflow execution, visit and fingerprint identity come from daemon-bound
 context, never user payload fields.
 
@@ -992,19 +1014,22 @@ can still leave fixes for later stages. Fixture work is not complete if the
 stage still requires production foundations or other acceptance evidence.
 
 Before reporting `blocked`, try permitted fixes and finish independent work. If
-the user can help, ask and wait for a reply before submitting a terminal result.
-Use `blocked` only when these steps cannot resolve the obstacle. The user cannot
-answer a stopped run, and retrying without a change usually hits the same
-obstacle. The summary explains what you tried. `next_step` says what would let
-the work resume.
+a reply could unblock required work, ask one concrete question through an
+enabled live tool and wait within the stage deadline. If no reply channel
+exists or the obstacle remains, report `blocked` in either completion mode.
+The summary explains what you tried. `next_step` says what would let the work
+resume. A live question holds a worker slot and does not extend the deadline.
+See [live question limits](workflow-migration.md#live-questions-during-the-trial).
 
 After runner checks pass, a graph agent's `blocked` result follows its
 [optional `blocked` edge](configuration.md#workflow-graphs). Without that edge,
-the result pauses the same visit. In a non-graph supervised run, a `blocked`
-result pauses the stage. A missing or invalid result after a clean supervised
-run also pauses it. These cases do not consume a retry, delete the
-worktree, or enter `retry` or `back` policies. A complete report cannot override
-execution or provider failures, hooks, or epic child validation. The daemon owns lifecycle
+the result pauses the same visit. An invalid graph result or a missing required
+graph result also pauses the visit. A valid `blocked` result pauses a non-graph
+supervised run. In a legacy pipeline, a normal nonzero exit without a valid
+`blocked` report follows the step's `on_failure` policy. A clean exit without a
+valid required report pauses the stage. These pauses do not consume a retry,
+delete the worktree, or enter `retry` or `back` policies. A complete report cannot
+override execution or provider failures, hooks, or epic child validation. The daemon owns lifecycle
 transitions; do not mark your own ticket done. See [recovery](configuration.md#supervised-recovery)
 for interrupted runs and [Epics](tickets.md#epics) for questions and approval rules.
 
@@ -1171,7 +1196,9 @@ Field names match regardless of case. Each field can appear only once per event.
   `exit_code` from `0` to `255`. Checks require an exit code; agents default to
   zero. If omitted, `outcome` defaults to `complete` for zero and `failed` otherwise.
 - Check events route by exit code, reject `failed` with zero, and cannot supply a
-  verdict.
+  verdict. Ordinary failure without an agent `failed` or check `fail` edge
+  pauses at that node without taking an edge. Agent events model outcomes, not
+  the runtime decision to accept a report or use the exit-code fallback.
 - Agent verdicts must be declared. A successful agent event must include a verdict
   if the node declares any. An agent event with `outcome: blocked` must omit
   `verdict`. It takes the `blocked` edge if configured. Otherwise the simulation
@@ -1198,10 +1225,10 @@ For example, save this as `scenario.json` to try one repair and a human release:
 ]
 ```
 
-The trace prints ordered transitions and the final cursor. An end, a wait with
-no supplied outcome, and an executable or command condition missing its next
+The trace prints ordered transitions and the final cursor. An end, an ordinary
+failure that pauses for lack of a failure edge, and a node missing its next
 event exit zero. A rejected transition, including an unexpected node or extra
-event after an end, exits nonzero.
+event after a pause or end, exits nonzero.
 
 Preflight explores agent verdicts that can fit in a result file, ordinary agent
 failures, and configured `blocked` edges. It explores representative check exits
@@ -1217,10 +1244,13 @@ needs `worktree` or `commit` can be reached before then. Preflight assumes each
 earlier wait can release or time out. It does not look for a checkout. At runtime,
 an existing checkout can let the wait start; it does not release the wait.
 
-Warnings alone exit zero. A rejected path or unfinished exploration after 4,096
-interpreter steps (**inconclusive**) exits nonzero. Preflight does not test commands,
-prompts, runtime failures, agent suspension, or release authority. It does not
-change which configs the daemon accepts.
+Warnings and ordinary failures that pause for lack of a failure edge do not
+fail preflight. A rejected path or unfinished exploration after 4,096 interpreter
+steps (**inconclusive**) exits nonzero. Preflight does not read tickets, check
+saved assignments, or test commands, prompts, result submission, runtime
+failures, agent suspension, or release authority. It does not change which
+configs the daemon accepts. For a migration example, see
+[Migrate a pipeline safely](workflow-migration.md#preflight-the-graph).
 
 ### `kontora doctor`
 
@@ -1333,6 +1363,9 @@ kontora skills show plugins             # plugin setup, authoring, and examples
 ```
 
 The section argument matches a `##` or `###` heading: exactly first, then as a unique case-insensitive substring, so `show cli "kontora new"` prints `## kontora new`. An ambiguous name prints the candidates and exits 1, as does an unknown topic. A bare `new` is ambiguous because it also matches `kontora automation new`.
+
+For the installed [workflow migration reference](workflow-migration.md), run
+`kontora skills show pipelines 'Migrate a pipeline safely'`.
 
 ### `kontora completion <shell>`
 

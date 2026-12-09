@@ -21,7 +21,8 @@ import (
 func (d *Daemon) PutRawConfigIf(content, expected string) error {
 	d.configMutationMu.Lock()
 	defer d.configMutationMu.Unlock()
-	return d.replaceConfig(content, &expected)
+	_, err := d.replaceConfigSnapshot(content, &expected)
+	return err
 }
 
 // PutThemePreference patches the current document rather than replacing it with a UI draft.
@@ -47,15 +48,14 @@ func (d *Daemon) PutThemePreference(theme string) (web.ThemeSnapshot, error) {
 	return web.ThemeSnapshot{Preference: cfg.Web.ThemePreference(), Revision: cfg.RuntimeRevision}, nil
 }
 
-func (d *Daemon) replaceConfig(content string, expected *string) error {
-	_, err := d.replaceConfigSnapshot(content, expected)
-	return err
-}
-
 func (d *Daemon) replaceConfigSnapshot(content string, expected *string) (*config.Config, error) {
-	return d.replaceConfigAndReload(content, expected, d.reloadConfigSnapshot)
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
+	return d.replaceConfigAndReload(content, expected, d.reloadConfigLocked)
 }
 
+// The caller holds configMutationMu and reloadMu through validation, writing,
+// and reload so the candidate is compared with the same applied snapshot.
 func (d *Daemon) replaceConfigAndReload(content string, expected *string, reload func() (*config.Config, error)) (*config.Config, error) {
 	path, before, mode, err := d.configDocument()
 	if err != nil {
@@ -115,12 +115,13 @@ func (d *Daemon) validateConfigDraft(content string) error {
 	if err != nil {
 		return err
 	}
+	d.applyConfigOverrides(next)
+	cur := d.config()
+	if err := validateLivePipelineKinds(cur, next); err != nil {
+		return err
+	}
 	if d.pocketIDConfigPath != "" || next.PocketIDConfigPath != "" {
-		next.ApplyEnvOverrides()
-		if d.configOverride != nil {
-			d.configOverride(next)
-		}
-		if err := d.validatePocketIDMutation(d.config(), next); err != nil {
+		if err := d.validatePocketIDMutation(cur, next); err != nil {
 			return err
 		}
 	}

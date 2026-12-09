@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/watcher"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -46,11 +48,35 @@ func (d *Daemon) configLoader() configload.Loader {
 }
 
 func (d *Daemon) reloadConfigSnapshot() (*config.Config, error) {
-	// SIGHUP, the watcher, and config saves enter here. Manual plugin reloads
-	// take the same lock before checking the plugin name.
+	// Config saves take the same lock before validation and call reloadConfigLocked.
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
 	return d.reloadConfigLocked()
+}
+
+func (d *Daemon) applyConfigOverrides(next *config.Config) {
+	next.ApplyEnvOverrides()
+	if d.configOverride != nil {
+		d.configOverride(next)
+	}
+}
+
+// Compare effective definitions, not cursors or YAML syntax. Even an unused
+// name (or one with matching legacy stage and graph entry) cannot change kind.
+func validateLivePipelineKinds(cur, next *config.Config) error {
+	for _, name := range slices.Sorted(maps.Keys(cur.Pipelines)) {
+		before := cur.Pipelines[name]
+		after, ok := next.Pipelines[name]
+		if !ok || before.IsGraph() == after.IsGraph() {
+			continue
+		}
+		from, to := "legacy list", "graph"
+		if before.IsGraph() {
+			from, to = to, from
+		}
+		return fmt.Errorf("pipeline %q cannot change format on live reload (%s to %s); keep the old definition and add the new format under a new pipeline name. If this change is already on disk, restore the previous definition before restarting", name, from, to)
+	}
+	return nil
 }
 
 func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
@@ -75,9 +101,10 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 		return nil, err
 	}
 	defer func() { plugins.Close() }()
-	next.ApplyEnvOverrides()
-	if d.configOverride != nil {
-		d.configOverride(next)
+	d.applyConfigOverrides(next)
+	cur := d.config()
+	if err := validateLivePipelineKinds(cur, next); err != nil {
+		return nil, err
 	}
 	if err := next.Web.ValidateConnection(); err != nil {
 		return nil, err
@@ -86,7 +113,6 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 		return nil, err
 	}
 
-	cur := d.config()
 	if err := d.validatePocketIDMutation(cur, next); err != nil {
 		return nil, err
 	}
@@ -126,6 +152,7 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	d.refreshConfigWatch(nil, true)
 	d.wakeCompanion()
 	d.automationChanged()
+	d.signalSchedule()
 	d.signalWorkflowWait()
 	// The observer resolves project names and agents from the config.
 	for _, source := range d.ListTicketSources() {
@@ -185,8 +212,13 @@ func (d *Daemon) applyReloadConfig(next *config.Config) error {
 		return err
 	}
 	d.mu.Lock()
+	cur := d.config()
 	d.resizePoolsLocked(next.MaxConcurrentAgents, next.MaxConcurrentEpicSupervisors)
 	d.cfg.Store(next)
+	for _, ts := range d.tickets {
+		t := ts.ticket
+		d.warnWorkflowMismatch(t, app.WorkflowAssignmentMismatch(cur, t), app.WorkflowAssignmentMismatch(next, t))
+	}
 	d.mu.Unlock()
 	return nil
 }

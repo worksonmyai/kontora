@@ -250,6 +250,7 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 	if cached != nil {
 		previous = cached.ticket
 	}
+	r.d.reconcileSavedScheduleLocked(previous, t)
 	if r.ctx.Value(terminalTransitionKey{}) == t.ID {
 		r.d.authorizeTerminalCleanupLocked(r.d.ticketLog(t.ID), current.Ticket, t, st.FilePath)
 	}
@@ -263,6 +264,25 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 		})
 	}
 	return nil
+}
+
+// A save can adopt disk edits the watcher has not seen; the self-write then
+// suppresses the watcher event. Compare against what the scheduler last saw,
+// not the pre-save disk read, to catch assignment drift even on a body edit.
+func (d *Daemon) reconcileSavedScheduleLocked(before, after *ticket.Ticket) {
+	if after.ScheduledAt == "" && (before == nil || before.ScheduledAt == "") {
+		return
+	}
+	d.warnObservedWorkflowMismatchLocked(before, after)
+	var beforeAt time.Time
+	var wasPending bool
+	if before != nil {
+		beforeAt, wasPending = d.pendingScheduleLocked(before.ID, before)
+	}
+	afterAt, pending := d.pendingScheduleLocked(after.ID, after)
+	if wasPending != pending || !beforeAt.Equal(afterAt) {
+		d.signalSchedule()
+	}
 }
 
 // A failed pickup can park a ready continuation before binding it. Disarm

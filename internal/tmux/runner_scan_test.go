@@ -223,7 +223,7 @@ func TestPipePaneScanPathEscaping(t *testing.T) {
 	scan.path = scanPath
 	dir := t.TempDir()
 	gate := filepath.Join(dir, "gate")
-	script, err := writeInteractiveWrapper(dir, []string{"printf", "provider error\n"}, gate, nil, nil)
+	script, err := writeInteractiveWrapper(dir, []string{"printf", "provider error\n"}, "", gate, nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.Remove(script) })
 	p := RunParams{SessionName: testSession, TicketID: "scan-path-" + randomSuffix(), Dir: dir, logScan: scan}

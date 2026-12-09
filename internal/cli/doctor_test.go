@@ -150,7 +150,6 @@ pipelines:
     edges:
       - {from: {node: deployed, port: released}, to: review}
       - {from: {node: review, port: complete}, to: decision}
-      - {from: {node: review, port: failed}, to: end}
       - {from: {node: decision, port: 'true'}, to: end}
       - {from: {node: decision, port: 'false'}, to: end}
 web: {enabled: false}
@@ -167,6 +166,7 @@ web: {enabled: false}
 				assert.Regexp(t, `! Pipeline "deploy"\s+node "deployed": wait mode "deployment" requires an existing checkout`, out)
 				assert.Contains(t, out, `Witness (entry "deployed"):`)
 				assert.Regexp(t, `! Pipeline "deploy"\s+node "decision"`, out)
+				assert.NotContains(t, out, `(no failed edge)`)
 			}
 		})
 	}

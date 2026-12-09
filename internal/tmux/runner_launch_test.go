@@ -18,8 +18,8 @@ import (
 func TestRunBeforeReleaseFailsClosed(t *testing.T) {
 	skipIfNoTmux(t)
 	for _, interactive := range []bool{false, true} {
-		for _, cancelInCallback := range []bool{false, true} {
-			t.Run(fmt.Sprintf("interactive=%v/cancel=%v", interactive, cancelInCallback), func(t *testing.T) {
+		for _, mode := range []string{"veto", "canceled", "release veto"} {
+			t.Run(fmt.Sprintf("interactive=%v/%s", interactive, mode), func(t *testing.T) {
 				dir := t.TempDir()
 				shared := filepath.Join(dir, "shared tmp's")
 				require.NoError(t, os.Mkdir(shared, 0o777))
@@ -30,7 +30,7 @@ func TestRunBeforeReleaseFailsClosed(t *testing.T) {
 				defer cancel()
 				authorityErr := errors.New("claim changed")
 				var id WindowIdentity
-				called := false
+				called, checkedRelease := false, false
 				result, err := Run(ctx, RunParams{
 					SessionName: testSession, TicketID: "release-" + randomSuffix(), Dir: dir,
 					Binary: "/usr/bin/touch", Args: []string{marker}, LogFile: filepath.Join(dir, "pane.log"),
@@ -61,20 +61,31 @@ func TestRunBeforeReleaseFailsClosed(t *testing.T) {
 						require.NoError(t, err)
 						assert.Contains(t, string(raw), "export KONTORA_BOT_TOKEN='live-credential'")
 						assert.NoFileExists(t, marker)
-						if cancelInCallback {
+						switch mode {
+						case "canceled":
 							cancel()
-							return nil
+						case "veto":
+							return authorityErr
 						}
-						return authorityErr
+						return nil
+					},
+					WithLaunchRelease: func(release func() error) error {
+						require.True(t, called)
+						checkedRelease = true
+						if mode == "release veto" {
+							return authorityErr
+						}
+						return release()
 					},
 					OnReady: func() { t.Error("run became ready despite launch veto") },
 				})
-				if cancelInCallback {
+				if mode == "canceled" {
 					require.ErrorIs(t, err, context.Canceled)
 				} else {
 					require.ErrorIs(t, err, authorityErr)
 				}
 				assert.True(t, called)
+				assert.Equal(t, mode != "veto", checkedRelease)
 				assert.Equal(t, process.TerminationWindowGone, result.Termination)
 				present, err := InspectWindowIdentity(id)
 				require.NoError(t, err)

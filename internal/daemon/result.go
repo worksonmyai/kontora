@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
@@ -32,11 +33,10 @@ The user cannot answer a stopped run, and retrying without a change usually hits
 
 Try practical fixes within your permissions. Finish work that does not depend on the obstacle.
 Reuse recorded decisions and available evidence. Do not waive required checks or bypass permission limits.
-If the user can help, ask one concrete question through an interactive channel that can receive a reply.
+If the user can resolve a required decision through a live channel, ask one concrete question.
 Explain what you tried and what decision, approval, access, or evidence you need.
-Wait for the reply before submitting a terminal result.
-If you cannot ask, record why. If the reply resolves the obstacle, continue the work.
-Use blocked only when none of these steps lets you finish the required work.
+Wait for the reply in the same invocation, within the stage deadline. Continue if the reply resolves the obstacle.
+If no live reply is possible or the obstacle remains, report blocked instead of ending as if the work completed.
 In summary, state what you finished, what you tried, and why you cannot continue.
 In next_step, name what would let you resume.
 `
@@ -185,6 +185,22 @@ func (d *Daemon) supervision(t *ticket.Ticket, annotation bool) (string, error) 
 	return "", nil
 }
 
+var errEpicExitCodeCompletion = errors.New("completion: exit_code is not supported for children of activated epics; use an agent node that requires a result")
+
+func (d *Daemon) validateCompletionScope(t *ticket.Ticket, inv session.Invocation, epicID string) error {
+	if !inv.ExitCodeCompletion {
+		return nil
+	}
+	freshEpicID, err := d.supervision(t, false)
+	if err != nil {
+		return err
+	}
+	if freshEpicID != "" || epicID != "" {
+		return errEpicExitCodeCompletion
+	}
+	return nil
+}
+
 func (d *Daemon) bindExecution(t *ticket.Ticket, p spawnAgentParams, params *RunnerParams, epicID string) (*executionRecord, error) {
 	if params.Env == nil {
 		params.Env = make(map[string]string)
@@ -234,6 +250,9 @@ func (d *Daemon) bindExecution(t *ticket.Ticket, p spawnAgentParams, params *Run
 		if st.FilePath != p.filePath || !current.IsRunning() || d.claimedElsewhere(current) || current.HasOwnershipMetadata() ||
 			executionOf(current) != expected || (claim != nil && claim.expected != expected) || !executionGraphMatches(current, rec) {
 			return errExecutionChanged
+		}
+		if err := d.validateCompletionScope(current, inv, epicID); err != nil {
+			return err
 		}
 		// The previous identity distinguishes an interrupted binding from a different invocation.
 		rec.PreviousInvocationID = new(current.InvocationID)
@@ -322,6 +341,7 @@ func bindGraphInvocation(rec *executionRecord, t *ticket.Ticket, p spawnAgentPar
 			rec.Invocation.CheckTimeout = time.Minute
 		}
 	}
+	rec.Invocation.ExitCodeCompletion = node.Completion == config.WorkflowCompletionExitCode
 	rec.Invocation.Verdicts = slices.Clone(node.Verdicts)
 	rec.Invocation.WorkflowExecutionID = rec.GraphBefore.ExecutionID
 	rec.Invocation.NodeVisitID = rec.GraphBefore.VisitID
@@ -345,7 +365,7 @@ func terminalReported(path string) bool {
 	if path == "" {
 		return false
 	}
-	_, err := os.Stat(path)
+	_, err := os.Lstat(path)
 	return !errors.Is(err, os.ErrNotExist)
 }
 
@@ -366,7 +386,7 @@ func classifyExecution(rec *executionRecord, run *agentRun, failure string) {
 	run.Reported = !errors.Is(err, os.ErrNotExist)
 	switch {
 	case err == nil && report.Outcome == "blocked":
-		run.Outcome, run.OutcomeReason = "blocked", report.Summary+" Next step: "+report.NextStep
+		run.Outcome, run.OutcomeReason = "blocked", blockedReportReason(report)
 	case failure != "":
 		run.Outcome, run.OutcomeReason = "failed", failure
 	case run.Result.ExitCode != 0:
@@ -383,26 +403,36 @@ func classifyExecution(rec *executionRecord, run *agentRun, failure string) {
 	}
 }
 
-func classifyGraphExecution(rec *executionRecord, run *agentRun, failure string) {
-	report, err := session.ReadResult(rec.Invocation.ResultPath, rec.Invocation.Version)
-	run.Reported = !errors.Is(err, os.ErrNotExist)
-	if err == nil {
-		err = session.ValidateInvocationResult(report, rec.Invocation)
+func readGraphReport(inv session.Invocation) (session.Result, bool, error) {
+	report, absent, err := session.InspectResult(inv.ResultPath, inv.Version)
+	if absent {
+		return session.Result{}, false, errors.New("result protocol: missing current-invocation report")
 	}
+	if err == nil {
+		err = session.ValidateInvocationResult(report, inv)
+	}
+	if err != nil {
+		return session.Result{}, true, fmt.Errorf("result protocol: %w", err)
+	}
+	return report, true, nil
+}
+
+func blockedReportReason(report session.Result) string {
+	return report.Summary + " Next step: " + report.NextStep
+}
+
+func classifyGraphExecution(rec *executionRecord, run *agentRun, failure string) {
+	report, reported, err := readGraphReport(rec.Invocation)
+	run.Reported = reported
 	run.Verdict = ""
 	if err == nil {
 		run.ResultSummary, run.NextStep = report.Summary, report.NextStep
 	}
 	switch {
 	case err != nil:
-		run.Outcome = "protocol_error"
-		if errors.Is(err, os.ErrNotExist) {
-			run.OutcomeReason = "result protocol: missing current-invocation report"
-		} else {
-			run.OutcomeReason = "result protocol: " + err.Error()
-		}
+		run.Outcome, run.OutcomeReason = "protocol_error", err.Error()
 	case report.Outcome == "blocked":
-		run.Outcome, run.OutcomeReason = "blocked", report.Summary+" Next step: "+report.NextStep
+		run.Outcome, run.OutcomeReason = "blocked", blockedReportReason(report)
 	case failure != "":
 		run.Outcome, run.OutcomeReason = "failed", failure
 	case run.Result.ExitCode != 0:
@@ -415,6 +445,57 @@ func classifyGraphExecution(rec *executionRecord, run *agentRun, failure string)
 		}
 	default:
 		run.Outcome, run.OutcomeReason, run.Verdict = "complete", report.Summary, report.Verdict
+	}
+}
+
+func watchRunnerReport(rec *executionRecord, params *RunnerParams) func() bool {
+	if rec == nil || !rec.Invocation.ExitCodeCompletion || params.TerminalReported == nil {
+		return func() bool { return false }
+	}
+	var observed atomic.Bool
+	inspect := params.TerminalReported
+	params.TerminalReported = func() bool {
+		if inspect() {
+			observed.Store(true)
+		}
+		return observed.Load()
+	}
+	return observed.Load
+}
+
+func preserveReportObservation(run *agentRun, observed bool) {
+	if observed && !run.Reported {
+		run.Reported = true
+		run.OutcomeReason = "result protocol: previously observed report is missing"
+	}
+}
+
+// Only the live runner path can turn an absent report into a completion.
+func applyLiveAgentCompletion(ctx context.Context, runnerErr error, attempt *agentAttempt) {
+	if runnerErr != nil || ctx.Err() != nil || !attempt.ok {
+		return
+	}
+	run := &attempt.run
+	if run.Execution == nil || !run.Execution.Invocation.ExitCodeCompletion || run.ForcePause ||
+		run.Outcome != "protocol_error" || run.Reported || run.Result.Interruption != nil || run.Result.ExitCode < 0 {
+		return
+	}
+	if run.Result.Termination != process.TerminationProcessGroupGone && run.Result.Termination != process.TerminationWindowGone {
+		return
+	}
+	if run.PendingQuestion != nil {
+		run.OutcomeReason += pendingQuestionSuffix(*run.PendingQuestion)
+		return
+	}
+	if !run.Result.NormalExit {
+		run.ForcePause = true
+		run.Outcome, run.OutcomeReason = "failed", fmt.Sprintf("runner status %d does not confirm a normal agent exit", run.Result.ExitCode)
+		return
+	}
+	run.OutcomeReason = fmt.Sprintf("agent exited with code %d", run.Result.ExitCode)
+	run.Outcome = "failed"
+	if run.Result.ExitCode == 0 {
+		run.Outcome = "complete"
 	}
 }
 

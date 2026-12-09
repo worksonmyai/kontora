@@ -32,6 +32,7 @@ import (
 var (
 	errWorkflowNoSpawn     = errors.New("workflow admission did not select an executable node")
 	errWorkflowControlOnly = errors.New("workflow admission reached a wait or end node")
+	errWorkflowLaunchScope = errors.New("authorize workflow agent launch")
 )
 
 type workflowExecutionKey struct{}
@@ -285,6 +286,31 @@ func (d *Daemon) bindAgentExecution(t *ticket.Ticket, p spawnAgentParams, params
 	return rec, saveExecution(p.cfg, rec)
 }
 
+// runAgentLaunch reauthorizes each attempt before dispatch, after hooks and
+// launch preparation. The journaled runner also checks at the payload gate.
+func (d *Daemon) runAgentLaunch(ctx context.Context, t *ticket.Ticket, p spawnAgentParams, params RunnerParams, rec *executionRecord) (process.Result, error) {
+	if rec != nil && rec.Invocation.ExitCodeCompletion {
+		params.ObservePayloadExit = true
+		withScope := func(release func() error) error {
+			if err := d.withExitCodeLaunchScope(ctx, t, p.filePath, rec, release); err != nil {
+				return fmt.Errorf("%w: %w", errWorkflowLaunchScope, err)
+			}
+			return nil
+		}
+		if err := withScope(func() error { return nil }); err != nil {
+			return process.Result{ExitCode: -1, ExitedAt: time.Now(), Termination: process.TerminationNotStarted}, err
+		}
+		if d.journalRunner {
+			params.withLaunchScope = withScope
+		}
+	}
+	return d.runTicketLaunch(ctx, t, p.filePath, params, ticketLaunchBinding{annotation: p.annotation})
+}
+
+func workflowLaunchScopeRefused(result process.Result, err error) bool {
+	return errors.Is(err, errWorkflowLaunchScope) && launchStopConfirmed(result.Termination) && !errors.Is(err, process.ErrTerminationUncertain)
+}
+
 func workflowTerminationUncertain(p spawnAgentParams, result process.Result, err error) bool {
 	if errors.Is(err, process.ErrTerminationUncertain) {
 		return true
@@ -374,7 +400,7 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 	if !prepared {
 		// A failed preparation may already have applied an operator-visible pause.
 		if ordinaryReservationRetained(task) {
-			d.pauseUncertainWorkflow(task, cfg, t, path, rec)
+			d.pauseUncertainWorkflow(task, cfg, t, path, rec, "")
 			return
 		}
 		finishFailure("workflow preparation interrupted")
@@ -390,7 +416,7 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 		Worktree: wtPath, RepoPath: repoPath, Branch: t.Branch, Stage: node.ID, Agent: resolved.Agent}
 	if err := d.runHooks(task, cfg, log, hc); err != nil {
 		if ordinaryReservationRetained(task) {
-			d.pauseUncertainWorkflow(task, cfg, t, path, rec)
+			d.pauseUncertainWorkflow(task, cfg, t, path, rec, "")
 			return
 		}
 		finishFailure("workflow stage_start: " + err.Error())
@@ -453,13 +479,17 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 func (d *Daemon) runGraphAgent(ctx context.Context, t *ticket.Ticket, p spawnAgentParams, binary string) (agentAttempt, *executionRecord) {
 	previous := d.resumableRecord(p)
 	attempt := d.runAgentOnce(ctx, t, p, binary, previous)
-	if previous == nil || !resumeCanStartFresh(ctx, attempt) {
+	if previous == nil || attempt.pauseReason != "" || !resumeCanStartFresh(ctx, attempt) {
 		return attempt, p.boundExecution
 	}
 	p.log.Warn("resume failed during startup; retrying with a fresh conversation", "stage", p.stageName)
 	d.removeResumeRecord(p.cfg, t.ID, p.stageName)
 	replacement, err := d.bindExecution(t, p, &RunnerParams{}, p.supervisionID)
 	if err != nil {
+		if errors.Is(err, errEpicExitCodeCompletion) {
+			attempt.pauseReason = err.Error()
+			return attempt, p.boundExecution
+		}
 		if !errors.Is(err, errExecutionChanged) {
 			d.retainFinalizationReservation(ctx, t)
 			p.log.Error("persist replacement workflow invocation", "err", err)
@@ -471,28 +501,31 @@ func (d *Daemon) runGraphAgent(ctx context.Context, t *ticket.Ticket, p spawnAge
 	return d.runAgentOnce(ctx, t, p, binary, nil), replacement
 }
 
-func graphResultInstructions(node config.WorkflowNode) string {
-	version := 2
-	if node.Wake != nil {
-		version = 3
+func graphResultInstructions(inv session.Invocation) string {
+	text := "\n\n## Workflow result\n"
+	if inv.ExitCodeCompletion {
+		text += "If you publish no result, a normal runner exit with status 0 can complete this node. End normally only when the assigned work is done.\n"
+		text += "Use kontora_result or kontora result to publish an explicit result, including when you are blocked.\n"
+	} else {
+		text += fmt.Sprintf("Publish an invocation-bound version %d result with kontora_result or kontora result before ending.\n", inv.Version)
 	}
-	text := fmt.Sprintf("\n\n## Workflow result\nPublish an invocation-bound version %d result with kontora_result or kontora result before ending. Use complete only when this node's assigned work is done. A blocked result requires next_step. Workflow participation grants no Git or publication permissions.\n", version)
-	if node.Wake != nil {
+	text += "Use complete only when this node's assigned work is done. A blocked result requires next_step. Workflow participation grants no Git or publication permissions.\n"
+	if inv.Version == session.WaitResultVersion {
 		text += "Use kontora wait or kontora_wait to suspend until a timer or condition is ready. Include continuation instructions. Publication is not confirmation that suspension committed.\n"
 	}
-	if len(node.Verdicts) != 0 {
-		verdicts, _ := json.Marshal(node.Verdicts)
+	if len(inv.Verdicts) != 0 {
+		verdicts, _ := json.Marshal(inv.Verdicts)
 		text += fmt.Sprintf("A complete result must include one declared verdict: %s. A request for changes is complete with the matching verdict.\n", verdicts)
 	}
 	return text
 }
 
-func (d *Daemon) pauseUncertainWorkflow(ctx context.Context, cfg *config.Config, t *ticket.Ticket, path string, rec *executionRecord) {
+func (d *Daemon) pauseUncertainWorkflow(ctx context.Context, cfg *config.Config, t *ticket.Ticket, path string, rec *executionRecord, timeoutDetail string) {
 	rec.Phase = "recovery_required"
 	if err := saveExecution(cfg, rec); err != nil {
 		d.ticketLog(t.ID).Error("persist uncertain workflow", "err", err)
 	}
-	d.pauseExecution(context.WithoutCancel(ctx), t, path, "cannot confirm the previous workflow run stopped")
+	d.pauseExecution(context.WithoutCancel(ctx), t, path, "cannot confirm the previous workflow run stopped"+timeoutDetail)
 }
 
 func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Config, t *ticket.Ticket, path string, p spawnAgentParams, node config.WorkflowNode, run agentRun) {
@@ -503,7 +536,7 @@ func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Confi
 		if node.Type == "agent" {
 			timeout = p.stageCfg.Timeout.Duration
 		}
-		run.OutcomeReason = fmt.Sprintf("node %s timed out after %s", node.ID, timeout)
+		run.OutcomeReason = fmt.Sprintf("node %s timed out after %s", node.ID, timeout) + workflowTimeoutQuestion(run)
 	}
 	// The operator may have already paused the ticket, but the stopped run still counts.
 	interruption := run.Result.Interruption
@@ -562,7 +595,7 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		applyGraphEndHookError(log, node, &run, hookErr)
 	}
 	if ordinaryReservationRetained(task) {
-		d.pauseUncertainWorkflow(task, cfg, t, path, rec)
+		d.pauseUncertainWorkflow(task, cfg, t, path, rec, "")
 		return
 	}
 	if task.Err() != nil {
@@ -585,9 +618,7 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		retainFinishedWait(state)
 		after = pipeline.AdvanceGraph(cfg.Pipelines[t.Pipeline].Graph, t.Stage, state, completion)
 	}
-	if after.Reason != "" && run.OutcomeReason != "" && (run.Outcome != "complete" || run.ForcePause) {
-		after.Reason += ": " + run.OutcomeReason
-	}
+	applyGraphPauseReason(&after, &run)
 	finish := func(saved *ticket.Ticket) {
 		// Recovery invokes this callback after commit, when the task context may already be cancelled.
 		d.recordValidatedRun(context.WithoutCancel(root), node.ID, p.agentName, saved.Pipeline, run)
@@ -615,6 +646,18 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		return
 	}
 	d.completeFinalization(rec, saved)
+}
+
+func applyGraphPauseReason(after *pipeline.GraphAdvance, run *agentRun) {
+	if after.PausedInPlace {
+		if run.OutcomeReason == "" {
+			run.OutcomeReason = after.Reason
+		}
+		return
+	}
+	if after.Reason != "" && run.OutcomeReason != "" && (run.Outcome != "complete" || run.ForcePause) {
+		after.Reason += ": " + run.OutcomeReason
+	}
 }
 
 func applyGraphEndHookError(log *slog.Logger, node config.WorkflowNode, run *agentRun, err error) {

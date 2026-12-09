@@ -107,6 +107,36 @@ func TestWorkflowAgentValidationAndEnvironmentClearing(t *testing.T) {
 	}
 }
 
+func TestWorkflowExitCodeBindingReadsFreshEpicScope(t *testing.T) {
+	f := newWorkflowRecoveryFixture(t)
+	node := &f.h.cfg.Pipelines[f.tkt.Pipeline].Graph.Nodes[0]
+	node.Completion = config.WorkflowCompletionExitCode
+	node.Verdicts = nil
+	require.NoError(t, f.tkt.SetField("parent", "epc-result"))
+	parent := f.h.readTask("epc-result.md")
+	require.NoError(t, parent.DeleteField("epic_execution"))
+	writeParent := func() {
+		data, err := parent.Marshal()
+		require.NoError(t, err)
+		f.h.writeTicket("epc-result.md", string(data))
+	}
+	writeParent()
+	f.write(t)
+	scope, err := f.d.supervision(f.tkt, false)
+	require.NoError(t, err)
+	require.Empty(t, scope)
+	require.NoError(t, parent.SetField("epic_execution", "agent"))
+	writeParent()
+
+	p := spawnAgentParams{cfg: f.h.cfg, ticketID: f.tkt.ID, filePath: f.path, stageName: f.tkt.Stage}
+	_, err = f.d.bindExecution(f.tkt, p, &RunnerParams{}, scope)
+	require.ErrorIs(t, err, errEpicExitCodeCompletion)
+	require.Equal(t, f.rec.Invocation.ID, f.h.readTask(f.tkt.ID+".md").InvocationID)
+	loaded, err := loadExecution(f.h.cfg, f.tkt.ID)
+	require.NoError(t, err)
+	require.Equal(t, f.rec.Invocation, loaded.Invocation)
+}
+
 func TestWorkflowResultClassification(t *testing.T) {
 	for _, tc := range []struct {
 		name, payload, failure, outcome, verdict string
@@ -150,11 +180,14 @@ func TestWorkflowRestartRecoveryDisposition(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, phase, report, replay    string
 		changed, stopJournal, prior, preBind bool
+		exitCode                             bool
 		want                                 ticket.Status
 		held                                 bool
 	}{
 		{name: "bound", kind: "agent", phase: "bound", want: ticket.StatusTodo},
 		{name: "running", kind: "agent", phase: "running", want: ticket.StatusTodo},
+		{name: "running exit-code node with no report", kind: "agent", phase: "running", exitCode: true, want: ticket.StatusTodo},
+		{name: "blocked exit-code node", kind: "agent", phase: "running", exitCode: true, report: "blocked", want: ticket.StatusPaused},
 		{name: "reported complete without finalization", kind: "agent", phase: "running", report: "complete", want: ticket.StatusTodo},
 		{name: "blocked", kind: "agent", phase: "running", report: "blocked", want: ticket.StatusPaused},
 		{name: "malformed report", kind: "agent", phase: "running", report: "malformed", want: ticket.StatusPaused},
@@ -173,6 +206,12 @@ func TestWorkflowRestartRecoveryDisposition(t *testing.T) {
 			graph := f.h.cfg.Pipelines[f.tkt.Pipeline].Graph
 			graph.Nodes[0].Type = tc.kind
 			f.rec.NodeKind, f.rec.Phase = tc.kind, tc.phase
+			if tc.exitCode {
+				graph.Nodes[0].Completion = config.WorkflowCompletionExitCode
+				graph.Nodes[0].Verdicts = nil
+				f.rec.Invocation.ExitCodeCompletion = true
+				f.rec.Invocation.Verdicts = nil
+			}
 			fingerprint, err := workflowFingerprint(f.h.cfg, f.tkt, graph)
 			require.NoError(t, err)
 			f.tkt.GraphState.DefinitionFingerprint = fingerprint

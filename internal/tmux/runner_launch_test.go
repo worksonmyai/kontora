@@ -98,13 +98,17 @@ func TestRunDuringPipeSetup(t *testing.T) {
 				dir := t.TempDir()
 				marker := filepath.Join(dir, "started")
 				state := filepath.Join(dir, "pipe-installed")
+				logPath := filepath.Join(dir, "pane.log")
 				t.Setenv("TEST_TMUX_REAL", realTmux)
 				t.Setenv("TEST_TMUX_STATE", state)
+				t.Setenv("TEST_TMUX_LOG", logPath)
 				t.Setenv("TEST_TMUX_MODE", mode)
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(`#!/bin/sh
 case "$*" in
   *"'pipe-pane'"*)
     "$TEST_TMUX_REAL" "$@" || exit $?
+    # pipe-pane can return before the log sink creates its file.
+    while [ ! -f "$TEST_TMUX_LOG" ]; do sleep 0.01; done
     : > "$TEST_TMUX_STATE"
     if [ "$TEST_TMUX_MODE" = canceled ]; then
       while [ ! -f "$TEST_TMUX_STATE.ack" ]; do sleep 0.01; done
@@ -145,7 +149,7 @@ exec "$TEST_TMUX_REAL" "$@"
 				var id WindowIdentity
 				result, err := Run(ctx, RunParams{
 					SessionName: testSession, TicketID: "pipe-" + randomSuffix(), Dir: dir,
-					Binary: "/usr/bin/touch", Args: []string{marker}, LogFile: filepath.Join(dir, "pane.log"),
+					Binary: "/usr/bin/touch", Args: []string{marker}, LogFile: logPath,
 					Interactive: interactive, IdleChannel: "idle-" + randomSuffix(),
 					OnWindowCreated: func(created WindowIdentity) error {
 						id = created

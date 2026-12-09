@@ -76,6 +76,8 @@ type Event struct {
 	Kind  string     `json:"kind"`
 	Model string     `json:"model,omitempty"`
 	Text  string     `json:"text,omitempty"`
+	// Subagent text is visible in the tape but is not a reply to the chat.
+	Subagent bool `json:"-"`
 	// ID is the agent's tool-use ID. Pi can reuse it across replies.
 	ID   string `json:"id,omitempty"`
 	Tool string `json:"tool,omitempty"`
@@ -218,7 +220,7 @@ func (c *ClaudeTape) Read(r io.Reader, subagent string) error {
 		// this one after a parent append. Without that old boundary a cursor
 		// at the new split could retain child rows where parent rows now belong.
 		tape.markUnstable(0)
-		b.append(Event{Kind: "text", Text: fmt.Sprintf("[Subagent %s]", subagent)})
+		b.append(Event{Kind: "text", Text: fmt.Sprintf("[Subagent %s]", subagent), Subagent: true})
 	}
 
 	scanner := bufio.NewScanner(r)
@@ -269,7 +271,7 @@ func (c *ClaudeTape) Read(r io.Reader, subagent string) error {
 			for _, block := range ev.Message.Content {
 				switch block.Type {
 				case "text":
-					b.append(Event{Kind: "text", Time: ev.Timestamp, Text: block.Text, Usage: takeUsage(&pending)})
+					b.append(Event{Kind: "text", Time: ev.Timestamp, Text: block.Text, Usage: takeUsage(&pending), Subagent: subagent != ""})
 				case "tool_use":
 					if block.ID == lastToolID {
 						continue

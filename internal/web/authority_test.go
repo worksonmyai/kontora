@@ -157,7 +157,7 @@ func TestAuthorityOperatorRoutesRejectWorkers(t *testing.T) {
 		"PUT /api/tickets/t/children", "GET /ws/terminal/t", "GET /ws/terminal/t?rw=1",
 		"GET /api/assistant", "GET /api/assistant/threads", "POST /api/assistant/threads",
 		"GET /api/assistant/threads/t", "DELETE /api/assistant/threads/t",
-		"GET /api/assistant/threads/t/activity", "GET /api/assistant/threads/t/stream",
+		"GET /api/assistant/threads/t/activity", "GET /api/assistant/threads/t/stream", "PATCH /api/assistant/threads/t/read",
 		"POST /api/assistant/threads/t/messages", "POST /api/assistant/threads/t/stop",
 		"POST /api/assistant/gate/ask", "POST /api/assistant/gate/g",
 		"POST /api/boards/b/actions/a/approve", "POST /api/boards/b/objectives/o/accept",

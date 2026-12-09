@@ -178,6 +178,7 @@ func utf8Prefix(text string, limit int) string {
 // Store keeps threads under one root directory, one directory per thread:
 //
 //	<root>/<thread-id>/thread.json   the metadata above
+//	<root>/<thread-id>/read.json     the board's read receipts
 //	<root>/<thread-id>/turns.jsonl   one record per user turn
 //	<root>/<thread-id>/turn.<n>.log  that turn's captured stdout
 //	<root>/<thread-id>/pi-sessions/  a pi thread's transcript
@@ -346,6 +347,43 @@ func (s *Store) List() ([]Thread, error) {
 		return threads[i].UpdatedAt.After(threads[j].UpdatedAt)
 	})
 	return threads, nil
+}
+
+// LoadReadReceipts returns the reply and run identities the board has read.
+func (s *Store) LoadReadReceipts(id string) (map[string]bool, error) {
+	dir, err := s.Dir(id)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "read.json"))
+	receipts := make(map[string]bool)
+	if errors.Is(err, os.ErrNotExist) {
+		return receipts, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &receipts); err != nil {
+		return nil, err
+	}
+	if receipts == nil {
+		return nil, errors.New("chat read state must be a JSON object")
+	}
+	return receipts, nil
+}
+
+// SaveReadReceipts replaces read state without touching turn metadata. The
+// caller serializes read state updates and thread deletion.
+func (s *Store) SaveReadReceipts(id string, receipts map[string]bool) error {
+	dir, err := s.Dir(id)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(receipts)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(dir, "read.json"), append(data, '\n'), true)
 }
 
 // Delete removes a thread and everything under it.

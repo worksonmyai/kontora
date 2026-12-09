@@ -36,17 +36,19 @@ func (d *Daemon) ListBots() ([]web.BotListRow, error) {
 		if err != nil {
 			return nil, err
 		}
-		state, err := d.bots().Load(id)
-		if err != nil {
-			return nil, err
-		}
 		runs, err := d.botRuns(id)
 		if err != nil && !errors.Is(err, automation.ErrUnavailable) {
 			return nil, err
 		}
+		state, err := d.bots().Load(id)
+		if err != nil {
+			return nil, err
+		}
+		chatRunning := d.assistant.isRunning(thread.ID)
 		row := web.BotListRow{
 			BotProfile: botProfile(id, cfg.Bots[id]), AutomationCount: counts[id], ChatTurns: thread.Turns,
-			Running: d.assistant.isRunning(thread.ID), RunOutcomes: []string{},
+			Running: chatRunning, ChatRunning: chatRunning, RunOutcomes: []string{},
+			Unread: d.chatUnreadSummary(cfg, thread, botChatRuns(runs, state)),
 		}
 		var last time.Time
 		consider := func(at time.Time) {

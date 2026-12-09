@@ -1,5 +1,4 @@
-// The assistant pane: a chat docked beside the board that answers questions
-// about it and drives Kontora through the same verbs the CLI uses.
+// The Assistant chat drives Kontora through the same verbs the CLI uses.
 //
 // Every key is prefixed. activity.js already owns toolKey, toolExpanded,
 // toolFailed, toggleTool and eventTime for the ticket transcript, and merge()
@@ -27,10 +26,6 @@ function assistantEqual(a, b) {
 // The wait before each reconnect, and the cap: four entries, so a turn gets
 // five connections and the fifth failure opens nothing more.
 const ASSISTANT_STREAM_BACKOFF = [800, 1600, 3200, 5000];
-const ASSISTANT_WIDTH_MIN = 340;
-const ASSISTANT_WIDTH_MAX = 640;
-const ASSISTANT_WIDTH_DEFAULT = 420;
-const ASSISTANT_MAIN_RESERVE = 320;
 
 // The page-context cap the API enforces (assistantContextMax). Trimmed here so
 // a message is never rejected for describing the page.
@@ -96,17 +91,6 @@ function assistantMs(value) {
   return Number.isNaN(t) ? null : t;
 }
 
-function assistantClampWidth(px) {
-  const n = Number(px);
-  if (!Number.isFinite(n)) return ASSISTANT_WIDTH_DEFAULT;
-  return Math.max(ASSISTANT_WIDTH_MIN, Math.min(ASSISTANT_WIDTH_MAX, Math.round(n)));
-}
-
-function assistantFitWidth(preference, available) {
-  if (available === null) return preference;
-  return Math.min(preference, available, Math.max(ASSISTANT_WIDTH_MIN, available - ASSISTANT_MAIN_RESERVE));
-}
-
 function botMessageContext(value) {
   if (!value?.automation_id || !value.run) return null;
   return { automation_id: value.automation_id, run: value.run, ...(value.question && { question: value.question }) };
@@ -116,15 +100,15 @@ function botToolJSON(value) {
   try { return JSON.parse(value); } catch { return null; }
 }
 
-export function kontoraAssistant(botID = '') {
+export function kontoraAssistant(botID = '', floating = false) {
   const assistantStream = botID ? newAssistantStream() : ordinaryAssistantStream;
   const threadPath = '/api/assistant/threads';
   const botChatPath = botID && '/api/bots/' + encodeURIComponent(botID) + '/chat';
   const chatPath = id => botChatPath || threadPath + '/' + encodeURIComponent(id);
   const mentionLane = botID ? 'bot-mention' : 'assistant-mention';
-  let widthOwner = null, widthDrag = null;
-  let presentationBound = false;
-  let configSeq = 0;
+  let presentationBound = false, chatWasVisible = false;
+  let configSeq = 0, threadsSeq = 0;
+  const readRequests = new Set();
   let autonomySeed = assistantStored('kontora-assistant-autonomy-seed', null);
   // Avoid reconnecting and replaying settled text after an empty partial with
   // no pending tool; polling can discover any later block.
@@ -138,13 +122,7 @@ export function kontoraAssistant(botID = '') {
     ...(botID ? { assistantBotWorkspaceMarkup } : {}),
     // bb is itself an agent chat: its layout starts with the pane closed and keeps the standalone choice.
     assistantOpen: globalThis.document?.documentElement?.dataset?.ui !== 'bb' && assistantStored('kontora-assistant-open', '0') === '1',
-    assistantRail: assistantStored('kontora-assistant-rail', '0') === '1',
-    // Saved preference; only an explicit resize updates it.
-    assistantWidth: assistantClampWidth(assistantStored('kontora-assistant-width', ASSISTANT_WIDTH_DEFAULT)),
-    _assistantAvailableWidth: null,
-    get assistantRenderedWidth() {
-      return assistantFitWidth(this.assistantWidth, this._assistantAvailableWidth);
-    },
+    assistantNewDivider: null,
     // 'thread' is the live chat; 'history' is the list of past ones.
     assistantView: 'thread',
     assistantViewIntent: '',
@@ -177,6 +155,7 @@ export function kontoraAssistant(botID = '') {
     assistantThreads: [],
     assistantMessages: [],
     assistantEvents: [],
+    _assistantRuns: [],
     assistantGate: null,
     assistantError: null,
     assistantContext: [],
@@ -301,7 +280,73 @@ export function kontoraAssistant(botID = '') {
     },
 
     assistantComposerID(name) {
-      return (botID ? 'bot-assistant-' : this.isMobile ? 'assistant-page-' : 'assistant-') + name;
+      return (floating ? 'floating-bot-assistant-' : botID ? 'bot-assistant-' : this.isMobile ? 'assistant-page-' : 'assistant-') + name;
+    },
+
+    assistantChatVisible() {
+      if (!this.assistantOpen || this.assistantView !== 'thread' || this._appDestroyed || lane.destroyed ||
+          globalThis.document?.hidden || !this.assistantThreadVisible()) return false;
+      if (floating) return this.assistantFloatingBotVisible();
+      if (botID) return this.currentView === 'bots' && this.botsChat && this.botsId === botID;
+      if (this.isMobile) return this.currentView === 'assistant';
+      return !this.assistantActiveBot && (this.assistantFloatingAvailable?.() ?? true);
+    },
+
+    _assistantLeaveReadView() {
+      chatWasVisible = false;
+      this.assistantNewDivider = null;
+    },
+
+    _assistantChatVisibilityChanged() {
+      if (!this.assistantChatVisible()) {
+        this._assistantLeaveReadView();
+        this._assistantCloseStream();
+      } else {
+        this._assistantETag = '';
+        void this._assistantResume();
+      }
+    },
+
+    _assistantReadActivity(data) {
+      if (data.unread == null) return;
+      if (!this.assistantChatVisible()) {
+        this._assistantLeaveReadView();
+        return;
+      }
+      const firstOpening = !chatWasVisible;
+      chatWasVisible = true;
+      if (!data.unread || !data.read_through) return;
+      if (firstOpening && !this.isMobile && botTurnJump === null && botTurnScrollTop === null) {
+        const rows = this._assistantHistoryRows();
+        const index = rows.findIndex(row => row.key === data.first_unread);
+        if (index >= 0) {
+          this.assistantNewDivider = { key: data.first_unread, count: data.unread };
+          this.assistantWindow = Math.max(this.assistantWindow, rows.length - index);
+          this._assistantStick = false;
+          const context = this._assistantContextToken();
+          this.$nextTick(() => {
+            if (!this._assistantContextCurrent(context) || !this.assistantChatVisible() || !this.assistantNewDivider) return;
+            const el = this._assistantScrollEl();
+            const divider = el?.querySelector('[data-assistant-new-divider]');
+            if (divider) el.scrollTop += divider.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+          });
+        }
+      }
+      this._assistantMarkRead(data.read_through);
+    },
+
+    _assistantMarkRead(through) {
+      const id = this.assistantThread.id;
+      const body = JSON.stringify({ read_through: through });
+      const request = id + ':' + body;
+      if (readRequests.has(request)) return;
+      readRequests.add(request);
+      void this._assistantFetch(chatPath(id) + '/read', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body,
+      }, () => this.assistantChatVisible())
+        .then(() => botID ? this.botsRefreshList?.() : this.assistantLoadThreads())
+        .catch(() => { if (this.assistantThread?.id === id) this._assistantETag = ''; })
+        .finally(() => readRequests.delete(request));
     },
 
     // --- scrolling -------------------------------------------------------
@@ -349,12 +394,12 @@ export function kontoraAssistant(botID = '') {
     },
 
     _assistantScrollToEnd(force) {
-      if ((botID && botTurnJump !== null) || (!force && !this._assistantStick)) return;
+      if ((botID && botTurnJump !== null) || (!force && !this._assistantStick) || (force && this.assistantNewDivider)) return;
       const self = this;
       const context = this._assistantContextToken();
       this.$nextTick(function () {
         if (!self._assistantContextCurrent(context) || self.assistantView !== 'thread' ||
-            (botID && botTurnJump !== null) || (!force && !self._assistantStick)) return;
+            (botID && botTurnJump !== null) || (!force && !self._assistantStick) || (force && self.assistantNewDivider)) return;
         const el = self._assistantScrollEl();
         if (el?.clientHeight > 0) el.scrollTop = el.scrollHeight;
       });
@@ -428,6 +473,11 @@ export function kontoraAssistant(botID = '') {
         }
       });
       this.$watch?.('botsChatHighlight', turn => this.assistantBotFocusTurn(turn));
+      this.$watch?.('assistantChatVisible()', () => this._assistantChatVisibilityChanged());
+      this.$watch?.('_assistantChatUpdate', () => {
+        if (!this.assistantChatVisible()) this._assistantLeaveReadView();
+        else void this._loadAssistantActivity({ fresh: true });
+      });
       this.assistantBotFocusTurn(this.botsChatHighlight);
       void this._assistantResume();
       this._assistantScrollToEnd(true);
@@ -442,6 +492,10 @@ export function kontoraAssistant(botID = '') {
         presentationBound = true;
         // Alpine can remove the outgoing composer's blur handler before teardown dispatches blur.
         this.$watch('isMobile', () => this.assistantCompositionReset());
+        this.$watch('assistantChatVisible()', () => this._assistantChatVisibilityChanged());
+        if (this.assistantFloatingAvailable) this.$watch('assistantFloatingAvailable()', available => {
+          if (!available) this.assistantFloatingEnd();
+        });
       }
       const context = this._assistantContextToken();
       await this._assistantRefreshConfig();
@@ -450,7 +504,7 @@ export function kontoraAssistant(botID = '') {
       if (last && (this.assistantEnabled() || last.startsWith('k'))) {
         await this.assistantSelectThread(last, { quiet: true });
       }
-      if (this.assistantOpen) this.assistantLoadThreads();
+      this.assistantLoadThreads();
     },
 
     // Re-read GET /api/assistant. Called from init and again on every
@@ -502,25 +556,25 @@ export function kontoraAssistant(botID = '') {
     },
 
     toggleAssistant() {
-      if (this.assistantOpen && !this.assistantRail) {
-        this.closeAssistant();
+      if (this.assistantFloatingAvailable?.() === false) return;
+      if (this.assistantOpen) {
+        if (this.assistantCollapseWindow) this.assistantCollapseWindow();
+        else this.closeAssistant();
         return;
       }
+      this.assistantOpenWindow();
+    },
+
+    assistantOpenWindow() {
+      if (this.assistantOpen) return;
       this.assistantCompositionReset();
+      this._assistantStick = true;
       this.assistantOpen = true;
-      this.assistantRail = false;
-      if (!this.uiBB) {
-        assistantStore('kontora-assistant-open', '1');
-        assistantStore('kontora-assistant-rail', '0');
-      }
+      if (!this.uiBB) assistantStore('kontora-assistant-open', '1');
       this.assistantRecomputeContext();
       this.assistantLoadThreads();
-      if (this.assistantEnabled() || this.companionThread()) {
-        // One poll now rather than re-arming: opening onto a chat whose turn is
-        // already running has nothing armed yet, and the payload is what says
-        // it is running.
-        this._assistantResume();
-      }
+      if (!this.assistantActiveBot && (this.assistantEnabled() || this.companionThread())) this._assistantResume();
+      this.assistantFocusChat?.();
     },
 
     _assistantContextToken() {
@@ -565,7 +619,8 @@ export function kontoraAssistant(botID = '') {
     },
 
     closeAssistant({ persist = !this.isMobile && !this.uiBB } = {}) {
-      this._assistantRetireWidth();
+      if (!botID) this.assistantFloatingEnd?.();
+      this._assistantLeaveReadView();
       this._assistantSelectionSeq++;
       this._assistantRetireActivity();
       this.assistantOpen = false;
@@ -638,120 +693,17 @@ export function kontoraAssistant(botID = '') {
       return t && (this.lifecycleResolve(t) || t);
     },
 
-    // The rail keeps the pane mounted at icon width, so a running turn is still
-    // visible as a pulsing dot without the board being squeezed.
-    toggleAssistantRail() {
-      this.assistantRail = !this.assistantRail;
-      if (!this.uiBB) assistantStore('kontora-assistant-rail', this.assistantRail ? '1' : '0');
-      if (this.assistantRail) this._assistantRetireWidth();
-      else this.assistantRecomputeContext();
-    },
-
-    // --- width -----------------------------------------------------------
-
-    assistantPaneStyle() {
-      if (this._assistantAvailableWidth !== null) return `width:${this.assistantRenderedWidth}px`;
-      // Before the first layout read, constrain the dock against the host
-      // using the same CSS sidebar width as the shell.
-      // bb's sidebar is fixed outside the host, so it takes no host width.
-      const sidebar = this.sidebarHidden === false && !this.uiBB ? 'var(--assistant-sidebar-width, 220px)' : '0px';
-      const available = `100% - ${sidebar}`;
-      return `width:min(${this.assistantWidth}px, max(0px, calc(${available})), ` +
-        `max(${ASSISTANT_WIDTH_MIN}px, calc(${available} - ${ASSISTANT_MAIN_RESERVE}px)))`;
-    },
-
-    assistantWidthOwner() {
-      const app = this;
-      const owner = resourceOwner(function (alive) {
-        const pane = this.$el;
-        const host = pane?.parentElement;
-        if (!host || !app.assistantOpen || app.assistantRail || app.isMobile || app._appDestroyed || lane.destroyed) return;
-        app._assistantRetireWidth();
-        widthOwner = owner;
-        const sidebar = app.uiBB ? null : host.querySelector('[data-assistant-sidebar]');
-        let frame = null;
-        const schedule = () => {
-          if (!alive() || frame !== null) return;
-          frame = requestAnimationFrame(() => {
-            frame = null;
-            if (!alive() || !pane.isConnected || app.isMobile || !app.assistantOpen || app.assistantRail) return;
-            const hostWidth = host.getBoundingClientRect().width;
-            // A display:none sidebar measures zero; observing its box also
-            // catches visibility and responsive width changes independently.
-            const sidebarWidth = sidebar?.getBoundingClientRect().width ?? 0;
-            app._assistantAvailableWidth = Math.max(0, hostWidth - sidebarWidth);
-          });
-        };
-        const observer = new ResizeObserver(schedule);
-        observer.observe(host, { box: 'border-box' });
-        if (sidebar) observer.observe(sidebar, { box: 'border-box' });
-        schedule();
-        return () => {
-          observer.disconnect();
-          if (frame !== null) cancelAnimationFrame(frame);
-          if (widthOwner !== owner) return;
-          widthOwner = null;
-          widthDrag?.finish(false);
-          app._assistantAvailableWidth = null;
-        };
-      });
-      return owner;
-    },
-
-    _assistantRetireWidth() {
-      widthOwner?.destroy();
-      widthDrag?.finish(false);
-    },
-
-    setAssistantWidth(px) {
-      widthDrag?.finish(false);
-      this.assistantWidth = assistantClampWidth(px);
-      if (!this.uiBB) assistantStore('kontora-assistant-width', String(this.assistantWidth));
-      return this.assistantWidth;
-    },
-
-    // Drag the right-docked pane's left edge from where it is painted, not
-    // from its saved width. Persist once on release, only if it was resized.
-    startAssistantResize(event) {
-      if (this.isMobile || this.assistantRail || this._appDestroyed || lane.destroyed) return;
-      widthDrag?.finish(false);
-      const startX = event.clientX;
-      const startWidth = event.currentTarget?.parentElement?.getBoundingClientRect().width ?? this.assistantRenderedWidth;
-      const preference = this.assistantWidth;
-      const drag = widthDrag = { finish: commit => {
-        if (widthDrag !== drag) return;
-        widthDrag = null;
-        window.removeEventListener('mousemove', move);
-        window.removeEventListener('mouseup', up);
-        if (!commit) this.assistantWidth = preference;
-        else if (this.assistantWidth !== preference && !this.uiBB) assistantStore('kontora-assistant-width', String(this.assistantWidth));
-      } };
-      const move = e => {
-        if (widthDrag !== drag || this.isMobile) return;
-        const available = this._assistantAvailableWidth;
-        const next = assistantFitWidth(assistantClampWidth(startWidth + startX - e.clientX), available);
-        // Keep the saved width if the pointer returns to its start or the drag leaves the fitted width unchanged.
-        this.assistantWidth = e.clientX === startX || next === assistantFitWidth(preference, available)
-          ? preference : assistantClampWidth(next);
-      };
-      const up = () => drag.finish(!this.isMobile);
-      window.addEventListener('mousemove', move);
-      window.addEventListener('mouseup', up);
-    },
-
     // --- threads ---------------------------------------------------------
 
     async assistantLoadThreads() {
       if (lane.destroyed) return;
-      const context = this._assistantContextToken();
-      const current = () => this._assistantContextCurrent(context);
+      const seq = ++threadsSeq;
+      const current = () => seq === threadsSeq && !lane.destroyed && !this._appDestroyed;
       try {
         const res = await this._assistantFetch(threadPath, undefined, current);
         const data = await res.json();
-        if (current()) this.assistantThreads = (data && data.threads) || [];
-      } catch (e) {
-        if (current()) this.assistantThreads = [];
-      }
+        if (current()) this.assistantThreads = data?.threads || [];
+      } catch { /* Keep the last usable badge count. */ }
     },
 
     assistantVisibleThreads() {
@@ -763,6 +715,7 @@ export function kontoraAssistant(botID = '') {
     },
 
     assistantShowHistory() {
+      this._assistantLeaveReadView();
       this._assistantNoteScroll();
       this.assistantViewIntent = 'history';
       this._assistantSelectionSeq++;
@@ -900,6 +853,8 @@ export function kontoraAssistant(botID = '') {
       this._assistantSyncSending();
       this.assistantMessages = [];
       this.assistantEvents = [];
+      this._assistantRuns = [];
+      this._assistantLeaveReadView();
       this.assistantGate = null;
       this.assistantExpanded = Object.create(null);
       this.assistantWindow = ASSISTANT_WINDOW;
@@ -918,6 +873,8 @@ export function kontoraAssistant(botID = '') {
       // owner even for the same ID (for example after authenticating again).
       this._assistantResetReadRecovery();
       if (thread?.id !== this.assistantThread?.id) {
+        this._assistantLeaveReadView();
+        this._assistantRuns = [];
         if (botID) {
           this._assistantBotNextAutonomy = null;
           botRetry = botPreparedDraft = null;
@@ -1113,6 +1070,8 @@ export function kontoraAssistant(botID = '') {
           this._assistantStick = true;
         }
         this._assistantClearSubmittedDraft(raw, revision);
+        this.assistantNewDivider = null;
+        this._assistantStick = true;
         this.assistantError = null;
         const number = botID ? this.assistantBotTurnCount() : this.assistantMessages.length;
         const pending = { n: number + 1, text, at: new Date().toISOString() };
@@ -1355,6 +1314,7 @@ export function kontoraAssistant(botID = '') {
       const unchanged = offset + events.length === this.assistantEvents.length &&
         events.every((event, i) => assistantEqual(event, this.assistantEvents[offset + i]));
       if (!unchanged) this.assistantEvents = this.assistantEvents.slice(0, offset).concat(events);
+      if (Array.isArray(data.runs) && !assistantEqual(this._assistantRuns, data.runs)) this._assistantRuns = data.runs;
       this._assistantCursor = stableTapeCount(this.assistantEvents);
       // After the splice, so the swap is one paint. Before the setter, which
       // stops the caret once the turn is over.
@@ -1380,8 +1340,10 @@ export function kontoraAssistant(botID = '') {
       }
       this._assistantActivityLoaded = true;
       if (botID) this._assistantPlaceBotTurn();
+      this._assistantReadActivity(data);
       if (botFinished) void this.botsRefreshActivity?.();
-      const botShouldStick = !!botID && botTurnJump === null && botTurnScrollTop === null && (!loaded || botFinished || botAcknowledged);
+      const botShouldStick = !!botID && !this.assistantNewDivider && botTurnJump === null && botTurnScrollTop === null &&
+        (!loaded || botFinished || botAcknowledged);
       if (botShouldStick) this._assistantStick = true;
       this._assistantScrollToEnd(botShouldStick);
     },
@@ -1438,6 +1400,7 @@ export function kontoraAssistant(botID = '') {
       if (typeof EventSource !== 'function') return;
       const thread = this.assistantThread;
       if (this._appDestroyed || !thread || !this.assistantOpen || lane.destroyed || lane.flight || partialSettled || !this.assistantReadRetryable) return;
+      if (!botID && this.assistantActiveBot && !this.isMobile) return;
       if (assistantStream.es && assistantStream.threadID === thread.id) return;
       if (assistantStream.exhausted || assistantStream.retry !== null) return;
       const wait = assistantStream.retryAt - Date.now();
@@ -1637,9 +1600,10 @@ export function kontoraAssistant(botID = '') {
       const messages = this.assistantMessages;
       const rawEvents = assistantRaw(events);
       const rawMessages = assistantRaw(messages);
-      if (history.events === rawEvents && history.messages === rawMessages) return history.rows;
+      const rawRuns = assistantRaw(this._assistantRuns);
+      if (history.events === rawEvents && history.messages === rawMessages && history.runs === rawRuns) return history.rows;
       const rows = [];
-      history = { events: rawEvents, messages: rawMessages, rows, visible: null, start: -1 };
+      history = { events: rawEvents, messages: rawMessages, runs: rawRuns, rows, visible: null, start: -1 };
       let day = null, turn = null;
       const message = (m, i) => {
         const row = { key: 'm' + m.n + '-' + i, msg: m };
@@ -1653,10 +1617,29 @@ export function kontoraAssistant(botID = '') {
         return row;
       };
       const event = (e, i) => ({ key: 'e' + i, index: i, event: e, ...(botID && { turn }) });
-      let mi = 0;
+      const runs = [...rawRuns].sort((a, b) => assistantMs(a.at) - assistantMs(b.at));
+      let mi = 0, ri = 0;
+      const insert = (at, all = false) => {
+        while (mi < messages.length || ri < runs.length) {
+          const started = assistantMs(messages[mi]?.at);
+          const completed = assistantMs(runs[ri]?.at);
+          if (ri < runs.length && (mi === messages.length || (completed !== null && started !== null && completed <= started))) {
+            if (!all && (completed === null || completed > at)) break;
+            const run = runs[ri++];
+            const next = completed === null ? null : new Date(completed).toDateString();
+            const row = { key: 'r' + run.automation_id + ':' + run.n, run };
+            if (next && next !== day) row.day = day = next;
+            rows.push(row);
+          } else {
+            if (!all && (started === null || started > at)) break;
+            rows.push(message(messages[mi], mi));
+            mi++;
+          }
+        }
+      };
 
       if (!events.some((e) => assistantMs(e.time) !== null)) {
-        for (; mi < messages.length; mi++) rows.push(message(messages[mi], mi));
+        insert(null, true);
         if (messages.length > 1) turn = null;
         for (let i = 0; i < events.length; i++) rows.push(event(events[i], i));
         return rows;
@@ -1667,16 +1650,10 @@ export function kontoraAssistant(botID = '') {
       for (let i = 0; i < events.length; i++) {
         const t = assistantMs(events[i].time);
         if (t !== null) at = t;
-        while (at !== null && mi < messages.length) {
-          const started = assistantMs(messages[mi].at);
-          if (started === null || started > at) break;
-          rows.push(message(messages[mi], mi));
-          mi++;
-        }
+        if (at !== null) insert(at);
         rows.push(event(events[i], i));
       }
-      // The message just sent, whose turn has written nothing yet.
-      for (; mi < messages.length; mi++) rows.push(message(messages[mi], mi));
+      insert(null, true);
       return rows;
     },
 
@@ -1977,7 +1954,11 @@ export function kontoraAssistant(botID = '') {
         return true;
       }
       if (this.assistantView === 'history') { this.assistantShowChat(); return true; }
-      if (this.assistantOpen) { this.closeAssistant(); return true; }
+      if (this.assistantOpen) {
+        if (this.assistantCollapseWindow) this.assistantCollapseWindow();
+        else this.closeAssistant();
+        return true;
+      }
       return false;
     },
   };

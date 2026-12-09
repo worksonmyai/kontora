@@ -114,6 +114,8 @@ func (m *mockService) DeleteAssistantThread(id string) error {
 	return nil
 }
 
+func (m *mockService) MarkChatRead(_, _ string) error { return nil }
+
 func (m *mockService) AssistantActivity(q AssistantActivityQuery) (AssistantActivityInfo, error) {
 	if m.assistantActFn != nil {
 		return m.assistantActFn(q)

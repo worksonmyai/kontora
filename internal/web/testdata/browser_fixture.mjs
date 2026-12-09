@@ -328,6 +328,16 @@ export function fixtures({ base, assets, engine }, options = {}) {
   const botDetails = new Map((options.botDetails || []).map(detail => [detail.profile.id, structuredClone(detail)]));
   const botChats = new Map(Object.entries(structuredClone(options.botChats || {})));
   const deletedBots = new Set();
+  const chatReadState = ({ unread = 0, first_unread, read_through }) => ({ unread, first_unread, read_through });
+  const markChatRead = (route, path, chat) => {
+    const body = route.request().postDataJSON();
+    assert.ok(chat.read_through, 'A read acknowledgement requires an activity cursor');
+    assert.deepEqual(body, { read_through: chat.read_through });
+    chat.unread = 0;
+    delete chat.first_unread;
+    mutations.push({ method: 'PATCH', path, body });
+    return route.fulfill({ status: 204 });
+  };
   const botChat = id => botChats.get(id) || { id: `bot-fixture-${id}`, purpose: 'bot', title: botDetails.get(id).profile.name,
     agent: botDetails.get(id).profile.agent, autonomy: 'ask', turns: 0, writes: 0, running: false,
     created_at: stamp, updated_at: stamp, messages: [], events: [], submissions: {} };
@@ -431,12 +441,13 @@ export function fixtures({ base, assets, engine }, options = {}) {
       ...history.flatMap(run => [run.accepted_at, run.started_at, run.completed_at]).map(botTime),
       ...[...memory, ...receipts].map(item => botTime(item.at)));
     return { ...profile, open_questions: questions.filter(question => !question.sent).length, chat_turns: chat.turns,
+      unread: chat.unread ?? 0, chat_running: chat.running,
       automation_count: automations.length, last_activity: lastActivity ? new Date(lastActivity).toISOString() : null,
       run_outcomes: ordered.slice(-14).map(run => run.phase === 'terminal' ? run.outcome : 'running'),
       running: chat.running || history.some(run => ['preparing', 'running', 'stopping'].includes(run.phase)) };
   });
   const botSnapshot = detail => {
-    const { messages, events, submissions, ...chat } = botChat(detail.profile.id);
+    const { messages, events, submissions, runs, unread, first_unread, read_through, ...chat } = botChat(detail.profile.id);
     return { runs: [], receipts: [], questions: [], memory: [], ...detail, automations: botAutomations(detail.profile.id),
       chat: { ...chat, latest_message: messages?.at(-1)?.text, latest_reply: events?.findLast(event => event.kind === 'text')?.text } };
   };
@@ -621,18 +632,19 @@ export function fixtures({ base, assets, engine }, options = {}) {
         mutations.push({ method, path, body });
         return json(route, draft);
       }
-      const chatMatch = suffix.match(/^\/chat(?:\/(activity|stream|stop|messages))?$/);
+      const chatMatch = suffix.match(/^\/chat(?:\/(activity|stream|stop|messages|read))?$/);
       if (chatMatch) {
         const chat = botChat(botID), action = chatMatch[1];
-        const { events, submissions, ...info } = chat;
+        const { events, submissions, runs, unread, first_unread, read_through, ...info } = chat;
         if (!action && method === 'GET') return readResponse(route, path, info);
         if (action === 'activity' && method === 'GET') {
           const after = url.searchParams.get('after');
           assert.ok(after !== null && /^\d+$/.test(after), 'Bot chat activity requires a numeric cursor');
           const offset = Math.min(Number(after), events?.length ?? 0);
           return readResponse(route, path, { messages: chat.messages, running: chat.running, autonomy: chat.autonomy,
-            offset, tape: { events: events?.slice(offset) || [] }, submissions: submissions || {} });
+            offset, tape: { events: events?.slice(offset) || [] }, submissions: submissions || {}, runs, ...chatReadState(chat) });
         }
+        if (action === 'read' && method === 'PATCH') return markChatRead(route, path, chat);
         if (action === 'stream' && method === 'GET') return route.fulfill({ contentType: 'text/event-stream', body: chat.running
           ? 'retry: 3600000\n\nevent: reset\ndata: {"gen":1,"text":"An explanation is still running."}\n\n'
           : 'event: done\ndata: {}\n\n' });
@@ -815,7 +827,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
           return json(route, since ? update : { version: update.version });
         }
         case '/api/assistant': return readResponse(route, path, behavior.assistantConfig);
-        case '/api/assistant/threads': return json(route, { threads: [...assistantThreads.values()].map(({ messages, ...thread }) => thread) });
+        case '/api/assistant/threads': return json(route, { threads: [...assistantThreads.values()].map(({ messages, first_unread, read_through, unread = 0, ...thread }) => ({ ...thread, unread })) });
         case '/api/assistant/companion':
           if (behavior.companionWait) await behavior.companionWait;
           if (behavior.companionFailure) {
@@ -980,7 +992,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       mutations.push({ method, path, body });
       return route.fulfill({ status: 204 });
     }
-    const assistantMatch = path.match(/^\/api\/assistant\/threads\/([^/]+)(?:\/(activity|stream|stop|messages))?$/);
+    const assistantMatch = path.match(/^\/api\/assistant\/threads\/([^/]+)(?:\/(activity|stream|stop|messages|read))?$/);
     if (assistantMatch) {
       const id = decodeURIComponent(assistantMatch[1]), action = assistantMatch[2];
       const thread = assistantThreads.get(id);
@@ -989,7 +1001,10 @@ export function fixtures({ base, assets, engine }, options = {}) {
         return json(route, { error: 'Assistant thread not found' }, 404);
       }
       assert.ok(thread, `Unknown assistant thread: ${id}`);
-      if (method === 'GET' && !action) return readResponse(route, path, thread);
+      if (method === 'GET' && !action) {
+        const { unread, first_unread, read_through, ...info } = thread;
+        return readResponse(route, path, info);
+      }
       if (method === 'DELETE' && !action) {
         assert.equal(request.postData(), null);
         assistantThreads.delete(id);
@@ -1016,8 +1031,10 @@ export function fixtures({ base, assets, engine }, options = {}) {
         return readResponse(route, path, { running: thread.running, autonomy: thread.autonomy, messages: thread.messages,
           evidence: thread.evidence, gate: thread.gate, offset: 0,
           tape: { events: thread.events || [{ kind: 'text', text: `Recorded reply for ${thread.title}.` }] },
-          partial: thread.running ? 'An explanation is still running.' : '', partial_gen: thread.running ? 1 : 0 });
+          partial: thread.running ? 'An explanation is still running.' : '', partial_gen: thread.running ? 1 : 0,
+          ...chatReadState(thread) });
       }
+      if (method === 'PATCH' && action === 'read') return markChatRead(route, path, thread);
       if (method === 'GET' && action === 'stream') {
         return route.fulfill({ contentType: 'text/event-stream', body: thread.running
           ? 'retry: 3600000\n\nevent: reset\ndata: {"gen":1,"text":"An explanation is still running."}\n\n'
@@ -1525,7 +1542,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       };
     });
   }
-  return { install, api, config, configWrites, records, definitions, runs, receipts, runReceipts, assistantThreads, requests, mutations, sockets, socketRoutes, messages, violations, behavior, expectedHTTPFailures, releaseConfig, descriptionWrites, pendingResizes, terminalMarkers, writeTerminalMarker,
+  return { install, api, config, configWrites, records, definitions, runs, receipts, runReceipts, assistantThreads, botChats, requests, mutations, sockets, socketRoutes, messages, violations, behavior, expectedHTTPFailures, releaseConfig, descriptionWrites, pendingResizes, terminalMarkers, writeTerminalMarker,
     holdSnapshot, holdDetail, holdRead, pendingSnapshot, releaseReads, pickupRequests, enqueued, artifactReads, terminalInputs,
     boardQueries, archiveQueries, ticketLookups,
     uploads, stylesheetRequests, authNavigations, rawOutputs,
@@ -1551,10 +1568,12 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
     if (options.nativeAgentPicker) await context.addInitScript(() => {
       Object.defineProperty(HTMLElement.prototype, 'showPopover', { configurable: true, value: undefined });
     });
-    await context.addInitScript(({ sidebar, savedThread, assistantOpen, base, pocketID }) => {
+    await context.addInitScript(({ sidebar, savedThread, assistantOpen, preserveChatStorage, base, pocketID }) => {
       // Teardown navigates to an opaque about:blank document with no storage.
       if (location.origin !== base) return;
-      localStorage.setItem('kontora-assistant-open', assistantOpen ? '1' : '0');
+      if (!preserveChatStorage || localStorage.getItem('kontora-assistant-open') === null) {
+        localStorage.setItem('kontora-assistant-open', assistantOpen ? '1' : '0');
+      }
       if (savedThread) localStorage.setItem('kontora-assistant-thread', savedThread);
       localStorage.setItem('kontora-sidebar-hidden', sidebar ? '0' : '1');
       window.__fixtureSSE = [];
@@ -1570,7 +1589,8 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
         emit(type, data = {}) { if (!this.closed) this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) })); }
         close() { this.closed = true; }
       };
-    }, { sidebar: options.sidebar, savedThread: options.savedThread, assistantOpen: options.assistantOpen, base, pocketID: !!options.pocketID });
+    }, { sidebar: options.sidebar, savedThread: options.savedThread, assistantOpen: options.assistantOpen,
+      preserveChatStorage: !!options.preserveChatStorage, base, pocketID: !!options.pocketID });
     const page = await context.newPage();
     page.setDefaultTimeout(4000);
     page.setDefaultNavigationTimeout(15000);

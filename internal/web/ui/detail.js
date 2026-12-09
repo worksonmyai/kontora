@@ -1370,7 +1370,10 @@ export function kontoraDetail() {
         if (r.view === 'board' && this.isMobile && (r.ticketId || r.epicId) && this.parseHash(from?.hash).view === 'assistant') {
           this.$nextTick(() => { if (mine() && this.currentView === 'board') this.focusMobileDetail?.(); });
         }
-        if (desktopAssistant && !r.restore && (!this.assistantOpen || this.assistantRail)) this.toggleAssistant();
+        if (desktopAssistant && !r.restore) {
+          this.assistantPickChat('', false);
+          this.assistantOpenWindow();
+        }
         return true;
       } finally {
         if (lookupTouched) this._endSnapshot(lookupTouched);

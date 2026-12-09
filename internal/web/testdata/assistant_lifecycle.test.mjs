@@ -4,7 +4,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { assistantBotWorkspaceMarkup, kontoraAssistantMarkup } from '../ui/assistant_markup.js';
+import { assistantBotWorkspaceMarkup, assistantFloatingBotMarkup, kontoraAssistantMarkup } from '../ui/assistant_markup.js';
 import { stableTapeCount, toolResultRecorded } from '../ui/tape.js';
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -12,6 +12,27 @@ const source = name => fs.readFileSync(path.join(web, name), 'utf8');
 const assistant = source('ui/assistant.js').replace(/^import .*$/gm, '').replaceAll('export ', '');
 const companion = source('ui/companion.js').replaceAll('export ', '');
 const markup = source('ui/assistant_markup.js').replaceAll('export ', '');
+const tape = source('ui/tape.js').replaceAll('export ', '');
+const floating = source('ui/assistant_floating.js').replaceAll('export ', '');
+const shippedPane = () => {
+  const html = source('static/index.html');
+  const start = html.indexOf('<template x-if="assistantFloatingAvailable() && assistantOpen">');
+  const end = html.indexOf('</aside>', start) + '</aside>'.length;
+  assert.ok(start >= 0 && end > start);
+  return html.slice(start, end) + '</template>';
+};
+const paneFixture = `
+  window.fixture = () => {
+    const state = Object.assign(kontoraAssistant(), kontoraCompanion(), kontoraAssistantMarkup(), {
+      assistantOpen: true, assistantAgent: { enabled: true }, assistantThread: { id: 'a' }, isMobile: false, isMac: false,
+      botsRows: [], botsHash: () => '#/',
+      selectedTicket: null, tickets: [], isSecondary: () => false,
+      setProse(el, text) { el.textContent = text; },
+      ...window.transcriptFixture,
+    });
+    return Object.defineProperties(state, Object.getOwnPropertyDescriptors(kontoraAssistantFloating()));
+  };
+`;
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const response = (data = {}, etag = '', status = 200) => {
   const captured = structuredClone(data);
@@ -539,13 +560,12 @@ for (const failure of ['fetch', 'body']) {
 }
 
 for (const action of ['closeAssistant', 'assistantDestroy', 'assistantEscape']) {
-  test(`${action} retires poll, tick, stream, retry, frame, resize and late JSON without stopping the turn`, async () => {
+  test(`${action} retires poll, tick, stream, retry, frame and late JSON without stopping the turn`, async () => {
     const body = deferred();
     const h = harness(async () => ({ ...response({}, 'late'), json: () => body.promise }));
     h.state.assistantDraft = 'keep draft';
     h.state._assistantSetStreaming(true, Date.now());
     h.state.assistantGate = { id: 'keep-approval' };
-    h.state.startAssistantResize({ clientX: 10 });
     h.state._armAssistantPoll();
     h.streams[0].emit('delta', { gen: 0, text: 'queued' });
     h.streams[0].onerror();
@@ -766,6 +786,7 @@ test('shipped chat tool bodies use x-if, and every history exposes load-earlier 
     assistantTranscriptMarkup: fragments.assistantTranscriptMarkup,
     assistantPageTranscriptMarkup: fragments.assistantPageTranscriptMarkup,
     assistantBotWorkspaceMarkup,
+    assistantFloatingBotMarkup,
   };
   for (const [name, markup] of Object.entries(chats)) {
     assert.match(html, new RegExp(`x-html="${name}"`));
@@ -775,6 +796,7 @@ test('shipped chat tool bodies use x-if, and every history exposes load-earlier 
   const loadEarlier = /@click="assistantLoadEarlier\(\)"/g;
   assert.equal([...html.matchAll(loadEarlier)].length, 2);
   assert.equal([...assistantBotWorkspaceMarkup.matchAll(loadEarlier)].length, 1);
+  assert.equal([...assistantFloatingBotMarkup.matchAll(loadEarlier)].length, 1);
 });
 
 // Opt-in because ordinary Go tests do not install browser dependencies.
@@ -785,21 +807,11 @@ test('actual Alpine mounts the shipped pane, memoizes proxy reads and defers too
     const page = await browser.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    const html = source('static/index.html');
-    const begin = html.indexOf('<template x-if="!isMobile && assistantOpen && !assistantRail">');
-    const end = html.indexOf('</aside>', begin) + '</aside>'.length;
-    const pane = html.slice(begin, end) + '</template>';
-    await page.setContent(`<div id="root" x-data="fixture()">${pane}</div>`);
-    await page.addScriptTag({ content: assistant + '\n' + companion + '\n' + markup + `
-      window.fixture = () => {
-        const state = Object.assign(kontoraAssistant(), kontoraCompanion(), kontoraAssistantMarkup(), {
-          assistantOpen: true, assistantAgent: { enabled: true }, assistantThread: { id: 'a' }, isMobile: false,
-          selectedTicket: null, tickets: [], isSecondary: () => false,
-          setProse(el, text) { el.textContent = text; },
-          assistantEvents: Array.from({ length: 500 }, (_, i) => ({ kind: 'tool', id: 't' + i, tool: 'Read', result: 'RESULT-' + i })),
-          assistantMessages: Array.from({ length: 10 }, (_, i) => ({ n: i + 1, text: 'MESSAGE-' + i })),
-        });
-        return state;
+    await page.setContent(`<div id="root" x-data="fixture()">${shippedPane()}</div>`);
+    await page.addScriptTag({ content: [tape, assistant, companion, markup, floating, paneFixture].join('\n') + `
+      window.transcriptFixture = {
+        assistantEvents: Array.from({ length: 500 }, (_, i) => ({ kind: 'tool', id: 't' + i, tool: 'Read', result: 'RESULT-' + i })),
+        assistantMessages: Array.from({ length: 10 }, (_, i) => ({ n: i + 1, text: 'MESSAGE-' + i })),
       };
       window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ running: true, offset: 500 }), headers: { get: () => 'tag' } });
       window.EventSource = class { addEventListener() {} close() {} };
@@ -855,9 +867,7 @@ test('actual Alpine mounts the shipped pane, memoizes proxy reads and defers too
 test('actual Alpine recovers failed writes without changing replacement panes', { skip: process.env.KONTORA_ASSISTANT_BROWSER !== '1' }, async t => {
   const { chromium } = await import('playwright');
   const browser = await chromium.launch({ headless: true });
-  const html = source('static/index.html');
-  const begin = html.indexOf('<template x-if="!isMobile && assistantOpen && !assistantRail">');
-  const pane = html.slice(begin, html.indexOf('</aside>', begin) + '</aside>'.length) + '</template>';
+  const pane = shippedPane();
   const alpine = source('static/vendor/alpinejs@3.14.8/cdn.min.js');
   const scenarios = [{ kind: 'new chat' }];
   for (const kind of ['send', 'approve', 'skip']) {
@@ -876,13 +886,7 @@ test('actual Alpine recovers failed writes without changing replacement panes', 
         page.on('pageerror', error => errors.push(error.message));
         try {
           await page.setContent(`<div id="root" x-data="fixture()">${pane}</div>`);
-          await page.addScriptTag({ content: assistant + '\n' + companion + '\n' + markup + `
-            window.fixture = () => Object.assign(kontoraAssistant(), kontoraCompanion(), kontoraAssistantMarkup(), {
-              assistantOpen: true, assistantAgent: { enabled: true }, assistantThread: { id: 'a' }, isMobile: false,
-              selectedTicket: null, tickets: [], isSecondary: () => false,
-              setProse(el, text) { el.textContent = text; },
-            });
-          ` });
+          await page.addScriptTag({ content: [tape, assistant, companion, markup, floating, paneFixture].join('\n') });
           await page.addScriptTag({ content: alpine });
           const result = await page.evaluate(async ({ kind, reopenFirst, intervening, replacement }) => {
             const s = Alpine.$data(document.getElementById('root'));
@@ -910,7 +914,8 @@ test('actual Alpine recovers failed writes without changing replacement panes', 
               close() { this.closed = true; }
             };
             const approval = kind === 'approve' || kind === 'skip';
-            let tag = 'initial', body = { running: kind !== 'send', messages: [] };
+            let tag = 'initial', body = { running: kind !== 'send', messages: [],
+              ...(kind !== 'send' && { partial: 'In progress', partial_gen: 1 }) };
             if (approval) body.gate = { id: 'g', kind: 'write', tool: 'Bash', arg: 'kontora move T done' };
             window.fetch = (url, options) => {
               if (options?.method === 'POST') return write.promise;
@@ -938,7 +943,8 @@ test('actual Alpine recovers failed writes without changing replacement panes', 
             }
             if (replacement) {
               s.closeAssistant();
-              tag = 'replacement'; body = { running: true, messages: [{ n: 1, text: 'replacement' }], gate: { id: 'replacement-gate' } };
+              tag = 'replacement'; body = { running: true, messages: [{ n: 1, text: 'replacement' }],
+                partial: 'Replacement in progress', partial_gen: 2, gate: { id: 'replacement-gate' } };
               s.assistantOpen = true; await s.assistantSelectThread(replacement);
               s.assistantError = 'replacement error';
             } else if (kind !== 'new chat') {

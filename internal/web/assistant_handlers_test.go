@@ -359,6 +359,7 @@ func TestAssistantRoutesRequireToken(t *testing.T) {
 		{http.MethodGet, "/api/assistant"},
 		{http.MethodGet, "/api/assistant/threads"},
 		{http.MethodGet, "/api/assistant/threads/t1/activity"},
+		{http.MethodPatch, "/api/assistant/threads/t1/read"},
 		{http.MethodGet, "/api/assistant/companion"},
 		{http.MethodPatch, "/api/assistant/companion"},
 		{http.MethodPatch, "/api/assistant/companion/items/item"},

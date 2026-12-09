@@ -48,6 +48,18 @@ type BotListRow struct {
 	LastActivity    *time.Time `json:"last_activity"`
 	RunOutcomes     []string   `json:"run_outcomes"`
 	Running         bool       `json:"running"`
+	ChatRunning     bool       `json:"chat_running"`
+	Unread          int        `json:"unread"`
+}
+
+// BotChatRun is the notification shown in chat when a bot run finishes.
+type BotChatRun struct {
+	AutomationID string    `json:"automation_id"`
+	N            uint64    `json:"n"`
+	At           time.Time `json:"at"`
+	Name         string    `json:"name"`
+	Result       string    `json:"result"`
+	Question     string    `json:"question,omitempty"`
 }
 
 type BotQuestion struct {
@@ -122,6 +134,7 @@ func (s *Server) registerBotRoutes(mux *http.ServeMux) {
 	operator("GET /api/bots/{botID}/chat", s.handleBotChat)
 	operator("POST /api/bots/{botID}/chat/messages", s.handleBotMessage)
 	operator("GET /api/bots/{botID}/chat/activity", botChatRoute(s.handleAssistantActivity))
+	operator("PATCH /api/bots/{botID}/chat/read", botChatRoute(s.handleChatRead))
 	operator("GET /api/bots/{botID}/chat/stream", botChatRoute(s.handleAssistantStream))
 	operator("POST /api/bots/{botID}/chat/stop", botChatRoute(s.handleAssistantStop))
 	operator("POST /api/bots/{botID}/memory/undo", s.handleUndoBotMemory)

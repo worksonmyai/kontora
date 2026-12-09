@@ -97,6 +97,25 @@ func (s *Server) handleAssistantActivity(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, info)
 }
 
+func (s *Server) handleChatRead(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ReadThrough string `json:"read_through"`
+	}
+	if err := decodeAutomationJSON(w, r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.ReadThrough == "" {
+		writeJSONError(w, http.StatusBadRequest, "read_through is required")
+		return
+	}
+	if err := s.svc.MarkChatRead(r.PathValue("id"), req.ReadThrough); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) handleAssistantMessage(w http.ResponseWriter, r *http.Request) {
 	var req AssistantMessageRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

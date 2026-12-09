@@ -168,6 +168,10 @@
   font: 10.5px/1.4 'JetBrains Mono', monospace;
 }
 
+.bot-chat-run-note[data-question] {
+  color: rgb(var(--warn));
+}
+
 .bot-chat-run-go {
   position: absolute;
   top: 3px;

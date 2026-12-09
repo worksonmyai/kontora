@@ -70,6 +70,7 @@ export function kontoraBots() {
   let listSequence = 0;
   let listDirty = false;
   let listRefreshing = false;
+  const floatingDrafts = new Map();
   return {
     botsRows: [],
     botsAvailable: false,
@@ -146,6 +147,9 @@ export function kontoraBots() {
       if (sequence === listSequence && !signal?.aborted && !this._appDestroyed) {
         this.botsRows = data.bots || [];
         this.botsAvailable = data.available === true;
+        if (this.botsAvailable && this.assistantActiveBot && !this.botsRows.some(row => row.id === this.assistantActiveBot)) {
+          this.assistantPickChat('', false);
+        }
       }
       return data;
     },
@@ -262,6 +266,79 @@ export function kontoraBots() {
       const assistant = kontoraAssistant(this.botsId);
       assistant.destroy = function () { this.assistantDestroy(); };
       return assistant;
+    },
+    floatingBotAssistant(botID) {
+      const app = this;
+      const path = profilePath(botID);
+      let load = null, mounted = false, disposed = false;
+      let detailSeq = 0;
+      return {
+        ...kontoraAssistant(botID, true),
+        botsId: botID,
+        botsDetail: null,
+        botsChatContext: null,
+        botsChatHighlight: null,
+        assistantFloatingBotLoading: true,
+        assistantFloatingBotError: '',
+        assistantFloatingBotVisible: () => !disposed && app.assistantOpen && app.assistantActiveBot === botID && app.assistantFloatingAvailable(),
+        botsOpen: (...args) => app.botsOpen(...args),
+        botsRefreshList: () => app.botsRefreshList(),
+        async botsRefreshActivity() {
+          void app.botsRefreshList();
+          const seq = ++detailSeq;
+          try {
+            const detail = await app.botsRequest(path, 'GET', undefined, load?.signal);
+            if (!disposed && seq === detailSeq && detail.profile?.id === botID) this.botsDetail = detail;
+          } catch { /* Keep the last usable snapshot. */ }
+        },
+        async assistantMountFloatingBot() {
+          if (mounted || disposed) return;
+          load?.abort();
+          const controller = load = new AbortController();
+          const current = () => controller === load && !disposed && this.assistantFloatingBotVisible();
+          this.assistantFloatingBotLoading = true;
+          this.assistantFloatingBotError = '';
+          try {
+            const [thread, detail] = await Promise.all([
+              app.botsRequest(path + '/chat', 'GET', undefined, controller.signal),
+              app.botsRequest(path, 'GET', undefined, controller.signal),
+            ]);
+            if (!current()) return;
+            if (!thread.id || detail.profile?.id !== botID) throw new Error('The server did not return this bot chat.');
+            this.botsDetail = detail;
+            mounted = true;
+            this.assistantMountBot(thread, detail.profile);
+            const updateHeader = () => {
+              if (current()) app._assistantActiveBotState = {
+                id: botID, name: this.assistantBotName(), agent: this.assistantAgent.agent,
+                autonomy: this.assistantEffectiveAutonomy(), chat_running: this.assistantStreaming,
+              };
+            };
+            updateHeader();
+            this.$watch?.('[assistantEffectiveAutonomy(), assistantStreaming, assistantBotName()]', updateHeader);
+            this.assistantDraft = floatingDrafts.get(botID) || '';
+            this.$nextTick(() => {
+              if (current() && document.activeElement?.matches('#assistant-pane .assistant-window-chat[aria-pressed="true"]')) {
+                this.$el.querySelector('textarea[role="combobox"]')?.focus({ preventScroll: true });
+              }
+            });
+          } catch (error) {
+            if (current()) this.assistantFloatingBotError = error.message;
+          } finally {
+            if (current()) this.assistantFloatingBotLoading = false;
+          }
+        },
+        destroy() {
+          disposed = true;
+          load?.abort();
+          if (mounted) {
+            if (app._assistantActiveBotState?.id === botID) app._assistantActiveBotState = null;
+            if (this.assistantDraft) floatingDrafts.set(botID, this.assistantDraft);
+            else floatingDrafts.delete(botID);
+          }
+          this.assistantDestroy();
+        },
+      };
     },
     botsIdentityHue(id = '') {
       let hash = 0;

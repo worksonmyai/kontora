@@ -180,6 +180,17 @@ On December 9, 2026, Alexander Akhmetov approved 21 baseline updates for the
 [Duo controls](https://github.com/worksonmyai/kontora/pull/203). He also approved
 `today-desktop-dark` and `today-mobile-light` as new baselines.
 
+On December 9, 2026, Alexander Akhmetov approved the two floating chat scenes
+`chat-bot-desktop-dark` and `chat-launcher-unread-desktop-dark`, and updates to:
+
+- `activity-desktop-light`, `archive-confirm-short-desktop-light`, and `assistant-recorded-desktop-light`
+- `automation-desktop-sidebar-dark` and `board-desktop-dark`
+- `settings-access-desktop-light`, `settings-agents-desktop-dark`, and `settings-general-desktop-dark`
+- `stats-desktop-light`, `ticket-panel-desktop-light`, and `today-desktop-dark`
+
+The ten-repeat check passed all 420 comparisons in 21 minutes 30 seconds on
+an Arm Mac using Docker's amd64 emulation.
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

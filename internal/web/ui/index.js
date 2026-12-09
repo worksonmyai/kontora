@@ -13,6 +13,7 @@ import { kontoraApp } from './app.js';
 import { kontoraAutomations } from './automations.js';
 import { kontoraArchive, archiveDerive } from './archive.js';
 import { kontoraAssistant, assistantStream } from './assistant.js';
+import { kontoraAssistantFloating } from './assistant_floating.js';
 import { kontoraAssistantMarkup } from './assistant_markup.js';
 import { kontoraBoard } from './board.js';
 import { kontoraBots } from './bots.js';
@@ -98,6 +99,7 @@ function kontora() {
     kontoraArchive(),
     kontoraEpics(),
     kontoraAssistant(),
+    kontoraAssistantFloating(),
     kontoraAssistantMarkup(),
     kontoraCompanion(),
     kontoraWhatsNew(),

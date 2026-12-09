@@ -898,7 +898,7 @@ export function kontoraBoard() {
       const chord = function (e) {
         if (!(self.isMac ? e.metaKey : e.ctrlKey) || e.isComposing || e.keyCode === 229) return;
         var key = (e.key || '').toLowerCase();
-        // ⌘J opens the assistant pane on the same terms as ⌘K opens the
+        // ⌘J toggles chat on the same terms as ⌘K opens the
         // palette, and from this one listener rather than a second: both have
         // to be swallowed before xterm forwards them.
         if (key !== 'k' && key !== 'j') return;
@@ -932,11 +932,17 @@ export function kontoraBoard() {
         }
         self._handleKeySequence(e);
       };
+      const visibility = () => {
+        if (document.hidden) self._assistantLeaveReadView?.();
+        else self.assistantChatUpdated?.();
+      };
       window.addEventListener('keydown', chord, true);
+      document.addEventListener('visibilitychange', visibility);
       document.addEventListener('click', click);
       document.addEventListener('keydown', keydown);
       removeGlobalEvents = () => {
         window.removeEventListener?.('keydown', chord, true);
+        document.removeEventListener?.('visibilitychange', visibility);
         document.removeEventListener?.('click', click);
         document.removeEventListener?.('keydown', keydown);
       };

@@ -121,6 +121,7 @@ type assistantState struct {
 	live         *assistant.LiveText
 	activity     map[string]assistantActivityStamp
 	nextActivity uint64
+	readKey      [32]byte
 }
 
 type assistantActivityStamp struct {
@@ -150,7 +151,7 @@ func (a *assistantState) activityMatchesLocked(id string, stamp assistantActivit
 }
 
 func newAssistantState() *assistantState {
-	return &assistantState{
+	a := &assistantState{
 		running:  make(map[string]context.CancelFunc),
 		nonces:   make(map[string]string),
 		done:     make(map[string]chan struct{}),
@@ -160,6 +161,8 @@ func newAssistantState() *assistantState {
 		live:     assistant.NewLiveText(),
 		activity: make(map[string]assistantActivityStamp),
 	}
+	_, _ = rand.Read(a.readKey[:])
+	return a
 }
 
 // claim takes both the thread's slot and one of the global ones. The two
@@ -396,7 +399,9 @@ func (d *Daemon) ListAssistantThreads() ([]web.AssistantThreadInfo, error) {
 	out := make([]web.AssistantThreadInfo, 0, len(threads))
 	for _, t := range threads {
 		if t.Purpose != assistant.PurposeBot {
-			out = append(out, d.assistantThreadInfo(t, nil))
+			row := d.assistantThreadInfo(t, nil)
+			row.Unread = d.chatUnreadSummary(cfg, t, nil)
+			out = append(out, row)
 		}
 	}
 	return out, nil
@@ -495,7 +500,11 @@ func (d *Daemon) deleteAssistantThread(id string, timeout time.Duration) error {
 	d.assistant.nextActivity++
 	d.assistant.activity[id] = assistantActivityStamp{revision: d.assistant.nextActivity}
 	d.assistant.mu.Unlock()
-	return assistantErr(d.assistantThreadStore(d.config(), id).Delete(id))
+	if err := d.assistantThreadStore(d.config(), id).Delete(id); err != nil {
+		return assistantErr(err)
+	}
+	d.broadcastChatUpdated()
+	return nil
 }
 
 // StopAssistantTurn cancels the turn a thread is running.
@@ -540,23 +549,9 @@ func (d *Daemon) AssistantActivity(q web.AssistantActivityQuery) (web.AssistantA
 	info.PartialGen = partial.Gen
 	info.PartialTool = partial.Tool
 
-	preSession := !stamp.sessionSeen && ((thread.Turns == 0 && thread.SessionID == "") ||
-		(stamp.boundary != nil && stamp.boundary.preSession) || thread.Purpose == assistant.PurposeBot)
-	path, err := d.assistantSessionPathStrict(cfg, thread)
-	// A new thread can precede its agent's session directory.
-	if err != nil && (!preSession || !assistantMissingSessionDir(err, thread)) {
-		return web.AssistantActivityInfo{}, fmt.Errorf("%w: %v", web.ErrAssistantActivityUnavailable, err)
-	}
-	if path == "" && !preSession {
-		return web.AssistantActivityInfo{}, web.ErrAssistantActivityUnavailable
-	}
-	tape := emptyTape(thread.Kind == config.AgentKindPi)
-	version := "empty"
-	if path != "" {
-		tape, version, err = d.transcripts.read(path, thread.Kind == config.AgentKindPi)
-		if err != nil {
-			return web.AssistantActivityInfo{}, fmt.Errorf("%w: %v", web.ErrAssistantActivityUnavailable, err)
-		}
+	tape, path, version, err := d.readCurrentChatTape(cfg, thread, stamp)
+	if err != nil {
+		return web.AssistantActivityInfo{}, err
 	}
 	landed := false
 	if info.Partial != "" && version != "" && stamp.boundary != nil {
@@ -568,6 +563,7 @@ func (d *Daemon) AssistantActivity(q web.AssistantActivityQuery) (web.AssistantA
 	if err != nil {
 		return web.AssistantActivityInfo{}, fmt.Errorf("%w: %v", web.ErrAssistantActivityUnavailable, err)
 	}
+	d.enrichChatActivity(store, thread, tape, &info)
 	// Turn admission and suppression share this lock. No disk reads run under it.
 	d.assistant.mu.Lock()
 	if !d.assistant.activityMatchesLocked(q.ID, stamp, partial) {
@@ -594,6 +590,28 @@ func (d *Daemon) AssistantActivity(q web.AssistantActivityQuery) (web.AssistantA
 	info.Tape = &tape
 	info.Offset = tape.SliceAt(transcriptAfter(q.After, q.IfNoneMatch))
 	return info, nil
+}
+
+func (d *Daemon) readCurrentChatTape(cfg *config.Config, thread assistant.Thread, stamp assistantActivityStamp) (tape logfmt.Tape, path, version string, err error) {
+	preSession := !stamp.sessionSeen && ((thread.Turns == 0 && thread.SessionID == "") ||
+		(stamp.boundary != nil && stamp.boundary.preSession) || thread.Purpose == assistant.PurposeBot)
+	path, err = d.assistantSessionPathStrict(cfg, thread)
+	// A new thread can precede its agent's session directory.
+	if err != nil && (!preSession || !assistantMissingSessionDir(err, thread)) {
+		return tape, "", "", fmt.Errorf("%w: %v", web.ErrAssistantActivityUnavailable, err)
+	}
+	isPi := thread.Kind == config.AgentKindPi
+	if path == "" {
+		if !preSession {
+			return tape, "", "", web.ErrAssistantActivityUnavailable
+		}
+		return emptyTape(isPi), "", "empty", nil
+	}
+	tape, version, err = d.transcripts.read(path, isPi)
+	if err != nil {
+		return tape, "", "", fmt.Errorf("%w: %v", web.ErrAssistantActivityUnavailable, err)
+	}
+	return tape, path, version, nil
 }
 
 // assistantPartialLanded reads the tape, so it assumes nothing about the order
@@ -898,6 +916,7 @@ func (d *Daemon) postChatMessageLocked(cfg *config.Config, id string, req web.As
 	d.assistant.mu.Unlock()
 
 	admitted = true
+	d.broadcastChatUpdated()
 	if bot {
 		d.broadcastAutomationsUpdated()
 	}
@@ -1084,6 +1103,7 @@ func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agent
 	bot := thread.Purpose == assistant.PurposeBot
 	defer func() {
 		d.assistant.release(thread.ID)
+		d.broadcastChatUpdated()
 		if bot {
 			d.broadcastAutomationsUpdated()
 		}

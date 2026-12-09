@@ -15,6 +15,7 @@ import { registerIOSPwaTests } from './ios_pwa_browser.mjs';
 import { registerDuoTests } from './mobile_duo_browser.mjs';
 import { registerWhatsNewTests } from './whats_new_browser.mjs';
 import { registerBotsTests } from './bots_browser.mjs';
+import { registerFloatingChatTests } from './floating_chat_browser.mjs';
 import {
   fixtureSession, fixtures as createFixtures, servePocketIDFixture, unloadFixtureDocuments, boardQueryPath, archiveQueryPath, archiveCountPath, ticketLookupPath,
   source, sourcePath, sourceName, secondSource, unavailablePath, longID, tail, stamp, liveTitle, liveBranch, liveAgent,
@@ -103,6 +104,7 @@ registerIOSPwaTests(test, withPage);
 registerDuoTests(test, withPage);
 registerWhatsNewTests(test, withPage);
 registerBotsTests(test, withPage);
+registerFloatingChatTests(test, withPage);
 
 // Bindings are used only to locate existing controls; tests never call mutating
 // component methods or replace application state. :visible excludes x-show's inactive UI.
@@ -1488,12 +1490,18 @@ test('Settings Appearance blocks theme saves with a dirty draft and preserves it
     await routeTo(page, '#/settings/general');
     const worker = page.locator('#gen-max_concurrent_agents');
     await expect(worker).toHaveValue('3');
+    const launcher = page.locator('#assistant-launcher');
+    await expect(launcher).toBeVisible();
     await worker.fill('8');
+    await expect(launcher).toBeHidden();
+    await expect(settingsButton(page, 'Save & reload')).toBeVisible();
     await settingsSection(page, 'display');
     const dark = themeOption(page, 'dark');
     const system = themeOption(page, 'system');
     await dark.click();
-    await expect(page.getByRole('alert').filter({ hasText: 'Save or discard your Settings changes before changing the theme.' })).toBeVisible();
+    const notice = page.getByRole('alert').filter({ hasText: 'Save or discard your Settings changes before changing the theme.' });
+    await expect(notice).toBeVisible();
+    await notice.click();
     await expect(system).toHaveAttribute('aria-pressed', 'true');
     await expectTheme(page, 'system', 'light');
     await settingsSection(page, 'general');
@@ -1507,6 +1515,8 @@ test('Settings Appearance blocks theme saves with a dirty draft and preserves it
     await expect(worker).toHaveValue('8');
     await expect(settingsButton(page, 'Save & reload')).toBeEnabled();
     assert.deepEqual(fixture.mutations, [], 'An external config refresh must not write or submit the draft');
+    await settingsButton(page, 'Discard').click();
+    await expect(launcher).toBeVisible();
   }, { themePreference: 'system', rawConfig: settingsRaw });
 });
 
@@ -5281,7 +5291,7 @@ function observationOptions(options = {}) {
 
 async function observationHidden(page) {
   for (const selector of ['.companion-header', '.companion-cat', '.companion-status', '.companion-count',
-    '.companion-rail-cat', '.companion-inbox', '.companion-evidence', '.companion-chat-hint']) {
+    '.companion-inbox', '.companion-evidence', '.companion-chat-hint']) {
     await expect(page.locator(`${selector}:visible`), `${selector} must be hidden without observation`).toHaveCount(0);
   }
   // The phone keeps the Inbox destination but it must not reveal disabled
@@ -5320,7 +5330,7 @@ async function observationSettings(page, width) {
   if (width < 768) {
     await routeTo(page, '#/settings/general');
   } else {
-    await page.getByRole('button', { name: 'Close the assistant', exact: true }).click();
+    await page.locator('#assistant-collapse').click();
     await page.getByRole('button', { name: 'Open command palette', exact: true }).filter({ visible: true }).click();
     await page.locator('#palette-row-nav-settings').click();
   }
@@ -5468,15 +5478,17 @@ for (const width of [390, 1280]) {
       await visible(surface.locator('.companion-header .companion-cat:visible'));
       assert.equal(await surface.locator('.companion-status:visible').innerText(), 'Kotik\nthinking');
       assert.equal(await surface.locator('.companion-count:visible').textContent(), '1 active / 1 unread');
+      const launcher = page.locator('#assistant-launcher');
       if (width === 1280) {
-        await page.getByRole('button', { name: 'Collapse the assistant to a rail', exact: true }).click();
-        await visible(page.locator('#assistant-rail .companion-rail-cat'));
+        await page.locator('#assistant-collapse').click();
+        await visible(launcher);
+        await expect(surface).toHaveCount(0);
       }
       await refreshObservation(page, fixture, false);
       await observationHidden(page);
       if (width === 1280) {
-        await visible(page.locator('#assistant-rail'));
-        await page.getByRole('button', { name: 'Expand the assistant', exact: true }).click();
+        await visible(launcher);
+        await launcher.click();
       }
       await observationHidden(page);
       assert.equal(await surface.getByLabel('Message the assistant', { exact: true }).count(), 0);
@@ -5544,13 +5556,14 @@ for (const width of [390, 1280]) {
         else await visible(surface.getByLabel('Message the assistant', { exact: true }));
         await tabs.getByRole('button', { name: 'Inbox', exact: true }).click();
         if (width === 1280) {
-          await page.getByRole('button', { name: 'Collapse the assistant to a rail', exact: true }).click();
-          const cat = page.locator('#assistant-rail .companion-rail-cat');
-          await inViewport(cat);
-          assert.equal(await cat.getAttribute('aria-label'),
-            `Kotik: ${state === 'missing agent' ? 'needs you' : state}, 1 active / 1 unread`);
-          await cat.click();
+          await page.locator('#assistant-collapse').click();
+          const launcher = page.locator('#assistant-launcher');
+          await inViewport(launcher);
+          await expect(launcher).toHaveAccessibleName('Open chat');
+          await launcher.click();
           await visible(surface.getByRole('region', { name: 'Shared companion inbox', exact: true }));
+          assert.equal(await surface.locator('.companion-status').innerText(), `Kotik\n${state === 'missing agent' ? 'needs you' : state}`);
+          assert.equal(await surface.locator('.companion-count').textContent(), '1 active / 1 unread');
         }
         fixture.behavior.companionFailure = null;
         await refreshObservation(page, fixture, false);
@@ -12975,10 +12988,9 @@ test('audit32-stats range changes leave no tooltip or tab stop on blank heatmap 
   }, { populatedStats: true });
 });
 
-test('audit32-stats stage toggle remains clickable as the Assistant narrows Stats', async t => {
-  await withPage(t, 1280, 'light', async page => {
+test('audit32-stats stage toggle remains clickable in the narrow desktop layout', async t => {
+  await withPage(t, 800, 'light', async page => {
     await routeTo(page, '#/stats');
-    await openAssistantControl(page);
     await expect(page.locator('[data-assistant-sidebar]')).toBeVisible();
     const stats = page.locator('#stats-view');
     assert.ok(await stats.evaluate(el => el.clientWidth <= 640));
@@ -13015,23 +13027,28 @@ test('audit32-stats heatmap responds to a horizontal touch gesture', { skip: eng
   }, { populatedStats: true, hasTouch: true });
 });
 
-test('audit32-layout epic stacks Brief and wraps child titles with sidebar and Assistant open', async t => {
+test('audit32-layout floating Assistant does not change epic layout at desktop widths', async t => {
   await withPage(t, 1360, 'light', async page => {
-    await openAssistantControl(page);
     await routeTo(page, '#/e/kon-order');
     const pane = page.locator('#assistant-pane');
     const epic = page.locator('.epic-panes');
     const actions = epic.locator('.epic-managed-row summary:visible').first();
-    await expect(actions).toBeVisible();
-    assert.equal(await epic.evaluate(el => getComputedStyle(el).flexDirection), 'column');
-    assert.equal(await epic.locator('.epic-meta-label:visible').first().textContent(), 'Stage: ');
-    await actions.click();
-    const width = await pane.evaluate(el => el.offsetWidth);
-    await page.setViewportSize({ width: 800, height: 900 });
-    await expect.poll(() => pane.evaluate(el => el.offsetWidth)).toBe(340);
-    await page.setViewportSize({ width: 1360, height: 900 });
-    await expect.poll(() => pane.evaluate(el => el.offsetWidth)).toBe(width);
-    await noPageOverflow(page);
+    const layout = () => epic.evaluate(el => ({ width: el.offsetWidth, direction: getComputedStyle(el).flexDirection }));
+    for (const width of [1360, 800]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(actions).toBeVisible();
+      assert.equal(await epic.locator('.epic-meta-label:visible').first().textContent(), 'Stage: ');
+      if (width === 800) assert.equal((await layout()).direction, 'column');
+      await actions.click();
+      const closed = await layout();
+      await openAssistantControl(page);
+      await expect.poll(() => pane.evaluate(el => el.offsetWidth)).toBe(448);
+      assert.deepEqual(await layout(), closed);
+      await noPageOverflow(page);
+      await page.locator('#assistant-collapse').click();
+      await expect(pane).toBeHidden();
+      await actions.click();
+    }
   }, { records: parityEpicRecords(), sidebar: true });
 });
 
@@ -13657,7 +13674,7 @@ describe('mobile management and Assistant real-control parity', { concurrency: 2
       await openAssistantControl(page);
       const trigger = page.locator('#assistant-trigger');
       await expect(trigger).toHaveAttribute('data-assistant-state', 'Working');
-      await assistantSurface(page).getByRole('button', { name: 'Close the assistant', exact: true }).click();
+      await page.locator('#assistant-collapse').click();
       const thread = fixture.assistantThreads.get(ordinaryThreadID);
       thread.gate = { id: 'hidden-gate', kind: 'write', tool: 'move_ticket', arg: 'kon-draft' };
       await expect(trigger).toHaveAttribute('data-assistant-state', 'Approval', { timeout: 6000 });
@@ -14780,31 +14797,32 @@ describe('bb dashboard layout', () => {
     }, { search: '?ui=bb', onlyRecords: true, records: [record] });
   });
 
-  test('opening, resizing, collapsing and closing the Assistant keep the saved preferences', async t => {
+  test('the BB Assistant requires explicit open and keeps the saved open and position preferences', async t => {
     await withPage(t, 1280, 'dark', async page => {
-      const saved = () => page.evaluate(() => ['open', 'rail', 'width'].map(key => localStorage.getItem(`kontora-assistant-${key}`)));
-      const before = await saved();
-      assert.deepEqual(before, ['1', null, null]);
-      const pane = page.locator('#assistant-pane');
-      await expect(pane).toHaveCount(0);
+      const saved = () => page.evaluate(() => ['kontora-assistant-open', 'kontora-chat-position'].map(key => localStorage.getItem(key)));
+      assert.deepEqual(await saved(), ['1', null]);
+      const pane = page.locator('#assistant-pane'), launcher = page.locator('#assistant-launcher');
+      await expect(pane).toBeHidden();
+      await expect(launcher).toBeHidden();
 
       await page.keyboard.press('ControlOrMeta+j');
       await expect(pane).toBeVisible();
-      const start = await pane.boundingBox();
-      const edge = await page.locator('#assistant-resize').boundingBox();
-      const y = edge.y + edge.height / 2;
-      await page.mouse.move(edge.x + edge.width / 2, y);
+      await expect(launcher).toBeHidden();
+      const head = await pane.locator('header').boundingBox();
+      const x = head.x + 24, y = head.y + head.height / 2;
+      await page.mouse.move(x, y);
       await page.mouse.down();
-      await page.mouse.move(edge.x - 120, y, { steps: 4 });
+      await page.mouse.move(x - 120, y - 70, { steps: 4 });
       await page.mouse.up();
-      await expect.poll(async () => (await pane.boundingBox()).width).toBeGreaterThan(start.width + 100);
-
-      await pane.getByRole('button', { name: 'Collapse the assistant to a rail', exact: true }).click();
-      await page.getByRole('button', { name: 'Expand the assistant', exact: true }).click();
+      await expect.poll(async () => (await pane.locator('header').boundingBox()).x).toBe(head.x - 120);
+      await page.locator('#assistant-collapse').click();
+      await expect(pane).toBeHidden();
+      await page.getByRole('button', { name: 'Assistant', exact: true }).press('Enter');
       await expect(pane).toBeVisible();
+      await expect.poll(async () => (await pane.locator('header').boundingBox()).x).toBe(head.x - 120);
       await page.keyboard.press('ControlOrMeta+j');
-      await expect(pane).toHaveCount(0);
-      assert.deepEqual(await saved(), before);
+      await expect(pane).toBeHidden();
+      assert.deepEqual(await saved(), ['1', null]);
     }, { search: '?ui=bb', assistantOpen: true, onlyRecords: true, records: [record] });
   });
 });

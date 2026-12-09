@@ -1152,6 +1152,7 @@ export function kontoraTickets() {
         this.companionRefresh();
         this.automationsRefresh();
         void this.botsRefreshActivity?.();
+        this.assistantChatUpdated?.({ bots: false });
         if (this.currentView === 'archive') {
           this.archiveLoad();
           if (this.archiveDetailOpen()) {
@@ -1174,7 +1175,12 @@ export function kontoraTickets() {
           this._settingsRefreshForm();
         }
       });
-      on('automations_updated', () => { this.automationsRefresh(); void this.botsRefreshActivity?.(); });
+      on('automations_updated', () => {
+        this.automationsRefresh();
+        void this.botsRefreshActivity?.();
+        this._assistantChatUpdate++;
+      });
+      on('assistant_chat_updated', () => this.assistantChatUpdated?.());
       on('companion_updated', () => { this.companionRefresh(); });
       on('ticket_sources_changed', () => {
         if (this.boardScoped) this.ticketLookupRefresh?.();

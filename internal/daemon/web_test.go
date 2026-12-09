@@ -953,6 +953,218 @@ created: 2026-01-01T00:00:00Z
 	require.NoError(t, <-errCh)
 }
 
+func TestDaemon_UpdateTicketChecksFreshSavedPipelineState(t *testing.T) {
+	const graphState = "graph_state: {version: 1, execution_id: saved, definition_fingerprint: fingerprint}\n"
+	for _, tc := range []struct{ name, source, target, saved, want string }{
+		{"graph to list", "new-graph", "one-stage", "stage: step1\n" + graphState, "saved graph execution"},
+		{"graph to standalone", "new-graph", "none", "stage: step1\n" + graphState, "saved graph execution"},
+		{"matching legacy stage to graph", "one-stage", "new-graph", "stage: step1\n", "saved stage"},
+		{"legacy schedule without stage to graph", "one-stage", "new-graph", "scheduled_at: 2090-01-02T03:04:05Z\n", "saved schedule"},
+		{"missing graph cursor", "new-graph", "other-graph", "stage: step1\n" + graphState, "saved graph cursor"},
+		{"incompatible saved loop counts", "new-graph", "compatible-graph", "stage: step1\ngraph_state: {version: 1, execution_id: saved, definition_fingerprint: fingerprint, loop_counts: {old-loop: 1}}\n", "invalid graph loop count"},
+		{"missing legacy cursor", "old-list", "one-stage", "stage: step2\n", "does not exist in the legacy list"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReloadHarness(t)
+			pipelines := migrationLegacyPipeline + migrationGraphPipeline("new-graph", "step1") + migrationGraphPipeline("other-graph", "step2") + migrationGraphPipeline("compatible-graph", "step1") + `  old-list:
+    - {stage: step2, agent: agent2, on_success: done, on_failure: pause}
+`
+			d := h.newDaemonWithConfig(t, h.yaml(configOpts{pipelines: pipelines}))
+			text := h.taskMD("tst-edit", "open", tc.source)
+			h.writeTicket("tst-edit.md", text)
+			require.NoError(t, d.initialScan(h.tasksDir))
+
+			// Simulate an edit the watcher has not read yet. The cache has no
+			// cursor, schedule, or execution, so it alone would allow the move.
+			current := strings.Replace(text, "created:", tc.saved+"created:", 1)
+			path := h.writeTicket("tst-edit.md", current)
+			err := d.UpdateTicket("tst-edit", web.UpdateTicketRequest{Pipeline: &tc.target, Body: new("Must not be saved\n")})
+			require.ErrorIs(t, err, web.ErrInvalidState)
+			assert.ErrorContains(t, err, tc.want)
+			assert.ErrorContains(t, err, "workflow migration guide")
+			onDisk, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, current, string(onDisk))
+
+			// Forms may re-send the current pipeline along with unrelated fields.
+			body := "A valid body-only edit\n"
+			require.NoError(t, d.UpdateTicket("tst-edit", web.UpdateTicketRequest{Pipeline: &tc.source, Body: &body}))
+			updated := h.readTask("tst-edit.md")
+			before, err := ticket.ParseBytes([]byte(current))
+			require.NoError(t, err)
+			assert.Equal(t, body, updated.Body)
+			assert.Equal(t, before.Pipeline, updated.Pipeline)
+			assert.Equal(t, before.Stage, updated.Stage)
+			assert.Equal(t, before.ScheduledAt, updated.ScheduledAt)
+			assert.Equal(t, before.GraphState, updated.GraphState)
+		})
+	}
+}
+
+func TestDaemon_UpdateTicketKeepsCompatibleGraphExecution(t *testing.T) {
+	h := newReloadHarness(t)
+	pipelines := migrationGraphPipeline("first-graph", "step1") + migrationGraphPipeline("second-graph", "step1")
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{pipelines: pipelines}))
+	before := strings.Replace(h.taskMD("tst-edit", "paused", "first-graph"), "created:", "stage: step1\ngraph_state: {version: 1, execution_id: saved, definition_fingerprint: fingerprint, revision: 5, visit: 1, visit_id: saved.1}\ncreated:", 1)
+	h.writeTicket("tst-edit.md", before)
+	require.NoError(t, d.initialScan(h.tasksDir))
+	require.NoError(t, d.UpdateTicket("tst-edit", web.UpdateTicketRequest{Pipeline: new("second-graph")}))
+	updated := h.readTask("tst-edit.md")
+	original, err := ticket.ParseBytes([]byte(before))
+	require.NoError(t, err)
+	assert.Equal(t, "second-graph", updated.Pipeline)
+	assert.Equal(t, original.Stage, updated.Stage)
+	assert.Equal(t, original.GraphState, updated.GraphState)
+}
+
+func TestDaemon_UpdateTicketRejectsIncompatibleConditionAssignment(t *testing.T) {
+	h := newReloadHarness(t)
+	const command = `  %s:
+    version: 2
+    entry: work
+    nodes:
+      - {id: work, type: agent, stage: step1, agent: agent1}
+      - {id: gate, type: condition, command: "true"}
+      - {id: finish, type: end, status: done}
+      - {id: stop, type: end, status: paused}
+    edges:
+      - {from: {node: work, port: complete}, to: gate}
+      - {from: {node: work, port: failed}, to: stop}
+      - {from: {node: gate, port: 'true'}, to: finish}
+      - {from: {node: gate, port: 'false'}, to: stop}
+`
+	const declarative = `  declarative:
+    version: 2
+    entry: work
+    nodes:
+      - {id: work, type: agent, stage: step1, agent: agent1}
+      - {id: verify, type: check, command: "true", timeout: 1m}
+      - {id: gate, type: condition, when: {field: exit_code, equals: 0}}
+      - {id: finish, type: end, status: done}
+      - {id: stop, type: end, status: paused}
+    edges:
+      - {from: {node: work, port: complete}, to: verify}
+      - {from: {node: work, port: failed}, to: stop}
+      - {from: {node: verify, port: pass}, to: gate}
+      - {from: {node: verify, port: fail}, to: stop}
+      - {from: {node: gate, port: 'true'}, to: finish}
+      - {from: {node: gate, port: 'false'}, to: stop}
+`
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{pipelines: fmt.Sprintf(command, "command") + fmt.Sprintf(command, "compatible") + declarative}))
+	const fields = `stage: gate
+graph_state:
+  version: 1
+  execution_id: saved
+  definition_fingerprint: fingerprint
+  revision: 5
+  visit: 1
+  visit_id: saved.1
+  last_result: {node_id: work, visit_id: saved.1, invocation_id: run, outcome: complete, exit_code: 0}
+`
+	cases := []struct{ id, source, target, wantError string }{
+		{"tst-mode", "command", "declarative", "changes between a command and a declarative condition"},
+		// With the old definition removed, the saved result still establishes
+		// that the target condition cannot interpret the cursor.
+		{"tst-producer", "removed", "declarative", "condition requires a check exit code"},
+		{"tst-compatible", "command", "compatible", ""},
+	}
+	contents := func(id, source string) string {
+		return strings.Replace(h.taskMD(id, "paused", source), "created:", fields+"created:", 1)
+	}
+	for _, tc := range cases {
+		h.writeTicket(tc.id+".md", contents(tc.id, tc.source))
+	}
+	require.NoError(t, d.initialScan(h.tasksDir))
+	for _, tc := range cases {
+		t.Run(tc.id, func(t *testing.T) {
+			before := h.readTask(tc.id + ".md")
+			body := "Edited body\n"
+			err := d.UpdateTicket(tc.id, web.UpdateTicketRequest{Pipeline: &tc.target, Body: &body})
+			if tc.wantError != "" {
+				require.ErrorIs(t, err, web.ErrInvalidState)
+				assert.ErrorContains(t, err, tc.wantError)
+				data, err := os.ReadFile(filepath.Join(h.tasksDir, tc.id+".md"))
+				require.NoError(t, err)
+				assert.Equal(t, contents(tc.id, tc.source), string(data))
+				return
+			}
+			require.NoError(t, err)
+			after := h.readTask(tc.id + ".md")
+			assert.Equal(t, tc.target, after.Pipeline)
+			assert.Equal(t, body, after.Body)
+			assert.Equal(t, ticket.StatusPaused, after.Status)
+			assert.Equal(t, before.Stage, after.Stage)
+			assert.Equal(t, before.GraphState, after.GraphState)
+		})
+	}
+}
+
+func TestDaemon_UpdateTicketWakesScheduleWhenPipelineEditMakesItEligible(t *testing.T) {
+	h := newReloadHarness(t)
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{}))
+	now := time.Now()
+	scheduled := ticket.FormatSchedule(now.Add(-time.Hour))
+	text := strings.Replace(h.schedTaskMD("tst-edit", "open", scheduled), "created:", "stage: step2\ncreated:", 1)
+	h.writeTicket("tst-edit.md", text)
+	require.NoError(t, d.initialScan(h.tasksDir))
+	require.Equal(t, scheduleIdle, d.nextScheduleWait(now))
+	require.NoError(t, d.UpdateTicket("tst-edit", web.UpdateTicketRequest{Pipeline: new("two-stage")}))
+	require.Len(t, d.scheduleWake, 1)
+	updated := h.readTask("tst-edit.md")
+	assert.Equal(t, ticket.StatusOpen, updated.Status)
+	assert.Equal(t, "step2", updated.Stage)
+	assert.Equal(t, scheduled, updated.ScheduledAt)
+	assert.Equal(t, scheduleFloor, d.nextScheduleWait(now))
+}
+
+func TestDaemon_UpdateTicketAdoptsScheduledStageDriftBeforeWatcher(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, edited string
+		wasPending, pending  bool
+	}{
+		{"becomes eligible", "step2", "step1", false, true},
+		{"becomes incompatible", "step1", "step2", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReloadHarness(t)
+			d := h.newDaemonWithConfig(t, h.yaml(configOpts{}))
+			now := time.Now()
+			scheduled := ticket.FormatSchedule(now.Add(-time.Hour))
+			text := strings.Replace(h.schedTaskMD("tst-edit", "open", scheduled), "created:", "stage: "+tc.before+"\ncreated:", 1)
+			h.writeTicket("tst-edit.md", text)
+			require.NoError(t, d.initialScan(h.tasksDir))
+			require.Equal(t, tc.wasPending, d.nextScheduleWait(now) == scheduleFloor)
+			require.Empty(t, d.scheduleWake)
+			warnings := func() int { return strings.Count(h.logBuf.String(), "saved workflow assignment is incompatible") }
+			before := warnings()
+
+			// The body save adopts the unseen stage edit and the watcher will
+			// ignore the resulting self-write. Save must wake the timer itself.
+			path := h.writeTicket("tst-edit.md", strings.Replace(text, "stage: "+tc.before, "stage: "+tc.edited, 1))
+			body := "Edited body\n"
+			require.NoError(t, d.UpdateTicket("tst-edit", web.UpdateTicketRequest{Body: &body}))
+			assert.True(t, d.isSelfWrite(path))
+			require.Len(t, d.scheduleWake, 1)
+			assert.Equal(t, tc.pending, d.nextScheduleWait(now) == scheduleFloor)
+			updated := h.readTask("tst-edit.md")
+			assert.Equal(t, tc.edited, updated.Stage)
+			assert.Equal(t, scheduled, updated.ScheduledAt)
+			assert.Equal(t, ticket.StatusOpen, updated.Status)
+			assert.Equal(t, body, updated.Body)
+			if !tc.pending {
+				before++
+			}
+			assert.Equal(t, before, warnings())
+
+			// Another body edit with no assignment change doesn't wake or warn.
+			<-d.scheduleWake
+			require.NoError(t, d.UpdateTicket("tst-edit", web.UpdateTicketRequest{Body: new("Second body\n")}))
+			assert.Empty(t, d.scheduleWake)
+			assert.Equal(t, before, warnings())
+		})
+	}
+}
+
 func TestDaemon_AddNote(t *testing.T) {
 	h := newHarness(t)
 	h.cfg.Author = "alexander"

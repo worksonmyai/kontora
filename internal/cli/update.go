@@ -10,15 +10,25 @@ import (
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
-// Update applies body/frontmatter changes to a ticket. Only the fields set in
-// req (non-nil pointers or slices) are changed. It mirrors the daemon's UpdateTicket rules
-// so local and remote edits behave the same: editing is allowed only in
-// open/todo/paused/human_review (or a custom status), and pipeline/agent values
-// are validated against the config.
+// Update applies body/frontmatter changes on disk. Pipeline edits require an
+// offline daemon so the draft config is authoritative for the write. A live
+// pipeline edit must instead go through the verified daemon's UpdateTicket API.
 func Update(cfg *config.Config, id string, req web.UpdateTicketRequest) error {
 	if err := req.ValidateDescription(); err != nil {
 		return err
 	}
+	if req.Pipeline != nil {
+		return withTicketLaunchLock(cfg, func(daemonActive bool) error {
+			if daemonActive {
+				return fmt.Errorf("%w: cannot edit a pipeline from disk while daemon lock %q is held; stop the daemon or use its API", app.ErrInvalidState, cfg.DaemonLockPath())
+			}
+			return updateOnDisk(cfg, id, req)
+		})
+	}
+	return updateOnDisk(cfg, id, req)
+}
+
+func updateOnDisk(cfg *config.Config, id string, req web.UpdateTicketRequest) error {
 	repo := store.NewDiskRepo(cfg.TicketsDir)
 	var prepared *app.PreparedExecutionSettings
 	if req.Path != nil || req.Branch != nil {
@@ -80,19 +90,13 @@ func applyUpdate(cfg *config.Config, t *ticket.Ticket, req web.UpdateTicketReque
 		// mean "no pipeline", or the word would work in new and init and error
 		// out in update.
 		pipeline := config.ClearNone(*req.Pipeline)
-		if t.Kind == ticket.KindEpic && pipeline != "" {
-			return fmt.Errorf("%w: epics have no pipeline", app.ErrInvalidState)
-		}
-		if pipeline != "" {
-			if _, ok := cfg.Pipelines[pipeline]; !ok {
-				return fmt.Errorf("unknown pipeline %q", pipeline)
+		if pipeline != t.Pipeline {
+			if err := app.ValidatePipelineEdit(cfg, t, pipeline); err != nil {
+				return err
 			}
-		}
-		if err := t.SetField("pipeline", pipeline); err != nil {
-			return err
-		}
-		if err := app.ValidateWorkflowIdentity(cfg, t); err != nil {
-			return err
+			if err := t.SetField("pipeline", pipeline); err != nil {
+				return err
+			}
 		}
 	}
 	if req.Path != nil {

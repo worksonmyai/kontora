@@ -178,6 +178,8 @@ type RunnerParams struct {
 	StableWindowIdentity bool
 	OnWindowCreated      func(tmux.WindowIdentity) error
 	BeforeRelease        func() error
+	withLaunchScope      func(release func() error) error
+	ObservePayloadExit   bool
 	// OnIdle is asked what to do each time an interactive agent signals it is
 	// idle. Nil, which is every run but a checkpointing Claude one, finishes the
 	// run on the first signal. DirectRunner ignores it: without a terminal there
@@ -279,6 +281,8 @@ func tmuxRunner(ctx context.Context, p RunnerParams) (process.Result, error) {
 		StableWindowIdentity: p.StableWindowIdentity,
 		OnWindowCreated:      p.OnWindowCreated,
 		BeforeRelease:        p.BeforeRelease,
+		WithLaunchRelease:    p.withLaunchScope,
+		ObservePayloadExit:   p.ObservePayloadExit,
 	})
 }
 
@@ -1137,6 +1141,7 @@ func (d *Daemon) initialScan(dir string) error {
 		// Successful recovery writes update the remembered status.
 		d.observe(t, notify.OriginObserved)
 		d.warnUnmatchedNotifyLocked(cfg, t)
+		d.warnObservedWorkflowMismatchLocked(nil, t)
 		d.mu.Unlock()
 		scanned = append(scanned, t)
 	}
@@ -1298,6 +1303,11 @@ func (d *Daemon) adoptObservedTicket(t *ticket.Ticket, path string, observed os.
 
 	prev := d.replaceTicketStateLocked(t.ID, newTicketState(t, path))
 	known := prev != nil
+	var prevT *ticket.Ticket
+	if known {
+		prevT = prev.ticket
+	}
+	d.warnObservedWorkflowMismatchLocked(prevT, t)
 	// An external edit, the local CLI writing a ticket file itself for example,
 	// sends only with notifications.all_changes. The watcher debounces, so a
 	// burst arrives as one settling point rather than as every status it passed through.
@@ -1319,10 +1329,6 @@ func (d *Daemon) adoptObservedTicket(t *ticket.Ticket, path string, observed os.
 	if t.Kind == ticket.KindEpic {
 		defer d.rederiveEpicLocked(t.ID, "", epicPluginChange{})
 	} else {
-		var prevT *ticket.Ticket
-		if known {
-			prevT = prev.ticket
-		}
 		defer d.rederiveEpicMoveLocked(prevT, t, epicPluginChange{})
 	}
 
@@ -2713,20 +2719,21 @@ type agentRun struct {
 	// SessionKind and SessionRef locate the session JSONL this invocation
 	// wrote, in the form ticket history stores. Both are empty for an agent
 	// that writes no session Kontora can point at.
-	SessionKind   string
-	SessionRef    string
-	RawLogID      string
-	Execution     *executionRecord
-	Outcome       string
-	OutcomeReason string
-	ResultSummary string
-	Reported      bool
-	ForcePause    bool
-	Verdict       string
-	ActionPort    string
-	WaitRequest   *session.WaitRequest
-	WaitState     *ticket.WorkflowWait
-	NextStep      string
+	SessionKind     string
+	SessionRef      string
+	RawLogID        string
+	Execution       *executionRecord
+	Outcome         string
+	OutcomeReason   string
+	ResultSummary   string
+	Reported        bool
+	ForcePause      bool
+	Verdict         string
+	ActionPort      string
+	WaitRequest     *session.WaitRequest
+	WaitState       *ticket.WorkflowWait
+	PendingQuestion *waitingState
+	NextStep        string
 }
 
 // agentAttempt is the outcome of one runAgentOnce call.
@@ -2892,8 +2899,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 			"session_id", rec.SessionID, "annotation", p.annotation)
 	}
 	if p.boundExecution != nil {
-		node, _ := p.cfg.Pipelines[t.Pipeline].Graph.Node(p.stageName)
-		rendered += graphResultInstructions(node)
+		rendered += graphResultInstructions(p.boundExecution.Invocation)
 	}
 	rendered = withFinalOutcomeInstructions(rendered, p.finalOutcome)
 
@@ -2941,20 +2947,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 		defer os.Remove(settingsFile)
 	}
 
-	if waitFile != "" {
-		// A run killed mid-question leaves its marker behind, and the poller
-		// would read it as this run's first question.
-		os.Remove(waitFile)
-		stopWatching := d.startWaitWatcher(p.ticketID, waitFile)
-		// Deferred so that every way out of this function — a clean exit, a
-		// runner error, a cancelled ticket — leaves neither an entry claiming
-		// the agent is still waiting nor a marker for the next run to find.
-		defer func() {
-			stopWatching()
-			d.clearWaiting(p.ticketID)
-			os.Remove(waitFile)
-		}()
-	}
+	defer d.watchAgentQuestion(p.ticketID, waitFile)()
 
 	params := d.buildRunnerParams(p.cfg, p.agentCfg, p.stageCfg, binaryPath, args, p.wtPath, p.ticketID, p.agentName, p.stageName, p.sessionStage(rec), sessionID, channels, ckpt)
 	// An annotation borrows the stage's completed record without overwriting
@@ -2974,6 +2967,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	if bindErr != nil {
 		return agentAttempt{run: agentRun{Execution: execution}, pauseReason: "persist invocation: " + bindErr.Error()}
 	}
+	runnerSawReport := watchRunnerReport(execution, &params)
 	scope := newRunScope(params, rec, p.annotation)
 	capture, rawID := captureRunnerParams(p.log, p.cfg.LogsDir, p.ticketID, p.stageName, params, p.boundExecution != nil)
 	// Confirmed stops clear live-run state even after errors or cancellation.
@@ -2987,17 +2981,18 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	}()
 	logStart := fileSize(capture.LogFile)
 	eventsFile := stageEventsPath(p.cfg, p.ticketID, p.stageName, p.run)
-	result, runnerErr := d.runTicketLaunch(taskCtx, t, p.filePath, capture, ticketLaunchBinding{annotation: p.annotation})
+	result, runnerErr := d.runAgentLaunch(taskCtx, t, p, capture, execution)
+	if workflowLaunchScopeRefused(result, runnerErr) {
+		d.finishResumeRecord(p, wroteResume)
+		return agentAttempt{run: agentRun{Result: result, Execution: execution}, pauseReason: runnerErr.Error()}
+	}
 	recordRunnerResult(execution, &result, runnerErr)
+	pendingQuestion := d.finalPendingQuestion(p.ticketID, waitFile)
 	if workflowTerminationUncertain(p, result, runnerErr) {
 		d.retainUncertainExecution(taskCtx, t, execution)
 		p.log.Error("runner termination unconfirmed; execution state retained", "err", runnerErr)
-		return agentAttempt{run: agentRun{Result: result, Execution: execution}, started: true}
+		return agentAttempt{run: agentRun{Result: result, Execution: execution, PendingQuestion: pendingQuestion}, started: true}
 	}
-	// Read here, not where the pause reason is built: the agent's session
-	// shutdown removes the marker on its way out, and the poller then clears the
-	// state while log materialization can take seconds.
-	openQuestion, hadOpenQuestion := d.pendingWait(p.ticketID)
 	resumeOnShutdown := d.finishResumeRecord(p, wroteResume)
 	if runnerErr != nil && taskCtx.Err() == nil {
 		usage, complete := d.materializeAgentLogs(p.log, params, eventsFile, scope)
@@ -3011,8 +3006,9 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 		// session, so the reference is recorded on this path too.
 		failKind, failRef := runSessionRef(p.cfg, p.ticketID, params, scope.startedAt)
 		failedRun := agentRun{Result: result, Resumed: rec != nil, Model: effModel, Effort: effEffort,
-			SessionKind: failKind, SessionRef: failRef, RawLogID: rawID}
-		classifyExecution(execution, &failedRun, runnerFailureReason(runnerErr, openQuestion, hadOpenQuestion))
+			SessionKind: failKind, SessionRef: failRef, RawLogID: rawID, PendingQuestion: pendingQuestion}
+		classifyExecution(execution, &failedRun, runnerFailureReason(runnerErr, pendingQuestion))
+		preserveReportObservation(&failedRun, runnerSawReport())
 		if execution != nil {
 			failedRun.ForcePause = true
 			return agentAttempt{run: failedRun, ok: true, started: pastResumeStartup(result)}
@@ -3022,7 +3018,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 			started: pastResumeStartup(result),
 			// Built here rather than by the caller, which runs after the
 			// deferred cleanup has dropped the question.
-			pauseReason: runnerFailureReason(runnerErr, openQuestion, hadOpenQuestion),
+			pauseReason: runnerFailureReason(runnerErr, pendingQuestion),
 		}
 	}
 
@@ -3033,17 +3029,19 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 
 	sessionKind, sessionRef := runSessionRef(p.cfg, p.ticketID, params, scope.startedAt)
 	run := agentRun{
-		Result:       result,
-		FinalMessage: finalAssistantMessage(p.log, params, scope.startedAt),
-		Resumed:      rec != nil,
-		Model:        effModel,
-		Effort:       effEffort,
-		SessionKind:  sessionKind,
-		SessionRef:   sessionRef,
-		RawLogID:     rawID,
+		Result:          result,
+		FinalMessage:    finalAssistantMessage(p.log, params, scope.startedAt),
+		Resumed:         rec != nil,
+		Model:           effModel,
+		Effort:          effEffort,
+		SessionKind:     sessionKind,
+		SessionRef:      sessionRef,
+		RawLogID:        rawID,
+		PendingQuestion: pendingQuestion,
 	}
 
 	classifyExecution(execution, &run, "")
+	preserveReportObservation(&run, runnerSawReport())
 	classifyGraphLaunch(p, &run)
 	dur := result.ExitedAt.Sub(result.StartedAt).Truncate(time.Second)
 	attrs := []any{"stage", p.stageName, "exit_code", result.ExitCode, "duration", dur}
@@ -3057,7 +3055,9 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	}
 	p.log.Info("agent exited", attrs...)
 
-	return d.validateAgentAttempt(taskCtx, p, logDetectionParams(params, capture), logStart, scope.startedAt, run)
+	attempt := d.validateAgentAttempt(taskCtx, p, logDetectionParams(params, capture), logStart, scope.startedAt, run)
+	applyLiveAgentCompletion(taskCtx, runnerErr, &attempt)
+	return attempt
 }
 
 // finishResumeRecord reports whether recovery will own the accounting for this session.

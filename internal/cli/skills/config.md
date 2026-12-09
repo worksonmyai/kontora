@@ -122,8 +122,10 @@ Graphs declare `version: 2`, `entry`, `nodes`, and `edges`. Each edge uses
 `kontora skills show pipelines 'Workflow graphs'` for the fields of each type.
 Execution is sequential and follows edges, never the YAML node list order.
 Distinct agent nodes can share one stage template. Each required port needs
-exactly one edge. Agent nodes require `complete` and `failed` edges and may
-also have one `blocked` edge. Every cycle must cross `loop.repeat` and include
+exactly one edge. Agent nodes require `complete`; `failed` and `blocked` are
+optional. Check nodes require `pass`; `fail` is optional. If an ordinary failure
+has no `failed` or `fail` edge, the visit pauses. Retry can run it again.
+Every cycle must cross `loop.repeat` and include
 an executable. A loop's positive `max` limits its repeat transitions for the
 whole execution. Graph aliases, merge keys and unknown fields are refused.
 
@@ -147,13 +149,19 @@ pause. The command must not change anything.
 See `kontora skills show pipelines 'Command conditions'` for permissions and recovery.
 
 See `kontora skills show pipelines 'Workflow graphs'` for complete YAML and
-node fields. Do not use a legacy stage-list editor to author graphs.
+node fields. Do not use a legacy stage-list editor to author graphs. To adopt a
+graph without changing existing assignments, see `kontora skills show pipelines 'Migrate a pipeline safely'`.
 
-Graph agent nodes require invocation-bound version 2 results, or version 3 with
-`wake`. If an agent node declares `verdicts`, a complete result must include one
-of the declared verdicts. After runner checks pass, a valid `blocked` result
-takes precedence over the exit code. It takes the `blocked` edge if configured
-or pauses the same visit.
+Graph agents require invocation-bound version 2 results by default, or version 3
+with `wake`. An agent node with `verdicts` requires one declared verdict for a
+complete result. An agent node without `verdicts` or `wake` can opt into
+`completion: exit_code`. Children of activated epics cannot use that mode.
+The fallback applies only to a live run with a confirmed normal stop, successful
+safety checks, no observed report, and no observed pending question. An invalid or
+unreadable report prevents fallback, as does a previously observed report that
+has disappeared. With the fallback, exit `0` takes `complete`. A normal nonzero
+exit takes `failed` if configured or pauses the visit. After runner checks pass,
+a valid `blocked` result takes its edge if configured or pauses the same visit.
 
 The ticket's `stage` is a node ID. The daemon stores the execution, revision,
 fingerprint, visits and loop counts in `graph_state`.

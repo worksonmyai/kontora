@@ -203,7 +203,7 @@ func TestUnreleasedWrapperExitsWithoutStartingPayload(t *testing.T) {
 			var path string
 			var err error
 			if interactive {
-				path, err = writeInteractiveWrapper(dir, cmd, ready, nil, nil)
+				path, err = writeInteractiveWrapper(dir, cmd, "", ready, nil, nil)
 			} else {
 				path, err = writeStandardWrapper(dir, cmd, exit, ready, nil, nil, false)
 			}
@@ -448,7 +448,7 @@ func TestPipePaneTo(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "nested dir", "output '雪 $(printf bad) #{pid}.log")
 	gate := filepath.Join(dir, "gate")
-	script, err := writeInteractiveWrapper(dir, []string{"sh", "-c", "echo KONTORA_TEST_OUTPUT; sleep 1"}, gate, nil, nil)
+	script, err := writeInteractiveWrapper(dir, []string{"sh", "-c", "echo KONTORA_TEST_OUTPUT; sleep 1"}, "", gate, nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.Remove(script) })
 	startTestWindow(t, ticketID, dir, script)
@@ -502,7 +502,7 @@ func TestWriteInteractiveWrapper(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path, err := writeInteractiveWrapper(t.TempDir(), tc.cmd, tc.gateFile, tc.env, tc.pathDirs)
+			path, err := writeInteractiveWrapper(t.TempDir(), tc.cmd, "", tc.gateFile, tc.env, tc.pathDirs)
 			require.NoError(t, err)
 			info, err := os.Stat(path)
 			require.NoError(t, err)
@@ -536,7 +536,7 @@ func TestWriteInteractiveWrapper(t *testing.T) {
 // A PATH the config set must survive the append: the script adds to it rather
 // than writing its own list over it.
 func TestWriteInteractiveWrapper_PathAppendFollowsEnvExport(t *testing.T) {
-	path, err := writeInteractiveWrapper(t.TempDir(), []string{"claude"}, "", map[string]string{"PATH": "/from/config"}, []string{"/home/u/.local/bin"})
+	path, err := writeInteractiveWrapper(t.TempDir(), []string{"claude"}, "", "", map[string]string{"PATH": "/from/config"}, []string{"/home/u/.local/bin"})
 	require.NoError(t, err)
 	defer os.Remove(path)
 
@@ -650,6 +650,7 @@ func TestRunExitCode(t *testing.T) {
 			})
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantExitCode, result.ExitCode)
+			assert.True(t, result.NormalExit)
 			if tc.requireTermination {
 				assert.Equal(t, process.TerminationWindowGone, result.Termination)
 				present, inspectErr := InspectWindow(testSession, ticketID)
@@ -801,18 +802,20 @@ func TestRunInteractiveWindowVanished(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	result, err := Run(ctx, RunParams{
-		SessionName: testSession,
-		Binary:      "sleep",
-		Args:        []string{"999"},
-		Dir:         t.TempDir(),
-		TicketID:    ticketID,
-		Interactive: true,
-		IdleChannel: "idle-" + randomSuffix(),
-		MinDuration: -1,
-		OnReady:     func() { require.NoError(t, KillWindow(testSession, ticketID)) },
+		SessionName:        testSession,
+		Binary:             "sleep",
+		Args:               []string{"999"},
+		Dir:                t.TempDir(),
+		TicketID:           ticketID,
+		Interactive:        true,
+		ObservePayloadExit: true,
+		IdleChannel:        "idle-" + randomSuffix(),
+		MinDuration:        -1,
+		OnReady:            func() { require.NoError(t, KillWindow(testSession, ticketID)) },
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 1, result.ExitCode)
+	assert.False(t, result.NormalExit)
 }
 
 func TestRunInteractiveTimeout(t *testing.T) {
@@ -872,23 +875,39 @@ func TestRunInteractiveMinDuration(t *testing.T) {
 func TestRunInteractiveWaitFor(t *testing.T) {
 	skipIfNoTmux(t)
 
-	ticketID := "test-riwf-" + randomSuffix()
-	channel := "idle-" + randomSuffix()
+	for _, tc := range []struct {
+		name, finish string
+		observe      bool
+		code         int
+		normal       bool
+	}{
+		{name: "synthetic status", finish: "exit 0"},
+		{name: "confirmed success", finish: "exit 0", observe: true, normal: true},
+		{name: "confirmed failure", finish: "exit 7", observe: true, code: 7, normal: true},
+		{name: "signal after slash exit", finish: `kill -TERM "$$"`, observe: true, code: 143},
+		{name: "no payload status after slash exit", finish: `tmux kill-pane -t "$TMUX_PANE"`, observe: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ticketID := "test-riwf-" + randomSuffix()
+			channel := "idle-" + randomSuffix()
+			t.Cleanup(func() { _ = KillWindow(testSession, ticketID) })
 
-	t.Cleanup(func() { _ = KillWindow(testSession, ticketID) })
-
-	result, err := Run(context.Background(), RunParams{
-		SessionName: testSession,
-		Binary:      "/bin/sh",
-		Args:        []string{"-c", `tmux wait-for -S "$1" && IFS= read -r line && [ "$line" = /exit ]`, "agent", channel},
-		Dir:         t.TempDir(),
-		Timeout:     10 * time.Second,
-		TicketID:    ticketID,
-		Interactive: true,
-		IdleChannel: channel,
-		MinDuration: -1,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 0, result.ExitCode)
-	assert.Equal(t, process.TerminationWindowGone, result.Termination)
+			result, err := Run(t.Context(), RunParams{
+				SessionName:        testSession,
+				Binary:             "/bin/sh",
+				Args:               []string{"-c", `tmux wait-for -S "$1" && IFS= read -r line && [ "$line" = /exit ] || exit 99; ` + tc.finish, "agent", channel},
+				Dir:                t.TempDir(),
+				Timeout:            10 * time.Second,
+				TicketID:           ticketID,
+				Interactive:        true,
+				ObservePayloadExit: tc.observe,
+				IdleChannel:        channel,
+				MinDuration:        -1,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.code, result.ExitCode)
+			assert.Equal(t, tc.normal, result.NormalExit)
+			assert.Equal(t, process.TerminationWindowGone, result.Termination)
+		})
+	}
 }

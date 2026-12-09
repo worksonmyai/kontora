@@ -110,6 +110,7 @@ type WorkflowNode struct {
 	Poll         *Duration          `yaml:"poll,omitempty" json:"poll,omitempty"`
 	With         json.RawMessage    `yaml:"-" json:"with,omitempty"`
 	FinalOutcome bool               `yaml:"final_outcome,omitempty" json:",omitempty"`
+	Completion   string             `yaml:"completion,omitempty" json:"completion,omitempty"` // empty requires an agent report
 }
 
 func (n WorkflowNode) Executable() bool {
@@ -126,7 +127,10 @@ type WorkflowWake struct {
 	CheckTimeout Duration `yaml:"check_timeout,omitempty" json:"check_timeout,omitzero"`
 }
 
-const WorkflowHandoffPrevious = "previous"
+const (
+	WorkflowHandoffPrevious    = "previous"
+	WorkflowCompletionExitCode = "exit_code"
+)
 
 func (g *WorkflowGraph) UsesPreviousHandoff() bool {
 	for _, node := range g.Nodes {
@@ -194,7 +198,7 @@ type workflowNodeYAML struct {
 type workflowNodePlain WorkflowNode
 
 var workflowNodeFields = map[string][]string{
-	"agent":     {"stage", "agent", "verdicts", "wake", "handoff", "final_outcome"},
+	"agent":     {"stage", "agent", "verdicts", "wake", "handoff", "final_outcome", "completion"},
 	"wait":      {"mode", "timeout", "environment", "poll", "with"},
 	"check":     {"command", "timeout"},
 	"action":    {"mode", "timeout", "with"},
@@ -230,6 +234,12 @@ func (n *WorkflowNode) UnmarshalYAML(value *yaml.Node) error {
 		}
 		if key == "handoff" && n.Handoff != WorkflowHandoffPrevious {
 			return fmt.Errorf("node %q: handoff must be previous when configured", n.ID)
+		}
+		if key == "completion" && n.Completion == "" {
+			return fmt.Errorf("node %q: completion must be %s when configured", n.ID, WorkflowCompletionExitCode)
+		}
+		if n.Completion == WorkflowCompletionExitCode && (key == "verdicts" || key == "wake") {
+			return fmt.Errorf("node %q: completion: %s cannot be combined with verdicts or wake", n.ID, WorkflowCompletionExitCode)
 		}
 		if n.Type == "condition" {
 			if err := n.validateConditionYAMLField(key); err != nil {
@@ -781,14 +791,14 @@ func validateWorkflowEdges(g *WorkflowGraph, nodes map[string]WorkflowNode, port
 func workflowNodePorts(node WorkflowNode) workflowPortPolicy {
 	switch node.Type {
 	case "agent":
-		return workflowPortPolicy{required: []string{"complete", "failed"}, optional: []string{"blocked"}}
+		return workflowPortPolicy{required: []string{"complete"}, optional: []string{"failed", "blocked"}}
 	case "wait":
 		if node.Timeout.Duration == 0 {
 			return workflowPortPolicy{required: []string{"released"}}
 		}
 		return workflowPortPolicy{required: []string{"released", "timeout"}}
 	case "check":
-		return workflowPortPolicy{required: []string{"pass", "fail"}}
+		return workflowPortPolicy{required: []string{"pass"}, optional: []string{"fail"}}
 	case "condition":
 		return workflowPortPolicy{required: []string{"true", "false"}}
 	case "loop":
@@ -875,8 +885,27 @@ func validateWorkflowNodeFields(node WorkflowNode) error {
 	return nil
 }
 
+func validateWorkflowCompletion(node WorkflowNode) error {
+	if node.Completion == "" {
+		return nil
+	}
+	if node.Type != "agent" {
+		return fmt.Errorf("field completion is not supported for type %q", node.Type)
+	}
+	if node.Completion != WorkflowCompletionExitCode {
+		return fmt.Errorf("completion must be %s when configured", WorkflowCompletionExitCode)
+	}
+	if node.Verdicts != nil || node.Wake != nil {
+		return fmt.Errorf("completion: %s cannot be combined with verdicts or wake", WorkflowCompletionExitCode)
+	}
+	return nil
+}
+
 func (c *Config) validateWorkflowNode(node WorkflowNode) error {
 	if err := validateWorkflowNodeFields(node); err != nil {
+		return err
+	}
+	if err := validateWorkflowCompletion(node); err != nil {
 		return err
 	}
 	switch node.Type {

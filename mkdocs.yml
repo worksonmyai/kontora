@@ -31,6 +31,7 @@ theme:
 nav:
   - Getting started: getting-started.md
   - Guides:
+      - Migrate a pipeline safely: workflow-migration.md
       - Remote access: remote.md
       - Automations: automations.md
       - Plugins: plugins.md

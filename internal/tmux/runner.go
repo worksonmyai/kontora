@@ -51,9 +51,12 @@ type RunParams struct {
 	// BeforeRelease runs after log setup, while the wrapper still waits. An
 	// error aborts launch and the runner attempts to stop the exact window.
 	BeforeRelease func() error
-	Interactive   bool              // when true, use tmux wait-for + /exit flow for hook-based completion
-	SessionID     string            // Claude session ID; daemon uses this for session JSONL materialization
-	Env           map[string]string // environment variables to export in the wrapper script
+	// WithLaunchRelease can authorize and perform the release under one lock.
+	WithLaunchRelease  func(release func() error) error
+	ObservePayloadExit bool              // capture the payload status in interactive mode rather than infer it from window closure
+	Interactive        bool              // use tmux wait-for + /exit flow for hook-based completion
+	SessionID          string            // Claude session ID; daemon uses this for session JSONL materialization
+	Env                map[string]string // environment variables to export in the wrapper script
 	// PathDirs are appended to $PATH in the wrapper script. tmux starts the
 	// wrapper through default-shell, so the script runs after that shell built
 	// its own PATH: these are added to it, never substituted for it.
@@ -103,7 +106,7 @@ func (p RunParams) WindowName() string {
 
 func (p RunParams) stableIdentity() bool {
 	return p.Interactive || p.StableWindowIdentity || p.OnWindowCreated != nil || p.ExpectedIdentity != nil ||
-		p.BeforeRelease != nil || p.LogFile != "" || p.logScan != nil
+		p.BeforeRelease != nil || p.WithLaunchRelease != nil || p.LogFile != "" || p.logScan != nil
 }
 
 func createRunWindow(p RunParams, script string) (idleTmux, error) {
@@ -162,17 +165,23 @@ func launchRunWindow(ctx context.Context, p RunParams, script, gate string) (idl
 			return tm, fmt.Errorf("authorizing tmux launch: %w", err)
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return tm, err
+	release := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Creating the empty file is the release. A later write error would
+		// be too late to report that the payload did not start.
+		f, err := os.OpenFile(gate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return fmt.Errorf("creating gate signal: %w", err)
+		}
+		_ = f.Close()
+		return nil
 	}
-	// Creating the empty file is the release. Do not write to it afterwards:
-	// a write error would be too late to report that the launch was gated.
-	f, err := os.OpenFile(gate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return tm, fmt.Errorf("creating gate signal: %w", err)
+	if p.WithLaunchRelease != nil {
+		return tm, p.WithLaunchRelease(release)
 	}
-	_ = f.Close()
-	return tm, nil
+	return tm, release()
 }
 
 func failedRunLaunch(tm idleTmux, startedAt time.Time, err error) (process.Result, error) {
@@ -292,8 +301,12 @@ func Run(ctx context.Context, p RunParams) (process.Result, error) {
 // what each signal means: without an OnIdle callback the first one ends the run
 // with /exit.
 func runInteractive(ctx context.Context, p RunParams, launchDir, gate string) (process.Result, error) {
+	var exitPath string
+	if p.ObservePayloadExit {
+		exitPath = filepath.Join(launchDir, "exit")
+	}
 	cmd := append([]string{p.Binary}, p.Args...)
-	scriptPath, err := writeInteractiveWrapper(launchDir, cmd, gate, p.Env, p.PathDirs)
+	scriptPath, err := writeInteractiveWrapper(launchDir, cmd, exitPath, gate, p.Env, p.PathDirs)
 	if err != nil {
 		return notStartedResult(), fmt.Errorf("writing wrapper: %w", err)
 	}
@@ -316,6 +329,11 @@ func runInteractive(ctx context.Context, p RunParams, launchDir, gate string) (p
 
 	code, err := idleLoop(ctx, tm, p, startedAt)
 	result, err := windowResult(tm, code, startedAt, err, p.RequireTermination)
+	if err == nil && exitPath != "" {
+		if code, ok := readExitFile(exitPath); ok {
+			result.ExitCode, result.NormalExit = code, shellConfirmsNormalExit(code)
+		}
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		result.Interruption = context.DeadlineExceeded
 	} else if errors.Is(err, context.Canceled) {
@@ -365,7 +383,9 @@ func runStandard(ctx context.Context, p RunParams, launchDir, gate string) (proc
 				return windowResult(tm, -1, startedAt, errors.Join(ctx.Err(), err, stopWindow(tm)), p.RequireTermination)
 			}
 		}
-		return windowResult(tm, code, startedAt, err, p.RequireTermination)
+		result, err := windowResult(tm, code, startedAt, err, p.RequireTermination)
+		result.NormalExit = shellConfirmsNormalExit(code)
+		return result, err
 	}
 
 	ticker := time.NewTicker(pollInterval)
@@ -477,6 +497,12 @@ func windowResult(tm idleTmux, code int, startedAt time.Time, err error, require
 		err = errors.Join(err, process.ErrTerminationUncertain)
 	}
 	return result, err
+}
+
+// The shell reserves 126 and 127 for launch failures. It can encode a
+// signal as a higher status, so those statuses cannot prove a normal exit.
+func shellConfirmsNormalExit(code int) bool {
+	return code >= 0 && code < 126
 }
 
 func readExitFile(path string) (code int, done bool) {

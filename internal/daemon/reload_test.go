@@ -237,6 +237,63 @@ func TestReload_InvalidConfigKeepsRunning(t *testing.T) {
 	assert.Equal(t, "recovered", d.config().BranchPrefix)
 }
 
+const migrationLegacyPipeline = `  one-stage:
+    - {stage: step1, agent: agent1, on_success: done, on_failure: pause}
+`
+
+func migrationGraphPipeline(name, entry string) string {
+	return fmt.Sprintf(`  %[1]s:
+    version: 2
+    entry: %[2]s
+    nodes:
+      - {id: %[2]s, type: agent, stage: step1, agent: agent1}
+      - {id: finish, type: end, status: done}
+      - {id: stop, type: end, status: paused}
+    edges:
+      - {from: {node: %[2]s, port: complete}, to: finish}
+      - {from: {node: %[2]s, port: failed}, to: stop}
+`, name, entry)
+}
+
+func TestReload_RejectsPipelineFormatChange(t *testing.T) {
+	for _, tc := range []struct{ name, before, after, direction string }{
+		{"list to graph", migrationLegacyPipeline, migrationGraphPipeline("one-stage", "implement"), "legacy list to graph"},
+		{"graph to list", migrationGraphPipeline("one-stage", "implement"), migrationLegacyPipeline, "graph to legacy list"},
+		{"same entry as legacy stage", migrationLegacyPipeline, migrationGraphPipeline("one-stage", "step1"), "legacy list to graph"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReloadHarness(t)
+			d := h.newDaemonWithConfig(t, h.yaml(configOpts{pipelines: tc.before}))
+			before := d.config()
+			draft := h.yaml(configOpts{pipelines: tc.after, branchPrefix: "not-applied"})
+			h.writeConfig(t, draft)
+			err := d.reloadConfig()
+			require.ErrorContains(t, err, `pipeline "one-stage"`)
+			assert.ErrorContains(t, err, tc.direction)
+			assert.ErrorContains(t, err, "new pipeline name")
+			assert.ErrorContains(t, err, "restore the previous definition before restarting")
+			assert.Same(t, before, d.config())
+			assert.Empty(t, d.scheduleWake, "a rejected config must not wake the scheduler")
+			persisted, err := os.ReadFile(h.configPath)
+			require.NoError(t, err)
+			assert.Equal(t, draft, string(persisted), "the daemon must not overwrite an external edit")
+		})
+	}
+}
+
+func TestReload_AllowsSameFormatEditsAndNewGraphName(t *testing.T) {
+	h := newReloadHarness(t)
+	d := h.newDaemonWithConfig(t, h.yaml(configOpts{pipelines: migrationLegacyPipeline}))
+	legacyEdit := strings.Replace(migrationLegacyPipeline, "agent1", "agent2", 1)
+	h.writeConfig(t, h.yaml(configOpts{pipelines: legacyEdit + migrationGraphPipeline("new-work", "step1")}))
+	require.NoError(t, d.reloadConfig())
+	assert.Equal(t, "agent2", d.config().Pipelines["one-stage"].Legacy[0].Agent)
+	assert.Equal(t, "step1", d.config().Pipelines["new-work"].Graph.Entry)
+	h.writeConfig(t, h.yaml(configOpts{pipelines: legacyEdit + migrationGraphPipeline("new-work", "implement")}))
+	require.NoError(t, d.reloadConfig())
+	assert.Equal(t, "implement", d.config().Pipelines["new-work"].Graph.Entry)
+}
+
 func TestReload_GetConfigReportsRunningSettings(t *testing.T) {
 	h := newReloadHarness(t)
 	const promptCanary = "custom-brief-canary"

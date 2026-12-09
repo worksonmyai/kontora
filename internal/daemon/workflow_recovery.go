@@ -45,7 +45,14 @@ func (d *Daemon) handleUncertainWorkflowStop(root, task context.Context, p spawn
 	if rec.NodeKind == "action" {
 		rec.PendingHistory = newRunHistory(t, run, p.agentName, p.stageName, p.run)
 	}
-	d.pauseUncertainWorkflow(task, p.cfg, t, p.filePath, rec)
+	d.pauseUncertainWorkflow(task, p.cfg, t, p.filePath, rec, workflowTimeoutQuestion(run))
+}
+
+func workflowTimeoutQuestion(run agentRun) string {
+	if run.PendingQuestion != nil && errors.Is(run.Result.Interruption, context.DeadlineExceeded) {
+		return pendingQuestionSuffix(*run.PendingQuestion)
+	}
+	return ""
 }
 
 func matchingRecoveryGraph(cfg *config.Config, t *ticket.Ticket) bool {
@@ -83,12 +90,16 @@ func freezeWorkflowRestartRecovery(cfg *config.Config, t *ticket.Ticket, rec *ex
 	history.RunOutcome = ticket.RunOutcomeFailed
 	history.OutcomeReason = workflowRestartReason
 	if rec.Phase == "running" && rec.NodeKind == "agent" {
-		var report agentRun
-		classifyGraphExecution(rec, &report, "")
-		if report.Outcome == "blocked" || report.Outcome == "protocol_error" && report.Reported {
+		report, reported, err := readGraphReport(rec.Invocation)
+		switch {
+		case reported && err != nil:
+			history.RunOutcome, history.OutcomeReason, history.NextStep = ticket.RunOutcomeProtocolError, err.Error(), ""
 			status = ticket.StatusPaused
-			history.RunOutcome = ticket.RunOutcome(report.Outcome)
-			history.OutcomeReason, history.NextStep = report.OutcomeReason, report.NextStep
+		case err == nil && report.Outcome == "blocked":
+			history.RunOutcome, history.OutcomeReason, history.NextStep = ticket.RunOutcomeBlocked, blockedReportReason(report), report.NextStep
+			status = ticket.StatusPaused
+		}
+		if status == ticket.StatusPaused {
 			retainFinishedWait(state)
 		}
 	}

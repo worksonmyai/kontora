@@ -86,7 +86,7 @@ func (e *GraphScenarioEvent) UnmarshalJSON(data []byte) error {
 type GraphScenarioResult struct {
 	Cursor      string
 	Status      ticket.Status
-	Stop        string // end, waiting, missing input, or rejected
+	Stop        string // end, paused, waiting, missing input, or rejected
 	Reason      string
 	Transitions []ticket.GraphTransition
 }
@@ -104,6 +104,13 @@ func SimulateGraph(graph *config.WorkflowGraph, events []GraphScenarioEvent) Gra
 			result.Stop = "rejected"
 			if i > 0 {
 				result.Reason = fmt.Sprintf("event %d: %s", i, a.Reason)
+			}
+			return result
+		case a.PausedInPlace:
+			result.Stop = "paused"
+			if i < len(events) {
+				result.Stop = "rejected"
+				result.Reason = fmt.Sprintf("event %d: no input expected after pause at node %q", i+1, a.Stage)
 			}
 			return result
 		case a.Next == nil && a.Wait == nil && a.Condition == nil:
@@ -226,11 +233,12 @@ type GraphPreflightResult struct {
 }
 
 type GraphPreflightDiagnostic struct {
-	Node     string
-	Reason   string
-	Warning  bool
-	Producer *ticket.GraphResult
-	path     *preflightPath
+	Node          string
+	Reason        string
+	Warning       bool
+	PausedInPlace bool // an accepted stop, not a rejected path
+	Producer      *ticket.GraphResult
+	path          *preflightPath
 }
 
 // A nil path means no witness. A non-nil path with zero transitions is a witness at graph entry.
@@ -272,7 +280,7 @@ func PreflightGraph(graph *config.WorkflowGraph, catalog config.Catalog, limit i
 			reached[edge.From], reached[edge.To] = true, true
 			taken[config.WorkflowPort{Node: edge.From, Port: edge.Port}] = true
 		}
-		if a.Rejected {
+		if a.Rejected || a.PausedInPlace {
 			producer := a.State.LastResult
 			key := [3]string{a.Stage, a.Reason, ""}
 			if producer != nil {
@@ -282,7 +290,7 @@ func PreflightGraph(graph *config.WorkflowGraph, catalog config.Catalog, limit i
 				reported[key] = true
 				path := &preflightPath{parent: parent, edges: a.Edges}
 				result.Diagnostics = append(result.Diagnostics, GraphPreflightDiagnostic{
-					Node: a.Stage, Reason: a.Reason, Producer: producer, path: path,
+					Node: a.Stage, Reason: a.Reason, PausedInPlace: a.PausedInPlace, Producer: producer, path: path,
 				})
 			}
 			return
@@ -396,6 +404,11 @@ func representativeCheckCodes(graph *config.WorkflowGraph) map[string][]int {
 	codesByCheck := make(map[string][]int)
 	for _, check := range graph.Nodes {
 		if check.Type != "check" {
+			continue
+		}
+		if _, ok := graph.Target(check.ID, "fail"); !ok {
+			// Every nonzero code pauses here, so no downstream comparison can distinguish them.
+			codesByCheck[check.ID] = []int{0, 1}
 			continue
 		}
 		var compared [256]bool

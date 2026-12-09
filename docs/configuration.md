@@ -860,9 +860,10 @@ invocation-bound results. Scope is snapshotted from actual membership for each
 invocation and retained for recovery, not inferred from display order or whether
 the supervisor is running. Non-graph passive-epic children, unrelated non-graph
 tickets, annotations, and assistant-only executions keep their existing result
-requirements. Graph agent nodes require version 2 results, or version 3 with `wake`.
-Fresh, resumed, and rework runs receive shared instructions on local authority,
-results, questions, and hard failures, independently of `system_prompt`.
+requirements. Graph agents require version 2 results by default, or version 3 with
+`wake`. See [workflow graphs](#workflow-graphs) for the `completion: exit_code`
+fallback. Fresh, resumed, and rework runs receive instructions on local authority,
+results, questions, and hard failures even with a custom `system_prompt`.
 This does not rewrite stored pipelines or bypass review stages.
 
 The daemon records active invocation metadata before launch, independently of
@@ -1049,12 +1050,12 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 
 | | Legacy pipeline | Graph |
 |---|---|---|
-| Order | List order. `on_success: next` runs the next step. | Starts at `entry` and follows configured edges. Agents require `complete` and `failed` edges. The `blocked` edge is optional. |
-| A stage succeeds when | The agent exits 0 within the stage timeout. Epic children must also submit a `complete` result. | The agent exits 0 and submits a valid `complete` result. Kontora adds the instructions to the prompt. |
-| Nonzero exit | The step's `on_failure`. | After runner checks pass, a valid `complete` result takes `failed`. A valid `blocked` result takes precedence over exit code. |
+| Order | List order. `on_success: next` runs the next step. | Starts at `entry` and follows configured edges. Agents require `complete`. The `failed` and `blocked` edges are optional. |
+| A stage succeeds when | The agent exits 0 within the stage timeout. Activated epic children must also submit a `complete` result. | By default, the agent exits 0 and submits a valid `complete` result. An eligible agent can opt into `completion: exit_code`. |
+| Nonzero exit | The step's `on_failure`. | After runner checks pass, a valid `complete` result or an allowed exit-code fallback takes `failed` if configured. Otherwise, the visit pauses. A valid `blocked` result takes precedence. |
 | Valid `blocked` result | Pauses a supervised run. | After runner checks pass, takes `blocked` if configured. Otherwise, pauses the same visit. |
 | Timeout | The step's `on_failure`. | The ticket pauses. |
-| Exit 0 without a result | Success, except for epic children. | The ticket pauses. |
+| Exit 0 without a result | Success, except for activated epic children. | The visit pauses by default. `completion: exit_code` can take `complete` after a confirmed normal stop and successful safety checks. |
 | Automatic retry | `on_failure: retry` with `max_retries`. | A `loop` node on the `failed` edge. |
 | Retry after a pause | `kontora retry` runs the step again. | `kontora retry` runs the same node again, but is refused at an `end` node. `kontora workflow-restart` starts at `entry` by default. Use `--from NODE` to start at a selected node. |
 | Route on a review verdict | No. | `verdicts` on the agent node and a `when` condition. |
@@ -1066,8 +1067,7 @@ only succeeds or fails, so a legacy review stage cannot send work back on a
 | [`running_status`](#running-in-a-custom-column) | Yes. | No. |
 | Simulation | No. | [`kontora workflow-simulate`](cli.md#kontora-workflow-simulate). |
 
-To convert a legacy pipeline, see
-[Convert a legacy pipeline to a graph](#convert-a-legacy-pipeline-to-a-graph).
+To try a graph without changing existing assignments, see [Migrate a pipeline safely](workflow-migration.md).
 
 ### Legacy step fields
 
@@ -1248,22 +1248,24 @@ pipelines:
       - {from: {node: budget, port: repeat}, to: fix-code}
       - {from: {node: budget, port: exhausted}, to: inspect}
       - {from: {node: fix-code, port: complete}, to: tests}
-      - {from: {node: fix-code, port: failed}, to: inspect}
 ```
+
+Failed repairs pause at `fix-code`, where Retry can run the same visit again.
+Budget exhaustion still goes to `inspect`, an end node where Retry is refused.
 
 | Node `type` | Fields | Required outgoing ports |
 |-------------|--------|-------------------------|
-| `agent` | `stage` names a prompt template; `agent` names a configured agent. Optional `verdicts` declares allowed result strings; `wake` permits suspension; `handoff: previous` supplies predecessor evidence; `final_outcome: true` uses the agent's summary when the node ends the pipeline successfully. | `complete`, `failed` |
+| `agent` | `stage` names a prompt template; `agent` names a configured agent. Optional `completion: exit_code` allows exit-code completion without a report. Optional `verdicts` declares allowed result strings; `wake` permits suspension; `handoff: previous` supplies predecessor evidence; `final_outcome: true` uses the agent's summary when the node ends the pipeline successfully. | `complete` |
 | `wait` | Built-in `mode: human` or `deployment`; deployment requires `environment`. Optional positive `timeout`. | `released`; also `timeout` when a timeout is configured |
 | `wait` | Plugin `mode: <plugin-key>/<mode>`. Set a positive `timeout`. Use `poll` to override the default and `with` to supply mode settings, including any required fields. See [plugin waits](#plugin-waits). | Each port declared by the plugin, plus `timeout` |
-| `check` | `command` runs in the worktree; `timeout` must be positive. | `pass` (exit zero), `fail` (nonzero) |
+| `check` | `command` runs in the worktree; `timeout` must be positive. | `pass` (exit zero) |
 | `action` | `mode: <plugin-key>/<action>` selects a [plugin action](#plugin-actions). Optional positive `timeout` defaults to `60s`. Use `with` for action settings. | Each port declared by the plugin |
 | `condition` | Exactly one of `when` (compare the latest result) or a nonblank `command`. Only `command` accepts an optional positive `timeout`; the default is `1m`. | `true`, `false` |
 | `loop` | Positive `max`, the total allowance of `repeat` transitions for this loop in one execution. | `repeat`, `exhausted` |
 | `end` | `status`: `done`, `human_review`, `paused`, or a declared custom parked status. | None |
 
-An agent node can set `final_outcome: true` only if at least one valid `complete`
-result can reach an `end` with a status other than `paused`. The path can be
+An agent node can set `final_outcome: true` only if at least one successful
+`complete` outcome can reach an `end` with a status other than `paused`. The path can be
 direct or pass through only `when` conditions and `loop` nodes. Only a successful
 `complete` run that ends the workflow writes `final_summary`. A `blocked` run
 never writes it, even if its edge reaches `done`. See
@@ -1302,8 +1304,11 @@ preflight never takes.
 
 Quote `"true"` and `"false"` port names in YAML.
 
-Each required port must have exactly one edge. An agent node can also have one
-`blocked` edge, for example:
+Each required port must have exactly one edge. An agent can also have a `failed`
+edge, and a check can have a `fail` edge. On ordinary failure without that edge,
+Kontora records the failure and pauses at the current visit. Retry starts a fresh
+invocation of that visit without changing the incoming handoff or loop counts.
+An agent can also have one `blocked` edge, for example:
 
 ```yaml
 - {from: {node: implement, port: blocked}, to: review}
@@ -1318,19 +1323,31 @@ Every cycle must cross a `loop.repeat` edge and include an executable node;
 control-only cycles are invalid. Loop allowances accumulate across visits, not
 per nesting level, and ordinary retry does not reset them.
 
-Graph agent nodes require invocation-bound version 2 results, or version 3 when
-`wake` is configured, even outside an epic.
-A complete result must include one of the node's `verdicts` when declared.
-For example, `{"outcome":"complete","summary":"Changes required","verdict":"changes_requested"}`
-reports a completed review, not a runner failure. A `blocked` result requires
-`next_step`. After runner checks pass, it follows the `blocked` edge, if
-configured, regardless of exit code. Without that edge, it pauses the same visit.
-Missing or malformed reports, timeouts, interruptions, infrastructure errors,
-and uncertain termination still pause without taking an edge. The daemon checks
-for provider errors only after the agent exits with code 0. If it finds a
-provider error, the ticket pauses. A check's observed nonzero exit follows
-`fail`; a successfully finalized agent failure follows `failed`.
-See [result submission](cli.md#supervised-results).
+By default, graph agents require invocation-bound version 2 results, or version 3
+when `wake` is configured, even outside an epic. A valid `complete` result takes
+`complete` on exit zero and uses the `failed` behavior on nonzero exit. If the
+node declares `verdicts`, the result must include one. A completed review can
+report `changes_requested` without counting as a runner failure.
+
+An agent node can opt into `completion: exit_code` if it does not declare
+`verdicts` or `wake`. An activated epic child still requires a result. Kontora
+refuses to launch an exit-code node for that child. The fallback applies only
+when the live runner confirms a normal stop, the safety checks pass, Kontora
+observes no pending question, and the first result inspection finds no file.
+Exit zero takes `complete`; a confirmed normal nonzero exit uses the `failed`
+behavior. In tmux, window closure alone does not confirm a payload exit. Shell
+statuses `126` and higher are also inconclusive because they can indicate launch
+failure or a signal. Exit zero alone does not show that the agent finished the
+assigned work.
+
+A submitted report takes precedence. After runner checks pass, a valid `blocked`
+result follows the `blocked` edge regardless of exit code. Without that edge, it
+pauses the same visit. A `blocked` result requires `next_step`. Invalid or
+unreadable results, timeouts, interruptions, infrastructure errors, and uncertain
+termination never use the exit-code fallback. Kontora checks for provider errors
+after a zero exit and pauses if it finds one. Recovery does not infer a runner
+result. See [result submission](cli.md#supervised-results) and
+[live question limits](workflow-migration.md#live-questions-during-the-trial).
 
 Graph state, history and errors use these terms. An execution is one pass
 through the graph from `entry`; `workflow-restart` starts a new one. Agent,
@@ -1608,70 +1625,25 @@ of a reload on an armed wait.
 
 ### Convert a legacy pipeline to a graph
 
-Each legacy policy has a graph equivalent:
+Use [Migrate a pipeline safely](workflow-migration.md) for a before-and-after
+example, a one-ticket trial, and rollback steps. The installed reference is
+`kontora skills show pipelines 'Migrate a pipeline safely'`.
+
+These mappings preserve order and parked statuses where possible. They do not
+preserve all failure and retry behavior.
 
 | Legacy | Graph |
 |--------|-------|
 | `on_success: next` | A `complete` edge to the next agent node. |
 | `on_success: done`, `human_review` or a custom status | A `complete` edge to an `end` node with that status. |
-| `on_failure: pause`, `human_review` or a custom status | A `failed` edge to an `end` node with that status. |
-| `on_failure: retry` with `max_retries: N` | A `failed` edge to a `loop` with `max: N`. Its `repeat` edge returns to the same agent node, and `exhausted` goes to a `paused` end. |
-| `on_failure: back` | A `failed` edge to a `loop` whose `repeat` edge goes to the previous agent node. `back` has no limit, but every graph cycle needs a loop. |
+| `on_failure: pause`, or `retry` with `max_retries` omitted or zero | Omit `failed` to pause the current visit and keep Retry available. |
+| `on_failure: human_review` or a custom status | A `failed` edge to an `end` node with that status. Retry cannot leave an end node. |
+| `on_failure: retry` with `max_retries: N` greater than zero | A `failed` edge to a `loop` with `max: N`. Its `repeat` edge returns to the agent node. An `exhausted` edge to a `paused` end parks the ticket but does not support Retry. |
+| `on_failure: back` | A bounded loop can return to the previous agent node. Legacy `back` has no limit; graph cycles require a loop with a positive budget. |
 
-`max_retries` starts again at each step, but a loop's `max` counts every repeat
-in the execution. A timeout pauses a graph instead of taking `failed`. Stage
-prompts need no change: Kontora adds the result instructions and the declared
-verdicts to each graph agent prompt.
-
-This graph replaces the `implement-review-commit` pipeline that `kontora setup`
-writes. The legacy version always runs `fix-review` after `review`. The graph
-runs `fix-review` only on a `changes_requested` verdict, then reviews again,
-at most once. It drops the single retries, so a failure pauses the ticket at
-`inspect`.
-
-```yaml
-pipelines:
-  implement-review-commit-graph:
-    version: 2
-    entry: implement
-    nodes:
-      - {id: implement, type: agent, stage: implement, agent: claude}
-      - {id: review, type: agent, stage: review, agent: claude, verdicts: [approved, changes_requested]}
-      - {id: is-approved, type: condition, when: {field: verdict, equals: approved}}
-      - {id: fix-budget, type: loop, max: 1}
-      - {id: fix-review, type: agent, stage: fix-review, agent: claude}
-      - {id: commit, type: agent, stage: commit, agent: claude}
-      - {id: handoff, type: end, status: human_review}
-      - {id: inspect, type: end, status: paused}
-    edges:
-      - {from: {node: implement, port: complete}, to: review}
-      - {from: {node: implement, port: failed}, to: inspect}
-      - {from: {node: review, port: complete}, to: is-approved}
-      - {from: {node: review, port: failed}, to: inspect}
-      - {from: {node: is-approved, port: "true"}, to: commit}
-      - {from: {node: is-approved, port: "false"}, to: fix-budget}
-      - {from: {node: fix-budget, port: repeat}, to: fix-review}
-      - {from: {node: fix-budget, port: exhausted}, to: inspect}
-      - {from: {node: fix-review, port: complete}, to: review}
-      - {from: {node: fix-review, port: failed}, to: inspect}
-      - {from: {node: commit, port: complete}, to: handoff}
-      - {from: {node: commit, port: failed}, to: inspect}
-```
-
-Check it with
-`kontora workflow-simulate --config FILE --pipeline implement-review-commit-graph --preflight`.
-
-Add the graph under a new name, then point `default_pipeline` or the project's
-`pipeline` at it. Each ticket keeps the pipeline name in its frontmatter, so
-tickets that already started finish on the legacy pipeline. If you change the
-kind of an existing pipeline name instead:
-
-- A ticket without `graph_state` starts at `entry` if its `stage` is empty or
-  is the entry node ID. Any other stage pauses the ticket with a message such as
-  `a new graph workflow must start at its entry "implement"; saved stage is "review"; use workflow-restart`.
-  Run `kontora workflow-restart ID` to start at `entry`.
-- A ticket with `graph_state` pauses when its pipeline becomes a legacy list,
-  and the workflow controls refuse it. Restore the graph to continue it.
+A loop's budget counts every repeat in the execution. A timeout pauses the
+current visit instead of taking `failed`. Graphs refuse annotations and
+Plannotator rework and do not support custom running columns (`running_status`).
 
 ## projects
 
@@ -2685,7 +2657,8 @@ automations are not disabled by `auto_pick_up: false`.
 Editing `projects`, including `epic_child_pipeline`, or `default_pipeline` reloads live.
 The new defaults affect later creation and initialization, without rewriting existing
 assignments. Initialization preserves a stored nonempty pipeline before applying defaults.
-An invalid child-pipeline reference rejects the reload and leaves the running config unchanged.
+Epic activation, Run, and Retry can still retarget eligible children with
+[`epic_child_pipeline`](#projects). An invalid child-pipeline reference rejects the reload.
 
 A project's `branch_prefix` and `branch_naming` are not stamped, so a reload changes how the
 daemon names an existing ticket whose branch is still empty.
@@ -2743,6 +2716,12 @@ content. A form with unsaved edits keeps those edits.
 
 The daemon parses and validates the whole file before applying any of it.
 If parsing or validation fails, it logs the error and keeps the old config.
+A live reload also refuses a change between a legacy list and a graph under an
+existing name. Settings **Save & Reload** rejects that change before saving.
+If you edited the file outside Settings, restore the rejected file's previous
+contents before restarting. A cold start cannot compare the old and new formats.
+See [Migrate a pipeline safely](workflow-migration.md) for the new-name rollout.
+
 Saving a half-written file mid-edit is harmless; the next complete save reloads.
 A channel whose notification secret cannot be read is an exception: the daemon
 skips that channel and applies the rest of the config.

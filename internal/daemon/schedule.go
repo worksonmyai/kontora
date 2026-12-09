@@ -172,7 +172,8 @@ func (d *Daemon) scheduleSetRefusalLocked(id string, t *ticket.Ticket) error {
 	if t.HasWorkflowWaitAuthority() || d.workflowProbeActiveLocked(id) {
 		return fmt.Errorf("%w: cannot schedule ticket %s with an active workflow wait", web.ErrInvalidState, id)
 	}
-	if err := app.ValidateWorkflowReentry(d.config(), t); err != nil {
+	cfg := d.config()
+	if err := app.ValidateWorkflowReentry(cfg, t); err != nil {
 		return err
 	}
 	if !t.Kontora {
@@ -200,7 +201,27 @@ func (d *Daemon) scheduleSetRefusalLocked(id string, t *ticket.Ticket) error {
 	if t.AnnotationReturnStatus != "" {
 		return fmt.Errorf("%w: an annotation run is pending on ticket %s", web.ErrInvalidState, id)
 	}
+	if reason := app.WorkflowAssignmentMismatch(cfg, t); reason != "" {
+		return fmt.Errorf("%w: ticket %s, pipeline %q: %s", web.ErrInvalidState, id, t.Pipeline, reason)
+	}
 	return nil
+}
+
+// warnObservedWorkflowMismatchLocked is for newly read tickets at startup or
+// on a change, not the scheduler's periodic scan. Supply nil before at startup.
+func (d *Daemon) warnObservedWorkflowMismatchLocked(before, after *ticket.Ticket) {
+	cfg := d.config()
+	var previous string
+	if before != nil && before.Pipeline == after.Pipeline {
+		previous = app.WorkflowAssignmentMismatch(cfg, before)
+	}
+	d.warnWorkflowMismatch(after, previous, app.WorkflowAssignmentMismatch(cfg, after))
+}
+
+func (d *Daemon) warnWorkflowMismatch(t *ticket.Ticket, previous, current string) {
+	if current != "" && current != previous {
+		d.ticketLog(t.ID).Warn("saved workflow assignment is incompatible", "pipeline", t.Pipeline, "reason", current)
+	}
 }
 
 // signalSchedule asks the schedule loop to recompute its next deadline. The
@@ -269,8 +290,8 @@ func (d *Daemon) nextScheduleWait(now time.Time) time.Duration {
 // on: one in open whose scheduled_at parses and whose promotion nothing
 // currently refuses. A malformed value is no schedule, so a hand-edited typo
 // leaves the ticket where it is rather than running it at an instant nobody
-// asked for. A refused ticket is left out rather than rescanned every pass;
-// every path that ends a refusal signals the loop.
+// asked for. A refused ticket contributes no deadline; every path that ends
+// a refusal signals the loop.
 //
 // A ticket whose promotion has failed carries a retry time, and the later of
 // the two is the deadline, so a file the daemon cannot write does not hold the
@@ -281,11 +302,8 @@ func (d *Daemon) pendingScheduleLocked(id string, t *ticket.Ticket) (time.Time, 
 	if t.Status != ticket.StatusOpen {
 		return time.Time{}, false
 	}
-	if d.scheduleSetRefusalLocked(id, t) != nil {
-		return time.Time{}, false
-	}
 	at, ok := t.Schedule()
-	if !ok {
+	if !ok || d.scheduleSetRefusalLocked(id, t) != nil {
 		return time.Time{}, false
 	}
 	if r, backing := d.scheduleRetry[id]; backing && r.at.After(at) {
@@ -343,7 +361,9 @@ func (d *Daemon) promoteScheduledLocked(id string, now time.Time) {
 	at, ok := d.pendingScheduleLocked(id, t2)
 	if !ok || at.After(now) {
 		// The cache said due and the file disagrees. Adopt the file, so the next
-		// pass does not read the same stale answer.
+		// pass does not read the same stale answer. This is a changed-file
+		// observation too: a later watcher read may already see it cached.
+		d.warnObservedWorkflowMismatchLocked(ts.ticket, t2)
 		d.setTicketState(id, t2, ts.filePath)
 		return
 	}

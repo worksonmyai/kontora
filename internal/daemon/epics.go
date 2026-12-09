@@ -1,13 +1,48 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 )
+
+// Epic activation publishes under the same board mutation lock. Read the
+// bound child and its parent from disk, not from the pre-hook scope or cache.
+func (d *Daemon) withExitCodeLaunchScope(ctx context.Context, t *ticket.Ticket, path string, rec *executionRecord, release func() error) error {
+	return d.withTicketMutationScope(ctx, notify.OriginDaemon, func(repo app.MutationRepository) error {
+		st, err := repo.Get(t.ID)
+		if err != nil {
+			return err
+		}
+		child := st.Ticket
+		if st.FilePath != path || child.InvocationID != rec.Invocation.ID || !d.executionMatchesLocked(ctx, t, child) {
+			return errExecutionChanged
+		}
+		if rec.EpicID != "" || child.IsAgentEpic() {
+			return errEpicExitCodeCompletion
+		}
+		if child.Parent != "" {
+			parent, err := repo.Get(child.Parent)
+			switch {
+			case errors.Is(err, app.ErrNotFound): // A missing parent has no supervision authority.
+			case err != nil:
+				return fmt.Errorf("read supervision scope: %w", err)
+			case parent.Ticket.IsAgentEpic():
+				return errEpicExitCodeCompletion
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return release()
+	})
+}
 
 // epicPromptContext supplies descriptive context for children of any epic,
 // including passive epics. It must not grant supervised implementation authority;

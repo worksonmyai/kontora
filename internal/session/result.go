@@ -30,6 +30,7 @@ const (
 	ResultAutomationEnvVar      = "KONTORA_RESULT_AUTOMATION"
 	ResultRunNumberEnvVar       = "KONTORA_RESULT_RUN_NUMBER"
 	ResultVerdictsEnvVar        = "KONTORA_RESULT_VERDICTS"
+	ExitCodeCompletionEnvVar    = "KONTORA_EXIT_CODE_COMPLETION"
 	WakeMaxEnvVar               = "KONTORA_WAKE_MAX"
 	CheckTimeoutEnvVar          = "KONTORA_CHECK_TIMEOUT"
 	WorkflowExecutionIDEnvVar   = "KONTORA_WORKFLOW_EXECUTION_ID"
@@ -59,6 +60,7 @@ type Invocation struct {
 	RunNumber             uint64        `json:"run_number,omitempty"`
 	ResultPath            string        `json:"result_path"`
 	Verdicts              []string      `json:"verdicts,omitempty"`
+	ExitCodeCompletion    bool          `json:"exit_code_completion,omitempty"`
 	WorkflowExecutionID   string        `json:"workflow_execution_id,omitempty"`
 	NodeVisitID           string        `json:"node_visit_id,omitempty"`
 	DefinitionFingerprint string        `json:"definition_fingerprint,omitempty"`
@@ -96,7 +98,12 @@ func (inv Invocation) Env() map[string]string {
 		wakeMax = strconv.Itoa(inv.WakeMax)
 		checkTimeout = inv.CheckTimeout.String()
 	}
+	exitCodeCompletion := ""
+	if inv.ExitCodeCompletion {
+		exitCodeCompletion = "1"
+	}
 	return map[string]string{
+		ExitCodeCompletionEnvVar:    exitCodeCompletion,
 		WakeMaxEnvVar:               wakeMax,
 		CheckTimeoutEnvVar:          checkTimeout,
 		ResultVerdictsEnvVar:        verdicts,
@@ -161,10 +168,24 @@ func InvocationFromEnv(getenv func(string) string) (Invocation, error) {
 			return Invocation{}, fmt.Errorf("%s must be a nonblank UTF-8 stage name without NUL or path separators", ResultStageEnvVar)
 		}
 	}
+	if err := inv.loadExitCodeCompletion(getenv(ExitCodeCompletionEnvVar)); err != nil {
+		return Invocation{}, err
+	}
 	if err := validateResultPath(inv.ResultPath); err != nil {
 		return Invocation{}, fmt.Errorf("%s: %w", ResultFileEnvVar, err)
 	}
 	return inv, nil
+}
+
+func (inv *Invocation) loadExitCodeCompletion(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if raw != "1" || inv.Version != GraphResultVersion || inv.AutomationID != "" || len(inv.Verdicts) != 0 {
+		return fmt.Errorf("%s requires a version 2 graph ticket invocation without verdicts", ExitCodeCompletionEnvVar)
+	}
+	inv.ExitCodeCompletion = true
+	return nil
 }
 
 func (inv *Invocation) loadGraphEnv(getenv func(string) string) error {
@@ -423,26 +444,37 @@ func validJSONUnicode(raw []byte) bool {
 }
 
 func ReadResult(path string, versions ...int) (Result, error) {
+	result, _, err := InspectResult(path, versions...)
+	return result, err
+}
+
+// InspectResult distinguishes initial absence from a file disappearing after inspection.
+func InspectResult(path string, versions ...int) (result Result, absent bool, err error) {
+	return inspectResult(path, os.Open, versions...)
+}
+
+func inspectResult(path string, open func(string) (*os.File, error), versions ...int) (Result, bool, error) {
 	if err := validateResultPath(path); err != nil {
-		return Result{}, err
+		return Result{}, false, err
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
-		return Result{}, err
+		return Result{}, errors.Is(err, os.ErrNotExist), err
 	}
 	if !info.Mode().IsRegular() {
-		return Result{}, fmt.Errorf("result artifact is not a regular file: %s", path)
+		return Result{}, false, fmt.Errorf("result artifact is not a regular file: %s", path)
 	}
-	f, err := os.Open(path)
+	f, err := open(path)
 	if err != nil {
-		return Result{}, err
+		return Result{}, false, err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, MaxResultBytes+1))
 	if err != nil {
-		return Result{}, err
+		return Result{}, false, err
 	}
-	return DecodeResult(data, versions...)
+	result, err := DecodeResult(data, versions...)
+	return result, false, err
 }
 
 // PublishResult atomically links a fully written private temporary file into

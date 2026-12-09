@@ -17,6 +17,7 @@ export default function (pi) {
     KONTORA_RESULT_AUTOMATION: process.env.KONTORA_RESULT_AUTOMATION,
     KONTORA_RESULT_RUN_NUMBER: process.env.KONTORA_RESULT_RUN_NUMBER,
     KONTORA_RESULT_VERDICTS: process.env.KONTORA_RESULT_VERDICTS,
+    KONTORA_EXIT_CODE_COMPLETION: process.env.KONTORA_EXIT_CODE_COMPLETION,
     KONTORA_WORKFLOW_EXECUTION_ID: process.env.KONTORA_WORKFLOW_EXECUTION_ID,
     KONTORA_NODE_VISIT_ID: process.env.KONTORA_NODE_VISIT_ID,
     KONTORA_DEFINITION_FINGERPRINT: process.env.KONTORA_DEFINITION_FINGERPRINT,
@@ -26,6 +27,7 @@ export default function (pi) {
   const RESULT_ENABLED = Object.values(RESULT_CONTEXT).some((v) => v !== undefined && v !== "");
   const WAIT_RESULT = RESULT_CONTEXT.KONTORA_RESULT_VERSION === "3";
   const GRAPH_RESULT = RESULT_CONTEXT.KONTORA_RESULT_VERSION === "2" || WAIT_RESULT;
+  const EXIT_CODE_COMPLETION = RESULT_CONTEXT.KONTORA_EXIT_CODE_COMPLETION === "1";
   let declaredVerdicts = [];
   if (RESULT_ENABLED) {
     var automationContext = !!(RESULT_CONTEXT.KONTORA_RESULT_AUTOMATION || RESULT_CONTEXT.KONTORA_RESULT_RUN_NUMBER);
@@ -67,6 +69,10 @@ export default function (pi) {
           new Set(declaredVerdicts).size !== declaredVerdicts.length) {
         throw new Error("KONTORA_RESULT_VERDICTS must contain distinct nonblank verdict strings without NUL.");
       }
+    }
+    if (RESULT_CONTEXT.KONTORA_EXIT_CODE_COMPLETION &&
+        (!EXIT_CODE_COMPLETION || !GRAPH_RESULT || WAIT_RESULT || automationContext || declaredVerdicts.length)) {
+      throw new Error("KONTORA_EXIT_CODE_COMPLETION requires a version 2 graph ticket invocation without verdicts.");
     }
     if (automationContext) {
       var runNumber = RESULT_CONTEXT.KONTORA_RESULT_RUN_NUMBER;
@@ -317,9 +323,8 @@ export default function (pi) {
     // A callback from the previous generation must not enqueue a message.
     generation++;
     deferredContinuation = null;
-    // A clean /exit while a question is open must not leave the marker behind.
+    // The daemon needs to distinguish an open question at shutdown from a returned tool.
     openQuestions = Object.create(null);
-    removeMarker();
   });
 
   function registerHandoff(verb, acknowledgement) {
@@ -386,6 +391,11 @@ export default function (pi) {
   }
 
   if (RESULT_ENABLED) {
+    const blockedInstructions =
+      "If a live reply could unblock required work, ask one concrete question before reporting blocked. " +
+      "Say what decision, access, or evidence you need. " +
+      "Wait for the reply in the same invocation, within the stage deadline. Continue if the reply resolves the obstacle. " +
+      "If no live reply is possible or the obstacle remains, report blocked with next_step set to what would let you resume.";
     const resultProperties = {
       outcome: { type: "string", enum: ["complete", "blocked"] },
       summary: { type: "string", minLength: 1 },
@@ -396,8 +406,10 @@ export default function (pi) {
     }
     if (GRAPH_RESULT) {
       pi.on("before_agent_start", function (event) {
-        var contract = "Report this graph node with kontora_result. " +
-          "Graph reporting grants no additional Git permissions. " +
+        var contract = EXIT_CODE_COMPLETION
+          ? "If you publish no result, a normal runner exit with status 0 can complete this node. End normally only when the assigned work is done. Use kontora_result for an explicit result. "
+          : "Report this graph node with kontora_result before ending. ";
+        contract += "Graph reporting grants no additional Git permissions. " +
           "Node: " + JSON.stringify(RESULT_CONTEXT.KONTORA_RESULT_STAGE) + ". ";
         if (RESULT_CONTEXT.KONTORA_WORKFLOW_EXECUTION_ID) {
           contract += "Workflow execution: " + JSON.stringify(RESULT_CONTEXT.KONTORA_WORKFLOW_EXECUTION_ID) + ". ";
@@ -410,8 +422,7 @@ export default function (pi) {
         } else {
           contract += "This node declares no verdicts; omit verdict. ";
         }
-        contract += "Use blocked only as a last resort. The user cannot answer a stopped run. " +
-          "If the user can help and a reply is possible, ask and wait first. A blocked result requires next_step and may omit verdict.";
+        contract += blockedInstructions;
         if (WAIT_RESULT) contract += " Use kontora_wait to request a timer or condition wait with continuation instructions. Publication does not confirm daemon suspension.";
         return { systemPrompt: event.systemPrompt + "\n\n" + contract };
       });
@@ -421,9 +432,9 @@ export default function (pi) {
       label: RESULT_CONTEXT.KONTORA_RESULT_AUTOMATION ? "Automation Result" : "Stage Result",
       description:
         "Report the current Kontora " + RESULT_KIND + " as complete or blocked. Use blocked only as a last resort. " +
-        "Try permitted fixes. The user cannot answer a stopped run. If the user can help and a reply is possible, " +
-        "ask and wait before reporting blocked. Summary must be nonblank; " +
-        "blocked also requires a nonblank next_step. Submits literal JSON without a shell. " +
+        "Try permitted fixes. " + blockedInstructions + " " +
+        "Summary must be nonblank. A blocked result requires a nonblank next_step. " +
+        "Submits literal JSON without a shell. " +
         "The payload must fit 32,768 UTF-8 bytes and contain no NUL. " +
         "Reporting does not kill the agent. Do not retry automatically on uncertain submission." +
         (GRAPH_RESULT && declaredVerdicts.length

@@ -105,6 +105,61 @@ func TestWorkflowGraphFingerprintEncoding(t *testing.T) {
 	require.Contains(t, string(data), `"SummaryPrompt":"List the changes."`)
 }
 
+func TestWorkflowCompletionFingerprintEncoding(t *testing.T) {
+	// The exact JSON fed into the fingerprint for an existing report-based node.
+	const before = `{"ID":"work","Type":"agent","Stage":"code","Agent":"claude","Verdicts":null,"Command":"","Timeout":{"Duration":0},"When":null,"Max":0,"Status":""}`
+	node := WorkflowNode{ID: "work", Type: "agent", Stage: "code", Agent: "claude"}
+	data, err := json.Marshal(node)
+	require.NoError(t, err)
+	require.Equal(t, before, string(data))
+
+	node.Completion = WorkflowCompletionExitCode
+	data, err = json.Marshal(node)
+	require.NoError(t, err)
+	require.Equal(t, strings.TrimSuffix(before, "}")+`,"completion":"exit_code"}`, string(data))
+}
+
+func TestWorkflowCompletionRoundTrip(t *testing.T) {
+	input := strings.NewReplacer(
+		"id: implement, type: agent,", "id: implement, type: agent, completion: exit_code,",
+		"      - {from: {node: implement, port: failed}, to: stop}\n", "",
+		"      - {from: {node: test, port: fail}, to: revise}\n", "",
+	).Replace(workflowConfig)
+	cfg, err := LoadReader(strings.NewReader(input))
+	require.NoError(t, err)
+	graph := cfg.Pipelines["work"].Graph
+	implement, _ := graph.Node("implement")
+	require.Equal(t, WorkflowCompletionExitCode, implement.Completion)
+	review, _ := graph.Node("review")
+	require.Empty(t, review.Completion)
+	_, ok := graph.Target("implement", "failed")
+	require.False(t, ok)
+	_, ok = graph.Target("test", "fail")
+	require.False(t, ok)
+	data, err := yaml.Marshal(cfg)
+	require.NoError(t, err)
+	reloaded, err := LoadReader(strings.NewReader(string(data)))
+	require.NoError(t, err)
+	require.Equal(t, graph, reloaded.Pipelines["work"].Graph)
+}
+
+func TestWorkflowCompletionInMemoryValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		node WorkflowNode
+		want string
+	}{
+		{"non-agent", WorkflowNode{Type: "check", Completion: WorkflowCompletionExitCode}, "field completion is not supported"},
+		{"unknown mode", WorkflowNode{Type: "agent", Completion: "report"}, "completion must be exit_code"},
+		{"verdicts", WorkflowNode{Type: "agent", Completion: WorkflowCompletionExitCode, Verdicts: []string{"approve"}}, "cannot be combined with verdicts or wake"},
+		{"wake", WorkflowNode{Type: "agent", Completion: WorkflowCompletionExitCode, Wake: &WorkflowWake{Max: 1}}, "cannot be combined with verdicts or wake"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.ErrorContains(t, (&Config{}).validateWorkflowNode(tc.node), tc.want)
+		})
+	}
+}
+
 func TestWorkflowConditionFingerprintEncoding(t *testing.T) {
 	const before = `{"ID":"check-code","Type":"condition","Stage":"","Agent":"","Verdicts":null,"Command":"","Timeout":{"Duration":0},"When":{"Field":"exit_code","Equals":0},"Max":0,"Status":""}`
 	node := WorkflowNode{ID: "check-code", Type: "condition", When: &WorkflowCondition{Field: "exit_code", Equals: 0}}
@@ -145,6 +200,14 @@ func TestWorkflowValidation(t *testing.T) {
 		{"agent empty handoff", "type: agent, stage: code", "type: agent, handoff: '', stage: code", "handoff must be previous"},
 		{"agent null handoff", "type: agent, stage: code", "type: agent, handoff: null, stage: code", "handoff must be previous"},
 		{"check handoff", "type: check, command:", "type: check, handoff: previous, command:", "not supported"},
+		{"check completion", "type: check, command:", "type: check, completion: exit_code, command:", `field "completion" is not supported`},
+		{"agent unknown completion", "type: agent, stage: code", "type: agent, completion: report, stage: code", "completion must be exit_code"},
+		{"agent empty completion", "type: agent, stage: code", "type: agent, completion: '', stage: code", "completion must be exit_code"},
+		{"agent null completion", "type: agent, stage: code", "type: agent, completion: null, stage: code", "completion must be exit_code"},
+		{"exit code and verdicts", "type: agent, stage: review", "type: agent, completion: exit_code, stage: review", "cannot be combined with verdicts or wake"},
+		{"exit code and empty verdicts", "type: agent, stage: code", "type: agent, completion: exit_code, verdicts: [], stage: code", "cannot be combined with verdicts or wake"},
+		{"exit code and wake", "type: agent, stage: code", "type: agent, completion: exit_code, wake: {max: 1}, stage: code", "cannot be combined with verdicts or wake"},
+		{"exit code and null wake", "type: agent, stage: code", "type: agent, completion: exit_code, wake: null, stage: code", "cannot be combined with verdicts or wake"},
 		{"check agent even empty", "type: check, command:", "type: check, agent: '', command:", "not supported"},
 		{"condition max even zero", "type: condition, when:", "type: condition, max: 0, when:", "not supported"},
 		{"loop verdicts even empty", "type: loop, max: 3", "type: loop, verdicts: [], max: 3", "not supported"},
@@ -215,7 +278,9 @@ func TestWorkflowValidation(t *testing.T) {
 		{"unknown port", "port: complete", "port: success", "unknown port"},
 		{"agent blocked port", "    edges:", "    edges:\n      - {from: {node: implement, port: blocked}, to: review}", ""},
 		{"agent complete required", "node: implement, port: complete", "node: implement, port: blocked", `port "complete": missing destination`},
-		{"agent failed required", "node: implement, port: failed", "node: implement, port: blocked", `port "failed": missing destination`},
+		{"agent failed optional even with blocked edge", "node: implement, port: failed", "node: implement, port: blocked", ""},
+		{"condition false required", `      - {from: {node: approved, port: "false"}, to: revise}`, "", `port "false": missing destination`},
+		{"loop exhausted required", "      - {from: {node: revise, port: exhausted}, to: stop}", "", `port "exhausted": missing destination`},
 		{"agent blocked edge is unique", "node: implement, port: failed}, to: stop}", "node: implement, port: blocked}, to: stop}\n      - {from: {node: implement, port: blocked}, to: review}", `port "blocked": duplicate edge`},
 		{"blocked on check", "node: test, port: pass", "node: test, port: blocked", `unknown port "blocked"`},
 		{"blocked on condition", `node: approved, port: "true"`, "node: approved, port: blocked", `unknown port "blocked"`},

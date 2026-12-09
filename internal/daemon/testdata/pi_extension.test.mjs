@@ -141,7 +141,7 @@ function loadExtension(source, ticketID, resultEnv = {}) {
   const env = { ...resultEnv, KONTORA_TICKET_ID: ticketID };
   const keys = [...RESULT_ENV_KEYS, "KONTORA_RESULT_AUTOMATION", "KONTORA_RESULT_RUN_NUMBER", "KONTORA_TICKET_ID",
     "KONTORA_RESULT_VERDICTS", "KONTORA_WORKFLOW_EXECUTION_ID", "KONTORA_NODE_VISIT_ID", "KONTORA_DEFINITION_FINGERPRINT",
-    "KONTORA_WAKE_MAX", "KONTORA_CHECK_TIMEOUT"];
+    "KONTORA_WAKE_MAX", "KONTORA_CHECK_TIMEOUT", "KONTORA_EXIT_CODE_COMPLETION"];
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   try {
     for (const key of keys) {
@@ -367,7 +367,10 @@ for (const [name, source] of [["enabled", ENABLED_SOURCE], ["disabled", DISABLED
     const { api } = resultFixture(t, source);
     const tool = api.tools.kontora_result;
     assert.equal(tool.executionMode, "sequential");
-    assert.match(tool.description, /ask and wait before reporting blocked/);
+    assert.match(tool.description, /ask one concrete question before reporting blocked/);
+    assert.match(tool.description, /decision, access, or evidence you need/);
+    assert.match(tool.description, /Wait for the reply in the same invocation, within the stage deadline/);
+    assert.match(tool.description, /If no live reply is possible or the obstacle remains, report blocked with next_step/);
     assert.deepEqual(tool.parameters.required, ["outcome", "summary"]);
     assert.deepEqual(tool.parameters.properties.outcome.enum, ["complete", "blocked"]);
     assert.deepEqual(Object.keys(tool.parameters.properties), ["outcome", "summary", "next_step"]);
@@ -436,8 +439,11 @@ for (const verdicts of [[], ["approve", "changes"]]) {
       else assert.equal(properties.verdict, undefined);
       const prompt = await api.fire("before_agent_start", { systemPrompt: "Original prompt" }, ctx);
       assert.match(prompt.systemPrompt, /^Original prompt/);
-      assert.match(prompt.systemPrompt, /Use blocked only as a last resort/);
-      assert.match(prompt.systemPrompt, /ask and wait first/);
+      assert.match(prompt.systemPrompt, /Report this graph node with kontora_result before ending/);
+      assert.match(prompt.systemPrompt, /ask one concrete question before reporting blocked/);
+      assert.match(prompt.systemPrompt, /decision, access, or evidence you need/);
+      assert.match(prompt.systemPrompt, /Wait for the reply in the same invocation, within the stage deadline/);
+      assert.match(prompt.systemPrompt, /If no live reply is possible or the obstacle remains, report blocked with next_step/);
       assert.match(prompt.systemPrompt, /no additional Git permissions/);
       assert.match(prompt.systemPrompt, /workflow-1/);
       assert.match(prompt.systemPrompt, /visit-2/);
@@ -458,6 +464,31 @@ for (const verdicts of [[], ["approve", "changes"]]) {
 }
 
 }
+
+test("an exit-code graph question can return without reporting a result", async (t) => {
+  const marker = path.join(mkdtempSync(path.join(tmpdir(), "kontora-exit-question-")), "wait.json");
+  t.after(() => rmSync(path.dirname(marker), { recursive: true, force: true }));
+  const { api, ctx, submit, env } = resultFixture(t, renderLocally(0, false, marker), {
+    KONTORA_RESULT_VERSION: "2", KONTORA_RESULT_VERDICTS: "[]", KONTORA_EXIT_CODE_COMPLETION: "1",
+  });
+  const prompt = await api.fire("before_agent_start", { systemPrompt: "Resume prompt" }, ctx);
+  assert.match(prompt.systemPrompt, /normal runner exit with status 0 can complete this node/);
+  assert.doesNotMatch(prompt.systemPrompt, /Report this graph node with kontora_result before ending/);
+  assert.match(prompt.systemPrompt, /ask one concrete question before reporting blocked/);
+  assert.match(prompt.systemPrompt, /decision, access, or evidence you need/);
+  assert.match(prompt.systemPrompt, /Wait for the reply in the same invocation, within the stage deadline/);
+  assert.match(prompt.systemPrompt, /If no live reply is possible or the obstacle remains, report blocked with next_step/);
+  await api.fire("tool_execution_start", start("question", "call", { question: "Which option?" }));
+  assert.equal(readMarker(marker).question, "Which option?");
+  await api.fire("tool_execution_end", end("question", "call"));
+  assert.equal(existsSync(marker), false);
+  assert.equal(api.execCalls.length, 0);
+  api.execHandler = async () => ({ code: 0, stdout: JSON.stringify({
+    accepted: true, invocation_id: env.KONTORA_INVOCATION_ID, outcome: "blocked",
+  }) });
+  await submit({ outcome: "blocked", summary: "Cannot finish", next_step: "Provide access" });
+  assert.equal(api.execCalls.length, 1);
+});
 
 for (const [name, verdicts, payload] of [
   ["missing verdict", ["approve"], { outcome: "complete", summary: "Done" }],
@@ -1516,14 +1547,14 @@ test("answering the oldest question first leaves the newest on the marker", asyn
   });
 });
 
-test("session_shutdown clears a marker left by an open question", async (t) => {
+test("session_shutdown leaves an open question for the daemon to read", async (t) => {
   await withMarker(t, async (api, marker) => {
     await api.fire(
       "tool_execution_start",
       start("ask_user_question", "call-1", { questions: [{ question: "Q1" }] })
     );
     await api.fire("session_shutdown", {});
-    assert.equal(existsSync(marker), false);
+    assert.equal(readMarker(marker).question, "Q1");
   });
 });
 

@@ -160,6 +160,51 @@ pipelines:
 	require.Len(t, entries, 2, "no runtime artifacts or command side effects")
 }
 
+func TestWorkflowSimulateDefaultFailurePause(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	scenario := filepath.Join(dir, "scenario.json")
+	const data = `
+agents:
+  fake: {binary: does-not-exist}
+stages:
+  work: {prompt: implement}
+pipelines:
+  work:
+    version: 2
+    entry: implement
+    nodes:
+      - {id: implement, type: agent, stage: work, agent: fake, completion: exit_code}
+      - {id: tests, type: check, command: "true", timeout: 1m}
+      - {id: done, type: end, status: done}
+    edges:
+      - {from: {node: implement, port: complete}, to: tests}
+      - {from: {node: tests, port: pass}, to: done}
+`
+	require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+	args := []string{"workflow-simulate", "--config", path, "--pipeline", "work"}
+	for _, tc := range []struct{ node, events, reason string }{
+		{"implement", `[{"node":"implement","exit_code":7}]`, `agent "implement" exited with code 7 (no failed edge)`},
+		{"tests", `[{"node":"implement","exit_code":0},{"node":"tests","exit_code":2}]`, `check "tests" exited with code 2 (no fail edge)`},
+	} {
+		t.Run(tc.node, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(scenario, []byte(tc.events), 0o600))
+			stdout, stderr, err := runCLISeparated(t, nil, nil, append(args, "--scenario", scenario)...)
+			require.NoError(t, err, stderr)
+			assert.Contains(t, stdout, fmt.Sprintf("Final: %s (paused, status=paused): %s", tc.node, tc.reason))
+			assert.NotContains(t, stdout, "--> done")
+		})
+	}
+
+	stdout, stderr, err := runCLISeparated(t, nil, nil, append(args, "--preflight")...)
+	require.NoError(t, err, stderr)
+	assert.Contains(t, stdout, `Paused at "implement": agent "implement" exited with code 1 (no failed edge)`)
+	assert.Contains(t, stdout, `Paused at "tests": check "tests" exited with code 1 (no fail edge)`)
+	assert.Contains(t, stdout, "implement --complete--> tests")
+	assert.Contains(t, stdout, "Preflight found no rejected paths")
+	assert.NotContains(t, stdout, "Rejected at")
+}
+
 func TestWorkflowSimulateBlockedAgent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

@@ -296,11 +296,7 @@ func isServerMissing(message string) bool {
 		(strings.HasPrefix(message, "error connecting to ") && strings.HasSuffix(message, " (No such file or directory)"))
 }
 
-// writeInteractiveWrapper creates a temporary executable script that gates
-// on a file (when gateFile is non-empty) then exec's cmd, replacing the
-// shell process. Used for interactive agents (e.g. Claude) where completion
-// is signaled via hooks rather than exit code capture.
-func writeInteractiveWrapper(dir string, cmd []string, gateFile string, env map[string]string, pathDirs []string) (string, error) {
+func writeInteractiveWrapper(dir string, cmd []string, exitFile, gateFile string, env map[string]string, pathDirs []string) (string, error) {
 	f, err := os.CreateTemp(dir, "kontora-wrapper-*.sh")
 	if err != nil {
 		return "", err
@@ -314,12 +310,10 @@ func writeInteractiveWrapper(dir string, cmd []string, gateFile string, env map[
 	b.WriteString("export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1\n")
 	writePathAppend(&b, pathDirs)
 	writeLaunchWait(&b, gateFile)
-	b.WriteString("exec ")
-	for _, arg := range cmd {
-		b.WriteString(shellQuote(arg))
-		b.WriteByte(' ')
+	if exitFile == "" {
+		b.WriteString("exec ")
 	}
-	b.WriteByte('\n')
+	writeWrapperCommand(&b, cmd, exitFile)
 
 	return finishWrapper(f, b.String())
 }
@@ -339,19 +333,25 @@ func writeStandardWrapper(dir string, cmd []string, exitFile, gateFile string, e
 	writeEnvExports(&b, env)
 	writePathAppend(&b, pathDirs)
 	writeLaunchWait(&b, gateFile)
-	for _, arg := range cmd {
-		b.WriteString(shellQuote(arg))
-		b.WriteByte(' ')
-	}
-	b.WriteByte('\n')
-	b.WriteString("_EC=$?\n")
-	fmt.Fprintf(&b, "(umask 077; echo $_EC > %s)\n", shellQuote(exitFile))
+	writeWrapperCommand(&b, cmd, exitFile)
 	fmt.Fprintf(&b, "rm -f %s\n", shellQuote(f.Name()))
 	if !requireTermination {
 		b.WriteString("if [ $_EC -ne 0 ]; then exec \"${SHELL:-/bin/sh}\"; fi\n")
 	}
 
 	return finishWrapper(f, b.String())
+}
+
+func writeWrapperCommand(b *strings.Builder, cmd []string, exitFile string) {
+	for _, arg := range cmd {
+		b.WriteString(shellQuote(arg))
+		b.WriteByte(' ')
+	}
+	b.WriteByte('\n')
+	if exitFile != "" {
+		b.WriteString("_EC=$?\n")
+		fmt.Fprintf(b, "(umask 077; echo $_EC > %s)\n", shellQuote(exitFile))
+	}
 }
 
 func finishWrapper(f *os.File, script string) (string, error) {

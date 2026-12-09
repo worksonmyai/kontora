@@ -149,6 +149,9 @@ func checkWorkflows(cfg *config.Config, descriptors config.Catalog, check checkF
 		label := fmt.Sprintf("Pipeline %q", name)
 		result := pipeline.PreflightGraph(graph, descriptors, pipeline.GraphPreflightLimit)
 		for _, diagnostic := range result.Diagnostics {
+			if diagnostic.PausedInPlace {
+				continue
+			}
 			var detail strings.Builder
 			fmt.Fprintf(&detail, "node %q: %s\n", diagnostic.Node, diagnostic.Reason)
 			writeSimulationWitness(&detail, graph.Entry, diagnostic.Path())

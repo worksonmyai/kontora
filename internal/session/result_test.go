@@ -79,7 +79,7 @@ func TestInvocationEnv(t *testing.T) {
 	env := inv.Env()
 	assert.Equal(t, map[string]string{
 		"KONTORA_RESULT_AUTOMATION": "", "KONTORA_RESULT_RUN_NUMBER": "",
-		"KONTORA_WAKE_MAX": "", "KONTORA_CHECK_TIMEOUT": "",
+		"KONTORA_WAKE_MAX": "", "KONTORA_CHECK_TIMEOUT": "", "KONTORA_EXIT_CODE_COMPLETION": "",
 		"KONTORA_RESULT_VERDICTS": "", "KONTORA_WORKFLOW_EXECUTION_ID": "", "KONTORA_NODE_VISIT_ID": "", "KONTORA_DEFINITION_FINGERPRINT": "",
 		"KONTORA_RESULT_VERSION": "1", "KONTORA_INVOCATION_ID": "inv-123", "KONTORA_RESULT_TICKET": "kon-test", "KONTORA_RESULT_STAGE": "implement", "KONTORA_RESULT_FILE": inv.ResultPath,
 	}, env)
@@ -111,7 +111,7 @@ func TestInvocationEnv(t *testing.T) {
 		})
 	}
 	for _, tt := range []struct{ key, value string }{
-		{ResultVersionEnvVar, "3"}, {ResultVersionEnvVar, "01"}, {ResultVersionEnvVar, "garbage"},
+		{ResultVersionEnvVar, "3"}, {ResultVersionEnvVar, "01"}, {ResultVersionEnvVar, "garbage"}, {ExitCodeCompletionEnvVar, "1"},
 		{InvocationIDEnvVar, "../old"}, {InvocationIDEnvVar, `a\b`}, {InvocationIDEnvVar, "."}, {InvocationIDEnvVar, ".."},
 		{InvocationIDEnvVar, "bad\x00id"}, {InvocationIDEnvVar, "bad\xffid"}, {InvocationIDEnvVar, "bad id"}, {InvocationIDEnvVar, "bad\u00a0id"}, {InvocationIDEnvVar, "bad\nid"},
 		{InvocationIDEnvVar, "inv*"}, {InvocationIDEnvVar, "inv?"}, {InvocationIDEnvVar, "inv[1]"},
@@ -255,6 +255,30 @@ func TestResultFilesRejectInvalid(t *testing.T) {
 	require.Error(t, err)
 	_, err = PublishResult(path, Result{Outcome: "complete", Summary: "Done."})
 	require.Error(t, err)
+}
+
+func TestInspectResultAbsence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		create bool
+		absent bool
+	}{
+		{name: "missing on first inspection", absent: true},
+		{name: "gone before open", create: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "result.json")
+			if tc.create {
+				require.NoError(t, os.WriteFile(path, []byte(`{"outcome":"complete","summary":"finished"}`), 0o600))
+			}
+			_, absent, err := inspectResult(path, func(path string) (*os.File, error) {
+				require.NoError(t, os.Remove(path))
+				return os.Open(path)
+			})
+			require.ErrorIs(t, err, os.ErrNotExist)
+			assert.Equal(t, tc.absent, absent)
+		})
+	}
 }
 
 func TestPublishResultConcurrent(t *testing.T) {

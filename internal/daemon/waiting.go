@@ -39,16 +39,21 @@ type waitMarker struct {
 // unreadable. seen stands in for a start time the extension wrote in a form
 // this daemon cannot parse, so a badge still gets a clock.
 func readWaitMarker(path string, seen time.Time) *waitingState {
+	st, _ := loadWaitMarker(path, seen)
+	return st
+}
+
+func loadWaitMarker(path string, seen time.Time) (*waitingState, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var m waitMarker
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil
+		return nil, err
 	}
 	if m.Tool == "" {
-		return nil
+		return nil, errors.New("question marker has no tool")
 	}
 	since, err := time.Parse(time.RFC3339, m.StartedAt)
 	rawStartedAt := m.StartedAt
@@ -66,6 +71,20 @@ func readWaitMarker(path string, seen time.Time) *waitingState {
 		// itself and rebroadcast the same wait every tick.
 		Since:    since.UTC(),
 		Question: m.Question,
+	}, nil
+}
+
+func (d *Daemon) watchAgentQuestion(ticketID, path string) func() {
+	if path == "" {
+		return func() {}
+	}
+	// A run killed mid-question can leave a marker for the next run to read.
+	os.Remove(path)
+	stop := d.startWaitWatcher(ticketID, path)
+	return func() {
+		stop()
+		d.clearWaiting(ticketID)
+		os.Remove(path)
 	}
 }
 
@@ -184,6 +203,23 @@ func (d *Daemon) pendingWait(ticketID string) (waitingState, bool) {
 	return st, ok
 }
 
+func (d *Daemon) finalPendingQuestion(ticketID, path string) *waitingState {
+	if path == "" {
+		return nil
+	}
+	// Pi removes the marker when the tool returns, not when the session stops.
+	// The last poll may predate either the question or its answer.
+	question, err := loadWaitMarker(path, time.Now())
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return question
+	}
+	st, ok := d.pendingWait(ticketID)
+	if !ok {
+		return nil
+	}
+	return &st
+}
+
 // clearWaiting drops a ticket's waiting state when its run ends, whatever ended
 // it. A ticket that was not waiting is left alone, and broadcasts nothing.
 func (d *Daemon) clearWaiting(ticketID string) {
@@ -196,17 +232,19 @@ func (d *Daemon) clearWaiting(ticketID string) {
 // question nobody answered. The original error is kept whole, because existing
 // notes and searches match on its text.
 //
-// The pending wait is passed in rather than read here: the agent's own shutdown
-// removes the marker, so it has to be captured as soon as the runner returns,
-// before the log and tmux cleanup that stands between there and this call.
-func runnerFailureReason(runnerErr error, st waitingState, ok bool) string {
+// The caller snapshots the marker before clearing the run's waiting state.
+func runnerFailureReason(runnerErr error, question *waitingState) string {
 	reason := "runner failed: " + runnerErr.Error()
-	if !ok || !errors.Is(runnerErr, context.DeadlineExceeded) {
+	if question == nil || !errors.Is(runnerErr, context.DeadlineExceeded) {
 		return reason
 	}
-	reason += " (agent was waiting on " + st.Tool
+	return reason + pendingQuestionSuffix(*question)
+}
+
+func pendingQuestionSuffix(st waitingState) string {
+	suffix := " (agent was waiting on " + st.Tool
 	if st.Question != "" {
-		reason += ": " + st.Question
+		suffix += ": " + st.Question
 	}
-	return reason + ")"
+	return suffix + ")"
 }

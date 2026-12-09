@@ -40,8 +40,10 @@ const (
 var ErrTerminationUncertain = errors.New("termination could not be confirmed")
 
 type Result struct {
-	ExitCode  int
-	StartedAt time.Time
+	ExitCode int
+	// NormalExit means ExitCode came from an observed normal payload exit.
+	NormalExit bool
+	StartedAt  time.Time
 	// ExitedAt records when the runner stopped waiting, including uncertain termination.
 	ExitedAt    time.Time
 	Termination TerminationEvidence
@@ -120,8 +122,10 @@ func Run(ctx context.Context, params RunParams) (Result, error) {
 
 	exitedAt := time.Now()
 
+	exitErr, hasExitStatus := errors.AsType[*exec.ExitError](waitErr)
 	result := Result{
 		ExitCode:     exitCode(waitErr),
+		NormalExit:   waitErr == nil || hasExitStatus && exitErr.Exited(),
 		StartedAt:    startedAt,
 		ExitedAt:     exitedAt,
 		Termination:  termination,

@@ -1,5 +1,36 @@
 [
   {
+    "version": "0.43.0",
+    "date": "2026-12-09",
+    "items": [
+      {
+        "area": "board", "pipe": "indigo",
+        "title": "See today's work in one view",
+        "body": "Open Today to see what shipped, what's running, and what needs attention. Filter by project. If an assistant is configured, you can generate a briefing."
+      },
+      {
+        "area": "bots", "pipe": "green",
+        "title": "Create bots for recurring work",
+        "body": "Give a bot its own instructions and attach it to automations. Use the bot's chat to follow up on runs."
+      },
+      {
+        "area": "access", "pipe": "cyan",
+        "title": "Sign in with Pocket ID",
+        "body": "Configure native Pocket ID sign-in for an HTTPS board without running OAuth2 Proxy."
+      },
+      {
+        "area": "settings", "pipe": "amber",
+        "title": "Review board settings before saving",
+        "body": "See which sections have unsaved edits, review the YAML diff, and check which edits need a daemon restart."
+      },
+      {
+        "area": "tickets", "pipe": "mauve",
+        "title": "Switch runs from the desktop ticket page",
+        "body": "Select a run in the sidebar to read its summary in Overview or its log in Activity."
+      }
+    ]
+  },
+  {
     "version": "0.42.0",
     "date": "2026-12-08",
     "items": [

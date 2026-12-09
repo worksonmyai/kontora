@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { expect } from 'playwright/test';
 import { deferred, ready, routeTo } from './browser_fixture.mjs';
 
-const releases = JSON.parse(readFileSync(new URL('../whats_new.json', import.meta.url), 'utf8'));
+const bundledReleases = JSON.parse(readFileSync(new URL('../whats_new.json', import.meta.url), 'utf8'));
+const releases = ['0.42.0', '0.41.0', '0.40.0'].map(version => bundledReleases.find(release => release.version === version));
 const seenKey = 'kontora.whatsNew.seenVersion';
 const optOutKey = 'kontora.whatsNew.optOut';
 const getStored = (page, key) => page.evaluate(key => localStorage.getItem(key), key);
@@ -57,17 +58,21 @@ export function registerWhatsNewTests(test, withPage) {
   });
 
   test("What's new opens after a daemon upgrade without reloading the board", async t => {
+    const since = '0.42.0';
+    const version = '0.43.0';
+    const release = bundledReleases.find(release => release.version === version);
     await withPage(t, 1280, 'dark', async (page, fixture) => {
-      await expect.poll(() => getStored(page, seenKey)).toBe('0.39.0');
+      await expect.poll(() => getStored(page, seenKey)).toBe(since);
       await expect(popup(page)).toBeHidden();
-      fixture.behavior.whatsNew = { version: '0.42.0', releases };
+      fixture.behavior.whatsNew = { version, releases: [release] };
       await page.evaluate(() => window.__fixtureSSE.at(-1).onerror(new Event('error')));
       const dialog = popup(page);
-      await expect(dialog.getByText('0.39.0 → 0.42.0 · 3 releases')).toBeVisible({ timeout: 8000 });
+      await expect(dialog.getByRole('heading', { name: version, exact: true })).toBeVisible({ timeout: 8000 });
+      await expect(dialog.getByRole('heading', { level: 4 })).toHaveText(release.items.map(item => item.title));
       await dialog.getByRole('button', { name: 'got it' }).click();
       await expect(dialog).toBeHidden();
-      assert.equal(await getStored(page, seenKey), '0.42.0');
-    }, { whatsNew: { version: '0.39.0' } });
+      assert.equal(await getStored(page, seenKey), version);
+    }, { whatsNew: { version: since } });
   });
 
   for (const [theme, count] of [['dark', 3], ['light', 1]]) {

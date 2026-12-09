@@ -107,7 +107,8 @@ func (d *Daemon) searchTicketLookup(ctx context.Context, req web.TicketLookupReq
 	candidates := req.Scope == web.TicketLookupEpicCandidates
 	total := 0
 	best := make([]ticketLookupHit, 0, req.Limit)
-	consider := func(info web.TicketInfo, source, machine string) {
+	today := newBoardTodayFilter(req.Filters.Is)
+	consider := func(info web.TicketInfo, source, machine string, primary boardTodayTicket) {
 		if info.Status == string(ticket.StatusArchived) || (candidates && (!info.CanControl || info.Kind == string(ticket.KindEpic) || info.Parent != nil && info.Parent.ID == req.EpicID)) {
 			return
 		}
@@ -116,7 +117,9 @@ func (d *Daemon) searchTicketLookup(ctx context.Context, req web.TicketLookupReq
 		if latest := info.LastActivity(); latest != nil {
 			activity = *latest
 		}
-		if !matchesTicketLookup(info, machine, query, req.Filters, activity) {
+		if !matchesTicketLookup(info, machine, query, req.Filters, activity, func(flag string) bool {
+			return boardFlag(info, flag) || today.matches(flag, primary, info.WaitingForInput)
+		}) {
 			return
 		}
 		total++
@@ -140,11 +143,16 @@ func (d *Daemon) searchTicketLookup(ctx context.Context, req web.TicketLookupReq
 		copy(best[at+1:], best[at:])
 		best[at] = hit
 	}
-	if err := d.visitPrimaryLookup(ctx, req.EpicID, consider); err != nil {
+	if err := d.visitPrimaryLookup(ctx, req.EpicID, len(today.flags) > 0, consider); err != nil {
 		return web.TicketLookupResponse{}, err
 	}
-	if req.Scope == web.TicketLookupAllSources {
-		if err := d.visitSecondaryLookup(ctx, consider); err != nil {
+	// A secondary can only match through a legacy flag in a mixed OR query.
+	if req.Scope == web.TicketLookupAllSources && (len(req.Filters.Is) == 0 || slices.ContainsFunc(req.Filters.Is, func(flag string) bool {
+		return flag != "needs-input" && slices.Contains(boardLegacyFlags[:], flag)
+	})) {
+		if err := d.visitSecondaryLookup(ctx, func(info web.TicketInfo, source, machine string) {
+			consider(info, source, machine, boardTodayTicket{})
+		}); err != nil {
 			return web.TicketLookupResponse{}, err
 		}
 	}
@@ -155,7 +163,7 @@ func (d *Daemon) searchTicketLookup(ctx context.Context, req web.TicketLookupReq
 	return out, nil
 }
 
-func (d *Daemon) visitPrimaryLookup(ctx context.Context, owner string, visit func(web.TicketInfo, string, string)) error {
+func (d *Daemon) visitPrimaryLookup(ctx context.Context, owner string, includeToday bool, visit func(web.TicketInfo, string, string, boardTodayTicket)) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if owner != "" {
@@ -173,7 +181,12 @@ func (d *Daemon) visitPrimaryLookup(ctx context.Context, owner string, visit fun
 			return err
 		}
 		if ts.ticket.Status != ticket.StatusArchived {
-			visit(d.primaryBoardInfo(cfg, ts), "primary", d.instanceName)
+			var primary boardTodayTicket
+			if includeToday && primaryBoardVisible(cfg, ts.ticket) {
+				_, running := d.running[ts.ticket.ID]
+				primary = boardTodayTicket{ts.ticket, running}
+			}
+			visit(d.primaryBoardInfo(cfg, ts), "primary", d.instanceName, primary)
 		}
 	}
 	return nil
@@ -205,7 +218,7 @@ func (d *Daemon) visitSecondaryLookup(ctx context.Context, visit func(web.Ticket
 	return nil
 }
 
-func matchesTicketLookup(info web.TicketInfo, machine, query string, filters web.TicketLookupFilters, activity time.Time) bool {
+func matchesTicketLookup(info web.TicketInfo, machine, query string, filters web.TicketLookupFilters, activity time.Time, flagMatches func(string) bool) bool {
 	basename := ticketQueryPathBasename(info.Path)
 	project := info.Project
 	if project == "" {
@@ -216,29 +229,14 @@ func matchesTicketLookup(info web.TicketInfo, machine, query string, filters web
 		(info.Status != string(ticket.StatusOpen) && !matchesLookupTerms(filters.Machine, machine, false)) {
 		return false
 	}
-	if len(filters.Is) > 0 && !slices.ContainsFunc(filters.Is, func(flag string) bool {
-		switch flag {
-		case "needs-input":
-			return info.Source == "primary" && info.Kontora && info.IsRunning() && info.WaitingForInput
-		case "retry":
-			return info.Attempt > 0
-		case "scheduled":
-			return info.Status == string(ticket.StatusOpen) && info.ScheduledAt != ""
-		case "unmerged":
-			return info.Status == string(ticket.StatusDone) && info.MergeState == "unmerged"
-		default:
-			return false
-		}
-	}) {
-		return false
-	}
 	if len(filters.Active) > 0 && (activity.IsZero() || !slices.ContainsFunc(filters.Active, func(bounds web.TicketLookupTimeRange) bool {
 		ms := activity.UnixMilli()
 		return (bounds.Start == nil || ms >= *bounds.Start) && (bounds.End == nil || ms <= *bounds.End)
 	})) {
 		return false
 	}
-	return ticketQueryTextMatches(info, basename, query, info.Stage, info.Agent)
+	return ticketQueryTextMatches(info, basename, query, info.Stage, info.Agent) &&
+		(len(filters.Is) == 0 || slices.ContainsFunc(filters.Is, flagMatches))
 }
 
 func matchesLookupTerms(terms []web.TicketLookupTerm, field string, exactCase bool) bool {

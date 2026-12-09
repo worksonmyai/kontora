@@ -175,9 +175,7 @@ func (q BoardQueryRequest) validateFilters() error {
 		}
 	}
 	for _, flag := range q.Flags {
-		switch flag {
-		case "needs-input", "unmerged", "retry", "scheduled":
-		default:
+		if !validBoardFlag(flag) {
 			return fmt.Errorf("unknown board flag %q", flag)
 		}
 	}
@@ -187,6 +185,16 @@ func (q BoardQueryRequest) validateFilters() error {
 		}
 	}
 	return nil
+}
+
+func validBoardFlag(flag string) bool {
+	switch flag {
+	case "needs-input", "unmerged", "retry", "scheduled",
+		"shipped-today", "waiting", "scheduled-today", "failed-today", "running":
+		return true
+	default:
+		return false
+	}
 }
 
 func (q BoardQueryRequest) validateWindows() error {

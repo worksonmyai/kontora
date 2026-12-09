@@ -60,6 +60,7 @@ type boardRow struct {
 	info                                              web.TicketInfo
 	column, source, machine, project, group, sortTime string
 	state                                             *ticketState
+	running                                           bool
 	progressRank                                      int
 	progressTime                                      int64
 }
@@ -73,9 +74,15 @@ func boardColumn(status string) string {
 	}
 }
 
-func boardNeedsInput(t web.TicketInfo) bool {
-	return t.Source == "" && t.Kontora && t.WaitingForInput && t.ExecutionActive
+func primaryBoardVisible(cfg *config.Config, t *ticket.Ticket) bool {
+	return !t.IsPassiveEpic() && t.Status != ticket.StatusArchived && (cfg.IsBoardStatus(string(t.Status)) || t.IsRunning())
 }
+
+func boardNeedsInput(t web.TicketInfo) bool {
+	return (t.Source == "" || t.Source == "primary") && t.Kontora && t.WaitingForInput && t.ExecutionActive
+}
+
+var boardLegacyFlags = [...]string{"needs-input", "unmerged", "retry", "scheduled"}
 
 func boardFlag(t web.TicketInfo, flag string) bool {
 	switch flag {
@@ -87,6 +94,76 @@ func boardFlag(t web.TicketInfo, flag string) bool {
 		return t.Attempt > 0
 	case "scheduled":
 		return t.Status == "open" && t.ScheduledAt != ""
+	default:
+		return false
+	}
+}
+
+// Today flags narrow to primary Board rows, even in an all-sources read.
+// Share Today's calendar and evidence predicates without taking its snapshot
+// lock or walking its sidecars. Day bounds are only needed for date flags.
+type boardTodayFilter struct {
+	flags []string
+	day   web.TodayInfo
+}
+
+func newBoardTodayFilter(flags []string) boardTodayFilter {
+	var f boardTodayFilter
+	for _, flag := range flags {
+		switch flag {
+		case "shipped-today", "scheduled-today", "failed-today":
+			if f.day.UpdatedAt.IsZero() {
+				f.day.UpdatedAt = time.Now()
+				f.day.Start, f.day.End = todayDayBounds(f.day.UpdatedAt)
+			}
+		case "waiting", "running":
+		default:
+			continue
+		}
+		if !slices.Contains(f.flags, flag) {
+			f.flags = append(f.flags, flag)
+		}
+	}
+	return f
+}
+
+type boardTodayTicket struct {
+	ticket  *ticket.Ticket // nil for non-Board and secondary rows
+	running bool           // daemon reservation, not just status in_progress
+}
+
+func (f *boardTodayFilter) matches(flag string, primary boardTodayTicket, waiting bool) bool {
+	t := primary.ticket
+	if t == nil {
+		return false
+	}
+	switch flag {
+	case "shipped-today":
+		return t.Status == ticket.StatusDone && todayObserved(f.day, todayTime(t.CompletedAt))
+	case "waiting":
+		return primary.running && t.Kontora && waiting || t.Status == ticket.StatusHumanReview ||
+			!primary.running && todayBlockedRun(t) != nil
+	case "scheduled-today":
+		if t.Status != ticket.StatusOpen || !t.Kontora || t.Kind == ticket.KindEpic ||
+			t.HasOwnershipMetadata() || t.HasWorkflowWaitAuthority() || primary.running {
+			return false
+		}
+		at, ok := t.Schedule()
+		return ok && f.day.UpdatedAt.Before(at) && at.Before(f.day.End)
+	case "failed-today":
+		for i, h := range slices.Backward(t.History) {
+			if i < t.ImportedHistoryCount {
+				break
+			}
+			if h.Kind == "" && todayRunFailed(h.ExitCode, h.RunOutcome) && todayObserved(f.day, todayTime(h.CompletedAt)) {
+				return true
+			}
+		}
+		// Stats synthesizes a legacy standalone failure from a paused run
+		// with no corresponding history. Count it only with an actual end.
+		return t.Status == ticket.StatusPaused && todayObserved(f.day, todayTime(t.CompletedAt)) && simpleTicketEnded(t)
+	case "running":
+		return primary.running
 	default:
 		return false
 	}
@@ -295,10 +372,11 @@ func (d *Daemon) QueryBoard(ctx context.Context, q web.BoardQueryRequest) web.Bo
 	defer d.mu.Unlock()
 	res.BoardActivity = newBoardActivity(len(d.running))
 	for _, ts := range d.tickets {
-		if ts.ticket.IsPassiveEpic() || (!cfg.IsBoardStatus(string(ts.ticket.Status)) && !ts.ticket.IsRunning()) {
+		if !primaryBoardVisible(cfg, ts.ticket) {
 			continue
 		}
-		rows = append(rows, boardRow{info: d.primaryBoardInfo(cfg, ts), source: "primary", machine: name, state: ts})
+		_, running := d.running[ts.ticket.ID]
+		rows = append(rows, boardRow{info: d.primaryBoardInfo(cfg, ts), source: "primary", machine: name, state: ts, running: running})
 	}
 	if ctx.Err() != nil {
 		return res
@@ -314,7 +392,7 @@ func (d *Daemon) QueryBoard(ctx context.Context, q web.BoardQueryRequest) web.Bo
 
 func filterBoardRows(q web.BoardQueryRequest, res *web.BoardQueryResponse, rows []boardRow, statuses map[string]bool, custom []string, project func(*boardRow) web.TicketInfo) {
 	partitions := newBoardPartitions(&q)
-	filter := boardRowFilter{query: &q, text: archiveLower(q.Text), agentPick: archiveLower(q.AgentPick)}
+	filter := boardRowFilter{query: &q, text: archiveLower(q.Text), agentPick: archiveLower(q.AgentPick), today: newBoardTodayFilter(q.Flags)}
 	for i := range rows {
 		row := &rows[i]
 		row.column = boardColumn(row.info.Status)
@@ -355,6 +433,7 @@ func countBoardInventory(res *web.BoardQueryResponse, row *boardRow, statuses ma
 type boardRowFilter struct {
 	query           *web.BoardQueryRequest
 	text, agentPick string
+	today           boardTodayFilter
 }
 
 type boardFacetMatch struct {
@@ -362,18 +441,16 @@ type boardFacetMatch struct {
 	pass      bool
 }
 
-func (f boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *boardRow, basename string, input, sourceMatches bool) bool {
+func (f *boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *boardRow, basename string, input, sourceMatches bool) bool {
 	q, t := f.query, row.info
 	epicID := ticketQueryEpicID(t)
 	epic, machine, agent := archiveLower(epicID), archiveLower(row.machine), archiveLower(t.Agent)
 	projectTerm := len(q.Project) == 0 || boardMatchesToken(q.Project, row.project, archiveLower(row.project), true)
-	flag := len(q.Flags) == 0 || slices.ContainsFunc(q.Flags, func(name string) bool { return boardFlag(t, name) })
 	facets := [...]boardFacetMatch{
 		{"project", row.project, projectTerm},
 		{"agent", agent, boardMatchesToken(q.Agent, t.Agent, agent, false)},
 		{"machine", machine, t.Status == string(ticket.StatusOpen) || boardMatchesToken(q.Machine, row.machine, machine, false)},
 		{"epic", epic, boardMatchesToken(q.Epic, epicID, epic, false)},
-		{"is", "", flag},
 		{"project_pick", row.project, q.ProjectPick == "" || q.ProjectPick == row.project},
 	}
 	// Keep known facet values visible even when the row fails other filters.
@@ -392,23 +469,50 @@ func (f boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *bo
 		f.agentPick != "" && f.agentPick != agent || !q.MatchesActivity(t) || !ticketQueryTextMatches(t, basename, f.text) {
 		return false
 	}
-	countBoardFacets(res, t, facets[:], failed)
+	if failed > 1 {
+		return false
+	}
+	flagsPass := f.matchAndCountFlags(res.Facets["is"], row, failed == 0)
+	if !flagsPass {
+		failed++
+	}
+	countBoardFacets(res, facets[:], failed)
 	return failed == 0
 }
 
-func countBoardFacets(res *web.BoardQueryResponse, t web.TicketInfo, facets []boardFacetMatch, failed int) {
+func (f *boardRowFilter) matchAndCountFlags(counts map[string]int, row *boardRow, count bool) bool {
+	// Only compute Today facets for requested flags, notably to avoid
+	// scanning ticket history whenever the ordinary Board is refreshed.
+	if count {
+		for _, flag := range boardLegacyFlags {
+			if boardFlag(row.info, flag) {
+				counts[flag]++
+			}
+		}
+	}
+	var primary boardTodayTicket
+	if row.state != nil {
+		primary = boardTodayTicket{row.state.ticket, row.running}
+	}
+	matched := len(f.query.Flags) == 0
+	for _, flag := range f.today.flags {
+		if f.today.matches(flag, primary, row.info.WaitingForInput) {
+			matched = true
+			if count {
+				counts[flag]++
+			}
+		}
+	}
+	return matched || slices.ContainsFunc(f.query.Flags, func(flag string) bool { return boardFlag(row.info, flag) })
+}
+
+func countBoardFacets(res *web.BoardQueryResponse, facets []boardFacetMatch, failed int) {
 	// Each facet counts rows that pass all filters other than its own.
 	for _, f := range facets {
 		if failed > 1 || failed == 1 && f.pass {
 			continue
 		}
-		if f.key == "is" {
-			for _, name := range []string{"needs-input", "unmerged", "retry", "scheduled"} {
-				if boardFlag(t, name) {
-					res.Facets[f.key][name]++
-				}
-			}
-		} else if f.name != "" {
+		if f.name != "" {
 			res.Facets[f.key][f.name]++
 		}
 		if f.key == "project_pick" {

@@ -615,7 +615,8 @@ type Daemon struct {
 
 	// stats caches the Stats page payload and the sidecars it reads. It keeps
 	// its own lock so aggregation never holds d.mu across file I/O.
-	stats *statsCache
+	stats      *statsCache
+	todayBrief todayBriefingCache
 }
 
 type ticketState struct {

@@ -65,7 +65,7 @@ type TicketLookupTimeRange struct {
 }
 
 // Terms of one kind widen the match; different kinds narrow it. The browser
-// resolves its local calendar ranges before sending them to the daemon.
+// resolves explicit activity ranges; Today flags use the daemon's local day.
 type TicketLookupFilters struct {
 	Project []TicketLookupTerm      `json:"project,omitempty"`
 	Agent   []TicketLookupTerm      `json:"agent,omitempty"`
@@ -251,9 +251,7 @@ func (f TicketLookupFilters) validate() error {
 		}
 	}
 	for _, flag := range f.Is {
-		switch flag {
-		case "needs-input", "unmerged", "retry", "scheduled":
-		default:
+		if !validBoardFlag(flag) {
 			return errors.New("unknown ticket search flag")
 		}
 	}

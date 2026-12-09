@@ -27,6 +27,8 @@ func TestBoardQueryContract(t *testing.T) {
 		{"inclusive range", `{"view":"desktop","activity":[{"from_ms":0,"to_ms":0}],"windows":[{"column":"done","limit":50}]}`, 200},
 		{"nullable request", `null`, 400},
 		{"unknown field", `{"view":"desktop","active":[]}`, 400},
+		{"Today flags", `{"view":"desktop","flags":["shipped-today","waiting","scheduled-today","failed-today","running"]}`, 200},
+		{"flag needs the exact value", `{"view":"desktop","flags":["shipped"]}`, 400},
 		{"bad view", `{"view":"unknown"}`, 400},
 		{"empty interval", `{"view":"desktop","activity":[{}]}`, 400},
 		{"reversed interval", `{"view":"desktop","activity":[{"from_ms":1,"to_ms":0}]}`, 400},

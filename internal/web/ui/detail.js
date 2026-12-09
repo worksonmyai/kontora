@@ -835,6 +835,7 @@ export function kontoraDetail() {
       }
       if (h === '/new') return { view: 'new', ticketId: null };
       if (h === '/stats') return { view: 'stats', ticketId: null };
+      if (h === '/today') return { view: 'today', ticketId: null };
       if (h === '/more') return { view: 'more', ticketId: null };
       if (h.startsWith('/archive/t/') && h.length > 11) {
         const raw = h.slice(11);
@@ -878,6 +879,7 @@ export function kontoraDetail() {
       if (this.currentView === 'archive') return this.archiveDetailOpen() ? '#/archive/t/' + encodeURIComponent(this.selectedTicket.id) : '#/archive';
       if (this.currentView === 'new') return '#/new';
       if (this.currentView === 'stats') return '#/stats';
+      if (this.currentView === 'today') return '#/today';
       if (this.currentView === 'more') return '#/more';
       if (this.currentView === 'settings') {
         const params = new URLSearchParams();

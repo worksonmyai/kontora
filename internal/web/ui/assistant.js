@@ -538,6 +538,7 @@ export function kontoraAssistant(botID = '') {
 
     mobileAssistantLeave() {
       this.mobileAssistantContext = null;
+      this.todayFollowupContext = null;
       if (this.assistantView === 'inbox' && !this.companionEnabled()) this.assistantView = 'thread';
       this.closeAssistant({ persist: false });
     },
@@ -873,7 +874,7 @@ export function kontoraAssistant(botID = '') {
     // lines are sent. Each returns an array of lines or null; a name with no
     // method behind it is skipped, and ui_mixins.test.mjs fails the build when
     // one goes missing, because a renamed hook would otherwise go quiet.
-    _assistantContextHooks: ['detailPageContext', 'boardPageContext', 'statsPageContext', 'settingsPageContext'],
+    _assistantContextHooks: ['todayPageContext', 'detailPageContext', 'boardPageContext', 'statsPageContext', 'settingsPageContext'],
 
     // Collected fresh for every message, so the agent is told the page as of
     // that message rather than the one the chat opened on.

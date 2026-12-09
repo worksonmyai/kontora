@@ -38,11 +38,17 @@ function listSort(rows, { review = false, merge = false, ranked = false } = {}) 
 }
 
 function flagMatch(ticket, flag) {
+  const inToday = value => String(value || '').startsWith('2026-12-09T');
   switch (flag) {
     case 'needs-input': return waiting(ticket);
     case 'unmerged': return ticket.status === 'done' && ticket.merge_state === 'unmerged';
     case 'retry': return ticket.attempt > 0;
     case 'scheduled': return ticket.status === 'open' && !!ticket.scheduled_at;
+    case 'shipped-today': return primary(ticket) && ticket.status === 'done' && inToday(ticket.finished_at);
+    case 'waiting': return primary(ticket) && (waiting(ticket) || ticket.status === 'human_review' || ticket.workflow_wait?.outcome === 'blocked');
+    case 'scheduled-today': return primary(ticket) && ticket.status === 'open' && inToday(ticket.scheduled_at) && ticket.scheduled_at > '2026-12-09T16:08:00Z';
+    case 'failed-today': return primary(ticket) && (ticket.history || []).some(run => inToday(run.completed_at) && (run.exit_code > 0 || ['failed', 'protocol_error'].includes(run.run_outcome)));
+    case 'running': return primary(ticket) && active(ticket);
     default: assert.fail(`Unknown fixture query flag: ${flag}`);
   }
 }
@@ -207,7 +213,9 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
       if (!inView(t) || !picked(t) || (query.needs_input && !waiting(t))) continue;
       for (const key of [...facetKeys, 'is']) {
         if (!matches(t, query, facetValue, key)) continue;
-        if (key === 'is') flags.filter(flag => flagMatch(t, flag)).forEach(flag => inc(facets.is, flag));
+        if (key === 'is') {
+          for (const flag of new Set([...flags, ...(query.flags || [])])) if (flagMatch(t, flag)) inc(facets.is, flag);
+        }
         else {
           const name = facetName(t, key);
           if (name) inc(facets[key], name);

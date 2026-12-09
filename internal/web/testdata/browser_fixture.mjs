@@ -251,7 +251,29 @@ export function populatedStats(range = '90d') {
 }
 
 // Keys include source and id so a primary PUT cannot save a secondary namesake.
+export function populatedToday(project = '') {
+  const start = '2026-12-09T00:00:00Z';
+  const hours = Array.from({ length: 24 }, (_, hour) => {
+    const label = String(hour).padStart(2, '0') + ':00';
+    return { start: `2026-12-09T${label}:00Z`, label, working: hour >= 9 && hour < 16 ? [0.6, 2.4, 3.2, 1.8][hour % 4] : 0,
+      waiting: hour === 15 ? 0.4 : 0, scheduled: hour === 18 || hour === 22 };
+  });
+  return { start, end: '2026-12-10T00:00:00Z', updated_at: '2026-12-09T16:08:00Z',
+    shipped: project ? 2 : 4, unmerged: 2, questions: 1, review: 2, blocked: 1, running: 2, slots: 4, queued: 1,
+    oldest_waiting: '2026-12-09T14:00:00Z', failed_runs: 1, failed_automations: 0, scheduled_tickets: 1,
+    scheduled_automations: 1, stage_runs: 23, automation_runs: 4, automations_available: true, hours,
+    projects: [{ name: project || 'kontora', shipped: 2, waiting: 1, running: 2 }], briefing_enabled: true,
+    spend: { shipped: { micro_usd: 3280000, tokens: 1300000, priced: 10 }, other: { micro_usd: 1810000, tokens: 700000, priced: 8 },
+      automations: { micro_usd: 1060000, tokens: 400000, priced: 4 } } };
+}
+
+const rewrittenToday = { headline: 'Four tickets shipped today.', lede: 'Review the four tickets that need attention before starting more work.',
+  sections: ['Four tickets finished, and two are unmerged.', 'One question, two reviews and one blocked ticket need attention.',
+    'Two tickets are running and one is queued.', 'One stage run failed.', 'One ticket and one automation run are scheduled.'],
+  written_at: '2026-12-09T16:07:00Z' };
+
 export function fixtures({ base, assets, engine }, options = {}) {
+  const todayBriefings = new Map();
   const records = new Map();
   const assistantThreads = new Map((options.assistantThreads || []).map(thread => [thread.id, structuredClone(thread)]));
   const botDetails = new Map((options.botDetails || []).map(detail => [detail.profile.id, structuredClone(detail)]));
@@ -431,6 +453,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
     requests.push(`${method} ${path}`);
     const allowedQuery = /\/reactions(?:\/[^/]+)?$/.test(path) ? ['actor']
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
+      : ['/api/today', '/api/today/briefing'].includes(path) ? ['project']
       : path === '/api/whats-new' ? ['since']
       : /\/runs$/.test(path) ? ['offset', 'limit']
       : /\/runs\/\d+\/log$/.test(path) ? ['raw']
@@ -714,6 +737,12 @@ export function fixtures({ base, assets, engine }, options = {}) {
             return json(route, { error: 'No config file' }, 501);
           }
           return json(route, { content: rawConfig });
+        case '/api/today': {
+          const project = url.searchParams.get('project') || '';
+          const data = populatedToday(project);
+          data.briefing = todayBriefings.get(project) || (options.todayBriefing && !project ? rewrittenToday : undefined);
+          return readResponse(route, path, data);
+        }
         case '/api/stats': {
           const stats = options.populatedStats ? populatedStats(url.searchParams.get('range') || '90d')
             : { totals: { done: 1, runs: 2, first_pass_pct: 50 }, live: {}, days: [], buckets: [], stages: [], agents: [], projects: [] };
@@ -723,6 +752,13 @@ export function fixtures({ base, assets, engine }, options = {}) {
           return readResponse(route, path, stats);
         }
       }
+    }
+    if (method === 'POST' && path === '/api/today/briefing') {
+      const project = url.searchParams.get('project') || '';
+      mutations.push({ method, path, project });
+      await behavior.todayRewriteWait;
+      todayBriefings.set(project, rewrittenToday);
+      return json(route, rewrittenToday);
     }
     if (method === 'PUT' && path === '/api/config/theme') {
       assert.match(request.headers()['content-type'] || '', /^application\/json(?:;|$)/i);

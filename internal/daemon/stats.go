@@ -33,6 +33,7 @@ type statsCache struct {
 	mu       sync.Mutex
 	results  map[string]statsResult
 	sidecars map[string]statsSidecar
+	today    todayCache
 }
 
 type statsResult struct {
@@ -156,48 +157,9 @@ func (d *Daemon) statsTicketsLocked(cfg *config.Config, now time.Time) ([]statsT
 				Created:     cloneTime(t.Created),
 				StartedAt:   cloneTime(t.StartedAt),
 				CompletedAt: cloneTime(t.CompletedAt),
-				History:     make([]stats.Run, 0, len(t.History)),
 			},
-			paths: make([]string, 0, len(t.History)),
 		}
-		// Both indices are counted from the rows before this one, the way the
-		// daemon keys a run, rather than read off the row: the run field only
-		// landed in 2026-08-08 and every older row carries a zero, which would
-		// report the whole history as first-pass.
-		files := map[string]int{}    // sidecar key: every row of the stage
-		attempts := map[string]int{} // attempt index: stage runs alone
-		for i, h := range t.History {
-			file := files[h.Stage]
-			files[h.Stage] = file + 1
-			attempt := attempts[h.Stage]
-			if h.Kind == "" {
-				attempts[h.Stage] = attempt + 1
-			}
-			// Imported runs reserve indexes without contributing local statistics.
-			if t.IsImportedHistory(i) {
-				continue
-			}
-			st.ticket.History = append(st.ticket.History, stats.Run{
-				Stage:               h.Stage,
-				Agent:               h.Agent,
-				ExitCode:            h.ExitCode,
-				RunOutcome:          string(h.RunOutcome),
-				OutcomeReason:       h.OutcomeReason,
-				InvocationID:        h.InvocationID,
-				WorkflowExecutionID: h.WorkflowExecutionID,
-				NodeVisitID:         h.NodeVisitID,
-				Continuation:        h.Continuation,
-				Run:                 attempt,
-				StartedAt:           cloneTime(h.StartedAt),
-				CompletedAt:         cloneTime(h.CompletedAt),
-				Kind:                h.Kind,
-			})
-			st.paths = append(st.paths, statsSidecarPath(logsDir, t.ID, h.Stage, file))
-		}
-		if run, path, ok := simpleTicketRun(cfg, logsDir, t); ok {
-			st.ticket.History = append(st.ticket.History, run)
-			st.paths = append(st.paths, path)
-		}
+		st.ticket.History, st.paths = statsHistory(cfg, logsDir, t, time.Time{})
 		out = append(out, st)
 
 		if t.Status == ticket.StatusHumanReview {
@@ -218,6 +180,70 @@ func (d *Daemon) statsTicketsLocked(cfg *config.Config, now time.Time) ([]statsT
 	}
 	slices.Sort(live.Busy)
 	return out, live
+}
+
+// statsHistory projects local runs and their sidecar paths. A nonzero cutoff
+// keeps only runs starting or ending at or after it, without renumbering tapes.
+func statsHistory(cfg *config.Config, logsDir string, t *ticket.Ticket, since time.Time) ([]stats.Run, []string) {
+	var runs []stats.Run
+	var paths []string
+	if since.IsZero() {
+		runs = make([]stats.Run, 0, len(t.History))
+		paths = make([]string, 0, len(t.History))
+	}
+	recent := func(start, end *time.Time) bool {
+		return since.IsZero() || start != nil && !start.Before(since) || end != nil && !end.Before(since)
+	}
+	if !since.IsZero() && !recent(t.StartedAt, t.CompletedAt) && !slices.ContainsFunc(t.History, func(h ticket.HistoryEntry) bool {
+		return recent(h.StartedAt, h.CompletedAt)
+	}) {
+		return nil, nil
+	}
+	// Both indices come from the preceding rows: old rows carry a zero Run
+	// field, and imported rows and annotations reserve a tape index too.
+	files := map[string]int{}
+	attempts := map[string]int{}
+	for i, h := range t.History {
+		file := files[h.Stage]
+		files[h.Stage] = file + 1
+		attempt := attempts[h.Stage]
+		if h.Kind == "" {
+			attempts[h.Stage] = attempt + 1
+		}
+		if t.IsImportedHistory(i) || !recent(h.StartedAt, h.CompletedAt) {
+			continue
+		}
+		model := ""
+		if !since.IsZero() {
+			// Today pricing can fall back to the model passed at launch.
+			// Stats' displayed agent model is still based only on tapes.
+			model = h.Model
+		}
+		runs = append(runs, stats.Run{
+			Stage:               h.Stage,
+			Agent:               h.Agent,
+			Model:               model,
+			ExitCode:            h.ExitCode,
+			RunOutcome:          string(h.RunOutcome),
+			OutcomeReason:       h.OutcomeReason,
+			InvocationID:        h.InvocationID,
+			WorkflowExecutionID: h.WorkflowExecutionID,
+			NodeVisitID:         h.NodeVisitID,
+			Continuation:        h.Continuation,
+			Run:                 attempt,
+			StartedAt:           cloneTime(h.StartedAt),
+			CompletedAt:         cloneTime(h.CompletedAt),
+			Kind:                h.Kind,
+		})
+		paths = append(paths, statsSidecarPath(logsDir, t.ID, h.Stage, file))
+	}
+	if recent(t.StartedAt, t.CompletedAt) {
+		if run, path, ok := simpleTicketRun(cfg, logsDir, t); ok {
+			runs = append(runs, run)
+			paths = append(paths, path)
+		}
+	}
+	return runs, paths
 }
 
 // Legacy standalone runs have no history row. Their timestamps and sidecars

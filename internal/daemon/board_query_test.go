@@ -79,6 +79,143 @@ func TestBoardQueryAndTicketLookupUnicodeParity(t *testing.T) {
 	assert.Zero(t, d.QueryBoard(t.Context(), board).Total)
 }
 
+func TestBoardQueryTodayFlagsMatchTicketLookup(t *testing.T) {
+	now := time.Now()
+	start, next := todayDayBounds(now)
+	if next.Sub(now) < 10*time.Second {
+		t.Skip("the server's day is about to roll over")
+	}
+	later := now.Add(next.Sub(now) / 2)
+	d := &Daemon{tickets: make(map[string]*ticketState), running: map[string]context.CancelFunc{
+		"question": nil, "running": nil,
+	}, waiting: map[string]waitingState{
+		"question": {}, "stale-question": {},
+	}, secondary: map[string]*secondaryCatalog{
+		"team": {source: web.TicketSourceInfo{Name: "Team", Available: true}, board: map[string]web.TicketInfo{
+			"shipped": {ID: "shipped", Source: "team", Status: "done", FinishedAt: &start, MergeState: "unmerged"},
+			"review":  {ID: "review", Source: "team", Status: "human_review"},
+			"running": {ID: "running", Source: "team", Status: "in_progress", ExecutionActive: true, Kontora: true, WaitingForInput: true},
+			"later":   {ID: "later", Source: "team", Status: "open", ScheduledAt: later.Format(time.RFC3339Nano)},
+		}},
+	}}
+	d.cfg.Store(&config.Config{})
+	add := func(id string, tk ticket.Ticket) {
+		tk.ID, tk.Body, tk.Kontora = id, "# "+id, true
+		d.tickets[id] = &ticketState{ticket: &tk, modTime: now}
+	}
+	add("shipped", ticket.Ticket{Status: ticket.StatusDone, CompletedAt: &start})
+	add("only-edited", ticket.Ticket{Status: ticket.StatusDone, Created: &start})
+	add("past-completion", ticket.Ticket{Status: ticket.StatusDone, CompletedAt: new(start.Add(-time.Nanosecond)),
+		History: []ticket.HistoryEntry{{CompletedAt: &start, Kind: ticket.KindAnnotation}}})
+	add("review", ticket.Ticket{Status: ticket.StatusHumanReview})
+	add("question", ticket.Ticket{Status: ticket.StatusInProgress})
+	add("stale-question", ticket.Ticket{Status: ticket.StatusInProgress})
+	add("running", ticket.Ticket{Status: "custom_running", RunningStatus: "custom_running"})
+	add("passive", ticket.Ticket{Status: ticket.StatusInProgress, Kind: ticket.KindEpic})
+	blocked := ticket.HistoryEntry{Stage: "build", WorkflowExecutionID: "exec-2", NodeVisitID: "visit-2", CompletedAt: &start, RunOutcome: ticket.RunOutcomeBlocked}
+	add("blocked", ticket.Ticket{Status: ticket.StatusPaused, Stage: "build", History: []ticket.HistoryEntry{blocked},
+		GraphState: &ticket.GraphState{ExecutionID: "exec-2", VisitID: "visit-2"}})
+	add("stale-block", ticket.Ticket{Status: ticket.StatusPaused, Stage: "build", History: []ticket.HistoryEntry{blocked},
+		GraphState: &ticket.GraphState{ExecutionID: "exec-2", VisitID: "visit-3"}})
+	add("retried-block", ticket.Ticket{Status: ticket.StatusPaused, Stage: "build", StartedAt: &now, History: []ticket.HistoryEntry{blocked},
+		GraphState: &ticket.GraphState{ExecutionID: "exec-2", VisitID: "visit-2"}})
+	add("later", ticket.Ticket{Status: ticket.StatusOpen, ScheduledAt: later.Format(time.RFC3339Nano)})
+	add("overdue", ticket.Ticket{Status: ticket.StatusOpen, ScheduledAt: start.Add(-time.Second).Format(time.RFC3339)})
+	add("next-day", ticket.Ticket{Status: ticket.StatusOpen, ScheduledAt: next.Format(time.RFC3339)})
+	add("already-picked", ticket.Ticket{Status: ticket.StatusTodo, ScheduledAt: later.Format(time.RFC3339Nano)})
+	add("malformed", ticket.Ticket{Status: ticket.StatusOpen, ScheduledAt: "in an hour"})
+	add("remotely-managed", ticket.Ticket{Status: ticket.StatusOpen, ScheduledAt: later.Format(time.RFC3339Nano), Managed: &ticket.ManagedOwnership{}})
+	failure := ticket.HistoryEntry{StartedAt: &start, CompletedAt: &start, RunOutcome: ticket.RunOutcomeFailed}
+	add("failed", ticket.Ticket{Status: ticket.StatusPaused, History: []ticket.HistoryEntry{failure, failure}})
+	add("archived-failure", ticket.Ticket{Status: ticket.StatusArchived, History: []ticket.HistoryEntry{failure}})
+	add("hidden-failure", ticket.Ticket{Status: "foreign", History: []ticket.HistoryEntry{failure}})
+	add("imported-failure", ticket.Ticket{Status: ticket.StatusPaused, ImportedHistoryCount: 1, History: []ticket.HistoryEntry{failure}})
+	add("legacy-failure", ticket.Ticket{Status: ticket.StatusPaused, StartedAt: &start, CompletedAt: &start})
+
+	for _, tc := range []struct {
+		flag string
+		want []string
+	}{
+		{"shipped-today", []string{"shipped"}},
+		{"waiting", []string{"question", "review", "blocked"}},
+		{"running", []string{"question", "running"}},
+		{"scheduled-today", []string{"later"}},
+		{"failed-today", []string{"failed", "legacy-failure"}},
+	} {
+		t.Run(tc.flag, func(t *testing.T) {
+			board := d.QueryBoard(t.Context(), web.BoardQueryRequest{View: "desktop", Flags: []string{tc.flag},
+				Windows: []web.BoardWindow{{Column: ":results", Limit: 30}}})
+			require.Len(t, board.Windows, 1)
+			assert.Equal(t, len(tc.want), board.Total)
+			assert.Equal(t, len(tc.want), board.Facets["is"][tc.flag])
+			var ids []string
+			for _, hit := range board.Windows[0].Tickets {
+				assert.Empty(t, hit.Source)
+				ids = append(ids, hit.ID)
+			}
+			assert.ElementsMatch(t, tc.want, ids)
+			lookup, err := d.LookupTickets(t.Context(), web.TicketLookupRequest{Mode: "search", Scope: "all", Limit: 30,
+				Filters: web.TicketLookupFilters{Is: []string{tc.flag}}})
+			require.NoError(t, err)
+			assert.Equal(t, len(tc.want), *lookup.Total)
+			ids = nil
+			for _, hit := range lookup.Tickets {
+				assert.Equal(t, "primary", hit.Source)
+				ids = append(ids, hit.ID)
+			}
+			assert.ElementsMatch(t, tc.want, ids)
+		})
+	}
+
+	// Same-key flags OR together, but a legacy match does not make the secondary
+	// appear in shipped-today's facet count. Duplicate flags do not double count.
+	flags := []string{"shipped-today", "shipped-today", "unmerged"}
+	board := d.QueryBoard(t.Context(), web.BoardQueryRequest{View: "desktop", Flags: flags})
+	assert.Equal(t, 2, board.Total)
+	assert.Equal(t, 1, board.Facets["is"]["shipped-today"])
+	assert.Equal(t, 1, board.Facets["is"]["unmerged"])
+	lookup, err := d.LookupTickets(t.Context(), web.TicketLookupRequest{Mode: "search", Scope: "all", Limit: 30,
+		Filters: web.TicketLookupFilters{Is: flags}})
+	require.NoError(t, err)
+	assert.Equal(t, 2, *lookup.Total)
+	assert.NotContains(t, d.QueryBoard(t.Context(), web.BoardQueryRequest{View: "desktop"}).Facets["is"], "failed-today")
+}
+
+func TestBoardQueryTodayDayEdges(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	now := time.Date(2026, 3, 8, 12, 0, 0, 0, loc)
+	start, end := todayDayBounds(now)
+	require.Equal(t, 23*time.Hour, end.Sub(start))
+	filter := boardTodayFilter{day: web.TodayInfo{Start: start, End: end, UpdatedAt: now}}
+	for _, tc := range []struct {
+		name                        string
+		at                          time.Time
+		observed, scheduledForToday bool
+	}{
+		{"prior local day", start.Add(-time.Nanosecond), false, false},
+		{"first instant of day", start, true, false},
+		{"now", now, true, false},
+		{"one tick after now", now.Add(time.Nanosecond), false, true},
+		{"last instant of day", end.Add(-time.Nanosecond), false, true},
+		{"next local day", end, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Stored timestamps are often in UTC; day's zone is still the daemon's.
+			at := tc.at.UTC()
+			assert.Equal(t, tc.observed, filter.matches("shipped-today", boardTodayTicket{ticket: &ticket.Ticket{
+				Status: ticket.StatusDone, CompletedAt: &at,
+			}}, false))
+			assert.Equal(t, tc.observed, filter.matches("failed-today", boardTodayTicket{ticket: &ticket.Ticket{
+				Status: ticket.StatusPaused, History: []ticket.HistoryEntry{{CompletedAt: &at, ExitCode: 1}},
+			}}, false))
+			assert.Equal(t, tc.scheduledForToday, filter.matches("scheduled-today", boardTodayTicket{ticket: &ticket.Ticket{
+				Status: ticket.StatusOpen, Kontora: true, ScheduledAt: at.Format(time.RFC3339Nano),
+			}}, false))
+		})
+	}
+}
+
 func TestBoardQueryAcrossSources(t *testing.T) {
 	h := newHarness(t)
 	dir := t.TempDir()

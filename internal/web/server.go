@@ -131,6 +131,8 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("GET /api/tickets", s.handleListTickets)
 	mux.HandleFunc("POST /api/tickets", s.handleCreateTicket)
 	mux.HandleFunc("GET /api/stats", s.handleGetStats)
+	mux.HandleFunc("GET /api/today", s.handleToday)
+	mux.HandleFunc("POST /api/today/briefing", s.handleToday)
 	mux.HandleFunc("GET /api/plugins", s.handleListPlugins)
 	mux.HandleFunc("POST /api/plugins/{name}/reload", s.handleReloadPlugin)
 	mux.HandleFunc("GET /api/config", s.handleConfig)

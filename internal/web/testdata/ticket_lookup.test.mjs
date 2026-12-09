@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { kontoraAssistant } from '../ui/assistant.js';
+import { kontoraBoardFilters } from '../ui/board_filters.js';
+import { kontoraBoardQuery } from '../ui/board_query.js';
 import { kontoraEpics } from '../ui/epics.js';
 import { kontoraFilter } from '../ui/filter.js';
 import { kontoraMarkdown } from '../ui/markdown.js';
@@ -57,6 +59,27 @@ test('a replaced search owns both the HTTP body and the applied result', async t
   requests[0].reply({ tickets: [row('old')], total: 1 });
   await Promise.all([first, latest]);
   assert.deepEqual(applied, [[row('newest')]]);
+});
+
+test('Today flags survive Board URL normalization and reach both scoped APIs', async t => {
+  const { state, requests } = lookupApp(t, kontoraBoardFilters(), kontoraBoardQuery(), {
+    _boardScopeStarting: false,
+    expandedColumns: () => [{ key: 'done' }],
+  });
+  const flags = ['shipped-today', 'waiting', 'scheduled-today', 'failed-today', 'running'];
+  const tokens = flags.map(flag => `is:${flag}`).join(' ');
+  state.boardFilterTokens = state.boardFilterNormalize(`project:="UI team" ${tokens} is:shipped`);
+  assert.equal(state.boardFilterTokens, `project:="UI team" ${tokens}`);
+  const { query } = state.scopedBoardPlan();
+  assert.deepEqual(query.flags, flags);
+  assert.deepEqual(query.project, [{ value: 'UI team', exact: true }]);
+  assert.deepEqual(query.activity, []);
+  assert.equal(query.day, undefined);
+  assert.equal(query.time_zone, undefined);
+  const lookup = state.ticketLookupSearch('test', tokens, { scope: 'all', limit: 6 });
+  assert.deepEqual(requests[0].body.filters, { is: flags });
+  requests[0].reply({ tickets: [], total: 0 });
+  await lookup;
 });
 
 test('exact refs batch, preserve folder identity and fence off invalidated results', async t => {

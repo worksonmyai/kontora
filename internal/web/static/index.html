@@ -6233,32 +6233,41 @@
                         <h2 id="settings-web-auth-title">Authentication</h2>
                         <p>The daemon’s shared credential for API and WebSocket requests.</p>
                       </div>
-                      <span class="settings-chip" :data-tone="settingsWebTokenConfigured() ? 'ok' : 'warn'"
-                            x-text="settingsWebTokenConfigured() ? 'YAML token set' : 'YAML token unset'"></span>
+                      <span class="settings-chip" :data-tone="settingsWebTokenConfigured() ? 'ok' : 'warn'" x-text="settingsWebTokenStatus()"></span>
                       <span class="settings-chip" data-tone="accent" x-show="settingsPathDirty('web.token')">1 change</span>
                     </header>
                     <div class="settings-row" :data-modified="settingsPathDirty('web.token') || null">
                       <div>
                         <div class="settings-web-field-label">
-                          <label class="settings-label" for="web-token">Access token</label>
+                          <label for="web-token" class="settings-label" x-text="fieldInfo(['web', 'token']).label">Access token</label>
                           <span class="settings-chip" data-tone="accent" x-show="settingsPathDirty('web.token')">Modified</span>
                         </div>
                         <code class="settings-key">web.token</code>
                       </div>
                       <div class="settings-web-row-body">
-                        <div class="settings-web-field">
-                          <svg class="settings-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-                          </svg>
-                          <input id="web-token" :type="settingsShowToken ? 'text' : 'password'" x-model="settingsConfig.web.token" class="settings-input settings-web-token-input" autocomplete="off"
-                                 autocapitalize="none" spellcheck="false" placeholder="No token in config.yaml" aria-describedby="settings-web-token-help">
-                          <button type="button" class="settings-icon-button settings-web-show-token" :aria-label="settingsShowToken ? 'Hide access token' : 'Show access token'"
-                                  :title="settingsShowToken ? 'Hide access token' : 'Show access token'" @click="settingsShowToken = !settingsShowToken">
-                            <svg class="settings-icon" aria-hidden="true" viewBox="0 0 24 24">
-                              <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/><path x-show="settingsShowToken" d="m4 4 16 16"/>
+                        <template x-if="settingsConfig.web.tokenFile !== null">
+                          <div class="settings-web-row-body">
+                            <input id="web-token" type="text" :value="settingsConfig.web.tokenFile" readonly
+                                   aria-describedby="web-token-file-help" class="settings-input font-mono">
+                            <p id="web-token-file-help" class="settings-help">On the daemon host, run <code>kontora config edit --config PATH</code> with the daemon’s config path.</p>
+                            <p class="settings-help settings-web-callout">If the web listener is enabled and <code>KONTORA_WEB_TOKEN</code> does not override the file, the daemon checks the file at startup. Startup fails if the file cannot supply a valid token.</p>
+                          </div>
+                        </template>
+                        <template x-if="settingsConfig.web.tokenFile === null">
+                          <div class="settings-web-field">
+                            <svg class="settings-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                              <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
                             </svg>
-                          </button>
-                        </div>
+                            <input id="web-token" :type="settingsShowToken ? 'text' : 'password'" x-model="settingsConfig.web.token" class="settings-input settings-web-token-input" autocomplete="off"
+                                   autocapitalize="none" spellcheck="false" placeholder="No token in config.yaml" aria-describedby="settings-web-token-help">
+                            <button type="button" class="settings-icon-button settings-web-show-token" :aria-label="settingsShowToken ? 'Hide access token' : 'Show access token'"
+                                    :title="settingsShowToken ? 'Hide access token' : 'Show access token'" @click="settingsShowToken = !settingsShowToken">
+                              <svg class="settings-icon" aria-hidden="true" viewBox="0 0 24 24">
+                                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/><path x-show="settingsShowToken" d="m4 4 16 16"/>
+                              </svg>
+                            </button>
+                          </div>
+                        </template>
                         <p class="settings-help settings-web-callout" data-tone="warn" x-show="!settingsWebTokenConfigured()" x-cloak>
                           An empty YAML field does not tell you whether authentication is on. For Pocket ID deployments, keep this field empty and set the daemon token in its service environment.
                         </p>

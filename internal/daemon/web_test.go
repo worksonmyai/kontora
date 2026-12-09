@@ -811,40 +811,51 @@ a note
 }
 
 func TestDaemon_WebServerStarts(t *testing.T) {
-	h := newHarness(t)
-	enabled := true
-	h.cfg.Web = config.Web{Enabled: &enabled, Host: "127.0.0.1", Port: 0}
-	d := h.newDaemon(h.cfg)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	h.writeTicket("tst-ws1.md", h.taskMD("tst-ws1", "open", "one-stage"))
-
-	errCh := runDaemonReady(ctx, t, d)
-
-	// The server started with port 0 — we need to find the actual port.
-	// We can't easily get it from the daemon since Server is local to Run().
-	// Instead, we verify the daemon doesn't fail to start (which covers
-	// the lifecycle test). For full HTTP testing, see below.
-	cancel()
-	require.NoError(t, <-errCh)
-}
-
-func TestDaemon_WebServerDisabled(t *testing.T) {
-	h := newHarness(t)
-	disabled := false
-	h.cfg.Web = config.Web{Enabled: &disabled}
-	d := h.newDaemon(h.cfg)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	errCh := runDaemonReady(ctx, t, d)
-
-	// Daemon runs fine without web server.
-	cancel()
-	require.NoError(t, <-errCh)
+	for _, tc := range []struct {
+		name, fixture, data, override, wantErr string
+		disabled                               bool
+	}{
+		{name: "no token"},
+		{name: "missing file", fixture: "missing", wantErr: "no such file"},
+		{name: "empty file", fixture: "file", wantErr: "is empty"},
+		{name: "invalid bytes", fixture: "file", data: "private-token\x00", wantErr: "printable ASCII"},
+		{name: "FIFO", fixture: "fifo", wantErr: "regular file"},
+		{name: "override skips file", fixture: "missing", override: "env-token"},
+		{name: "invalid override", fixture: "missing", override: "env-token\ninvalid", wantErr: "invalid HTTP header character"},
+		{name: "disabled listener skips file", fixture: "missing", disabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.cfg.Web = config.Web{Enabled: new(!tc.disabled), Host: "127.0.0.1"}
+			if tc.fixture != "" {
+				path := filepath.Join(t.TempDir(), "token")
+				h.cfg.Web.Token.File = path
+				switch tc.fixture {
+				case "file":
+					require.NoError(t, os.WriteFile(path, []byte(tc.data), 0o600))
+				case "fifo":
+					require.NoError(t, syscall.Mkfifo(path, 0o600))
+				}
+			}
+			d := h.newDaemon(h.cfg, WithWebTokenOverride(tc.override))
+			if tc.wantErr != "" {
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				err := d.Run(ctx)
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.NotContains(t, err.Error(), "private-token")
+				assert.NotContains(t, err.Error(), "env-token")
+				assert.Nil(t, d.webAddr.Load())
+				return
+			}
+			runDaemon(t, d)
+			if tc.disabled {
+				assert.Nil(t, d.webAddr.Load())
+			} else {
+				require.NotNil(t, d.webAddr.Load())
+			}
+		})
+	}
 }
 
 func TestDaemon_WebServerAPI(t *testing.T) {

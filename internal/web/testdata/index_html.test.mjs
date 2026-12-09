@@ -9773,14 +9773,23 @@ test("index.html renders every settings section the rail lists", () => {
   assert.equal(html.includes(`x-model="settingsConfig.stages[name].timeout"`), true);
   assert.equal(/settingsConfig\.stages\[name\]\.timeout"[\s\S]{0,300}?placeholder="30m"/.test(html), false);
 
-  // The daemon token is the credential for every /api and /ws call, so it is
-  // masked until asked for.
-  assert.match(html, /id="web-token" :type="settingsShowToken \? 'text' : 'password'"/);
-
   const assistant = settingsSectionMarkup(html, "assistant");
   assert.match(assistant, /pickerHost: 'settings-assistant'/);
   assert.match(assistant, /id="as-autonomy" role="radiogroup" tabindex="-1"/);
   assert.match(assistant, /type="radio" name="settings-assistant-autonomy"[^>]+x-model="settingsConfig\.assistant\.autonomy"/);
+});
+
+test("Settings shows either the read-only token file path or a masked literal token", () => {
+  const web = settingsSectionMarkup(fs.readFileSync(htmlPath, "utf8"), "web");
+  const file = web.match(/<template x-if="settingsConfig\.web\.tokenFile !== null">([\s\S]*?)<\/template>/)?.[1];
+  const literal = web.match(/<template x-if="settingsConfig\.web\.tokenFile === null">([\s\S]*?)<\/template>/)?.[1];
+  assert.ok(file && literal);
+  assert.match(web, /<label for="web-token"/);
+  assert.match(file, /<input id="web-token" type="text" :value="settingsConfig\.web\.tokenFile" readonly/);
+  assert.match(file, /On the daemon host, run <code>kontora config edit --config PATH<\/code> with the daemon’s config path/);
+  assert.doesNotMatch(file, /x-model|settingsShowToken/);
+  assert.match(literal, /id="web-token" :type="settingsShowToken \? 'text' : 'password'" x-model="settingsConfig\.web\.token"/);
+  assert.match(literal, /@click="settingsShowToken = !settingsShowToken"/);
 });
 
 test("replacement picker and permission controls retain unset and repair stale values", async () => {

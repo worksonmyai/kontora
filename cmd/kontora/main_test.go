@@ -50,15 +50,22 @@ func TestLocalRunChecksBoard(t *testing.T) {
 	require.NoError(t, os.Symlink(child, childAlias))
 	for _, tc := range []struct {
 		name, requested, advertised, id string
-		wantPost                        bool
+		wantPost, fileToken             bool
 	}{
 		{name: "other board", requested: board, advertised: other, id: sharedID},
 		{name: "same board through symlink", requested: board, advertised: alias, id: sharedID, wantPost: true},
+		{name: "file reference with client token", requested: board, advertised: board, id: sharedID, wantPost: true, fileToken: true},
+		{name: "file reference on other board", requested: board, advertised: other, id: sharedID, fileToken: true},
 		{name: "symlink with a parent component", requested: childAlias + "/..", advertised: board, id: boardOnlyID, wantPost: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var gets, posts atomic.Int32
+			const clientToken = "local-client-token"
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.fileToken && !assert.Equal(t, "Bearer "+clientToken, r.Header.Get("Authorization")) {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
 				if r.Method == http.MethodPost {
 					posts.Add(1)
 				}
@@ -77,9 +84,14 @@ func TestLocalRunChecksBoard(t *testing.T) {
 			defer srv.Close()
 			cfg := filepath.Join(t.TempDir(), "config.yaml")
 			content := fmt.Sprintf("tickets_dir: %q\nagents:\n  claude:\n    binary: true\nweb:\n  host: 127.0.0.1\n  port: %d\n", tc.requested, srv.Listener.Addr().(*net.TCPAddr).Port)
+			var env []string
+			if tc.fileToken {
+				content += fmt.Sprintf("  token: {file: %q}\n", filepath.Join(t.TempDir(), "daemon-only-token"))
+				env = []string{"KONTORA_TOKEN=" + clientToken}
+			}
 			require.NoError(t, os.WriteFile(cfg, []byte(content), 0o600))
 
-			out, err := runCLI(t, nil, "run", "--config", cfg, tc.id)
+			out, err := runCLI(t, env, "run", "--config", cfg, tc.id)
 			assert.EqualValues(t, 1, gets.Load())
 			if tc.wantPost {
 				require.NoError(t, err, out)

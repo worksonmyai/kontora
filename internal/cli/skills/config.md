@@ -2,8 +2,9 @@
 
 One YAML file. Unknown fields are rejected, so a typo fails to load rather than
 being ignored. In local mode, `kontora config` reads the saved configuration,
-applies defaults and masks `web.token`. In remote mode it lists the daemon's
-pipelines, agents and custom statuses.
+applies defaults, masks literal `web.token` values, and shows file references
+without resolving them. In remote mode it lists the daemon's pipelines, agents
+and custom statuses.
 
 `--config` selects the file explicitly. Otherwise Kontora uses `$KONTORA_CONFIG`,
 then an existing `./.kontora/config.yaml`, then `$XDG_CONFIG_HOME/kontora/config.yaml`
@@ -48,9 +49,8 @@ For setup and examples, see the [Configuration reference](https://worksonmyai.gi
 | `agents`, `stages`, `pipelines`, `projects` | none | See their sections. |
 | `notifications`, `web`, `assistant`, `plannotator`, `metrics` | see section | See their sections. |
 
-For `tickets_dir` alone the environment beats the file: `--tickets-dir`, then
-`$KONTORA_TICKETS_DIR`, then `$TICKETS_DIR`, then the config. Every other
-setting is the other way round.
+For `tickets_dir`, precedence is `--tickets-dir`, then `$KONTORA_TICKETS_DIR`,
+then `$TICKETS_DIR`, then the config.
 
 All paths take `~`, expanded at runtime rather than at load.
 
@@ -593,24 +593,23 @@ web:
 ```
 
 The daemon's dashboard and HTTP API.
-`KONTORA_WEB_TOKEN` overrides `token` on the daemon side.
 
 | Field | Default | Description |
 |-------|---------|-------------|
 | `enabled` | `true` | Start the dashboard and the HTTP API with the daemon. |
 | `host` | `127.0.0.1` | Bind address. |
 | `port` | `8080` | Listen port. |
-| `token` | `""` | Shared bearer token for `/api/*` and `/ws/*`. Empty leaves the API open. |
+| `token` | `""` | Shared bearer token for `/api/*` and `/ws/*`. Accepts a literal string or a file reference. Without a daemon token, the API is open. |
 | `allowed_hosts` | `[]` | Extra `Host` header values the server answers. |
 | `bb_origin` | `""` | Exact loopback bb origin, including port, allowed to frame `/embed/bb`. Requires a restart. With a token, every accepted host can serve `/embed/bb`; a remote daemon needs HTTPS. |
 | `theme` | `system` | Dashboard theme: `system`, `light` or `dark`. |
 
-Local commands such as `run` and `changes` require `web.enabled`. They connect
-to `web.port` over loopback and send `web.token`. If `web.token` is empty, they
-send `KONTORA_TOKEN`, so a daemon started with `KONTORA_WEB_TOKEN` needs the
-same value in `KONTORA_TOKEN` for local commands. If `web.host` is
-`0.0.0.0`, the CLI connects to `127.0.0.1`. If `web.host` is `::`, the daemon
-listens on the IPv6 wildcard and the local CLI connects to `::1`.
+Local commands such as `run` and `changes` require `web.enabled`. The local
+CLI and TUI connect to `web.port` over loopback. They prefer a nonempty literal
+`web.token` and otherwise use `KONTORA_TOKEN`. Neither client opens a referenced
+token file. If `web.host` is `0.0.0.0`, the CLI connects to `127.0.0.1`. If
+`web.host` is `::`, the daemon listens on the IPv6 wildcard and the local CLI
+connects to `::1`.
 
 Before acting, the CLI reads `/api/config` and checks that the daemon serves
 the same directory as the CLI's effective `tickets_dir`. A symlink to the same
@@ -620,6 +619,32 @@ at startup, even if the configured symlink points elsewhere later.
 For a daemon listening only on a non-loopback address, set `--url` or
 `KONTORA_URL`, even on the daemon host. If the daemon requires a bearer token,
 supply it with `--token` or `KONTORA_TOKEN`.
+
+### Web token file
+
+```yaml
+web:
+  token: { file: /run/secrets/kontora-web-token }
+```
+
+The mapping must contain exactly one key, `file`, with a nonblank string path.
+Use an absolute path or a path beginning with `~/`. The daemon resolves the
+path on its host using the daemon user's home directory for `~/`. Keep the
+file outside the checkout and restrict access to the daemon user and administrators.
+
+The daemon trims `KONTORA_WEB_TOKEN` at startup. If nonblank, it overrides the
+YAML token and the daemon skips the file read. The daemon also skips the read
+if the listener is disabled. A selected file must be regular and at most 8 KiB.
+Symlinks to regular files are allowed. After trimming surrounding whitespace, the
+token must be nonempty and contain only printable ASCII characters without spaces.
+If the daemon cannot read a valid token from the selected file, startup fails.
+
+Config and draft validation check the path's form without opening the file.
+Raw Settings shows saved YAML, including any literal still in it. It never
+inserts the token resolved from a file reference or the service environment.
+Guided Settings shows the reference as read-only. Use `kontora config edit`
+to change it. To rotate the token, replace the file and restart the daemon.
+A reload keeps the startup token.
 
 ## plannotator
 
@@ -786,12 +811,17 @@ Disabling the companion stops observation and blocks new companion requests with
 data. An already-running requested turn remains stoppable.
 
 These need a restart: `tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`,
-`logs_dir`, `plugins_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`, and the whole
-`web` and `metrics` blocks. A reload keeps the running value and logs a warning
-naming each ignored field. A file that fails to load leaves the running configuration in place.
+`logs_dir`, `plugins_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`,
+the `web` block except for `web.theme`, and the whole `metrics` block. A reload
+keeps the running value and logs a warning naming each ignored field. A file
+that fails to load leaves the running configuration in place.
 
 ## Compatibility
 
+- Web token files: Upgrade the daemon and all clients that read the config before
+  adding a file reference. Older versions reject the mapping. Set `KONTORA_TOKEN`
+  for local clients before removing a literal. Remove `KONTORA_WEB_TOKEN` from the
+  daemon's startup environment if you want the file to take effect.
 - Epic defaults: Upgrade all clients and daemon binaries that read the config before adding
   `epic_child_pipeline`. Older strict-YAML loaders reject the key.
 - Epic activation: See `kontora skills show tickets Compatibility` for mixed versions.

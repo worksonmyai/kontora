@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -69,7 +70,7 @@ func TestLocalClient(t *testing.T) {
 	for _, tc := range []struct {
 		name, host, advertised          string
 		disabled, ipv6, closed, noToken bool
-		env                             string
+		env, tokenFile                  string
 		status                          int
 		body, cause                     string
 		wantError                       []string
@@ -79,8 +80,11 @@ func TestLocalClient(t *testing.T) {
 		{name: "IPv6 wildcard", host: "::", ipv6: true},
 		{name: "bracketed IPv6 wildcard", host: "[::]", ipv6: true},
 		{name: "other board", host: "127.0.0.1", advertised: other, wantError: []string{"does not match requested board", board, other}},
-		{name: "unauthorized", host: "127.0.0.1", noToken: true, status: http.StatusUnauthorized, body: `{"error":"unauthorized: set KONTORA_TOKEN"}`, wantError: []string{"returned HTTP 401", "Set KONTORA_TOKEN to the daemon's token, or set web.token in the local config, and retry", "--url with --token", "Explicit remote mode does not check local tickets_dir"}},
+		{name: "unauthorized", host: "127.0.0.1", noToken: true, status: http.StatusUnauthorized, body: `{"error":"unauthorized: set KONTORA_TOKEN"}`, wantError: []string{"returned HTTP 401", "Set KONTORA_TOKEN to the daemon's token, or set a literal web.token in the local config, and retry", "--url with --token", "Explicit remote mode does not check local tickets_dir"}},
 		{name: "KONTORA_TOKEN without web.token", host: "127.0.0.1", noToken: true, env: "env-token"},
+		{name: "KONTORA_TOKEN with file reference", host: "127.0.0.1", noToken: true, env: "env-token", tokenFile: filepath.Join(t.TempDir(), "unavailable")},
+		{name: "unauthorized with file reference", host: "127.0.0.1", noToken: true, env: "stale-token", tokenFile: filepath.Join(t.TempDir(), "unavailable"), status: http.StatusUnauthorized, wantError: []string{"returned HTTP 401", "Keep the web.token file reference. Set KONTORA_TOKEN to the running daemon's token and retry", "--url with --token"}},
+		{name: "file reference still checks the board", host: "127.0.0.1", noToken: true, env: "env-token", tokenFile: filepath.Join(t.TempDir(), "unavailable"), advertised: other, wantError: []string{"does not match requested board"}},
 		{name: "web.token wins over KONTORA_TOKEN", host: "127.0.0.1", env: "env-token"},
 		{name: "not found", host: "127.0.0.1", status: http.StatusNotFound, cause: "HTTP 404"},
 		{name: "invalid config response", host: "127.0.0.1", body: "{", cause: "unexpected EOF"},
@@ -140,7 +144,7 @@ func TestLocalClient(t *testing.T) {
 				srv.Close()
 			}
 			cfg := &config.Config{TicketsDir: board, Web: config.Web{
-				Host: tc.host, Port: port, Token: token, Enabled: new(!tc.disabled),
+				Host: tc.host, Port: port, Token: config.WebTokenSource{Literal: token, File: tc.tokenFile}, Enabled: new(!tc.disabled),
 			}}
 			client, err := LocalClient(cfg)
 			switch {
@@ -173,6 +177,9 @@ func TestLocalClient(t *testing.T) {
 			if tc.advertised != "" || tc.status == http.StatusUnauthorized {
 				assert.ErrorContains(t, err, srv.URL)
 				assert.NotContains(t, err.Error(), "unauthorized:")
+			}
+			if tc.tokenFile != "" && tc.status == http.StatusUnauthorized {
+				assert.NotContains(t, err.Error(), "set a literal web.token")
 			}
 		})
 	}

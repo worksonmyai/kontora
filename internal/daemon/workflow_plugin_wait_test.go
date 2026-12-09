@@ -834,7 +834,6 @@ func TestPluginWaitDiscardsStaleProbe(t *testing.T) {
 			require.NoError(t, err)
 			plugins.Close()
 			cfg.ApplyEnvOverrides()
-			cfg.ApplyServerEnvOverrides()
 			cfg.TicketsDir = h.tasksDir
 			inputs := make(chan pluginwire.ProbeInput, 2)
 			finish := make(chan struct{})

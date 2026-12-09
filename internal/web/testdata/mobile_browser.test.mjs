@@ -709,6 +709,27 @@ for (const draft of ['graph', 'legacy', 'omitted']) test(`Settings plugin workfl
     pipeline_infos: [{ name: 'plugin-graph', graph_definition: graph('applied-end') }] } });
 });
 
+for (const width of [390, 1280]) test(`Settings shows the inherited web token file at ${width}px`, async t => {
+  const path = '/run/kontora-token';
+  const rawConfig = `web: { ! <<: { token: { file: ${path} } } }\n`;
+  await withPage(t, width, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/web');
+    const view = settingsView(page);
+    const token = view.getByRole('textbox', { name: 'Access token file', exact: true });
+    await expect(token).toHaveValue(path);
+    await expect(token).not.toBeEditable();
+    await expect(token).toHaveAccessibleDescription(/On the daemon host, run kontora config edit --config PATH/);
+    await expect(view.getByText(/Startup fails if the file cannot supply a valid token/)).toBeVisible();
+    await expect(view.getByRole('button', { name: 'Show access token' })).toHaveCount(0);
+    await view.getByRole('radio', { name: 'All interfaces', exact: true }).check();
+    await expect(view.getByRole('heading', { name: 'Non-loopback address with a token file' })).toBeVisible();
+    await view.getByLabel('Port', { exact: true }).fill('9090');
+    await settingsButton(page, 'Save & reload').click();
+    await expect(view.getByRole('alert')).toContainText('Saving would change a YAML merge key');
+    assert.deepEqual(settingsWrites(fixture), []);
+  }, { rawConfig });
+});
+
 test('Settings plugin notification preview shows descriptor fields and preserves with on save', async t => {
   const rawConfig = settingsRaw.replace('    telegram:\n', `    plugin:\n      type: example/post\n      secret_env: FIXTURE_PLUGIN_TOKEN\n      with:\n        destination: 'fixture-private-destination' # keep destination\n        token: fixture-private-token\n    telegram:\n`);
   const channel_types = [{ type: 'example/post', plugin: 'example', secret: true, fields: [

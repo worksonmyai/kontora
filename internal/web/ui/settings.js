@@ -866,6 +866,7 @@ export function kontoraSettings() {
       const changes = settingsChangedPaths(submission.config, submission.baseline);
       if (!plans.length && !changes.length) return submission.raw;
       try {
+        const { tokenFile } = settingsWebToken(yaml, doc);
         const spellings = settingsYAMLSpellings(yaml, doc);
         const raw = settingsYAMLStringView(yaml, doc, true);
         const expected = settingsExpectedProjects(raw?.get('projects'), plans);
@@ -885,6 +886,10 @@ export function kontoraSettings() {
           throw new Error(`The draft produces invalid YAML at line ${line}, column ${col}`);
         }
         settingsCheckYAMLSpellings(yaml, doc, saved, spellings);
+        // A new literal web key can hide a file reference supplied by a root merge.
+        if (settingsWebToken(yaml, saved).tokenFile !== tokenFile) {
+          throw new Error('the draft changes the web.token file reference');
+        }
         const resolved = settingsYAMLStringView(yaml, saved, true);
         settingsCheckProjects(expected, resolved?.get('projects') ?? new Map());
         if (plans.length) settingsAssertProjectReferences(submission.config, resolved);
@@ -1467,7 +1472,6 @@ export function kontoraSettings() {
       return (steps[steps.length - 1].on_success || '').replace(/_/g, ' ');
     },
 
-
     // ---- the rail, the header and the overview ----------------------------
 
     // Counted labels, for the summaries, the tiles and the markup that counts
@@ -1870,10 +1874,16 @@ export function kontoraSettings() {
     },
 
     settingsWebTokenConfigured() {
-      const token = this.settingsConfig.web.token;
+      const { token, tokenFile } = this.settingsConfig.web;
+      if (tokenFile !== null) return true;
       // A loaded YAML string is used as-is by the daemon. A changed field is
       // trimmed by settingsNodeFor before it is written.
       return (token === this.settingsBaseline?.web.token ? token : token.trim()) !== '';
+    },
+
+    settingsWebTokenStatus() {
+      if (this.settingsConfig.web.tokenFile !== null) return 'Token file configured';
+      return this.settingsWebTokenConfigured() ? 'YAML token set' : 'YAML token unset';
     },
 
     settingsWebListener() {
@@ -1919,6 +1929,11 @@ export function kontoraSettings() {
         title: 'Loopback listener',
         detail: 'The direct listener binds only on the daemon host. A reverse proxy can still provide remote access.',
       };
+      if (this.settingsConfig.web.tokenFile !== null) return {
+        tone: 'warn',
+        title: 'Non-loopback address with a token file',
+        detail: 'This preview cannot check the token file. If sign-in runs at a proxy, keep the direct listener off the operator network.',
+      };
       if (!this.settingsWebTokenConfigured()) return {
         tone: 'err',
         title: 'Non-loopback address without a YAML token',
@@ -1933,7 +1948,7 @@ export function kontoraSettings() {
 
     settingsWebSummary() {
       const { bind } = this.settingsWebListener();
-      return `${bind || 'No URL preview'} · ${this.settingsWebTokenConfigured() ? 'YAML token set' : 'YAML token unset'}`;
+      return `${bind || 'No URL preview'} · ${this.settingsWebTokenStatus()}`;
     },
 
     settingsSectionSummary(key) {
@@ -2025,7 +2040,10 @@ export function kontoraSettings() {
       for (const key of ['agent', 'model', 'effort', 'autonomy', 'prompt']) add('assistant', ['assistant', key], { label: key === 'agent' ? 'Chat agent' : this.settingsFieldLabel(key), target: 'as-' + key, reveal: { advanced: key === 'prompt' } });
       for (const key of ['enabled', 'name']) add('assistant', ['assistant', 'companion', key], { label: key === 'enabled' ? 'Companion inbox' : 'Companion name', target: 'companion-' + key });
       for (const f of SETTINGS_PLANNOTATOR_FIELDS) add('plannotator', ['plannotator', f.key], { help: f.help, target: 'pl-' + f.key });
-      for (const key of ['host', 'port', 'token']) add('web', ['web', key], { target: 'web-' + key });
+      for (const key of ['host', 'port']) add('web', ['web', key], { target: 'web-' + key });
+      const tokenFromFile = cfg?.web.tokenFile != null;
+      add('web', ['web', 'token'], { target: 'web-token', readonly: tokenFromFile,
+        label: tokenFromFile ? 'Access token file' : 'Access token' });
       for (const key of ['enabled', 'default_statuses', 'default', 'timeout', 'attempts', 'backoff']) add('notifications', ['notifications', key], {
         target: 'notif-' + key,
         help: this.settingsNotificationFields.find(field => field.key === key)?.help || SETTINGS_FIELD_HELP['notifications.' + key] || '',
@@ -2444,7 +2462,7 @@ function settingsYAMLStringView(yaml, doc, mapAsMap = false) {
 function settingsDocumentModel(yaml, doc) {
   const raw = doc.toJS() || {};
   const strings = settingsYAMLStringView(yaml, doc) || {};
-  return settingsModel(raw, strings);
+  return settingsModel(raw, strings, settingsWebToken(yaml, doc));
 }
 
 function settingsYAMLLocation(doc, node) {
@@ -2482,6 +2500,9 @@ function settingsCheckYAMLSpellings(yaml, doc, saved, spellings) {
       if (!yaml.isCollection(node) || prior.items.length !== node.items.length) throw new Error('Saving would change the YAML structure');
       prior.items.forEach((item, i) => check(item, node.items[i]));
     } else if (yaml.isPair(prior)) {
+      if (settingsYAMLIsMergeKey(yaml, prior.key) !== settingsYAMLIsMergeKey(yaml, node?.key)) {
+        throw new Error(`Saving would change a YAML merge key${settingsYAMLLocation(doc, prior.key)}`);
+      }
       check(prior.key, node?.key);
       check(prior.value, node?.value);
     } else {
@@ -2631,7 +2652,7 @@ function settingsPerAgentValue(v) {
 
 // Editable text stays as strings so inputs can round-trip without coercion.
 // failure_patterns keeps its three-valued nil / [] / list shape.
-function settingsModel(raw, strings) {
+function settingsModel(raw, strings, webToken) {
   const str = v => (v === undefined || v === null ? '' : String(v));
   const model = {
     general: {},
@@ -2641,7 +2662,7 @@ function settingsModel(raw, strings) {
     pipelines: Object.create(null),
     projects: Object.create(null),
     statuses: (strings.statuses || []).filter(status => status != null && status !== 'human_review'),
-    web: { host: str(raw.web?.host), port: str(raw.web?.port), token: str(raw.web?.token) },
+    web: { host: str(raw.web?.host), port: str(raw.web?.port), ...webToken },
     plannotator: {
       binary: str(raw.plannotator?.binary),
       timeout: str(raw.plannotator?.timeout),
@@ -2863,6 +2884,12 @@ function settingsYAMLString(yaml, doc, node) {
   return yaml.isScalar(node) ? settingsYAMLScalarText(node) : undefined;
 }
 
+// go-yaml resolves ! << as a merge, but the browser serializer may quote it.
+function settingsYAMLIsMergeKey(yaml, key) {
+  return yaml.isScalar(key) && key.source === '<<' &&
+    (typeof key.value === 'symbol' || (key.tag === '!' && key.type === 'PLAIN'));
+}
+
 // Keep the winning pairs by Go's string key spelling, before JS can coerce keys
 // such as 1.0 and 1 to the same property. Explicit keys beat merges.
 function settingsYAMLMapping(yaml, doc, node, inheritedOnly = false, seen = new Set()) {
@@ -2872,12 +2899,14 @@ function settingsYAMLMapping(yaml, doc, node, inheritedOnly = false, seen = new 
   seen.add(node);
   if (!inheritedOnly) {
     for (const pair of node.items) {
-      const key = settingsYAMLString(yaml, doc, pair.key);
+      if (settingsYAMLIsMergeKey(yaml, pair.key)) continue;
+      const target = settingsYAMLTarget(yaml, doc, pair.key);
+      const key = typeof target?.value === 'symbol' ? target.source : settingsYAMLString(yaml, doc, target);
       if (typeof key === 'string') out.set(key, pair);
     }
   }
   for (const pair of node.items) {
-    if (typeof pair.key?.value !== 'symbol') continue;
+    if (!settingsYAMLIsMergeKey(yaml, pair.key)) continue;
     const source = settingsYAMLTarget(yaml, doc, pair.value);
     for (const merge of yaml.isSeq(source) ? source.items : [source]) {
       for (const [key, inherited] of settingsYAMLMapping(yaml, doc, merge, false, seen)) {
@@ -2886,6 +2915,19 @@ function settingsYAMLMapping(yaml, doc, node, inheritedOnly = false, seen = new 
     }
   }
   return out;
+}
+
+function settingsWebToken(yaml, doc) {
+  const web = settingsYAMLMapping(yaml, doc, doc.contents).get('web')?.value;
+  const token = settingsYAMLTarget(yaml, doc, settingsYAMLMapping(yaml, doc, web).get('token')?.value);
+  if (yaml.isMap(token) && token.items.length === 1) {
+    const [pair] = token.items;
+    if (settingsYAMLString(yaml, doc, pair.key) === 'file') {
+      return { token: '', tokenFile: settingsYAMLString(yaml, doc, pair.value) ?? null };
+    }
+  }
+  const literal = typeof token?.value === 'symbol' ? token.source : settingsYAMLString(yaml, doc, token);
+  return { token: literal ?? '', tokenFile: null };
 }
 
 function settingsApplyProjects(yaml, doc, plans) {
@@ -3040,7 +3082,7 @@ function settingsFlatten(cfg) {
   }
   out['web.host'] = cfg.web.host;
   out['web.port'] = cfg.web.port;
-  out['web.token'] = cfg.web.token;
+  if (cfg.web.tokenFile === null) out['web.token'] = cfg.web.token;
   out['plannotator.binary'] = cfg.plannotator.binary;
   out['plannotator.timeout'] = cfg.plannotator.timeout;
   out['plannotator.reviews_dir'] = cfg.plannotator.reviews_dir;
@@ -3214,8 +3256,8 @@ function settingsWriteValue(yaml, doc, root, keys, value, copyComments) {
   settingsOpenPath(yaml, doc, root, keys);
   const node = root.getIn(keys, true);
   if (yaml.isScalar(node) && typeof value !== 'object') {
+    if (typeof node.value === 'symbol' || (copyComments && node.tag !== 'tag:yaml.org,2002:str')) delete node.tag;
     node.value = value;
-    if (copyComments && node.tag !== 'tag:yaml.org,2002:str') delete node.tag;
   } else if (copyComments) {
     const replacement = doc.createNode(value);
     copyComments(node, replacement);

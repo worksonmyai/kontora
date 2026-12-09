@@ -1988,20 +1988,25 @@ func TestInit_ProjectDefaults(t *testing.T) {
 func TestShowConfig_RedactsWebToken(t *testing.T) {
 	cases := []struct {
 		name        string
-		token       string
+		token       config.WebTokenSource
 		want        string
 		wantMissing string
 	}{
 		{
 			name:        "a set token never reaches the output",
-			token:       "s3cret-value",
+			token:       config.WebTokenSource{Literal: "s3cret-value"},
 			want:        RedactedToken,
 			wantMissing: "s3cret-value",
 		},
 		{
-			name:  "an unset token is left alone",
-			token: "",
-			want:  `token: ""`,
+			name: "an unset token is left alone",
+			want: `token: ""`,
+		},
+		{
+			name:        "a file reference stays visible",
+			token:       config.WebTokenSource{File: filepath.Join(t.TempDir(), "token")},
+			want:        "token:\n    file: ",
+			wantMissing: "file-token-value",
 		},
 	}
 
@@ -2009,10 +2014,13 @@ func TestShowConfig_RedactsWebToken(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(t.TempDir())
 			cfg.Web.Token = tc.token
+			if tc.token.File != "" {
+				require.NoError(t, os.WriteFile(tc.token.File, []byte(tc.wantMissing), 0o600))
+			}
 
 			var buf bytes.Buffer
 			require.NoError(t, ShowConfig(cfg, &buf))
-			assert.Contains(t, buf.String(), tc.want)
+			assert.Contains(t, buf.String(), tc.want+tc.token.File)
 			if tc.wantMissing != "" {
 				assert.NotContains(t, buf.String(), tc.wantMissing)
 			}

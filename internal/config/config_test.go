@@ -97,24 +97,6 @@ func TestConcurrencyLimits(t *testing.T) {
 	}
 }
 
-func TestApplyServerEnvOverridesSetsWebToken(t *testing.T) {
-	t.Setenv(ServerTokenEnvVar, "secret-from-env")
-
-	cfg := &Config{}
-	cfg.ApplyServerEnvOverrides()
-
-	assert.Equal(t, "secret-from-env", cfg.Web.Token)
-}
-
-func TestApplyServerEnvOverridesBlankKeepsConfigToken(t *testing.T) {
-	t.Setenv(ServerTokenEnvVar, "   ")
-
-	cfg := &Config{Web: Web{Token: "from-file"}}
-	cfg.ApplyServerEnvOverrides()
-
-	assert.Equal(t, "from-file", cfg.Web.Token)
-}
-
 func TestApplyEnvOverridesTicketsDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

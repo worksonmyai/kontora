@@ -101,7 +101,7 @@ pipelines:
 func TestShowConfig(t *testing.T) {
 	cfg := &config.Config{
 		TicketsDir: "~/org/tickets",
-		Web:        config.Web{Token: "web-token-value"},
+		Web:        config.Web{Token: config.WebTokenSource{Literal: "web-token-value"}},
 		Notifications: config.Notifications{
 			Channels: map[string]config.NotifyChannel{
 				"tg": {Type: config.NotifyTelegram, SecretEnv: "KONTORA_TELEGRAM_TOKEN", ChatID: "42"},
@@ -135,7 +135,7 @@ func TestShowConfig(t *testing.T) {
 	assert.Contains(t, got, "https://hooks.example.com/", "the host says where it posts")
 	assert.Contains(t, got, "X-Team", "a header name still shows, only its value is hidden")
 
-	assert.Equal(t, "web-token-value", cfg.Web.Token, "printing must not mutate the caller's config")
+	assert.Equal(t, "web-token-value", cfg.Web.Token.Literal, "printing must not mutate the caller's config")
 	assert.Equal(t, "Bearer header-secret", cfg.Notifications.Channels["hook"].Headers["Authorization"],
 		"printing must not mutate the caller's channels")
 }

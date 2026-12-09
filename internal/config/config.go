@@ -342,12 +342,9 @@ type Web struct {
 	Port    int    `yaml:"port"`
 	// Theme is live-reloadable. An unset preference follows the browser's device.
 	Theme string `yaml:"theme,omitempty"`
-	// Token, when non-empty, gates /api/ and /ws/ requests with a shared
-	// bearer token. Empty (the default) disables auth and preserves the
-	// original open-access behavior. This is a daemon-side setting only; the
-	// CLI's own KONTORA_TOKEN is deliberately not folded in here to avoid a
-	// stray env var silently locking down a local daemon.
-	Token string `yaml:"token"`
+	// Token configures bearer authentication for /api/ and /ws/. An unset
+	// source leaves the listener open unless KONTORA_WEB_TOKEN is set.
+	Token WebTokenSource `yaml:"token"`
 	// AllowedHosts extends the set of Host header values the server answers.
 	// Loopback, the configured bind address and the machine hostname are always
 	// accepted; anything else (a tailnet name, a reverse proxy's hostname) has
@@ -802,7 +799,7 @@ func LoadReader(r io.Reader, options ...LoadOption) (*Config, error) {
 	if err := validateGraphAliases(&document); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
-	if err := validateWebThemeYAML(&document); err != nil {
+	if err := validateWebYAML(&document); err != nil {
 		return nil, err
 	}
 	var cfg Config
@@ -829,19 +826,19 @@ func LoadReader(r io.Reader, options ...LoadOption) (*Config, error) {
 	return &cfg, nil
 }
 
-// Inspect the original node so explicit null and non-string scalars don't
-// look like omission or get coerced by the decoder's string conversion.
-func validateWebThemeYAML(document *yaml.Node) error {
+// Inspect the effective nodes before the typed decoder can coerce a theme
+// scalar or handle a null-tagged token without calling its decoder.
+func validateWebYAML(document *yaml.Node) error {
 	var fields struct {
-		Web struct{ Theme yaml.Node }
+		Web struct{ Theme, Token yaml.Node }
 	}
 	if err := document.Decode(&fields); err != nil {
 		return fmt.Errorf("parsing config: %w", err)
 	}
-	theme := &fields.Web.Theme
-	for theme.Kind == yaml.AliasNode {
-		theme = theme.Alias
+	if token := unalias(&fields.Web.Token); token.ShortTag() == "!!null" && token.Kind != yaml.ScalarNode && !token.IsZero() {
+		return invalidWebTokenSource()
 	}
+	theme := unalias(&fields.Web.Theme)
 	if theme.IsZero() {
 		return nil
 	}
@@ -851,20 +848,9 @@ func validateWebThemeYAML(document *yaml.Node) error {
 	return ValidateWebTheme(theme.Value)
 }
 
-// ServerTokenEnvVar overrides web.token for the daemon. Unlike the CLI's own
-// KONTORA_TOKEN (a client credential), this is read only by `kontora start`, so
-// it can carry the token from a secret-backed env var without the risk the
-// config comment warns about: a stray env var silently locking down a daemon.
+// ServerTokenEnvVar overrides web.token at daemon startup. The daemon never
+// uses the client credential KONTORA_TOKEN for its listener.
 const ServerTokenEnvVar = "KONTORA_WEB_TOKEN"
-
-// ApplyServerEnvOverrides folds daemon-only environment overrides into the
-// config after it is loaded. Today that is just the web token, so deployments
-// can inject it from a secret instead of writing it into the on-disk config.
-func (c *Config) ApplyServerEnvOverrides() {
-	if v := strings.TrimSpace(os.Getenv(ServerTokenEnvVar)); v != "" {
-		c.Web.Token = v
-	}
-}
 
 // TicketsDirEnvVar overrides tickets_dir for every kontora process, not just the
 // daemon: a shell that exports it must get the same store from `kontora ls` and

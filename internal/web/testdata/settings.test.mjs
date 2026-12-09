@@ -6,6 +6,122 @@ import { deferred, settingsFixture, settingsNotificationMergeCases, settingsProj
 const projectID = (state, name) => state.settingsProjectIDs().find(id => state.settingsProjectRow(id).name === name);
 const projectRow = (state, name) => state.settingsProjectRow(projectID(state, name));
 
+for (const [label, raw, path] of [
+  ['an absolute path', 'web: { token: { file: /run/kontora-token } } # keep reference\n', '/run/kontora-token'],
+  ['a home-relative path', "web: { token: { file: '~/.config/kontora/token' } } # keep reference\n", '~/.config/kontora/token'],
+  ['an aliased token mapping', `<<: { web: { token: &credential { file: /run/kontora-token } } }
+web: { token: *credential } # keep reference
+`, '/run/kontora-token'],
+  ['an aliased file path', `environment: { TOKEN_FILE: &file ~/kontora-token }
+web: { token: { file: *file } } # keep reference
+`, '~/kontora-token'],
+  ['an aliased web mapping', `<<: { web: &listener { token: { file: /run/kontora-token } } }
+web: *listener # keep reference
+`, '/run/kontora-token'],
+  ['a token inherited through a web merge', `web:
+  <<: { token: { file: ~/kontora-token } } # keep reference
+`, '~/kontora-token'],
+  ['a web mapping inherited through a root merge', `<<: [{ web: { token: { file: /run/kontora-token } } }, { web: { token: ignored } }] # keep reference
+`, '/run/kontora-token'],
+]) {
+  test(`Settings shows and preserves ${label} for web.token`, async () => {
+    const state = await settingsState(raw);
+    assert.equal(state.settingsConfig.web.tokenFile, path);
+    assert.equal(state.settingsConfig.web.token, '');
+    const field = state.settingsFieldCatalogue().find(field => field.configKey === 'web.token');
+    assert.equal(field.readonly, true);
+    assert.equal(field.label, 'Access token file');
+    assert.equal(state.settingsSectionSummary('web'), '127.0.0.1:8080 · token file configured');
+    const advisory = state.settingsWebAdvisory();
+    assert.match(advisory, /If the web listener is enabled and KONTORA_WEB_TOKEN does not override the file, the daemon checks the file at startup/);
+    assert.match(advisory, /Startup fails if the file cannot supply a valid token/);
+    assert.equal(state.settingsDirty(), false);
+
+    state.settingsConfig.general.branch_prefix = 'test';
+    const saved = await state._settingsWrite();
+    const config = yaml.parse(saved, { merge: true });
+    assert.equal(config.branch_prefix, 'test');
+    assert.deepEqual(config.web.token, { file: path });
+    assert.match(saved, /# keep reference/);
+    for (const alias of raw.matchAll(/\*\w+/g)) assert.ok(saved.includes(alias[0]));
+    if (!yaml.parseDocument(raw, { merge: true }).has('web')) {
+      assert.equal(yaml.parseDocument(saved, { merge: true }).has('web'), false);
+    }
+    await state._settingsRebase(saved);
+    assert.equal(state.settingsConfig.web.tokenFile, path);
+    assert.equal(state.settingsDirty(), false);
+  });
+}
+
+for (const [label, raw] of [
+  ['root', '! <<: { web: { token: { file: /run/kontora-token } } }\n'],
+  ['web', 'web: { ! <<: { token: { file: /run/kontora-token } } }\n'],
+]) {
+  test(`Settings shows but cannot safely rewrite a plain ! merge at ${label}`, async () => {
+    let puts = 0;
+    const state = await settingsState(raw, { fetch: async (_url, options) => {
+      if (options?.method === 'PUT') puts++;
+      return { ok: true, json: async () => ({ content: raw }) };
+    } });
+    assert.equal(state.settingsConfig.web.tokenFile, '/run/kontora-token');
+    assert.equal(state.settingsFieldCatalogue().find(field => field.configKey === 'web.token').readonly, true);
+    state.settingsConfig.general.branch_prefix = 'test';
+    assert.equal(await state.saveSettings(), false);
+    assert.equal(puts, 0);
+    assert.match(state.settingsErrors[0], /Saving would change a YAML merge key/);
+  });
+}
+
+for (const token of ['<<', 'tagged-token']) {
+  test(`Settings uses the text of the merge-tagged token ${token}`, async () => {
+    const state = await settingsState(`web: { token: !!merge ${token} }\n`);
+    assert.equal(state.settingsConfig.web.token, token);
+    assert.equal(state.settingsConfig.web.tokenFile, null);
+    assert.equal(state.settingsSectionSummary('web'), '127.0.0.1:8080 · token set');
+    assert.match(state.settingsWebAdvisory(), /token authentication will apply/);
+    state.settingsConfig.web.token = 'new-token';
+    await state._settingsRebase(await state._settingsWrite());
+    assert.equal(state.settingsConfig.web.token, 'new-token');
+  });
+}
+
+test('Settings keeps a literal web token editable when it overrides a merged file reference', async () => {
+  const state = await settingsState('web: { <<: { token: { file: /run/kontora-token } }, token: local-token }\n');
+  assert.equal(state.settingsConfig.web.token, 'local-token');
+  assert.equal(state.settingsConfig.web.tokenFile, null);
+  assert.equal(state.settingsFieldCatalogue().find(field => field.configKey === 'web.token').readonly, false);
+  state.settingsConfig.web.token = 'new-token';
+  assert.equal(yaml.parse(await state._settingsWrite(), { merge: true }).web.token, 'new-token');
+});
+
+test('Settings can edit a listener with an inherited token without changing the reference', async () => {
+  const state = await settingsState('web: { <<: { token: { file: /run/kontora-token } }, port: 8080 }\n');
+  state.settingsConfig.web.host = '0.0.0.0';
+  state.settingsConfig.web.port = '9090';
+  assert.match(state.settingsWebAdvisory(), /A token file is configured for 0\.0\.0\.0:9090/);
+  assert.deepEqual(yaml.parse(await state._settingsWrite(), { merge: true }).web, {
+    host: '0.0.0.0', port: 9090, token: { file: '/run/kontora-token' },
+  });
+});
+
+for (const [label, raw, edit] of [
+  ['hide an inherited web mapping', '<<: { web: { token: { file: /run/kontora-token } } }\n', state => { state.settingsConfig.web.port = '9090'; }],
+  ['change an aliased file path', 'environment: { TOKEN_FILE: &file ~/kontora-token }\nweb: { token: { file: *file } }\n', state => { state.settingsConfig.environment.TOKEN_FILE = '/different-token'; }],
+]) {
+  test(`Settings refuses a save that would ${label}`, async () => {
+    let puts = 0;
+    const state = await settingsState(raw, { fetch: async (_url, options) => {
+      if (options?.method === 'PUT') puts++;
+      return { ok: true, json: async () => ({ content: raw }) };
+    } });
+    edit(state);
+    assert.equal(await state.saveSettings(), false);
+    assert.equal(puts, 0);
+    assert.match(state.settingsErrors[0], /changes the web\.token file reference/);
+    assert.equal(state.settingsDirty(), true);
+  });
+}
+
 test('projects keep stable draft identities across rename and other edits', async () => {
   let raw = settingsProjectsFixture;
   const confirms = [];

@@ -21,8 +21,8 @@ const RedactedToken = "<redacted>"
 // `kontora config edit` shows the original file.
 func ShowConfig(cfg *config.Config, w io.Writer) error {
 	redacted := *cfg
-	if redacted.Web.Token != "" {
-		redacted.Web.Token = RedactedToken
+	if redacted.Web.Token.Literal != "" {
+		redacted.Web.Token.Literal = RedactedToken
 	}
 	redacted.Notifications.Channels = redactNotifyChannels(cfg.Notifications.Channels, cfg.PluginCatalog())
 	redacted.Plugins = redactPlugins(cfg.Plugins, cfg.PluginCatalog())

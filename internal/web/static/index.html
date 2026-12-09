@@ -5744,27 +5744,36 @@
                          class="grid grid-cols-1 lg:grid-cols-[232px_minmax(0,1fr)] gap-3 lg:gap-6 p-4 px-[18px] border-t border-surface-700/[0.28] items-start">
                       <div class="flex flex-col gap-1 min-w-0">
                         <span class="flex items-center gap-[7px] flex-wrap">
-                          <label for="web-token" class="settings-label">Access token</label><code class="settings-key">web.token</code>
+                          <label for="web-token" class="settings-label" x-text="fieldInfo(['web', 'token']).label">Access token</label><code class="settings-key">web.token</code>
                           <span class="font-mono text-[9.5px] uppercase tracking-[.08em] text-warn bg-warn/10 border border-warn/[0.22] rounded px-[5px] py-px">restart</span>
                         </span>
                         <span class="text-[11.5px] leading-[1.55] text-tx-4" x-text="fieldInfo(['web', 'token']).help">Required on every /api and /ws request once set. GET /health and the static UI stay public.</span>
                       </div>
-                      <div class="flex flex-col gap-1.5 min-w-0">
-                        <!-- Masked by default: this is the credential for every /api and /ws call. -->
-                        <div class="flex items-center gap-2 max-w-[30rem]">
-                          <input id="web-token" :type="settingsShowToken ? 'text' : 'password'" x-model="settingsConfig.web.token" placeholder="unset — no auth on /api and /ws"
-                                 class="flex-1 min-w-0 bg-surface-800 border border-edge-input rounded-[7px] py-2 px-3 font-mono text-[12.5px] text-tx-2 focus:outline-none focus:border-accent/40">
-                          <button type="button" @click="settingsShowToken = !settingsShowToken"
-                                  class="shrink-0 font-mono text-[11.5px] h-[34px] px-3 rounded-[7px] bg-surface-900 border border-surface-700/70 text-tx-3 hover:text-tx-2 transition-colors"
-                                  x-text="settingsShowToken ? 'hide' : 'show'"></button>
+                      <template x-if="settingsConfig.web.tokenFile !== null">
+                        <div class="flex flex-col gap-1.5 min-w-0">
+                          <input id="web-token" type="text" :value="settingsConfig.web.tokenFile" readonly
+                                 aria-describedby="web-token-file-help" class="settings-input font-mono">
+                          <p id="web-token-file-help" class="settings-help">On the daemon host, run <code>kontora config edit --config PATH</code> with the daemon’s config path.</p>
                         </div>
-                        <span class="font-mono text-[10.5px] text-tx-faint"
-                              x-text="settingsConfig.web.token.trim() ? 'set · ' + settingsConfig.web.token.trim().length + ' chars' : 'unset'"></span>
-                      </div>
+                      </template>
+                      <template x-if="settingsConfig.web.tokenFile === null">
+                        <div class="flex flex-col gap-1.5 min-w-0">
+                          <!-- Masked by default: this is the credential for every /api and /ws call. -->
+                          <div class="flex items-center gap-2 max-w-[30rem]">
+                            <input id="web-token" :type="settingsShowToken ? 'text' : 'password'" x-model="settingsConfig.web.token" placeholder="unset — no auth on /api and /ws"
+                                   class="flex-1 min-w-0 bg-surface-800 border border-edge-input rounded-[7px] py-2 px-3 font-mono text-[12.5px] text-tx-2 focus:outline-none focus:border-accent/40">
+                            <button type="button" @click="settingsShowToken = !settingsShowToken"
+                                    class="shrink-0 font-mono text-[11.5px] h-[34px] px-3 rounded-[7px] bg-surface-900 border border-surface-700/70 text-tx-3 hover:text-tx-2 transition-colors"
+                                    x-text="settingsShowToken ? 'hide' : 'show'"></button>
+                          </div>
+                          <span class="font-mono text-[10.5px] text-tx-faint"
+                                x-text="settingsConfig.web.token.trim() ? 'set · ' + settingsConfig.web.token.trim().length + ' chars' : 'unset'"></span>
+                        </div>
+                      </template>
                     </div>
                     <div class="m-[0_18px_18px] flex gap-2.5 p-3 px-3.5 rounded-[9px] border border-warn/[0.22] bg-warn/[0.08]">
                       <span class="font-mono text-[12px] text-warn">!</span>
-                      <span class="text-[12px] leading-[1.55] text-tx-3"><strong>After save and restart: </strong><span x-text="settingsWebAdvisory()"></span></span>
+                      <span class="text-[12px] leading-[1.55] text-tx-3"><strong x-show="settingsConfig.web.tokenFile === null">After save and restart: </strong><span x-text="settingsWebAdvisory()"></span></span>
                     </div>
                   </section>
                 </div>

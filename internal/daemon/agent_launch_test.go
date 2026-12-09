@@ -54,7 +54,7 @@ func TestAutomationLaunchFreezesSelectedConfiguration(t *testing.T) {
 	h, d, definition, cfg := frozenAutomationFixture(t, "repo")
 	marker := filepath.Join(t.TempDir(), "hook")
 	cfg.Environment = map[string]string{"LAUNCH_VALUE": "global", "ERASE_ME": "global", "KONTORA_RESULT_TICKET": "wrong-ticket", "KONTORA_OPERATOR_TOKEN": "wrong-credential"}
-	cfg.Web.Token = "unrelated-web-secret"
+	cfg.Web.Token.Literal = "unrelated-web-secret"
 	cfg.Agents[definition.Agent] = config.Agent{Binary: "pi", Args: []string{"--model", "claude-haiku-4-5", "--thinking", "low"}, Effort: "medium", Environment: map[string]string{"LAUNCH_VALUE": "selected", "ERASE_ME": ""}, FailurePatterns: []string{}}
 	cfg.Agents["unselected"] = config.Agent{Binary: "pi", Environment: map[string]string{"SECRET": "unrelated-agent-secret"}}
 	cfg.Hooks = config.Hooks{config.HookStageStart: {{Run: `printf '%s|%s|%s|%s|%s' "$LAUNCH_VALUE" "$KONTORA_AUTOMATION_ID" "$KONTORA_TICKET_ID" "$KONTORA_RESULT_FILE" "$KONTORA_STAGE" > ` + marker}}}

@@ -683,8 +683,9 @@ export function kontoraActivity() {
             if (bounds && placeTooltip(hover.card, bounds)) return;
             if (!bounds || hover.crossing) clearHover();
           }
+          // WebKit can focus a card before scrolling it into view.
+          if (focused && document.activeElement !== focused) focused = null;
           const bounds = anchor(focused);
-          if (!bounds) focused = null;
           if (!bounds || !placeTooltip(focused, bounds)) hideTooltip();
 
           function anchor(card) {

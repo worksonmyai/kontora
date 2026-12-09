@@ -355,6 +355,7 @@ async function openProjectCard(card) {
   if (!(await projectInput(card, 'Repository path').isVisible())) {
     const id = await card.getAttribute('id');
     await settingsView(card.page()).locator(`button[aria-controls=${JSON.stringify(id)}]`).click();
+    await expect(card.getByRole('heading', { level: 2 })).toBeFocused();
   }
   await expect(projectInput(card, 'Repository path')).toBeVisible();
 }
@@ -527,6 +528,7 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
         const card = projectCards(writer);
         await openProjectCard(card);
         await projectInput(card, 'Project name').fill(renamedProject);
+        await expect(projectInput(projectCard(writer, renamedProject), 'Project name')).toHaveValue(renamedProject);
         await card.getByRole('combobox', { name: 'Pipeline', exact: true }).selectOption('expedited');
         assert.deepEqual(fixture.mutations, [], 'Unsaved edits are local to the writer');
 

@@ -338,13 +338,17 @@ export function registerIOSPwaTests(test, withPage) {
       await expect(composer).toBeFocused();
       await composer.fill('Keep offset pagination');
       await page.goBack();
+      await expect(page).toHaveURL(/#\/$/);
       await reply(second).click();
       await expect(composer).toBeFocused();
       await composer.fill('Verify the address');
       await page.goBack();
+      await expect(page).toHaveURL(/#\/$/);
       const updated = record(fixture, first);
       updated.waiting_question = 'What page size should we use?';
       await page.evaluate(ticket => window.__fixtureSSE.at(-1).dispatchEvent(new MessageEvent('ticket_updated', { data: JSON.stringify(ticket) })), updated);
+      await expect(opener(page, first)).toContainText(updated.waiting_question);
+      await page.waitForFunction(() => !Alpine.$data(document.body).boardQueryDirty);
       await opener(page, first).click();
       await expect(page).toHaveURL(new RegExp(`#/t/${first}$`));
       const terminal = detail.getByRole('button', { name: 'Terminal', exact: true });

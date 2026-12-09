@@ -18,6 +18,7 @@ export function kontoraBoardQuery() {
   return {
     boardScoped: false,
     _boardScopeStarting: true,
+    _boardTicketNavigation: null,
     scopedBoard: null,
     _scopedBoardPages: Object.create(null),
     _scopedBoardGroups: null,
@@ -26,6 +27,7 @@ export function kontoraBoardQuery() {
 
     scopedBoardPlan() {
       if (!this.boardScoped || this._boardScopeStarting || this.currentView !== 'board') return null;
+      if (this._boardTicketNavigation === this._navigationSeq) return null;
       if (this.isMobile ? !this.mobileBoardListVisible() : this.selectedTicket || this.selectedEpic) return null;
       const { textQuery, ...view } = this.isMobile ? this.mobileScopedBoardRequest() : {
         view: 'desktop', textQuery: this.boardQuery(),

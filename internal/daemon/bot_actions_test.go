@@ -70,15 +70,17 @@ func TestBotChatApprovalAndActionReceipts(t *testing.T) {
 		defer stop()
 		return d.UseBotTool(callCtx, capability, web.BotToolRequest{Name: name, RequestID: requestID, Arguments: args})
 	}
-	approve := func(name, requestID, args string, before func()) any {
+	approve := func(name, requestID, args string, before func(assistant.Pending)) any {
 		t.Helper()
+		callCtx, stop := context.WithCancel(ctx)
+		defer stop()
 		type result struct {
 			value any
 			err   error
 		}
 		done := make(chan result, 1)
 		go func() {
-			value, err := tool(name, requestID, args)
+			value, err := d.UseBotTool(callCtx, capability, web.BotToolRequest{Name: name, RequestID: requestID, Arguments: args})
 			done <- result{value, err}
 		}()
 		require.Eventually(t, func() bool {
@@ -90,7 +92,7 @@ func TestBotChatApprovalAndActionReceipts(t *testing.T) {
 		require.Equal(t, name, pending.Tool)
 		require.Equal(t, args, pending.Arg)
 		if before != nil {
-			before()
+			before(pending)
 		}
 		require.NoError(t, d.ResolveAssistantGate(pending.ID, true))
 		select {
@@ -102,22 +104,23 @@ func TestBotChatApprovalAndActionReceipts(t *testing.T) {
 			return nil
 		}
 	}
+	srv, err := web.New(d, d.broker, "127.0.0.1", 0, d.webToken, nil, "test", d.log)
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	client := &http.Client{Timeout: 5 * time.Second}
+
 	args := fmt.Sprintf(`{"id":%q}`, created.ID)
-	approve("ticket.queue", "queue-once", args, func() {
+	approve("ticket.queue", "queue-once", args, func(pending assistant.Pending) {
 		row, err := d.GetTicket(created.ID)
 		require.NoError(t, err)
 		require.Equal(t, "open", row.Status)
-		srv, err := web.New(d, d.broker, "127.0.0.1", 0, d.webToken, nil, "test", d.log)
-		require.NoError(t, err)
-		require.NoError(t, srv.Start())
-		t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
-		pending, _ := d.assistant.gate.Pending(thread.ID)
 		for _, path := range []string{"/api/assistant/gate/" + pending.ID, "/api/config/raw", "/ws/terminal/" + created.ID} {
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+srv.Addr()+path, strings.NewReader(`{"decision":"approve"}`))
 			require.NoError(t, err)
 			req.Header.Set("Authorization", "Bearer "+capability)
 			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
+			resp, err := client.Do(req)
 			require.NoError(t, err)
 			require.NoError(t, resp.Body.Close())
 			require.Equal(t, http.StatusForbidden, resp.StatusCode, path)
@@ -168,11 +171,9 @@ func TestBotChatApprovalAndActionReceipts(t *testing.T) {
 	row, err = d.GetTicket(created.ID)
 	require.NoError(t, err)
 	require.Equal(t, []web.ReactionInfo{{Emoji: "👍", Actors: []string{"bot:scout"}}}, row.Notes[0].Reactions)
-	approve("ticket.delete", "auto-delete", args, func() {
+	approve("ticket.delete", "auto-delete", args, func(pending assistant.Pending) {
 		_, err := d.GetTicket(created.ID)
 		require.NoError(t, err)
-		pending, ok := d.assistant.gate.Pending(thread.ID)
-		require.True(t, ok)
 		require.Equal(t, assistant.DecisionDelete, pending.Kind)
 	})
 	_, err = d.GetTicket(created.ID)

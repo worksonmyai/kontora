@@ -2,9 +2,14 @@
 
 The CLI and web board can control a Kontora daemon on another machine. Use a trusted private network, such as a Tailscale tailnet. Keep the default loopback listener if you only need local access.
 
-Anyone who can access an unprotected API can start agents with the daemon's permissions. Worktrees do not limit those permissions. Use a shared token for remote access, and TLS for any connection outside an encrypted private network.
+Anyone who can access an unprotected API can start agents with the daemon's permissions. Worktrees do not limit those permissions.
+
+For browser access over HTTPS, use [native Pocket ID sign-in](#sign-in-with-pocket-id) or keep your [OAuth2 Proxy deployment](#sign-in-through-oauth2-proxy).
+For direct access from the CLI or browser without native sign-in, use the legacy shared-token setup below. Use TLS outside an encrypted private network.
 
 ## Configure the daemon host
+
+These steps are for legacy shared-token access. For native Pocket ID, follow the [native sign-in setup](#set-up-native-sign-in) instead.
 
 Set `web.host` to the host's private-network address. Replace the example address below with yours:
 
@@ -31,6 +36,9 @@ If clients use a DNS name that is not the machine's hostname, add it to `web.all
 For a container, publish the port on loopback unless you have configured remote protection, for example `-p 127.0.0.1:8080:8080`. The image listens on all container interfaces. Repository paths must exist inside the container, and configuration, credentials, tickets, logs, and worktrees need appropriate persistent mounts.
 
 ## Connect from the CLI
+
+These steps are for legacy shared-token access. With native Pocket ID, use a
+[loopback connection with a loopback `Host`](#use-the-board-and-local-clients).
 
 If the daemon listens only on a tailnet address, set `--url` or `KONTORA_URL`
 even on the daemon host. Automatic local connections use loopback only.
@@ -61,6 +69,8 @@ See the [CLI reference](cli.md#remote-mode) for supported commands. Setup, daemo
 
 ## Connect from a browser
 
+These steps are for legacy shared-token sign-in. If the board uses Pocket ID, open its clean HTTPS URL and follow the sign-in instructions for that setup.
+
 Open `http://HOST:PORT/?token=SECRET`, replacing all three placeholders. Treat this URL as a credential; do not share it or put it in screenshots. On successful sign-in, Kontora removes the token from the URL and sets a `kontora_token` session cookie for API requests, event streams, and terminal connections. The cookie contains a session credential, not the shared token.
 
 The session survives a browser restart but expires 30 days after sign-in or when the daemon restarts, whichever comes first. Sign in again when prompted. Expiration is checked on new requests and connections; it does not close an already-open stream.
@@ -71,7 +81,63 @@ When a token is configured, `/api/*` and `/ws/*` require authentication. The sta
 
 ## Sign in with Pocket ID
 
-Use Pocket ID for browser sign-in without giving operators the Kontora token. Nginx checks the OAuth2 Proxy session on each new request. After a successful check, Nginx sends the daemon token to Kontora.
+Kontora can sign operators in with Pocket ID behind an HTTPS route on port 443.
+Native sign-in needs no OAuth2 Proxy, Nginx token include, or separate cookie secret.
+If you already use [OAuth2 Proxy](#sign-in-through-oauth2-proxy), you can keep that setup without enabling native sign-in.
+
+### Set up native sign-in
+
+1. Choose one DNS hostname for the HTTPS board. Set `web.allowed_hosts` to that hostname in `config.yaml`. Do not use a scheme, port, path, wildcard, IP address, or loopback name:
+
+    ```yaml
+    web:
+      enabled: true
+      allowed_hosts:
+        - kontora.example.com
+    ```
+
+2. In Pocket ID, create a confidential OpenID Connect (OIDC) client. Leave **Public Client** off and enable **PKCE** (Proof Key for Code Exchange). Register `https://kontora.example.com/auth/pocket-id/callback`. Replace `kontora.example.com` with your board hostname in lowercase. Kontora derives the callback from `web.allowed_hosts`.
+3. Restrict the client to a [group of trusted operators](https://pocket-id.org/docs/configuration/allowed-groups). Do not select **All Users**. Every admitted operator gets full board access, including agent launch, writable terminals, and Raw Settings. Native sign-in does not provide per-operator permissions or named approvals.
+4. Save the issuer URL, client ID, and client secret in a [private Pocket ID config file](configuration.md#pocket-id-config-file). Each credential can also come from its own private file.
+5. Check the ingress requirements below. Then start Kontora as the daemon user with the path to the private config:
+
+    ```sh
+    kontora start --pocket-id-config /absolute/path/to/pocket-id.yaml
+    ```
+
+Native sign-in requires `web.enabled` and cannot run with restricted authority mode or bb embedding (`web.bb_origin`). Kontora fails startup if the private config is invalid or Pocket ID discovery fails.
+
+To rotate the client credentials, update the private config or the referenced files and restart Kontora. A settings reload does not pick up the new credentials. If you replace the client, configure the same callback, PKCE, and operator group on the replacement client.
+
+### Keep the existing HTTPS route
+
+Keep the board hostname and TLS certificate. The public HTTPS route must use
+port 443 because Kontora derives the callback URL from the hostname alone.
+The backend listener can use a different port. If the ingress connects over
+the LAN, keep the backend listener reachable from the ingress.
+
+- Expose the board at `/` and forward `/auth/pocket-id/` to Kontora on the same hostname. Preserve callback query parameters on the request. Do not send the callback to OAuth2 Proxy.
+- Preserve the original `Host`, `Origin`, and Fetch Metadata headers. At the TLS ingress, overwrite `X-Forwarded-Proto` with `https`. Kontora checks the scheme before accepting native browser requests. Pass `Cookie` and `Set-Cookie` through. Do not inject a daemon bearer token.
+- Rate-limit requests to `/auth/pocket-id/start` per client at the trusted ingress. Use the client address from the connection or a trusted upstream proxy. Do not trust forwarding headers from clients. This limits how quickly one client can fill the shared pool of pending sign-ins.
+- Disable buffering for event streams and forward both ticket and automation WebSocket upgrades. Set idle timeouts for the board and Assistant streams and both terminals.
+- Restrict backend access to trusted traffic. If the ingress forwards over LAN HTTP, that hop does not encrypt the session cookie. Use an encrypted backend connection if the network is not trusted.
+- Omit query strings from ingress logs, including error logs, or redact all Pocket ID callback query parameters. Redact `Authorization`, `Cookie`, and `Set-Cookie` headers. Do not cache protected responses.
+
+### Use the board and local clients
+
+Open the clean HTTPS board URL and select **Sign in with Pocket ID**. Kontora sets a `Secure`, `HttpOnly`, `SameSite=Lax` session cookie. The session expires one hour after sign-in or when the daemon restarts, whichever comes first. Removing an operator from the Pocket ID group blocks new sign-ins but does not end an existing session.
+
+Select **Sign out** in the board header or under **More** on a phone. Kontora ends the local session and rejects new requests using the old cookie, including a copied cookie. Sign-out does not sign you out of Pocket ID. Neither sign-out nor expiry closes streams or terminals that are already open.
+
+The board's protected API routes, event streams, and WebSockets return `401` without a valid session on the board hostname. Kontora does not accept a daemon bearer token, a legacy `kontora_token` cookie, or `?token=` there. Session-authenticated writes and WebSocket upgrades require the exact HTTPS board origin.
+
+To keep daemon-backed CLI, terminal UI (TUI), and Assistant callbacks working, configure a daemon token and keep the listener reachable over loopback. Kontora accepts the token only in `Authorization: Bearer`, with both a real loopback peer address and a loopback `Host`. Use `localhost`, `127.0.0.1`, or `[::1]` as the host. Forwarded client IP headers do not count. Follow the [local CLI token rules](cli.md#local-daemon-connections) to supply the token. Do not point `--url` or `KONTORA_URL` at the board hostname for bearer access.
+
+After an approved rollout, check that a group member can sign in and a nonmember cannot. Verify the live board, a ticket terminal, and an automation terminal. Sign out and confirm that a new board request prompts you to sign in again.
+
+## Sign in through OAuth2 Proxy
+
+Keep this option for existing proxy deployments. Start Kontora without `--pocket-id-config` for this recipe. Nginx checks the OAuth2 Proxy session on each new request. After a successful check, Nginx sends the daemon token to Kontora.
 
 Every admitted operator gets full board access, including agent launch, writable terminals, and raw Settings. The proxy keeps the daemon token out of browser traffic. It does not isolate operators who can run commands as the daemon's operating system user. Kontora does not receive the Pocket ID identity or use it to attribute approvals. Use this setup for a board with a shared bearer token. A board that requires separate operator credentials needs a different setup.
 
@@ -411,12 +477,12 @@ repository access of its configured launcher; only attach agents you trust.
 
 ## Install on a phone
 
-Serve Kontora at `/` on an HTTPS origin that your phone can reach over a trusted private network, such as `https://kontora.example.com/`. Use a certificate your phone trusts. Keep the daemon listener private and configure the shared token as described above.
+Serve Kontora at `/` on an HTTPS origin that your phone can reach over a trusted private network, such as `https://kontora.example.com/`. Use a certificate your phone trusts. Keep the daemon listener private and configure browser sign-in before installing the app.
 
 If a reverse proxy terminates HTTPS:
 
 - Preserve the original `Host` and browser `Origin` headers. If the daemon does not already accept the HTTPS hostname, add it to `web.allowed_hosts` and restart the daemon.
-- Overwrite `X-Forwarded-Proto` with `https` so Kontora sets a secure sign-in cookie.
+- Overwrite `X-Forwarded-Proto` with `https`. Native sign-in checks the scheme and always sets `Secure` cookies. Legacy shared-token sign-in uses the scheme to decide whether to set `Secure`.
 - Forward WebSocket upgrades for the terminal. Disable proxy buffering for event streams. Set the upstream read timeout for `/api/events` and `/ws/terminal/` to cover expected idle periods. If the proxy has a separate WebSocket idle timeout, set that for the terminal too.
 - Omit query strings from proxy logs or redact `token`. The sign-in prompt sends the token in the query string, even if Kontora rejects it.
 
@@ -424,7 +490,7 @@ If a reverse proxy terminates HTTPS:
 2. Install the app:
    - On iPhone, open Safari's Share menu and select **Add to Home Screen**. Keep **Open as Web App** enabled if Safari shows it, then tap **Add**.
    - On Android, open Chrome's **More** menu, tap **Install and create shortcut**, then tap **Install**. If Chrome shows **Install app** directly, choose it. Do not choose **Create shortcut**. A shortcut opens the board in Chrome instead of a standalone window.
-3. Open Kontora from the home screen. If prompted, enter the shared token. If the token is valid, Kontora sets a cookie and redirects to a URL without the token. If Kontora rejects the token, it stays in the URL. Reopen the clean URL before sharing the board link.
+3. Open Kontora from the home screen. In native Pocket ID mode, select **Sign in with Pocket ID** if prompted. With OAuth2 Proxy, sign in through the proxy. In legacy shared-token mode, enter the token if prompted. If the token is valid, Kontora sets a cookie and redirects to a URL without the token. If Kontora rejects the token, it stays in the URL. Reopen the clean URL before sharing the board link.
 
 The installed app needs a connection to the daemon. It does not work offline.
 
@@ -439,8 +505,8 @@ Ticket refresh does not reconnect the terminal. If the terminal disconnects, tap
 | Symptom | Check |
 |---------|-------|
 | Connection refused | Confirm the daemon is running and its address, port, and firewall permit the connection. |
-| `401 Unauthorized` | In a browser, sign in again if the session expired or the daemon restarted. In the CLI, check the client token against the daemon's token. Restart after changing the daemon token. |
-| `403 Forbidden` | Check `web.allowed_hosts` and any proxy's Origin headers. |
+| `401 Unauthorized` | In a browser, sign in again if the session expired or the daemon restarted. With native Pocket ID, connect CLI clients over loopback with a loopback `Host`. If the daemon uses a token, check the client token and restart the daemon after any change to the daemon token. |
+| `403 Forbidden` | Check `web.allowed_hosts` and the forwarded `Host` and `Origin` headers. In native Pocket ID mode, check that the board URL matches the configured HTTPS hostname exactly. |
 | Ticket path not found | Use a repository path on the daemon host or inside its container. |
 
 The daemon serves plain HTTP. A bearer token sent over unencrypted HTTP can be read by anyone observing that traffic. Use TLS unless your private network already encrypts the connection.

@@ -3,6 +3,7 @@ package cli
 const (
 	WorkflowScenarioHelp  = "Path to JSON scenario (command condition events require node and exit_code only)"
 	WorkflowPreflightHelp = "Check modeled routes for rejections (command condition exits: 0 and 1)"
+	PocketIDConfigHelp    = "Absolute path to a private Pocket ID credentials YAML file"
 )
 
 // Commands is the CLI's command table: the one description of every verb
@@ -175,6 +176,7 @@ var Commands = []Command{
 	{Name: "start", Group: "Getting started", Desc: "Start the daemon", Config: true, Store: true, Flags: []Flag{
 		{Name: "address", Desc: "Web server listen address", Value: "text"},
 		{Name: "port", Desc: "Web server port", Value: "text"},
+		{Name: "pocket-id-config", Desc: PocketIDConfigHelp, Value: "path"},
 	}},
 	{Name: "setup", Group: "Getting started", Desc: "Create the config, or brief a coding agent with --agent", Config: true, Flags: []Flag{
 		{Name: "agent", Desc: "Print setup instructions for a coding agent"},

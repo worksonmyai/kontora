@@ -216,9 +216,10 @@ export function kontoraLifecycle() {
     },
 
     async _postWorkflowRelease(key, body) {
+      let response;
       try {
         return await this.ticketRead(async signal => {
-          const response = await fetch(this.ticketURL(key, '/workflow-release'), {
+          response = await fetch(this.ticketURL(key, '/workflow-release'), {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body), signal,
           });
@@ -237,6 +238,9 @@ export function kontoraLifecycle() {
         });
       } catch (_) {
         return { outcome: 'uncertain' };
+      } finally {
+        // The sign-in handler aborts tracked requests. Let this write settle first.
+        if (response) this.checkTicketWriteAuth?.(response);
       }
     },
 
@@ -687,6 +691,7 @@ export function kontoraLifecycle() {
         if (body !== undefined) { options.headers = { 'Content-Type': 'application/json' }; options.body = JSON.stringify(body); }
         if (method === 'DELETE') options.headers = { 'X-Kontora-Confirm': 'delete-ticket-file' };
         const response = await fetch(this.ticketURL(key, endpoint ? '/' + endpoint : '', method), options);
+        this.checkTicketWriteAuth?.(response);
         if (!response.ok) {
           const failure = await response.json().catch(() => null);
           const message = failure?.error || (endpoint || 'Delete') + ' failed';

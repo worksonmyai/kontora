@@ -34,6 +34,51 @@ import (
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
+func (d *Daemon) startWebServer(cfg config.Web, pocketID *web.PocketID) (func(), error) {
+	if cfg.Enabled == nil || !*cfg.Enabled {
+		return func() {}, nil
+	}
+	if pocketID == nil && d.webToken == "" && !web.LoopbackHost(cfg.Host) {
+		// The origin checks stop a browser on another site and a rebound
+		// hostname. They do not stop a direct client on the network, and
+		// agents run with --dangerously-skip-permissions.
+		d.log.Warn("web server is reachable off this machine with no token; anyone who can reach it can start agents",
+			"host", cfg.Host, "port", cfg.Port)
+	}
+	if web.UnspecifiedHost(cfg.Host) && len(cfg.AllowedHosts) == 0 {
+		// A wildcard bind is not a name a client can send in Host, so it
+		// is not an allowed host. Every address this daemon is then
+		// reached at, other than loopback and its own hostname, gets a 403.
+		d.log.Warn("web server binds every interface but answers only to loopback and this machine's hostname; list any other name or address you reach it by in web.allowed_hosts",
+			"host", cfg.Host)
+	}
+	options := []web.ServerOption{web.WithBBOrigin(cfg.BBOrigin), web.WithVersion(d.version)}
+	if pocketID != nil {
+		options = append(options, web.WithPocketID(pocketID))
+	}
+	srv, err := web.New(d, d.broker, cfg.Host, cfg.Port, d.webToken, cfg.AllowedHosts, d.tmuxSession, d.log, options...)
+	if err != nil {
+		// Not transient: the UI baked into this binary does not compile,
+		// and nothing about running on will change that. Carrying on would
+		// leave the web port refusing connections for the whole run while
+		// `kontora doctor` reports the free port as healthy.
+		return nil, fmt.Errorf("building the web UI: %w", err)
+	}
+	if err := srv.Start(); err != nil {
+		d.log.Warn("web server failed to listen, continuing without it", "err", err)
+		return func() {}, nil
+	}
+	addr := srv.Addr()
+	d.webAddr.Store(&addr)
+	d.log.Info("web server started", "addr", addr)
+	return func() {
+		d.webAddr.Store(nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}, nil
+}
+
 // RunningAgents returns the number of agents currently running.
 func (d *Daemon) RunningAgents() int {
 	d.mu.Lock()

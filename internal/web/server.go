@@ -40,6 +40,7 @@ type Server struct {
 	orchestrator OrchestratorService
 	authority    *AuthorityConfig
 	bbFrame      bbFrame
+	pocketID     *PocketID
 	version      string
 
 	// browserSessionKey is per server, so a browser credential is not a shared
@@ -65,6 +66,16 @@ func WithOrchestratorService(service OrchestratorService) ServerOption {
 
 func WithAuthority(authority AuthorityConfig) ServerOption {
 	return func(s *Server) error { s.authority = &authority; return nil }
+}
+
+func WithPocketID(auth *PocketID) ServerOption {
+	return func(s *Server) error {
+		if auth == nil {
+			return fmt.Errorf("missing Pocket ID authentication")
+		}
+		s.pocketID = auth
+		return nil
+	}
 }
 
 func WithBBOrigin(origin string) ServerOption {
@@ -106,7 +117,10 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	if s.bbFrame.origin != "" && s.authority != nil {
 		return nil, fmt.Errorf("web.bb_origin cannot be used with operator authority")
 	}
-	if s.token != "" && s.authority == nil {
+	if s.pocketID != nil && (s.authority != nil || s.bbFrame.origin != "") {
+		return nil, fmt.Errorf("cannot use Pocket ID with restricted authority or bb embedding")
+	}
+	if s.token != "" && s.authority == nil && s.pocketID == nil {
 		s.browserSessionKey = make([]byte, 32)
 		_, _ = rand.Read(s.browserSessionKey)
 	}
@@ -202,14 +216,22 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("GET /ws/terminal/{id}", s.handleTerminalWS)
 	mux.HandleFunc("GET "+bbFramePath, s.serveBBFrame)
 	mux.Handle("GET /", s.staticHandler(http.HandlerFunc(s.serveAsset)))
+	if s.pocketID != nil {
+		s.pocketID.register(mux, s.log)
+	}
 
 	routes := gzipMiddleware(mux)
-	authenticated, err := AuthorityMiddleware(s.token, s.authority, routes)
-	if err != nil {
-		return nil, err
-	}
-	if s.browserSessionKey != nil {
-		authenticated = s.browserAuth(authenticated, routes)
+	var authenticated http.Handler
+	if s.pocketID != nil {
+		authenticated = s.pocketID.protect(s.token, routes)
+	} else {
+		authenticated, err = AuthorityMiddleware(s.token, s.authority, routes)
+		if err != nil {
+			return nil, err
+		}
+		if s.browserSessionKey != nil {
+			authenticated = s.browserAuth(authenticated, routes)
+		}
 	}
 	s.httpSrv = &http.Server{
 		Addr:              net.JoinHostPort(UnbracketHost(host), strconv.Itoa(port)),

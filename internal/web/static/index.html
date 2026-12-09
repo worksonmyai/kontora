@@ -1832,31 +1832,38 @@
     <section role="dialog" aria-modal="true" aria-labelledby="automations-delete-title" data-dialog-panel tabindex="-1" class="slide-up max-h-[calc(100dvh-32px)] overflow-y-auto w-full max-w-[460px] rounded-xl border border-surface-700 bg-surface-900 p-6 shadow-xl flex flex-col gap-3"><h2 id="automations-delete-title" class="text-[16px] font-semibold text-tx-hi">Delete automation</h2><p class="font-mono text-[12px] text-surface-600" x-text="automationsDeleteTarget?.id"></p><p class="text-[14px] text-tx-2" x-text="automationsDeleteTarget?.name"></p><p class="text-[12.5px] leading-[1.6] text-tx-3">This removes <code x-text="'automations.' + automationsDeleteTarget?.key"></code> from <code class="break-all" x-text="automationsConfigPath()"></code>. No future runs are scheduled.</p><p class="text-[12.5px] text-tx-3">Run logs in <code class="break-all" x-text="automationsLogDir(automationsDeleteTarget)"></code> are left alone.</p><p x-show="automationsDeleteTarget?.running" class="text-[12.5px] text-warn">The running agent will be stopped.</p><p x-show="automationsError" role="alert" class="text-xs text-err"><span x-text="automationsError"></span> <button type="button" @click="automationsCloseDelete(); automationsRefresh()" :disabled="automationsPending" class="text-accent">cancel and refresh</button></p><div class="flex justify-end gap-2 pt-3"><button type="button" data-dialog-initial @click="automationsCloseDelete()" :disabled="automationsPending" class="h-8 px-4 rounded bg-surface-800 border border-surface-700 text-tx-3 font-mono text-[12px]">cancel</button><button type="button" @click="automationsDelete()" :disabled="automationsPending" class="h-8 px-4 rounded bg-err/15 border border-err/25 text-err font-mono text-[12px]" x-text="automationsPending ? 'deleting…' : 'delete automation'"></button></div></section>
   </div>
 
-  <!-- Login modal: shown when the daemon's web token gate rejects this browser
-       (no valid kontora_token cookie). Not dismissable; the board stays gated. -->
-  <div data-dialog-layer="auth" x-show="needsAuth" x-transition.opacity class="fixed inset-0 z-[120] flex items-center justify-center bg-black/70">
+  <!-- Sign-in blocks board access after session expiry or sign-out. -->
+  <div data-dialog-layer="auth" x-show="needsAuth" x-cloak x-transition.opacity class="fixed inset-0 z-[120] flex items-center justify-center"
+       :class="pocketIDAuth ? 'bg-surface-950' : 'bg-black/70'">
     <div role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" data-dialog-panel tabindex="-1" class="auth-dialog bg-surface-900 border border-surface-700/50 rounded-xl p-5 w-full max-w-md mx-4 slide-up">
       <div class="flex items-center gap-2 mb-4">
         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-accent opacity-70"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-        <span id="auth-modal-title" class="text-sm font-semibold text-tx-2">Enter access token</span>
+        <span id="auth-modal-title" class="text-sm font-semibold text-tx-2" x-text="pocketIDAuth ? 'Sign in to Kontora' : 'Enter access token'"></span>
       </div>
-      <form @submit.prevent="submitToken()">
-        <div class="auth-dialog-body" data-compact-scroll>
-          <p class="text-[13px] text-surface-600 mb-3 leading-relaxed">Paste the web token to sign in. This browser stores it in a secure cookie.</p>
-          <input x-model="tokenInput" type="password" autocomplete="current-password" required
-               x-ref="tokenField" data-dialog-initial
-               @input="authError = null"
-               class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40"
-               placeholder="web token">
-          <p x-show="authError" x-cloak class="text-[13px] text-err mt-2" x-text="authError"></p>
-        </div>
+      <template x-if="pocketIDAuth">
         <div class="auth-dialog-actions flex justify-end mt-5">
-          <button type="submit" :disabled="!tokenInput.trim()"
-                  class="text-[13px] font-mono px-4 py-1.5 rounded bg-accent/20 border border-accent/30 text-accent hover:bg-accent/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-            sign in
-          </button>
+          <a href="/auth/pocket-id/start" data-dialog-initial class="btn-accent" :class="{ 'mobile-primary': isMobile }">Sign in with Pocket ID</a>
         </div>
-      </form>
+      </template>
+      <template x-if="needsAuth && !pocketIDAuth">
+        <form @submit.prevent="submitToken()">
+          <div class="auth-dialog-body" data-compact-scroll>
+            <p class="text-[13px] text-surface-600 mb-3 leading-relaxed">Paste the web token to sign in. This browser stores it in a secure cookie.</p>
+            <input x-model="tokenInput" type="password" autocomplete="current-password" required
+                 x-ref="tokenField" data-dialog-initial
+                 @input="authError = null"
+                 class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40"
+                 placeholder="web token">
+            <p x-show="authError" x-cloak class="text-[13px] text-err mt-2" x-text="authError"></p>
+          </div>
+          <div class="auth-dialog-actions flex justify-end mt-5">
+            <button type="submit" :disabled="!tokenInput.trim()"
+                    class="text-[13px] font-mono px-4 py-1.5 rounded bg-accent/20 border border-accent/30 text-accent hover:bg-accent/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+              sign in
+            </button>
+          </div>
+        </form>
+      </template>
     </div>
   </div>
 
@@ -2005,6 +2012,8 @@
         <svg x-show="!lightTheme" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
         <svg x-show="lightTheme" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
       </button>
+      <button type="button" x-show="pocketIDAuth && !needsAuth && !loading" x-cloak class="btn-outline"
+              :disabled="pocketIDSigningOut" @click="signOutPocketID()" x-text="pocketIDSigningOut ? 'Signing out…' : 'Sign out'"></button>
       <template x-if="!uiBB && !boardDetailOpen() && !epicPageOpen() && !(currentView === 'automations' && (automationsDetail || automationsEditing))">
         <div class="desktop-ticket-tools flex items-center gap-2" :data-board="String(currentView === 'board')">
           <span class="w-px h-[18px] bg-surface-700 mx-0.5 shrink-0" aria-hidden="true"></span>
@@ -6125,7 +6134,7 @@
                       <h2 id="settings-web-exposure-title" aria-live="polite" x-text="settingsWebExposure().title"></h2>
                       <p class="settings-help" x-text="settingsWebExposure().detail"></p>
                     </div>
-                    <div class="settings-web-url" x-show="settingsWebListener().url" x-cloak>
+                    <div class="settings-web-url" x-show="!pocketIDAuth && settingsWebListener().url" x-cloak>
                       <code x-text="settingsWebListener().url"></code>
                       <button type="button" class="settings-icon-button" aria-label="Copy direct listener URL" title="Copy direct listener URL"
                               @click="settingsCopy(settingsWebListener().url)">
@@ -6176,8 +6185,8 @@
                               <span id="settings-web-all-label">All interfaces</span>
                             </span>
                             <code>0.0.0.0</code>
-                            <span id="settings-web-all-help" class="settings-help" :data-warn="!settingsWebTokenConfigured() || null"
-                                  x-text="settingsWebTokenConfigured() ? 'Network access' : 'Verify a daemon token first'"></span>
+                            <span id="settings-web-all-help" class="settings-help" :data-warn="!pocketIDAuth && !settingsWebTokenConfigured() || null"
+                                  x-text="pocketIDAuth ? 'Network listener' : settingsWebTokenConfigured() ? 'Network access' : 'Verify a daemon token first'"></span>
                           </label>
                           <label class="settings-web-option">
                             <span class="settings-web-option-title">
@@ -6194,8 +6203,8 @@
                                  @input="customHost = true" class="settings-input" aria-label="Custom listener address" aria-describedby="settings-web-host-help"
                                  autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="127.0.0.1">
                         </div>
-                        <p id="settings-web-host-help" class="settings-help">Keep loopback unless another machine needs to connect directly.</p>
-                        <p class="settings-help settings-web-callout" x-show="settingsWebListener().wildcard" x-cloak>
+                        <p id="settings-web-host-help" class="settings-help" x-text="pocketIDAuth ? 'Keep loopback if the HTTPS proxy runs on this machine.' : 'Keep loopback unless another machine needs to connect directly.'"></p>
+                        <p class="settings-help settings-web-callout" x-show="!pocketIDAuth && settingsWebListener().wildcard" x-cloak>
                           The preview URL uses loopback for this wildcard bind. To connect by another name or address, list it in <code>web.allowed_hosts</code> in config.yaml (the machine’s hostname is already accepted).
                         </p>
                         <div class="settings-web-saved" x-show="settingsPathDirty('web.host')" x-cloak>
@@ -6225,8 +6234,9 @@
                         </div>
                         <p :id="settingsFieldID(['web', 'port'], 'issue')" class="settings-field-issue" x-text="settingsFieldIssue('web-port')"></p>
                         <p id="settings-web-port-help" class="settings-help">
-                          <span x-show="settingsWebListener().url">Direct HTTP URL: <code x-text="settingsWebListener().url"></code>.</span>
-                          <span x-show="!settingsWebListener().url">No browser URL preview for this address or port.</span>
+                          <span x-show="pocketIDAuth && settingsWebListener().bind">Listener address: <code x-text="settingsWebListener().bind"></code>.</span>
+                          <span x-show="!pocketIDAuth && settingsWebListener().url">Direct HTTP URL: <code x-text="settingsWebListener().url"></code>.</span>
+                          <span x-show="!pocketIDAuth && !settingsWebListener().url">No browser URL preview for this address or port.</span>
                           Blank or 0 uses port 8080.
                         </p>
                         <div class="settings-web-saved" x-show="settingsPathDirty('web.port')" x-cloak>
@@ -6247,9 +6257,9 @@
                       </span>
                       <div>
                         <h2 id="settings-web-auth-title">Authentication</h2>
-                        <p>The daemon’s shared credential for API and WebSocket requests.</p>
+                        <p x-text="pocketIDAuth ? 'Pocket ID protects browser sessions. The daemon bearer token is optional and only works over loopback.' : 'The daemon’s shared credential for API and WebSocket requests.'"></p>
                       </div>
-                      <span class="settings-chip" :data-tone="settingsWebTokenConfigured() ? 'ok' : 'warn'" x-text="settingsWebTokenStatus()"></span>
+                      <span class="settings-chip" :data-tone="settingsWebTokenConfigured() ? 'ok' : pocketIDAuth ? null : 'warn'" x-text="settingsWebTokenStatus()"></span>
                       <span class="settings-chip" data-tone="accent" x-show="settingsPathDirty('web.token')">1 change</span>
                     </header>
                     <div class="settings-row" :data-modified="settingsPathDirty('web.token') || null">
@@ -6284,11 +6294,12 @@
                             </button>
                           </div>
                         </template>
-                        <p class="settings-help settings-web-callout" data-tone="warn" x-show="!settingsWebTokenConfigured()" x-cloak>
-                          An empty YAML field does not tell you whether authentication is on. For Pocket ID deployments, keep this field empty and set the daemon token in its service environment.
+                        <p class="settings-help settings-web-callout" data-tone="warn" x-show="!pocketIDAuth && !settingsWebTokenConfigured()" x-cloak>
+                          An empty YAML field does not tell you whether authentication is on. With an external sign-in proxy, you can keep this field empty and set the daemon token in its service environment.
                         </p>
                         <p class="settings-help" id="settings-web-token-help">
-                          <code>KONTORA_WEB_TOKEN</code> overrides this field. Pocket ID sign-in runs at the reverse proxy, which supplies the daemon token. This preview does not inspect the running listener, startup overrides, or proxy settings. Use TLS on untrusted networks.
+                          <code>KONTORA_WEB_TOKEN</code> overrides this field.
+                          <span x-show="!pocketIDAuth">An optional sign-in proxy can supply the daemon token. This preview does not inspect the running listener, startup overrides, or proxy settings. Use TLS on untrusted networks.</span>
                         </p>
                       </div>
                     </div>
@@ -7198,6 +7209,11 @@
           <p><span class="mobile-more-daemon-dot" :class="{ 'is-connected': daemonConnected }" aria-hidden="true"></span><span x-text="location.hostname"></span></p>
           <p class="mobile-ios-subtitle" x-text="daemonConnected ? 'Connected' : 'Disconnected'"></p>
         </div>
+      </section>
+      <section x-show="pocketIDAuth && !needsAuth" x-cloak aria-labelledby="mobile-more-session">
+        <h2 id="mobile-more-session">Session</h2>
+        <button type="button" class="btn-outline mobile-control" :disabled="pocketIDSigningOut" @click="signOutPocketID()"
+                x-text="pocketIDSigningOut ? 'Signing out…' : 'Sign out'"></button>
       </section>
     </section>
   </template>

@@ -1,8 +1,13 @@
 # API Reference
 
-The API uses the web server's authentication. In shared-token mode, a configured `web.token` is required for `/api/*` and `/ws/*`.
-Send it in `Authorization: Bearer`; browser clients can use the `kontora_token` cookie or `token` query parameter.
-Without a token, ordinary access requires no credentials. The static UI and `GET /health` remain public.
+In legacy shared-token mode, `/api/*` and `/ws/*` require the daemon token
+when one is configured. Send it in `Authorization: Bearer`. Browser clients
+can use the `kontora_token` cookie or `token` query parameter. Without a token
+in legacy mode, those routes require no credentials.
+
+With native Pocket ID, the HTTPS board hostname requires a browser session.
+Kontora accepts a daemon bearer token only over a real loopback connection
+with a loopback `Host`. The static UI and `GET /health` remain public.
 
 API responses are JSON unless noted otherwise. Send `Content-Type: application/json` for JSON request bodies; ticket uploads use `multipart/form-data`.
 Host and origin checks apply independently of authentication, including when no token is configured.

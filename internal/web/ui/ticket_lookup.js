@@ -38,7 +38,7 @@ export function kontoraTicketLookup() {
         });
         if (!alive()) return null;
         if (!res.ok) {
-          if (res.status === 401) this.ticketReadUnauthorized?.();
+          if (res.status === 401) this.requireBoardSignIn?.(res);
           throw Object.assign(new Error('Could not look up tickets.'), { status: res.status });
         }
         const data = await res.json();

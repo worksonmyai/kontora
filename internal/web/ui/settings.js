@@ -1924,6 +1924,11 @@ export function kontoraSettings() {
 
     settingsWebExposure() {
       const { loopback } = this.settingsWebListener();
+      if (this.pocketIDAuth) return {
+        tone: 'ok',
+        title: 'Pocket ID session required',
+        detail: 'Sign in at the configured HTTPS board address. The direct listener accepts bearer tokens only from loopback clients.',
+      };
       if (loopback) return {
         tone: 'ok',
         title: 'Loopback listener',
@@ -1948,7 +1953,7 @@ export function kontoraSettings() {
 
     settingsWebSummary() {
       const { bind } = this.settingsWebListener();
-      return `${bind || 'No URL preview'} · ${this.settingsWebTokenStatus()}`;
+      return `${bind || 'No URL preview'} · ${this.pocketIDAuth ? 'Pocket ID session' : this.settingsWebTokenStatus()}`;
     },
 
     settingsSectionSummary(key) {
@@ -2042,8 +2047,11 @@ export function kontoraSettings() {
       for (const f of SETTINGS_PLANNOTATOR_FIELDS) add('plannotator', ['plannotator', f.key], { help: f.help, target: 'pl-' + f.key });
       for (const key of ['host', 'port']) add('web', ['web', key], { target: 'web-' + key });
       const tokenFromFile = cfg?.web.tokenFile != null;
+      const tokenLabel = this.pocketIDAuth ? 'Loopback bearer token' : 'Access token';
       add('web', ['web', 'token'], { target: 'web-token', readonly: tokenFromFile,
-        label: tokenFromFile ? 'Access token file' : 'Access token' });
+        label: tokenLabel + (tokenFromFile ? ' file' : ''),
+        ...(this.pocketIDAuth ? { help: 'Optional. Only clients on the daemon host can use this token over loopback.' } : {}),
+      });
       for (const key of ['enabled', 'default_statuses', 'default', 'timeout', 'attempts', 'backoff']) add('notifications', ['notifications', key], {
         target: 'notif-' + key,
         help: this.settingsNotificationFields.find(field => field.key === key)?.help || SETTINGS_FIELD_HELP['notifications.' + key] || '',
@@ -2325,18 +2333,21 @@ export function kontoraSettings() {
 
     // ---- navigation guard --------------------------------------------------
 
+    settingsConfirmLeave(destination) {
+      if (this.currentView !== 'settings' || !this.settingsNeedsProtection()) return true;
+      ++this._settingsRevealSeq;
+      this.closeAgentPicker?.(false);
+      this.settingsGuardTarget = destination;
+      if (this.isMobile && this.sheet) this.closeSheet();
+      this.settingsGuard = true;
+      return false;
+    },
+
     // The one place currentView changes. Opening Settings loads it; leaving a
     // dirty Settings opens the guard instead of navigating.
     async gotoView(view, navigation = ++this._navigationSeq, destination = view) {
       if (view === 'bots' && typeof destination === 'string') return this.botsOpen();
-      if (this.currentView === 'settings' && view !== 'settings' && this.settingsNeedsProtection()) {
-        ++this._settingsRevealSeq;
-        this.closeAgentPicker?.(false);
-        this.settingsGuardTarget = destination;
-        if (this.isMobile && this.sheet) this.closeSheet();
-        this.settingsGuard = true;
-        return false;
-      }
+      if (view !== 'settings' && !this.settingsConfirmLeave(destination)) return false;
       if (this.currentView === 'settings' && view !== 'settings') {
         ++this._settingsRevealSeq;
         this.closeAgentPicker?.(false);
@@ -2410,6 +2421,7 @@ export function kontoraSettings() {
     },
 
     _resumeSettingsDestination(target) {
+      if (target?.action === 'sign-out') return this.signOutPocketID();
       if (target?.view === 'board' && target.revealColumn) return this._navigateBoardReveal(target);
       return typeof target === 'object' && target ? this.navigateDestination(target) : this.gotoView(target || 'board');
     },

@@ -44,24 +44,26 @@ func LocalDaemonToken(cfg *config.Config) string {
 
 // LocalClientWithConfig also returns the response that verified the board.
 func LocalClientWithConfig(cfg *config.Config) (*remote.Client, web.ConfigInfo, error) {
-	const remoteWarning = "Use --url with --token only if you intend to use the daemon's board. Explicit remote mode does not check local tickets_dir."
+	const nativeHint = "With native Pocket ID, configure a daemon token and connect over loopback with a loopback Host."
+	const remoteWarning = "Explicit remote mode does not check local tickets_dir."
 	if cfg.Web.Enabled != nil && !*cfg.Web.Enabled {
 		return nil, web.ConfigInfo{}, fmt.Errorf("local daemon API disabled: web.enabled is false")
 	}
 	client, err := remote.NewLocal(cfg.Web.Host, cfg.Web.Port, LocalDaemonToken(cfg))
 	if err != nil {
 		address := net.JoinHostPort(web.UnbracketHost(cfg.Web.Host), strconv.Itoa(cfg.Web.Port))
-		return nil, web.ConfigInfo{}, fmt.Errorf("web.host %q: %w. %s Example: --url http://%s with --token", cfg.Web.Host, err, remoteWarning, address)
+		return nil, web.ConfigInfo{}, fmt.Errorf("web.host %q: %w. %s For legacy shared-token access, use --url http://%s with --token. %s", cfg.Web.Host, err, nativeHint, address, remoteWarning)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	identity, err := remote.VerifyBoard(ctx, client, cfg.TicketsDir)
 	if err != nil {
 		if remote.IsUnauthorized(err) {
+			const authHint = nativeHint + " For legacy shared-token access, use --url with --token. " + remoteWarning
 			if cfg.Web.Token.File != "" {
-				return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401. Keep the web.token file reference. Set %s to the running daemon's token and retry. %s", client.Base(), localTokenEnv, remoteWarning)
+				return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401. Keep the web.token file reference. Set %s to the running daemon's token and retry. %s", client.Base(), localTokenEnv, authHint)
 			}
-			return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401. Set %s to the daemon's token, or set a literal web.token in the local config, and retry. %s", client.Base(), localTokenEnv, remoteWarning)
+			return nil, web.ConfigInfo{}, fmt.Errorf("daemon at %s returned HTTP 401. Set %s to the daemon's token, or set a literal web.token in the local config, and retry. %s", client.Base(), localTokenEnv, authHint)
 		}
 		if probe, ok := errors.AsType[*remote.BoardProbeError](err); ok {
 			hint := ""

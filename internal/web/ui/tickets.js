@@ -67,6 +67,8 @@ export function kontoraTickets() {
     workflowCopiedCommand: '',
     workflowRestartPreview: null,
     daemonConnected: false,
+    pocketIDAuth: false,
+    pocketIDSigningOut: false,
 
     ticketRead(run, controller = new AbortController()) {
       reads.add(controller);
@@ -88,16 +90,37 @@ export function kontoraTickets() {
       signal.throwIfAborted();
       const response = await fetch(url, { ...options, signal });
       signal.throwIfAborted();
-      if (!response.ok) {
-        if (response.status === 401 && current()) this.ticketReadUnauthorized();
-        throw Object.assign(new Error(message), { status: response.status });
+      if (current()) {
+        this.rememberBoardAuthMode(response);
+        if (response.status === 401) this.requireBoardSignIn(response);
       }
+      if (!response.ok) throw Object.assign(new Error(message), { status: response.status });
       const data = await response.json();
       signal.throwIfAborted();
       return stampPluginRelease(data);
     },
 
-    ticketReadUnauthorized() {
+    rememberBoardAuthMode(response) {
+      // Startup config and ticket reads can race. Once discovered, a missing
+      // header (for example on a proxy error) must not enable token sign-in.
+      if (response?.headers?.get?.('X-Kontora-Auth-Mode') === 'pocket-id') this.pocketIDAuth = true;
+    },
+
+    checkTicketWriteAuth(response) {
+      if (response.status !== 401 || this._appDestroyed) return;
+      this.rememberBoardAuthMode(response);
+      if (this.pocketIDAuth) this.requireBoardSignIn();
+    },
+
+    requireBoardSignIn(response) {
+      this.rememberBoardAuthMode(response);
+      if (this.pocketIDAuth && !this.needsAuth) {
+        this.closeTerminal?.();
+        this.closeAssistant?.({ persist: false });
+        this._stopAssistantPoll?.();
+        this.companionDestroy?.();
+        this._stopActivityPoll?.();
+      }
       clearTimeout(activityTimer);
       activityTimer = null;
       this.needsAuth = true;
@@ -174,6 +197,7 @@ export function kontoraTickets() {
       try {
         const res = await fetch('/api/config', signal ? { signal } : undefined);
         if (!fresh()) return;
+        this.rememberBoardAuthMode(res);
         if (!res.ok) {
           if (!required) return res;
           throw new Error('Failed to load config');
@@ -208,7 +232,7 @@ export function kontoraTickets() {
         const response = await read;
         if (!current() || !response) return;
         this.ticketColumnConfigFailed = true;
-        if (response.status === 401) this.ticketReadUnauthorized();
+        if (response.status === 401) this.requireBoardSignIn(response);
       } catch (e) {
         if (!current()) return;
         this.ticketColumnConfigFailed = true;
@@ -420,7 +444,7 @@ export function kontoraTickets() {
         // rejected (a valid one would have been consumed and stripped by the
         // server redirect), so surface that.
         this.error = null;
-        if (new URLSearchParams(location.search).has('token')) {
+        if (!this.pocketIDAuth && new URLSearchParams(location.search).has('token')) {
           this.authError = 'That token was rejected. Check it and try again.';
         }
         return;
@@ -718,11 +742,33 @@ export function kontoraTickets() {
     // The bb frame signs in on its own path: the dashboard at / refuses frames.
     submitToken() {
       var t = (this.tokenInput || '').trim();
-      if (!t) return;
+      if (this.pocketIDAuth || !t) return;
       const params = new URLSearchParams(location.search);
       params.set('token', t);
       const path = location.pathname === '/embed/bb' ? '/embed/bb' : '/';
       window.location.assign(path + '?' + params + (location.hash || ''));
+    },
+
+    async signOutPocketID() {
+      if (!this.pocketIDAuth || this.needsAuth || this.pocketIDSigningOut) return;
+      if (!this.settingsConfirmLeave({ action: 'sign-out' })) return;
+      if (this.currentView === 'automations' && !this.automationsConfirmReplace()) return;
+      this.pocketIDSigningOut = true;
+      try {
+        const response = await fetch('/auth/pocket-id/logout', {
+          method: 'POST', mode: 'same-origin', redirect: 'error',
+          // The document defaults to no-referrer, which can suppress Origin
+          // on a POST. Logout requires the exact board origin.
+          referrerPolicy: 'same-origin',
+        });
+        if (response.status !== 204) throw new Error('Sign-out failed');
+        if (this.currentView === 'automations') this.automationsLeave();
+        this.requireBoardSignIn();
+      } catch {
+        this.error = 'Could not sign out. Try again.';
+      } finally {
+        this.pocketIDSigningOut = false;
+      }
     },
 
     _cssVar(name, styles) {
@@ -1226,8 +1272,9 @@ export function kontoraTickets() {
           this.error = label + ' failed' + (payload.message ? ': ' + payload.message : '');
         }
       });
-      es.onerror = () => {
-        if (generation !== streamGeneration || this.needsAuth || this._appDestroyed) return;
+      es.onerror = async () => {
+        const current = () => generation === streamGeneration && !this.needsAuth && !this._appDestroyed;
+        if (!current()) return;
         es.close();
         this.daemonConnected = false;
         // Waiting for a stream that failed only delays the board.
@@ -1240,7 +1287,17 @@ export function kontoraTickets() {
         this.companionDisconnected = true;
         this.companionError = 'Disconnected. Attention may be stale until the daemon reconnects.';
         clearTimeout(this._sseReconnect);
-        this._sseReconnect = setTimeout(() => this.connectSSE(), 3000);
+        if (this.pocketIDAuth) {
+          // EventSource does not expose the HTTP status. A dropped connection
+          // is not evidence that the session expired.
+          try {
+            await this.ticketRead(async signal => {
+              const response = await fetch('/api/config', { signal, cache: 'no-store' });
+              if (current() && !signal.aborted && response.status === 401) this.requireBoardSignIn(response);
+            });
+          } catch { /* Offline or timed out: keep the usual reconnect path. */ }
+        }
+        if (current()) this._sseReconnect = setTimeout(() => this.connectSSE(), 3000);
       };
     },
 
@@ -1268,6 +1325,7 @@ export function kontoraTickets() {
       this.error = null;
       try {
         const res = await fetch('/api/tickets/' + id + '/' + endpoint, { method: 'POST' });
+        this.checkTicketWriteAuth(res);
         if (!res.ok) {
           if (plannotatorStarts.get(id) === start && !start.confirmed) {
             delete this.plannotatorInFlight[id];

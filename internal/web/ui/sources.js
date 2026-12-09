@@ -419,6 +419,7 @@ export function kontoraSources() {
           method: action === 'children' ? 'PUT' : 'POST',
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
         });
+        this.checkTicketWriteAuth?.(res);
         var full = await res.json();
         if (!res.ok) throw new Error(full.error || 'Relationship update failed');
         if (!this.sameTicket(full, ticket)) throw new Error('Invalid source ticket response');
@@ -558,6 +559,7 @@ export function kontoraSources() {
         var res = await fetch(this.ticketURL(current, '/claim'), {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision: current.revision }),
         });
+        this.checkTicketWriteAuth?.(res);
         var full = await res.json();
         if (!res.ok) throw new Error(full.error || 'Could not move the ticket here');
         if (this.isSecondary(full) || full.id !== ticket.id) throw new Error('Unexpected response when moving the ticket here');

@@ -860,6 +860,7 @@ export function kontoraEpics() {
           opts.body = JSON.stringify(body);
         }
         const res = await fetch(url, opts);
+        this.checkTicketWriteAuth?.(res);
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
           this._epicManagementError(owner, data.error || (method + ' ' + url + ' failed'));

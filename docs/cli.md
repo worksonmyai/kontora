@@ -87,6 +87,11 @@ exits instead of falling back to ticket files.
 Explicit [remote mode](#remote-mode) uses `--token` or `KONTORA_TOKEN`, not
 `web.token`. It does not check local `tickets_dir`.
 
+With [native Pocket ID](remote.md#sign-in-with-pocket-id), configure a daemon
+token for CLI and TUI requests. The same token rules apply. Requests must
+reach the daemon over a real loopback connection and use a loopback `Host`.
+Forwarded client IP headers do not make a connection local.
+
 ## Tickets
 
 ### `kontora ls`
@@ -1109,10 +1114,18 @@ Runs the daemon in the foreground. Only one instance per config directory: a sec
 |------|-------------|
 | `--address HOST` | Web server listen address, overriding `web.host`. |
 | `--port PORT` | Web server port, overriding `web.port`. |
+| `--pocket-id-config PATH` | Enable native Pocket ID browser sign-in. Pass the absolute path to the [private Pocket ID config file](configuration.md#pocket-id-config-file). |
 
 The daemon reads a [web token file](configuration.md#web-token-file) only at
 startup. It skips the read if the listener is disabled or a nonblank
 `KONTORA_WEB_TOKEN` overrides the file. Restart the daemon to apply a new token.
+
+`--pocket-id-config` requires an enabled web listener and one HTTPS board
+hostname in `web.allowed_hosts`. The public HTTPS route must use port 443.
+The daemon can listen on a different port. Native sign-in cannot run with
+restricted authority mode or bb embedding (`web.bb_origin`). Restart the daemon
+to apply updated Pocket ID credentials. Omit the flag for legacy shared-token
+or OAuth2 Proxy setups.
 
 ### `kontora setup [--agent | --recipe NAME]`
 
@@ -1340,6 +1353,10 @@ Prints the version.
 ## Remote mode
 
 Setting `--url` or `KONTORA_URL` points every client command at a daemon over HTTP instead of the local files. See [Remote access](remote.md) for daemon-side setup.
+
+The HTTPS board hostname in native Pocket ID mode is for browsers. A daemon
+bearer token does not authenticate CLI requests there. Use the
+[local daemon connection](#local-daemon-connections) instead.
 
 Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`, `pause`, `retry`, `workflow-restart`, `release`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`, `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`, `stats`, all `automation` children, `review`, `annotate`, `config`, `attach`.
 

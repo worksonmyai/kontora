@@ -225,7 +225,8 @@ async function openTicketStartForm(page, id) {
 const settingsView = page => page.locator('#settings-view');
 const settingsButton = (page, name) => settingsView(page).getByRole('button', { name, exact: true }).filter({ visible: true });
 const settingsWrites = fixture => fixture.mutations.filter(m => m.method === 'PUT' && m.path === '/api/config/raw');
-const appearanceTheme = page => settingsView(page).getByRole('combobox', { name: 'Theme', exact: true });
+const appearanceTheme = page => settingsView(page).getByRole('group', { name: 'Color mode', exact: true });
+const themeOption = (page, mode) => appearanceTheme(page).getByRole('button', { name: mode[0].toUpperCase() + mode.slice(1), exact: true });
 const cycleTheme = page => page.getByRole('button', { name: 'Cycle theme', exact: true }).filter({ visible: true });
 const themeWrite = theme => ({ method: 'PUT', path: '/api/config/theme', body: { theme } });
 async function expectTheme(page, preference, palette = preference) {
@@ -329,7 +330,8 @@ async function settingsKeyboardFocus(locator) {
 }
 
 const projectCards = page => settingsView(page).locator('.settings-project');
-const projectCard = (page, name) => projectCards(page).filter({ has: page.locator('summary').getByText(name, { exact: true }) });
+const projectCard = (page, name) => projectCards(page).and(page.locator(`[data-settings-project=${JSON.stringify(name)}]`));
+const projectChoice = (page, name) => settingsView(page).getByRole('table').getByRole('button', { name, exact: true });
 const projectInput = (card, name) => card.getByRole('textbox', { name, exact: true });
 const originalProject = 'Fixture repository';
 const renamedProject = 'Platform Lab';
@@ -348,12 +350,14 @@ const projectSettingsOptions = {
     ticket('kon-archived', 'Archived fixture', { path: resolvedProjectPath, status: 'done', archived_at: stamp })],
 };
 async function openProjectCard(card) {
-  const summary = card.locator('summary');
-  if (!(await projectInput(card, 'Repository path').isVisible())) await summary.click();
+  if (!(await projectInput(card, 'Repository path').isVisible())) {
+    const id = await card.getAttribute('id');
+    await settingsView(card.page()).locator(`button[aria-controls=${JSON.stringify(id)}]`).click();
+  }
   await expect(projectInput(card, 'Repository path')).toBeVisible();
 }
 async function saveProjects(page) {
-  await settingsButton(page, 'save & reload').click();
+  await settingsButton(page, 'Save & reload').click();
   await page.waitForFunction(() => !Alpine.$data(document.body).settingsSaving);
 }
 async function confirmProjectDeletion(card, accept) {
@@ -380,7 +384,9 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
       const renamed = projectCard(page, renamedProject);
       await expect(projectInput(renamed, 'Repository path')).toHaveValue(projectPath);
       assert.equal(await repository.evaluate(el => el.isConnected), true, 'Rename retains the existing card DOM');
-      await renamed.locator('summary').click();
+      await renamed.getByRole('button', { name: 'Close details', exact: true }).click();
+      await expect(projectChoice(page, renamedProject)).toBeFocused();
+      await expect(projectInput(renamed, 'Repository path')).toBeHidden();
       const modePath = `projects.${renamedProject}.branch_naming.mode`;
       await settingsReveal(page, modePath, /Platform Lab/);
       const mode = renamed.getByRole('combobox', { name: 'Branch naming', exact: true });
@@ -394,7 +400,9 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
 
       await settingsButton(page, 'Add project').click();
       await expect(projectCards(page)).toHaveCount(2);
-      const added = projectCards(page).filter({ hasNot: page.locator('summary').getByText(renamedProject, { exact: true }) });
+      const addedID = await projectCard(page, '').getAttribute('id');
+      const added = page.locator(`[id=${JSON.stringify(addedID)}]`);
+      await expect(projectInput(added, 'Project name')).toBeFocused();
       await openProjectCard(added);
       await projectInput(added, 'Project name').fill(addedName);
       await projectInput(added, 'Repository path').fill('/fixtures/release-tooling');
@@ -435,7 +443,7 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
       await confirmProjectDeletion(release, true);
       await expect(release).toHaveCount(0);
       assert.equal(fixture.mutations.length, 1, 'Confirmed deletion is still only a draft');
-      await settingsButton(page, 'discard').click();
+      await settingsButton(page, 'Discard').click();
       await openProjectCard(release);
       await expect(projectInput(release, 'Repository path')).toHaveValue('/fixtures/release-tooling');
       await confirmProjectDeletion(release, true);
@@ -445,7 +453,7 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
       assert.deepEqual(Object.keys(yaml.parse(fixture.rawConfig).projects), [renamedProject]);
       assert.deepEqual(fixture.config.projects.map(p => p.name), [renamedProject]);
       await expect(projectCards(page)).toHaveCount(1);
-      await expect(projectCard(page, renamedProject)).toBeVisible();
+      await expect(projectChoice(page, renamedProject)).toBeVisible();
       await noPageOverflow(page);
       assert.deepEqual(fixture.mutations, settingsWrites(fixture), 'Settings Projects must never write a ticket');
     }, options);
@@ -712,8 +720,11 @@ for (const width of [390, 1280]) test(`Settings shows the inherited web token fi
     await expect(token).not.toBeEditable();
     await expect(token).toHaveAccessibleDescription(/On the daemon host, run kontora config edit --config PATH/);
     await expect(view.getByText(/Startup fails if the file cannot supply a valid token/)).toBeVisible();
+    await expect(view.getByRole('button', { name: 'Show access token' })).toHaveCount(0);
+    await view.getByRole('radio', { name: 'All interfaces', exact: true }).check();
+    await expect(view.getByRole('heading', { name: 'Non-loopback address with a token file' })).toBeVisible();
     await view.getByLabel('Port', { exact: true }).fill('9090');
-    await settingsButton(page, 'save & reload').click();
+    await settingsButton(page, 'Save & reload').click();
     await expect(view.getByRole('alert')).toContainText('Saving would change a YAML merge key');
     assert.deepEqual(settingsWrites(fixture), []);
   }, { rawConfig });
@@ -732,7 +743,7 @@ test('Settings plugin notification preview shows descriptor fields and preserves
     await expect(settingsView(page)).not.toContainText('fixture-private');
     await expect(card.getByText(/destination: string.*required.*allowed: "ops, mail", "dev"/)).toBeVisible();
     await expect(card.getByText(/token: string.*sensitive/)).toBeVisible();
-    await settingsButton(page, 'save & reload').click();
+    await settingsButton(page, 'Save & reload').click();
     await page.waitForFunction(() => !Alpine.$data(document.body).settingsSaving);
     assert.equal(settingsWrites(fixture).length, 1);
     assert.equal(settingsWrites(fixture)[0].body.expected_content, rawConfig);
@@ -751,7 +762,7 @@ test('Settings notification removal clears unsaved channel drafts before re-addi
     const source = card.getByLabel('Credential source');
     const header = card.getByRole('textbox', { name: 'scratch new header name' });
     const add = async () => {
-      await settingsButton(page, 'add channel').click();
+      await settingsButton(page, 'Add channel').click();
       const name = page.getByRole('textbox', { name: 'New channel name' });
       await name.fill('scratch');
       await name.press('Enter');
@@ -804,15 +815,15 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
         await settingsReadable(page);
         const sections = [
           ['environment', 'Environment', () => page.getByRole('textbox', { name: 'FIXTURE_MODE value', exact: true })],
-          ['agents', 'Agents', () => settingsView(page).locator('.settings-agent summary').first()],
-          ['stages', 'Stages', () => settingsButton(page, 'add stage')],
+          ['agents', 'Agents', () => settingsView(page).getByRole('button', { name: 'fixture-agent', exact: true })],
+          ['stages', 'Stages', () => settingsButton(page, 'Add stage')],
           ['pipelines', 'Pipelines', () => settingsView(page).locator('.settings-pipeline-flow')],
           ['projects', 'Projects', () => settingsButton(page, 'Add project')],
           ['web', 'Server & access', () => page.locator('#web-host')],
           ['assistant', 'Assistant', () => page.locator('#settings-assistant-agent:visible, #settings-assistant-agent-fallback:visible')],
           ['plannotator', 'Review', () => page.locator('#pl-binary')],
           ['notifications', 'Notifications', () => settingsView(page).getByRole('switch').first()],
-          ['statuses', 'Statuses', () => settingsButton(page, 'add status')],
+          ['statuses', 'Statuses', () => settingsButton(page, 'Add status')],
           ['display', 'Appearance', () => settingsView(page).getByRole('switch', { name: 'Pipeline badges', exact: true })],
         ];
         for (const [key, title, control] of sections) {
@@ -852,13 +863,16 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
       }, options);
     });
 
-    test(`Settings loaded selects reflect autonomy, channel type and method without edits / ${width}px / ${theme}`, async t => {
+    test(`Settings loaded controls reflect autonomy, channel type and method without edits / ${width}px / ${theme}`, async t => {
       const rawConfig = settingsRaw.replace('autonomy: ask', 'autonomy: auto')
         .replace('method: POST', 'method: PATCH')
         .replace("    telegram:\n      type: telegram\n      chat_id: '-1001234567890'\n      secret_env: FIXTURE_BOT_TOKEN", "    mattermost:\n      type: mattermost\n      secret_env: FIXTURE_MATTERMOST_TOKEN");
       await withPage(t, width, theme, async (page, fixture) => {
         await routeTo(page, '#/settings/assistant');
-        await expect(page.getByRole('combobox', { name: 'Default permission mode', exact: true })).toHaveValue('auto');
+        const permissions = page.getByRole('radiogroup', { name: 'Default permission mode', exact: true });
+        const auto = permissions.getByRole('radio', { name: /^Auto\b/ });
+        const defaults = permissions.getByRole('radio', { name: /^Default: ask first/ });
+        await expect(auto).toBeChecked();
         await settingsSection(page, 'notifications');
         await expect(page.getByRole('combobox', { name: 'mattermost channel type', exact: true })).toHaveValue('mattermost');
         const method = await settingsField(page, ['notifications', 'channels', 'hook', 'method']);
@@ -867,16 +881,18 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
         assert.equal(settingsWrites(fixture).length, 0);
         await settingsSection(page, 'general');
         await page.locator('#gen-max_concurrent_agents').fill('4');
-        await settingsButton(page, 'save & reload').click();
+        await settingsButton(page, 'Save & reload').click();
         await page.waitForFunction(() => !Alpine.$data(document.body).settingsSaving);
         assert.equal(settingsWrites(fixture).length, 1);
         assert.match(fixture.rawConfig, /autonomy: auto/);
         assert.match(fixture.rawConfig, /type: mattermost/);
         assert.match(fixture.rawConfig, /method: PATCH/);
         await settingsSection(page, 'assistant');
-        await expect(page.locator('#as-autonomy')).toHaveValue('auto');
-        await page.locator('#as-autonomy').selectOption('read');
+        await expect(auto).toBeChecked();
+        await permissions.getByRole('radio', { name: /^Read only/ }).check();
         assert.equal(await page.evaluate(() => Alpine.$data(document.body).settingsConfig.assistant.autonomy), 'read');
+        await defaults.check();
+        assert.equal(await page.evaluate(() => Alpine.$data(document.body).settingsConfig.assistant.autonomy), '');
         await settingsSection(page, 'notifications');
         const channelType = page.getByRole('combobox', { name: 'mattermost channel type', exact: true });
         await expect(channelType).toHaveValue('mattermost');
@@ -900,7 +916,7 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
           assert.equal(settingsWrites(fixture).length, 0);
           await settingsSection(page, 'general');
           await page.locator('#gen-max_concurrent_agents').fill('4');
-          await settingsButton(page, 'save & reload').click();
+          await settingsButton(page, 'Save & reload').click();
           await page.waitForFunction(() => !Alpine.$data(document.body).settingsSaving);
           assert.equal(settingsWrites(fixture).length, 1);
           assert.match(fixture.rawConfig, new RegExp(`method: ${value}\\b`));
@@ -916,29 +932,29 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
     test(`Settings unfinished stage drafts hide clean-state reassurance / ${width}px / ${theme}`, async t => {
       await withPage(t, width, theme, async (page, fixture) => {
         await routeTo(page, '#/settings/stages');
-        const clean = settingsView(page).getByRole('navigation', { name: 'Settings sections', includeHidden: true }).getByText('No unsaved changes', { exact: true });
+        const configStatus = settingsView(page).locator('.settings-config-file [role="status"]');
         const compactStatus = settingsView(page).getByRole('region', { name: 'Configuration location and unsaved changes', includeHidden: true }).getByRole('status', { includeHidden: true });
-        await expect(clean).not.toHaveCSS('display', 'none');
+        await expect(configStatus).toHaveText('In sync · nothing waits for a restart');
         await expect(compactStatus).toHaveText('No unsaved changes');
-        await settingsButton(page, 'add stage').click();
+        await settingsButton(page, 'Add stage').click();
         await page.getByRole('textbox', { name: 'New stage name', exact: true }).fill('qa');
         assert.equal(await page.evaluate(() => Alpine.$data(document.body).settingsDirty()), false);
-        await expect(clean).toHaveCSS('display', 'none');
+        await expect(configStatus).toHaveText('Unfinished edits · not written yet');
         await expect(compactStatus).toHaveText('Unsaved changes');
         if (width < 768) {
           const mobileStatus = settingsView(page).locator('.mobile-settings-file');
           await expect(mobileStatus.getByText('Unsaved changes', { exact: true })).toBeVisible();
           await expect(mobileStatus.getByText('Saved to', { exact: false })).toBeHidden();
         }
-        await settingsButton(page, 'save & reload').click();
+        await settingsButton(page, 'Save & reload').click();
         await visible(settingsView(page).getByRole('alert').filter({ hasText: 'Add or cancel unfinished rows before saving.' }));
         assert.equal(settingsWrites(fixture).length, 0);
         await page.evaluate(() => { location.hash = '#/archive'; });
         const guard = page.getByRole('dialog', { name: 'Leave settings?' });
         await expect(guard).toBeVisible();
         await guard.getByRole('button', { name: 'keep editing', exact: true }).click();
-        await settingsButton(page, 'discard').click();
-        await expect(clean).not.toHaveCSS('display', 'none');
+        await settingsButton(page, 'Discard').click();
+        await expect(configStatus).toHaveText('In sync · nothing waits for a restart');
         await expect(compactStatus).toHaveText('No unsaved changes');
         await expect(page.getByRole('textbox', { name: 'New stage name', exact: true })).toBeHidden();
         assert.equal(settingsWrites(fixture).length, 0);
@@ -950,7 +966,7 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
         await routeTo(page, '#/settings/general');
         const worker = page.locator('#gen-max_concurrent_agents');
         await worker.fill('5');
-        const save = settingsButton(page, 'save & reload'), discard = settingsButton(page, 'discard');
+        const save = settingsButton(page, 'Save & reload'), discard = settingsButton(page, 'Discard');
         // Pause each network boundary independently; fieldset descendants,
         // including shared x-html controls, must stay natively disabled.
         for (const boundary of ['rawReadWait', 'saveWait', 'configRefreshWait']) {
@@ -1103,13 +1119,13 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
         }
         assert.deepEqual(fixture.mutations, [], 'Badge and agent preferences are browser-local');
         const nextTheme = theme === 'dark' ? 'light' : 'dark';
-        await expect(appearanceTheme(page)).toHaveValue(theme);
-        await appearanceTheme(page).selectOption(nextTheme);
+        await expect(themeOption(page, theme)).toHaveAttribute('aria-pressed', 'true');
+        await themeOption(page, nextTheme).click();
         await expectTheme(page, nextTheme);
         assert.equal(await page.evaluate(() => Alpine.$data(document.body).settingsDirty()), false);
         await page.reload({ waitUntil: 'domcontentloaded' });
         await ready(page);
-        await expect(appearanceTheme(page)).toHaveValue(nextTheme);
+        await expect(themeOption(page, nextTheme)).toHaveAttribute('aria-pressed', 'true');
         await expectTheme(page, nextTheme);
         for (const [i, toggle] of localSwitches.entries()) await expect(toggle).toHaveAttribute('aria-checked', localChoices[i]);
         assert.deepEqual(fixture.mutations, [themeWrite(nextTheme)]);
@@ -1141,6 +1157,10 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
         await expect(timeout).not.toHaveAttribute('aria-invalid', 'true');
         await settingsReveal(page, 'binary', /Agents.*draft-only/s);
         await expect(await settingsField(page, ['agents', 'draft-only', 'binary'])).toBeFocused();
+        await settingsReveal(page, 'assistant.autonomy', /Assistant/);
+        await expect(page.getByRole('radiogroup', { name: 'Default permission mode' })).toBeFocused();
+        await settingsReveal(page, 'web.theme', /Appearance/);
+        await expect(appearanceTheme(page)).toBeFocused();
         await settingsReveal(page, 'projects.Fixture repository.path', /Fixture repository/);
         await expect(projectInput(projectCards(page), 'Repository path')).toBeFocused();
         await settingsReveal(page, 'pipelines.standard.0.agent', /standard/);
@@ -1170,12 +1190,14 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
     test(`Settings picker uses draft definitions, unsupported choices, exact names and Escape focus / ${width}px / ${theme}`, async t => {
       await withPage(t, width, theme, async (page, fixture) => {
         await routeTo(page, '#/settings/agents');
-        const draft = settingsView(page).locator('.settings-agent').filter({ has: page.getByRole('heading', { name: 'draft-only', exact: true }) });
-        await draft.locator('summary').first().click();
-        const binary = draft.locator('input').first();
+        await settingsButton(page, 'draft-only').click();
+        const draft = settingsView(page).locator('.settings-agent-editor');
+        const binary = draft.getByRole('textbox', { name: 'Binary', exact: true });
         await binary.fill('custom-runner');
         await settingsSection(page, 'assistant');
         const trigger = page.locator('#settings-assistant-agent');
+        await trigger.scrollIntoViewIfNeeded();
+        await inViewport(trigger);
         await trigger.click();
         const panel = page.locator('#agent-picker-settings-assistant');
         await inViewport(panel);
@@ -1241,7 +1263,7 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
         const worker = page.locator('#gen-max_concurrent_agents');
         await worker.fill('8');
         fixture.behavior.conflictOnSave = true;
-        await settingsButton(page, 'save & reload').click();
+        await settingsButton(page, 'Save & reload').click();
         await visible(settingsView(page).getByRole('alert').filter({ hasText: 'Configuration changed before conditional write' }));
         await expect(worker).toBeEnabled();
         assert.equal(await worker.inputValue(), '8');
@@ -1249,13 +1271,13 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
         assert.equal(settingsWrites(fixture).length, 1);
         fixture.behavior.conflictOnSave = false;
         fixture.behavior.saveResponse = { status: 503, body: { error: 'Fixture response cannot confirm persistence' } };
-        await settingsButton(page, 'save & reload').click();
+        await settingsButton(page, 'Save & reload').click();
         await visible(settingsView(page).getByRole('alert').filter({ hasText: 'Could not confirm whether configuration was saved' }));
         await expect(worker).toBeEnabled();
         assert.equal(await worker.inputValue(), '8');
         assert.equal(await page.evaluate(() => Alpine.$data(document.body).settingsDirty()), true);
         assert.equal(settingsWrites(fixture).length, 2, 'Uncertain response must not automatically retry');
-        await settingsButton(page, 'discard').click();
+        await settingsButton(page, 'Discard').click();
         assert.equal(await worker.inputValue(), '3');
         assert.equal(settingsWrites(fixture).length, 2, 'Discard does not send another write');
       }, options);
@@ -1313,7 +1335,7 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
         await settingsSection(page, 'environment');
         const variable = page.getByRole('textbox', { name: 'FIXTURE_MODE value', exact: true });
         await variable.fill('unsaved-history-value');
-        await settingsButton(page, 'add variable').click();
+        await settingsButton(page, 'Add variable').click();
         const unfinished = page.getByRole('textbox', { name: 'New variable name', exact: true });
         await unfinished.fill('UNFINISHED_HISTORY_DRAFT');
         await page.goBack();
@@ -1343,7 +1365,7 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
         await page.waitForURL('**/#/settings/environment');
         assert.equal(await variable.inputValue(), 'never-search-environment-value');
         await expect(unfinished, 'Discard closes unfinished add-row drafts').toHaveCount(0);
-        await settingsButton(page, 'add variable').click();
+        await settingsButton(page, 'Add variable').click();
         assert.equal(await unfinished.inputValue(), '', 'Reopening the row starts with an empty draft');
         assert.equal(settingsWrites(fixture).length, 0);
         await noPageOverflow(page);
@@ -1370,6 +1392,21 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
   });
 });
 
+test('Settings Review resets a modified directory to the saved default', async t => {
+  await withPage(t, 390, 'light', async (page, fixture) => {
+    await routeTo(page, '#/settings/plannotator');
+    const directory = page.locator('#pl-reviews_dir');
+    await expect(directory).toHaveValue('');
+    await expect(directory).toHaveAttribute('placeholder', 'Default: ~/.kontora/plannotator-reviews');
+    await directory.fill('~/new-reviews');
+    await expect(directory).toHaveAttribute('data-modified', 'true');
+    await settingsButton(page, 'Reset').click();
+    await expect(directory).toHaveValue('');
+    await expect(directory).not.toHaveAttribute('data-modified', 'true');
+    assert.deepEqual(settingsWrites(fixture), []);
+  }, { rawConfig: settingsRaw.replace('  reviews_dir: /fixtures/reviews\n', '') });
+});
+
 test('Device theme cycles System → Light → Dark → System from the header', async t => {
   await withPage(t, 1280, 'dark', async (page, fixture) => {
     await expectTheme(page, 'system', 'dark');
@@ -1394,11 +1431,12 @@ test('Device theme saved in Appearance applies to a fresh light-device context',
   await withPage(t, 1280, 'light', async (page, fixture) => {
     await routeTo(page, '#/settings/display');
     await expectTheme(page, 'system', 'light');
-    const theme = appearanceTheme(page);
-    await expect(theme).toHaveValue('system');
-    await theme.selectOption('dark');
+    const dark = themeOption(page, 'dark');
+    const system = themeOption(page, 'system');
+    await expect(system).toHaveAttribute('aria-pressed', 'true');
+    await dark.click();
     await expectTheme(page, 'dark');
-    await expect(theme).toBeEnabled();
+    await expect(dark).toBeEnabled();
     assert.deepEqual(fixture.mutations, [themeWrite('dark')]);
 
     const fresh = await browser.newContext({ colorScheme: 'light', serviceWorkers: 'block' });
@@ -1426,13 +1464,14 @@ test('Device theme saved in Appearance applies to a fresh light-device context',
 test('Device theme save refusal reports the error and retains the applied mode', async t => {
   await withPage(t, 390, 'light', async (page, fixture) => {
     await routeTo(page, '#/settings/display');
-    const theme = appearanceTheme(page);
+    const dark = themeOption(page, 'dark');
+    const system = themeOption(page, 'system');
     const error = 'Fixture refused the theme change before saving';
     fixture.behavior.themeFailure = { status: 409, error };
-    await theme.selectOption('dark');
+    await dark.click();
     await expect(page.getByRole('alert').filter({ hasText: error })).toBeVisible();
-    await expect(theme).toHaveValue('system');
-    await expect(theme).toBeEnabled();
+    await expect(system).toHaveAttribute('aria-pressed', 'true');
+    await expect(dark).toBeEnabled();
     await expectTheme(page, 'system', 'light');
     assert.equal(fixture.config.theme, 'system');
     assert.equal(fixture.rawConfig, settingsRaw);
@@ -1447,10 +1486,11 @@ test('Settings Appearance blocks theme saves with a dirty draft and preserves it
     await expect(worker).toHaveValue('3');
     await worker.fill('8');
     await settingsSection(page, 'display');
-    const theme = appearanceTheme(page);
-    await theme.selectOption('dark');
+    const dark = themeOption(page, 'dark');
+    const system = themeOption(page, 'system');
+    await dark.click();
     await expect(page.getByRole('alert').filter({ hasText: 'Save or discard your Settings changes before changing the theme.' })).toBeVisible();
-    await expect(theme).toHaveValue('system');
+    await expect(system).toHaveAttribute('aria-pressed', 'true');
     await expectTheme(page, 'system', 'light');
     await settingsSection(page, 'general');
     await expect(worker).toHaveValue('8');
@@ -1461,7 +1501,7 @@ test('Settings Appearance blocks theme saves with a dirty draft and preserves it
     await emitAutomationEvent(page, 'config_reloaded');
     await expectTheme(page, 'dark');
     await expect(worker).toHaveValue('8');
-    await expect(settingsButton(page, 'save & reload')).toBeEnabled();
+    await expect(settingsButton(page, 'Save & reload')).toBeEnabled();
     assert.deepEqual(fixture.mutations, [], 'An external config refresh must not write or submit the draft');
   }, { themePreference: 'system', rawConfig: settingsRaw });
 });
@@ -1475,15 +1515,15 @@ for (const [result, failure] of [
     await withPage(t, 1280, 'light', async (page, fixture) => {
       await routeTo(page, '#/settings/display');
       await page.waitForFunction(() => Alpine.$data(document.body).settingsState === 'ok');
-      const theme = appearanceTheme(page);
+      const dark = themeOption(page, 'dark');
       const worker = page.locator('#gen-max_concurrent_agents');
       let releaseTheme, releaseRaw;
       fixture.behavior.themeWait = new Promise(resolve => { releaseTheme = resolve; });
       fixture.behavior.rawReadWait = new Promise(resolve => { releaseRaw = resolve; });
       fixture.behavior.themeFailure = failure;
       try {
-        await theme.selectOption('dark');
-        await expect(theme).toBeDisabled();
+        await dark.click();
+        await expect(dark).toBeDisabled();
         await settingsSection(page, 'general');
         await expect(worker).toBeDisabled();
         releaseTheme();
@@ -1497,7 +1537,7 @@ for (const [result, failure] of [
           await page.getByRole('alert').filter({ hasText: text }).click();
         }
         await worker.fill('8');
-        await settingsButton(page, 'save & reload').click();
+        await settingsButton(page, 'Save & reload').click();
         await expect.poll(() => fixture.configWrites.length).toBe(1);
         assert.match(fixture.rawConfig, /max_concurrent_agents: 8/);
         assert.match(fixture.rawConfig, /theme: dark/);
@@ -1585,8 +1625,8 @@ describe('Settings final review regressions', { concurrency: 2 }, () => {
         assert.equal(border.color, border.error);
       };
       await routeTo(page, '#/settings/agents');
+      await settingsButton(page, 'fixture-agent').click();
       const binary = await settingsField(page, ['agents', 'fixture-agent', 'binary']);
-      await openSettingsDetails(binary);
       await binary.fill('custom-runner');
       await settingsSection(page, 'assistant');
       const picker = page.locator(nativeAgentPicker ? '#settings-assistant-agent-fallback' : '#settings-assistant-agent');
@@ -1597,12 +1637,11 @@ describe('Settings final review regressions', { concurrency: 2 }, () => {
       const companion = page.locator('#companion-name');
       await companion.fill('x'.repeat(65));
       await diagnostic(companion, /assistant\.companion\.name.*1-64/);
-      await settingsButton(page, 'save & reload').click();
+      await settingsButton(page, 'Save & reload').click();
       assert.equal(settingsWrites(fixture).length, 0, 'Compound blocking errors never reach the write endpoint');
       await companion.fill('Repaired companion');
       await expect(companion).not.toHaveAttribute('aria-invalid', 'true');
       await settingsSection(page, 'agents');
-      await openSettingsDetails(binary);
       await binary.fill('pi');
       await settingsSection(page, 'assistant');
       await expect(picker).not.toHaveAttribute('aria-invalid', 'true');
@@ -1619,11 +1658,11 @@ describe('Settings final review regressions', { concurrency: 2 }, () => {
         await diagnostic(input, /Use an integer.*daemon checks/);
       }
       fixture.behavior.saveResponse = { status: 400, body: { error: 'Fixture daemon rejected integer values' } };
-      await settingsButton(page, 'save & reload').click();
+      await settingsButton(page, 'Save & reload').click();
       await visible(settingsView(page).getByRole('alert').filter({ hasText: 'Fixture daemon rejected integer values' }));
       assert.equal(settingsWrites(fixture).length, 1, 'Integer advisories leave validation to the daemon');
       assert.equal(fixture.rawConfig, settingsRaw);
-      await settingsButton(page, 'discard').click();
+      await settingsButton(page, 'Discard').click();
       await expect(page.locator('#notif-attempts')).toHaveValue('3');
       await expect(page.locator('#notif-attempts')).not.toHaveAttribute('aria-invalid', 'true');
       await noPageOverflow(page);
@@ -1648,7 +1687,8 @@ describe('Settings final review regressions', { concurrency: 2 }, () => {
       const length = await page.evaluate(() => history.length) - forwardEntries + 1;
       await routeTo(page, '#/settings/web');
       assert.equal(await page.evaluate(() => history.length), length, 'A new hash truncates exactly the existing Forward span, including after reload');
-      await page.locator('#web-host').fill('127.0.0.2');
+      await page.getByRole('radio', { name: 'Custom', exact: true }).check();
+      await page.getByRole('textbox', { name: 'Custom listener address' }).fill('127.0.0.2');
       await page.evaluate(() => history.go(-2));
       const guard = page.getByRole('dialog', { name: 'Leave settings?' });
       await visible(guard);
@@ -1674,7 +1714,7 @@ describe('Settings final review regressions', { concurrency: 2 }, () => {
       await page.goForward();
       await page.waitForURL('**/#/settings/web');
       await ready(page);
-      await expect(page.locator('#web-host')).toHaveValue('127.0.0.1');
+      await expect(page.getByRole('radio', { name: 'Loopback', exact: true })).toBeChecked();
       assert.deepEqual(dialogs, [], 'A compensated Back must not reload and trigger beforeunload');
       assert.equal(await page.evaluate(() => history.length), length);
       assert.equal(settingsWrites(fixture).length, 0);
@@ -2025,7 +2065,7 @@ test('Mobile Settings index keeps the General stepper and storage edits in one d
     await expect(view.locator('#gen-max_concurrent_agents')).toHaveValue('4');
     await expect(storage.getByRole('textbox', { name: 'Tickets directory' })).toHaveValue('/fixtures/tickets-new');
     assert.deepEqual(settingsWrites(fixture), []);
-    await settingsButton(page, 'save & reload').tap();
+    await settingsButton(page, 'Save & reload').tap();
     await expect(view.getByText('Saved at', { exact: false })).toBeVisible();
     const [write] = settingsWrites(fixture);
     assert.match(write.body.content, /^max_concurrent_agents: 4$/m);
@@ -2034,11 +2074,66 @@ test('Mobile Settings index keeps the General stepper and storage edits in one d
   }, { height: 844, rawConfig: settingsRaw, hasTouch: true });
 });
 
+test('Settings listener presets, URL preview and masked token share a draft', async t => {
+  await withPage(t, 390, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/web');
+    const view = settingsView(page);
+    const loopback = view.getByRole('radio', { name: 'Loopback', exact: true });
+    await expect(loopback).toBeChecked();
+    await view.getByRole('radio', { name: 'All interfaces', exact: true }).check();
+    await expect(view.getByRole('heading', { name: /Non-loopback address without/ })).toBeVisible();
+    await settingsReveal(page, 'web.host', /Listener address/);
+    await expect(view.getByRole('radio', { name: 'All interfaces', exact: true })).toBeFocused();
+    await view.getByRole('radio', { name: 'Custom', exact: true }).check();
+    await view.getByRole('textbox', { name: 'Custom listener address' }).fill('::1');
+    await expect(view.locator('.settings-web-url code')).toHaveText('http://[::1]:8080');
+    const token = view.locator('#web-token');
+    await token.fill('fixture-token');
+    await expect(token).toHaveAttribute('type', 'password');
+    await view.getByRole('button', { name: 'Show access token' }).click();
+    await expect(token).toHaveAttribute('type', 'text');
+    await view.getByRole('button', { name: 'Hide access token' }).click();
+    const review = view.getByRole('button', { name: 'Review changes' });
+    await expect(review).not.toContainText('fixture-token');
+    await review.click();
+    await expect(view.locator('#settings-review-diff')).toContainText('Access token change hidden');
+    await expect(view.locator('#settings-review-diff')).not.toContainText('fixture-token');
+    await settingsButton(page, 'Discard').click();
+    await expect(loopback).toBeChecked();
+    assert.deepEqual(settingsWrites(fixture), []);
+    await noPageOverflow(page);
+  }, { rawConfig: settingsRaw.replace('  token: never-search-web-token\n', '') });
+});
+
+test('Settings agent filter keeps an active editor and search reveals a filtered agent', async t => {
+  const rawConfig = settingsRaw.replace('agents:\n', 'agents:\n  claude-fixture:\n    binary: claude\n    args: [--model, sonnet]\n');
+  await withPage(t, 1280, 'light', async (page, fixture) => {
+    await routeTo(page, '#/settings/agents');
+    const view = settingsView(page);
+    const filter = view.getByRole('searchbox', { name: 'Filter by agent name or model' });
+    await filter.fill('sonnet');
+    await expect(view.getByRole('row', { name: /claude-fixture/ })).toBeVisible();
+    await expect(view.getByRole('row', { name: /fixture-agent/ })).toHaveCount(0);
+    await settingsButton(page, 'claude-fixture').click();
+    await expect(view.getByRole('heading', { name: 'claude-fixture', exact: true })).toBeFocused();
+    const binary = view.getByRole('textbox', { name: 'Binary', exact: true });
+    await binary.fill('custom-cli');
+    await expect(binary).toBeFocused();
+    await expect(binary).toHaveValue('custom-cli');
+    await filter.fill('other model');
+    await settingsReveal(page, 'agents.fixture-agent.binary', /fixture-agent/);
+    await expect(binary).toBeFocused();
+    await expect(binary).toHaveValue('pi');
+    await expect(filter).toHaveValue('');
+    assert.deepEqual(settingsWrites(fixture), []);
+  }, { rawConfig });
+});
+
 test('Compact routed forms: Settings stage overrides use the per-agent grid', async t => {
   await withPage(t, 320, 'light', async page => {
     await routeTo(page, '#/settings/stages');
     const view = settingsView(page);
-    await view.getByRole('button', { name: /^code\b/ }).tap();
+    await view.getByRole('button', { name: 'Edit code stage', exact: true }).tap();
     const overrides = view.locator('details[data-settings-overrides]');
     await overrides.locator('summary').tap();
     const model = overrides.getByRole('textbox', { name: 'pi Model', exact: true });
@@ -2064,11 +2159,11 @@ test('Compact routed forms: Settings reveals a closed field and still guards the
     await resizeWithCompactFormDraft(page, [[field, 'compact-draft']]);
     const review = settingsButton(page, 'Review changes');
     await inViewport(review);
-    await expect(review).toHaveAccessibleDescription('1 field changed');
+    await expect(review).toHaveAccessibleDescription('1 unsaved change');
     await review.tap();
     await expect(review).toHaveAttribute('aria-expanded', 'true');
     await review.tap();
-    await inViewport(settingsButton(page, 'save & reload'));
+    await inViewport(settingsButton(page, 'Save & reload'));
     await page.evaluate(() => { location.hash = '#/'; });
     const guard = page.locator('#settings-guard-layer');
     await guard.getByRole('button', { name: 'Keep editing', exact: false }).click();
@@ -3806,7 +3901,7 @@ describe('custom execution activity', () => {
       await visible(page.getByText('running_status: awaiting_data', { exact: true }));
       await settingsSection(page, 'general');
       await page.getByRole('switch', { name: 'Automatic pickup', exact: true }).click();
-      await settingsButton(page, 'save & reload').click();
+      await settingsButton(page, 'Save & reload').click();
       await expect.poll(() => fixture.configWrites.length).toBe(1);
       assert.equal(fixture.configWrites[0], yaml.replace('auto_pick_up: false', 'auto_pick_up: true'));
       await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).settingsDirty())).toBe(false);
@@ -8010,7 +8105,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
         await page.setViewportSize({ width: 1280, height: 900 });
         await routeTo(page, '#/settings');
         await page.getByRole('navigation', { name: 'Settings sections', exact: true }).getByText(/^general$/i).click();
-        const desktopSearch = page.getByRole('textbox', { name: 'Search settings', exact: true });
+        const desktopSearch = page.getByRole('searchbox', { name: 'Search settings', exact: true });
         await desktopSearch.fill('branch_prefix');
         await visible(page.getByRole('region', { name: 'Settings search results' }));
         await page.locator('#gen-max_concurrent_agents').waitFor({ state: 'hidden' });
@@ -9699,7 +9794,7 @@ describe('start-dialog notification availability', { concurrency: 2 }, () => {
       const modes = settingsView(page).getByRole('radiogroup', { name: 'Default notification statuses', exact: true });
       await modes.getByRole('radio', { name: 'when it needs me', exact: true }).click();
       await expect(modes.getByRole('radio', { name: 'when it needs me', exact: true })).toHaveAttribute('aria-checked', 'true');
-      await settingsButton(page, 'save & reload').click();
+      await settingsButton(page, 'Save & reload').click();
       await page.waitForFunction(() => !Alpine.$data(document.body).settingsSaving);
       assert.equal(settingsWrites(fixture).length, 1);
       const saved = yaml.parseDocument(fixture.rawConfig, { intAsBigInt: true });
@@ -11398,7 +11493,7 @@ test('audit32-settings delete saved empty environment with unrelated edit and re
     await settingsView(page).getByRole('button', { name: 'Remove EMPTY_OVERRIDE', exact: true }).click();
     await settingsSection(page, 'general');
     await page.getByRole('switch', { name: 'Automatic pickup', exact: true }).click();
-    await settingsButton(page, 'save & reload').click();
+    await settingsButton(page, 'Save & reload').click();
     await expect.poll(() => settingsWrites(fixture).length).toBe(1);
     await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).settingsDirty())).toBe(false);
     const saved = yaml.parse(fixture.rawConfig);
@@ -11418,7 +11513,7 @@ for (const delayBody of [false, true]) test(`audit32-settings older save refresh
     const held = fixture.holdRead('/api/config', { delayBody });
     try {
       await page.getByRole('switch', { name: 'Automatic pickup', exact: true }).click();
-      await settingsButton(page, 'save & reload').click();
+      await settingsButton(page, 'Save & reload').click();
       await held.started;
       if (delayBody) { held.release(); await held.decoding; }
       fixture.config.custom_statuses = ['new-status'];

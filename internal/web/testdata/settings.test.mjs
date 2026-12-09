@@ -31,10 +31,7 @@ web: *listener # keep reference
     const field = state.settingsFieldCatalogue().find(field => field.configKey === 'web.token');
     assert.equal(field.readonly, true);
     assert.equal(field.label, 'Access token file');
-    assert.equal(state.settingsSectionSummary('web'), '127.0.0.1:8080 · token file configured');
-    const advisory = state.settingsWebAdvisory();
-    assert.match(advisory, /If the web listener is enabled and KONTORA_WEB_TOKEN does not override the file, the daemon checks the file at startup/);
-    assert.match(advisory, /Startup fails if the file cannot supply a valid token/);
+    assert.equal(state.settingsSectionSummary('web'), '127.0.0.1:8080 · Token file configured');
     assert.equal(state.settingsDirty(), false);
 
     state.settingsConfig.general.branch_prefix = 'test';
@@ -77,8 +74,7 @@ for (const token of ['<<', 'tagged-token']) {
     const state = await settingsState(`web: { token: !!merge ${token} }\n`);
     assert.equal(state.settingsConfig.web.token, token);
     assert.equal(state.settingsConfig.web.tokenFile, null);
-    assert.equal(state.settingsSectionSummary('web'), '127.0.0.1:8080 · token set');
-    assert.match(state.settingsWebAdvisory(), /token authentication will apply/);
+    assert.equal(state.settingsSectionSummary('web'), '127.0.0.1:8080 · YAML token set');
     state.settingsConfig.web.token = 'new-token';
     await state._settingsRebase(await state._settingsWrite());
     assert.equal(state.settingsConfig.web.token, 'new-token');
@@ -98,7 +94,8 @@ test('Settings can edit a listener with an inherited token without changing the 
   const state = await settingsState('web: { <<: { token: { file: /run/kontora-token } }, port: 8080 }\n');
   state.settingsConfig.web.host = '0.0.0.0';
   state.settingsConfig.web.port = '9090';
-  assert.match(state.settingsWebAdvisory(), /A token file is configured for 0\.0\.0\.0:9090/);
+  assert.equal(state.settingsSectionSummary('web'), '0.0.0.0:9090 · Token file configured');
+  assert.equal(state.settingsWebExposure().tone, 'warn');
   assert.deepEqual(yaml.parse(await state._settingsWrite(), { merge: true }).web, {
     host: '0.0.0.0', port: 9090, token: { file: '/run/kontora-token' },
   });

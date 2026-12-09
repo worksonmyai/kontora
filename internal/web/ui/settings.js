@@ -116,16 +116,16 @@ const SETTINGS_PER_AGENT_CONTROL = `
 const SETTINGS_SECTIONS = [
   { key: 'general', label: 'general', blurb: 'Where kontora keeps things, and how many agents it runs at once.' },
   { key: 'environment', label: 'environment', blurb: 'Injected into every agent process. Per-agent entries override these.' },
-  { key: 'agents', label: 'agents', blurb: 'Binaries kontora spawns. Anything with a CLI works.' },
+  { key: 'agents', label: 'agents', blurb: 'The coding-agent commands Kontora can launch. Stages, projects and chats pick one by name.' },
   { key: 'stages', label: 'stages', blurb: 'Prompt templates. A pipeline runs them in order, sharing one git worktree.' },
   { key: 'pipelines', label: 'pipelines', blurb: 'Stages wired to agents, with a routing rule per step.' },
   { key: 'statuses', label: 'statuses', blurb: 'Extra board columns a pipeline step can route to.' },
   { key: 'projects', label: 'projects', blurb: 'Defaults a new ticket picks up from the repo it points at.' },
-  { key: 'web', label: 'web', blurb: 'This dashboard and the HTTP API the CLI talks to.' },
+  { key: 'web', label: 'web', blurb: 'Where the daemon listens and how clients authenticate.' },
   { key: 'assistant', label: 'assistant', blurb: 'Board chat and the companion inbox. The inbox works without an agent.' },
   { key: 'plannotator', label: 'plannotator', blurb: 'Human review of the diff, and annotation of the ticket. Review notes feed the rework stage; ticket notes rewrite the ticket.' },
   { key: 'notifications', label: 'notifications', blurb: 'Default notification statuses and delivery destinations. Ticket and project choices take precedence.' },
-  { key: 'display', label: 'display' },
+  { key: 'display', label: 'display', blurb: 'The board theme and the details shown on ticket cards.' },
 ];
 
 // The rail's four clusters. Every SETTINGS_SECTIONS key appears in exactly one
@@ -513,7 +513,8 @@ export function kontoraSettings() {
       const was = settingsFlatten(this.settingsBaseline);
       const fields = settingsChangedPaths(this.settingsConfig, this.settingsBaseline).map(path => ({
         path, id: path,
-        lines: settingsDiffLines(was[path] ?? '', now[path] ?? ''),
+        lines: path === 'web.token' ? [{ kind: 'context', text: 'Access token change hidden' }]
+          : settingsDiffLines(was[path] ?? '', now[path] ?? ''),
       }));
       return fields.concat(settingsProjectChanges(this.settingsConfig, this.settingsBaseline).map(({ id, before, after, key }) => {
         return {
@@ -992,6 +993,26 @@ export function kontoraSettings() {
       return true;
     },
 
+    async settingsSelectProject(id) {
+      if (this.settingsEditsLocked()) return;
+      const opening = this.settingsOpenProject !== id;
+      this.settingsOpenProject = opening ? id : null;
+      const target = this.settingsFieldID(['projects', id], opening ? 'heading' : 'select');
+      await this.$nextTick();
+      // x-show may defer a newly visible detail card until the next frame.
+      if (opening) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (this.currentView === 'settings' && this.settingsSection === 'projects' && this.settingsOpenProject === (opening ? id : null)) {
+        document.getElementById(target)?.focus();
+      }
+    },
+
+    settingsProjectOverrideCount(id) {
+      const row = this.settingsProjectRow(id);
+      // Name, path, pipeline, agent and ID prefix are already shown in the table.
+      return Number(row.hasHooks) + ['epic_child_pipeline', 'branch_prefix', 'branch_naming.mode', 'notify', 'notify_channels']
+        .filter(key => settingsProjectValue(row, key) != null).length;
+    },
+
     settingsProjectChoices(id, field) {
       const options = field.choices === 'branch' ? ['slug', 'off'] : Object.keys(this.settingsConfig[field.choices]).sort();
       const selected = this.settingsProjectRow(id)[field.key];
@@ -1451,53 +1472,513 @@ export function kontoraSettings() {
       return (steps[steps.length - 1].on_success || '').replace(/_/g, ' ');
     },
 
-    settingsWebAdvisory() {
-      const web = this.settingsConfig?.web;
-      if (!web) return '';
-      const host = web.host.trim() || '127.0.0.1';
-      const port = web.port.trim() || '8080';
-      if (web.tokenFile !== null) {
-        return `A token file is configured for ${host}:${port}. If the web listener is enabled and KONTORA_WEB_TOKEN does not override the file, the daemon checks the file at startup. Startup fails if the file cannot supply a valid token.`;
-      }
-      if (web.token.trim() === '') {
-        return `After restart, /api and /ws will have no authentication at ${host}:${port}. Set a token before listening beyond loopback.`;
-      }
-      if (host === '127.0.0.1' || host === 'localhost') {
-        return `After restart, token authentication will apply at ${host}:${port}. Open the page with ?token=… once to store the cookie. Use TLS on untrusted networks.`;
-      }
-      return `After restart, the listener will use ${host}:${port} with token authentication. Use TLS on untrusted networks. Agent permissions depend on each agent definition.`;
-    },
-
     // ---- the rail, the header and the overview ----------------------------
 
     // Counted labels, for the summaries, the tiles and the markup that counts
     // steps and agents on a pipeline card.
     settingsPlural: (n, one, many) => `${n} ${n === 1 ? one : many}`,
 
-    // The rail's second line. Every branch guards a null settingsConfig,
-    // because the rail renders in the loading, unavailable and parse-error
-    // states too.
+    settingsSectionGroup(key) {
+      return SETTINGS_NAV_GROUPS.find(group => group.keys.includes(key))?.title || '';
+    },
+
+    settingsSectionIcon(key) {
+      const icons = { general: 'settings-2', environment: 'braces', web: 'server', agents: 'bot',
+        stages: 'file-text', pipelines: 'workflow', statuses: 'kanban', projects: 'folder',
+        assistant: 'message-circle', plannotator: 'file-diff', notifications: 'bell', display: 'palette' };
+      return '#settings-icon-' + (Object.hasOwn(icons, key) ? icons[key] : 'settings-2');
+    },
+
+    settingsNavDescription(key) {
+      return [this.settingsSectionSummary(key), this.settingsSectionChanges(key) && 'Unsaved changes'].filter(Boolean).join('. ');
+    },
+
+    settingsSectionChanges(key) {
+      return this.settingsChangedPaths().filter(path => key === 'general'
+        ? SETTINGS_GENERAL_FIELDS.some(field => field.key === path) || ['auto_pick_up', 'summary_model', 'summary_effort'].includes(path)
+        : path === key || path.startsWith(key + '.')).length;
+    },
+
+    settingsConfigDisplayPath() {
+      const path = this.configCache?.config_path;
+      const home = this.configCache?.home_dir?.replace(/\/$/, '');
+      if (home && path?.startsWith(home + '/')) return '~' + path.slice(home.length);
+      return path || 'Config path unavailable';
+    },
+
+    settingsConfigStatus() {
+      const problems = this.settingsClientIssues().length;
+      const changes = this.settingsChangedPaths().length;
+      const restart = this.settingsRestartPending();
+      if (problems) return { text: this.settingsPlural(problems, 'problem to fix', 'problems to fix'), tone: 'err' };
+      if (this.settingsReloadWarning) return { text: 'Saved · reload failed', tone: 'warn' };
+      if (changes || this._settingsHasDrafts()) return {
+        text: (changes ? this.settingsPlural(changes, 'unsaved change', 'unsaved changes') : 'Unfinished edits') +
+          (restart ? ' · restart required' : ' · not written yet'), tone: 'accent',
+      };
+      if (this.settingsState !== 'ok' || this.settingsLoading || this.settingsLoadError) return { text: 'Configuration not loaded', tone: '' };
+      if (this.settingsSavedRestart) return { text: 'Daemon restart required', tone: 'warn' };
+      return { text: 'In sync · nothing waits for a restart', tone: 'ok' };
+    },
+
+    settingsDefaultAgentName(cfg = this.settingsConfig) {
+      if (!cfg) return '';
+      const { agents, general } = cfg;
+      const names = Object.keys(agents);
+      return general.default_agent || (Object.hasOwn(agents, 'claude') ? 'claude' : (names.length === 1 ? names[0] : ''));
+    },
+
+    settingsSavedField(path) {
+      if (path === 'auto_pick_up') return this.settingsBaseline?.auto_pick_up;
+      if (SETTINGS_GENERAL_FIELDS.some(field => field.key === path)) return this.settingsBaseline?.general[path];
+      if (path === 'web.host' || path === 'web.port') return this.settingsBaseline?.web[path.split('.')[1]];
+    },
+
+    settingsResetField(path) {
+      if (this.settingsEditsLocked()) return;
+      const saved = this.settingsSavedField(path);
+      if (saved === undefined) return;
+      if (path === 'auto_pick_up') this.settingsConfig.auto_pick_up = saved;
+      else if (path.startsWith('web.')) this.settingsConfig.web[path.split('.')[1]] = saved;
+      else this.settingsConfig.general[path] = saved;
+    },
+
+    settingsReviewPreview() {
+      const paths = this.settingsChangedPaths();
+      const keys = paths.slice(0, 2).join(', ') + (paths.length > 2 ? ` +${paths.length - 2} more` : '');
+      if (paths.length !== 1) return { keys };
+      const [path] = paths;
+      // Only show known, non-secret scalar values before the user opens the diff.
+      const limit = ['max_concurrent_agents', 'max_concurrent_epic_supervisors'].includes(path);
+      if (!limit && !['auto_pick_up', 'default_agent', 'web.port'].includes(path)) return { keys };
+      const value = limit ? this.settingsConfig.general[path] : path === 'default_agent'
+        ? this.settingsConfig.general.default_agent : path === 'web.port' ? this.settingsConfig.web.port : this.settingsConfig.auto_pick_up;
+      const format = value => value === true ? 'On' : value === false ? 'Off' : value || '(default)';
+      return { keys, before: format(this.settingsSavedField(path)), after: format(value), nextStart: limit || path === 'default_agent' };
+    },
+
+    settingsSaveShortcut(event) {
+      if (!(this.isMac ? event.metaKey : event.ctrlKey) || event.altKey || event.shiftKey ||
+          event.isComposing || event.key?.toLowerCase() !== 's' || event.defaultPrevented ||
+          this.interactionOwner?.() || !this.settingsDirty()) return;
+      event.preventDefault();
+      if (!event.repeat) this.saveSettings();
+    },
+
+    async settingsCopy(text) {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        this.showToast('Copied to clipboard');
+      } catch {
+        this.showToast('Could not copy to the clipboard.');
+      }
+    },
+
+    // Go accepts int64 limits. Keep exact values and treat zero as unset.
+    settingsGeneralConfiguredLimit(key, cfg = this.settingsBaseline) {
+      const fallback = key === 'max_concurrent_agents' ? 3n : key === 'max_concurrent_epic_supervisors' ? 4n : null;
+      const raw = cfg?.general[key]?.trim();
+      if (fallback === null || raw === undefined || !/^[-+]?(?:0|[1-9]\d*)$/.test(raw || '0')) return null;
+      const limit = BigInt(raw || '0');
+      return limit < 0n || limit > 9223372036854775807n ? null : limit || fallback;
+    },
+
+    settingsGeneralCapacityPreview(key) {
+      const next = this.settingsGeneralConfiguredLimit(key, this.settingsConfig);
+      const saved = this.settingsGeneralConfiguredLimit(key);
+      if (next === null) return { slots: [], text: '' };
+      const delta = saved === null ? 0n : next - saved;
+      const end = delta < 0n ? saved : next;
+      const slots = end <= 24n ? Array.from({ length: Number(end) }, (_, i) =>
+        BigInt(i) >= next ? 'removed' : delta > 0n && BigInt(i) >= saved ? 'added' : 'configured') : [];
+      const total = `${next} configured ${next === 1n ? 'slot' : 'slots'}`;
+      const change = delta === 0n ? '' : ` · ${delta < 0n ? -delta : delta} ${delta < 0n ? 'fewer' : 'more'} than saved`;
+      return { slots, text: total + change };
+    },
+
+    // The available running counts do not measure each pool's occupancy.
+    settingsGeneralStatus() {
+      const runtime = this.configCache?.settings;
+      const workers = runtime?.max_concurrent_agents;
+      const workerLive = Number.isSafeInteger(workers) && workers > 0;
+      const pickupLive = typeof runtime?.auto_pick_up === 'boolean';
+      const pickup = pickupLive ? runtime.auto_pick_up : this.settingsBaseline?.auto_pick_up;
+      const activeAgent = this.configCache?.default_agent;
+      const savedAgent = this.settingsDefaultAgentName(this.settingsBaseline);
+      const inferred = savedAgent && !this.settingsBaseline?.general.default_agent;
+      const limitTile = (key, title, icon, live) => {
+        const limit = live ?? this.settingsGeneralConfiguredLimit(key);
+        return {
+          key, title, icon, value: limit === null ? '—' : String(limit),
+          caption: limit === null ? 'Limit unavailable' : (live == null ? 'Saved limit' : 'Daemon limit') + ' · usage unavailable',
+        };
+      };
+      return [
+        limitTile('max_concurrent_agents', 'Workers', 'monitor', workerLive ? workers : null),
+        limitTile('max_concurrent_epic_supervisors', 'Epic supervisors', 'workflow', null),
+        {
+          key: 'auto_pick_up', title: 'Automatic pickup', icon: 'zap',
+          value: pickup === undefined ? '—' : pickup ? 'On' : 'Off', on: pickup === true,
+          caption: pickupLive ? 'Daemon setting' : pickup === undefined ? 'Setting unavailable' : 'Saved setting',
+        },
+        {
+          key: 'default_agent', title: 'Default agent', icon: 'bot',
+          value: activeAgent || savedAgent || 'Not set',
+          caption: activeAgent ? 'Daemon setting' : inferred ? 'Inferred from saved config' : 'Saved configuration',
+        },
+      ];
+    },
+
+    settingsGeneralChanges(group) {
+      const paths = group === 'execution'
+        ? ['default_agent', 'max_concurrent_agents', 'max_concurrent_epic_supervisors', 'auto_pick_up']
+        : group === 'paths'
+          ? ['tickets_dir', 'worktrees_dir', 'logs_dir', 'branch_prefix', 'instance_name', 'secondary_tickets_dirs']
+          : ['summary_model', 'summary_effort'];
+      return this.settingsChangedPaths().filter(path => paths.includes(path)).length;
+    },
+
+    settingsGeneralSavedLabel(path) {
+      if (path === 'summary_model' || path === 'summary_effort') return settingsPerAgentFlat(this.settingsBaseline?.[path]) || 'Agent default';
+      if (path === 'secondary_tickets_dirs') return this.settingsPlural(this.settingsGeneralFolderCount(this.settingsBaseline), 'folder', 'folders');
+      const saved = this.settingsSavedField(path);
+      return saved === true ? 'On' : saved === false ? 'Off' : saved || 'Not set';
+    },
+
+    settingsGeneralReset(path, focusId = 'gen-' + path) {
+      if (this.settingsEditsLocked()) return;
+      if (path === 'summary_model' || path === 'summary_effort') {
+        this.settingsConfig[path] = settingsClone(this.settingsBaseline[path]);
+        this.settingsClearPerAgentDrafts(path);
+      } else {
+        this.settingsResetField(path);
+      }
+      this.$nextTick(() => {
+        const field = document.getElementById(focusId);
+        if (field && !field.disabled) field.focus();
+        else field?.closest('.settings-per-agent')?.querySelector('[data-settings-mode="per_agent"]')?.focus();
+      });
+    },
+
+    settingsGeneralAgentPreview() {
+      const cfg = this.settingsConfig;
+      const name = this.settingsDefaultAgentName(cfg);
+      const agent = cfg && Object.hasOwn(cfg.agents, name) ? cfg.agents[name] : null;
+      const binary = agent?.binary.trim();
+      if (!binary) return { name, command: '' };
+      const { args, argsStart, kind } = this.settingsAgentsCLI(name);
+      const parts = this.settingsAgentsCommandParts(name);
+      const prefix = parts.filter(part => part.role === 'wrapper').map(part => part.text).join(' ');
+      const command = parts.filter(part => part.role !== 'wrapper').map(part => part.text).join(' ');
+      const nono = argsStart > 0 && binary.split('/').pop() === 'nono' && args[0] === 'run';
+      const profile = nono ? this.settingsAgentsCLIValue({ args: args.slice(1, argsStart - 1), argsStart: 0 }, '--profile') : '';
+      return { name, prefix, command, full: parts.map(part => part.text).join(' '), nono, profile,
+        kind, agentCount: this.settingsAgentNames().length,
+        skips: this.settingsAgentSkipsPermissions(name), stages: this.settingsAgentStages(name).length };
+    },
+
+    settingsGeneralBranchExample() {
+      const prefix = this.settingsConfig.general.branch_prefix.trim() || 'kontora';
+      const suffix = this.settingsConfig.branchNamingMode === 'off' ? 'demo-1234' : 'update-readme-demo-1234';
+      return `${prefix}/${suffix}`;
+    },
+
+    settingsGeneralFolderCount(cfg = this.settingsConfig) {
+      return (cfg?.general.secondary_tickets_dirs || '').split('\n').filter(line => line.trim()).length;
+    },
+
+    settingsAgentsKindFilter: 'all',
+    settingsAgentsQuery: '',
+    settingsAgentsKinds: [
+      { kind: 'claude', label: 'Claude CLI', help: 'Claude Code. Takes --model and --effort.' },
+      { kind: 'pi', label: 'Pi', help: 'Takes --model and --thinking.' },
+      { kind: 'other', label: 'Other CLIs', help: 'Kontora launches these commands as configured.' },
+    ],
+
+    settingsAgentsCounts() {
+      const counts = { all: 0, claude: 0, pi: 0, other: 0 };
+      for (const name of this.settingsAgentNames()) {
+        counts.all++;
+        counts[this.settingsAgentKindOf(name) || 'other']++;
+      }
+      return counts;
+    },
+
+    settingsAgentsBreakdown() {
+      const counts = this.settingsAgentsCounts();
+      return [[`${counts.claude} Claude CLI`, counts.claude], [`${counts.pi} Pi`, counts.pi], [`${counts.other} other`, counts.other]]
+        .filter(([, count]) => count).map(([label]) => label).join(' · ') || 'No agent definitions';
+    },
+
+    settingsAgentsSessionTotal() {
+      return this.settingsAgentNames().reduce((total, name) => total + this.agentRunningCount(name), 0);
+    },
+
+    // agent_infos describes the running configuration, not the draft.
+    settingsAgentsCLI(name) {
+      const agent = this.settingsConfig.agents[name];
+      const binary = agent.binary.trim();
+      const args = agent.args.split('\n').filter(a => a !== '');
+      const wrapped = ['nono', 'op'].includes(binary.split('/').pop());
+      const argsStart = wrapped ? args.indexOf('--') + 1 : 0;
+      const kind = this.settingsAgentKindOf(name);
+      const effortFlag = kind === 'pi' ? '--thinking' : kind === 'claude' ? '--effort' : '';
+      return { binary, args, argsStart, kind, effortFlag, effort: agent.effort.trim() };
+    },
+
+    settingsAgentsCLIValue(cli, flag) {
+      if (!flag) return '';
+      for (let i = cli.argsStart; i < cli.args.length; i++) {
+        const arg = cli.args[i];
+        if (arg === flag && i + 1 < cli.args.length) return cli.args[i + 1];
+        if (arg.startsWith(flag + '=')) return arg.slice(flag.length + 1);
+      }
+      return '';
+    },
+
+    settingsAgentsRow(name) {
+      const cli = this.settingsAgentsCLI(name);
+      return {
+        name,
+        kind: cli.kind || 'other',
+        model: this.settingsAgentsCLIValue(cli, '--model'),
+        effort: (cli.effortFlag && cli.effort) || this.settingsAgentsCLIValue(cli, cli.effortFlag),
+      };
+    },
+
+    settingsAgentsMatches(row) {
+      const kind = this.settingsAgentsKindFilter;
+      const query = this.settingsAgentsQuery.trim().toLocaleLowerCase();
+      return (kind === 'all' || row.kind === kind) &&
+        (!query || [row.name, row.model || 'CLI default'].some(value => value.toLocaleLowerCase().includes(query)));
+    },
+
+    // Keep the editor mounted when a draft moves an agent to a different CLI group.
+    settingsAgentsGroups(after = false) {
+      const rows = this.settingsAgentNames().map(name => this.settingsAgentsRow(name)).filter(row => this.settingsAgentsMatches(row));
+      const groups = this.settingsAgentsKinds.map(group => ({ ...group, rows: rows.filter(row => row.kind === group.kind) }))
+        .filter(group => group.rows.length);
+      const index = groups.findIndex(group => group.rows.some(row => row.name === this.settingsOpenAgent));
+      const split = index === -1 ? groups.length : index + 1;
+      return after ? groups.slice(split) : groups.slice(0, split);
+    },
+
+    settingsAgentsSelected() {
+      const name = this.settingsOpenAgent;
+      return name !== null && Object.hasOwn(this.settingsConfig?.agents || {}, name) ? [name] : [];
+    },
+
+    settingsAgentsSetFilter(kind, query) {
+      ++this._settingsRevealSeq;
+      this.settingsAgentsKindFilter = kind;
+      this.settingsAgentsQuery = query;
+    },
+
+    settingsAgentsReveal(name) {
+      if (!this.settingsAgentsMatches(this.settingsAgentsRow(name))) {
+        this.settingsAgentsKindFilter = 'all';
+        this.settingsAgentsQuery = '';
+      }
+      this.settingsOpenAgent = name;
+    },
+
+    async settingsAgentsToggle(name) {
+      if (this.settingsGuard || this.settingsEditsLocked()) return;
+      const next = this.settingsOpenAgent === name ? null : name;
+      const seq = ++this._settingsRevealSeq;
+      this.settingsOpenAgent = next;
+      await new Promise(resolve => this.$nextTick(resolve));
+      if (this._settingsRevealSeq !== seq || this._appDestroyed || this.settingsGuard ||
+          this.currentView !== 'settings' || this.settingsSection !== 'agents') return;
+      const id = this.settingsFieldID(['agents', name], next === null ? 'value' : 'heading');
+      const target = document.getElementById(id) || document.getElementById('settings-agents-filter');
+      target?.scrollIntoView?.({ block: 'nearest' });
+      target?.focus({ preventScroll: true });
+    },
+
+    settingsAgentsStageCount(name) {
+      const count = this.settingsAgentStages(name).length;
+      const total = this.settingsStageNames().length;
+      return `${count} of ${total} ${total === 1 ? 'stage' : 'stages'}`;
+    },
+
+    settingsAgentsChatCaption() {
+      const { agent, autonomy } = this.settingsConfig.assistant;
+      if (!agent) return 'No agent for new chats';
+      if (!Object.hasOwn(this.settingsConfig.agents, agent)) return 'Agent is not configured';
+      if (!this.settingsAgentKindOf(agent)) return 'Only Claude and Pi support chats';
+      const mode = autonomy.trim() || 'ask';
+      const label = this.assistantAutonomies().find(row => row.key === mode)?.label;
+      return label ? `New chats · ${label}` : 'New chats';
+    },
+
+    // Match config.Agent.ArgsWith without stage or chat overrides.
+    settingsAgentsCommandParts(name) {
+      const { binary, args, argsStart, effort, effortFlag } = this.settingsAgentsCLI(name);
+      if (!binary) return [];
+      const parts = [{ value: binary, role: argsStart ? 'wrapper' : 'binary' }];
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        const isBinary = !!argsStart && i === argsStart;
+        if (effort && effortFlag && i >= argsStart) {
+          if (arg === effortFlag) { i++; continue; }
+          if (arg.startsWith(effortFlag + '=')) continue;
+        }
+        const role = i < argsStart ? 'wrapper' : isBinary ? 'binary' : arg === '--dangerously-skip-permissions' ? 'warn' : 'argument';
+        parts.push({ value: arg, role });
+      }
+      if (effort && effortFlag) parts.push({ value: effortFlag, role: 'argument' }, { value: effort, role: 'argument' });
+      // Preserve argv boundaries in the displayed/copied shell command.
+      return parts.map(({ value, role }) => ({ role, text: /^[A-Za-z0-9_./:=@,+-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'" }));
+    },
+
+    settingsAgentsCommandText(name) {
+      return this.settingsAgentsCommandParts(name).map(part => part.text).join(' ');
+    },
+
+    settingsAgentsSavedValue(name, key) {
+      const saved = this.settingsBaseline?.agents;
+      return saved && Object.hasOwn(saved, name) ? saved[name][key] : undefined;
+    },
+
+    settingsAgentsFieldChanged(name, key) {
+      const saved = this.settingsAgentsSavedValue(name, key);
+      return saved !== undefined && saved !== this.settingsConfig.agents[name][key];
+    },
+
+    settingsAgentsChanges(name) {
+      return ['binary', 'effort', 'args'].filter(key => this.settingsAgentsFieldChanged(name, key)).length;
+    },
+
+    settingsAgentsReset(name, key) {
+      if (this.settingsGuard || this.settingsEditsLocked() || !['binary', 'effort', 'args'].includes(key) ||
+          !Object.hasOwn(this.settingsConfig?.agents || {}, name)) return;
+      const saved = this.settingsAgentsSavedValue(name, key);
+      if (saved === undefined) return;
+      this.settingsConfig.agents[name][key] = saved;
+      this.settingsSavedAt = '';
+      // The Reset button disappears once the draft is restored.
+      document.getElementById(this.settingsFieldID(['agents', name, key]))?.focus({ preventScroll: true });
+    },
+
+    settingsWebHostMode() {
+      const host = this.settingsConfig.web.host;
+      if (!host || host === '127.0.0.1') return 'loopback';
+      return host === '0.0.0.0' ? 'all' : 'custom';
+    },
+
+    settingsWebHostPreset(mode) {
+      if (this.settingsEditsLocked() || this.settingsWebHostMode() === mode) return;
+      this.settingsConfig.web.host = mode === 'loopback' ? '127.0.0.1' : '0.0.0.0';
+    },
+
+    settingsWebTokenConfigured() {
+      const { token, tokenFile } = this.settingsConfig.web;
+      if (tokenFile !== null) return true;
+      // A loaded YAML string is used as-is by the daemon. A changed field is
+      // trimmed by settingsNodeFor before it is written.
+      return (token === this.settingsBaseline?.web.token ? token : token.trim()) !== '';
+    },
+
+    settingsWebTokenStatus() {
+      if (this.settingsConfig.web.tokenFile !== null) return 'Token file configured';
+      return this.settingsWebTokenConfigured() ? 'YAML token set' : 'YAML token unset';
+    },
+
+    settingsWebListener() {
+      const { host: rawHost, port: rawPort } = this.settingsConfig.web;
+      const host = (rawHost === this.settingsBaseline?.web.host ? rawHost : rawHost.trim()) || '127.0.0.1';
+      const portText = rawPort.trim();
+      const port = /^[-+]?(?:0|[1-9]\d*)$/.test(portText || '0') ? Number(portText) || 8080 : NaN;
+      const portOK = Number.isInteger(port) && port > 0 && port <= 65535;
+      let address = '';
+      let loopback = false;
+      let wildcard = '';
+      if (host.includes(':')) {
+        const literal = host.startsWith('[') && host.endsWith(']') ? host : `[${host}]`;
+        // Parse just the literal, not a user-provided URL. The URL parser
+        // canonicalizes IPv6, including IPv4-mapped IPv6 loopback addresses.
+        try {
+          if (/^\[[a-f\d:.]+\]$/i.test(literal)) address = new URL(`http://${literal}`).hostname;
+        } catch { /* No browser URL for this address. Don't change the draft. */ }
+        loopback = address === '[::1]' || /^\[::ffff:7f[\da-f]{2}:/i.test(address);
+        if (address === '[::]') wildcard = '[::1]';
+        if (address === '[::ffff:0:0]') wildcard = '127.0.0.1';
+      } else if (/^[a-z\d_.-]+$/i.test(host)) {
+        // Don't let URL reinterpret short, hex or octal IPv4 spellings. The
+        // daemon's listener takes a host, not the browser's URL grammar.
+        try {
+          if (new URL(`http://${host}`).hostname === host.toLowerCase()) address = host;
+        } catch { /* Not a browser URL host. */ }
+        loopback = /^localhost$/i.test(host) || /^127(?:\.\d+){3}$/.test(address);
+        if (address === '0.0.0.0') wildcard = '127.0.0.1';
+      }
+      return {
+        loopback,
+        wildcard: Boolean(wildcard),
+        bind: address && portOK ? `${address}:${port}` : '',
+        url: address && portOK ? `http://${wildcard || address}:${port}` : '',
+      };
+    },
+
+    settingsWebExposure() {
+      const { loopback } = this.settingsWebListener();
+      if (loopback) return {
+        tone: 'ok',
+        title: 'Loopback listener',
+        detail: 'The direct listener binds only on the daemon host. A reverse proxy can still provide remote access.',
+      };
+      if (this.settingsConfig.web.tokenFile !== null) return {
+        tone: 'warn',
+        title: 'Non-loopback address with a token file',
+        detail: 'This preview cannot check the token file. If sign-in runs at a proxy, keep the direct listener off the operator network.',
+      };
+      if (!this.settingsWebTokenConfigured()) return {
+        tone: 'err',
+        title: 'Non-loopback address without a YAML token',
+        detail: 'If this listener starts without a token from KONTORA_WEB_TOKEN, clients that can reach it and pass Host/origin checks can operate the board, including starting agents. A sign-in proxy does not protect direct connections.',
+      };
+      return {
+        tone: 'ok',
+        title: 'Non-loopback address with a YAML token',
+        detail: 'The daemon token protects API and WebSocket requests. If sign-in runs at a proxy, keep the direct listener off the operator network.',
+      };
+    },
+
+    settingsWebSummary() {
+      const { bind } = this.settingsWebListener();
+      return `${bind || 'No URL preview'} · ${this.settingsWebTokenStatus()}`;
+    },
+
     settingsSectionSummary(key) {
       const cfg = this.settingsConfig;
       if (!cfg) return '';
       const plural = this.settingsPlural;
-      if (key === 'general') return 'paths, concurrency';
-      if (key === 'environment') return plural(Object.keys(cfg.environment).length, 'variable', 'variables') + ' injected';
-      if (key === 'web') {
-        const host = cfg.web.host.trim() || '127.0.0.1';
-        const port = cfg.web.port.trim() || '8080';
-        const token = cfg.web.tokenFile !== null ? 'token file configured' : cfg.web.token.trim() ? 'token set' : 'no token';
-        return `${host}:${port} · ${token}`;
+      if (key === 'general') {
+        const limit = this.settingsGeneralConfiguredLimit('max_concurrent_agents', cfg);
+        const workers = limit === null ? 'Invalid worker limit' : `${limit} ${limit === 1n ? 'worker' : 'workers'}`;
+        return `${workers} · auto pickup ${cfg.auto_pick_up ? 'on' : 'off'}`;
       }
-      if (key === 'agents') return this.settingsAgentNames().join(', ');
+      if (key === 'environment') return plural(Object.keys(cfg.environment).length, 'variable', 'variables') + ' injected';
+      if (key === 'web') return this.settingsWebSummary();
+      if (key === 'agents') {
+        const counts = { claude: 0, pi: 0, other: 0 };
+        for (const agent of Object.values(cfg.agents)) counts[settingsAgentKind(agent) || 'other']++;
+        const kinds = Object.entries(counts).filter(([, count]) => count).map(([kind, count]) => `${count} ${kind}`).join(', ');
+        const agent = this.settingsDefaultAgentName();
+        return [agent ? `default ${agent}` : 'no default', kinds].filter(Boolean).join(' · ');
+      }
       if (key === 'stages') return plural(this.settingsStageNames().length, 'prompt template', 'prompt templates');
       if (key === 'pipelines') {
         const names = this.settingsPipelineNames();
-        const steps = names.reduce((n, p) => n + (Array.isArray(cfg.pipelines[p]) ? cfg.pipelines[p].length : 0), 0);
         const graphs = names.filter(p => !Array.isArray(cfg.pipelines[p])).length;
-        return `${names.length} · ${plural(steps, 'step', 'steps')}` + (graphs ? ' · ' + plural(graphs, 'graph', 'graphs') : '');
+        const legacy = names.length - graphs;
+        if (!graphs) return plural(legacy, 'pipeline', 'pipelines');
+        if (!legacy) return plural(graphs, 'graph pipeline', 'graph pipelines');
+        return `${plural(graphs, 'graph', 'graphs')} · ${legacy} legacy`;
       }
-      if (key === 'projects') return this.settingsProjectIDs().map(id => cfg.projects[id].name).filter(Boolean).join(', ');
+      if (key === 'projects') return plural(this.settingsProjectIDs().length, 'repository', 'repositories');
       if (key === 'assistant') {
         const agent = cfg.assistant.agent;
         const inbox = cfg.assistant.companion.enabled ? (cfg.assistant.companion.name.trim() || 'Kotik') + ' inbox' : '';
@@ -1506,18 +1987,16 @@ export function kontoraSettings() {
         const row = this.assistantAutonomies().find(a => a.key === mode);
         return `${agent} · ${row ? row.label : mode}` + (inbox ? ' + ' + inbox : '');
       }
-      if (key === 'plannotator') return 'review + annotate';
+      if (key === 'plannotator') return `${cfg.plannotator.binary.trim() || 'plannotator'} · ${cfg.plannotator.timeout.trim() || '30m'} timeout`;
       if (key === 'notifications') {
-        const names = this.settingsNotifChannelNames();
-        if (!names.length) return 'no channels';
-        const list = cfg.notifications.default;
-        const where = list.length ? `default ${list.join(', ')}` : 'no default';
-        return `${plural(names.length, 'channel', 'channels')} · ${where}`;
+        const channels = cfg.notifications.channels;
+        if (!Object.keys(channels).length) return 'no channels';
+        const defaults = cfg.notifications.default.filter(name => Object.hasOwn(channels, name));
+        if (defaults.length === 1) return `${channels[defaults[0]].type || 'channel'} · ${defaults[0]}`;
+        return `${plural(Object.keys(channels).length, 'channel', 'channels')} · ${defaults.length ? defaults.join(', ') : 'no default'}`;
       }
-      if (key === 'statuses') return `${SETTINGS_BUILTIN_STATUSES.length} built-in · ${cfg.statuses.length} custom`;
-      if (key === 'display') {
-        return `${this.showPipelineBadges ? 'badges' : 'no badges'}, ${this.themePreference} theme`;
-      }
+      if (key === 'statuses') return `${SETTINGS_BUILTIN_STATUSES.length} built-in · ${cfg.statuses.length || 'no'} custom`;
+      if (key === 'display') return `${this.themePreference} theme · ${this.showPipelineBadges ? 'card badges' : 'no badges'}`;
       return '';
     },
 
@@ -1710,7 +2189,7 @@ export function kontoraSettings() {
       this.settingsSection = field.section;
       const sequence = ++this._settingsRevealSeq;
       if (field.reveal?.stage) this.settingsOpenStage = field.reveal.stage;
-      if (field.reveal?.agent) this.settingsOpenAgent = field.reveal.agent;
+      if (field.reveal?.agent) this.settingsAgentsReveal(field.reveal.agent);
       if (field.reveal?.project) this.settingsOpenProject = field.reveal.project;
       await new Promise(resolve => this.$nextTick(resolve));
       if (sequence !== this._settingsRevealSeq || navigation !== this._navigationSeq || this.settingsGuard || this._appDestroyed ||
@@ -1840,7 +2319,7 @@ export function kontoraSettings() {
       if (key === 'pipelines') return Object.keys(cfg.pipelines).length;
       if (key === 'projects') return Object.keys(cfg.projects).length;
       if (key === 'notifications') return Object.keys(cfg.notifications.channels).length;
-      if (key === 'statuses') return cfg.statuses.length;
+      if (key === 'statuses') return SETTINGS_BUILTIN_STATUSES.length + cfg.statuses.length;
       return '';
     },
 
@@ -2203,6 +2682,7 @@ function settingsModel(raw, strings, webToken) {
       },
     },
     auto_pick_up: raw.auto_pick_up === undefined || raw.auto_pick_up === null ? true : !!raw.auto_pick_up,
+    branchNamingMode: raw.branch_naming?.mode === 'off' ? 'off' : 'slug',
     summary_model: settingsPerAgentModel(strings.summary_model),
     summary_effort: settingsPerAgentModel(strings.summary_effort),
     notifications: {

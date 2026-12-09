@@ -88,7 +88,7 @@ export function deferred() {
 export async function settingsState(text = settingsFixture, globals = {}) {
   const source = fs.readFileSync(new URL('../ui/settings.js', import.meta.url), 'utf8')
     .replace(/^import .*;\n/gm, '').replace('export function kontoraSettings', 'function kontoraSettings');
-  const context = vm.createContext({ console, URLSearchParams, setTimeout, clearTimeout,
+  const context = vm.createContext({ console, URL, URLSearchParams, setTimeout, clearTimeout,
     requestAnimationFrame: fn => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout,
     clockHM: () => '12:00', buildWorkflowGraph, conditionLabel, ...globals });
   const notifySource = fs.readFileSync(new URL('../ui/notify.js', import.meta.url), 'utf8')

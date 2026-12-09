@@ -45,16 +45,26 @@ func ValidateCreateTicketRequest(ctx context.Context, req *CreateTicketRequest) 
 		{"branch", &req.Branch},
 		{"base branch", &req.BaseBranch},
 	} {
-		// Check format only; CheckRepo knows whether the base branch exists.
-		*field.value = strings.TrimSpace(*field.value)
-		if *field.value != "" && !validBranchNameContext(ctx, *field.value) {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			return fmt.Errorf("invalid %s name", field.name)
+		value, err := ValidateTicketBranch(ctx, *field.value, field.name)
+		if err != nil {
+			return err
 		}
+		*field.value = value
 	}
 	return ctx.Err()
+}
+
+// ValidateTicketBranch normalizes an optional branch name and validates its
+// format only, without assuming the branch already exists in a repository.
+func ValidateTicketBranch(ctx context.Context, name, field string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name != "" && !validBranchNameContext(ctx, name) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("invalid %s name", field)
+	}
+	return name, ctx.Err()
 }
 
 func validBranchNameContext(ctx context.Context, name string) bool {

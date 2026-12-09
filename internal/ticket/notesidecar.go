@@ -82,10 +82,12 @@ func LoadNoteReactions(dir, ticketID string) (NoteReactions, error) {
 // removed from the map, so an emptied sidecar is an empty object rather than a
 // tree of husks.
 func SetNoteReaction(dir, ticketID, noteID, emoji, actor string, on bool) error {
-	return WithOfflineWrite(dir, func() error { return setNoteReaction(dir, ticketID, noteID, emoji, actor, on) })
+	return WithOfflineWrite(dir, func() error { return SetNoteReactionLocked(dir, ticketID, noteID, emoji, actor, on) })
 }
 
-func setNoteReaction(dir, ticketID, noteID, emoji, actor string, on bool) error {
+// SetNoteReactionLocked writes the sidecar while the caller holds the board
+// mutation lock and ordinary routing admission.
+func SetNoteReactionLocked(dir, ticketID, noteID, emoji, actor string, on bool) error {
 	if err := validNoteEmoji(emoji); err != nil {
 		return err
 	}

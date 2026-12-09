@@ -123,6 +123,7 @@ type Config struct {
 	Pipelines                    map[string]PipelineDefinition `yaml:"pipelines"`
 	Projects                     map[string]Project            `yaml:"projects"`
 	Automations                  map[string]automation.Spec    `yaml:"automations"`
+	Bots                         map[string]BotProfile         `yaml:"bots,omitempty"`
 	Statuses                     []string                      `yaml:"statuses"`
 	Environment                  map[string]string             `yaml:"environment"`
 	Hooks                        Hooks                         `yaml:"hooks"`
@@ -1235,6 +1236,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	if err := c.validateBots(); err != nil {
+		return err
+	}
 	if err := c.validateAutomations(); err != nil {
 		return err
 	}

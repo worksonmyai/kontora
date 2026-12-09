@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/automation"
+	"github.com/worksonmyai/kontora/internal/bot"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/plugin/catalog"
@@ -90,7 +92,7 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	next.RuntimeRevision = max(d.configRevision(cur)+1, time.Now().UnixMicro())
 	// Plugin wait probes must select and validate against the same published config and runtime.
 	workflowEventsMu.Lock()
-	if err := d.publishAutomationConfig(next); err != nil {
+	if err := d.applyReloadConfig(next); err != nil {
 		workflowEventsMu.Unlock()
 		return nil, err
 	}
@@ -144,6 +146,46 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 		}
 	}
 	return next, nil
+}
+
+// Keep the runtime snapshot and automation admission in step while validating
+// the candidate. A rejected automation change must not retire any live bot IDs,
+// and a retired ID must be rejected before we change any automation definitions.
+func (d *Daemon) applyReloadConfig(next *config.Config) error {
+	if err := d.reconcileBotProfiles(next, true); err != nil {
+		return err
+	}
+	d.automationMu.Lock()
+	defer d.automationMu.Unlock()
+	if d.automationStore != nil && d.automationErr == nil {
+		if err := d.reconcileAutomationConfigLocked(next); err != nil {
+			if !errors.Is(err, automation.ErrUnavailable) {
+				return err
+			}
+			d.automationErr = err
+			d.automationEventRoutes.Store(nil)
+			d.log.Error("automations unavailable", "err", err)
+		}
+	}
+	if err := d.reconcileBotProfiles(next, false); errors.Is(err, bot.ErrNotDurable) {
+		// The replacement is visible. Publish the matching config instead of
+		// leaving live profiles paired with a registry that has retired them.
+		d.log.Warn("bot profiles applied but durability could not be confirmed", "err", err)
+	} else if err != nil {
+		if d.automationStore != nil && d.automationErr == nil {
+			// The automation store may already contain the candidate. Do not
+			// dispatch it against the previous config if the bot write failed.
+			d.automationErr = errors.Join(automation.ErrUnavailable, err)
+			d.automationEventRoutes.Store(nil)
+			d.log.Error("automations unavailable after failed bot profile save", "err", err)
+		}
+		return err
+	}
+	d.mu.Lock()
+	d.resizePoolsLocked(next.MaxConcurrentAgents, next.MaxConcurrentEpicSupervisors)
+	d.cfg.Store(next)
+	d.mu.Unlock()
+	return nil
 }
 
 func (d *Daemon) pluginReloadFailed(err error) {

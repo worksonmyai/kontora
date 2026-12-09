@@ -253,14 +253,18 @@ func (d *Daemon) retryTicketRequest(ctx context.Context, id string, explicit boo
 }
 
 func (d *Daemon) WorkflowRestart(id string) error {
-	release, err := d.ordinaryMutationAdmission(id)
+	return d.workflowRestart(context.Background(), id)
+}
+
+func (d *Daemon) workflowRestart(ctx context.Context, id string) error {
+	release, err := d.ordinaryMutationAdmissionContext(ctx, id)
 	if err != nil {
 		return err
 	}
 	defer release()
 	var saved *ticket.Ticket
 	write := &workflowRunWrite{}
-	ctx := context.WithValue(context.Background(), workflowRunWriteKey{}, write)
+	ctx = context.WithValue(ctx, workflowRunWriteKey{}, write)
 	err = d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		st, err := repo.Get(id)
 		if err != nil {
@@ -307,10 +311,13 @@ func (d *Daemon) commitWorkflowRestartLocked(cfg *config.Config, repo app.Mutati
 		}
 		return err
 	}
-	for _, field := range []string{"invocation_id", "started_at", "completed_at", "summary", "final_summary", "last_log", "scheduled_at"} {
+	for _, field := range []string{"invocation_id", "started_at", "completed_at", "summary", "final_summary", "last_log"} {
 		if err := t.DeleteField(field); err != nil {
 			return err
 		}
+	}
+	if err := t.ClearSchedule(); err != nil {
+		return err
 	}
 	if err := t.SetField("attempt", 0); err != nil {
 		return err

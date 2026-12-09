@@ -88,6 +88,16 @@ func (g *Gate) Resolve(id string, approve bool) bool {
 	return true
 }
 
+// Cancel refuses a specific parked call, even if it is not visible yet.
+// Unlike Resolve, this is for request cleanup, not operator decisions.
+func (g *Gate) Cancel(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if p := g.pending[id]; p != nil {
+		g.answerLocked(p, false)
+	}
+}
+
 // Pending reports the oldest parked call for a thread. Concurrent hooks must
 // not replace the approval card while a person is reading it.
 func (g *Gate) Pending(threadID string) (Pending, bool) {

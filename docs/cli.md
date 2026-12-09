@@ -798,6 +798,8 @@ kontora automation new \
 | `--workspace MODE` | `worktree` (default) or `repo`. |
 | `--overlap POLICY` | `skip` (default), `queue`, or `replace`. Queue keeps one pending run. |
 | `--timeout DURATION` | Positive run timeout; defaults to `30m`. |
+| `--bot-id ID` | Attach a bot profile. |
+| `--unattended` | Grant supported board writes to future attached runs. Defaults to false. |
 | `--enabled` | Enable automatic runs; defaults to false. Use `--enabled=false` to set false explicitly. |
 | `--request-id ID` | Stable request identity for retries. Generated once when omitted. |
 
@@ -805,7 +807,9 @@ kontora automation new \
 
 Change only explicitly supplied fields. The CLI fetches the definition, merges your changes, and submits the complete specification.
 Accepts all specification flags from `new` except `--key`: `--name`, `--prompt-file`, `--path`, `--agent`, `--model`,
-`--schedule`, `--timezone`, `--workspace`, `--overlap`, `--timeout`, and `--enabled`.
+`--schedule`, `--timezone`, `--workspace`, `--overlap`, `--timeout`, `--enabled`,
+`--bot-id`, and `--unattended`. Use `--bot-id ''` to detach a bot. Changing the
+attachment clears the unattended grant.
 At least one field is required. `--model ''` clears the override; `--enabled=false` disables automatic runs.
 Use `--schedule ''` to remove a schedule if event triggers are already set.
 Update preserves event triggers. Edit them in the [daemon configuration](automations.md#event-triggers) or through the API.

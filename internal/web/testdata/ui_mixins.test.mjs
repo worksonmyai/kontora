@@ -60,11 +60,12 @@ test("automation mixin owns prefixed state and the full route/action contract", 
     "SaveDraft", "Run", "Stop", "Toggle", "OpenDelete", "CloseDelete", "Delete", "SchedulePreview", "LoadHistory", "OpenRun", "StepRun", "RawURL", "OutputSubject", "Dispose"]) {
     assert.equal(typeof state["automations" + name], "function", name);
   }
-  assert.deepEqual(Object.keys(state.automationsDraft).sort(), ["agent", "enabled", "model", "name", "overlap", "path", "prompt", "schedule", "timeout", "timezone", "workspace"]);
+  assert.deepEqual(Object.keys(state.automationsDraft).sort(), ["agent", "bot_id", "enabled", "model", "name", "overlap", "path", "prompt", "schedule", "timeout", "timezone", "unattended", "workspace"]);
   assert.equal(state.automationsDraft.schedule, "0 9 * * 1-5");
   assert.equal(state.automationsDraft.timezone, "UTC");
   assert.equal(state.automationsDraft.overlap, "skip");
   assert.equal(state.automationsDraft.enabled, true);
+  assert.equal(state.automationsDraft.unattended, false);
   const other = kontoraAutomations();
   state.automationsDraft.name = "Unsaved"; state.automationsRunReceipts.example = "request-1";
   assert.equal(other.automationsDraft.name, ""); assert.deepEqual(other.automationsRunReceipts, {});

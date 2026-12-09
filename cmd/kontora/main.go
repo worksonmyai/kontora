@@ -161,6 +161,12 @@ func main() {
 		// can be piped, and exits 0 so a script does not read it as a failure.
 		fmt.Print(renderUsage())
 		return
+	case "bot-tool":
+		if err := cmdBotTool(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	case "assistant-gate":
 		// Dispatched here rather than from the handlers table: the table is
 		// what renderUsage and the shell completions are generated from, and a

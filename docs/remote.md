@@ -389,6 +389,26 @@ at startup. On the daemon host, the TUI and local CLI use `KONTORA_TOKEN` when
 referenced file or needs Pocket ID. Local clients still verify the daemon's
 board before enabling actions.
 
+## Bot access
+
+Bot turns and attached automation runs require a running web listener with a
+board token. Set `web.token` to a string or file reference, or set
+`KONTORA_WEB_TOKEN`. The launcher connects directly to the daemon without
+passing the board token to the bot. Keep the listener and its operator
+credentials private.
+
+Bot chats default to **Ask**. In **Read** mode they cannot write. In **Auto**
+mode they can make supported changes without confirmation, except deletions.
+When an action needs approval, the chat shows its exact operation and arguments.
+An automation needs its own unattended grant, even if its bot has an Auto chat.
+
+The runtime credential only works with the bot tools. It cannot answer an
+approval, edit raw YAML, read operator credentials, or open a writable terminal.
+Supported board writes include ticket and automation deletion and workflow
+controls. Bot tools cannot grant unattended authority. These restrictions apply
+to the provided tools. An automation process still runs with the host and
+repository access of its configured launcher; only attach agents you trust.
+
 ## Install on a phone
 
 Serve Kontora at `/` on an HTTPS origin that your phone can reach over a trusted private network, such as `https://kontora.example.com/`. Use a certificate your phone trusts. Keep the daemon listener private and configure the shared token as described above.

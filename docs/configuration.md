@@ -185,6 +185,33 @@ board protections still apply. Edit names in YAML; Settings only edits paths and
 keeps names for unchanged paths. Changes require a restart. See
 [Claim](tickets.md#claim-from-a-secondary-folder) for transfer rules.
 
+## Bots
+
+Open **Bots** on the board to create a specialist. On a phone, find **Bots** under **More**.
+A bot has its own chats and learned notes. The ordinary `assistant.agent` can be unset.
+Opening a bot or a saved chat does not start a turn. Bot turns and attached runs require a running web listener that has loaded a [web token](#web-token-file).
+
+```yaml
+bots:
+  scout:
+    name: Scout
+    agent: pi
+    project: app
+    brief: |
+      Review the queue and recommend what to work on next.
+```
+
+The map key is the permanent ID. Use a lowercase letter first, then lowercase
+letters, digits, or hyphens, up to 63 characters. `agent` names a configured
+Claude or Pi agent. `project`, if set, is the default project for tickets created
+from bot chats. Attached runs keep their own repository. `brief` is the operator's instruction for future turns
+and runs. Changing the profile's agent does not move an existing chat to a new session.
+
+Bots use the guarded configuration editor. You must detach a bot's automations
+before deleting the profile. A deleted ID cannot be reused. Back up the private
+`bots/` state under `logs_dir` with the board to preserve chat history, memory
+revisions, receipts, and deleted IDs.
+
 ## Automations
 
 [Automations](automations.md) run agents without tickets or pipelines. They start on a schedule, on an event, or on request.

@@ -3,9 +3,13 @@ import { managementRowClickConsumed, managementRowGesture } from './mobile-manag
 import { termState } from './terminal.js';
 
 const automationsFields = ['name', 'prompt', 'path', 'agent', 'model', 'schedule', 'timezone', 'workspace', 'overlap', 'timeout', 'enabled'];
-const automationsBlank = () => ({ name: '', prompt: '', path: '', agent: '', model: '', schedule: '0 9 * * 1-5', timezone: 'UTC', workspace: 'worktree', overlap: 'skip', timeout: '30m', enabled: true });
+const automationsBlank = () => ({ name: '', prompt: '', path: '', agent: '', model: '', schedule: '0 9 * * 1-5', timezone: 'UTC', workspace: 'worktree', overlap: 'skip', timeout: '30m', enabled: true, bot_id: '', unattended: false });
 const automationsSpec = draft => {
   const spec = Object.fromEntries(automationsFields.map(key => [key, draft[key]]));
+  if (draft.bot_id?.trim()) {
+    spec.bot_id = draft.bot_id.trim();
+    if (draft.unattended) spec.unattended = true;
+  }
   if (draft.on?.length) {
     spec.on = draft.on.map(trigger => {
       const copy = { ...trigger };
@@ -351,7 +355,7 @@ export function kontoraAutomations() {
       this.automationsCreate = null;
       this.automationsMenu = false;
       const project = this.configCache?.projects?.[0];
-      this.automationsDraft = copy ? { ...automationsSpec(copy), name: copy.name + ' (copy)', enabled: false }
+      this.automationsDraft = copy ? { ...automationsBlank(), ...automationsSpec(copy), name: copy.name + ' (copy)', enabled: false, unattended: false }
         : { ...automationsBlank(), path: project?.path || '', agent: project?.agent || this.configCache?.default_agent || this.configCache?.agents?.[0] || '' };
       this.automationsBaseline = JSON.stringify(this.automationsDraft);
       this.automationsErrors = {};
@@ -360,6 +364,7 @@ export function kontoraAutomations() {
       this.automationsDraftChanged();
       if (writeRoute) this.writeHash();
       this.automationsFocusEditor();
+      void this.botsLoadProfiles?.().catch(() => {});
       return true;
     },
     automationsEdit(row = this.automationsRow(), writeRoute = true) {
@@ -375,6 +380,7 @@ export function kontoraAutomations() {
       this.automationsCreate = null;
       this.automationsNotice = '';
       this.automationsAdopt(row);
+      void this.botsLoadProfiles?.().catch(() => {});
       if (writeRoute) {
         this.writeHash();
         this.automationsFocusEditor();

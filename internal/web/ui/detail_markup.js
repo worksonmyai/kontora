@@ -6,6 +6,22 @@ import { DETAIL_RUN_EVIDENCE, DETAIL_CHANGES, DETAIL_HISTORY, DETAIL_BLOCKER, DE
 import { DETAIL_WORKFLOW, DETAIL_WORKFLOW_RELEASE, DETAIL_WORKFLOW_TRACE } from './detail_markup/workflow.js';
 import { runSeconds } from './format.js';
 
+const DETAIL_BOT_ACTIONS = `
+<template x-if="selectedTicket?.bot_actions?.length">
+  <section class="flex flex-col gap-2 text-sm" aria-label="Bot actions">
+    <h2 class="side-label">Bot actions</h2>
+    <ul class="divide-y divide-surface-700">
+      <template x-for="receipt in selectedTicket.bot_actions" :key="receipt.bot_id + ':' + receipt.id">
+        <li class="flex flex-wrap items-center gap-2 py-2">
+          <a :href="botsHash(receipt.bot_id, receipt.source?.thread_id || '', botsReceiptRun(receipt.source))" @click.prevent="botsOpenReceipt(receipt)" class="text-accent"
+             x-text="receipt.name + (receipt.source?.thread_id ? ' · Chat' + (receipt.source.turn ? ' · turn ' + receipt.source.turn : '') : receipt.source?.run ? ' · Run #' + receipt.source.run : '')"></a>
+          <span class="text-tx-3 break-words" x-text="receipt.action + ' · ' + receipt.outcome"></span>
+        </li>
+      </template>
+    </ul>
+  </section>
+</template>`;
+
 const RUN_STATE = { complete: 'done', failed: 'failed', protocol_error: 'failed', blocked: 'paused', waiting: 'paused' };
 
 // Constant x-html companions, like the Agent picker. No editor, request or
@@ -21,6 +37,7 @@ export function kontoraDetailMarkup() {
     detailHistoryMarkup: DETAIL_HISTORY,
     detailRunsMarkup: DETAIL_RUNS,
     detailBlockerMarkup: DETAIL_BLOCKER,
+    detailBotActionsMarkup: DETAIL_BOT_ACTIONS,
     detailWorkflowMarkup: DETAIL_WORKFLOW,
     detailWorkflowReleaseMarkup: DETAIL_WORKFLOW_RELEASE,
     detailWorkflowTraceMarkup: DETAIL_WORKFLOW_TRACE,

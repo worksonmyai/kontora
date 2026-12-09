@@ -58,7 +58,8 @@ type ArchiveCountResponse struct {
 	Count int `json:"count"`
 }
 
-func (q ArchiveQueryRequest) validate() error {
+// Validate checks filters and page bounds for HTTP and in-process callers.
+func (q ArchiveQueryRequest) Validate() error {
 	if q.Offset < 0 || q.Limit < 0 || q.Limit > ArchivePageMax {
 		return fmt.Errorf("invalid archive page: offset must be nonnegative and limit at most %d", ArchivePageMax)
 	}
@@ -107,7 +108,7 @@ func (s *Server) handleArchiveQuery(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "Invalid archive query JSON")
 		return
 	}
-	if err := req.validate(); err != nil {
+	if err := req.Validate(); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}

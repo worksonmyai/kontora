@@ -31,6 +31,10 @@ import (
 //go:embed assistant_extension.js
 var assistantExtensionJS string
 
+// The embedded source holds two independent Pi entry points. Load only one
+// in a process: bot tools never run through the ordinary chat hook.
+const assistantBotExtensionMarker = "\n// --- bot adapter ---\n"
+
 // assistantMaxConcurrent bounds assistant turns across every thread. It is
 // deliberately not max_concurrent_agents: a turn answers a person waiting at
 // the pane, and it must neither wait behind the pipeline nor take a worker slot
@@ -296,6 +300,9 @@ func (d *Daemon) assistantStore(cfg *config.Config) *assistant.Store {
 // assistantThreadStore is the sole resolver for thread artifacts, sessions,
 // evidence and hook lookups.
 func (d *Daemon) assistantThreadStore(cfg *config.Config, id string) *assistant.Store {
+	if assistant.IsBotID(id) {
+		return d.botChatStore(cfg)
+	}
 	if strings.HasPrefix(id, "k") {
 		root := filepath.Join(d.companionRoot(cfg.LogsDir), "assistant")
 		// Agents run in the thread cwd, not necessarily the daemon cwd. Both
@@ -386,7 +393,9 @@ func (d *Daemon) ListAssistantThreads() ([]web.AssistantThreadInfo, error) {
 	})
 	out := make([]web.AssistantThreadInfo, 0, len(threads))
 	for _, t := range threads {
-		out = append(out, d.assistantThreadInfo(t, nil))
+		if t.Purpose != assistant.PurposeBot {
+			out = append(out, d.assistantThreadInfo(t, nil))
+		}
 	}
 	return out, nil
 }
@@ -451,6 +460,9 @@ func (d *Daemon) createAssistantThreadLocked(req web.CreateAssistantThreadReques
 
 // GetAssistantThread returns one thread with the messages posted to it.
 func (d *Daemon) GetAssistantThread(id string) (web.AssistantThreadInfo, error) {
+	if assistant.IsBotID(id) {
+		return web.AssistantThreadInfo{}, web.ErrAssistantNotFound
+	}
 	cfg := d.config()
 	store := d.assistantThreadStore(cfg, id)
 	thread, err := store.Load(id)
@@ -468,6 +480,9 @@ func (d *Daemon) DeleteAssistantThread(id string) error {
 }
 
 func (d *Daemon) deleteAssistantThread(id string, timeout time.Duration) error {
+	if assistant.IsBotID(id) {
+		return web.ErrAssistantNotFound
+	}
 	d.assistant.lifecycle.Lock()
 	defer d.assistant.lifecycle.Unlock()
 	if !d.assistant.stopAndWait(id, timeout) {
@@ -514,6 +529,12 @@ func (d *Daemon) AssistantActivity(q web.AssistantActivityQuery) (web.AssistantA
 		Running:  stamp.running,
 		Autonomy: thread.Autonomy,
 		Messages: assistantMessages(store, q.ID),
+	}
+	if len(thread.Submissions) > 0 {
+		info.Submissions = make(map[string]int, len(thread.Submissions))
+		for id, submission := range thread.Submissions {
+			info.Submissions[id] = submission.Turn
+		}
 	}
 	if pending, ok := d.assistant.gate.Pending(q.ID); ok {
 		info.Gate = &pending
@@ -656,8 +677,13 @@ func (d *Daemon) assistantSessionPathLookup(cfg *config.Config, thread assistant
 	} else {
 		claudeConfigDir = session.ClaudeConfigDir(nil)
 	}
-	if thread.Purpose == assistant.PurposeCompanion && thread.Kind == config.AgentKindClaude {
-		claudeConfigDir = d.companionClaudeDir(cfg, thread.ID)
+	if thread.Kind == config.AgentKindClaude {
+		switch thread.Purpose {
+		case assistant.PurposeCompanion:
+			claudeConfigDir = d.companionClaudeDir(cfg, thread.ID)
+		case assistant.PurposeBot:
+			claudeConfigDir = d.botClaudeDir(cfg, thread.ID)
+		}
 	}
 	piDir, err := d.assistantThreadStore(cfg, thread.ID).PiSessionDir(thread.ID)
 	if err != nil {
@@ -757,12 +783,28 @@ func (d *Daemon) postAssistantMessagePrepared(id string, req web.AssistantMessag
 }
 
 func (d *Daemon) postAssistantMessagePreparedLocked(id string, req web.AssistantMessageRequest, companionRequest bool, prepare func(*assistant.Store, assistant.Thread, *web.AssistantMessageRequest) error) error {
+	return d.postChatMessageLocked(id, req, companionRequest, "", prepare)
+}
+
+func (d *Daemon) postChatMessageLocked(id string, req web.AssistantMessageRequest, companionRequest bool, botID string, prepare func(*assistant.Store, assistant.Thread, *web.AssistantMessageRequest) error) error {
+	bot := botID != ""
+	if !bot && assistant.IsBotID(id) {
+		return web.ErrAssistantNotFound
+	}
 	text := strings.TrimSpace(req.Text)
 	if text == "" {
 		return fmt.Errorf("%w: the message is empty", web.ErrInvalidConfig)
 	}
 	cfg := d.config()
 	store := d.assistantThreadStore(cfg, id)
+	var submissionDigest string
+	if bot {
+		digest, err := checkBotChatSubmission(cfg, store, botID, id, text, req)
+		if err != nil || digest == "" {
+			return err
+		}
+		submissionDigest = digest
+	}
 	nonce, err := assistantNonce()
 	if err != nil {
 		return err
@@ -791,7 +833,16 @@ func (d *Daemon) postAssistantMessagePreparedLocked(id string, req web.Assistant
 	if companionRequest && req.Autonomy != "" && req.Autonomy != config.AutonomyRead {
 		return fmt.Errorf("%w: companion autonomy cannot be escalated", web.ErrAssistantGateDenied)
 	}
-	agentCfg, err := assistantThreadAgent(cfg, thread)
+	var agentCfg config.Agent
+	var privateBotContext string
+	if bot {
+		agentCfg, err = botChatThreadAgent(cfg, thread)
+		if err == nil {
+			privateBotContext, err = d.botChatContext(cfg, botID)
+		}
+	} else {
+		agentCfg, err = assistantThreadAgent(cfg, thread)
+	}
 	if err != nil {
 		return err
 	}
@@ -818,6 +869,17 @@ func (d *Daemon) postAssistantMessagePreparedLocked(id string, req web.Assistant
 	}
 	thread.UpdatedAt = time.Now().UTC()
 
+	var scopedBotEnv map[string]string
+	if bot {
+		scopedBotEnv, err = d.botChatEnv(ctx, cfg, thread, nonce)
+		if err != nil {
+			return err
+		}
+		if thread.Submissions == nil {
+			thread.Submissions = make(map[string]assistant.Submission)
+		}
+		thread.Submissions[req.SubmissionID] = assistant.Submission{Turn: thread.Turns, Digest: submissionDigest}
+	}
 	// Written before the turn starts, so the gate and the poll both read the
 	// autonomy and the session this turn actually runs with.
 	if err := store.Save(thread); err != nil {
@@ -835,7 +897,7 @@ func (d *Daemon) postAssistantMessagePreparedLocked(id string, req web.Assistant
 	admitted = true
 	d.background.Go(func() {
 		defer cancel()
-		d.runAssistantTurn(ctx, cfg, agentCfg, store, thread, text, req.Context, nonce, resume)
+		d.runAssistantTurn(ctx, cfg, agentCfg, store, thread, text, req.Context, nonce, resume, privateBotContext, scopedBotEnv)
 	})
 	return nil
 }
@@ -1012,7 +1074,7 @@ func assistantPageLines(raw string) []string {
 }
 
 // runAssistantTurn spawns one headless agent process and records what it did.
-func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agentCfg config.Agent, store *assistant.Store, thread assistant.Thread, text, pageContext, nonce string, resume bool) {
+func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agentCfg config.Agent, store *assistant.Store, thread assistant.Thread, text, pageContext, nonce string, resume bool, privateBotContext string, scopedBotEnv map[string]string) {
 	defer d.assistant.release(thread.ID)
 
 	log := d.log.With("assistant_thread", thread.ID, "turn", thread.Turns)
@@ -1044,26 +1106,34 @@ func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agent
 		}
 	}
 
-	env := d.assistantEnv(cfg, agentCfg, thread, nonce)
-	if thread.Purpose == assistant.PurposeCompanion && thread.Kind == config.AgentKindClaude {
-		if err := d.prepareCompanionClaude(cfg, thread, env); err != nil {
+	bot := thread.Purpose == assistant.PurposeBot
+	spec := assistant.TurnSpec{Prompt: text, SessionID: thread.SessionID, Resume: resume}
+	var env map[string]string
+	if bot {
+		var err error
+		env, err = d.prepareBotChatRuntime(cfg, agentCfg, thread, scopedBotEnv, botChatPromptContext(privateBotContext, pageContext), &spec)
+		if err != nil {
 			finish(err)
 			return
 		}
-	}
-	gateFile, err := d.writeAssistantGateFile(agentCfg.Kind(), env, nonce)
-	if err != nil {
-		finish(fmt.Errorf("writing the tool gate: %w", err))
-		return
-	}
-	defer os.Remove(gateFile)
-
-	spec := assistant.TurnSpec{
-		Prompt:    text,
-		SessionID: thread.SessionID,
-		Resume:    resume,
-		GateFile:  gateFile,
-		SystemPrompt: assistant.SystemPrompt(cfg.Assistant.Prompt, assistant.PromptData{
+		defer os.Remove(spec.BotToolFile)
+		defer os.Remove(spec.BotPromptFile)
+	} else {
+		env = d.assistantEnv(cfg, agentCfg, thread, nonce)
+		if thread.Purpose == assistant.PurposeCompanion && thread.Kind == config.AgentKindClaude {
+			if err := d.prepareCompanionClaude(cfg, thread, env); err != nil {
+				finish(err)
+				return
+			}
+		}
+		gateFile, err := d.writeAssistantGateFile(agentCfg.Kind(), env, nonce)
+		if err != nil {
+			finish(fmt.Errorf("writing the tool gate: %w", err))
+			return
+		}
+		defer os.Remove(gateFile)
+		spec.GateFile = gateFile
+		spec.SystemPrompt = assistant.SystemPrompt(cfg.Assistant.Prompt, assistant.PromptData{
 			Purpose:      thread.Purpose,
 			Autonomy:     thread.Autonomy,
 			Cwd:          thread.Cwd,
@@ -1073,14 +1143,14 @@ func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agent
 			Board:        assistantBoard(cfg),
 			Counts:       d.assistantCounts(cfg),
 			PageContext:  assistantPageLines(turn.Context),
-		}),
+		})
+		if agentCfg.IsClaude() {
+			// The ordinary Claude assistant runs in the tickets dir and needs
+			// explicit access to logs and worktrees.
+			spec.AddDirs = []string{expandTilde(cfg.LogsDir), expandTilde(cfg.WorktreesDir)}
+		}
 	}
-	switch agentCfg.Kind() {
-	case config.AgentKindClaude:
-		// The thread runs in the tickets dir, so the run logs and the worktrees
-		// have to be named or claude refuses to read them.
-		spec.AddDirs = []string{expandTilde(cfg.LogsDir), expandTilde(cfg.WorktreesDir)}
-	case config.AgentKindPi:
+	if agentCfg.IsPi() {
 		dir, err := store.PiSessionDir(thread.ID)
 		if err != nil {
 			finish(err)
@@ -1123,10 +1193,13 @@ func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agent
 		return
 	}
 
-	logFile, err := store.TurnLogPath(thread.ID, thread.Turns)
-	if err != nil {
-		finish(err)
-		return
+	var logFile string
+	if !bot {
+		logFile, err = store.TurnLogPath(thread.ID, thread.Turns)
+		if err != nil {
+			finish(err)
+			return
+		}
 	}
 	run := func(args []string, stream assistant.StreamHandler) error {
 		_, err := d.turnSpawner(ctx, TurnParams{
@@ -1144,6 +1217,10 @@ func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agent
 	}
 
 	err = run(args, stream)
+	if bot {
+		finish(botChatRuntimeError(ctx, thread.Kind, err))
+		return
+	}
 	// An agent that predates the flag rejects it before it reads the prompt, so
 	// every turn would fail until someone found assistant.stream. The turn is
 	// worth more than the streaming, so it is run again without it.
@@ -1160,6 +1237,21 @@ func (d *Daemon) runAssistantTurn(ctx context.Context, cfg *config.Config, agent
 	finish(err)
 }
 
+// botChatRuntimeError keeps raw runtime output out of logs and operator turn
+// metadata because it can echo the private request.
+func botChatRuntimeError(ctx context.Context, kind string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	return fmt.Errorf("%s bot runtime failed; check the runtime version, provider credentials and action endpoint", kind)
+}
+
 func (d *Daemon) companionClaudeDir(cfg *config.Config, id string) string {
 	dir, _ := d.assistantThreadStore(cfg, id).Dir(id)
 	return filepath.Join(dir, "claude")
@@ -1170,19 +1262,9 @@ func (d *Daemon) companionClaudeDir(cfg *config.Config, id string) string {
 // explicit empty value selects the default (unhashed) macOS Keychain identity.
 // Preserve the original spelling, since the Keychain hashes that exact value.
 func (d *Daemon) prepareCompanionClaude(cfg *config.Config, thread assistant.Thread, env map[string]string) error {
-	original, ok := env["CLAUDE_CONFIG_DIR"]
-	if !ok {
-		original = os.Getenv("CLAUDE_CONFIG_DIR")
-	}
-	if _, ok := env["CLAUDE_SECURESTORAGE_CONFIG_DIR"]; !ok {
-		if inherited, ok := os.LookupEnv("CLAUDE_SECURESTORAGE_CONFIG_DIR"); ok {
-			env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = inherited
-		} else {
-			env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = original
-		}
-	}
+	original := claudeConfigEnv(env)
 	dir := d.companionClaudeDir(cfg, thread.ID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := preparePrivateClaudeDir(dir, env); err != nil {
 		return err
 	}
 	// OAuth metadata and settings-based apiKeyHelper/provider configuration
@@ -1214,6 +1296,28 @@ func (d *Daemon) prepareCompanionClaude(cfg *config.Config, thread assistant.Thr
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	}
+	return nil
+}
+
+func claudeConfigEnv(env map[string]string) string {
+	original, ok := env["CLAUDE_CONFIG_DIR"]
+	if !ok {
+		original = os.Getenv("CLAUDE_CONFIG_DIR")
+	}
+	return original
+}
+
+func preparePrivateClaudeDir(dir string, env map[string]string) error {
+	if _, ok := env["CLAUDE_SECURESTORAGE_CONFIG_DIR"]; !ok {
+		if inherited, ok := os.LookupEnv("CLAUDE_SECURESTORAGE_CONFIG_DIR"); ok {
+			env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = inherited
+		} else {
+			env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = claudeConfigEnv(env)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
 	env["CLAUDE_CONFIG_DIR"] = dir
 	return nil
@@ -1297,12 +1401,13 @@ func (d *Daemon) writeAssistantGateFile(kind string, env map[string]string, nonc
 // renderAssistantExtension fills in what the pi gate needs to reach the daemon.
 // The nonce is kept out of pi's process environment, not sandboxed from pi.
 func renderAssistantExtension(env map[string]string, nonce string) string {
+	gate, _, _ := strings.Cut(assistantExtensionJS, assistantBotExtensionMarker)
 	return strings.NewReplacer(
 		"__KONTORA_URL__", jsStringEscape(env[assistantURLEnv]),
 		"__KONTORA_TOKEN__", jsStringEscape(env[assistantTokenEnv]),
 		"__KONTORA_THREAD__", jsStringEscape(env[assistantThreadEnv]),
 		"__KONTORA_NONCE__", jsStringEscape(nonce),
-	).Replace(assistantExtensionJS)
+	).Replace(gate)
 }
 
 // jsStringEscape makes a value safe inside the double-quoted literals above. The
@@ -1362,6 +1467,9 @@ func (d *Daemon) AskAssistantGate(req web.AssistantGateAskRequest) (web.Assistan
 	kind := assistant.Classify(req.Tool, req.Input)
 	verdict := assistant.Resolve(thread.Autonomy, kind)
 	// This precedes ALL allow/park paths, including reads and unknown tools.
+	if thread.Purpose == assistant.PurposeBot {
+		return web.AssistantGateAskResponse{}, web.ErrAssistantGateDenied
+	}
 	if thread.Purpose == assistant.PurposeCompanion {
 		verdict = assistant.VerdictDeny
 	}

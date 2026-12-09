@@ -82,17 +82,19 @@ func ResolveAutomation(client *remote.Client, ref string) (string, error) {
 }
 
 type AutomationUpdate struct {
-	Name      *string
-	Prompt    *string
-	Path      *string
-	Agent     *string
-	Model     *string
-	Schedule  *string
-	Timezone  *string
-	Workspace *string
-	Overlap   *string
-	Timeout   *string
-	Enabled   *bool
+	Name       *string
+	Prompt     *string
+	Path       *string
+	Agent      *string
+	Model      *string
+	Schedule   *string
+	Timezone   *string
+	Workspace  *string
+	Overlap    *string
+	Timeout    *string
+	Enabled    *bool
+	BotID      *string
+	Unattended *bool
 }
 
 func UpdateAutomation(client *remote.Client, id string, revision uint64, changes AutomationUpdate) (automation.Definition, error) {
@@ -113,6 +115,7 @@ func UpdateAutomation(client *remote.Client, id string, revision uint64, changes
 		{changes.Model, &spec.Model}, {changes.Schedule, &spec.Schedule},
 		{changes.Timezone, &spec.Timezone}, {changes.Workspace, &spec.Workspace},
 		{changes.Overlap, &spec.Overlap}, {changes.Timeout, &spec.Timeout},
+		{changes.BotID, &spec.BotID},
 	} {
 		if field.value != nil {
 			*field.dest = *field.value
@@ -120,6 +123,12 @@ func UpdateAutomation(client *remote.Client, id string, revision uint64, changes
 	}
 	if changes.Enabled != nil {
 		spec.Enabled = *changes.Enabled
+	}
+	if changes.Unattended != nil {
+		spec.Unattended = *changes.Unattended
+	}
+	if spec.BotID != row.BotID {
+		spec.Unattended = false
 	}
 	spec = spec.Normalize()
 	if err := spec.Validate(); err != nil {

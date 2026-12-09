@@ -170,13 +170,14 @@ test('Assistant shells mount constant fragments and keep exclusive scroll hosts'
   const hosts = [...html.matchAll(/x-html="(assistant\w+Markup)"/g)].map(match => match[1]);
   assert.deepEqual(hosts, [
     'assistantContextMarkup', 'assistantHistoryMarkup', 'assistantTranscriptMarkup', 'assistantConfigureMarkup', 'assistantComposerMarkup',
+    'assistantBotTranscriptMarkup', 'assistantBotComposerMarkup',
     'assistantContextMarkup', 'assistantPageTranscriptMarkup', 'assistantPageConfigureMarkup', 'assistantHistoryMarkup', 'assistantPageComposerMarkup',
   ]);
   for (const name of hosts) assert.equal(typeof fragments[name], 'string', name);
   for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(fragments))) assert.equal(descriptor.get, undefined);
   assert.match(html, /x-if="!isMobile && assistantOpen && !assistantRail"/);
   assert.match(html, /x-if="isMobile && currentView === 'assistant'"/);
-  for (const [id, name] of [['assistant-thread', 'assistantTranscriptMarkup'], ['assistant-page-thread', 'assistantPageTranscriptMarkup']]) {
+  for (const [id, name] of [['assistant-thread', 'assistantTranscriptMarkup'], ['assistant-page-thread', 'assistantPageTranscriptMarkup'], ['bot-assistant-thread', 'assistantBotTranscriptMarkup']]) {
     const host = html.match(new RegExp(`<div id="${id}"[^>]*>[\\s\\S]*?x-html="${name}"`))?.[0];
     assert.ok(host, id);
     assert.match(host, /@scroll\.passive="(?:if \(assistantThreadVisible\(\)\) )?assistantThreadScrolled\(\)"/);

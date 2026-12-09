@@ -898,6 +898,8 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 				// Carries no ticket. Without this the zero TicketInfo would go
 				// out and read as an event about a ticket with an empty id.
 				data = []byte("{}")
+			case "ticket_bot_actions_updated":
+				data, _ = json.Marshal(map[string]string{"id": ev.Ticket.ID})
 			default:
 				if strings.HasPrefix(ev.Type, "plannotator_") {
 					data, _ = json.Marshal(map[string]string{

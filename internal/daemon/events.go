@@ -77,6 +77,9 @@ func (d *Daemon) automationEventConsumer() event.Consumer {
 		}
 		var matches []automation.EventDefinition
 		for _, row := range routes.ordered {
+			if slices.Contains(e.TriggerChain, row.ID) {
+				continue
+			}
 			if slices.ContainsFunc(row.On, func(t automation.Trigger) bool {
 				return t.Event == string(e.Kind) && (t.Project == "" || t.Project == e.Project) &&
 					(len(t.From) == 0 || slices.Contains(t.From, e.From)) && (len(t.To) == 0 || slices.Contains(t.To, e.To))
@@ -110,10 +113,10 @@ func (d *Daemon) triggerAutomations(ctx context.Context, e event.Event, matches 
 			return ctx.Err()
 		}
 		// A queued event cannot cross a pause, deletion or reconfiguration.
-		if routes == nil || routes.byID[row.ID] != row.Revision {
+		if routes == nil || routes.byID[row.ID] != row.Revision || slices.Contains(e.TriggerChain, row.ID) {
 			continue
 		}
-		if _, err := d.acceptAutomationLocked(row.ID, "event", "event:"+e.ID, time.Time{}, time.Time{}, time.Now(), input); err != nil {
+		if _, err := d.acceptChainedAutomationLocked(row.ID, "event", "event:"+e.ID, "", time.Time{}, time.Time{}, time.Now(), input, e.TriggerChain); err != nil {
 			failures = errors.Join(failures, fmt.Errorf("automation %s: %w", row.Key, err))
 		} else {
 			d.automationChanged()

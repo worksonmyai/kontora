@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/worksonmyai/kontora/internal/automation"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -195,6 +197,107 @@ func TestPromoteDueSchedules(t *testing.T) {
 			assert.ElementsMatch(t, tc.wantQueued, d.queuedIDs())
 		})
 	}
+}
+
+func TestBotScheduleTriggerChainSurvivesRestart(t *testing.T) {
+	h, d, a, _ := automationFixture(t)
+	a.On = []automation.Trigger{{Event: string(event.StatusChanged)}}
+	a, err := d.UpdateAutomation(a.ID, a.Revision, a.Spec)
+	require.NoError(t, err)
+	b, err := d.CreateAutomation("second", "second", a.Spec)
+	require.NoError(t, err)
+	root, err := d.RunAutomation(a.ID, "root", nil)
+	require.NoError(t, err)
+
+	const child, parent = "sch-child", "sch-parent"
+	seedPluginEventTicket(h, d, parent, h.epicMD(parent, "in_progress"))
+	tk, err := ticket.ParseBytes([]byte(h.taskMD(child, "todo", "one-stage")))
+	require.NoError(t, err)
+	require.NoError(t, tk.SetField("parent", parent))
+	md, err := tk.Marshal()
+	require.NoError(t, err)
+	seedPluginEventTicket(h, d, child, string(md))
+
+	// Use one event worker to check the event after real automation routing.
+	capture := func(d *Daemon) <-chan event.Event {
+		out := make(chan event.Event, 2)
+		consumer := d.automationEventConsumer()
+		prepare := consumer.Prepare
+		consumer.Prepare = func(e event.Event) func(context.Context, event.Event) error {
+			handle := prepare(e)
+			return func(ctx context.Context, e event.Event) error {
+				if handle != nil {
+					if err := handle(ctx, e); err != nil {
+						return err
+					}
+				}
+				select {
+				case out <- e:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+		}
+		d.events.SetConsumers([]event.Consumer{consumer})
+		d.events.Start(t.Context())
+		t.Cleanup(d.events.Stop)
+		return out
+	}
+	check := func(d *Daemon, out <-chan event.Event, childStatus, parentStatus string, bRuns int) {
+		t.Helper()
+		for _, want := range []struct{ id, status string }{{child, childStatus}, {parent, parentStatus}} {
+			e := receivePluginEvent(t, out, want.id+" status change")
+			require.Equal(t, want.id, e.TicketID)
+			require.Equal(t, want.status, e.To)
+			require.Equal(t, []string{a.ID}, e.TriggerChain)
+		}
+		runs, err := d.AutomationRuns(a.ID)
+		require.NoError(t, err)
+		require.Len(t, runs, 1, "neither the child nor the parent can trigger their ancestor")
+		runs, err = d.AutomationRuns(b.ID)
+		require.NoError(t, err)
+		require.Len(t, runs, bRuns, "unrelated automations are still eligible")
+	}
+
+	out := capture(d)
+	due := time.Now().Add(time.Hour)
+	ctx := withBotTriggerChain(t.Context(), root)
+	require.NoError(t, d.scheduleTicket(ctx, child, web.ScheduleTicketRequest{ScheduledAt: ticket.FormatSchedule(due)}))
+	check(d, out, "open", "open", 2)
+	d.events.Stop()
+	automationClose(t, d)
+
+	restarted := h.newDaemon(d.config(), WithConfigPath(d.configPath))
+	t.Cleanup(restarted.startAutomations(h.tasksDir))
+	require.NoError(t, restarted.automationErr)
+	require.NoError(t, restarted.initialScan(h.tasksDir))
+	out = capture(restarted)
+	restarted.promoteDueSchedules(due)
+	check(restarted, out, "todo", "in_progress", 4)
+	tk = h.readTask(child + ".md")
+	require.Empty(t, tk.ScheduledAt)
+	md, err = tk.Marshal()
+	require.NoError(t, err)
+	require.NotContains(t, string(md), ticket.FieldScheduledTrigger)
+}
+
+func TestBotScheduledCreateKeepsTriggerChain(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	out := capturePluginEvents(t, d)
+	due := time.Now().Add(time.Hour)
+	run := automation.Run{AutomationID: "aut-0123456789abcdef0123456789abcdef"}
+	info, err := d.createTicket(withBotTriggerChain(t.Context(), run), web.CreateTicketRequest{
+		Title: "Scheduled by a bot", Path: h.repoDir, Pipeline: "one-stage", ScheduledAt: ticket.FormatSchedule(due),
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{run.AutomationID}, h.readTask(info.ID+".md").ScheduleTriggerChain())
+	require.Equal(t, event.TicketCreated, receivePluginEvent(t, out, "scheduled ticket creation").Kind)
+	d.promoteDueSchedules(due)
+	promoted := receivePluginEvent(t, out, "scheduled ticket pickup")
+	require.Equal(t, event.StatusChanged, promoted.Kind)
+	require.Equal(t, []string{run.AutomationID}, promoted.TriggerChain)
 }
 
 func TestNextScheduleWait(t *testing.T) {
@@ -497,7 +600,13 @@ func TestPromoteScheduleWriteFailureKeepsTheSchedule(t *testing.T) {
 	past := ticket.FormatSchedule(now.Add(-time.Hour))
 
 	h := newHarness(t)
-	path := h.writeTicket("sch-a.md", h.schedTaskMD("sch-a", "open", past))
+	tk, err := ticket.ParseBytes([]byte(h.schedTaskMD("sch-a", "open", "")))
+	require.NoError(t, err)
+	chain := []string{"automation-a"}
+	require.NoError(t, tk.SetScheduleWithTriggerChain(now.Add(-time.Hour), chain))
+	data, err := tk.Marshal()
+	require.NoError(t, err)
+	path := h.writeTicket("sch-a.md", string(data))
 	d := h.newDaemon(h.cfg)
 	require.NoError(t, d.initialScan(h.tasksDir))
 
@@ -509,6 +618,7 @@ func TestPromoteScheduleWriteFailureKeepsTheSchedule(t *testing.T) {
 	got := h.readTask("sch-a.md")
 	assert.Equal(t, ticket.StatusOpen, got.Status)
 	assert.Equal(t, past, got.ScheduledAt)
+	assert.Equal(t, chain, got.ScheduleTriggerChain())
 	assert.Empty(t, d.queuedIDs())
 	assert.Equal(t, scheduleRetryInitial, d.nextScheduleWait(now), "a failed promotion must not stay due")
 

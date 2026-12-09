@@ -233,6 +233,8 @@ func automationCommands() []Command {
 		{Name: "workspace", Desc: "Workspace mode (default worktree)", Value: "text", Choices: []string{"worktree", "repo"}},
 		{Name: "overlap", Desc: "Overlap policy (default skip)", Value: "text", Choices: []string{"skip", "queue", "replace"}},
 		{Name: "timeout", Desc: "Positive run timeout (default 30m)", Value: "text"},
+		{Name: "bot-id", Desc: "Bot profile ID (empty detaches it)", Value: "text"},
+		{Name: "unattended", Desc: "Grant board writes to future attached runs (default false)"},
 		enabled,
 	}
 	updateSpec := append([]Flag{}, spec...)
@@ -240,6 +242,8 @@ func automationCommands() []Command {
 		switch updateSpec[i].Name {
 		case "enabled":
 			updateSpec[i].Desc = "Enable automatic runs; omitted preserves the current value"
+		case "unattended":
+			updateSpec[i].Desc = "Grant board writes to future attached runs; omitted preserves the current grant"
 		case "timezone":
 			updateSpec[i].Desc = "IANA timezone; omitted preserves the current value"
 		case "workspace":

@@ -300,8 +300,8 @@ func isServerMissing(message string) bool {
 // on a file (when gateFile is non-empty) then exec's cmd, replacing the
 // shell process. Used for interactive agents (e.g. Claude) where completion
 // is signaled via hooks rather than exit code capture.
-func writeInteractiveWrapper(cmd []string, gateFile string, env map[string]string, pathDirs []string) (string, error) {
-	f, err := os.CreateTemp("", "kontora-wrapper-*.sh")
+func writeInteractiveWrapper(dir string, cmd []string, gateFile string, env map[string]string, pathDirs []string) (string, error) {
+	f, err := os.CreateTemp(dir, "kontora-wrapper-*.sh")
 	if err != nil {
 		return "", err
 	}
@@ -321,27 +321,14 @@ func writeInteractiveWrapper(cmd []string, gateFile string, env map[string]strin
 	}
 	b.WriteByte('\n')
 
-	if _, err := f.WriteString(b.String()); err != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return "", err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(f.Name())
-		return "", err
-	}
-	if err := os.Chmod(f.Name(), 0o755); err != nil {
-		os.Remove(f.Name())
-		return "", err
-	}
-	return f.Name(), nil
+	return finishWrapper(f, b.String())
 }
 
 // writeStandardWrapper creates a temporary executable script that runs cmd,
 // writes $? to exitFile, and self-deletes. Used for non-interactive agents
 // where completion is detected by polling the exit file.
-func writeStandardWrapper(cmd []string, exitFile, gateFile string, env map[string]string, pathDirs []string, requireTermination bool) (string, error) {
-	f, err := os.CreateTemp("", "kontora-wrapper-*.sh")
+func writeStandardWrapper(dir string, cmd []string, exitFile, gateFile string, env map[string]string, pathDirs []string, requireTermination bool) (string, error) {
+	f, err := os.CreateTemp(dir, "kontora-wrapper-*.sh")
 	if err != nil {
 		return "", err
 	}
@@ -358,23 +345,24 @@ func writeStandardWrapper(cmd []string, exitFile, gateFile string, env map[strin
 	}
 	b.WriteByte('\n')
 	b.WriteString("_EC=$?\n")
-	fmt.Fprintf(&b, "echo $_EC > %s\n", shellQuote(exitFile))
+	fmt.Fprintf(&b, "(umask 077; echo $_EC > %s)\n", shellQuote(exitFile))
 	fmt.Fprintf(&b, "rm -f %s\n", shellQuote(f.Name()))
 	if !requireTermination {
 		b.WriteString("if [ $_EC -ne 0 ]; then exec \"${SHELL:-/bin/sh}\"; fi\n")
 	}
 
-	if _, err := f.WriteString(b.String()); err != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return "", err
+	return finishWrapper(f, b.String())
+}
+
+func finishWrapper(f *os.File, script string) (string, error) {
+	_, err := f.WriteString(script)
+	if err == nil {
+		// These scripts can hold live credentials. CreateTemp starts at 0600;
+		// add only the owner's execute bit, without reopening the path.
+		err = f.Chmod(0o700)
 	}
-	if err := f.Close(); err != nil {
-		os.Remove(f.Name())
-		return "", err
-	}
-	if err := os.Chmod(f.Name(), 0o755); err != nil {
-		os.Remove(f.Name())
+	if err := errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(f.Name())
 		return "", err
 	}
 	return f.Name(), nil

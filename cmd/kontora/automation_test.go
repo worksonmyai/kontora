@@ -206,6 +206,7 @@ func TestAutomationDefinitionMutations(t *testing.T) {
 			spec.Workspace = "repo"
 			spec.Overlap = "queue"
 			spec.On = []automation.Trigger{{Event: "status_changed", To: []string{"closed"}}}
+			spec.BotID, spec.Unattended = "review-bot", true
 			current := automation.Definition{ID: testAutomationID, Key: "review", Revision: 5, Spec: spec}
 			var mu sync.Mutex
 			gets, writes := 0, 0
@@ -229,6 +230,7 @@ func TestAutomationDefinitionMutations(t *testing.T) {
 					assert.Equal(t, "copy", body.RequestID)
 					want := current.Spec
 					want.Enabled = tc.name == "duplicate overrides"
+					want.Unattended = false
 					want.Name += " (copy)"
 					if tc.name == "duplicate overrides" {
 						want.Name = "Other"

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { posix } from 'node:path';
 import * as yaml from '../static/vendor/yaml@2.8.1/yaml.mjs';
 import { isArchived, scopedQueries } from './browser_queries.mjs';
@@ -250,8 +251,56 @@ export function populatedStats(range = '90d') {
     projects: [{ name: 'Fixture repository', done: sum('done'), median_cycle_ms: 3600000 }] };
 }
 
-// Keys include source and id so a primary PUT cannot save a secondary namesake.
+const pocketIDStart = '/auth/pocket-id/start';
+const pocketIDLogout = '/auth/pocket-id/logout';
+
+// Playwright cannot fulfill redirects on WebKit. Serve real auth redirects on
+// loopback, with the origin and document policy that the board actually sees.
+// This models the browser contract, not the issuer, cookies or OIDC flow.
+export async function servePocketIDFixture(environment, { signedIn = false } = {}) {
+  const pocketID = { signedIn, logoutStatus: 204, requests: [], rejectedAPI: [] };
+  let base;
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, base);
+      assert.equal(url.origin, base);
+      if (url.pathname === pocketIDStart || url.pathname === pocketIDLogout) {
+        assert.equal(url.search, '', 'Pocket ID routes do not take a token or return URL');
+        const { method, headers: { origin } } = req;
+        pocketID.requests.push({ method, path: url.pathname, origin });
+        if (url.pathname === pocketIDStart && method === 'GET') {
+          pocketID.signedIn = true;
+          res.writeHead(303, { Location: '/', 'Cache-Control': 'no-store' });
+        } else if (url.pathname === pocketIDLogout && method === 'POST' && origin === base) {
+          if (pocketID.logoutStatus === 204) pocketID.signedIn = false;
+          res.writeHead(pocketID.logoutStatus, { 'Cache-Control': 'no-store' });
+        } else res.writeHead(403);
+        return res.end();
+      }
+      assert.equal(req.method, 'GET');
+      assert.ok(environment.assets.has(url.pathname) && (!url.search || /^\?v=[0-9a-f]+$/.test(url.search)), `Unknown asset: ${url}`);
+      const asset = await fetch(environment.base + url.pathname + url.search, { redirect: 'error' });
+      const headers = Object.fromEntries(asset.headers);
+      delete headers['content-encoding'];
+      delete headers['content-length'];
+      res.writeHead(asset.status, headers);
+      res.end(Buffer.from(await asset.arrayBuffer()));
+    } catch (error) {
+      if (!res.headersSent) res.writeHead(500);
+      res.end(String(error));
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+  return { environment: { ...environment, base }, pocketID, close: () => new Promise(resolve => {
+    server.close(resolve); server.closeAllConnections();
+  }) };
+}
+
 export function fixtures({ base, assets, engine }, options = {}) {
+  const { pocketID } = options;
+  const authHeaders = pocketID ? { 'X-Kontora-Auth-Mode': 'pocket-id' } : {};
+  // Keys include source and id so a primary PUT cannot save a secondary namesake.
   const records = new Map();
   const assistantThreads = new Map((options.assistantThreads || []).map(thread => [thread.id, structuredClone(thread)]));
   const key = (folder, id) => `${folder}/${id}`;
@@ -362,7 +411,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
   const scoped = scopedQueries({ records, sources, config, projectForPath: configuredProject, projectTicket: listProjection,
     projectName: t => configuredProject(t.path)?.name || posix.basename(t.path || '') });
   const active = record => record.execution_active ?? (record.status === 'in_progress');
-  const json = (route, value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
+  const json = (route, value, status = 200) => route.fulfill({ status, headers: authHeaders, contentType: 'application/json', body: JSON.stringify(value) });
   const heldReads = [], readQueues = new Map();
   function holdRead(path, { delayBody = false, method = 'GET' } = {}) {
     const started = deferred(), response = deferred(), done = deferred(), body = deferred(), decoding = deferred();
@@ -396,7 +445,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
         expectedHTTPFailures.push(failureURL);
         return await json(route, { error: result.error ?? 'Fixture detail read failed' }, 503);
       }
-      const headers = { ...result.headers, ...(held.decodeID === null ? {} : { 'X-Fixture-Decode': held.decodeID }) };
+      const headers = { ...authHeaders, ...result.headers, ...(held.decodeID === null ? {} : { 'X-Fixture-Decode': held.decodeID }) };
       if (result.failure === 'json') return await route.fulfill({ contentType: 'application/json', body: '{invalid json', headers });
       const status = result.status || 200;
       if (status >= 400) expectedHTTPFailures.push(failureURL);
@@ -427,11 +476,13 @@ export function fixtures({ base, assets, engine }, options = {}) {
       assert.ok(!['/api/tickets', '/api/tickets/archived'].includes(path) &&
         !/^\/api\/sources\/[^/]+\/tickets$/.test(path), `Unexpected legacy scope read: ${path}`);
     }
-    if (behavior.authRequired && ['/api/config', '/api/assistant', '/api/whats-new', boardQueryPath, boardActivityPath, archiveQueryPath, archiveCountPath, ticketLookupPath].includes(path)) {
+    if (pocketID ? !pocketID.signedIn : behavior.authRequired && ['/api/config', '/api/assistant', '/api/whats-new', boardQueryPath, boardActivityPath, archiveQueryPath, archiveCountPath, ticketLookupPath].includes(path)) {
+      pocketID?.rejectedAPI.push(`${method} ${path}`);
       expectedHTTPFailures.push(url.href);
       return json(route, { error: 'Fixture authentication required' }, 401);
     }
     if (method === 'POST' && path === boardQueryPath) {
+      if (pocketID) assert.equal(await request.headerValue('origin'), base);
       const query = request.postDataJSON();
       boardQueries.push(query);
       if (behavior.boardFailure && !readQueues.get(path)?.length) {
@@ -599,7 +650,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
             return json(route, { error: behavior.companionFailure }, 503);
           }
           return json(route, behavior.companionSnapshot);
-        case '/api/events': return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 3600000\n\n: offline fixture\n\n' });
+        case '/api/events': return route.fulfill({ headers: authHeaders, contentType: 'text/event-stream', body: 'retry: 3600000\n\n: offline fixture\n\n' });
         case '/api/config/raw':
           if (behavior.rawReadWait) await behavior.rawReadWait;
           if (behavior.rawConfigUnavailable) {
@@ -1167,7 +1218,11 @@ export function fixtures({ base, assets, engine }, options = {}) {
           return await route.continue();
         }
         if (url.pathname.startsWith('/api/')) return await api(route, url);
-        if (url.pathname === '/' && url.searchParams.has('token')) {
+        if (pocketID && (url.pathname === pocketIDStart || url.pathname === pocketIDLogout)) {
+          if (url.pathname === pocketIDLogout && pocketID.logoutStatus >= 400) expectedHTTPFailures.push(url.href);
+          return await route.continue();
+        }
+        if (!pocketID && url.pathname === '/' && url.searchParams.has('token')) {
           assert.equal(request.method(), 'GET'); assert.ok(request.isNavigationRequest());
           assert.deepEqual([...url.searchParams.keys()], ['token']);
           const token = url.searchParams.get('token'), accepted = token === behavior.authToken;
@@ -1310,7 +1365,7 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
     if (options.nativeAgentPicker) await context.addInitScript(() => {
       Object.defineProperty(HTMLElement.prototype, 'showPopover', { configurable: true, value: undefined });
     });
-    await context.addInitScript(({ sidebar, savedThread, assistantOpen, base }) => {
+    await context.addInitScript(({ sidebar, savedThread, assistantOpen, base, pocketID }) => {
       // Teardown navigates to an opaque about:blank document with no storage.
       if (location.origin !== base) return;
       localStorage.setItem('kontora-assistant-open', assistantOpen ? '1' : '0');
@@ -1320,12 +1375,16 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
       window.EventSource = class extends EventTarget {
         constructor(url) {
           super(); this.url = url; this.closed = false; window.__fixtureSSE.push(this);
-          fetch(url).then(() => { if (!this.closed) this.emit('open'); });
+          fetch(url).then(response => {
+            if (this.closed) return;
+            if (pocketID && !response.ok) this.onerror?.();
+            else this.emit('open');
+          });
         }
         emit(type, data = {}) { if (!this.closed) this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) })); }
         close() { this.closed = true; }
       };
-    }, { sidebar: options.sidebar, savedThread: options.savedThread, assistantOpen: options.assistantOpen, base });
+    }, { sidebar: options.sidebar, savedThread: options.savedThread, assistantOpen: options.assistantOpen, base, pocketID: !!options.pocketID });
     const page = await context.newPage();
     page.setDefaultTimeout(4000);
     page.setDefaultNavigationTimeout(15000);

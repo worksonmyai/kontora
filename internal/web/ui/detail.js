@@ -1623,6 +1623,7 @@ export function kontoraDetail() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ status: newStatus }),
         });
+        this.checkTicketWriteAuth?.(res);
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
           if (res.status >= 500) throw new Error(data.error || 'Move failed');
@@ -1885,6 +1886,7 @@ export function kontoraDetail() {
             var res = await fetch(this.ticketURL(id, '', 'PUT'), {
               method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
             });
+            this.checkTicketWriteAuth?.(res);
             if (!res.ok) {
               var failure = await res.json().catch(() => ({}));
               throw new Error(failure.error || 'Failed to save');

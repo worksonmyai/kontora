@@ -923,6 +923,7 @@ export function kontoraArchive() {
       if (this.selectedTicket && this.selectedTicket.id === id) this.archiveCloseDetail();
       try {
         const res = await fetch('/api/tickets/' + encodeURIComponent(id) + '/restore', { method: 'POST' });
+        this.checkTicketWriteAuth?.(res);
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.error || 'restore failed (' + res.status + ')');

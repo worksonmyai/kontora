@@ -322,9 +322,14 @@ Before acting, local clients check `/api/config` for the same ticket directory.
 A symlink to the same directory counts as a match. If verification fails, a
 command that requires the daemon exits. The TUI opens in read-only file mode.
 
-For a daemon listening only on a non-loopback address, set `--url` or
-`KONTORA_URL`, even on the daemon host. If the daemon requires a bearer token,
-supply it with `--token` or `KONTORA_TOKEN`.
+With native Pocket ID, configure a daemon token for CLI and TUI access. Use
+it on a real loopback connection with a loopback `Host`. Forwarded client IP
+headers do not count. Do not point `--url` or `KONTORA_URL` at the HTTPS board
+hostname, which does not accept a bearer token.
+
+In legacy shared-token mode, use `--url` or `KONTORA_URL` if the daemon listens
+only on a non-loopback address. This also applies on the daemon host. If the
+daemon requires a bearer token, supply it with `--token` or `KONTORA_TOKEN`.
 
 Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`,
 `pause`, `retry`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`,
@@ -340,10 +345,12 @@ Unaffected, because they read neither config nor daemon: `fmt`, `completion`,
 
 ## HTTP API
 
-In shared-token mode, the API uses the first credential present:
+In legacy shared-token mode, the API uses the first credential present:
 `Authorization: Bearer TOKEN`, the `kontora_token` cookie, then `?token=TOKEN`.
 Open `/?token=TOKEN` in the browser to set or refresh the cookie.
-`GET /health` is public.
+In native Pocket ID mode, the HTTPS board hostname requires a Pocket ID
+session cookie for `/api/` and `/ws/`. Bearer tokens, legacy cookies, and
+query tokens do not authenticate requests there. `GET /health` is public.
 
 | Read endpoint | Returns |
 | --- | --- |
@@ -1316,14 +1323,30 @@ compaction by replaying completed pi session traces. Read-only, local only.
 
 ## kontora start
 
-`kontora start [--address HOST] [--port PORT]` — run the daemon in the
-foreground. One instance per config directory; a second exits on the file lock.
-Local only, and it does not return.
+`kontora start [--address HOST] [--port PORT] [--pocket-id-config PATH]` runs
+the daemon in the foreground. One instance per config directory; a second
+exits on the file lock. Local only, and it does not return.
 
 The daemon reads a `web.token` file reference only at startup. It skips the
 read if the web listener is disabled or `KONTORA_WEB_TOKEN` is nonblank after
 trimming. Restart the daemon to apply a new token. See
 `kontora skills show config 'Web token file'` for the file requirements.
+
+`--pocket-id-config PATH` enables native Pocket ID browser sign-in. Use an
+absolute path to an owner-only YAML file outside Git. Set `issuer_url`,
+`client_id`, and `client_secret`. For each credential, use a YAML string or
+`{file: /absolute/path}` to read from an owner-only regular file. Both forms
+accept one nonblank UTF-8 line with no control characters or Unicode line
+separators. A final LF or CRLF is optional. On macOS, neither the YAML file
+nor a referenced file can have an extended access control list (ACL).
+The daemon loads these files at startup. Restart it to rotate credentials.
+
+Native sign-in requires `web.enabled: true` and one HTTPS board hostname
+in `web.allowed_hosts`. The public HTTPS route must use port 443. The daemon
+can listen on a different port. Native sign-in cannot run with restricted
+authority mode or bb embedding (`web.bb_origin`). Omit the flag to keep legacy
+shared-token access or an existing OAuth2 Proxy deployment. See
+[Native Pocket ID setup](https://worksonmyai.github.io/kontora/remote/#sign-in-with-pocket-id).
 
 ## kontora setup
 

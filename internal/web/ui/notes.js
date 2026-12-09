@@ -512,6 +512,7 @@ export function kontoraNotes() {
           init.body = JSON.stringify(body);
         }
         var res = await fetch(this.ticketURL(t, path), init);
+        this.checkTicketWriteAuth?.(res);
         if (!res.ok) {
           var err = await res.json().catch(function () { return {}; });
           var reason = err.error || failure;

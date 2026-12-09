@@ -43,8 +43,7 @@ export function kontoraApp() {
     activeTab: 'session',
     loading: true,
     error: null,
-    // Set when the daemon answers 401: the web token gate is on and this
-    // browser has no valid kontora_token cookie yet. Drives the login modal.
+    // A confirmed unauthorized response opens the sign-in dialog.
     needsAuth: false,
     tokenInput: '',
     authError: null,

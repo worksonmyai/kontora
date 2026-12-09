@@ -107,8 +107,15 @@ func (d *Daemon) validateConfigDraft(content string) error {
 	if _, err := parseConfigYAML([]byte(content)); err != nil {
 		return err
 	}
-	_, err := d.configLoader().LoadReader(strings.NewReader(content))
-	return err
+	next, err := d.configLoader().LoadReader(strings.NewReader(content))
+	if err != nil || d.pocketIDConfigPath == "" {
+		return err
+	}
+	next.ApplyEnvOverrides()
+	if d.configOverride != nil {
+		d.configOverride(next)
+	}
+	return d.validatePocketIDMutation(d.config(), next)
 }
 
 func parseConfigYAML(b []byte) (*yaml.Node, error) {

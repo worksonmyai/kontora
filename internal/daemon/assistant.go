@@ -342,8 +342,7 @@ func assistantThreadAgent(cfg *config.Config, thread assistant.Thread) (config.A
 	return agentCfg, nil
 }
 
-// AssistantConfig reports whether assistant model turns are configured and gives
-// the configure hint when they are not.
+// AssistantConfig reports whether the assistant can start turns.
 func (d *Daemon) AssistantConfig() web.AssistantConfigInfo {
 	cfg := d.config()
 	agentCfg, err := assistantAgent(cfg)
@@ -355,6 +354,9 @@ func (d *Daemon) AssistantConfig() web.AssistantConfigInfo {
 			hint = err.Error()
 		}
 		return web.AssistantConfigInfo{Enabled: false, Hint: hint}
+	}
+	if err := d.checkAssistantConnection(); err != nil {
+		return web.AssistantConfigInfo{Hint: err.Error()}
 	}
 	return web.AssistantConfigInfo{
 		Enabled:  true,
@@ -760,6 +762,9 @@ func (d *Daemon) postAssistantMessagePreparedLocked(id string, req web.Assistant
 	text := strings.TrimSpace(req.Text)
 	if text == "" {
 		return fmt.Errorf("%w: the message is empty", web.ErrInvalidConfig)
+	}
+	if err := d.checkAssistantConnection(); err != nil {
+		return err
 	}
 	cfg := d.config()
 	store := d.assistantThreadStore(cfg, id)
@@ -1219,6 +1224,29 @@ func (d *Daemon) prepareCompanionClaude(cfg *config.Config, thread assistant.Thr
 	return nil
 }
 
+func (d *Daemon) checkAssistantConnection() error {
+	if d.pocketIDConfigPath == "" {
+		return nil
+	}
+	// Assistant callbacks use the daemon bearer, never the browser session.
+	host, _, err := net.SplitHostPort(d.assistantCallbackAddr())
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return fmt.Errorf("%w: Pocket ID requires a running loopback listener for assistant callbacks; check web.host, web.port, and the daemon log", web.ErrAssistantDisabled)
+	}
+	// HTTP strips trailing spaces and tabs before the server compares the bearer.
+	if d.webToken == "" || strings.TrimRight(d.webToken, " \t") != d.webToken {
+		return fmt.Errorf("%w: Pocket ID requires a daemon bearer token for assistant callbacks; set web.token or %s without trailing whitespace and restart the daemon", web.ErrAssistantDisabled, config.ServerTokenEnvVar)
+	}
+	return nil
+}
+
+func (d *Daemon) assistantCallbackAddr() string {
+	if addr := d.webAddr.Load(); addr != nil {
+		return assistantLoopbackAddr(*addr)
+	}
+	return ""
+}
+
 // assistantEnv is the agent environment plus what the turn needs on top: the
 // daemon's own address and token, so the agent's `kontora` calls go through the
 // API the pane is watching rather than editing ticket files behind it, and the
@@ -1229,8 +1257,8 @@ func (d *Daemon) assistantEnv(cfg *config.Config, agentCfg config.Agent, thread 
 	env := agentEnv(cfg, agentCfg, d.configPath, thread.Agent, "", "")
 	// An unset listener or token must not fall back to inherited connection settings.
 	env[assistantURLEnv] = ""
-	if addr := d.webAddr.Load(); addr != nil && *addr != "" {
-		env[assistantURLEnv] = "http://" + assistantLoopbackAddr(*addr)
+	if addr := d.assistantCallbackAddr(); addr != "" {
+		env[assistantURLEnv] = "http://" + addr
 	}
 	env[assistantTokenEnv] = d.webToken
 	env[assistantThreadEnv] = thread.ID

@@ -85,6 +85,9 @@ func (d *Daemon) reloadConfigLocked() (_ *config.Config, err error) {
 	}
 
 	cur := d.config()
+	if err := d.validatePocketIDMutation(cur, next); err != nil {
+		return nil, err
+	}
 	d.pinRestartOnly(cur, next)
 	// Clock adjustments must not move revisions backwards within a daemon.
 	next.RuntimeRevision = max(d.configRevision(cur)+1, time.Now().UnixMicro())

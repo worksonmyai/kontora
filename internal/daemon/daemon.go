@@ -317,6 +317,11 @@ func WithWebTokenOverride(token string) Option {
 	return func(d *Daemon) { d.webTokenOverride = token }
 }
 
+// WithPocketIDConfig opts into native browser sign-in using a startup-only private file.
+func WithPocketIDConfig(path string) Option {
+	return func(d *Daemon) { d.pocketIDConfigPath = path }
+}
+
 // WithConfigOverride registers the caller's command-line overrides. New applies
 // fn to the starting config and every reload applies it again, so the running
 // config and a freshly loaded one never disagree about a flag.
@@ -491,8 +496,9 @@ type Daemon struct {
 	// config a reload loads. Set once at construction, read without a lock.
 	configOverride func(*config.Config)
 
-	webTokenOverride string
-	webToken         string // Resolved before the listener and workers start.
+	webTokenOverride   string
+	webToken           string // Resolved before the listener and workers start.
+	pocketIDConfigPath string // Startup-only; not part of Config or Raw Settings.
 
 	startupPlugins configload.Plugins
 	pluginRuntime  atomic.Pointer[registry.Registry]
@@ -812,7 +818,8 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	}
 	cfg.SetEffectiveTicketsDir(tasksDir)
 	d.cfg.Store(cfg)
-	if err := discoverControlAuthority(tasksDir); err != nil {
+	pocketID, err := d.prepareWebAuth(ctx, cfg, tasksDir)
+	if err != nil {
 		return err
 	}
 	logsDir := expandTilde(cfg.LogsDir)
@@ -906,43 +913,11 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	d.mu.Unlock()
 	d.log.Info("daemon started", "dir", tasksDir, "tasks", taskCount, "queued", queuedCount, "tmux_session", d.tmuxSession)
 
-	if cfg.Web.Enabled != nil && *cfg.Web.Enabled {
-		if d.webToken == "" && !web.LoopbackHost(cfg.Web.Host) {
-			// The origin checks stop a browser on another site and a rebound
-			// hostname. They do not stop a direct client on the network, and
-			// agents run with --dangerously-skip-permissions.
-			d.log.Warn("web server is reachable off this machine with no token; anyone who can reach it can start agents",
-				"host", cfg.Web.Host, "port", cfg.Web.Port)
-		}
-		if web.UnspecifiedHost(cfg.Web.Host) && len(cfg.Web.AllowedHosts) == 0 {
-			// A wildcard bind is not a name a client can send in Host, so it
-			// is not an allowed host. Every address this daemon is then
-			// reached at, other than loopback and its own hostname, gets a 403.
-			d.log.Warn("web server binds every interface but answers only to loopback and this machine's hostname; list any other name or address you reach it by in web.allowed_hosts",
-				"host", cfg.Web.Host)
-		}
-		srv, err := web.New(d, d.broker, cfg.Web.Host, cfg.Web.Port, d.webToken, cfg.Web.AllowedHosts, d.tmuxSession, d.log,
-			web.WithBBOrigin(cfg.Web.BBOrigin), web.WithVersion(d.version))
-		if err != nil {
-			// Not transient: the UI baked into this binary does not compile,
-			// and nothing about running on will change that. Carrying on would
-			// leave the web port refusing connections for the whole run while
-			// `kontora doctor` reports the free port as healthy.
-			return fmt.Errorf("building the web UI: %w", err)
-		}
-		if err := srv.Start(); err != nil {
-			d.log.Warn("web server failed to listen, continuing without it", "err", err)
-		} else {
-			defer func() {
-				shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer shutdownCancel()
-				_ = srv.Shutdown(shutdownCtx)
-			}()
-			addr := srv.Addr()
-			d.webAddr.Store(&addr)
-			d.log.Info("web server started", "addr", addr)
-		}
+	stopWeb, err := d.startWebServer(cfg.Web, pocketID)
+	if err != nil {
+		return err
 	}
+	defer stopWeb()
 
 	// Registered before the cancel below so it runs after it: background work
 	// stops on a cancelled context, and waiting first would hang.

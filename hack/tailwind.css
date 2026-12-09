@@ -363,7 +363,8 @@ body.app-shell[data-bb-desktop] { --bb-sidebar-width:233px; padding-left:calc(va
 [data-mobile-rail] {
   --mobile-rail-width:max(60px,var(--mobile-safe-right));
   --mobile-rail-top:min(120px,calc(var(--mobile-vv-height,100dvh) / 5));
-  --mobile-rail-tabs-height:calc(212px + env(safe-area-inset-bottom));
+  /* Match the fixed navigation height so it cannot cover the ticket controls. */
+  --mobile-rail-tabs-height:calc(5 * 44px + 4 * 6px + 19px + env(safe-area-inset-bottom));
 }
 [data-mobile-rail=right] { padding-right:var(--mobile-rail-width); }
 [data-mobile-rail=left] { --mobile-rail-width:max(60px,var(--mobile-safe-left)); padding-left:var(--mobile-rail-width); }

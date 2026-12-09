@@ -4554,7 +4554,7 @@ describe('desktop automation handoff', { concurrency: 2 }, () => {
         if (width === 1320) await page.addStyleTag({ content: '.automations-detail-body { scrollbar-gutter: stable; }' });
         const sidebar = page.locator('#main-content > aside:visible'), view = page.locator('.automations-view');
         await inViewport(sidebar); near((await sidebar.boundingBox()).width, 220, 'sidebar');
-        assert.equal(await sidebar.locator('nav > button').nth(1).getAttribute('aria-current'), 'page');
+        await expect(sidebar.getByRole('button', { name: /^Automations\b/ })).toHaveAttribute('aria-current', 'page');
         // Cell padding and collapsed borders add 3px to the 36px action targets.
         await expect(view.locator('.automations-table thead')).toBeVisible();
         const row = view.locator('.automations-table tbody tr').first(); near((await row.boundingBox()).height, 39, 'list row');
@@ -6989,9 +6989,10 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           await phoneFilterButton(page).click();
           await inViewport(phoneRefreshButton(page));
           await closeCaptureSheet(page);
-          await expect(phoneNav(page).getByRole('button')).toHaveCount(4);
+          const destinations = ['Today', 'Tickets', 'Assistant', 'Automations', 'More'];
+          await expect(phoneNav(page).getByRole('button')).toHaveCount(destinations.length);
           await expect(phoneDestination(page, 'Tickets')).toHaveAttribute('aria-current', 'page');
-          for (const name of ['Tickets', 'Assistant', 'Automations', 'More']) {
+          for (const name of destinations) {
             const control = phoneDestination(page, name);
             await inViewport(control);
             const box = await control.boundingBox();

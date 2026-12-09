@@ -7283,7 +7283,6 @@
               <div class="bot-card !flex-row flex-wrap items-center" aria-label="Profile preview">
                 <span class="bot-tile bot-tile-preview" aria-hidden="true" :data-pipe-color="botsIdentityHue(botsProfileDraft.id)" x-text="botsMonogram(botsProfileDraft.name)"></span>
                 <div class="min-w-0"><p class="bot-card-title" x-text="botsProfileDraft.name || 'Bot name'"></p><p class="font-mono text-[11px] text-tx-3 break-all" x-text="[botsProfileDraft.id, botsProfileDraft.agent, botsProfileDraft.project].filter(Boolean).join(' · ')"></p></div>
-                <p class="ml-auto font-mono text-[10.5px] text-tx-4">Color follows the ID. Initials follow the name.</p>
               </div>
               <fieldset :disabled="botsPending" class="flex flex-col gap-4 min-w-0">
                 <div class="flex flex-col gap-1">

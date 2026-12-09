@@ -127,7 +127,7 @@ the LAN, keep the backend listener reachable from the ingress.
 
 ### Use the board and local clients
 
-Open the clean HTTPS board URL and select **Sign in with Pocket ID**. Kontora sets a `Secure`, `HttpOnly`, `SameSite=Lax` session cookie. The session expires one hour after sign-in or when the daemon restarts, whichever comes first. Removing an operator from the Pocket ID group blocks new sign-ins but does not end an existing session.
+Open the clean HTTPS board URL and select **Sign in with Pocket ID**. Kontora sets a `Secure`, `HttpOnly`, `SameSite=Lax` session cookie. The session expires 14 days after sign-in. A daemon restart ends the session early. Removing an operator from the Pocket ID group blocks new sign-ins but does not end an existing session.
 
 Select **Sign out** in the board header or under **More** on a phone. Kontora ends the local session and rejects new requests using the old cookie, including a copied cookie. Sign-out does not sign you out of Pocket ID. Neither sign-out nor expiry closes streams or terminals that are already open.
 

@@ -27,7 +27,7 @@ const (
 	pocketIDSessionCookie = "__Host-kontora_session"
 	pocketIDTimeout       = 10 * time.Second
 	pocketIDPendingTTL    = 5 * time.Minute
-	pocketIDSessionTTL    = time.Hour
+	pocketIDSessionTTL    = 14 * 24 * time.Hour
 	pocketIDPendingLimit  = 256
 	pocketIDSessionLimit  = 1024
 )

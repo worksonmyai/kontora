@@ -255,7 +255,7 @@ func TestPocketIDCallback(t *testing.T) {
 				assert.Empty(t, session.Domain)
 				assert.Equal(t, "/", session.Path)
 				assert.Equal(t, http.SameSiteLaxMode, session.SameSite)
-				assert.Equal(t, 3600, session.MaxAge)
+				assert.Equal(t, 14*24*60*60, session.MaxAge)
 				assert.Equal(t, http.StatusOK, pocketRequest(srv, http.MethodGet, "/api/config", testBoardHost, "", session).Code)
 			} else {
 				assert.Equal(t, http.StatusUnauthorized, result.Code)
@@ -427,7 +427,9 @@ func TestPocketIDRequestPolicy(t *testing.T) {
 	id, ok := p.createSession()
 	require.True(t, ok)
 	session.Value = id
-	now = now.Add(time.Hour)
+	now = now.Add(14*24*time.Hour - time.Second)
+	assert.Equal(t, http.StatusOK, pocketRequest(srv, http.MethodGet, "/api/config", testBoardHost, "", session).Code)
+	now = now.Add(time.Second)
 	assert.Equal(t, http.StatusUnauthorized, pocketRequest(srv, http.MethodGet, "/api/config", testBoardHost, "", session).Code)
 }
 

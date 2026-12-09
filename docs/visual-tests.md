@@ -175,6 +175,11 @@ navigation and the sign-in wording in Server & access:
 - `settings-general-desktop-dark`, `settings-agents-desktop-dark`, and
   `settings-access-desktop-light`
 
+On December 9, 2026, Alexander Akhmetov approved 21 baseline updates for the
+[Today navigation](https://github.com/worksonmyai/kontora/pull/200) and
+[Duo controls](https://github.com/worksonmyai/kontora/pull/203). He also approved
+`today-desktop-dark` and `today-mobile-light` as new baselines.
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

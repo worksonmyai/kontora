@@ -475,10 +475,11 @@ web:
 | `bb_origin` | no | `""` | Exact loopback bb origin that can embed the dashboard. Empty disables embedding. See [Embed Kontora in bb Desktop](#embed-kontora-in-bb-desktop). |
 | `token` | no | `""` | Shared bearer token. When set, `/api/*` and `/ws/*` require it (via `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query param); empty leaves the API open. `GET /health` and the static UI stay public. |
 
-Local commands such as `run` and `changes` require `web.enabled`. They connect
-to `web.port` over loopback and send `web.token`. If `web.token` is empty, they
+Local commands such as `run` and `changes` require `web.enabled`. The TUI
+uses the daemon API when it can verify the local board. Both connect to
+`web.port` over loopback and send `web.token`. If `web.token` is empty, they
 send `KONTORA_TOKEN`, so a daemon started with `KONTORA_WEB_TOKEN` needs the
-same value in `KONTORA_TOKEN` for local commands. If `web.host` is
+same value in `KONTORA_TOKEN` for local clients. If `web.host` is
 `0.0.0.0`, the CLI connects to `127.0.0.1`. If `web.host` is `::`, the daemon
 listens on the IPv6 wildcard and the local CLI connects to `::1`.
 
@@ -523,7 +524,8 @@ it accepts only the default port of the origin's own scheme. The header also
 decides whether the auth cookie gets its `Secure` flag.
 
 Changing `allowed_hosts` or any other `web` setting except `web.theme`
-requires a daemon restart.
+requires a daemon restart. See [Sign in with Pocket ID](remote.md#sign-in-with-pocket-id)
+for a reverse proxy that preserves these checks.
 
 ### Embed Kontora in bb Desktop
 

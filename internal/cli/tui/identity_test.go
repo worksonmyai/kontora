@@ -36,13 +36,15 @@ func TestNewSourceBoardIdentity(t *testing.T) {
 	require.NoError(t, os.Symlink(requested, filepath.Join(root, "branch", "board")))
 	require.NoError(t, os.Symlink(other, filepath.Join(root, "board")))
 	for _, tc := range []struct {
-		name       string
-		advertised string
-		connected  bool
-		requested  string
-		diagnostic string
+		name        string
+		advertised  string
+		connected   bool
+		requested   string
+		diagnostic  string
+		configToken string
 	}{
-		{name: "same directory", advertised: requested, connected: true},
+		{name: "same directory with environment token", advertised: requested, connected: true},
+		{name: "configured token takes precedence", advertised: requested, connected: true, configToken: "configured-token"},
 		{name: "directory alias", advertised: alias, connected: true},
 		{name: "different board with identical ID", advertised: other, diagnostic: "does not match requested board"},
 		{name: "symlink before parent", advertised: other, requested: root + "/link/../board", diagnostic: "does not match requested board"},
@@ -52,10 +54,18 @@ func TestNewSourceBoardIdentity(t *testing.T) {
 		{name: "file is not a directory", advertised: file, diagnostic: "cannot compare daemon board"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("KONTORA_TOKEN", "env-token")
+			wantAuth := "Bearer env-token"
+			if tc.configToken != "" {
+				wantAuth = "Bearer configured-token"
+			}
 			var unexpected atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/config" && r.Method == http.MethodGet {
-					assert.Equal(t, "Bearer test-token", r.Header.Get("Authorization"))
+					if r.Header.Get("Authorization") != wantAuth {
+						http.Error(w, "wrong token", http.StatusUnauthorized)
+						return
+					}
 					_ = json.NewEncoder(w).Encode(web.ConfigInfo{TicketsDir: tc.advertised})
 					return
 				}
@@ -68,7 +78,7 @@ func TestNewSourceBoardIdentity(t *testing.T) {
 				board = tc.requested
 			}
 			cfg := loadTUIConfig(t, board)
-			cfg.Web.Host, cfg.Web.Port, cfg.Web.Token = "127.0.0.1", srv.Listener.Addr().(*net.TCPAddr).Port, "test-token"
+			cfg.Web.Host, cfg.Web.Port, cfg.Web.Token = "127.0.0.1", srv.Listener.Addr().(*net.TCPAddr).Port, tc.configToken
 			src := newSource(cfg)
 			assert.Equal(t, tc.connected, src.Connected())
 			if tc.connected {

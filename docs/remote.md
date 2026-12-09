@@ -66,6 +66,209 @@ Cookies are scoped to a hostname, not a port. A service on another port of the s
 
 When a token is configured, `/api/*` and `/ws/*` require authentication. The static page and `GET /health` stay public. Without a token, the API is open to clients that can reach it and pass the Host/origin checks.
 
+## Sign in with Pocket ID
+
+Use Pocket ID for browser sign-in without giving operators the Kontora token. Nginx checks the OAuth2 Proxy session on each new request. After a successful check, Nginx sends the daemon token to Kontora.
+
+Every admitted operator gets full board access, including agent launch, writable terminals, and raw Settings. The proxy keeps the daemon token out of browser traffic. It does not isolate operators who can run commands as the daemon's operating system user. Kontora does not receive the Pocket ID identity or use it to attribute approvals. Use this setup for a board with a shared bearer token. A board that requires separate operator credentials needs a different setup.
+
+Tested with Pocket ID 2.7.0, OAuth2 Proxy 7.15.0, and Nginx 1.28.3. Passkey sign-in and both terminal routes worked with HTTP/2 enabled in Chromium 158. A separate expiry test used a 20-second session.
+
+### Configure Pocket ID
+
+Choose the board's HTTPS hostname first. Replace `kontora.example.com` with that hostname throughout this recipe.
+
+1. Create a group such as `kontora-operators` and add the operators. Each operator needs a verified email in Pocket ID.
+2. Create a confidential OpenID Connect (OIDC) client. Leave **Public Client** off. Turn on **PKCE** and **Requires re-authentication**. Pocket ID then requires a passkey for each new proxy sign-in, even if the operator already has a Pocket ID session.
+3. Set the client's only callback URL to `https://kontora.example.com/oauth2/callback`, using your board hostname. Use the same complete URL for `redirect_url` in OAuth2 Proxy.
+4. In the client's **Allowed User Groups** settings, restrict access to `kontora-operators` only and save. See [Restrict an OIDC client to user groups](https://pocket-id.org/docs/configuration/allowed-groups). Do not select **All Users**.
+5. Copy the client ID and store the client secret for OAuth2 Proxy. OAuth2 Proxy uses S256 Proof Key for Code Exchange (PKCE) with this client.
+
+### Configure the private services
+
+The examples below run Nginx, OAuth2 Proxy, and Kontora as processes on one host. Only Nginx listens on the operator network.
+
+If you run separate containers, bind Kontora and OAuth2 Proxy to addresses reachable from Nginx on a private container network. Change Nginx's upstream addresses to match. Do not publish ports `8080` or `4180`. If you publish Nginx's HTTPS port, publish it only on the host's operator-network address.
+
+Set the Kontora listener to loopback. Add the exact browser hostname to `web.allowed_hosts`:
+
+```yaml
+web:
+  enabled: true
+  host: 127.0.0.1
+  port: 8080
+  allowed_hosts:
+    - kontora.example.com
+```
+
+Remove any old `web.token` from YAML before you restart Kontora. Raw Settings can read the YAML even if an environment variable overrides the token. Set `KONTORA_WEB_TOKEN` in the daemon's service environment. Use the same value in the private Nginx include below.
+
+Save this OAuth2 Proxy configuration as `oauth2-proxy.cfg`. Replace the entire `oidc_issuer_url` value with your Pocket ID issuer URL. Set `redirect_url` to the exact callback URL registered in Pocket ID. Use TLS certificates that the browser and OAuth2 Proxy trust.
+
+```toml
+provider = "oidc"
+oidc_issuer_url = "https://id.example.com"
+client_id = "REPLACE_WITH_POCKET_ID_CLIENT_ID"
+redirect_url = "https://kontora.example.com/oauth2/callback"
+scope = "openid email profile"
+code_challenge_method = "S256"
+insecure_oidc_skip_nonce = false
+# Pocket ID restricts access on this client. The proxy accepts any email domain.
+email_domains = ["*"]
+http_address = "127.0.0.1:4180"
+reverse_proxy = true
+upstreams = ["static://401"]
+pass_basic_auth = false
+pass_user_headers = false
+skip_jwt_bearer_tokens = false
+cookie_name = "__Host-kontora_oidc"
+cookie_secure = true
+cookie_httponly = true
+cookie_samesite = "lax"
+cookie_expire = "1h"
+cookie_refresh = "0s"
+cookie_csrf_per_request = true
+cookie_csrf_per_request_limit = 5
+session_cookie_minimal = true
+request_logging = false
+```
+
+Set `OAUTH2_PROXY_CLIENT_SECRET` to the Pocket ID client secret in the proxy's service environment. Set `OAUTH2_PROXY_COOKIE_SECRET` to a separate random value. Generate it with `openssl rand -base64 32 | tr '+/' '-_'` and store it as a secret. Start OAuth2 Proxy with `oauth2-proxy --config=/path/to/oauth2-proxy.cfg`. Do not configure bearer, IP, or route exemptions.
+
+### Configure Nginx
+
+Use Nginx with the [`http_auth_request_module`](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html). Put the following in a file included from Nginx's `http` block. Replace `100.64.0.10` with the host's address on the operator network. If clients outside that network can route to the address, restrict port `443` to the operator network with a firewall rule. Replace both TLS file paths.
+
+`http2 on;` requires Nginx 1.25.1 or later with the [`http_v2_module`](https://nginx.org/en/docs/http/ngx_http_v2_module.html). HTTP/2 lets multiple tabs share a connection for event streams and API requests. If the directive is unavailable, omit it. Keep `proxy_http_version 1.1` for upstream WebSocket upgrades.
+
+```nginx
+map $http_upgrade $kontora_connection {
+    default upgrade;
+    ''      close;
+}
+
+map "$request_method:$http_sec_fetch_mode:$http_sec_fetch_dest:$http_upgrade" $kontora_login_navigation {
+    default 0;
+    "GET:navigate:document:" 1;
+}
+
+server {
+    listen 100.64.0.10:443 ssl;
+    http2 on;
+    server_name kontora.example.com;
+    ssl_certificate     /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+    if ($host != kontora.example.com) { return 421; }
+
+    satisfy all;
+    client_max_body_size 10m;
+    access_log off;
+    error_log /var/log/nginx/kontora-error.log error;
+
+    # Only the headers listed here go to Kontora.
+    proxy_pass_request_headers off;
+    proxy_set_header Host $http_host;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
+    proxy_set_header Sec-Fetch-Mode $http_sec_fetch_mode;
+    proxy_set_header Sec-Fetch-Dest $http_sec_fetch_dest;
+    proxy_set_header Content-Type $http_content_type;
+    proxy_set_header X-Kontora-Confirm $http_x_kontora_confirm;
+    proxy_set_header Accept-Encoding $http_accept_encoding;
+    proxy_set_header If-None-Match $http_if_none_match;
+    proxy_set_header Last-Event-ID $http_last_event_id;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $kontora_connection;
+    proxy_set_header Sec-WebSocket-Key $http_sec_websocket_key;
+    proxy_set_header Sec-WebSocket-Version $http_sec_websocket_version;
+    proxy_set_header Sec-WebSocket-Protocol $http_sec_websocket_protocol;
+    proxy_set_header Sec-WebSocket-Extensions $http_sec_websocket_extensions;
+    include /etc/nginx/kontora-token.conf;
+
+    proxy_http_version 1.1;
+    proxy_intercept_errors off;
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
+
+    location = /health { return 404; }
+    location = /signed-out {
+        default_type text/plain;
+        return 200 "To sign out of Kontora, open /oauth2/sign_out?rd=/signed-out.\n";
+    }
+
+    location = /oauth2/auth {
+        internal;
+        proxy_pass http://127.0.0.1:4180/oauth2/auth;
+        proxy_connect_timeout 3s;
+        proxy_send_timeout 3s;
+        proxy_read_timeout 3s;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host kontora.example.com;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        # Forward the browser's session cookie to OAuth2 Proxy, not to Kontora.
+        proxy_set_header Cookie $http_cookie;
+    }
+
+    location ~ ^/oauth2/(start|callback|sign_out)$ {
+        proxy_pass http://127.0.0.1:4180;
+        proxy_set_header Host kontora.example.com;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Cookie $http_cookie;
+    }
+
+    location = / {
+        auth_request /oauth2/auth;
+        error_page 401 = @kontora_login;
+        proxy_hide_header Set-Cookie;
+        proxy_pass http://127.0.0.1:8080$uri;
+    }
+
+    location @kontora_login {
+        if ($kontora_login_navigation = 0) { return 401; }
+        return 302 /oauth2/start?rd=/;
+    }
+
+    location / {
+        auth_request /oauth2/auth;
+        proxy_hide_header Set-Cookie;
+        proxy_pass http://127.0.0.1:8080;
+    }
+}
+```
+
+Create `/etc/nginx/kontora-token.conf` through your secret manager. Replace `REPLACE_WITH_DAEMON_TOKEN` with the value of `KONTORA_WEB_TOKEN`. Restrict this file to the Nginx service and its administrators.
+
+```nginx
+proxy_set_header Authorization "Bearer REPLACE_WITH_DAEMON_TOKEN";
+```
+
+Use a random token with a config-safe alphabet such as hex. Do not put the token in URLs, tickets, or YAML. Keep debug logging off and do not share Nginx config dumps. If you enable access logging, omit query strings and credential headers. Do not cache protected responses at the proxy.
+
+Run `nginx -t` before reloading. The `/oauth2/` handlers never forward to Kontora. The proxy redirects only a top-level browser navigation to `/`. Requests to `/api/` and `/ws/` without a session get `401`, even if the request includes the daemon token. The board hostname returns `404` for `/health`.
+
+`satisfy all` keeps other Nginx access rules from substituting for the OAuth2 Proxy session check. The `10m` body limit allows ticket imports and raw Settings saves within Kontora's own limits. The session check has short timeouts so a stalled auth service does not tie up new requests for the stream idle period.
+
+The long idle timeouts apply to the board event stream (`/api/events`), the Assistant thread stream (`/api/assistant/threads/{id}/stream`), and both WebSocket routes (`/ws/terminal/{id}` and `/ws/automations/{id}/{n}`). The board stream has no heartbeat, so Nginx closes it after the read timeout if it receives no data. After reloading, open a ticket terminal and an automation terminal in the browser. Confirm each connects and exchanges data.
+
+### Sign in again or sign out
+
+Open `https://kontora.example.com/` and sign in with a Pocket ID passkey. The proxy session lasts up to one hour and does not refresh. If an expired session causes the board to show its shared-token prompt, open the clean board URL again. Do not enter the daemon token. In a browser that does not send Fetch Metadata headers, open `/oauth2/start?rd=/` to start sign-in.
+
+To sign out, open `https://kontora.example.com/oauth2/sign_out?rd=/signed-out`. OAuth2 Proxy clears its cookie in that browser. It does not sign you out of Pocket ID, revoke a copied cookie, or close streams or terminals that are already open. Removing an operator from the group prevents new sign-ins but does not immediately invalidate an existing session.
+
+If sign-in ends on a Pocket ID access error, check the client's selected group and the user's membership. If the board shows its token prompt immediately after sign-in, check the Nginx secret include against `KONTORA_WEB_TOKEN`. For upstream `403` responses, check `web.allowed_hosts` and the forwarded `Host`, `Origin`, and `X-Forwarded-Proto` headers.
+
+### Keep CLI and CI on a separate route
+
+Keep `KONTORA_URL` pointed at a private bearer-authenticated route, not at `https://kontora.example.com/`. For example, forward a local SSH port to the daemon host's `127.0.0.1:8080` and point `KONTORA_URL` at that local port. An internal HTTPS proxy can also forward bearer credentials unchanged over a private network. Do not let the private route become reachable from the browser network.
+
+Set `KONTORA_TOKEN` in the CLI or CI environment to the daemon's `KONTORA_WEB_TOKEN` value. On the daemon host, the TUI and local CLI also use `KONTORA_TOKEN` when `web.token` is empty. Neither client needs Pocket ID, and the local clients still verify the daemon's board before enabling actions.
+
 ## Install on a phone
 
 Serve Kontora at `/` on an HTTPS origin that your phone can reach over a trusted private network, such as `https://kontora.example.com/`. Use a certificate your phone trusts. Keep the daemon listener private and configure the shared token as described above.

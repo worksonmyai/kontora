@@ -52,7 +52,7 @@ func newSource(cfg *config.Config) Source {
 		fallback.diagnostic = "web API disabled; actions and attachment disabled"
 		return fallback
 	}
-	client, err := remote.NewLocal(cfg.Web.Host, cfg.Web.Port, cfg.Web.Token)
+	client, err := remote.NewLocal(cfg.Web.Host, cfg.Web.Port, cli.LocalDaemonToken(cfg))
 	if err != nil {
 		fallback.diagnostic = err.Error() + "; actions and attachment disabled"
 		return fallback

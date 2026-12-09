@@ -35,18 +35,20 @@ func LocalClient(cfg *config.Config) (*remote.Client, error) {
 // empty. Remote mode reads the same variable through --token.
 const localTokenEnv = "KONTORA_TOKEN"
 
+func LocalDaemonToken(cfg *config.Config) string {
+	if cfg.Web.Token != "" {
+		return cfg.Web.Token
+	}
+	return os.Getenv(localTokenEnv)
+}
+
 // LocalClientWithConfig also returns the response that verified the board.
 func LocalClientWithConfig(cfg *config.Config) (*remote.Client, web.ConfigInfo, error) {
 	const remoteWarning = "Use --url with --token only if you intend to use the daemon's board. Explicit remote mode does not check local tickets_dir."
 	if cfg.Web.Enabled != nil && !*cfg.Web.Enabled {
 		return nil, web.ConfigInfo{}, fmt.Errorf("local daemon API disabled: web.enabled is false")
 	}
-	token := cfg.Web.Token
-	if token == "" {
-		// A daemon started with KONTORA_WEB_TOKEN keeps its token out of the config.
-		token = os.Getenv(localTokenEnv)
-	}
-	client, err := remote.NewLocal(cfg.Web.Host, cfg.Web.Port, token)
+	client, err := remote.NewLocal(cfg.Web.Host, cfg.Web.Port, LocalDaemonToken(cfg))
 	if err != nil {
 		address := net.JoinHostPort(web.UnbracketHost(cfg.Web.Host), strconv.Itoa(cfg.Web.Port))
 		return nil, web.ConfigInfo{}, fmt.Errorf("web.host %q: %w. %s Example: --url http://%s with --token", cfg.Web.Host, err, remoteWarning, address)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ func TestAutomationExecutionRejectsStaleResultAndLateCallbacks(t *testing.T) {
 			var params RunnerParams
 			d.runner = func(_ context.Context, p RunnerParams) (process.Result, error) {
 				params = p
+				require.Contains(t, p.Args[len(p.Args)-1], definition.Prompt)
+				require.NoFileExists(t, filepath.Join(filepath.Dir(run.ResultPath), "prompt.txt"))
 				if p.OnReady != nil {
 					p.OnReady()
 				}
@@ -68,6 +71,63 @@ func TestAutomationClaudeUsesLaunchHookChannels(t *testing.T) {
 	saved, err := d.automationStore.GetRun(run.AutomationID, run.N)
 	require.NoError(t, err)
 	require.Equal(t, "complete", saved.Outcome)
+}
+
+func TestAutomationLargeAttachedPromptUsesPrivateInput(t *testing.T) {
+	for _, binary := range []string{"claude", "pi", "custom-agent"} {
+		t.Run(binary, func(t *testing.T) {
+			_, d, def, cfg := frozenAutomationFixture(t, "repo")
+			brief := "private brief\n" + strings.Repeat("b", 65536-len("private brief\n"))
+			task := "task body\n'\"$`\n" + strings.Repeat("t", 65536-len("task body\n'\"$`\n"))
+			cfg.Agents[def.Agent] = config.Agent{Binary: binary, Args: []string{"expected-configured-argument"}}
+			cfg.Agents["bot-pi"] = config.Agent{Binary: "pi"}
+			cfg.Bots = map[string]config.BotProfile{"review": {Name: "Reviewer", Agent: "bot-pi", Brief: brief}}
+			d.webToken = "web-token-not-for-bots"
+			d.webAddr.Store(new("127.0.0.1:8943"))
+			spec := def.Spec
+			spec.BotID, spec.Prompt = "review", task
+			cfg.Automations[def.Key] = spec
+			require.NoError(t, d.automationStore.Reconcile(cfg.Automations, time.Now()))
+
+			readInput := `cmp - "${KONTORA_RESULT_FILE%/*}/prompt.txt"`
+			if binary == "pi" {
+				readInput = `for arg do last=$arg; done
+case "$last" in @*) cmp "${last#@}" "${KONTORA_RESULT_FILE%/*}/prompt.txt" ;; *) exit 9 ;; esac`
+			}
+			executable := writeScript(t, `set -e
+[ "$1" = expected-configured-argument ]
+[ -n "$KONTORA_BOT_TOKEN" ]
+`+readInput+`
+printf '%s' '{"outcome":"complete","summary":"received full prompt"}' > "$KONTORA_RESULT_FILE"
+`)
+			d.agentLookup = func(string) (string, error) { return executable, nil }
+			run, err := d.RunAutomation(def.ID, "large-prompt", nil)
+			require.NoError(t, err)
+			require.Equal(t, "queued", run.Phase, run.Result)
+			called := false
+			d.runner = func(ctx context.Context, p RunnerParams) (process.Result, error) {
+				called = true
+				prompt := readAutomationPromptForTest(t, run)
+				require.Greater(t, len(prompt), 128*1024)
+				require.True(t, strings.Contains(prompt, task), "the entire task must be present")
+				require.True(t, strings.Contains(prompt, strings.Repeat("b", 65536-len("private brief\n"))), "the entire brief must be present")
+				require.True(t, strings.HasSuffix(prompt, resultRecoveryInstructions))
+				for _, arg := range p.Args {
+					require.Less(t, len(arg), 4096)
+					require.NotContains(t, arg, "private brief")
+					require.NotContains(t, arg, "task body")
+					require.NotContains(t, arg, p.Env["KONTORA_BOT_TOKEN"])
+				}
+				return DirectRunner(ctx, p)
+			}
+			require.True(t, automationTakeJob(t, d).run(t.Context()))
+			require.True(t, called)
+			saved, err := d.automationStore.GetRun(def.ID, run.N)
+			require.NoError(t, err)
+			require.Equal(t, "complete", saved.Outcome, saved.Result)
+			require.NoFileExists(t, filepath.Join(filepath.Dir(run.ResultPath), "prompt.txt"))
+		})
+	}
 }
 
 func TestAutomationExecutionUsesFrozenFailurePatternsOnRawCapture(t *testing.T) {
@@ -147,6 +207,52 @@ func TestAutomationExecutionRetainsRepoLeaseAfterUncertainTermination(t *testing
 	d.releaseAutomationRepoLock(first)
 	require.NoError(t, d.acquireAutomationRepoLock(context.Background(), second, launch))
 	d.releaseAutomationRepoLock(second)
+}
+
+func TestAutomationExecutionRevokesBotCredentialsBeforeEndHook(t *testing.T) {
+	h, d, def, cfg := frozenAutomationFixture(t, "repo")
+	cfg.Bots = map[string]config.BotProfile{"review": {Name: "Reviewer"}}
+	d.webToken = "web-token-not-for-bots"
+	d.webAddr.Store(new("127.0.0.1:8943"))
+	spec := def.Spec
+	spec.BotID = "review"
+	cfg.Automations[def.Key] = spec
+	cfg.Hooks = config.Hooks{config.HookStageEnd: {{Run: "touch hook-started; while [ ! -f hook-release ]; do sleep 0.05; done"}}}
+	require.NoError(t, d.automationStore.Reconcile(cfg.Automations, time.Now()))
+	run, err := d.RunAutomation(def.ID, "request", nil)
+	require.NoError(t, err)
+	require.Equal(t, "queued", run.Phase, run.Result)
+	tokens := make(chan string, 1)
+	d.runner = func(_ context.Context, p RunnerParams) (process.Result, error) {
+		tokens <- p.Env["KONTORA_BOT_TOKEN"]
+		return process.Result{Termination: process.TerminationProcessGroupGone}, os.WriteFile(run.ResultPath, []byte(`{"outcome":"complete","summary":"finished"}`), 0600)
+	}
+	job := automationTakeJob(t, d)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	var stopped bool
+	go func() {
+		defer close(done)
+		stopped = job.run(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(h.repoDir, "hook-started"))
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+	select {
+	case token := <-tokens:
+		require.NotEmpty(t, token)
+		require.False(t, d.CheckBotToken(token))
+	default:
+		t.Fatal("end hook started before the agent ran")
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(h.repoDir, "hook-release"), nil, 0600))
+	<-done
+	require.True(t, stopped)
+	saved, err := d.automationStore.GetRun(def.ID, run.N)
+	require.NoError(t, err)
+	require.Equal(t, "complete", saved.Outcome)
 }
 
 func TestAutomationResultRequiresExplicitCurrentSuccess(t *testing.T) {

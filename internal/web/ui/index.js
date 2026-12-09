@@ -15,6 +15,7 @@ import { kontoraArchive, archiveDerive } from './archive.js';
 import { kontoraAssistant, assistantStream } from './assistant.js';
 import { kontoraAssistantMarkup } from './assistant_markup.js';
 import { kontoraBoard } from './board.js';
+import { kontoraBots } from './bots.js';
 import { kontoraBoardFilters } from './board_filters.js';
 import { kontoraBoardQuery } from './board_query.js';
 import { kontoraCreate } from './create.js';
@@ -65,6 +66,7 @@ function kontora() {
   return merge(
     kontoraApp(),
     kontoraAutomations(),
+    kontoraBots(),
     kontoraTickets(),
     kontoraTicketLookup(),
     kontoraSources(),

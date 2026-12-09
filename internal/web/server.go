@@ -135,6 +135,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("POST /api/objectives/{id}/controls", s.handleObjectiveControl)
 	s.registerSecondaryRoutes(mux)
 	s.registerAutomationRoutes(mux)
+	s.registerBotRoutes(mux)
 	mux.HandleFunc("POST /api/board/query", s.handleBoardQuery)
 	mux.HandleFunc("GET /api/board/activity", s.handleBoardActivity)
 	mux.HandleFunc("POST /api/archive/query", s.handleArchiveQuery)
@@ -201,12 +202,12 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("GET /api/assistant", s.handleAssistantConfig)
 	mux.HandleFunc("GET /api/assistant/threads", s.handleListAssistantThreads)
 	mux.HandleFunc("POST /api/assistant/threads", s.handleCreateAssistantThread)
-	mux.HandleFunc("GET /api/assistant/threads/{id}", s.handleGetAssistantThread)
-	mux.HandleFunc("DELETE /api/assistant/threads/{id}", s.handleDeleteAssistantThread)
-	mux.HandleFunc("GET /api/assistant/threads/{id}/activity", s.handleAssistantActivity)
-	mux.HandleFunc("GET /api/assistant/threads/{id}/stream", s.handleAssistantStream)
-	mux.HandleFunc("POST /api/assistant/threads/{id}/messages", s.handleAssistantMessage)
-	mux.HandleFunc("POST /api/assistant/threads/{id}/stop", s.handleAssistantStop)
+	mux.HandleFunc("GET /api/assistant/threads/{id}", ordinaryAssistantThread(s.handleGetAssistantThread))
+	mux.HandleFunc("DELETE /api/assistant/threads/{id}", ordinaryAssistantThread(s.handleDeleteAssistantThread))
+	mux.HandleFunc("GET /api/assistant/threads/{id}/activity", ordinaryAssistantThread(s.handleAssistantActivity))
+	mux.HandleFunc("GET /api/assistant/threads/{id}/stream", ordinaryAssistantThread(s.handleAssistantStream))
+	mux.HandleFunc("POST /api/assistant/threads/{id}/messages", ordinaryAssistantThread(s.handleAssistantMessage))
+	mux.HandleFunc("POST /api/assistant/threads/{id}/stop", ordinaryAssistantThread(s.handleAssistantStop))
 	// The approval route uses the web authentication policy, not the per-turn
 	// nonce that identifies a gate question.
 	mux.HandleFunc("POST /api/assistant/gate/ask", s.handleAssistantGateAsk)
@@ -234,7 +235,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	}
 	s.httpSrv = &http.Server{
 		Addr:              net.JoinHostPort(UnbracketHost(host), strconv.Itoa(port)),
-		Handler:           securityMiddleware(resolved, s.bbFrame, authenticated),
+		Handler:           securityMiddleware(resolved, s.bbFrame, s.botTransport(authenticated)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s, nil

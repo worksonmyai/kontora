@@ -76,6 +76,10 @@ func truncateForMessage(s string) string {
 //
 // Anything else goes over SSE as a plannotator_finished event.
 func (d *Daemon) StartPlannotatorAnnotate(id string) error {
+	return d.startPlannotatorAnnotate(context.Background(), id)
+}
+
+func (d *Daemon) startPlannotatorAnnotate(requestCtx context.Context, id string) error {
 	log := d.ticketLog(id)
 
 	if !ticket.IsSafeID(id) {
@@ -103,7 +107,7 @@ func (d *Daemon) StartPlannotatorAnnotate(id string) error {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	filePath, err := d.claimAnnotateSession(id, cancel)
+	filePath, err := d.claimAnnotateSessionContext(requestCtx, id, cancel)
 	if err != nil {
 		cancel()
 		return err
@@ -121,13 +125,24 @@ func (d *Daemon) StartPlannotatorAnnotate(id string) error {
 	return nil
 }
 
-// claimAnnotateSession registers the session and returns the ticket file it
+func (d *Daemon) claimAnnotateSession(id string, cancel context.CancelFunc) (string, error) {
+	return d.claimAnnotateSessionContext(context.Background(), id, cancel)
+}
+
+// claimAnnotateSessionContext registers the session and returns the ticket file it
 // opens. Every condition the session depends on is checked here, under the lock
 // that registers it: the scheduler claims a ticket under the same lock, and a
 // pickup that started a moment earlier would edit the file the reviewer is
 // reading. From here runTicket leaves the ticket alone until the session closes.
-func (d *Daemon) claimAnnotateSession(id string, cancel context.CancelFunc) (string, error) {
-	d.mu.Lock()
+func (d *Daemon) claimAnnotateSessionContext(ctx context.Context, id string, cancel context.CancelFunc) (string, error) {
+	unlock, err := d.lockBotMutation(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if err := lockWithContext(ctx, &d.mu); err != nil {
+		return "", err
+	}
 	defer d.mu.Unlock()
 
 	ts, ok := d.tickets[id]

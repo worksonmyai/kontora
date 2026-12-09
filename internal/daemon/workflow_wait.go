@@ -245,12 +245,20 @@ func (d *Daemon) armControlWait(t *ticket.Ticket, node *config.WorkflowNode, sta
 }
 
 func (d *Daemon) patchWorkflowWait(snapshot *ticket.Ticket, path string, patch func(*ticket.Ticket) error) (*ticket.Ticket, error) {
-	return d.patchWorkflowWaitGraph(snapshot, path, func(t *ticket.Ticket, _ *config.WorkflowGraph) error { return patch(t) })
+	return d.patchWorkflowWaitContext(context.Background(), snapshot, path, patch)
+}
+
+func (d *Daemon) patchWorkflowWaitContext(ctx context.Context, snapshot *ticket.Ticket, path string, patch func(*ticket.Ticket) error) (*ticket.Ticket, error) {
+	return d.patchWorkflowWaitGraphContext(ctx, snapshot, path, func(t *ticket.Ticket, _ *config.WorkflowGraph) error { return patch(t) })
 }
 
 func (d *Daemon) patchWorkflowWaitGraph(snapshot *ticket.Ticket, path string, patch func(*ticket.Ticket, *config.WorkflowGraph) error) (*ticket.Ticket, error) {
+	return d.patchWorkflowWaitGraphContext(context.Background(), snapshot, path, patch)
+}
+
+func (d *Daemon) patchWorkflowWaitGraphContext(ctx context.Context, snapshot *ticket.Ticket, path string, patch func(*ticket.Ticket, *config.WorkflowGraph) error) (*ticket.Ticket, error) {
 	var saved *ticket.Ticket
-	err := d.withTicketMutationOrigin(notify.OriginDaemon, func(repo app.MutationRepository) error {
+	err := d.withTicketMutationScope(ctx, notify.OriginDaemon, func(repo app.MutationRepository) error {
 		st, err := repo.Get(snapshot.ID)
 		if err != nil {
 			return err

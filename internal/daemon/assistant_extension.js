@@ -54,3 +54,64 @@ export default function (pi) {
     };
   });
 }
+
+// --- bot adapter ---
+import { readFileSync } from "node:fs";
+
+// Bot actions are authorized at the scoped endpoint, not by the Assistant hook.
+function registerBotAdapter(pi) {
+  const base = process.env.KONTORA_BOT_URL;
+  const token = process.env.KONTORA_BOT_TOKEN;
+  const contextPath = process.env.KONTORA_BOT_CONTEXT_FILE;
+  const context = contextPath ? readFileSync(contextPath, "utf8") : "";
+  const name = "kontora_action";
+
+  pi.registerTool({
+    name,
+    label: "Kontora action",
+    description: "Perform a scoped Kontora operation. The daemon enforces chat approval.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        name: { type: "string", description: "Operation name" },
+        request_id: { type: "string", description: "Unique ID for this request; reuse only for identical retries" },
+        arguments: { type: "string", description: "Arguments as a serialized JSON object (use {} if none)" },
+      },
+      required: ["name", "request_id", "arguments"],
+    },
+    defaultActive: false,
+    executionMode: "sequential",
+    async execute(_id, args, signal) {
+      if (!base || !token) throw new Error("The Kontora bot action endpoint is not configured.");
+      let res;
+      try {
+        res = await fetch(base + "/api/bot-tool", {
+          method: "POST",
+          redirect: "error",
+          headers: { "content-type": "application/json", authorization: "Bearer " + token },
+          body: JSON.stringify({ name: args.name, request_id: args.request_id, arguments: args.arguments }),
+          signal,
+        });
+      } catch {
+        throw new Error("The Kontora bot action endpoint did not return a result.");
+      }
+      const text = await res.text();
+      return {
+        content: [{ type: "text", text: text || (res.ok ? "Action completed." : `Action failed (HTTP ${res.status}).`) }],
+        details: undefined,
+        isError: !res.ok,
+      };
+    },
+  });
+  // The CLI allowlists just this tool; enforce the same active set on resume.
+  pi.on("session_start", () => pi.setActiveTools([name]));
+
+  // --system-prompt text is written to the session. Inject the current private
+  // setup into a copy of the outbound context instead of into those entries.
+  pi.on("context_with_system", ({ messages }) => {
+    if (!context || messages[0]?.role !== "system") return;
+    const [head, ...rest] = messages;
+    return { messages: [{ ...head, sections: { ...head.sections, kontora_bot_context: context } }, ...rest] };
+  });
+}

@@ -107,7 +107,7 @@ func TestReload_PublishedConfigMatchesWorkerLimit(t *testing.T) {
 	d := h.newDaemonWithConfig(t, h.yaml(configOpts{}))
 	next := *d.config()
 	next.MaxConcurrentAgents = 1
-	require.NoError(t, d.publishAutomationConfig(&next))
+	require.NoError(t, d.applyReloadConfig(&next))
 
 	d.mu.Lock()
 	available := d.availablePoolSlotsLocked(d.sem)

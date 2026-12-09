@@ -51,7 +51,11 @@ type scheduleBackoff struct {
 // a ticket parsed before the claim would put back the status, started_at and
 // claimed_by the claim wrote.
 func (d *Daemon) ScheduleTicket(id string, req web.ScheduleTicketRequest) error {
-	if err := d.ordinaryMutationAllowed(id); err != nil {
+	return d.scheduleTicket(context.Background(), id, req)
+}
+
+func (d *Daemon) scheduleTicket(ctx context.Context, id string, req web.ScheduleTicketRequest) error {
+	if err := d.ordinaryMutationAllowedContext(ctx, id); err != nil {
 		return err
 	}
 	var at time.Time
@@ -66,7 +70,9 @@ func (d *Daemon) ScheduleTicket(id string, req web.ScheduleTicketRequest) error 
 		at = parsed
 	}
 
-	d.mu.Lock()
+	if err := lockWithContext(ctx, &d.mu); err != nil {
+		return err
+	}
 	defer d.mu.Unlock()
 
 	ts, ok := d.tickets[id]
@@ -95,12 +101,13 @@ func (d *Daemon) ScheduleTicket(id string, req web.ScheduleTicketRequest) error 
 		return err
 	}
 
+	chain := botTriggerChain(ctx)
 	if req.Clear {
 		if err := t2.ClearSchedule(); err != nil {
 			return fmt.Errorf("clearing %s: %w", ticket.FieldScheduledAt, err)
 		}
 	} else {
-		if err := t2.SetSchedule(at); err != nil {
+		if err := t2.SetScheduleWithTriggerChain(at, chain); err != nil {
 			return fmt.Errorf("setting %s: %w", ticket.FieldScheduledAt, err)
 		}
 		// The schedule is what moves the ticket to todo, so it waits in open
@@ -112,7 +119,10 @@ func (d *Daemon) ScheduleTicket(id string, req web.ScheduleTicketRequest) error 
 		}
 	}
 
-	if err := d.writeTicketLocked(t2, filePath, notify.OriginRequest); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := d.writeAttributedTicketLocked(t2, filePath, notify.OriginRequest, ticketWrite{triggerChain: chain}); err != nil {
 		return err
 	}
 	// After the write, not before: a failed write would otherwise leave a todo
@@ -121,10 +131,19 @@ func (d *Daemon) ScheduleTicket(id string, req web.ScheduleTicketRequest) error 
 		d.removeQueuedLocked(id)
 	}
 	delete(d.scheduleRetry, id)
-	d.setTicketState(id, t2, filePath)
-	d.broadcastTicketUpdate(id)
+	d.reconcileScheduleWriteLocked(id, t2, filePath, chain)
 	d.signalSchedule()
 	return nil
+}
+
+// reconcileScheduleWriteLocked adopts the committed ticket and attributes its
+// parent's derived status to the same action before dropping the chain.
+func (d *Daemon) reconcileScheduleWriteLocked(id string, t *ticket.Ticket, path string, chain []string) {
+	d.replaceTicketStateLocked(id, &ticketState{ticket: t, filePath: path, modTime: d.tickets[id].modTime})
+	d.reconcileDependenciesLocked(id)
+	d.rederiveParentEpicLocked(t, epicPluginChange{triggerChain: chain})
+	d.signalWorkflowWait()
+	d.broadcastTicketUpdate(id)
 }
 
 // scheduleWriteRefusalLocked reports why the daemon cannot write a ticket's
@@ -334,12 +353,13 @@ func (d *Daemon) promoteScheduledLocked(id string, now time.Time) {
 		d.backOffScheduleLocked(id, now)
 		return
 	}
+	chain := t2.ScheduleTriggerChain()
 	if err := t2.ClearSchedule(); err != nil {
 		log.Error("scheduled pickup: clearing the schedule failed", "err", err)
 		d.backOffScheduleLocked(id, now)
 		return
 	}
-	if err := d.writeTicketLocked(t2, ts.filePath, notify.OriginDaemon); err != nil {
+	if err := d.writeAttributedTicketLocked(t2, ts.filePath, notify.OriginDaemon, ticketWrite{triggerChain: chain}); err != nil {
 		// The schedule is still on disk, so a later pass tries again.
 		log.Error("scheduled pickup: write failed", "err", err)
 		d.backOffScheduleLocked(id, now)
@@ -348,10 +368,8 @@ func (d *Daemon) promoteScheduledLocked(id string, now time.Time) {
 	delete(d.scheduleRetry, id)
 
 	log.Info("scheduled pickup", "due", ticket.FormatSchedule(at), "pipeline", t2.Pipeline, "stage", t2.Stage)
-	// setTicketState reconciles the dependency graph, which is what queues the
-	// ticket when auto_pick_up is on and nothing blocks it.
-	d.setTicketState(id, t2, ts.filePath)
-	d.broadcastTicketUpdate(id)
+	// Reconciliation queues the ticket when auto_pick_up is on and nothing blocks it.
+	d.reconcileScheduleWriteLocked(id, t2, ts.filePath, chain)
 }
 
 // backOffScheduleLocked pushes a ticket whose promotion failed out to a later

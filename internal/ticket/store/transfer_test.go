@@ -82,6 +82,9 @@ started_at: 2026-01-01T00:00:00Z
 completed_at: 2026-01-02T00:00:00Z
 claimed_by: stale-instance
 scheduled_at: 2027-01-01T00:00:00Z
+scheduled_trigger:
+  at: 2027-01-01T00:00:00Z
+  chain: [automation-a]
 archived_from: done
 archived_at: 2026-01-02T00:00:00Z
 archived_by: somebody
@@ -146,7 +149,7 @@ history:
 			assert.Contains(t, string(out), "copy: *custom")
 			assert.Contains(t, string(out), "imported_history_count: 1")
 			assert.Contains(t, string(out), "Description and notes stay.")
-			for _, field := range []string{"running_status:", "archived_from:", "archived_at:", "archived_by:", "archive_note:"} {
+			for _, field := range []string{"scheduled_trigger:", "running_status:", "archived_from:", "archived_at:", "archived_by:", "archive_note:"} {
 				assert.NotContains(t, string(out), field)
 			}
 			if enrollment == "" {

@@ -203,9 +203,9 @@ func TestUnreleasedWrapperExitsWithoutStartingPayload(t *testing.T) {
 			var path string
 			var err error
 			if interactive {
-				path, err = writeInteractiveWrapper(cmd, ready, nil, nil)
+				path, err = writeInteractiveWrapper(dir, cmd, ready, nil, nil)
 			} else {
-				path, err = writeStandardWrapper(cmd, exit, ready, nil, nil, false)
+				path, err = writeStandardWrapper(dir, cmd, exit, ready, nil, nil, false)
 			}
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = os.Remove(path) })
@@ -448,7 +448,7 @@ func TestPipePaneTo(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "nested dir", "output '雪 $(printf bad) #{pid}.log")
 	gate := filepath.Join(dir, "gate")
-	script, err := writeInteractiveWrapper([]string{"sh", "-c", "echo KONTORA_TEST_OUTPUT; sleep 1"}, gate, nil, nil)
+	script, err := writeInteractiveWrapper(dir, []string{"sh", "-c", "echo KONTORA_TEST_OUTPUT; sleep 1"}, gate, nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.Remove(script) })
 	startTestWindow(t, ticketID, dir, script)
@@ -502,9 +502,11 @@ func TestWriteInteractiveWrapper(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path, err := writeInteractiveWrapper(tc.cmd, tc.gateFile, tc.env, tc.pathDirs)
+			path, err := writeInteractiveWrapper(t.TempDir(), tc.cmd, tc.gateFile, tc.env, tc.pathDirs)
 			require.NoError(t, err)
-			defer os.Remove(path)
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
@@ -534,7 +536,7 @@ func TestWriteInteractiveWrapper(t *testing.T) {
 // A PATH the config set must survive the append: the script adds to it rather
 // than writing its own list over it.
 func TestWriteInteractiveWrapper_PathAppendFollowsEnvExport(t *testing.T) {
-	path, err := writeInteractiveWrapper([]string{"claude"}, "", map[string]string{"PATH": "/from/config"}, []string{"/home/u/.local/bin"})
+	path, err := writeInteractiveWrapper(t.TempDir(), []string{"claude"}, "", map[string]string{"PATH": "/from/config"}, []string{"/home/u/.local/bin"})
 	require.NoError(t, err)
 	defer os.Remove(path)
 
@@ -565,9 +567,11 @@ func TestWriteStandardWrapper(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path, err := writeStandardWrapper([]string{"echo", "hello"}, "/tmp/exit", "", tc.env, tc.pathDirs, tc.requireTermination)
+			path, err := writeStandardWrapper(t.TempDir(), []string{"echo", "hello"}, "/tmp/exit", "", tc.env, tc.pathDirs, tc.requireTermination)
 			require.NoError(t, err)
-			defer os.Remove(path)
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)

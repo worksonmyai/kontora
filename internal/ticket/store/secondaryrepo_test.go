@@ -74,6 +74,25 @@ func secondaryFrontmatter(t *testing.T, data []byte) map[string]any {
 	return fields
 }
 
+func TestSecondaryStatusMoveClearsScheduleTriggerChain(t *testing.T) {
+	tk, err := ticket.ParseBytes([]byte(`---
+id: tst-001
+status: open
+scheduled_at: 2030-01-01T00:00:00Z
+scheduled_trigger:
+  at: 2030-01-01T00:00:00Z
+  chain: [automation-a]
+---
+`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"automation-a"}, tk.ScheduleTriggerChain())
+	data, err := MarshalSecondaryStatusMove(tk, ticket.StatusDone)
+	require.NoError(t, err)
+	fields := secondaryFrontmatter(t, data)
+	require.NotContains(t, fields, ticket.FieldScheduledAt)
+	require.NotContains(t, fields, ticket.FieldScheduledTrigger)
+}
+
 func TestSecondaryRepoEditsEveryStatusPreserveProtectedFields(t *testing.T) {
 	for _, status := range []string{"open", "todo", "in_progress", "awaiting_data", "paused", "human_review", "done", "cancelled", "archived", "closed", "foreign-status"} {
 		t.Run(status, func(t *testing.T) {

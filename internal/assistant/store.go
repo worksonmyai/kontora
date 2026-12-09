@@ -26,22 +26,35 @@ import (
 // directory cannot move between turns without breaking session resume.
 type Thread struct {
 	// Purpose is fixed at creation. Empty preserves ordinary assistant chats.
-	Purpose   string    `json:"purpose,omitempty"`
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Agent     string    `json:"agent"`
-	Kind      string    `json:"kind"`
-	Model     string    `json:"model,omitempty"`
-	Effort    string    `json:"effort,omitempty"`
-	Cwd       string    `json:"cwd"`
-	Autonomy  string    `json:"autonomy"`
+	Purpose string `json:"purpose,omitempty"`
+	// BotID binds a bot session to its owning profile. RuntimeKey pins the
+	// launcher and the allowlisted runtime options without storing credentials.
+	BotID      string    `json:"bot_id,omitempty"`
+	RuntimeKey string    `json:"runtime_key,omitempty"`
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+	Agent      string    `json:"agent"`
+	Kind       string    `json:"kind"`
+	Model      string    `json:"model,omitempty"`
+	Effort     string    `json:"effort,omitempty"`
+	Cwd        string    `json:"cwd"`
+	Autonomy   string    `json:"autonomy"`
 	// SessionID is the reference the agent resumes on: a UUID for claude, the
 	// project session id for pi. It is minted with the first turn.
 	SessionID string `json:"session_id,omitempty"`
 	Turns     int    `json:"turns"`
 	Writes    int    `json:"writes"`
+	// Submissions is bot-only. Save the receipt in the same metadata write as
+	// the turn counter, before the runtime can make any board changes.
+	Submissions map[string]Submission `json:"submissions,omitempty"`
+}
+
+// Submission records admission, independently of whether a turn completes.
+type Submission struct {
+	Turn   int    `json:"turn"`
+	Digest string `json:"digest"`
 }
 
 // Turn is one user message and what running it did.
@@ -67,7 +80,25 @@ type GateRecord struct {
 	Approved bool     `json:"approved,omitempty"`
 }
 
-const PurposeCompanion = "companion"
+const (
+	PurposeCompanion = "companion"
+	PurposeBot       = "bot"
+	botIDPrefix      = "bot"
+)
+
+// IsBotID reports whether the thread ID is in the bot namespace.
+func IsBotID(id string) bool { return strings.HasPrefix(id, botIDPrefix) }
+
+func validPurpose(t Thread) bool {
+	switch {
+	case IsBotID(t.ID):
+		return t.Purpose == PurposeBot && t.BotID != ""
+	case strings.HasPrefix(t.ID, "k"):
+		return t.Purpose == PurposeCompanion && t.BotID == ""
+	default:
+		return t.Purpose == "" && t.BotID == ""
+	}
+}
 
 // ErrThreadNotFound is returned for an id no thread directory answers to.
 var ErrThreadNotFound = errors.New("assistant thread not found")
@@ -92,6 +123,9 @@ func NewID() string {
 
 // NewCompanionID reserves a namespace disjoint from the general hex IDs.
 func NewCompanionID() string { return "k" + NewID() }
+
+// NewBotID reserves a namespace disjoint from general and companion IDs.
+func NewBotID() string { return botIDPrefix + NewID() }
 
 // TitleMax is where a thread title taken from the first message is cut.
 const TitleMax = 48
@@ -170,24 +204,38 @@ func (s *Store) Save(t Thread) error {
 	if err != nil {
 		return err
 	}
-	if (strings.HasPrefix(t.ID, "k")) != (t.Purpose == PurposeCompanion) || (t.Purpose != "" && t.Purpose != PurposeCompanion) {
+	if !validPurpose(t) {
 		return ErrThreadPurpose
 	}
 	previous, loadErr := s.Load(t.ID)
-	if loadErr == nil && previous.Purpose != t.Purpose {
+	if loadErr == nil && (previous.Purpose != t.Purpose || previous.BotID != t.BotID ||
+		(t.Purpose == PurposeBot && !sameBotSession(previous, t))) {
 		return ErrThreadPurpose
 	}
 	if loadErr != nil && !errors.Is(loadErr, ErrThreadNotFound) {
 		return loadErr
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	mode := os.FileMode(0o755)
+	if t.Purpose == PurposeBot {
+		mode = 0o700
+	}
+	if err := os.MkdirAll(dir, mode); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(t, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(dir, "thread.json"), append(data, '\n'))
+	// Bot metadata also holds admission receipts for turns that can write to
+	// the board. Sync it before admitting work and preserve that durability
+	// on later metadata updates.
+	return writeFileAtomic(filepath.Join(dir, "thread.json"), append(data, '\n'), t.Purpose == PurposeBot)
+}
+
+func sameBotSession(a, b Thread) bool {
+	return a.Agent == b.Agent && a.Kind == b.Kind && a.RuntimeKey == b.RuntimeKey &&
+		a.Model == b.Model && a.Effort == b.Effort && a.Cwd == b.Cwd &&
+		(a.SessionID == "" || a.SessionID == b.SessionID)
 }
 
 // Load reads one thread.
@@ -207,7 +255,7 @@ func (s *Store) Load(id string) (Thread, error) {
 	if err := json.Unmarshal(data, &t); err != nil {
 		return Thread{}, fmt.Errorf("thread %s: %w", id, err)
 	}
-	if t.ID != id || (strings.HasPrefix(id, "k")) != (t.Purpose == PurposeCompanion) || (t.Purpose != "" && t.Purpose != PurposeCompanion) {
+	if t.ID != id || !validPurpose(t) {
 		return Thread{}, ErrThreadPurpose
 	}
 	return t, nil
@@ -322,24 +370,37 @@ func (s *Store) Turns(id string) ([]Turn, error) {
 
 // writeFileAtomic writes through a temporary file in the same directory, so a
 // reader never sees a half-written thread.json.
-func writeFileAtomic(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+func writeFileAtomic(path string, data []byte, durable bool) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
+	defer os.Remove(tmp)
 	if _, err := f.Write(data); err != nil {
 		f.Close()
-		os.Remove(tmp)
 		return err
+	}
+	if durable {
+		if err := f.Sync(); err != nil {
+			f.Close()
+			return err
+		}
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmp)
 		return err
 	}
+	if !durable {
+		return os.Rename(tmp, path)
+	}
+	parent, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
 	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
 		return err
 	}
-	return nil
+	return parent.Sync()
 }

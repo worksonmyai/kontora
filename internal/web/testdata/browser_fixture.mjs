@@ -303,6 +303,16 @@ export function fixtures({ base, assets, engine }, options = {}) {
   // Keys include source and id so a primary PUT cannot save a secondary namesake.
   const records = new Map();
   const assistantThreads = new Map((options.assistantThreads || []).map(thread => [thread.id, structuredClone(thread)]));
+  const botDetails = new Map((options.botDetails || []).map(detail => [detail.profile.id, structuredClone(detail)]));
+  const botThreads = new Map((options.botThreads || []).map(thread => [thread.id, structuredClone(thread)]));
+  let botThreadCounter = 0;
+  const newBotThread = (botID, autonomy = 'ask') => {
+    const id = 'bot-new-' + ++botThreadCounter;
+    const thread = { id, bot_id: botID, purpose: 'bot', title: 'New chat', agent: botDetails.get(botID).profile.agent,
+      autonomy, messages: [], turns: 0, writes: 0, running: false };
+    botThreads.set(id, thread);
+    return thread;
+  };
   const key = (folder, id) => `${folder}/${id}`;
   const put = t => records.set(key(t.source, t.id), t);
   put(ticket('kon-draft', 'Primary draft', options.ticket));
@@ -394,7 +404,12 @@ export function fixtures({ base, assets, engine }, options = {}) {
     spend_30d: '12.34', priced_runs: 19, tracked_runs: 20 }]]);
   const receipts = new Map(), runReceipts = new Map();
   const specFields = ['agent', 'enabled', 'model', 'name', 'overlap', 'path', 'prompt', 'schedule', 'timeout', 'timezone', 'workspace'];
-  const spec = value => assert.deepEqual(Object.keys(value).sort(), specFields);
+  const spec = value => {
+    const { bot_id, unattended, ...ordinary } = value;
+    assert.deepEqual(Object.keys(ordinary).sort(), specFields);
+    if (bot_id) assert.ok(botDetails.has(bot_id), 'Automation must name a configured bot');
+    if (unattended) assert.ok(bot_id, 'Unattended writes need an attached bot');
+  };
   const configWrites = [];
   let rawConfig = options.rawConfig ?? 'tickets_dir: /fixtures/primary\nauto_pick_up: false\nmax_concurrent_agents: 3\nagents:\n  fixture-agent:\n    binary: pi\n';
   const configuredProject = path => path && config.projects.find(project =>
@@ -515,6 +530,96 @@ export function fixtures({ base, assets, engine }, options = {}) {
       }
       return readResponse(route, path, scoped.lookup(query));
     }
+    if (path === '/api/bots' && method === 'GET') return json(route, { available: !!options.botDetails, bots: [...botDetails.values()].map(detail => detail.profile) });
+    const botMatch = path.match(/^\/api\/bots\/([^/]+)(.*)$/);
+    if (botMatch) {
+      const botID = decodeURIComponent(botMatch[1]), suffix = botMatch[2], detail = botDetails.get(botID);
+      const failure = (status, error) => {
+        expectedHTTPFailures.push(url.href);
+        return json(route, { error }, status);
+      };
+      if (!suffix && method === 'PUT') {
+        const body = request.postDataJSON();
+        const { create_only, ...profile } = body;
+        assert.equal(body.id, botID);
+        if (create_only && detail) return failure(409, 'That bot ID is already in use');
+        botDetails.set(botID, { ...detail, profile });
+        mutations.push({ method, path, body });
+        return route.fulfill({ status: 204 });
+      }
+      if (!detail) return failure(404, 'Bot not found');
+      const chats = () => [...botThreads.values()].filter(thread => thread.bot_id === botID);
+      if (!suffix && method === 'GET') return readResponse(route, path, { ...detail, chats: chats() });
+      if (!suffix && method === 'DELETE') {
+        botDetails.delete(botID);
+        mutations.push({ method, path });
+        return route.fulfill({ status: 204 });
+      }
+      if (suffix === '/threads' && method === 'GET') return json(route, { threads: chats() });
+      if (suffix === '/threads' && method === 'POST') {
+        const body = request.postDataJSON();
+        mutations.push({ method, path, body });
+        return json(route, newBotThread(botID, body.autonomy), 201);
+      }
+      if (suffix === '/memory/undo' && method === 'POST') {
+        const body = request.postDataJSON(), memory = detail.memory || [];
+        if (body.expected !== Math.max(0, ...memory.map(item => item.revision))) return failure(409, 'Memory revision changed');
+        const text = body.revision ? memory.find(item => item.revision === body.revision)?.text : '';
+        assert.ok(text !== undefined, 'Undo must target a recorded revision');
+        detail.memory = [...memory, { revision: body.expected + 1, text, source: {}, at: stamp }];
+        mutations.push({ method, path, body });
+        return route.fulfill({ status: 204 });
+      }
+      const followup = suffix.match(/^\/runs\/([^/]+)\/(\d+)\/followup$/);
+      if (followup && method === 'POST') {
+        const automation_id = decodeURIComponent(followup[1]), n = Number(followup[2]), body = request.postDataJSON();
+        const recorded = (detail.runs || []).find(run => run.automation_id === automation_id && run.n === n && run.followup_available);
+        if (!recorded) return failure(404, 'Run not recorded');
+        const question = (detail.questions || []).find(q => q.automation_id === automation_id && q.run === n);
+        const thread = botThreads.get(question?.thread_id) || newBotThread(botID);
+        if (question && body.answer) {
+          Object.assign(question, { answer: body.answer, thread_id: thread.id });
+          if (!thread.turns) thread.answer_submission_id = 'run-answer';
+        }
+        (detail.followups ||= {})[thread.id] = { automation_id, run: n };
+        mutations.push({ method, path, body });
+        return json(route, thread);
+      }
+      const threadMatch = suffix.match(/^\/threads\/([^/]+)(?:\/(activity|stream|stop|messages))?$/);
+      if (threadMatch) {
+        const thread = botThreads.get(decodeURIComponent(threadMatch[1])), action = threadMatch[2];
+        if (thread?.bot_id !== botID) return failure(404, 'Assistant thread not found');
+        if (!action && method === 'GET') return readResponse(route, path, thread);
+        if (action === 'activity' && method === 'GET') return readResponse(route, path, {
+          messages: thread.messages, running: thread.running, autonomy: thread.autonomy, tape: { events: thread.events || [] },
+          submissions: Object.fromEntries(thread.messages.filter(m => m.submission_id).map(m => [m.submission_id, m.n])),
+        });
+        if (action === 'stream' && method === 'GET') return route.fulfill({ status: 204 });
+        if (action === 'messages' && method === 'POST') {
+          const body = request.postDataJSON();
+          assert.ok(body.text?.trim());
+          assert.ok(body.submission_id);
+          mutations.push({ method, path, body });
+          if (behavior.assistantMessageFailure) return failure(503, behavior.assistantMessageFailure);
+          if (thread.messages.some(m => m.submission_id === body.submission_id)) return route.fulfill({ status: 202 });
+          if (thread.answer_submission_id) assert.equal(body.submission_id, thread.answer_submission_id);
+          delete thread.answer_submission_id;
+          thread.autonomy = body.autonomy;
+          thread.messages.push({ n: ++thread.turns, text: body.text, at: stamp, submission_id: body.submission_id });
+          thread.events = [{ kind: 'text', text: 'Recorded bot reply.' }];
+          if (behavior.botLostMessageAck) {
+            behavior.botLostMessageAck = false;
+            return failure(503, 'Bot message response lost after admission');
+          }
+          return route.fulfill({ status: 202 });
+        }
+        if (action === 'stop' && method === 'POST') {
+          thread.running = false;
+          mutations.push({ method, path });
+          return route.fulfill({ status: 204 });
+        }
+      }
+    }
     if (path === '/api/automations' && method === 'GET') return json(route, { available: behavior.automationsAvailable,
       error: behavior.automationsAvailable ? undefined : 'Automation store locked', definitions: [...definitions.values()] });
     if (path === '/api/automations/preview' && method === 'POST') {
@@ -619,6 +724,8 @@ export function fixtures({ base, assets, engine }, options = {}) {
       }
       assert.equal(method, 'PUT'); assert.equal(action, undefined); assert.deepEqual(Object.keys(body).sort(), ['definition', 'revision']); spec(body.definition);
       const saved = { ...definition, ...body.definition, revision: definition.revision + 1 };
+      if (!body.definition.bot_id) delete saved.bot_id;
+      if (!body.definition.unattended || saved.bot_id !== definition.bot_id) delete saved.unattended;
       definitions.set(saved.id, saved); return json(route, saved);
     }
     if (method === 'GET') {

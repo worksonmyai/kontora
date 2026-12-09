@@ -46,6 +46,7 @@ For setup and examples, see the [Configuration reference](https://worksonmyai.gi
 | `summary_prompt` | built-in | Instructions for the ticket summary pass. Graph pipelines can override it. |
 | `hooks` | none | Shell commands at worktree, stage, and ticket events. See hooks. |
 | `automations` | none | Scheduled agent runs without tickets. See automations. |
+| `bots` | none | Named specialists with their own chats and learned notes. See bots. |
 | `agents`, `stages`, `pipelines`, `projects` | none | See their sections. |
 | `notifications`, `web`, `assistant`, `plannotator`, `metrics` | see section | See their sections. |
 
@@ -312,6 +313,26 @@ history and next stage as the pipeline decided, then sets the status to
 match an agent's `failure_patterns`. A hook runs with the same trust as an
 agent binary: anyone who can edit the config can run commands as you.
 
+## bots
+
+The **Bots** page uses this profile map. It works without the ordinary Assistant.
+A bot turn requires a running web listener with a token from `web.token` or `KONTORA_WEB_TOKEN`.
+
+```yaml
+bots:
+  scout:
+    name: Scout
+    agent: pi
+    project: app
+    brief: Review the queue and suggest what to work on next.
+```
+
+The key is permanent. Use a lowercase letter first, then lowercase letters,
+digits, or hyphens, up to 63 characters. `agent` is a configured Claude or Pi
+agent. `project`, when set, is the default project for new tickets created
+through bot tools. `brief` is separate from the bot's learned notes. Detach all
+automations before deleting a bot. A deleted ID cannot be reused.
+
 ## automations
 
 An automation runs an agent with a saved prompt and repository. It can start on
@@ -343,6 +364,11 @@ lowercase hexadecimal characters. `name`, `prompt` and `path` are required.
 Set `schedule`, at least one `on` trigger, or both. `agent` defaults to
 `default_agent`. `enabled` controls schedules and event triggers and defaults
 to `false`. Direct run requests still work when disabled.
+
+`bot_id` attaches a profile without changing the automation's agent, prompt,
+repository, or schedule. Runs use the profile brief and learned notes from
+admission. `unattended: true` allows supported board writes through bot tools.
+It defaults to false and requires `bot_id`. A duplicate starts without a grant.
 
 `on` is a list of lifecycle event triggers. Set `event` to `ticket_created`,
 `status_changed`, or `worktree_removed`. Use `project` to match a configured
@@ -794,7 +820,7 @@ A question that disappears is no longer observed, not proven answered.
 
 The daemon watches its config file and configured plugin scripts. `SIGHUP`
 reloads them too. `agents`,
-`stages`, `pipelines`, `projects`, `automations`, `statuses`, `environment`, `hooks`,
+`stages`, `pipelines`, `projects`, `automations`, `bots`, `statuses`, `environment`, `hooks`,
 `auto_pick_up`, `default_agent`, `default_pipeline`, the branch settings,
 `author`, `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`,
 `summary_effort`, `summary_prompt`, `notifications`, `plugins`, and `assistant` all reload live.

@@ -7846,14 +7846,14 @@ test("index.html renders every prose block through the idempotent write", () => 
   // Two writers share the pattern, counted apart: entity chips belong to the
   // stage summary, and a ticket body swapped onto setSummaryProse would keep
   // any combined total the same. The assistant's own prose runs through
-  // the same write in both layers, and a streaming pane is exactly the case a
+  // the same write in both layers and bot chats, and a streaming pane is exactly the case a
   // rebuild-per-effect would ruin; the archive's read-only ticket tab renders
   // its body through it too; and the notes tab's own note and reply bodies
   // are markdown like every other authored block; and the epic page renders
   // both its brief and its own notes the same way in both layouts. The
   // read-only Description renders the sections after Notes on their own, and
   // the Overview renders a hand-set ticket summary apart from the picked run.
-  assert.equal(html.match(/x-effect="setProse\(\$el, /g).length, 24);
+  assert.equal(html.match(/x-effect="setProse\(\$el, /g).length, 25);
   assert.equal(html.match(/setSummaryProse\(\$el, /g).length, 3);
   assert.match(html, /card\.imported \? setProse\(\$el, card\.summary\) : setSummaryProse/);
   // Nothing in the markup writes a note as plain text any more: the rail block
@@ -11626,7 +11626,7 @@ test("an empty palette query lists the recent tickets then the navigation comman
   assert.deepEqual(groupLabels(state), ["Recent", "Go to"]);
   assert.deepEqual(rowIds(groupIn(state, "Recent").items), ["ticket:kon-2", "ticket:gol-3"]);
   assert.deepEqual(rowTitles(groupIn(state, "Go to").items),
-    ["Go to board", "Stats", "Archive", "New ticket", "Settings", "Toggle sidebar", "Cycle theme"]);
+    ["Go to board", "Stats", "Archive", "New ticket", "Settings", "Bots", "Toggle sidebar", "Cycle theme"]);
 });
 
 test("the open ticket leads the root list with its actions and its live logs", () => {
@@ -11759,7 +11759,7 @@ test("the palette offers no Delete anywhere", () => {
 test("the highlight wraps across group boundaries", () => {
   const state = paletteState(PALETTE_TICKETS, { recents: ["kon-1"] });
   const ids = rowIds(state._paletteRows);
-  assert.equal(ids.length, 8);
+  assert.equal(ids.length, 9);
   assert.equal(state._paletteSelId, ids[0]);
 
   state.paletteMove(-1);
@@ -18105,7 +18105,7 @@ test("approval labels distinguish deletion, writes and unclassified calls", () =
     state.assistantGate = { kind };
     assert.equal(state.assistantApprovalLabel(), label);
   }
-  assert.equal((html.match(/x-text="assistantApprovalLabel\(\)"/g) || []).length, 1);
+  assert.equal((html.match(/x-text="assistantApprovalLabel\(\)"/g) || []).length, 2);
   state.assistantGate = { tool: 'move_ticket', arg: 'al-6ukh → todo' };
   assert.deepEqual(vmValue(state.mobileAssistantProposal()), { ticket: 'al-6ukh', status: 'Queued' });
   state.assistantGate = { tool: 'Bash', arg: 'kontora move al-6ukh todo' };
@@ -18364,7 +18364,7 @@ test("the assistant send buttons do not mix a static style with a bound one", ()
   const html = indexMarkup();
 
   const tags = [...html.matchAll(/<button[^>]*sendAssistantMessage\(\)[^>]*>/g)].map((m) => m[0]);
-  assert.equal(tags.length, 2, "expected the docked pane's send button and the sheet's");
+  assert.equal(tags.length, 3, 'expected a send button for the pane, phone page, and bot chat');
   for (const tag of tags) {
     if (!tag.includes(":style=")) continue;
     assert.ok(!/(^|\s)style="/.test(tag), "a bound :style would blank this static style");
@@ -18735,12 +18735,13 @@ test("deleting the open chat stops the pane saying it is working", async () => {
   assert.equal(streams[0].closed, true);
 });
 
-test("the tool being called is previewed in both copies and clears with the partial", () => {
+test("the tool being called is previewed in every chat and clears with the partial", () => {
   const html = indexMarkup();
-  assert.equal([...html.matchAll(/x-if="assistantPartialTool"/g)].length, 2);
-  assert.equal([...html.matchAll(/x-text="assistantPartialTool"/g)].length, 2);
+  assert.equal([...html.matchAll(/x-if="assistantPartialTool"/g)].length, 3);
+  assert.equal([...html.matchAll(/x-text="assistantPartialTool"/g)].length, 3);
   assert.match(html, /id="assistant-partial-tool"/);
   assert.match(html, /id="assistant-page-partial-tool"/);
+  assert.match(html, /id="bot-assistant-partial-tool"/);
 
   const { state, streams } = assistantState();
   state.assistantOpen = true;
@@ -18785,33 +18786,34 @@ test("both assistant row windows can load earlier rows without replacing the sha
     assert.match(host, /Load earlier messages and events<\/button>/);
     assert.match(host, /class="assistant-fragment"/);
   }
-  assert.equal([...html.matchAll(/@click="assistantLoadEarlier\(\)"/g)].length, 2);
+  assert.equal([...html.matchAll(/@click="assistantLoadEarlier\(\)"/g)].length, 3);
 });
 
-test("both transcripts latch the scroll on their own scroll event", () => {
+test("every transcript latches the scroll on its own scroll event", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
-  assert.equal([...html.matchAll(/@scroll\.passive="(?:if \(assistantThreadVisible\(\)\) )?assistantThreadScrolled\(\)"/g)].length, 2);
+  assert.equal([...html.matchAll(/@scroll\.passive="(?:if \(assistantThreadVisible\(\)\) )?assistantThreadScrolled\(\)"/g)].length, 3);
 });
 
-test("the text being typed is in both the docked pane and the sheet", () => {
+test("the text being typed is in the pane, phone page, and bot chat", () => {
   const html = indexMarkup();
 
   const at = (needle) => [...html.matchAll(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"))].map((m) => m.index);
   const rows = at('x-for="row in assistantThreadRows()"');
   const working = at('x-if="assistantStreaming && !assistantGate"');
   const partial = at('x-if="assistantPartial"');
-  assert.equal(partial.length, 2);
-  assert.equal(rows.length, 2);
-  assert.equal(working.length, 2);
-  for (let i = 0; i < 2; i++) {
+  assert.equal(partial.length, 3);
+  assert.equal(rows.length, 3);
+  assert.equal(working.length, 3);
+  for (let i = 0; i < partial.length; i++) {
     // Between the two, so the swap to the settled row does not move the text
     // sideways: both land immediately above the working row.
     assert.ok(rows[i] < partial[i] && partial[i] < working[i], "copy " + i + " has the partial out of order");
   }
   assert.match(html, /id="assistant-partial"/);
   assert.match(html, /id="assistant-page-partial"/);
-  assert.equal([...html.matchAll(/x-text="assistantPartial"/g)].length, 2);
-  assert.equal([...html.matchAll(/x-show="assistantPartialTyping"/g)].length, 2);
+  assert.match(html, /id="bot-assistant-partial"/);
+  assert.equal([...html.matchAll(/x-text="assistantPartial"/g)].length, 3);
+  assert.equal([...html.matchAll(/x-show="assistantPartialTyping"/g)].length, 3);
 
   // Plain text, not setProse: the markdown cache holds 16 entries keyed on
   // their source, and mid-stream markdown renders an unterminated fence as a
@@ -18892,7 +18894,7 @@ test("sending scrolls to the bottom whatever the reader was reading", async () =
   assert.equal(scroller.scrollTop, 1000, "the message just typed is on screen");
 });
 
-test("the working row is in both the docked pane and the page", () => {
+test("the working row is in every chat", () => {
   const html = indexMarkup();
 
   // A parked write is its own card with its own buttons. Two live states at
@@ -18900,8 +18902,8 @@ test("the working row is in both the docked pane and the page", () => {
   // for, so the row is off while the gate is up.
   // x-if, not x-show: Alpine's x-show strips the display property when it
   // shows an element again, and the sheet's row carries its display inline.
-  assert.equal([...html.matchAll(/x-if="assistantStreaming && !assistantGate"/g)].length, 2);
-  assert.equal([...html.matchAll(/assistantWorkingLabel\(\)/g)].length, 2);
+  assert.equal([...html.matchAll(/x-if="assistantStreaming && !assistantGate"/g)].length, 3);
+  assert.equal([...html.matchAll(/assistantWorkingLabel\(\)/g)].length, 3);
   assert.match(html, /id="assistant-page-thread"/, "the page's thread is named so the autoscroll finds it");
 });
 

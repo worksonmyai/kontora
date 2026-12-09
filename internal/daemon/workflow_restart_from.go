@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -27,13 +28,17 @@ type workflowRestartPlan struct {
 // WorkflowRestartPreview reads the current definition and ticket. It does not
 // arm a wait, run a hook or plugin, write execution state or enqueue.
 func (d *Daemon) WorkflowRestartPreview(id, node string) (web.WorkflowRestartPreview, error) {
-	release, err := d.ordinaryMutationAdmission(id)
+	return d.workflowRestartPreview(context.Background(), id, node)
+}
+
+func (d *Daemon) workflowRestartPreview(ctx context.Context, id, node string) (web.WorkflowRestartPreview, error) {
+	release, err := d.ordinaryMutationAdmissionContext(ctx, id)
 	if err != nil {
 		return web.WorkflowRestartPreview{}, err
 	}
 	defer release()
 	var preview web.WorkflowRestartPreview
-	err = d.withTicketMutation(func(repo app.MutationRepository) error {
+	err = d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		_, plan, err := d.planWorkflowRestartFromLocked(d.config(), repo, id, node)
 		preview = plan.preview
 		return err
@@ -44,14 +49,18 @@ func (d *Daemon) WorkflowRestartPreview(id, node string) (web.WorkflowRestartPre
 // WorkflowRestartFrom applies a reviewed preview. It returns the projection
 // committed by the save, before pickup can move the cursor.
 func (d *Daemon) WorkflowRestartFrom(id string, req web.WorkflowRestartFromRequest) (web.TicketInfo, error) {
-	release, err := d.ordinaryMutationAdmission(id)
+	return d.workflowRestartFrom(context.Background(), id, req)
+}
+
+func (d *Daemon) workflowRestartFrom(ctx context.Context, id string, req web.WorkflowRestartFromRequest) (web.TicketInfo, error) {
+	release, err := d.ordinaryMutationAdmissionContext(ctx, id)
 	if err != nil {
 		return web.TicketInfo{}, err
 	}
 	defer release()
 	var saved *ticket.Ticket
 	var info web.TicketInfo
-	err = d.withTicketMutation(func(repo app.MutationRepository) error {
+	err = d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		cfg := d.config()
 		st, plan, err := d.planWorkflowRestartFromLocked(cfg, repo, id, req.Node)
 		if err != nil {

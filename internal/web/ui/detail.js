@@ -1,6 +1,7 @@
 import { isoToLocalInput, parseScheduleInput, runSeconds, scheduleChipLabel, scheduleMinLocal } from './format.js';
 import { highlightMarkdown } from './markdown.js';
 import { termState } from './terminal.js';
+import { parseBotsRoute } from './bots.js';
 
 const SETTINGS_ROUTE_KEYS = ['general', 'environment', 'agents', 'stages', 'pipelines', 'projects',
   'web', 'assistant', 'plannotator', 'notifications', 'statuses', 'display'];
@@ -813,6 +814,8 @@ export function kontoraDetail() {
         try { id = decodeURIComponent(raw); } catch (e) { id = raw; }
         return { view: 'board', ticketId: id };
       }
+      const botsRoute = parseBotsRoute(h);
+      if (botsRoute) return botsRoute;
       const automationsRoute = h.match(/^\/automations(?:\/([^/?]+)(\/edit)?)?(?:\?(.*))?$/);
       if (automationsRoute) {
         const params = new URLSearchParams(automationsRoute[3] || '');
@@ -854,6 +857,7 @@ export function kontoraDetail() {
 
     // Serialize the current view back to a hash. Inverse of parseHash.
     routeHash() {
+      if (this.currentView === 'bots') return this.botsHash();
       if (this.currentView === 'assistant') {
         const t = this.mobileAssistantContext;
         if (!t) return '#/assistant';
@@ -1257,6 +1261,11 @@ export function kontoraDetail() {
           if (!r.restore && this.settingsApplyRoute) await this.settingsApplyRoute(r, navigation);
           leaveList();
           return mine();
+        }
+        if (r.view === 'bots') {
+          if (this.selectedTicket) this.closeDetail(false);
+          leaveList();
+          return await this.botsApplyRoute(r, navigation) && mine();
         }
         if (r.view === 'automations') {
           if (this.selectedTicket) this.closeDetail(false);

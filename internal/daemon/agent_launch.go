@@ -73,6 +73,34 @@ func automationPaths(dir string) automationLaunchPaths {
 	return automationLaunchPaths{Dir: dir, Result: filepath.Join(dir, "result.json"), Composed: filepath.Join(filepath.Dir(dir), filepath.Base(dir)+".log"), Capture: filepath.Join(dir, "capture.log"), Agent: filepath.Join(dir, "agent.log"), Events: filepath.Join(dir, "events.json"), Hooks: filepath.Join(dir, "hooks.log"), Terminal: filepath.Join(dir, "terminal.json")}
 }
 
+// writeAutomationPrompt prepares disposable launch input in the run's private
+// artifact directory. It is not part of the frozen launch or a public log.
+func writeAutomationPrompt(dir, content string) (string, error) {
+	path := filepath.Join(dir, "prompt.txt")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("creating private automation prompt: %w", err)
+	}
+	_, err = f.WriteString(content)
+	if err := errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("writing private automation prompt: %w", err)
+	}
+	return path, nil
+}
+
+func automationPromptCommand(agent config.Agent, binary string, args []string, input string) (string, []string) {
+	if agent.IsPi() {
+		// Pi's native @file input keeps stdin connected to the pane.
+		return binary, append(args, "@"+input)
+	}
+	// Claude reads piped input as its initial message and uses the controlling
+	// terminal for the interactive UI. Other launchers can consume stdin directly.
+	// Use a fixed exec adapter for both the tmux and direct runners; neither the
+	// prompt nor a shell expansion of it ever becomes a process argument.
+	return "/bin/sh", append([]string{"-c", `input=$1; shift; exec "$@" < "$input"`, "kontora-automation", input, binary}, args...)
+}
+
 func automationSpecHash(spec automation.Spec) string {
 	data, _ := json.Marshal(spec)
 	hash := sha256.Sum256(data)
@@ -118,74 +146,77 @@ func automationNumberFloor(cfg *config.Config, key string, spec automation.Spec)
 	return floor
 }
 
-func (d *Daemon) freezeAutomationRun(run automation.Run, cfg *config.Config) (automation.Run, error) {
-	fail := func(cause error) (automation.Run, error) {
-		d.failAutomationRun(run, cause, false)
-		if saved, err := d.automationStore.GetRun(run.AutomationID, run.N); err == nil {
-			run = saved
+// prepareAutomationAdmission runs before the store commits the allocation and
+// its overlap changes. It must not read or update the automation store.
+func (d *Daemon) prepareAutomationAdmission(run automation.Run, cfg *config.Config) (automation.PreparedRun, error) {
+	var prepared automation.PreparedRun
+	if run.Spec.BotID != "" {
+		bot, err := d.snapshotBot(cfg, run.Spec.BotID)
+		if err != nil {
+			d.log.Warn("freezing automation bot context", "bot", run.Spec.BotID, "err", err)
+			return prepared, errors.New("could not freeze automation bot context")
 		}
-		return run, cause
+		if bot == nil || bot.ID != run.Spec.BotID {
+			return prepared, errors.New("missing or mismatched automation bot context")
+		}
+		prepared.Bot = bot
+		if _, err := d.botLaunchURL(); err != nil {
+			return prepared, err
+		}
 	}
-	if run.Phase != "queued" || run.ResultPath != "" {
-		return run, automation.ErrConflict
+	paths, err := d.freezeAutomationLaunch(run, cfg)
+	if err == nil {
+		prepared.LogPath, prepared.ResultPath = paths.Composed, paths.Result
 	}
+	return prepared, err
+}
+
+func (d *Daemon) freezeAutomationLaunch(run automation.Run, cfg *config.Config) (automationLaunchPaths, error) {
 	root, err := filepath.Abs(config.ExpandTilde(cfg.LogsDir))
 	if err != nil {
-		return fail(err)
+		return automationLaunchPaths{}, err
 	}
 	if err := makeAutomationDirectory(root); err != nil {
-		return fail(err)
+		return automationLaunchPaths{}, err
 	}
 	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
-		return fail(err)
+		return automationLaunchPaths{}, err
 	}
 	parent := filepath.Join(root, "automations", run.Key)
-	for _, path := range []string{filepath.Dir(parent), parent} {
-		if err := privateAutomationDirectory(path); err != nil {
-			return fail(err)
-		}
-	}
-	dir := filepath.Join(parent, fmt.Sprint(run.N))
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		return fail(fmt.Errorf("reserving run artifacts: %w", err))
-	}
-	if err := syncAutomationDirectory(parent); err != nil {
-		return fail(err)
-	}
-	paths := automationPaths(dir)
-	updated, err := d.automationStore.UpdateRun(run.AutomationID, run.N, func(r *automation.Run) error {
-		if r.Phase != "queued" || r.ResultPath != "" {
-			return automation.ErrConflict
-		}
-		r.LogPath, r.ResultPath = paths.Composed, paths.Result
-		return nil
-	})
-	if err != nil {
-		return fail(err)
-	}
-	run = updated
-	for _, path := range []string{paths.Capture, paths.Agent, paths.Hooks, paths.Composed} {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
-		if err != nil {
-			return fail(err)
-		}
-		if err := errors.Join(f.Sync(), f.Close()); err != nil {
-			return fail(err)
-		}
-	}
+	paths := automationPaths(filepath.Join(parent, fmt.Sprint(run.N)))
 	launch, err := d.resolveAutomationLaunch(run, cfg, paths)
 	if err != nil {
-		return fail(err)
+		return automationLaunchPaths{}, err
 	}
 	data, err := json.Marshal(launch)
 	if err != nil {
-		return fail(err)
+		return automationLaunchPaths{}, err
 	}
-	if err := durableConfigWrite(filepath.Join(dir, "launch.json"), data, 0o600); err != nil {
-		return fail(err)
+	for _, path := range []string{filepath.Dir(parent), parent} {
+		if err := privateAutomationDirectory(path); err != nil {
+			return automationLaunchPaths{}, err
+		}
 	}
-	return run, nil
+	if err := os.Mkdir(paths.Dir, 0o700); err != nil {
+		return automationLaunchPaths{}, fmt.Errorf("reserving run artifacts: %w", err)
+	}
+	if err := syncAutomationDirectory(parent); err != nil {
+		return automationLaunchPaths{}, err
+	}
+	for _, path := range []string{paths.Capture, paths.Agent, paths.Hooks, paths.Composed} {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+		if err != nil {
+			return automationLaunchPaths{}, err
+		}
+		if err := errors.Join(f.Sync(), f.Close()); err != nil {
+			return automationLaunchPaths{}, err
+		}
+	}
+	if err := durableConfigWrite(filepath.Join(paths.Dir, "launch.json"), data, 0o600); err != nil {
+		return automationLaunchPaths{}, err
+	}
+	return paths, nil
 }
 
 func (d *Daemon) resolveAutomationLaunch(run automation.Run, cfg *config.Config, paths automationLaunchPaths) (automationLaunch, error) {
@@ -232,7 +263,7 @@ func (d *Daemon) resolveAutomationLaunch(run automation.Run, cfg *config.Config,
 	project, _, _ := cfg.ProjectFor(run.Spec.Path)
 	launch := automationLaunch{Version: 1, AutomationID: run.AutomationID, Number: run.N, InvocationID: run.InvocationID, SpecHash: automationSpecHash(run.Spec),
 		Executable: binary, Agent: automationLaunchAgent{Binary: agent.Binary, Args: slices.Clone(agent.Args), FailurePatterns: slices.Clone(agent.FailurePatterns), Effort: agent.Effort, CheckpointCompactionTokens: agent.CheckpointCompactionTokens},
-		Env: automationLaunchEnv(cfg, agent, d.configPath, run), Model: model, Effort: effort, Project: project, RepoPath: repo, Checkout: checkout, Worktree: repo, Timeout: timeout, Paths: paths, Hooks: map[string][]hook.Spec{}}
+		Env: d.automationLaunchEnv(cfg, agent, run), Model: model, Effort: effort, Project: project, RepoPath: repo, Checkout: checkout, Worktree: repo, Timeout: timeout, Paths: paths, Hooks: map[string][]hook.Spec{}}
 	if run.Spec.Workspace == "worktree" {
 		launch.Worktree, err = filepath.Abs(d.worktrees.Path(filepath.Base(repo), fmt.Sprintf("%s-%d", run.AutomationID, run.N)))
 		if err != nil {
@@ -249,11 +280,11 @@ func (d *Daemon) resolveAutomationLaunch(run automation.Run, cfg *config.Config,
 }
 
 func automationReservedEnv(key string) bool {
-	return strings.HasPrefix(key, "KONTORA_RESULT_") || strings.HasPrefix(key, "KONTORA_OPERATOR_") || strings.HasPrefix(key, "KONTORA_MANAGED_") || strings.HasPrefix(key, "KONTORA_ASSISTANT_") || key == "KONTORA_TICKET_ID" || key == "KONTORA_TICKET_FILE" || key == "KONTORA_STAGE" || key == "KONTORA_INVOCATION_ID" || key == "KONTORA_CHECKPOINT_FILE" || key == "KONTORA_AUTOMATION_ID" || key == "KONTORA_RUN_NUMBER"
+	return strings.HasPrefix(key, "KONTORA_RESULT_") || strings.HasPrefix(key, "KONTORA_OPERATOR_") || strings.HasPrefix(key, "KONTORA_MANAGED_") || strings.HasPrefix(key, "KONTORA_ASSISTANT_") || strings.HasPrefix(key, "KONTORA_BOT_") || key == "KONTORA_TICKET_ID" || key == "KONTORA_TICKET_FILE" || key == "KONTORA_STAGE" || key == "KONTORA_INVOCATION_ID" || key == "KONTORA_CHECKPOINT_FILE" || key == "KONTORA_AUTOMATION_ID" || key == "KONTORA_RUN_NUMBER"
 }
 
-func automationLaunchEnv(cfg *config.Config, agent config.Agent, configPath string, run automation.Run) map[string]string {
-	env := agentEnv(cfg, agent, configPath, run.Spec.Agent, "", "")
+func (d *Daemon) automationLaunchEnv(cfg *config.Config, agent config.Agent, run automation.Run) map[string]string {
+	env := agentEnv(cfg, agent, d.configPath, run.Spec.Agent, "", "")
 	// Empty agent values must also clear inherited variables, not merely remove a global override.
 	for key, value := range agent.Environment {
 		if value == "" {
@@ -262,6 +293,16 @@ func automationLaunchEnv(cfg *config.Config, agent config.Agent, configPath stri
 	}
 	for key := range env {
 		if automationReservedEnv(key) {
+			env[key] = ""
+		}
+	}
+	if run.Spec.BotID != "" {
+		for key, value := range env {
+			if d.matchesWebToken(cfg, value) {
+				env[key] = ""
+			}
+		}
+		for _, key := range []string{"KONTORA_TOKEN", "KONTORA_WEB_TOKEN", "KONTORA_URL", "KONTORA_CONFIG", "KONTORA_TICKETS_DIR", "TICKETS_DIR"} {
 			env[key] = ""
 		}
 	}

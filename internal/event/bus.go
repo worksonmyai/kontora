@@ -35,6 +35,9 @@ type Event struct {
 	At        time.Time `json:"at"`
 	ViaPlugin bool      `json:"via_plugin"`
 	Plugin    string    `json:"-"`
+	// TriggerChain is internal routing metadata, not part of the lifecycle payload.
+	// Consumers must treat it as immutable.
+	TriggerChain []string `json:"-"`
 }
 
 // PluginWrite names the writer to credit when Observe emits an event of the specified Kind.

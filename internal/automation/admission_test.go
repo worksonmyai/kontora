@@ -47,6 +47,29 @@ func TestAllocationDispositionSurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestSkippedBotRunDoesNotPrepare(t *testing.T) {
+	s, id, now := openTestStore(t)
+	spec := testSpec()
+	spec.BotID = "review"
+	require.NoError(t, s.Reconcile(map[string]Spec{"nightly": spec}, now))
+	row, err := s.Get(id)
+	require.NoError(t, err)
+	run, replay, err := s.AllocateWithOptions(id, "manual", "skip", time.Time{}, time.Time{}, now, AllocationOptions{
+		Decide: func(string, []Run) Admission { return Admission{SkipReason: "overlap"} },
+		Prepare: func(Run) (PreparedRun, error) {
+			t.Fatal("skipped run must not freeze bot context or launch artifacts")
+			return PreparedRun{}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.False(t, replay)
+	require.Equal(t, "terminal", run.Phase)
+	require.Equal(t, "skipped", run.Outcome)
+	require.Equal(t, "overlap", run.Result)
+	require.Equal(t, row.Revision, run.DefinitionRevision)
+	require.Nil(t, run.Bot)
+}
+
 func TestAllocateDecidingSerializesPromotion(t *testing.T) {
 	for _, promoteFirst := range []bool{false, true} {
 		name := "replace before promotion"

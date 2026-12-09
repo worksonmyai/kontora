@@ -7,8 +7,17 @@ import (
 	"time"
 )
 
-// FieldScheduledAt is the frontmatter key holding a ticket's pickup time.
-const FieldScheduledAt = "scheduled_at"
+const (
+	// FieldScheduledAt is the frontmatter key holding a ticket's pickup time.
+	FieldScheduledAt = "scheduled_at"
+	// FieldScheduledTrigger holds the automation ancestry of that pickup.
+	FieldScheduledTrigger = "scheduled_trigger"
+)
+
+type scheduledTrigger struct {
+	At    string   `yaml:"at"`
+	Chain []string `yaml:"chain"`
+}
 
 // ParseSchedule reads a scheduled_at value. It is deliberately stricter than
 // the YAML timestamp resolver, which also accepts a space between the date and
@@ -59,16 +68,67 @@ func (t *Ticket) Schedule() (time.Time, bool) {
 
 // SetSchedule writes the normalized form of at into the frontmatter.
 func (t *Ticket) SetSchedule(at time.Time) error {
+	return t.SetScheduleWithTriggerChain(at, nil)
+}
+
+// SetScheduleWithTriggerChain replaces both the deadline and its ancestry.
+// They are saved in the same ticket write so a restart or failed write cannot
+// separate them. An ordinary reschedule replaces any previous bot ancestry.
+func (t *Ticket) SetScheduleWithTriggerChain(at time.Time, chain []string) error {
 	if t.Kind == KindEpic {
 		return fmt.Errorf("epics cannot be scheduled")
 	}
-	return t.SetField(FieldScheduledAt, FormatSchedule(at))
+	return t.updateSchedule(FormatSchedule(at), chain)
 }
 
-// ClearSchedule removes the field. Removing one that is not there is not an
-// error, so every lifecycle path can call it unconditionally.
+// ScheduleTriggerChain returns ancestry only for the schedule it was written
+// with, not for a different date hand-edited into the ticket. Invalid metadata
+// is ignored so it cannot make the rest of the ticket unreadable.
+func (t *Ticket) ScheduleTriggerChain() []string {
+	if t.ScheduledAt == "" || t.rawNode == nil {
+		return nil
+	}
+	// Only read a direct key written with the schedule, not an inherited one.
+	nodes := t.rawNode.Content
+	for i := 0; i+1 < len(nodes); i += 2 {
+		if nodes[i].Value == FieldScheduledTrigger {
+			var trigger scheduledTrigger
+			if err := nodes[i+1].Decode(&trigger); err == nil && trigger.At == t.ScheduledAt {
+				return trigger.Chain
+			}
+			break
+		}
+	}
+	return nil
+}
+
+// ClearSchedule removes the deadline and its ancestry together. Removing
+// fields that are not there is not an error.
 func (t *Ticket) ClearSchedule() error {
-	return t.DeleteField(FieldScheduledAt)
+	return t.updateSchedule("", nil)
+}
+
+func (t *Ticket) updateSchedule(at string, chain []string) error {
+	candidate := t.Clone()
+	if at == "" {
+		if err := candidate.deleteFieldNode(FieldScheduledAt); err != nil {
+			return err
+		}
+	} else if err := candidate.setFieldNode(FieldScheduledAt, at); err != nil {
+		return err
+	}
+	if len(chain) == 0 {
+		if err := candidate.deleteFieldNode(FieldScheduledTrigger); err != nil {
+			return err
+		}
+	} else if err := candidate.setFieldNode(FieldScheduledTrigger, scheduledTrigger{At: at, Chain: chain}); err != nil {
+		return err
+	}
+	if err := candidate.syncFromNode(); err != nil {
+		return err
+	}
+	*t = *candidate
+	return nil
 }
 
 // scheduleLocalLayouts are the zoneless spellings ParseScheduleFlex accepts

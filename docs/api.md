@@ -244,6 +244,33 @@ To retry applying the configuration, send an explicit conditional PUT with the s
 Do not automatically retry after a transport failure or an unrecognized response: the save outcome is uncertain.
 A successful reload does not remove the restart requirement for restart-only settings.
 
+### Bots
+
+Bot operator routes use the board's normal authentication. Bot execution
+credentials cannot call these routes or approve an Assistant action.
+
+| Method and path | Behavior |
+|-----------------|----------|
+| `GET /api/bots` | List profiles and report whether this board supports bots. |
+| `GET /api/bots/{botID}` | Get chats, attached definitions, retained runs, terminal questions, action receipts, and memory history. |
+| `PUT /api/bots/{botID}` | Create or edit a profile with `name`, `agent`, optional `brief`, and optional `project`. Set `create_only: true` to get `409` if the profile already exists. |
+| `DELETE /api/bots/{botID}` | Delete an unattached profile and retire its ID. |
+| `GET`, `POST /api/bots/{botID}/threads` | List or create chats. Creation starts no model work. |
+| `GET /api/bots/{botID}/threads/{id}` | Get a chat. A thread for another bot returns `404`. |
+| `POST /api/bots/{botID}/threads/{id}/messages` | Submit a turn using the Assistant message format. Reuse its `submission_id` and original input when retrying the same turn. For a saved answer, use the thread's `answer_submission_id`. |
+| `POST /api/bots/{botID}/memory/undo` | Restore `revision` as a new revision. `expected` must match the current revision. |
+| `POST /api/bots/{botID}/runs/{automationID}/{n}/followup` | Prepare a chat linked to the exact run when its `followup_available` field is true. If `answer` is supplied, save it and return the same chat for a matching retry. Send a message separately. |
+
+Chat activity, stream, and stop use the bot-scoped thread URL followed by
+`/activity`, `/stream`, and `/stop`. Ticket details include `bot_actions` for
+linked actions. Each receipt names the source chat turn or automation run.
+
+The runtime receives a short-lived bearer credential for `POST /api/bot-tool`
+and the bot tool's Model Context Protocol route at `POST /api/bot-mcp`. Tool
+requests supply `name`, `request_id`, and `arguments` (a JSON object encoded as
+a string). Do not reuse a request ID for different arguments in one execution.
+If a receipt reports `uncertain`, check the board before submitting another write.
+
 ### Automations
 
 See [Automations](automations.md) for timing, overlap, workspaces, and recovery.
@@ -306,7 +333,9 @@ Explicit keys must use lowercase kebab-case, start with a letter, and contain at
 Matching retries return the recorded definition; different inputs with the same identity return `409`.
 Success returns `201`, including on a retry.
 
-Only the fields shown inside `definition` are editable.
+The fields shown inside `definition` are editable, along with optional `bot_id`
+and `unattended`. An unattended grant requires a bot attachment. Changing an
+existing attachment clears its grant; grant writes in a separate update.
 Defaults are `timezone: UTC`, `workspace: worktree`, `overlap: skip`, `timeout: 30m`, and `enabled: false`.
 Use a configured agent and repository. A model override requires a supported agent.
 `workspace` is `worktree` or `repo`; `overlap` is `skip`, `queue`, or `replace`.

@@ -32,6 +32,7 @@ export function kontoraPalette() {
       { id: 'nav-archive',  view: 'archive',  label: 'Archive',        glyph: '▥' },
       { id: 'nav-new',      view: 'new',      label: 'New ticket',     glyph: '+' },
       { id: 'nav-settings', view: 'settings', label: 'Settings',       glyph: '⚙' },
+      { id: 'nav-bots',     view: 'bots',     label: 'Bots',           glyph: '◇' },
       { id: 'nav-sidebar',  act: 'sidebar',   label: 'Toggle sidebar', glyph: '⌸' },
       { id: 'nav-theme',    act: 'theme',     label: 'Cycle theme',   glyph: '☀', meta: 'c t' },
     ],

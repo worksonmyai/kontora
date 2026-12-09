@@ -53,11 +53,17 @@ func (d *Daemon) withTicketMutationContext(ctx context.Context, fn func(app.Muta
 	return d.withTicketMutationScope(ctx, notify.OriginRequest, fn)
 }
 
-// Lock order is the board mutation lock, routing admission, then d.mu.
-// Callbacks must use the scoped repository, not public daemon methods.
+// Lock order is the board mutation lock, its routing admission, automationMu
+// (only for bot calls), then d.mu. Callbacks must use the scoped repository,
+// not public daemon methods.
 func (d *Daemon) withTicketMutationScope(ctx context.Context, origin notify.Origin, fn func(app.MutationRepository) error) error {
 	dir := expandTilde(d.config().TicketsDir)
 	return ticket.WithOfflineWriteContext(ctx, dir, func() error {
+		unlock, err := d.lockBotMutation(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		if err := lockWithContext(ctx, &d.mu); err != nil {
 			return err
 		}
@@ -105,6 +111,12 @@ func (r *daemonServiceRepository) List() ([]*app.StoredTicket, error) {
 		result = append(result, &app.StoredTicket{Ticket: ts.ticket.Clone(), FilePath: ts.filePath})
 	}
 	return result, nil
+}
+
+// ticketWrite carries independent attribution for the lifecycle observation of a write.
+type ticketWrite struct {
+	plugin       event.PluginWrite
+	triggerChain []string
 }
 
 type daemonMutationRepository struct {
@@ -221,9 +233,9 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 			return err
 		}
 	}
-	var write event.PluginWrite
+	write := ticketWrite{triggerChain: botTriggerChain(r.ctx)}
 	if name := pluginWriter(r.ctx); name != "" && current.Ticket.Status != t.Status {
-		write = event.PluginWrite{Name: name, Kind: event.StatusChanged}
+		write.plugin = event.PluginWrite{Name: name, Kind: event.StatusChanged}
 	}
 	modTime, err := r.d.writeOrdinaryTicketFile(t, st.FilePath, r.origin, write)
 	if err != nil {
@@ -244,9 +256,11 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 	r.d.reconcileDependenciesLocked(t.ID)
 	r.d.signalWorkflowWait()
 	if t.Kind == ticket.KindEpic {
-		r.d.rederiveEpicLocked(t.ID, "", epicPluginChange{})
+		r.d.rederiveEpicLocked(t.ID, "", epicPluginChange{triggerChain: write.triggerChain})
 	} else {
-		r.d.rederiveEpicMoveLocked(previous, t, epicPluginChange{writer: write.Name, beforeChild: current.Ticket})
+		r.d.rederiveEpicMoveLocked(previous, t, epicPluginChange{
+			writer: write.plugin.Name, beforeChild: current.Ticket, triggerChain: write.triggerChain,
+		})
 	}
 	return nil
 }

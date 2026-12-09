@@ -48,20 +48,21 @@ const MOBILE_ASSISTANT_PROPOSAL = `
   </section>
 </template>`;
 
-const assistantTranscript = (mobile = false) => `
+const assistantTranscript = (mobile = false, bot = false) => `
 <div x-show="assistantReadError" x-cloak role="status" class="font-mono text-[11px] text-warn">
   <span x-text="'Transcript updates unavailable. ' + assistantReadError"></span>
   <button type="button" x-show="assistantReadRetryable && assistantReadRetries > 4" @click="assistantRetryActivity()" class="underline">Retry</button>
 </div>
-<div x-show="companionThread()" x-html="companionEvidenceMarkup"></div>
+${bot ? '' : '<div x-show="companionThread()" x-html="companionEvidenceMarkup"></div>'}
 <template x-if="!assistantMessages.length && !assistantEvents.length">
   <div class="m-auto max-w-[300px] text-center flex flex-col gap-2">
+    ${bot ? '<p class="text-[13px] text-tx-2 m-0">Send a message when you’re ready to start.</p>' : `
     <p class="text-[13px] text-tx-2 m-0" x-text="companionThread() ? 'Ask about the captured records.' : 'Ask about the board.'"></p>
     <p x-show="companionThread()" class="companion-note">Explanations use recorded evidence. The companion cannot run commands or change tickets.</p>
     <p x-show="!companionThread()" class="text-[11.5px] leading-[1.6] text-surface-600 m-0">Ask what is running, why a ticket is stuck, or what the last run changed. Writes use the same API as the CLI.</p>
     <template x-if="assistantEnabled() && !companionThread() && !assistantSecondaryContext()">
       <p class="text-[11.5px] leading-[1.6] text-surface-600 m-0">What does Worker limit do, and what is mine set to?</p>
-    </template>
+    </template>`}
   </div>
 </template>
 <template x-for="row in assistantThreadRows()" :key="row.key">
@@ -194,6 +195,7 @@ const MOBILE_ASSISTANT_COMPOSER = `
 // Keep desktop selectors stable. The mobile page mounts a separate copy of
 // each shared fragment; rewrite both the IDs and their static references.
 const pageIDs = markup => markup.replace(/((?:id|aria-describedby|aria-labelledby)="assistant-)/g, '$1page-');
+const botIDs = markup => markup.replace(/((?:id|aria-describedby|aria-labelledby)=")assistant-/g, '$1bot-assistant-');
 
 export function kontoraAssistantMarkup() {
   return {
@@ -205,5 +207,7 @@ export function kontoraAssistantMarkup() {
     assistantPageTranscriptMarkup: pageIDs(assistantTranscript(true)),
     assistantPageConfigureMarkup: pageIDs(ASSISTANT_CONFIGURE),
     assistantPageComposerMarkup: pageIDs(MOBILE_ASSISTANT_COMPOSER),
+    assistantBotTranscriptMarkup: botIDs(assistantTranscript(false, true)),
+    assistantBotComposerMarkup: botIDs(ASSISTANT_COMPOSER).replace('Message the assistant', 'Message the bot').replace('Ask about the board. / for commands, @ for a ticket', 'Message the bot…'),
   };
 }

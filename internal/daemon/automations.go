@@ -140,6 +140,16 @@ func (d *Daemon) AutomationRuns(id string) ([]automation.Run, error) {
 	return d.automationStore.Runs(id)
 }
 
+// botRuns includes history from automations that have since been detached or deleted.
+func (d *Daemon) botRuns(id string) ([]automation.Run, error) {
+	d.automationMu.Lock()
+	defer d.automationMu.Unlock()
+	if err := d.automationAvailableLocked(); err != nil {
+		return nil, err
+	}
+	return d.automationStore.BotRuns(id)
+}
+
 func (d *Daemon) RunAutomation(id, requestID string, input json.RawMessage) (automation.Run, error) {
 	d.automationMu.Lock()
 	defer d.automationMu.Unlock()
@@ -186,6 +196,10 @@ func (d *Daemon) acceptAutomationLocked(id, trigger, requestID string, scheduled
 }
 
 func (d *Daemon) acceptScopedAutomationLocked(id, trigger, requestID, plugin string, scheduledFor, next, now time.Time, input json.RawMessage) (automation.Run, error) {
+	return d.acceptChainedAutomationLocked(id, trigger, requestID, plugin, scheduledFor, next, now, input, nil)
+}
+
+func (d *Daemon) acceptChainedAutomationLocked(id, trigger, requestID, plugin string, scheduledFor, next, now time.Time, input json.RawMessage, chain []string) (automation.Run, error) {
 	var occupied automation.Run
 	decide := func(overlap string, unfinished []automation.Run) automation.Admission {
 		if trigger == "schedule" && now.Sub(scheduledFor) > time.Minute {
@@ -225,13 +239,13 @@ func (d *Daemon) acceptScopedAutomationLocked(id, trigger, requestID, plugin str
 	}
 	cfg := d.config()
 	run, replay, err := d.automationStore.AllocateWithOptions(id, trigger, requestID, scheduledFor, next, now, automation.AllocationOptions{
-		Plugin: plugin, Input: input, Decide: decide,
+		Plugin: plugin, Input: input, TriggerChain: chain, Decide: decide,
 		NumberFloor: func(key string, spec automation.Spec) uint64 { return automationNumberFloor(cfg, key, spec) },
+		Prepare: func(run automation.Run) (automation.PreparedRun, error) {
+			return d.prepareAutomationAdmission(run, cfg)
+		},
 	})
 	if err != nil || replay || run.Phase == "terminal" {
-		return run, err
-	}
-	if run, err = d.freezeAutomationRun(run, cfg); err != nil {
 		return run, err
 	}
 	if occupied.N == 0 {
@@ -392,26 +406,6 @@ func (d *Daemon) automationTick(now time.Time) error {
 			d.queueAutomationLocked(ready)
 		}
 	}
-	return nil
-}
-
-func (d *Daemon) publishAutomationConfig(next *config.Config) error {
-	d.automationMu.Lock()
-	defer d.automationMu.Unlock()
-	if d.automationStore != nil && d.automationErr == nil {
-		if err := d.reconcileAutomationConfigLocked(next); err != nil {
-			if !errors.Is(err, automation.ErrUnavailable) {
-				return err
-			}
-			d.automationErr = err
-			d.automationEventRoutes.Store(nil)
-			d.log.Error("automations unavailable", "err", err)
-		}
-	}
-	d.mu.Lock()
-	d.resizePoolsLocked(next.MaxConcurrentAgents, next.MaxConcurrentEpicSupervisors)
-	d.cfg.Store(next)
-	d.mu.Unlock()
 	return nil
 }
 

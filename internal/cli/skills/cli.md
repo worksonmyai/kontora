@@ -1164,6 +1164,8 @@ Automatic runs default to disabled.
 - `--workspace MODE` — `worktree` (default) or `repo`.
 - `--overlap POLICY` — `skip` (default), `queue`, or `replace`.
 - `--timeout DURATION` — positive duration, default `30m`.
+- `--bot-id ID` — optional bot profile to attach.
+- `--unattended` — grant supported board writes to runs with a bot attached; default false.
 - `--enabled` — enable automatic runs, default false. `--enabled=false` sets false explicitly.
 - `--request-id ID` — stable request identity, generated once when omitted.
 
@@ -1183,12 +1185,15 @@ uncertain response and repeat the same inputs with the same request ID.
 `kontora automation update REF [flags]` changes only explicitly supplied fields.
 Accepts every specification flag from `new` except the immutable `--key`:
 `--name`, `--prompt-file`, `--path`, `--agent`, `--model`, `--schedule`,
-`--timezone`, `--workspace`, `--overlap`, `--timeout`, and `--enabled`.
+`--timezone`, `--workspace`, `--overlap`, `--timeout`, `--bot-id`,
+`--unattended`, and `--enabled`.
 At least one field is required. The CLI fetches the definition, preserves omitted
 fields, and submits the complete specification. `--model ''` clears the override;
 `--enabled=false` disables automatic runs. `--prompt-file -` reads stdin.
 Update preserves event triggers. Use `--schedule ''` to remove a schedule if event triggers are already set.
-Update does not accept `--request-id`.
+`--bot-id ''` detaches the bot. Attach or change the bot first, then grant writes
+with `--unattended=true` in a separate update. Use `--unattended=false` to revoke
+the grant. Update does not accept `--request-id`.
 
 `--revision N` supplies a positive expected revision. Otherwise the CLI uses the
 fetched revision. Delete, pause, and resume use the same policy. Stale revisions
@@ -1198,10 +1203,28 @@ repeating a change.
 ## kontora automation duplicate
 
 `kontora automation duplicate REF [flags]` copies the specification into a new,
-disabled definition. The copy keeps the event triggers. Accepts `--name NAME`, `--key KEY`, `--enabled`, and
+disabled definition. The copy keeps the event triggers and bot attachment.
+It does not keep an unattended grant. Accepts `--name NAME`, `--key KEY`, `--enabled`, and
 `--request-id ID`. The default name is `<name> (copy)`; the server derives the key
 when omitted. Retry with unchanged source inputs and the same request ID.
 Changed inputs under the same request ID remain a conflict.
+
+## kontora bot-tool
+
+An attached automation uses `kontora bot-tool [--request-id ID] OPERATION 'JSON-ARGUMENTS'`
+with its execution credential. The daemon supplies the connection; the command
+has no shared-token or offline fallback. For example:
+
+```sh
+kontora bot-tool memory.read '{}'
+kontora bot-tool question.submit '{"text":"Which report should I prioritize?"}'
+```
+
+Automation runs cannot write memory through bot tools. Only runs with an active
+unattended grant can change the board through these tools. If you omit the request
+ID, the command prints one to standard error before sending. To retry within one
+execution, pass the original ID, operation, and exact JSON text, including spaces.
+If the outcome is uncertain, check the board first.
 
 ## kontora automation delete
 

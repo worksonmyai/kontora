@@ -11,11 +11,11 @@ const deferred = () => { let resolve, reject; const promise = new Promise((a, b)
 const response = (data = {}, status = 200, tag = '') => ({ ok: status >= 200 && status < 300, status, headers: { get: () => tag }, json: async () => data });
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
-function harness(fetcher = () => response(), { storageFails = false, stored = {} } = {}) {
+function harness(fetcher = () => response(), { storageFails = false, stored = {}, botID = '' } = {}) {
   const timers = new Map(), intervals = new Map(), frames = new Map(), streams = [], requests = [];
   let serial = 0;
   const context = vm.createContext({
-    AbortController, TextEncoder, Date, console,
+    AbortController, TextEncoder, Date, console, crypto: globalThis.crypto,
     localStorage: { getItem(key) { if (storageFails) throw Error('private'); return stored[key] ?? null; }, setItem(key, value) { if (storageFails) throw Error('private'); stored[key] = value; } },
     document: { getElementById: () => null }, window: { addEventListener() {}, removeEventListener() {} },
     setTimeout: (cb, ms) => { timers.set(++serial, { cb, ms }); return serial; }, clearTimeout: id => timers.delete(id),
@@ -30,7 +30,7 @@ function harness(fetcher = () => response(), { storageFails = false, stored = {}
       emit(name, data = {}) { this.handlers.get(name)?.({ data: JSON.stringify(data) }); }
     },
   });
-  vm.runInContext(source + '\nthis.state = Object.assign(kontoraAssistant(), kontoraCompanion(), kontoraAssistantMarkup()); this.stream = assistantStream;', context);
+  vm.runInContext(source + '\nthis.state = Object.assign(kontoraAssistant(' + JSON.stringify(botID) + '), kontoraCompanion(), kontoraAssistantMarkup()); this.stream = assistantStream;', context);
   const state = context.state;
   Object.assign(state, { assistantOpen: true, assistantAgent: { enabled: true }, assistantThread: { id: 'a', autonomy: 'ask' },
     isSecondary: () => false, $nextTick() {}, tickets: [], selectedTicket: null });
@@ -123,6 +123,82 @@ for (const storageFails of [false, true]) {
     h.state.assistantDestroy();
   });
 }
+
+for (const answer of [false, true]) {
+  test(`bot retries reuse the submission ID for ${answer ? 'a saved answer' : 'an ordinary message'}`, async () => {
+    const sent = [], admitted = {};
+    let showAdmission = false;
+    const h = harness((url, options) => {
+      if (!url.endsWith('/messages')) return response(showAdmission ? { autonomy: 'auto', submissions: { ...admitted } } : { autonomy: 'auto' });
+      const body = JSON.parse(options.body);
+      sent.push(body);
+      admitted[body.submission_id] ||= Object.keys(admitted).length + 1;
+      if (sent.length === 1) throw Error('lost accepted response');
+      return response({}, 202);
+    }, { botID: 'scout' });
+    const thread = { id: 'botsaved', autonomy: 'auto', ...(answer ? { answer_submission_id: 'run-answer' } : {}) };
+    h.state.assistantMountBot(thread, {}, 'Same text');
+    await flush();
+    await h.state.sendAssistantMessage();
+    await flush();
+    assert.equal(h.state.assistantDraft, 'Same text');
+    assert.match(h.state.assistantError, /lost accepted response/);
+    assert.ok(sent[0].submission_id);
+    if (answer) assert.equal(sent[0].submission_id, thread.answer_submission_id);
+
+    h.state.setAssistantAutonomy('read');
+    h.state._mergeAssistantActivity({ running: true, autonomy: 'auto' });
+    assert.equal(h.state.assistantAutonomy, 'auto', 'the running turn still reports Auto');
+    assert.equal(h.state.assistantEffectiveAutonomy(), 'read', 'the next turn still uses the selected mode');
+    h.state._mergeAssistantActivity({ running: false, autonomy: 'auto' });
+    showAdmission = true;
+    await h.state.sendAssistantMessage();
+    assert.equal(sent[1].submission_id, sent[0].submission_id);
+    assert.equal(sent[1].autonomy, 'read');
+    assert.equal(h.state.assistantDraft, '');
+
+    h.edit('Same text');
+    await h.state.sendAssistantMessage();
+    assert.notEqual(sent[2].submission_id, sent[0].submission_id);
+    assert.equal(sent[2].autonomy, 'read');
+    h.state.assistantDestroy();
+  });
+}
+
+test('bot activity acknowledges an accepted submission by ID without clearing a newer draft', async () => {
+  for (const edit of [false, true]) {
+    let sent;
+    const read = deferred();
+    const h = harness((url, options) => {
+      if (url.endsWith('/messages')) {
+        sent = JSON.parse(options.body);
+        throw Error('response lost');
+      }
+      return sent ? read.promise : response({});
+    }, { botID: 'scout' });
+    h.state.assistantMountBot({ id: 'botsaved', autonomy: 'ask' }, {}, 'Identical text');
+    await flush();
+    await h.state.sendAssistantMessage();
+    assert.equal(h.state.assistantDraft, 'Identical text');
+    if (edit) { h.edit(''); h.edit('Identical text'); }
+    read.resolve(response({
+      running: true, submissions: { [sent.submission_id]: 2 },
+      messages: [{ n: 1, text: 'Identical text', error: 'earlier turn failed' }],
+    }));
+    await flush();
+    assert.equal(h.state.assistantDraft, edit ? 'Identical text' : '');
+    assert.equal(h.state.assistantError, null);
+    assert.equal(h.state.assistantStreaming, true);
+    h.state.assistantDestroy();
+  }
+});
+
+test('bot mount cannot restore a saved answer after admission but before a usable transcript', () => {
+  const h = harness(() => response({}), { botID: 'scout' });
+  h.state.assistantMountBot({ id: 'botsaved', turns: 1, autonomy: 'ask' }, {}, 'Prepared saved answer');
+  assert.equal(h.state.assistantDraft, '');
+  h.state.assistantDestroy();
+});
 
 for (const reset of ['delete', 'failed selection']) {
   test(`audit32-ownership ${reset} displays and submits the future permission`, async () => {

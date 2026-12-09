@@ -30,10 +30,6 @@ func discoverControlAuthority(dir string) error {
 	return fmt.Errorf("%w: board %s has durable orchestrator authority; managed execution remains disabled pending authority and integration support", ticket.ErrManaged, authority.BoardID)
 }
 
-func (d *Daemon) ordinaryMutationAllowed(id string) error {
-	return d.ordinaryMutationAllowedContext(context.Background(), id)
-}
-
 func (d *Daemon) ordinaryMutationAllowedContext(ctx context.Context, id string) error {
 	if err := ticket.CheckBoardControl(expandTilde(d.config().TicketsDir)); err != nil {
 		return fmt.Errorf("%w: %w", web.ErrInvalidState, err)

@@ -156,6 +156,8 @@ func (opts *automationFlags) addFlags(fs *flag.FlagSet, sub string) {
 		fs.StringVar(&opts.spec.Workspace, "workspace", defaults.Workspace, "worktree or repo")
 		fs.StringVar(&opts.spec.Overlap, "overlap", defaults.Overlap, "skip, queue or replace")
 		fs.StringVar(&opts.spec.Timeout, "timeout", defaults.Timeout, "positive run timeout")
+		fs.StringVar(&opts.spec.BotID, "bot-id", "", "bot profile ID (empty detaches it)")
+		fs.BoolVar(&opts.spec.Unattended, "unattended", false, "grant board writes to future attached runs")
 	}
 	if sub == "new" || sub == "duplicate" {
 		fs.StringVar(&opts.key, "key", "", "configuration key (derived from name when empty)")
@@ -241,7 +243,7 @@ func (opts automationFlags) validateMutation(sub, ref string) error {
 }
 
 func (opts automationFlags) hasChanges() bool {
-	for _, name := range []string{"name", "prompt-file", "path", "agent", "model", "schedule", "timezone", "workspace", "overlap", "timeout", "enabled"} {
+	for _, name := range []string{"name", "prompt-file", "path", "agent", "model", "schedule", "timezone", "workspace", "overlap", "timeout", "enabled", "bot-id", "unattended"} {
 		if opts.set[name] {
 			return true
 		}
@@ -261,6 +263,7 @@ func (opts automationFlags) changes() cli.AutomationUpdate {
 		{"model", &opts.spec.Model, &changes.Model}, {"schedule", &opts.spec.Schedule, &changes.Schedule},
 		{"timezone", &opts.spec.Timezone, &changes.Timezone}, {"workspace", &opts.spec.Workspace, &changes.Workspace},
 		{"overlap", &opts.spec.Overlap, &changes.Overlap}, {"timeout", &opts.spec.Timeout, &changes.Timeout},
+		{"bot-id", &opts.spec.BotID, &changes.BotID},
 	} {
 		if opts.set[field.name] {
 			*field.target = field.value
@@ -268,6 +271,9 @@ func (opts automationFlags) changes() cli.AutomationUpdate {
 	}
 	if opts.set["enabled"] {
 		changes.Enabled = &opts.spec.Enabled
+	}
+	if opts.set["unattended"] {
+		changes.Unattended = &opts.spec.Unattended
 	}
 	return changes
 }
@@ -333,6 +339,7 @@ func executeAutomationTarget(c *remote.Client, sub, id string, opts automationFl
 			spec.Name = opts.spec.Name
 		}
 		spec.Enabled = opts.spec.Enabled
+		spec.Unattended = false
 		return definition(cli.NewAutomation(c, opts.key, opts.requestID, spec, diagnostics))
 	case "pause":
 		return definition(cli.PauseAutomation(c, id, opts.revision))

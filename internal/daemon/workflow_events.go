@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -35,6 +36,7 @@ type workflowEvent struct {
 	Deployment   *web.DeploymentReleaseRequest `json:"deployment,omitempty"`
 	Receipt      *ticket.WorkflowReceipt       `json:"receipt"`
 	Applications []*workflowEventApplication   `json:"applications,omitempty"`
+	TriggerChain []string                      `json:"trigger_chain,omitempty"`
 }
 
 // Every application is journaled before changing its ticket. A deployment event
@@ -372,10 +374,16 @@ func setReleaseWake(after *pipeline.GraphAdvance, w *ticket.WorkflowWait, port s
 // WorkflowRelease acknowledges durable acceptance, even if applying the
 // selected transition must wait for recovery.
 func (d *Daemon) WorkflowRelease(id string, req web.WorkflowReleaseRequest) (*ticket.WorkflowReceipt, error) {
+	return d.workflowRelease(context.Background(), id, req)
+}
+
+func (d *Daemon) workflowRelease(ctx context.Context, id string, req web.WorkflowReleaseRequest) (*ticket.WorkflowReceipt, error) {
 	if err := req.Validate(); err != nil {
 		return nil, workflowReleaseConflict(err.Error())
 	}
-	workflowEventsMu.Lock()
+	if err := lockWithContext(ctx, &workflowEventsMu); err != nil {
+		return nil, err
+	}
 	defer workflowEventsMu.Unlock()
 	d.reconcileControlTransitionsLocked()
 	path, previous, err := d.readManualRelease(req.RequestID)
@@ -385,17 +393,18 @@ func (d *Daemon) WorkflowRelease(id string, req web.WorkflowReleaseRequest) (*ti
 	if previous != nil {
 		return d.retryManualRelease(path, previous, id, req)
 	}
-	release, err := d.ordinaryMutationAdmission(id)
+	release, err := d.ordinaryMutationAdmissionContext(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 	receipt := &ticket.WorkflowReceipt{ID: workflowEventKey("human", req.RequestID), RequestID: req.RequestID,
 		Reason: req.Reason, Operator: req.Operator}
-	event := &workflowEvent{Version: 1, Kind: "human", TicketID: id, Human: &req, Receipt: receipt}
+	event := &workflowEvent{Version: 1, Kind: "human", TicketID: id, Human: &req, Receipt: receipt,
+		TriggerChain: slices.Clone(botTriggerChain(ctx))}
 	// Linearize identity validation and durable acceptance against lifecycle
 	// mutations. Application happens afterwards, outside both board and d.mu.
-	err = d.withTicketMutation(func(repo app.MutationRepository) error {
+	err = d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		// Another daemon on this board can accept the ID between lock acquisitions.
 		var lookupErr error
 		path, previous, lookupErr = d.readManualRelease(req.RequestID)
@@ -433,6 +442,9 @@ func (d *Daemon) WorkflowRelease(id string, req web.WorkflowReleaseRequest) (*ti
 			return err
 		}
 		event.Applications = []*workflowEventApplication{application}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return saveWorkflowEvent(path, event)
 	})
 	if err != nil {
@@ -726,7 +738,13 @@ func (d *Daemon) applyWorkflowEvent(event *workflowEvent, application *workflowE
 	if !application.matchesSource(t, path) {
 		return errExecutionChanged
 	}
-	saved, err := d.patchWorkflowWait(t, path, func(current *ticket.Ticket) error {
+	// This receipt is already accepted: replay may outlive the caller, but it
+	// must still attribute status events to the original bot trigger chain.
+	ctx := context.Background()
+	if len(event.TriggerChain) != 0 {
+		ctx = context.WithValue(ctx, botTriggerChainKey{}, event.TriggerChain)
+	}
+	saved, err := d.patchWorkflowWaitContext(ctx, t, path, func(current *ticket.Ticket) error {
 		if current.Status != ticket.StatusPaused || current.GraphState.Wait.Disarmed || current.GraphState.Wait.Phase != "pending" {
 			return errExecutionChanged
 		}

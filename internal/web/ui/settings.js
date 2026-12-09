@@ -2346,6 +2346,7 @@ export function kontoraSettings() {
     // The one place currentView changes. Opening Settings loads it; leaving a
     // dirty Settings opens the guard instead of navigating.
     async gotoView(view, navigation = ++this._navigationSeq, destination = view) {
+      if (view === 'bots' && typeof destination === 'string') return this.botsOpen();
       if (view !== 'settings' && !this.settingsConfirmLeave(destination)) return false;
       if (this.currentView === 'settings' && view !== 'settings') {
         ++this._settingsRevealSeq;
@@ -2371,6 +2372,7 @@ export function kontoraSettings() {
         this._stopActivityPoll();
         this.closeTerminal();
       }
+      if (this.currentView === 'bots' && view !== 'bots') this.botsLeave();
       if (this.currentView === 'stats' && view !== 'stats') this.closeStats();
       if (this.currentView === 'archive' && view !== 'archive') this.closeArchive();
       if (view !== 'board' && this.selectedTicket && this.epicIsAgent(this.selectedTicket)) this.closeDetail(false);
@@ -2384,6 +2386,7 @@ export function kontoraSettings() {
         this.writeHash();
         return true;
       }
+      if (view === 'bots') { this.currentView = 'bots'; return true; }
       if (view === 'assistant' && this.isMobile) {
         this.currentView = 'assistant';
         return true;

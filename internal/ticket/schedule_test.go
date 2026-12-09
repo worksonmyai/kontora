@@ -103,6 +103,40 @@ func TestTicketSchedule(t *testing.T) {
 	})
 }
 
+func TestScheduleTriggerChain(t *testing.T) {
+	at := time.Date(2099, 9, 1, 9, 0, 0, 0, time.UTC)
+	chain := []string{"automation-a", "automation-b"}
+	for _, tc := range []struct {
+		name   string
+		change func(*Ticket) error
+		want   []string
+	}{
+		{name: "round trip", want: chain},
+		{name: "clear", change: (*Ticket).ClearSchedule},
+		{name: "ordinary reschedule to same time", change: func(tk *Ticket) error { return tk.SetSchedule(at) }},
+		{name: "hand-edited time", change: func(tk *Ticket) error {
+			return tk.SetField(FieldScheduledAt, FormatSchedule(at.Add(time.Hour)))
+		}},
+		{name: "malformed metadata", change: func(tk *Ticket) error {
+			return tk.SetField(FieldScheduledTrigger, "not automation metadata")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tk, err := ParseBytes([]byte("---\nid: kon-1\nstatus: open\n---\n"))
+			require.NoError(t, err)
+			require.NoError(t, tk.SetScheduleWithTriggerChain(at, chain))
+			if tc.change != nil {
+				require.NoError(t, tc.change(tk))
+			}
+			data, err := tk.Marshal()
+			require.NoError(t, err)
+			tk, err = ParseBytes(data)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, tk.ScheduleTriggerChain())
+		})
+	}
+}
+
 func TestParseScheduleFlex(t *testing.T) {
 	// The local spellings are read in the runner's own zone, so the
 	// expectations are built there too.

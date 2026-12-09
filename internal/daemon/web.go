@@ -124,6 +124,7 @@ func (d *Daemon) GetTicket(id string) (web.TicketInfo, error) {
 	if snapshot != nil {
 		info.RunPreview = d.buildRunPreview(cfg, snapshot, path)
 	}
+	info.BotActions = d.botTicketActions(id)
 	return info, nil
 }
 
@@ -181,6 +182,16 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 	if err != nil {
 		return web.TicketInfo{}, fmt.Errorf("parsing prepared ticket: %w", err)
 	}
+	chain := botTriggerChain(ctx)
+	if at, scheduled := t.Schedule(); scheduled && len(chain) > 0 {
+		if err := t.SetScheduleWithTriggerChain(at, chain); err != nil {
+			return web.TicketInfo{}, fmt.Errorf("recording scheduled ticket ancestry: %w", err)
+		}
+		prepared.Data, err = t.Marshal()
+		if err != nil {
+			return web.TicketInfo{}, fmt.Errorf("serializing scheduled ticket: %w", err)
+		}
+	}
 	path := filepath.Join(config.ExpandTilde(cfg.TicketsDir), prepared.ID+".md")
 	var write event.PluginWrite
 	if name := pluginWriter(ctx); name != "" {
@@ -207,7 +218,7 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 		}
 		// A new child moves its epic; a new epic settles against whatever children
 		// already name it.
-		change := epicPluginChange{writer: write.Name}
+		change := epicPluginChange{writer: write.Name, triggerChain: chain}
 		if t.Kind == ticket.KindEpic {
 			d.rederiveEpicLocked(t.ID, "", change)
 		} else {
@@ -349,7 +360,7 @@ func (d *Daemon) publishNewTicketLocked(ctx context.Context, t *ticket.Ticket, p
 	}
 	ts := newTicketState(t, path)
 	d.tickets[t.ID] = ts
-	d.observeTicket(t, origin, write)
+	d.observeTicket(t, origin, ticketWrite{plugin: write, triggerChain: botTriggerChain(ctx)})
 	return ts, nil
 }
 
@@ -622,7 +633,11 @@ func (d *Daemon) ordinaryMutationAdmissionContext(ctx context.Context, id string
 
 // DeleteTicket removes the ticket markdown file without triggering worktree cleanup.
 func (d *Daemon) DeleteTicket(id string) error {
-	err := d.withTicketMutation(func(repo app.MutationRepository) error {
+	return d.deleteTicket(context.Background(), id)
+}
+
+func (d *Daemon) deleteTicket(ctx context.Context, id string) error {
+	err := d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		ts, ok := d.tickets[id]
 		if !ok {
 			return web.ErrTicketNotFound
@@ -681,7 +696,7 @@ func (d *Daemon) DeleteTicket(id string) error {
 		delete(d.tickets, id)
 		d.forgetNotifyLocked(id)
 		if current.Parent != "" {
-			d.rederiveEpicLocked(current.Parent, "", epicPluginChange{})
+			d.rederiveEpicLocked(current.Parent, "", epicPluginChange{triggerChain: botTriggerChain(ctx)})
 		}
 		if err := os.Remove(sidecar); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -816,12 +831,16 @@ func (d *Daemon) pauseTicketRequest(ctx context.Context, id string) error {
 
 // RetryTicket resets a non-running ticket to todo and re-enqueues it.
 func (d *Daemon) RetryTicket(id string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.retryTicket(context.Background(), id)
+}
+
+func (d *Daemon) retryTicket(ctx context.Context, id string) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
-	return d.retryTicketRequest(context.Background(), id, true)
+	return d.retryTicketRequest(ctx, id, true)
 }
 
 func (d *Daemon) prepareActiveEpicRun(svc *app.Service, cfg *config.Config, id string) (*app.PreparedExecutionSettings, error) {
@@ -970,6 +989,10 @@ func (d *Daemon) SetStage(id string, stage string) error {
 }
 
 func (d *Daemon) ChangeTicketStage(id string, target *string, expectedKind string) (web.TicketInfo, error) {
+	return d.changeTicketStage(context.Background(), id, target, expectedKind)
+}
+
+func (d *Daemon) changeTicketStage(ctx context.Context, id string, target *string, expectedKind string) (web.TicketInfo, error) {
 	var graphChanged bool
 	var noOp *ticketState
 	var noOpConfig *config.Config
@@ -978,14 +1001,16 @@ func (d *Daemon) ChangeTicketStage(id string, target *string, expectedKind strin
 	repo := store.NewDaemonRepo(store.DaemonRepoCallbacks{
 		WithMutation: func(legacy func(app.MutationRepository) error) error {
 			// Release acceptance takes this lock before board and ticket admission.
-			workflowEventsMu.Lock()
+			if err := lockWithContext(ctx, &workflowEventsMu); err != nil {
+				return err
+			}
 			defer workflowEventsMu.Unlock()
-			release, err := d.ordinaryMutationAdmission(id)
+			release, err := d.ordinaryMutationAdmissionContext(ctx, id)
 			if err != nil {
 				return err
 			}
 			defer release()
-			return d.withTicketMutation(func(scoped app.MutationRepository) error {
+			return d.withTicketMutationContext(ctx, func(scoped app.MutationRepository) error {
 				st, err := scoped.Get(id)
 				if err != nil {
 					return err
@@ -1175,24 +1200,32 @@ func historyWallSeconds(history []ticket.HistoryEntry) int {
 
 // ArchiveTicket archives one closed ticket from the web UI.
 func (d *Daemon) ArchiveTicket(id string, note string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.archiveTicket(context.Background(), id, note)
+}
+
+func (d *Daemon) archiveTicket(ctx context.Context, id, note string) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
-	ctx := context.WithValue(context.Background(), terminalTransitionKey{}, id)
+	ctx = context.WithValue(ctx, terminalTransitionKey{}, id)
 	_, err := d.buildServiceContext(ctx).ArchiveTicket(id, note, app.ArchivedByWeb)
 	return mapAppError(err)
 }
 
 // RestoreTicket returns an archived ticket to the status it was archived from.
 func (d *Daemon) RestoreTicket(id string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.restoreTicket(context.Background(), id)
+}
+
+func (d *Daemon) restoreTicket(ctx context.Context, id string) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
-	_, err := d.svc.RestoreTicket(id)
+	_, err := d.buildServiceContext(ctx).RestoreTicket(id)
 	return mapAppError(err)
 }
 
@@ -1226,12 +1259,16 @@ func (d *Daemon) addNote(ctx context.Context, id string, req web.AddNoteRequest)
 
 // EditNote replaces one note's text and flags its byline as edited.
 func (d *Daemon) EditNote(id, noteID, text string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.editNote(context.Background(), id, noteID, text)
+}
+
+func (d *Daemon) editNote(ctx context.Context, id, noteID, text string) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
-	return d.mutateNotes(id, func(t *ticket.Ticket) error {
+	return d.mutateTicketContext(ctx, id, func(t *ticket.Ticket) error {
 		_, err := t.EditNote(noteID, text)
 		return err
 	})
@@ -1239,12 +1276,16 @@ func (d *Daemon) EditNote(id, noteID, text string) error {
 
 // DeleteNote removes one note and its replies.
 func (d *Daemon) DeleteNote(id, noteID string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.deleteNote(context.Background(), id, noteID)
+}
+
+func (d *Daemon) deleteNote(ctx context.Context, id, noteID string) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
-	return d.mutateNotes(id, func(t *ticket.Ticket) error {
+	return d.mutateTicketContext(ctx, id, func(t *ticket.Ticket) error {
 		return t.DeleteNote(noteID)
 	})
 }
@@ -1254,7 +1295,11 @@ func (d *Daemon) DeleteNote(id, noteID string) error {
 // every open page sees it move. A note that has no id yet is minted one first,
 // because the sidecar keys on that id.
 func (d *Daemon) SetReaction(id, noteID, emoji, actor string, on bool) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.setReaction(context.Background(), id, noteID, emoji, actor, on)
+}
+
+func (d *Daemon) setReaction(ctx context.Context, id, noteID, emoji, actor string, on bool) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
@@ -1266,7 +1311,7 @@ func (d *Daemon) SetReaction(id, noteID, emoji, actor string, on bool) error {
 	dir := config.ExpandTilde(cfg.TicketsDir)
 
 	resolved := noteID
-	if err := d.mutateNotes(id, func(t *ticket.Ticket) error {
+	if err := d.mutateTicketContext(ctx, id, func(t *ticket.Ticket) error {
 		minted, changed, err := t.EnsureNoteID(noteID)
 		if err != nil {
 			return err
@@ -1287,26 +1332,22 @@ func (d *Daemon) SetReaction(id, noteID, emoji, actor string, on bool) error {
 	return nil
 }
 
-// errNoteUnchanged tells mutateNotes that the mutation found nothing to write.
-// It never leaves the daemon.
+// errNoteUnchanged tells the note mutation that there is nothing to write.
 var errNoteUnchanged = errors.New("note unchanged")
-
-// mutateNotes reads a ticket from disk, applies one note mutation, writes it
-// back and broadcasts. The ticket is re-read rather than taken from the cache
-// so a note never clobbers a field the daemon wrote since the last watch event.
-func (d *Daemon) mutateNotes(id string, mutate func(*ticket.Ticket) error) error {
-	return d.mutateTicket(id, mutate)
-}
 
 // SetSummary sets a ticket's summary frontmatter field, mirroring the local
 // cli.Summary path.
 func (d *Daemon) SetSummary(id string, text string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.setSummary(context.Background(), id, text)
+}
+
+func (d *Daemon) setSummary(ctx context.Context, id, text string) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
-	return d.mutateTicket(id, func(t *ticket.Ticket) error {
+	return d.mutateTicketContext(ctx, id, func(t *ticket.Ticket) error {
 		return t.SetField("summary", text)
 	})
 }
@@ -1314,7 +1355,11 @@ func (d *Daemon) SetSummary(id string, text string) error {
 // InitTicket initializes a non-kontora ticket: sets pipeline, path, kontora=true,
 // status=todo, stage to the first pipeline stage, and enqueues it.
 func (d *Daemon) InitTicket(id string, req web.InitTicketRequest) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.initTicket(context.Background(), id, req)
+}
+
+func (d *Daemon) initTicket(ctx context.Context, id string, req web.InitTicketRequest) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
@@ -1322,7 +1367,7 @@ func (d *Daemon) InitTicket(id string, req web.InitTicketRequest) error {
 	if err := validateNotifyFields(d.config(), req.Notify, req.NotifyChannels); err != nil {
 		return err
 	}
-	_, err := d.svc.Init(id, app.InitRequest{
+	_, err := d.buildServiceContext(ctx).Init(id, app.InitRequest{
 		Pipeline:       req.Pipeline,
 		Path:           req.Path,
 		Agent:          req.Agent,
@@ -1341,112 +1386,126 @@ func (d *Daemon) InitTicket(id string, req web.InitTicketRequest) error {
 // mutation it goes through the application service, so the daemon and the CLI
 // reject the same calls and the queue is reconciled the same way.
 func (d *Daemon) AddDependency(id string, dependencyID string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
-	if admissionErr != nil {
-		return admissionErr
-	}
-	defer release()
-	if err := d.ordinaryMutationAllowed(dependencyID); err != nil {
-		return err
-	}
-	_, err := d.svc.AddDependency(id, dependencyID)
-	return mapAppError(err)
+	return d.changeDependency(context.Background(), id, dependencyID, true)
 }
 
 // RemoveDependency drops a dependency edge.
 func (d *Daemon) RemoveDependency(id string, dependencyID string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.changeDependency(context.Background(), id, dependencyID, false)
+}
+
+func (d *Daemon) changeDependency(ctx context.Context, id, dependencyID string, add bool) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
-	if err := d.ordinaryMutationAllowed(dependencyID); err != nil {
+	if err := d.ordinaryMutationAllowedContext(ctx, dependencyID); err != nil {
 		return err
 	}
-	_, err := d.svc.RemoveDependency(id, dependencyID)
+	svc := d.buildServiceContext(ctx)
+	mutate := svc.RemoveDependency
+	if add {
+		mutate = svc.AddDependency
+	}
+	_, err := mutate(id, dependencyID)
 	return mapAppError(err)
 }
 
 // LinkTickets relates a ticket to each of relatedIDs, on both sides.
 func (d *Daemon) LinkTickets(id string, relatedIDs []string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
-	if admissionErr != nil {
-		return admissionErr
-	}
-	defer release()
-	for _, related := range relatedIDs {
-		if err := d.ordinaryMutationAllowed(related); err != nil {
-			return err
-		}
-	}
-	_, err := d.svc.Link(id, relatedIDs...)
-	return mapAppError(err)
+	return d.changeLinks(context.Background(), id, relatedIDs, true)
 }
 
 // UnlinkTickets removes the relation between a ticket and each of relatedIDs.
 func (d *Daemon) UnlinkTickets(id string, relatedIDs []string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.changeLinks(context.Background(), id, relatedIDs, false)
+}
+
+func (d *Daemon) changeLinks(ctx context.Context, id string, relatedIDs []string, add bool) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
 	for _, related := range relatedIDs {
-		if err := d.ordinaryMutationAllowed(related); err != nil {
+		if err := d.ordinaryMutationAllowedContext(ctx, related); err != nil {
 			return err
 		}
 	}
-	_, err := d.svc.Unlink(id, relatedIDs...)
+	svc := d.buildServiceContext(ctx)
+	mutate := svc.Unlink
+	if add {
+		mutate = svc.Link
+	}
+	_, err := mutate(id, relatedIDs...)
 	return mapAppError(err)
 }
 
 // SetParent files a ticket under an epic.
 func (d *Daemon) SetParent(id string, parentID string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.setParent(context.Background(), id, parentID)
+}
+
+func (d *Daemon) setParent(ctx context.Context, id, parentID string) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
-	if err := d.ordinaryMutationAllowed(parentID); err != nil {
+	if err := d.ordinaryMutationAllowedContext(ctx, parentID); err != nil {
 		return err
 	}
-	_, err := d.svc.SetParent(id, parentID)
+	_, err := d.buildServiceContext(ctx).SetParent(id, parentID)
 	return mapAppError(err)
 }
 
 // ClearParent takes a ticket out of its epic.
 func (d *Daemon) ClearParent(id string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.clearParent(context.Background(), id)
+}
+
+func (d *Daemon) clearParent(ctx context.Context, id string) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
-	_, err := d.svc.ClearParent(id)
+	_, err := d.buildServiceContext(ctx).ClearParent(id)
 	return mapAppError(err)
 }
 
 // SetChildOrder writes an epic's manual child order.
 func (d *Daemon) SetChildOrder(id string, children []string) error {
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	return d.setChildOrder(context.Background(), id, children)
+}
+
+func (d *Daemon) setChildOrder(ctx context.Context, id string, children []string) error {
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
 	defer release()
 	for _, child := range children {
-		if err := d.ordinaryMutationAllowed(child); err != nil {
+		if err := d.ordinaryMutationAllowedContext(ctx, child); err != nil {
 			return err
 		}
 	}
-	_, err := d.svc.SetChildOrder(id, children)
+	_, err := d.buildServiceContext(ctx).SetChildOrder(id, children)
 	return mapAppError(err)
 }
 
 // UpdateTicket updates body and frontmatter fields of a ticket.
 // Allowed in statuses: open, todo, paused.
 func (d *Daemon) UpdateTicket(id string, req web.UpdateTicketRequest) error {
+	return d.updateTicket(context.Background(), id, req)
+}
+
+func (d *Daemon) updateTicket(ctx context.Context, id string, req web.UpdateTicketRequest) error {
 	if err := req.ValidateDescription(); err != nil {
 		return err
 	}
-	release, admissionErr := d.ordinaryMutationAdmission(id)
+	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
 		return admissionErr
 	}
@@ -1454,7 +1513,9 @@ func (d *Daemon) UpdateTicket(id string, req web.UpdateTicketRequest) error {
 	cfg := d.config()
 	var prepared *app.PreparedExecutionSettings
 	if req.Path != nil || req.Branch != nil {
-		d.mu.Lock()
+		if err := lockWithContext(ctx, &d.mu); err != nil {
+			return err
+		}
 		ts, ok := d.tickets[id]
 		if !ok {
 			d.mu.Unlock()
@@ -1469,12 +1530,12 @@ func (d *Daemon) UpdateTicket(id string, req web.UpdateTicketRequest) error {
 		if err := applyTicketUpdate(cfg, proposal, req); err != nil {
 			return err
 		}
-		prepared, err = d.svc.PrepareExecutionSettings(proposal)
+		prepared, err = d.buildServiceContext(ctx).PrepareExecutionSettings(proposal)
 		if err != nil {
 			return mapAppError(err)
 		}
 	}
-	err := d.withTicketMutation(func(repo app.MutationRepository) error {
+	err := d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		st, err := repo.Get(id)
 		if err != nil {
 			return err
@@ -2189,6 +2250,12 @@ func (d *Daemon) broadcastTicketUpdateLocking(id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.broadcastTicketUpdate(id)
+}
+
+func (d *Daemon) broadcastBotTicketActions(id string) {
+	if d.broker != nil {
+		d.broker.Broadcast(web.TicketEvent{Type: "ticket_bot_actions_updated", Ticket: web.TicketInfo{ID: id}})
+	}
 }
 
 // broadcastTicketRestored tells Archive that an existing row left the archive.

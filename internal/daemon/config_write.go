@@ -53,6 +53,10 @@ func (d *Daemon) replaceConfig(content string, expected *string) error {
 }
 
 func (d *Daemon) replaceConfigSnapshot(content string, expected *string) (*config.Config, error) {
+	return d.replaceConfigAndReload(content, expected, d.reloadConfigSnapshot)
+}
+
+func (d *Daemon) replaceConfigAndReload(content string, expected *string, reload func() (*config.Config, error)) (*config.Config, error) {
 	path, before, mode, err := d.configDocument()
 	if err != nil {
 		return nil, err
@@ -61,7 +65,7 @@ func (d *Daemon) replaceConfigSnapshot(content string, expected *string) (*confi
 		return nil, fmt.Errorf("%w: config changed; reload before saving", automation.ErrConflict)
 	}
 	if err := d.validateConfigDraft(content); err != nil {
-		return nil, fmt.Errorf("%w: %s", web.ErrInvalidConfig, err)
+		return nil, fmt.Errorf("%w: %w", web.ErrInvalidConfig, err)
 	}
 	currentPath, current, _, err := d.configDocument()
 	if err != nil {
@@ -73,7 +77,7 @@ func (d *Daemon) replaceConfigSnapshot(content string, expected *string) (*confi
 	if err := durableConfigWrite(path, []byte(content), mode); err != nil {
 		return nil, err
 	}
-	cfg, err := d.reloadConfigSnapshot()
+	cfg, err := reload()
 	if err != nil {
 		return nil, &web.ConfigSavedReloadError{Err: err}
 	}
@@ -108,14 +112,19 @@ func (d *Daemon) validateConfigDraft(content string) error {
 		return err
 	}
 	next, err := d.configLoader().LoadReader(strings.NewReader(content))
-	if err != nil || d.pocketIDConfigPath == "" {
+	if err != nil {
 		return err
 	}
-	next.ApplyEnvOverrides()
-	if d.configOverride != nil {
-		d.configOverride(next)
+	if d.pocketIDConfigPath != "" {
+		next.ApplyEnvOverrides()
+		if d.configOverride != nil {
+			d.configOverride(next)
+		}
+		if err := d.validatePocketIDMutation(d.config(), next); err != nil {
+			return err
+		}
 	}
-	return d.validatePocketIDMutation(d.config(), next)
+	return d.reconcileBotProfiles(next, true)
 }
 
 func parseConfigYAML(b []byte) (*yaml.Node, error) {
@@ -326,6 +335,13 @@ func sameThemeYAMLTree(a, b *yaml.Node) bool {
 }
 
 func automationYAML(content []byte, key string, spec *automation.Spec) ([]byte, error) {
+	if spec == nil {
+		return profileEntryYAML(content, "automations", key, "prompt", nil, false)
+	}
+	return profileEntryYAML(content, "automations", key, "prompt", spec, false)
+}
+
+func profileEntryYAML(content []byte, section, key, literal string, value any, createOnly bool) ([]byte, error) {
 	doc, err := parseConfigYAML(content)
 	if err != nil {
 		return nil, err
@@ -336,7 +352,7 @@ func automationYAML(content []byte, key string, spec *automation.Spec) ([]byte, 
 	root := doc.Content[0]
 	var entries *yaml.Node
 	for i := 0; i < len(root.Content); i += 2 {
-		if root.Content[i].Value == "automations" {
+		if root.Content[i].Value == section {
 			entries = root.Content[i+1]
 			break
 		}
@@ -344,52 +360,55 @@ func automationYAML(content []byte, key string, spec *automation.Spec) ([]byte, 
 	if entries == nil {
 		for i := 0; i < len(root.Content); i += 2 {
 			if root.Content[i].Value == "<<" {
-				return nil, errors.New("automation edits cannot shadow a root YAML merge; define automations explicitly first")
+				return nil, fmt.Errorf("%s edits cannot shadow a root YAML merge; define %s explicitly first", section, section)
 			}
 		}
-		if spec == nil {
+		if value == nil {
 			return content, nil
 		}
 		entries = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "automations"}, entries)
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: section}, entries)
 	}
 	if entries.Kind != yaml.MappingNode || entries.Anchor != "" {
-		return nil, errors.New("automations must be an unaliased mapping")
+		return nil, fmt.Errorf("%s must be an unaliased mapping", section)
 	}
 	// Deleting an explicit entry can expose an inherited entry from a merge anywhere in the mapping.
 	for i := 0; i < len(entries.Content); i += 2 {
 		if entries.Content[i].Value == "<<" {
-			return nil, errors.New("automation edits do not support YAML merges")
+			return nil, fmt.Errorf("%s edits do not support YAML merges", section)
 		}
 	}
 	for i := 0; i < len(entries.Content); i += 2 {
 		if entries.Content[i].Value != key {
 			continue
 		}
-		if yamlShared(entries.Content[i+1]) {
-			return nil, errors.New("automation entry contains an anchor or alias; edit config directly")
+		if createOnly {
+			return nil, fmt.Errorf("%w: %s entry %q already exists", automation.ErrConflict, section, key)
 		}
-		if spec == nil {
+		if yamlShared(entries.Content[i+1]) {
+			return nil, fmt.Errorf("%s entry contains an anchor or alias; edit config directly", section)
+		}
+		if value == nil {
 			entries.Content = append(entries.Content[:i], entries.Content[i+2:]...)
 			return yaml.Marshal(doc)
 		}
 		var node yaml.Node
-		if err := node.Encode(spec); err != nil {
+		if err := node.Encode(value); err != nil {
 			return nil, err
 		}
 		preserveYAMLComments(entries.Content[i+1], &node)
-		literalPrompt(&node)
+		literalConfigField(&node, literal)
 		entries.Content[i+1] = &node
 		return yaml.Marshal(doc)
 	}
-	if spec == nil {
+	if value == nil {
 		return content, nil
 	}
 	var node yaml.Node
-	if err := node.Encode(spec); err != nil {
+	if err := node.Encode(value); err != nil {
 		return nil, err
 	}
-	literalPrompt(&node)
+	literalConfigField(&node, literal)
 	entries.Content = append(entries.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, &node)
 	return yaml.Marshal(doc)
 }
@@ -417,9 +436,9 @@ func yamlShared(n *yaml.Node) bool {
 	return slices.ContainsFunc(n.Content, yamlShared)
 }
 
-func literalPrompt(n *yaml.Node) {
+func literalConfigField(n *yaml.Node, field string) {
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		if n.Content[i].Value == "prompt" {
+		if n.Content[i].Value == field {
 			n.Content[i+1].Style = yaml.LiteralStyle
 		}
 	}

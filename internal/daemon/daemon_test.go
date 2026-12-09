@@ -2334,8 +2334,13 @@ created: 2026-01-01T00:00:00Z
 func TestGeneratedBranchCleanupOnDone(t *testing.T) {
 	h := newHarness(t)
 	h.cfg.BranchNaming.Mode = config.BranchNamingModeSlug
-	h.cfg.Agents["agent1"] = config.Agent{Binary: "sh", Args: []string{"-c", "sleep 30", "--"}}
-	d := h.newDaemon(h.cfg)
+	started := make(chan struct{})
+	d := h.newDaemon(h.cfg, WithRunner(func(ctx context.Context, _ RunnerParams) (process.Result, error) {
+		now := time.Now()
+		close(started)
+		<-ctx.Done()
+		return process.Result{StartedAt: now, ExitedAt: time.Now(), ExitCode: -1, Termination: process.TerminationProcessGroupGone}, ctx.Err()
+	}))
 
 	const id = "tst-clean"
 	const wantBranch = "kontora/fix-retry-cleanup-tst-clean"
@@ -2356,16 +2361,19 @@ created: 2026-01-01T00:00:00Z
 	errCh := make(chan error, 1)
 	go func() { errCh <- d.Run(ctx) }()
 
-	h.waitForStatus(id+".md", ticket.StatusInProgress, 5*time.Second)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("agent did not start")
+	}
+
 	wtPath := filepath.Join(h.wtDir, h.repoName, id)
-	require.Eventually(t, func() bool {
-		cmd := exec.Command("git", "branch", "--show-current")
-		cmd.Dir = wtPath
-		out, err := cmd.Output()
-		return err == nil && strings.TrimSpace(string(out)) == wantBranch
-	}, 5*time.Second, 20*time.Millisecond)
+	out, err := exec.Command("git", "-C", wtPath, "branch", "--show-current").Output()
+	require.NoError(t, err)
+	require.Equal(t, wantBranch, strings.TrimSpace(string(out)))
 
 	running := h.readTask(id + ".md")
+	require.Equal(t, ticket.StatusInProgress, running.Status)
 	assert.Equal(t, wantBranch, running.Branch)
 	assert.Equal(t, "main", running.BaseBranch)
 	assert.True(t, gitBranchExists(h.repoDir, wantBranch))

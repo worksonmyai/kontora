@@ -14,6 +14,7 @@ func (t *Ticket) Clone() *Ticket {
 	}
 	out := *t
 	out.GraphState = t.GraphState.Clone()
+	out.Inputs = t.Inputs.Clone()
 	out.StartedAt = cloneTime(t.StartedAt)
 	out.CompletedAt = cloneTime(t.CompletedAt)
 	out.Created = cloneTime(t.Created)

@@ -17,9 +17,13 @@ export function runPreviewKind(preview) {
 
 export function runReviewKey(ticket) {
   const preview = ticket.run_preview;
+  const inputs = Object.keys(ticket.inputs || {}).sort().map(id => {
+    const value = ticket.inputs[id];
+    return [id, typeof value === 'string' ? value : [value?.url, value?.head, value?.base]];
+  });
   return JSON.stringify([preview && [preview.stages, preview.agent, preview.branch, preview.repo,
     preview.error, preview.kind, preview.action_mode, preview.config_revision], ticket.pipeline || '', ticket.stage || '',
-    ticket.path || '', ticket.branch || '', ticket.base_branch || '',
+    ticket.path || '', ticket.branch || '', ticket.base_branch || '', inputs,
     ticket.agent_override ? ticket.agent : '', [...(ticket.blockers || [])].sort()]);
 }
 
@@ -55,6 +59,8 @@ export function kontoraRunConfirm() {
         const fresh = await this._readRunPreview(ticket);
         if (!current()) return;
         if (!this.sameTicket(fresh, ticket) || !this._lifecycleCanQueueSaved(fresh)) throw new Error('The ticket changed. Close this dialog and try again.');
+        const missingInputs = this.ticketRunInputBlock?.(fresh);
+        if (missingInputs) throw new Error(missingInputs);
         if (!fresh.run_preview) throw new Error('The daemon did not return a run preview.');
         this.runConfirmPreview = {
           ...fresh.run_preview,
@@ -144,7 +150,7 @@ export function kontoraRunConfirm() {
       const result = await this.dispatchLifecycle(ticket, preview.command, {
         validateBeforeWrite: async current => {
           const fresh = await this._readRunPreview(current);
-          return seq === previewSequence && this.sameTicket(fresh, current) &&
+          return seq === previewSequence && this.sameTicket(fresh, current) && !this.ticketRunInputBlock?.(fresh) &&
             this._lifecycleCanQueueSaved(fresh) && runReviewKey(fresh) === preview.reviewKey &&
             this.sameRunBlocker(preview.blocker, this.ticketBlocker(fresh));
         },

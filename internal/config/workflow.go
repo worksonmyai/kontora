@@ -15,6 +15,25 @@ import (
 type PipelineDefinition struct {
 	Legacy Pipeline
 	Graph  *WorkflowGraph
+	Inputs []InputDefinition
+	Pushes bool
+}
+
+type pipelineSettings struct {
+	Inputs []InputDefinition `yaml:"inputs,omitempty"`
+	Pushes bool              `yaml:"pushes,omitempty"`
+}
+
+type legacyPipelineYAML struct {
+	pipelineSettings `yaml:",inline"`
+	Stages           Pipeline `yaml:"stages"`
+}
+
+type workflowGraphYAML WorkflowGraph
+
+type graphPipelineYAML struct {
+	pipelineSettings  `yaml:",inline"`
+	workflowGraphYAML `yaml:",inline"`
 }
 
 func (p PipelineDefinition) IsGraph() bool { return p.Graph != nil }
@@ -28,19 +47,43 @@ func (p *PipelineDefinition) UnmarshalYAML(value *yaml.Node) error {
 		}
 		return value.Decode(&p.Legacy)
 	case yaml.MappingNode:
-		p.Graph = new(WorkflowGraph)
-		return value.Decode(p.Graph)
+		if err := validateGraphYAML(value); err != nil {
+			return err
+		}
+		for i := 0; i < len(value.Content); i += 2 {
+			if value.Content[i].Value == "stages" {
+				if err := validateLegacyFields(value.Content[i+1]); err != nil {
+					return err
+				}
+				var legacy legacyPipelineYAML
+				if err := decodeWorkflowYAML(value, &legacy, "stages", "inputs", "pushes"); err != nil {
+					return err
+				}
+				*p = PipelineDefinition{Legacy: legacy.Stages, Inputs: legacy.Inputs, Pushes: legacy.Pushes}
+				return nil
+			}
+		}
+		var graph graphPipelineYAML
+		if err := decodeWorkflowYAML(value, &graph, "version", "entry", "nodes", "edges", "summary_prompt", "inputs", "pushes"); err != nil {
+			return err
+		}
+		*p = PipelineDefinition{Graph: (*WorkflowGraph)(&graph.workflowGraphYAML), Inputs: graph.Inputs, Pushes: graph.Pushes}
+		return nil
 	case yaml.DocumentNode, yaml.ScalarNode, yaml.AliasNode:
 	}
-	return fmt.Errorf("pipeline on line %d: expected a legacy list or workflow graph", value.Line)
+	return fmt.Errorf("pipeline on line %d: expected a stage list or workflow mapping", value.Line)
 }
 
 func (p PipelineDefinition) MarshalYAML() (any, error) {
+	settings := pipelineSettings{Inputs: p.Inputs, Pushes: p.Pushes}
 	if p.IsGraph() {
 		if p.Legacy != nil {
 			return nil, fmt.Errorf("pipeline cannot contain both legacy stages and a graph")
 		}
-		return p.Graph, nil
+		return graphPipelineYAML{pipelineSettings: settings, workflowGraphYAML: workflowGraphYAML(*p.Graph)}, nil
+	}
+	if len(p.Inputs) != 0 || p.Pushes {
+		return legacyPipelineYAML{pipelineSettings: settings, Stages: p.Legacy}, nil
 	}
 	return p.Legacy, nil
 }

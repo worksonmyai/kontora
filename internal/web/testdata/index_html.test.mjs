@@ -3626,7 +3626,7 @@ test("_cardHTML separates machine, project, title and pipeline", () => {
       assert.ok(row.includes(`>${c.project}</span>`), c.name);
     }
     assert.match(html, /<p class="card-title\b[^>]*>Check it<\/p>/, c.name);
-    if (c.pipeline) assert.ok(row.includes(`class="card-pipe" title="Pipeline">${c.pipeline}</span>`), c.name);
+    if (c.pipeline) assert.ok(row.includes(`class="card-pipe" title="Workflow">${c.pipeline}</span>`), c.name);
     else assert.doesNotMatch(row, /class="card-pipe"/, c.name);
     const idClasses = html.match(/<span class="([^"]+)"[^>]*>sta-card<\/span>/)?.[1].split(/\s+/);
     assert.ok(idClasses?.includes('shrink-0'), c.name);
@@ -6015,7 +6015,7 @@ test('desktop and mobile native fieldsets disable every description and settings
   const fieldsets = [...html.matchAll(/<fieldset :disabled="([^"]*editorClaimLocked\(\)[^"]*)"[^>]*>([\s\S]*?)<\/fieldset>/g)];
   assert.equal(fieldsets.length, 4, 'one metadata and one description fieldset in each shell');
   assert.equal(fieldsets.filter(([, , content]) => /x-model="editForm.body"/.test(content)).length, 2);
-  assert.equal(fieldsets.filter(([, , content]) => /x-model="editForm.pipeline"/.test(content)).length, 2);
+  assert.equal(fieldsets.filter(([, , content]) => /@change="changeTicketWorkflow\(\$event\)"/.test(content)).length, 2);
   for (const [, disabled] of fieldsets) assert.match(disabled, /lifecycleBusy\(selectedTicket\)/);
   assert.equal(html.split('openMoveRun(selectedTicket, { origin: $el })').length - 1, 2);
 });
@@ -9838,7 +9838,7 @@ test("the rail summarizes each section from the loaded config", async () => {
       environment: "1 variable injected",
       agents: "default claude · 1 claude, 1 pi",
       stages: "3 prompt templates",
-      pipelines: "1 pipeline",
+      pipelines: "1 workflow",
       projects: "1 repository",
       web: "127.0.0.1:8080 · YAML token unset",
       assistant: "disabled",
@@ -9879,7 +9879,7 @@ test("the rail and catalogue read a config whose collections are all empty", asy
   const state = await settingsState(SETTINGS_BARE_FIXTURE);
 
   assert.equal(state.settingsSectionSummary("environment"), "0 variables injected");
-  assert.equal(state.settingsSectionSummary("pipelines"), "0 pipelines");
+  assert.equal(state.settingsSectionSummary("pipelines"), "0 workflows");
   assert.equal(state.settingsSectionSummary("statuses"), "7 built-in · no custom");
   assert.equal(state.settingsSectionCount("statuses"), 7);
   assert.equal(state.settingsSectionSummary("web"), "127.0.0.1:8080 · YAML token unset");
@@ -12291,7 +12291,7 @@ test("init wires the palette query watcher to the query handler", () => {
 test("the palette leads the Escape stack and the highlight follows the mouse, not the pointer entering", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
 
-  assert.match(html, /@keydown\.escape\.window="if \(_agentPickerOpenHost\) closeAgentPicker\(true\); else if \(paletteOpen\) palettePop\(\); else if \(deleteModal\)/);
+  assert.match(html, /@keydown\.escape\.window="if \(_agentPickerOpenHost\) closeAgentPicker\(true\); else if \(paletteOpen\) palettePop\(\); else if \(ticketWorkflowDialogOpen\) cancelTicketInputDraft\(\)/);
   // mouseenter would move the highlight when the list re-renders under a
   // stationary cursor.
   assert.match(html, /@mousemove="paletteHover\(row\.id\)"/);
@@ -13473,7 +13473,7 @@ for (const [history, tracked, status, expected] of [
 test('mobile draft progress is noninteractive and does not mark stages before the chosen entry done', () => {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const mobile = html.slice(html.indexOf('class="mobile-detail detail-enter"'));
-  const strip = mobile.split('aria-label="Pipeline stage progress"')[1].split('</div>')[0];
+  const strip = mobile.split('aria-label="Workflow stage progress"')[1].split('</div>')[0];
   assert.match(strip, /x-for="seg in mobileTicketProgress\.stages"/);
   assert.doesNotMatch(strip, /<button|@click/);
   assert.match(mobile, /!mobileRunningOverview\(\) && !isSecondary\(selectedTicket\) && !epicIsAgent\(selectedTicket\)/);
@@ -15992,7 +15992,7 @@ test("Run settings opens for one ticket and starts the editor like the Ticket ta
 
   const html = fs.readFileSync(htmlPath, "utf8");
   const popover = html.slice(html.indexOf('class="run-settings-anchor"'), html.indexOf('<template x-if="queueReason(selectedTicket)">'));
-  assert.match(popover, /@click\.outside="closeRunSettings\(\)" @keydown\.escape\.stop="closeRunSettings\(true\)"/);
+  assert.match(popover, /@click\.outside="if \(!ticketWorkflowDialogOpen\) closeRunSettings\(\)" @keydown\.escape\.stop="closeRunSettings\(true\)"/);
   assert.match(popover, /:aria-expanded="runSettingsShown\(\)"/);
   assert.match(popover, /role="dialog" aria-label="Run settings"/);
   assert.match(popover, /x-html="detailMetadataMarkup"/);
@@ -17475,14 +17475,14 @@ test("an empty stage shows the pipeline's first stage without writing it", async
   assert.equal(state.displayStage(), "code");
 });
 
-test("the detail retry action appears once and is disabled while busy", () => {
+test("the detail retry action is disabled while busy or missing a required workflow input", () => {
   const state = loadKontoraState();
   const ticket = { id: 'kon-retry', status: 'paused', kontora: true };
   state.tickets = [ticket];
   assert.deepEqual(vmValue(state.detailPrimaryAction(ticket)), { id: 'retry', label: 'Run again' });
   assert.deepEqual(vmValue(state.detailMenuActions(ticket)), []);
   const html = fs.readFileSync(htmlPath, 'utf8');
-  assert.match(html, /<template x-if="detailPrimaryAction\(selectedTicket\)\?\.id === 'retry'">\s*<button\b[^>]*@click="action\('retry'\)"[^>]*:disabled="!!actionLoading \|\| lifecycleBusy\(selectedTicket\)"/);
+  assert.match(html, /<template x-if="detailPrimaryAction\(selectedTicket\)\?\.id === 'retry'">\s*<button\b[^>]*@click="action\('retry'\)"[^>]*:disabled="!!actionLoading \|\| lifecycleBusy\(selectedTicket\) \|\| !!ticketRunInputBlock\(\)"/);
   assert.match(html, /x-text="actionLoading === 'retry' \? 'Queuing…' : detailPrimaryAction\(selectedTicket\)\?\.label"/);
 });
 
@@ -19172,7 +19172,7 @@ test("Full New shares its schedule markup and submit path at both widths", async
   const input = elementWithId(page, "new-scheduled-at");
   assert.match(input, /x-model="createForm\.scheduled_at"/);
   assert.match(input, /type="text"/);
-  assert.match(elementWithId(page, 'new-path'), /list="new-project-paths"/);
+  assert.match(elementWithId(page, 'new-path'), /:list="createPRDetails\(\) \? null : 'new-project-paths'"/);
   assert.match(elementWithId(page, 'new-project-paths'), /:value="project.path" x-text="project.name"/);
 
   for (const entry of ["desktop", "mobile"]) {

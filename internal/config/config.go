@@ -122,6 +122,7 @@ type Config struct {
 	Agents                       map[string]Agent              `yaml:"agents"`
 	Stages                       map[string]Stage              `yaml:"stages"`
 	Pipelines                    map[string]PipelineDefinition `yaml:"pipelines"`
+	Templates                    map[string]TicketTemplate     `yaml:"templates,omitempty"`
 	Projects                     map[string]Project            `yaml:"projects"`
 	Automations                  map[string]automation.Spec    `yaml:"automations"`
 	Bots                         map[string]BotProfile         `yaml:"bots,omitempty"`
@@ -628,6 +629,7 @@ func ClearNone(value string) string {
 // Every default is optional; an entry may set any of them, or none.
 type Project struct {
 	Path              string       `yaml:"path"`
+	GitHubRepo        string       `yaml:"github_repo,omitempty"`
 	Pipeline          string       `yaml:"pipeline"`
 	EpicChildPipeline string       `yaml:"epic_child_pipeline"`
 	Agent             string       `yaml:"agent"`
@@ -1237,6 +1239,9 @@ func (c *Config) Validate() error {
 	if err := c.validatePipelines(); err != nil {
 		return err
 	}
+	if err := c.validateTicketTemplates(); err != nil {
+		return err
+	}
 
 	if err := c.validateHooks(); err != nil {
 		return err
@@ -1357,6 +1362,9 @@ func (c *Config) validatePipelines() error {
 	for name, definition := range c.Pipelines {
 		if name == NoneSentinel {
 			return fmt.Errorf("pipeline %q: name is reserved for the project-default opt-out", name)
+		}
+		if err := validateInputDefinitions(definition.Inputs, false); err != nil {
+			return fmt.Errorf("pipeline %q: %w", name, err)
 		}
 		if definition.IsGraph() {
 			if definition.Legacy != nil {
@@ -1686,10 +1694,20 @@ func (c *Config) validateAssistant() error {
 // always names the same pair, whatever order the YAML map decoded in.
 func (c *Config) validateProjects() error {
 	pathOwner := make(map[string]string, len(c.Projects))
+	repoOwner := make(map[string]string, len(c.Projects))
 	for _, name := range slices.Sorted(maps.Keys(c.Projects)) {
 		p := c.Projects[name]
 		if p.Path == "" {
 			return fmt.Errorf("project %q: path is required", name)
+		}
+		if p.GitHubRepo != "" && !ValidGitHubRepo(p.GitHubRepo) {
+			return fmt.Errorf("project %q: github_repo must be a GitHub owner/repo", name)
+		}
+		if repo := p.GitHubRepository(name); repo != "" {
+			if owner, ok := repoOwner[repo]; ok {
+				return fmt.Errorf("project %q: github_repo %q duplicates project %q", name, repo, owner)
+			}
+			repoOwner[repo] = name
 		}
 		if p.Pipeline != "" {
 			if _, ok := c.Pipelines[p.Pipeline]; !ok {

@@ -152,6 +152,9 @@ func (d *Daemon) unlaunchedClaimBinding(t *ticket.Ticket) launchjournal.ClaimBin
 	if err != nil || checkout == "" || worktree.CheckBranch(repo, checkout, t.Branch) != nil {
 		return launchjournal.ClaimBinding{}
 	}
+	if t.PullRequest() != nil && launchWorktreePath(checkout) != launchWorktreePath(d.worktrees.Path(filepath.Base(repo), t.ID)) {
+		return launchjournal.ClaimBinding{}
+	}
 	return launchjournal.ClaimBinding{Repository: common, Branch: t.Branch, Worktree: launchWorktreePath(checkout), Pipeline: t.Pipeline, Stage: t.Stage}
 }
 
@@ -182,14 +185,7 @@ func (d *Daemon) ticketLaunchResources(t *ticket.Ticket, dir string, annotation 
 // runTicketLaunch is deliberately not the general runner: automations and
 // DirectRunner retain their own lifecycle/evidence contracts.
 func (d *Daemon) runTicketLaunch(ctx context.Context, t *ticket.Ticket, path string, p RunnerParams, binding ticketLaunchBinding) (process.Result, error) {
-	if !d.journalRunner {
-		return d.runner(ctx, p)
-	}
 	notStarted := process.Result{ExitCode: -1, ExitedAt: time.Now(), Termination: process.TerminationNotStarted}
-	j, err := d.ticketLaunchJournal()
-	if err != nil {
-		return notStarted, err
-	}
 	authority := func() bool {
 		if binding.poll == "" {
 			return d.executionCurrent(ctx, t, path)
@@ -197,7 +193,20 @@ func (d *Daemon) runTicketLaunch(ctx context.Context, t *ticket.Ticket, path str
 		current, err := d.readLaunchAuthority(t.ID)
 		return ctx.Err() == nil && err == nil && !current.missing && current.execution == executionOf(t)
 	}
-	common, branch, worktreePath, err := d.ticketLaunchResources(t, p.Dir, binding.annotation)
+	if err := d.checkTicketLaunchInputs(ctx, d.config(), t, p.Dir, binding.poll != ""); err != nil {
+		return notStarted, err
+	}
+	if !d.journalRunner {
+		if t.PullRequest() != nil && !authority() {
+			return notStarted, errExecutionChanged
+		}
+		return d.runner(ctx, p)
+	}
+	j, err := d.ticketLaunchJournal()
+	if err != nil {
+		return notStarted, err
+	}
+	common, branch, worktreePath, err := d.ticketLaunchResources(t, p.Dir, binding.annotation && t.PullRequest() == nil)
 	if err != nil {
 		return notStarted, err
 	}

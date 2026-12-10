@@ -207,6 +207,23 @@ other read errors fail rendering, as with `file`.
 See `kontora skills show pipelines 'Durable waits'` for wait behavior, recovery and storage.
 For shared boards, see `kontora skills show config Compatibility`.
 
+## Ticket templates
+
+`templates:` maps a template ID to `name`, `pipeline`, `title`, `body`, and
+optional `description` and `inputs`. The web UI lists templates in New ticket
+and the command palette. Edit them in `config.yaml`.
+
+A workflow can declare `inputs:` and `pushes:`. Put a legacy workflow's step
+list under `stages:` to add either field. An input has an `id`, `label`, `type`
+(`text` or `github_pr`), and optional `required` and `placeholder`. A template
+can add text inputs. `pushes: true` warns before a ticket is queued.
+
+For pull request lookups, set the project's `github_repo` to `owner/repo`.
+The project path must be a checkout of that repository, with the same fetch
+and push destination at `origin`. Sign in to `gh` on the daemon host.
+
+See the [example config](https://worksonmyai.github.io/kontora/configuration/#ticket-templates).
+
 ## projects
 
 Map of project name to a repository and the defaults its tickets get.

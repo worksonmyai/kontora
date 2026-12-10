@@ -17,9 +17,12 @@ agents:
     binary: custom-runner
     args: [--model, custom, --effort, unused]
     failure_patterns: ['quota hit', 'quota hit']
-stages: { code: {}, review: {} }
+stages: { code: {}, review: {}, inspect: {} }
 pipelines:
   legacy: [{ stage: code, agent: claude }]
+  inspect-pr:
+    stages: [{ stage: inspect, agent: claude }]
+    inputs: [{ id: pull_request, type: github_pr, label: Pull request, required: true }]
   graph:
     nodes: [{ id: review, type: agent, stage: review, agent: claude }, { id: code, type: agent, stage: code, agent: claude }]
 `;
@@ -42,8 +45,10 @@ test('agent groups, live ticket sessions, pipeline stages and chat selection are
   assert.equal(state.settingsDefaultAgentName(), 'claude');
   assert.equal(state.settingsConfig.assistant.agent, ' chat ');
   assert.equal(state.settingsAgentsChatCaption(), 'New chats · ask first');
-  assert.deepEqual(Array.from(state.settingsAgentStages('claude')), ['code', 'review']);
-  assert.match(state.settingsAgentsStageCount('claude'), /^2 of \d+ stages$/);
+  assert.deepEqual(Array.from(state.settingsAgentStages('claude')), ['code', 'inspect', 'review']);
+  assert.equal(state.settingsPipelineShowsGraph('inspect-pr'), false);
+  assert.equal(state.settingsPipelineSteps('inspect-pr').length, 1);
+  assert.match(state.settingsAgentsStageCount('claude'), /^3 of \d+ stages$/);
   state.settingsConfig.assistant.agent = '';
   assert.equal(state.settingsAgentsChatCaption(), 'No agent for new chats');
   assert.equal(state.settingsDefaultAgentName(), 'claude');

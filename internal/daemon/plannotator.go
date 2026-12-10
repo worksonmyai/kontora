@@ -444,29 +444,14 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 		return
 	}
 
-	repoName, repoPath, err := d.resolvePath(t)
-	if err != nil {
-		log.Error("rework: resolve path failed", "err", err)
-		d.pauseExecution(taskCtx, t, filePath, "rework: resolve path failed: "+err.Error())
-		return
-	}
-
 	branch := ticketBranch(cfg, t)
-	if err := d.GuardTicketLaunch(ticketID, "", "", launchWorktreePath(d.worktrees.Path(repoName, ticketID))); err != nil {
-		d.pauseExecution(taskCtx, t, filePath, "rework cannot prepare worktree: "+err.Error())
-		return
-	}
-	wtPath, created, err := d.createTicketWorktree(cfg, worktree.CreateOpts{
-		RepoPath: repoPath, RepoName: repoName, TaskID: ticketID,
-		Branch: branch, Base: ticketBase(t),
+	repoPath, wtPath, prepared := d.prepareLaunchWorktree(taskCtx, prepareWorktreeParams{
+		cfg: cfg, log: log, t: t, filePath: filePath, ticketID: ticketID,
+		agentName: agentName, stageName: config.ReworkStageName, branch: branch,
 	})
-	if err != nil {
-		log.Error("rework: create worktree failed", "err", err)
-		d.pauseExecution(taskCtx, t, filePath, "rework: create worktree failed: "+err.Error())
+	if !prepared {
 		return
 	}
-	// The rework stage builds its worktree itself rather than through
-	// prepareWorktreeForAgent, so it fires the lifecycle hooks itself too.
 	reworkHookCtx := hook.Context{
 		TicketID:   ticketID,
 		TicketFile: filePath,
@@ -475,9 +460,6 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 		Branch:     branch,
 		Stage:      config.ReworkStageName,
 		Agent:      agentName,
-	}
-	if !d.runWorktreeCreatedHooks(taskCtx, cfg, log, t, filePath, reworkHookCtx, created) {
-		return
 	}
 	t, err = d.patchExecution(taskCtx, t, filePath, func(fresh *ticket.Ticket) error {
 		clearExecutionSummaries(fresh, t, true)

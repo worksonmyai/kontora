@@ -76,6 +76,9 @@ func (d *Daemon) runActionNode(ctx context.Context, cfg *config.Config, t *ticke
 		if !current() {
 			return errExecutionChanged
 		}
+		if err := d.checkTicketLaunchInputs(dispatchCtx, cfg, t, worktree, false); err != nil {
+			return err
+		}
 		if d.journalRunner || d.launches.Load() != nil {
 			var err error
 			j, intent, err = d.recordActionLaunch(t, worktree)

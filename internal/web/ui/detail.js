@@ -171,6 +171,8 @@ export function kontoraDetail() {
       this.notifyEditing = false;
       this.notifyDraft = null;
       this.notifyError = null;
+      this.resetTicketInputDraft?.();
+      this.closeRunSettings?.();
       this.resetChanges();
       this.detailMenuOpen = false;
       if (this.runConfirmOpen) this.closeRunConfirm(false);
@@ -730,6 +732,8 @@ export function kontoraDetail() {
       this.rememberDetailView();
       if (writeRoute) ++this._navigationSeq;
       this.closeAgentPicker(false);
+      this.resetTicketInputDraft?.();
+      this.closeRunSettings?.();
       this.flushEditSave();
       this.closeTerminal();
       this.terminalRW = false;

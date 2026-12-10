@@ -180,6 +180,9 @@ func (d *Daemon) lifecycleHookConsumer(cfg *config.Config) event.Consumer {
 }
 
 func (d *Daemon) removeTicketWorktree(cfg *config.Config, t *ticket.Ticket, repoPath string, checkout worktree.Checkout) (bool, error) {
+	if t.PullRequest() != nil && checkout.Path != d.pullRequestCheckoutPath(filepath.Base(repoPath), t.ID) {
+		return false, fmt.Errorf("%w: recorded pull request checkout is outside the ticket worktree", worktree.ErrRecoveryRequired)
+	}
 	removed, err := d.worktrees.TryRemoveCheckout(repoPath, checkout)
 	if removed {
 		e := ticketLifecycleEvent(cfg, t, repoPath)

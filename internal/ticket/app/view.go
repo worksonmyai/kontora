@@ -24,6 +24,8 @@ type View struct {
 	Kontora         bool
 	Stage           string
 	Pipeline        string
+	Template        string
+	Inputs          ticket.InputValues
 	Path            string
 	Agent           string
 	AgentOverride   bool
@@ -464,6 +466,8 @@ func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
 		Kontora:         t.Kontora,
 		Stage:           t.Stage,
 		Pipeline:        t.Pipeline,
+		Template:        t.Template,
+		Inputs:          t.Inputs,
 		Path:            t.Path,
 		Attempt:         t.Attempt,
 		InvocationID:    t.InvocationID,

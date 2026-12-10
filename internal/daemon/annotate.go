@@ -381,11 +381,24 @@ func (d *Daemon) runAnnotationRun(ctx, taskCtx context.Context, cfg *config.Conf
 		stageName = simpleStageName
 	}
 
-	wtPath, err := d.annotationWorkDir(t, ticketID, filePath)
-	if err != nil {
-		log.Error("annotation: resolve work dir failed", "err", err)
-		d.pauseExecution(taskCtx, t, filePath, "annotation: resolve work dir failed: "+err.Error())
-		return
+	var wtPath string
+	var err error
+	if t.PullRequest() != nil {
+		var prepared bool
+		_, wtPath, prepared = d.prepareLaunchWorktree(taskCtx, prepareWorktreeParams{
+			cfg: cfg, log: log, t: t, filePath: filePath, ticketID: ticketID,
+			agentName: agentName, stageName: stageName, branch: t.Branch,
+		})
+		if !prepared {
+			return
+		}
+	} else {
+		wtPath, err = d.annotationWorkDir(t, ticketID, filePath)
+		if err != nil {
+			log.Error("annotation: resolve work dir failed", "err", err)
+			d.pauseExecution(taskCtx, t, filePath, "annotation: resolve work dir failed: "+err.Error())
+			return
+		}
 	}
 
 	t, err = d.patchExecution(taskCtx, t, filePath, func(fresh *ticket.Ticket) error {

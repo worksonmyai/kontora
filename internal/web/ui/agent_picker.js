@@ -309,11 +309,10 @@ export function kontoraAgentPicker() {
 
     agentPickerPipeline(host) {
       if (this.agentPickerIsSettingsHost(host) || !AGENT_PICKER_HOSTS.includes(host) || host === 'automations') return '';
-      var ticket = host === 'init' ? this.initForm : host === 'edit' ? this.selectedTicket : this.createForm;
-      if (ticket?.kind === 'epic') return '';
-      if (host === 'init') return this.initForm.pipeline || '';
-      if (host === 'edit') return this.editForm.pipeline || '';
-      return this.createForm.pipeline || '';
+      if (host === 'init') return this.initForm.kind === 'epic' ? '' : this.initForm.pipeline || '';
+      if (host === 'edit') return this.selectedTicket?.kind === 'epic' ? '' : this.editForm.pipeline || '';
+      if (!this.createForm.templateID && this.createForm.kind === 'epic') return '';
+      return this.createWorkflowName?.() ?? this.createForm.pipeline ?? '';
     },
 
     agentPickerBlankLabel(host) {
@@ -368,6 +367,10 @@ export function kontoraAgentPicker() {
       const info = (this.configCache?.pipeline_infos || []).find(p => p.name === pipeline);
       if (info && info.stages?.length && info.default_agent) {
         return info.stages[0] + ' → ' + info.default_agent;
+      }
+      if (info?.graph_definition) {
+        const entry = info.graph_definition.nodes.find(node => node.id === info.graph_definition.entry);
+        return entry?.agent ? entry.id + ' → ' + entry.agent : '';
       }
       const fallback = this.configCache?.default_agent || '';
       return fallback ? 'single run → ' + fallback : '';

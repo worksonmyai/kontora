@@ -1,9 +1,50 @@
 import { localScheduleText, parseScheduleInput, pickerToScheduleText, scheduleEchoParts, schedulePresets } from './format.js';
+import { applyPRResult, lookupPR, newPRField, parsePRLink, prFieldHTML, prFieldView } from './pr_field.js';
 
 // Shared by the routed New page and the component's initial state.
 export function newCreateForm() {
-  return { title: '', path: '', pipeline: '', pipelineChoice: 'inherit', agent: '', status: 'open', body: '', branch: '', base_branch: '', scheduled_at: '', scheduleMode: 'now', kind: '', parent: '' };
+  return {
+    title: '', path: '', pipeline: '', pipelineChoice: 'inherit', agent: '', status: 'open', body: '', branch: '', base_branch: '', scheduled_at: '', scheduleMode: 'now', kind: '', parent: '',
+    templateID: '', openedFromLink: '', pr: newPRField(), textInputs: Object.create(null),
+  };
 }
+
+const PR_PREVIEW_FIELDS = new Set(['number', 'url', 'repo', 'head', 'branch', 'base', 'sha']);
+const prReady = field => field.status === 'found' || field.status === 'changed';
+const prURL = field => parsePRLink(field.pr?.url || field.url)?.url || '';
+
+// Match the server's input references. Only these PR fields can enter a preview;
+// neither a PR title nor an expression in an input value is interpolated.
+function renderCreatePattern(pattern, entries, pr, url, text) {
+  return (pattern || '').replace(/{{\s*inputs\.([\w-]+)(?:\.([\w-]+))?\s*}}/g, (_, id, ref) => {
+    const entry = entries.find(input => input.id === id);
+    if (entry?.type === 'text' && !ref) return text[entry.key]?.trim() || '';
+    if (entry?.type !== 'github_pr' || !PR_PREVIEW_FIELDS.has(ref) || !pr) return '';
+    return ref === 'url' ? url : pr[ref === 'branch' ? 'head' : ref] ?? '';
+  });
+}
+
+const CREATE_INPUT_CONTROLS = `<div class="space-y-3">
+  <template x-for="input in createInputs()" :key="input.key">
+    <div>
+      <template x-if="input.type === 'github_pr'">
+        <div x-html="createPRInputHTML(input)"></div>
+      </template>
+      <template x-if="input.type === 'text'">
+        <div>
+          <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 mb-1">
+            <label :for="'new-input-' + input.id" class="font-mono text-[13px] text-tx-3" x-text="input.label + (input.required ? ' *' : '')"></label>
+            <span class="font-mono text-[10.5px] text-tx-log" x-text="(input.required ? 'required' : 'optional') + (input.fromTemplate ? ' · template input' : '')"></span>
+          </div>
+          <input type="text" :id="'new-input-' + input.id" :placeholder="input.placeholder || ''" :aria-required="input.required"
+                 x-model="createForm.textInputs[input.key]" @input="createError = null"
+                 class="w-full h-[36px] bg-surface-800 border border-surface-700/50 rounded px-3 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40">
+          <p x-show="input.fromTemplate" class="text-[11px] text-tx-log mt-1">Kontora uses this input in the generated ticket. The workflow does not read it.</p>
+        </div>
+      </template>
+    </div>
+  </template>
+</div>`;
 
 // What a branch field says when no name can be shown: the ticket carries no
 // branch and the daemon names one at pickup.
@@ -64,9 +105,69 @@ export function kontoraCreate() {
       return () => !this._appDestroyed && form === this.createForm && generation === this._createGeneration;
     },
 
-    async openCreateModal(navigation = ++this._navigationSeq) {
+    // The shared field is also used by ticket details. x-html only receives
+    // markup and trusted expressions, while Alpine binds the live field.
+    lookupPR,
+    prFieldHTML,
+    prFieldView,
+    createInputControls: CREATE_INPUT_CONTROLS,
+
+    createTemplates() {
+      return this.configCache?.templates || [];
+    },
+
+    createTemplate() {
+      return this.createTemplates().find(template => template.id === this.createForm.templateID);
+    },
+
+    chooseCreateTemplate(id, initialPR = '') {
+      if (this.createSubmitting) return false;
+      if (id && !this.createTemplates().some(template => template.id === id)) {
+        this.createError = 'Ticket template “' + id + '” is not configured. Choose another template or start a blank ticket.';
+        return false;
+      }
+      this.closeAgentPicker(false);
+      this.createError = null;
+      if (id !== this.createForm.templateID) this.createForm.status = 'open';
+      this.createForm.templateID = id;
+      this.syncCreateAgent();
+      if (initialPR && this.createPRInput()) void this.changeCreatePR(this.createForm.pr, initialPR);
+      return true;
+    },
+
+    openCreateTemplate(id, prURL = '') {
+      const destination = { view: 'new', createTemplateID: id, createPRURL: prURL };
+      if (this.currentView === 'new') return this.openCreateModal(++this._navigationSeq, destination);
+      return this.navigateDestination(destination);
+    },
+
+    createLink() {
+      if (!globalThis.location?.search || !['', '#/', '#/new'].includes(location.hash)) return null;
+      const id = new URLSearchParams(location.search).get('template');
+      if (!id) return null;
+      const url = new URL(location.href);
+      const link = { id, prURL: url.searchParams.get('pr') || '', path: url.pathname + url.search };
+      url.searchParams.delete('template');
+      url.searchParams.delete('pr');
+      url.hash = '/new';
+      return { ...link, url };
+    },
+
+    applyCreateLink(link) {
+      if (this.currentView !== 'new' || this.createSubmitting) return;
+      this.createForm.openedFromLink = link.path;
+      this.chooseCreateTemplate(link.id, link.prURL);
+    },
+
+    async openCreateModal(navigation = ++this._navigationSeq, destination) {
       if (this._appDestroyed || navigation !== this._navigationSeq) return false;
-      if (this.currentView === 'new' && (this._createDraftActive || this._createRequest)) return true;
+      const selectTemplate = () => {
+        if (destination?.createTemplateID !== undefined) this.chooseCreateTemplate(destination.createTemplateID, destination.createPRURL);
+      };
+      if (this.currentView === 'new' && (this._createDraftActive || this._createRequest)) {
+        selectTemplate();
+        return true;
+      }
       this.closeAgentPicker(false);
       if (this.selectedEpic && await this.closeEpic(false) === false) return;
       if (navigation !== this._navigationSeq) return;
@@ -75,6 +176,8 @@ export function kontoraCreate() {
       this.currentView = 'new';
       this.writeHash();
       await this.loadCreateConfig();
+      if (navigation !== this._navigationSeq || this._appDestroyed || this.currentView !== 'new') return false;
+      selectTemplate();
       return true;
     },
 
@@ -89,6 +192,16 @@ export function kontoraCreate() {
         }
       }
       if (current() && !this._createRequest) this.onCreatePathChange();
+    },
+
+    cancelOrCloseCreate() {
+      const field = this.createForm.pr;
+      if (!this.createSubmitting && field.status === 'changed') {
+        applyPRResult(field, { status: 'found', pr: field.previous || field.pr });
+        this.syncCreateAgent();
+        return;
+      }
+      this.closeCreateModal();
     },
 
     closeCreateModal() {
@@ -130,9 +243,149 @@ export function kontoraCreate() {
       return (project && project.name) || this.pathBasename(ticket.path);
     },
 
-    // The project whose path matches what the create form's path field says.
     createProject() {
-      return this.projectForPath(this.createForm.path);
+      return this.projectForPath(this.createRepoFields().path);
+    },
+
+    createWorkflowName() {
+      return this.createForm.templateID ? this.createTemplate()?.pipeline || '' : this.createForm.pipeline;
+    },
+
+    createWorkflow(name = this.createWorkflowName()) {
+      return this.configCache?.pipeline_infos?.find(info => info.name === name);
+    },
+
+    createWorkflowStages() {
+      const workflow = this.createWorkflow();
+      if (!workflow?.graph_definition) return (workflow?.stages || []).join(' → ');
+      const stages = workflow.graph_definition.nodes.filter(node => ['agent', 'check', 'action'].includes(node.type));
+      return stages.map(node => node.template || node.id).sort().join(', ');
+    },
+
+    createWorkflowOption(name) {
+      const required = this.createWorkflow(name)?.inputs?.filter(input => input.required) || [];
+      return name + (required.some(input => input.type === 'github_pr') ? ' · needs PR' : required.length ? ' · needs input' : '');
+    },
+
+    createInputs() {
+      if (!this.createForm.templateID && this.createForm.kind === 'epic') return [];
+      const workflow = this.createWorkflowName();
+      const template = this.createTemplate();
+      return [
+        ...(this.createWorkflow(workflow)?.inputs || []).map(input => ({ ...input, key: `workflow:${workflow}:${input.id}` })),
+        ...(template?.inputs || []).map(input => ({ ...input, key: `template:${template.id}:${input.id}`, fromTemplate: true })),
+      ];
+    },
+
+    // A workflow can declare only one pull request input. Keep the lookup
+    // when the user switches templates, even if they name that input differently.
+    createPRInput() {
+      return this.createInputs().find(input => input.type === 'github_pr');
+    },
+
+    createPRInputHTML(input) {
+      const hint = this.createForm.templateID && input.required
+        ? 'required by ' + this.createWorkflowName()
+        : 'fills path and branches';
+      return prFieldHTML('createForm.pr', 'new-pr', hint, { ...input, onInput: 'changeCreatePR' });
+    },
+
+    createPRDetails() {
+      return this.createPRInput() && prReady(this.createForm.pr) ? this.createForm.pr.pr : null;
+    },
+
+    createTemplateNeedsPath() {
+      const input = this.createPRInput();
+      return !input || (!input.required && this.createForm.pr.status === 'empty');
+    },
+
+    createSetRepoField(key, value) {
+      if (this.createSubmitting || this.createPRDetails()) return;
+      this.createForm[key] = value;
+      if (key === 'path') this.onCreatePathChange();
+    },
+
+    async changeCreatePR(field, url) {
+      if (this.createSubmitting || field !== this.createForm.pr) return;
+      const current = this._createContext();
+      this.createError = null;
+      const lookup = lookupPR(field, url);
+      this.syncCreateAgent();
+      await lookup;
+      if (current() && !this.createSubmitting) this.syncCreateAgent();
+    },
+
+    createRepoFields() {
+      const pr = this.createPRDetails();
+      const f = this.createForm;
+      // Project defaults for workflow selection still follow the typed path.
+      // Otherwise resolving an inherited PR could change the chosen workflow.
+      if (!pr) return { path: f.path, branch: f.branch, base_branch: f.base_branch };
+      const path = pr.path || this.configCache?.projects?.find(project =>
+        project.name === pr.project || (pr.repo && (project.github_repo || project.name)?.toLowerCase() === pr.repo.toLowerCase()))?.path;
+      return { path: path || '', branch: pr.head || '', base_branch: pr.base || '' };
+    },
+
+    createInputIssue() {
+      const f = this.createForm;
+      for (const input of this.createInputs()) {
+        if (input.type === 'github_pr') {
+          if (!input.required && f.pr.status === 'empty') continue;
+          if (f.pr.status === 'empty') return 'Needs a pull request link';
+          if (f.pr.status === 'looking') return 'Waiting for the PR lookup';
+          if (!prReady(f.pr)) return 'The pull request input is not valid';
+        } else if (input.type === 'text' && input.required && !f.textInputs[input.key]?.trim()) {
+          return 'Enter a value for ' + input.label;
+        }
+      }
+      return '';
+    },
+
+    createInputsPayload() {
+      const f = this.createForm;
+      const inputs = Object.create(null);
+      for (const input of this.createInputs()) {
+        if (input.type === 'github_pr' && prReady(f.pr) && f.pr.pr) {
+          inputs[input.id] = { url: prURL(f.pr), head: f.pr.pr.sha, base: f.pr.pr.base, expected_branch: f.pr.pr.head, expected_path: f.pr.pr.path };
+        } else if (input.type === 'text' && f.textInputs[input.key]?.trim()) {
+          inputs[input.id] = f.textInputs[input.key].trim();
+        }
+      }
+      return inputs;
+    },
+
+    createTemplatePreview() {
+      const template = this.createTemplate();
+      if (!template || this.createInputIssue()) return null;
+      const f = this.createForm;
+      const inputs = this.createInputs();
+      const render = pattern => renderCreatePattern(pattern, inputs, this.createPRDetails(), prURL(f.pr), f.textInputs);
+      return { title: render(template.title).trim(), body: render(template.body) };
+    },
+
+    createTemplateBodyLineLabel() {
+      const body = this.createTemplatePreview()?.body.trimEnd();
+      if (!body) return '';
+      const count = body.split('\n').length;
+      return ` · ${count} ${count === 1 ? 'line' : 'lines'}`;
+    },
+
+    createFilePreviewName() {
+      const title = this.createForm.templateID ? this.createTemplatePreview()?.title : this.createForm.title;
+      return title ? title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '.md' : '';
+    },
+
+    createPreviewAgent() {
+      return this.createForm.agent || this.createWorkflow()?.default_agent || 'Set by workflow';
+    },
+
+    createQueueWarning() {
+      if (this.createEffectiveStatus() !== 'todo' || !this.createWorkflow()?.pushes) return '';
+      const workflow = this.createWorkflowName();
+      const pr = this.createPRDetails();
+      return 'Queued tickets can start within seconds. ' + (pr
+        ? `${workflow} pushes to ${pr.head} on ${pr.repo}#${pr.number} without asking again.`
+        : `${workflow} can push changes without asking again.`);
     },
 
     pipelineOverride(choice) {
@@ -150,7 +403,7 @@ export function kontoraCreate() {
       var label = source === 'default_pipeline' ? 'Use global default'
         : source === 'epic_child_pipeline' ? 'Use project epic-child default'
         : source === 'pipeline' ? 'Use project default' : 'Inherit';
-      return label + ' (' + (defaults.pipeline || 'single run, no stages') + ')';
+      return label + ' (' + (defaults.pipeline ? this.createWorkflowOption(defaults.pipeline) : 'single run, no stages') + ')';
     },
 
     _createParentLookup: null,
@@ -272,11 +525,11 @@ export function kontoraCreate() {
     },
 
     createEffectiveStatus() {
-      if (this.createForm.kind === 'epic' || this.createSchedulePinned()) return 'open';
+      if ((!this.createForm.templateID && this.createForm.kind === 'epic') || this.createSchedulePinned()) return 'open';
       return this.createForm.status === 'todo' ? 'todo' : 'open';
     },
     createSchedulePinned() {
-      return this.createForm.kind !== 'epic' && this.createForm.scheduleMode === 'later';
+      return !this.createForm.templateID && this.createForm.kind !== 'epic' && this.createForm.scheduleMode === 'later';
     },
 
     // The native picker writes a datetime-local value; the field itself holds
@@ -292,6 +545,29 @@ export function kontoraCreate() {
     // create an unscheduled ticket, which is not what the form says it will do.
     createBlocked() {
       return this.createSchedulePinned() && !this.createScheduleISO();
+    },
+
+    createBlockReason() {
+      const f = this.createForm;
+      if (f.templateID && !this.createTemplate()) return 'Choose a configured ticket template';
+      return this.createInputIssue() || this.createMissingFields() || (this.createBlocked() ? 'Enter a future time' : '');
+    },
+
+    createMissingFields() {
+      const f = this.createForm;
+      if (!(f.templateID ? this.createTemplatePreview()?.title : f.title)?.trim()) return 'Enter a title';
+      if (!this.createRepoFields().path.trim()) {
+        return f.templateID ? 'The template needs a repository path from the pull request' : 'Enter a repository path';
+      }
+      return '';
+    },
+
+    createSubmitLabel() {
+      if (this.createSubmitting) return this.createPRDetails() ? 'Checking PR…' : 'Creating…';
+      if (this.createPRDetails() && this.createForm.pr.status === 'changed') return 'Use new values and create';
+      if (this.createSchedulePinned()) return 'Schedule ticket';
+      if (!this.createForm.templateID && this.createForm.kind === 'epic') return 'Create epic';
+      return this.createEffectiveStatus() === 'todo' ? 'Create and queue' : 'Save draft';
     },
 
     toggleSidebar() {
@@ -347,31 +623,40 @@ export function kontoraCreate() {
     // Mirrors the fields the server stores; not byte-for-byte, but close enough
     // to give a useful sense of what the markdown file will look like.
     get createPreviewYaml() {
-      var f = this.createForm || {};
-      var lines = ['---'];
-      var schedule = this.createSchedule();
-      if (f.title)    lines.push('title: ' + JSON.stringify(f.title));
+      const f = this.createForm;
+      const { title, body } = f.templateID ? this.createTemplatePreview() || {} : f;
+      const { path, branch, base_branch } = this.createRepoFields();
+      const pipeline = this.createWorkflowName();
+      const inputs = Object.entries(this.createInputsPayload());
+      const lines = ['---'];
+      const schedule = this.createSchedule();
+      if (title) lines.push('title: ' + JSON.stringify(title));
       // Creating an epic selects its agent but does not activate supervision.
-      if (f.kind)     lines.push('kind: ' + f.kind);
+      if (!f.templateID && f.kind) lines.push('kind: ' + f.kind);
       lines.push('status: ' + this.createEffectiveStatus());
       // Relative input has no fixed instant until submission.
       if (schedule.delay) lines.push('# scheduled_at: ' + schedule.delay + ' after submission');
       else if (schedule.iso) lines.push('scheduled_at: ' + JSON.stringify(schedule.iso));
-      if (f.kind !== 'epic' && f.pipeline) lines.push('pipeline: ' + f.pipeline);
-      if (f.agent)    lines.push('agent: ' + f.agent);
-      if (f.path)     lines.push('path: ' + f.path);
-      if (f.parent)   lines.push('parent: ' + f.parent);
-      if (f.branch)   lines.push('branch: ' + f.branch);
-      if (f.base_branch) lines.push('base_branch: ' + f.base_branch);
+      if (pipeline && (f.templateID || f.kind !== 'epic')) lines.push('pipeline: ' + pipeline);
+      if (f.agent) lines.push('agent: ' + f.agent);
+      if (path) lines.push('path: ' + path);
+      if (f.parent) lines.push('parent: ' + f.parent);
+      if (branch) lines.push('branch: ' + branch);
+      if (base_branch) lines.push('base_branch: ' + base_branch);
+      if (f.templateID) lines.push('template: ' + f.templateID);
+      if (inputs.length) {
+        lines.push('inputs:');
+        for (const [id, input] of inputs) {
+          if (typeof input === 'string') lines.push(`  ${id}: ${JSON.stringify(input)}`);
+          else {
+            lines.push('  ' + id + ':');
+            for (const key of ['url', 'head', 'base']) lines.push(`    ${key}: ${JSON.stringify(input[key])}`);
+          }
+        }
+      }
       lines.push('---');
-      if (f.title) {
-        lines.push('');
-        lines.push('# ' + f.title);
-      }
-      if (f.body) {
-        lines.push('');
-        lines.push(f.body);
-      }
+      if (title) lines.push('', '# ' + title);
+      if (body && !f.templateID) lines.push('', body);
       return lines.join('\n');
     },
 
@@ -385,7 +670,8 @@ export function kontoraCreate() {
 
     async submitCreateTicket() {
       if (this._createRequest || this.createSubmitting) return false;
-      if (!(this.createForm.title || '').trim() || !(this.createForm.path || '').trim()) return false;
+      const template = this.createTemplate();
+      if ((this.createForm.templateID && !template) || this.createInputIssue() || this.createMissingFields()) return false;
       const schedule = this.createSchedule();
       if (schedule.error) {
         this.createError = schedule.error;
@@ -400,27 +686,31 @@ export function kontoraCreate() {
       this.createSubmitting = true;
       this.createError = null;
       try {
-        const body = { title: this.createForm.title, path: this.createForm.path, status: this.createEffectiveStatus() };
-        if (this.createForm.parent) body.parent = this.createForm.parent;
+        const f = this.createForm;
+        const content = template ? this.createTemplatePreview() : f;
+        const { path, branch, base_branch } = this.createRepoFields();
+        const body = { title: content.title, path, status: this.createEffectiveStatus() };
+        if (f.parent) body.parent = f.parent;
+        if (branch) body.branch = branch;
+        if (base_branch) body.base_branch = base_branch;
+        if (content.body) body.body = content.body;
         // Activation belongs to the start form, not creation.
-        if (this.createForm.kind === 'epic') {
+        if (!template && f.kind === 'epic') {
           body.kind = 'epic';
-          if (this.createForm.agent) body.agent = this.createForm.agent;
-          if (this.createForm.branch) body.branch = this.createForm.branch;
-          if (this.createForm.base_branch) body.base_branch = this.createForm.base_branch;
-          if (this.createForm.body) body.body = this.createForm.body;
-          created = await this._submitCreate(body, current);
-          return created;
+          if (f.agent) body.agent = f.agent;
+        } else {
+          const inputs = this.createInputsPayload();
+          if (Object.keys(inputs).length) body.inputs = inputs;
+          if (template) body.template = template.id;
+          // A PR can move the ticket to another project. Keep the workflow
+          // that declared its inputs even if the new project has a different default.
+          const override = template?.pipeline || (this.createPRDetails() ? f.pipeline : this.pipelineOverride(f.pipelineChoice));
+          if (override !== undefined) body.pipeline = override;
+          body.agent = f.agent || 'none';
+          if (schedule.iso) body.scheduled_at = schedule.iso;
         }
-        var pipeline = this.pipelineOverride(this.createForm.pipelineChoice);
-        if (pipeline !== undefined) body.pipeline = pipeline;
-        body.agent = this.createForm.agent || 'none';
-        if (schedule.iso) body.scheduled_at = schedule.iso;
-        if (this.createForm.body) body.body = this.createForm.body;
-        if (this.createForm.branch) body.branch = this.createForm.branch;
-        if (this.createForm.base_branch) body.base_branch = this.createForm.base_branch;
         created = await this._submitCreate(body, current);
-        return created;
+        return !!created;
       } catch (e) {
         if (current()) this.createError = 'Creation result unknown: ' + e.message + '. Check the board before submitting again.';
         return false;
@@ -431,7 +721,15 @@ export function kontoraCreate() {
           if (created && current()) {
             this.resetCreateForm();
             this._createDraftActive = false;
-            if (this.currentView === 'new') this.closeCreateModal();
+            if (created.id) {
+              const status = created.status === 'todo' ? 'Queued' : 'Draft (Open)';
+              this.showToast?.(`Created ${created.id} as ${status}`);
+            }
+            if (this.currentView === 'new') {
+              if (created.id && (template || created.inputs)) {
+                void this.navigateDestination({ view: 'board', ticketId: created.id, source: 'primary' });
+              } else this.closeCreateModal();
+            }
           } else if (current() && this.configCache !== config) {
             this.syncCreateInheritedDefaults();
           }
@@ -448,12 +746,17 @@ export function kontoraCreate() {
       });
       this.checkTicketWriteAuth?.(res);
       if (!current()) return false;
+      const data = await res.json?.().catch(() => null);
+      if (!current()) return false;
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        if (current()) this.createError = data?.error || 'Failed to create ticket';
+        const field = this.createForm.pr;
+        if (this.createPRDetails() && ['changed', 'closed', 'merged', 'fork', 'unconfigured', 'notfound', 'auth', 'network', 'invalid'].includes(data?.status)) {
+          applyPRResult(field, data, field.pr);
+          this.syncCreateAgent();
+        } else this.createError = data?.error || 'Failed to create ticket';
         return false;
       }
-      return true;
+      return { id: data?.id, status: body.status, inputs: body.inputs };
     },
 
     onUploadDragEnter(event) {

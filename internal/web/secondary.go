@@ -232,6 +232,9 @@ func (s *Server) handleSecondaryUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateSecondaryUpdate(req *UpdateTicketRequest) error {
+	if req.Inputs != nil {
+		return fmt.Errorf("workflow inputs can only be edited on the primary board")
+	}
 	if err := req.ValidateDescription(); err != nil {
 		return err
 	}

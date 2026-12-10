@@ -91,14 +91,27 @@ func removeWorkflowCondition(cfg *config.Config, id string) error {
 
 func (d *Daemon) runGraphCondition(root, task context.Context, cfg *config.Config, log *slog.Logger, t *ticket.Ticket, path string, node config.WorkflowNode) {
 	repoPath := expandTilde(t.Path)
-	wtPath, err := worktree.FindWorktreeForBranch(repoPath, t.Branch)
-	if err != nil {
-		d.pauseExecution(task, t, path, fmt.Sprintf("condition %s: could not look up the ticket worktree: %v. Fix the lookup error before retrying.", node.ID, err))
-		return
-	}
-	if wtPath == "" {
-		d.pauseExecution(task, t, path, fmt.Sprintf("condition %s requires the ticket worktree; use workflow-restart", node.ID))
-		return
+	var wtPath string
+	if t.PullRequest() != nil {
+		var prepared bool
+		repoPath, wtPath, prepared = d.prepareLaunchWorktree(task, prepareWorktreeParams{
+			cfg: cfg, log: log, t: t, filePath: path, ticketID: t.ID,
+			stageName: node.ID, branch: t.Branch, existingOnly: true,
+		})
+		if !prepared {
+			return
+		}
+	} else {
+		var err error
+		wtPath, err = worktree.FindWorktreeForBranch(repoPath, t.Branch)
+		if err != nil {
+			d.pauseExecution(task, t, path, fmt.Sprintf("condition %s: could not look up the ticket worktree: %v. Fix the lookup error before retrying.", node.ID, err))
+			return
+		}
+		if wtPath == "" {
+			d.pauseExecution(task, t, path, fmt.Sprintf("condition %s requires the ticket worktree; use workflow-restart", node.ID))
+			return
+		}
 	}
 	id := fmt.Sprintf("%020d-%s", time.Now().UnixNano(), newSessionID())
 	logPath, err := filepath.Abs(filepath.Join(expandTilde(cfg.LogsDir), t.ID, "conditions", node.ID+"."+id+".log"))

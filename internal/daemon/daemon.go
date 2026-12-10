@@ -125,6 +125,11 @@ func (d *Daemon) renderTicketPrompt(cfg *config.Config, tmpl string, t *ticket.T
 	if t.GraphState != nil {
 		wake = t.GraphState.Wake
 	}
+	inputs := cfg.Pipelines[t.Pipeline].Inputs
+	inputIDs := make([]string, len(inputs))
+	for i, input := range inputs {
+		inputIDs[i] = input.ID
+	}
 	rendered, err := prompt.RenderWithOptions(tmpl, prompt.Data{
 		Wake: wake,
 		Ticket: prompt.TicketData{
@@ -132,6 +137,7 @@ func (d *Daemon) renderTicketPrompt(cfg *config.Config, tmpl string, t *ticket.T
 			Title:       t.Title(),
 			Description: t.Body,
 			FilePath:    filePath,
+			Inputs:      prompt.WorkflowInputs(t.Inputs, inputIDs),
 		},
 	}, wtPath, opts)
 	if err != nil {
@@ -1538,6 +1544,9 @@ func (d *Daemon) removeKnownTicketWorktree(cfg *config.Config, t *ticket.Ticket,
 	if recorded != nil && *recorded != expected {
 		return false, fmt.Errorf("%w: recorded ticket checkout does not match the execution", worktree.ErrRecoveryRequired)
 	}
+	if recorded == nil && t.PullRequest() != nil {
+		return false, fmt.Errorf("%w: pull request checkout has no ticket record", worktree.ErrRecoveryRequired)
+	}
 	return d.removeGuardedTicketWorktree(cfg, t, repoPath, expected)
 }
 
@@ -1580,7 +1589,14 @@ func (d *Daemon) isUserOverride(s ticket.Status) bool {
 }
 
 func sameTicketCheckoutTarget(cfg *config.Config, a, b *ticket.Ticket) bool {
-	return a.ID == b.ID && a.Path == b.Path && ticketBranch(cfg, a) == ticketBranch(cfg, b)
+	if a.ID != b.ID || a.Path != b.Path || ticketBranch(cfg, a) != ticketBranch(cfg, b) {
+		return false
+	}
+	apr, bpr := a.PullRequest(), b.PullRequest()
+	if apr == nil || bpr == nil {
+		return apr == bpr
+	}
+	return *apr == *bpr
 }
 
 // A branch name in the edited ticket's repository is not proof of ownership.
@@ -1620,6 +1636,9 @@ func (d *Daemon) cleanupWorktreeLocked(log *slog.Logger, t *ticket.Ticket, branc
 		return
 	}
 	if checkout == nil {
+		if t.PullRequest() != nil {
+			return
+		}
 		managed := d.worktrees.Path(repoName, t.ID)
 		checkout = &worktree.Checkout{
 			Repository: commonDir, Branch: branch,
@@ -2565,33 +2584,16 @@ type prepareWorktreeParams struct {
 	// branch is passed in rather than recomputed: runTicket already reserved it
 	// in runningBranches, and branch_prefix reloads live, so a second
 	// ticketBranch call could return a different name from the one under guard.
-	branch     string
-	isPipeline bool
+	branch       string
+	isPipeline   bool
+	existingOnly bool
 }
 
-// prepareWorktreeForAgent resolves the ticket's repo path, creates (or reuses)
-// a worktree for the given branch, runs the worktree_created hooks when it
-// created one, and writes the last_log field. On failure the ticket is
-// paused and ok=false is returned so the caller can return immediately.
-func (d *Daemon) prepareWorktreeForAgent(taskCtx context.Context, p prepareWorktreeParams) (repoPath, wtPath string, ok bool) {
+func (d *Daemon) prepareLaunchWorktree(taskCtx context.Context, p prepareWorktreeParams) (repoPath, wtPath string, ok bool) {
 	if !d.executionCurrent(taskCtx, p.t, p.filePath) {
 		return "", "", false
 	}
-	repoName, repoPath, err := d.resolvePath(p.t)
-	if err != nil {
-		p.log.Error("resolve path failed", "err", err)
-		d.pauseExecution(taskCtx, p.t, p.filePath, "resolve path failed: "+err.Error())
-		return "", "", false
-	}
-
-	if err := d.GuardTicketLaunch(p.ticketID, "", "", launchWorktreePath(d.worktrees.Path(repoName, p.ticketID))); err != nil {
-		d.pauseExecution(taskCtx, p.t, p.filePath, "cannot prepare worktree: "+err.Error())
-		return "", "", false
-	}
-	wtPath, created, err := d.createTicketWorktree(p.cfg, worktree.CreateOpts{
-		RepoPath: repoPath, RepoName: repoName, TaskID: p.ticketID,
-		Branch: p.branch, Base: ticketBase(p.t),
-	})
+	repoPath, wtPath, created, err := d.createLaunchWorktree(taskCtx, p.cfg, p.t, p.branch, p.existingOnly)
 	if err != nil {
 		p.log.Error("create worktree failed", "path", repoPath, "err", err)
 		d.pauseExecution(taskCtx, p.t, p.filePath, "create worktree failed: "+err.Error())
@@ -2602,6 +2604,9 @@ func (d *Daemon) prepareWorktreeForAgent(taskCtx context.Context, p prepareWorkt
 	} else {
 		p.log.Info("worktree created", "path", wtPath, "branch", p.branch)
 	}
+	if p.t.PullRequest() != nil && !d.executionCurrent(taskCtx, p.t, p.filePath) {
+		return "", "", false
+	}
 	if !d.runWorktreeCreatedHooks(taskCtx, p.cfg, p.log, p.t, p.filePath, hook.Context{
 		TicketID:   p.ticketID,
 		TicketFile: p.filePath,
@@ -2611,6 +2616,14 @@ func (d *Daemon) prepareWorktreeForAgent(taskCtx context.Context, p prepareWorkt
 		Stage:      p.stageName,
 		Agent:      p.agentName,
 	}, created) {
+		return "", "", false
+	}
+	return repoPath, wtPath, true
+}
+
+func (d *Daemon) prepareWorktreeForAgent(taskCtx context.Context, p prepareWorktreeParams) (repoPath, wtPath string, ok bool) {
+	repoPath, wtPath, ok = d.prepareLaunchWorktree(taskCtx, p)
+	if !ok {
 		return "", "", false
 	}
 
@@ -2680,6 +2693,7 @@ type spawnAgentParams struct {
 	supervisionID       string
 	supervisionResolved bool
 	graphState          *ticket.GraphState
+	inputFingerprint    string
 	boundExecution      *executionRecord
 }
 
@@ -2756,6 +2770,7 @@ type agentAttempt struct {
 // ticket is paused and ok=false is returned so the caller can return
 // immediately.
 func (d *Daemon) spawnAgentRun(taskCtx context.Context, t *ticket.Ticket, p spawnAgentParams) (agentRun, bool) {
+	p.inputFingerprint = resumeInputFingerprint(t)
 	if !d.executionCurrent(taskCtx, t, p.filePath) {
 		return agentRun{}, false
 	}

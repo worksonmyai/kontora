@@ -1,4 +1,5 @@
 import { localScheduleText, parseScheduleInput, schedulePresets, timeUntil } from './format.js';
+import { workflowInputs } from './ticket_inputs.js';
 
 // Ticket rows the command palette renders for one query. The rest are reachable
 // by typing more, and the group hint says how many were left out.
@@ -275,6 +276,20 @@ export function kontoraPalette() {
       });
     },
 
+    _paletteTemplateRows(query) {
+      const terms = query ? query.split(/\s+/) : [];
+      return (this.configCache?.templates || []).flatMap(template => {
+        const searchable = `${template.name} ${template.pipeline} ${template.id} new ticket template`.toLowerCase();
+        if (!terms.every(term => searchable.includes(term))) return [];
+        const inputs = workflowInputs(this.configCache, template.pipeline);
+        const hint = inputs.some(input => input.type === 'github_pr') ? 'asks for a pull request' :
+          inputs.length || template.inputs?.length ? 'asks for inputs' : '';
+        return [{ ...this._paletteCmdRow({ id: 'template:' + encodeURIComponent(template.id),
+          kind: 'template', glyph: '+', title: 'New ticket: ' + template.name }),
+          templateId: template.id, sub: [template.pipeline, hint].filter(Boolean).join(' · ') }];
+      });
+    },
+
     // Rebuild the palette model. Mirrors recomputeBoard: called at the mutation
     // points rather than derived on every reactive read, so reconciling the
     // highlight cannot loop inside a getter.
@@ -383,6 +398,8 @@ export function kontoraPalette() {
             items: shown.map(t => this._paletteTicketRow(t)),
           });
         }
+        const templates = this._paletteTemplateRows(q);
+        if (templates.length) groups.push({ label: 'New from template', hint: 'templates from config.yaml', items: templates });
         // The bb layout follows the device theme and keeps the sidebar visible.
         var nav = this._paletteNav.filter(n => !(this.uiBB && (n.act === 'sidebar' || n.act === 'theme')) &&
           (!q || n.label.toLowerCase().includes(q)));
@@ -407,7 +424,8 @@ export function kontoraPalette() {
 
     openPalette() {
       // Below 768px the app runs its phone layout, which has its own sheets.
-      if (this.isMobile || this.activeBlockingDialog?.()) return;
+      const owner = this.activeBlockingDialog?.();
+      if (this.isMobile || (owner && (owner !== 'workflow-inputs' || this.ticketInputCurrentDraft()?.pending))) return;
       const trigger = document.activeElement;
       this.rememberDialogTrigger?.('palette', trigger);
       if (!this.dialogFocusManaged?.()) this._paletteReturnFocus = trigger;
@@ -643,6 +661,10 @@ export function kontoraPalette() {
         return;
       }
       if (row.kind === 'action') { await this._paletteRunAction(row); return; }
+      if (row.kind === 'template') {
+        this.closePalette();
+        return this.openCreateTemplate(row.templateId);
+      }
       if (row.kind === 'nav') {
         var nav = row.nav;
         this.closePalette();

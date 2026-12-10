@@ -129,6 +129,7 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 			Branch: w.Branch, BaseBranch: ticketBase(st.Ticket), Commit: w.RequiredCommit,
 		}
 		probe := d.preparePluginProbe(input)
+		snapshot := st.Ticket.Clone()
 		d.background.Go(func() {
 			defer cancel()
 			defer func() {
@@ -137,7 +138,7 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 				d.mu.Unlock()
 				d.signalWorkflowWait()
 			}()
-			d.pollPluginWait(pollCtx, callCtx, cfg, t, path, probe)
+			d.pollPluginWait(pollCtx, callCtx, cfg, snapshot, path, probe)
 		})
 		return nil
 	})
@@ -184,7 +185,11 @@ func (d *Daemon) pollPluginWait(ctx, callCtx context.Context, cfg *config.Config
 	var result pluginwire.ProbeResult
 	probeErr := callCtx.Err()
 	if probeErr == nil {
-		result, probeErr = probe(callCtx)
+		if err := d.checkPluginWaitLaunchInputs(callCtx, cfg, t); err != nil {
+			probeErr = &pluginwire.CallError{Permanent: true, Err: err}
+		} else {
+			result, probeErr = probe(callCtx)
+		}
 	}
 	completedAt := d.waitNow()
 	workflowEventsMu.Lock()
@@ -213,6 +218,24 @@ func (d *Daemon) pollPluginWait(ctx, callCtx context.Context, cfg *config.Config
 		}
 		d.ticketLog(t.ID).Error("save plugin wait result", "err", err)
 	}
+}
+
+func (d *Daemon) checkPluginWaitLaunchInputs(ctx context.Context, cfg *config.Config, t *ticket.Ticket) error {
+	if err := validateWorkflowLaunchInputs(cfg, t); err != nil {
+		return err
+	}
+	pr := t.PullRequest()
+	if pr == nil {
+		return nil
+	}
+	// Plugin waits can observe a frozen commit without running code from a checkout.
+	if path := t.GraphState.Wait.Worktree; path != "" {
+		return d.checkTicketLaunchInputs(ctx, cfg, t, path, false)
+	}
+	if err := worktree.ValidatePullRequestBranches(pr.Branch, pr.Base); err != nil {
+		return err
+	}
+	return worktree.CheckPullRequestOrigin(ctx, expandTilde(t.Path), pr.Repo)
 }
 
 func (d *Daemon) applyPluginWaitResult(t *ticket.Ticket, graph *config.WorkflowGraph, result pluginwire.ProbeResult, probeErr error, now time.Time) error {

@@ -7419,9 +7419,14 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           && buffer.getLine(buffer.baseY + term.rows - 1)?.translateToString(true) === 'history-end';
       });
       const terminal = page.locator(terminalSelector);
-      await expect.poll(() => terminal.locator('.xterm-viewport').evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
-      const before = fixture.messages.length;
       await terminal.locator('.xterm-screen').hover();
+      // xterm 5.5 ignores the scroll event from moving to the bottom.
+      // Chromium can combine that event with the first wheel scroll.
+      await expect.poll(() => terminal.locator('.xterm-viewport').evaluate(el => ({
+        atBottom: el.scrollHeight - el.clientHeight - el.scrollTop <= 1,
+        ignoresNextScroll: termState.term._core.viewport._ignoreNextScrollEvent,
+      }))).toEqual({ atBottom: true, ignoresNextScroll: false });
+      const before = fixture.messages.length;
       await page.mouse.wheel(0, -1200);
       await page.waitForFunction(() => {
         const buffer = window.termState.term.buffer.active;

@@ -1375,7 +1375,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
     return route.fulfill({ response, headers, body: body.replace(marker, (_, prefix, _mode, suffix) => prefix + config.theme + suffix) });
   }
 
-  async function install(context) {
+  async function install(context, testName = '') {
     // Delay JSON decoding, not arbitrary app state. Headers and wire bytes have
     // already arrived; tests release this second boundary independently.
     await context.exposeBinding('__fixtureDecode', async (_source, id) => {
@@ -1383,10 +1383,23 @@ export function fixtures({ base, assets, engine }, options = {}) {
       assert.ok(held, `Unknown decode gate: ${id}`);
       held.signalDecoding(); await held.body.promise;
     });
-    await context.addInitScript(materializeMultipart => {
+    await context.addInitScript(({ materializeMultipart, boardQueryPath, testName }) => {
       const nativeFetch = window.fetch;
+      const boardReads = new Set();
+      let unloading = false;
+      window.__fixtureDrainBoardReads = async () => {
+        unloading = true;
+        await Promise.allSettled(boardReads);
+      };
       window.fetch = async (...args) => {
         const init = args[1];
+        const boardRead = args[0] === boardQueryPath;
+        if (boardRead && unloading) throw new DOMException('Fixture document is unloading', 'AbortError');
+        if (boardRead && testName) {
+          const headers = new Headers(init?.headers);
+          headers.set('X-Kontora-Browser-Fixture', testName);
+          args[1] = { ...init, headers };
+        }
         if (materializeMultipart && init?.body instanceof FormData) {
           // WebKit omits file parts from intercepted FormData bodies.
           const body = new Response(init.body);
@@ -1394,7 +1407,11 @@ export function fixtures({ base, assets, engine }, options = {}) {
           if (!headers.has('Content-Type')) headers.set('Content-Type', body.headers.get('Content-Type'));
           args[1] = { ...init, headers, body: await body.arrayBuffer() };
         }
-        let response = await nativeFetch(...args);
+        const request = nativeFetch(...args);
+        if (boardRead) boardReads.add(request);
+        let response;
+        try { response = await request; }
+        finally { if (boardRead) boardReads.delete(request); }
         if (response.headers.get('X-Fixture-Status') === '304') {
           const headers = new Headers(response.headers);
           headers.delete('X-Fixture-Status');
@@ -1407,7 +1424,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
         }
         return response;
       };
-    }, engine === 'webkit');
+    }, { materializeMultipart: engine === 'webkit', boardQueryPath, testName: encodeURIComponent(testName) });
     // Install BOTH interception layers before creating/navigating the page.
     // No catch-all API success, external fallthrough, service worker or live WS.
     await context.route('**/*', async route => {
@@ -1550,8 +1567,11 @@ export function fixtures({ base, assets, engine }, options = {}) {
 }
 
 export async function unloadFixtureDocuments(context) {
-  // Unload pages and popups while routing still intercepts their final polls.
-  const results = await Promise.allSettled(context.pages().filter(page => !page.isClosed()).map(page => page.goto('about:blank')));
+  // Chromium can send an in-flight board query after its document's route is gone.
+  const results = await Promise.allSettled(context.pages().filter(page => !page.isClosed()).map(async page => {
+    await page.evaluate(() => window.__fixtureDrainBoardReads?.());
+    await page.goto('about:blank');
+  }));
   const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
   if (errors.length) throw new AggregateError(errors, 'Could not unload fixture documents');
 }
@@ -1561,7 +1581,7 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
   const { base } = environment;
 
   async function preparePage() {
-    await fixture.install(context);
+    await fixture.install(context, options.testName);
     if (options.noNavigation) await context.addInitScript(() => {
       Object.defineProperty(window, 'navigation', { configurable: true, value: undefined });
     });

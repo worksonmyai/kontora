@@ -1104,9 +1104,9 @@ func TestAssistantTurnDoesNotHoldUpShutdown(t *testing.T) {
 	}
 	d := h.newDaemon(h.assistantConfig("pi"), WithTurnSpawner(stub.spawn))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	errCh := runDaemonReady(ctx, t, d)
 
 	thread, err := d.CreateAssistantThread(web.CreateAssistantThreadRequest{})
 	require.NoError(t, err)

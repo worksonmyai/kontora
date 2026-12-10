@@ -955,28 +955,46 @@ func (d *Daemon) MutateSecondaryTicket(source, id string, op web.SecondaryMutati
 	return d.secondaryMutationResult(source, id)
 }
 
-func (d *Daemon) ClaimSecondaryTicket(source, id, revision string) (web.TicketInfo, error) {
-	cfg, err := d.secondaryConfig(source)
+func (d *Daemon) ClaimSecondaryTicket(source, id string, req web.SecondaryClaimRequest) (web.TicketInfo, error) {
+	sourceCfg, err := d.secondaryConfig(source)
 	if err != nil {
 		return web.TicketInfo{}, err
 	}
 	destination := expandTilde(d.config().TicketsDir)
+	settings := req.Settings
+	if settings.Pipeline != nil {
+		settings.Pipeline = new(config.ClearNone(*settings.Pipeline))
+	}
+	var editedCfg *config.Config
+	var settingsErr error
 	reserved := false
-	t, err := store.Transfer(store.TransferRequest{SourceDir: cfg.TicketsDir, DestinationDir: destination, ID: id, Revision: revision, Validate: func(_ *ticket.Ticket) error {
-		if err := d.claimDestinationAllowed(id); err != nil {
-			return err
-		}
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		if d.transferBlocked == nil {
-			d.transferBlocked = make(map[string]bool)
-		}
-		d.transferBlocked[id] = true
-		reserved = true
-		return nil
-	}})
+	t, err := store.Transfer(store.TransferRequest{
+		SourceDir: sourceCfg.TicketsDir, DestinationDir: destination, ID: id, Revision: req.Revision, Settings: settings,
+		Validate: func(t *ticket.Ticket) error {
+			if err := d.claimDestinationAllowed(id); err != nil {
+				return err
+			}
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if !settings.IsZero() {
+				editedCfg = d.config()
+				if settingsErr = validateClaimSettings(editedCfg, t, settings); settingsErr != nil {
+					return settingsErr
+				}
+			}
+			if d.transferBlocked == nil {
+				d.transferBlocked = make(map[string]bool)
+			}
+			d.transferBlocked[id] = true
+			reserved = true
+			return nil
+		},
+	})
 	path := filepath.Join(destination, id+".md")
 	if err != nil {
+		if settingsErr != nil {
+			return web.TicketInfo{}, settingsErr
+		}
 		if reserved {
 			if recoveryErr := store.RecoverTicketTransfer(destination, id); recoveryErr != nil {
 				d.log.Error("recovering failed Claim", "ticket", id, "err", recoveryErr)
@@ -998,8 +1016,38 @@ func (d *Daemon) ClaimSecondaryTicket(source, id, revision string) (web.TicketIn
 		d.rederiveEpicLocked(id, "", epicPluginChange{})
 	}
 	d.broadcastTicketUpdate(id)
-	info := d.buildTicketInfo(d.config(), d.tickets[id], true)
+	viewCfg := d.config()
+	var snapshot *ticket.Ticket
+	if editedCfg != nil {
+		viewCfg = editedCfg
+		snapshot = runPreviewSnapshot(t)
+	}
+	info := d.buildTicketInfo(viewCfg, d.tickets[id], true)
 	d.mu.Unlock()
+	if snapshot != nil {
+		info.RunPreview = d.buildRunPreview(viewCfg, snapshot, path)
+	}
 	d.refreshSecondary(source)
 	return info, nil
+}
+
+func validateClaimSettings(cfg *config.Config, t *ticket.Ticket, settings ticket.TransferSettings) error {
+	if t.Kind == ticket.KindEpic {
+		return fmt.Errorf("%w: cannot edit run settings while moving an epic", web.ErrInvalidState)
+	}
+	if err := validatePullRequestSettings(t, settings.Path, settings.Branch, settings.BaseBranch); err != nil {
+		return err
+	}
+	// Transfer discards the old cursor. Required inputs can be filled before queueing.
+	if settings.Pipeline != nil && *settings.Pipeline != "" {
+		if _, ok := cfg.Pipelines[*settings.Pipeline]; !ok {
+			return fmt.Errorf("%w %q", web.ErrUnknownPipeline, *settings.Pipeline)
+		}
+	}
+	if settings.Agent != nil && *settings.Agent != "" {
+		if _, ok := cfg.Agents[*settings.Agent]; !ok {
+			return fmt.Errorf("%w %q", web.ErrUnknownAgent, *settings.Agent)
+		}
+	}
+	return validateNotifyFields(cfg, settings.Notify, settings.NotifyChannels)
 }

@@ -865,10 +865,12 @@ type TicketInfo struct {
 
 // RunPreview describes saved settings, not scheduler admission. Stages is the
 // configured suffix for a legacy pipeline or the next node for a graph.
-// Agent is omitted when the first action does not use one.
+// Agent is omitted when the first action does not use one. SavedAgent is the
+// ticket's override, which can still apply to later nodes.
 type RunPreview struct {
 	Stages         []string `json:"stages"`
 	Agent          string   `json:"agent,omitempty"`
+	SavedAgent     string   `json:"saved_agent,omitempty"`
 	Branch         string   `json:"branch"`
 	Repo           string   `json:"repo"`
 	Error          string   `json:"error,omitempty"`

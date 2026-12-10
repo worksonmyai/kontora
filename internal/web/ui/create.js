@@ -830,7 +830,7 @@ export function kontoraCreate() {
       return this.ticketCanControl(ticket) && (this.epicCanStart(ticket) || !ticket.kontora || ticket.status === 'open');
     },
 
-    async openInitModal(ticket, command = this.lifecycleCommand(ticket, 'initialize')) {
+    async openInitModal(ticket, command = this.lifecycleCommand(ticket, 'initialize'), { chooseWorkflow = false } = {}) {
       if (!this.ticketCanControl(ticket)) return;
       const origin = this.dialogTrigger?.('init', this.ticketKey(ticket));
       this.closeAgentPicker(false);
@@ -872,6 +872,7 @@ export function kontoraCreate() {
         pipeline: '',
         pipelineChoice: '',
         canInheritPipeline: !ticket.pipeline,
+        chooseWorkflow,
         epicChild: !!ticket.epic_child,
         parentID: ticket.parent?.id || '',
         // Only a stored override is explicit; ticket.agent can be a stage value.
@@ -903,7 +904,7 @@ export function kontoraCreate() {
       if (!currentForm() || this.initSubmitting) return;
       // Creation stamps inherited names but stores a standalone run with no
       // pipeline. Preserve that for managed drafts; unmanaged blanks can inherit.
-      if (!this.initForm.pipelineChoice) {
+      if (!this.initForm.pipelineChoice && !chooseWorkflow) {
         this.initForm.pipelineChoice = ticket.pipeline === 'none' ? 'none'
           : ticket.pipeline ? 'pipeline:' + ticket.pipeline
           : ticket.kontora && ticket.status === 'open' ? 'none' : 'inherit';
@@ -927,7 +928,7 @@ export function kontoraCreate() {
     },
 
     onInitPipelineChange() {
-      this.initForm.pipeline = this.initForm.kind === 'epic' ? ''
+      this.initForm.pipeline = this.initForm.kind === 'epic' || (this.initForm.chooseWorkflow && !this.initForm.pipelineChoice) ? ''
         : this.pipelinePreview(this.initForm.pipelineChoice, this._initInherited);
     },
 
@@ -1015,6 +1016,10 @@ export function kontoraCreate() {
 
     async submitInitTicket() {
       if (!this.initForm.path || this.initSubmitting) return;
+      if (this.initForm.chooseWorkflow && !this.initForm.pipelineChoice) {
+        this.initError = 'Choose a workflow to run here.';
+        return;
+      }
       this.initError = null;
       if (!this.configCache) {
         this.initError = 'Waiting for notification configuration. Close and reopen this dialog if loading does not finish.';

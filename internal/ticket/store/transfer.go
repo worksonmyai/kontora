@@ -28,6 +28,7 @@ type TransferRequest struct {
 	DestinationDir string
 	ID             string
 	Revision       string
+	Settings       ticket.TransferSettings
 	Validate       func(*ticket.Ticket) error
 }
 
@@ -193,11 +194,11 @@ func prepareTransferTicket(req TransferRequest, md []byte, destination string) (
 			return nil, nil, err
 		}
 	}
-	out, err := normalizeTransfer(t, md)
+	out, err := normalizeTransfer(t, md, req.Settings)
 	return t, out, err
 }
 
-func normalizeTransfer(t *ticket.Ticket, md []byte) ([]byte, error) {
+func normalizeTransfer(t *ticket.Ticket, md []byte, settings ticket.TransferSettings) ([]byte, error) {
 	fm, body, err := frontmatter.Split(string(md))
 	if err != nil {
 		return nil, err
@@ -223,7 +224,30 @@ func normalizeTransfer(t *ticket.Ticket, md []byte) ([]byte, error) {
 		delete(fields, field)
 		delete(expected, field)
 	}
-	for key, value := range map[string]any{"status": string(ticket.StatusOpen), "imported_history_count": len(t.History)} {
+	updates := map[string]any{"status": string(ticket.StatusOpen), "imported_history_count": len(t.History)}
+	for _, field := range []struct {
+		key   string
+		value *string
+	}{
+		{"pipeline", settings.Pipeline}, {"agent", settings.Agent}, {"path", settings.Path},
+		{"branch", settings.Branch}, {"base_branch", settings.BaseBranch},
+	} {
+		if field.value != nil {
+			updates[field.key] = *field.value
+		}
+	}
+	if settings.Notify != nil {
+		updates[ticket.FieldNotify] = settings.Notify
+	}
+	if settings.NotifyChannels != nil {
+		if len(settings.NotifyChannels) == 0 {
+			delete(fields, ticket.FieldNotifyChannels)
+			delete(expected, ticket.FieldNotifyChannels)
+		} else {
+			updates[ticket.FieldNotifyChannels] = settings.NotifyChannels
+		}
+	}
+	for key, value := range updates {
 		var node yaml.Node
 		if err := node.Encode(value); err != nil {
 			return nil, err

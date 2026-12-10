@@ -379,6 +379,11 @@ export function fixtures({ base, assets, engine }, options = {}) {
     agents: ['fixture-agent'], agent_infos: [{ name: 'fixture-agent', binary: 'pi' }],
     projects: [{ name: 'Fixture repository', path: '/fixtures/repository-with-a-long-name', agent: 'fixture-agent', pipeline: 'standard' }],
     custom_statuses: [], stages: ['plan', 'code'], channels: [], default_channels: [], ...options.config };
+  const runPreview = (record, moving = false) => record.run_preview || {
+    stages: (record.stages || []).slice(moving ? 0 : Math.max(0, record.stages?.indexOf(record.stage) ?? 0)),
+    agent: record.agent, saved_agent: record.agent_override ? record.agent : undefined,
+    branch: record.branch || record.auto_branch, repo: record.path,
+  };
   const requests = [], mutations = [], sockets = [], socketRoutes = [], messages = [], terminalInputs = [], violations = [], expectedHTTPFailures = [];
   const descriptionWrites = [], pendingResizes = [], pickupRequests = [], enqueued = [], artifactReads = [];
   const uploads = [], stylesheetRequests = [], authNavigations = [];
@@ -1178,8 +1183,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
           (['archived', 'closed'].includes(record.status) ? '' : record.status) } : { ...record };
         const moving = folder !== 'primary' && record.can_claim;
         if (record.kontora && (moving || (folder === 'primary' && record.status === 'open' && !record.scheduled_at))) {
-          detail.run_preview ??= { stages: (record.stages || []).slice(moving ? 0 : Math.max(0, record.stages?.indexOf(record.stage) ?? 0)),
-            agent: record.agent, branch: record.branch || record.auto_branch, repo: record.path };
+          detail.run_preview ??= runPreview(record, moving);
         }
         return readResponse(route, path, detail);
       }
@@ -1208,18 +1212,26 @@ export function fixtures({ base, assets, engine }, options = {}) {
       if (method === 'POST' && action === 'claim') {
         assert.notEqual(folder, 'primary');
         const body = request.postDataJSON();
-        assert.deepEqual(Object.keys(body), ['revision']);
+        assert.deepEqual(Object.keys(body), body.settings ? ['revision', 'settings'] : ['revision']);
         if (!record.can_claim || body.revision !== record.revision || records.has(key('primary', id))) {
           expectedHTTPFailures.push(base + path);
           return json(route, { error: 'The source ticket changed or cannot be moved' }, 409);
         }
+        const settings = body.settings || {};
+        assert.ok(Object.keys(settings).every(field => ['pipeline', 'agent', 'path', 'branch', 'base_branch', 'notify', 'notify_channels'].includes(field)));
         const moved = { ...record, source: 'primary', status: 'open', stage: '', can_claim: false, can_control: true, execution_active: false,
-          ...options.claimOverrides };
+          ...settings, ...options.claimOverrides };
+        if ('pipeline' in settings) moved.stages = config.pipeline_infos.find(info => info.name === moved.pipeline)?.stages || [];
+        if ('agent' in settings) {
+          moved.agent_override = !!moved.agent;
+          moved.agent ||= config.default_agent || config.agents[0];
+        }
+        if (body.settings) delete moved.run_preview;
         for (const field of ['scheduled_at', 'revision', 'claim_warnings']) delete moved[field];
         records.delete(key(folder, id));
         put(moved);
         mutations.push({ method, path, body, ticket: structuredClone(moved) });
-        return json(route, moved);
+        return json(route, body.settings && moved.kontora ? { ...moved, run_preview: runPreview(moved) } : moved);
       }
       if (method === 'POST' && action === 'move' && folder !== 'primary') {
         const body = request.postDataJSON();

@@ -2,7 +2,10 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -21,7 +24,7 @@ type SecondaryTicketService interface {
 	ListSecondaryTickets(source string) ([]TicketInfo, error)
 	GetSecondaryTicket(source, id string) (TicketInfo, error)
 	UpdateSecondaryTicket(source, id string, req UpdateTicketRequest) (TicketInfo, error)
-	ClaimSecondaryTicket(source, id, revision string) (TicketInfo, error)
+	ClaimSecondaryTicket(source, id string, req SecondaryClaimRequest) (TicketInfo, error)
 	MutateSecondaryTicket(source, id string, op SecondaryMutation) (TicketInfo, error)
 }
 
@@ -31,6 +34,11 @@ type TicketSourceInfo struct {
 	Name      string `json:"name"`
 	Available bool   `json:"available"`
 	Error     string `json:"error"`
+}
+
+type SecondaryClaimRequest struct {
+	Revision string                  `json:"revision"`
+	Settings ticket.TransferSettings `json:"settings,omitzero"`
 }
 
 type SecondaryMutation struct {
@@ -265,23 +273,62 @@ func (s *Server) handleSecondaryClaim(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Revision string `json:"revision"`
-	}
-	if err := decodeSecondaryJSON(r, &req, false); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+	var req SecondaryClaimRequest
+	if err := jsonv2.UnmarshalRead(r.Body, &req, jsonv2.RejectUnknownMembers(true), claimRejectNull); err != nil {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON body: %v", err))
 		return
 	}
 	if strings.TrimSpace(req.Revision) == "" {
 		writeJSONError(w, http.StatusBadRequest, "revision is required")
 		return
 	}
-	tkt, err := svc.ClaimSecondaryTicket(r.PathValue("source"), r.PathValue("id"), req.Revision)
+	if err := validateClaimFieldSyntax(r.Context(), &req.Settings); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	tkt, err := svc.ClaimSecondaryTicket(r.PathValue("source"), r.PathValue("id"), req)
 	if err != nil {
 		writeSecondaryError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, tkt)
+}
+
+var claimRejectNull = jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
+	if dec.PeekKind() == 'n' {
+		return errors.New("null is not allowed; omit unchanged fields")
+	}
+	return errors.ErrUnsupported
+}))
+
+func validateClaimFieldSyntax(ctx context.Context, settings *ticket.TransferSettings) error {
+	for _, field := range []struct {
+		name   string
+		value  **string
+		branch bool
+	}{
+		{"pipeline", &settings.Pipeline, false}, {"agent", &settings.Agent, false}, {"path", &settings.Path, false},
+		{"branch", &settings.Branch, true}, {"base branch", &settings.BaseBranch, true},
+	} {
+		if *field.value == nil {
+			continue
+		}
+		value := **field.value
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return fmt.Errorf("%s must not contain newlines or NUL", field.name)
+		}
+		if field.branch {
+			if strings.HasPrefix(strings.TrimSpace(value), "@{-") {
+				return fmt.Errorf("invalid %s name", field.name)
+			}
+			normalized, err := ValidateTicketBranch(ctx, value, field.name)
+			if err != nil {
+				return err
+			}
+			*field.value = &normalized
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleSecondaryMutation(w http.ResponseWriter, r *http.Request, action string) {

@@ -14,7 +14,7 @@ import (
 
 func (d *Daemon) buildRunPreview(cfg *config.Config, t *ticket.Ticket, filePath string) *web.RunPreview {
 	_, repo, repoErr := d.resolvePath(t)
-	preview := &web.RunPreview{Stages: []string{}, Repo: repo}
+	preview := &web.RunPreview{Stages: []string{}, Repo: repo, SavedAgent: t.Agent}
 	if t.AnnotationReturnStatus != "" {
 		preview.Branch = strings.TrimSpace(t.Branch)
 		if t.Path == "" {

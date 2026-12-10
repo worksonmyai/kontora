@@ -14,15 +14,21 @@ import (
 // a default branch can be detected, which is what the repository falls back to.
 func CheckRepo(path, baseBranch string) error {
 	path = config.ExpandTilde(path)
+	if err := checkRepoCheckout(path); err != nil {
+		return err
+	}
+	if _, err := worktree.ResolveBase(path, baseBranch); err != nil {
+		return fmt.Errorf("path %q: %w", path, err)
+	}
+	return nil
+}
 
+func checkRepoCheckout(path string) error {
 	if err := git(path, "rev-parse", "--git-dir"); err != nil {
 		return fmt.Errorf("path %q: not a git repository", path)
 	}
 	if err := git(path, "rev-parse", "HEAD"); err != nil {
 		return fmt.Errorf("path %q: repository has no commits", path)
-	}
-	if _, err := worktree.ResolveBase(path, baseBranch); err != nil {
-		return fmt.Errorf("path %q: %w", path, err)
 	}
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/ticket"
 )
 
 func discardLogger() *slog.Logger {
@@ -25,6 +26,11 @@ func TestRender(t *testing.T) {
 			Title:       "Fix the bug",
 			Description: "Something is broken",
 			FilePath:    "/tmp/tickets/abc-123.md",
+			Inputs: WorkflowInputs(ticket.InputValues{
+				"pull_request":  ticket.GitHubPRInput{Number: 42, Branch: "feature/widget", Title: "untrusted PR title"},
+				"target":        "server",
+				"template_only": "not a workflow input",
+			}, []string{"pull_request", "target"}),
 		},
 	}
 
@@ -63,6 +69,16 @@ func TestRender(t *testing.T) {
 			name: "ticket file path",
 			tmpl: "Ticket file: {{ .Ticket.FilePath }}",
 			want: "Ticket file: /tmp/tickets/abc-123.md",
+		},
+		{
+			name: "workflow inputs",
+			tmpl: `PR #{{ .Ticket.Inputs.pull_request.Number }} on {{ .Ticket.Inputs.pull_request.Branch }}: {{ .Ticket.Inputs.target }}{{ with .Ticket.Inputs.template_only }} {{ . }}{{ end }}`,
+			want: "PR #42 on feature/widget: server",
+		},
+		{
+			name:    "PR title unavailable in prompt",
+			tmpl:    `{{ .Ticket.Inputs.pull_request.Title }}`,
+			wantErr: true,
 		},
 		{
 			name: "combined",

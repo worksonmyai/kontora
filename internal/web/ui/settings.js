@@ -117,9 +117,9 @@ const SETTINGS_SECTIONS = [
   { key: 'general', label: 'general', blurb: 'Where kontora keeps things, and how many agents it runs at once.' },
   { key: 'environment', label: 'environment', blurb: 'Injected into every agent process. Per-agent entries override these.' },
   { key: 'agents', label: 'agents', blurb: 'The coding-agent commands Kontora can launch. Stages, projects and chats pick one by name.' },
-  { key: 'stages', label: 'stages', blurb: 'Prompt templates. A pipeline runs them in order, sharing one git worktree.' },
-  { key: 'pipelines', label: 'pipelines', blurb: 'Stages wired to agents, with a routing rule per step.' },
-  { key: 'statuses', label: 'statuses', blurb: 'Extra board columns a pipeline step can route to.' },
+  { key: 'stages', label: 'stages', blurb: 'Prompt templates. Stages in a workflow share one git worktree.' },
+  { key: 'pipelines', label: 'workflows', blurb: 'Stages wired to agents, with a routing rule per step.' },
+  { key: 'statuses', label: 'statuses', blurb: 'Extra board columns a workflow step can route to.' },
   { key: 'projects', label: 'projects', blurb: 'Defaults a new ticket picks up from the repo it points at.' },
   { key: 'web', label: 'web', blurb: 'Where the daemon listens and how clients authenticate.' },
   { key: 'assistant', label: 'assistant', blurb: 'Board chat and the companion inbox. The inbox works without an agent.' },
@@ -171,7 +171,7 @@ const SETTINGS_FIELD_LABELS = {
   secret_env: 'Credential environment variable', secret_file: 'Credential file',
   chat_id: 'Telegram chat ID', channel: 'Mattermost channel', url: 'Webhook URL', method: 'HTTP method',
   type: 'Channel type', enabled: 'Enabled', default: 'Fallback destinations', default_statuses: 'Default notification statuses',
-  attempts: 'Delivery attempts', backoff: 'Retry delay', pipeline_badges: 'Pipeline badges', agent_meta: 'Agent details',
+  attempts: 'Delivery attempts', backoff: 'Retry delay', pipeline_badges: 'Workflow badges', agent_meta: 'Agent details',
 };
 
 const SETTINGS_FIELD_HELP = {
@@ -192,10 +192,10 @@ const SETTINGS_FIELD_HELP = {
   'notifications.default': 'Used when neither the ticket nor its project sets notification channels.',
   'notifications.default_statuses': 'Used for new ordinary tickets and explicit starts when neither the ticket nor its project sets notification statuses. Destinations and delivery enablement are separate. Waiting applies only to live Pi questions.',
   'display.theme': 'Saved in config.yaml for browsers connected to this daemon. System follows the device. Press c then t to cycle through the modes.',
-  'display.pipeline_badges': 'Show pipeline labels on ticket cards in this browser.',
+  'display.pipeline_badges': 'Show workflow labels on ticket cards in this browser.',
   'display.agent_meta': 'Show agent details on ticket cards in this browser.',
   'stages.timeout': 'Maximum duration of the stage. Empty or zero leaves the stage without a timer.',
-  'stages.prompt': 'Instructions for this stage. The worktree is shared with the other pipeline stages.',
+  'stages.prompt': 'Instructions for this stage. Other stages in the workflow share the same worktree.',
   'stages.model': "Overrides the agent's configured model for this stage. One value or exact per-agent overrides.",
   'stages.effort': "Overrides the agent's configured effort for this stage. One value or exact per-agent overrides.",
   'agents.binary': 'Executable to start. Wrapped claude and pi commands are recognized after the wrapper separator.',
@@ -212,7 +212,7 @@ const SETTINGS_GENERAL_FIELDS = [
   { key: 'worktrees_dir', placeholder: '~/.kontora/worktrees', help: 'One git worktree per ticket lives here.' },
   { key: 'logs_dir', placeholder: '~/.kontora/logs', help: 'Per-stage agent output. The LOGS pane reads from here.' },
   { key: 'branch_prefix', placeholder: 'kontora', help: "Fallback when the ticket's project sets none." },
-  { key: 'default_agent', placeholder: 'claude', help: 'When empty, uses the agent named claude, otherwise the sole configured agent. With multiple other agents, select one explicitly. Pipeline steps require their own agent.' },
+  { key: 'default_agent', placeholder: 'claude', help: 'When empty, uses the agent named claude, otherwise the sole configured agent. With multiple other agents, select one explicitly. Workflow steps require their own agent.' },
   { key: 'max_concurrent_agents', placeholder: '3', help: 'Limit for starting new worker tmux sessions. Running workers keep their slots after a decrease. Epic supervisors use separate slots.' },
   { key: 'max_concurrent_epic_supervisors', placeholder: '4', help: 'Supervisor limit, separate from worker slots. Applies to the next admission; running supervisors keep their slots.' },
   { key: 'instance_name', placeholder: "this machine's hostname", help: 'Identifies this daemon when several share one tickets_dir.' },
@@ -240,8 +240,8 @@ const SETTINGS_BUILTIN_STATUSES = ['open', 'todo', 'in_progress', 'paused', 'hum
 const SETTINGS_PROJECT_FIELDS = [
   { key: 'name', label: 'Project name', placeholder: 'e.g. Mobile tools' },
   { key: 'path', label: 'Repository path', placeholder: '~/projects/repo' },
-  { key: 'pipeline', label: 'Pipeline', choices: 'pipelines' },
-  { key: 'epic_child_pipeline', label: 'Epic child pipeline', choices: 'pipelines', help: 'Inherit uses this project’s Pipeline first, then the global default pipeline. If neither is set, the epic child runs standalone.' },
+  { key: 'pipeline', label: 'Workflow', choices: 'pipelines' },
+  { key: 'epic_child_pipeline', label: 'Epic child workflow', choices: 'pipelines', help: 'Inherit uses the project workflow first, then the global default workflow. If neither is set, the epic child runs standalone.' },
   { key: 'agent', label: 'Agent', choices: 'agents' },
   { key: 'prefix', label: 'Ticket ID prefix', help: 'Inherit derives a prefix from the repository name.' },
   { key: 'branch_prefix', label: 'Branch prefix', help: 'Inherit uses the global branch prefix.' },
@@ -1463,7 +1463,7 @@ export function kontoraSettings() {
 
     settingsPipelineGraphText(name) {
       const graph = this.settingsAppliedPipelineGraph(name);
-      return graph ? 'Active graph\n' + this.workflowConfigText(graph) : 'No active graph for this pipeline.';
+      return graph ? 'Active graph\n' + this.workflowConfigText(graph) : 'No active graph for this workflow.';
     },
 
     settingsPipelineEnds(name) {
@@ -1979,8 +1979,8 @@ export function kontoraSettings() {
         const names = this.settingsPipelineNames();
         const graphs = names.filter(p => !Array.isArray(cfg.pipelines[p])).length;
         const legacy = names.length - graphs;
-        if (!graphs) return plural(legacy, 'pipeline', 'pipelines');
-        if (!legacy) return plural(graphs, 'graph pipeline', 'graph pipelines');
+        if (!graphs) return plural(legacy, 'workflow', 'workflows');
+        if (!legacy) return plural(graphs, 'graph workflow', 'graph workflows');
         return `${plural(graphs, 'graph', 'graphs')} · ${legacy} legacy`;
       }
       if (key === 'projects') return plural(this.settingsProjectIDs().length, 'repository', 'repositories');
@@ -2397,7 +2397,7 @@ export function kontoraSettings() {
       if (view === 'more') { this.currentView = 'more'; void this.mobileLoadMorePage(); this.writeHash(); return; }
       if (view === 'archive') { this.currentView = 'archive'; this.openArchive(); this.writeHash(); return; }
       if (view === 'settings') { await this.openSettings(); this.writeHash(); return; }
-      if (view === 'new') return this.openCreateModal(navigation);
+      if (view === 'new') return this.openCreateModal(navigation, destination);
       this.currentView = 'board';
       if (typeof destination === 'string') this.writeHash();
       var retained = this.selectedTicket || this.selectedEpic;
@@ -2756,9 +2756,10 @@ function settingsModel(raw, strings, webToken) {
       builtin: true,
     };
   }
-  for (const [name, steps] of Object.entries(strings.pipelines || {})) {
-    if (steps && !Array.isArray(steps)) {
-      model.pipelines[name] = settingsClone(steps);
+  for (const [name, workflow] of Object.entries(strings.pipelines || {})) {
+    const steps = Array.isArray(workflow) ? workflow : workflow?.stages;
+    if (workflow && !Array.isArray(steps)) {
+      model.pipelines[name] = settingsClone(workflow);
       continue;
     }
     model.pipelines[name] = (steps || []).map(s => ({

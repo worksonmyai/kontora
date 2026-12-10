@@ -16,6 +16,8 @@ import { registerDuoTests } from './mobile_duo_browser.mjs';
 import { registerWhatsNewTests } from './whats_new_browser.mjs';
 import { registerBotsTests } from './bots_browser.mjs';
 import { registerFloatingChatTests } from './floating_chat_browser.mjs';
+import { registerPRTemplateTests } from './pr_templates_browser.mjs';
+import { registerTicketInputTests } from './ticket_inputs_browser.mjs';
 import {
   fixtureSession, fixtures as createFixtures, servePocketIDFixture, unloadFixtureDocuments, boardQueryPath, archiveQueryPath, archiveCountPath, ticketLookupPath,
   source, sourcePath, sourceName, secondSource, unavailablePath, longID, tail, stamp, liveTitle, liveBranch, liveAgent,
@@ -105,10 +107,12 @@ registerDuoTests(test, withPage);
 registerWhatsNewTests(test, withPage);
 registerBotsTests(test, withPage);
 registerFloatingChatTests(test, withPage);
+registerPRTemplateTests(test, withPage);
+registerTicketInputTests(test, withPage);
 
 // Bindings are used only to locate existing controls; tests never call mutating
 // component methods or replace application state. :visible excludes x-show's inactive UI.
-const model = (page, name) => page.locator(`[x-model="${name}"]:visible`);
+const model = (page, name) => page.locator(name === 'createForm.path' ? '#new-path:visible' : `[x-model="${name}"]:visible`);
 // Desktop Run settings live in a popover under the header's Run settings button.
 async function openRunSettings(page) {
   const trigger = page.locator('[data-ticket-meta]').getByRole('button', { name: 'Run settings', exact: true });
@@ -411,8 +415,8 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
       await openProjectCard(added);
       await projectInput(added, 'Project name').fill(addedName);
       await projectInput(added, 'Repository path').fill('/fixtures/release-tooling');
-      await added.getByRole('combobox', { name: 'Pipeline', exact: true }).selectOption('expedited');
-      await added.getByRole('combobox', { name: 'Epic child pipeline', exact: true }).selectOption('standard');
+      await added.getByRole('combobox', { name: 'Workflow', exact: true }).selectOption('expedited');
+      await added.getByRole('combobox', { name: 'Epic child workflow', exact: true }).selectOption('standard');
       await added.getByRole('combobox', { name: 'Agent', exact: true }).selectOption('draft-only');
       await projectInput(added, 'Ticket ID prefix').fill('rel');
       await projectInput(added, 'Branch prefix').fill('release');
@@ -531,7 +535,7 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
         await openProjectCard(card);
         await projectInput(card, 'Project name').fill(renamedProject);
         await expect(projectInput(projectCard(writer, renamedProject), 'Project name')).toHaveValue(renamedProject);
-        await card.getByRole('combobox', { name: 'Pipeline', exact: true }).selectOption('expedited');
+        await card.getByRole('combobox', { name: 'Workflow', exact: true }).selectOption('expedited');
         assert.deepEqual(fixture.mutations, [], 'Unsaved edits are local to the writer');
 
         const mobile = width < 768;
@@ -830,7 +834,7 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
           ['plannotator', 'Review', () => page.locator('#pl-binary')],
           ['notifications', 'Notifications', () => settingsView(page).getByRole('switch').first()],
           ['statuses', 'Statuses', () => settingsButton(page, 'Add status')],
-          ['display', 'Appearance', () => settingsView(page).getByRole('switch', { name: 'Pipeline badges', exact: true })],
+          ['display', 'Appearance', () => settingsView(page).getByRole('switch', { name: 'Workflow badges', exact: true })],
         ];
         for (const [key, title, control] of sections) {
           await settingsSection(page, key);
@@ -1114,7 +1118,7 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
       await withPage(t, width, theme, async (page, fixture) => {
         await routeTo(page, '#/settings/display');
         assert.equal(await page.evaluate(() => Alpine.$data(document.body).settingsState), 'unavailable');
-        const localSwitches = ['Pipeline badges', 'Agent details'].map(name => settingsView(page).getByRole('switch', { name, exact: true }));
+        const localSwitches = ['Workflow badges', 'Agent details'].map(name => settingsView(page).getByRole('switch', { name, exact: true }));
         const localChoices = [];
         for (const toggle of localSwitches) {
           const before = await toggle.getAttribute('aria-checked');
@@ -1294,7 +1298,7 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
         await routeTo(page, '#/settings/agents');
         await visible(settingsView(page).getByText('No agents configured. Add an agent definition in config.yaml.', { exact: true }));
         for (const [key, message] of [
-          ['pipelines', 'No pipelines configured.'],
+          ['pipelines', 'No workflows configured.'],
           ['projects', 'No project entries in the configuration file.'],
         ]) {
           await settingsSection(page, key);
@@ -1303,7 +1307,7 @@ describe('Settings configuration workflows', { concurrency: 2 }, () => {
         }
         await expect(settingsButton(page, 'Add project')).toBeEnabled();
         await settingsSection(page, 'display');
-        await expect(settingsView(page).getByRole('switch', { name: 'Pipeline badges', exact: true })).toBeEnabled();
+        await expect(settingsView(page).getByRole('switch', { name: 'Workflow badges', exact: true })).toBeEnabled();
         assert.equal(settingsWrites(fixture).length, 0);
       }, { rawConfig: 'agents: {}\nstages: {}\npipelines: {}\nprojects: {}\n' });
     });
@@ -4113,7 +4117,7 @@ describe('mobile desktop parity', () => {
           assert.ok(geometry.left >= geometry.boxLeft && geometry.right <= geometry.boxRight,
             `The real title must remain fully visible with inferred prefix ${path}: ${JSON.stringify(geometry)}`);
         }
-        const strip = detail.getByRole('list', { name: 'Pipeline stage progress' });
+        const strip = detail.getByRole('list', { name: 'Workflow stage progress' });
         for (const stage of ['code', 'test']) {
           await expect(strip.getByRole('listitem', { name: stage + ': Ticket marked done; no recorded run', exact: true })).toBeVisible();
         }
@@ -4165,7 +4169,7 @@ describe('mobile desktop parity', () => {
         if (captureDirectory) await mobileCapture(page, width, theme, 'parity-independent-colors-progress');
         await routeTo(page, '#/settings');
         await settingsSection(page, 'display');
-        for (const name of ['Pipeline badges', 'Agent details']) await page.getByRole('switch', { name, exact: true }).click();
+        for (const name of ['Workflow badges', 'Agent details']) await page.getByRole('switch', { name, exact: true }).click();
         await backToBoard(page);
         await page.reload({ waitUntil: 'domcontentloaded' }); await ready(page);
         for (const resizedWidth of [width, 768, 767, width]) {
@@ -4394,7 +4398,7 @@ describe('mobile polish presentation', { concurrency: 2 }, () => {
         for (const enabled of [false, true]) {
           await routeTo(page, '#/settings');
           await settingsSection(page, 'display');
-          for (const name of ['Pipeline badges', 'Agent details']) {
+          for (const name of ['Workflow badges', 'Agent details']) {
             const toggle = page.getByRole('switch', { name, exact: true });
             assert.equal(await toggle.getAttribute('aria-checked'), String(!enabled));
             await toggle.click();
@@ -8314,7 +8318,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
         assert.ok(await submit.isDisabled());
         await page.setViewportSize({ width: 390, height: 340 });
         await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--mobile-vv-height') === '340px');
-        await dialog.getByRole('button', { name: 'Return to board', exact: true }).focus();
+        await page.getByRole('button', { name: 'Return to board', exact: true }).filter({ visible: true }).focus();
         await inViewport(page.locator(':focus'));
         await page.setViewportSize({ width: 390, height: 900 });
         assert.ok(await model(page, 'createForm.title').getAttribute('required') !== null);
@@ -10988,8 +10992,8 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
         const metadata = page.locator('[data-detail-metadata]:visible');
         const edit = metadata.getByRole('button', { name: 'Edit details', exact: true });
         if (await edit.isVisible()) await edit.click();
-        await expect(metadata.getByRole('combobox', { name: 'Pipeline', exact: true })).toHaveValue('standard');
-        await metadata.getByRole('combobox', { name: 'Pipeline', exact: true }).selectOption('alternate');
+        await expect(metadata.getByRole('combobox', { name: 'Workflow', exact: true })).toHaveValue('standard');
+        await metadata.getByRole('combobox', { name: 'Workflow', exact: true }).selectOption('alternate');
         await expect.poll(() => fixture.records.get('primary/kon-draft').pipeline).toBe('alternate');
         await metadata.getByRole('combobox', { name: 'Agent', exact: true }).selectOption('alternate-agent');
         await expect.poll(() => fixture.records.get('primary/kon-draft').agent).toBe('alternate-agent');
@@ -14488,7 +14492,7 @@ for (const blocked of [false, true]) test(`phone polished Run sheet reviews ${bl
     const settings = detail.getByRole('button', { name: /^Run settings\b/ });
     await settings.click();
     const settingsDialog = page.getByRole('dialog', { name: 'Run settings', exact: true });
-    await expect(settingsDialog.getByLabel('Pipeline', { exact: true })).toHaveValue('standard');
+    await expect(settingsDialog.getByLabel('Workflow', { exact: true })).toHaveValue('standard');
     await page.keyboard.press('Escape');
     await expect(settings).toBeFocused();
     const menu = detail.getByRole('button', { name: 'Ticket menu', exact: true });

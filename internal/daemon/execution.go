@@ -28,6 +28,7 @@ type executionIdentity struct {
 	kontora                                                                  bool
 	workflow, visit, definition                                              string
 	revision                                                                 uint64
+	inputs                                                                   [32]byte
 }
 
 func executionOf(t *ticket.Ticket) executionIdentity {
@@ -44,7 +45,7 @@ func executionOf(t *ticket.Ticket) executionIdentity {
 		epic: t.EpicExecution, parent: t.Parent, kind: t.Kind,
 		annotation: t.AnnotationReturnStatus, status: t.Status, runningStatus: t.RunningStatus,
 		attempt: t.Attempt, invocation: t.InvocationID,
-		started: derefTime(t.StartedAt).UTC().Format(time.RFC3339Nano), kontora: t.Kontora,
+		started: derefTime(t.StartedAt).UTC().Format(time.RFC3339Nano), kontora: t.Kontora, inputs: launchInputsDigest(t),
 	}
 }
 
@@ -177,6 +178,9 @@ func legacyPickupStage(cfg *config.Config, t *ticket.Ticket, stages config.Pipel
 var errWorkflowDefinitionChanged = errors.New("workflow definition changed; inspect the saved execution before restarting")
 
 func (d *Daemon) initializeExecution(cfg *config.Config, t *ticket.Ticket, now time.Time) error {
+	if err := validateWorkflowLaunchInputs(cfg, t); err != nil {
+		return err
+	}
 	definition := cfg.Pipelines[t.Pipeline]
 	if t.GraphState != nil && !definition.IsGraph() {
 		return errWorkflowDefinitionChanged
@@ -258,14 +262,10 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 	}
 	before := ts.ticket.Clone()
 	d.mu.Unlock()
-	var identity string
-	var err error
-	if before.AnnotationReturnStatus == "" {
-		identity, err = worktree.CommonDir(expandTilde(before.Path))
-		if err != nil {
-			d.pauseTicket(before, ts.filePath, "resolve repository identity: "+err.Error())
-			return nil, nil, nil, "", "", err
-		}
+	identity, err := pickupRepositoryIdentity(cfg, before)
+	if err != nil {
+		d.pauseTicket(before, ts.filePath, err.Error())
+		return nil, nil, nil, "", "", err
 	}
 	taskCtx, cancel := context.WithCancel(ctx)
 	var snapshot *ticket.Ticket
@@ -292,7 +292,7 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 		}
 		// A restart can replace the execution after this worker read its config
 		// or ticket snapshot. Claim only against current state.
-		if !dispatchPoolMatches(ctx, t) || cfg != d.config() || graphExecutionChanged(before, t) {
+		if !dispatchPoolMatches(ctx, t) || cfg != d.config() || graphExecutionChanged(before, t) || launchInputsDigest(before) != launchInputsDigest(t) {
 			d.setTicketState(id, t.Clone(), st.FilePath)
 			d.enqueueLocked(t, explicit)
 			return errExecutionChanged
@@ -303,7 +303,7 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 		if err := d.initializeClaim(cfg, st, repo); err != nil {
 			return err
 		}
-		if t.AnnotationReturnStatus == "" {
+		if identity != "" {
 			branchKey = identity + "\x00" + t.Branch
 			if holder, exists := d.branchHolderLocked(branchKey); exists && holder != id {
 				return fmt.Errorf("branch %s in use by ticket %s", t.Branch, holder)
@@ -342,6 +342,20 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 	taskCtx = context.WithValue(taskCtx, executionContextKey{}, claim)
 	d.broadcastTicketUpdateLocking(id)
 	return taskCtx, cancel, snapshot, filePath, branchKey, nil
+}
+
+func pickupRepositoryIdentity(cfg *config.Config, before *ticket.Ticket) (string, error) {
+	if err := validateWorkflowLaunchInputs(cfg, before); err != nil {
+		return "", err
+	}
+	if before.AnnotationReturnStatus != "" && before.PullRequest() == nil {
+		return "", nil
+	}
+	identity, err := worktree.CommonDir(expandTilde(before.Path))
+	if err != nil {
+		return "", fmt.Errorf("resolve repository identity: %w", err)
+	}
+	return identity, nil
 }
 
 func graphExecutionChanged(before, current *ticket.Ticket) bool {

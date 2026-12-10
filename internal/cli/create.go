@@ -44,6 +44,8 @@ type NewOpts struct {
 	// BaseBranch names the branch the work branch starts from. Empty means the
 	// repository's default branch.
 	BaseBranch string
+	// RemoteBase is set after the daemon verifies a pull request's base on GitHub.
+	RemoteBase bool
 	// ScheduledAt is an RFC 3339 instant the daemon promotes the ticket at. A
 	// scheduled ticket is created open, and the whole file is written once, so a
 	// watching daemon never sees it as todo before the schedule is in place.
@@ -166,7 +168,12 @@ func PrepareNewTicket(cfg *config.Config, opts NewOpts) (PreparedNewTicket, erro
 	// is a commitment to run unattended, so the repository has to be right now
 	// rather than at a pickup nobody is watching.
 	if !isEpic && (opts.Status != "open" || opts.ScheduledAt != "") {
-		if err := CheckRepo(opts.Path, opts.BaseBranch); err != nil {
+		if opts.RemoteBase {
+			err = checkRepoCheckout(config.ExpandTilde(opts.Path))
+		} else {
+			err = CheckRepo(opts.Path, opts.BaseBranch)
+		}
+		if err != nil {
 			return PreparedNewTicket{}, err
 		}
 	}

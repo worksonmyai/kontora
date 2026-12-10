@@ -255,15 +255,17 @@ type Ticket struct {
 	RunningStatus Status            `yaml:"running_status,omitempty"`
 	Kind          Kind              `yaml:"kind,omitempty"`
 	// EpicExecution is empty for passive grouping or "agent" for a supervisor.
-	EpicExecution string     `yaml:"epic_execution,omitempty"`
-	Pipeline      string     `yaml:"pipeline"`
-	Path          string     `yaml:"path"`
-	Agent         string     `yaml:"agent"`
-	Stage         string     `yaml:"stage"`
-	Attempt       int        `yaml:"attempt"`
-	StartedAt     *time.Time `yaml:"started_at"`
-	CompletedAt   *time.Time `yaml:"completed_at"`
-	Branch        string     `yaml:"branch"`
+	EpicExecution string      `yaml:"epic_execution,omitempty"`
+	Pipeline      string      `yaml:"pipeline"`
+	Template      string      `yaml:"template,omitempty"`
+	Inputs        InputValues `yaml:"inputs,omitempty"`
+	Path          string      `yaml:"path"`
+	Agent         string      `yaml:"agent"`
+	Stage         string      `yaml:"stage"`
+	Attempt       int         `yaml:"attempt"`
+	StartedAt     *time.Time  `yaml:"started_at"`
+	CompletedAt   *time.Time  `yaml:"completed_at"`
+	Branch        string      `yaml:"branch"`
 
 	GraphState *GraphState `yaml:"graph_state,omitempty" json:"graph_state,omitempty"`
 

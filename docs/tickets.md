@@ -311,13 +311,13 @@ base_branch: develop
 
 The value must name a branch. Kontora looks it up as a local branch first (`refs/heads/develop`) and then as a remote-tracking branch (`refs/remotes/origin/develop`), so both `develop` and `origin/develop` work. Tags, raw commit SHAs, and revision expressions such as `HEAD~1` are rejected, even when the name looks like a branch: a `v1.0` tag does not resolve unless a `v1.0` branch also exists.
 
-Kontora never runs `git fetch`, so `base_branch: develop` uses whatever the local `develop` points at right now. A branch that exists only on the remote does not resolve.
+For tickets without a pull request input, Kontora does not run `git fetch`, so `base_branch: develop` uses the local refs. A branch that exists only on the remote does not resolve.
 
 The base applies once, when the worktree is first created. Changing `base_branch` afterwards does not move, recreate, or rebase the work branch, because that could discard the agent's work. It does change how later human reviews are built: the review diff is measured from the merge-base of the work branch and the resolved base, so a ticket based on `develop` shows only the agent's commits and not `develop`'s.
 
 `base_branch` must not name the ticket's own work branch. That combination fails worktree creation and pauses the ticket. Without the check, git would silently check the base branch out and the agent would commit onto it.
 
-When `base_branch` is set through `kontora new` or `POST /api/tickets`, Kontora checks that the branch exists before writing the ticket file. The check is skipped for a ticket created with `status: open`, which is not ready to run and never reaches the repository check. A hand-written ticket or a value set through `kontora update` is not checked up front either, because the repository at `path` can change afterwards. Such a value surfaces later: `git worktree add` fails, the daemon pauses the ticket, and the resolution error is written to `last_error`.
+When `base_branch` is set through `kontora new` or `POST /api/tickets` without a pull request input, Kontora checks that the branch exists before writing the ticket file. The check is skipped for a ticket created with `status: open`, which is not ready to run and never reaches the repository check. A hand-written ticket or a value set through `kontora update` is not checked up front either, because the repository at `path` can change afterwards. Such a value surfaces later: `git worktree add` fails, the daemon pauses the ticket, and the resolution error is written to `last_error`.
 
 #### Notifications
 
@@ -400,6 +400,29 @@ There is no reset-to-default action in the dashboard. Remove the stored `notify`
 **Save draft** creates an Open ticket without running it. Choose a configured project or enter a repository path on the daemon host. On the desktop ticket page, select **Run…** to review the saved settings, then select **Run** or **Queue** if blocked. Imported and scheduled tickets open the setup form instead; submit it with **Set up and run**. To queue at creation even when automatic pickup is off, choose **Queued** and select **Create and queue**. Queuing does not mean an agent is already running.
 
 Choose **Schedule for later** to schedule a ticket. Switching back to **No schedule** clears the time and restores your **Draft (Open)** or **Queued** selection.
+
+#### Create a ticket from a pull request
+
+In **New ticket**, pick a [template](configuration.md#ticket-templates) or a
+workflow that asks for a pull request. Paste an open GitHub pull request link.
+Kontora fills in the repository path, head branch, and base branch from GitHub.
+Check the preview and save a draft or queue the ticket. If the pull request has
+changed since lookup, review the new values before creating the ticket.
+
+A link such as `/?template=inspect-pr&pr=https://github.com/example-org/widget-api/pull/42`
+opens the form with those values. Opening the link does not create a ticket.
+
+The ticket keeps its template ID in `template` and its values in `inputs`.
+The pull request supplies the path and both branches. To change them in the
+board, edit the pull request input instead of the run settings. If the ticket
+already has a checkout for a different branch or repository, create a new
+ticket instead. Changing the PR updates an unchanged template description.
+Kontora does not overwrite your edits to that description.
+
+At pickup, Kontora checks that the PR is still open and uses the same head and
+base branches. It fetches the head branch from `origin`. If the branch cannot
+be fetched, the ticket pauses instead of starting from the default branch.
+The Changes view still needs the base branch in your local refs.
 
 #### Scheduled pickup
 

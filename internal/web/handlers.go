@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -472,7 +473,15 @@ func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tkt, err := s.svc.CreateTicket(req)
+	var tkt TicketInfo
+	var err error
+	if svc, ok := s.svc.(interface {
+		CreateTicketContext(context.Context, CreateTicketRequest) (TicketInfo, error)
+	}); ok {
+		tkt, err = svc.CreateTicketContext(r.Context(), req)
+	} else {
+		tkt, err = s.svc.CreateTicket(req)
+	}
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -562,7 +571,15 @@ func (s *Server) handleUpdateTicket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := s.svc.UpdateTicket(id, req); err != nil {
+	var err error
+	if svc, ok := s.svc.(interface {
+		UpdateTicketContext(context.Context, string, UpdateTicketRequest) error
+	}); ok {
+		err = svc.UpdateTicketContext(r.Context(), id, req)
+	} else {
+		err = s.svc.UpdateTicket(id, req)
+	}
+	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -960,6 +977,10 @@ func containsNewline(s string) bool {
 }
 
 func writeServiceError(w http.ResponseWriter, err error) {
+	if lookupErr, ok := errors.AsType[*PRLookupError](err); ok {
+		writePRLookupError(w, lookupErr)
+		return
+	}
 	switch {
 	case errors.Is(err, ErrTicketNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})

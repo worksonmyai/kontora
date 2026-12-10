@@ -1,4 +1,5 @@
 import { boardLastActivity } from './board_filter_time.js';
+import { safeTicketPRURL, storedTicketPR } from './ticket_inputs.js';
 
 // How long the first key of a two-key shortcut stays armed.
 const KEY_SEQ_MS = 800;
@@ -321,7 +322,7 @@ export function kontoraBoard() {
           + '<span class="truncate">' + esc(pt.tag) + '</span></span>'
         : '';
       var pipeName = supervisor ? 'supervisor' : ticket.pipeline;
-      var pipe = this.showPipelineBadges && pipeName ? '<span class="card-pipe" title="Pipeline">' + esc(pipeName) + '</span>' : '';
+      var pipe = this.showPipelineBadges && pipeName ? '<span class="card-pipe" title="Workflow">' + esc(pipeName) + '</span>' : '';
       var sourceRestriction = '';
       var sourceChip = '', ownerChip = '';
       var machine = secondary ? this.sourceName(ticket) : '';
@@ -443,6 +444,15 @@ export function kontoraBoard() {
         ? ' data-tip-e="' + esc(ticket.id) + '" data-tip-e-body="' + esc(rel) + '"'
         : '';
 
+      var pr = storedTicketPR(ticket);
+      var prURL = safeTicketPRURL(pr?.url);
+      var footerRef = prURL && pr.number
+        ? '<a class="card-pr-link flex items-center gap-1 min-w-0 text-tx-3 hover:text-accent-bright hover:underline" href="' + esc(prURL) + '"'
+          + ' target="_blank" rel="noopener noreferrer" title="' + esc(pr.repo + '#' + pr.number + ' · ' + pr.branch + ' → ' + pr.base) + '">'
+          + BRANCH_SVG + '<span class="shrink-0">PR #' + esc(pr.number) + '</span>'
+          + (pr.base ? '<span class="truncate text-tx-log">→ ' + esc(pr.base) + '</span>' : '') + '</a>'
+        : '<span class="shrink-0 max-w-full break-all text-tx-3"' + idTip + '>' + esc(ticket.id) + '</span>';
+
       var epicSpine = epic
         ? '<span class="absolute left-0 top-0 bottom-0 w-[3px]" data-pipe-color="' + esc(epicHue) + '"'
           + ' style="background: hsl(var(--pipe-h) / 0.75)" aria-hidden="true"></span>'
@@ -470,8 +480,7 @@ export function kontoraBoard() {
         + statusRow
         + '<div class="flex items-center justify-between gap-2 font-mono text-[11px] leading-4 text-tx-log">'
         +   '<div class="flex items-center gap-1.5 min-w-0">'
-        +     '<span class="shrink-0 max-w-full break-all text-tx-3"' + idTip + '>' + esc(ticket.id) + '</span>'
-        +     epicCount + agent
+        +     footerRef + epicCount + agent
         +   '</div>'
         +   '<div class="flex items-center gap-2 shrink-0 num">' + retry + timeSpan + '</div>'
         + '</div>'
@@ -502,6 +511,8 @@ export function kontoraBoard() {
       var machine = secondary ? this.sourceName(ticket, source) : '';
       var reviewAt = this.reviewFinishedAt(ticket);
       var progress = this.cardStageProgress(ticket);
+      var pr = storedTicketPR(ticket);
+      var prSig = pr ? JSON.stringify([pr.url, pr.repo, pr.number, pr.branch, pr.base]) : '';
       return [col.key, ticket.id, ticket.source, sourcePath, machine, this.remoteRunOwner(ticket), ticket.can_control, ticket.can_claim,
               secondary && this.sourceAvailable(ticket), ticket._boardStale, ticket.move_statuses?.join(','), ticket.title, ticket.status, ticket.execution_active, ticket.stage,
               ticket.pipeline, ticket.path, ticket.agent, ticket.attempt,
@@ -513,7 +524,7 @@ export function kontoraBoard() {
               reviewAt, reviewAt && this._cardReviewTimeKind(ticket),
               (ticket.stages || []).join('>'), JSON.stringify(ticket.graph_execution || null), !!ticket.graph_definition,
               progress?.index, progress?.total, progress?.segments.join(','),
-              this._cardRelationSummary(ticket),
+              this._cardRelationSummary(ticket), prSig,
               ticket.kind, ticket.epic_execution, epicSig,
               this.showPipelineBadges ? 1 : 0, this.showAgentMeta ? 1 : 0].join('\u0001');
     },
@@ -700,12 +711,13 @@ export function kontoraBoard() {
         }
         var at = el.children[i];
         if (at !== node) el.insertBefore(node, at || null);
-        if (key === focusedKey && (col.key === 'done' || this.isGraphTicket(t))) {
+        if (key === focusedKey && (col.key === 'done' || this.isGraphTicket(t) || active.matches('.card-pr-link'))) {
           if (node === focusedCard) focusTarget = active;
           else {
             // A rebuilt card has no open menu. Return focus to its menu button.
             const control = active.closest('.card-menu-btn, .card-menu') ? '.card-menu-btn'
-              : active.matches('.machine-tag') ? '.machine-tag' : null;
+              : active.matches('.machine-tag') ? '.machine-tag'
+                : active.matches('.card-pr-link') ? '.card-pr-link' : null;
             focusTarget = (control && node.querySelector(control)) || node;
           }
         }
@@ -849,6 +861,11 @@ export function kontoraBoard() {
           self.boardFilterEdit('machine', machine.dataset.machine);
           return;
         }
+        if (e.target.closest('.card-pr-link')) {
+          e.stopPropagation();
+          self._closeCardMenu();
+          return;
+        }
         var card = e.target.closest('.kt-card');
         if (card) {
           e.stopPropagation();
@@ -864,7 +881,7 @@ export function kontoraBoard() {
       const keydown = function (e) {
         if (self.interactionOwner?.()) return;
         var card = e.target.closest('.kt-card');
-        if (card && !e.target.closest('button, .card-menu') && (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar')) {
+        if (card && !e.target.closest('button, a, .card-menu') && (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar')) {
           e.preventDefault();
           e.stopPropagation();
           var t = self.allBoardTickets().find(x => self.ticketKey(x) === card.dataset.ticketId);
@@ -906,7 +923,7 @@ export function kontoraBoard() {
         e.preventDefault();
         e.stopPropagation();
         const blocking = self.interactionOwner?.();
-        if (blocking && !(blocking === 'palette' && key === 'k')) return;
+        if (blocking && !(key === 'k' && (blocking === 'palette' || blocking === 'workflow-inputs' && !self.ticketInputCurrentDraft()?.pending))) return;
         self.closeAgentPicker(false);
         if (key === 'k') self.togglePalette();
         else self.toggleAssistant();
@@ -1168,7 +1185,7 @@ export function kontoraBoard() {
         dragClass: 'sortable-drag',
         filter(event, card) {
           const target = event.composedPath?.()[0] || event.target;
-          return !!target?.closest?.('.empty-state, .col-divider, [data-no-drag], .card-menu-btn, .card-menu') ||
+          return !!target?.closest?.('.empty-state, .col-divider, [data-no-drag], .card-menu-btn, .card-menu, .card-pr-link') ||
             !!self.lifecycleBusy?.(card?.dataset.ticketId);
         },
         preventOnFilter: false,

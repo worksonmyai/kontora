@@ -114,6 +114,19 @@ test('run preview shows daemon selection and never enables a broken pipeline', a
   }
 });
 
+test('missing workflow inputs prevent both direct and reviewed run requests', async t => {
+  const app = setup({ pipeline: 'check-pr' });
+  app.configCache.pipeline_infos = [{ name: 'check-pr', inputs: [{ id: 'pull_request', type: 'github_pr', required: true }] }];
+  const requests = stubFetch(t, app);
+  const result = await app.dispatchLifecycle(app.selectedTicket, 'start');
+  assert.equal(result.outcome, 'refused');
+  assert.match(result.error, /check-pr needs a pull request/);
+  await app.openRunConfirm(app.selectedTicket);
+  assert.match(app.runConfirmView().error, /check-pr needs a pull request/);
+  assert.equal(await app.confirmRun(), undefined);
+  assert.deepEqual(writes(requests), []);
+});
+
 test('managed Open uses the popover, restores focus, and posts bodyless /run from saved settings', async t => {
   for (const blocked of [true, false]) {
     await t.test(blocked ? 'blocked' : 'ready', async st => {
@@ -148,6 +161,7 @@ test('Confirm waits for pending changes and reports why a reviewed run was not s
     ['branch', { run_preview: { ...savedPreview, branch: 'other' } }],
     ['repo', { run_preview: { ...savedPreview, repo: '/other' } }],
     ['agent', { run_preview: { ...savedPreview, agent: 'other' } }],
+    ['workflow input', { inputs: { focus: 'Check the API contract' } }],
     ['blockers', { blockers: ['prereq'] }],
   ]) {
     await t.test(name, async st => {

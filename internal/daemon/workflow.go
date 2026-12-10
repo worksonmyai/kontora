@@ -477,6 +477,7 @@ func (d *Daemon) runGraphExecutable(root, task context.Context, cfg *config.Conf
 }
 
 func (d *Daemon) runGraphAgent(ctx context.Context, t *ticket.Ticket, p spawnAgentParams, binary string) (agentAttempt, *executionRecord) {
+	p.inputFingerprint = resumeInputFingerprint(t)
 	previous := d.resumableRecord(p)
 	attempt := d.runAgentOnce(ctx, t, p, binary, previous)
 	if previous == nil || attempt.pauseReason != "" || !resumeCanStartFresh(ctx, attempt) {

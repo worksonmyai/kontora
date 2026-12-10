@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { kontoraCreate, newCreateForm } from '../ui/create.js';
+import { lookupPR, newPRField } from '../ui/pr_field.js';
 import { kontoraMobile } from '../ui/mobile.js';
 import { kontoraSettings } from '../ui/settings.js';
 import { kontoraFilter } from '../ui/filter.js';
@@ -289,6 +290,121 @@ test('dirty Settings blocks mobile New before draft cleanup and keeps its exact 
   state.discardSettings = () => { state.settingsDirty = () => false; };
   await state.settingsGuardDiscard();
   assert.equal(state.currentView, 'new');
+});
+
+const pr = {
+  url: 'https://github.com/example-org/fixture/pull/42', repo: 'example-org/fixture', number: 42, state: 'open',
+  title: '<em>Untrusted GitHub text</em>', sha: '123abc4', head: 'feature/fixture', base: 'main',
+  project: 'PR project', path: '/repo-from-pr',
+};
+
+function createWithTemplates() {
+  const { state } = harness({ reactive: true });
+  state.configCache.pipelines = ['build', 'review-pr'];
+  state.configCache.pipeline_infos = [
+    { name: 'review-pr', pushes: true, inputs: [
+      { id: 'existing', label: 'Pull request', type: 'github_pr', required: true },
+    ] },
+    { name: 'build', inputs: [{ id: 'area', label: 'Area', type: 'text', required: true }] },
+  ];
+  state.configCache.templates = [
+    { id: 'review', name: 'Review PR', pipeline: 'review-pr', title: 'Review #{{ inputs.existing.number }}',
+      body: '{{inputs.existing.branch}} → {{inputs.existing.base}}\n{{inputs.scope}}\n{{inputs.existing.title}}',
+      inputs: [{ id: 'scope', label: 'Scope', type: 'text', required: true }] },
+    { id: 'sync', name: 'Sync PR', pipeline: 'review-pr', title: 'Sync #{{ inputs.existing.number }}',
+      body: 'Pull request: {{ inputs.existing.url }}' },
+  ];
+  return state;
+}
+
+test('PR lookup rejects non-PR links and ignores obsolete responses even when the URL is reused', async t => {
+  const field = newPRField();
+  const first = deferred();
+  let requests = 0;
+  const fetch = t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(new URL(url, 'http://127.0.0.1').searchParams.get('url'), pr.url);
+    const request = ++requests;
+    if (request === 1) await first.promise;
+    return { json: async () => ({ status: 'found', pr: { ...pr, sha: request === 1 ? 'obsolete' : pr.sha } }) };
+  });
+  await lookupPR(field, 'https://github.com.example/owner/name/pull/1');
+  assert.equal(field.status, 'invalid');
+  assert.equal(fetch.mock.callCount(), 0);
+  const link = 'www.github.com/Example-org/Fixture/pull/42/files';
+  const stale = lookupPR(field, link);
+  assert.equal(field.status, 'looking');
+  await lookupPR(field, '');
+  assert.equal(field.status, 'empty');
+  await lookupPR(field, link);
+  assert.equal(field.status, 'found');
+  first.resolve();
+  await stale;
+  assert.equal(field.pr.sha, pr.sha);
+});
+
+test('full New form only sends inputs from the selected workflow and keeps manually typed fields', async t => {
+  const state = createWithTemplates();
+  await state.gotoView('new');
+  fill(state);
+  state.onCreatePathChange();
+  assert.equal(state.createForm.pipeline, 'build');
+  assert.equal(state.createBlockReason(), 'Enter a value for Area');
+  state.createForm.textInputs[state.createInputs()[0].key] = 'frontend';
+  state.createForm.pipelineChoice = 'pipeline:review-pr';
+  state.onPipelineChange();
+  assert.equal(state.createBlockReason(), 'Needs a pull request link');
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ status: 'found', pr }) }));
+  await state.changeCreatePR(state.createForm.pr, pr.url);
+  assert.deepEqual(state.createRepoFields(), { path: pr.path, branch: pr.head, base_branch: pr.base });
+  assert.deepEqual({ ...state.createInputsPayload() }, { existing: { url: pr.url, head: pr.sha, base: pr.base,
+    expected_branch: pr.head, expected_path: pr.path } });
+  await state.changeCreatePR(state.createForm.pr, '');
+  assert.deepEqual(state.createRepoFields(), { path: '/repo', branch: 'work', base_branch: 'main' });
+  assert.equal(state.createBlockReason(), 'Needs a pull request link');
+  state.createForm.pipelineChoice = 'inherit';
+  state.onPipelineChange();
+  assert.deepEqual({ ...state.createInputsPayload() }, { area: 'frontend' });
+});
+
+test('template previews use only configured input fields and require confirmation with the latest SHA and base', async t => {
+  const state = createWithTemplates();
+  await state.gotoView('new');
+  fill(state);
+  state.createForm.status = 'todo';
+  state.chooseCreateTemplate('review');
+  assert.equal(state.createEffectiveStatus(), 'open', 'switching the starting point does not carry over Queued');
+  const posts = [];
+  const changed = { ...pr, sha: '789def0', base: 'release' };
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    if (url.startsWith('/api/pr-lookup?')) return { json: async () => ({ status: 'found', pr }) };
+    assert.equal(url, '/api/tickets');
+    posts.push(JSON.parse(opts.body));
+    return posts.length === 1
+      ? { ok: false, status: 409, json: async () => ({ status: 'changed', pr: changed }) }
+      : { ok: true, status: 201 };
+  });
+  const lookup = state.changeCreatePR(state.createForm.pr, pr.url);
+  assert.equal(state.createBlockReason(), 'Waiting for the PR lookup');
+  assert.equal(await state.submitCreateTicket(), false);
+  await lookup;
+  assert.equal(state.createBlockReason(), 'Enter a value for Scope');
+  state.createForm.textInputs[state.createInputs()[1].key] = '{{ inputs.existing.title }}';
+  assert.equal(state.createTemplatePreview().body, `${pr.head} → ${pr.base}\n{{ inputs.existing.title }}\n`);
+  state.chooseCreateTemplate('sync');
+  assert.equal(state.createForm.pr.url, pr.url);
+  assert.equal(state.createTemplatePreview().title, 'Sync #42');
+  assert.match(state.createPreviewYaml, /template: sync\ninputs:\n  existing:/);
+  state.createForm.status = 'todo';
+  assert.ok(state.createQueueWarning().includes(`${pr.head} on ${pr.repo}#42`));
+  assert.equal(state.createSubmitLabel(), 'Create and queue');
+  assert.equal(await state.submitCreateTicket(), false);
+  assert.equal(state.createSubmitLabel(), 'Use new values and create');
+  assert.equal(state.createRepoFields().base_branch, changed.base);
+  assert.equal(await state.submitCreateTicket(), true);
+  assert.deepEqual(posts.map(body => body.inputs.existing), [pr, changed].map(value => ({ url: value.url, head: value.sha, base: value.base,
+    expected_branch: value.head, expected_path: value.path })));
+  assert.deepEqual(posts.map(body => body.status), ['todo', 'todo']);
+  assert.ok(posts.every(body => !body.body.includes(pr.title) && body.path === pr.path && body.branch === pr.head));
 });
 
 test('phone shortcuts retain the existing exact-match grammar and source identity', () => {

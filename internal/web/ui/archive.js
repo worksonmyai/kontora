@@ -30,7 +30,7 @@ const ARCHIVE_SORT_DESC_FIRST = { archived: true, wall: true };
 // enough that drawing a large archive all at once can exhaust phone memory.
 const ARCHIVE_WINDOW = 100;
 const ARCHIVE_SEARCH_DELAY = 150;
-const ARCHIVE_MOBILE_FILTERS = { status: 'Status', project: 'Project', pipeline: 'Pipeline', agent: 'Agent', range: 'Any time' };
+const ARCHIVE_MOBILE_FILTERS = { status: 'Status', project: 'Project', pipeline: 'Workflow', agent: 'Agent', range: 'Any time' };
 const archiveMonth = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
 
 // A row whose ticket carries no archived_from — archived before that field

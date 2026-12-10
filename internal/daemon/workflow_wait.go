@@ -237,6 +237,15 @@ func (d *Daemon) armControlWait(t *ticket.Ticket, node *config.WorkflowNode, sta
 		w.Deadline = now.Add(node.Timeout.Duration)
 	}
 	if node.Mode == "deployment" {
+		if pr := t.PullRequest(); pr != nil {
+			ctx := context.Background()
+			if err := d.checkStoredPullRequestCheckout(ctx, cfg, t, repo, path, pr); err != nil {
+				return nil, err
+			}
+			if err := worktree.CheckPullRequestHead(ctx, path, pr.Head); err != nil {
+				return nil, err
+			}
+		}
 		w.Repository, w.RequiredCommit, err = worktree.DeploymentEvidence(repo, path)
 	} else if ticket.IsPluginWaitKind(node.Mode) {
 		err = armPluginWait(cfg, *node, repo, w, now)

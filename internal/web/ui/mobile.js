@@ -1362,6 +1362,8 @@ export function kontoraMobile() {
     // Navigation guards must run before this cleanup.
     mobileBeforeNavigate(view) {
       if (view === this.currentView) return;
+      this.resetTicketInputDraft?.();
+      this.closeRunSettings?.();
       if (this.moveRunTicket) this.closeMoveRun(false);
       if (this.currentView === 'assistant') this.mobileAssistantLeave();
       if (this.currentView === 'more') moreRequest?.abort();
@@ -1754,12 +1756,13 @@ export function kontoraMobile() {
       if (!command || command.id === 'pause') return { hidden: true };
       const reviewRun = command.id === 'start' && this.lifecycleCanQueueSaved(key);
       return { label: command.id === 'move:done' ? 'Approve' : reviewRun ? 'Run…' : command.label, play: command.id === 'start',
-        disabled: this.lifecycleBusy(key) || this.lifecycleNeedsReconciliation(key),
+        disabled: this.lifecycleBusy(key) || this.lifecycleNeedsReconciliation(key) ||
+          (['start', 'retry'].includes(command.id) && !!this.ticketRunInputBlock?.(t)),
         run: () => reviewRun ? this.openMobileRun(t) : this.dispatchLifecycle(key, command) };
     },
 
     openMobileRun(t, fromList = false) {
-      if (!this.lifecycleCanQueueSaved(t) || this.lifecycleBusy(t) ||
+      if (!this.lifecycleCanQueueSaved(t) || this.lifecycleBusy(t) || this.ticketRunInputBlock?.(t) ||
           (!fromList && (!this.sameTicket(t, this.selectedTicket) || this.detailLoading))) return;
       this.closeAgentPicker(false);
       this.sheet = { type: 'run', ticket: t };

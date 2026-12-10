@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/launchjournal"
 	"github.com/worksonmyai/kontora/internal/session"
+	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/tmux"
 )
 
@@ -101,18 +103,27 @@ func runSessionRef(cfg *config.Config, ticketID string, params RunnerParams, sin
 	return "", ""
 }
 
+func resumeInputFingerprint(t *ticket.Ticket) string {
+	if len(t.Inputs) == 0 {
+		return ""
+	}
+	digest := launchInputsDigest(t)
+	return hex.EncodeToString(digest[:])
+}
+
 // writeResumeRecord plants the crash-recovery record for a run about to start. A
 // failure is logged and otherwise ignored: a run with no record simply cannot be
 // continued.
 func (d *Daemon) writeResumeRecord(p spawnAgentParams, kind, sessionID, generation string) bool {
 	rec := resumeRecord{
-		AttemptID: generation,
-		SessionID: sessionID,
-		Stage:     p.stageName,
-		Agent:     kind,
-		Worktree:  p.wtPath,
-		Instance:  d.instanceName,
-		StartedAt: time.Now(),
+		AttemptID:        generation,
+		InputFingerprint: p.inputFingerprint,
+		SessionID:        sessionID,
+		Stage:            p.stageName,
+		Agent:            kind,
+		Worktree:         p.wtPath,
+		Instance:         d.instanceName,
+		StartedAt:        time.Now(),
 	}
 	if p.graphState != nil {
 		rec.WorkflowExecutionID = p.graphState.ExecutionID
@@ -249,6 +260,9 @@ func (d *Daemon) resumableRecord(p spawnAgentParams) *resumeRecord {
 	}
 	if rec.Stage != p.stageName {
 		return reject("record belongs to another stage", "recorded", rec.Stage)
+	}
+	if rec.InputFingerprint != p.inputFingerprint {
+		return reject("workflow inputs changed")
 	}
 	if p.graphState == nil && rec.WorkflowExecutionID != "" {
 		return reject("record belongs to a graph workflow")

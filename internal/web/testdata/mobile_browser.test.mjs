@@ -9035,6 +9035,7 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
             if (boundary !== 'permission') assert.equal(fixture.messages.filter(message => message.type === 'input').length, inputCount);
             assert.equal(fixture.messages.filter(message => message.type === 'input').every(message => message.url.searchParams.get('rw') === '1'), true);
             await backToBoard(page);
+            await page.waitForFunction(() => !Alpine.$data(document.body).boardQueryDirty);
           }
         }, { hasTouch: true });
       });
@@ -12331,7 +12332,11 @@ test('Pocket ID checks config after a dropped stream and only gates on confirmed
     await dropped;
     await page.clock.runFor(3100);
     await expect.poll(streamCount).toBe(initialStreams + 1);
-    await page.waitForFunction(() => Alpine.$data(document.body).daemonConnected);
+    // Expire the session after the reconnect refresh so the disconnect probe sees the 401 first.
+    await page.waitForFunction(() => {
+      const app = Alpine.$data(document.body);
+      return app.daemonConnected && !app.ticketsRefreshing && !app.boardQueryDirty;
+    });
     await expect(pocketIDDialog(page)).toBeHidden();
 
     server.pocketID.signedIn = false;

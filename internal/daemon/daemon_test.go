@@ -3259,19 +3259,15 @@ func TestWebServerPortBound(t *testing.T) {
 	cfg.Web.Enabled = &enabled
 	cfg.Web.Host = "127.0.0.1"
 	cfg.Web.Port = port
-	d := h.newDaemon(cfg)
+	var logBuf bytes.Buffer
+	d := h.newDaemon(cfg, WithLogger(slog.New(slog.NewTextHandler(&logBuf, nil))))
+	stop := runDaemon(t, d)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	errCh := runDaemonReady(ctx, t, d)
-
-	// Daemon should still start and process tickets even though web port is bound.
 	h.writeTicket("tst-wp.md", h.taskMD("tst-wp", "todo", "one-stage"))
 	h.waitForStatus("tst-wp.md", ticket.StatusDone, 10*time.Second)
 
-	cancel()
-	require.NoError(t, <-errCh)
+	stop()
+	assert.Contains(t, logBuf.String(), "web server failed to listen, continuing without it")
 }
 
 func TestSimpleTaskCompletedAt(t *testing.T) {

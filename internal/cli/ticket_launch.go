@@ -20,7 +20,10 @@ func ticketLaunchJournal(cfg *config.Config) (*launchjournal.Journal, error) {
 // Hold the daemon lock across offline mutations. If the daemon already has it,
 // the caller still needs the board mutation lock before checking admission.
 func withTicketLaunchLock(cfg *config.Config, mutate func(daemonActive bool) error) error {
-	lockPath := cfg.DaemonLockPath()
+	return withDaemonLock(cfg.DaemonLockPath(), mutate)
+}
+
+func withDaemonLock(lockPath string, mutate func(daemonActive bool) error) error {
 	if lockPath == "" {
 		return mutate(false)
 	}
@@ -36,6 +39,17 @@ func withTicketLaunchLock(cfg *config.Config, mutate func(daemonActive bool) err
 		return fmt.Errorf("acquire daemon lock: %w", err)
 	}
 	return mutate(false)
+}
+
+// withOfflineTicketWrite refuses the write if the selected config's daemon
+// holds the lock. Otherwise it keeps the lock through the disk transaction.
+func withOfflineTicketWrite(cfg *config.Config, action string, write func() error) error {
+	return withTicketLaunchLock(cfg, func(daemonActive bool) error {
+		if daemonActive {
+			return fmt.Errorf("%w: cannot %s from disk while daemon lock %q is held; stop the daemon before trying again", app.ErrInvalidState, action, cfg.DaemonLockPath())
+		}
+		return write()
+	})
 }
 
 type liveTicketMutation struct{ id string }

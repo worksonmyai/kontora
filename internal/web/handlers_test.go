@@ -1924,7 +1924,11 @@ func TestHandleGetLogs_RawSelectors(t *testing.T) {
 			}})
 			res := get(t, srv, "/api/tickets/t-001/logs?"+tc.query)
 			assert.Equal(t, http.StatusOK, res.statusCode)
-			assert.JSONEq(t, `{"content":"raw output"}`, res.body)
+			if tc.want.Run != nil {
+				assert.JSONEq(t, fmt.Sprintf(`{"content":"raw output","stage":%q,"run":%d}`, tc.want.Stage, *tc.want.Run), res.body)
+			} else {
+				assert.JSONEq(t, `{"content":"raw output"}`, res.body)
+			}
 		})
 	}
 }

@@ -781,13 +781,16 @@ func Load(path string, options ...LoadOption) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.lockPath = filepath.Join(filepath.Dir(path), "lock")
+	cfg.lockPath = DaemonLockPathForConfig(path)
 	return cfg, nil
 }
 
 // DaemonLockPath returns the path to `lock` beside the loaded config file,
 // or an empty string if no file was loaded.
 func (c *Config) DaemonLockPath() string { return c.lockPath }
+
+// DaemonLockPathForConfig locates the lock without loading the config.
+func DaemonLockPathForConfig(path string) string { return filepath.Join(filepath.Dir(path), "lock") }
 
 func LoadReader(r io.Reader, options ...LoadOption) (*Config, error) {
 	data, err := io.ReadAll(r)

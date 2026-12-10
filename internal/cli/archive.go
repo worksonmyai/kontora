@@ -41,32 +41,31 @@ type ArchiveOpts struct {
 // non-positive days value, an unusable status, and an unknown project before
 // touching any files.
 func Archive(cfg *config.Config, w io.Writer, opts ArchiveOpts) error {
-	repo := store.NewDiskRepo(cfg.TicketsDir)
+	repo := store.NewArchiveDiskRepo(cfg.TicketsDir)
 	svc := app.New(app.Static(cfg), repo, app.NoopRuntime{})
-	appOpts := app.ArchiveOptions{
+	preview, err := svc.PreviewArchive(app.ArchiveOptions{
 		Days:    opts.Days,
-		DryRun:  true,
 		Path:    opts.Path,
 		Project: opts.Project,
 		Status:  ticket.Status(opts.Status),
-	}
-
-	// Preview first: the same selection as the real run, with no writes. It
-	// feeds both the listing and the confirmation prompt.
-	preview, err := svc.Archive(appOpts)
+	})
 	if err != nil {
 		return err
 	}
-
-	if len(preview.Archived) == 0 {
+	entries := preview.Entries()
+	if len(entries) == 0 {
 		_, err := fmt.Fprintln(w, styleFaint.Render(fmt.Sprintf("No %s closed for at least %s%s.",
 			archiveNoun(opts, 0), archiveDays(opts.Days), archiveScope(opts))))
 		return err
 	}
 
-	fmt.Fprintln(w, styleBold.Render(fmt.Sprintf("%d %s", len(preview.Archived), archiveNoun(opts, len(preview.Archived))))+
-		styleFaint.Render(fmt.Sprintf(" closed for at least %s%s", archiveDays(opts.Days), archiveScope(opts))))
-	fmt.Fprintln(w, renderArchiveTable(preview.Archived))
+	if _, err := fmt.Fprintln(w, styleBold.Render(fmt.Sprintf("%d %s", len(entries), archiveNoun(opts, len(entries))))+
+		styleFaint.Render(fmt.Sprintf(" closed for at least %s%s", archiveDays(opts.Days), archiveScope(opts)))); err != nil {
+		return fmt.Errorf("writing archive preview: %w", err)
+	}
+	if _, err := fmt.Fprintln(w, renderArchiveTable(entries)); err != nil {
+		return fmt.Errorf("writing archive preview: %w", err)
+	}
 
 	if opts.DryRun {
 		_, err := fmt.Fprintln(w, styleFaint.Render("Dry run: no files changed."))
@@ -74,7 +73,7 @@ func Archive(cfg *config.Config, w io.Writer, opts ArchiveOpts) error {
 	}
 
 	if !opts.Yes {
-		ok, err := confirmArchive(w, opts.In, len(preview.Archived), archiveNoun(opts, len(preview.Archived)))
+		ok, err := confirmArchive(w, opts.In, len(entries), archiveNoun(opts, len(entries)))
 		if err != nil {
 			return err
 		}
@@ -84,16 +83,21 @@ func Archive(cfg *config.Config, w io.Writer, opts ArchiveOpts) error {
 		}
 	}
 
-	appOpts.DryRun = false
-	result, err := svc.Archive(appOpts)
+	var result app.ArchiveResult
+	err = withOfflineTicketWrite(cfg, "apply an archive sweep", func() error {
+		var err error
+		result, err = svc.ApplyArchive(preview)
+		return err
+	})
 
-	// Report the tickets that were archived, even when the run failed partway
-	// through.
 	n := len(result.Archived)
 	if n > 0 {
 		fmt.Fprintf(w, "%s Archived %d %s.\n", styleOK.Render("✓"), n, archiveNoun(opts, n))
 	}
 	if err != nil {
+		if n > 0 {
+			return fmt.Errorf("archived before failure: %s: %w", strings.Join(result.IDs(), ", "), err)
+		}
 		return err
 	}
 	if n == 0 {
@@ -109,7 +113,9 @@ func confirmArchive(w io.Writer, in io.Reader, n int, noun string) (bool, error)
 	if in == nil {
 		return false, fmt.Errorf("refusing to archive %d %s without a terminal to confirm on: pass --yes", n, noun)
 	}
-	fmt.Fprintf(w, "%s %s ", styleBold.Render(fmt.Sprintf("Archive %d %s?", n, noun)), styleFaint.Render("[y/N]"))
+	if _, err := fmt.Fprintf(w, "%s %s ", styleBold.Render(fmt.Sprintf("Archive %d %s?", n, noun)), styleFaint.Render("[y/N]")); err != nil {
+		return false, fmt.Errorf("writing archive confirmation: %w", err)
+	}
 
 	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -117,7 +123,9 @@ func confirmArchive(w io.Writer, in io.Reader, n int, noun string) (bool, error)
 	}
 	// The prompt has no trailing newline, so close the line the user typed on
 	// when the answer came from a pipe rather than a terminal echo.
-	fmt.Fprintln(w)
+	if _, err := fmt.Fprintln(w); err != nil {
+		return false, fmt.Errorf("writing archive confirmation: %w", err)
+	}
 
 	answer := strings.ToLower(strings.TrimSpace(line))
 	return answer == "y" || answer == "yes", nil

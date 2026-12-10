@@ -15,7 +15,7 @@ kontora skills list cli
 kontora skills show cli "kontora new"
 ```
 
-`kontora skills show TOPIC SECTION` prints one section. Topics include `cli`, `config`, `tickets`, `pipelines`, and `plugins`. Use `kontora COMMAND -h` for command help. Put flags before positional arguments.
+`kontora skills show TOPIC SECTION` prints one section. Topics include `cli`, `config`, `tickets`, `pipelines`, and `plugins`. Use `kontora help COMMAND [SUBCOMMAND]` for help without board access. Put flags before positional arguments.
 
 Run `kontora skills show plugins` for Lua notification channels, workflow waits and actions, lifecycle handlers, and the daemon host API. Run `kontora skills show config` for lifecycle hooks and automation event triggers.
 
@@ -77,7 +77,7 @@ Without a Notes section, both note views print nothing and exit 0. Combining `--
 
 `changes` excludes uncommitted and untracked files. Inspect the worktree before reporting that an agent made no changes.
 
-Use the CLI for ticket changes. Read the complete body before replacing it with `update --body-file`; preserve the title and notes. Do not run interactive commands such as `edit`, `attach`, or `config edit` in an unattended agent shell.
+Use the CLI for ticket changes. Use `update --description-file` with a title heading and no Notes section. For an intentional full-body replacement, pass `--expected-body-hash` from the reviewed `view --json` response. Do not run interactive commands such as `edit`, `attach`, or `config edit` in an unattended agent shell.
 
 ## When running as a ticket agent
 

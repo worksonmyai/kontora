@@ -33,6 +33,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/daemon"
+	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/tmux"
@@ -116,6 +117,7 @@ var handlers = map[string]func(){
 	"link":                func() { cmdRelation("link") },
 	"unlink":              func() { cmdRelation("unlink") },
 	"archive":             cmdArchive,
+	"ticket":              cmdTicket,
 	"logs":                cmdLogs,
 	"activity":            cmdActivity,
 	"sessions":            cmdSessions,
@@ -157,7 +159,21 @@ func main() {
 	}
 
 	switch os.Args[1] {
-	case "help", "-h", "--help":
+	case "help":
+		args := os.Args[2:]
+		if len(args) == 0 || len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+			fmt.Print(renderUsage())
+			return
+		}
+		name := strings.Join(args, " ")
+		if !cli.WriteCommandHelp(os.Stdout, name) {
+			log.Fatalf("unknown command path %q", name)
+		}
+		return
+	case "__complete-ticket-ids":
+		completeTicketIDs(os.Stdin, os.Stdout)
+		return
+	case "-h", "--help":
 		// An explicit request for help is not an error: it goes to stdout so it
 		// can be piped, and exits 0 so a script does not read it as a failure.
 		fmt.Print(renderUsage())
@@ -217,18 +233,18 @@ func cmdSkills() {
 }
 
 func cmdVersion() {
+	parseArgs(newFlagSet("version"), os.Args[2:], 0)
 	fmt.Printf("%s %s\n", helpBold.Render("kontora"), version)
 }
 
 func cmdStart() {
-	rejectInRemoteMode("start")
-
 	fs := newFlagSet("start")
 	configPath, ticketsDir := addStoreFlags(fs)
 	address := fs.String("address", "", "web server listen address (overrides config)")
 	port := fs.Int("port", 0, "web server port (overrides config)")
 	pocketIDConfig := fs.String("pocket-id-config", "", cli.PocketIDConfigHelp)
 	parseArgs(fs, os.Args[2:], 0)
+	rejectInRemoteMode("start")
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "pocket-id-config" && !filepath.IsAbs(*pocketIDConfig) {
 			log.Fatal("--pocket-id-config requires an absolute path")
@@ -310,8 +326,6 @@ func cmdWorkflowSimulate() {
 }
 
 func cmdSetup() {
-	rejectInRemoteMode("setup")
-
 	fs := newFlagSet("setup")
 	configPath := fs.String("config", "", "path to config file")
 	recipe := fs.String("recipe", "", cli.SetupRecipeHelp)
@@ -321,6 +335,7 @@ func cmdSetup() {
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		log.Fatalf("parsing flags: %v", err)
 	}
+	rejectInRemoteMode("setup")
 	if fs.NArg() > 0 {
 		log.Fatalf("unexpected argument %q: setup takes no positional arguments (--agent is a flag, not an agent name)", fs.Arg(0))
 	}
@@ -392,7 +407,7 @@ func cmdInit() {
 	pipeline := fs.String("pipeline", "", "pipeline name, or \"none\" for a standalone ticket (required for remote ordinary tickets)")
 	repoPath := fs.String("path", "", "repository path, on the daemon host in remote mode (required for remote ordinary tickets)")
 	agent := fs.String("agent", "", "agent name, or \"none\" to skip the project default")
-	stage := fs.String("stage", "", "starting pipeline stage (defaults to the pipeline's first stage)")
+	stage := fs.String("stage", "", "starting pipeline stage in local mode (defaults to the pipeline's first stage)")
 	status := fs.String("status", "", "initial status, open or todo (defaults to asking)")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	taskID := parseTicketFlags(fs, os.Args[2:])
@@ -403,6 +418,9 @@ func cmdInit() {
 
 	// Remote ordinary tickets need explicit settings because HTTP has no TUI pickers.
 	if rc := remoteClient(*urlFlag, *tokenFlag); rc != nil {
+		if flagProvided(fs, "stage") {
+			log.Fatal("remote init does not support --stage")
+		}
 		id, resolveErr := rc.ResolveID(taskID)
 		if *pipeline == "" || *repoPath == "" {
 			if resolveErr != nil {
@@ -436,6 +454,14 @@ func cmdInit() {
 		}
 		log.Fatal(err)
 	}
+}
+
+func flagProvided(fs *flag.FlagSet, name string) bool {
+	provided := false
+	fs.Visit(func(f *flag.Flag) {
+		provided = provided || f.Name == name
+	})
+	return provided
 }
 
 func cmdLs() {
@@ -524,8 +550,8 @@ func cmdNew() {
 	status := fs.String("status", "", "initial status, open or todo (defaults to todo)")
 	kind := fs.String("kind", "", "\"epic\" for a ticket that groups others through their parent")
 	parent := fs.String("parent", "", "id of the epic to file this ticket under")
-	at := fs.String("at", "", "schedule pickup for an instant, e.g. 2099-09-01T09:00:00+02:00 or \"2099-09-01 09:00\"")
-	after := fs.String("after", "", "schedule pickup this long from now, e.g. 90m, 24h, 3d, 2w")
+	at := nonEmptyStringFlag(fs, "at", "schedule pickup for an instant, e.g. 2099-09-01T09:00:00+02:00 or \"2099-09-01 09:00\"")
+	after := nonEmptyStringFlag(fs, "after", "schedule pickup this long from now, e.g. 90m, 24h, 3d, 2w")
 	notify := fs.String("notify", "", "comma-separated notification statuses (omit for project/global defaults; \"\" or \"none\" stores persistent Off as notify: [])")
 	notifyChannels := fs.String("notify-channels", "", "comma-separated notification channels, or \"none\" to disable delivery")
 	descriptionFile := fs.String("description-file", "", "read the ticket description from a file ('-' for stdin)")
@@ -740,11 +766,10 @@ func cmdView() {
 }
 
 func cmdEdit() {
-	rejectInRemoteMode("edit")
-
 	fs := newFlagSet("edit")
 	configPath, ticketsDir := addStoreFlags(fs)
 	taskID := parseTicketFlags(fs, os.Args[2:])
+	rejectInRemoteMode("edit")
 	if taskID == "" {
 		log.Fatal("ticket ID is required: kontora edit TICKET_ID")
 	}
@@ -759,7 +784,9 @@ func cmdEdit() {
 func cmdUpdate() {
 	fs := newFlagSet("update")
 	configPath, ticketsDir := addStoreFlags(fs)
-	bodyFile := fs.String("body-file", "", "read ticket body from a file ('-' for stdin)")
+	bodyFile := fs.String("body-file", "", "read the full ticket body from a file ('-' for stdin)")
+	descriptionFile := fs.String("description-file", "", "read the title and description from a file without replacing notes ('-' for stdin)")
+	expectedBodyHash := fs.String("expected-body-hash", "", "require the SHA-256 body_hash from ticket detail before replacing the body")
 	pipeline := fs.String("pipeline", "", "set pipeline (pass \"\" or \"none\" to clear)")
 	repoPath := fs.String("path", "", "set repository path")
 	agent := fs.String("agent", "", "set agent override (pass \"\" or \"none\" to clear)")
@@ -779,13 +806,9 @@ func cmdUpdate() {
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
-	var req web.UpdateTicketRequest
-	if set["body-file"] {
-		body, err := readBodyFile(*bodyFile)
-		if err != nil {
-			log.Fatal(err)
-		}
-		req.Body = &body
+	req, err := readUpdateProse(set, *bodyFile, *descriptionFile, *expectedBodyHash)
+	if err != nil {
+		log.Fatal(err)
 	}
 	if set["pipeline"] {
 		req.Pipeline = pipeline
@@ -813,52 +836,69 @@ func cmdUpdate() {
 		req.NotifyChannels = cli.ParseNotifyList(*notifyChannels)
 	}
 
-	if req.Body == nil && req.Pipeline == nil && req.Path == nil && req.Agent == nil && req.Branch == nil && req.BaseBranch == nil && req.Notify == nil && req.NotifyChannels == nil {
-		log.Fatal("nothing to update: pass at least one of --body-file, --pipeline, --path, --agent, --branch, --base-branch, --notify, --notify-channels")
+	if !hasTicketUpdate(req) {
+		log.Fatal("nothing to update: pass at least one of --description-file, --body-file, --pipeline, --path, --agent, --branch, --base-branch, --notify, --notify-channels")
 	}
 
-	rc := remoteClient(*urlFlag, *tokenFlag)
-	if rc == nil && req.Pipeline != nil {
-		var err error
-		rc, err = localPipelineUpdateClient(*configPath, *ticketsDir)
-		if err != nil {
-			log.Fatal(err)
-		}
+	var result web.TicketBodyReplacement
+	switch rc := remoteClient(*urlFlag, *tokenFlag); {
+	case rc != nil:
+		result, err = cli.UpdateThroughDaemon(rc, mustResolveRemote(rc, taskID), req, *expectedBodyHash)
+	case req.Pipeline != nil || req.Body != nil || req.Description != nil:
+		result, err = cli.UpdateSelectedTicket(*configPath, *ticketsDir, taskID, req, *expectedBodyHash)
+	default:
+		result.ID, err = cli.UpdateLocalTicket(mustLoadStoreConfig(*configPath, *ticketsDir), taskID, req)
 	}
-	if rc != nil {
-		id := mustResolveRemote(rc, taskID)
-		if err := rc.UpdateTicket(id, req); err != nil {
-			log.Fatal(err)
-		}
-		confirm(id, "updated")
-		return
-	}
-
-	cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
-	id := mustResolveLocal(cfg, taskID)
-
-	if err := cli.Update(cfg, id, req); err != nil {
+	if err != nil {
 		log.Fatal(err)
 	}
-	confirm(id, "updated")
+	if set["expected-body-hash"] {
+		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	confirm(result.ID, "updated")
 }
 
-func localPipelineUpdateClient(configPath, ticketsDir string) (*remote.Client, error) {
-	// The disk draft may have a pipeline definition the live daemon rejected.
-	connection, err := configload.LoadDaemonConnection(configPath)
-	if err != nil {
-		return nil, fmt.Errorf("load local daemon connection: %w", err)
+func hasTicketUpdate(req web.UpdateTicketRequest) bool {
+	return req.Body != nil || req.Description != nil || req.Pipeline != nil || req.Path != nil ||
+		req.Agent != nil || req.Branch != nil || req.BaseBranch != nil || req.Notify != nil || req.NotifyChannels != nil
+}
+
+func readUpdateProse(set map[string]bool, bodyFile, descriptionFile, expectedHash string) (web.UpdateTicketRequest, error) {
+	var req web.UpdateTicketRequest
+	if set["description-file"] && set["body-file"] {
+		return req, errors.New("--description-file cannot be combined with --body-file")
 	}
-	if connection.Web.Enabled != nil && !*connection.Web.Enabled {
-		return nil, nil
+	if set["expected-body-hash"] {
+		if !set["body-file"] {
+			return req, errors.New("--expected-body-hash requires --body-file")
+		}
+		if !ticket.ValidBodyHash(expectedHash) {
+			return req, errors.New("--expected-body-hash must be a lowercase SHA-256 digest (64 hex characters)")
+		}
+		for _, flag := range []string{"pipeline", "path", "agent", "branch", "base-branch", "notify", "notify-channels"} {
+			if set[flag] {
+				return req, errors.New("guarded body replacement cannot be combined with frontmatter updates")
+			}
+		}
 	}
-	connection.ApplyEnvOverrides()
-	connection.SetTicketsDir(ticketsDir)
-	client, err := cli.LocalClient(connection)
-	if errors.Is(err, syscall.ECONNREFUSED) {
-		return nil, nil
+	if set["body-file"] {
+		body, err := readBodyFile(bodyFile)
+		if err != nil {
+			return req, err
+		}
+		req.Body = &body
 	}
-	return client, err
+	if set["description-file"] {
+		description, err := readBodyFile(descriptionFile)
+		if err != nil {
+			return req, fmt.Errorf("--description-file: %w", err)
+		}
+		req.Description = &description
+	}
+	return req, req.ValidateDescription()
 }
 
 func readBodyFile(path string) (string, error) {
@@ -954,8 +994,8 @@ func runOutcome(blockers []string) string {
 func cmdSchedule() {
 	fs := newFlagSet("schedule")
 	configPath, ticketsDir := addStoreFlags(fs)
-	at := fs.String("at", "", "pickup time as an instant, e.g. 2099-09-01T09:00:00+02:00 or \"2099-09-01 09:00\"")
-	after := fs.String("after", "", "pickup time this long from now, e.g. 90m, 24h, 3d, 2w")
+	at := nonEmptyStringFlag(fs, "at", "pickup time as an instant, e.g. 2099-09-01T09:00:00+02:00 or \"2099-09-01 09:00\"")
+	after := nonEmptyStringFlag(fs, "after", "pickup time this long from now, e.g. 90m, 24h, 3d, 2w")
 	clearFlag := fs.Bool("clear", false, "remove the schedule and leave the ticket open")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	taskID := parseTicketFlags(fs, os.Args[2:])
@@ -997,6 +1037,18 @@ func cmdSchedule() {
 		log.Fatal(err)
 	}
 	confirm(id, outcome)
+}
+
+func nonEmptyStringFlag(fs *flag.FlagSet, name, usage string) *string {
+	var value string
+	fs.Func(name, usage, func(raw string) error {
+		if raw == "" {
+			return fmt.Errorf("--%s cannot be empty", name)
+		}
+		value = raw
+		return nil
+	})
+	return &value
 }
 
 func cmdNote() {
@@ -1293,6 +1345,7 @@ func cmdWorkflowRestart() {
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	var from string
 	fs.StringVar(&from, "from", "", "start the new execution at this node instead of entry")
+	preview := fs.Bool("preview", false, "print the restart plan without applying it (requires --from)")
 	taskID := parseTicketFlags(fs, os.Args[2:])
 	if taskID == "" {
 		log.Fatal("usage: kontora workflow-restart TICKET_ID")
@@ -1303,11 +1356,20 @@ func cmdWorkflowRestart() {
 			log.Fatal("--from requires a node ID")
 		}
 	})
+	if *preview && from == "" {
+		log.Fatal("--preview requires --from NODE")
+	}
 	rejectSelfMove("workflow-restart", taskID)
 	// Resolve through the daemon in both modes. Never fall back to disk:
 	// journals and outstanding reservations are not represented by the ticket.
 	rc := daemonClient(*configPath, *urlFlag, *tokenFlag)
 	id := mustResolveRemote(rc, taskID)
+	if *preview {
+		if err := cli.WorkflowRestartPreview(os.Stdout, rc, id, from); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if from != "" {
 		message, err := cli.WorkflowRestartFrom(os.Stdout, rc, id, from)
 		if err != nil {
@@ -1328,10 +1390,16 @@ func cmdStats() {
 	rng := fs.String("range", "90d", "window to report on: 1d, 1w, 30d, 90d or all")
 	project := fs.String("project", "", "only count tickets for this configured project")
 	pipeline := fs.String("pipeline", "", "only count tickets for this pipeline")
+	asJSON := fs.Bool("json", false, "print the daemon response as JSON")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	parseArgs(fs, os.Args[2:], 0)
 
-	info, err := daemonClient(*configPath, *urlFlag, *tokenFlag).Stats(*rng, *project, *pipeline)
+	rc := daemonClient(*configPath, *urlFlag, *tokenFlag)
+	if *asJSON {
+		printDaemonJSON(rc.StatsJSON(*rng, *project, *pipeline))
+		return
+	}
+	info, err := rc.Stats(*rng, *project, *pipeline)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -1340,9 +1408,16 @@ func cmdStats() {
 	}
 }
 
-func cmdEstimateCompaction() {
-	rejectInRemoteMode("estimate-compaction")
+func printDaemonJSON(data json.RawMessage, err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := fmt.Fprintln(os.Stdout, string(data)); err != nil {
+		log.Fatal(err)
+	}
+}
 
+func cmdEstimateCompaction() {
 	fs := newFlagSet("estimate-compaction")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
 	logsDirFlag := fs.String("logs-dir", "", "path to logs directory (overrides config logs_dir)")
@@ -1350,6 +1425,7 @@ func cmdEstimateCompaction() {
 	thresholdsStr := fs.String("thresholds", "100000,125000,150000,200000,250000", "comma-separated token thresholds")
 	top := fs.Int("top", 20, "number of top sessions to show")
 	parseArgs(fs, os.Args[2:], 0)
+	rejectInRemoteMode("estimate-compaction")
 
 	thresholds, err := cli.ParseThresholds(*thresholdsStr)
 	if err != nil {
@@ -1391,7 +1467,15 @@ func cmdPhaseComplete() {
 func cmdWait() {
 	fs := newFlagSet("wait")
 	var opts cli.WaitOptions
-	fs.StringVar(&opts.Check, "check", "", "repeatable condition command")
+	var checkSet bool
+	fs.Func("check", "condition command (specify once; exclusive with --until)", func(command string) error {
+		if checkSet {
+			return errors.New("--check may be specified only once")
+		}
+		checkSet = true
+		opts.Check = command
+		return nil
+	})
 	fs.StringVar(&opts.Poll, "poll", "", "positive Go polling duration")
 	fs.StringVar(&opts.Deadline, "deadline", "", "absolute RFC 3339 deadline")
 	fs.StringVar(&opts.Until, "until", "", "absolute RFC 3339 timer time")
@@ -1402,6 +1486,15 @@ func cmdWait() {
 	}
 	if fs.NArg() != 0 {
 		log.Fatal("wait takes no positional arguments; the invocation comes from the environment")
+	}
+	if checkSet == flagProvided(fs, "until") {
+		log.Fatal("exactly one of --check and --until is required")
+	}
+	if checkSet && strings.TrimSpace(opts.Check) == "" {
+		log.Fatal("--check must not be blank")
+	}
+	if !checkSet && strings.TrimSpace(opts.Until) == "" {
+		log.Fatal("--until must not be blank")
 	}
 	if err := cli.ReportWait(opts, os.Stdout, os.Getenv); err != nil {
 		log.Fatal(err)
@@ -1482,16 +1575,30 @@ func cmdChanges() {
 func cmdActivity() {
 	fs := newFlagSet("activity")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
-	stage := fs.String("stage", "", "stage to show (defaults to the most recent)")
-	run := fs.Int("run", 0, "run number within the stage (defaults to the latest)")
+	stage := fs.String("stage", "", "stage to show (omit for the newest log or ticket history)")
+	run := fs.Int("run", 0, "zero-based run number (requires --stage; named stages default to run 0)")
+	asJSON := fs.Bool("json", false, "print the daemon response as JSON without a pager")
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	taskID := parseTicketFlags(fs, os.Args[2:])
 	if taskID == "" {
 		log.Fatal("ticket ID is required: kontora activity TICKET_ID")
 	}
+	if flagProvided(fs, "run") {
+		if strings.TrimSpace(*stage) == "" {
+			log.Fatal("--run requires --stage")
+		}
+		if *run < 0 {
+			log.Fatal("--run must be a non-negative integer")
+		}
+	}
 
 	rc := daemonClient(*configPath, *urlFlag, *tokenFlag)
-	info, err := rc.Activity(mustResolveRemote(rc, taskID), *stage, *run)
+	id := mustResolveRemote(rc, taskID)
+	if *asJSON {
+		printDaemonJSON(rc.ActivityJSON(id, *stage, *run))
+		return
+	}
+	info, err := rc.Activity(id, *stage, *run)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -1508,8 +1615,6 @@ func cmdActivity() {
 // the daemon's path either does not exist here or, if the caller runs kontora
 // too, holds another ticket's bytes.
 func cmdSessions() {
-	rejectInRemoteMode("sessions")
-
 	fs := newFlagSet("sessions")
 	configPath, ticketsDir := addStoreFlags(fs)
 	stage := fs.String("stage", "", "only this stage")
@@ -1526,6 +1631,7 @@ func cmdSessions() {
 	events := fs.Bool("events", false, "print the activity sidecar paths instead of the session files")
 	all := fs.Bool("all", false, "print every file of every run")
 	taskID := parseTicketFlags(fs, os.Args[2:])
+	rejectInRemoteMode("sessions")
 	if taskID == "" {
 		log.Fatal("ticket ID is required: kontora sessions [flags] TICKET_ID")
 	}
@@ -1596,9 +1702,6 @@ func cmdMove() {
 }
 
 func cmdArchive() {
-	rejectInRemoteMode("archive")
-	rejectBulkFromStage("archive")
-
 	fs := newFlagSet("archive")
 	configPath, ticketsDir := addStoreFlags(fs)
 	days := fs.Int("days", 0, "required: archive done/cancelled tickets not modified in the last N days")
@@ -1609,6 +1712,8 @@ func cmdArchive() {
 	yes := fs.Bool("yes", false, "archive without asking for confirmation")
 	yesShort := fs.Bool("y", false, "archive without asking for confirmation")
 	parseArgs(fs, os.Args[2:], 0)
+	rejectInRemoteMode("archive")
+	rejectBulkFromStage("archive")
 
 	cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
 
@@ -1628,8 +1733,6 @@ func cmdArchive() {
 // cmdSearch matches a query against every ticket file on disk. It is local
 // only: there is no daemon endpoint behind it.
 func cmdSearch() {
-	rejectInRemoteMode("search")
-
 	fs := newFlagSet("search")
 	configPath, ticketsDir := addStoreFlags(fs)
 	ignoreCase := fs.Bool("i", false, "case-insensitive match (default is smart-case)")
@@ -1649,6 +1752,7 @@ func cmdSearch() {
 	// flags after a positional. The cost is that a query starting with "-" is
 	// read as a flag and needs `--` in front of it, which docs/cli.md documents.
 	args := parseArgs(fs, os.Args[2:], 1)
+	rejectInRemoteMode("search")
 	if len(args) == 0 {
 		log.Fatal("usage: kontora search QUERY")
 	}
@@ -1736,36 +1840,65 @@ func cmdLogs() {
 	fs := newFlagSet("logs")
 	configPath, ticketsDir := addStoreFlags(fs)
 	stage := fs.String("stage", "", "show only this stage's log, without falling back to another stage")
+	var run *int
+	fs.Func("run", "show this zero-based run's retained log (requires --stage and a daemon)", func(value string) error {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 {
+			return errors.New("must be a non-negative integer")
+		}
+		run = &n
+		return nil
+	})
 	urlFlag, tokenFlag := addRemoteFlags(fs)
 	taskID := parseTicketFlags(fs, os.Args[2:])
 	if taskID == "" {
 		log.Fatal("ticket ID is required: kontora logs [flags] TICKET_ID")
 	}
+	if run != nil && !session.ValidLogStage(*stage) {
+		log.Fatal("--run requires a valid --stage")
+	}
 
-	if rc := remoteClient(*urlFlag, *tokenFlag); rc != nil {
-		content, err := rc.Logs(mustResolveRemote(rc, taskID), *stage)
+	rc := remoteClient(*urlFlag, *tokenFlag)
+	var id, pager string
+	if rc == nil {
+		cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
+		id = mustResolveLocal(cfg, taskID)
+		pager = cfg.Pager
+		if run == nil {
+			if err := cli.Page(cli.PagerCommand(pager), func(w io.Writer) error {
+				return cli.LogsExactWithConfig(cfg, id, *stage, w)
+			}); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+		rc = mustLocalClient(cfg)
+	} else {
+		id = mustResolveRemote(rc, taskID)
+	}
+
+	var content string
+	var err error
+	if run != nil {
+		content, err = rc.LogsRun(id, *stage, *run)
+		if err != nil {
+			log.Fatalf("logs for stage %q run %d: %v", *stage, *run, err)
+		}
+	} else {
+		content, err = rc.Logs(id, *stage)
 		if err != nil {
 			if *stage != "" {
 				log.Fatalf("logs for stage %q: %v", *stage, err)
 			}
 			log.Fatal(err)
 		}
-		err = cli.Page(cli.PagerCommand(""), func(w io.Writer) error {
-			_, writeErr := io.WriteString(w, content)
-			return writeErr
-		})
-		if err != nil {
-			log.Fatal(err)
-		}
-		return
 	}
-
-	cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
-	id := mustResolveLocal(cfg, taskID)
-
-	err := cli.Page(cli.PagerCommand(cfg.Pager), func(w io.Writer) error {
-		return cli.LogsExactWithConfig(cfg, id, *stage, w)
-	})
+	if err := cli.Page(cli.PagerCommand(pager), func(w io.Writer) error {
+		_, err := io.WriteString(w, content)
+		return err
+	}); err != nil {
+		log.Fatal(err)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -1965,7 +2098,14 @@ func remoteConfigEdit(rc *remote.Client) error {
 }
 
 func cmdCompletion() {
-	shells := parseArgs(newFlagSet("completion"), os.Args[2:], 1)
+	args := os.Args[2:]
+	var shells []string
+	if len(args) > 0 && slices.Contains(cli.SupportedShells, args[0]) {
+		parseArgs(newFlagSet("completion "+args[0]), args[1:], 0)
+		shells = args[:1]
+	} else {
+		shells = parseArgs(newFlagSet("completion"), args, 1)
+	}
 	if len(shells) == 0 {
 		fmt.Fprintf(os.Stderr, "%s kontora completion <shell>\n\n%s %s\n", helpBold.Render("Usage:"), helpFaint.Render("Supported shells:"), strings.Join(cli.SupportedShells, ", "))
 		os.Exit(1)
@@ -1976,13 +2116,12 @@ func cmdCompletion() {
 }
 
 func cmdDoctor() {
-	rejectInRemoteMode("doctor")
-
 	fs := newFlagSet("doctor")
 	configPath := fs.String("config", defaultConfigPath(), "path to config file")
 	opts := cli.DoctorOptions{Version: version}
 	fs.BoolVar(&opts.RunPluginDoctor, "run-plugin-doctor", false, "run trusted plugin doctor callbacks with host access")
 	parseArgs(fs, os.Args[2:], 0)
+	rejectInRemoteMode("doctor")
 	if err := cli.DoctorWithOptions(*configPath, os.Stdout, opts); err != nil {
 		os.Exit(1)
 	}
@@ -1991,17 +2130,7 @@ func cmdDoctor() {
 // newFlagSet is flag.NewFlagSet with the command table's usage text for -h.
 func newFlagSet(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
-	fs.Usage = func() {
-		cli.WriteUsage(fs)
-		switch name {
-		case "done", "cancel", "move", "pause", "retry", "skip", "set-stage", "schedule", "workflow-restart":
-			fmt.Fprintln(fs.Output(), "\nA stage agent cannot use this command on its own ticket.")
-		case "release":
-			fmt.Fprintln(fs.Output(), "\nA stage agent cannot release its own wait or publish deployment receipts.")
-		case "archive":
-			fmt.Fprintln(fs.Output(), "\nThis command is not available to stage agents.")
-		}
-	}
+	fs.Usage = func() { cli.WriteUsage(fs) }
 	return fs
 }
 

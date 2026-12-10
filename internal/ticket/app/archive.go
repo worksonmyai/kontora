@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"slices"
@@ -23,8 +24,6 @@ type ArchiveOptions struct {
 	// Days is the age threshold. A ticket is eligible only when its file mtime
 	// is at or before now-Days. Must be >= 1.
 	Days int
-	// DryRun reports the eligible tickets without writing any files.
-	DryRun bool
 	// Path, when set, limits the run to tickets whose repository path is this
 	// one. Both sides are compared after tilde expansion and cleaning, and only
 	// the complete path matches, as in config.ProjectFor.
@@ -50,13 +49,9 @@ type ArchiveEntry struct {
 	Status ticket.Status
 }
 
-// ArchiveResult summarizes an archive run.
+// ArchiveResult holds successful writes, even when a later save fails.
 type ArchiveResult struct {
-	// Archived holds the tickets that were archived, or that would be archived
-	// in a dry run, sorted by ID.
-	Archived []ArchiveEntry
-	// DryRun mirrors the option, so callers can format their summary.
-	DryRun bool
+	Archived []ArchiveEntry // sorted by ID
 }
 
 // IDs returns the archived ticket IDs, in the order of Archived.
@@ -71,13 +66,49 @@ func (r ArchiveResult) IDs() []string {
 	return ids
 }
 
-// Archive marks old closed tickets as archived. A ticket is eligible only when
-// its status is done, cancelled, or the legacy closed that tickets from the
-// external ticket CLI carry, and its markdown file mtime is at or before the
-// cutoff computed from opts.Days, and when it passes the optional repository and
-// status filters. The sweep only ever writes archived; nothing writes closed.
-func (s *Service) Archive(opts ArchiveOptions) (ArchiveResult, error) {
-	return s.archive(opts, time.Now(), os.Stat)
+// ArchiveFingerprint identifies the bytes and metadata of a regular ticket file.
+type ArchiveFingerprint struct {
+	Digest     [sha256.Size]byte
+	ModifiedAt time.Time
+	Mode       os.FileMode
+}
+
+func (f ArchiveFingerprint) Matches(other ArchiveFingerprint) bool {
+	return f.Digest == other.Digest && f.Mode == other.Mode && f.ModifiedAt.Equal(other.ModifiedAt)
+}
+
+type archiveCandidate struct {
+	entry       ArchiveEntry
+	fingerprint ArchiveFingerprint
+}
+
+// ArchivePreview holds the exact files the sweep can apply. The rendered
+// entries are copies, so callers cannot change the approved set.
+type ArchivePreview struct {
+	candidates []archiveCandidate
+}
+
+func (p ArchivePreview) Entries() []ArchiveEntry {
+	entries := make([]ArchiveEntry, len(p.candidates))
+	for i, candidate := range p.candidates {
+		entries[i] = candidate.entry
+	}
+	return entries
+}
+
+func (s *Service) PreviewArchive(opts ArchiveOptions) (ArchivePreview, error) {
+	return s.previewArchive(opts, time.Now(), archiveFingerprint)
+}
+
+func (s *Service) ApplyArchive(preview ArchivePreview) (ArchiveResult, error) {
+	return s.applyArchive(preview, time.Now(), archiveFingerprint)
+}
+
+func archiveFingerprint(st *StoredTicket) (ArchiveFingerprint, error) {
+	if st.ArchiveFingerprint == nil {
+		return ArchiveFingerprint{}, fmt.Errorf("missing exact file snapshot for %s", st.FilePath)
+	}
+	return *st.ArchiveFingerprint, nil
 }
 
 // archivePath resolves the repository path an archive run filters on. An
@@ -91,37 +122,32 @@ func (s *Service) archivePath(opts ArchiveOptions) (string, error) {
 	return path, nil
 }
 
-// archive is the testable core of Archive. now sets the reference point for the
-// cutoff and stat resolves file mtime; production code passes time.Now and
-// os.Stat.
-func (s *Service) archive(opts ArchiveOptions, now time.Time, stat func(string) (os.FileInfo, error)) (ArchiveResult, error) {
+type archiveFingerprintReader func(*StoredTicket) (ArchiveFingerprint, error)
+
+func (s *Service) previewArchive(opts ArchiveOptions, now time.Time, fingerprint archiveFingerprintReader) (ArchivePreview, error) {
 	if opts.Days < 1 {
-		return ArchiveResult{}, fmt.Errorf("archive: days must be a positive number, got %d", opts.Days)
+		return ArchivePreview{}, fmt.Errorf("archive: days must be a positive number, got %d", opts.Days)
 	}
 	if opts.Status != "" && !archivableStatuses[opts.Status] {
-		return ArchiveResult{}, fmt.Errorf("archive: status must be %s, %s or %s, got %q",
+		return ArchivePreview{}, fmt.Errorf("archive: status must be %s, %s or %s, got %q",
 			ticket.StatusDone, ticket.StatusCancelled, ticket.StatusLegacyClosed, opts.Status)
 	}
 	filterPath, err := s.archivePath(opts)
 	if err != nil {
-		return ArchiveResult{}, err
+		return ArchivePreview{}, err
 	}
 
 	cutoff := now.AddDate(0, 0, -opts.Days)
 	wantPath := config.NormalizeRepoPath(filterPath)
-
 	stored, err := s.repo.List()
 	if err != nil {
-		return ArchiveResult{}, err
+		return ArchivePreview{}, err
 	}
 
-	result := ArchiveResult{DryRun: opts.DryRun}
+	var preview ArchivePreview
 	for _, st := range stored {
 		t := st.Ticket
-		if t.ID == "" {
-			continue
-		}
-		if !archivableStatuses[t.Status] {
+		if !ticket.IsSafeID(t.ID) || !ticket.IsCanonicalPath(st.FilePath, t.ID) || !archivableStatuses[t.Status] {
 			continue
 		}
 		if opts.Status != "" && t.Status != opts.Status {
@@ -130,40 +156,65 @@ func (s *Service) archive(opts ArchiveOptions, now time.Time, stat func(string) 
 		if wantPath != "" && config.NormalizeRepoPath(t.Path) != wantPath {
 			continue
 		}
-
-		info, err := stat(st.FilePath)
+		snapshot, err := fingerprint(st)
 		if err != nil {
-			return result, fmt.Errorf("stat %s: %w", st.FilePath, err)
+			return ArchivePreview{}, err
 		}
-		if info.ModTime().After(cutoff) {
+		if snapshot.ModifiedAt.After(cutoff) {
 			continue
 		}
-
-		// Capture the entry before the write, so Status holds the closed status
-		// the ticket had rather than archived.
-		entry := ArchiveEntry{ID: t.ID, Title: t.Title(), Path: t.Path, Status: t.Status}
-
-		if opts.DryRun {
-			result.Archived = append(result.Archived, entry)
-			continue
-		}
-
-		if err := setArchiveFields(t, t.Status, now, ArchivedBySweep, ""); err != nil {
-			return result, fmt.Errorf("archiving %s: %w", t.ID, err)
-		}
-		if err := s.repo.Save(st); err != nil {
-			return result, fmt.Errorf("saving %s: %w", t.ID, err)
-		}
-		// Record the entry only after the file is persisted, so a mid-loop
-		// failure reports the tickets that were actually archived.
-		result.Archived = append(result.Archived, entry)
-		s.runtime.BroadcastUpdated(t.ID)
+		preview.candidates = append(preview.candidates, archiveCandidate{
+			entry:       ArchiveEntry{ID: t.ID, Title: t.Title(), Path: t.Path, Status: t.Status},
+			fingerprint: snapshot,
+		})
 	}
-
-	slices.SortFunc(result.Archived, func(a, b ArchiveEntry) int {
-		return strings.Compare(a.ID, b.ID)
+	slices.SortFunc(preview.candidates, func(a, b archiveCandidate) int {
+		return strings.Compare(a.entry.ID, b.entry.ID)
 	})
-	return result, nil
+	return preview, nil
+}
+
+func (s *Service) applyArchive(preview ArchivePreview, now time.Time, fingerprint archiveFingerprintReader) (ArchiveResult, error) {
+	var result ArchiveResult
+	if len(preview.candidates) == 0 {
+		return result, nil
+	}
+	err := s.repo.WithMutation(func(repo MutationRepository) error {
+		ready := make([]*StoredTicket, 0, len(preview.candidates))
+		for _, candidate := range preview.candidates {
+			id := candidate.entry.ID
+			st, err := repo.Get(id)
+			if err != nil {
+				return fmt.Errorf("archive preview changed for %s: %w; run archive again", id, err)
+			}
+			current, err := fingerprint(st)
+			if err != nil {
+				return err
+			}
+			t := st.Ticket
+			if t.ID != id || !ticket.IsCanonicalPath(st.FilePath, id) || t.Status != candidate.entry.Status || !current.Matches(candidate.fingerprint) {
+				return fmt.Errorf("archive preview changed for %s; run archive again", id)
+			}
+			if err := ordinary(st); err != nil {
+				return err
+			}
+			if err := setArchiveFields(t, t.Status, now, ArchivedBySweep, ""); err != nil {
+				return fmt.Errorf("archiving %s: %w", id, err)
+			}
+			ready = append(ready, st)
+		}
+		for i, st := range ready {
+			if err := repo.Save(st); err != nil {
+				return fmt.Errorf("saving %s: %w", st.Ticket.ID, err)
+			}
+			result.Archived = append(result.Archived, preview.candidates[i].entry)
+		}
+		return nil
+	})
+	for _, entry := range result.Archived {
+		s.runtime.BroadcastUpdated(entry.ID)
+	}
+	return result, err
 }
 
 // The values archived_by carries, naming which surface archived the ticket.
@@ -206,31 +257,29 @@ func (s *Service) ArchiveTicket(id, note, by string) (Result, error) {
 }
 
 func (s *Service) archiveTicket(id, note, by string, now time.Time) (Result, error) {
-	resolved, err := s.repo.Resolve(id)
-	if err != nil {
-		return Result{}, err
-	}
-	st, err := s.repo.Get(resolved)
-	if err != nil {
-		return Result{}, err
-	}
+	return mutate(s, func(scoped *Service) (Result, error) {
+		st, err := scoped.mutationTicket(id)
+		if err != nil {
+			return Result{}, err
+		}
 
-	t := st.Ticket
-	if !archivableStatuses[t.Status] {
-		return Result{}, fmt.Errorf("%w: cannot archive ticket %s in status %s (only %s, %s or %s can be archived)",
-			ErrInvalidState, resolved, t.Status, ticket.StatusDone, ticket.StatusCancelled, ticket.StatusLegacyClosed)
-	}
+		t := st.Ticket
+		if !archivableStatuses[t.Status] {
+			return Result{}, fmt.Errorf("%w: cannot archive ticket %s in status %s (only %s, %s or %s can be archived)",
+				ErrInvalidState, id, t.Status, ticket.StatusDone, ticket.StatusCancelled, ticket.StatusLegacyClosed)
+		}
 
-	if err := setArchiveFields(t, t.Status, now, by, note); err != nil {
-		return Result{}, err
-	}
-	if err := s.repo.Save(st); err != nil {
-		return Result{}, err
-	}
+		if err := setArchiveFields(t, t.Status, now, by, note); err != nil {
+			return Result{}, err
+		}
+		if err := scoped.repo.Save(st); err != nil {
+			return Result{}, err
+		}
 
-	s.runtime.ReconcileDependencies(resolved)
-	s.runtime.BroadcastUpdated(resolved)
-	return Result{ID: resolved, Status: string(ticket.StatusArchived)}, nil
+		scoped.runtime.ReconcileDependencies(id)
+		scoped.runtime.BroadcastUpdated(id)
+		return Result{ID: id, Status: string(ticket.StatusArchived)}, nil
+	})
 }
 
 // RestoreTicket returns an archived ticket to the status it held before, and
@@ -239,38 +288,36 @@ func (s *Service) archiveTicket(id, note, by string, now time.Time) (Result, err
 // column, restores to done: stranding it in archived with no way out would be
 // worse than putting it in the wrong column.
 func (s *Service) RestoreTicket(id string) (Result, error) {
-	resolved, err := s.repo.Resolve(id)
-	if err != nil {
-		return Result{}, err
-	}
-	st, err := s.repo.Get(resolved)
-	if err != nil {
-		return Result{}, err
-	}
-
-	t := st.Ticket
-	if t.Status != ticket.StatusArchived {
-		return Result{}, fmt.Errorf("%w: ticket %s is not archived (status %s)", ErrInvalidState, resolved, t.Status)
-	}
-
-	target := t.ArchivedFrom
-	if !s.cfg().IsBoardStatus(string(target)) {
-		target = ticket.StatusDone
-	}
-
-	if err := t.SetField("status", string(target)); err != nil {
-		return Result{}, fmt.Errorf("setting status: %w", err)
-	}
-	for _, key := range []string{"archived_from", "archived_at", "archived_by", "archive_note"} {
-		if err := t.DeleteField(key); err != nil {
-			return Result{}, fmt.Errorf("clearing %s: %w", key, err)
+	return mutate(s, func(scoped *Service) (Result, error) {
+		st, err := scoped.mutationTicket(id)
+		if err != nil {
+			return Result{}, err
 		}
-	}
-	if err := s.repo.Save(st); err != nil {
-		return Result{}, err
-	}
 
-	s.runtime.ReconcileDependencies(resolved)
-	s.runtime.BroadcastUpdated(resolved)
-	return Result{ID: resolved, Status: string(target)}, nil
+		t := st.Ticket
+		if t.Status != ticket.StatusArchived {
+			return Result{}, fmt.Errorf("%w: ticket %s is not archived (status %s)", ErrInvalidState, id, t.Status)
+		}
+
+		target := t.ArchivedFrom
+		if !scoped.cfg().IsBoardStatus(string(target)) {
+			target = ticket.StatusDone
+		}
+
+		if err := t.SetField("status", string(target)); err != nil {
+			return Result{}, fmt.Errorf("setting status: %w", err)
+		}
+		for _, key := range []string{"archived_from", "archived_at", "archived_by", "archive_note"} {
+			if err := t.DeleteField(key); err != nil {
+				return Result{}, fmt.Errorf("clearing %s: %w", key, err)
+			}
+		}
+		if err := scoped.repo.Save(st); err != nil {
+			return Result{}, err
+		}
+
+		scoped.runtime.ReconcileDependencies(id)
+		scoped.runtime.BroadcastUpdated(id)
+		return Result{ID: id, Status: string(target)}, nil
+	})
 }

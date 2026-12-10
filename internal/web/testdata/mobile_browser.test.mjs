@@ -8240,6 +8240,20 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
         });
       }
       assert.ok(fixture.requests.filter(request => request === 'GET /api/tickets/kon-live/activity').length >= 2);
+      const held = fixture.holdSnapshot();
+      const drained = pages[1].evaluate(async path => {
+        const query = () => fetch(path, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ view: 'desktop' }),
+        });
+        const first = query();
+        const drain = window.__fixtureDrainBoardReads();
+        const next = await query().then(() => 'sent', error => error.name);
+        await drain;
+        return { status: (await first).status, next };
+      }, boardQueryPath);
+      try { await Promise.race([held.started, drained]); }
+      finally { held.release(); }
+      assert.deepEqual(await drained, { status: 200, next: 'AbortError' });
       await session.unload();
       assert.ok(pages.every(page => !page.isClosed() && page.url() === 'about:blank'));
     } finally {

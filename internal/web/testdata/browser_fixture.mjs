@@ -1385,9 +1385,17 @@ export function fixtures({ base, assets, engine }, options = {}) {
     });
     await context.addInitScript(({ materializeMultipart, boardQueryPath, testName }) => {
       const nativeFetch = window.fetch;
+      const boardReads = new Set();
+      let unloading = false;
+      window.__fixtureDrainBoardReads = async () => {
+        unloading = true;
+        await Promise.allSettled(boardReads);
+      };
       window.fetch = async (...args) => {
         const init = args[1];
-        if (testName && args[0] === boardQueryPath) {
+        const boardRead = args[0] === boardQueryPath;
+        if (boardRead && unloading) throw new DOMException('Fixture document is unloading', 'AbortError');
+        if (boardRead && testName) {
           const headers = new Headers(init?.headers);
           headers.set('X-Kontora-Browser-Fixture', testName);
           args[1] = { ...init, headers };
@@ -1399,7 +1407,11 @@ export function fixtures({ base, assets, engine }, options = {}) {
           if (!headers.has('Content-Type')) headers.set('Content-Type', body.headers.get('Content-Type'));
           args[1] = { ...init, headers, body: await body.arrayBuffer() };
         }
-        let response = await nativeFetch(...args);
+        const request = nativeFetch(...args);
+        if (boardRead) boardReads.add(request);
+        let response;
+        try { response = await request; }
+        finally { if (boardRead) boardReads.delete(request); }
         if (response.headers.get('X-Fixture-Status') === '304') {
           const headers = new Headers(response.headers);
           headers.delete('X-Fixture-Status');
@@ -1555,8 +1567,11 @@ export function fixtures({ base, assets, engine }, options = {}) {
 }
 
 export async function unloadFixtureDocuments(context) {
-  // Unload pages and popups while routing still intercepts their final polls.
-  const results = await Promise.allSettled(context.pages().filter(page => !page.isClosed()).map(page => page.goto('about:blank')));
+  // Chromium can send an in-flight board query after its document's route is gone.
+  const results = await Promise.allSettled(context.pages().filter(page => !page.isClosed()).map(async page => {
+    await page.evaluate(() => window.__fixtureDrainBoardReads?.());
+    await page.goto('about:blank');
+  }));
   const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
   if (errors.length) throw new AggregateError(errors, 'Could not unload fixture documents');
 }

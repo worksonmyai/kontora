@@ -134,7 +134,26 @@ func (p *PocketID) register(mux *http.ServeMux, log *slog.Logger) {
 
 func (p *PocketID) boardRequest(r *http.Request) bool {
 	host := strings.ToLower(r.Host)
-	return (host == p.host || host == p.host+":443") && isHTTPS(r)
+	if host != p.host && host != p.host+":443" {
+		return false
+	}
+	return isHTTPS(r) || (strings.HasPrefix(r.URL.Path, "/ws/") && isForwardedWSS(r))
+}
+
+// Traefik reports WSS instead of HTTPS for secure WebSocket upgrades.
+func isForwardedWSS(r *http.Request) bool {
+	if r.Method != http.MethodGet || !strings.EqualFold(forwardedProto(r), "wss") ||
+		!strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+		return false
+	}
+	for _, value := range r.Header.Values("Connection") {
+		for token := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (p *PocketID) sameOrigin(r *http.Request) bool {

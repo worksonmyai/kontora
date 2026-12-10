@@ -365,13 +365,16 @@ func TestPocketIDRequestPolicy(t *testing.T) {
 	}
 	srv := pocketTestServer(t, &mockService{tickets: []TicketInfo{{ID: "t"}}, actionFn: func(string) error { return nil }}, p)
 	for _, tc := range []struct {
-		name, host, peer, method, path, origin, bearer, cookie string
-		status                                                 int
+		name, host, peer, method, path, origin, bearer, cookie, proto string
+		upgrade                                                       bool
+		status                                                        int
 	}{
 		{name: "public bearer", bearer: "daemon-secret", status: 401},
 		{name: "public query", path: "/api/config?token=daemon-secret", status: 401},
 		{name: "public legacy cookie", cookie: "kontora_token=daemon-secret", status: 401},
 		{name: "public session", cookie: "__Host-kontora_session=session", status: 200},
+		{name: "wss on API", proto: "wss", upgrade: true, cookie: "__Host-kontora_session=session", status: 401},
+		{name: "wss without upgrade", proto: "wss", path: "/ws/terminal/t", origin: testBoardOrigin, cookie: "__Host-kontora_session=session", status: 401},
 		{name: "wrong host session", host: "other.example", cookie: "__Host-kontora_session=session", status: 401},
 		{name: "no origin on write", method: "POST", path: "/api/tickets/t/pause", cookie: "__Host-kontora_session=session", status: 403},
 		{name: "different allowed origin on write", method: "POST", path: "/api/tickets/t/pause", origin: "https://other.example", cookie: "__Host-kontora_session=session", status: 403},
@@ -399,7 +402,15 @@ func TestPocketIDRequestPolicy(t *testing.T) {
 			if tc.peer != "" {
 				r.RemoteAddr = tc.peer
 			}
-			r.Header.Set("X-Forwarded-Proto", "https")
+			proto := tc.proto
+			if proto == "" {
+				proto = "https"
+			}
+			r.Header.Set("X-Forwarded-Proto", proto)
+			if tc.upgrade {
+				r.Header.Set("Connection", "Upgrade")
+				r.Header.Set("Upgrade", "websocket")
+			}
 			r.Header.Set("X-Forwarded-For", "127.0.0.1")
 			r.Header.Set("Origin", tc.origin)
 			r.Header.Set("Cookie", tc.cookie)
@@ -481,24 +492,29 @@ func TestPocketIDWebSocketAdmission(t *testing.T) {
 	p := &PocketID{host: testBoardHost, origin: testBoardOrigin, now: time.Now,
 		sessions: map[string]time.Time{"session": time.Now().Add(time.Hour)}}
 	srv := pocketTestServer(t, svc, p)
-	board := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Host = testBoardHost
 		srv.httpSrv.Handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(board.Close)
-	for _, path := range []string{"/ws/terminal/t", "/ws/automations/a/1"} {
+	session := pocketIDSessionCookie + "=session"
+	for _, path := range []string{"/ws/terminal/t?stream=pane", "/ws/automations/a/1"} {
 		for _, tc := range []struct {
-			name, cookie, origin string
-			status               int
+			name, proto, cookie, origin string
+			status                      int
 		}{
-			{"no session", "", testBoardOrigin, 401},
-			{"without origin", pocketIDSessionCookie + "=session", "", 403},
-			{"with session", pocketIDSessionCookie + "=session", testBoardOrigin, 101},
+			{"https with session", "https", session, testBoardOrigin, 101},
+			{"wss with session", "wss", session, testBoardOrigin, 101},
+			{"wss without session", "wss", "", testBoardOrigin, 401},
+			{"wss without origin", "wss", session, "", 403},
+			{"wss with different origin", "wss", session, "https://other.example", 403},
+			{"ws with session", "ws", session, testBoardOrigin, 401},
 		} {
 			t.Run(fmt.Sprintf("%s/%s", path, tc.name), func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				headers := http.Header{"Authorization": {"Bearer daemon-secret"}}
+				headers.Set("X-Forwarded-Proto", tc.proto)
 				if tc.cookie != "" {
 					headers.Set("Cookie", tc.cookie)
 				}

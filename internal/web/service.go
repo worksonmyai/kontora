@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -400,7 +401,9 @@ type CreateTicketRequest struct {
 	Branch   string `json:"branch,omitempty"`
 	// BaseBranch names the branch the work branch starts from. Empty means the
 	// repository's default branch.
-	BaseBranch string `json:"base_branch,omitempty"`
+	BaseBranch string                     `json:"base_branch,omitempty"`
+	Template   string                     `json:"template,omitempty"`
+	Inputs     map[string]json.RawMessage `json:"inputs,omitempty"`
 	// ScheduledAt creates the ticket open with a pickup time. It cannot be
 	// combined with a Status other than "open".
 	ScheduledAt string `json:"scheduled_at,omitempty"`
@@ -467,13 +470,14 @@ type ChildOrderRequest struct {
 }
 
 type UpdateTicketRequest struct {
-	Body        *string `json:"body,omitempty"`
-	Description *string `json:"description,omitempty"`
-	Pipeline    *string `json:"pipeline,omitempty"`
-	Path        *string `json:"path,omitempty"`
-	Agent       *string `json:"agent,omitempty"`
-	Branch      *string `json:"branch,omitempty"`
-	BaseBranch  *string `json:"base_branch,omitempty"`
+	Body        *string                    `json:"body,omitempty"`
+	Description *string                    `json:"description,omitempty"`
+	Pipeline    *string                    `json:"pipeline,omitempty"`
+	Path        *string                    `json:"path,omitempty"`
+	Agent       *string                    `json:"agent,omitempty"`
+	Branch      *string                    `json:"branch,omitempty"`
+	BaseBranch  *string                    `json:"base_branch,omitempty"`
+	Inputs      map[string]json.RawMessage `json:"inputs,omitzero"`
 	// The notification fields, read the way InitTicketRequest reads them: an
 	// absent key leaves the ticket's own alone, `[]` removes it. They need no
 	// pointer to tell those apart, which is the only reason the fields above
@@ -531,8 +535,15 @@ type PipelineInfo struct {
 	Stages          []string             `json:"stages"`
 	// MaxRetries is the per-stage retry allowance, positionally aligned with
 	// Stages. It is the denominator of the "attempt 2 / 2" meter.
-	MaxRetries   []int  `json:"max_retries,omitempty"`
-	DefaultAgent string `json:"default_agent,omitempty"`
+	MaxRetries   []int                    `json:"max_retries,omitempty"`
+	DefaultAgent string                   `json:"default_agent,omitempty"`
+	Inputs       []config.InputDefinition `json:"inputs"`
+	Pushes       bool                     `json:"pushes"`
+}
+
+type TemplateInfo struct {
+	ID string `json:"id"`
+	config.TicketTemplate
 }
 
 // LogQuery selects a stage occurrence with Run or the named stage log with
@@ -640,6 +651,7 @@ type TicketCostRunInfo struct {
 // a browser can match it against an absolute path a user typed without knowing
 // the daemon host's home directory.
 type ProjectInfo struct {
+	GitHubRepo        string `json:"github_repo,omitempty"`
 	Name              string `json:"name"`
 	Path              string `json:"path"`
 	ResolvedPath      string `json:"resolved_path"`
@@ -685,6 +697,7 @@ type ConfigInfo struct {
 
 	Pipelines     []string       `json:"pipelines"`
 	PipelineInfos []PipelineInfo `json:"pipeline_infos"`
+	Templates     []TemplateInfo `json:"templates"`
 	// Agents is retained for API compatibility; AgentInfos adds picker metadata
 	// in the same sorted order.
 	Agents          []string      `json:"agents"`
@@ -736,10 +749,12 @@ type TicketInfo struct {
 	Title         string            `json:"title"`
 	Status        string            `json:"status"`
 	// ExecutionActive describes ticket lifecycle, not OS-process liveness.
-	ExecutionActive bool   `json:"execution_active"`
-	Kontora         bool   `json:"kontora"`
-	Stage           string `json:"stage"`
-	Pipeline        string `json:"pipeline"`
+	ExecutionActive bool               `json:"execution_active"`
+	Kontora         bool               `json:"kontora"`
+	Stage           string             `json:"stage"`
+	Pipeline        string             `json:"pipeline"`
+	Template        string             `json:"template,omitempty"`
+	Inputs          ticket.InputValues `json:"inputs,omitempty"`
 	// EpicChild is a preview from the current index, not default-resolution authority.
 	EpicChild bool   `json:"epic_child"`
 	Path      string `json:"path"`
@@ -1144,6 +1159,8 @@ func TicketInfoFromView(v app.View) TicketInfo {
 		Kontora:         v.Kontora,
 		Stage:           v.Stage,
 		Pipeline:        v.Pipeline,
+		Template:        v.Template,
+		Inputs:          v.Inputs,
 		Path:            v.Path,
 		Agent:           v.Agent,
 		AgentOverride:   v.AgentOverride,

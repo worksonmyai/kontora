@@ -423,6 +423,7 @@ pipelines:
 | `tmux_session` | no | `kontora` | The tmux session where the daemon creates agent windows. Use 1 to 64 characters from `A-Z a-z 0-9 _ -`. The name cannot start with `-`. Use a distinct session for each daemon to keep the launch windows separate. Recovery and attachment use the saved window identity. |
 | `statuses` | no | — | Extra statuses beyond the built-ins. Steps can park tickets via `on_success`/`on_failure`, or run agents there via `running_status`. `next`, `retry`, `back`, `pause`, and the notification pseudo-status `waiting` are reserved. |
 | `projects` | no | — | Per-repository pipeline, agent, and branch naming defaults (see [projects](#projects)). |
+| `templates` | no | — | Starting points for the web ticket form (see [ticket templates](#ticket-templates)). |
 | `environment` | no | — | Map of environment variables to set for all agent processes. |
 | `hooks` | no | — | Commands run at a ticket's lifecycle events (see [hooks](#hooks)). |
 | `notifications` | no | — | Where a ticket's status notifications can be delivered (see [notifications](#notifications)). |
@@ -1645,6 +1646,68 @@ A loop's budget counts every repeat in the execution. A timeout pauses the
 current visit instead of taking `failed`. Graphs refuse annotations and
 Plannotator rework and do not support custom running columns (`running_status`).
 
+## Ticket templates
+
+A template selects a workflow and fills in the ticket title and body. Define
+`templates` in `config.yaml`. New ticket and the command palette list them but
+do not edit them.
+
+This example adds a template that asks an agent to inspect an existing pull request:
+
+```yaml
+projects:
+  widget-api:
+    path: ~/projects/widget-api
+    github_repo: example-org/widget-api
+agents:
+  claude:
+    binary: claude
+stages:
+  inspect-pr:
+    prompt: '{{ .Ticket.Description }}'
+    timeout: 15m
+pipelines:
+  inspect-pr:
+    version: 2
+    inputs:
+      - {id: pull_request, label: Pull request, type: github_pr, required: true}
+    entry: inspect
+    nodes:
+      - {id: inspect, type: agent, stage: inspect-pr, agent: claude}
+      - {id: review, type: end, status: human_review}
+    edges:
+      - {from: {node: inspect, port: complete}, to: review}
+templates:
+  inspect-pr:
+    name: Inspect a pull request
+    pipeline: inspect-pr
+    description: Review an open pull request without pushing.
+    title: 'Inspect PR #{{ inputs.pull_request.number }}'
+    body: |
+      Review {{ inputs.pull_request.url }}. Do not commit or push.
+```
+
+A workflow can declare `text` and `github_pr` inputs. Use `id`, `label`, `type`,
+`required`, and an optional `placeholder`. To add inputs to a legacy workflow,
+put its existing step list under `stages:` and add `inputs:` alongside it. A template can add its own `text`
+inputs for use in its title and body. Reference text with `{{ inputs.ID }}`.
+For a pull request input, use fields such as `{{ inputs.pull_request.url }}`
+and `{{ inputs.pull_request.branch }}`. The pull request title is for display
+only and cannot be used in a template.
+
+Stage prompts read workflow inputs through `.Ticket.Inputs`. For example,
+`{{ .Ticket.Inputs.pull_request.URL }}` gives the PR link. The other PR fields
+are `Repo`, `Number`, `Branch`, `Base`, and `SHA`. Inputs added by a template
+are not available to stage prompts.
+
+Set `pushes: true` on workflows that push. This shows a warning when a user
+queues a ticket. It does not configure Git permissions or make the workflow push.
+
+For pull request lookup, configure the GitHub repository under the matching
+project and sign in to `gh` on the daemon host. That project's `origin` must
+point to the same GitHub repository. Kontora accepts open pull requests whose
+head branch is in that repository. It does not support forks.
+
 ## projects
 
 Map of project name to a repository and the defaults tickets for it should get.
@@ -1683,6 +1746,7 @@ projects:
 | Field | Required | Description |
 |-------|----------|-------------|
 | `path` | yes | Repository the entry applies to. |
+| `github_repo` | no | GitHub repository as `owner/repo`, for pull request lookup. |
 | `pipeline` | no | Ordinary pipeline default at creation or initialization. |
 | `epic_child_pipeline` | for epic activation, Run, and Retry | Pipeline for eligible children. Also the creation and initialization default for children of passive or agent epics. If unset, ordinary child creation and initialization fall back to `pipeline`. |
 | `agent` | no | Agent written into new tickets for this repository. A ticket-level agent overrides the agent on every pipeline step. |

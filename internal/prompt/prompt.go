@@ -18,6 +18,40 @@ type TicketData struct {
 	Title       string
 	Description string
 	FilePath    string
+	Inputs      map[string]any
+}
+
+type PullRequestData struct {
+	URL    string
+	Repo   string
+	Number int
+	Branch string
+	Base   string
+	SHA    string
+}
+
+func WorkflowInputs(values ticket.InputValues, ids []string) map[string]any {
+	if len(ids) == 0 || len(values) == 0 {
+		return nil
+	}
+	inputs := make(map[string]any, len(ids))
+	for _, id := range ids {
+		switch value := values[id].(type) {
+		case string:
+			inputs[id] = value
+		case ticket.GitHubPRInput:
+			inputs[id] = pullRequestData(value)
+		case *ticket.GitHubPRInput:
+			if value != nil {
+				inputs[id] = pullRequestData(*value)
+			}
+		}
+	}
+	return inputs
+}
+
+func pullRequestData(pr ticket.GitHubPRInput) PullRequestData {
+	return PullRequestData{URL: pr.URL, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Base: pr.Base, SHA: pr.Head}
 }
 
 type Data struct {

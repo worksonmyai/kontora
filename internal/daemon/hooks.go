@@ -222,11 +222,24 @@ func openHookLog(cfg *config.Config, log *slog.Logger, ticketID string) (io.Writ
 // createTicketWorktree keeps checkout and hook preparation separate: if a hook
 // is interrupted its deliberate edits must not be mistaken for a partial add.
 func (d *Daemon) createTicketWorktree(cfg *config.Config, opts worktree.CreateOpts) (string, bool, error) {
+	return d.createTicketWorktreeContext(context.Background(), cfg, opts)
+}
+
+func (d *Daemon) createTicketWorktreeContext(ctx context.Context, cfg *config.Config, opts worktree.CreateOpts) (string, bool, error) {
 	creating := filepath.Join(expandTilde(cfg.LogsDir), opts.TaskID, "worktree.creating")
+	if opts.PullRequest != nil {
+		data, err := os.ReadFile(creating)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", false, fmt.Errorf("reading worktree creation marker: %w", err)
+		}
+		pr := *opts.PullRequest
+		pr.InterruptedAdd = string(data)
+		opts.PullRequest = &pr
+	}
 	opts.BeforeAdd = func(path string) error {
 		return writeWorktreeMarker(creating, path)
 	}
-	path, created, err := d.worktrees.Create(opts)
+	path, created, err := d.worktrees.CreateContext(ctx, opts)
 	if err != nil {
 		return "", false, err
 	}

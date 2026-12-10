@@ -1,0 +1,181 @@
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/worktree"
+)
+
+func validateWorkflowLaunchInputs(cfg *config.Config, t *ticket.Ticket) error {
+	for _, input := range cfg.Pipelines[t.Pipeline].Inputs {
+		value, present := t.Inputs[input.ID]
+		if !present {
+			if input.Required {
+				return fmt.Errorf("workflow %q requires input %q", t.Pipeline, input.ID)
+			}
+			continue
+		}
+		var valid bool
+		switch input.Type {
+		case config.InputText:
+			text, ok := value.(string)
+			valid = ok && (!input.Required || strings.TrimSpace(text) != "")
+		case config.InputGitHubPR:
+			switch pr := value.(type) {
+			case ticket.GitHubPRInput:
+				valid = true
+			case *ticket.GitHubPRInput:
+				valid = pr != nil
+			}
+		}
+		if !valid {
+			return fmt.Errorf("workflow %q: input %q must be %s", t.Pipeline, input.ID, input.Type)
+		}
+	}
+	if pr := t.PullRequest(); pr != nil {
+		return validateStoredPullRequest(cfg, t, pr)
+	}
+	return nil
+}
+
+func validateStoredPullRequest(cfg *config.Config, t *ticket.Ticket, pr *ticket.GitHubPRInput) error {
+	link, ok := parseGitHubPRURL(pr.URL)
+	if !ok || !strings.EqualFold(link.repo, pr.Repo) || link.number != pr.Number || !strings.EqualFold(pr.URL, link.url()) {
+		return fmt.Errorf("stored pull request URL does not match a GitHub repository and pull request number")
+	}
+	if !githubSHA.MatchString(pr.Head) || strings.ToLower(pr.Head) != pr.Head {
+		return fmt.Errorf("stored pull request requires a full head commit SHA")
+	}
+	if pr.Branch == "" || pr.Base == "" || strings.EqualFold(pr.Branch, pr.Base) ||
+		t.Branch != pr.Branch || t.BaseBranch != pr.Base {
+		return fmt.Errorf("ticket branch and base branch must match the stored pull request head and base")
+	}
+	_, project, ok := cfg.ProjectForGitHubRepo(pr.Repo)
+	if !ok || t.Path == "" || config.NormalizeRepoPath(project.Path) != config.NormalizeRepoPath(t.Path) {
+		return fmt.Errorf("ticket path must match the configured project for pull request repository %s", pr.Repo)
+	}
+	return nil
+}
+
+func launchInputsDigest(t *ticket.Ticket) [32]byte {
+	if len(t.Inputs) == 0 {
+		return [32]byte{}
+	}
+	data, _ := json.Marshal(t.Inputs) // InputValues contains only text and GitHubPRInput.
+	return sha256.Sum256(data)
+}
+
+func (d *Daemon) createLaunchWorktree(ctx context.Context, cfg *config.Config, t *ticket.Ticket, branch string, existingOnly bool) (repo, path string, created bool, err error) {
+	repoName, repo, err := d.resolvePath(t)
+	if err != nil {
+		return "", "", false, fmt.Errorf("resolve path failed: %w", err)
+	}
+	opts := worktree.CreateOpts{RepoPath: repo, RepoName: repoName, TaskID: t.ID, Branch: branch, Base: ticketBase(t)}
+	if pr := t.PullRequest(); pr != nil {
+		if err := validateStoredPullRequest(cfg, t, pr); err != nil {
+			return "", "", false, err
+		}
+		if branch != pr.Branch {
+			return "", "", false, fmt.Errorf("reserved branch does not match the stored pull request head")
+		}
+		prior, err := readTicketCheckout(cfg, t.ID)
+		if err != nil {
+			return "", "", false, fmt.Errorf("read pull request worktree identity: %w", err)
+		}
+		if err := worktree.CheckPullRequestOrigin(ctx, repo, pr.Repo); err != nil {
+			return "", "", false, err
+		}
+		head, err := currentPullRequestHead(ctx, cfg, pr)
+		if err != nil {
+			return "", "", false, err
+		}
+		opts.PullRequest = &worktree.PullRequestCheckout{
+			Repository: pr.Repo, Head: pr.Head, LiveHead: head, PriorCheckout: prior, ExistingOnly: existingOnly,
+		}
+	}
+	if err := d.GuardTicketLaunch(t.ID, "", "", launchWorktreePath(d.worktrees.Path(repoName, t.ID))); err != nil {
+		return "", "", false, err
+	}
+	if opts.PullRequest == nil {
+		path, created, err = d.createTicketWorktree(cfg, opts)
+	} else {
+		path, created, err = d.createTicketWorktreeContext(ctx, cfg, opts)
+	}
+	return repo, path, created, err
+}
+
+func (d *Daemon) checkTicketLaunchInputs(ctx context.Context, cfg *config.Config, t *ticket.Ticket, dir string, refresh bool) error {
+	if err := validateWorkflowLaunchInputs(cfg, t); err != nil {
+		return err
+	}
+	pr := t.PullRequest()
+	if pr == nil {
+		return nil
+	}
+	repoName, repo, err := d.resolvePath(t)
+	if err != nil {
+		return err
+	}
+	path := launchWorktreePath(dir)
+	expected := d.pullRequestCheckoutPath(repoName, t.ID)
+	if path == "" || path != expected {
+		return fmt.Errorf("pull request launch requires the ticket worktree at %s", expected)
+	}
+	if refresh {
+		_, _, _, err := d.createLaunchWorktree(ctx, cfg, t, t.Branch, true)
+		return err
+	}
+	if err := d.checkStoredPullRequestCheckout(ctx, cfg, t, repo, path, pr); err != nil {
+		return err
+	}
+	head, err := currentPullRequestHead(ctx, cfg, pr)
+	if err != nil {
+		return err
+	}
+	return worktree.CheckPullRequestHead(ctx, path, head)
+}
+
+func (d *Daemon) checkStoredPullRequestCheckout(ctx context.Context, cfg *config.Config, t *ticket.Ticket, repo, path string, pr *ticket.GitHubPRInput) error {
+	expected := d.pullRequestCheckoutPath(filepath.Base(repo), t.ID)
+	if launchWorktreePath(path) != expected {
+		return fmt.Errorf("pull request requires the ticket worktree at %s", expected)
+	}
+	recorded, err := readTicketCheckout(cfg, t.ID)
+	if err != nil {
+		return fmt.Errorf("read pull request worktree identity: %w", err)
+	}
+	common, err := worktree.CommonDir(repo)
+	if err != nil {
+		return err
+	}
+	if recorded == nil || *recorded != (worktree.Checkout{Repository: common, Path: path, Branch: t.Branch}) {
+		return fmt.Errorf("%w: recorded pull request checkout does not match the launch", worktree.ErrRecoveryRequired)
+	}
+	if err := worktree.CheckBranch(repo, path, t.Branch); err != nil {
+		return err
+	}
+	return worktree.CheckPullRequestOrigin(ctx, path, pr.Repo)
+}
+
+func currentPullRequestHead(ctx context.Context, cfg *config.Config, pr *ticket.GitHubPRInput) (string, error) {
+	lookup := lookupPullRequest(ctx, cfg, pr.URL)
+	if lookup.Status != "found" {
+		return "", fmt.Errorf("recheck pull request: %s", lookup.Error)
+	}
+	if lookup.PR.Head != pr.Branch || lookup.PR.Base != pr.Base {
+		return "", fmt.Errorf("pull request head or base branch changed; review and save the pull request input again")
+	}
+	return lookup.PR.SHA, nil
+}
+
+func (d *Daemon) pullRequestCheckoutPath(repoName, id string) string {
+	path := d.worktrees.Path(repoName, id)
+	return filepath.Join(launchWorktreePath(filepath.Dir(path)), filepath.Base(path))
+}

@@ -6,6 +6,7 @@ const dialogStates = [
   ['archive', 'archivePromptId'],
   ['settings', 'settingsGuard'],
   ['palette', 'paletteOpen'],
+  ['workflow-inputs', 'ticketWorkflowDialogOpen'],
   ['note-delete', 'noteDeleteTarget'],
   ['delete', 'deleteModal'],
   ['init', 'initModal'],
@@ -243,6 +244,7 @@ export function kontoraDialogs() {
               case 'archive-mobile': this.archiveMobileClosePicker(); break;
               case 'settings': if (!this.settingsSaving) this.settingsGuardKeepEditing(); break;
               case 'palette': this.palettePop(); break;
+              case 'workflow-inputs': this.cancelTicketInputDraft(); break;
               case 'note-delete': this.noteCloseDelete(); break;
               case 'delete': this.closeDeleteModal(); break;
               case 'init': this.closeInitModal(); break;

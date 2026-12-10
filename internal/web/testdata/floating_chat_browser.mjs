@@ -275,8 +275,9 @@ export function registerFloatingChatTests(test, withPage) {
       const handle = await surface.locator('header').boundingBox();
       await page.mouse.move(handle.x + 24, handle.y + 24);
       await page.mouse.down();
-      await page.mouse.move(handle.x + 124, handle.y + 24, { steps: 4 });
+      await page.mouse.move(handle.x + 124, handle.y + 24);
       await expect.poll(async () => (await position()).right).toBe(724);
+      assert.equal(await stored(), saved);
       await page.setViewportSize({ width: 390, height: 900 });
       await expect(surface).toBeHidden();
       await page.mouse.up();

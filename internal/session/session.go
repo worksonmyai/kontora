@@ -243,6 +243,7 @@ type Record struct {
 	WorkflowExecutionID   string `json:"workflow_execution_id,omitempty"`
 	NodeVisitID           string `json:"node_visit_id,omitempty"`
 	DefinitionFingerprint string `json:"definition_fingerprint,omitempty"`
+	InputFingerprint      string `json:"input_fingerprint,omitempty"`
 	// SessionID is the Claude session UUID. Pi leaves it empty: pi names its
 	// session file itself, so the file does not exist yet at write time.
 	SessionID string    `json:"session_id"`

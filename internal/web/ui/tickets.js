@@ -378,6 +378,7 @@ export function kontoraTickets() {
       this.$watch('activeTicketColumnRouteStatus()', () => this.reconcileMobileColumnRoute());
       this.$watch('configCache', () => this.$nextTick(() => {
         this._deriveColumns();
+        this.recomputePalette?.();
         this.renderBoard();
         this.scopedBoardQueryChanged();
       }));
@@ -426,7 +427,7 @@ export function kontoraTickets() {
       this.setupTicketRefresh();
       const activity = this.refreshBoardActivity();
       const initialRoute = this.parseHash(location.hash);
-      const opensBoard = initialRoute.view === 'board' && !initialRoute.ticketId && !initialRoute.epicId;
+      const opensBoard = !this.createLink?.() && initialRoute.view === 'board' && !initialRoute.ticketId && !initialRoute.epicId;
       this.mobileColumnKey = opensBoard ? initialRoute.columnKey || '' : '';
       if (initialRoute.columnKey) await config;
       this._deriveColumns();
@@ -454,9 +455,14 @@ export function kontoraTickets() {
       // second 401 of its own.
       this.initAssistant();
       this.companionInit();
+      // Consume a New link once. Later board navigation must not pick up its
+      // PR parameters again, but any unrelated query filters still apply.
+      const createLink = this.createLink?.();
+      if (createLink) history.replaceState(history.state, '', createLink.url);
       // Wait for the config and ticket reads: a failed read cannot establish
       // that a column is missing.
-      await this.applyRoute();
+      const routed = await this.applyRoute();
+      if (createLink && routed !== false) this.applyCreateLink(createLink);
       this._boardScopeStarting = false;
       this.scopedBoardQueryChanged();
       if (opensBoard) this.epicRefreshLookup?.();
@@ -996,7 +1002,11 @@ export function kontoraTickets() {
             this.editingBody = false;
           }
           if (this.editing) {
+            this.reconcileTicketInputEditor?.(ticket, outputOptions?.inputSave);
             Object.assign(this.selectedTicket, this.liveWaitFields(ticket), this.changesRefs(ticket));
+            this.selectedTicket.pipeline = ticket.pipeline;
+            this.selectedTicket.template = ticket.template;
+            this.selectedTicket.inputs = ticket.inputs;
             this.selectedTicket.status = ticket.status;
             this.selectedTicket.execution_active = ticket.execution_active;
             this.selectedTicket.claimed_by = ticket.claimed_by;

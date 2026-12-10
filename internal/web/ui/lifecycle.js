@@ -462,6 +462,11 @@ export function kontoraLifecycle() {
           : ['skip', 'set-stage'].includes(command.kind) ? 'Pause first and wait for the agent and review to stop before changing stages.' : lifecycleReasons.refused;
         return refused(guidance);
       }
+      const mayRun = ['start', 'queue-saved', 'retry', 'workflow-restart', 'workflow-restart-from'].includes(command.kind) ||
+        (command.kind === 'move' && command.status === 'todo');
+      const inputBlock = subject => mayRun && this.ticketRunInputBlock?.(subject);
+      const initialInputBlock = ticket && inputBlock(ticket);
+      if (initialInputBlock) return refused(initialInputBlock);
       const scheduleError = () => command.kind === 'schedule' && scheduleBodyError(command.body, batch);
       const invalidSchedule = error => batch && error === pickupExpired ? result('expired', error) : refused(error);
       const invalid = scheduleError();
@@ -506,6 +511,8 @@ export function kontoraLifecycle() {
         }
         const expired = scheduleError();
         if (expired) return invalidSchedule(expired);
+        const missingInputs = inputBlock(ticket);
+        if (missingInputs) return refused(missingInputs);
         const starts = command.kind === 'start' || command.kind === 'retry' ||
           (command.kind === 'move' && command.status === 'todo');
         if (starts && this.needsInitModal(ticket)) {

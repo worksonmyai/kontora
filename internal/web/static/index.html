@@ -1321,7 +1321,7 @@
       :data-mobile-layout="mobileLayout" :data-mobile-rail="mobileRailSide || null"
       :data-bb-desktop="uiBB && !isMobile && !sessionFocused() ? '' : null"
       :data-mobile-ticket="currentView === 'board' && selectedTicket ? '' : null"
-      @keydown.escape.window="if (_agentPickerOpenHost) closeAgentPicker(true); else if (paletteOpen) palettePop(); else if (deleteModal) closeDeleteModal(); else if (noteDeleteTarget) noteCloseDelete(); else if (initModal || _initOpening) closeInitModal(); else if (settingsGuard) { if (!settingsSaving) settingsGuardKeepEditing(); } else if (automationsDeleteOpen) automationsCloseDelete(); else if (automationsMenu) automationsMenu = false; else if (currentView === 'automations' && (automationsDetail || automationsEditing)) { if (terminalRW && terminalWanted()) toggleTerminalRW(); else automationsBack(); } else if (sheet) closeSheet(); else if (currentView === 'new') closeCreateModal(); else if (moveRunTicket) { if (!claimSubmitting) closeMoveRun(true); } else if (runConfirmOpen) closeRunConfirm(true); else if (detailMenuOpen) detailMenuOpen = false; else if (colMenuOpen) colMenuOpen = null; else if (archivePromptId) closeArchivePrompt(); else if (sessionEscape($event)) {} else if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (archiveDetailOpen()) archiveCloseDetail(); else if (isMobile && currentView === 'assistant') assistantEscape(); else if (selectedTicket) { if (dismissStageTooltip($event.repeat)) $event.preventDefault(); else if (isMobile) mobileDetailBack(); else closeDetail(); } else if (selectedEpic) { if (isMobile) mobileDetailBack(); else closeEpic(); } else if (isMobile && currentView === 'board' && mobileColumnKey) mobileColumnBack(); else if (assistantEscape()) {}"
+      @keydown.escape.window="if (_agentPickerOpenHost) closeAgentPicker(true); else if (paletteOpen) palettePop(); else if (ticketWorkflowDialogOpen) cancelTicketInputDraft(); else if (deleteModal) closeDeleteModal(); else if (noteDeleteTarget) noteCloseDelete(); else if (initModal || _initOpening) closeInitModal(); else if (settingsGuard) { if (!settingsSaving) settingsGuardKeepEditing(); } else if (automationsDeleteOpen) automationsCloseDelete(); else if (automationsMenu) automationsMenu = false; else if (currentView === 'automations' && (automationsDetail || automationsEditing)) { if (terminalRW && terminalWanted()) toggleTerminalRW(); else automationsBack(); } else if (sheet) closeSheet(); else if (currentView === 'new') closeCreateModal(); else if (moveRunTicket) { if (!claimSubmitting) closeMoveRun(true); } else if (runConfirmOpen) closeRunConfirm(true); else if (detailMenuOpen) detailMenuOpen = false; else if (colMenuOpen) colMenuOpen = null; else if (archivePromptId) closeArchivePrompt(); else if (!isMobile && runSettingsShown()) closeRunSettings(true); else if (sessionEscape($event)) {} else if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (archiveDetailOpen()) archiveCloseDetail(); else if (isMobile && currentView === 'assistant') assistantEscape(); else if (selectedTicket) { if (dismissStageTooltip($event.repeat)) $event.preventDefault(); else if (isMobile) mobileDetailBack(); else closeDetail(); } else if (selectedEpic) { if (isMobile) mobileDetailBack(); else closeEpic(); } else if (isMobile && currentView === 'board' && mobileColumnKey) mobileColumnBack(); else if (assistantEscape()) {}"
       @keyup.escape.window.capture="_stageTooltipEscapeHeld = false"
       @blur.window="_stageTooltipEscapeHeld = false"
       @resize.window="assistantFloatingResize()"
@@ -1433,6 +1433,8 @@
     </div>
   </div>
 
+  <div x-html="detailWorkflowInputDialogMarkup"></div>
+
   <!-- Upload drag-and-drop overlay -->
   <div x-show="uploadDragging && !interactionOwner()" data-mobile-sheet-background
        x-effect="if (interactionOwner()) uploadDragging = false"
@@ -1477,7 +1479,7 @@
         <div class="p-[18px_20px] flex flex-col gap-[16px] overflow-y-auto min-h-0">
           <div class="flex flex-col gap-[7px]" x-show="initForm.kind !== 'epic'">
             <div class="flex items-center gap-2">
-              <label for="init-pipeline" class="font-mono text-[11px] tracking-[.06em] uppercase text-tx-faint">pipeline</label>
+              <label for="init-pipeline" class="font-mono text-[11px] tracking-[.06em] uppercase text-tx-faint">workflow</label>
               <span x-show="initPipelineProject()" class="ml-auto font-mono text-[10px] px-[6px] py-px rounded-[4px] text-tx-3 bg-surface-800 border border-surface-700">from project <span x-text="initPipelineProject()?.name"></span></span>
             </div>
             <!-- Height is explicit on every control in this form. A native
@@ -2107,7 +2109,8 @@
           </template>
           <template x-if="['run', 'start'].includes(detailPrimaryAction(selectedTicket)?.id)">
             <div @click.outside="closeRunConfirm(false)" @keydown.enter="if ($event.repeat) $event.preventDefault()">
-              <button type="button" x-ref="runConfirmTrigger" class="btn-accent" :disabled="detailLoading || lifecycleBusy(selectedTicket)"
+              <button type="button" x-ref="runConfirmTrigger" class="btn-accent" :disabled="detailLoading || lifecycleBusy(selectedTicket) || !!ticketRunInputBlock()"
+                      :aria-describedby="ticketRunInputBlock() ? 'ticket-run-input-warning' : null"
                       aria-haspopup="dialog" :aria-expanded="runConfirmOpen" :aria-controls="runConfirmOpen ? 'run-confirm' : null"
                       @click="runConfirmOpen ? closeRunConfirm(true) : openRunConfirm(selectedTicket)">
                 <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20"/></svg>
@@ -2152,7 +2155,7 @@
                         <span x-text="runConfirmView().blocker?.action"></span>
                       </button>
                     </template>
-                    <button type="button" x-ref="runConfirmPrimary" @click="confirmRun()" class="btn-accent" :disabled="runConfirmLoading || !runConfirmPreview || !!runConfirmView().error || lifecycleBusy(selectedTicket)"
+                    <button type="button" x-ref="runConfirmPrimary" @click="confirmRun()" class="btn-accent" :disabled="runConfirmLoading || !runConfirmPreview || !!runConfirmView().error || lifecycleBusy(selectedTicket) || !!ticketRunInputBlock()"
                             x-text="runConfirmView().blocker ? 'Queue' : 'Run'"></button>
                   </div>
                 </div>
@@ -2160,8 +2163,9 @@
             </div>
           </template>
           <template x-if="detailPrimaryAction(selectedTicket)?.id === 'retry'">
-            <button type="button" class="btn-outline" @click="action('retry')" :disabled="!!actionLoading || lifecycleBusy(selectedTicket)"
-                    :data-tip-t="workflowWaiting(selectedTicket) ? workflowReleaseInstructions(selectedTicket) : 'Queues the ticket again from this stage.'"
+            <button type="button" class="btn-outline" @click="action('retry')" :disabled="!!actionLoading || lifecycleBusy(selectedTicket) || !!ticketRunInputBlock()"
+                    :aria-describedby="ticketRunInputBlock() ? 'ticket-run-input-warning' : null"
+                    :data-tip-t="ticketRunInputBlock() || (workflowWaiting(selectedTicket) ? workflowReleaseInstructions(selectedTicket) : 'Queues the ticket again from this stage.')"
                     x-text="actionLoading === 'retry' ? 'Queuing…' : detailPrimaryAction(selectedTicket)?.label"></button>
           </template>
           <template x-if="detailPrimaryAction(selectedTicket)?.id === 'review'">
@@ -2180,7 +2184,8 @@
             <div x-show="detailMenuOpen" x-cloak x-transition.origin.top.right @click.stop role="menu"
                  class="absolute right-0 top-9 min-w-[200px] max-h-[70vh] overflow-y-auto rounded-[9px] border border-surface-700 bg-surface-900 shadow-[0_12px_30px_-10px_rgba(0,0,0,.7)] z-40 py-1">
               <template x-for="item in detailMenuActions(selectedTicket)" :key="item.id">
-                <button type="button" role="menuitem" :disabled="!!actionLoading || !!plannotatorInFlight[selectedTicket?.id] || lifecycleBusy(selectedTicket)"
+                <button type="button" role="menuitem" :disabled="!!actionLoading || !!plannotatorInFlight[selectedTicket?.id] || lifecycleBusy(selectedTicket) || (['start', 'retry'].includes(item.id) && !!ticketRunInputBlock())"
+                        :aria-describedby="['start', 'retry'].includes(item.id) && ticketRunInputBlock() ? 'ticket-run-input-warning' : null"
                         @click="detailMenuOpen = false; if (item.id === 'annotate') startPlannotatorAnnotate(selectedTicket); else if (item.id === 'start') dispatchLifecycle(selectedTicket, 'start'); else action(item.id)"
                         class="w-full px-3 py-2 text-left font-sans text-[13px] text-tx-2 hover:bg-surface-850 disabled:opacity-50" x-text="item.label"></button>
               </template>
@@ -2280,6 +2285,9 @@
             <span class="mobile-running-label" style="color:rgba(var(--surface-600),1);">running</span>
           </span>
         </div>
+        <button type="button" x-show="currentView === 'new'" @click="closeCreateModal()"
+                class="ml-auto h-[44px] px-3 rounded-[7px] border border-edge-input text-tx-3 text-sm"
+                aria-label="Return to board">Back</button>
       </div>
     </div>
 
@@ -2673,7 +2681,7 @@
                     <div class="h-px bg-surface-700/60"></div>
                     <button type="button" @click="toggleShowBadges()"
                             class="w-full px-3 py-2 text-left text-[13px] font-sans text-tx-3 hover:bg-surface-850 hover:text-tx-2 transition-colors flex items-center justify-between gap-3">
-                      <span>Pipeline badges</span><span class="text-ok" x-show="showPipelineBadges">✓</span>
+                      <span>Workflow badges</span><span class="text-ok" x-show="showPipelineBadges">✓</span>
                     </button>
                     <button type="button" @click="toggleShowAgentMeta()"
                             class="w-full px-3 py-2 text-left text-[13px] font-sans text-tx-3 hover:bg-surface-850 hover:text-tx-2 transition-colors flex items-center justify-between gap-3">
@@ -2836,6 +2844,7 @@
         </div>
         <h1 class="m-0 text-[20px] font-semibold leading-[1.35] text-tx-hi [text-wrap:pretty] min-w-0" x-text="parseTitleTag(selectedTicket || {}).rest"></h1>
         <div x-show="detailBotFiler()" x-html="detailBotAttributionMarkup"></div>
+        <div x-show="selectedTicket?.template" x-html="detailTemplateAttributionMarkup"></div>
         <!-- Where the work lives, read at a glance. Edits happen in the Run
              settings popover. -->
         <div class="ticket-meta" x-show="selectedTicket" data-ticket-meta>
@@ -2887,7 +2896,7 @@
             </template>
           </dl>
           <!-- In a live session the Details drawer holds these settings. -->
-          <div class="run-settings-anchor" x-show="!desktopSessionActive()" @click.outside="closeRunSettings()" @keydown.escape.stop="closeRunSettings(true)">
+          <div class="run-settings-anchor" x-show="!desktopSessionActive()" @click.outside="if (!ticketWorkflowDialogOpen) closeRunSettings()" @keydown.escape.stop="closeRunSettings(true)">
             <button type="button" x-ref="runSettingsTrigger" class="run-settings-trigger" aria-haspopup="dialog" aria-controls="run-settings-popover"
                     :aria-expanded="runSettingsShown()" @click="toggleRunSettings()">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="7" cy="18" r="2" fill="currentColor"/></svg>
@@ -2899,6 +2908,7 @@
             </div>
           </div>
         </div>
+        <p id="ticket-run-input-warning" x-show="ticketRunInputBlock()" role="status" class="text-[12.5px] text-warn" x-text="ticketRunInputBlock()"></p>
         <template x-if="queueReason(selectedTicket)">
           <div class="flex items-center gap-2 flex-wrap text-[13px] text-tx-2">
             <span class="w-1.5 h-1.5 rounded-full bg-warn shrink-0" aria-hidden="true"></span>
@@ -3336,6 +3346,8 @@
               <div x-html="detailRunsMarkup"></div>
             </template>
 
+            <template x-if="ticketInputRows().length"><div x-html="detailInputsMarkup"></div></template>
+
             <!-- On every tab with the rail, and in the live session's drawer. -->
             <div data-ticket-details class="flex flex-col gap-[9px]"
                  :inert="detailLoading || lifecycleBusy(selectedTicket) || editorClaimLocked()">
@@ -3344,7 +3356,7 @@
               <div class="grid grid-cols-[62px_minmax(0,1fr)] gap-x-[10px] gap-y-[7px] leading-[1.5] font-mono text-[11px] items-start">
                 <template x-if="desktopSessionActive()">
                   <span class="contents">
-                    <span x-show="selectedTicket?.pipeline" class="text-tx-log">pipeline</span>
+                    <span x-show="selectedTicket?.pipeline" class="text-tx-log">workflow</span>
                     <span x-show="selectedTicket?.pipeline" class="truncate uppercase tracking-[.05em] text-[10px]" :data-pipe-color="ticketPipeColor(selectedTicket)" style="color: hsl(var(--pipe-h))" :title="selectedTicket?.pipeline" x-text="selectedTicket?.pipeline"></span>
                     <span x-show="selectedTicket?.agent" class="text-tx-log">agent</span>
                     <span x-show="selectedTicket?.agent" class="truncate text-tx-2" :title="selectedTicket?.agent" x-text="selectedTicket?.agent"></span>
@@ -3835,46 +3847,85 @@
     <!-- New ticket page -->
     <div id="new-view" x-show="!loading && currentView === 'new'" x-cloak class="flex flex-1 min-w-0 min-h-0">
       <!-- Form pane -->
-      <div data-compact-scroll class="routed-form-scroll flex-1 min-h-0 min-w-0 overflow-y-auto">
+      <div data-compact-scroll class="routed-form-scroll flex-1 min-h-0 min-w-0 overflow-y-auto" :class="isMobile && 'scroll-pb-24'">
         <div class="new-form-content max-w-2xl mx-auto px-8 py-6">
-          <div class="new-form-header flex flex-wrap items-center justify-between gap-2 mb-5">
-            <div class="flex items-baseline gap-3 min-w-0">
-              <h1 class="text-base font-semibold text-tx-2 m-0">New ticket</h1>
+          <div x-show="!isMobile || !createForm.templateID" class="new-form-header flex flex-wrap items-center justify-between gap-2 mb-5">
+            <div x-show="!isMobile" class="flex items-baseline gap-3 min-w-0">
+              <h1 class="text-base font-semibold text-tx-2 m-0 whitespace-nowrap">New ticket</h1>
               <span class="font-mono text-[10px] text-surface-600 uppercase tracking-widest hidden sm:inline truncate">creates a markdown file in your tickets directory</span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <button type="button" @click="$refs.uploadInput.click()" aria-describedby="new-import-help"
                       class="new-form-upload font-mono text-[11px] text-tx-3 px-2 rounded border border-edge-input">Import tickets from .md</button>
-              <button type="button" @click="closeCreateModal()"
+              <button type="button" x-show="!isMobile" @click="closeCreateModal()"
                       class="font-mono text-[11px] text-tx-3 hover:text-tx-2 transition-colors px-2 py-0.5 rounded border border-edge-input"
                       aria-label="Return to board">Back</button>
             </div>
           </div>
 
-          <p id="new-import-help" class="new-form-upload mb-3 text-sm text-tx-3">Valid files are imported immediately as Open tickets. This form stays unchanged.</p>
+          <p id="new-import-help" x-show="!isMobile || !createForm.templateID" class="new-form-upload mb-3 text-sm text-tx-3">Valid files are imported immediately as Open tickets. This form stays unchanged.</p>
           <p role="status" class="text-sm text-tx-2 break-words" :class="createUploadReceipt ? 'mb-3' : 'm-0'" x-text="createUploadReceipt"></p>
-          <form @submit.prevent="submitCreateTicket()" :aria-busy="createSubmitting" class="space-y-4">
+          <form @submit.prevent="submitCreateTicket()" :aria-busy="createSubmitting" class="flex flex-col gap-4">
+            <aside x-show="createForm.openedFromLink" class="flex gap-2 rounded-[9px] bg-surface-900 border border-edge-card px-3 py-2.5 text-[13px] text-tx-2">
+              <div class="flex-1 min-w-0">
+                <p>Opened from a link. Check the preview, then create the ticket. The link does not create anything by itself.</p>
+                <p x-show="!isMobile" class="mt-1 font-mono text-[11px] text-tx-log break-all" x-text="createForm.openedFromLink"></p>
+              </div>
+              <button type="button" @click="createForm.openedFromLink = ''" aria-label="Dismiss link notice" class="self-start px-1 text-tx-log hover:text-tx-hi">×</button>
+            </aside>
             <p x-show="createError" x-cloak role="alert" class="font-mono text-sm text-err whitespace-pre-wrap break-words" x-text="createError"></p>
-            <p x-show="createSubmitting" role="status" class="text-sm text-tx-3">Creating ticket. Leaving this page does not cancel the request.</p>
+            <p x-show="createSubmitting" role="status" class="text-sm text-tx-3"><span x-text="createPRDetails() ? 'Checking the pull request on GitHub.' : 'Creating ticket.'"></span> Leaving this page does not cancel the request.</p>
             <fieldset :disabled="createSubmitting" class="space-y-4 min-w-0">
-            <div>
+            <section aria-labelledby="new-start-from" class="space-y-2 pb-5 border-b border-surface-700/30">
+              <div class="flex items-baseline justify-between gap-3">
+                <h2 id="new-start-from" class="flex items-center gap-1.5 font-mono text-[13px] font-normal text-tx-3">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M6 12h15M9 18h12"/></svg>
+                  Start from
+                </h2>
+                <span x-show="!isMobile && createTemplates().length" class="font-mono text-[10.5px] text-tx-log"
+                      x-text="createTemplates().length + (createTemplates().length === 1 ? ' template' : ' templates') + ' · from config.yaml'"></span>
+              </div>
+              <div class="flex gap-1.5 min-w-0 p-px" :class="isMobile ? 'overflow-x-auto' : 'flex-wrap'" role="group" aria-labelledby="new-start-from">
+                <button type="button" @click="chooseCreateTemplate('')" :aria-pressed="!createForm.templateID"
+                        class="shrink-0 rounded-full border px-[11px]"
+                        :class="[isMobile ? 'h-[44px] font-sans text-[14px]' : 'h-[30px] font-mono text-[11.5px]', createForm.templateID ? 'bg-surface-900 border-edge-input text-tx-3 hover:text-tx-hi' : 'border-accent/45 bg-accent/10 text-tx-hi']">Blank ticket</button>
+                <template x-for="item in createTemplates()" :key="item.id">
+                  <button type="button" @click="chooseCreateTemplate(item.id)" :aria-pressed="createForm.templateID === item.id"
+                          class="shrink-0 max-w-full inline-flex items-center gap-2 rounded-full border px-[11px]" :title="item.name"
+                          :class="[isMobile ? 'h-[44px] font-sans text-[14px]' : 'h-[30px] font-mono text-[11.5px]', createForm.templateID === item.id ? 'border-accent/45 bg-accent/10 text-tx-hi' : 'bg-surface-900 border-edge-input text-tx-3 hover:text-tx-hi']">
+                    <span class="truncate" x-text="item.name"></span>
+                    <span x-show="!isMobile" :data-pipe-color="pipelineColorByName(item.pipeline)" style="color:hsl(var(--pipe-h))"
+                          class="font-mono max-w-[12rem] truncate text-[9.5px] uppercase tracking-[.05em]" x-text="item.pipeline"></span>
+                  </button>
+                </template>
+              </div>
+              <p x-show="!isMobile && createTemplate()" class="text-[11px] text-tx-log">
+                <span x-text="createTemplate()?.description"></span>
+                <span class="text-tx-3">Asks only for the inputs below.</span>
+              </p>
+              <p x-show="configCache && !createTemplates().length" class="text-[11px] text-tx-log">No templates configured. Add templates under <code>templates:</code> in the config file on the daemon host.</p>
+            </section>
+
+            <div x-show="!createForm.templateID">
               <label for="new-title" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>Title *</label>
-              <input id="new-title" x-model="createForm.title" type="text" required
+              <input id="new-title" x-model="createForm.title" type="text" :required="!createForm.templateID"
                      class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40"
                      placeholder="Short, descriptive ticket title">
             </div>
 
-            <div>
-              <label for="new-path" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>Path *</label>
-              <input id="new-path" x-model="createForm.path" @input="onCreatePathChange()" type="text" list="new-project-paths" required
-                     class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40"
-                     placeholder="~/projects/myrepo">
+            <div x-show="!createForm.templateID || createTemplateNeedsPath()">
+              <label for="new-path" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>Path * <span x-show="createPRDetails()" class="ml-auto font-mono text-[10.5px] text-accent-bright" x-text="'from PR #' + createPRDetails()?.number"></span></label>
+              <input id="new-path" :value="createRepoFields().path" @input="createSetRepoField('path', $event.target.value)"
+                     type="text" :list="createPRDetails() ? null : 'new-project-paths'" :required="!createForm.templateID || createTemplateNeedsPath()" :readonly="!!createPRDetails()"
+                     class="w-full border border-surface-700/50 rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:border-accent/40"
+                     :class="createPRDetails() ? 'bg-surface-850 text-tx-3' : 'bg-surface-800 text-tx-2'" placeholder="~/projects/myrepo">
               <datalist id="new-project-paths"><template x-for="project in configCache?.projects || []" :key="project.path"><option :value="project.path" x-text="project.name"></option></template></datalist>
-              <p class="text-[11px] text-surface-600 mt-0.5">Choose a configured project or enter a repository path on the daemon host. <code>~/</code> refers to the daemon user’s home directory.</p>
-              <p x-show="createProject()" class="text-[11px] text-surface-600">Project <span class="text-tx-3" x-text="createProject()?.name"></span>.</p>
+              <p x-show="!createPRDetails()" class="text-[11px] text-surface-600 mt-0.5">Choose a configured project or enter a repository path on the daemon host. <code>~/</code> refers to the daemon user’s home directory.</p>
+              <p x-show="createPRDetails()" class="text-[11px] text-tx-log mt-0.5" x-text="'Filled from ' + createPRDetails()?.repo + '#' + createPRDetails()?.number + '. Clear the pull request link to edit these fields.'"></p>
+              <p x-show="!createPRDetails() && createProject()" class="text-[11px] text-surface-600">Project <span class="text-tx-3" x-text="createProject()?.name"></span>.</p>
             </div>
 
-            <div>
+            <div x-show="!createForm.templateID">
               <label for="new-body" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><line x1="17" y1="10" x2="3" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="17" y1="18" x2="3" y2="18"/></svg>Body</label>
               <textarea id="new-body" x-model="createForm.body" rows="6"
                         class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-2 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40 resize-y"
@@ -3882,7 +3933,7 @@
             </div>
 
             <!-- Creation keeps epics passive until an explicit start. -->
-            <div class="new-form-choice flex flex-wrap items-center gap-2.5">
+            <div x-show="!createForm.templateID" class="new-form-choice flex flex-wrap items-center gap-2.5">
               <span class="text-[13px] font-mono text-tx-3 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M6 12h15M9 18h12"/></svg>Kind</span>
               <div class="ml-auto flex flex-wrap gap-1 bg-surface-900 border border-edge-card rounded-[7px] p-[3px]">
                 <template x-for="k in [{ value: '', label: 'ticket' }, { value: 'epic', label: 'epic' }]" :key="k.label">
@@ -3893,10 +3944,10 @@
                 </template>
               </div>
             </div>
-            <p x-show="createForm.kind === 'epic'" class="text-[11px] text-surface-600 -mt-2">An epic is created <span class="text-tx-3">open</span> without starting its agent. Start it later to supervise sub-tickets in this repository. No pipeline or schedule.</p>
+            <p x-show="!createForm.templateID && createForm.kind === 'epic'" class="text-[11px] text-surface-600 -mt-2">An epic is created <span class="text-tx-3">open</span> without starting its agent. Start it later to supervise sub-tickets in this repository. No workflow or schedule.</p>
 
             <!-- One field for both absolute local times and delays. -->
-            <div class="flex flex-col gap-2.5" x-show="createForm.kind !== 'epic'">
+            <div class="flex flex-col gap-2.5" x-show="!createForm.templateID && createForm.kind !== 'epic'">
               <div class="new-form-choice flex flex-wrap items-center gap-2.5">
                 <span class="text-[13px] font-mono text-tx-3 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>Schedule</span>
                 <div role="group" aria-label="Schedule" class="ml-auto flex flex-wrap gap-1 bg-surface-900 border border-edge-card rounded-[7px] p-[3px]">
@@ -3954,17 +4005,59 @@
             </div>
 
 
+            <template x-if="createForm.templateID && createInputs().length">
+              <div x-html="createInputControls"></div>
+            </template>
+            <p x-show="createForm.templateID && !createTemplatePreview()" class="rounded-[9px] border border-dashed border-edge-input px-3 py-4 text-[12px] text-tx-log"
+               x-text="!createTemplate() ? 'This template is no longer configured.' : createPRInput() && !createPRDetails() ? 'The preview appears when the PR lookup succeeds.' : 'The preview appears when you fill in the required inputs.'"></p>
+            <template x-if="createForm.templateID && createTemplatePreview()">
+              <section aria-labelledby="new-template-preview" class="bg-surface-900 border border-edge-card rounded-[9px] min-w-0">
+                <div class="min-h-9 flex items-center justify-between gap-2 px-3 py-1 border-b border-surface-700/50">
+                  <h2 id="new-template-preview" class="font-mono text-[10.5px] font-semibold uppercase tracking-widest text-tx-log">Kontora will create</h2>
+                  <span x-show="!isMobile" class="font-mono text-[10px] text-tx-log truncate">Ticket ID assigned on save</span>
+                </div>
+                <div class="p-3 space-y-2.5">
+                  <p class="font-semibold text-[15px] text-tx-hi break-words" x-text="createTemplatePreview()?.title"></p>
+                  <dl class="grid grid-cols-[74px_minmax(0,1fr)] gap-x-2.5 gap-y-1.5 font-mono text-[11.5px] max-md:text-[13px] leading-relaxed">
+                    <dt class="text-tx-log">Repo</dt>
+                    <dd class="text-tx-2 break-words">
+                      <span x-text="createRepoFields().path || 'Choose a path'"></span>
+                      <span x-show="!isMobile && (createPRDetails()?.project || createProject())" class="text-tx-log" x-text="' · project ' + (createPRDetails()?.project || createProject()?.name)"></span>
+                    </dd>
+                    <dt x-show="createPRDetails()" class="text-tx-log">Branch</dt>
+                    <dd x-show="createPRDetails()" class="text-tx-2 break-words">
+                      <span class="text-accent-bright" x-text="createRepoFields().branch"></span> → <span x-text="createRepoFields().base_branch"></span>
+                      <span x-show="!isMobile" class="text-tx-log"> · existing PR branch</span>
+                    </dd>
+                    <dt class="text-tx-log">Workflow</dt>
+                    <dd class="text-tx-2 break-words">
+                      <span :data-pipe-color="pipelineColorByName(createWorkflowName())" style="color:hsl(var(--pipe-h))" class="uppercase" x-text="createWorkflowName()"></span>
+                      <span class="text-tx-log" x-show="createWorkflowStages()" x-text="' · ' + createWorkflowStages()"></span>
+                    </dd>
+                    <dt class="text-tx-log">Agent</dt>
+                    <dd class="text-tx-2 break-words" x-text="createPreviewAgent()"></dd>
+                  </dl>
+                  <details x-show="createTemplatePreview()?.body" class="pt-2 border-t border-surface-700/50">
+                    <summary class="text-[12px] text-accent-bright cursor-pointer">
+                      Generated body <span class="font-mono" x-text="createTemplateBodyLineLabel()"></span><span x-show="!isMobile"> · the agent’s instructions</span>
+                    </summary>
+                    <pre class="mt-2 bg-surface-deep border border-edge-card rounded-[7px] p-3 whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-tx-2" x-text="createTemplatePreview()?.body"></pre>
+                  </details>
+                </div>
+              </section>
+            </template>
+
             <!-- Explicit height, matching the padded inputs above: a native
                  select drops the vertical padding in WebKit. -->
-            <div class="new-form-options grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div x-show="createForm.kind !== 'epic'">
-                <label for="new-pipeline" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>Pipeline</label>
+            <div class="new-form-options grid grid-cols-1 gap-3" :class="createForm.templateID ? 'sm:grid-cols-2' : 'sm:grid-cols-3'">
+              <div x-show="!createForm.templateID && createForm.kind !== 'epic'" class="min-w-0">
+                <label for="new-pipeline" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>Workflow</label>
                 <select id="new-pipeline" x-model="createForm.pipelineChoice" @change="onPipelineChange()"
                         class="w-full h-[36px] bg-surface-800 border border-surface-700/50 rounded px-2 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40">
                   <option value="inherit" x-text="inheritedPipelineLabel(createPipelineDefaults())"></option>
                   <option value="none">none (single run, no stages)</option>
                   <template x-for="p in configCache?.pipelines || []" :key="p">
-                    <option :value="'pipeline:' + p" x-text="p"></option>
+                    <option :value="'pipeline:' + p" x-text="createWorkflowOption(p)"></option>
                   </template>
                 </select>
               </div>
@@ -3972,7 +4065,7 @@
                 <label id="new-agent-label" :for="_agentPickerPopoverSupported ? agentPickerTriggerID('create') : agentPickerFallbackID('create')" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>Agent</label>
                 <div x-data="{ pickerHost: 'create' }" x-html="agentPickerControl"></div>
               </div>
-              <div x-show="createForm.kind !== 'epic'">
+              <div x-show="createForm.templateID || createForm.kind !== 'epic'" class="min-w-0">
                 <label for="new-status" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><circle cx="12" cy="12" r="10"/></svg>Status</label>
                 <select id="new-status" x-model="createForm.status" x-show="!createSchedulePinned()"
                         class="w-full h-[36px] bg-surface-800 border border-surface-700/50 rounded px-2 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40">
@@ -3982,44 +4075,56 @@
                 <p x-show="createSchedulePinned()" class="text-sm text-tx-2 font-mono">Open until scheduled time</p>
               </div>
             </div>
-            <p class="text-[11px] text-surface-600 -mt-2" x-show="createForm.kind !== 'epic'">Save draft leaves the ticket Open without starting work. Create and queue requests pickup even when automatic pickup is off.</p>
+            <p x-show="createQueueWarning()" role="status" class="text-[11.5px] text-warn break-words" x-text="createQueueWarning()"></p>
+            <p class="text-[11px] text-surface-600 -mt-2" x-show="!createForm.templateID && createForm.kind !== 'epic' && !createQueueWarning()">Save draft leaves the ticket Open without starting work. Create and queue requests pickup even when automatic pickup is off.</p>
 
-            <div>
-              <label for="new-branch" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>Branch</label>
-              <input id="new-branch" x-model="createForm.branch" type="text"
-                     class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40"
-                     placeholder="daemon assigns branch when run starts">
-              <p class="text-[11px] text-surface-600 mt-0.5">Enter a branch only to override automatic naming.</p>
+            <template x-if="!createForm.templateID && createInputs().length">
+              <section aria-labelledby="new-workflow-inputs" class="space-y-3 min-w-0 bg-surface-900/60 border border-edge-card rounded-[9px] p-3">
+                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 id="new-workflow-inputs" class="font-mono text-[10.5px] font-semibold uppercase tracking-widest text-tx-log">Workflow inputs</h2>
+                  <span class="font-mono text-[10.5px] text-tx-log" x-text="'declared by ' + createWorkflowName()"></span>
+                </div>
+                <div x-html="createInputControls"></div>
+              </section>
+            </template>
+
+            <div x-show="!createForm.templateID">
+              <label for="new-branch" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>Branch <span x-show="createPRDetails()" class="ml-auto font-mono text-[10.5px] text-accent-bright" x-text="'from PR #' + createPRDetails()?.number"></span></label>
+              <input id="new-branch" :value="createRepoFields().branch" @input="createSetRepoField('branch', $event.target.value)" type="text" :readonly="!!createPRDetails()"
+                     class="w-full border border-surface-700/50 rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:border-accent/40"
+                     :class="createPRDetails() ? 'bg-surface-850 text-tx-3' : 'bg-surface-800 text-tx-2'" placeholder="daemon assigns branch when run starts">
+              <p class="text-[11px] text-surface-600 mt-0.5" x-text="createPRDetails() ? 'The worktree starts from this branch on GitHub, even if it is not on the daemon host yet.' : 'Enter a branch only to override automatic naming.'"></p>
             </div>
 
-            <div>
-              <label for="new-base-branch" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>Base branch</label>
-              <input id="new-base-branch" x-model="createForm.base_branch" type="text"
-                     class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40"
-                     placeholder="repo default">
-              <p class="text-[11px] text-surface-600 mt-0.5">Branch the work branch starts from. Leave empty for the repository's default branch.</p>
+            <div x-show="!createForm.templateID">
+              <label for="new-base-branch" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>Base branch <span x-show="createPRDetails()" class="ml-auto font-mono text-[10.5px] text-accent-bright" x-text="'from PR #' + createPRDetails()?.number"></span></label>
+              <input id="new-base-branch" :value="createRepoFields().base_branch" @input="createSetRepoField('base_branch', $event.target.value)" type="text" :readonly="!!createPRDetails()"
+                     class="w-full border border-surface-700/50 rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:border-accent/40"
+                     :class="createPRDetails() ? 'bg-surface-850 text-tx-3' : 'bg-surface-800 text-tx-2'" placeholder="repo default">
+              <p x-show="!createPRDetails()" class="text-[11px] text-surface-600 mt-0.5">Branch the work branch starts from. Leave empty for the repository's default branch.</p>
             </div>
 
             </fieldset>
-            <div class="flex justify-end gap-2 pt-3 border-t border-surface-700/30">
-              <button type="button" @click="closeCreateModal()"
-                      class="text-[12px] font-mono h-8 px-4 rounded bg-surface-900 border border-surface-700/60 text-tx-3 hover:text-tx-2 hover:border-surface-600 transition-colors">
-                Back
-              </button>
-              <button type="submit" :disabled="createSubmitting || !createForm.title.trim() || !createForm.path.trim() || createBlocked()"
-                      class="text-[12px] font-mono h-8 px-4 rounded bg-accent text-accent-fg border border-accent hover:bg-accent-bright hover:border-accent-bright transition-colors disabled:opacity-50 disabled:cursor-not-allowed font-medium">
-                <span x-text="createSubmitting ? 'Creating…' : createSchedulePinned() ? 'Schedule ticket' : createForm.kind === 'epic' ? 'Create epic' : createEffectiveStatus() === 'todo' ? 'Create and queue' : 'Save draft'"></span>
-              </button>
-            </div>
+            <footer class="flex flex-wrap justify-end items-center gap-2 pt-3 border-t border-surface-700/30"
+                    :class="isMobile && 'sticky bottom-0 z-10 bg-surface-frame -mx-3 px-3 pb-2'">
+              <p id="new-create-reason" role="status" class="mr-auto text-[11px] font-mono text-tx-log" :class="isMobile && 'basis-full'"
+                 x-show="!createSubmitting && createBlockReason()" x-text="createBlockReason()"></p>
+              <button type="button" @click="cancelOrCloseCreate()"
+                      class="text-[12px] font-mono px-4 rounded bg-surface-900 border border-surface-700/60 text-tx-3 hover:text-tx-2 hover:border-surface-600 transition-colors"
+                      :class="isMobile ? 'flex-1 h-[50px]' : 'h-8'" x-text="createPRDetails() && createForm.pr.status === 'changed' ? 'Cancel' : 'Back'"></button>
+              <button type="submit" :disabled="createSubmitting || !!createBlockReason()" aria-describedby="new-create-reason"
+                      class="text-[12px] font-mono rounded bg-accent text-accent-fg border border-accent hover:bg-accent-bright hover:border-accent-bright transition-colors disabled:opacity-50 disabled:cursor-not-allowed font-medium"
+                      :class="isMobile ? 'flex-[1.4] h-[50px] px-2' : 'h-8 px-4'" x-text="createSubmitLabel()"></button>
+            </footer>
           </form>
         </div>
       </div>
 
       <!-- Live YAML frontmatter preview -->
-      <div class="new-preview hidden xl:flex w-[420px] shrink-0 border-l border-surface-700/50 bg-surface-deep flex-col">
+      <div x-show="!isMobile" class="new-preview max-xl:!hidden xl:flex w-[420px] shrink-0 border-l border-surface-700/50 bg-surface-deep flex-col">
         <div class="px-4 h-9 border-b border-surface-700/30 flex items-center gap-2">
           <span class="font-mono text-[10px] font-semibold text-surface-600 uppercase tracking-widest">frontmatter preview</span>
-          <span class="font-mono text-[10px] text-tx-4 ml-auto truncate" x-show="createForm.title" x-text="createForm.title.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'') + '.md'"></span>
+          <span class="font-mono text-[10px] text-tx-4 ml-auto truncate" x-text="createForm.templateID ? 'Ticket ID assigned on save' : createFilePreviewName()"></span>
         </div>
         <pre class="flex-1 min-h-0 overflow-auto p-4 font-mono text-[12px] text-tx-3 leading-relaxed whitespace-pre-wrap"><template x-for="line in createPreviewLines" :key="line.key"><span :class="line.hue ? 'text-st-open' : ''" x-text="line.text + '\n'"></span></template></pre>
       </div>
@@ -4466,12 +4571,12 @@
           </select>
         </label>
         <label class="relative flex items-center gap-[7px] h-7 px-2.5 rounded-[7px] bg-surface-900 border border-edge-card text-[12px] text-tx-2">
-          <span class="stats-filter-key font-mono text-[10px] uppercase tracking-[.1em] text-tx-4">pipeline</span>
-          <span class="stats-filter-value" x-text="statsPipeline === 'all' ? (isMobile ? 'All pipelines' : 'All') : statsPipeline"></span>
+          <span class="stats-filter-key font-mono text-[10px] uppercase tracking-[.1em] text-tx-4">workflow</span>
+          <span class="stats-filter-value" x-text="statsPipeline === 'all' ? (isMobile ? 'All workflows' : 'All') : statsPipeline"></span>
           <svg xmlns="http://www.w3.org/2000/svg" width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" class="text-tx-4" aria-hidden="true"><path d="M3 4.5 6 8l3-3.5"/></svg>
-          <select aria-label="Pipeline" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" @change="setStatsPipeline($event.target.value)">
+          <select aria-label="Workflow" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" @change="setStatsPipeline($event.target.value)">
             <template x-for="p in statsPipelineOptions()" :key="p">
-              <option :value="p" :selected="p === statsPipeline" x-text="p === 'all' ? 'All pipelines' : p"></option>
+              <option :value="p" :selected="p === statsPipeline" x-text="p === 'all' ? 'All workflows' : p"></option>
             </template>
           </select>
         </label>
@@ -4910,7 +5015,7 @@
               title<span class="text-accent ml-1" x-text="archiveSortMark('title')"></span></button>
             <button type="button" @click="archiveSort('project')" class="w-24 shrink-0 text-left hover:text-tx-3 transition-colors">
               project<span class="text-accent ml-1" x-text="archiveSortMark('project')"></span></button>
-            <span class="w-[88px] shrink-0">pipeline</span>
+            <span class="w-[88px] shrink-0">workflow</span>
             <button type="button" @click="archiveSort('status')" class="w-[104px] shrink-0 text-left hover:text-tx-3 transition-colors">
               status<span class="text-accent ml-1" x-text="archiveSortMark('status')"></span></button>
             <span class="w-[78px] shrink-0">agent</span>
@@ -5181,7 +5286,7 @@
                   <span class="text-tx-2 break-all" x-text="selectedTicket?.id"></span>
                   <span class="text-surface-600">project</span>
                   <span class="text-tx-2 break-all" x-text="selectedTicket ? ticketProjectName(selectedTicket) : ''"></span>
-                  <span class="text-surface-600">pipeline</span>
+                  <span class="text-surface-600">workflow</span>
                   <span class="text-tx-2 break-all" x-text="selectedTicket?.pipeline || '—'"></span>
                   <span class="text-surface-600">agent</span>
                   <span class="text-tx-2 break-all" x-text="selectedTicket?.agent || '—'"></span>
@@ -5455,7 +5560,7 @@
                           </template>
                         </div>
                         <div class="settings-remaining-inline">
-                          <span class="settings-help" x-text="settingsStagePipelines(name).length ? 'Used by' : 'No pipeline steps use this template.'"></span>
+                          <span class="settings-help" x-text="settingsStagePipelines(name).length ? 'Used by' : 'No workflow steps use this template.'"></span>
                           <template x-for="p in settingsStagePipelines(name)" :key="p">
                             <span class="pipe-tag" :data-pipe-color="pipelineColorByName(p)" x-text="p"></span>
                           </template>
@@ -5466,7 +5571,7 @@
                       <div :id="settingsFieldID(['stages', name], 'editor')">
                         <template x-if="settingsOpenStage === name">
                           <div>
-                            <p x-show="stage.builtin" class="settings-inset settings-warning border-t border-edge-card">Kontora runs this built-in stage after a Plannotator review. Saving an edit writes <code>stages.rework</code> as an ordinary stage in config.yaml. Add a rework step to the pipeline or tickets sent back for rework will pause.</p>
+                            <p x-show="stage.builtin" class="settings-inset settings-warning border-t border-edge-card">Kontora runs this built-in stage after a Plannotator review. Saving an edit writes <code>stages.rework</code> as an ordinary stage in config.yaml. Add a rework step to the workflow or tickets sent back for rework will pause.</p>
                             <div class="settings-row">
                               <div>
                                 <label :for="settingsFieldID(['stages', name, 'prompt'])" class="settings-label">Prompt</label>
@@ -5591,7 +5696,7 @@
                             <svg class="settings-icon" aria-hidden="true"><use href="#settings-icon-shield"></use></svg>Skips permission prompts
                           </span>
                           <span class="settings-chip" x-show="preview.nono" x-text="'nono wrapper' + (preview.profile ? ' · profile ' + preview.profile : '')"></span>
-                          <span class="settings-chip" x-show="preview.stages" x-text="settingsPlural(preview.stages, 'pipeline stage uses', 'pipeline stages use') + ' this agent'"></span>
+                          <span class="settings-chip" x-show="preview.stages" x-text="settingsPlural(preview.stages, 'workflow stage uses', 'workflow stages use') + ' this agent'"></span>
                         </div>
                         <div class="general-inline" x-show="settingsPathDirty('default_agent')">
                           <p class="settings-help">Saved value <code x-text="settingsGeneralSavedLabel('default_agent')"></code></p>
@@ -5600,7 +5705,7 @@
                             <svg class="settings-icon" aria-hidden="true"><use href="#settings-icon-rotate-ccw"></use></svg>Reset
                           </button>
                         </div>
-                        <p class="settings-help">Empty picks the agent named <code>claude</code>, or the only agent configured. If neither applies, choose one here. Pipeline steps specify their own agent.</p>
+                        <p class="settings-help">Empty picks the agent named <code>claude</code>, or the only agent configured. If neither applies, choose one here. Workflow steps specify their own agent.</p>
                       </div>
                     </div>
 
@@ -6055,7 +6160,7 @@
                                   <h3 class="settings-agents-cap">Used by</h3>
                                   <p class="settings-help" x-show="settingsAgentStages(name).length" x-text="settingsAgentsStageCount(name)"></p>
                                 </div>
-                                <p class="settings-help" x-show="!settingsAgentStages(name).length">No pipeline step names this agent.</p>
+                                <p class="settings-help" x-show="!settingsAgentStages(name).length">No workflow step names this agent.</p>
                                 <div class="settings-agents-badges" x-show="settingsAgentStages(name).length || settingsConfig.assistant.agent === name">
                                   <template x-for="stage in settingsAgentStages(name)" :key="stage">
                                     <span class="settings-chip settings-agents-mono" x-text="stage"></span>
@@ -6100,30 +6205,30 @@
                       <template x-for="group in settingsAgentsGroups(true)" :key="group.kind">
                         <section class="settings-agents-group" x-html="$refs.settingsAgentsTableTemplate.innerHTML"></section>
                       </template>
-                      <p class="settings-help" x-show="settingsAgentsGroups().length">“Used by” counts stages named in pipeline steps and shows the configured chat agent. Projects can also select agents by name.</p>
+                      <p class="settings-help" x-show="settingsAgentsGroups().length">“Used by” counts stages named in workflow steps and shows the configured chat agent. Projects can also select agents by name.</p>
                     </div>
                   </template>
                   <p x-show="!settingsAgentNames().length" class="settings-empty">No agents configured. Add an agent definition in <code>config.yaml</code>.</p>
                 </div>
 
                 <!-- ===== pipelines (read-only) ===== -->
-                <div id="settings-section-pipelines" tabindex="-1" aria-label="Pipelines, read-only" x-show="settingsSection === 'pipelines'" class="settings-remaining">
-                  <p class="settings-help">Read-only. Edit pipelines in <code>config.yaml</code>. Steps share a git worktree and pass artifacts as files.</p>
-                  <p x-show="!settingsPipelineCardNames().length" class="settings-empty">No pipelines configured.</p>
+                <div id="settings-section-pipelines" tabindex="-1" aria-label="Workflows, read-only" x-show="settingsSection === 'pipelines'" class="settings-remaining">
+                  <p class="settings-help">Read-only. Edit workflows under <code>pipelines:</code> in <code>config.yaml</code>. Steps share a git worktree and pass artifacts as files.</p>
+                  <p x-show="!settingsPipelineCardNames().length" class="settings-empty">No workflows configured.</p>
                   <template x-for="name in settingsPipelineCardNames()" :key="name">
                     <!-- The flow diagram resolves a model per step for the agent that runs it. -->
                     <section
                              class="settings-panel" :data-pipe-color="pipelineColorByName(name)">
-                      <header :id="settingsFieldID(['pipelines', name])" tabindex="-1" :aria-label="name + ' pipeline, read-only'" class="settings-card-head">
+                      <header :id="settingsFieldID(['pipelines', name])" tabindex="-1" :aria-label="name + ' workflow, read-only'" class="settings-card-head">
                         <span class="settings-card-icon"><svg class="settings-icon" aria-hidden="true"><use href="#settings-icon-workflow"></use></svg></span>
                         <div>
                           <h2 class="settings-technical" x-text="name"></h2>
-                          <p x-text="settingsPipelineShowsGraph(name) ? 'Graph pipeline' : settingsPlural(settingsPipelineSteps(name).length, 'step', 'steps') + ' · ' + settingsPlural(new Set(settingsPipelineSteps(name).map(s => s.agent).filter(Boolean)).size, 'agent', 'agents')"></p>
+                          <p x-text="settingsPipelineShowsGraph(name) ? 'Graph workflow' : settingsPlural(settingsPipelineSteps(name).length, 'step', 'steps') + ' · ' + settingsPlural(new Set(settingsPipelineSteps(name).map(s => s.agent).filter(Boolean)).size, 'agent', 'agents')"></p>
                         </div>
                         <span class="settings-chip ml-auto">Read-only</span>
                       </header>
                       <pre x-show="settingsPipelineShowsGraph(name)" class="settings-inset settings-remaining-graph border-t border-edge-card" x-text="settingsPipelineGraphText(name)"></pre>
-                      <p x-show="!settingsPipelineShowsGraph(name) && !settingsPipelineSteps(name).length" class="settings-help settings-inset">This pipeline has no steps.</p>
+                      <p x-show="!settingsPipelineShowsGraph(name) && !settingsPipelineSteps(name).length" class="settings-help settings-inset">This workflow has no steps.</p>
                       <div x-show="!settingsPipelineShowsGraph(name)" class="settings-pipeline-flow p-[18px] flex items-stretch overflow-x-auto border-t border-edge-card">
                         <template x-for="s in settingsPipelineSteps(name)" :key="s.index">
                           <span class="settings-pipeline-step flex items-stretch" :id="settingsFieldID(['pipelines', name, String(s.index)])" tabindex="-1" :aria-label="name + ', step ' + (s.index + 1) + ', ' + s.stage + ', read-only'">
@@ -6181,7 +6286,7 @@
                       <table class="settings-project-table">
                         <thead>
                           <tr>
-                            <th scope="col">Project</th><th scope="col">Tickets</th><th scope="col">Pipeline</th><th scope="col">Agent</th><th scope="col">ID prefix</th><th scope="col">Other overrides</th>
+                            <th scope="col">Project</th><th scope="col">Tickets</th><th scope="col">Workflow</th><th scope="col">Agent</th><th scope="col">ID prefix</th><th scope="col">Other overrides</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -6217,7 +6322,7 @@
                       </table>
                     </div>
                   </section>
-                  <p class="settings-help">Changing which project matches a ticket’s path can change future notification destinations and lifecycle hooks. If the hooks change, the daemon can pause a waiting workflow. Project edits do not move repositories or change stored ticket paths, IDs, pipeline or agent assignments, or branches.</p>
+                  <p class="settings-help">Changing which project matches a ticket’s path can change future notification destinations and lifecycle hooks. If the hooks change, the daemon can pause a waiting workflow. Project edits do not move repositories or change stored ticket paths, IDs, workflow or agent assignments, or branches.</p>
                   <template x-for="id in settingsProjectIDs()" :key="id">
                     <section class="settings-panel settings-project" :data-settings-project="settingsProjectRow(id).name"
                              :id="settingsFieldID(['projects', id], 'editor')" x-show="settingsOpenProject === id">
@@ -6958,7 +7063,7 @@
                   <section class="settings-panel">
                     <header class="settings-card-head">
                       <span class="settings-card-icon"><svg class="settings-icon" aria-hidden="true"><use href="#settings-icon-layers"></use></svg></span>
-                      <div><h2>Custom statuses</h2><p>Add columns a pipeline step can route to. Changes apply on reload.</p></div>
+                      <div><h2>Custom statuses</h2><p>Add columns a workflow step can route to. Changes apply on reload.</p></div>
                       <span class="settings-chip ml-auto" data-tone="accent" x-show="settingsPathDirty('statuses')">Modified</span>
                     </header>
                     <ul class="settings-status-list">
@@ -7031,11 +7136,11 @@
                     </header>
                     <div class="settings-row">
                       <div>
-                        <label :for="settingsFieldID(['display', 'pipeline_badges'])" class="settings-label">Pipeline badges</label>
+                        <label :for="settingsFieldID(['display', 'pipeline_badges'])" class="settings-label">Workflow badges</label>
                         <p class="settings-help" x-text="fieldInfo(['display', 'pipeline_badges']).help"></p>
                       </div>
                       <div class="settings-remaining-inline">
-                        <button :id="settingsFieldID(['display', 'pipeline_badges'])" type="button" role="switch" aria-label="Pipeline badges" :aria-checked="showPipelineBadges" @click="toggleShowBadges()" class="settings-switch"><span aria-hidden="true"><span></span></span></button>
+                        <button :id="settingsFieldID(['display', 'pipeline_badges'])" type="button" role="switch" aria-label="Workflow badges" :aria-checked="showPipelineBadges" @click="toggleShowBadges()" class="settings-switch"><span aria-hidden="true"><span></span></span></button>
                         <strong x-text="showPipelineBadges ? 'On' : 'Off'" aria-hidden="true"></strong>
                       </div>
                     </div>
@@ -7511,7 +7616,7 @@
                     <span class="mobile-card-row mobile-ios-meta">
                       <span x-show="ticketProjectName(ticket)" class="mobile-ios-dot" aria-hidden="true"></span>
                       <span x-show="ticketProjectName(ticket)" x-text="ticketProjectName(ticket)"></span>
-                      <span class="mobile-card-id" :title="ticket.id" x-text="ticket.id"></span>
+                      <span class="mobile-card-id" x-show="mobileSelecting || !ticketSafePRURL(ticketStoredPR(ticket)?.url)" :title="ticket.id" x-text="ticket.id"></span>
                       <span x-show="isSecondary(ticket) || remoteRunOwner(ticket)" class="mobile-ios-machine" :data-pipe-color="machineHue(ticket)" :title="mobileMachineTooltip(ticket)">
                         <span class="contents" aria-hidden="true" x-html="mobileListIcon('monitor')"></span>
                         <span class="truncate" x-text="remoteRunOwner(ticket) || sourceName(ticket)"></span>
@@ -7533,6 +7638,12 @@
                       </span>
                     </template>
                   </button>
+                  <template x-if="!mobileSelecting && ticketSafePRURL(ticketStoredPR(ticket)?.url)">
+                    <a class="mobile-ios-row-action" :href="ticketSafePRURL(ticketStoredPR(ticket).url)" target="_blank" rel="noopener noreferrer" @pointerdown.stop
+                       :title="ticketStoredPR(ticket).repo + '#' + ticketStoredPR(ticket).number + ' · ' + ticketStoredPR(ticket).branch + ' → ' + ticketStoredPR(ticket).base">
+                      <span class="mobile-ios-pill" x-text="'PR #' + ticketStoredPR(ticket).number + ' → ' + ticketStoredPR(ticket).base"></span>
+                    </a>
+                  </template>
                   <template x-if="!mobileSelecting && lifecycleNeedsReconciliation(ticket)">
                     <button type="button" class="mobile-ios-row-action" @click="lifecycleRefreshTicket(ticket)" :disabled="lifecycleBusy(ticket)"><span class="mobile-ios-pill">Refresh ticket</span></button>
                   </template>
@@ -7540,7 +7651,8 @@
                     <button type="button" class="mobile-ios-row-action" @click="mobileReply(ticket)"><span class="mobile-ios-pill">Reply</span></button>
                   </template>
                   <template x-if="!mobileSelecting && lifecycleCanQueueSaved(ticket)">
-                    <button type="button" class="mobile-ios-row-action" aria-haspopup="dialog" :aria-label="'Run ' + (parseTitleTag(ticket).rest || ticket.id)" :disabled="lifecycleBusy(ticket) || !lifecycleCanQueueSaved(ticket)" @click="openMobileRun(ticket, true)"><span class="mobile-ios-pill">Run</span></button>
+                    <button type="button" class="mobile-ios-row-action" aria-haspopup="dialog" :aria-label="'Run ' + (parseTitleTag(ticket).rest || ticket.id)" :aria-description="ticketRunInputBlock(ticket) || null"
+                            :disabled="lifecycleBusy(ticket) || !lifecycleCanQueueSaved(ticket) || !!ticketRunInputBlock(ticket)" @click="openMobileRun(ticket, true)"><span class="mobile-ios-pill">Run</span></button>
                   </template>
                   <template x-if="!mobileSelecting && ticket.status === 'open' && !lifecycleNeedsReconciliation(ticket) && scheduleChip(ticket)">
                     <button type="button" class="mobile-ios-row-action" @click="openActionsSheet(ticket)" aria-haspopup="dialog"><span class="mobile-ios-pill" x-text="scheduleChip(ticket).abs"></span></button>
@@ -8067,6 +8179,7 @@
             <div class="mobile-ticket-hero">
               <h1 class="mobile-ticket-title" x-text="parseTitleTag(selectedTicket || {}).rest || selectedTicket?.id"></h1>
               <div x-show="detailBotFiler()" x-html="detailBotAttributionMarkup"></div>
+              <div x-show="selectedTicket?.template" x-html="detailTemplateAttributionMarkup"></div>
               <div class="mobile-ticket-status-line">
                 <button type="button" class="mobile-ticket-status-button" :data-status="selectedTicket?.status"
                         :disabled="!lifecycleDestinations(selectedTicket).length || lifecycleBusy(selectedTicket) || lifecycleNeedsReconciliation(selectedTicket)" @click="openMoveSheet(selectedTicket)" aria-haspopup="dialog" :aria-label="mobileTicketStatusWord(selectedTicket) + '. Set status'">
@@ -8082,6 +8195,7 @@
               </span>
               <p x-show="isSecondary(selectedTicket)" class="text-xs text-tx-3">Source folder: <span class="font-mono whitespace-pre-wrap [overflow-wrap:anywhere]" x-text="sourceLabel(selectedTicket)"></span></p>
               <p x-show="isSecondary(selectedTicket) && !ticketCanClaim(selectedTicket)" class="text-sm text-warn" x-text="selectedTicket?.refusal_reason || 'This ticket can\'t be moved here.'"></p>
+              <p id="mobile-ticket-run-input-warning" x-show="ticketRunInputBlock()" role="status" class="text-sm text-warn" x-text="ticketRunInputBlock()"></p>
               <button type="button" x-show="scheduleLabel(selectedTicket)" @click="openScheduleSheet(selectedTicket)" class="mobile-ticket-text-button self-start" :disabled="!canSchedule(selectedTicket)" x-text="'Starts ' + scheduleLabel(selectedTicket)"></button>
             </div>
             <template x-if="detailTab === 'ticket' && needsLiveInput(selectedTicket)">
@@ -8108,7 +8222,7 @@
             </template>
             <template x-if="!mobileRunningOverview() && !isSecondary(selectedTicket) && !epicIsAgent(selectedTicket) && mobileTicketProgress.stages.length">
               <div class="mobile-ticket-stage-preview">
-                <div class="mobile-ticket-track" role="list" aria-label="Pipeline stage progress">
+                <div class="mobile-ticket-track" role="list" aria-label="Workflow stage progress">
                   <template x-for="seg in mobileTicketProgress.stages" :key="seg.name"><i role="listitem" :aria-label="seg.name + ': ' + (seg.state === 'start' ? 'Starts here' : mobileStageState(seg))" :data-stage-state="seg.state"></i></template>
                 </div>
                 <div class="mobile-ticket-stage-caption">
@@ -8173,9 +8287,10 @@
               </div>
             </section>
           </template>
+          <template x-if="ticketInputRows().length"><div x-html="detailInputsMarkup"></div></template>
           <div class="mobile-ticket-group">
             <button type="button" @click="mobileOpenTicketSubSheet('run-settings')" aria-haspopup="dialog">
-              <span><span>Run settings</span><small x-text="[selectedTicket?.pipeline, selectedTicket?.agent, displayStage() && 'from ' + displayStage()].filter(Boolean).join(' · ') || 'Pipeline, agent and stage'"></small></span><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+              <span><span>Run settings</span><small x-text="[selectedTicket?.pipeline, selectedTicket?.agent, displayStage() && 'from ' + displayStage()].filter(Boolean).join(' · ') || 'Workflow, agent and stage'"></small></span><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
             </button>
             <button type="button" x-show="mobileRelationGroups().length" @click="mobileOpenTicketSubSheet('related')" aria-haspopup="dialog">
               <span><span>Related</span><small x-text="mobileRelatedSummary()"></small></span><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
@@ -8219,10 +8334,12 @@
         </button>
       </div>
       <div x-show="!detailLoading && ticketCanControl(selectedTicket) && !mobilePrimaryAction(selectedTicket).hidden" class="mobile-detail-actions">
-        <button type="button" data-mobile-ticket-primary x-ref="runConfirmTrigger" @click="mobilePrimaryAction(selectedTicket).run()" :disabled="mobilePrimaryAction(selectedTicket).disabled" class="mobile-ticket-accent">
+        <button type="button" data-mobile-ticket-primary x-ref="runConfirmTrigger" @click="mobilePrimaryAction(selectedTicket).run()" :disabled="mobilePrimaryAction(selectedTicket).disabled" class="mobile-ticket-accent"
+                :aria-describedby="selectedTicket?.status !== 'human_review' && ticketRunInputBlock() ? 'mobile-ticket-run-input-warning' : null">
           <svg x-show="mobilePrimaryAction(selectedTicket).play" aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="m6 4 14 8-14 8z"/></svg><span x-text="mobilePrimaryAction(selectedTicket).label"></span>
         </button>
-        <button type="button" x-show="selectedTicket?.status === 'human_review'" @click="dispatchLifecycle(selectedTicket, 'retry')" :disabled="mobilePrimaryAction(selectedTicket).disabled" class="mobile-ticket-outline">Send back</button>
+        <button type="button" x-show="selectedTicket?.status === 'human_review'" @click="dispatchLifecycle(selectedTicket, 'retry')" :disabled="mobilePrimaryAction(selectedTicket).disabled || !!ticketRunInputBlock()"
+                :aria-describedby="ticketRunInputBlock() ? 'mobile-ticket-run-input-warning' : null" class="mobile-ticket-outline">Send back</button>
       </div>
       <div x-show="!detailLoading && detailTab === 'ticket' && isSecondary(selectedTicket)" class="mobile-detail-actions">
         <button type="button" @click="openMoveRun(selectedTicket, { origin: $el })" :disabled="!ticketCanClaim(selectedTicket) || claimSubmitting"
@@ -8506,7 +8623,7 @@
                 <template x-for="item in sheet.items" :key="item.key">
                   <li>
                     <strong x-text="item.title"></strong>
-                    <small x-text="item.id + ' · ' + (item.pipeline || 'No saved pipeline')"></small>
+                    <small x-text="item.id + ' · ' + (item.pipeline || 'No saved workflow')"></small>
                     <div x-show="item.result" role="status">
                       <span x-text="mobileBatchMessage(item)"></span>
                       <template x-if="item.result?.resolution === 'refresh-required'">

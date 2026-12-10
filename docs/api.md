@@ -1391,13 +1391,54 @@ Detail responses include `description` and `description_tail`, even when empty. 
 
 Browser editors change only `description` and show the protected tail read-only. Saves for one ticket remain ordered across closing and reopening its editor. Failed description drafts remain recoverable in the current page, but do not survive a page reload. Independent browser sessions still use last-write-wins for description edits.
 
+## Pull request inputs
+
+`GET /api/pr-lookup?url=...` looks up a GitHub pull request from the daemon.
+`status: found` includes a `pr` object with the PR link, repository, number,
+head branch, base branch, commit SHA, and matching project path. For a lookup
+that cannot be used, read `status` and `error`.
+
+To create a ticket with a pull request input, send that input's ID and the
+link, commit SHA, and base branch from the lookup:
+
+```json
+{
+  "template": "inspect-pr",
+  "status": "open",
+  "inputs": {
+    "pull_request": {
+      "url": "https://github.com/example-org/widget-api/pull/42",
+      "head": "1234567890abcdef1234567890abcdef12345678",
+      "base": "main",
+      "expected_branch": "feature/widget",
+      "expected_path": "~/projects/widget-api"
+    }
+  }
+}
+```
+
+The daemon uses `template` to set the title, body, and workflow. For creation
+without a template, use the usual title, body, and `pipeline` fields. The
+daemon takes `path`, `branch`, and `base_branch` from GitHub and the configured
+project. A text input takes a JSON string.
+
+Use the same input shape with `PUT /api/tickets/{id}`. Include `pipeline` in
+that request to switch workflows and set missing inputs together. If the PR's
+commit or base changed since lookup, the daemon returns `409` with
+`status: changed` and the current `pr`. Send `expected_branch` and
+`expected_path` to also detect changes to the head branch and project path.
+Review the new values before resending.
+
+`GET /api/config` lists available `templates` and includes `inputs` and
+`pushes` in workflow entries under `pipeline_infos`.
+
 ## Ticket branch fields
 
 When `branch` is empty, `GET /api/tickets` and `GET /api/tickets/{id}` include `auto_branch`. It shows the branch the daemon would assign at pickup for the ticket's path and current [branch naming](configuration.md#branch-naming) mode. The daemon does not store `auto_branch`.
 
 Ticket lists, detail responses, and `ticket_updated` events include `merge_state` and `merge_target` only for primary Done tickets with a branch and a known state. `merge_target` names the resolved base.
 
-An explicit `base_branch` must resolve to a local branch or a tracking ref such as `origin/main`. If the base resolves to a local branch, the daemon also checks `origin/<base>` when present. Without an explicit base, the daemon uses `origin/HEAD` or falls back to the checked-out branch. It does not use this fallback if the checked-out branch is the ticket branch. If the inferred default has no local branch, the daemon can use its tracking ref alone. The daemon does not fetch.
+An explicit `base_branch` must resolve to a local branch or a tracking ref such as `origin/main`. If the base resolves to a local branch, the daemon also checks `origin/<base>` when present. Without an explicit base, the daemon uses `origin/HEAD` or falls back to the checked-out branch. It does not use this fallback if the checked-out branch is the ticket branch. If the inferred default has no local branch, the daemon can use its tracking ref alone. The daemon does not fetch refs to compute merge state.
 
 The state is `merged` if any checked base meets one of these conditions:
 

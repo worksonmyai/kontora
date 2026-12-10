@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -224,16 +225,29 @@ type CreateOpts struct {
 	TaskID   string
 	Branch   string
 	// Base names the branch the work branch starts from. Empty means the
-	// repository's default branch. It is read only when the worktree is first
-	// created; an existing worktree for Branch is reused as-is.
-	Base string
+	// repository's default branch. For a pull request, Base must name its
+	// target branch. The checkout starts from the PR head instead.
+	Base        string
+	PullRequest *PullRequestCheckout
 	// BeforeAdd records preparation for a new checkout before Git can register it.
 	// It is not called when reusing an existing checkout.
 	BeforeAdd func(path string) error
 }
 
-func (m *Manager) Create(opts CreateOpts) (wtPath string, created bool, err error) {
-	err = withBranchOwnership(opts.RepoPath, func(_ string, leases map[string]BranchOwnership) error {
+func (m *Manager) Create(opts CreateOpts) (string, bool, error) {
+	return m.CreateContext(context.Background(), opts)
+}
+
+func (m *Manager) CreateContext(ctx context.Context, opts CreateOpts) (wtPath string, created bool, err error) {
+	if opts.PullRequest != nil {
+		if err := ValidatePullRequestBranches(opts.Branch, opts.Base); err != nil {
+			return "", false, err
+		}
+	}
+	err = withBranchOwnership(opts.RepoPath, func(leasePath string, leases map[string]BranchOwnership) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := refuseOwned(opts.RepoPath, leases, opts.Branch, m.Path(opts.RepoName, opts.TaskID)); err != nil {
 			return err
 		}
@@ -241,7 +255,12 @@ func (m *Manager) Create(opts CreateOpts) (wtPath string, created bool, err erro
 			return err
 		}
 		var createErr error
-		wtPath, created, createErr = m.create(opts, leases)
+		if opts.PullRequest != nil {
+			common := filepath.Dir(filepath.Dir(leasePath))
+			wtPath, created, createErr = m.createPullRequest(ctx, opts, common)
+		} else {
+			wtPath, created, createErr = m.create(opts, leases)
+		}
 		return createErr
 	})
 	return wtPath, created, err
@@ -335,8 +354,7 @@ func (m *Manager) create(opts CreateOpts, leases map[string]BranchOwnership) (wt
 // repository's default branch. A non-empty base must name a branch: it is
 // looked up as a local branch first, then as a remote-tracking branch, so
 // "develop" and "origin/develop" both work while tags, raw SHAs, and revisions
-// like "HEAD~1" do not. Kontora never fetches, so a branch that exists only on
-// the remote does not resolve.
+// like "HEAD~1" do not. ResolveBase does not fetch from remotes.
 func ResolveBase(repoPath, base string) (string, error) {
 	base = strings.TrimSpace(base)
 	if base == "" {

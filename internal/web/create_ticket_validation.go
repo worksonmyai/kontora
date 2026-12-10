@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,13 +18,13 @@ func ValidateCreateTicketRequest(ctx context.Context, req *CreateTicketRequest) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if req.Title == "" {
+	if req.Title == "" && req.Template == "" {
 		return errors.New("title is required")
 	}
-	if req.Path == "" {
+	if req.Path == "" && req.Template == "" && !req.hasPRInputCandidate() {
 		return errors.New("path is required")
 	}
-	if containsNewline(req.Title) || containsNewline(req.Path) || containsNewline(req.Pipeline) || containsNewline(req.Status) || containsNewline(req.Agent) {
+	if containsNewline(req.Title) || containsNewline(req.Path) || containsNewline(req.Pipeline) || containsNewline(req.Status) || containsNewline(req.Agent) || containsNewline(req.Template) {
 		return errors.New("fields must not contain newlines")
 	}
 	if req.Status != "" && req.Status != "todo" && req.Status != "open" {
@@ -52,6 +53,15 @@ func ValidateCreateTicketRequest(ctx context.Context, req *CreateTicketRequest) 
 		*field.value = value
 	}
 	return ctx.Err()
+}
+
+func (req CreateTicketRequest) hasPRInputCandidate() bool {
+	for _, raw := range req.Inputs {
+		if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateTicketBranch normalizes an optional branch name and validates its

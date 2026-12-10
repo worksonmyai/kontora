@@ -44,7 +44,9 @@ hand before the ticket runs.
 | `path` | yes | Repository the ticket works in. `~` is expanded at runtime. |
 | `pipeline` | no | Configured pipeline name, stored at creation or initialization. Empty means standalone with the ticket's agent or `default_agent`. |
 | `agent` | no | Agent override for this ticket. Replaces the pipeline's agent at every stage. |
-| `base_branch` | no | Branch the work branch starts from. Empty means the repository's default branch. |
+| `base_branch` | no | Branch the work branch starts from for an ordinary ticket, or the pull request's base branch for a PR ticket. Empty means the repository's default branch. |
+| `template` | no | ID of the template used to create the ticket. |
+| `inputs` | no | Workflow input IDs mapped to values. Edit pull request inputs in the dashboard. |
 | `created` | no | RFC 3339 timestamp. Set by `kontora new`. |
 | `scheduled_at` | no | RFC 3339 instant at which the daemon moves an `open` ticket to `todo`. See the scheduled pickup section. |
 | `deps` | no | Ids this ticket waits on. |
@@ -56,6 +58,10 @@ For ordinary tickets, creation and initialization store resolved defaults in
 frontmatter. See `kontora skills show pipelines "Default selection"` for pipeline precedence and opt-outs.
 Passive epics skip these defaults at creation. They reject pipelines but accept an explicit agent without starting it.
 Activation resolves the supervisor agent without assigning the supervisor a pipeline.
+
+For tickets with a pull request input, the daemon fetches the PR's head branch
+from `origin` before preparing the worktree. `path`, `branch`, and `base_branch`
+must match the saved input and project. Edit the input to change the pull request.
 
 Any field not listed here is preserved through a round trip. The daemon does
 not remove or overwrite fields it does not recognise.

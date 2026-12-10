@@ -461,6 +461,9 @@ func (s *Service) SetStage(id, stage string) (Result, error) {
 // project default fills a field instead of replacing a value the ticket chose.
 // "none" is how a caller asks for the field to be cleared.
 func (s *Service) resolveInitFields(cfg *config.Config, t *ticket.Ticket, req InitRequest) (pipeline, agent string, err error) {
+	if t.PullRequest() != nil && (req.Path != "" && req.Path != t.Path || req.Branch != "" && req.Branch != t.Branch) {
+		return "", "", fmt.Errorf("%w: path and branch follow the pull request; edit the pull request input", ErrInvalidState)
+	}
 	// The project is keyed by the path the ticket ends up with, which req.Path
 	// overrides when set.
 	repoPath := req.Path

@@ -1,4 +1,5 @@
 import { DETAIL_METADATA } from './detail_markup/metadata.js';
+import { DETAIL_INPUTS, DETAIL_TEMPLATE_ATTRIBUTION, DETAIL_WORKFLOW_INPUT_DIALOG } from './detail_markup/inputs.js';
 import { DETAIL_RELATIONSHIPS } from './detail_markup/relationships.js';
 import { DETAIL_NOTES } from './detail_markup/notes.js';
 import { DETAIL_SESSION_CONTROLS } from './detail_markup/session.js';
@@ -55,6 +56,9 @@ const RUN_STATE = { complete: 'done', failed: 'failed', protocol_error: 'failed'
 export function kontoraDetailMarkup() {
   return {
     detailMetadataMarkup: DETAIL_METADATA,
+    detailInputsMarkup: DETAIL_INPUTS,
+    detailTemplateAttributionMarkup: DETAIL_TEMPLATE_ATTRIBUTION,
+    detailWorkflowInputDialogMarkup: DETAIL_WORKFLOW_INPUT_DIALOG,
     detailRelationshipsMarkup: DETAIL_RELATIONSHIPS,
     detailNotesMarkup: DETAIL_NOTES,
     detailSessionControlsMarkup: DETAIL_SESSION_CONTROLS,

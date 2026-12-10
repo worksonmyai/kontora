@@ -138,7 +138,11 @@ func runPreviewSnapshot(t *ticket.Ticket) *ticket.Ticket {
 
 // CreateTicket creates a new ticket file and registers it in the daemon.
 func (d *Daemon) CreateTicket(req web.CreateTicketRequest) (web.TicketInfo, error) {
-	return d.createTicket(context.Background(), req)
+	return d.CreateTicketContext(context.Background(), req)
+}
+
+func (d *Daemon) CreateTicketContext(ctx context.Context, req web.CreateTicketRequest) (web.TicketInfo, error) {
+	return d.createTicket(ctx, req)
 }
 
 func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) (web.TicketInfo, error) {
@@ -161,6 +165,10 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 		}
 	}
 
+	inputs, err := prepareCreateTicketInputs(ctx, cfg, &req)
+	if err != nil {
+		return web.TicketInfo{}, err
+	}
 	prepared, err := cli.PrepareNewTicket(cfg, cli.NewOpts{
 		Path:           req.Path,
 		Pipeline:       req.Pipeline,
@@ -170,6 +178,7 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 		Body:           req.Body,
 		Branch:         req.Branch,
 		BaseBranch:     req.BaseBranch,
+		RemoteBase:     inputs.PullRequest() != nil,
 		ScheduledAt:    req.ScheduledAt,
 		Kind:           req.Kind,
 		Parent:         req.Parent,
@@ -183,15 +192,12 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 	if err != nil {
 		return web.TicketInfo{}, fmt.Errorf("parsing prepared ticket: %w", err)
 	}
+	if err := validateRequiredInputs(cfg.Pipelines[t.Pipeline].Inputs, inputs); err != nil {
+		return web.TicketInfo{}, err
+	}
 	chain := botTriggerChain(ctx)
-	if at, scheduled := t.Schedule(); scheduled && len(chain) > 0 {
-		if err := t.SetScheduleWithTriggerChain(at, chain); err != nil {
-			return web.TicketInfo{}, fmt.Errorf("recording scheduled ticket ancestry: %w", err)
-		}
-		prepared.Data, err = t.Marshal()
-		if err != nil {
-			return web.TicketInfo{}, fmt.Errorf("serializing scheduled ticket: %w", err)
-		}
+	if err := applyTicketCreationFields(t, req.Template, inputs, chain, &prepared); err != nil {
+		return web.TicketInfo{}, err
 	}
 	path := filepath.Join(config.ExpandTilde(cfg.TicketsDir), prepared.ID+".md")
 	var write event.PluginWrite
@@ -200,6 +206,9 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 	}
 	var info web.TicketInfo
 	err = d.withTicketMutationScope(ctx, notify.OriginObserved, func(repo app.MutationRepository) error {
+		if (req.Template != "" || len(inputs) > 0) && d.config() != cfg {
+			return fmt.Errorf("%w: configuration changed during ticket creation; retry", web.ErrInvalidState)
+		}
 		if t.Parent != "" {
 			parent, err := repo.Get(t.Parent)
 			if err != nil {
@@ -234,6 +243,34 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 		return web.TicketInfo{}, fmt.Errorf("creating ticket: %w", mapAppError(err))
 	}
 	return info, nil
+}
+
+func applyTicketCreationFields(t *ticket.Ticket, template string, inputs ticket.InputValues, chain []string, prepared *cli.PreparedNewTicket) error {
+	at, scheduled := t.Schedule()
+	if template == "" && len(inputs) == 0 && (!scheduled || len(chain) == 0) {
+		return nil
+	}
+	if scheduled && len(chain) > 0 {
+		if err := t.SetScheduleWithTriggerChain(at, chain); err != nil {
+			return fmt.Errorf("recording scheduled ticket ancestry: %w", err)
+		}
+	}
+	if template != "" {
+		if err := t.SetField("template", template); err != nil {
+			return err
+		}
+	}
+	if len(inputs) > 0 {
+		if err := t.SetField("inputs", inputs); err != nil {
+			return err
+		}
+	}
+	data, err := t.Marshal()
+	if err != nil {
+		return fmt.Errorf("serializing ticket: %w", err)
+	}
+	prepared.Data = data
+	return nil
 }
 
 // UploadTicket imports a ticket from raw .md file content.
@@ -497,7 +534,8 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 	pipelines := slices.Sorted(maps.Keys(cfg.Pipelines))
 	infos := make([]web.PipelineInfo, len(pipelines))
 	for i, name := range pipelines {
-		steps := cfg.Pipelines[name].Legacy
+		pipeline := cfg.Pipelines[name]
+		steps := pipeline.Legacy
 		stageNames := make([]string, len(steps))
 		maxRetries := make([]int, len(steps))
 		for j, s := range steps {
@@ -509,7 +547,14 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 			defaultAgent = steps[0].Agent
 		}
 		infos[i] = web.PipelineInfo{Name: name, Stages: stageNames, MaxRetries: maxRetries, DefaultAgent: defaultAgent,
-			GraphDefinition: app.BuildGraphDefinitionWithCatalog(cfg.Pipelines[name].Graph, catalog)}
+			Inputs: append([]config.InputDefinition{}, pipeline.Inputs...), Pushes: pipeline.Pushes,
+			GraphDefinition: app.BuildGraphDefinitionWithCatalog(pipeline.Graph, catalog)}
+	}
+	templates := make([]web.TemplateInfo, 0, len(cfg.Templates))
+	for _, id := range slices.Sorted(maps.Keys(cfg.Templates)) {
+		tmpl := cfg.Templates[id]
+		tmpl.Inputs = append([]config.InputDefinition{}, tmpl.Inputs...)
+		templates = append(templates, web.TemplateInfo{ID: id, TicketTemplate: tmpl})
 	}
 	agents := slices.Sorted(maps.Keys(cfg.Agents))
 	agentInfos := make([]web.AgentInfo, len(agents))
@@ -533,6 +578,7 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		projects[i] = web.ProjectInfo{
 			Name:              name,
 			Path:              p.Path,
+			GitHubRepo:        p.GitHubRepository(name),
 			ResolvedPath:      config.NormalizeRepoPath(p.Path),
 			Pipeline:          p.Pipeline,
 			EpicChildPipeline: p.EpicChildPipeline,
@@ -571,6 +617,7 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		Settings:        settings,
 		Pipelines:       pipelines,
 		PipelineInfos:   infos,
+		Templates:       templates,
 		Agents:          agents,
 		AgentInfos:      agentInfos,
 		BotAgents:       botAgents,
@@ -920,13 +967,8 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 			return nil
 		}
 		cfg := d.config()
-		if err := app.ValidateWorkflowReentry(cfg, t); err != nil {
+		if err := validateTicketRunRequest(cfg, t); err != nil {
 			return err
-		}
-		switch t.Status { //nolint:exhaustive // only open and todo can be run
-		case ticket.StatusOpen, ticket.StatusTodo:
-		default:
-			return fmt.Errorf("%w: cannot run ticket in status %s (must be open or todo)", web.ErrInvalidState, t.Status)
 		}
 		if t.IsAgentEpic() {
 			if cfg != initialCfg {
@@ -981,6 +1023,19 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 	(&daemonRuntime{d: d}).Enqueue(&ticket.Ticket{ID: id, Kontora: true})
 	d.broadcastTicketUpdateLocking(id)
 	d.signalSchedule()
+	return nil
+}
+
+func validateTicketRunRequest(cfg *config.Config, t *ticket.Ticket) error {
+	if err := app.ValidateWorkflowReentry(cfg, t); err != nil {
+		return err
+	}
+	if t.Status != ticket.StatusOpen && t.Status != ticket.StatusTodo {
+		return fmt.Errorf("%w: cannot run ticket in status %s (must be open or todo)", web.ErrInvalidState, t.Status)
+	}
+	if err := validateWorkflowLaunchInputs(cfg, t); err != nil {
+		return fmt.Errorf("%w: %w", web.ErrInvalidState, err)
+	}
 	return nil
 }
 
@@ -1504,9 +1559,12 @@ func (d *Daemon) setChildOrder(ctx context.Context, id string, children []string
 }
 
 // UpdateTicket updates body and frontmatter fields of a ticket.
-// Allowed in statuses: open, todo, paused.
 func (d *Daemon) UpdateTicket(id string, req web.UpdateTicketRequest) error {
-	return d.updateTicket(context.Background(), id, req)
+	return d.UpdateTicketContext(context.Background(), id, req)
+}
+
+func (d *Daemon) UpdateTicketContext(ctx context.Context, id string, req web.UpdateTicketRequest) error {
+	return d.updateTicket(ctx, id, req)
 }
 
 func (d *Daemon) updateTicket(ctx context.Context, id string, req web.UpdateTicketRequest) error {
@@ -1534,32 +1592,13 @@ func (d *Daemon) updateTicketWithinMutation(ctx context.Context, id string, req 
 		return "", admissionErr
 	}
 	defer release()
-	var prepared *app.PreparedExecutionSettings
-	if req.Path != nil || req.Branch != nil {
-		if err := lockWithContext(ctx, &d.mu); err != nil {
-			return "", err
-		}
-		ts, ok := d.tickets[id]
-		if !ok {
-			d.mu.Unlock()
-			return "", web.ErrTicketNotFound
-		}
-		path := ts.filePath
-		d.mu.Unlock()
-		proposal, err := ticket.ParseFile(path)
-		if err != nil {
-			return "", err
-		}
-		if err := applyTicketUpdate(d.config(), proposal, req); err != nil {
-			return "", mapAppError(err)
-		}
-		prepared, err = d.buildServiceContext(ctx).PrepareExecutionSettings(proposal)
-		if err != nil {
-			return "", mapAppError(err)
-		}
+	cfg := d.config()
+	prepared, inputUpdate, err := d.prepareTicketUpdate(ctx, cfg, id, req)
+	if err != nil {
+		return "", err
 	}
 	var savedBodyHash string
-	err := d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
+	err = d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		st, err := repo.Get(id)
 		if err != nil {
 			return err
@@ -1568,11 +1607,22 @@ func (d *Daemon) updateTicketWithinMutation(ctx context.Context, id string, req 
 		if expectedBodyHash != "" && ticket.BodyHash(t.Body) != expectedBodyHash {
 			return ticket.ErrBodyChanged
 		}
-		cfg := d.config() // Reload publishes under the same d.mu held by this mutation.
-		if !t.IsPassiveEpic() && (t.IsRunning() || !cfg.StatusAllowsEdit(string(t.Status))) {
+		liveCfg := d.config() // Reload publishes under the same d.mu held by this mutation.
+		if !t.IsPassiveEpic() && (t.IsRunning() || !liveCfg.StatusAllowsEdit(string(t.Status))) {
 			return fmt.Errorf("%w: cannot edit ticket %s in status %s", web.ErrInvalidState, id, t.Status)
 		}
-		if err := applyTicketUpdate(cfg, t, req); err != nil {
+		if (inputUpdate != nil || req.Pipeline != nil) && liveCfg != cfg {
+			return fmt.Errorf("%w: configuration changed during ticket edit; retry", web.ErrInvalidState)
+		}
+		if inputUpdate == nil && needsInputUpdate(liveCfg, t, req) {
+			return fmt.Errorf("%w: ticket workflow or inputs changed during edit; retry", web.ErrInvalidState)
+		}
+		if inputUpdate != nil {
+			if err := d.guardInputUpdateLocked(liveCfg, t, inputUpdate); err != nil {
+				return err
+			}
+		}
+		if err := inputUpdate.apply(liveCfg, t, req); err != nil {
 			return err
 		}
 		if prepared != nil {
@@ -1595,7 +1645,47 @@ func (d *Daemon) updateTicketWithinMutation(ctx context.Context, id string, req 
 	return savedBodyHash, nil
 }
 
+func (d *Daemon) prepareTicketUpdate(ctx context.Context, cfg *config.Config, id string, req web.UpdateTicketRequest) (*app.PreparedExecutionSettings, *preparedInputUpdate, error) {
+	if req.Path == nil && req.Branch == nil && req.Inputs == nil && req.Pipeline == nil {
+		return nil, nil, nil
+	}
+	if err := lockWithContext(ctx, &d.mu); err != nil {
+		return nil, nil, err
+	}
+	ts, ok := d.tickets[id]
+	if !ok {
+		d.mu.Unlock()
+		return nil, nil, web.ErrTicketNotFound
+	}
+	path := ts.filePath
+	d.mu.Unlock()
+	before, err := ticket.ParseFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	inputUpdate, err := prepareInputUpdate(ctx, cfg, before, req)
+	if err != nil {
+		return nil, nil, err
+	}
+	if req.Path == nil && req.Branch == nil && (inputUpdate == nil || inputUpdate.binding == nil) {
+		return nil, inputUpdate, nil
+	}
+	proposal := before.Clone()
+	if err := inputUpdate.apply(cfg, proposal, req); err != nil {
+		return nil, nil, mapAppError(err)
+	}
+	prepared, err := d.buildServiceContext(ctx).PrepareExecutionSettings(proposal)
+	return prepared, inputUpdate, mapAppError(err)
+}
+
 func applyTicketUpdate(cfg *config.Config, t2 *ticket.Ticket, req web.UpdateTicketRequest) error {
+	if req.Inputs != nil {
+		return invalidTicketInput("workflow inputs can only be edited on the primary board")
+	}
+	if t2.PullRequest() != nil && (req.Path != nil && *req.Path != t2.Path ||
+		req.Branch != nil && *req.Branch != t2.Branch || req.BaseBranch != nil && *req.BaseBranch != t2.BaseBranch) {
+		return fmt.Errorf("%w: path, branch and base branch follow the pull request; edit the pull request input", web.ErrInvalidState)
+	}
 	if err := validateNotifyFields(cfg, req.Notify, req.NotifyChannels); err != nil {
 		return err
 	}
@@ -1603,6 +1693,9 @@ func applyTicketUpdate(cfg *config.Config, t2 *ticket.Ticket, req web.UpdateTick
 		pipeline := config.ClearNone(*req.Pipeline)
 		if pipeline != t2.Pipeline {
 			if err := app.ValidatePipelineEdit(cfg, t2, pipeline); err != nil {
+				return err
+			}
+			if err := validateRequiredInputs(cfg.Pipelines[pipeline].Inputs, t2.Inputs); err != nil {
 				return err
 			}
 			if err := t2.SetField("pipeline", pipeline); err != nil {

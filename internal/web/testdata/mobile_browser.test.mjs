@@ -4492,36 +4492,31 @@ describe('mobile polish presentation', { concurrency: 2 }, () => {
         await immediateFocus(assistant.getByLabel('Message the assistant', { exact: true }));
         await polishMotion(page, reducedMotion);
         await phoneDestination(page, 'Tickets').click();
-        for (const heading of ['New ticket']) {
-          await page.getByRole('button', { name: heading, exact: true }).click();
-          const dialog = heading === 'New ticket' ? page.locator('#new-view') : page.getByRole('dialog', { name: heading, exact: true });
-          await visible(dialog);
-          assert.equal(await dialog.getByRole('heading', { name: heading, exact: true }).count(), 1);
-          assert.equal(await dialog.getByText(heading, { exact: true }).count(), 1, 'Content does not repeat its heading');
-          // The full New page keeps the shared form's technical typography;
-          // mobile-label/mobile-prose roles belong to sheets, not that page.
-          if (heading !== 'New ticket') await polishTypography(dialog);
-          await polishControls(dialog);
-          await immediateFocus(dialog.getByRole('button', { name: heading === 'New ticket' ? 'Return to board' : 'Close', exact: true }));
-          await polishMotion(page, reducedMotion);
-          if (heading === 'New ticket') {
-            const submit = dialog.getByRole('button', { name: 'Save draft', exact: true });
-            assert.equal(await submit.isDisabled(), true);
-            assert.ok(await submit.evaluate(el => parseFloat(getComputedStyle(el).opacity) < 1 || getComputedStyle(el).cursor === 'not-allowed'), 'Disabled state differs beyond color');
-            await immediateFocus(model(page, 'createForm.title'));
-            await model(page, 'createForm.title').fill('Recoverable creation error');
-            await model(page, 'createForm.path').fill('/fixtures/repository-with-a-long-name');
-            fixture.behavior.createFailure = 'Fixture error: draft retained. Please retry.';
-            await submit.click();
-            const error = dialog.getByRole('alert');
-            await visible(error);
-            assert.equal(await error.textContent(), fixture.behavior.createFailure);
-            assert.ok(await error.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 14), 'Full-page validation remains readable');
-            await polishControls(dialog);
-          }
-          if (heading === 'New ticket') await dialog.getByRole('button', { name: 'Return to board', exact: true }).click();
-          else await closeCaptureSheet(page);
-        }
+        await page.getByRole('button', { name: 'New ticket', exact: true }).click();
+        const newTicket = page.locator('#new-view');
+        const newHeader = page.locator('.mobile-chrome');
+        const returnToBoard = newHeader.getByRole('button', { name: 'Return to board', exact: true });
+        await visible(newTicket);
+        await expect(newHeader.getByText('New ticket', { exact: true })).toBeVisible();
+        await expect(newTicket.getByText('New ticket', { exact: true }).filter({ visible: true })).toHaveCount(0);
+        await polishControls(newHeader);
+        await polishControls(newTicket);
+        await immediateFocus(returnToBoard);
+        await polishMotion(page, reducedMotion);
+        const submit = newTicket.getByRole('button', { name: 'Save draft', exact: true });
+        assert.equal(await submit.isDisabled(), true);
+        assert.ok(await submit.evaluate(el => parseFloat(getComputedStyle(el).opacity) < 1 || getComputedStyle(el).cursor === 'not-allowed'), 'Disabled state differs beyond color');
+        await immediateFocus(model(page, 'createForm.title'));
+        await model(page, 'createForm.title').fill('Recoverable creation error');
+        await model(page, 'createForm.path').fill('/fixtures/repository-with-a-long-name');
+        fixture.behavior.createFailure = 'Fixture error: draft retained. Please retry.';
+        await submit.click();
+        const error = newTicket.getByRole('alert');
+        await visible(error);
+        assert.equal(await error.textContent(), fixture.behavior.createFailure);
+        assert.ok(await error.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 14), 'Full-page validation remains readable');
+        await polishControls(newTicket);
+        await returnToBoard.click();
         await openTicket(page, 'kon-draft');
         await detail.getByRole('button', { name: 'Ticket menu', exact: true }).click();
         const actions = page.getByRole('dialog', { name: 'Ticket actions', exact: true });
@@ -7465,7 +7460,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       await details.click();
       await expect(drawer.getByRole('button', { name: 'Close session details' })).toBeFocused();
       await expect(drawer.getByText('tmux · kon-live', { exact: true })).toBeVisible();
-      await expect(drawer.getByText('pipeline', { exact: true })).toBeVisible();
+      await expect(drawer.getByText('workflow', { exact: true })).toBeVisible();
       await expect(drawer.getByText('agent', { exact: true })).toBeVisible();
       await capture('details');
       assert.deepEqual(await host.boundingBox(), compactBox);
@@ -12765,8 +12760,8 @@ test('Stats compact filters and agent metrics fit outside chart scrollers', asyn
     const ranges = stats.getByRole('group', { name: 'Stats range' });
     await ranges.getByRole('button', { name: '1d', exact: true }).tap();
     await expect(ranges.getByRole('button', { name: '1d', exact: true })).toHaveAttribute('aria-pressed', 'true');
-    for (const name of ['Project', 'Pipeline']) {
-      const option = stats.getByRole('combobox', { name: new RegExp('^' + name, 'i') });
+    for (const name of ['Project', 'Workflow']) {
+      const option = stats.getByRole('combobox', { name, exact: true });
       await inViewport(option);
       assert.ok((await option.boundingBox()).height >= 44);
     }
@@ -12923,7 +12918,7 @@ test('Stats combines project and pipeline filters and clears only the selected f
     const initial = populatedStats();
     await expect(shipped.getByText(String(initial.totals.shipped), { exact: true })).toBeVisible();
     const projectFilter = stats.getByRole('combobox', { name: /^project/i });
-    const pipelineFilter = stats.getByRole('combobox', { name: /^pipeline/i });
+    const pipelineFilter = stats.getByRole('combobox', { name: 'Workflow', exact: true });
     for (const { control, value, filters, count } of [
       { control: projectFilter, value: project, filters: { project }, count: 6 },
       { control: pipelineFilter, value: pipeline, filters: { project, pipeline }, count: 2 },

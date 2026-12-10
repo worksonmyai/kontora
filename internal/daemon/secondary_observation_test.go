@@ -102,7 +102,7 @@ func TestSecondaryDetailWaitsForCompleteRevision(t *testing.T) {
 	assert.Equal(t, revision, got.info.Revision)
 	_, err = d.UpdateSecondaryTicket(source, "review", web.UpdateTicketRequest{Description: new("# Unseen\n")})
 	require.NoError(t, err)
-	_, err = d.ClaimSecondaryTicket(source, "review", got.info.Revision)
+	_, err = d.ClaimSecondaryTicket(source, "review", web.SecondaryClaimRequest{Revision: got.info.Revision})
 	require.ErrorContains(t, err, "revision changed")
 	assert.FileExists(t, path)
 	assert.NoFileExists(t, filepath.Join(h.tasksDir, "review.md"))

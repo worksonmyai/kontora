@@ -1689,9 +1689,8 @@ func applyTicketUpdate(cfg *config.Config, t2 *ticket.Ticket, req web.UpdateTick
 	if req.Inputs != nil {
 		return invalidTicketInput("workflow inputs can only be edited on the primary board")
 	}
-	if t2.PullRequest() != nil && (req.Path != nil && *req.Path != t2.Path ||
-		req.Branch != nil && *req.Branch != t2.Branch || req.BaseBranch != nil && *req.BaseBranch != t2.BaseBranch) {
-		return fmt.Errorf("%w: path, branch and base branch follow the pull request; edit the pull request input", web.ErrInvalidState)
+	if err := validatePullRequestSettings(t2, req.Path, req.Branch, req.BaseBranch); err != nil {
+		return err
 	}
 	if err := validateNotifyFields(cfg, req.Notify, req.NotifyChannels); err != nil {
 		return err
@@ -1746,6 +1745,14 @@ func applyTicketUpdate(cfg *config.Config, t2 *ticket.Ticket, req web.UpdateTick
 		return t2.SetDescription(*req.Description)
 	}
 
+	return nil
+}
+
+func validatePullRequestSettings(t *ticket.Ticket, path, branch, baseBranch *string) error {
+	if t.PullRequest() != nil && (path != nil && *path != t.Path ||
+		branch != nil && *branch != t.Branch || baseBranch != nil && *baseBranch != t.BaseBranch) {
+		return fmt.Errorf("%w: path, branch and base branch follow the pull request; edit the pull request input", web.ErrInvalidState)
+	}
 	return nil
 }
 

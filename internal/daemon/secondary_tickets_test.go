@@ -387,7 +387,7 @@ func TestSecondaryClaim(t *testing.T) {
 			source := d.ListTicketSources()[0].ID
 			info, err := d.GetSecondaryTicket(source, "claim")
 			require.NoError(t, err)
-			got, err := d.ClaimSecondaryTicket(source, "claim", info.Revision)
+			got, err := d.ClaimSecondaryTicket(source, "claim", web.SecondaryClaimRequest{Revision: info.Revision})
 			if tc.conflict {
 				require.Error(t, err)
 				assert.Nil(t, info.RunPreview)
@@ -406,6 +406,7 @@ func TestSecondaryClaim(t *testing.T) {
 			assert.Equal(t, local.RunPreview, info.RunPreview)
 			assert.Equal(t, local.Blockers, info.Blockers)
 			assert.Empty(t, got.Source)
+			assert.Nil(t, got.RunPreview)
 			assert.Equal(t, "open", got.Status)
 			assert.Empty(t, got.Stage)
 			assert.Empty(t, got.ClaimedBy)
@@ -480,7 +481,7 @@ func TestBugHuntT3FailedClaimDoesNotRecoverUnrelatedTransfer(t *testing.T) {
 	source := d.ListTicketSources()[0].ID
 	info, err := d.GetSecondaryTicket(source, claim)
 	require.NoError(t, err)
-	_, err = d.ClaimSecondaryTicket(source, claim, info.Revision)
+	_, err = d.ClaimSecondaryTicket(source, claim, web.SecondaryClaimRequest{Revision: info.Revision})
 	require.ErrorIs(t, err, web.ErrInvalidState)
 	require.ErrorContains(t, err, "unsafe transfer directory")
 
@@ -491,7 +492,7 @@ func TestBugHuntT3FailedClaimDoesNotRecoverUnrelatedTransfer(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 
 	require.NoError(t, os.Remove(capturePath))
-	claimed, err := d.ClaimSecondaryTicket(source, claim, info.Revision)
+	claimed, err := d.ClaimSecondaryTicket(source, claim, web.SecondaryClaimRequest{Revision: info.Revision})
 	require.NoError(t, err)
 	assert.Equal(t, claim, claimed.ID)
 }
@@ -522,7 +523,7 @@ func TestSecondaryClaimSeedsLifecycleWithoutCreatingTicket(t *testing.T) {
 	source := d.ListTicketSources()[0].ID
 	info, err := d.GetSecondaryTicket(source, id)
 	require.NoError(t, err)
-	claimed, err := d.ClaimSecondaryTicket(source, id, info.Revision)
+	claimed, err := d.ClaimSecondaryTicket(source, id, web.SecondaryClaimRequest{Revision: info.Revision})
 	require.NoError(t, err)
 	require.Equal(t, "open", claimed.Status)
 	require.Empty(t, events)

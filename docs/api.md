@@ -538,7 +538,7 @@ configured source ID, never a client-supplied filesystem path.
 | `GET /api/sources/{source}/tickets` | Secondary tickets across all statuses. |
 | `GET /api/sources/{source}/tickets/{id}` | Source-local detail, relations, revision, and capabilities. |
 | `PUT /api/sources/{source}/tickets/{id}` | Existing editable fields, regardless of status. Rejects unknown or lifecycle fields. |
-| `POST /api/sources/{source}/tickets/{id}/claim` | Claim into primary using `{"revision":"REVIEWED_REVISION"}`. Returns primary detail without starting execution. |
+| `POST /api/sources/{source}/tickets/{id}/claim` | Claim into primary using `{"revision":"REVIEWED_REVISION"}` and optional `settings`. Returns primary detail without starting execution. |
 
 The secondary list returns a JSON array of all tickets if you omit `archived`.
 Use `?archived=exclude` to omit tickets with `status: archived`, or
@@ -559,6 +559,12 @@ Unavailable sources refuse edits and Claim. Controlled boards remain browse-only
 
 Claim checks both boards under local locks and refuses revision changes, running
 markers, unsafe files, destination collisions, and reserved primary identities.
+For ordinary tickets, `settings` can include `pipeline`, `agent`, `path`, `branch`,
+`base_branch`, `notify`, and `notify_channels`. Omit fields you want to keep. Set
+`pipeline` to `none` or `""` for a single run without stages. Set `notify` to `[]`
+to turn off notifications, or `notify_channels` to `[]` to use the default channels.
+Claim validates edits against the destination daemon’s config and writes them only
+to the destination file. It returns `run_preview` for edited, enrolled tickets.
 See [Claim rules and coordination limits](tickets.md#claim-from-a-secondary-folder).
 Imported history rows expose `imported: true`; activity lookup refuses those runs,
 and cost/statistics enrichment excludes them without reusing their run indexes.

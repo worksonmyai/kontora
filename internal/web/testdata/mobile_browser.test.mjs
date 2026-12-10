@@ -14063,6 +14063,7 @@ describe('secondary handoff', () => {
   const id = 'kon-handoff';
   const claimPath = `/api/sources/${source}/tickets/${id}/claim`;
   const runPath = `/api/tickets/${id}/run`;
+  const chainRead = `GET /api/tickets/${id}/chain`;
   const record = (extra = {}) => ticket(id, 'Ticket to hand off', { source, can_claim: true, can_control: false,
     revision: 'reviewed', status: 'human_review', stage: 'code', branch: 'reviewed-branch', ...extra });
 
@@ -14133,6 +14134,7 @@ describe('secondary handoff', () => {
         return;
       }
       await expect.poll(() => new URL(page.url()).hash).toBe(`#/t/${id}`);
+      await expect.poll(() => fixture.requests.includes(chainRead)).toBe(true);
       await expect(dialog).toBeHidden();
       if (mode === 'setup') await expect(page.getByRole('button', { name: 'Set up and run', exact: true })).toBeVisible();
       if (queues) await expect(page.getByRole('button', { name: 'Unqueue', exact: true })).toBeVisible();
@@ -14143,6 +14145,90 @@ describe('secondary handoff', () => {
       assert.equal(fixture.records.get(`primary/${id}`).status, queues ? 'todo' : 'open');
       assert.equal(fixture.requests.filter(r => r === 'POST ' + runPath).length, queues || mode === 'run refused' ? 1 : 0);
     }, { records: [starting], claimOverrides: mode === 'changed settings' ? { branch: 'different-branch' } : {} });
+  });
+
+  for (const [action, width, theme] of [
+    ['Move & run', 1280, 'dark'], ['Move only', 320, 'light'],
+  ]) test(`secondary handoff: edit settings and ${action.toLowerCase()}`, async t => {
+    const starting = record({ agent_override: true, base_branch: 'main', ...(action === 'Move & run' ? {
+      agent: '', run_preview: { kind: 'check', stages: ['plan'], saved_agent: 'fixture-agent' },
+    } : {}) });
+    await withPage(t, width, theme, async (page, fixture) => {
+      await openTicket(page, id, source);
+      await page.getByRole('button', { name: 'Run here…', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: `Run ${id} here`, exact: true });
+      const workflow = dialog.getByLabel('workflow', { exact: true });
+      const edit = dialog.getByRole('button', { name: 'Edit', exact: true });
+      const reset = dialog.getByRole('button', { name: 'Reset', exact: true });
+      const run = dialog.getByRole('button', { name: 'Move & run', exact: true });
+      await edit.click();
+      await expect(workflow).toBeFocused();
+      await expect(workflow).toHaveValue('standard');
+      await workflow.selectOption('expedited');
+      await expect(dialog.getByText('starts at ship', { exact: true })).toBeVisible();
+      await expect(dialog.getByRole('status')).toContainText('1 change');
+      await reset.click();
+      await expect(workflow).toHaveValue('standard');
+      await expect(reset).toBeHidden();
+      await expect(dialog.getByText('starts at plan', { exact: true })).toBeVisible();
+      await workflow.selectOption('expedited');
+      await dialog.getByLabel('path', { exact: true }).fill('');
+      await expect(run).toBeDisabled();
+      const queues = action === 'Move & run';
+      if (queues) {
+        await dialog.getByLabel('path', { exact: true }).fill('/fixtures/local-repository');
+        await dialog.getByRole('button', { name: /^agent fixture-agent$/ }).click();
+        await dialog.getByRole('option', { name: /default \(per stage\)/ }).click();
+        await dialog.getByLabel('branch', { exact: true }).fill('');
+        await dialog.getByLabel('base', { exact: true }).fill('release');
+        await dialog.getByText('Notifications', { exact: true }).click();
+        await dialog.getByRole('button', { name: 'Off', exact: true }).click();
+        await dialog.getByRole('button', { name: 'done', exact: true }).click();
+        await dialog.getByRole('button', { name: 'desktop', exact: true }).click();
+        await expect(run).toBeEnabled();
+      }
+      if (captureDirectory) await mobileCapture(page, width, theme, `handoff-edit-${width}`);
+      await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+      await expect(dialog.getByText('expedited', { exact: true })).toBeVisible();
+      assert.deepEqual(fixture.mutations, []);
+      await dialog.getByRole('button', { name: action, exact: true }).click();
+      await expect(dialog).toBeHidden();
+      await expect.poll(() => fixture.records.get(`primary/${id}`)?.status).toBe(queues ? 'todo' : 'open');
+      await expect.poll(() => fixture.requests.includes(chainRead)).toBe(true);
+      assert.deepEqual(fixture.mutations.map(m => m.path), queues ? [claimPath, runPath] : [claimPath]);
+      assert.deepEqual(fixture.mutations[0].body, { revision: 'reviewed', settings: queues
+        ? { pipeline: 'expedited', agent: '', path: '/fixtures/local-repository', branch: '', base_branch: 'release', notify: ['done'], notify_channels: ['desktop'] }
+        : { pipeline: 'expedited', path: '' } });
+    }, { records: [starting], config: { pipelines: ['expedited', 'standard'],
+      pipeline_infos: [{ name: 'standard', stages: ['plan', 'code'] }, { name: 'expedited', stages: ['ship'] }],
+      channels: ['desktop'], default_channels: ['desktop'] } });
+  });
+
+  test('secondary handoff: move and set up when the saved workflow is missing', async t => {
+    const starting = record({ pipeline: 'other-machine', run_preview: { error: 'unknown pipeline' } });
+    await withPage(t, 390, 'dark', async (page, fixture) => {
+      await openTicket(page, id, source);
+      await page.getByRole('button', { name: 'Run here…', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: `Run ${id} here`, exact: true });
+      const setup = dialog.getByRole('button', { name: 'Move & set up', exact: true });
+      await expect(setup).toBeFocused();
+      await expect(dialog.getByRole('alert')).toContainText('Workflow other-machine isn’t configured');
+      await dialog.getByRole('button', { name: 'Edit', exact: true }).click();
+      const workflow = dialog.getByLabel('workflow', { exact: true });
+      await expect(workflow.locator('option:checked')).toHaveText('other-machine (stored)');
+      await workflow.selectOption({ value: '' });
+      await expect(dialog.getByRole('button', { name: 'Move & run', exact: true })).toBeEnabled();
+      await dialog.getByRole('button', { name: 'Reset', exact: true }).click();
+      await setup.click();
+      await expect(page.getByRole('button', { name: 'Set up and run', exact: true })).toBeVisible();
+      const setupWorkflow = page.locator('#init-pipeline');
+      await expect(setupWorkflow.locator('option:checked')).toHaveText('Choose a workflow');
+      await setupWorkflow.selectOption('pipeline:standard');
+      await expect(setupWorkflow).toHaveValue('pipeline:standard');
+      await expect.poll(() => fixture.requests.includes(chainRead)).toBe(true);
+      assert.deepEqual(fixture.mutations.map(m => [m.path, m.body]), [[claimPath, { revision: 'reviewed' }]]);
+      assert.equal(fixture.records.get(`primary/${id}`).status, 'open');
+    }, { records: [starting] });
   });
 
   for (const [column, action] of [
@@ -14204,6 +14290,7 @@ describe('secondary handoff', () => {
       assert.equal(await page.evaluate(() => Alpine.$data(document.body).selectedTicket), null);
       await moved.click();
       await expect.poll(() => new URL(page.url()).hash).toBe(`#/t/${id}`);
+      await expect.poll(() => fixture.requests.includes(chainRead)).toBe(true);
     }, { records: [record({ kontora: action !== 'Move & set up', move_statuses: ['open', 'done', 'cancelled'] })] });
   });
 

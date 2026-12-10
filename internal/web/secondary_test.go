@@ -22,6 +22,7 @@ type secondaryMockService struct {
 	calls          []string
 	mutations      []SecondaryMutation
 	updates        []UpdateTicketRequest
+	claims         []SecondaryClaimRequest
 	mutationResult *TicketInfo
 	err            error
 }
@@ -82,8 +83,12 @@ func (m *secondaryMockService) UpdateSecondaryTicket(source, id string, req Upda
 	}
 	return tkt, nil
 }
-func (m *secondaryMockService) ClaimSecondaryTicket(source, id, revision string) (TicketInfo, error) {
-	m.calls = append(m.calls, "claim "+source+"/"+id+"@"+revision)
+func (m *secondaryMockService) ClaimSecondaryTicket(source, id string, req SecondaryClaimRequest) (TicketInfo, error) {
+	m.calls = append(m.calls, "claim "+source+"/"+id+"@"+req.Revision)
+	m.claims = append(m.claims, req)
+	if m.mutationResult != nil {
+		return *m.mutationResult, m.err
+	}
 	return TicketInfo{ID: id, Title: "claimed", Status: "open"}, m.err
 }
 func (m *secondaryMockService) MutateSecondaryTicket(source, id string, op SecondaryMutation) (TicketInfo, error) {
@@ -262,7 +267,7 @@ func TestSecondaryStrictJSON(t *testing.T) {
 	handler := secondaryTestHandler(t, m)
 	routes := []struct{ method, suffix, body string }{
 		{"PUT", "", `{"description":"edit"}`},
-		{"POST", "/claim", `{"revision":"r1"}`},
+		{"POST", "/claim", `{"revision":"r1","settings":{"agent":"agent1"}}`},
 		{"POST", "/move", `{"status":"done"}`},
 		{"POST", "/note", `{"text":"edit"}`},
 		{"PATCH", "/notes/n001", `{"text":"edit"}`},
@@ -298,8 +303,19 @@ func TestSecondaryStrictJSON(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, w.Code, route.method+route.suffix+": "+body)
 		}
 	}
+	for _, settings := range []string{
+		`null`, `[]`, `{"path":123}`, `{"path":null}`, `{"agent":"a","agent":"b"}`, `{"agent":"a","Agent":"b"}`,
+		`{"notify":"done"}`, `{"notify":null}`, `{"notify":[null]}`, `{"notify_channels":[false]}`,
+		`{"inputs":{}}`, `{"graph_state":{}}`, `{"stage":"entry"}`, `{"status":"todo"}`, `{"body":"edited"}`,
+	} {
+		w := secondaryRequest(handler, "POST", "/api/sources/team/tickets/same/claim", `{"revision":"r1","settings":`+settings+`}`)
+		require.Equal(t, http.StatusBadRequest, w.Code, settings+": "+w.Body.String())
+	}
+	w := secondaryRequest(handler, "POST", "/api/sources/team/tickets/same/claim", `{"revision":"old","revision":"new"}`)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	require.Empty(t, m.calls)
 	require.Empty(t, m.updates)
+	require.Empty(t, m.claims)
 	require.Empty(t, m.mutations)
 }
 
@@ -314,6 +330,15 @@ func TestSecondaryValidation(t *testing.T) {
 		{"PUT", "", `{"branch":"bad branch"}`},
 		{"PUT", "", `{"base_branch":"bad branch"}`},
 		{"POST", "/claim", `{}`}, {"POST", "/claim", `{"revision":" "}`},
+		{"POST", "/claim", `{"settings":{"pipeline":"none"}}`},
+		{"POST", "/claim", `{"revision":"r1","settings":{"pipeline":"p\rstatus: todo"}}`},
+		{"POST", "/claim", `{"revision":"r1","settings":{"agent":"a\nstatus: todo"}}`},
+		{"POST", "/claim", `{"revision":"r1","settings":{"path":"/repo\u0000"}}`},
+		{"POST", "/claim", `{"revision":"r1","settings":{"branch":"bad branch"}}`},
+		{"POST", "/claim", `{"revision":"r1","settings":{"branch":"-flag"}}`},
+		{"POST", "/claim", `{"revision":"r1","settings":{"branch":"@{-1}"}}`},
+		{"POST", "/claim", `{"revision":"r1","settings":{"base_branch":"bad..branch"}}`},
+		{"POST", "/claim", `{"revision":"r1","settings":{"base_branch":"main\n"}}`},
 		{"POST", "/move", `{}`}, {"POST", "/move", `{"status":null}`}, {"POST", "/move", `{"status":1}`},
 		{"POST", "/note", `{}`}, {"PATCH", "/notes/n001", `{}`}, {"POST", "/summary", `{}`},
 		{"POST", "/notes/n001/reactions", `{}`},
@@ -368,6 +393,21 @@ func TestSecondaryClaimReturnsServiceIdentity(t *testing.T) {
 	require.Equal(t, "claimed", tkt.Title)
 	require.Equal(t, "open", tkt.Status)
 	require.Equal(t, []string{"claim team/same@r1"}, m.calls)
+	require.Equal(t, []SecondaryClaimRequest{{Revision: "r1"}}, m.claims)
+
+	want := TicketInfo{ID: "same", Status: "open", RunPreview: &RunPreview{Stages: []string{}, Agent: "default-agent", Branch: "topic", Repo: "/repo"}}
+	m.mutationResult = &want
+	m.calls, m.claims = nil, nil
+	w = secondaryRequest(handler, "POST", "/api/sources/team/tickets/same/claim", `{"revision":"r2","settings":{"pipeline":"none","agent":"","path":"/repo","branch":" topic ","base_branch":" main ","notify":[],"notify_channels":[]}}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"claim team/same@r2"}, m.calls)
+	require.Equal(t, []SecondaryClaimRequest{{Revision: "r2", Settings: ticket.TransferSettings{
+		Pipeline: new("none"), Agent: new(""), Path: new("/repo"), Branch: new("topic"), BaseBranch: new("main"),
+		Notify: []string{}, NotifyChannels: []string{},
+	}}}, m.claims)
+	var edited TicketInfo
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &edited))
+	require.Equal(t, want, edited)
 }
 
 func TestSecondarySourceAndServiceErrors(t *testing.T) {

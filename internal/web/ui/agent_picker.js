@@ -1,4 +1,4 @@
-const AGENT_PICKER_HOSTS = ['init', 'create', 'edit', 'mobile-create', 'automations', 'settings-default', 'settings-assistant'];
+const AGENT_PICKER_HOSTS = ['init', 'create', 'edit', 'move', 'mobile-create', 'automations', 'settings-default', 'settings-assistant'];
 const AGENT_PICKER_SETTINGS_HOSTS = ['settings-default', 'settings-assistant'];
 const AGENT_PICKER_RECENTS_KEY = 'kontora-recent-agents';
 const AGENT_PICKER_RECENTS_MAX = 3;
@@ -240,6 +240,7 @@ export function kontoraAgentPicker() {
         const target = host === 'settings-default' ? this.agentPickerDefaultDraft() : this.settingsConfig?.assistant;
         return !!this.settingsSaving || !target || this.currentView !== 'settings' || this.settingsSection !== section;
       }
+      if (host === 'move') return !this.moveRunEditing || this.claimSubmitting || !!this.moveRunError;
       return host === 'automations' && !!(this.automationsPending || this.automationsCreate);
     },
 
@@ -254,7 +255,7 @@ export function kontoraAgentPicker() {
 
     agentPickerTriggerID(host) {
       if (!AGENT_PICKER_HOSTS.includes(host)) return null;
-      return ({ init: 'init-agent', create: 'new-agent', edit: 'edit-agent', 'mobile-create': 'mobile-new-agent', automations: 'automation-agent', 'settings-default': 'settings-default-agent', 'settings-assistant': 'settings-assistant-agent' })[host];
+      return ({ init: 'init-agent', create: 'new-agent', edit: 'edit-agent', move: 'move-agent', 'mobile-create': 'mobile-new-agent', automations: 'automation-agent', 'settings-default': 'settings-default-agent', 'settings-assistant': 'settings-assistant-agent' })[host];
     },
 
     agentPickerFallbackID(host) {
@@ -287,7 +288,7 @@ export function kontoraAgentPicker() {
 
     agentPickerHostLabel(host) {
       if (!AGENT_PICKER_HOSTS.includes(host)) return 'ticket';
-      return ({ init: 'set up and run', create: 'new ticket', edit: 'ticket edit', 'mobile-create': 'new ticket', automations: 'automation', 'settings-default': 'default agent', 'settings-assistant': 'assistant' })[host];
+      return ({ init: 'set up and run', create: 'new ticket', edit: 'ticket edit', move: 'run here', 'mobile-create': 'new ticket', automations: 'automation', 'settings-default': 'default agent', 'settings-assistant': 'assistant' })[host];
     },
 
     agentPickerValue(host) {
@@ -297,6 +298,7 @@ export function kontoraAgentPicker() {
       if (host === 'automations') return this.automationsDraft.agent || '';
       if (host === 'init') return this.initForm.agent || '';
       if (host === 'edit') return this.editForm.agent || '';
+      if (host === 'move') return this.moveRunDraft?.agent || '';
       return this.createForm.agent || '';
     },
 
@@ -311,6 +313,7 @@ export function kontoraAgentPicker() {
       if (this.agentPickerIsSettingsHost(host) || !AGENT_PICKER_HOSTS.includes(host) || host === 'automations') return '';
       if (host === 'init') return this.initForm.kind === 'epic' ? '' : this.initForm.pipeline || '';
       if (host === 'edit') return this.selectedTicket?.kind === 'epic' ? '' : this.editForm.pipeline || '';
+      if (host === 'move') return this.moveRunDraft?.pipeline || '';
       if (!this.createForm.templateID && this.createForm.kind === 'epic') return '';
       return this.createWorkflowName?.() ?? this.createForm.pipeline ?? '';
     },
@@ -536,6 +539,7 @@ export function kontoraAgentPicker() {
         create: 'h-[36px] rounded px-2 text-sm text-tx-2',
         automations: 'h-[36px] rounded px-2 text-sm text-tx-2',
         edit: 'h-8 rounded px-2 text-[13px] text-tx-2',
+        move: 'h-[30px] rounded px-2 text-[12px] text-tx-2',
         'mobile-create': 'h-[42px] rounded-[10px] px-2.5 text-[13px] text-tx-3 bg-surface-950',
         'settings-default': 'min-h-[44px] rounded px-3 text-base text-tx',
         'settings-assistant': 'min-h-[44px] rounded px-3 text-base text-tx',
@@ -552,6 +556,7 @@ export function kontoraAgentPicker() {
         create: 'h-[36px] rounded px-2 text-sm text-tx-2 border-surface-700/50',
         automations: 'h-[36px] rounded px-2 text-sm text-tx-2 border-surface-700/50',
         edit: 'h-8 rounded px-2 text-[13px] text-tx-2 border-surface-700/50',
+        move: 'h-[30px] rounded px-2 text-[12px] text-tx-2 border-surface-700/50',
         'mobile-create': 'h-[42px] rounded-[10px] px-2.5 text-[13px] text-tx-3 bg-surface-950 border-surface-700/50',
         'settings-default': 'min-h-[44px] rounded px-3 text-base text-tx border-surface-700/50',
         'settings-assistant': 'min-h-[44px] rounded px-3 text-base text-tx border-surface-700/50',
@@ -738,6 +743,8 @@ export function kontoraAgentPicker() {
       } else if (host === 'edit') {
         this.editForm.agent = value;
         this._editAgentFollowsProject = false;
+      } else if (host === 'move') {
+        this.moveRunDraft.agent = value;
       } else {
         this.createForm.agent = value;
         this.createTouched.agent = true;

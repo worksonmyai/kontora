@@ -28,26 +28,42 @@ func WorkflowRestart(cfg *config.Config, id string) error {
 // WorkflowRestartFrom previews and applies a selected-node restart through
 // one daemon. It never falls back to entry restart.
 func WorkflowRestartFrom(w io.Writer, client *remote.Client, id, node string) (string, error) {
-	preview, err := client.WorkflowRestartPreview(id, node)
+	preview, err := previewWorkflowRestart(w, client, id, node)
 	if err != nil {
 		return "", err
-	}
-	exits := make([]string, 0, len(preview.Exits))
-	for _, exit := range preview.Exits {
-		exits = append(exits, exit.Port+" -> "+exit.To)
-	}
-	fmt.Fprintf(w, "start:  %s (%s)\nexits:  %s\n", preview.Node, preview.NodeType, strings.Join(exits, ", "))
-	if preview.First != "" && preview.First != preview.Node {
-		fmt.Fprintf(w, "first:  %s (%s)\n", preview.First, preview.FirstType)
-	}
-	for _, warning := range preview.Warnings {
-		fmt.Fprintf(w, "warning: %s\n", warning)
 	}
 	info, err := client.WorkflowRestartFrom(id, web.WorkflowRestartFromRequest{Node: node, PreviewToken: preview.PreviewToken})
 	if err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("workflow restarted at %s (%s)", node, info.Status), nil
+}
+
+// WorkflowRestartPreview shows the restart plan without applying it.
+func WorkflowRestartPreview(w io.Writer, client *remote.Client, id, node string) error {
+	_, err := previewWorkflowRestart(w, client, id, node)
+	return err
+}
+
+func previewWorkflowRestart(w io.Writer, client *remote.Client, id, node string) (web.WorkflowRestartPreview, error) {
+	preview, err := client.WorkflowRestartPreview(id, node)
+	if err != nil {
+		return web.WorkflowRestartPreview{}, err
+	}
+	exits := make([]string, 0, len(preview.Exits))
+	for _, exit := range preview.Exits {
+		exits = append(exits, exit.Port+" -> "+exit.To)
+	}
+	var plan strings.Builder
+	fmt.Fprintf(&plan, "start:  %s (%s)\nexits:  %s\n", preview.Node, preview.NodeType, strings.Join(exits, ", "))
+	if preview.First != "" && preview.First != preview.Node {
+		fmt.Fprintf(&plan, "first:  %s (%s)\n", preview.First, preview.FirstType)
+	}
+	for _, warning := range preview.Warnings {
+		fmt.Fprintf(&plan, "warning: %s\n", warning)
+	}
+	_, err = io.WriteString(w, plan.String())
+	return preview, err
 }
 
 // Releases never fall back to offline ticket writes: receipt acceptance and

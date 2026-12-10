@@ -1,8 +1,9 @@
 # kontora CLI
 
 Use `kontora <command> [flags] [arguments]` to create tickets, control runs,
-and inspect results. Both `-flag` and `--flag` work. Most commands show their
-syntax and flags with `kontora <command> -h`. The `Reference:` line tells you
+and inspect results. Both `-flag` and `--flag` work. Use
+`kontora help COMMAND [SUBCOMMAND]` or `kontora COMMAND [SUBCOMMAND] -h`
+without a board or daemon. The `Reference:` line tells you
 which section to read. The `Docs:` line links to a page in the official docs.
 If there is no more specific page, it links to the online CLI reference.
 
@@ -16,10 +17,10 @@ For `note` and `summary`, put all flags before the ticket ID, including when usi
 one of the command's own flags, such as `--status`, makes the command fail
 instead of becoming part of the text.
 
-Verbs that take a `TICKET_ID` accept a unique prefix, except for `result`,
-which requires the exact ticket or automation ID of the invocation.
-`kontora view kon-q` finds `kon-q88f`. A prefix matching two tickets is an
-error naming both. Matching is from the start of the id only.
+Verbs that take a `TICKET_ID` accept a unique prefix, except `result` and the
+`ticket` subcommands, which require exact IDs. `kontora view kon-q` can find
+`kon-q88f`. An ambiguous prefix is an error. If the exact local file is invalid,
+Kontora reports the file error instead of choosing a longer ID.
 
 Exit codes: 0 on success, non-zero on failure with the reason on stderr. A
 search that matches nothing still exits 0.
@@ -307,7 +308,7 @@ Takes no positional arguments. Requires daemon-bound result version 3 and graph 
 Ticket, result path and execution identity come from invocation environment, never a lookup.
 It needs no config, daemon connection or lifecycle write permission. Do not set invocation variables yourself.
 
-- Exactly one of `--check COMMAND` and `--until TIME` is required.
+- Pass exactly one of `--check COMMAND` and `--until TIME`. The value must not be blank. Do not repeat `--check`.
 - Checks require positive `--poll DURATION` and absolute `--deadline TIME`.
 - Timers reject `--poll` and `--deadline`.
 - `--next TEXT` is required and nonblank.
@@ -398,7 +399,7 @@ daemon requires a bearer token, supply it with `--token` or `KONTORA_TOKEN`.
 Supported: `ls`, `view`, `new`, `init`, `update`, `delete`, `run`, `schedule`,
 `pause`, `retry`, `cancel`, `done`, `move`, `skip`, `set-stage`, `note`,
 `summary`, `dep`, `undep`, `link`, `unlink`, `logs`, `activity`, `changes`,
-`stats`, `workflow-restart`, `release`, all `automation` children,
+`stats`, `workflow-restart`, `release`, all `ticket` and `automation` children,
 `review`, `annotate`, `config`, `attach`.
 
 Rejected, because they act on local files: `edit`, `search`, `archive`,
@@ -619,8 +620,8 @@ Replace `EPIC_ID` with the new epic's id. The example uses local mode and inheri
 the epic's stored repository path. `--parent` groups the child; it does
 not queue it or create dependencies. See `kontora skills show tickets Epics`.
 
-`--at` and `--after` write `status: open` and `scheduled_at` in the same single
-write. Neither combines with the other, or with `--status todo`, and neither
+`--at` and `--after` reject explicit empty values. They write `status: open`
+and `scheduled_at` together. Neither combines with the other, or with `--status todo`, and neither
 accepts an instant already in the past. A scheduled ticket has its repository
 checked at creation the way a `todo` one does.
 
@@ -703,7 +704,9 @@ interactive: never run it from an agent.
 least one flag is required. Empty values clear fields except `--notify ""`,
 which stores persistent Off.
 
-- `--body-file PATH` — replace the body from a file, `-` for stdin.
+- `--description-file PATH`: replace the prefix from a file, or `-` for stdin. Include the title heading; omit `## Notes`.
+- `--body-file PATH`: replace the whole body from a file, or `-` for stdin. This replaces notes too.
+- `--expected-body-hash HASH`: with `--body-file`, require the SHA-256 digest from reviewed `view --json` detail. Cannot be combined with frontmatter updates.
 - `--pipeline NAME` — set the pipeline (`""` or `none` clears it).
 - `--path PATH` — set the repository path.
 - `--agent NAME` — set the agent override (`""` or `none` clears it).
@@ -714,24 +717,29 @@ which stores persistent Off.
 - `--base-branch NAME` — set the base branch (`""` clears it).
 
 ```sh
-kontora view --body TICKET_ID
-kontora update TICKET_ID --body-file /absolute/path/body.md
-kontora update TICKET_ID --pipeline default --base-branch release-2.0
+kontora update --description-file /absolute/path/description.md TICKET_ID
+kontora view --json TICKET_ID > /absolute/path/reviewed.json
+kontora update --body-file /absolute/path/body.md \
+  --expected-body-hash "$(jq -r '.body_hash' /absolute/path/reviewed.json)" TICKET_ID
 ```
 
-Read the complete body before you replace it. Keep its title heading and its
-`## Notes` section.
+Prefer description-only edits. They preserve all bytes from `## Notes` onward,
+including notes added after inspection. For an intentional full replacement,
+prepare the body from the same JSON detail you use for the hash. Guarded success
+prints the saved `body_hash` as JSON. If the hash changed, inspect the latest
+body before editing again. Never drop the hash to retry. Older daemons that do
+not support either safe form return an error; the CLI does not fall back.
 
-Local `update --pipeline` verifies the daemon's ticket store and uses its applied
-config. The CLI uses the config on disk only when it can acquire the local daemon
-lock. A pipeline change that cannot preserve the saved cursor or schedule is
-refused before any field is saved.
+The CLI holds the selected config's daemon lock through an offline prose or
+pipeline edit. If the daemon holds the lock, the CLI verifies the daemon's store
+and resolves the ticket ID from local files before sending the edit. If either
+step fails, the CLI refuses the edit. If a pipeline change cannot preserve the
+saved cursor or schedule, Kontora saves none of the requested fields.
 
-A passive epic's brief is editable in every status, including `in_progress`,
-through `--body-file`. Agent epics and ordinary tickets reject edits while
+A passive epic's brief is editable in every status, including `in_progress`. Agent epics and ordinary tickets reject edits while
 running or terminal. Epics never accept a pipeline. There
-are no `--kind` or `--parent` update flags; change an existing ticket's parent
-through the web UI or parent API described in `kontora skills show tickets Epics`.
+are no `--kind` or `--parent` update flags. Use `kontora ticket reparent` or
+`kontora ticket unparent` to change epic membership.
 
 ## kontora delete
 
@@ -782,7 +790,7 @@ every child to use the same Git repository. The epic's project must set
 Local `init` requires a running daemon when starting an epic.
 It queues the supervisor even with `auto_pick_up: false`.
 
-For ordinary tickets in remote mode, `--pipeline` and `--path` are both required.
+For ordinary tickets in remote mode, `--pipeline` and `--path` are both required. Remote `init` rejects `--stage`.
 
 ## kontora run
 
@@ -878,6 +886,8 @@ asking for confirmation. Earlier nodes are skipped, not marked complete. The
 current graph decides where each exit leads. If the first node to run is an
 agent with `handoff: previous`, the command warns that there is no earlier output
 to pass.
+
+Use `kontora workflow-restart --from NODE --preview TICKET_ID` to print the same plan without restarting.
 
 The ticket must have a saved execution. The daemon refuses end nodes,
 conditions and targets with a path to a condition without its required result.
@@ -1097,6 +1107,34 @@ kontora link TICKET_ID OTHER_ID THIRD_ID
 `kontora unlink TICKET_ID TICKET_ID...` — remove the relation between the first
 ticket and each of the others, on both sides.
 
+## kontora ticket
+
+Requires the daemon. These commands print JSON. Local requests verify the selected
+store; remote requests use `--url` and `--token`. Use exact ticket and source IDs.
+The CLI does not expand prefixes or fall back to another source.
+
+```sh
+kontora ticket sources
+kontora ticket lookup --scope all "health check"
+kontora ticket detail --source SOURCE_ID TICKET_ID
+kontora ticket claim --source SOURCE_ID --revision REVIEWED_REVISION TICKET_ID
+kontora ticket archive --source primary --note "No longer needed" TICKET_ID
+kontora ticket restore --source primary TICKET_ID
+kontora ticket reparent --source primary TICKET_ID EPIC_ID
+kontora ticket unparent --source primary --expected-parent EPIC_ID TICKET_ID
+```
+
+`sources` lists secondary folders. Use `primary` for the primary store.
+`lookup` searches metadata in `all` or `primary` scope. Use `search` for local
+body and frontmatter matching. Read `detail` in the selected source before Claim.
+If the revision changed or the primary ID is occupied, Claim refuses without an
+automatic refresh or retry.
+
+Archive and restore use the daemon's closed and prior-status rules. Conditional
+unparent refuses a stale parent or an older daemon that cannot enforce the
+condition. A stage agent cannot use these mutations on its own ticket. Dashboard
+assistant auto-approval does not cover them.
+
 ## kontora archive
 
 `kontora archive --days N [flags]` — mark every `done`, `cancelled` or legacy
@@ -1115,9 +1153,15 @@ kontora archive --days 30 --dry-run
 kontora archive --days 30 --yes
 ```
 
+Apply uses the candidates from that invocation's preview. Any changed candidate
+causes refusal before the first save. A later write failure reports earlier
+saves and does not roll them back. A separate dry run does not pin the set.
+Apply refuses while the selected config's daemon holds its lock. Daemons using
+other config directories and external sync are outside this check.
+
 ## kontora logs
 
-`kontora logs [--stage NAME] TICKET_ID` — print the agent's plaintext log.
+`kontora logs [--stage NAME] [--run N] TICKET_ID` — print the agent's plaintext log.
 An explicit `--stage` does not fall back to another stage's log.
 Without `--stage` it shows the most recent one. Paged only on a terminal.
 Graph logs retain `<node>.<visit-id>.<invocation-id>.log`, with older visit-log fallback.
@@ -1126,17 +1170,24 @@ Probe output is `<logs_dir>/<ticket>/waits/<wait-id>/<poll-id>.log`; wait projec
 ```sh
 kontora logs TICKET_ID
 kontora logs --stage implement TICKET_ID
+kontora logs --stage implement --run 0 TICKET_ID
 ```
+
+`--run` needs a stage and a daemon. `--run 0` selects the first occurrence.
+Missing captures and daemon responses that cannot confirm the exact occurrence
+are errors. The CLI does not return the latest log as a substitute.
 
 ## kontora activity
 
-`kontora activity [--stage NAME] [--run N] TICKET_ID` — print one stage run's
+`kontora activity [--stage NAME] [--run N] [--json] TICKET_ID` — print one stage run's
 structured transcript: the agent's messages and tool calls, one per line.
 Falls back to the plaintext log for agents that write no session record. Needs
-a running daemon.
+a running daemon. An explicit `--run` requires `--stage`. With a stage and no
+run, the default is occurrence zero. `--json` prints the daemon response without
+a pager. Inspect `source` and `stale` before treating plaintext as run evidence.
 
 ```sh
-kontora activity --stage implement --run 2 TICKET_ID
+kontora activity --json --stage implement --run 2 TICKET_ID
 ```
 
 ## kontora sessions
@@ -1168,6 +1219,7 @@ and per-stage, per-agent and per-project breakdowns. Needs a running daemon.
 - `--range RANGE` — `1d`, `1w`, `30d`, `90d` or `all`. Defaults to `90d`.
 - `--project NAME` — only this configured project.
 - `--pipeline NAME` — only this pipeline.
+- `--json`: print the daemon response as JSON.
 
 ```sh
 kontora stats --range 1w --project myrepo
@@ -1639,7 +1691,13 @@ Takes no flags and talks to nothing.
 
 ## kontora completion
 
-`kontora completion <bash|fish|zsh>` — print a completion script.
+`kontora completion <bash|fish|zsh>` prints a script that suggests commands,
+flags, and ticket IDs. Kontora reads ticket records from the selected local
+store or remote daemon. Suggestions include closed tickets. In local mode,
+the last `--config` and `--tickets-dir` values select the store. In remote
+mode, completion uses `KONTORA_URL` and `KONTORA_TOKEN` from the environment.
+If you pass `--url` or `--token`, even with an empty value, completion skips
+the ticket lookup.
 
 ## kontora version
 

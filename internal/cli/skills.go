@@ -2,6 +2,8 @@ package cli
 
 import (
 	"embed"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -41,9 +43,20 @@ func Skills(w io.Writer, args []string) error {
 		sub = args[0]
 		args = args[1:]
 	}
+	if sub == "list" || sub == "show" {
+		name := "skills " + sub
+		fs := flag.NewFlagSet(name, flag.ContinueOnError)
+		fs.SetOutput(w)
+		fs.Usage = func() { WriteCommandHelp(w, name) }
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		args = fs.Args()
+	}
 	switch sub {
-	// The brief and skills/cli.md both tell the agent that `kontora <verb> -h`
-	// always works, and this verb has no flag set to print usage from.
 	case "list", "-h", "--help":
 		if len(args) == 0 {
 			return skillList(w)

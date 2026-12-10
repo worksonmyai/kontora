@@ -52,11 +52,18 @@ Open a secondary ticket and select **Run here…** to review the transfer and th
 local run settings. On the desktop board, dragging to **In progress** opens the
 same confirmation. The ticket stays in its source folder until you confirm.
 
+For enrolled tickets, select **Edit** to change the workflow, agent, repository
+path, branch, base branch, or notifications. **Reset** restores the saved settings.
+The run starts at the beginning of the selected workflow.
+
 **Move only** moves the ticket and its reaction sidecar into this daemon’s tickets
-folder under the same ID. **Move & run** also requests a run with the settings you
-reviewed. If the run request fails, the ticket stays in the destination folder.
-For tickets that are not enrolled in Kontora, **Move & set up** opens the setup
-form after the move. For epics, the confirmation offers **Move here** only.
+folder under the same ID. **Move & run** also requests a run. Both save any edits
+in the destination file. If the run request fails, the ticket stays in the
+destination folder.
+
+If the saved workflow is not configured here, select a workflow in the dialog or
+use **Move & set up** to choose one after the move. Tickets that are not enrolled
+in Kontora also use **Move & set up**. Epics offer **Move here** only.
 
 The browser saves the editor first. If saving fails, the move stops and the draft
 is kept. The move requires the revision the browser reviewed and refuses:

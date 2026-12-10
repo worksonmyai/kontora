@@ -119,7 +119,7 @@ func TestSecondaryCoordinationClaimWhileSourceRuns(t *testing.T) {
 	info, err := p.destinationDaemon.GetSecondaryTicket(p.sourceID, "idle")
 	require.NoError(t, err)
 	require.True(t, info.CanClaim, info.RefusalReason)
-	claimed, err := p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, "idle", info.Revision)
+	claimed, err := p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, "idle", web.SecondaryClaimRequest{Revision: info.Revision})
 	require.NoError(t, err)
 	assert.Equal(t, "idle", claimed.ID)
 	assert.Empty(t, claimed.Source)
@@ -150,7 +150,7 @@ func TestSecondaryCoordinationClaimWhileSourceRuns(t *testing.T) {
 	running, err := p.destinationDaemon.GetSecondaryTicket(p.sourceID, "busy")
 	require.NoError(t, err)
 	assert.False(t, running.CanClaim)
-	_, err = p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, "busy", running.Revision)
+	_, err = p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, "busy", web.SecondaryClaimRequest{Revision: running.Revision})
 	require.ErrorIs(t, err, web.ErrInvalidState)
 	assert.Equal(t, runningBefore, coordinationBytes(t, runningPath))
 	assert.NoFileExists(t, filepath.Join(p.destination.tasksDir, "busy.md"))
@@ -164,7 +164,7 @@ func TestSecondaryCoordinationDelayedSourceWrites(t *testing.T) {
 	stale := p.source.readTask("delayed.md")
 	info, err := p.destinationDaemon.GetSecondaryTicket(p.sourceID, "delayed")
 	require.NoError(t, err)
-	_, err = p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, "delayed", info.Revision)
+	_, err = p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, "delayed", web.SecondaryClaimRequest{Revision: info.Revision})
 	require.NoError(t, err)
 	destinationPath := filepath.Join(p.destination.tasksDir, "delayed.md")
 	before := coordinationBytes(t, destinationPath)
@@ -240,7 +240,7 @@ func TestSecondaryCoordinationConcurrentMutations(t *testing.T) {
 				}()
 				go func() {
 					<-start
-					_, err := p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, id, info.Revision)
+					_, err := p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, id, web.SecondaryClaimRequest{Revision: info.Revision})
 					claimDone <- err
 				}()
 				close(start)
@@ -254,7 +254,7 @@ func TestSecondaryCoordinationConcurrentMutations(t *testing.T) {
 					fresh, err := p.destinationDaemon.GetSecondaryTicket(p.sourceID, id)
 					require.NoError(t, err)
 					assert.NotEqual(t, info.Revision, fresh.Revision)
-					_, err = p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, id, fresh.Revision)
+					_, err = p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, id, web.SecondaryClaimRequest{Revision: fresh.Revision})
 					require.NoError(t, err)
 				}
 				assert.NoFileExists(t, filepath.Join(p.source.tasksDir, id+".md"))
@@ -318,7 +318,7 @@ func TestSecondaryCoordinationSchedulingAdmission(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				if holder == "source scheduler" {
-					_, err := p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, "scheduled", info.Revision)
+					_, err := p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, "scheduled", web.SecondaryClaimRequest{Revision: info.Revision})
 					done <- err
 				} else {
 					p.sourceDaemon.promoteDueSchedules(due.Add(time.Minute))
@@ -339,7 +339,7 @@ func TestSecondaryCoordinationSchedulingAdmission(t *testing.T) {
 			assert.NoFileExists(t, filepath.Join(p.destination.tasksDir, "scheduled.md"))
 			release()
 			release = nil
-			_, err = p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, "scheduled", info.Revision)
+			_, err = p.destinationDaemon.ClaimSecondaryTicket(p.sourceID, "scheduled", web.SecondaryClaimRequest{Revision: info.Revision})
 			require.NoError(t, err)
 			assert.NoFileExists(t, path)
 			assert.Empty(t, p.destination.readTask("scheduled.md").ScheduledAt)
@@ -390,7 +390,7 @@ func TestSecondaryCoordinationControlledSource(t *testing.T) {
 			case "relation":
 				_, err = d.MutateSecondaryTicket(source, "tst-001", web.SecondaryMutation{Action: web.SecondaryLink, RelatedIDs: []string{"related"}})
 			case "claim":
-				_, err = d.ClaimSecondaryTicket(source, "tst-001", info.Revision)
+				_, err = d.ClaimSecondaryTicket(source, "tst-001", web.SecondaryClaimRequest{Revision: info.Revision})
 			}
 			require.ErrorContains(t, err, ticket.ErrManaged.Error())
 			assert.Equal(t, before, coordinationBytes(t, path))

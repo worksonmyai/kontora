@@ -1039,7 +1039,7 @@
     #move-run .run-confirm-foot { flex-wrap:wrap; }
     .move-run-layer.is-phone { align-items:end; }
     .move-run-layer.is-phone .run-confirm { width:100%; max-height:calc(100dvh - 24px); border-radius:16px 16px 0 0; padding-bottom:env(safe-area-inset-bottom); }
-    .move-run-layer.is-phone button { min-height:44px; }
+    .move-run-layer.is-phone :is(button, input, select, summary) { min-height:44px; }
 
     /* ─── Notes tab ─── */
     /* The hue-driven pieces. Each element carries [data-pipe-color], which sets
@@ -1487,8 +1487,9 @@
                  WebKit clamps a menulist to its own metrics and drops the
                  vertical padding, so a padded select ends up shorter than the
                  input beside it. -->
-            <select id="init-pipeline" x-model="initForm.pipelineChoice" @change="onInitPipelineChange()"
+            <select id="init-pipeline" x-model="initForm.pipelineChoice" @change="onInitPipelineChange()" :required="initForm.chooseWorkflow"
                     class="w-full box-border h-[39px] bg-surface-800 border border-edge-input rounded-[7px] px-[12px] font-mono text-[13px] text-tx focus:outline-none focus:border-accent">
+              <template x-if="initForm.chooseWorkflow"><option value="" :selected="!initForm.pipelineChoice" disabled>Choose a workflow</option></template>
               <template x-if="initForm.canInheritPipeline">
                 <option value="inherit" x-text="inheritedPipelineLabel(_initInherited)"></option>
               </template>
@@ -1506,7 +1507,7 @@
                         x-text="s"></span>
                 </span>
               </template>
-              <span class="ml-[2px] font-mono text-[10.5px] text-surface-600"
+              <span x-show="!initForm.chooseWorkflow || initForm.pipelineChoice" class="ml-[2px] font-mono text-[10.5px] text-surface-600"
                     x-text="initStages().length ? 'starts at ' + initStages()[0] : 'single run, no stages'"></span>
             </div>
           </div>
@@ -2227,7 +2228,7 @@
         <div class="run-confirm-head">
           <h2 id="move-run-title" class="text-[14px] font-semibold text-tx-hi"
               x-text="(moveRunTicket.kind === 'epic' ? 'Move ' : 'Run ') + moveRunTicket.id + ' here'"></h2>
-          <p class="text-[12.5px] leading-[1.45] text-tx-3" x-text="moveRunView().canRun && !moveRunView().setup ? 'Move the ticket file here. Move &amp; run uses the saved settings below.' : 'Move the ticket file into this daemon’s tickets folder.'"></p>
+          <p class="text-[12.5px] leading-[1.45] text-tx-3" x-text="moveRunView().settings && !moveRunView().setup ? 'Move the ticket file here. Move &amp; run uses the settings below.' : 'Move the ticket file into this daemon’s tickets folder.'"></p>
         </div>
         <div class="px-4 py-3 flex flex-col gap-2.5">
           <div class="flex items-center gap-2 flex-wrap">
@@ -2237,23 +2238,90 @@
             <span x-show="localMachineName() !== 'this machine'" class="font-mono text-[10px] text-tx-4">this machine</span>
           </div>
           <p x-show="moveRunLoading" role="status" class="text-sm text-tx-3">Reading saved run settings…</p>
-          <p x-show="moveRunError || moveRunView().error" role="alert" class="text-sm text-err" x-text="moveRunError || moveRunView().error"></p>
+          <p x-show="moveRunError || moveRunValidationError" role="alert" class="text-sm text-err" x-text="moveRunError || moveRunValidationError"></p>
+          <p x-show="moveRunView().missing" role="alert" class="text-[12.5px] leading-[1.45] text-warn" x-text="'Workflow ' + moveRunView().storedOption + ' isn’t configured on ' + localMachineName() + '.'"></p>
           <p x-show="moveRunView().setup" class="text-[12.5px] leading-[1.45] text-tx-3">Set up the run after moving this ticket.</p>
-          <span x-show="moveRunView().kind" class="font-mono text-[10.5px] text-tx-log" x-text="moveRunView().kind"></span>
-          <div x-show="moveRunView().stages.length" class="flex flex-wrap items-center gap-[5px]">
-            <template x-for="(stage, i) in moveRunView().stages" :key="stage">
-              <span class="contents">
-                <span x-show="i > 0" class="text-[10px] text-edge-faint" aria-hidden="true">→</span>
-                <span class="font-mono text-[10.5px] px-[7px] py-[2px] rounded-[4px] border"
-                      :class="i === 0 ? 'text-accent-bright bg-accent/[.14] border-accent/[.42]' : 'text-tx-3 bg-surface-800 border-surface-700'" x-text="stage"></span>
-              </span>
-            </template>
-          </div>
-          <dl x-show="moveRunView().canRun && !moveRunView().setup" class="grid grid-cols-[54px_minmax(0,1fr)] gap-x-2.5 gap-y-[5px] font-mono text-[11px] leading-[1.5]">
-            <template x-for="label in ['agent', 'branch', 'repo'].filter(label => moveRunView()[label])" :key="label">
-              <div class="contents"><dt class="text-tx-log" x-text="label"></dt><dd class="text-tx-2" x-text="moveRunView()[label]"></dd></div>
-            </template>
-          </dl>
+          <template x-if="moveRunView().settings">
+            <div class="flex flex-col gap-2.5" x-data="{ get view() { return this.moveRunView() }, get changeCount() { return Object.keys(this.view.changes).length } }">
+              <div class="flex items-center gap-2 pt-[2px]">
+                <span class="whitespace-nowrap font-mono text-[11px] tracking-[.06em] uppercase text-tx-faint">run settings</span>
+                <span x-show="changeCount" role="status" class="whitespace-nowrap font-mono text-[10px] px-[6px] py-px rounded-[4px] text-accent-bright bg-accent/[.12] border border-accent/[.34]" x-text="changeCount + (changeCount === 1 ? ' change' : ' changes')"></span>
+                <span class="flex-1"></span>
+                <button x-show="changeCount" type="button" class="text-xs text-tx-3 hover:text-tx-hi" :disabled="claimSubmitting || !!moveRunError"
+                        @click="resetMoveRunSettings(); $refs.moveRunEdit.focus()">Reset</button>
+                <button x-ref="moveRunEdit" type="button" class="text-xs text-accent hover:text-accent-bright" :disabled="claimSubmitting || !!moveRunError || !configCache"
+                        aria-controls="move-run-settings" :aria-expanded="moveRunEditing" @click="toggleMoveRunEdit()" x-text="moveRunEditing ? 'Done' : 'Edit'"></button>
+              </div>
+              <span x-show="!moveRunEditing && view.kind" class="font-mono text-[10.5px] text-tx-log" x-text="view.kind"></span>
+              <fieldset id="move-run-settings" :disabled="claimSubmitting || !!moveRunError" class="min-w-0"
+                        :class="moveRunEditing ? 'grid grid-cols-[62px_minmax(0,1fr)] items-center gap-x-2.5 gap-y-[7px]' : ''">
+                <template x-if="moveRunEditing">
+                  <div class="contents">
+                    <label for="move-run-workflow" class="font-mono text-[11px]" :class="'pipeline' in view.changes ? 'text-accent-bright' : 'text-tx-log'">workflow</label>
+                    <select id="move-run-workflow" x-ref="moveRunWorkflow" x-model="moveRunDraft.pipeline"
+                            class="w-full h-[30px] min-w-0 bg-surface-800 border border-surface-700/50 rounded px-2 font-mono text-[12px] text-tx-2 focus:outline-none focus:border-accent/40">
+                      <template x-if="view.storedOption">
+                        <option :value="view.storedOption" :selected="view.missing" x-text="view.storedOption + ' (stored)'"></option>
+                      </template>
+                      <option value="" :selected="!moveRunDraft.pipeline">none (single run, no stages)</option>
+                      <template x-for="name in configCache?.pipelines || []" :key="name">
+                        <option :value="name" :selected="name === moveRunDraft.pipeline" x-text="name"></option>
+                      </template>
+                    </select>
+                  </div>
+                </template>
+                <div x-show="moveRunEditing || view.stages.length" class="flex flex-wrap items-center gap-[5px]" :class="moveRunEditing ? 'col-start-2' : ''">
+                  <template x-for="(stage, i) in view.stages" :key="stage">
+                    <span class="contents">
+                      <span x-show="i > 0" class="text-[10px] text-edge-faint" aria-hidden="true">→</span>
+                      <span class="font-mono text-[10.5px] px-[7px] py-[2px] rounded-[4px] border"
+                            :class="i === 0 ? 'text-accent-bright bg-accent/[.14] border-accent/[.42]' : 'text-tx-3 bg-surface-800 border-surface-700'" x-text="stage"></span>
+                    </span>
+                  </template>
+                  <span x-show="moveRunEditing" class="font-mono text-[10.5px] text-tx-log"
+                        x-text="view.missing ? 'not configured here' : view.stages.length ? 'starts at ' + view.stages[0] : 'single run, no stages'"></span>
+                </div>
+                <template x-if="moveRunEditing">
+                  <div class="contents">
+                    <label id="move-agent-label" :for="_agentPickerPopoverSupported ? agentPickerTriggerID('move') : agentPickerFallbackID('move')" class="font-mono text-[11px]" :class="'agent' in view.changes ? 'text-accent-bright' : 'text-tx-log'">agent</label>
+                    <div class="min-w-0" x-data="{ pickerHost: 'move' }" x-html="agentPickerControl"></div>
+                    <template x-for="[key, label, placeholder] in [['path', 'path', '~/projects/myrepo'], ['branch', 'branch', 'override the automatic name'], ['base_branch', 'base', 'repo default']]" :key="key">
+                      <div class="contents">
+                        <label :for="'move-run-' + key" class="font-mono text-[11px]" :class="key in view.changes ? 'text-accent-bright' : 'text-tx-log'" x-text="label"></label>
+                        <input type="text" :id="'move-run-' + key" x-model="moveRunDraft[key]" :placeholder="placeholder" :disabled="!!ticketStoredPR(moveRunReviewed)"
+                               @input="if (key === 'path') moveRunPathChanged()" class="w-full h-[30px] min-w-0 bg-surface-800 border border-surface-700/50 rounded px-2 font-mono text-[12px] text-tx-2 focus:outline-none focus:border-accent/40 disabled:opacity-50">
+                      </div>
+                    </template>
+                    <p x-show="ticketStoredPR(moveRunReviewed)" class="col-start-2 text-[11px] text-tx-3">Path, branch and base follow the linked pull request.</p>
+                    <details class="col-span-2 text-xs text-tx-3">
+                      <summary class="cursor-pointer content-center hover:text-tx-hi" :class="'notify' in view.changes || 'notify_channels' in view.changes ? 'text-accent-bright' : ''">Notifications</summary>
+                      <div class="flex flex-col gap-2 pt-2">
+                        <div class="flex flex-wrap gap-[6px]" role="group" aria-label="Notify on">
+                          <template x-for="status in notifyStatuses()" :key="status">
+                            <button type="button" class="notify-chip" :data-status="status" :data-on="notifyStatusOn(moveRunDraft, status) ? '1' : null"
+                                    :aria-pressed="notifyStatusOn(moveRunDraft, status)" @click="notifyToggleStatus(moveRunDraft, status)" x-text="status"></button>
+                          </template>
+                          <button type="button" class="notify-chip" @click="notifyPickMode(moveRunDraft, 'off')">Off</button>
+                        </div>
+                        <div class="flex flex-wrap gap-[6px]" role="group" aria-label="Notification channels">
+                          <template x-for="chip in notifyChannelChips(moveRunDraft)" :key="chip.key">
+                            <button type="button" class="notify-chip" :data-kind="chip.kind" :data-on="chip.on ? '1' : null" :aria-pressed="chip.on" @click="notifyToggleChannel(moveRunDraft, chip)" x-text="chip.label"></button>
+                          </template>
+                        </div>
+                      </div>
+                    </details>
+                  </div>
+                </template>
+              </fieldset>
+              <dl x-show="!moveRunEditing" class="grid grid-cols-[62px_minmax(0,1fr)] gap-x-2.5 gap-y-[5px] font-mono text-[11px] leading-[1.5]">
+                <template x-for="[label, value, key] in view.rows" :key="key">
+                  <div class="contents"><dt :class="key in view.changes || (key === 'notify' && 'notify_channels' in view.changes) ? 'text-accent-bright' : 'text-tx-log'" x-text="label"></dt><dd class="text-tx-2" x-text="value"></dd></div>
+                </template>
+              </dl>
+              <p x-show="view.error" class="text-[12.5px] leading-[1.45] text-warn" x-text="view.error"></p>
+              <p x-show="changeCount" class="font-mono text-[11px] text-tx-3">Changes are saved with the ticket when it moves.</p>
+            </div>
+          </template>
           <div x-show="moveRunView().warnings.length" class="flex flex-col gap-[3px] px-[11px] py-[9px] rounded-[7px] bg-warn/[.08] border border-warn/[.28] text-[12.5px] leading-[1.45] text-tx-2">
             <span class="text-warn font-semibold">Related tickets aren’t moved</span>
             <template x-for="warning in moveRunView().warnings" :key="warning"><span x-text="warning"></span></template>
@@ -2262,9 +2330,9 @@
           <p class="text-[12.5px] leading-[1.45] text-tx-3" x-text="'Worktrees, logs and sessions stay on ' + sourceName(moveRunTicket) + '.'"></p>
         </div>
         <div class="run-confirm-foot">
-          <button type="button" x-ref="moveRunCancel" :data-dialog-initial="moveRunLoading || moveRunError || moveRunView().error ? '' : null" @click="closeMoveRun(true)" :disabled="claimSubmitting" class="h-[30px] px-3 rounded-[7px] font-sans text-[13px] text-tx-3 hover:text-tx-hi disabled:opacity-50">Cancel</button>
+          <button type="button" x-ref="moveRunCancel" :data-dialog-initial="moveRunLoading || moveRunError ? '' : null" @click="closeMoveRun(true)" :disabled="claimSubmitting" class="h-[30px] px-3 rounded-[7px] font-sans text-[13px] text-tx-3 hover:text-tx-hi disabled:opacity-50">Cancel</button>
           <span class="flex-1"></span>
-          <button type="button" x-ref="moveRunOnly" :data-dialog-initial="moveRunView().epic ? '' : null" @click="confirmMoveRun(false)" :class="moveRunTicket.kind === 'epic' ? 'btn-accent' : 'btn-outline !bg-surface-850'"
+          <button type="button" x-ref="moveRunOnly" :data-dialog-initial="moveRunView().canMove && !moveRunView().canRun ? '' : null" @click="confirmMoveRun(false)" :class="moveRunTicket.kind === 'epic' ? 'btn-accent' : 'btn-outline !bg-surface-850'"
                   :disabled="!moveRunView().canMove || claimSubmitting" x-text="claimSubmitting && !claimRun ? 'Moving…' : moveRunTicket.kind === 'epic' ? 'Move here' : 'Move only'"></button>
           <button type="button" x-ref="moveRunPrimary" :data-dialog-initial="moveRunView().canRun ? '' : null" x-show="moveRunTicket.kind !== 'epic'" @click="confirmMoveRun(true)" class="btn-accent"
                   :disabled="!moveRunView().canMove || !moveRunView().canRun || claimSubmitting" x-text="claimSubmitting && claimRun ? 'Moving…' : moveRunView().setup ? 'Move &amp; set up' : 'Move &amp; run'"></button>

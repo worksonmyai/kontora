@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -175,10 +176,13 @@ history:
 
 func TestTransferNormalizesAliasesAndMerges(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		fields string
-		status string
-		custom any
+		name    string
+		fields  string
+		status  string
+		custom  any
+		edit    ticket.TransferSettings
+		updates map[string]any
+		clears  []string
 	}{
 		{name: "removed running snapshot anchor", fields: "running_status: &running awaiting_data\ncustom: *running\n", custom: "awaiting_data"},
 		{name: "inherited snapshot", fields: "<<: {running_status: awaiting_data, custom: keep}\n", custom: "keep"},
@@ -209,9 +213,25 @@ func TestTransferNormalizesAliasesAndMerges(t *testing.T) {
 		{name: "merge sequence precedence", fields: "<<: [{stage: implement, custom: first}, {custom: second, scheduled_at: '2020-01-01T00:00:00Z'}]\n", custom: "first"},
 		{name: "explicit overrides merge", fields: "<<: {stage: implement, custom: inherited}\ncustom: explicit\n", custom: "explicit"},
 		{name: "alias into removed inline merge", fields: "<<: &defaults {stage: implement, custom: &value keep}\ncopy: *defaults\n", custom: "keep"},
+		{
+			name: "edited anchors and inherited settings",
+			fields: `pipeline: &pipeline source-workflow
+notify_channels: &channels [old-channel]
+<<: &defaults {agent: &agent source-agent, path: /source/repo}
+custom: {pipeline: *pipeline, agent: *agent, channels: *channels, defaults: *defaults}
+`,
+			edit:    ticket.TransferSettings{Pipeline: new("destination-workflow"), Agent: new(""), Path: new("/destination/repo"), Notify: []string{}, NotifyChannels: []string{}},
+			updates: map[string]any{"pipeline": "destination-workflow", "agent": "", "path": "/destination/repo", "notify": []any{}},
+			clears:  []string{"notify_channels"},
+			custom: map[string]any{
+				"pipeline": "source-workflow", "agent": "source-agent", "channels": []any{"old-channel"},
+				"defaults": map[string]any{"agent": "source-agent", "path": "/source/repo"},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := transferFixture(t, tc.fields, true)
+			req.Settings = tc.edit
 			if tc.status != "" {
 				path := filepath.Join(req.SourceDir, req.ID+".md")
 				data, err := os.ReadFile(path)
@@ -233,6 +253,10 @@ func TestTransferNormalizesAliasesAndMerges(t *testing.T) {
 			}
 			expected["status"] = "open"
 			expected["imported_history_count"] = 0
+			maps.Copy(expected, tc.updates)
+			for _, key := range tc.clears {
+				delete(expected, key)
+			}
 			got, err := Transfer(req)
 			require.NoError(t, err)
 			out, err := os.ReadFile(got.FilePath)
@@ -551,7 +575,8 @@ func TestCommittedRecoveryPreservesEditedDestination(t *testing.T) {
 func TestTransferRecoveryAtCheckpoints(t *testing.T) {
 	for _, checkpoint := range []string{"prepared", "captured-markdown", "captured-reactions", "published-reactions", "published-markdown", "committed"} {
 		t.Run(checkpoint, func(t *testing.T) {
-			req := transferFixture(t, "", true)
+			req := transferFixture(t, "pipeline: &pipeline source\ncustom: *pipeline\n", true)
+			req.Settings = ticket.TransferSettings{Pipeline: new("destination"), Notify: []string{}}
 			interrupted := errors.New("simulated interruption")
 			_, err := transfer(req, func(step string) error {
 				if step == checkpoint {
@@ -567,6 +592,8 @@ func TestTransferRecoveryAtCheckpoints(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, ticket.StatusOpen, got.Status)
 			assert.Equal(t, transferID, got.ID)
+			assert.Equal(t, "destination", got.Pipeline)
+			assert.Equal(t, []string{}, got.Notify.Statuses)
 			_, err = os.Stat(filepath.Join(req.SourceDir, req.ID+".md"))
 			assert.ErrorIs(t, err, os.ErrNotExist)
 			_, err = RecoverTransfers(req.DestinationDir)

@@ -639,9 +639,9 @@ the hostname, stop the daemon and update `web.allowed_hosts`, the HTTPS route,
 and the registered Pocket ID callback before starting it again.
 
 In native mode, the board hostname requires a Pocket ID session for `/api/*`
-and `/ws/*`. Browsers do not need a daemon token. Local clients do: Kontora
-accepts the token only as a bearer on a real loopback connection with a
-loopback `Host`.
+and `/ws/*`. Kontora accepts bearer tokens only on real loopback connections
+with a loopback `Host`. Configure a daemon token for CLI and TUI access.
+Kontora generates a token for the Assistant if no usable daemon token is configured.
 
 ### Host and origin checks
 
@@ -2804,9 +2804,14 @@ leaving it stuck with no explanation.
 
 ## Shell completions
 
-`kontora completion <shell>` prints a script for bash, fish or zsh. All three
-complete the verbs, their flags and, where the verb takes one, a ticket ID. The
-ID list comes from `kontora ls --closed`, so it includes closed tickets.
+`kontora completion <shell>` prints a script for Bash, Fish, or Zsh. The script
+suggests commands, flags, and ticket IDs, including closed tickets.
+
+Kontora reads ticket records from the selected store in local mode. The last
+`--config` and `--tickets-dir` values select that store. In remote mode, Kontora
+reads ticket records from the daemon using `KONTORA_URL` and `KONTORA_TOKEN`.
+If you pass `--url` or `--token`, even with an empty value, completion skips the
+ticket lookup.
 
 ```bash
 # Fish - activate in current session

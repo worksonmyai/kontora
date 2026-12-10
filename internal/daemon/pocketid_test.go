@@ -251,10 +251,10 @@ func TestDaemon_PocketIDAssistantReadiness(t *testing.T) {
 	privatePath := writePocketIDConfig(t, pocketIDIssuer(t, http.StatusOK))
 	for _, tc := range []struct {
 		name, host, token, wantHint string
-		blockListen                 bool
+		blockListen, generated      bool
 	}{
-		{name: "missing bearer", host: "127.0.0.1", wantHint: "daemon bearer token"},
-		{name: "unusable bearer", host: "127.0.0.1", token: "local-token ", wantHint: "daemon bearer token"},
+		{name: "no configured bearer", host: "127.0.0.1", generated: true},
+		{name: "configured bearer has trailing whitespace", host: "127.0.0.1", token: "local-token \t", generated: true},
 		{name: "listener failed to bind", host: "127.0.0.1", token: "local-token", blockListen: true, wantHint: "loopback listener"},
 		{name: "loopback", host: "127.0.0.1", token: "local-token"},
 		{name: "wildcard", host: "0.0.0.0", token: "local-token"},
@@ -295,16 +295,39 @@ func TestDaemon_PocketIDAssistantReadiness(t *testing.T) {
 			require.True(t, info.Enabled)
 			require.NoError(t, err)
 			turn := stub.next(t)
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, turn.env[assistantURLEnv]+"/api/assistant", nil)
-			require.NoError(t, err)
-			req.Header.Set("Authorization", "Bearer "+turn.env[assistantTokenEnv])
+			bearer := turn.env[assistantTokenEnv]
+			require.NotEmpty(t, bearer)
+			if tc.generated {
+				require.NotEqual(t, strings.TrimSpace(tc.token), bearer)
+			} else {
+				require.Equal(t, tc.token, bearer)
+			}
+
 			client := &http.Client{Timeout: 3 * time.Second}
 			t.Cleanup(client.CloseIdleConnections)
-			resp, err := client.Do(req)
-			require.NoError(t, err)
-			defer resp.Body.Close()
-			require.Equal(t, http.StatusOK, resp.StatusCode)
-			require.Equal(t, "pocket-id", resp.Header.Get("X-Kontora-Auth-Mode"))
+			for _, call := range []struct {
+				host, token string
+				status      int
+			}{
+				{token: bearer, status: http.StatusOK},
+				{status: http.StatusUnauthorized},
+				{host: "board.example.test", token: bearer, status: http.StatusUnauthorized},
+			} {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, turn.env[assistantURLEnv]+"/api/assistant", nil)
+				require.NoError(t, err)
+				if call.host != "" {
+					req.Host = call.host
+					req.Header.Set("X-Forwarded-Proto", "https")
+				}
+				if call.token != "" {
+					req.Header.Set("Authorization", "Bearer "+call.token)
+				}
+				resp, err := client.Do(req)
+				require.NoError(t, err)
+				_ = resp.Body.Close()
+				require.Equal(t, call.status, resp.StatusCode, "request host %s, bearer supplied: %t", req.Host, call.token != "")
+				require.Equal(t, "pocket-id", resp.Header.Get("X-Kontora-Auth-Mode"))
+			}
 
 			stop()
 			require.False(t, d.AssistantConfig().Enabled)

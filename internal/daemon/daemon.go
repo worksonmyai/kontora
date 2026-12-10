@@ -507,9 +507,10 @@ type Daemon struct {
 	// config a reload loads. Set once at construction, read without a lock.
 	configOverride func(*config.Config)
 
-	webTokenOverride   string
-	webToken           string // Resolved before the listener and workers start.
-	pocketIDConfigPath string
+	webTokenOverride      string
+	webToken              string // Resolved before the listener and workers start.
+	pocketIDConfigPath    string
+	pocketIDFallbackToken string // Bots still require a configured token.
 
 	startupPlugins configload.Plugins
 	pluginRuntime  atomic.Pointer[registry.Registry]
@@ -797,6 +798,11 @@ func (d *Daemon) prepareStartup(cfg *config.Config) (string, error) {
 		return "", err
 	}
 	d.webToken = token
+	d.pocketIDFallbackToken = ""
+	// HTTP strips trailing spaces and tabs before bearer comparison.
+	if d.pocketIDConfigPath != "" && (token == "" || strings.TrimRight(token, " \t") != token) {
+		d.pocketIDFallbackToken = rand.Text()
+	}
 	tasksDir := expandTilde(cfg.TicketsDir)
 	if err := os.MkdirAll(tasksDir, 0o755); err != nil {
 		return "", fmt.Errorf("creating tickets dir: %w", err)

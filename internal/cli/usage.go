@@ -33,6 +33,30 @@ func LookupCommand(name string) (Command, bool) {
 	return Command{}, false
 }
 
+// WriteCommandHelp prints usage without constructing the command's runtime parser.
+func WriteCommandHelp(w io.Writer, name string) bool {
+	cmd, ok := LookupCommand(name)
+	if !ok {
+		return false
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(w)
+	for _, f := range cmd.AllFlags() {
+		for _, alias := range []string{f.Name, f.Short} {
+			if alias == "" {
+				continue
+			}
+			if f.TakesValue() {
+				fs.String(alias, "", f.Desc+" (`"+f.Value+"`)")
+			} else {
+				fs.Bool(alias, false, f.Desc)
+			}
+		}
+	}
+	WriteUsage(fs)
+	return true
+}
+
 // WriteUsage prints `kontora VERB -h` for the verb fs is named after, to fs's
 // output. Go's default lists only the flags, so a reader could not tell which
 // positional comes first, as in `dep`, or that the verb has subcommands.
@@ -42,6 +66,12 @@ func WriteUsage(fs *flag.FlagSet) {
 	if !ok {
 		fmt.Fprintf(w, "Usage of %s:\n", name)
 		fs.PrintDefaults()
+		return
+	}
+	if name == "supervisor" {
+		fmt.Fprintf(w, "Usage: kontora supervisor <command> [flags]\n\n%s\n\n%s\n\nFlags:\n", cmd.Desc, supervisorCommands)
+		fs.PrintDefaults()
+		WriteUsageFooter(w, name)
 		return
 	}
 	hasFlags := false
@@ -68,6 +98,18 @@ func WriteUsage(fs *flag.FlagSet) {
 		fs.PrintDefaults()
 	}
 	WriteUsageFooter(w, name)
+	refuseOwnTicket := cmd.RefuseOwnTicket
+	switch name {
+	case "done", "cancel", "move", "pause", "retry", "skip", "set-stage", "schedule", "workflow-restart":
+		refuseOwnTicket = true
+	case "release":
+		fmt.Fprintln(w, "\nA stage agent cannot release its own wait or publish deployment receipts.")
+	case "archive":
+		fmt.Fprintln(w, "\nThis command is not available to stage agents.")
+	}
+	if refuseOwnTicket {
+		fmt.Fprintln(w, "\nA stage agent cannot use this command on its own ticket.")
+	}
 }
 
 func WriteUsageFooter(w io.Writer, name string) {

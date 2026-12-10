@@ -62,7 +62,9 @@ var Commands = []Command{
 	}},
 	{Name: "edit", Group: "Tickets", Desc: "Open a ticket in $EDITOR", Config: true, Store: true, TicketID: true},
 	{Name: "update", Group: "Tickets", Desc: "Update ticket body/frontmatter fields", Config: true, Store: true, Remote: true, TicketID: true, Flags: []Flag{
-		{Name: "body-file", Desc: "Read ticket body from a file ('-' for stdin)", Value: "path"},
+		{Name: "body-file", Desc: "Read the full ticket body from a file ('-' for stdin)", Value: "path"},
+		{Name: "description-file", Desc: "Read the title and description from a file without replacing notes ('-' for stdin)", Value: "path"},
+		{Name: "expected-body-hash", Desc: "Require the SHA-256 body_hash from ticket detail before replacing the body", Value: "text"},
 		{Name: "pipeline", Desc: "Set pipeline (\"\" or \"none\" clears it)", Value: "pipeline"},
 		{Name: "path", Desc: "Set repository path", Value: "path"},
 		{Name: "agent", Desc: "Set agent override (\"\" or \"none\" clears it)", Value: "agent"},
@@ -79,7 +81,7 @@ var Commands = []Command{
 		{Name: "pipeline", Desc: "Pipeline name, or \"none\" (required in remote mode)", Value: "pipeline"},
 		{Name: "path", Desc: "Repository path (required in remote mode)", Value: "path"},
 		{Name: "agent", Desc: "Agent name, or \"none\"", Value: "agent"},
-		{Name: "stage", Desc: "Starting pipeline stage", Value: "stage"},
+		{Name: "stage", Desc: "Starting pipeline stage (local mode only)", Value: "stage"},
 		{Name: "status", Desc: "Initial status", Value: "text", Choices: []string{"open", "todo"}},
 	}},
 	{Name: "run", Group: "Running work", Desc: "Enqueue a ticket for processing", Config: true, Store: true, Remote: true, TicketID: true},
@@ -90,12 +92,16 @@ var Commands = []Command{
 	}},
 	{Name: "done", Group: "Running work", Desc: "Mark a ticket as done", Config: true, Store: true, Remote: true, TicketID: true},
 	{Name: "move", Group: "Running work", Desc: "Move a ticket to any status, including custom ones", Config: true, Store: true, Remote: true, TicketID: true, Args: "STATUS"},
-	{Name: "note", Group: "Tickets", Desc: "Append a note to a ticket", Config: true, Store: true, Remote: true, TicketID: true, Args: "[TEXT]"},
+	{Name: "note", Group: "Tickets", Desc: "Append a note to a ticket", Config: true, Store: true, Remote: true, TicketID: true, Args: "[TEXT]", Flags: []Flag{
+		{Name: "author", Desc: "Name to sign the note with", Value: "text"},
+		{Name: "reply-to", Desc: "ID of the note this replies to", Value: "text"},
+	}},
 	{Name: "summary", Group: "Tickets", Desc: "Set a ticket's summary", Config: true, Store: true, Remote: true, TicketID: true, Args: "[TEXT]"},
 	{Name: "pause", Group: "Running work", Desc: "Pause a running ticket", Config: true, Store: true, Remote: true, TicketID: true},
 	{Name: "retry", Group: "Running work", Desc: "Re-queue a paused ticket", Config: true, Store: true, Remote: true, TicketID: true},
 	{Name: "workflow-restart", Group: "Running work", Desc: "Restart a graph workflow at its entry or a selected node (requires daemon)", Config: true, Remote: true, TicketID: true, Flags: []Flag{
 		{Name: "from", Desc: "Start the new execution at this node; refuses end nodes and conditions", Value: "text"},
+		{Name: "preview", Desc: "Print the restart plan without applying it (requires --from)"},
 	}},
 	{Name: "release", Group: "Running work", Desc: "Release a human or plugin wait, or record deployment evidence (requires daemon)", Config: true, Remote: true, Args: "[TICKET_ID]", Flags: []Flag{
 		{Name: "execution-id", Desc: "Inspected workflow execution ID", Value: "text"},
@@ -116,6 +122,7 @@ var Commands = []Command{
 	{Name: "undep", Group: "Tickets", Desc: "Drop a dependency from a ticket", Config: true, Store: true, Remote: true, TicketID: true, Args: "DEPENDENCY_ID"},
 	{Name: "link", Group: "Tickets", Desc: "Relate a ticket to one or more others", Config: true, Store: true, Remote: true, TicketID: true, Args: "TICKET_ID..."},
 	{Name: "unlink", Group: "Tickets", Desc: "Remove a relation between tickets", Config: true, Store: true, Remote: true, TicketID: true, Args: "TICKET_ID..."},
+	{Name: "ticket", Group: "Tickets", Desc: "Read and manage tickets by source through the daemon", Args: "COMMAND", Subcommands: ticketCommands()},
 	{Name: "archive", Group: "Tickets", Desc: "Archive old done/cancelled tickets", Config: true, Store: true, Flags: []Flag{
 		{Name: "days", Desc: "Required: age threshold in days", Value: "text"},
 		{Name: "dry-run", Desc: "List what would be archived, write nothing"},
@@ -125,11 +132,13 @@ var Commands = []Command{
 		{Name: "yes", Short: "y", Desc: "Skip the confirmation prompt"},
 	}},
 	{Name: "logs", Group: "Inspecting a run", Desc: "Show agent logs for a ticket", Config: true, Store: true, Remote: true, TicketID: true, Flags: []Flag{
-		{Name: "stage", Desc: "Stage name", Value: "stage"},
+		{Name: "stage", Desc: "Show only this stage's log", Value: "stage"},
+		{Name: "run", Desc: "Show this zero-based run's retained log (requires --stage and a daemon)", Value: "text"},
 	}},
 	{Name: "activity", Group: "Inspecting a run", Desc: "Show a stage run's transcript", Config: true, Remote: true, TicketID: true, Flags: []Flag{
-		{Name: "stage", Desc: "Stage name", Value: "stage"},
-		{Name: "run", Desc: "Run number within the stage", Value: "text"},
+		{Name: "stage", Desc: "Stage to show (omit for the newest log or ticket history)", Value: "stage"},
+		{Name: "run", Desc: "Zero-based run number (requires --stage; named stages default to run 0)", Value: "text"},
+		{Name: "json", Desc: "Print the daemon response as JSON without a pager"},
 	}},
 	{Name: "sessions", Group: "Inspecting a run", Desc: "Print the file paths behind a ticket's runs", Config: true, Store: true, TicketID: true, Flags: []Flag{
 		{Name: "stage", Desc: "Only this stage", Value: "stage"},
@@ -143,6 +152,7 @@ var Commands = []Command{
 		{Name: "range", Desc: "Window to report on", Value: "text", Choices: []string{"1d", "1w", "30d", "90d", "all"}},
 		{Name: "project", Desc: "Only count tickets for this configured project", Value: "project"},
 		{Name: "pipeline", Desc: "Only count tickets for this pipeline", Value: "pipeline"},
+		{Name: "json", Desc: "Print the daemon response as JSON"},
 	}},
 	{Name: "estimate-compaction", Group: "Other", Desc: "Estimate token savings from checkpoint compaction", Config: true, Flags: []Flag{
 		{Name: "logs-dir", Desc: "Path to logs directory (overrides config logs_dir)", Value: "path"},
@@ -164,7 +174,7 @@ var Commands = []Command{
 		{Name: "note", Desc: "Takeover note", Value: "text"},
 	}},
 	{Name: "wait", Group: "Other", Desc: "Request durable suspension of the current invocation", Flags: []Flag{
-		{Name: "check", Desc: "Repeatable condition command (exclusive with --until)", Value: "text"},
+		{Name: "check", Desc: "Condition command (specify once; exclusive with --until)", Value: "text"},
 		{Name: "poll", Desc: "Positive Go polling duration (required with --check)", Value: "text"},
 		{Name: "deadline", Desc: "Absolute RFC 3339 deadline (required with --check)", Value: "text"},
 		{Name: "until", Desc: "Absolute RFC 3339 timer time (exclusive with --check)", Value: "text"},
@@ -226,6 +236,38 @@ var Commands = []Command{
 	{Name: "skills", Group: "Other", Desc: "Show the built-in reference docs", Subcommands: []Command{{Name: "list", Desc: "List topics or sections", Args: "[TOPIC]"}, {Name: "show", Desc: "Show a topic or section", Args: "TOPIC [SECTION]"}}},
 	{Name: "version", Group: "Getting started", Desc: "Print version"},
 	{Name: "completion", Group: "Other", Desc: "Generate shell completions", Subcommands: []Command{{Name: "bash", Desc: "Generate bash completions"}, {Name: "fish", Desc: "Generate fish completions"}, {Name: "zsh", Desc: "Generate zsh completions"}}},
+}
+
+func ticketCommands() []Command {
+	source := Flag{Name: "source", Desc: "Required: primary or an exact secondary source ID", Value: "text"}
+	secondary := Flag{Name: "source", Desc: "Required: exact secondary source ID", Value: "text"}
+	primary := Flag{Name: "source", Desc: "Required: primary", Value: "text", Choices: []string{"primary"}}
+	children := []Command{
+		{Name: "sources", Desc: "List secondary sources as JSON (the primary source ID is primary)"},
+		{Name: "lookup", Desc: "Find ticket metadata in an explicit scope and print JSON", Args: "[QUERY]", Flags: []Flag{
+			{Name: "scope", Desc: "Required: all or primary", Value: "text", Choices: []string{"all", "primary"}},
+			{Name: "limit", Desc: "Maximum matches (1 to 40; default 20)", Value: "text"},
+		}},
+		{Name: "detail", Desc: "Read one ticket by exact source and ticket ID as JSON", Args: "TICKET_ID", Flags: []Flag{source}},
+		{Name: "claim", Desc: "Claim a reviewed secondary ticket into primary and print JSON", Args: "TICKET_ID", RefuseOwnTicket: true, Flags: []Flag{
+			secondary, {Name: "revision", Desc: "Required: revision from the reviewed ticket detail", Value: "text"},
+		}},
+		{Name: "archive", Desc: "Archive one closed primary ticket and print JSON", Args: "TICKET_ID", RefuseOwnTicket: true, Flags: []Flag{
+			primary, {Name: "note", Desc: "Reason to record with the archive stamp", Value: "text"},
+		}},
+		{Name: "restore", Desc: "Restore one archived primary ticket and print JSON", Args: "TICKET_ID", RefuseOwnTicket: true, Flags: []Flag{primary}},
+		{Name: "reparent", Desc: "Move a primary ticket under an epic and print JSON", Args: "TICKET_ID EPIC_ID", RefuseOwnTicket: true, Flags: []Flag{primary}},
+		{Name: "unparent", Desc: "Clear a primary ticket's parent only if it matches and print JSON", Args: "TICKET_ID", RefuseOwnTicket: true, Flags: []Flag{
+			primary, {Name: "expected-parent", Desc: "Required: exact epic ID from the reviewed ticket detail", Value: "text"},
+		}},
+	}
+	for i := range children {
+		// Store flags select the board to verify in local mode, not a disk fallback.
+		children[i].Config = true
+		children[i].Store = true
+		children[i].Remote = true
+	}
+	return children
 }
 
 func automationCommands() []Command {
@@ -336,6 +378,8 @@ type Command struct {
 	// Remote is true when the verb can drive a remote daemon, and so takes
 	// --url and --token.
 	Remote bool
+	// RefuseOwnTicket applies to exact-ID mutations issued by a stage agent.
+	RefuseOwnTicket bool
 	// Subcommands describe one level of child commands, including offline help.
 	Subcommands []Command
 	Flags       []Flag

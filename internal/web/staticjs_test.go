@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -143,10 +145,16 @@ type browserRequestLog struct {
 	requests []string
 }
 
+const browserFixtureHeader = "X-Kontora-Browser-Fixture"
+
 func (l *browserRequestLog) add(r *http.Request) {
+	entry := r.Method + " " + r.URL.RequestURI()
+	if name, err := url.PathUnescape(r.Header.Get(browserFixtureHeader)); err == nil && name != "" {
+		entry += " (fixture " + strconv.Quote(name) + ")"
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.requests = append(l.requests, r.Method+" "+r.URL.RequestURI())
+	l.requests = append(l.requests, entry)
 }
 
 func (l *browserRequestLog) snapshot() []string {
@@ -193,13 +201,14 @@ func browserAssetHandler(s *Server, escaped *browserRequestLog) http.Handler {
 
 func TestBrowserAssetInterception(t *testing.T) {
 	for _, tc := range []struct {
-		name, method, path, origin, mediaType string
-		wantStatus                            int
+		name, method, path, origin, mediaType, fixture, wantDetail string
+		wantStatus                                                 int
 	}{
-		{"unknown asset", http.MethodGet, "/not-an-asset.js", "", "", http.StatusForbidden},
-		{"unknown API rejected by origin check", http.MethodPost, "/api/unexpected", "https://example.test", "", http.StatusForbidden},
-		{"unknown API rejected by media type check", http.MethodPost, "/api/unexpected", "", "text/plain", http.StatusUnsupportedMediaType},
-		{"diagnostic path without header", http.MethodGet, browserEscapedRequestsPath, "", "", http.StatusForbidden},
+		{"unknown asset", http.MethodGet, "/not-an-asset.js", "", "", "", "", http.StatusForbidden},
+		{"unknown API rejected by origin check", http.MethodPost, "/api/unexpected", "https://example.test", "", "", "", http.StatusForbidden},
+		{"unknown API rejected by media type check", http.MethodPost, "/api/unexpected", "", "text/plain", "", "", http.StatusUnsupportedMediaType},
+		{"diagnostic path without header", http.MethodGet, browserEscapedRequestsPath, "", "", "", "", http.StatusForbidden},
+		{"escaped board query names its fixture", http.MethodPost, "/api/board/query", "", "application/json", "Board%20%E2%86%92%20Open", ` (fixture "Board → Open")`, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var escaped browserRequestLog
@@ -207,6 +216,7 @@ func TestBrowserAssetInterception(t *testing.T) {
 			req := httptest.NewRequest(tc.method, "http://127.0.0.1"+tc.path, strings.NewReader("synthetic request"))
 			req.Header.Set("Origin", tc.origin)
 			req.Header.Set("Content-Type", tc.mediaType)
+			req.Header.Set(browserFixtureHeader, tc.fixture)
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, req)
 			if response.Code != tc.wantStatus {
@@ -221,7 +231,7 @@ func TestBrowserAssetInterception(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &got); response.Code != http.StatusOK || err != nil {
 				t.Fatalf("reading diagnostics: status %d, body %q, error %v", response.Code, response.Body, err)
 			}
-			if want := []string{tc.method + " " + tc.path}; !slices.Equal(got, want) {
+			if want := []string{tc.method + " " + tc.path + tc.wantDetail}; !slices.Equal(got, want) {
 				t.Fatalf("escaped requests = %q; want %q", got, want)
 			}
 		})

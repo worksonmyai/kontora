@@ -122,9 +122,6 @@ func TestLocalUpdatePipelineUsesAppliedConfig(t *testing.T) {
 		mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, _ *http.Request) {
 			_ = json.NewEncoder(w).Encode(web.ConfigInfo{TicketsDir: advertised})
 		})
-		mux.HandleFunc("GET /api/tickets", func(w http.ResponseWriter, _ *http.Request) {
-			_ = json.NewEncoder(w).Encode(map[string]any{"tickets": []web.TicketInfo{{ID: id}}})
-		})
 		mux.HandleFunc("PUT /api/tickets/"+id, func(w http.ResponseWriter, r *http.Request) {
 			puts.Add(1)
 			var req web.UpdateTicketRequest
@@ -166,7 +163,7 @@ pipelines:
 		{name: "accept applied-only pipeline", target: "applied-only", server: live, wantPUT: true},
 		{name: "invalid draft still reaches matching daemon", target: "applied-only", server: live, invalid: true, wantPUT: true},
 		{name: "wrong board fails closed", target: "draft-only", server: wrong, wantError: "does not match requested board"},
-		{name: "daemon lock held without API", target: "draft-only", held: true, wantError: "cannot edit a pipeline from disk while daemon lock"},
+		{name: "daemon lock held without API", target: "draft-only", held: true, wantError: "daemon lock"},
 		{name: "offline valid draft", target: "draft-only", wantDisk: true},
 		{name: "offline invalid draft", target: "draft-only", invalid: true, wantError: "loading config:"},
 	} {
@@ -185,7 +182,7 @@ pipelines:
 				content = prefix + "pipelines: [invalid]\n"
 			}
 			require.NoError(t, os.WriteFile(cfgPath, []byte(content), 0o600))
-			if tc.held {
+			if tc.held || tc.server != nil {
 				lock, err := os.Create(filepath.Join(dir, "lock"))
 				require.NoError(t, err)
 				defer lock.Close()
@@ -458,6 +455,8 @@ func TestRootHelp(t *testing.T) {
 		code int
 	}{
 		{"help verb", []string{"help"}, 0},
+		{"help verb with short flag", []string{"help", "-h"}, 0},
+		{"help verb with long flag", []string{"help", "--help"}, 0},
 		{"short flag", []string{"-h"}, 0},
 		{"long flag", []string{"--help"}, 0},
 		{"unknown command", []string{"not-a-kontora-command"}, 1},

@@ -27,9 +27,8 @@ func Completion(shell string, w io.Writer) error {
 	return err
 }
 
-// commandFlags returns the flags the verb accepts, including the ones the
-// dispatcher adds for every config-reading, store-backed or remote-capable command.
-func commandFlags(cmd Command) []Flag {
+// AllFlags lists the command's own flags and its shared flags.
+func (cmd Command) AllFlags() []Flag {
 	flags := slices.Clone(cmd.Flags)
 	if cmd.Config {
 		flags = append(flags, Flag{Name: "config", Desc: "Config file path", Value: "path"})
@@ -57,22 +56,10 @@ func ticketIDCommands() []string {
 	return names
 }
 
-// restTicketIDCommands returns the verbs whose positionals after the first are
-// also ticket IDs.
-func restTicketIDCommands() []string {
-	var names []string
-	for _, cmd := range Commands {
-		if restTakesTicketIDs(cmd) {
-			names = append(names, cmd.Name)
-		}
-	}
-	return names
-}
-
-// restTakesTicketIDs reports whether the positionals after the first are ticket
-// IDs. Args spells those with an _ID suffix ("DEPENDENCY_ID", "TICKET_ID...").
-func restTakesTicketIDs(cmd Command) bool {
-	return strings.HasSuffix(strings.TrimSuffix(cmd.Args, "..."), "_ID")
+// RestTakesTicketIDs reports whether positionals after the first are ticket IDs.
+// Args spells those with an _ID suffix ("DEPENDENCY_ID", "TICKET_ID...").
+func (cmd Command) RestTakesTicketIDs() bool {
+	return cmd.TicketID && strings.HasSuffix(strings.TrimSuffix(cmd.Args, "..."), "_ID")
 }
 
 // completionCommands is the Commands table plus the help verb the dispatcher
@@ -128,7 +115,7 @@ complete -c kontora -f
 
 	b.WriteString("\n# Per-command flags\n")
 	for _, cmd := range completionScopes() {
-		for _, f := range commandFlags(cmd) {
+		for _, f := range cmd.AllFlags() {
 			b.WriteString(fishFlag(strings.ReplaceAll(cmd.Name, "/", " "), f) + "\n")
 		}
 	}
@@ -143,34 +130,9 @@ function __kontora_command
     end
 end
 
-# __kontora_config_flag repeats the --config the user already typed, so the
-# ticket list comes from the same config file the command will use.
-function __kontora_config_flag
-    set -l tokens (commandline -opc)
-    for i in (seq (count $tokens))
-        switch $tokens[$i]
-            case '--config=*'
-                set -l value (string replace -- --config= '' $tokens[$i])
-                if test -n "$value"
-                    printf '%s\n' "--config=$value"
-                end
-                return
-            case --config
-                # The index has to be a plain variable: fish rejects a command
-                # substitution inside an index in a quoted string.
-                set -l next (math $i + 1)
-                if test $next -le (count $tokens)
-                    printf '%s\n' "--config=$tokens[$next]"
-                end
-                return
-        end
-    end
-end
-
-# Dynamic ticket ID completion. -e/--entire is required: without it string match
-# prints only the part the regex matched, which is the leading space.
 function __kontora_ticket_ids
-    kontora ls --closed --static (__kontora_config_flag) 2>/dev/null | string match -re '^\s+\S' | awk '$1 != "ID" {print $1}'
+    set -l tokens (commandline -op)
+    printf '%s\0' fish $tokens[2..-1] | kontora __complete-ticket-ids 2>/dev/null
 end
 `)
 	fmt.Fprintf(&b, "set -l __kontora_id_cmds %s\n", strings.Join(ticketIDCommands(), " "))
@@ -223,30 +185,17 @@ func zshCompletion() string {
 # Install: kontora completion zsh > "${fpath[1]}/_kontora"
 # Session: source <(kontora completion zsh)
 
-# __kontora_config_flag repeats the --config the user already typed, so the
-# ticket list comes from the same config file the command will use.
-__kontora_config_flag() {
-    local i
-    for (( i = 1; i <= ${#words[@]}; i++ )); do
-        case ${words[i]} in
-            --config=?*) print -r -- ${words[i]}; return ;;
-            --config) [[ -n ${words[i+1]} ]] && print -r -- --config=${words[i+1]}; return ;;
-        esac
-    done
-    return 0
-}
-
 __kontora_ticket_ids() {
-    local -a ids cfg
-    cfg=( ${(z)"$(__kontora_config_flag)"} )
-    ids=( ${(f)"$(kontora ls --closed --static $cfg 2>/dev/null | awk '/^[[:space:]]+[^[:space:]]/ && $1 != "ID" { print $1 }')"} )
+    local -a ids
+    ids=( ${(f)"$(printf '%s\0' zsh "${kontora_words[@]}" | kontora __complete-ticket-ids 2>/dev/null)"} )
     _describe -t tickets ticket ids
 }
 
 _kontora() {
     local context state state_descr line curcontext=$curcontext
     typeset -A opt_args
-    local -a commands
+    local -a commands kontora_words
+    kontora_words=("${words[@]:1}")
     commands=(
 `)
 	for _, cmd := range completionCommands() {
@@ -311,7 +260,7 @@ fi
 // positionals it takes.
 func zshSpecs(cmd Command) []string {
 	var specs []string
-	for _, f := range commandFlags(cmd) {
+	for _, f := range cmd.AllFlags() {
 		for _, name := range flagSpellings(f) {
 			specs = append(specs, zshQuote(zshFlagSpec(f, name)))
 		}
@@ -326,7 +275,7 @@ func zshSpecs(cmd Command) []string {
 	// positional and completes the common prefix of the flags instead, which
 	// rewrites the line to "kontora move kon-aaa --".
 	switch {
-	case restTakesTicketIDs(cmd):
+	case cmd.RestTakesTicketIDs():
 		specs = append(specs, "'*:ticket:__kontora_ticket_ids'")
 	case cmd.Args == "REF":
 		specs = append(specs, "'1:automation reference:'")
@@ -360,6 +309,10 @@ func zshFlagSpec(f Flag, name string) string {
 	var b strings.Builder
 	if f.Short != "" {
 		fmt.Fprintf(&b, "(%s)", strings.Join(flagSpellings(f), " "))
+	}
+	if f.Name == "config" || f.Name == "tickets-dir" {
+		// Without '*', _arguments counts a repeated store selector as a positional.
+		b.WriteByte('*')
 	}
 	b.WriteString(name)
 	if f.TakesValue() {
@@ -399,29 +352,13 @@ func bashCompletion() string {
 # Install: kontora completion bash > ~/.local/share/bash-completion/completions/kontora
 # Session: source <(kontora completion bash)
 
-# __kontora_config_flag repeats the --config the user already typed, so the
-# ticket list comes from the same config file the command will use. The default
-# COMP_WORDBREAKS splits on "=", so --config=path arrives as three words.
-__kontora_config_flag() {
-    local i
-    for (( i = 1; i < ${#COMP_WORDS[@]}; i++ )); do
-        case "${COMP_WORDS[i]}" in
-            --config=?*) printf '%s' "${COMP_WORDS[i]}"; return ;;
-            --config)
-                if [[ "${COMP_WORDS[i+1]}" == "=" ]]; then
-                    [[ -n "${COMP_WORDS[i+2]}" ]] && printf '%s' "--config=${COMP_WORDS[i+2]}"
-                elif [[ -n "${COMP_WORDS[i+1]}" ]]; then
-                    printf '%s' "--config=${COMP_WORDS[i+1]}"
-                fi
-                return ;;
-        esac
-    done
-    return 0
-}
-
 __kontora_ticket_ids() {
-    kontora ls --closed --static $(__kontora_config_flag) 2>/dev/null |
-        awk '/^[[:space:]]+[^[:space:]]/ && $1 != "ID" { print $1 }'
+    local id
+    while IFS= read -r id; do
+        if [[ "$id" == "$cur"* ]]; then
+            COMPREPLY+=("$id")
+        fi
+    done < <(printf '%s\0' bash "$COMP_LINE" "$line_prefix" | kontora __complete-ticket-ids 2>/dev/null)
 }
 
 # __kontora_files completes a path. IFS keeps a name containing spaces in one
@@ -457,18 +394,19 @@ __kontora_positional() {
 }
 
 _kontora() {
-    local cur prev cmd flags value_flags pos start=2
+    local cur prev cmd flags value_flags start=2 line_prefix
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    # --flag=value is one word in bash 3.2 and three in bash 5. Either way the
-    # flag has to end up in prev and its value in cur.
+    line_prefix="${COMP_LINE:0:COMP_POINT}"
+    # Bash 5 splits '=' into a separate word. A space after '=' starts a new
+    # argument; it does not put the cursor in the inline value.
     if [[ "$cur" == -*=* ]]; then
         prev="${cur%%=*}"
         cur="${cur#*=}"
     elif [[ COMP_CWORD -gt 1 && "$cur" == "=" ]]; then
         cur=""
-    elif [[ COMP_CWORD -gt 1 && "$prev" == "=" ]]; then
+    elif [[ COMP_CWORD -gt 1 && "$prev" == "=" && "$line_prefix" == *"=$cur" ]]; then
         prev="${COMP_WORDS[COMP_CWORD-2]}"
     fi
 
@@ -503,7 +441,7 @@ _kontora() {
     case "$cmd" in
 `)
 	for _, cmd := range completionScopes() {
-		flags := commandFlags(cmd)
+		flags := cmd.AllFlags()
 		if len(flags) == 0 {
 			continue
 		}
@@ -528,26 +466,17 @@ _kontora() {
         return
     fi
 
-    pos=$(__kontora_positional "$value_flags")
-
     case "$cmd" in
 `)
-	// The rest-argument verbs come first: their branch takes ticket IDs at
-	// every position, so it must not fall into the first-positional one. An
-	// empty list would render as a bare ")" and break the case.
-	if rest := restTicketIDCommands(); len(rest) > 0 {
-		fmt.Fprintf(&b, "        %s)\n            COMPREPLY=( $(compgen -W \"$(__kontora_ticket_ids)\" -- \"$cur\") )\n            ;;\n",
-			strings.Join(rest, "|"))
-	}
 	if ids := ticketIDCommands(); len(ids) > 0 {
-		fmt.Fprintf(&b, "        %s)\n            if (( pos == 1 )); then\n                COMPREPLY=( $(compgen -W \"$(__kontora_ticket_ids)\" -- \"$cur\") )\n            fi\n            ;;\n",
+		fmt.Fprintf(&b, "        %s)\n            __kontora_ticket_ids\n            ;;\n",
 			strings.Join(ids, "|"))
 	}
 	for _, cmd := range Commands {
 		if len(cmd.Subcommands) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "        %s)\n            if (( pos == 1 )); then\n                COMPREPLY=( $(compgen -W %q -- \"$cur\") )\n            fi\n            ;;\n",
+		fmt.Fprintf(&b, "        %s)\n            if [[ $(__kontora_positional \"$value_flags\") == 1 ]]; then\n                COMPREPLY=( $(compgen -W %q -- \"$cur\") )\n            fi\n            ;;\n",
 			cmd.Name, strings.Join(subcommandNames(cmd), " "))
 	}
 	b.WriteString(`    esac

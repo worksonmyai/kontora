@@ -36,17 +36,8 @@ func SupervisorTool(args []string, out io.Writer, getenv func(string) string) er
 	if len(args) == 0 {
 		return fmt.Errorf("usage: kontora supervisor <command> [flags]\n\n%s", supervisorCommands)
 	}
-	if args[0] == "-h" || args[0] == "--help" {
-		writeSupervisorHelp(out)
-		return nil
-	}
-	url, token := getenv(SupervisorURLEnv), getenv(SupervisorTokenEnv)
-	if url == "" || token == "" {
-		return fmt.Errorf("supervisor tools are unavailable: this is not a supervisor turn, or the daemon has no web listener")
-	}
 	name := args[0]
-	fs := flag.NewFlagSet("supervisor "+name, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := flag.NewFlagSet("supervisor", flag.ContinueOnError)
 	requestID := fs.String("request-id", "", "unique request ID")
 	title := fs.String("title", "", "title")
 	bodyFile := fs.String("body-file", "", "file holding the body")
@@ -55,6 +46,16 @@ func SupervisorTool(args []string, out io.Writer, getenv func(string) string) er
 	note := fs.String("note", "", "note")
 	var deps stringList
 	fs.Var(&deps, "dep", "dependency on another child (repeatable)")
+	if name == "-h" || name == "--help" {
+		fs.SetOutput(out)
+		WriteUsage(fs)
+		return nil
+	}
+	url, token := getenv(SupervisorURLEnv), getenv(SupervisorTokenEnv)
+	if url == "" || token == "" {
+		return fmt.Errorf("supervisor tools are unavailable: this is not a supervisor turn, or the daemon has no web listener")
+	}
+	fs.SetOutput(io.Discard)
 	pos, err := parseInterspersed(fs, args[1:])
 	if err != nil {
 		return err
@@ -166,10 +167,4 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 		pos = append(pos, args[0])
 		args = args[1:]
 	}
-}
-
-func writeSupervisorHelp(w io.Writer) {
-	cmd, _ := LookupCommand("supervisor")
-	fmt.Fprintf(w, "Usage: kontora supervisor <command> [flags]\n\n%s\n\n%s\n", cmd.Desc, supervisorCommands)
-	WriteUsageFooter(w, "supervisor")
 }

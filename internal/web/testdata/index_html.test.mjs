@@ -11532,7 +11532,7 @@ test("the shared picker markup wires all hosts, ARIA, Popover, and fallback beha
   const html = indexMarkup();
 
   const hosts = [...html.matchAll(/x-data="\{ pickerHost: '([^']+)' \}" x-html="agentPickerControl"/g)].map((match) => match[1]);
-  assert.deepEqual(hosts.sort(), ["automations", "create", "edit", "edit", "init", "settings-assistant", "settings-default"]);
+  assert.deepEqual(hosts.sort(), ["automations", "create", "edit", "edit", "init", "move", "settings-assistant", "settings-default"]);
   assert.match(uiSource, /popover="manual" role="presentation"/);
   assert.match(uiSource, /role="listbox" tabindex="-1"/);
   assert.match(uiSource, /role="option" :aria-selected="row\.selected"/);
@@ -11542,7 +11542,7 @@ test("the shared picker markup wires all hosts, ARIA, Popover, and fallback beha
   assert.match(uiSource, /<div x-show="_agentPickerPopoverSupported" :id="agentPickerPanelID/);
   assert.match(uiSource, /typeof HTMLElement\.prototype\.showPopover === 'function'/);
   assert.equal((html.match(/:for="_agentPickerPopoverSupported \? agentPickerTriggerID/g) || []).length, hosts.length);
-  assert.equal(/x-model="(?:initForm|editForm|createForm)\.agent"/.test(html), false);
+  assert.equal(/x-model="(?:initForm|editForm|createForm|moveRunDraft)\.agent"/.test(html), false);
   assert.match(html, /\.agent-picker-pop \{ animation: agent-picker-pop 0\.12s ease-out; \}/);
   assert.match(html, /\.agent-picker-pop \{ animation: none; \}/);
 });

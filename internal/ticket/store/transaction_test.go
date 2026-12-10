@@ -101,7 +101,7 @@ func TestDiskRepoWithMutationReleasesLocks(t *testing.T) {
 }
 
 func TestDiskRepoWithMutationRejectsInvalidScopedSave(t *testing.T) {
-	for _, name := range []string{"incoming ownership", "current ownership", "null current ownership", "board control", "outside destination", "conflict destination", "unsafe id", "current id mismatch", "malformed current", "missing current", "nil ticket"} {
+	for _, name := range []string{"incoming ownership", "current ownership", "null current ownership", "board control", "outside destination", "conflict destination", "unsafe id", "current id mismatch", "malformed current", "current symlink", "missing current", "nil ticket"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := writeTestTicket(t, dir, "tst-001", "---\nid: tst-001\nstatus: todo\n---\n# Test\n")
@@ -135,6 +135,12 @@ func TestDiskRepoWithMutationRejectsInvalidScopedSave(t *testing.T) {
 					require.NoError(t, os.WriteFile(path, []byte("---\nid: another\n---\n# Wrong\n"), 0o644))
 				case "malformed current":
 					require.NoError(t, os.WriteFile(path, []byte("---\ninvalid: [\n---\n"), 0o644))
+				case "current symlink":
+					target := filepath.Join(t.TempDir(), "outside.md")
+					require.NoError(t, os.Rename(path, target))
+					require.NoError(t, os.Symlink(target, path))
+					_, err := scoped.Get(st.Ticket.ID)
+					require.ErrorContains(t, err, "is not a regular file")
 				case "missing current":
 					require.NoError(t, os.Remove(path))
 				case "nil ticket":

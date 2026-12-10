@@ -51,10 +51,15 @@ func TestSecondaryNotifyIntentSurvivesEditingAndClaim(t *testing.T) {
 			}
 			info, err := d.GetSecondaryTicket(source, "tst-notify")
 			require.NoError(t, err)
-			claimed, err := d.ClaimSecondaryTicket(source, "tst-notify", info.Revision)
+			claimed, err := d.ClaimSecondaryTicket(source, "tst-notify", web.SecondaryClaimRequest{
+				Revision: info.Revision, Settings: ticket.TransferSettings{Agent: new("agent2")},
+			})
 			require.NoError(t, err)
+			assert.False(t, claimed.Kontora)
+			assert.Nil(t, claimed.RunPreview)
 			assert.Equal(t, choice.want, claimed.Notify)
 			tk := h.readTask("tst-notify.md")
+			assert.Equal(t, "agent2", tk.Agent)
 			assert.Equal(t, choice.want, tk.Notify.Statuses)
 			assert.Empty(t, d.queue)
 			assert.Empty(t, d.running)

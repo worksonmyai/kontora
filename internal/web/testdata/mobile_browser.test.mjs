@@ -70,7 +70,7 @@ async function withPage(t, width, theme, run, options = {}) {
   const context = await browser.newContext({ viewport, colorScheme: theme,
     ...(videoPath ? { recordVideo: { dir: join(options.video, engine), size: viewport } } : {}),
     reducedMotion: options.reducedMotion || 'reduce', hasTouch: options.hasTouch || false, serviceWorkers: 'block', locale: 'en-US', timezoneId: 'UTC' });
-  const session = fixtureSession(context, options.environment ?? fixtureEnvironment, { themePreference: theme, ...options });
+  const session = fixtureSession(context, options.environment ?? fixtureEnvironment, { themePreference: theme, testName: t.fullName, ...options });
   let video;
   try {
     const page = await session.preparePage();
@@ -544,7 +544,7 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
         const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme, hasTouch: mobile,
           serviceWorkers: 'block', reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' });
         const hash = view === 'Board' ? '#/' : `#/${view.toLowerCase()}`;
-        const observer = fixtureSession(context, fixtureEnvironment, { hash, sidebar: true }, fixture);
+        const observer = fixtureSession(context, fixtureEnvironment, { hash, sidebar: true, testName: `${t.fullName} (observer)` }, fixture);
         try {
           const page = await observer.preparePage();
           await observer.navigate(page);
@@ -1456,7 +1456,7 @@ test('Device theme saved in Appearance applies to a fresh light-device context',
     // document, not from a later GET /api/config or the first browser's storage.
     const config = fixture.holdRead('/api/config');
     try {
-      await fixture.install(fresh);
+      await fixture.install(fresh, `${t.fullName} (fresh context)`);
       const second = await fresh.newPage();
       await second.goto(base, { waitUntil: 'domcontentloaded' });
       await expectTheme(second, 'dark');
@@ -4494,36 +4494,31 @@ describe('mobile polish presentation', { concurrency: 2 }, () => {
         await immediateFocus(assistant.getByLabel('Message the assistant', { exact: true }));
         await polishMotion(page, reducedMotion);
         await phoneDestination(page, 'Tickets').click();
-        for (const heading of ['New ticket']) {
-          await page.getByRole('button', { name: heading, exact: true }).click();
-          const dialog = heading === 'New ticket' ? page.locator('#new-view') : page.getByRole('dialog', { name: heading, exact: true });
-          await visible(dialog);
-          assert.equal(await dialog.getByRole('heading', { name: heading, exact: true }).count(), 1);
-          assert.equal(await dialog.getByText(heading, { exact: true }).count(), 1, 'Content does not repeat its heading');
-          // The full New page keeps the shared form's technical typography;
-          // mobile-label/mobile-prose roles belong to sheets, not that page.
-          if (heading !== 'New ticket') await polishTypography(dialog);
-          await polishControls(dialog);
-          await immediateFocus(dialog.getByRole('button', { name: heading === 'New ticket' ? 'Return to board' : 'Close', exact: true }));
-          await polishMotion(page, reducedMotion);
-          if (heading === 'New ticket') {
-            const submit = dialog.getByRole('button', { name: 'Save draft', exact: true });
-            assert.equal(await submit.isDisabled(), true);
-            assert.ok(await submit.evaluate(el => parseFloat(getComputedStyle(el).opacity) < 1 || getComputedStyle(el).cursor === 'not-allowed'), 'Disabled state differs beyond color');
-            await immediateFocus(model(page, 'createForm.title'));
-            await model(page, 'createForm.title').fill('Recoverable creation error');
-            await model(page, 'createForm.path').fill('/fixtures/repository-with-a-long-name');
-            fixture.behavior.createFailure = 'Fixture error: draft retained. Please retry.';
-            await submit.click();
-            const error = dialog.getByRole('alert');
-            await visible(error);
-            assert.equal(await error.textContent(), fixture.behavior.createFailure);
-            assert.ok(await error.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 14), 'Full-page validation remains readable');
-            await polishControls(dialog);
-          }
-          if (heading === 'New ticket') await dialog.getByRole('button', { name: 'Return to board', exact: true }).click();
-          else await closeCaptureSheet(page);
-        }
+        await page.getByRole('button', { name: 'New ticket', exact: true }).click();
+        const newTicket = page.locator('#new-view');
+        const newHeader = page.locator('.mobile-chrome');
+        const returnToBoard = newHeader.getByRole('button', { name: 'Return to board', exact: true });
+        await visible(newTicket);
+        await expect(newHeader.getByText('New ticket', { exact: true })).toBeVisible();
+        await expect(newTicket.getByText('New ticket', { exact: true }).filter({ visible: true })).toHaveCount(0);
+        await polishControls(newHeader);
+        await polishControls(newTicket);
+        await immediateFocus(returnToBoard);
+        await polishMotion(page, reducedMotion);
+        const submit = newTicket.getByRole('button', { name: 'Save draft', exact: true });
+        assert.equal(await submit.isDisabled(), true);
+        assert.ok(await submit.evaluate(el => parseFloat(getComputedStyle(el).opacity) < 1 || getComputedStyle(el).cursor === 'not-allowed'), 'Disabled state differs beyond color');
+        await immediateFocus(model(page, 'createForm.title'));
+        await model(page, 'createForm.title').fill('Recoverable creation error');
+        await model(page, 'createForm.path').fill('/fixtures/repository-with-a-long-name');
+        fixture.behavior.createFailure = 'Fixture error: draft retained. Please retry.';
+        await submit.click();
+        const error = newTicket.getByRole('alert');
+        await visible(error);
+        assert.equal(await error.textContent(), fixture.behavior.createFailure);
+        assert.ok(await error.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 14), 'Full-page validation remains readable');
+        await polishControls(newTicket);
+        await returnToBoard.click();
         await openTicket(page, 'kon-draft');
         await detail.getByRole('button', { name: 'Ticket menu', exact: true }).click();
         const actions = page.getByRole('dialog', { name: 'Ticket actions', exact: true });
@@ -7467,7 +7462,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       await details.click();
       await expect(drawer.getByRole('button', { name: 'Close session details' })).toBeFocused();
       await expect(drawer.getByText('tmux · kon-live', { exact: true })).toBeVisible();
-      await expect(drawer.getByText('pipeline', { exact: true })).toBeVisible();
+      await expect(drawer.getByText('workflow', { exact: true })).toBeVisible();
       await expect(drawer.getByText('agent', { exact: true })).toBeVisible();
       await capture('details');
       assert.deepEqual(await host.boundingBox(), compactBox);
@@ -8215,10 +8210,10 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       });
     });
   }
-  test('fixture teardown unloads polling pages before disabling interception', async () => {
+  test('fixture teardown unloads polling pages before disabling interception', async t => {
     const context = await browser.newContext({ serviceWorkers: 'block' });
     const session = fixtureSession(context, fixtureEnvironment, {
-      themePreference: 'dark',
+      themePreference: 'dark', testName: t.fullName,
       beforeNavigation: async page => {
         assert.equal(page.url(), 'about:blank');
         await page.addInitScript(() => { window.__beforeNavigation = true; });
@@ -8247,6 +8242,20 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
         });
       }
       assert.ok(fixture.requests.filter(request => request === 'GET /api/tickets/kon-live/activity').length >= 2);
+      const held = fixture.holdSnapshot();
+      const drained = pages[1].evaluate(async path => {
+        const query = () => fetch(path, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ view: 'desktop' }),
+        });
+        const first = query();
+        const drain = window.__fixtureDrainBoardReads();
+        const next = await query().then(() => 'sent', error => error.name);
+        await drain;
+        return { status: (await first).status, next };
+      }, boardQueryPath);
+      try { await Promise.race([held.started, drained]); }
+      finally { held.release(); }
+      assert.deepEqual(await drained, { status: 200, next: 'AbortError' });
       await session.unload();
       assert.ok(pages.every(page => !page.isClosed() && page.url() === 'about:blank'));
     } finally {
@@ -9042,6 +9051,7 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
             if (boundary !== 'permission') assert.equal(fixture.messages.filter(message => message.type === 'input').length, inputCount);
             assert.equal(fixture.messages.filter(message => message.type === 'input').every(message => message.url.searchParams.get('rw') === '1'), true);
             await backToBoard(page);
+            await page.waitForFunction(() => !Alpine.$data(document.body).boardQueryDirty);
           }
         }, { hasTouch: true });
       });
@@ -12338,7 +12348,11 @@ test('Pocket ID checks config after a dropped stream and only gates on confirmed
     await dropped;
     await page.clock.runFor(3100);
     await expect.poll(streamCount).toBe(initialStreams + 1);
-    await page.waitForFunction(() => Alpine.$data(document.body).daemonConnected);
+    // Expire the session after the reconnect refresh so the disconnect probe sees the 401 first.
+    await page.waitForFunction(() => {
+      const app = Alpine.$data(document.body);
+      return app.daemonConnected && !app.ticketsRefreshing && !app.boardQueryDirty;
+    });
     await expect(pocketIDDialog(page)).toBeHidden();
 
     server.pocketID.signedIn = false;
@@ -12767,8 +12781,8 @@ test('Stats compact filters and agent metrics fit outside chart scrollers', asyn
     const ranges = stats.getByRole('group', { name: 'Stats range' });
     await ranges.getByRole('button', { name: '1d', exact: true }).tap();
     await expect(ranges.getByRole('button', { name: '1d', exact: true })).toHaveAttribute('aria-pressed', 'true');
-    for (const name of ['Project', 'Pipeline']) {
-      const option = stats.getByRole('combobox', { name: new RegExp('^' + name, 'i') });
+    for (const name of ['Project', 'Workflow']) {
+      const option = stats.getByRole('combobox', { name, exact: true });
       await inViewport(option);
       assert.ok((await option.boundingBox()).height >= 44);
     }
@@ -12925,7 +12939,7 @@ test('Stats combines project and pipeline filters and clears only the selected f
     const initial = populatedStats();
     await expect(shipped.getByText(String(initial.totals.shipped), { exact: true })).toBeVisible();
     const projectFilter = stats.getByRole('combobox', { name: /^project/i });
-    const pipelineFilter = stats.getByRole('combobox', { name: /^pipeline/i });
+    const pipelineFilter = stats.getByRole('combobox', { name: 'Workflow', exact: true });
     for (const { control, value, filters, count } of [
       { control: projectFilter, value: project, filters: { project }, count: 6 },
       { control: pipelineFilter, value: pipeline, filters: { project, pipeline }, count: 2 },
@@ -13111,9 +13125,9 @@ for (const theme of ['light', 'dark']) test(`audit32-notes meaningful metadata m
     notes: [{ id: 'contrast-note', author: 'Fixture reviewer', role: 'human', at: stamp, edited: true, text: 'Check the metadata.' }] })] });
 });
 
-test('audit32-fixture strict interception rejects unknown APIs assets queries and sockets', async () => {
+test('audit32-fixture strict interception rejects unknown APIs assets queries and sockets', async t => {
   const context = await browser.newContext({ serviceWorkers: 'block' });
-  const fixture = fixtures(); await fixture.install(context);
+  const fixture = fixtures(); await fixture.install(context, t.fullName);
   try {
     const page = await context.newPage(); await page.goto(base); await ready(page);
     for (const path of ['/api/not-modelled', '/api/config?not_allowed=1', '/missing-fixture.css', 'http://127.0.0.1:65530/external-fixture']) {
@@ -13135,10 +13149,10 @@ test('audit32-fixture strict interception rejects unknown APIs assets queries an
   } finally { await fixture.releaseReads(); await closeFixtureContext(context); }
 });
 
-test('audit32-fixture fake authentication redirect inherits browser fragment', async () => {
+test('audit32-fixture fake authentication redirect inherits browser fragment', async t => {
   const context = await browser.newContext({ serviceWorkers: 'block' });
   const fixture = fixtures({ authRequired: true });
-  await fixture.install(context);
+  await fixture.install(context, t.fullName);
   try {
     const page = await context.newPage();
     await page.goto(base + '/?token=fixture-rejected#/t/kon-draft', { waitUntil: 'domcontentloaded' });
@@ -14051,6 +14065,7 @@ describe('secondary handoff', () => {
   const id = 'kon-handoff';
   const claimPath = `/api/sources/${source}/tickets/${id}/claim`;
   const runPath = `/api/tickets/${id}/run`;
+  const chainRead = `GET /api/tickets/${id}/chain`;
   const record = (extra = {}) => ticket(id, 'Ticket to hand off', { source, can_claim: true, can_control: false,
     revision: 'reviewed', status: 'human_review', stage: 'code', branch: 'reviewed-branch', ...extra });
 
@@ -14121,6 +14136,7 @@ describe('secondary handoff', () => {
         return;
       }
       await expect.poll(() => new URL(page.url()).hash).toBe(`#/t/${id}`);
+      await expect.poll(() => fixture.requests.includes(chainRead)).toBe(true);
       await expect(dialog).toBeHidden();
       if (mode === 'setup') await expect(page.getByRole('button', { name: 'Set up and run', exact: true })).toBeVisible();
       if (queues) await expect(page.getByRole('button', { name: 'Unqueue', exact: true })).toBeVisible();
@@ -14131,6 +14147,90 @@ describe('secondary handoff', () => {
       assert.equal(fixture.records.get(`primary/${id}`).status, queues ? 'todo' : 'open');
       assert.equal(fixture.requests.filter(r => r === 'POST ' + runPath).length, queues || mode === 'run refused' ? 1 : 0);
     }, { records: [starting], claimOverrides: mode === 'changed settings' ? { branch: 'different-branch' } : {} });
+  });
+
+  for (const [action, width, theme] of [
+    ['Move & run', 1280, 'dark'], ['Move only', 320, 'light'],
+  ]) test(`secondary handoff: edit settings and ${action.toLowerCase()}`, async t => {
+    const starting = record({ agent_override: true, base_branch: 'main', ...(action === 'Move & run' ? {
+      agent: '', run_preview: { kind: 'check', stages: ['plan'], saved_agent: 'fixture-agent' },
+    } : {}) });
+    await withPage(t, width, theme, async (page, fixture) => {
+      await openTicket(page, id, source);
+      await page.getByRole('button', { name: 'Run here…', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: `Run ${id} here`, exact: true });
+      const workflow = dialog.getByLabel('workflow', { exact: true });
+      const edit = dialog.getByRole('button', { name: 'Edit', exact: true });
+      const reset = dialog.getByRole('button', { name: 'Reset', exact: true });
+      const run = dialog.getByRole('button', { name: 'Move & run', exact: true });
+      await edit.click();
+      await expect(workflow).toBeFocused();
+      await expect(workflow).toHaveValue('standard');
+      await workflow.selectOption('expedited');
+      await expect(dialog.getByText('starts at ship', { exact: true })).toBeVisible();
+      await expect(dialog.getByRole('status')).toContainText('1 change');
+      await reset.click();
+      await expect(workflow).toHaveValue('standard');
+      await expect(reset).toBeHidden();
+      await expect(dialog.getByText('starts at plan', { exact: true })).toBeVisible();
+      await workflow.selectOption('expedited');
+      await dialog.getByLabel('path', { exact: true }).fill('');
+      await expect(run).toBeDisabled();
+      const queues = action === 'Move & run';
+      if (queues) {
+        await dialog.getByLabel('path', { exact: true }).fill('/fixtures/local-repository');
+        await dialog.getByRole('button', { name: /^agent fixture-agent$/ }).click();
+        await dialog.getByRole('option', { name: /default \(per stage\)/ }).click();
+        await dialog.getByLabel('branch', { exact: true }).fill('');
+        await dialog.getByLabel('base', { exact: true }).fill('release');
+        await dialog.getByText('Notifications', { exact: true }).click();
+        await dialog.getByRole('button', { name: 'Off', exact: true }).click();
+        await dialog.getByRole('button', { name: 'done', exact: true }).click();
+        await dialog.getByRole('button', { name: 'desktop', exact: true }).click();
+        await expect(run).toBeEnabled();
+      }
+      if (captureDirectory) await mobileCapture(page, width, theme, `handoff-edit-${width}`);
+      await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+      await expect(dialog.getByText('expedited', { exact: true })).toBeVisible();
+      assert.deepEqual(fixture.mutations, []);
+      await dialog.getByRole('button', { name: action, exact: true }).click();
+      await expect(dialog).toBeHidden();
+      await expect.poll(() => fixture.records.get(`primary/${id}`)?.status).toBe(queues ? 'todo' : 'open');
+      await expect.poll(() => fixture.requests.includes(chainRead)).toBe(true);
+      assert.deepEqual(fixture.mutations.map(m => m.path), queues ? [claimPath, runPath] : [claimPath]);
+      assert.deepEqual(fixture.mutations[0].body, { revision: 'reviewed', settings: queues
+        ? { pipeline: 'expedited', agent: '', path: '/fixtures/local-repository', branch: '', base_branch: 'release', notify: ['done'], notify_channels: ['desktop'] }
+        : { pipeline: 'expedited', path: '' } });
+    }, { records: [starting], config: { pipelines: ['expedited', 'standard'],
+      pipeline_infos: [{ name: 'standard', stages: ['plan', 'code'] }, { name: 'expedited', stages: ['ship'] }],
+      channels: ['desktop'], default_channels: ['desktop'] } });
+  });
+
+  test('secondary handoff: move and set up when the saved workflow is missing', async t => {
+    const starting = record({ pipeline: 'other-machine', run_preview: { error: 'unknown pipeline' } });
+    await withPage(t, 390, 'dark', async (page, fixture) => {
+      await openTicket(page, id, source);
+      await page.getByRole('button', { name: 'Run here…', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: `Run ${id} here`, exact: true });
+      const setup = dialog.getByRole('button', { name: 'Move & set up', exact: true });
+      await expect(setup).toBeFocused();
+      await expect(dialog.getByRole('alert')).toContainText('Workflow other-machine isn’t configured');
+      await dialog.getByRole('button', { name: 'Edit', exact: true }).click();
+      const workflow = dialog.getByLabel('workflow', { exact: true });
+      await expect(workflow.locator('option:checked')).toHaveText('other-machine (stored)');
+      await workflow.selectOption({ value: '' });
+      await expect(dialog.getByRole('button', { name: 'Move & run', exact: true })).toBeEnabled();
+      await dialog.getByRole('button', { name: 'Reset', exact: true }).click();
+      await setup.click();
+      await expect(page.getByRole('button', { name: 'Set up and run', exact: true })).toBeVisible();
+      const setupWorkflow = page.locator('#init-pipeline');
+      await expect(setupWorkflow.locator('option:checked')).toHaveText('Choose a workflow');
+      await setupWorkflow.selectOption('pipeline:standard');
+      await expect(setupWorkflow).toHaveValue('pipeline:standard');
+      await expect.poll(() => fixture.requests.includes(chainRead)).toBe(true);
+      assert.deepEqual(fixture.mutations.map(m => [m.path, m.body]), [[claimPath, { revision: 'reviewed' }]]);
+      assert.equal(fixture.records.get(`primary/${id}`).status, 'open');
+    }, { records: [starting] });
   });
 
   for (const [column, action] of [
@@ -14192,6 +14292,7 @@ describe('secondary handoff', () => {
       assert.equal(await page.evaluate(() => Alpine.$data(document.body).selectedTicket), null);
       await moved.click();
       await expect.poll(() => new URL(page.url()).hash).toBe(`#/t/${id}`);
+      await expect.poll(() => fixture.requests.includes(chainRead)).toBe(true);
     }, { records: [record({ kontora: action !== 'Move & set up', move_statuses: ['open', 'done', 'cancelled'] })] });
   });
 

@@ -496,6 +496,31 @@ func (r UpdateTicketRequest) ValidateDescription() error {
 	return nil
 }
 
+// TicketBodyReplacementService handles guarded replacements for exact primary ticket IDs.
+type TicketBodyReplacementService interface {
+	ReplaceTicketBody(context.Context, string, TicketBodyReplacementRequest) (TicketBodyReplacement, error)
+}
+
+type TicketBodyReplacementRequest struct {
+	Body             *string `json:"body"`
+	ExpectedBodyHash string  `json:"expected_body_hash"`
+}
+
+func (r TicketBodyReplacementRequest) Validate() error {
+	if r.Body == nil {
+		return errors.New("body is required")
+	}
+	if !ticket.ValidBodyHash(r.ExpectedBodyHash) {
+		return errors.New("expected_body_hash must be a lowercase SHA-256 digest (64 hex characters)")
+	}
+	return nil
+}
+
+type TicketBodyReplacement struct {
+	ID       string `json:"id"`
+	BodyHash string `json:"body_hash"`
+}
+
 type GraphDefinitionInfo = app.GraphDefinitionView
 type GraphExecutionInfo = app.GraphExecutionView
 
@@ -786,6 +811,7 @@ type TicketInfo struct {
 	Stages          []string             `json:"stages,omitempty"`
 	History         []HistoryInfo        `json:"history,omitempty"`
 	Body            string               `json:"body,omitempty"`
+	BodyHash        string               `json:"body_hash,omitempty"`
 	Description     *string              `json:"description,omitempty"`
 	DescriptionTail *string              `json:"description_tail,omitempty"`
 	LastError       string               `json:"last_error,omitempty"`
@@ -841,10 +867,12 @@ type TicketInfo struct {
 
 // RunPreview describes saved settings, not scheduler admission. Stages is the
 // configured suffix for a legacy pipeline or the next node for a graph.
-// Agent is omitted when the first action does not use one.
+// Agent is omitted when the first action does not use one. SavedAgent is the
+// ticket's override, which can still apply to later nodes.
 type RunPreview struct {
 	Stages         []string `json:"stages"`
 	Agent          string   `json:"agent,omitempty"`
+	SavedAgent     string   `json:"saved_agent,omitempty"`
 	Branch         string   `json:"branch"`
 	Repo           string   `json:"repo"`
 	Error          string   `json:"error,omitempty"`

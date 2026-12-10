@@ -3,62 +3,151 @@ package cli
 import (
 	"fmt"
 
+	"github.com/worksonmyai/kontora/internal/cli/remote"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
-// Update applies body/frontmatter changes on disk. Pipeline edits require an
-// offline daemon so the draft config is authoritative for the write. A live
-// pipeline edit must instead go through the verified daemon's UpdateTicket API.
+// Update applies an update on disk. Prose and pipeline edits require the
+// selected daemon to be offline. Live edits must go through its verified API.
 func Update(cfg *config.Config, id string, req web.UpdateTicketRequest) error {
-	if err := req.ValidateDescription(); err != nil {
-		return err
-	}
-	if req.Pipeline != nil {
-		return withTicketLaunchLock(cfg, func(daemonActive bool) error {
-			if daemonActive {
-				return fmt.Errorf("%w: cannot edit a pipeline from disk while daemon lock %q is held; stop the daemon or use its API", app.ErrInvalidState, cfg.DaemonLockPath())
-			}
-			return updateOnDisk(cfg, id, req)
-		})
-	}
-	return updateOnDisk(cfg, id, req)
+	_, err := UpdateLocalTicket(cfg, id, req)
+	return err
 }
 
-func updateOnDisk(cfg *config.Config, id string, req web.UpdateTicketRequest) error {
+// UpdateLocalTicket returns the exact ID that was saved.
+func UpdateLocalTicket(cfg *config.Config, id string, req web.UpdateTicketRequest) (string, error) {
+	if err := req.ValidateDescription(); err != nil {
+		return "", err
+	}
+	var result web.TicketBodyReplacement
+	write := func() error {
+		var err error
+		result, err = updateOnDisk(cfg, id, req, "")
+		return err
+	}
+	switch {
+	case req.Pipeline != nil:
+		err := withOfflineTicketWrite(cfg, "edit a pipeline", write)
+		return result.ID, err
+	case req.Body != nil || req.Description != nil:
+		err := withOfflineTicketWrite(cfg, "edit ticket prose", write)
+		return result.ID, err
+	default:
+		err := write()
+		return result.ID, err
+	}
+}
+
+// UpdateSelectedTicket routes local prose and pipeline edits using the selected daemon lock.
+func UpdateSelectedTicket(configPath, ticketsDir, input string, req web.UpdateTicketRequest, expectedBodyHash string) (web.TicketBodyReplacement, error) {
+	var result web.TicketBodyReplacement
+	lockPath := config.DaemonLockPathForConfig(configPath)
+	err := withDaemonLock(lockPath, func(daemonActive bool) error {
+		if daemonActive {
+			var err error
+			result, err = updateViaLocalDaemon(configPath, ticketsDir, input, req, expectedBodyHash)
+			if err != nil {
+				return fmt.Errorf("daemon lock %q is held: %w", lockPath, err)
+			}
+			return nil
+		}
+		cfg, err := configload.Load(configPath)
+		if err != nil {
+			return fmt.Errorf("loading config: %w", err)
+		}
+		cfg.ApplyEnvOverrides()
+		cfg.SetTicketsDir(ticketsDir)
+		if dir, err := config.DirectoryIdentity(cfg.TicketsDir); err == nil {
+			cfg.TicketsDir = dir
+		}
+		result, err = updateOnDisk(cfg, input, req, expectedBodyHash)
+		return err
+	})
+	return result, err
+}
+
+func updateViaLocalDaemon(configPath, ticketsDir, input string, req web.UpdateTicketRequest, expectedBodyHash string) (web.TicketBodyReplacement, error) {
+	connection, err := configload.LoadDaemonConnection(configPath)
+	if err != nil {
+		return web.TicketBodyReplacement{}, fmt.Errorf("load local daemon connection: %w", err)
+	}
+	connection.ApplyEnvOverrides()
+	connection.SetTicketsDir(ticketsDir)
+	dir, err := config.DirectoryIdentity(connection.TicketsDir)
+	if err != nil {
+		return web.TicketBodyReplacement{}, err
+	}
+	connection.TicketsDir = dir
+	client, err := LocalClient(connection)
+	if err != nil {
+		return web.TicketBodyReplacement{}, err
+	}
+	id, err := ResolveTicketID(dir, input)
+	if err != nil {
+		return web.TicketBodyReplacement{}, err
+	}
+	return UpdateThroughDaemon(client, id, req, expectedBodyHash)
+}
+
+// UpdateThroughDaemon sends an edit to an exact ticket ID.
+func UpdateThroughDaemon(client *remote.Client, id string, req web.UpdateTicketRequest, expectedBodyHash string) (web.TicketBodyReplacement, error) {
+	if expectedBodyHash != "" {
+		return client.ReplaceTicketBody(id, web.TicketBodyReplacementRequest{Body: req.Body, ExpectedBodyHash: expectedBodyHash})
+	}
+	var err error
+	if req.Description != nil {
+		err = client.UpdateTicketDescription(id, req)
+	} else {
+		err = client.UpdateTicket(id, req)
+	}
+	return web.TicketBodyReplacement{ID: id}, err
+}
+
+func updateOnDisk(cfg *config.Config, id string, req web.UpdateTicketRequest, expectedBodyHash string) (web.TicketBodyReplacement, error) {
 	repo := store.NewDiskRepo(cfg.TicketsDir)
 	var prepared *app.PreparedExecutionSettings
+	var resolved string
 	if req.Path != nil || req.Branch != nil {
 		// Resolving Git repository identities can run subprocesses, so prepare
 		// the proposal before taking the board mutation lock. Nothing is saved.
-		resolved, err := repo.Resolve(id)
+		var err error
+		resolved, err = repo.Resolve(id)
 		if err != nil {
-			return err
+			return web.TicketBodyReplacement{}, err
 		}
 		st, err := repo.Get(resolved)
 		if err != nil {
-			return err
+			return web.TicketBodyReplacement{}, err
 		}
 		if err := applyUpdate(cfg, st.Ticket, req); err != nil {
-			return err
+			return web.TicketBodyReplacement{}, err
 		}
 		svc := app.New(app.Static(cfg), repo, app.NoopRuntime{})
 		prepared, err = svc.PrepareExecutionSettings(st.Ticket)
 		if err != nil {
-			return err
+			return web.TicketBodyReplacement{}, err
 		}
 	}
-	return repo.WithMutation(func(repo app.MutationRepository) error {
-		resolved, err := repo.Resolve(id)
-		if err != nil {
-			return err
+	var result web.TicketBodyReplacement
+	err := repo.WithMutation(func(repo app.MutationRepository) error {
+		if resolved == "" {
+			var err error
+			resolved, err = repo.Resolve(id)
+			if err != nil {
+				return err
+			}
 		}
 		st, err := repo.Get(resolved)
 		if err != nil {
 			return err
+		}
+		if expectedBodyHash != "" && ticket.BodyHash(st.Ticket.Body) != expectedBodyHash {
+			return ticket.ErrBodyChanged
 		}
 		if err := applyUpdate(cfg, st.Ticket, req); err != nil {
 			return err
@@ -70,8 +159,16 @@ func updateOnDisk(cfg *config.Config, id string, req web.UpdateTicketRequest) er
 				return err
 			}
 		}
-		return repo.Save(st)
+		if err := repo.Save(st); err != nil {
+			return err
+		}
+		result.ID = resolved
+		if expectedBodyHash != "" {
+			result.BodyHash = ticket.BodyHash(st.Ticket.Body)
+		}
+		return nil
 	})
+	return result, err
 }
 
 func applyUpdate(cfg *config.Config, t *ticket.Ticket, req web.UpdateTicketRequest) error {

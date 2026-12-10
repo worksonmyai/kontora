@@ -58,7 +58,8 @@ func (d *Daemon) withTicketMutationContext(ctx context.Context, fn func(app.Muta
 // not public daemon methods.
 func (d *Daemon) withTicketMutationScope(ctx context.Context, origin notify.Origin, fn func(app.MutationRepository) error) error {
 	dir := expandTilde(d.config().TicketsDir)
-	return ticket.WithOfflineWriteContext(ctx, dir, func() error {
+	var restored string
+	err := ticket.WithOfflineWriteContext(ctx, dir, func() error {
 		unlock, err := d.lockBotMutation(ctx)
 		if err != nil {
 			return err
@@ -68,8 +69,19 @@ func (d *Daemon) withTicketMutationScope(ctx context.Context, origin notify.Orig
 			return err
 		}
 		defer d.mu.Unlock()
-		return fn(&daemonMutationRepository{d: d, disk: store.NewDiskRepo(dir), dir: dir, origin: origin, ctx: ctx})
+		repo := &daemonMutationRepository{d: d, disk: store.NewDiskRepo(dir), dir: dir, origin: origin, ctx: ctx}
+		mutationErr := fn(repo)
+		restored = repo.restoredAfterMutation
+		return mutationErr
 	})
+	if restored != "" {
+		d.mu.Lock()
+		if ts := d.tickets[restored]; ts != nil && ts.ticket.Status != ticket.StatusArchived {
+			d.broadcastTicketRestored(restored)
+		}
+		d.mu.Unlock()
+	}
+	return err
 }
 
 func (d *Daemon) buildService() *app.Service {
@@ -119,13 +131,17 @@ type ticketWrite struct {
 	triggerChain []string
 }
 
+// Archive and restore dispatch their ticket events and dependency reconciliation after the mutation.
+type archiveTransitionKey struct{}
+
 type daemonMutationRepository struct {
-	d      *Daemon
-	disk   *store.DiskRepo
-	dir    string
-	origin notify.Origin
-	ctx    context.Context
-	wrote  bool
+	d                     *Daemon
+	disk                  *store.DiskRepo
+	dir                   string
+	origin                notify.Origin
+	ctx                   context.Context
+	wrote                 bool
+	restoredAfterMutation string
 }
 
 func (r *daemonMutationRepository) Resolve(id string) (string, error) {
@@ -139,17 +155,11 @@ func (r *daemonMutationRepository) Get(id string) (*app.StoredTicket, error) {
 	if err := r.d.checkTransferAdmissionLocked(id); err != nil {
 		return nil, err
 	}
-	st, err := r.disk.Get(id)
+	st, err := r.disk.GetRegular(id)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, app.ErrNotFound
 	}
-	if err != nil {
-		return nil, err
-	}
-	if !ticket.IsCanonicalPath(st.FilePath, st.Ticket.ID) {
-		return nil, fmt.Errorf("ticket id does not match destination")
-	}
-	return st, nil
+	return st, err
 }
 
 func (r *daemonMutationRepository) List() ([]*app.StoredTicket, error) {
@@ -245,26 +255,43 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 	if guarded {
 		workflowWrite.expect(&app.StoredTicket{Ticket: t, FilePath: st.FilePath})
 	}
-	cached := r.d.replaceTicketStateLocked(t.ID, &ticketState{ticket: t, filePath: st.FilePath, modTime: modTime})
+	r.updateSavedTicket(current.Ticket, &ticketState{ticket: t, filePath: st.FilePath, modTime: modTime}, write)
+	return nil
+}
+
+func (r *daemonMutationRepository) updateSavedTicket(current *ticket.Ticket, next *ticketState, write ticketWrite) {
+	t := next.ticket
+	archiveTransition := r.ctx.Value(archiveTransitionKey{}) == t.ID
+	var cached *ticketState
+	if archiveTransition {
+		cached = r.d.tickets[t.ID]
+		r.d.tickets[t.ID] = next
+		if cached != nil && cached.ticket.Status == ticket.StatusArchived && t.Status != ticket.StatusArchived {
+			r.restoredAfterMutation = t.ID
+		}
+	} else {
+		cached = r.d.replaceTicketStateLocked(t.ID, next)
+	}
 	var previous *ticket.Ticket
 	if cached != nil {
 		previous = cached.ticket
 	}
 	r.d.reconcileSavedScheduleLocked(previous, t)
 	if r.ctx.Value(terminalTransitionKey{}) == t.ID {
-		r.d.authorizeTerminalCleanupLocked(r.d.ticketLog(t.ID), current.Ticket, t, st.FilePath)
+		r.d.authorizeTerminalCleanupLocked(r.d.ticketLog(t.ID), current, t, next.filePath)
 	}
-	r.d.reconcileDependenciesLocked(t.ID)
-	r.d.signalWorkflowWait()
+	if !archiveTransition {
+		r.d.reconcileDependenciesLocked(t.ID)
+		r.d.signalWorkflowWait()
+	}
 	r.d.signalSupervisors()
 	if t.Kind == ticket.KindEpic {
 		r.d.rederiveEpicLocked(t.ID, "", epicPluginChange{triggerChain: write.triggerChain})
 	} else {
 		r.d.rederiveEpicMoveLocked(previous, t, epicPluginChange{
-			writer: write.plugin.Name, beforeChild: current.Ticket, triggerChain: write.triggerChain,
+			writer: write.plugin.Name, beforeChild: current, triggerChain: write.triggerChain,
 		})
 	}
-	return nil
 }
 
 // A save can adopt disk edits the watcher has not seen; the self-write then

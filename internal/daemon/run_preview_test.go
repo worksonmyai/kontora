@@ -98,6 +98,9 @@ func TestGetTicketRunPreviewSavedSettings(t *testing.T) {
 			if tc.agent != "" {
 				want["agent"] = tc.agent
 			}
+			if tk.Agent != "" {
+				want["saved_agent"] = tk.Agent
+			}
 			if tc.kind != "" {
 				want["kind"] = tc.kind
 			}
@@ -207,6 +210,7 @@ func TestGetTicketRunPreviewWorkflow(t *testing.T) {
 				assert.Equal(t, []string{tc.wantNode}, preview.Stages)
 			}
 			assert.Equal(t, tc.agent, preview.Agent)
+			assert.Equal(t, tc.override, preview.SavedAgent)
 			if tc.agent == "" {
 				assert.NotContains(t, string(runPreviewJSON(t, info)["run_preview"]), `"agent":`)
 			}

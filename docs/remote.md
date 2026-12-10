@@ -119,7 +119,7 @@ The backend listener can use a different port. If the ingress connects over
 the LAN, keep the backend listener reachable from the ingress.
 
 - Expose the board at `/` and forward `/auth/pocket-id/` to Kontora on the same hostname. Preserve callback query parameters on the request. Do not send the callback to OAuth2 Proxy.
-- Preserve the original `Host`, `Origin`, and Fetch Metadata headers. At the TLS ingress, overwrite `X-Forwarded-Proto` with `https`. Kontora checks the scheme before accepting native browser requests. Pass `Cookie` and `Set-Cookie` through. Do not inject a daemon bearer token.
+- Preserve the original `Host`, `Origin`, and Fetch Metadata headers. At the TLS ingress, overwrite `X-Forwarded-Proto` with `https`. Kontora also accepts `wss` on WebSocket upgrades from proxies such as Traefik. Pass `Cookie` and `Set-Cookie` through. Do not inject a daemon bearer token.
 - Rate-limit requests to `/auth/pocket-id/start` per client at the trusted ingress. Use the client address from the connection or a trusted upstream proxy. Do not trust forwarding headers from clients. This limits how quickly one client can fill the shared pool of pending sign-ins.
 - Disable buffering for event streams and forward both ticket and automation WebSocket upgrades. Set idle timeouts for the board and Assistant streams and both terminals.
 - Restrict backend access to trusted traffic. If the ingress forwards over LAN HTTP, that hop does not encrypt the session cookie. Use an encrypted backend connection if the network is not trusted.

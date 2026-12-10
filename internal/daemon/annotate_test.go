@@ -598,6 +598,7 @@ func TestAnnotate_RewritesTicketAndRestoresStatus(t *testing.T) {
 	h.stdoutCh <- annotateJSON(annotateAnnotated, "sharpen the goal")
 
 	got := h.waitForAnnotationRuns("tst-an06", 1, ticket.StatusOpen)
+	waitForAgentsDone(t, d, 5*time.Second)
 	assert.Empty(t, got.AnnotationReturnStatus, "the marker is cleared on success")
 	assert.Equal(t, "step2", got.Stage, "the pipeline must not advance")
 	assert.Empty(t, got.LastError)

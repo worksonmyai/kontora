@@ -1375,7 +1375,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
     return route.fulfill({ response, headers, body: body.replace(marker, (_, prefix, _mode, suffix) => prefix + config.theme + suffix) });
   }
 
-  async function install(context) {
+  async function install(context, testName = '') {
     // Delay JSON decoding, not arbitrary app state. Headers and wire bytes have
     // already arrived; tests release this second boundary independently.
     await context.exposeBinding('__fixtureDecode', async (_source, id) => {
@@ -1383,10 +1383,15 @@ export function fixtures({ base, assets, engine }, options = {}) {
       assert.ok(held, `Unknown decode gate: ${id}`);
       held.signalDecoding(); await held.body.promise;
     });
-    await context.addInitScript(materializeMultipart => {
+    await context.addInitScript(({ materializeMultipart, boardQueryPath, testName }) => {
       const nativeFetch = window.fetch;
       window.fetch = async (...args) => {
         const init = args[1];
+        if (testName && args[0] === boardQueryPath) {
+          const headers = new Headers(init?.headers);
+          headers.set('X-Kontora-Browser-Fixture', testName);
+          args[1] = { ...init, headers };
+        }
         if (materializeMultipart && init?.body instanceof FormData) {
           // WebKit omits file parts from intercepted FormData bodies.
           const body = new Response(init.body);
@@ -1407,7 +1412,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
         }
         return response;
       };
-    }, engine === 'webkit');
+    }, { materializeMultipart: engine === 'webkit', boardQueryPath, testName: encodeURIComponent(testName) });
     // Install BOTH interception layers before creating/navigating the page.
     // No catch-all API success, external fallthrough, service worker or live WS.
     await context.route('**/*', async route => {
@@ -1561,7 +1566,7 @@ export function fixtureSession(context, environment, options = {}, fixture = fix
   const { base } = environment;
 
   async function preparePage() {
-    await fixture.install(context);
+    await fixture.install(context, options.testName);
     if (options.noNavigation) await context.addInitScript(() => {
       Object.defineProperty(window, 'navigation', { configurable: true, value: undefined });
     });

@@ -69,7 +69,7 @@ async function withPage(t, width, theme, run, options = {}) {
   const context = await browser.newContext({ viewport, colorScheme: theme,
     ...(videoPath ? { recordVideo: { dir: join(options.video, engine), size: viewport } } : {}),
     reducedMotion: options.reducedMotion || 'reduce', hasTouch: options.hasTouch || false, serviceWorkers: 'block', locale: 'en-US', timezoneId: 'UTC' });
-  const session = fixtureSession(context, options.environment ?? fixtureEnvironment, { themePreference: theme, ...options });
+  const session = fixtureSession(context, options.environment ?? fixtureEnvironment, { themePreference: theme, testName: t.fullName, ...options });
   let video;
   try {
     const page = await session.preparePage();
@@ -542,7 +542,7 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
         const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme, hasTouch: mobile,
           serviceWorkers: 'block', reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' });
         const hash = view === 'Board' ? '#/' : `#/${view.toLowerCase()}`;
-        const observer = fixtureSession(context, fixtureEnvironment, { hash, sidebar: true }, fixture);
+        const observer = fixtureSession(context, fixtureEnvironment, { hash, sidebar: true, testName: `${t.fullName} (observer)` }, fixture);
         try {
           const page = await observer.preparePage();
           await observer.navigate(page);
@@ -1454,7 +1454,7 @@ test('Device theme saved in Appearance applies to a fresh light-device context',
     // document, not from a later GET /api/config or the first browser's storage.
     const config = fixture.holdRead('/api/config');
     try {
-      await fixture.install(fresh);
+      await fixture.install(fresh, `${t.fullName} (fresh context)`);
       const second = await fresh.newPage();
       await second.goto(base, { waitUntil: 'domcontentloaded' });
       await expectTheme(second, 'dark');
@@ -8208,10 +8208,10 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       });
     });
   }
-  test('fixture teardown unloads polling pages before disabling interception', async () => {
+  test('fixture teardown unloads polling pages before disabling interception', async t => {
     const context = await browser.newContext({ serviceWorkers: 'block' });
     const session = fixtureSession(context, fixtureEnvironment, {
-      themePreference: 'dark',
+      themePreference: 'dark', testName: t.fullName,
       beforeNavigation: async page => {
         assert.equal(page.url(), 'about:blank');
         await page.addInitScript(() => { window.__beforeNavigation = true; });
@@ -13104,9 +13104,9 @@ for (const theme of ['light', 'dark']) test(`audit32-notes meaningful metadata m
     notes: [{ id: 'contrast-note', author: 'Fixture reviewer', role: 'human', at: stamp, edited: true, text: 'Check the metadata.' }] })] });
 });
 
-test('audit32-fixture strict interception rejects unknown APIs assets queries and sockets', async () => {
+test('audit32-fixture strict interception rejects unknown APIs assets queries and sockets', async t => {
   const context = await browser.newContext({ serviceWorkers: 'block' });
-  const fixture = fixtures(); await fixture.install(context);
+  const fixture = fixtures(); await fixture.install(context, t.fullName);
   try {
     const page = await context.newPage(); await page.goto(base); await ready(page);
     for (const path of ['/api/not-modelled', '/api/config?not_allowed=1', '/missing-fixture.css', 'http://127.0.0.1:65530/external-fixture']) {
@@ -13128,10 +13128,10 @@ test('audit32-fixture strict interception rejects unknown APIs assets queries an
   } finally { await fixture.releaseReads(); await closeFixtureContext(context); }
 });
 
-test('audit32-fixture fake authentication redirect inherits browser fragment', async () => {
+test('audit32-fixture fake authentication redirect inherits browser fragment', async t => {
   const context = await browser.newContext({ serviceWorkers: 'block' });
   const fixture = fixtures({ authRequired: true });
-  await fixture.install(context);
+  await fixture.install(context, t.fullName);
   try {
     const page = await context.newPage();
     await page.goto(base + '/?token=fixture-rejected#/t/kon-draft', { waitUntil: 'domcontentloaded' });

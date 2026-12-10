@@ -1363,10 +1363,6 @@ func (d *Daemon) checkAssistantConnection() error {
 	if err != nil || !net.ParseIP(host).IsLoopback() {
 		return fmt.Errorf("%w: Pocket ID requires a running loopback listener for assistant callbacks; check web.host, web.port, and the daemon log", web.ErrAssistantDisabled)
 	}
-	// HTTP strips trailing spaces and tabs before the server compares the bearer.
-	if d.webToken == "" || strings.TrimRight(d.webToken, " \t") != d.webToken {
-		return fmt.Errorf("%w: Pocket ID requires a daemon bearer token for assistant callbacks; set web.token or %s without trailing whitespace and restart the daemon", web.ErrAssistantDisabled, config.ServerTokenEnvVar)
-	}
 	return nil
 }
 
@@ -1390,7 +1386,7 @@ func (d *Daemon) assistantEnv(cfg *config.Config, agentCfg config.Agent, thread 
 	if addr := d.assistantCallbackAddr(); addr != "" {
 		env[assistantURLEnv] = "http://" + addr
 	}
-	env[assistantTokenEnv] = d.webToken
+	env[assistantTokenEnv] = d.webListenerToken()
 	env[assistantThreadEnv] = thread.ID
 	if agentCfg.Kind() == config.AgentKindClaude {
 		env[assistantNonceEnv] = nonce

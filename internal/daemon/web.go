@@ -34,6 +34,13 @@ import (
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
 
+func (d *Daemon) webListenerToken() string {
+	if d.pocketIDFallbackToken != "" {
+		return d.pocketIDFallbackToken
+	}
+	return d.webToken
+}
+
 func (d *Daemon) startWebServer(cfg config.Web, pocketID *web.PocketID) (func(), error) {
 	if cfg.Enabled == nil || !*cfg.Enabled {
 		return func() {}, nil
@@ -56,7 +63,7 @@ func (d *Daemon) startWebServer(cfg config.Web, pocketID *web.PocketID) (func(),
 	if pocketID != nil {
 		options = append(options, web.WithPocketID(pocketID))
 	}
-	srv, err := web.New(d, d.broker, cfg.Host, cfg.Port, d.webToken, cfg.AllowedHosts, d.tmuxSession, d.log, options...)
+	srv, err := web.New(d, d.broker, cfg.Host, cfg.Port, d.webListenerToken(), cfg.AllowedHosts, d.tmuxSession, d.log, options...)
 	if err != nil {
 		// Not transient: the UI baked into this binary does not compile,
 		// and nothing about running on will change that. Carrying on would

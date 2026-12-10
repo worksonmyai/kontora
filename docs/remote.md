@@ -133,7 +133,9 @@ Select **Sign out** in the board header or under **More** on a phone. Kontora en
 
 The board's protected API routes, event streams, and WebSockets return `401` without a valid session on the board hostname. Kontora does not accept a daemon bearer token, a legacy `kontora_token` cookie, or `?token=` there. Session-authenticated writes and WebSocket upgrades require the exact HTTPS board origin.
 
-To keep daemon-backed CLI, terminal UI (TUI), and Assistant callbacks working, configure a daemon token and keep the listener reachable over loopback. Kontora accepts the token only in `Authorization: Bearer`, with both a real loopback peer address and a loopback `Host`. Use `localhost`, `127.0.0.1`, or `[::1]` as the host. Forwarded client IP headers do not count. Follow the [local CLI token rules](cli.md#local-daemon-connections) to supply the token. Do not point `--url` or `KONTORA_URL` at the board hostname for bearer access.
+The Assistant needs a listener reachable over loopback. If no daemon token is set, Kontora generates one for the Assistant at startup. Kontora also generates one if the configured token ends in a space or tab.
+
+For daemon-backed CLI and terminal UI (TUI) access, configure your own daemon token. Follow the [local CLI token rules](cli.md#local-daemon-connections) to supply it. Kontora accepts bearer tokens only in `Authorization: Bearer`, with both a real loopback peer address and a loopback `Host`. Use `localhost`, `127.0.0.1`, or `[::1]` as the host. Forwarded client IP headers do not count. Do not point `--url` or `KONTORA_URL` at the board hostname for bearer access.
 
 After an approved rollout, check that a group member can sign in and a nonmember cannot. Verify the live board, a ticket terminal, and an automation terminal. Sign out and confirm that a new board request prompts you to sign in again.
 

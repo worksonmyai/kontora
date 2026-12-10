@@ -639,9 +639,9 @@ the hostname, stop the daemon and update `web.allowed_hosts`, the HTTPS route,
 and the registered Pocket ID callback before starting it again.
 
 In native mode, the board hostname requires a Pocket ID session for `/api/*`
-and `/ws/*`. Browsers do not need a daemon token. Local clients do: Kontora
-accepts the token only as a bearer on a real loopback connection with a
-loopback `Host`.
+and `/ws/*`. Kontora accepts bearer tokens only on real loopback connections
+with a loopback `Host`. Configure a daemon token for CLI and TUI access.
+Kontora generates a token for the Assistant if no usable daemon token is configured.
 
 ### Host and origin checks
 

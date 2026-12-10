@@ -191,6 +191,13 @@ On December 9, 2026, Alexander Akhmetov approved the two floating chat scenes
 The ten-repeat check passed all 420 comparisons in 21 minutes 30 seconds on
 an Arm Mac using Docker's amd64 emulation.
 
+On December 10, 2026, Alexander Akhmetov approved the workflow wording updates:
+
+- `archive-list-mobile-light` and `queue-sheet-mobile-dark`
+- `settings-access-desktop-light`, `settings-agents-desktop-dark`,
+  `settings-general-desktop-dark`, and `settings-general-mobile-light`
+- `stats-desktop-light` and `stats-mobile-light`
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

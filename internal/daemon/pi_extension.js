@@ -27,6 +27,7 @@ export default function (pi) {
   const RESULT_ENABLED = Object.values(RESULT_CONTEXT).some((v) => v !== undefined && v !== "");
   const WAIT_RESULT = RESULT_CONTEXT.KONTORA_RESULT_VERSION === "3";
   const GRAPH_RESULT = RESULT_CONTEXT.KONTORA_RESULT_VERSION === "2" || WAIT_RESULT;
+  const SUPERVISOR_RESULT = RESULT_CONTEXT.KONTORA_RESULT_VERSION === "4";
   const EXIT_CODE_COMPLETION = RESULT_CONTEXT.KONTORA_EXIT_CODE_COMPLETION === "1";
   let declaredVerdicts = [];
   if (RESULT_ENABLED) {
@@ -45,8 +46,11 @@ export default function (pi) {
         throw new Error("Missing result execution context: " + key);
       }
     }
-    if (RESULT_CONTEXT.KONTORA_RESULT_VERSION !== "1" && !GRAPH_RESULT) {
+    if (RESULT_CONTEXT.KONTORA_RESULT_VERSION !== "1" && !GRAPH_RESULT && !SUPERVISOR_RESULT) {
       throw new Error("Unsupported KONTORA_RESULT_VERSION.");
+    }
+    if (SUPERVISOR_RESULT && automationContext) {
+      throw new Error("Supervisor results require an epic ticket invocation.");
     }
     if (WAIT_RESULT) {
       if (automationContext) throw new Error("Wait results require a graph ticket invocation.");
@@ -397,10 +401,37 @@ export default function (pi) {
       "Wait for the reply in the same invocation, within the stage deadline. Continue if the reply resolves the obstacle. " +
       "If no live reply is possible or the obstacle remains, report blocked with next_step set to what would let you resume.";
     const resultProperties = {
-      outcome: { type: "string", enum: ["complete", "blocked"] },
+      outcome: { type: "string", enum: SUPERVISOR_RESULT ? ["yield", "complete", "blocked"] : ["complete", "blocked"] },
       summary: { type: "string", minLength: 1 },
       next_step: { type: "string" },
     };
+    if (SUPERVISOR_RESULT) {
+      resultProperties.question = {
+        type: "object",
+        properties: { text: { type: "string" }, recommendation: { type: "string" } },
+        required: ["text"],
+        additionalProperties: false,
+      };
+      resultProperties.children = { type: "array", items: { type: "string" } };
+      resultProperties.evidence = {
+        type: "object",
+        properties: {
+          head: { type: "string" },
+          verification: { type: "string" },
+          children: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { id: { type: "string" }, commit: { type: "string" }, disposition: { type: "string" } },
+              required: ["id"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["head", "verification", "children"],
+        additionalProperties: false,
+      };
+    }
     if (GRAPH_RESULT && declaredVerdicts.length) {
       resultProperties.verdict = { type: "string", enum: declaredVerdicts };
     }
@@ -430,8 +461,13 @@ export default function (pi) {
     pi.registerTool({
       name: "kontora_result",
       label: RESULT_CONTEXT.KONTORA_RESULT_AUTOMATION ? "Automation Result" : "Stage Result",
-      description:
-        "Report the current Kontora " + RESULT_KIND + " as complete or blocked. Use blocked only as a last resort. " +
+      description: SUPERVISOR_RESULT
+        ? "End this epic supervisor turn. yield parks the epic until the operator answers your question or a watched child changes; " +
+          "it requires next_step and a question {text, recommendation}, children (watched child IDs), or both. " +
+          "complete requires evidence {head, verification, children: [{id, commit} or {id, disposition}]}; head is the full commit ID of the epic branch. " +
+          "blocked requires next_step and is a last resort. Summary must be nonblank. Submits literal JSON without a shell. " +
+          "Reporting does not kill the agent. Do not retry automatically on uncertain submission."
+        : "Report the current Kontora " + RESULT_KIND + " as complete or blocked. Use blocked only as a last resort. " +
         "Try permitted fixes. " + blockedInstructions + " " +
         "Summary must be nonblank. A blocked result requires a nonblank next_step. " +
         "Submits literal JSON without a shell. " +
@@ -449,10 +485,20 @@ export default function (pi) {
       executionMode: "sequential",
       execute: async function (_toolCallId, params, signal, _onUpdate, ctx) {
         var outcome = params && params.outcome;
-        if (outcome !== "complete" && outcome !== "blocked") {
-          throw new Error("Outcome must be complete or blocked.");
+        if (outcome !== "complete" && outcome !== "blocked" && !(SUPERVISOR_RESULT && outcome === "yield")) {
+          throw new Error(SUPERVISOR_RESULT ? "Outcome must be yield, complete or blocked." : "Outcome must be complete or blocked.");
         }
         var payload = { outcome: outcome, summary: params.summary };
+        for (var field of ["question", "children", "evidence"]) {
+          if (params[field] === undefined) continue;
+          // The daemon validates the shape; this only keeps other versions clean.
+          if (!SUPERVISOR_RESULT) throw new Error(field + " is only valid in an epic supervisor turn.");
+          payload[field] = params[field];
+        }
+        if (outcome === "yield" &&
+            (typeof params.next_step !== "string" || !params.next_step.trim())) {
+          throw new Error("Yield results require a nonblank next_step.");
+        }
         if (params.verdict !== undefined) {
           if (!GRAPH_RESULT) throw new Error("Version 1 results cannot contain a verdict.");
           if (typeof params.verdict !== "string" || !declaredVerdicts.includes(params.verdict)) {

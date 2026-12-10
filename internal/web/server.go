@@ -166,6 +166,8 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	mux.HandleFunc("POST /api/tickets/{id}/workflow-release", s.handleWorkflowRelease)
 	mux.HandleFunc("POST /api/workflow-events/deployment", s.handleDeploymentRelease)
 	mux.HandleFunc("POST /api/tickets/{id}/run", s.handleRun)
+	mux.HandleFunc("POST /api/tickets/{id}/supervisor/reply", s.handleSupervisorReply)
+	mux.HandleFunc("POST /api/tickets/{id}/supervisor/publication", s.handleSupervisorPublication)
 	mux.HandleFunc("POST /api/tickets/{id}/skip", s.handleSkip)
 	mux.HandleFunc("POST /api/tickets/{id}/set-stage", s.handleSetStage)
 	mux.HandleFunc("POST /api/tickets/{id}/schedule", s.handleSchedule)
@@ -241,7 +243,7 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	}
 	s.httpSrv = &http.Server{
 		Addr:              net.JoinHostPort(UnbracketHost(host), strconv.Itoa(port)),
-		Handler:           securityMiddleware(resolved, s.bbFrame, s.botTransport(authenticated)),
+		Handler:           securityMiddleware(resolved, s.bbFrame, s.botTransport(s.supervisorTransport(authenticated))),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s, nil

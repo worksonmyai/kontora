@@ -328,7 +328,7 @@ func (d *Daemon) UploadTicket(content []byte) (web.TicketInfo, error) {
 		return web.TicketInfo{}, fmt.Errorf("clearing %s: %w", ticket.FieldScheduledAt, err)
 	}
 
-	for _, field := range []string{"graph_state", "stage", "attempt", "started_at", "completed_at", "claimed_by", "invocation_id", "last_log", "last_error", "annotation_return_status", "running_status"} {
+	for _, field := range []string{"graph_state", "stage", "attempt", "started_at", "completed_at", "claimed_by", "invocation_id", "last_log", "last_error", "annotation_return_status", "running_status", "supervisor_state"} {
 		if err := t.DeleteField(field); err != nil {
 			return web.TicketInfo{}, fmt.Errorf("clearing %s: %w", field, err)
 		}
@@ -866,6 +866,13 @@ func (d *Daemon) pauseTicketRequest(ctx context.Context, id string) error {
 					return err
 				}
 			}
+		}
+		if disarmed, err := d.disarmSupervisorLocked(t); err != nil || disarmed {
+			if err != nil {
+				return err
+			}
+			cancel = func() {}
+			return repo.Save(st)
 		}
 		if !t.IsRunning() && !waiting {
 			return fmt.Errorf("%w: cannot pause ticket %s in status %s (only a running ticket or workflow wait can be paused)", web.ErrInvalidState, id, t.Status)
@@ -2447,6 +2454,9 @@ func (d *Daemon) buildTicketInfo(cfg *config.Config, ts *ticketState, includeBod
 	v := app.BuildView(cfg, ts.ticket, includeBody)
 	info := web.TicketInfoFromView(v)
 	info.WorkflowCardProgress = d.workflowCardProgressLocked(ts)
+	if info.Supervisor = supervisorInfo(ts.ticket); info.Supervisor != nil {
+		info.Supervisor.Branch = epicBranch(cfg, ts.ticket)
+	}
 	info.CanEdit, info.CanControl = v.OwnershipAllowsMutation, v.OwnershipAllowsMutation
 	if info.CanControl {
 		info.PluginRelease = d.pluginReleaseInfo(cfg, ts.ticket)

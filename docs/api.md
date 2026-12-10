@@ -76,7 +76,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `PUT /api/tickets/{id}/children` | Set an epic's display order (`{"children":["CHILD_ID"]}`). Does not change membership or execution order. |
 | `PUT /api/tickets/{id}` | Update an editable ticket's description, full body or frontmatter fields (`description`, `body`, `pipeline`, `path`, `agent`, `branch`, `base_branch`, `notify`, `notify_channels`). An absent notify key leaves that field unchanged. `notify: []` stores persistent Off; `notify_channels: []` removes the route override. Unknown statuses or channels return 400. See [notifications](tickets.md#notifications). |
 | `PUT /api/tickets/{id}/body` | Replace the full body only if the expected body hash matches. See [Description and full-body updates](#description-and-full-body-updates). |
-| `POST /api/tickets/upload` | Import tickets from raw `.md` file content (multipart form). Requires `X-Kontora-Confirm: upload-tickets`. Every uploaded ticket arrives as an `open` draft: the status is clamped and any `scheduled_at` is dropped. |
+| `POST /api/tickets/upload` | Import tickets from raw `.md` file content (multipart form). Requires `X-Kontora-Confirm: upload-tickets`. Every uploaded ticket arrives as an `open` draft: the status is clamped, and any `scheduled_at` and `supervisor_state` are dropped. |
 | `POST /api/tickets/{id}/plannotator-review` | Open the ticket's branch diff in Plannotator. Requires a non-graph ticket in `human_review`. Submitted feedback routes the ticket to the built-in rework stage. See [plannotator](configuration.md#plannotator). |
 | `POST /api/tickets/{id}/plannotator-annotate` | Open the ticket's own markdown in Plannotator. Requires a non-graph ticket in `open`. Submitted annotations set `kontora: true` and schedule a run that rewrites the ticket. |
 | `GET /api/assistant` | Whether the [assistant](configuration.md#assistant) is configured: `enabled`, and when it is, `agent`, `kind`, `model`, `autonomy` and `workdir`. `enabled: false` carries a `hint` naming what to set, which is what the pane shows in place of its composer. |
@@ -1007,23 +1007,71 @@ Declared dependencies and project/ticket-pinned tools may be set up in worktrees
 or temporary directories (including package-manager caches). Global installation,
 real-account/device access, and service exposure require approval.
 
-The supervisor asks delivery and scope questions in one kickoff batch. Save the
-questions and answers together and reuse them on later runs. Without approval,
-keep delivery local. Supervisors and children try permitted fixes and continue
-independent work. If the operator can resolve an obstacle to required work, ask
-and wait for an answer. Do not waive required checks or replace required device
-evidence with emulation. Submit `blocked` only when these steps cannot resolve
-the obstacle. Retry requires explicit operator action, except that a supervisor
-may retry a stopped, failed child run once through the daemon. Durable waits and
-recovery restrictions still apply. Saving an answer or dismissing attention does
-not restart execution.
+The supervisor runs in turns. A turn that waits ends with a `yield` result; the
+epic parks (`paused`, no `last_error`) without holding a supervisor slot, and the
+ticket's `supervisor` object explains the wait. Kontora queues the next turn when
+the operator answers the open question or a watched child reaches an outcome
+(paused, `human_review`, `done`, `cancelled`, `archived`, moved out of the epic,
+or dependencies ready). A start or stage advance does not wake it.
+Supervisors and children try permitted fixes and continue independent work. Do
+not waive required checks or replace required device evidence with emulation.
+Submit `blocked` only when these steps cannot resolve the obstacle. Retry requires
+explicit operator action, except that a supervisor may retry a stopped, failed
+child run once through `kontora supervisor retry`. Durable waits and recovery
+restrictions still apply. Pause disarms a parked or queued turn; a reply sent
+after Pause is saved and starts nothing until Resume.
 
-Only recorded kickoff approval permits the supervisor to push the epic branch and
-open one PR at the approved destination. The supervisor must refresh and verify
-child completion before publishing. Children skip prohibited publication and
-continue permitted work. Approval does not cover merging, deployment, unrelated
-publication, or another destination. Read-only lookups remain allowed. These
-authority limits are agent instructions, not an OS security boundary.
+Only a recorded `pull_request` publication decision permits the supervisor to
+push the epic branch and open one PR at the approved destination, through
+`kontora supervisor publish`. Kontora checks child completion, the remote URL and
+the head before it pushes. Children skip prohibited publication and continue
+permitted work. A decision does not cover merging, deployment, unrelated
+publication, or another destination. Read-only lookups remain allowed. Kontora
+enforces the destination and completion checks only inside `kontora supervisor
+publish`. The other authority limits are agent instructions, not an OS security
+boundary: the supervisor can still run `git` and `gh`, edit its own epic file, and
+call this API when no web token is configured.
+
+#### Supervisor fields
+
+Ticket responses for an activated epic carry `supervisor`:
+
+| Field | Meaning |
+|---|---|
+| `branch` | The epic branch, existing or the one the first run creates. A `pull_request` decision must name it as `head`. |
+| `waiting` | `reply` (an open question) or `children` while a turn is parked. Absent otherwise. |
+| `disarmed` | Pause applied to the parked turn. Replies are saved but start nothing until Resume. |
+| `ready` | Why the next turn is queued, such as `operator replied`. |
+| `question` | The open question: `id`, `revision`, `text`, `recommendation`, `asked_at`. |
+| `decisions` | Saved answers: `question_id`, `revision`, `question`, `answer`, `operator`, `answered_at`, `delivered`. |
+| `watching` | Watched children with the state seen when the turn parked. |
+| `publication` | The publication decision, with `pull_request` and `pushed` after publication. |
+| `turns`, `summary`, `handoff`, `retries`, `takeovers`, `verified` | Turn count, the last turn's result, children retried or taken over, and the verified head. |
+
+#### POST /api/tickets/{id}/supervisor/reply
+
+Answers the open question. Body: `{"question_id", "revision", "answer", "request_id"}`.
+`answer` is at most 16 KiB. The response is `{"question_id", "revision", "answer",
+"answered_at", "duplicate", "queued"}`. `queued` is true when the reply started a
+turn; it is false while Pause holds the epic or an earlier turn may still run.
+The same answer to the same question returns `duplicate: true` and saves nothing.
+A different answer to an answered question, or an answer to a question that is no
+longer open, returns 409.
+
+#### POST /api/tickets/{id}/supervisor/publication
+
+Records the delivery decision. Body: `{"decision": "local", "request_id"}`, or
+`{"decision": "pull_request", "remote", "repository", "head", "base", "request_id"}`
+with `repository` as `owner/name` and `head` equal to `supervisor.branch`. The
+response is the saved decision, with `remote_url` set to the remote's URL at that
+time; a remote that does not exist is refused. Publish refuses once the remote
+URL differs. The decision does not start a turn. A new decision for the same
+destination keeps the recorded pull request URL. Kontora opens the pull request
+for `owner/name` on the host that `gh` uses by default.
+
+Supervisor tools use `POST /api/supervisor-tool` with a per-turn `ksup_` credential
+that Kontora issues to the running turn. That credential is refused on every
+other route, and the operator token is refused on this one.
 
 Record local environment limitations once and use approved CI when it covers the
 missing checks. An operator's verification deferral permits intermediate stages
@@ -1045,7 +1093,8 @@ Do not run mixed versions against activated epics.
 
 ### Supervised outcomes and recovery
 
-Activated epic supervisors and their actual children, including child rework,
+Activated epic supervisor turns require an invocation-bound version 4 result
+(`yield`, `complete` or `blocked`). Their actual children, including child rework,
 require invocation-bound `complete` or `blocked` results. This is not an additional
 HTTP lifecycle endpoint: agents use Pi's `kontora_result` or `kontora result`
 with daemon-bound execution context. See [schema, environment, and CLI transport](cli.md#supervised-results).

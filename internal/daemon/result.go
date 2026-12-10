@@ -89,6 +89,8 @@ type executionTransition struct {
 	FinalSummary string              `json:"final_summary,omitempty"`
 	History      ticket.HistoryEntry `json:"history"`
 	GraphState   *ticket.GraphState  `json:"graph_state,omitempty"`
+	// SupervisorState replays a supervisor turn's saved wait and decisions.
+	SupervisorState *ticket.SupervisorState `json:"supervisor_state,omitempty"`
 }
 
 func executionPath(cfg *config.Config, id string) string {
@@ -122,7 +124,8 @@ func loadExecution(cfg *config.Config, id string) (*executionRecord, error) {
 	if _, err := session.InvocationFromEnv(func(key string) string { return rec.Invocation.Env()[key] }); err != nil {
 		return nil, err
 	}
-	if rec.Invocation.Version >= session.GraphResultVersion && rec.GraphBefore == nil {
+	graphVersion := rec.Invocation.Version == session.GraphResultVersion || rec.Invocation.Version == session.WaitResultVersion
+	if graphVersion && rec.GraphBefore == nil {
 		return nil, fmt.Errorf("graph invocation has no graph state")
 	}
 	if rec.GraphBefore != nil && ((rec.Invocation.Version != session.GraphResultVersion && rec.Invocation.Version != session.WaitResultVersion) ||
@@ -202,13 +205,7 @@ func (d *Daemon) validateCompletionScope(t *ticket.Ticket, inv session.Invocatio
 }
 
 func (d *Daemon) bindExecution(t *ticket.Ticket, p spawnAgentParams, params *RunnerParams, epicID string) (*executionRecord, error) {
-	if params.Env == nil {
-		params.Env = make(map[string]string)
-	}
-	for key := range (session.Invocation{}).Env() {
-		params.Env[key] = ""
-	}
-	params.TerminalReported = nil
+	clearInvocationEnv(params)
 	node, graph, err := executionGraphNode(t, p)
 	if err != nil {
 		return nil, err
@@ -221,16 +218,11 @@ func (d *Daemon) bindExecution(t *ticket.Ticket, p spawnAgentParams, params *Run
 			return nil, err
 		}
 	}
-	id := newSessionID()
-	resultPath, err := filepath.Abs(filepath.Join(expandTilde(p.cfg.LogsDir), p.ticketID, "results", id+".json"))
+	supervisor := epicID == t.ID && p.supervisorTurn != nil
+	inv, commonDir, err := newInvocation(t, p, supervisor)
 	if err != nil {
 		return nil, err
 	}
-	commonDir, err := worktree.CommonDir(expandTilde(t.Path))
-	if err != nil {
-		return nil, err
-	}
-	inv := session.Invocation{Version: 1, ID: id, TicketID: p.ticketID, Stage: p.stageName, ResultPath: resultPath}
 	rec := &executionRecord{Invocation: inv, EpicID: epicID, Instance: d.instanceName,
 		Worktree: p.wtPath, Pipeline: t.Pipeline, TicketStage: t.Stage, Attempt: t.Attempt,
 		Branch: t.Branch, RepoPath: t.Path, RepoCommonDir: commonDir, Phase: "preparing", Agent: p.agentName, Run: p.run,
@@ -259,7 +251,7 @@ func (d *Daemon) bindExecution(t *ticket.Ticket, p spawnAgentParams, params *Run
 		if err := saveExecution(p.cfg, rec); err != nil {
 			return err
 		}
-		if err := commitInvocationBinding(current, rec); err != nil {
+		if err := commitInvocationBinding(current, rec, p.supervisorTurn); err != nil {
 			return err
 		}
 		if err := repo.Save(st); err != nil {
@@ -280,6 +272,9 @@ func (d *Daemon) bindExecution(t *ticket.Ticket, p spawnAgentParams, params *Run
 		return nil, err
 	}
 	maps.Copy(params.Env, inv.Env())
+	if supervisor {
+		maps.Copy(params.Env, d.supervisorToolEnv(t.ID, inv.ID))
+	}
 	params.RequireTermination = true
 	if !graph || node.Type == "agent" {
 		params.TerminalReported = func() bool { return terminalReported(inv.ResultPath) }
@@ -287,7 +282,41 @@ func (d *Daemon) bindExecution(t *ticket.Ticket, p spawnAgentParams, params *Run
 	return rec, nil
 }
 
-func commitInvocationBinding(current *ticket.Ticket, rec *executionRecord) error {
+// clearInvocationEnv removes inherited result and supervisor context.
+func clearInvocationEnv(params *RunnerParams) {
+	if params.Env == nil {
+		params.Env = make(map[string]string)
+	}
+	for key := range (session.Invocation{}).Env() {
+		params.Env[key] = ""
+	}
+	params.Env[supervisorURLEnv], params.Env[supervisorTokenEnv] = "", ""
+	params.TerminalReported = nil
+}
+
+func newInvocation(t *ticket.Ticket, p spawnAgentParams, supervisor bool) (session.Invocation, string, error) {
+	id := newSessionID()
+	resultPath, err := filepath.Abs(filepath.Join(expandTilde(p.cfg.LogsDir), p.ticketID, "results", id+".json"))
+	if err != nil {
+		return session.Invocation{}, "", err
+	}
+	commonDir, err := worktree.CommonDir(expandTilde(t.Path))
+	if err != nil {
+		return session.Invocation{}, "", err
+	}
+	inv := session.Invocation{Version: 1, ID: id, TicketID: p.ticketID, Stage: p.stageName, ResultPath: resultPath}
+	if supervisor {
+		inv.Version = session.SupervisorResultVersion
+	}
+	return inv, commonDir, nil
+}
+
+func commitInvocationBinding(current *ticket.Ticket, rec *executionRecord, turn *supervisorTurn) error {
+	if rec.Invocation.Version == session.SupervisorResultVersion {
+		if err := startSupervisorTurnLocked(current, turn); err != nil {
+			return err
+		}
+	}
 	// Continuation is pending admission intent, not the bound invocation's provenance.
 	// Recovery restores ready-wait admission explicitly if this invocation is interrupted.
 	if rec.GraphBefore != nil && current.GraphState != nil && current.GraphState.Continuation {
@@ -376,6 +405,10 @@ func classifyExecution(rec *executionRecord, run *agentRun, failure string) {
 	run.Execution = rec
 	rec.RunnerTermination = run.Result.Termination
 	if rec.NodeKind == "check" || rec.NodeKind == "action" {
+		return
+	}
+	if rec.Invocation.Version == session.SupervisorResultVersion {
+		classifySupervisorExecution(rec, run, failure)
 		return
 	}
 	if rec.Invocation.Version >= session.GraphResultVersion {
@@ -546,7 +579,8 @@ func committedExecutionMatches(t *ticket.Ticket, rec *executionRecord) bool {
 		t.Pipeline != rec.Pipeline || t.Branch != rec.Branch || t.Path != rec.RepoPath ||
 		t.Status != tr.Status || t.RunningStatus != "" || t.Stage != tr.Stage || t.Attempt != tr.Attempt ||
 		!reflect.DeepEqual(t.CompletedAt, tr.CompletedAt) || t.LastError != tr.LastError || t.Summary != tr.Summary ||
-		!reflect.DeepEqual(t.GraphState, tr.GraphState) {
+		!reflect.DeepEqual(t.GraphState, tr.GraphState) ||
+		(rec.Invocation.Version == session.SupervisorResultVersion && !reflect.DeepEqual(t.SupervisorState, tr.SupervisorState)) {
 		return false
 	}
 	matches := 0
@@ -607,6 +641,9 @@ func persistTransition(cfg *config.Config, rec *executionRecord, t *ticket.Ticke
 	}
 	rec.Transition = &executionTransition{Status: t.Status, Stage: t.Stage, Attempt: t.Attempt,
 		CompletedAt: t.CompletedAt, LastError: t.LastError, Summary: t.Summary, FinalSummary: t.FinalSummary, History: row, GraphState: t.GraphState.Clone()}
+	if rec.Invocation.Version == session.SupervisorResultVersion {
+		rec.Transition.SupervisorState = t.SupervisorState.Clone()
+	}
 	rec.Phase = "transition"
 	return saveExecution(cfg, rec)
 }
@@ -1005,6 +1042,13 @@ func (d *Daemon) applyRecoveredExecutionLocked(t *ticket.Ticket, rec *executionR
 				return false
 			}
 		}
+		if rec.Invocation.Version == session.SupervisorResultVersion {
+			if err := setSupervisorState(t, tr.SupervisorState.Clone()); err != nil {
+				*t = *before
+				d.reserveRecoveredExecutionLocked(t)
+				return false
+			}
+		}
 		found := false
 		for _, h := range t.History {
 			if h.InvocationID == rec.Invocation.ID {
@@ -1301,6 +1345,9 @@ func (d *Daemon) branchHolderLocked(key string) (string, bool) {
 	}
 	for id, ts := range d.tickets {
 		if w := workflowReservation(ts.ticket); w != nil && w.Repository+"\x00"+w.Branch == key {
+			return id, true
+		}
+		if w := supervisorReservation(ts.ticket); w != nil && w.Repository+"\x00"+w.Branch == key {
 			return id, true
 		}
 	}

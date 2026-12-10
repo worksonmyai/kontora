@@ -498,7 +498,7 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 		d.pauseExecution(taskCtx, t, filePath, scopeErr.Error())
 		return
 	}
-	rendered += supervisedInstructions(epicID) + resultRecoveryPrompt(false, epicID)
+	rendered += supervisedInstructions(epicID, false) + resultRecoveryPrompt(false, epicID)
 	// Rework spawns its agent here rather than through runAgentOnce, so the
 	// stage model and effort are resolved on this path too.
 	model := stageCfg.Model.For(agentName, agentCfg)

@@ -193,6 +193,8 @@ CLI reads stdin; the input-file path must be absolute.
 ```
 
 Versions 1 and 2 accept `complete` and `blocked`. Version 3 also accepts `waiting`.
+Version 4 is for epic supervisor turns. It accepts `yield`, `complete` and `blocked`,
+and forbids `verdict` and `wait`. See `kontora supervisor` below.
 `summary` must be nonblank;
 `blocked` also requires nonblank `next_step`. `complete` means this stage's assigned
 work, not the whole ticket. A review stage can complete while fixes remain.
@@ -204,7 +206,7 @@ Other outcomes forbid `wait`. Fields except `wait` are strings.
 The limit is 32 KiB of valid UTF-8 JSON. Field names are case-sensitive;
 NULs, invalid Unicode, duplicate/unknown fields and trailing content are rejected.
 
-The daemon supplies `KONTORA_RESULT_VERSION` (`1`, `2`, or `3`), `KONTORA_INVOCATION_ID`,
+The daemon supplies `KONTORA_RESULT_VERSION` (`1`, `2`, `3`, or `4`), `KONTORA_INVOCATION_ID`,
 `KONTORA_RESULT_TICKET`, `KONTORA_RESULT_STAGE`, and absolute `KONTORA_RESULT_FILE`
 after configured environment merging. Graph context also binds `KONTORA_WORKFLOW_EXECUTION_ID`,
 `KONTORA_NODE_VISIT_ID`, `KONTORA_DEFINITION_FINGERPRINT` and JSON `KONTORA_RESULT_VERDICTS`.
@@ -246,6 +248,53 @@ operator action; saving an answer, reading a notification, or dismissing
 attention does not restart work.
 On Retry inspect saved decisions, current children, worktrees, dirty files, and
 interrupted Git operations. See `kontora skills show cli Compatibility` for supervised results.
+
+## kontora supervisor
+
+```sh
+kontora supervisor inspect
+kontora supervisor create --request-id ID --title TITLE [--body-file /abs/body.md] [--base BRANCH] [--dep CHILD]...
+kontora supervisor set-base CHILD BRANCH --request-id ID
+kontora supervisor start CHILD --request-id ID
+kontora supervisor retry CHILD --request-id ID
+kontora supervisor takeover CHILD --commit SHA --request-id ID [--note TEXT]
+kontora supervisor publish --request-id ID --title TITLE --body-file /abs/body.md
+```
+
+Only an epic supervisor turn can run these commands. The daemon supplies
+`KONTORA_SUPERVISOR_URL` and `KONTORA_SUPERVISOR_TOKEN` for the current
+invocation; the credential stops working when the turn ends. Every write
+re-reads the target and refuses a ticket that is not a child of this epic.
+
+Each write needs a unique `--request-id`. The epic records a receipt for it, so
+a repeat with the same ID and arguments returns the first result and does not
+act twice. Reuse an ID only when the outcome of the first request is unknown.
+
+- `set-base` works only before the child's first execution.
+- `retry` is the one automatic retry of a child whose run failed and stopped.
+  It refuses a child that still runs, has a workflow wait or needs recovery.
+  A second retry of the same child is refused in every later turn.
+- `takeover` is allowed only after that retry also failed. It requires the
+  commit in the epic branch that carries the child's work and marks the child done.
+- `publish` needs the operator's `pull_request` publication decision on the epic
+  page. It checks that the remote still has the URL saved with the decision and
+  points at the approved repository, and that the head is the epic branch. It pushes the branch, and reuses an open pull
+  request for the same head and base before it opens one.
+
+A supervisor turn ends with a version 4 result:
+
+```json
+{"outcome":"yield","summary":"Started two children.","next_step":"Integrate both when they finish.","children":["kon-a1","kon-a2"]}
+{"outcome":"yield","summary":"Need a scope decision.","next_step":"Apply the answer.","question":{"text":"Keep the old API?","recommendation":"Yes, for one release."}}
+{"outcome":"complete","summary":"Integrated all children.","evidence":{"head":"FULL_SHA","verification":"go test ./... passed","children":[{"id":"kon-a1","commit":"SHA"},{"id":"kon-a2","disposition":"cancelled, not needed"}]}}
+```
+
+`yield` requires `next_step` and a `question`, watched `children`, or both. The
+epic parks: it uses no supervisor slot and keeps its branch and worktree.
+Kontora queues the next turn when the operator answers or a watched child
+changes. `complete` requires `evidence`: `head` must match the epic branch, every
+done child needs a commit in that head or a disposition, and `verification` is
+required. A complete result moves the epic to `human_review`.
 
 ## kontora wait
 

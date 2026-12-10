@@ -457,7 +457,8 @@ export function kontoraEpics() {
     },
 
     epicSwitchTab(tab, load = true) {
-      if (['session', 'activity'].includes(tab) && !this.epicIsAgent(this.selectedEpic)) return;
+      if (['session', 'activity', 'supervisor'].includes(tab) && !this.epicIsAgent(this.selectedEpic)) return;
+      if (tab === 'supervisor') this.supervisorOpen();
       if (tab !== this.epicTab) this._invalidateRawLog();
       this.epicTab = tab;
       if (tab !== 'activity') {
@@ -542,6 +543,7 @@ export function kontoraEpics() {
       this._epicScope = null;
       if (scope) this._epicAdoptScope(scope, id);
       this.epicTab = 'children';
+      if (epic.supervisor?.waiting === 'reply' && !epic.supervisor.disarmed) this.epicSwitchTab('supervisor', false);
       this.epicAddDraft = '';
       this.epicCandidateQuery = '';
       this.epicCandidateOpen = false;

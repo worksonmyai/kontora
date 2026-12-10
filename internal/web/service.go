@@ -800,6 +800,8 @@ type TicketInfo struct {
 	WaitingQuestion string     `json:"waiting_question,omitempty"`
 
 	WorkflowCardProgress *WorkflowCardProgress `json:"workflow_card_progress,omitempty"`
+	// Supervisor is present for activated epics that ran a supervisor turn.
+	Supervisor *SupervisorInfo `json:"supervisor,omitempty"`
 
 	// GetTicket includes RunPreview for managed, unscheduled drafts other than epics.
 	RunPreview      *RunPreview          `json:"run_preview,omitempty"`

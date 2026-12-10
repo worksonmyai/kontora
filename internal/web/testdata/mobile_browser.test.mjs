@@ -18,6 +18,7 @@ import { registerBotsTests } from './bots_browser.mjs';
 import { registerFloatingChatTests } from './floating_chat_browser.mjs';
 import { registerPRTemplateTests } from './pr_templates_browser.mjs';
 import { registerTicketInputTests } from './ticket_inputs_browser.mjs';
+import { registerSupervisorTests } from './supervisor_browser.mjs';
 import {
   fixtureSession, fixtures as createFixtures, servePocketIDFixture, unloadFixtureDocuments, boardQueryPath, archiveQueryPath, archiveCountPath, ticketLookupPath,
   source, sourcePath, sourceName, secondSource, unavailablePath, longID, tail, stamp, liveTitle, liveBranch, liveAgent,
@@ -108,6 +109,7 @@ registerWhatsNewTests(test, withPage);
 registerBotsTests(test, withPage);
 registerFloatingChatTests(test, withPage);
 registerPRTemplateTests(test, withPage);
+registerSupervisorTests(test, withPage);
 registerTicketInputTests(test, withPage);
 
 // Bindings are used only to locate existing controls; tests never call mutating

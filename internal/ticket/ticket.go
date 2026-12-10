@@ -268,6 +268,8 @@ type Ticket struct {
 	Branch        string      `yaml:"branch"`
 
 	GraphState *GraphState `yaml:"graph_state,omitempty" json:"graph_state,omitempty"`
+	// SupervisorState is daemon-owned turn state for an activated epic.
+	SupervisorState *SupervisorState `yaml:"supervisor_state,omitempty" json:"supervisor_state,omitempty"`
 
 	// InvocationID identifies the active invocation, not the most recent run.
 	InvocationID string `yaml:"invocation_id,omitempty" json:"invocation_id,omitempty"`

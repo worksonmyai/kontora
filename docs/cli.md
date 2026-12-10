@@ -367,9 +367,10 @@ pending annotation. Kontora resets initialized children to the pipeline entry
 stage and clears the stage on uninitialized children. Other children keep their
 pipelines. Local Move and Plannotator rework do not retarget children.
 
-The supervisor runs on its own branch without a pipeline. It can ask at kickoff
-whether to keep work local or push the epic branch and open one pull request (PR).
-Without approval, delivery stays local. Children do not publish. Successful
+The supervisor runs on its own branch without a pipeline, in short turns. It
+waits for children and answers by yielding; Kontora starts the next turn. It
+publishes only when the operator records a `pull_request` decision on the epic
+page; otherwise delivery stays local. Children do not publish. Successful
 completion goes to `human_review`. See [Epics](tickets.md#epics) for review,
 approval limits, and upgrade requirements.
 
@@ -1004,6 +1005,16 @@ For eligible tickets, open the diff or markdown in [Plannotator](https://plannot
 
 ## Supervised results
 
+<a id="kontora-supervisor-command"></a>
+### `kontora supervisor COMMAND`
+
+Runs one operation for the current epic supervisor turn: `inspect`, `create`,
+`set-base`, `start`, `retry`, `takeover` or `publish`. It works only inside a turn,
+with the credential Kontora supplies in `KONTORA_SUPERVISOR_URL` and
+`KONTORA_SUPERVISOR_TOKEN`, and only on the epic's own children. Every write needs
+`--request-id`; repeating a request with the same ID returns the first result.
+Run `kontora skills show cli "kontora supervisor"` for flags and rules.
+
 ### `kontora result [--input-file /absolute/path/result.json] TICKET_ID`
 
 Submit the current invocation's terminal result. Without `--input-file`, read JSON
@@ -1042,7 +1053,10 @@ workflow execution, visit and fingerprint identity come from daemon-bound
 context, never user payload fields.
 
 Versions 1 and 2 accept outcomes `complete` and `blocked`. Version 3 also accepts
-`waiting`, with a typed `wait` object. `summary` must be nonblank;
+`waiting`, with a typed `wait` object. Version 4 is for epic supervisor turns. It
+accepts `yield` (with `next_step` and a `question` object, a `children` array, or
+both), `complete` (with an `evidence` object) and `blocked`, and forbids `verdict`
+and `wait`. See [`kontora supervisor`](#kontora-supervisor-command). `summary` must be nonblank;
 `blocked` and `waiting` require nonblank `next_step`. Waiting forbids `verdict`,
 and other outcomes forbid `wait`. All fields except `wait` are strings.
 Payloads must be valid UTF-8 JSON, at most 32 KiB, with no NULs, duplicate or
@@ -1058,7 +1072,7 @@ resubmission is idempotent; a conflicting submission cannot replace the first
 result. A late result cannot finalize a replacement invocation. Notes, summaries,
 final prose, question markers, and phase checkpoints are not terminal results.
 
-Activated epic supervisors and their children, including rework, must report.
+Activated epic supervisor turns and their children, including rework, must report.
 Non-graph passive-epic children and unrelated tickets, annotations, and
 assistant-only runs retain their existing result requirements. `complete` means the assigned current
 stage is complete, not the whole ticket or human acceptance. Review completion

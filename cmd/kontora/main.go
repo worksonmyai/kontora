@@ -126,6 +126,7 @@ var handlers = map[string]func(){
 	"estimate-compaction": cmdEstimateCompaction,
 	"phase-complete":      cmdPhaseComplete,
 	"result":              cmdResult,
+	"supervisor":          cmdSupervisor,
 	"wait":                cmdWait,
 	"review":              func() { cmdPlannotator("review") },
 	"annotate":            func() { cmdPlannotator("annotate") },
@@ -1518,6 +1519,13 @@ func cmdResult() {
 		}
 	})
 	if err := cli.ReportResult(ticketID, *inputFile, os.Stdin, os.Stdout, os.Getenv, verdictFlag...); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// cmdSupervisor sends one scoped operation for the current supervisor turn.
+func cmdSupervisor() {
+	if err := cli.SupervisorTool(os.Args[2:], os.Stdout, os.Getenv); err != nil {
 		log.Fatal(err)
 	}
 }

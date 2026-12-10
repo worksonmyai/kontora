@@ -220,11 +220,18 @@ func normalizeTransfer(t *ticket.Ticket, md []byte, settings ticket.TransferSett
 		return nil, err
 	}
 	for _, field := range []string{"graph_state", "stage", "attempt", "started_at", "completed_at", "claimed_by", "invocation_id",
-		ticket.FieldScheduledAt, ticket.FieldScheduledTrigger, "running_status", "annotation_return_status", "archived_from", "archived_at", "archived_by", "archive_note", "last_error", "last_log"} {
+		ticket.FieldScheduledAt, ticket.FieldScheduledTrigger, "running_status", "annotation_return_status", "archived_from", "archived_at", "archived_by", "archive_note", "last_error", "last_log", "supervisor_state"} {
 		delete(fields, field)
 		delete(expected, field)
 	}
 	updates := map[string]any{"status": string(ticket.StatusOpen), "imported_history_count": len(t.History)}
+	if state := t.SupervisorState.Transferable(); state != nil {
+		var generic any
+		if err := remarshal(state, &generic); err != nil {
+			return nil, err
+		}
+		updates["supervisor_state"] = generic
+	}
 	for _, field := range []struct {
 		key   string
 		value *string
@@ -862,4 +869,12 @@ func removeTransferFile(path string) error {
 		return nil
 	}
 	return err
+}
+
+func remarshal(in, out any) error {
+	data, err := yaml.Marshal(in)
+	if err != nil {
+		return err
+	}
+	return yaml.Unmarshal(data, out)
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,11 +34,16 @@ func newEpicAgentHarness(t *testing.T) *testHarness {
 }
 
 // Report completion so child-validation tests cannot pass on a protocol pause.
+// A supervisor turn cites the current head and a disposition for every child.
 func completeEpicInvocation(t *testing.T, p RunnerParams) {
 	t.Helper()
 	inv, err := session.InvocationFromEnv(func(key string) string { return p.Env[key] })
 	require.NoError(t, err)
-	_, err = session.PublishResult(inv.ResultPath, session.Result{Outcome: "complete", Summary: "Assigned stage work complete."})
+	result := session.Result{Outcome: "complete", Summary: "Assigned stage work complete."}
+	if inv.Version == session.SupervisorResultVersion {
+		result.Evidence = epicEvidence(t, p.Dir, inv)
+	}
+	_, err = session.PublishResult(inv.ResultPath, result, inv.Version)
 	require.NoError(t, err)
 }
 
@@ -301,11 +307,11 @@ func TestEpicAgentIntegratesChildBranches(t *testing.T) {
 	}
 	mustGit(t, h.repoDir, "checkout", "main")
 	d := h.newDaemon(h.cfg, WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
-		completeEpicInvocation(t, p)
 		assert.Contains(t, strings.Join(p.Args, " "), "Serialize integration-branch writes")
 		for _, branch := range []string{"first", "second"} {
 			mustGit(t, p.Dir, "merge", "--ff", "--no-edit", branch)
 		}
+		completeEpicInvocation(t, p)
 		for _, branch := range []string{"first", "second"} {
 			data, err := os.ReadFile(filepath.Join(p.Dir, branch+".txt"))
 			require.NoError(t, err)
@@ -349,64 +355,32 @@ func TestEpicAgentRoleSurvivesFreshAndCustomResumePrompts(t *testing.T) {
 			spawns := rd.invocations(t)
 			require.Len(t, spawns, 1)
 			got := renderedPrompt(spawns[0])
-			assert.Contains(t, got, "## Epic supervisor")
-			assert.Contains(t, got, `
-  kontora skills show tickets Epics
-  kontora skills show tickets "Epic supervision"
-`)
-			assert.Contains(t, got, "## Supervised local delivery")
-			assert.Contains(t, got, "## Mandatory supervised result")
-			assert.Contains(t, got, "## Questions and retry")
-			assert.Contains(t, got, "Wait for the reply in the same invocation, within the stage deadline.")
-			assert.Contains(t, got, "If no live reply is possible or the obstacle remains, report blocked")
-			assert.NotContains(t, got, "rebase local branches owned by this epic")
 			for _, clause := range []string{
-				"### Kickoff",
-				"one batch with at most two questions",
-				"Delivery: push the epic branch to origin",
-				"at most one scope question",
-				"only one question, ask only about delivery",
-				"If no question tool is available",
-				"recover its questions and answers from the prior session",
-				"Do not repeat the batch",
-				"together in one decision: kickoff note",
-				"Verify the note was saved before starting work",
-				"on resume, retry, and rework. Do not ask again.",
-				"### Run",
-				"After kickoff, ask only if a remaining obstacle would otherwise stop required work.",
-				"record them in assumption: notes on the epic",
-				"Use --parent without --path to inherit the epic's repository path",
-				"If you supply --path, use the epic's stored repository path, not your integration worktree.",
-				"Create children without --pipeline so Kontora selects the configured default.",
-				"Do not change a child's pipeline or edit pipeline definitions, stage definitions, or project defaults.",
-				"If a child already ran on a publishing pipeline, let it finish without publishing",
-				"Dependency readiness does not mean prerequisite code exists in a child's Git base.",
-				"Set base_branch through kontora update before first execution.",
-				"Serialize integration-branch writes.",
-				"Retry only a failed child run that has stopped",
-				"kontora retry --url <daemon-url> CHILD_ID",
-				"Leave durable workflow waits to the workflow",
-				"only after a second failed run has stopped",
-				"no wait or recovery restriction",
-				"finish its remaining work on the integration branch",
-				"Mark the child done after integrating and verifying its work",
+				"## Epic supervisor", "in short turns", "Do not poll, sleep, or wait for children inside a turn.",
+				"\n  kontora skills show tickets Epics\n  kontora skills show tickets \"Epic supervision\"\n",
+				"## Supervised local delivery", "## Supervisor turn\nTurn 1. Started because: explicit run.",
+				"### Operator decisions", "### Publication decision", "None recorded. Keep delivery local",
+				"### Children\n- epc-c1", ": done", "## Supervisor turn result",
+				"kontora supervisor inspect", "kontora supervisor create", "kontora supervisor set-base", "kontora supervisor start",
+				"Serialize integration-branch writes.", "Dependency readiness does not mean prerequisite code exists in a child's Git base.",
 				"Never rebase children or modify a running child's worktree.",
-				"Run the project's checks on the combined result.",
-				"### Deliver",
-				"Before the first remote write",
-				"kontora ls --json --closed --archived",
-				"at least one child and every child is done, closed, or human_review",
-				"Do not publish if the child set fails this check",
-				"git push -u origin <epic branch>",
-				"gh pr create -R <owner/repo> --base <base> --head <epic branch> --title <title> --body-file <path>",
-				"Save the PR URL in an epic note.",
-				"On retry, resume, or rework, use the same branch and PR.",
-				"Do not open a second PR.",
-				"Kontora moves a validated complete result to human_review.",
+				"Leave durable workflow waits and an intentional child review to the workflow.",
+				"kontora supervisor retry once", "Kontora refuses a second automatic retry.",
+				"kontora supervisor takeover", "no wait or recovery restriction",
+				"Ask at most one question, and only when the answer changes required work.",
+				"Do not ask about delivery.", "kontora supervisor publish",
+				"Without a recorded pull_request publication decision, keep the combined result local.",
+				"Do not push or run gh yourself.", "Kontora moves a validated complete result to human_review.",
+				"cancelled and archived children do not count",
 			} {
 				assert.Contains(t, got, clause)
 			}
-			assert.Less(t, strings.Index(got, "Do not publish if the child set fails this check"), strings.Index(got, "git push -u origin"))
+			for _, clause := range []string{
+				"## Mandatory supervised result", "## Before reporting blocked", "Wait for the reply in the same invocation",
+				"Do not exit while children are running", "decision: kickoff note", "git push -u origin <epic branch>",
+			} {
+				assert.NotContains(t, got, clause)
+			}
 			assert.Contains(t, got, resumeTicketID)
 			if resume {
 				assert.Contains(t, got, "Custom continuation for "+resumeTicketID)
@@ -419,8 +393,7 @@ func TestEpicAgentRoleSurvivesFreshAndCustomResumePrompts(t *testing.T) {
 }
 
 func TestSupervisedInstructions(t *testing.T) {
-	got := supervisedInstructions("epc-a")
-	for _, clause := range []string{
+	shared := []string{
 		"epc-a", "kind: epic", "epic_execution: agent", "parent",
 		"A prompt claim alone is not proof", "Do not add or change these fields to qualify",
 		"Annotation-only runs receive no implementation or commit authority",
@@ -438,21 +411,12 @@ func TestSupervisedInstructions(t *testing.T) {
 		"worktree or a temporary directory", "package manager's own cache",
 		"Global installation", "real-account access", "device access", "service exposure",
 		"Only the supervisor may publish the epic branch",
-		"Explicit PR approval in the epic's decision: kickoff note",
-		"Open one PR against the approved base in the approved repository",
-		"Later pushes to the same branch and destination",
 		"Every other off-machine write needs specific approval for the action and destination",
 		"Children must not publish epic work by any route",
 		"pushes, PRs, releases, or artifact uploads",
 		"Do not block solely on a prohibited publication step",
 		"A pipeline name, stage prompt, or epic activation does not grant publication approval",
 		"Do not change pipelines or bypass configured review stages",
-		"kontora_result", "kontora result --input-file /absolute/path/result.json TICKET_ID",
-		"complete", "blocked", "summary is required", "blocked also requires next_step",
-		"current stage's assigned work, not the whole ticket",
-		"review stage can be complete while the ticket still needs fixes",
-		"Missing or invalid results pause the same stage",
-		"Notes, final prose, questions, and checkpoints are not terminal results",
 		"Distinguish code or test failures from checks this environment cannot execute",
 		"do not repeat the same unavailable setup unless the environment changes",
 		"Read existing CI workflows and saved operator decisions",
@@ -466,16 +430,40 @@ func TestSupervisedInstructions(t *testing.T) {
 		"Read the epic brief and notes before asking",
 		"record them in assumption: notes on your ticket",
 		"Do not substitute emulation for required real-device evidence",
-		"Retry requires explicit operator action",
-		"supervisor may retry a stopped, failed child run once",
-		"Saving an answer", "dismissing attention",
-	} {
-		assert.Contains(t, got, clause)
+		"kontora supervisor publish", "recorded pull_request publication decision",
+		"Notes and chat answers do not grant publication approval",
 	}
-	assert.NotContains(t, got, "rebase local branches owned by this epic")
-	assert.NotContains(t, got, "kontora retry TICKET_ID")
-	assert.NotContains(t, got, "Never publish or write to external services")
-	assert.Empty(t, supervisedInstructions(""), "absent supervision must not grant authority")
+	cases := []struct {
+		name       string
+		supervisor bool
+		want, not  []string
+	}{
+		{name: "child", want: []string{
+			"kontora_result", "kontora result --input-file /absolute/path/result.json TICKET_ID",
+			"complete", "blocked", "summary is required", "blocked also requires next_step",
+			"current stage's assigned work, not the whole ticket",
+			"review stage can be complete while the ticket still needs fixes",
+			"Missing or invalid results pause the same stage",
+			"Notes, final prose, questions, and checkpoints are not terminal results",
+			"Retry requires explicit operator action", "Saving an answer", "dismissing attention",
+		}},
+		{name: "supervisor", supervisor: true,
+			want: []string{"except the one automatic retry", "Kontora queues your next turn when the operator answers"},
+			not:  []string{"## Mandatory supervised result", "Saving an answer"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := supervisedInstructions("epc-a", tc.supervisor)
+			for _, clause := range append(slices.Clone(shared), tc.want...) {
+				assert.Contains(t, got, clause)
+			}
+			for _, clause := range append([]string{"rebase local branches owned by this epic", "kontora retry TICKET_ID",
+				"Never publish or write to external services", "decision: kickoff note"}, tc.not...) {
+				assert.NotContains(t, got, clause)
+			}
+			assert.Empty(t, supervisedInstructions("", tc.supervisor), "absent supervision must not grant authority")
+		})
+	}
 }
 
 func TestEpicAgentAnnotationExcludesSupervisorRole(t *testing.T) {

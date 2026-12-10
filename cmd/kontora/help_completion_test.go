@@ -68,6 +68,7 @@ func TestHelpBeforeExecutionChecks(t *testing.T) {
 		{"search", "QUERY", remote},
 		{"start", "Start the daemon", remote},
 		{"archive", "This command is not available to stage agents", stage},
+		{"supervisor", "Commands for an epic supervisor turn", stage},
 		{"skills show", "show TOPIC [SECTION]", remote},
 		{"config get", "KEY", remote},
 		{"automation attach", "operator-token", remote},

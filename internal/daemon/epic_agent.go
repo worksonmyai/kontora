@@ -14,67 +14,19 @@ import (
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 )
 
-func epicSupervisorRole(id string) string {
-	return fmt.Sprintf(`
-
-## Epic supervisor
-You supervise epic %s using ordinary coding-agent execution.
-Read the installed epic reference by running these commands separately:
-  kontora skills show tickets Epics
-  kontora skills show tickets "Epic supervision"
-
-### Kickoff
-Read the epic brief, notes, children, dependencies, history, and results through the CLI. Read the project's epic_child_pipeline setting.
-Reuse the epic's decision: kickoff note on resume, retry, and rework. Do not ask again.
-If the batch was already asked but not saved, recover its questions and answers from the prior session. Do not repeat the batch. If you cannot recover the answers, save a decision: kickoff note that records the gap and keeps delivery local.
-If kickoff has not happened, ask one batch with at most two questions before starting work:
-- Delivery: push the epic branch to origin and open one pull request (PR), or keep it local? Recommend one PR. Name the exact origin push destination, repository, epic branch, and base branch.
-- Ask at most one scope question, and only for a consequential choice the brief, code, tests, documentation, and history do not answer.
-If the question tool accepts only one question, ask only about delivery. If no question tool is available, save a decision: kickoff note that says no PR approval was obtained.
-If you asked questions, save the delivery question and answer and any scope question and answer together in one decision: kickoff note on the epic. Verify the note was saved before starting work. Without explicit PR approval in that note, keep delivery local.
-
-### Run
-Choose reversible defaults within scope and record them in assumption: notes on the epic.
-After kickoff, ask only if a remaining obstacle would otherwise stop required work.
-Create necessary children as open, then explicitly start selected work. Use --parent without --path to inherit the epic's repository path.
-If you supply --path, use the epic's stored repository path, not your integration worktree.
-Create children without --pipeline so Kontora selects the configured default. Do not change a child's pipeline or edit pipeline definitions, stage definitions, or project defaults.
-Preserve the configured workflow. If a child already ran on a publishing pipeline, let it finish without publishing and integrate its branch as usual.
-
-Use your branch as the integration branch. Children retain separate branches, worktrees, and commits.
-Dependency readiness does not mean prerequisite code exists in a child's Git base.
-Before starting dependent work, verify prerequisites exist in its base. Set base_branch through kontora update before first execution.
-Changing base_branch does not rebase an existing worktree. Inspect children, branches, worktrees, dirty files, and interrupted Git operations before resuming or retrying.
-Run independent children in parallel when appropriate. Serialize integration-branch writes.
-Monitor children through CLI reads and shell waits. Do not exit while children are running. Do not use interactive kontora attach.
-Read a paused child's last_error and workflow state. Leave durable workflow waits to the workflow. Do not retry or take over work that requires recovery or has an active wait.
-Retry only a failed child run that has stopped. Use the same board's daemon-backed route: kontora retry --url <daemon-url> CHILD_ID. Verify the endpoint serves this board before retrying. Use KONTORA_TOKEN if the daemon requires authentication. Do not print authentication secrets. Record the retry on the epic so a resumed supervisor does not retry the same child again.
-Take over only after a second failed run has stopped and the child has no wait or recovery restriction. Integrate its commits and finish its remaining work on the integration branch. Note the takeover. Mark the child done after integrating and verifying its work.
-Never rebase children or modify a running child's worktree. Merge their branches into your verified integration branch and preserve separate commits.
-Run the project's checks on the combined result. Record progress, assumptions, and verification in epic notes.
-
-### Deliver
-If the kickoff answer approved one PR, verify the approved origin, repository, branch, and base before publishing.
-Before the first remote write of this run, refresh the child set. Use kontora ls --json --closed --archived and match parent links. Verify the epic has at least one child and every child is done, closed, or human_review. Do not publish if the child set fails this check.
-Push the verified epic branch with git push -u origin <epic branch>. Then create the PR in a separate call from the epic worktree:
-  gh pr create -R <owner/repo> --base <base> --head <epic branch> --title <title> --body-file <path>
-Do not include local ticket IDs or tracker references in the PR. Save the PR URL in an epic note.
-On retry, resume, or rework, use the same branch and PR. If the note is missing, check GitHub for a PR from this branch to the approved base before creating one. Do not open a second PR.
-Without explicit PR approval, leave the combined result on the epic branch without pushing or opening a PR.
-
-Submit complete and a final summary. Do not change your own lifecycle status. Kontora moves a validated complete result to human_review.
-Completion requires a nonempty child set, with every child done, closed, or human_review. Cancelled and archived children do not count.
-`, id)
-}
-
 // supervisedInstructions is shared by activated supervisors and their children,
 // including fresh, resumed, and rework execution. The caller must snapshot actual
 // epic membership for the invocation and append this independently of the
 // replaceable system prompt. Do not call it for annotation or assistant runs,
 // unrelated tickets, or children of passive epics. Context alone grants no authority.
-func supervisedInstructions(epicID string) string {
+func supervisedInstructions(epicID string, supervisor bool) string {
 	if epicID == "" {
 		return ""
+	}
+	result, retry := supervisedChildResult, "Retry requires explicit operator action. Saving an answer or dismissing attention does not restart work. Before you resume, inspect saved decisions and any interrupted work."
+	if supervisor {
+		result = ""
+		retry = "Retrying a child needs explicit operator action, except the one automatic retry described above. Kontora queues your next turn when the operator answers your question."
 	}
 	return fmt.Sprintf(`
 
@@ -98,24 +50,11 @@ Do not discard, stash, or overwrite work this run did not create. Do not rewrite
 You may install declared project dependencies and tools at an exact version named by the project or ticket, isolated to the worktree or a temporary directory; a package manager's own cache is also allowed.
 Global installation, real-account access (except read-only lookups), device access, and service exposure still require specific approval. Resolve permitted local setup without asking.
 
-Only the supervisor may publish the epic branch. Explicit PR approval in the epic's decision: kickoff note authorizes two actions:
-- Push the epic branch to the approved origin. Later pushes to the same branch and destination are allowed.
-- Open one PR against the approved base in the approved repository.
+Only the supervisor may publish the epic branch, through kontora supervisor publish. It requires the operator's recorded pull_request publication decision and a matching destination. Notes and chat answers do not grant publication approval.
 A pipeline name, stage prompt, or epic activation does not grant publication approval. Every other off-machine write needs specific approval for the action and destination.
 Children must not publish epic work by any route, including pushes, PRs, releases, or artifact uploads. If a stage asks for publication, finish its permitted work and report what you omitted. Do not block solely on a prohibited publication step.
 Do not change pipelines or bypass configured review stages.
-
-## Mandatory supervised result
-Before ending, submit one terminal result using Pi's kontora_result({outcome, summary, next_step?}) tool, or the CLI:
-  kontora result --input-file /absolute/path/result.json TICKET_ID
-Use the actual current ticket ID. Create the JSON payload with a file-writing tool in a unique scratch file outside the repository; stdin is also supported when --input-file is absent.
-The payload has outcome "complete" or "blocked"; summary is required and blocked also requires next_step. Do not supply or override invocation identity.
-Complete means the current stage's assigned work, not the whole ticket. A review stage can be complete while the ticket still needs fixes.
-Fixture work alone is not complete if the assigned stage still requires production foundations or other acceptance evidence.
-Missing or invalid results pause the same stage; a clean runner exit alone cannot advance it. Notes, final prose, questions, and checkpoints are not terminal results.
-Check the acknowledgement. Identical resubmission is idempotent; a conflicting result cannot replace a submitted terminal result. Do not use notes as a fallback if submission fails.
-A complete report does not override provider errors, hooks, child checks, or human acceptance. Do not change your own lifecycle status.
-
+%s
 ## Verification and CI
 Distinguish code or test failures from checks this environment cannot execute.
 Confirm and record an environment limitation once; do not repeat the same unavailable setup unless the environment changes.
@@ -128,11 +67,24 @@ Do not report required verification as passed until matching results exist. Inve
 ## Questions and retry
 Read the epic brief and notes before asking. Choose reversible defaults within scope and record them in assumption: notes on your ticket.
 Do not substitute emulation for required real-device evidence.
-Retry requires explicit operator action, except that a supervisor may retry a stopped, failed child run once as described above. Saving an answer or dismissing attention does not restart work. Before you resume, inspect saved decisions and any interrupted work.
-`, epicID)
+%s
+`, epicID, result, retry)
 }
 
-func epicInvocationPrompt(t *ticket.Ticket, p spawnAgentParams, rendered string, resumed bool) (string, error) {
+const supervisedChildResult = `
+## Mandatory supervised result
+Before ending, submit one terminal result using Pi's kontora_result({outcome, summary, next_step?}) tool, or the CLI:
+  kontora result --input-file /absolute/path/result.json TICKET_ID
+Use the actual current ticket ID. Create the JSON payload with a file-writing tool in a unique scratch file outside the repository; stdin is also supported when --input-file is absent.
+The payload has outcome "complete" or "blocked"; summary is required and blocked also requires next_step. Do not supply or override invocation identity.
+Complete means the current stage's assigned work, not the whole ticket. A review stage can be complete while the ticket still needs fixes.
+Fixture work alone is not complete if the assigned stage still requires production foundations or other acceptance evidence.
+Missing or invalid results pause the same stage; a clean runner exit alone cannot advance it. Notes, final prose, questions, and checkpoints are not terminal results.
+Check the acknowledgement. Identical resubmission is idempotent; a conflicting result cannot replace a submitted terminal result. Do not use notes as a fallback if submission fails.
+A complete report does not override provider errors, hooks, child checks, or human acceptance. Do not change your own lifecycle status.
+`
+
+func (d *Daemon) epicInvocationPrompt(t *ticket.Ticket, p spawnAgentParams, rendered string, resumed bool) (string, error) {
 	if !t.IsAgentEpic() || p.annotation {
 		return rendered, nil
 	}
@@ -143,7 +95,21 @@ func epicInvocationPrompt(t *ticket.Ticket, p spawnAgentParams, rendered string,
 		}
 		rendered += feedback
 	}
-	return rendered + epicSupervisorRole(t.ID), nil
+	rendered += epicSupervisorRole(t.ID)
+	if p.supervisorTurn == nil {
+		return rendered, nil
+	}
+	// Build the turn input from disk: replies and child writes can precede their events.
+	epic, err := ticket.ParseFile(p.filePath)
+	if err != nil {
+		return "", fmt.Errorf("read supervisor state: %w", err)
+	}
+	index, err := d.readTicketIndex()
+	if err != nil {
+		return "", fmt.Errorf("read epic children: %w", err)
+	}
+	p.supervisorTurn.children, p.supervisorTurn.delivered = make(map[string]string), nil
+	return rendered + supervisorTurnInput(epic, index, func(c *ticket.Ticket) bool { return d.dependenciesReady(c, index) }, p.supervisorTurn) + supervisorResultInstructions, nil
 }
 
 func (d *Daemon) epicCompletionError(epicID string) error {

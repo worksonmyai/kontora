@@ -284,6 +284,7 @@ func (r *daemonMutationRepository) updateSavedTicket(current *ticket.Ticket, nex
 		r.d.reconcileDependenciesLocked(t.ID)
 		r.d.signalWorkflowWait()
 	}
+	r.d.signalSupervisors()
 	if t.Kind == ticket.KindEpic {
 		r.d.rederiveEpicLocked(t.ID, "", epicPluginChange{triggerChain: write.triggerChain})
 	} else {

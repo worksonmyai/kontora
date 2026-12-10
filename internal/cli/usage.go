@@ -68,6 +68,12 @@ func WriteUsage(fs *flag.FlagSet) {
 		fs.PrintDefaults()
 		return
 	}
+	if name == "supervisor" {
+		fmt.Fprintf(w, "Usage: kontora supervisor <command> [flags]\n\n%s\n\n%s\n\nFlags:\n", cmd.Desc, supervisorCommands)
+		fs.PrintDefaults()
+		WriteUsageFooter(w, name)
+		return
+	}
 	hasFlags := false
 	fs.VisitAll(func(*flag.Flag) { hasFlags = true })
 	synopsis := []string{"kontora", name}

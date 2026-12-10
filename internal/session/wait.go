@@ -165,6 +165,12 @@ func ValidateInvocationResult(result Result, inv Invocation) error {
 	if inv.Version == ResultVersion {
 		return nil
 	}
+	if inv.Version == SupervisorResultVersion {
+		if inv.AutomationID != "" || inv.RunNumber != 0 || !safeInvocationComponent(inv.TicketID) || len(inv.Verdicts) != 0 {
+			return fmt.Errorf("version 4 requires an epic supervisor ticket invocation")
+		}
+		return nil
+	}
 	if inv.Version == WaitResultVersion {
 		if inv.WakeMax <= 0 || inv.CheckTimeout <= 0 || inv.AutomationID != "" || inv.RunNumber != 0 || !safeInvocationComponent(inv.TicketID) {
 			return fmt.Errorf("version 3 requires ticket graph wait capabilities")
@@ -182,6 +188,12 @@ func validateVersionResult(result Result, version int) error {
 	if _, err := resultVersion([]int{version}); err != nil {
 		return err
 	}
+	if version == SupervisorResultVersion {
+		return validateSupervisorResult(result)
+	}
+	if result.Question != nil || result.Children != nil || result.Evidence != nil {
+		return fmt.Errorf("question, children and evidence require result version 4")
+	}
 	if version != WaitResultVersion && (result.Wait != nil || result.Outcome == "waiting") {
 		return fmt.Errorf("waiting requires result version 3")
 	}
@@ -194,7 +206,7 @@ func validateVersionResult(result Result, version int) error {
 // ResultsEqual compares terminal publication content, including equivalent
 // timestamp instants with different locations and independently decoded pointers.
 func ResultsEqual(a, b Result) bool {
-	if a.Outcome != b.Outcome || a.Summary != b.Summary || a.NextStep != b.NextStep || a.Verdict != b.Verdict {
+	if a.Outcome != b.Outcome || a.Summary != b.Summary || a.NextStep != b.NextStep || a.Verdict != b.Verdict || !supervisorResultsEqual(a, b) {
 		return false
 	}
 	if a.Wait == nil || b.Wait == nil {

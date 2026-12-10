@@ -76,6 +76,9 @@ is kept. The move requires the revision the browser reviewed and refuses:
 
 A stale `claimed_by` alone does not prevent the move. The destination is set to
 `open`, and runtime, scheduling, archive, and current error/log fields are cleared.
+An agent epic keeps its supervisor's saved answers and turn history, but loses its
+publication decision, tool receipts, wait and verified head; record the
+publication decision again on the destination board.
 Enrollment, custom fields, relationships, summaries, notes, and history are kept.
 A move on its own never starts an agent. A passive epic resumes normal
 derived-status handling in primary storage.
@@ -214,9 +217,32 @@ children without `--pipeline` to use the project default. It must not change
 child pipelines, edit project defaults or bypass review stages. Each child runs
 in its own branch and worktree. Display order does not set execution order.
 
-Pausing an agent epic stops only its supervisor. Children already running continue; pause those children separately if needed. Retry requires explicit operator action. The next supervisor execution must inspect saved decisions, existing child results, worktrees, dirty files, and interrupted Git operations before continuing. Saving an answer, reading a notification, or dismissing attention does not restart work. Agent epics use ordinary edit restrictions while running or terminal.
+The supervisor runs in short turns. Each turn inspects the epic, starts or
+integrates children, and ends with one result: `yield`, `complete` or `blocked`.
+A `yield` parks the epic: its status is `paused` with no `last_error`, and
+`supervisor_state.wait` names the children it watches and the open question, if
+any. A parked epic uses no supervisor slot. It keeps its branch and worktree, and
+no other ticket can claim that branch while it waits. Kontora queues the next turn
+in the same worktree when the operator answers the question or a watched child
+reaches an outcome: it pauses, reaches `human_review`, `done`, `cancelled` or
+`archived`, leaves the epic, or its dependencies become ready. Starting a child,
+its stage advances and edits to its notes or summary do not wake the epic. Queued
+turns run with `auto_pick_up: false`, like an explicit Run.
 
-A complete supervisor result with clean execution, confirmed termination, and successful final validation sends the epic to `human_review`, never directly to `done`. Kontora requires at least one child, with every child `done`, legacy `closed` or `human_review`. Cancelled and archived children do not satisfy that check. The check does not prove integration or test claims, and a child's `human_review` does not mean human acceptance. Review the combined epic diff. Plannotator feedback starts another supervisor run for rework. Supervisor runs record history, summaries, logs, activity and session references on the epic.
+The epic page has a Supervisor tab. It shows why the epic waits, the questions and
+answers, the watched children and the publication decision. Answer the open
+question there; the same answer sent twice is saved once, and an answer to an
+older question is refused. Kontora records turn state in the epic's
+`supervisor_state` field; do not edit it by hand.
+
+Pausing an agent epic stops only its supervisor. Children already running continue; pause those children separately if needed. Pause also disarms a parked or queued turn: a reply sent after Pause is saved but starts nothing until an explicit Resume or Retry. A turn whose runner did not confirm termination keeps its reservation, and no new turn starts until recovery ends. Each turn must inspect saved decisions, existing child results, worktrees, dirty files, and interrupted Git operations before continuing. Agent epics use ordinary edit restrictions while running or terminal.
+
+An epic that ran under the earlier long-running supervisor moves to turns on its
+next explicit Run, Retry or rework. The first turn reads earlier decisions from
+the epic's notes. A pull request approval that exists only in a note is not a
+publication decision; record one on the epic page.
+
+A complete supervisor result with clean execution, confirmed termination, and successful final validation sends the epic to `human_review`, never directly to `done`. Kontora requires at least one child, with every child `done`, legacy `closed` or `human_review`. Cancelled and archived children do not satisfy that check. The result must also cite evidence: the epic branch head, the verification that ran, and for each counted child either a commit contained in that head or a disposition. Kontora checks the head and the commits with Git. It does not prove test claims, and a child's `human_review` does not mean human acceptance. Review the combined epic diff. Plannotator feedback starts another supervisor run for rework. Supervisor runs record history, summaries, logs, activity and session references on the epic.
 
 Git integration remains agent work. Dependencies control scheduling; they do not put prerequisite commits into a child's base branch. Set `base_branch` before first execution where needed. Changing it later does not rebase an existing worktree. The supervisor must serialize integration writes and must not modify a running child's worktree.
 
@@ -248,23 +274,25 @@ manager's own cache is allowed. Global installation, real-account access (apart
 from read-only lookups), device access, and service exposure require approval.
 
 
-At kickoff the supervisor asks one batch: publish one pull request (PR) or keep
-the epic local, plus at most one scope question. The supervisor saves all the
-questions and answers in one `decision: kickoff` note and reuses it on resume,
-retry, and rework. Without a question tool, the supervisor records that no PR
-approval was obtained and continues locally.
+The supervisor asks at most one question per turn, and only when the answer
+changes required work. It yields with the question and finishes other work
+first. Saved answers reach every later turn, including retry and rework. The
+supervisor does not ask about delivery: publication is a separate decision on the
+epic page.
 
 Supervisors and children choose reversible defaults and record them in
 `assumption:` notes. They try permitted fixes and continue independent work.
-After kickoff, they ask only about obstacles that would otherwise stop required
-work. If the operator can help, they ask and wait for an answer before reporting
-a terminal result. They submit `blocked` only if these steps cannot resolve the
-obstacle.
+Children ask only about obstacles that would otherwise stop required work. They
+submit `blocked` only if these steps cannot resolve the obstacle.
 
-A supervisor may retry a stopped, failed child run once through the daemon.
-Durable waits belong to the workflow. If a second run fails and the child has no
-wait or recovery restriction, the supervisor may finish and verify its work on
-the integration branch, note the takeover, and mark the child `done`.
+The supervisor changes children only through `kontora supervisor`, which acts on
+this epic's children and nothing else. Each write carries a request ID, and the
+epic records a receipt, so a repeated request does not act twice. A supervisor
+may retry a stopped, failed child run once; Kontora refuses a second retry of the
+same child in every later turn. Durable waits belong to the workflow. If the
+retried run also fails and the child has no wait or recovery restriction, the
+supervisor may finish and verify its work on the integration branch and record a
+takeover with the integrating commit. Kontora then marks the child `done`.
 
 A local environment failure is not a code or test failure. Record the limitation
 once; retry the unavailable setup only after the environment changes. Inspect
@@ -278,7 +306,8 @@ Record each missing check, its execution location, and the exact commit or tree
 it verifies. A draft pull request is a verification handoff, not acceptance.
 Missing checks remain unverified until matching results exist.
 
-Activated supervisors and their children must submit an invocation-bound
+Supervisor turns submit a version 4 result (`yield`, `complete` or `blocked`).
+Children of activated epics must submit an invocation-bound
 `complete` or `blocked` result for each stage, including resumed and rework
 execution. The requirement is independent of a custom `system_prompt`. Missing
 or invalid results after a clean run pause the same stage; notes or exit zero do
@@ -287,16 +316,26 @@ children, annotations, and assistant-only runs retain their existing
 requirements. Graph agent nodes independently require version 2 results, or version 3 with `wake`.
 See [Supervised results](cli.md#supervised-results) for schema and transports.
 
-Only the supervisor may publish the epic branch. Explicit PR approval at kickoff
-lets the supervisor push to the approved `origin` and open one PR against the
-approved base in the approved repository. Before publishing, the supervisor
-refreshes the child set and checks that every child meets the completion rules.
-The supervisor saves the PR URL in an epic note and pushes rework to the same
-branch and destination. Children do not publish epic work by any route, including
-pushes, PRs, releases, and artifact uploads. Every other off-machine write needs
-specific approval for the action and destination. A pipeline name,
-stage prompt or activation does not grant approval. Read-only lookups remain
-allowed. These are agent instructions, not runtime enforcement.
+Only the supervisor may publish the epic branch, and only through `kontora
+supervisor publish`. It needs a `pull_request` publication decision recorded on
+the epic page: remote, repository (`owner/name`), head (the epic branch) and base.
+Recording the decision does not start a turn, and saves the remote's current URL.
+Before it pushes, Kontora checks the completion rules, that the remote still has
+that URL and points at the approved repository, and that the head is the epic
+branch. If the remote URL changes, record the decision again. It reuses the pull request it opened before for
+the same destination, or an open one for the same head and base, and opens one
+otherwise. Rework pushes to the same branch and pull request. Without a decision,
+or with `local`, the combined result stays local. Children do not publish epic
+work by any route, including pushes, PRs, releases, and artifact uploads. Every
+other off-machine write needs specific approval for the action and destination. A
+pipeline name, stage prompt or activation does not grant approval. Read-only
+lookups remain allowed.
+
+Kontora enforces the destination and completion checks only on the `kontora
+supervisor publish` path. The other limits are agent instructions, not runtime
+enforcement or an OS security boundary. The supervisor's worktree still has `git`
+and `gh`, it can edit its own epic file, and with no web token configured it can
+call the publication endpoint.
 
 Supervisors use a separate pool: `max_concurrent_epic_supervisors`, default `4`, in addition to `max_concurrent_agents`. At default settings, epics can add four agent processes beyond the worker limit. The queue chooses the oldest eligible ticket whose pool has capacity.
 

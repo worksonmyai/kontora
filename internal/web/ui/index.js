@@ -36,6 +36,7 @@ import { kontoraPalette } from './palette.js';
 import { kontoraRelations } from './relations.js';
 import { kontoraRunConfirm } from './run_confirm.js';
 import { kontoraSettings } from './settings.js';
+import { kontoraSupervisor } from './supervisor.js';
 import { statsDerive, kontoraStats } from './stats.js';
 import { kontoraTerminal, termState } from './terminal.js';
 import { kontoraTickets } from './tickets.js';
@@ -100,6 +101,7 @@ function kontora() {
     kontoraToday(),
     kontoraArchive(),
     kontoraEpics(),
+    kontoraSupervisor(),
     kontoraAssistant(),
     kontoraAssistantFloating(),
     kontoraAssistantMarkup(),

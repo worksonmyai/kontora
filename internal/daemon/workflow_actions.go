@@ -230,6 +230,9 @@ func (d *Daemon) retryTicketRequest(ctx context.Context, id string, explicit boo
 			return fmt.Errorf("%w: ticket launch termination is unconfirmed; inspect its launch journal", app.ErrInvalidState)
 		}
 		t, cfg := st.Ticket, d.config()
+		if err := resumeSupervisor(t); err != nil {
+			return err
+		}
 		if !explicit {
 			// Moving a ticket does not authorize re-arming a wait.
 			if workflowWait(t) != nil {

@@ -229,3 +229,67 @@ copy: *values
 	d.promoteDueSchedules(time.Now())
 	assert.Empty(t, d.queuedIDs())
 }
+
+func TestUploadAndTransferDropSupervisorApproval(t *testing.T) {
+	const input = `---
+id: tst-epic
+kind: epic
+epic_execution: agent
+status: paused
+branch: kontora/epic-tst-epic
+supervisor_state:
+  version: 1
+  turns: 3
+  wait:
+    id: wait-1
+    since: 2026-01-02T00:00:00Z
+    children:
+      - {id: tst-c1, state: active}
+  decisions:
+    - question_id: q1
+      revision: 1
+      question: Keep the old API?
+      answer: Keep it for one release.
+      request_id: r1
+      answered_at: 2026-01-02T00:00:00Z
+      delivered: true
+  publication:
+    decision: pull_request
+    remote: origin
+    repository: owner/name
+    head: kontora/epic-tst-epic
+    base: main
+    request_id: p1
+    decided_at: 2026-01-02T00:00:00Z
+    pull_request: https://github.com/owner/name/pull/1
+  receipts:
+    - {request_id: r2, operation: start, target: tst-c1, digest: d, status: done, at: 2026-01-02T00:00:00Z}
+  verified: {head: abc, verification: checks, at: 2026-01-02T00:00:00Z}
+---
+# Imported epic
+`
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	info, err := d.UploadTicket([]byte(input))
+	require.NoError(t, err)
+	uploaded := h.readTask(info.ID + ".md")
+	assert.Nil(t, uploaded.SupervisorState, "an upload is a draft without recorded approvals")
+
+	src, dst := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "tst-epic.md"), []byte(input), 0o600))
+	rev, err := store.Revision(src, "tst-epic")
+	require.NoError(t, err)
+	moved, err := store.Transfer(store.TransferRequest{ID: "tst-epic", SourceDir: src, DestinationDir: dst, Revision: rev})
+	require.NoError(t, err)
+	got, err := ticket.ParseFile(moved.FilePath)
+	require.NoError(t, err)
+	state := got.SupervisorState
+	require.NotNil(t, state)
+	assert.Equal(t, 3, state.Turns)
+	require.Len(t, state.Decisions, 1)
+	assert.Equal(t, "Keep it for one release.", state.Decisions[0].Answer)
+	assert.Nil(t, state.Publication)
+	assert.Nil(t, state.Wait)
+	assert.Nil(t, state.Verified)
+	assert.Empty(t, state.Receipts)
+}

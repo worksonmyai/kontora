@@ -46,6 +46,10 @@ type Result struct {
 	NextStep string       `json:"next_step,omitempty"`
 	Verdict  string       `json:"verdict,omitempty"`
 	Wait     *WaitRequest `yaml:"wait,omitempty" json:"wait,omitempty"`
+	// Question, Children and Evidence belong to SupervisorResultVersion only.
+	Question *SupervisorQuestion `json:"question,omitempty"`
+	Children []string            `json:"children,omitempty"`
+	Evidence *SupervisorEvidence `json:"evidence,omitempty"`
 }
 
 // Invocation is daemon-owned context for one physical launch. ResultPath must
@@ -122,15 +126,33 @@ func (inv Invocation) Env() map[string]string {
 
 // InvocationFromEnv fails closed outside an invocation or on incompatible
 // versions. It does not infer context from the working directory or ticket store.
+func (inv *Invocation) loadAutomationEnv(run string) error {
+	if inv.Version == SupervisorResultVersion {
+		return fmt.Errorf("supervisor results require ticket context")
+	}
+	if inv.TicketID != "" || inv.Stage != "" {
+		return fmt.Errorf("result invocation cannot mix ticket and automation context")
+	}
+	if !safeInvocationComponent(inv.AutomationID) {
+		return fmt.Errorf("%s must be a nonempty safe identifier", ResultAutomationEnvVar)
+	}
+	n, err := strconv.ParseUint(run, 10, 64)
+	if err != nil || n == 0 || strconv.FormatUint(n, 10) != run {
+		return fmt.Errorf("%s must be a positive canonical run number", ResultRunNumberEnvVar)
+	}
+	inv.RunNumber = n
+	return nil
+}
+
 func InvocationFromEnv(getenv func(string) string) (Invocation, error) {
 	if getenv == nil {
 		return Invocation{}, fmt.Errorf("result invocation environment is unavailable")
 	}
 	version := getenv(ResultVersionEnvVar)
-	if version != "1" && version != "2" && version != "3" {
-		return Invocation{}, fmt.Errorf("%s must be 1, 2 or 3, got %q", ResultVersionEnvVar, version)
+	n, err := strconv.Atoi(version)
+	if err != nil || n < ResultVersion || n > SupervisorResultVersion || strconv.Itoa(n) != version {
+		return Invocation{}, fmt.Errorf("%s must be 1, 2, 3 or 4, got %q", ResultVersionEnvVar, version)
 	}
-	n, _ := strconv.Atoi(version)
 	inv := Invocation{Version: n, ID: getenv(InvocationIDEnvVar), TicketID: getenv(ResultTicketEnvVar), Stage: getenv(ResultStageEnvVar), AutomationID: getenv(ResultAutomationEnvVar), ResultPath: getenv(ResultFileEnvVar)}
 	if inv.Version == GraphResultVersion || inv.Version == WaitResultVersion {
 		if err := inv.loadGraphEnv(getenv); err != nil {
@@ -149,17 +171,9 @@ func InvocationFromEnv(getenv func(string) string) (Invocation, error) {
 	}
 	run := getenv(ResultRunNumberEnvVar)
 	if inv.AutomationID != "" || run != "" {
-		if inv.TicketID != "" || inv.Stage != "" {
-			return Invocation{}, fmt.Errorf("result invocation cannot mix ticket and automation context")
+		if err := inv.loadAutomationEnv(run); err != nil {
+			return Invocation{}, err
 		}
-		if !safeInvocationComponent(inv.AutomationID) {
-			return Invocation{}, fmt.Errorf("%s must be a nonempty safe identifier", ResultAutomationEnvVar)
-		}
-		n, err := strconv.ParseUint(run, 10, 64)
-		if err != nil || n == 0 || strconv.FormatUint(n, 10) != run {
-			return Invocation{}, fmt.Errorf("%s must be a positive canonical run number", ResultRunNumberEnvVar)
-		}
-		inv.RunNumber = n
 	} else {
 		if !safeInvocationComponent(inv.TicketID) {
 			return Invocation{}, fmt.Errorf("%s must be a nonempty safe identifier", ResultTicketEnvVar)
@@ -325,12 +339,26 @@ func validateGraphVerdict(result Result, verdicts []string) error {
 	return fmt.Errorf("undeclared verdict %q", result.Verdict)
 }
 
+func resultFieldAllowed(version int, key string) bool {
+	switch key {
+	case "outcome", "summary", "next_step":
+		return true
+	case "verdict":
+		return version == GraphResultVersion || version == WaitResultVersion
+	case "wait":
+		return version == WaitResultVersion
+	case "question", "children", "evidence":
+		return version == SupervisorResultVersion
+	}
+	return false
+}
+
 func resultVersion(versions []int) (int, error) {
 	if len(versions) == 0 {
 		return ResultVersion, nil
 	}
-	if len(versions) != 1 || (versions[0] != ResultVersion && versions[0] != GraphResultVersion && versions[0] != WaitResultVersion) {
-		return 0, fmt.Errorf("result version must be 1, 2 or 3")
+	if len(versions) != 1 || (versions[0] != ResultVersion && versions[0] != GraphResultVersion && versions[0] != WaitResultVersion && versions[0] != SupervisorResultVersion) {
+		return 0, fmt.Errorf("result version must be 1, 2, 3 or 4")
 	}
 	return versions[0], nil
 }
@@ -359,21 +387,30 @@ func DecodeResult(data []byte, versions ...int) (Result, error) {
 	}
 	fields := make(map[string]string, 5)
 	var wait *WaitRequest
+	var supervisor Result
 	for dec.More() {
 		token, err := dec.Token()
 		if err != nil {
 			return Result{}, fmt.Errorf("decoding result key: %w", err)
 		}
 		key, ok := token.(string)
-		if !ok || (key != "outcome" && key != "summary" && key != "next_step" && ((version < GraphResultVersion || key != "verdict") && (version != WaitResultVersion || key != "wait"))) {
+		if !ok || !resultFieldAllowed(version, key) {
 			return Result{}, fmt.Errorf("unknown result field %q", token)
 		}
+		supervisorKey := version == SupervisorResultVersion && (key == "question" || key == "children" || key == "evidence")
 		if _, exists := fields[key]; exists {
 			return Result{}, fmt.Errorf("duplicate result field %q", key)
 		}
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
 			return Result{}, fmt.Errorf("decoding %s: %w", key, err)
+		}
+		if supervisorKey {
+			if err := decodeSupervisorField(key, raw, &supervisor); err != nil {
+				return Result{}, err
+			}
+			fields[key] = ""
+			continue
 		}
 		if key == "wait" {
 			var request WaitRequest
@@ -405,7 +442,8 @@ func DecodeResult(data []byte, versions ...int) (Result, error) {
 	if verdict, present := fields["verdict"]; present && strings.TrimSpace(verdict) == "" {
 		return Result{}, fmt.Errorf("verdict must be nonblank when present")
 	}
-	result := Result{Outcome: fields["outcome"], Summary: fields["summary"], NextStep: fields["next_step"], Verdict: fields["verdict"], Wait: wait}
+	result := Result{Outcome: fields["outcome"], Summary: fields["summary"], NextStep: fields["next_step"], Verdict: fields["verdict"], Wait: wait,
+		Question: supervisor.Question, Children: supervisor.Children, Evidence: supervisor.Evidence}
 	if err := validateVersionResult(result, version); err != nil {
 		return Result{}, err
 	}

@@ -223,7 +223,17 @@ func normalizeTransfer(t *ticket.Ticket, md []byte) ([]byte, error) {
 		delete(fields, field)
 		delete(expected, field)
 	}
-	for key, value := range map[string]any{"status": string(ticket.StatusOpen), "imported_history_count": len(t.History)} {
+	delete(fields, "supervisor_state")
+	delete(expected, "supervisor_state")
+	replaced := map[string]any{"status": string(ticket.StatusOpen), "imported_history_count": len(t.History)}
+	if state := t.SupervisorState.Transferable(); state != nil {
+		var generic any
+		if err := remarshal(state, &generic); err != nil {
+			return nil, err
+		}
+		replaced["supervisor_state"] = generic
+	}
+	for key, value := range replaced {
 		var node yaml.Node
 		if err := node.Encode(value); err != nil {
 			return nil, err
@@ -838,4 +848,12 @@ func removeTransferFile(path string) error {
 		return nil
 	}
 	return err
+}
+
+func remarshal(in, out any) error {
+	data, err := yaml.Marshal(in)
+	if err != nil {
+		return err
+	}
+	return yaml.Unmarshal(data, out)
 }

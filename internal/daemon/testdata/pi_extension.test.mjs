@@ -657,7 +657,46 @@ for (const version of ["1", "2"]) {
 
 test("unsupported result context version errors", (t) => {
   const { env } = resultFixture(t);
-  assert.throws(() => loadExtension(DISABLED_SOURCE, undefined, { ...env, KONTORA_RESULT_VERSION: "4" }), /version/i);
+  assert.throws(() => loadExtension(DISABLED_SOURCE, undefined, { ...env, KONTORA_RESULT_VERSION: "5" }), /version/i);
+});
+
+test("supervisor results refuse an automation subject", (t) => {
+  const env = automationResultEnv(t);
+  assert.throws(() => loadExtension(DISABLED_SOURCE, undefined, { ...env, KONTORA_RESULT_VERSION: "4" }), /epic ticket invocation/);
+});
+
+const supervisorEvidence = { head: "a".repeat(40), verification: "go test passed", children: [{ id: "kon-c1", commit: "b".repeat(40) }] };
+for (const [name, params, error] of [
+  ["yield question", { outcome: "yield", summary: "Asked.", next_step: "Apply the answer.", question: { text: "Keep it?", recommendation: "Yes." } }],
+  ["yield children", { outcome: "yield", summary: "Started.", next_step: "Integrate.", children: ["kon-c1"] }],
+  ["complete evidence", { outcome: "complete", summary: "Done.", evidence: supervisorEvidence }],
+  ["blocked", { outcome: "blocked", summary: "Stuck.", next_step: "Grant access." }],
+  ["yield without next_step", { outcome: "yield", summary: "Asked.", children: ["kon-c1"] }, /Yield results require a nonblank next_step/],
+  ["waiting", { outcome: "waiting", summary: "Waiting.", next_step: "Later." }, /yield, complete or blocked/],
+]) {
+  test(`supervisor result: ${name}`, async (t) => {
+    const { api, env, submit } = resultFixture(t, DISABLED_SOURCE, { KONTORA_RESULT_VERSION: "4" });
+    const tool = api.tools.kontora_result;
+    assert.deepEqual(tool.parameters.properties.outcome.enum, ["yield", "complete", "blocked"]);
+    assert.match(tool.description, /yield parks the epic/);
+    if (error) {
+      await assert.rejects(() => submit(params), error);
+      assert.equal(api.execCalls.length, 0);
+      return;
+    }
+    api.execHandler = async (_command, args) => {
+      assert.deepEqual(JSON.parse(readFileSync(args[2], "utf8")), params);
+      return { code: 0, stdout: JSON.stringify({ accepted: true, invocation_id: env.KONTORA_INVOCATION_ID, outcome: params.outcome }) };
+    };
+    const result = await submit(params);
+    assert.match(result.content[0].text, new RegExp("accepted: " + params.outcome));
+  });
+}
+
+test("supervisor fields are refused outside a supervisor turn", async (t) => {
+  const { api, submit } = resultFixture(t, DISABLED_SOURCE);
+  await assert.rejects(() => submit({ outcome: "complete", summary: "Done.", evidence: supervisorEvidence }), /only valid in an epic supervisor turn/);
+  assert.equal(api.execCalls.length, 0);
 });
 
 for (const outcome of ["complete", "blocked"]) {

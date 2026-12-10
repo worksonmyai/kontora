@@ -154,6 +154,15 @@ var Commands = []Command{
 		{Name: "input-file", Desc: "Absolute path to result JSON (default: stdin)", Value: "path"},
 		{Name: "verdict", Desc: "Declared workflow verdict (result version 2 or 3)", Value: "text"},
 	}},
+	{Name: "supervisor", Group: "Other", Desc: "Run an epic supervisor turn's scoped child operation", Flags: []Flag{
+		{Name: "request-id", Desc: "Unique request ID; reuse only to repeat an uncertain request", Value: "text"},
+		{Name: "title", Desc: "Child or pull request title", Value: "text"},
+		{Name: "body-file", Desc: "File holding the child or pull request body", Value: "path"},
+		{Name: "base", Desc: "Base branch for a new child", Value: "text"},
+		{Name: "dep", Desc: "Dependency on another child (repeatable)", Value: "text"},
+		{Name: "commit", Desc: "Integrated commit for a takeover", Value: "text"},
+		{Name: "note", Desc: "Takeover note", Value: "text"},
+	}},
 	{Name: "wait", Group: "Other", Desc: "Request durable suspension of the current invocation", Flags: []Flag{
 		{Name: "check", Desc: "Repeatable condition command (exclusive with --until)", Value: "text"},
 		{Name: "poll", Desc: "Positive Go polling duration (required with --check)", Value: "text"},

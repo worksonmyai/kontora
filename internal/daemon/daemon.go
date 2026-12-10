@@ -584,6 +584,7 @@ type Daemon struct {
 	// blocking and without caring whether the loop is awake.
 	scheduleWake        chan struct{}
 	workflowWaitWake    chan struct{}
+	supervisorWake      chan struct{}
 	workflowProbes      map[string]*workflowProbe
 	workflowPluginPolls map[string]*pluginWaitPoll
 	workflowProbeJobs   []*workflowProbeJob
@@ -622,6 +623,8 @@ type Daemon struct {
 	botRoot                   string
 	botStore                  *bot.Store
 	botCapabilities           sync.Map
+	supervisorCapabilities    sync.Map
+	supervisorPullRequests    SupervisorPullRequests
 	botActions                sync.Map
 
 	// webAddr is the address the web server listens on, so an assistant turn
@@ -723,6 +726,7 @@ func New(cfg *config.Config, opts ...Option) *Daemon {
 		mergeStateWake:      make(chan struct{}, 1),
 		scheduleWake:        make(chan struct{}, 1),
 		workflowWaitWake:    make(chan struct{}, 1),
+		supervisorWake:      make(chan struct{}, 1),
 		workflowProbes:      make(map[string]*workflowProbe),
 		workflowPluginPolls: make(map[string]*pluginWaitPoll),
 		workflowClock:       realWorkflowWaitClock{},
@@ -964,6 +968,7 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 
 	wg.Go(func() { d.automationLoop(ctx) })
 	wg.Go(func() { d.workflowWaitLoop(ctx) })
+	wg.Go(func() { d.supervisorLoop(ctx) })
 	wg.Go(func() { d.reconcileTicketLaunchLoop(ctx) })
 
 	// Scheduler goroutine.
@@ -1329,6 +1334,7 @@ func (d *Daemon) adoptObservedTicket(t *ticket.Ticket, path string, observed os.
 	// deadline is recomputed whether or not this ticket is the nearest one.
 	defer d.signalSchedule()
 	defer d.signalWorkflowWait()
+	defer d.signalSupervisors()
 	// An external edit to a child, or to the epic's own kind or children list,
 	// is a reason to derive the epic again. A hand-edited parent field moves the
 	// ticket between two epics, so both ends are derived.
@@ -2102,22 +2108,28 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 	log.Info("spawning agent", "agent", agentName, "binary", agentCfg.Binary)
 
 	runIndex := stageRunIndex(t, simpleStageName)
+	var turn *supervisorTurn
+	if t.IsAgentEpic() {
+		turn = &supervisorTurn{children: make(map[string]string)}
+		defer d.revokeSupervisorTools(ticketID)
+	}
 	run, spawnOK := d.spawnAgentRun(taskCtx, t, spawnAgentParams{
-		cfg:        cfg,
-		ctx:        ctx,
-		log:        log,
-		ticketID:   ticketID,
-		filePath:   filePath,
-		agentName:  agentName,
-		stageName:  simpleStageName,
-		run:        runIndex,
-		wtPath:     wtPath,
-		repoPath:   repoPath,
-		branch:     branch,
-		rendered:   rendered,
-		agentCfg:   agentCfg,
-		stageCfg:   config.Stage{},
-		isPipeline: false,
+		cfg:            cfg,
+		ctx:            ctx,
+		log:            log,
+		ticketID:       ticketID,
+		filePath:       filePath,
+		agentName:      agentName,
+		stageName:      simpleStageName,
+		run:            runIndex,
+		wtPath:         wtPath,
+		repoPath:       repoPath,
+		branch:         branch,
+		rendered:       rendered,
+		agentCfg:       agentCfg,
+		stageCfg:       config.Stage{},
+		isPipeline:     false,
+		supervisorTurn: turn,
 	})
 	if !spawnOK {
 		return
@@ -2162,7 +2174,12 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 	}
 
 	var completionErr error
-	if t.IsAgentEpic() && result.ExitCode == 0 && hookErr == nil {
+	var plan supervisorExit
+	supervisor := run.Execution != nil && run.Execution.Invocation.Version == session.SupervisorResultVersion
+	switch {
+	case supervisor:
+		plan = d.planSupervisorExit(ticketID, wtPath, branch, run, hookErr, turn)
+	case t.IsAgentEpic() && result.ExitCode == 0 && hookErr == nil:
 		completionErr = d.epicCompletionError(ticketID)
 	}
 
@@ -2181,9 +2198,15 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 		}
 	}
 	saved, err := d.patchFinalExecution(taskCtx, t2, filePath, run.Execution, func(current *ticket.Ticket) error {
-		applySimpleExit(current, run, hookErr, completionErr)
-		if run.Outcome == "complete" && current.Status == ticket.StatusPaused {
-			run.Outcome, run.OutcomeReason = "failed", current.LastError
+		if supervisor {
+			if err := applySupervisorExit(current, &run, hookErr, plan); err != nil {
+				return err
+			}
+		} else {
+			applySimpleExit(current, run, hookErr, completionErr)
+			if run.Outcome == "complete" && current.Status == ticket.StatusPaused {
+				run.Outcome, run.OutcomeReason = "failed", current.LastError
+			}
 		}
 		appendRunHistory(current, run, agentName, simpleStageName, runIndex)
 		return nil
@@ -2196,6 +2219,10 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 		d.completeFinalization(run.Execution, saved)
 	} else {
 		finish(saved)
+	}
+	if supervisor {
+		d.broadcastTicketUpdateLocking(ticketID)
+		d.signalSupervisors()
 	}
 }
 
@@ -2692,9 +2719,11 @@ type spawnAgentParams struct {
 	annotation          bool
 	supervisionID       string
 	supervisionResolved bool
-	graphState          *ticket.GraphState
-	inputFingerprint    string
-	boundExecution      *executionRecord
+	// supervisorTurn is set for an activated epic's turn; the prompt builder fills it.
+	supervisorTurn   *supervisorTurn
+	graphState       *ticket.GraphState
+	inputFingerprint string
+	boundExecution   *executionRecord
 }
 
 // sessionStage keys the agent session storage this run uses. An annotation run
@@ -2748,6 +2777,8 @@ type agentRun struct {
 	WaitState       *ticket.WorkflowWait
 	PendingQuestion *waitingState
 	NextStep        string
+	// Supervisor is the validated version-4 report of an epic supervisor turn.
+	Supervisor *session.Result
 }
 
 // agentAttempt is the outcome of one runAgentOnce call.
@@ -2922,12 +2953,14 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	if scopeErr != nil {
 		return agentAttempt{pauseReason: scopeErr.Error()}
 	}
-	rendered += supervisedInstructions(epicID)
-	rendered, promptErr := epicInvocationPrompt(t, p, rendered, rec != nil)
+	rendered += supervisedInstructions(epicID, p.supervisorTurn != nil)
+	rendered, promptErr := d.epicInvocationPrompt(t, p, rendered, rec != nil)
 	if promptErr != nil {
 		return agentAttempt{pauseReason: promptErr.Error()}
 	}
-	rendered += resultRecoveryPrompt(p.boundExecution != nil, epicID)
+	if p.supervisorTurn == nil {
+		rendered += resultRecoveryPrompt(p.boundExecution != nil, epicID)
+	}
 
 	model := p.stageCfg.Model.For(p.agentName, p.agentCfg)
 	effort := p.stageCfg.Effort.For(p.agentName, p.agentCfg)
@@ -3543,6 +3576,7 @@ func (d *Daemon) refreshTicketModTimeLocked(ticketID string, modTime time.Time) 
 // (so the cached modtime is current).
 func (d *Daemon) setTicketState(id string, t *ticket.Ticket, path string) {
 	defer d.signalWorkflowWait()
+	defer d.signalSupervisors()
 	var modTime time.Time
 	if ts, ok := d.tickets[id]; ok {
 		modTime = ts.modTime

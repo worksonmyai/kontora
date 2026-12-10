@@ -134,6 +134,8 @@ func newHarness(t *testing.T) *testHarness {
 		tmuxSession: session,
 	}
 	h.cfg = h.defaultConfig("true", "true")
+	harnessTicketDirs.Store(logsDir, tasksDir)
+	t.Cleanup(func() { harnessTicketDirs.Delete(logsDir) })
 	return h
 }
 

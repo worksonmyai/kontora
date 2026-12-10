@@ -913,10 +913,13 @@ or invalid report after clean execution also pauses it. Neither case enters
 `on_failure: retry` or `back`. See [Workflow graphs](#workflow-graphs) for graph
 routing.
 Execution or provider failure cannot become success through a complete report.
-The supervisor saves the kickoff answers before starting work. Saving an answer, reading a notification,
-or dismissing attention does not restart work. Retry requires explicit operator
-action, except that the supervisor may retry a stopped, failed child run once.
-Before resuming, inspect saved decisions, child state, worktrees, dirty files, and
+Epic supervisors run in turns and end each turn with a version 4 result. A
+`yield` parks the epic without a supervisor slot; Kontora queues the next turn
+when the operator answers on the epic page or a watched child reaches an outcome,
+such as a pause, review or completion. A child start or stage advance does not.
+Pause disarms a parked turn until Resume. Retry of children requires explicit
+operator action, except that the supervisor may retry a stopped, failed child run
+once. Each turn inspects saved decisions, child state, worktrees, dirty files, and
 interrupted Git operations.
 
 Upgrade CLI and daemon together. Verify effective Pi/Claude instructions before

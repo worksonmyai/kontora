@@ -907,8 +907,9 @@ unverified task outcomes, even with exit zero; do not reinterpret their prose.
 Standalone supervised children with real history are counted once, not again as
 synthetic legacy runs.
 
-Save kickoff answers before starting work. Saving an answer, reading a notification,
-or dismissing attention does not restart execution. Retry requires explicit operator
+Epic supervisors run in turns. A `yield` result parks the epic; an operator reply
+on the epic page or a watched child's status change queues the next turn. Pause
+disarms a parked turn until Resume. Retry of children requires explicit operator
 action, except that the supervisor may retry a stopped, failed child run once.
 Before resuming, inspect saved decisions, child state, branches, worktrees, dirty
 files, and interrupted Git operations. Do not weaken requirements or replace

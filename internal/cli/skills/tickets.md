@@ -293,11 +293,15 @@ each change. Other children keep their pipelines. Local Move and Plannotator
 rework do not retarget children.
 
 The supervisor runs standalone, without a pipeline, in the epic's own branch
-and worktree. It can ask once at kickoff whether to open one PR or keep work
-local. It can include one scope question in that batch. The supervisor saves all
-answers in one note, then runs and integrates the children without more questions.
-Without approval, delivery stays local. Pausing the epic stops only its
-supervisor. Children already running continue; pause them separately if needed.
+and worktree, in short turns. A turn that must wait for children or an answer
+yields; the epic parks without a supervisor slot and keeps its worktree. Kontora
+queues the next turn when the operator answers on the epic page or a watched
+child reaches an outcome: paused, `human_review`, `done`, `cancelled`,
+`archived`, moved out of the epic, or dependencies ready. A child start or stage
+advance does not wake it. Delivery stays local unless the operator records a
+`pull_request` publication decision on the epic page.
+Pausing the epic stops only its supervisor and disarms a parked turn until Resume.
+Children already running continue; pause them separately if needed.
 Agent epics use ordinary edit restrictions while running or terminal.
 
 A complete supervisor result with clean execution, confirmed termination, and
@@ -381,26 +385,34 @@ or ticket may be installed in the worktree or a temporary directory; package-man
 caches are allowed. Global installation, real-account access (except read-only
 lookups), device access, and service exposure need approval.
 
-At kickoff, ask whether to publish one PR or keep the epic local. Include at most
-one scope question that the brief, code and history cannot answer. Record all
-questions and answers in one `decision: kickoff` note on the epic. Reuse those
-answers on resume, retry, and rework. If no question tool is available, record that
-you did not obtain approval and continue locally. Do not ask again.
+A supervisor turn starts with `kontora supervisor inspect` and the turn input in
+its prompt: why the turn started, saved decisions (new answers are marked), the
+open question, the publication decision and each child's state. Do not poll or
+sleep for children inside a turn. End it with one version 4 result:
+
+- `yield` with `next_step`, and a `question`, watched `children`, or both. Ask at
+  most one question, only when the answer changes required work, with a
+  recommendation. Repeat an open question with the same text to keep it open.
+  Never ask about delivery.
+- `complete` with `evidence`: the epic branch head, the verification that ran,
+  and for each counted child a commit in that head or a disposition.
+- `blocked` with the exact recovery step, for failures no reply can fix.
 
 Choose reversible defaults and record them in `assumption:` notes on the ticket.
-Try permitted fixes and continue independent work. After kickoff, supervisors
-and children ask only about obstacles that would otherwise stop required work.
-If the operator can help, ask and wait for an answer before reporting a terminal
-result. Do not waive required checks. Submit `blocked` only when these steps
-cannot resolve the obstacle. Name the next step needed to resume.
+Try permitted fixes and continue independent work. Children ask only about
+obstacles that would otherwise stop required work. Do not waive required checks.
+Submit `blocked` only when these steps cannot resolve the obstacle. Name the next
+step needed to resume.
 
-Retry requires explicit operator action, except that a supervisor may retry a
-stopped, failed child run once through the same board's daemon. Use
-`kontora retry --url <daemon-url> CHILD_ID` with the board's authentication, if
-needed. Leave durable waits to the workflow. Take over only after a second failed
-run has stopped and the child has no wait or recovery restriction. Finish and verify
-its work on the integration branch, note the takeover, and mark the child `done`.
-Before resuming, inspect saved decisions, child results and interrupted Git work.
+Change children only through `kontora supervisor` (create, set-base, start,
+retry, takeover), each with a unique `--request-id`. Retry requires explicit
+operator action, except that a supervisor may retry a stopped, failed child run
+once with `kontora supervisor retry`; Kontora refuses a second retry of that child
+in every later turn. Leave durable waits to the workflow. Take over only after
+the retried run has also failed and stopped and the child has no wait or recovery
+restriction. Finish and verify its work on the integration branch, then run
+`kontora supervisor takeover CHILD --commit SHA`; Kontora marks the child `done`.
+Each turn inspects saved decisions, child results and interrupted Git work.
 
 Distinguish code or test failures from checks the local environment cannot run.
 Record an environment limitation once; repeat that setup only after it changes.
@@ -414,18 +426,18 @@ missing check, where it will run, and the exact commit or tree it verifies. A dr
 pull request is a verification handoff, not acceptance. Missing checks remain
 unverified until matching results exist.
 
-Supervisors and their actual children must submit an invocation-bound `complete`
-or `blocked` result for the current stage, including resumed and rework execution,
+Supervisor turns submit the version 4 result above. Their actual children must
+submit an invocation-bound `complete` or `blocked` result for the current stage, including resumed and rework execution,
 independently of a custom `system_prompt`. Stage completion is not whole-ticket
 acceptance. Missing/invalid reports after clean execution pause the same stage;
 notes and exit zero are not substitutes. Unrelated tickets, passive-epic children,
 annotations, and assistant-only runs retain their existing requirements. See
 `kontora skills show cli 'kontora result'` for schema, environment, and transports.
 
-Explicit PR approval in the kickoff note lets only the supervisor push the epic
-branch to the approved `origin` and open one PR against the approved base. The
-supervisor refreshes the child set and checks completion before publishing. The
-supervisor records the PR URL and pushes rework to the same branch and destination.
+Only the supervisor publishes, and only with `kontora supervisor publish` after
+the operator records a `pull_request` decision on the epic page. Kontora checks
+completion, the remote URL and the head, pushes the epic branch, and reuses the
+one PR for that destination on rework. Do not push or run `gh` yourself.
 Children do not publish epic work by any route, including pushes, PRs, releases,
 and artifact uploads. A pipeline name, stage prompt, or activation does not
 authorize publication. Every other off-machine write needs specific approval for

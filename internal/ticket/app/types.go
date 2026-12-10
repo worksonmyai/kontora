@@ -26,6 +26,8 @@ type Repository interface {
 type StoredTicket struct {
 	Ticket   *ticket.Ticket
 	FilePath string
+	// ArchiveFingerprint is supplied by repositories that read exact file snapshots.
+	ArchiveFingerprint *ArchiveFingerprint
 }
 
 // RuntimeHooks lets the service trigger daemon-specific side effects

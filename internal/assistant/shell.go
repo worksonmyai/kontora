@@ -91,6 +91,13 @@ func classifyCall(call *syntax.CallExpr) Decision {
 		return DecisionRead
 	case verb == "config" && slices.Contains(fields[1:], "edit"):
 		return DecisionWrite
+	case verb == "ticket" && len(fields) > 1:
+		switch fields[1] {
+		case "sources", "lookup", "detail":
+			return DecisionRead
+		default:
+			return DecisionUnknown
+		}
 	case kontoraReadVerbs[verb]:
 		return DecisionRead
 	case kontoraWriteVerbs[verb]:

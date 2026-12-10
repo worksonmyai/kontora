@@ -117,6 +117,7 @@ func (d *Daemon) GetTicket(id string) (web.TicketInfo, error) {
 	}
 	cfg := d.config()
 	info := d.buildTicketInfo(cfg, ts, true)
+	info.BodyHash = ticket.BodyHash(info.Body)
 	snapshot := runPreviewSnapshot(ts.ticket)
 	path := ts.filePath
 	d.mu.Unlock()
@@ -1270,6 +1271,7 @@ func (d *Daemon) archiveTicket(ctx context.Context, id, note string) error {
 	}
 	defer release()
 	ctx = context.WithValue(ctx, terminalTransitionKey{}, id)
+	ctx = context.WithValue(ctx, archiveTransitionKey{}, id)
 	_, err := d.buildServiceContext(ctx).ArchiveTicket(id, note, app.ArchivedByWeb)
 	return mapAppError(err)
 }
@@ -1285,6 +1287,7 @@ func (d *Daemon) restoreTicket(ctx context.Context, id string) error {
 		return admissionErr
 	}
 	defer release()
+	ctx = context.WithValue(ctx, archiveTransitionKey{}, id)
 	_, err := d.buildServiceContext(ctx).RestoreTicket(id)
 	return mapAppError(err)
 }
@@ -1565,26 +1568,46 @@ func (d *Daemon) UpdateTicketContext(ctx context.Context, id string, req web.Upd
 }
 
 func (d *Daemon) updateTicket(ctx context.Context, id string, req web.UpdateTicketRequest) error {
+	_, err := d.updateTicketWithinMutation(ctx, id, req, "")
+	return err
+}
+
+func (d *Daemon) ReplaceTicketBody(ctx context.Context, id string, req web.TicketBodyReplacementRequest) (web.TicketBodyReplacement, error) {
+	if err := req.Validate(); err != nil {
+		return web.TicketBodyReplacement{}, fmt.Errorf("%w: %v", web.ErrInvalidConfig, err)
+	}
+	hash, err := d.updateTicketWithinMutation(ctx, id, web.UpdateTicketRequest{Body: req.Body}, req.ExpectedBodyHash)
+	if err != nil {
+		return web.TicketBodyReplacement{}, err
+	}
+	return web.TicketBodyReplacement{ID: id, BodyHash: hash}, nil
+}
+
+func (d *Daemon) updateTicketWithinMutation(ctx context.Context, id string, req web.UpdateTicketRequest, expectedBodyHash string) (string, error) {
 	if err := req.ValidateDescription(); err != nil {
-		return err
+		return "", err
 	}
 	release, admissionErr := d.ordinaryMutationAdmissionContext(ctx, id)
 	if admissionErr != nil {
-		return admissionErr
+		return "", admissionErr
 	}
 	defer release()
 	cfg := d.config()
 	prepared, inputUpdate, err := d.prepareTicketUpdate(ctx, cfg, id, req)
 	if err != nil {
-		return err
+		return "", err
 	}
+	var savedBodyHash string
 	err = d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
 		st, err := repo.Get(id)
 		if err != nil {
 			return err
 		}
 		t := st.Ticket
-		liveCfg := d.config()
+		if expectedBodyHash != "" && ticket.BodyHash(t.Body) != expectedBodyHash {
+			return ticket.ErrBodyChanged
+		}
+		liveCfg := d.config() // Reload publishes under the same d.mu held by this mutation.
 		if !t.IsPassiveEpic() && (t.IsRunning() || !liveCfg.StatusAllowsEdit(string(t.Status))) {
 			return fmt.Errorf("%w: cannot edit ticket %s in status %s", web.ErrInvalidState, id, t.Status)
 		}
@@ -1607,13 +1630,19 @@ func (d *Daemon) updateTicket(ctx context.Context, id string, req web.UpdateTick
 				return err
 			}
 		}
-		return repo.Save(st)
+		if err := repo.Save(st); err != nil {
+			return err
+		}
+		if expectedBodyHash != "" {
+			savedBodyHash = ticket.BodyHash(t.Body)
+		}
+		return nil
 	})
 	if err != nil {
-		return mapAppError(err)
+		return "", mapAppError(err)
 	}
 	d.broadcastTicketUpdateLocking(id)
-	return nil
+	return savedBodyHash, nil
 }
 
 func (d *Daemon) prepareTicketUpdate(ctx context.Context, cfg *config.Config, id string, req web.UpdateTicketRequest) (*app.PreparedExecutionSettings, *preparedInputUpdate, error) {

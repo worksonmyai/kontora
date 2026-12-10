@@ -1,12 +1,19 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
+	"github.com/worksonmyai/kontora/internal/ticket/store"
 	"github.com/worksonmyai/kontora/internal/watcher"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -35,6 +42,93 @@ func TestDaemonArchiveEventsAPIRestore(t *testing.T) {
 	require.Equal(t, "ticket_updated", update.Type)
 	require.Equal(t, archiveEventID, update.Ticket.ID)
 	require.Equal(t, "done", update.Ticket.Status)
+}
+
+func TestDaemonArchiveEventsSkipSupersededRestore(t *testing.T) {
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	h.writeTicket(archiveEventID+".md", archiveEventTicketMD("archived"))
+	require.NoError(t, d.initialScan(h.tasksDir))
+	ch, unsubscribe := d.Subscribe()
+	defer unsubscribe()
+
+	ctx := context.WithValue(t.Context(), archiveTransitionKey{}, archiveEventID)
+	require.NoError(t, d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
+		st, err := repo.Get(archiveEventID)
+		require.NoError(t, err)
+		require.NoError(t, st.Ticket.SetField("status", string(ticket.StatusDone)))
+		require.NoError(t, repo.Save(st))
+		require.Empty(t, ch, "the restore event is still pending")
+		// Save the re-archive before the pending restore event can be sent.
+		require.NoError(t, st.Ticket.SetField("status", string(ticket.StatusArchived)))
+		return repo.Save(st)
+	}))
+
+	require.Len(t, d.ListArchivedTickets(), 1)
+	require.Empty(t, ch, "a restore event would remove the re-archived row")
+}
+
+func TestDaemonArchiveLifecycleScopedReadRefusesSpecialFiles(t *testing.T) {
+	for _, status := range []ticket.Status{ticket.StatusDone, ticket.StatusArchived} {
+		for _, kind := range []string{"FIFO", "symlink"} {
+			t.Run(string(status)+"/"+kind, func(t *testing.T) {
+				h := newHarness(t)
+				d := h.newDaemon(h.cfg)
+				md := archiveEventTicketMD(string(status))
+				path := h.writeTicket(archiveEventID+".md", md)
+				require.NoError(t, d.initialScan(h.tasksDir))
+				ch, unsubscribe := d.Subscribe()
+				defer unsubscribe()
+
+				replacement := filepath.Join(h.tasksDir, "replacement")
+				if kind == "FIFO" {
+					require.NoError(t, syscall.Mkfifo(replacement, 0o600))
+				} else {
+					target := filepath.Join(t.TempDir(), "outside.md")
+					require.NoError(t, os.WriteFile(target, []byte(md), 0o600))
+					require.NoError(t, os.Symlink(target, replacement))
+				}
+				ctx := context.WithValue(t.Context(), archiveTransitionKey{}, archiveEventID)
+				repo := store.NewDaemonRepo(store.DaemonRepoCallbacks{
+					WithMutation: func(fn func(app.MutationRepository) error) error {
+						return d.withTicketMutationContext(ctx, func(scoped app.MutationRepository) error {
+							// Replace the file after the board routing check, before the scoped read.
+							if err := os.Rename(replacement, path); err != nil {
+								return err
+							}
+							return fn(scoped)
+						})
+					},
+				})
+				svc := app.New(d.config, repo, &daemonRuntime{d: d})
+				result := make(chan error, 1)
+				go func() {
+					if status == ticket.StatusArchived {
+						_, err := svc.RestoreTicket(archiveEventID)
+						result <- err
+					} else {
+						_, err := svc.ArchiveTicket(archiveEventID, "", app.ArchivedByWeb)
+						result <- err
+					}
+				}()
+				select {
+				case err := <-result:
+					require.ErrorContains(t, err, path+" is not a regular file")
+				case <-time.After(5 * time.Second):
+					if f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+						require.NoError(t, f.Close())
+					}
+					t.Fatal("archive or restore blocked reading the ticket file")
+				}
+
+				d.mu.Lock()
+				got := d.tickets[archiveEventID].ticket.Status
+				d.mu.Unlock()
+				require.Equal(t, status, got)
+				require.Empty(t, ch)
+			})
+		}
+	}
 }
 
 func TestDaemonArchiveEventsObservedReplacement(t *testing.T) {

@@ -72,8 +72,10 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/unlink` | Remove the relation between the ticket and each id in `{"related": [...]}`. |
 | `POST /api/tickets/{id}/parent` | Set a child's epic (`{"parent":"EPIC_ID"}`). Agent epics require the same repository. |
 | `POST /api/tickets/{id}/unparent` | Clear a child's parent. Send `{"expected_parent":"epic-id"}` to require that parent, or omit the body for an unconditional clear. A mismatch returns 409. |
+| `POST /api/tickets/{id}/unparent-if` | Clear a child's parent only if `{"expected_parent":"EPIC_ID"}` matches. Use this route when a client must refuse older daemons that ignore the field on `/unparent`. |
 | `PUT /api/tickets/{id}/children` | Set an epic's display order (`{"children":["CHILD_ID"]}`). Does not change membership or execution order. |
 | `PUT /api/tickets/{id}` | Update an editable ticket's description, full body or frontmatter fields (`description`, `body`, `pipeline`, `path`, `agent`, `branch`, `base_branch`, `notify`, `notify_channels`). An absent notify key leaves that field unchanged. `notify: []` stores persistent Off; `notify_channels: []` removes the route override. Unknown statuses or channels return 400. See [notifications](tickets.md#notifications). |
+| `PUT /api/tickets/{id}/body` | Replace the full body only if the expected body hash matches. See [Description and full-body updates](#description-and-full-body-updates). |
 | `POST /api/tickets/upload` | Import tickets from raw `.md` file content (multipart form). Requires `X-Kontora-Confirm: upload-tickets`. Every uploaded ticket arrives as an `open` draft: the status is clamped and any `scheduled_at` is dropped. |
 | `POST /api/tickets/{id}/plannotator-review` | Open the ticket's branch diff in Plannotator. Requires a non-graph ticket in `human_review`. Submitted feedback routes the ticket to the built-in rework stage. See [plannotator](configuration.md#plannotator). |
 | `POST /api/tickets/{id}/plannotator-annotate` | Open the ticket's own markdown in Plannotator. Requires a non-graph ticket in `open`. Submitted annotations set `kontora: true` and schedule a run that rewrites the ticket. |
@@ -891,6 +893,8 @@ tapes, result text alone does not verify success. The existing `arg`, `summary`,
 `GET /api/tickets/{id}/logs` returns uncapped raw output as `{"content":"…"}`.
 For an exact export, pass both `stage` and `run`. `run` is the zero-based
 occurrence of that stage (including `run=0`), not a stored attempt number.
+The response includes `stage` and `run` alongside `content`. A response that
+omits either field does not confirm the requested occurrence.
 A registered live occurrence uses its capture. A recorded occurrence uses its
 retained capture or its invocation-specific graph log. The server does not use
 Activity tapes or shared stage or graph visit logs for exact export. Invalid
@@ -1378,6 +1382,10 @@ Send `{"description":"# Title\n\nNew description.\n\n"}` to replace the prefix b
 - If a nonempty replacement lacks a final newline before an existing tail, the server inserts one.
 
 `body` remains an explicit replacement of the whole document, including notes. Existing CLI full-body updates keep that behavior. Stage prompts still receive the entire body.
+
+For a guarded full-body replacement, send `PUT /api/tickets/{id}/body` with `body` and `expected_body_hash`. Use the lowercase SHA-256 digest from `body_hash` in the primary ticket detail. The digest covers the exact stored body bytes after the frontmatter. The daemon checks the hash and saves the replacement in one mutation. A mismatch returns 409. A successful response returns `body_hash` from the saved body, without another read. Lists and events omit the hash.
+
+Use the exact detail endpoint, `GET /api/ticket/{id}`, to check for description support before sending `description`. Older responses can omit `description` and `description_tail`. If the dedicated body endpoint is unsupported, do not resend the replacement as a generic ticket update.
 
 Detail responses include `description` and `description_tail`, even when empty. Board lists and ticket events omit both fields. `description_tail` runs from the `## Notes` heading through the end of the body, including later sections. Remote `kontora view --notes TICKET_ID` prints that field without a pager. Remote `kontora view --last 5 TICKET_ID` prints from the start of the fifth-last note in `body` and retains later sections. Legacy notes without bylines also count. See [view flags](cli.md#kontora-view-ticket_id) for limits and conflicts.
 

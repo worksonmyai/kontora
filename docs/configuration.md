@@ -2801,9 +2801,14 @@ leaving it stuck with no explanation.
 
 ## Shell completions
 
-`kontora completion <shell>` prints a script for bash, fish or zsh. All three
-complete the verbs, their flags and, where the verb takes one, a ticket ID. The
-ID list comes from `kontora ls --closed`, so it includes closed tickets.
+`kontora completion <shell>` prints a script for Bash, Fish, or Zsh. The script
+suggests commands, flags, and ticket IDs, including closed tickets.
+
+Kontora reads ticket records from the selected store in local mode. The last
+`--config` and `--tickets-dir` values select that store. In remote mode, Kontora
+reads ticket records from the daemon using `KONTORA_URL` and `KONTORA_TOKEN`.
+If you pass `--url` or `--token`, even with an empty value, completion skips the
+ticket lookup.
 
 ```bash
 # Fish - activate in current session

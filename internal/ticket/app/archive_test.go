@@ -267,15 +267,14 @@ func TestArchive(t *testing.T) {
 			cfg.Projects = map[string]config.Project{"alpha": {Path: "/repos/a"}}
 			svc := New(Static(cfg), repo, rt)
 
-			opts := ArchiveOptions{Days: tc.days, DryRun: tc.dryRun, Path: tc.path, Project: tc.project, Status: tc.status}
-			result, err := svc.archive(opts, archiveNow, stat)
+			opts := ArchiveOptions{Days: tc.days, Path: tc.path, Project: tc.project, Status: tc.status}
+			result, err := archiveForTest(svc, opts, tc.dryRun, archiveNow, stat)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantArchived, result.IDs())
-			assert.Equal(t, tc.dryRun, result.DryRun)
 
 			archived := make(map[string]bool, len(tc.wantArchived))
 			for _, id := range tc.wantArchived {
@@ -314,7 +313,7 @@ func TestArchive_EntriesCarryTitlePathAndClosedStatus(t *testing.T) {
 	stat := func(string) (fs.FileInfo, error) { return fakeFileInfo{modTime: mtime}, nil }
 
 	svc := New(Static(testCfg()), repo, &spyRuntime{})
-	result, err := svc.archive(ArchiveOptions{Days: 30}, archiveNow, stat)
+	result, err := archiveForTest(svc, ArchiveOptions{Days: 30}, false, archiveNow, stat)
 	require.NoError(t, err)
 
 	// Status is the one the ticket had before the run, not archived.
@@ -332,7 +331,7 @@ func TestArchive_PreservesBodyAndUnknownFields(t *testing.T) {
 	stat := func(string) (fs.FileInfo, error) { return fakeFileInfo{modTime: mtime}, nil }
 
 	svc := New(Static(testCfg()), repo, &spyRuntime{})
-	_, err := svc.archive(ArchiveOptions{Days: 30}, archiveNow, stat)
+	_, err := archiveForTest(svc, ArchiveOptions{Days: 30}, false, archiveNow, stat)
 	require.NoError(t, err)
 
 	out, err := repo.tickets["tst-001"].Ticket.Marshal()

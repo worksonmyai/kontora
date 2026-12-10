@@ -416,9 +416,46 @@ func (c *Client) Logs(id, stage string) (string, error) {
 	return r.Content, nil
 }
 
+// LogsRun reads one stage occurrence. A daemon that does not confirm the
+// selection may have returned a shared log, so do not print its content.
+func (c *Client) LogsRun(id, stage string, run int) (string, error) {
+	q := url.Values{"stage": {stage}, "run": {strconv.Itoa(run)}}
+	var r struct {
+		Content string `json:"content"`
+		Stage   string `json:"stage"`
+		Run     *int   `json:"run"`
+	}
+	if err := c.doTicketJSON(http.MethodGet, id, "/logs?"+q.Encode(), nil, &r); err != nil {
+		return "", err
+	}
+	if r.Stage == "" || r.Run == nil {
+		return "", fmt.Errorf("daemon did not confirm the requested log occurrence; upgrade and restart the daemon")
+	}
+	if r.Stage != stage || *r.Run != run {
+		return "", fmt.Errorf("daemon returned stage %q run %d instead of stage %q run %d", r.Stage, *r.Run, stage, run)
+	}
+	if r.Content == "" {
+		return "", web.ErrLogNotFound
+	}
+	return r.Content, nil
+}
+
 // Stats returns the aggregated throughput figures for a range chip
 // (1d, 1w, 30d, 90d, all), optionally narrowed to one project or pipeline.
 func (c *Client) Stats(rng, project, pipeline string) (web.StatsInfo, error) {
+	var info web.StatsInfo
+	err := c.stats(rng, project, pipeline, &info)
+	return info, err
+}
+
+// StatsJSON keeps all fields in the daemon's stats response.
+func (c *Client) StatsJSON(rng, project, pipeline string) (json.RawMessage, error) {
+	var data json.RawMessage
+	err := c.stats(rng, project, pipeline, &data)
+	return data, err
+}
+
+func (c *Client) stats(rng, project, pipeline string, out any) error {
 	q := url.Values{}
 	if rng != "" {
 		q.Set("range", rng)
@@ -433,11 +470,7 @@ func (c *Client) Stats(rng, project, pipeline string) (web.StatsInfo, error) {
 	if len(q) > 0 {
 		path += "?" + q.Encode()
 	}
-	var info web.StatsInfo
-	if err := c.doJSON(http.MethodGet, path, nil, &info); err != nil {
-		return web.StatsInfo{}, err
-	}
-	return info, nil
+	return c.doJSON(http.MethodGet, path, nil, out)
 }
 
 // Changes returns the commits and per-file line counts on a ticket's branch.
@@ -449,9 +482,22 @@ func (c *Client) Changes(id string) (web.ChangesInfo, error) {
 	return info, nil
 }
 
-// Activity returns one stage run's transcript. An empty stage and a zero run
-// select the most recent run.
+// Activity returns one stage run's transcript. An empty stage selects the
+// newest log or ticket history. A named stage defaults to occurrence zero.
 func (c *Client) Activity(id, stage string, run int) (web.ActivityInfo, error) {
+	var info web.ActivityInfo
+	err := c.activity(id, stage, run, &info)
+	return info, err
+}
+
+// ActivityJSON keeps all fields in the daemon's activity response.
+func (c *Client) ActivityJSON(id, stage string, run int) (json.RawMessage, error) {
+	var data json.RawMessage
+	err := c.activity(id, stage, run, &data)
+	return data, err
+}
+
+func (c *Client) activity(id, stage string, run int, out any) error {
 	q := url.Values{}
 	if stage != "" {
 		q.Set("stage", stage)
@@ -463,11 +509,7 @@ func (c *Client) Activity(id, stage string, run int) (web.ActivityInfo, error) {
 	if len(q) > 0 {
 		suffix += "?" + q.Encode()
 	}
-	var info web.ActivityInfo
-	if err := c.doTicketJSON(http.MethodGet, id, suffix, nil, &info); err != nil {
-		return web.ActivityInfo{}, err
-	}
-	return info, nil
+	return c.doTicketJSON(http.MethodGet, id, suffix, nil, out)
 }
 
 // PlannotatorReview opens the ticket's diff in Plannotator on the daemon host.
@@ -508,6 +550,53 @@ func (c *Client) CreateTicket(req web.CreateTicketRequest) (web.TicketInfo, erro
 // UpdateTicket updates body/frontmatter fields of a ticket.
 func (c *Client) UpdateTicket(id string, req web.UpdateTicketRequest) error {
 	return c.doTicketJSON(http.MethodPut, id, "", req, nil)
+}
+
+// UpdateTicketDescription checks exact detail before sending a description
+// to a daemon that might otherwise ignore the field.
+func (c *Client) UpdateTicketDescription(id string, req web.UpdateTicketRequest) error {
+	if req.Description == nil {
+		return errors.New("description is required")
+	}
+	if err := req.ValidateDescription(); err != nil {
+		return err
+	}
+	raw, err := c.ScopedTicket(web.TicketLookupPrimary, id)
+	if err != nil {
+		return fmt.Errorf("cannot verify description-only updates for %s: %w", id, err)
+	}
+	var detail web.TicketInfo
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		return err
+	}
+	if detail.Description == nil || detail.DescriptionTail == nil {
+		return fmt.Errorf("daemon did not confirm description-only support for ticket %s", id)
+	}
+	return c.scopedTicketJSON(http.MethodPut, "/api/tickets/"+url.PathEscape(id), req, nil)
+}
+
+// ReplaceTicketBody sends a guarded replacement without a legacy retry or a
+// redirect to a route that might ignore the expected hash.
+func (c *Client) ReplaceTicketBody(id string, req web.TicketBodyReplacementRequest) (web.TicketBodyReplacement, error) {
+	if err := req.Validate(); err != nil {
+		return web.TicketBodyReplacement{}, err
+	}
+	segment, err := escapeTicketID(id)
+	if err != nil {
+		return web.TicketBodyReplacement{}, err
+	}
+	var result web.TicketBodyReplacement
+	if err := c.scopedTicketJSON(http.MethodPut, "/api/tickets/"+segment+"/body", req, &result); err != nil {
+		if status, ok := errors.AsType[*httpError](err); ok && (status.status == http.StatusNotImplemented ||
+			!status.jsonBody && (status.status == http.StatusNotFound || status.status == http.StatusMethodNotAllowed)) {
+			return web.TicketBodyReplacement{}, fmt.Errorf("daemon does not support guarded body replacement: %w", err)
+		}
+		return web.TicketBodyReplacement{}, err
+	}
+	if result.ID != id || !ticket.ValidBodyHash(result.BodyHash) {
+		return web.TicketBodyReplacement{}, fmt.Errorf("daemon did not confirm the saved body hash for ticket %s", id)
+	}
+	return result, nil
 }
 
 // DeleteTicket removes a ticket file on the daemon host. The request carries the

@@ -116,6 +116,7 @@ func ViewJSON(cfg *config.Config, taskID string, w io.Writer) error {
 	}
 	v := app.BuildView(cfg, t, true)
 	info := web.TicketInfoFromView(v)
+	info.BodyHash = ticket.BodyHash(t.Body)
 	info.CanEdit, info.CanControl = v.OwnershipAllowsMutation, v.OwnershipAllowsMutation
 	return json.NewEncoder(w).Encode(info)
 }

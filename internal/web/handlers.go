@@ -374,19 +374,37 @@ func (s *Server) handleSetParent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClearParent(w http.ResponseWriter, r *http.Request) {
+	s.clearParent(w, r, true)
+}
+
+func (s *Server) handleClearParentIf(w http.ResponseWriter, r *http.Request) {
+	s.clearParent(w, r, false)
+}
+
+func (s *Server) clearParent(w http.ResponseWriter, r *http.Request, allowUnconditional bool) {
 	var body struct {
 		ExpectedParent string `json:"expected_parent"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	if err := decoder.Decode(&body); errors.Is(err, io.EOF) {
-		s.handleAction(w, r, s.svc.ClearParent)
-		return
-	} else if err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+	if !allowUnconditional {
+		decoder.DisallowUnknownFields()
+	}
+	switch err := decoder.Decode(&body); {
+	case errors.Is(err, io.EOF):
+		if allowUnconditional {
+			s.handleAction(w, r, s.svc.ClearParent)
+			return
+		}
+	case err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF:
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	if body.ExpectedParent == "" {
 		writeJSONError(w, http.StatusBadRequest, "expected_parent is required")
+		return
+	}
+	if !allowUnconditional && !ticket.IsSafeID(body.ExpectedParent) {
+		writeJSONError(w, http.StatusBadRequest, "expected_parent must be an exact epic ID")
 		return
 	}
 	svc, ok := s.svc.(interface {
@@ -591,6 +609,40 @@ func (s *Server) handleUpdateTicket(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tkt)
 }
 
+func (s *Server) handleReplaceTicketBody(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !ticket.IsSafeID(id) {
+		writeJSONError(w, http.StatusBadRequest, "invalid ticket ID")
+		return
+	}
+	var req TicketBodyReplacementRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.Decode(new(any)) != io.EOF {
+		writeJSONError(w, http.StatusBadRequest, "invalid guarded body request")
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	svc, ok := s.svc.(TicketBodyReplacementService)
+	if !ok {
+		writeJSONError(w, http.StatusNotImplemented, "guarded body replacement is unavailable")
+		return
+	}
+	result, err := svc.ReplaceTicketBody(r.Context(), id, req)
+	if errors.Is(err, ticket.ErrBodyChanged) {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) handleUploadTickets(w http.ResponseWriter, r *http.Request) {
 	// multipart/form-data is a CORS-simple content type, so unlike the JSON
 	// routes this one is forgeable from another site without a preflight. The
@@ -700,6 +752,14 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 	content, err := s.svc.GetLogs(q)
 	if err != nil {
 		writeServiceError(w, err)
+		return
+	}
+	if q.Run != nil {
+		writeJSON(w, http.StatusOK, struct {
+			Content string `json:"content"`
+			Stage   string `json:"stage"`
+			Run     int    `json:"run"`
+		}{Content: content, Stage: q.Stage, Run: *q.Run})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"content": content})

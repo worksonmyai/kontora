@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium, webkit } from 'playwright';
 import { expect } from 'playwright/test';
-import * as yaml from '../static/vendor/yaml@2.8.1/yaml.mjs';
+import * as yaml from '../static/vendor/yaml@2.9.1/yaml.mjs';
 import { registerIOSPwaTests } from './ios_pwa_browser.mjs';
 import { registerDuoTests } from './mobile_duo_browser.mjs';
 import { registerWhatsNewTests } from './whats_new_browser.mjs';

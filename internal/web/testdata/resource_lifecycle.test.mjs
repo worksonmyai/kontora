@@ -147,7 +147,7 @@ function harness() {
     CustomEvent: class { constructor(type, options) { this.type = type; Object.assign(this, options); } },
   });
   window.CustomEvent = ctx.CustomEvent;
-  vm.runInContext(source('static/vendor/sortablejs@1.15.6/Sortable.min.js'), ctx);
+  vm.runInContext(source('static/vendor/sortablejs@1.15.7/Sortable.min.js'), ctx);
   vm.runInContext(source('static/vendor/alpinejs@3.14.8/cdn.min.js'), ctx);
   // Do not auto-start the document; initTree/destroyTree below exercise the
   // actual directives without depending on the double's mutation delivery.

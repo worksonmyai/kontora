@@ -4,7 +4,7 @@ import { kontoraTickets } from '../ui/tickets.js';
 import { kontoraDetail } from '../ui/detail.js';
 import { statsDerive } from '../ui/stats.js';
 import { settingsFixture, settingsState } from './settings_fixtures.mjs';
-import { parse } from '../static/vendor/yaml@2.8.1/yaml.mjs';
+import { parse } from '../static/vendor/yaml@2.9.1/yaml.mjs';
 
 function state() {
   return Object.assign({}, kontoraTickets(), kontoraDetail(), { statusLabel: s => s, costLabel: () => '', ticketRunCost: () => null });

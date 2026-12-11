@@ -482,7 +482,7 @@ export function kontoraSettings() {
     },
 
     async _settingsLoadYAML() {
-      if (!this._settingsYAML) this._settingsYAML = await import('/vendor/yaml@2.8.1/yaml.mjs');
+      if (!this._settingsYAML) this._settingsYAML = await import('/vendor/yaml@2.9.1/yaml.mjs');
       return this._settingsYAML;
     },
 

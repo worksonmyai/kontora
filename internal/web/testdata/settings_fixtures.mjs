@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { buildWorkflowGraph, conditionLabel } from '../ui/workflow_graph.js';
-import * as yaml from '../static/vendor/yaml@2.8.1/yaml.mjs';
+import * as yaml from '../static/vendor/yaml@2.9.1/yaml.mjs';
 
 export const settingsFixture = `# Preserve this comment
 max_concurrent_agents: 3

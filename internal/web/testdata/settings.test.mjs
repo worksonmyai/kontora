@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import * as yaml from '../static/vendor/yaml@2.8.1/yaml.mjs';
+import * as yaml from '../static/vendor/yaml@2.9.1/yaml.mjs';
 import { deferred, settingsFixture, settingsNotificationMergeCases, settingsProjectsFixture, settingsState } from './settings_fixtures.mjs';
 
 const projectID = (state, name) => state.settingsProjectIDs().find(id => state.settingsProjectRow(id).name === name);

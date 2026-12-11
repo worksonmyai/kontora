@@ -79,6 +79,10 @@ Build inputs (Tailwind config, vendoring scripts) live in `hack/`; the downloade
 
 These regeneration steps are NOT part of `go build`: the outputs are committed and embedded, so `go build` and `go install` stay offline and reproducible.
 
+## Go dependencies
+
+`go mod vendor` overwrites Kontora's patches in `vendor/github.com/yuin/gopher-lua/`. Preserve that directory when updating other modules, then run `go test ./vendor/github.com/yuin/gopher-lua`.
+
 ## Go Version
 
 This project uses Go 1.27. Notable language features:

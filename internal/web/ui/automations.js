@@ -529,7 +529,7 @@ export function kontoraAutomations() {
       const key = this.automationsKey();
       const spec = this.automationsDraftSpec();
       try {
-        const yaml = await import('/vendor/yaml@2.8.1/yaml.mjs');
+        const yaml = await import('/vendor/yaml@2.9.1/yaml.mjs');
         const text = yaml.stringify({ automations: { [key]: spec } }, { lineWidth: 0 });
         if (seq === this.automationsYAMLSeq) this.automationsYAML = text;
       } catch (error) { if (seq === this.automationsYAMLSeq) this.automationsYAML = 'Preview unavailable: ' + error.message; }

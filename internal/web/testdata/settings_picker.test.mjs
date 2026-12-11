@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
-import * as yaml from '../static/vendor/yaml@2.8.1/yaml.mjs';
+import * as yaml from '../static/vendor/yaml@2.9.1/yaml.mjs';
 
 // Like index_html.test.mjs, exercise the compiled IIFE, not a parallel picker.
 const bundlePath = process.env.KONTORA_BUNDLE;

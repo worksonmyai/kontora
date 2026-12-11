@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Download the pinned Tailwind v3 standalone CLI to bin/tailwindcss if it is not
+# Download the pinned Tailwind v3 standalone CLI to bin/tailwindcss-<version> if it is not
 # already present. The standalone binary bundles its own runtime, so no Node or
 # npm is required. Usage: get-tailwind.sh <version>
 set -euo pipefail
 
 ver="${1:?version required}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
-out="$root/bin/tailwindcss"
+out="$root/bin/tailwindcss-$ver"
 
 [ -x "$out" ] && exit 0
 

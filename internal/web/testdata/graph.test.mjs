@@ -7,7 +7,7 @@ import { kontoraDetail } from '../ui/detail.js';
 import { kontoraMobile } from '../ui/mobile.js';
 import { workflowWaitFacts } from '../ui/workflow_graph.js';
 import { settingsFixture, settingsState } from './settings_fixtures.mjs';
-import { parse } from '../static/vendor/yaml@2.8.1/yaml.mjs';
+import { parse } from '../static/vendor/yaml@2.9.1/yaml.mjs';
 
 const definition = {
   version: 2, entry: 'work',

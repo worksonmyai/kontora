@@ -12,14 +12,14 @@ set -euo pipefail
 
 # --- pinned versions ---------------------------------------------------------
 ALPINE=3.14.8
-SORTABLE=1.15.6
-MARKED=15.0.7
-DOMPURIFY=3.3.2
+SORTABLE=1.15.7
+MARKED=15.0.12
+DOMPURIFY=3.5.1
 XTERM=5.5.0
 ADDON_FIT=0.10.0
 ADDON_UNICODE11=0.8.0
 ADDON_WEBGL=0.18.0
-YAML=2.8.1
+YAML=2.9.1
 # fonts: DM Sans 400..600 + JetBrains Mono 400..700, latin + latin-ext subsets.
 # Tailwind CLI version lives in hack/build-css.sh.
 

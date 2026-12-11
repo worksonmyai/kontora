@@ -33,7 +33,7 @@ export function resourceOwner(setup) {
   };
 }
 
-// Sortable 1.15.6 destroy() calls _onDrop() and clears GLOBAL drag state,
+// Sortable 1.15.7 destroy() calls _onDrop() and clears GLOBAL drag state,
 // even when destroying a destination/unrelated list. Finish the source drag
 // first, suppress its application callbacks, then reconcile from the model.
 // Supplying an event to _onDrop is necessary to remove ghost/clone/classes.

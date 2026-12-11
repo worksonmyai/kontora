@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { posix } from 'node:path';
-import * as yaml from '../static/vendor/yaml@2.8.1/yaml.mjs';
+import * as yaml from '../static/vendor/yaml@2.9.1/yaml.mjs';
 import { isArchived, scopedQueries } from './browser_queries.mjs';
 
 export const boardQueryPath = '/api/board/query';

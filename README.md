@@ -36,7 +36,7 @@ brew tap worksonmyai/kontora https://github.com/worksonmyai/kontora
 brew install kontora
 ```
 
-Or build from source with Go 1.27.4 or newer:
+Or build from source with Go 1.27.5 or newer:
 
 ```bash
 git clone https://github.com/worksonmyai/kontora.git

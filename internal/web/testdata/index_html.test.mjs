@@ -580,7 +580,7 @@ function kontoraContext(overrides = {}) {
 // The vendored marked bundle, loaded through its CommonJS branch. The built-in
 // harness stub only has parse, and bodyBlockOffsets needs the real lexer.
 function realMarked() {
-  const src = fs.readFileSync(path.join(dirname, "../static/vendor/marked@15.0.7/marked.min.js"), "utf8");
+  const src = fs.readFileSync(path.join(dirname, "../static/vendor/marked@15.0.12/marked.min.js"), "utf8");
   const ctx = { module: { exports: {} } };
   ctx.exports = ctx.module.exports;
   vm.createContext(ctx);
@@ -8304,7 +8304,7 @@ test("applyTicketUpdate still closes the board's detail panel from the archive v
 // Settings view
 // ---------------------------------------------------------------------------
 
-const yamlPath = path.join(dirname, "../static/vendor/yaml@2.8.1/yaml.mjs");
+const yamlPath = path.join(dirname, "../static/vendor/yaml@2.9.1/yaml.mjs");
 
 // A commented config exercising everything the form must preserve but does not
 // model: an editor key, a per-agent environment map, a | block prompt with a

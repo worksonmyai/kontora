@@ -3806,6 +3806,7 @@ test("Sortable excludes non-draggable board controls and busy cards", () => {
   for (const [selector, cardID, blocked] of [
     ['.col-divider', null, true],
     ['.card-menu-btn', 'kon-idle', true],
+    ['.card-epic', 'kon-idle', true],
     ['.archive-rail', null, false],
     ['.kt-card', 'kon-idle', false],
     ['.kt-card', 'kon-busy', true],
@@ -4852,7 +4853,8 @@ test("_mountBoard rebuilds the board and binds the delegated handler per mount",
 
   assert.equal(state._boardInit, true);
   assert.deepEqual(board.ids("in_progress"), ["kon-a"]);
-  assert.deepEqual(board.els["board-cols"].listeners, ["click", "keydown"]);
+  const boardEvents = ["click", "keydown", "pointerover", "pointerout"];
+  assert.deepEqual(board.els["board-cols"].listeners, boardEvents);
   assert.deepEqual(board.documentEvents, ["visibilitychange", "click", "keydown"]);
 
   // Crossing the breakpoint: Alpine replaces the layer, so the cache must reset
@@ -4867,7 +4869,7 @@ test("_mountBoard rebuilds the board and binds the delegated handler per mount",
   assert.deepEqual(board.ops,
     ["innerHTML:open", "innerHTML:in_progress", "innerHTML:human_review", "innerHTML:done"]);
   assert.deepEqual(board.ids("in_progress"), ["kon-a"]);
-  assert.deepEqual(board.els["board-cols"].listeners, ["click", "keydown"]);
+  assert.deepEqual(board.els["board-cols"].listeners, boardEvents);
   assert.deepEqual(board.documentEvents, ["visibilitychange", "click", "keydown"]);
 });
 
@@ -19985,7 +19987,7 @@ test("the roll-up derives the count, the order, the meter and what holds the epi
   assert.equal(r.pct, 33);
   // child_order names two of the three; the third sorts after both, by created.
   assert.deepEqual(vmValue(r.children.map((c) => c.id)), ["kon-c04d", "kon-b12e", "kon-9b31"]);
-  assert.deepEqual(vmValue(r.segs.map((s) => s.hue)), ["--st-review", "--st-progress", "--st-done"]);
+  assert.deepEqual(vmValue(r.segs.map((s) => s.fill)), ["hsl(var(--st-review))", "hsl(var(--st-progress))", "hsl(var(--st-done))"]);
   // Running is what is moving; review is what stops the epic closing.
   assert.equal(r.next.id, "kon-b12e");
   assert.equal(r.holder.id, "kon-c04d");
@@ -20059,25 +20061,40 @@ test("an epic with no children says so rather than reading as finished", () => {
   assert.equal(state.epicBreakdown("e"), "");
 });
 
-test("a child's card carries the epic spine and the epic count", () => {
-  const { state } = renderedBoard(EPIC_TICKETS);
+test("both roll-up paths use the same rail meter colors and keep open children neutral", () => {
+  const state = loadKontoraState();
+  const epic = { id: 'e', kind: 'epic' };
+  const statuses = ['open', 'todo', 'in_progress', 'paused', 'human_review', 'done', 'closed', 'cancelled', 'blocked'];
+  const children = [...statuses, ...Array(9).fill('open')].map((status, i) => ({ id: 'child-' + i, status }));
+  epic.child_order = children.map(c => c.id);
+  const counts = Object.fromEntries(statuses.map(status => [status, status === 'open' ? 10 : 1]));
+  const local = state._epicRollupFor(epic, children);
+  const scoped = state._epicLookupRollup({ ticket: epic, counts, meter: children.slice(0, 14).map(c => c.status) });
+  const fills = ['rgba(var(--surface-600), .5)', 'hsl(var(--st-progress))', 'hsl(var(--st-progress))',
+    'hsl(var(--st-paused))', 'hsl(var(--st-review))', 'hsl(var(--st-done))', 'hsl(var(--st-done))',
+    'hsl(var(--st-cancel) / .55)', 'rgb(var(--surface-700))'];
+  for (const rollup of [local, scoped]) {
+    assert.equal(rollup.segs.length, 14);
+    assert.equal(rollup.total, 18);
+    assert.equal(rollup.done, 2);
+    assert.deepEqual(vmValue(rollup.segs.slice(0, statuses.length).map(s => s.fill)), fills);
+  }
+  assert.equal(state.epicStatusHue('open'), '--st-open');
+});
+
+test("only a local child card shows a parent epic button above the title", () => {
+  const tickets = [{ ...EPIC_TICKETS[0], title: 'R&D "Search" <Beta>' }, ...EPIC_TICKETS.slice(1)];
+  const { state } = renderedBoard(tickets);
   const col = state.columns.find((c) => c.key === "in_progress");
-  const child = EPIC_TICKETS.find((t) => t.id === "kon-b12e");
-  const orphan = { id: "kon-solo", title: "Alone", status: "in_progress", kontora: true };
+  const child = tickets.find((t) => t.id === "kon-b12e");
 
   const html = state._cardHTML(child, col);
-  // A 3px spine in the epic's hue, on its own span so the card's own --pipe-h
-  // still paints the pipeline tag.
-  assert.match(html, /class="absolute left-0 top-0 bottom-0 w-\[3px\]" data-pipe-color="[a-z]+"/);
-  assert.match(html, /pl-\[14px\]/);
-  assert.match(html, />Epic: 1 of 3 done</);
-  assert.equal(html.includes('data-pipe-color'), true);
-
-  // A ticket in no epic gets neither.
-  const plain = state._cardHTML(orphan, col);
-  assert.equal(/w-\[3px\]/.test(plain), false);
-  assert.equal(/Epic:/.test(plain), false);
-  assert.equal(/pl-\[14px\]/.test(plain), false);
+  assert.match(html, /<button type="button" class="card-epic [^"]*" data-epic-id="kon-e7c1" title="Epic: 1 of 3 done"/);
+  assert.match(html, />R&amp;D &quot;Search&quot; &lt;Beta&gt;<\/span>[^<]*<span[^>]*>1\/3<\/span><\/button><p class="card-title/);
+  assert.doesNotMatch(html, /w-\[3px\]|pl-\[14px\]/);
+  for (const other of [{ ...child, parent: undefined }, { ...child, source: 'remote' }]) {
+    assert.doesNotMatch(state._cardHTML(other, col), /class="card-epic |data-epic=/);
+  }
 });
 
 test("a sibling finishing changes the card signature of every other child", () => {
@@ -20095,7 +20112,7 @@ test("a sibling finishing changes the card signature of every other child", () =
     "the epic count on this card moved, so its signature has to move with it");
   for (const sibling of state.tickets.filter(t => t.parent?.id === 'kon-e7c1')) {
     const html = state._cardHTML(sibling, state._columnForStatus(sibling.status));
-    assert.match(html, />Epic: 2 of 3 done</, 'all siblings share the exact updated rollup label');
+    assert.match(html, /title="Epic: 2 of 3 done"/, 'all siblings share the exact updated rollup label');
   }
 });
 
@@ -20106,10 +20123,10 @@ test("the epics rail row opens the page and draws one block per child", () => {
   const rail = section[0];
 
   assert.match(rail, /epicRollup\(e\.id\)\.done \+ '\/' \+ epicRollup\(e\.id\)\.total/);
-  assert.match(rail, /x-for="\(seg, i\) in epicRollup\(e\.id\)\.segs"/);
+  assert.match(rail, /x-for="seg in epicRollup\(e\.id\)\.segs"/);
   assert.match(rail, /:class="epicNoteClass\(e\.id\)" x-text="epicNote\(e\.id\)"/);
   assert.match(rail, /@click="openEpic\(e\.id\)"/);
-  assert.match(rail, /:data-pipe-color="pipelineColorByName\(e\.id\)"/);
+  assert.doesNotMatch(rail, /data-pipe-color/);
   // Above projects, which is where the design puts it.
   assert.ok(html.indexOf(rail) < html.indexOf(">projects<"), "epics sit above projects");
 });

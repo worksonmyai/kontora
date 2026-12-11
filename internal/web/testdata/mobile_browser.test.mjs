@@ -4254,7 +4254,7 @@ describe('mobile desktop parity', () => {
             assert.deepEqual(await track.locator('.card-seg').evaluateAll(segments => segments.map(seg => seg.dataset.state)),
               ['done', 'current', 'next']);
             await visible(desktop.getByText('retry 2', { exact: true }));
-            await fixedColor(desktop.getByText('Epic: 0 of 1 done', { exact: true }), 'color', `hsl(${pipePalettes[theme][3]} / 0.9)`);
+            await expect(desktop.getByRole('button', { name: 'Open epic: Parent epic, 0 of 1 done' })).toBeVisible();
           }
         }
         await openTicket(page, 'kon-live');
@@ -4349,7 +4349,9 @@ describe('mobile desktop parity', () => {
               await expect(project).toHaveText('a');
               await fixedColor(project.locator('[data-pipe-color]'), 'backgroundColor', `hsl(${pipePalettes[theme][1]})`);
               await expect(card.locator('.card-title')).toHaveText('Independent title');
-              await fixedColor(card.getByText('Epic: 0 of 7 done', { exact: true }), 'color', `hsl(${pipePalettes[theme][5]} / 0.9)`);
+              const epic = card.getByRole('button', { name: 'Open epic: Palette epic, 0 of 7 done' });
+              await fixedColor(epic.getByText('Palette epic', { exact: true }), 'color', 'rgb(var(--tx-3))');
+              await fixedColor(epic.getByText('0/7', { exact: true }), 'color', 'rgb(var(--tx-4))');
             }
           }
           if (theme === 'dark' && width >= 768) {
@@ -4365,6 +4367,59 @@ describe('mobile desktop parity', () => {
       }, { records: [...records, ...polishRecords()], themePreference: 'system' });
     });
   }
+});
+
+test('desktop epic breadcrumb opens the parent and links its cards to the rail on hover', async t => {
+  const parent = { id: 'release-epic' };
+  const records = [
+    ticket(parent.id, 'Release readiness', { kind: 'epic', child_order: ['release-open', 'release-queued'] }),
+    ticket('release-open', 'Write rollout steps', { parent }),
+    ticket('release-queued', 'Check supported versions', { parent, status: 'todo' }),
+    ticket('standalone', 'Unrelated ticket'),
+  ];
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const rail = page.locator('.sidebar-epic').filter({ hasText: 'Release readiness' });
+    const card = page.locator('[data-ticket-id="release-open"]');
+    const sibling = page.locator('[data-ticket-id="release-queued"]');
+    const standalone = page.locator('[data-ticket-id="standalone"]');
+    const breadcrumb = card.getByRole('button', { name: 'Open epic: Release readiness, 0 of 2 done' });
+    await expect(breadcrumb.getByText('0/2', { exact: true })).toBeVisible();
+    await expect(rail.getByText('0/2', { exact: true })).toBeVisible();
+    await expect(rail.getByText('release-queued is running', { exact: true })).toBeVisible();
+    const segments = rail.locator('[aria-hidden="true"] > span');
+    await expect(segments).toHaveCount(2);
+    await expect(segments.first()).toHaveCSS('width', '6px');
+    await expect(segments.first()).toHaveCSS('height', '6px');
+    await fixedColor(segments.first(), 'backgroundColor', 'rgba(var(--surface-600), .5)');
+    await fixedColor(segments.last(), 'backgroundColor', 'hsl(var(--st-progress))');
+
+    await rail.hover();
+    await expect(standalone).toHaveCSS('opacity', '0.35');
+    await expect(sibling).toHaveCSS('opacity', '1');
+    await fixedColor(sibling, 'borderTopColor', 'rgb(var(--edge-hover))');
+    await card.locator('.card-title').hover();
+    await expect(standalone).toHaveCSS('opacity', '1');
+    await expect(rail).not.toHaveClass(/is-epic-match/);
+    await fixedColor(sibling, 'borderTopColor', 'rgb(var(--edge-card))');
+    await breadcrumb.hover();
+    await expect(rail).toHaveClass(/is-epic-match/);
+    await expect(standalone).toHaveCSS('opacity', '1');
+    await fixedColor(sibling, 'borderTopColor', 'rgb(var(--edge-hover))');
+    await page.mouse.move(1, 1);
+    await expect(rail).not.toHaveClass(/is-epic-match/);
+    await fixedColor(sibling, 'borderTopColor', 'rgb(var(--edge-card))');
+
+    await breadcrumb.press('Enter');
+    await expect(page).toHaveURL(/#\/e\/release-epic$/);
+    await backToBoard(page);
+    await breadcrumb.click();
+    await expect(page).toHaveURL(/#\/e\/release-epic$/);
+    await backToBoard(page);
+    await card.locator('.card-title').click();
+    await expect(page).toHaveURL(/#\/t\/release-open$/);
+    assert.deepEqual(fixture.mutations, []);
+  }, { onlyRecords: true, records, sidebar: true });
 });
 
 test('phone machine metadata keeps Cancelled visible and reveals the source folder on touch', async t => {

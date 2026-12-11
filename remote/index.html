@@ -1,0 +1,1739 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Run AI coding agents on tickets and review their changes from a web or terminal board.">
+      
+      
+      
+        <link rel="canonical" href="https://worksonmyai.github.io/kontora/remote/">
+      
+      
+        <link rel="prev" href="../workflow-migration/">
+      
+      
+        <link rel="next" href="../automations/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Remote access - Kontora</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=DM+Sans:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"DM Sans";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#remote-access" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Kontora" class="md-header__button md-logo" aria-label="Kontora" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Kontora
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Remote access
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/worksonmyai/kontora" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    worksonmyai/kontora
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Kontora" class="md-nav__button md-logo" aria-label="Kontora" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Kontora
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/worksonmyai/kontora" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    worksonmyai/kontora
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guides
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../workflow-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrate a pipeline safely
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Remote access
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Remote access
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#configure-the-daemon-host" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configure the daemon host
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#connect-from-the-cli" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connect from the CLI
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#connect-from-a-browser" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connect from a browser
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sign-in-with-pocket-id" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign in with Pocket ID
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Sign in with Pocket ID">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#set-up-native-sign-in" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Set up native sign-in
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#keep-the-existing-https-route" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Keep the existing HTTPS route
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#use-the-board-and-local-clients" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Use the board and local clients
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sign-in-through-oauth2-proxy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign in through OAuth2 Proxy
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Sign in through OAuth2 Proxy">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#configure-pocket-id" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configure Pocket ID
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#configure-the-private-services" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configure the private services
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Configure the private services">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#read-the-client-credentials-from-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Read the client credentials from files
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Read the client credentials from files">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#replace-the-client-credentials" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replace the client credentials
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#configure-nginx" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configure Nginx
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#rotate-the-daemon-token" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rotate the daemon token
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sign-in-again-or-sign-out" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign in again or sign out
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#keep-cli-and-ci-on-a-separate-route" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Keep CLI and CI on a separate route
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#bot-access" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bot access
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#install-on-a-phone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Install on a phone
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#troubleshooting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Troubleshooting
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../automations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Automations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugins/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugins
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugin-development/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin development
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plugin-fixture-operations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plugin fixture operations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tickets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tickets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#configure-the-daemon-host" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configure the daemon host
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#connect-from-the-cli" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connect from the CLI
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#connect-from-a-browser" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Connect from a browser
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sign-in-with-pocket-id" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign in with Pocket ID
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Sign in with Pocket ID">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#set-up-native-sign-in" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Set up native sign-in
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#keep-the-existing-https-route" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Keep the existing HTTPS route
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#use-the-board-and-local-clients" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Use the board and local clients
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sign-in-through-oauth2-proxy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign in through OAuth2 Proxy
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Sign in through OAuth2 Proxy">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#configure-pocket-id" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configure Pocket ID
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#configure-the-private-services" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configure the private services
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Configure the private services">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#read-the-client-credentials-from-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Read the client credentials from files
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Read the client credentials from files">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#replace-the-client-credentials" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replace the client credentials
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#configure-nginx" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configure Nginx
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#rotate-the-daemon-token" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rotate the daemon token
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sign-in-again-or-sign-out" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sign in again or sign out
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#keep-cli-and-ci-on-a-separate-route" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Keep CLI and CI on a separate route
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#bot-access" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bot access
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#install-on-a-phone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Install on a phone
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#troubleshooting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Troubleshooting
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="remote-access">Remote access<a class="headerlink" href="#remote-access" title="Permanent link">&para;</a></h1>
+<p>The CLI and web board can control a Kontora daemon on another machine. Use a trusted private network, such as a Tailscale tailnet. Keep the default loopback listener if you only need local access.</p>
+<p>Anyone who can access an unprotected API can start agents with the daemon's permissions. Worktrees do not limit those permissions.</p>
+<p>For browser access over HTTPS, use <a href="#sign-in-with-pocket-id">native Pocket ID sign-in</a> or keep your <a href="#sign-in-through-oauth2-proxy">OAuth2 Proxy deployment</a>.
+For direct access from the CLI or browser without native sign-in, use the legacy shared-token setup below. Use TLS outside an encrypted private network.</p>
+<h2 id="configure-the-daemon-host">Configure the daemon host<a class="headerlink" href="#configure-the-daemon-host" title="Permanent link">&para;</a></h2>
+<p>These steps are for legacy shared-token access. For native Pocket ID, follow the <a href="#set-up-native-sign-in">native sign-in setup</a> instead.</p>
+<p>Set <code>web.host</code> to the host's private-network address. Replace the example address below with yours:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nt">web</span><span class="p">:</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span><span class="nt">host</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">100.64.0.10</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8080</span>
+</code></pre></div>
+<p>Give the daemon a long random token. Use a <a href="../configuration/#web-token-file">private web token file</a>
+or supply <code>KONTORA_WEB_TOKEN</code> through your shell or service manager. Keep the token
+out of shared config and shell history. At startup, a nonblank <code>KONTORA_WEB_TOKEN</code>
+overrides <code>web.token</code>, including a file reference.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>kontora<span class="w"> </span>start
+</code></pre></div>
+<p>Changing the listener or token requires a restart. The daemon must have Git, tmux, the agent binaries, agent credentials, and the repositories it will work on.</p>
+<p>If clients use a DNS name that is not the machine's hostname, add it to <code>web.allowed_hosts</code>. See <a href="../configuration/#host-and-origin-checks">Host and origin checks</a>, especially when using a reverse proxy. A Host allowlist does not replace authentication.</p>
+<p>For a container, publish the port on loopback unless you have configured remote protection, for example <code>-p 127.0.0.1:8080:8080</code>. The image listens on all container interfaces. Repository paths must exist inside the container, and configuration, credentials, tickets, logs, and worktrees need appropriate persistent mounts.</p>
+<h2 id="connect-from-the-cli">Connect from the CLI<a class="headerlink" href="#connect-from-the-cli" title="Permanent link">&para;</a></h2>
+<p>These steps are for legacy shared-token access. With native Pocket ID, use a
+<a href="#use-the-board-and-local-clients">loopback connection with a loopback <code>Host</code></a>.</p>
+<p>If the daemon listens only on a tailnet address, set <code>--url</code> or <code>KONTORA_URL</code>
+even on the daemon host. Automatic local connections use loopback only.
+Remote mode does not check local <code>tickets_dir</code>.</p>
+<p>If the daemon requires a bearer token, supply it with <code>--token</code> or
+<code>KONTORA_TOKEN</code>. The client token variable is different from the daemon's
+<code>KONTORA_WEB_TOKEN</code>.</p>
+<p>With those variables set:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>kontora<span class="w"> </span>ls<span class="w"> </span>--static
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>kontora<span class="w"> </span>view<span class="w"> </span>TICKET_ID
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>kontora<span class="w"> </span>logs<span class="w"> </span>TICKET_ID
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>kontora<span class="w"> </span>attach<span class="w"> </span>TICKET_ID
+</code></pre></div>
+<p>Replace <code>TICKET_ID</code> with an ID from the list. Remote mode needs no local config file or local copy of the repository.</p>
+<p>Paths refer to the daemon host, not your client machine. For example, after replacing this repository path:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>kontora<span class="w"> </span>new<span class="w"> </span>--status<span class="w"> </span>open<span class="w"> </span>--path<span class="w"> </span>/srv/projects/myrepo<span class="w"> </span><span class="s2">"Add a health check endpoint"</span>
+</code></pre></div>
+<p>See the <a href="../cli/#remote-mode">CLI reference</a> for supported commands. Setup, daemon startup, and operations on local ticket files must run on the daemon host.</p>
+<h2 id="connect-from-a-browser">Connect from a browser<a class="headerlink" href="#connect-from-a-browser" title="Permanent link">&para;</a></h2>
+<p>These steps are for legacy shared-token sign-in. If the board uses Pocket ID, open its clean HTTPS URL and follow the sign-in instructions for that setup.</p>
+<p>Open <code>http://HOST:PORT/?token=SECRET</code>, replacing all three placeholders. Treat this URL as a credential; do not share it or put it in screenshots. On successful sign-in, Kontora removes the token from the URL and sets a <code>kontora_token</code> session cookie for API requests, event streams, and terminal connections. The cookie contains a session credential, not the shared token.</p>
+<p>The session survives a browser restart but expires 30 days after sign-in or when the daemon restarts, whichever comes first. Sign in again when prompted. Expiration is checked on new requests and connections; it does not close an already-open stream.</p>
+<p>Cookies are scoped to a hostname, not a port. A service on another port of the same hostname may receive or overwrite the cookie. The cookie cannot sign in to a different daemon instance, but another service that receives it could use it against the daemon that issued it until it expires. Use a dedicated hostname for Kontora, especially when other services are untrusted or you run multiple daemons.</p>
+<p>When a token is configured, <code>/api/*</code> and <code>/ws/*</code> require authentication. The static page and <code>GET /health</code> stay public. Without a token, the API is open to clients that can reach it and pass the Host/origin checks.</p>
+<h2 id="sign-in-with-pocket-id">Sign in with Pocket ID<a class="headerlink" href="#sign-in-with-pocket-id" title="Permanent link">&para;</a></h2>
+<p>Kontora can sign operators in with Pocket ID behind an HTTPS route on port 443.
+Native sign-in needs no OAuth2 Proxy, Nginx token include, or separate cookie secret.
+If you already use <a href="#sign-in-through-oauth2-proxy">OAuth2 Proxy</a>, you can keep that setup without enabling native sign-in.</p>
+<h3 id="set-up-native-sign-in">Set up native sign-in<a class="headerlink" href="#set-up-native-sign-in" title="Permanent link">&para;</a></h3>
+<ol>
+<li>
+<p>Choose one DNS hostname for the HTTPS board. Set <code>web.allowed_hosts</code> to that hostname in <code>config.yaml</code>. Do not use a scheme, port, path, wildcard, IP address, or loopback name:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nt">web</span><span class="p">:</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">  </span><span class="nt">allowed_hosts</span><span class="p">:</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">kontora.example.com</span>
+</code></pre></div>
+</li>
+<li>
+<p>In Pocket ID, create a confidential OpenID Connect (OIDC) client. Leave <strong>Public Client</strong> off and enable <strong>PKCE</strong> (Proof Key for Code Exchange). Register <code>https://kontora.example.com/auth/pocket-id/callback</code>. Replace <code>kontora.example.com</code> with your board hostname in lowercase. Kontora derives the callback from <code>web.allowed_hosts</code>.</p>
+</li>
+<li>Restrict the client to a <a href="https://pocket-id.org/docs/configuration/allowed-groups">group of trusted operators</a>. Do not select <strong>All Users</strong>. Every admitted operator gets full board access, including agent launch, writable terminals, and Raw Settings. Native sign-in does not provide per-operator permissions or named approvals.</li>
+<li>Save the issuer URL, client ID, and client secret in a <a href="../configuration/#pocket-id-config-file">private Pocket ID config file</a>. Each credential can also come from its own private file.</li>
+<li>
+<p>Set the private file path in <code>config.yaml</code>. For a file next to the main config in a <code>pocket-id</code> subdirectory, use:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">pocket_id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./pocket-id/pocket-id.yaml</span>
+</code></pre></div>
+<p>Check the ingress requirements below before starting Kontora as the daemon user.</p>
+</li>
+</ol>
+<p>Native sign-in requires <code>web.enabled</code> and cannot run with restricted authority mode or bb embedding (<code>web.bb_origin</code>). Kontora fails startup if the private config is invalid or Pocket ID discovery fails.</p>
+<p>To rotate the client credentials, update the private config or the referenced files and restart Kontora. A settings reload does not pick up the new credentials. If you replace the client, configure the same callback, PKCE, and operator group on the replacement client.</p>
+<h3 id="keep-the-existing-https-route">Keep the existing HTTPS route<a class="headerlink" href="#keep-the-existing-https-route" title="Permanent link">&para;</a></h3>
+<p>Keep the board hostname and TLS certificate. The public HTTPS route must use
+port 443 because Kontora derives the callback URL from the hostname alone.
+The backend listener can use a different port. If the ingress connects over
+the LAN, keep the backend listener reachable from the ingress.</p>
+<ul>
+<li>Expose the board at <code>/</code> and forward <code>/auth/pocket-id/</code> to Kontora on the same hostname. Preserve callback query parameters on the request. Do not send the callback to OAuth2 Proxy.</li>
+<li>Preserve the original <code>Host</code>, <code>Origin</code>, and Fetch Metadata headers. At the TLS ingress, overwrite <code>X-Forwarded-Proto</code> with <code>https</code>. Kontora also accepts <code>wss</code> on WebSocket upgrades from proxies such as Traefik. Pass <code>Cookie</code> and <code>Set-Cookie</code> through. Do not inject a daemon bearer token.</li>
+<li>Rate-limit requests to <code>/auth/pocket-id/start</code> per client at the trusted ingress. Use the client address from the connection or a trusted upstream proxy. Do not trust forwarding headers from clients. This limits how quickly one client can fill the shared pool of pending sign-ins.</li>
+<li>Disable buffering for event streams and forward both ticket and automation WebSocket upgrades. Set idle timeouts for the board and Assistant streams and both terminals.</li>
+<li>Restrict backend access to trusted traffic. If the ingress forwards over LAN HTTP, that hop does not encrypt the session cookie. Use an encrypted backend connection if the network is not trusted.</li>
+<li>Omit query strings from ingress logs, including error logs, or redact all Pocket ID callback query parameters. Redact <code>Authorization</code>, <code>Cookie</code>, and <code>Set-Cookie</code> headers. Do not cache protected responses.</li>
+</ul>
+<h3 id="use-the-board-and-local-clients">Use the board and local clients<a class="headerlink" href="#use-the-board-and-local-clients" title="Permanent link">&para;</a></h3>
+<p>Open the clean HTTPS board URL and select <strong>Sign in with Pocket ID</strong>. Kontora sets a <code>Secure</code>, <code>HttpOnly</code>, <code>SameSite=Lax</code> session cookie. The session expires 14 days after sign-in. A daemon restart ends the session early. Removing an operator from the Pocket ID group blocks new sign-ins but does not end an existing session.</p>
+<p>Select <strong>Sign out</strong> in the board header or under <strong>More</strong> on a phone. Kontora ends the local session and rejects new requests using the old cookie, including a copied cookie. Sign-out does not sign you out of Pocket ID. Neither sign-out nor expiry closes streams or terminals that are already open.</p>
+<p>The board's protected API routes, event streams, and WebSockets return <code>401</code> without a valid session on the board hostname. Kontora does not accept a daemon bearer token, a legacy <code>kontora_token</code> cookie, or <code>?token=</code> there. Session-authenticated writes and WebSocket upgrades require the exact HTTPS board origin.</p>
+<p>The Assistant needs a listener reachable over loopback. If no daemon token is set, Kontora generates one for the Assistant at startup. Kontora also generates one if the configured token ends in a space or tab.</p>
+<p>For daemon-backed CLI and terminal UI (TUI) access, configure your own daemon token. Follow the <a href="../cli/#local-daemon-connections">local CLI token rules</a> to supply it. Kontora accepts bearer tokens only in <code>Authorization: Bearer</code>, with both a real loopback peer address and a loopback <code>Host</code>. Use <code>localhost</code>, <code>127.0.0.1</code>, or <code>[::1]</code> as the host. Forwarded client IP headers do not count. Do not point <code>--url</code> or <code>KONTORA_URL</code> at the board hostname for bearer access.</p>
+<p>After an approved rollout, check that a group member can sign in and a nonmember cannot. Verify the live board, a ticket terminal, and an automation terminal. Sign out and confirm that a new board request prompts you to sign in again.</p>
+<h2 id="sign-in-through-oauth2-proxy">Sign in through OAuth2 Proxy<a class="headerlink" href="#sign-in-through-oauth2-proxy" title="Permanent link">&para;</a></h2>
+<p>Keep this option for existing proxy deployments. Omit <code>pocket_id</code> from <code>config.yaml</code> and start Kontora without <code>--pocket-id-config</code>. Nginx checks the OAuth2 Proxy session on each new request. After a successful check, Nginx sends the daemon token to Kontora.</p>
+<p>Every admitted operator gets full board access, including agent launch, writable terminals, and raw Settings. The proxy keeps the daemon token out of browser traffic. It does not isolate operators who can run commands as the daemon's operating system user. Kontora does not receive the Pocket ID identity or use it to attribute approvals. Use this setup for a board with a shared bearer token. A board that requires separate operator credentials needs a different setup.</p>
+<p>Tested with Pocket ID 2.7.0, OAuth2 Proxy 7.15.0, and Nginx 1.28.3. Passkey sign-in and both terminal routes worked with HTTP/2 enabled in Chromium 158. A separate expiry test used a 20-second session.</p>
+<h3 id="configure-pocket-id">Configure Pocket ID<a class="headerlink" href="#configure-pocket-id" title="Permanent link">&para;</a></h3>
+<p>Choose the board's HTTPS hostname first. Replace <code>kontora.example.com</code> with that hostname throughout this recipe.</p>
+<ol>
+<li>Create a group such as <code>kontora-operators</code> and add the operators. Each operator needs a verified email in Pocket ID.</li>
+<li>Create a confidential OpenID Connect (OIDC) client. Leave <strong>Public Client</strong> off. Turn on <strong>PKCE</strong> and <strong>Requires re-authentication</strong>. Pocket ID then requires a passkey for each new proxy sign-in, even if the operator already has a Pocket ID session.</li>
+<li>Set the client's only callback URL to <code>https://kontora.example.com/oauth2/callback</code>, using your board hostname. Use the same complete URL for <code>redirect_url</code> in OAuth2 Proxy.</li>
+<li>In the client's <strong>Allowed User Groups</strong> settings, restrict access to <code>kontora-operators</code> only and save. See <a href="https://pocket-id.org/docs/configuration/allowed-groups">Restrict an OIDC client to user groups</a>. Do not select <strong>All Users</strong>.</li>
+<li>Copy the client ID and store the client secret for OAuth2 Proxy. OAuth2 Proxy uses S256 Proof Key for Code Exchange (PKCE) with this client.</li>
+</ol>
+<h3 id="configure-the-private-services">Configure the private services<a class="headerlink" href="#configure-the-private-services" title="Permanent link">&para;</a></h3>
+<p>The examples below run Nginx, OAuth2 Proxy, and Kontora as processes on one host. Only Nginx listens on the operator network.</p>
+<p>If you run separate containers, bind Kontora and OAuth2 Proxy to addresses reachable from Nginx on a private container network. Change Nginx's upstream addresses to match. Do not publish ports <code>8080</code> or <code>4180</code>. If you publish Nginx's HTTPS port, publish it only on the host's operator-network address.</p>
+<p>Set the Kontora listener to loopback. Add the exact browser hostname to <code>web.allowed_hosts</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nt">web</span><span class="p">:</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="nt">host</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">127.0.0.1</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8080</span>
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">  </span><span class="nt">allowed_hosts</span><span class="p">:</span>
+<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">kontora.example.com</span>
+</code></pre></div>
+<p>Choose how the daemon gets its token. Raw Settings can show a literal token in
+YAML even if an environment variable overrides it. If you are removing a literal,
+first set <code>KONTORA_TOKEN</code> for the local CLI and TUI to the token the daemon will use.</p>
+<ul>
+<li>Service environment: Remove <code>web.token</code> from YAML. Set <code>KONTORA_WEB_TOKEN</code> in
+  the daemon's service environment.</li>
+<li>
+<p>Private file: First upgrade the daemon and any clients that read the config.
+  Put the token in <code>/run/secrets/kontora-web-token</code> or another path outside the
+  checkout. Limit access to the daemon user and administrators. Add this line
+  inside the existing <code>web</code> block, replacing any literal <code>token</code> entry:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nt">token</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> file</span><span class="p">:</span><span class="w"> </span><span class="nv">/run/secrets/kontora-web-token</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</code></pre></div>
+<p>If set, remove <code>KONTORA_WEB_TOKEN</code> from the daemon's service environment.
+See <a href="../configuration/#web-token-file">Web token file</a> for file requirements.</p>
+</li>
+</ul>
+<p>Prepare the private Nginx include below with the same token before restarting Kontora.</p>
+<p>Save this OAuth2 Proxy configuration as <code>oauth2-proxy.cfg</code>. Replace the entire <code>oidc_issuer_url</code> value with your Pocket ID issuer URL. Set <code>redirect_url</code> to the exact callback URL registered in Pocket ID. Use TLS certificates that the browser and OAuth2 Proxy trust.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="n">provider</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"oidc"</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="n">oidc_issuer_url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"https://id.example.com"</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="n">client_id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"REPLACE_WITH_POCKET_ID_CLIENT_ID"</span>
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="n">redirect_url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"https://kontora.example.com/oauth2/callback"</span>
+<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="n">scope</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"openid email profile"</span>
+<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="n">code_challenge_method</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"S256"</span>
+<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="n">insecure_oidc_skip_nonce</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span>
+<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a><span class="c1"># Pocket ID restricts access on this client. The proxy accepts any email domain.</span>
+<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a><span class="n">email_domains</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"*"</span><span class="p">]</span>
+<a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a><span class="n">http_address</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"127.0.0.1:4180"</span>
+<a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a><span class="n">reverse_proxy</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a><span class="n">upstreams</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"static://401"</span><span class="p">]</span>
+<a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a><span class="n">pass_basic_auth</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span>
+<a id="__codelineno-8-14" name="__codelineno-8-14" href="#__codelineno-8-14"></a><span class="n">pass_user_headers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span>
+<a id="__codelineno-8-15" name="__codelineno-8-15" href="#__codelineno-8-15"></a><span class="n">skip_jwt_bearer_tokens</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span>
+<a id="__codelineno-8-16" name="__codelineno-8-16" href="#__codelineno-8-16"></a><span class="n">cookie_name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"__Host-kontora_oidc"</span>
+<a id="__codelineno-8-17" name="__codelineno-8-17" href="#__codelineno-8-17"></a><span class="n">cookie_secure</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-8-18" name="__codelineno-8-18" href="#__codelineno-8-18"></a><span class="n">cookie_httponly</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-8-19" name="__codelineno-8-19" href="#__codelineno-8-19"></a><span class="n">cookie_samesite</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"lax"</span>
+<a id="__codelineno-8-20" name="__codelineno-8-20" href="#__codelineno-8-20"></a><span class="n">cookie_expire</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"1h"</span>
+<a id="__codelineno-8-21" name="__codelineno-8-21" href="#__codelineno-8-21"></a><span class="n">cookie_refresh</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"0s"</span>
+<a id="__codelineno-8-22" name="__codelineno-8-22" href="#__codelineno-8-22"></a><span class="n">cookie_csrf_per_request</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-8-23" name="__codelineno-8-23" href="#__codelineno-8-23"></a><span class="n">cookie_csrf_per_request_limit</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5</span>
+<a id="__codelineno-8-24" name="__codelineno-8-24" href="#__codelineno-8-24"></a><span class="n">session_cookie_minimal</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-8-25" name="__codelineno-8-25" href="#__codelineno-8-25"></a><span class="n">request_logging</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span>
+</code></pre></div>
+<p>Set <code>OAUTH2_PROXY_CLIENT_SECRET</code> to the Pocket ID client secret in the proxy's service environment. Set <code>OAUTH2_PROXY_COOKIE_SECRET</code> to a separate random value. Generate it with <code>openssl rand -base64 32 | tr '+/' '-_'</code> and store it as a secret. Start OAuth2 Proxy with <code>oauth2-proxy --config=/path/to/oauth2-proxy.cfg</code>. Do not configure bearer, IP, or route exemptions.</p>
+<h4 id="read-the-client-credentials-from-files">Read the client credentials from files<a class="headerlink" href="#read-the-client-credentials-from-files" title="Permanent link">&para;</a></h4>
+<p>Use this option if you provision Pocket ID credentials as files. OAuth2 Proxy
+7.15.0 reads the client secret from a file, but has no <code>client_id_file</code> setting.
+The launcher sets <code>OAUTH2_PROXY_CLIENT_ID</code> from the ID file and passes the secret
+file path to OAuth2 Proxy.</p>
+<ol>
+<li>Put the credentials in two files outside the checkout. Put only the client ID
+   on one line in <code>/run/secrets/pocket-id-client-id</code>. Put the exact secret for that
+   client in <code>/run/secrets/pocket-id-client-secret</code>, with no trailing newline.
+   Give the OAuth2 Proxy service account read access to both files. Limit access
+   to the secret file to that account and administrators.</li>
+<li>Remove <code>client_id</code> and any <code>client_secret</code> or <code>client_secret_file</code> entries
+   from <code>oauth2-proxy.cfg</code>. Remove <code>OAUTH2_PROXY_CLIENT_ID</code>,
+   <code>OAUTH2_PROXY_CLIENT_SECRET</code>, and <code>OAUTH2_PROXY_CLIENT_SECRET_FILE</code> from the
+   proxy's service environment. Remove any <code>--client-id</code>, <code>--client-secret</code>,
+   or <code>--client-secret-file</code> service arguments. Keep <code>OAUTH2_PROXY_COOKIE_SECRET</code>
+   unchanged.</li>
+<li>Save this launcher as an executable file and use it as the OAuth2 Proxy start
+   command. Adjust the paths to match your deployment.</li>
+</ol>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="ch">#!/bin/sh</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="nb">set</span><span class="w"> </span>-eu
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="nv">id_file</span><span class="o">=</span>/run/secrets/pocket-id-client-id
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="nv">secret_file</span><span class="o">=</span>/run/secrets/pocket-id-client-secret
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a>
+<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="k">for</span><span class="w"> </span>file<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="s2">"</span><span class="nv">$id_file</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$secret_file</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span>!<span class="w"> </span>-f<span class="w"> </span><span class="s2">"</span><span class="nv">$file</span><span class="s2">"</span><span class="w"> </span><span class="o">]</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="o">[</span><span class="w"> </span>!<span class="w"> </span>-r<span class="w"> </span><span class="s2">"</span><span class="nv">$file</span><span class="s2">"</span><span class="w"> </span><span class="o">]</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="o">[</span><span class="w"> </span>!<span class="w"> </span>-s<span class="w"> </span><span class="s2">"</span><span class="nv">$file</span><span class="s2">"</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a><span class="w">        </span><span class="nb">printf</span><span class="w"> </span><span class="s1">'Expected a readable, nonempty credential file: %s\n'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$file</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
+<a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="w">        </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
+<a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a><span class="w">    </span><span class="k">fi</span>
+<a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a><span class="k">done</span>
+<a id="__codelineno-9-13" name="__codelineno-9-13" href="#__codelineno-9-13"></a>
+<a id="__codelineno-9-14" name="__codelineno-9-14" href="#__codelineno-9-14"></a><span class="nv">client_id</span><span class="o">=</span><span class="k">$(</span>cat<span class="w"> </span><span class="s2">"</span><span class="nv">$id_file</span><span class="s2">"</span><span class="k">)</span>
+<a id="__codelineno-9-15" name="__codelineno-9-15" href="#__codelineno-9-15"></a><span class="k">case</span><span class="w"> </span><span class="s2">"</span><span class="nv">$client_id</span><span class="s2">"</span><span class="w"> </span><span class="k">in</span>
+<a id="__codelineno-9-16" name="__codelineno-9-16" href="#__codelineno-9-16"></a><span class="w">    </span><span class="s1">''</span><span class="p">|</span>*<span class="o">[[</span>:space:<span class="o">][</span>:cntrl:<span class="o">]]</span>*<span class="o">)</span>
+<a id="__codelineno-9-17" name="__codelineno-9-17" href="#__codelineno-9-17"></a><span class="w">        </span><span class="nb">printf</span><span class="w"> </span><span class="s1">'Invalid Pocket ID client ID in %s\n'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$id_file</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
+<a id="__codelineno-9-18" name="__codelineno-9-18" href="#__codelineno-9-18"></a><span class="w">        </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
+<a id="__codelineno-9-19" name="__codelineno-9-19" href="#__codelineno-9-19"></a><span class="w">        </span><span class="p">;;</span>
+<a id="__codelineno-9-20" name="__codelineno-9-20" href="#__codelineno-9-20"></a><span class="k">esac</span>
+<a id="__codelineno-9-21" name="__codelineno-9-21" href="#__codelineno-9-21"></a>
+<a id="__codelineno-9-22" name="__codelineno-9-22" href="#__codelineno-9-22"></a><span class="nb">unset</span><span class="w"> </span>OAUTH2_PROXY_CLIENT_SECRET
+<a id="__codelineno-9-23" name="__codelineno-9-23" href="#__codelineno-9-23"></a><span class="nb">export</span><span class="w"> </span><span class="nv">OAUTH2_PROXY_CLIENT_ID</span><span class="o">=</span><span class="s2">"</span><span class="nv">$client_id</span><span class="s2">"</span>
+<a id="__codelineno-9-24" name="__codelineno-9-24" href="#__codelineno-9-24"></a><span class="nb">exec</span><span class="w"> </span>oauth2-proxy<span class="w"> </span>--config<span class="o">=</span>/path/to/oauth2-proxy.cfg<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-25" name="__codelineno-9-25" href="#__codelineno-9-25"></a><span class="w">    </span>--client-secret-file<span class="o">=</span><span class="s2">"</span><span class="nv">$secret_file</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span>
+</code></pre></div>
+<p>Run the launcher with <code>--config-test</code> as the proxy service account. Use the same
+service environment as normal startup, including <code>OAUTH2_PROXY_COOKIE_SECRET</code>.
+To verify that Pocket ID accepts the credentials, start the proxy without
+<code>--config-test</code> and <a href="#sign-in-again-or-sign-out">sign in</a> from a fresh browser
+session.</p>
+<h5 id="replace-the-client-credentials">Replace the client credentials<a class="headerlink" href="#replace-the-client-credentials" title="Permanent link">&para;</a></h5>
+<p>Schedule a maintenance window. Nginx cannot authorize new board requests while
+OAuth2 Proxy is stopped. Regenerating the secret for the current client also
+prevents new sign-ins until OAuth2 Proxy uses the new secret.</p>
+<ol>
+<li>If the client ID changes, configure the replacement client with the same
+   callback URL, PKCE, re-authentication, and allowed operator group.</li>
+<li>Stop OAuth2 Proxy before generating the new secret or replacing either file.
+   The launcher reads the ID at startup. OAuth2 Proxy can read the secret file
+   during sign-in, so stopping the proxy prevents it from using the old ID with
+   the new secret.</li>
+<li>Generate the new secret in Pocket ID for the client you will use. Replace the
+   secret file and, if the client ID changed, the ID file. Keep the file
+   permissions unchanged.</li>
+<li>Start OAuth2 Proxy. Sign in with a passkey from a fresh browser session and
+   check that the board loads. You do not need to restart Kontora or reload Nginx.</li>
+</ol>
+<h3 id="configure-nginx">Configure Nginx<a class="headerlink" href="#configure-nginx" title="Permanent link">&para;</a></h3>
+<p>Use Nginx with the <a href="https://nginx.org/en/docs/http/ngx_http_auth_request_module.html"><code>http_auth_request_module</code></a>. Put the following in a file included from Nginx's <code>http</code> block. Replace <code>100.64.0.10</code> with the host's address on the operator network. If clients outside that network can route to the address, restrict port <code>443</code> to the operator network with a firewall rule. Replace both TLS file paths.</p>
+<p><code>http2 on;</code> requires Nginx 1.25.1 or later with the <a href="https://nginx.org/en/docs/http/ngx_http_v2_module.html"><code>http_v2_module</code></a>. HTTP/2 lets multiple tabs share a connection for event streams and API requests. If the directive is unavailable, omit it. Keep <code>proxy_http_version 1.1</code> for upstream WebSocket upgrades.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="k">map</span><span class="w"> </span><span class="nv">$http_upgrade</span><span class="w"> </span><span class="nv">$kontora_connection</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">    </span><span class="kn">default</span><span class="w"> </span><span class="s">upgrade</span><span class="p">;</span>
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">    </span><span class="kn">''</span><span class="w">      </span><span class="s">close</span><span class="p">;</span>
+<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="p">}</span>
+<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a>
+<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="k">map</span><span class="w"> </span><span class="s">"</span><span class="nv">$request_method:$http_sec_fetch_mode:$http_sec_fetch_dest:$http_upgrade"</span><span class="w"> </span><span class="nv">$kontora_login_navigation</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="w">    </span><span class="kn">default</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+<a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="w">    </span><span class="kn">"GET:navigate:document:"</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+<a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a><span class="p">}</span>
+<a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a>
+<a id="__codelineno-10-11" name="__codelineno-10-11" href="#__codelineno-10-11"></a><span class="k">server</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-10-12" name="__codelineno-10-12" href="#__codelineno-10-12"></a><span class="w">    </span><span class="kn">listen</span><span class="w"> </span><span class="n">100.64.0.10</span><span class="p">:</span><span class="mi">443</span><span class="w"> </span><span class="s">ssl</span><span class="p">;</span>
+<a id="__codelineno-10-13" name="__codelineno-10-13" href="#__codelineno-10-13"></a><span class="w">    </span><span class="kn">http2</span><span class="w"> </span><span class="no">on</span><span class="p">;</span>
+<a id="__codelineno-10-14" name="__codelineno-10-14" href="#__codelineno-10-14"></a><span class="w">    </span><span class="kn">server_name</span><span class="w"> </span><span class="s">kontora.example.com</span><span class="p">;</span>
+<a id="__codelineno-10-15" name="__codelineno-10-15" href="#__codelineno-10-15"></a><span class="w">    </span><span class="kn">ssl_certificate</span><span class="w">     </span><span class="s">/path/to/fullchain.pem</span><span class="p">;</span>
+<a id="__codelineno-10-16" name="__codelineno-10-16" href="#__codelineno-10-16"></a><span class="w">    </span><span class="kn">ssl_certificate_key</span><span class="w"> </span><span class="s">/path/to/privkey.pem</span><span class="p">;</span>
+<a id="__codelineno-10-17" name="__codelineno-10-17" href="#__codelineno-10-17"></a><span class="w">    </span><span class="kn">if</span><span class="w"> </span><span class="s">(</span><span class="nv">$host</span><span class="w"> </span><span class="s">!=</span><span class="w"> </span><span class="s">kontora.example.com)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kn">return</span><span class="w"> </span><span class="mi">421</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<a id="__codelineno-10-18" name="__codelineno-10-18" href="#__codelineno-10-18"></a>
+<a id="__codelineno-10-19" name="__codelineno-10-19" href="#__codelineno-10-19"></a><span class="w">    </span><span class="kn">satisfy</span><span class="w"> </span><span class="s">all</span><span class="p">;</span>
+<a id="__codelineno-10-20" name="__codelineno-10-20" href="#__codelineno-10-20"></a><span class="w">    </span><span class="kn">client_max_body_size</span><span class="w"> </span><span class="mi">10m</span><span class="p">;</span>
+<a id="__codelineno-10-21" name="__codelineno-10-21" href="#__codelineno-10-21"></a><span class="w">    </span><span class="kn">access_log</span><span class="w"> </span><span class="no">off</span><span class="p">;</span>
+<a id="__codelineno-10-22" name="__codelineno-10-22" href="#__codelineno-10-22"></a><span class="w">    </span><span class="kn">error_log</span><span class="w"> </span><span class="s">/var/log/nginx/kontora-error.log</span><span class="w"> </span><span class="s">error</span><span class="p">;</span>
+<a id="__codelineno-10-23" name="__codelineno-10-23" href="#__codelineno-10-23"></a>
+<a id="__codelineno-10-24" name="__codelineno-10-24" href="#__codelineno-10-24"></a><span class="w">    </span><span class="c1"># Only the headers listed here go to Kontora.</span>
+<a id="__codelineno-10-25" name="__codelineno-10-25" href="#__codelineno-10-25"></a><span class="w">    </span><span class="kn">proxy_pass_request_headers</span><span class="w"> </span><span class="no">off</span><span class="p">;</span>
+<a id="__codelineno-10-26" name="__codelineno-10-26" href="#__codelineno-10-26"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Host</span><span class="w"> </span><span class="nv">$http_host</span><span class="p">;</span>
+<a id="__codelineno-10-27" name="__codelineno-10-27" href="#__codelineno-10-27"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Origin</span><span class="w"> </span><span class="nv">$http_origin</span><span class="p">;</span>
+<a id="__codelineno-10-28" name="__codelineno-10-28" href="#__codelineno-10-28"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">X-Forwarded-Proto</span><span class="w"> </span><span class="s">https</span><span class="p">;</span>
+<a id="__codelineno-10-29" name="__codelineno-10-29" href="#__codelineno-10-29"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Sec-Fetch-Site</span><span class="w"> </span><span class="nv">$http_sec_fetch_site</span><span class="p">;</span>
+<a id="__codelineno-10-30" name="__codelineno-10-30" href="#__codelineno-10-30"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Sec-Fetch-Mode</span><span class="w"> </span><span class="nv">$http_sec_fetch_mode</span><span class="p">;</span>
+<a id="__codelineno-10-31" name="__codelineno-10-31" href="#__codelineno-10-31"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Sec-Fetch-Dest</span><span class="w"> </span><span class="nv">$http_sec_fetch_dest</span><span class="p">;</span>
+<a id="__codelineno-10-32" name="__codelineno-10-32" href="#__codelineno-10-32"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Content-Type</span><span class="w"> </span><span class="nv">$http_content_type</span><span class="p">;</span>
+<a id="__codelineno-10-33" name="__codelineno-10-33" href="#__codelineno-10-33"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">X-Kontora-Confirm</span><span class="w"> </span><span class="nv">$http_x_kontora_confirm</span><span class="p">;</span>
+<a id="__codelineno-10-34" name="__codelineno-10-34" href="#__codelineno-10-34"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Accept-Encoding</span><span class="w"> </span><span class="nv">$http_accept_encoding</span><span class="p">;</span>
+<a id="__codelineno-10-35" name="__codelineno-10-35" href="#__codelineno-10-35"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">If-None-Match</span><span class="w"> </span><span class="nv">$http_if_none_match</span><span class="p">;</span>
+<a id="__codelineno-10-36" name="__codelineno-10-36" href="#__codelineno-10-36"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Last-Event-ID</span><span class="w"> </span><span class="nv">$http_last_event_id</span><span class="p">;</span>
+<a id="__codelineno-10-37" name="__codelineno-10-37" href="#__codelineno-10-37"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Upgrade</span><span class="w"> </span><span class="nv">$http_upgrade</span><span class="p">;</span>
+<a id="__codelineno-10-38" name="__codelineno-10-38" href="#__codelineno-10-38"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Connection</span><span class="w"> </span><span class="nv">$kontora_connection</span><span class="p">;</span>
+<a id="__codelineno-10-39" name="__codelineno-10-39" href="#__codelineno-10-39"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Sec-WebSocket-Key</span><span class="w"> </span><span class="nv">$http_sec_websocket_key</span><span class="p">;</span>
+<a id="__codelineno-10-40" name="__codelineno-10-40" href="#__codelineno-10-40"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Sec-WebSocket-Version</span><span class="w"> </span><span class="nv">$http_sec_websocket_version</span><span class="p">;</span>
+<a id="__codelineno-10-41" name="__codelineno-10-41" href="#__codelineno-10-41"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Sec-WebSocket-Protocol</span><span class="w"> </span><span class="nv">$http_sec_websocket_protocol</span><span class="p">;</span>
+<a id="__codelineno-10-42" name="__codelineno-10-42" href="#__codelineno-10-42"></a><span class="w">    </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Sec-WebSocket-Extensions</span><span class="w"> </span><span class="nv">$http_sec_websocket_extensions</span><span class="p">;</span>
+<a id="__codelineno-10-43" name="__codelineno-10-43" href="#__codelineno-10-43"></a><span class="w">    </span><span class="kn">include</span><span class="w"> </span><span class="s">/etc/nginx/kontora-token.conf</span><span class="p">;</span>
+<a id="__codelineno-10-44" name="__codelineno-10-44" href="#__codelineno-10-44"></a>
+<a id="__codelineno-10-45" name="__codelineno-10-45" href="#__codelineno-10-45"></a><span class="w">    </span><span class="kn">proxy_http_version</span><span class="w"> </span><span class="mi">1</span><span class="s">.1</span><span class="p">;</span>
+<a id="__codelineno-10-46" name="__codelineno-10-46" href="#__codelineno-10-46"></a><span class="w">    </span><span class="kn">proxy_intercept_errors</span><span class="w"> </span><span class="no">off</span><span class="p">;</span>
+<a id="__codelineno-10-47" name="__codelineno-10-47" href="#__codelineno-10-47"></a><span class="w">    </span><span class="kn">proxy_buffering</span><span class="w"> </span><span class="no">off</span><span class="p">;</span>
+<a id="__codelineno-10-48" name="__codelineno-10-48" href="#__codelineno-10-48"></a><span class="w">    </span><span class="kn">proxy_read_timeout</span><span class="w"> </span><span class="s">1h</span><span class="p">;</span>
+<a id="__codelineno-10-49" name="__codelineno-10-49" href="#__codelineno-10-49"></a><span class="w">    </span><span class="kn">proxy_send_timeout</span><span class="w"> </span><span class="s">1h</span><span class="p">;</span>
+<a id="__codelineno-10-50" name="__codelineno-10-50" href="#__codelineno-10-50"></a>
+<a id="__codelineno-10-51" name="__codelineno-10-51" href="#__codelineno-10-51"></a><span class="w">    </span><span class="kn">location</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s">/health</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kn">return</span><span class="w"> </span><span class="mi">404</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<a id="__codelineno-10-52" name="__codelineno-10-52" href="#__codelineno-10-52"></a><span class="w">    </span><span class="kn">location</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s">/signed-out</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-10-53" name="__codelineno-10-53" href="#__codelineno-10-53"></a><span class="w">        </span><span class="kn">default_type</span><span class="w"> </span><span class="s">text/plain</span><span class="p">;</span>
+<a id="__codelineno-10-54" name="__codelineno-10-54" href="#__codelineno-10-54"></a><span class="w">        </span><span class="kn">return</span><span class="w"> </span><span class="mi">200</span><span class="w"> </span><span class="s">"To</span><span class="w"> </span><span class="s">sign</span><span class="w"> </span><span class="s">out</span><span class="w"> </span><span class="s">of</span><span class="w"> </span><span class="s">Kontora,</span><span class="w"> </span><span class="s">open</span><span class="w"> </span><span class="s">/oauth2/sign_out?rd=/signed-out.\n"</span><span class="p">;</span>
+<a id="__codelineno-10-55" name="__codelineno-10-55" href="#__codelineno-10-55"></a><span class="w">    </span><span class="p">}</span>
+<a id="__codelineno-10-56" name="__codelineno-10-56" href="#__codelineno-10-56"></a>
+<a id="__codelineno-10-57" name="__codelineno-10-57" href="#__codelineno-10-57"></a><span class="w">    </span><span class="kn">location</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s">/oauth2/auth</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-10-58" name="__codelineno-10-58" href="#__codelineno-10-58"></a><span class="w">        </span><span class="kn">internal</span><span class="p">;</span>
+<a id="__codelineno-10-59" name="__codelineno-10-59" href="#__codelineno-10-59"></a><span class="w">        </span><span class="kn">proxy_pass</span><span class="w"> </span><span class="s">http://127.0.0.1:4180/oauth2/auth</span><span class="p">;</span>
+<a id="__codelineno-10-60" name="__codelineno-10-60" href="#__codelineno-10-60"></a><span class="w">        </span><span class="kn">proxy_connect_timeout</span><span class="w"> </span><span class="s">3s</span><span class="p">;</span>
+<a id="__codelineno-10-61" name="__codelineno-10-61" href="#__codelineno-10-61"></a><span class="w">        </span><span class="kn">proxy_send_timeout</span><span class="w"> </span><span class="s">3s</span><span class="p">;</span>
+<a id="__codelineno-10-62" name="__codelineno-10-62" href="#__codelineno-10-62"></a><span class="w">        </span><span class="kn">proxy_read_timeout</span><span class="w"> </span><span class="s">3s</span><span class="p">;</span>
+<a id="__codelineno-10-63" name="__codelineno-10-63" href="#__codelineno-10-63"></a><span class="w">        </span><span class="kn">proxy_pass_request_body</span><span class="w"> </span><span class="no">off</span><span class="p">;</span>
+<a id="__codelineno-10-64" name="__codelineno-10-64" href="#__codelineno-10-64"></a><span class="w">        </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Content-Length</span><span class="w"> </span><span class="s">""</span><span class="p">;</span>
+<a id="__codelineno-10-65" name="__codelineno-10-65" href="#__codelineno-10-65"></a><span class="w">        </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Host</span><span class="w"> </span><span class="s">kontora.example.com</span><span class="p">;</span>
+<a id="__codelineno-10-66" name="__codelineno-10-66" href="#__codelineno-10-66"></a><span class="w">        </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">X-Forwarded-Proto</span><span class="w"> </span><span class="s">https</span><span class="p">;</span>
+<a id="__codelineno-10-67" name="__codelineno-10-67" href="#__codelineno-10-67"></a><span class="w">        </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">X-Real-IP</span><span class="w"> </span><span class="nv">$remote_addr</span><span class="p">;</span>
+<a id="__codelineno-10-68" name="__codelineno-10-68" href="#__codelineno-10-68"></a><span class="w">        </span><span class="c1"># Forward the browser's session cookie to OAuth2 Proxy, not to Kontora.</span>
+<a id="__codelineno-10-69" name="__codelineno-10-69" href="#__codelineno-10-69"></a><span class="w">        </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Cookie</span><span class="w"> </span><span class="nv">$http_cookie</span><span class="p">;</span>
+<a id="__codelineno-10-70" name="__codelineno-10-70" href="#__codelineno-10-70"></a><span class="w">    </span><span class="p">}</span>
+<a id="__codelineno-10-71" name="__codelineno-10-71" href="#__codelineno-10-71"></a>
+<a id="__codelineno-10-72" name="__codelineno-10-72" href="#__codelineno-10-72"></a><span class="w">    </span><span class="kn">location</span><span class="w"> </span><span class="p">~</span><span class="w"> </span><span class="sr">^/oauth2/(start|callback|sign_out)$</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-10-73" name="__codelineno-10-73" href="#__codelineno-10-73"></a><span class="w">        </span><span class="kn">proxy_pass</span><span class="w"> </span><span class="s">http://127.0.0.1:4180</span><span class="p">;</span>
+<a id="__codelineno-10-74" name="__codelineno-10-74" href="#__codelineno-10-74"></a><span class="w">        </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Host</span><span class="w"> </span><span class="s">kontora.example.com</span><span class="p">;</span>
+<a id="__codelineno-10-75" name="__codelineno-10-75" href="#__codelineno-10-75"></a><span class="w">        </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">X-Forwarded-Proto</span><span class="w"> </span><span class="s">https</span><span class="p">;</span>
+<a id="__codelineno-10-76" name="__codelineno-10-76" href="#__codelineno-10-76"></a><span class="w">        </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">X-Real-IP</span><span class="w"> </span><span class="nv">$remote_addr</span><span class="p">;</span>
+<a id="__codelineno-10-77" name="__codelineno-10-77" href="#__codelineno-10-77"></a><span class="w">        </span><span class="kn">proxy_set_header</span><span class="w"> </span><span class="s">Cookie</span><span class="w"> </span><span class="nv">$http_cookie</span><span class="p">;</span>
+<a id="__codelineno-10-78" name="__codelineno-10-78" href="#__codelineno-10-78"></a><span class="w">    </span><span class="p">}</span>
+<a id="__codelineno-10-79" name="__codelineno-10-79" href="#__codelineno-10-79"></a>
+<a id="__codelineno-10-80" name="__codelineno-10-80" href="#__codelineno-10-80"></a><span class="w">    </span><span class="kn">location</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s">/</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-10-81" name="__codelineno-10-81" href="#__codelineno-10-81"></a><span class="w">        </span><span class="kn">auth_request</span><span class="w"> </span><span class="s">/oauth2/auth</span><span class="p">;</span>
+<a id="__codelineno-10-82" name="__codelineno-10-82" href="#__codelineno-10-82"></a><span class="w">        </span><span class="kn">error_page</span><span class="w"> </span><span class="mi">401</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s">@kontora_login</span><span class="p">;</span>
+<a id="__codelineno-10-83" name="__codelineno-10-83" href="#__codelineno-10-83"></a><span class="w">        </span><span class="kn">proxy_hide_header</span><span class="w"> </span><span class="s">Set-Cookie</span><span class="p">;</span>
+<a id="__codelineno-10-84" name="__codelineno-10-84" href="#__codelineno-10-84"></a><span class="w">        </span><span class="kn">proxy_pass</span><span class="w"> </span><span class="s">http://127.0.0.1:8080</span><span class="nv">$uri</span><span class="p">;</span>
+<a id="__codelineno-10-85" name="__codelineno-10-85" href="#__codelineno-10-85"></a><span class="w">    </span><span class="p">}</span>
+<a id="__codelineno-10-86" name="__codelineno-10-86" href="#__codelineno-10-86"></a>
+<a id="__codelineno-10-87" name="__codelineno-10-87" href="#__codelineno-10-87"></a><span class="w">    </span><span class="kn">location</span><span class="w"> </span><span class="s">@kontora_login</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-10-88" name="__codelineno-10-88" href="#__codelineno-10-88"></a><span class="w">        </span><span class="kn">if</span><span class="w"> </span><span class="s">(</span><span class="nv">$kontora_login_navigation</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="mi">0</span><span class="s">)</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="kn">return</span><span class="w"> </span><span class="mi">401</span><span class="p">;</span><span class="w"> </span><span class="p">}</span>
+<a id="__codelineno-10-89" name="__codelineno-10-89" href="#__codelineno-10-89"></a><span class="w">        </span><span class="kn">return</span><span class="w"> </span><span class="mi">302</span><span class="w"> </span><span class="s">/oauth2/start?rd=/</span><span class="p">;</span>
+<a id="__codelineno-10-90" name="__codelineno-10-90" href="#__codelineno-10-90"></a><span class="w">    </span><span class="p">}</span>
+<a id="__codelineno-10-91" name="__codelineno-10-91" href="#__codelineno-10-91"></a>
+<a id="__codelineno-10-92" name="__codelineno-10-92" href="#__codelineno-10-92"></a><span class="w">    </span><span class="kn">location</span><span class="w"> </span><span class="s">/</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-10-93" name="__codelineno-10-93" href="#__codelineno-10-93"></a><span class="w">        </span><span class="kn">auth_request</span><span class="w"> </span><span class="s">/oauth2/auth</span><span class="p">;</span>
+<a id="__codelineno-10-94" name="__codelineno-10-94" href="#__codelineno-10-94"></a><span class="w">        </span><span class="kn">proxy_hide_header</span><span class="w"> </span><span class="s">Set-Cookie</span><span class="p">;</span>
+<a id="__codelineno-10-95" name="__codelineno-10-95" href="#__codelineno-10-95"></a><span class="w">        </span><span class="kn">proxy_pass</span><span class="w"> </span><span class="s">http://127.0.0.1:8080</span><span class="p">;</span>
+<a id="__codelineno-10-96" name="__codelineno-10-96" href="#__codelineno-10-96"></a><span class="w">    </span><span class="p">}</span>
+<a id="__codelineno-10-97" name="__codelineno-10-97" href="#__codelineno-10-97"></a><span class="p">}</span>
+</code></pre></div>
+<p>Create <code>/etc/nginx/kontora-token.conf</code> through your secret manager. Replace
+<code>REPLACE_WITH_DAEMON_TOKEN</code> with the same token you supplied in the daemon's
+service environment or token file. Restrict the include to the Nginx service
+and its administrators.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="k">proxy_set_header</span><span class="w"> </span><span class="s">Authorization</span><span class="w"> </span><span class="s">"Bearer</span><span class="w"> </span><span class="s">REPLACE_WITH_DAEMON_TOKEN"</span><span class="p">;</span>
+</code></pre></div>
+<p>Use a random token with a config-safe alphabet such as hex. Do not put the token in URLs, tickets, or YAML. Keep debug logging off and do not share Nginx config dumps. If you enable access logging, omit query strings and credential headers. Do not cache protected responses at the proxy.</p>
+<p>Run <code>nginx -t</code> before restarting Kontora or reloading Nginx. If the test
+passes, restart Kontora and reload Nginx together. If the token changed,
+signed-in requests return <code>401</code> until both services use the new token.</p>
+<p>The <code>/oauth2/</code> handlers never forward to Kontora. The proxy redirects only a top-level browser navigation to <code>/</code>. Requests to <code>/api/</code> and <code>/ws/</code> without a session get <code>401</code>, even if the request includes the daemon token. The board hostname returns <code>404</code> for <code>/health</code>.</p>
+<p><code>satisfy all</code> keeps other Nginx access rules from substituting for the OAuth2 Proxy session check. The <code>10m</code> body limit allows ticket imports and raw Settings saves within Kontora's own limits. The session check has short timeouts so a stalled auth service does not tie up new requests for the stream idle period.</p>
+<p>The long idle timeouts apply to the board event stream (<code>/api/events</code>), the Assistant thread stream (<code>/api/assistant/threads/{id}/stream</code>), and both WebSocket routes (<code>/ws/terminal/{id}</code> and <code>/ws/automations/{id}/{n}</code>). The board stream has no heartbeat, so Nginx closes it after the read timeout if it receives no data. After reloading, open a ticket terminal and an automation terminal in the browser. Confirm each connects and exchanges data.</p>
+<h3 id="rotate-the-daemon-token">Rotate the daemon token<a class="headerlink" href="#rotate-the-daemon-token" title="Permanent link">&para;</a></h3>
+<p>Schedule the restart and Nginx reload together. If Nginx sends a token that
+does not match the running daemon, protected requests return <code>401</code> even after
+Pocket ID sign-in.</p>
+<ol>
+<li>Replace the token in the daemon's secret file or service environment.</li>
+<li>Put the same token in the private Nginx include and run <code>nginx -t</code>.</li>
+<li>Restart Kontora and reload Nginx.</li>
+<li>Update <code>KONTORA_TOKEN</code> for CLI, TUI, and CI clients that use it before reconnecting.</li>
+</ol>
+<h3 id="sign-in-again-or-sign-out">Sign in again or sign out<a class="headerlink" href="#sign-in-again-or-sign-out" title="Permanent link">&para;</a></h3>
+<p>Open <code>https://kontora.example.com/</code> and sign in with a Pocket ID passkey. The proxy session lasts up to one hour and does not refresh. If an expired session causes the board to show its shared-token prompt, open the clean board URL again. Do not enter the daemon token. In a browser that does not send Fetch Metadata headers, open <code>/oauth2/start?rd=/</code> to start sign-in.</p>
+<p>To sign out, open <code>https://kontora.example.com/oauth2/sign_out?rd=/signed-out</code>. OAuth2 Proxy clears its cookie in that browser. It does not sign you out of Pocket ID, revoke a copied cookie, or close streams or terminals that are already open. Removing an operator from the group prevents new sign-ins but does not immediately invalidate an existing session.</p>
+<p>If sign-in ends on a Pocket ID access error, check the client's selected group
+and the user's membership. If the board shows its token prompt immediately
+after sign-in, check that Nginx and the running daemon use the same token.
+For upstream <code>403</code> responses, check <code>web.allowed_hosts</code> and the forwarded
+<code>Host</code>, <code>Origin</code>, and <code>X-Forwarded-Proto</code> headers.</p>
+<h3 id="keep-cli-and-ci-on-a-separate-route">Keep CLI and CI on a separate route<a class="headerlink" href="#keep-cli-and-ci-on-a-separate-route" title="Permanent link">&para;</a></h3>
+<p>Keep <code>KONTORA_URL</code> pointed at a private bearer-authenticated route, not at <code>https://kontora.example.com/</code>. For example, forward a local SSH port to the daemon host's <code>127.0.0.1:8080</code> and point <code>KONTORA_URL</code> at that local port. An internal HTTPS proxy can also forward bearer credentials unchanged over a private network. Do not let the private route become reachable from the browser network.</p>
+<p>Set <code>KONTORA_TOKEN</code> in the CLI or CI environment to the token the daemon loaded
+at startup. On the daemon host, the TUI and local CLI use <code>KONTORA_TOKEN</code> when
+<code>web.token</code> is unset, empty, or a file reference. Neither client reads the
+referenced file or needs Pocket ID. Local clients still verify the daemon's
+board before enabling actions.</p>
+<h2 id="bot-access">Bot access<a class="headerlink" href="#bot-access" title="Permanent link">&para;</a></h2>
+<p>Bot turns and attached automation runs require a running web listener with a
+board token. Set <code>web.token</code> to a string or file reference, or set
+<code>KONTORA_WEB_TOKEN</code>. The launcher connects directly to the daemon without
+passing the board token to the bot. Keep the listener and its operator
+credentials private.</p>
+<p>Bot chats default to <strong>Ask</strong>. In <strong>Read</strong> mode they cannot write. In <strong>Auto</strong>
+mode they can make supported changes without confirmation, except deletions.
+When an action needs approval, the chat shows its exact operation and arguments.
+An automation needs its own unattended grant, even if its bot has an Auto chat.</p>
+<p>The runtime credential only works with the bot tools. It cannot answer an
+approval, edit raw YAML, read operator credentials, or open a writable terminal.
+Supported board writes include ticket and automation deletion and workflow
+controls. Bot tools cannot grant unattended authority. These restrictions apply
+to the provided tools. An automation process still runs with the host and
+repository access of its configured launcher; only attach agents you trust.</p>
+<h2 id="install-on-a-phone">Install on a phone<a class="headerlink" href="#install-on-a-phone" title="Permanent link">&para;</a></h2>
+<p>Serve Kontora at <code>/</code> on an HTTPS origin that your phone can reach over a trusted private network, such as <code>https://kontora.example.com/</code>. Use a certificate your phone trusts. Keep the daemon listener private and configure browser sign-in before installing the app.</p>
+<p>If a reverse proxy terminates HTTPS:</p>
+<ul>
+<li>Preserve the original <code>Host</code> and browser <code>Origin</code> headers. If the daemon does not already accept the HTTPS hostname, add it to <code>web.allowed_hosts</code> and restart the daemon.</li>
+<li>Overwrite <code>X-Forwarded-Proto</code> with <code>https</code>. Native sign-in checks the scheme and always sets <code>Secure</code> cookies. Legacy shared-token sign-in uses the scheme to decide whether to set <code>Secure</code>.</li>
+<li>Forward WebSocket upgrades for the terminal. Disable proxy buffering for event streams. Set the upstream read timeout for <code>/api/events</code> and <code>/ws/terminal/</code> to cover expected idle periods. If the proxy has a separate WebSocket idle timeout, set that for the terminal too.</li>
+<li>
+<p>Omit query strings from proxy logs or redact <code>token</code>. The sign-in prompt sends the token in the query string, even if Kontora rejects it.</p>
+</li>
+<li>
+<p>Open the board at the clean HTTPS URL. Never install from a URL containing <code>?token=</code>.</p>
+</li>
+<li>Install the app:</li>
+<li>On iPhone, open Safari's Share menu and select <strong>Add to Home Screen</strong>. Keep <strong>Open as Web App</strong> enabled if Safari shows it, then tap <strong>Add</strong>.</li>
+<li>On Android, open Chrome's <strong>More</strong> menu, tap <strong>Install and create shortcut</strong>, then tap <strong>Install</strong>. If Chrome shows <strong>Install app</strong> directly, choose it. Do not choose <strong>Create shortcut</strong>. A shortcut opens the board in Chrome instead of a standalone window.</li>
+<li>Open Kontora from the home screen. In native Pocket ID mode, select <strong>Sign in with Pocket ID</strong> if prompted. With OAuth2 Proxy, sign in through the proxy. In legacy shared-token mode, enter the token if prompted. If the token is valid, Kontora sets a cookie and redirects to a URL without the token. If Kontora rejects the token, it stays in the URL. Reopen the clean URL before sharing the board link.</li>
+</ul>
+<p>The installed app needs a connection to the daemon. It does not work offline.</p>
+<p>Tap <strong>Refresh</strong> in Tickets to load the latest tickets. Kontora tries to refresh when the network returns or after at least 15 seconds in the background. Kontora keeps your filters unless the selected status or folder no longer exists.</p>
+<p>If the read fails, Kontora keeps the last loaded tickets and shows <strong>Retry</strong>. Cached tickets from an unavailable folder stay read-only.</p>
+<p>Ticket refresh does not reconnect the terminal. If the terminal disconnects, tap <strong>retry connection</strong> once your phone can reach Kontora again.</p>
+<h2 id="troubleshooting">Troubleshooting<a class="headerlink" href="#troubleshooting" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Check</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Connection refused</td>
+<td>Confirm the daemon is running and its address, port, and firewall permit the connection.</td>
+</tr>
+<tr>
+<td><code>401 Unauthorized</code></td>
+<td>In a browser, sign in again if the session expired or the daemon restarted. With native Pocket ID, connect CLI clients over loopback with a loopback <code>Host</code>. If the daemon uses a token, check the client token and restart the daemon after any change to the daemon token.</td>
+</tr>
+<tr>
+<td><code>403 Forbidden</code></td>
+<td>Check <code>web.allowed_hosts</code> and the forwarded <code>Host</code> and <code>Origin</code> headers. In native Pocket ID mode, check that the board URL matches the configured HTTPS hostname exactly.</td>
+</tr>
+<tr>
+<td>Ticket path not found</td>
+<td>Use a repository path on the daemon host or inside its container.</td>
+</tr>
+</tbody>
+</table>
+<p>The daemon serves plain HTTP. A bearer token sent over unencrypted HTTP can be read by anyone observing that traffic. Use TLS unless your private network already encrypts the connection.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.instant", "navigation.sections", "content.code.copy", "toc.follow"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

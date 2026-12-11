@@ -171,11 +171,9 @@ type Global struct {
 	Registry      *LTable
 	Global        *LTable
 
-	builtinMts              map[int]LValue
-	tempFiles               []*os.File
-	gccount                 int32
-	panicHandler            func(*LState, error)
-	inheritCoroutineContext bool
+	builtinMts map[int]LValue
+	tempFiles  []*os.File
+	gccount    int32
 }
 
 type LState struct {
@@ -192,8 +190,8 @@ type LState struct {
 	alloc        *allocator
 	currentFrame *callFrame
 	wrapped      bool
-	rootYield    bool
 	uvcache      *Upvalue
+	hasErrorFunc bool
 	mainLoop     func(*LState, *callFrame)
 	ctx          context.Context
 	ctxCancelFn  context.CancelFunc

@@ -128,7 +128,10 @@ Status defaults do not change channel routing, delivery enablement, or `all_chan
 
 | Field | Meaning |
 |-------|---------|
-| `instance_name` | The running daemon’s instance name. It labels the Machines row marked “this machine” and matches primary tickets in machine filters. Primary cards have no machine tag. |
+| `instance_name` | The running daemon’s instance name. It labels the local machine in the web board and matches primary tickets in machine filters. Primary cards have no machine tag. |
+| `instance_name_synthetic` | `true` when the daemon uses `default` for claims because neither a configured name nor a hostname was available. |
+| `hostname` | The machine hostname, omitted if unavailable. |
+| `instance_color` | The configured machine color. Omitted when the web board should pick a color based on the name. |
 | `tickets_dir` | Absolute directory for the running ticket store, with symlinks resolved. Omitted if unavailable. |
 | `tmux_session` | The running daemon's tmux session name. |
 | `tmux_socket` | The existing server's absolute socket path, discovered in the background. Omitted until discovery succeeds or if the session disappears. Discovery does not start a server. |
@@ -534,7 +537,7 @@ configured source ID, never a client-supplied filesystem path.
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /api/ticket-sources` | Secondary sources with `id`, `path`, resolved `name`, `available`, and `error`. The primary source is not listed. |
+| `GET /api/ticket-sources` | Secondary sources with `id`, `path`, resolved `name`, `available`, and `error`. If a folder entry sets `color`, the response includes it as `instance_color`. The primary source is not listed. |
 | `GET /api/sources/{source}/tickets` | Secondary tickets across all statuses. |
 | `GET /api/sources/{source}/tickets/{id}` | Source-local detail, relations, revision, and capabilities. |
 | `PUT /api/sources/{source}/tickets/{id}` | Existing editable fields, regardless of status. Rejects unknown or lifecycle fields. |

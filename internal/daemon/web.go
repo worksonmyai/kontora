@@ -611,7 +611,12 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		settings.AssistantAutonomy = new(cfg.Assistant.Autonomy)
 		settings.AssistantStream = new(cfg.Assistant.StreamEnabled())
 	}
+	hostname, _ := os.Hostname()
 	return web.ConfigInfo{
+		InstanceNameSynthetic: d.instanceNameSynthetic,
+		Hostname:              hostname,
+		InstanceColor:         cfg.InstanceColor,
+
 		ConfigPath:      d.configPath,
 		LogsDir:         cfg.LogsDir,
 		InstanceName:    d.instanceName,

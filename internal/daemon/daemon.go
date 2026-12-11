@@ -475,6 +475,8 @@ type Daemon struct {
 	version      string
 	log          *slog.Logger
 
+	instanceNameSynthetic bool
+
 	configuredTicketsDir string
 	storeIdentityOnce    sync.Once
 	storeIdentity        atomic.Pointer[string]
@@ -691,6 +693,8 @@ func newTicketState(t *ticket.Ticket, filePath string) *ticketState {
 
 func New(cfg *config.Config, opts ...Option) *Daemon {
 	d := &Daemon{
+		instanceNameSynthetic: cfg.InstanceNameSynthetic,
+
 		worktrees:           worktree.New(expandTilde(cfg.WorktreesDir)),
 		runner:              tmuxRunner,
 		journalRunner:       true,

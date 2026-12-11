@@ -513,7 +513,7 @@ export function kontoraBoard() {
       var progress = this.cardStageProgress(ticket);
       var pr = storedTicketPR(ticket);
       var prSig = pr ? JSON.stringify([pr.url, pr.repo, pr.number, pr.branch, pr.base]) : '';
-      return [col.key, ticket.id, ticket.source, sourcePath, machine, this.remoteRunOwner(ticket), ticket.can_control, ticket.can_claim,
+      return [col.key, ticket.id, ticket.source, sourcePath, machine, source?.instance_color, this.remoteRunOwner(ticket), ticket.can_control, ticket.can_claim,
               secondary && this.sourceAvailable(ticket), ticket._boardStale, ticket.move_statuses?.join(','), ticket.title, ticket.status, ticket.execution_active, ticket.stage,
               ticket.pipeline, ticket.path, ticket.agent, ticket.attempt,
               ticket.kontora ? 1 : 0, ticket.started_at, ticket.created_at,

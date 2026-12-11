@@ -216,6 +216,7 @@ export function kontoraTickets() {
           this.ticketColumnConfigFailed = false;
           if (this.activeTab === 'workflow' && !this.showWorkflowGraph(this.selectedTicket)) this.switchTab('ticket');
           this.applyConfigTheme(config);
+          this.updateFavicon();
           this.syncAppliedProjectDefaults(invalidateBranch);
           if (membershipChanged && (previous || !this.loading)) void this.refreshAppliedProjectMembership();
         }
@@ -813,9 +814,19 @@ export function kontoraTickets() {
         color = v('--surface-600'); label = null;
       }
 
-      document.title = label ? '(' + label + ') kontora' : 'kontora';
+      const machine = this.localMachineLabel();
+      document.title = machine ? `${machine} · ${label || 'kontora'}` : label ? `(${label}) kontora` : 'kontora';
       const icon = document.querySelector('link[rel="icon"]');
-      if (icon) icon.href = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='" + encodeURIComponent(color) + "'/></svg>";
+      if (!icon) return;
+      const probe = machine && document.getElementById('machine-favicon-color');
+      let shape = `<circle cx='8' cy='8' r='7' fill='${color}'/>`;
+      if (probe) {
+        probe.dataset.pipeColor = this.localMachineHue();
+        const hue = this._cssHsl('--pipe-h', getComputedStyle(probe));
+        shape = `<rect width='16' height='16' rx='4' fill='${hue}'/>` +
+          `<circle cx='8' cy='8' r='4.25' fill='${color}' stroke='${v('--surface-950')}' stroke-width='1.75'/>`;
+      }
+      icon.href = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>${shape}</svg>`);
     },
 
     // Finish time of a ticket that waits in HUMAN REVIEW: finished_at, when the

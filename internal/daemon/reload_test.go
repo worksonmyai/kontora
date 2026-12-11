@@ -354,7 +354,7 @@ func TestReload_GetConfigAdvertisesRuntimeIdentity(t *testing.T) {
 	require.NoError(t, err)
 	relative, err := filepath.Rel(cwd, alias)
 	require.NoError(t, err)
-	initial := strings.Replace(h.yaml(configOpts{}), "tickets_dir: "+h.tasksDir, "tickets_dir: "+relative, 1)
+	initial := strings.Replace(h.yaml(configOpts{}), "tickets_dir: "+h.tasksDir, "tickets_dir: "+relative, 1) + "\ninstance_color: mauve\n"
 
 	// Never contact the developer's default server.
 	socketDir, err := os.MkdirTemp("", "kt")
@@ -378,9 +378,13 @@ printf 'kontora-test:%s\n' "$TEST_TMUX_SOCKET"
 		return d.GetConfig().TmuxSocket == socket
 	}, 3*time.Second, 10*time.Millisecond)
 
-	assertIdentity := func() {
+	assertIdentity := func(color string) {
 		t.Helper()
 		got := d.GetConfig()
+		hostname, _ := os.Hostname()
+		assert.Equal(t, hostname, got.Hostname)
+		assert.Equal(t, color, got.InstanceColor)
+		assert.False(t, got.InstanceNameSynthetic)
 		assert.Equal(t, mustEvalDir(t, store), got.TicketsDir)
 		assert.True(t, filepath.IsAbs(got.TicketsDir))
 		assert.Equal(t, "kontora-test", got.TmuxSession)
@@ -394,16 +398,17 @@ printf 'kontora-test:%s\n' "$TEST_TMUX_SOCKET"
 		assert.Equal(t, got.TmuxSession, fields["tmux_session"])
 		assert.Equal(t, socket, fields["tmux_socket"])
 		assert.Equal(t, "test-instance", fields["instance_name"])
+		assert.Equal(t, color, fields["instance_color"])
 	}
-	assertIdentity()
+	assertIdentity("mauve")
 
 	changed := strings.Replace(h.yaml(configOpts{branchPrefix: "reloaded"}), "tickets_dir: "+h.tasksDir, "tickets_dir: "+t.TempDir(), 1)
 	changed = strings.Replace(changed, "tmux_session: kontora-test", "tmux_session: edited-session", 1)
-	changed = strings.Replace(changed, "instance_name: test-instance", "instance_name: edited-instance", 1)
+	changed = strings.Replace(changed, "instance_name: test-instance", "instance_name: edited-instance", 1) + "\ninstance_color: cyan\n"
 	h.writeConfig(t, changed)
 	require.NoError(t, d.reloadConfig())
 	assert.Equal(t, "reloaded", d.config().BranchPrefix, "live fields still reload")
-	assertIdentity()
+	assertIdentity("cyan")
 
 	require.NoError(t, listener.Close())
 	require.Eventually(t, func() bool {

@@ -29,11 +29,12 @@ type SecondaryTicketService interface {
 }
 
 type TicketSourceInfo struct {
-	ID        string `json:"id"`
-	Path      string `json:"path"`
-	Name      string `json:"name"`
-	Available bool   `json:"available"`
-	Error     string `json:"error"`
+	ID            string `json:"id"`
+	Path          string `json:"path"`
+	Name          string `json:"name"`
+	InstanceColor string `json:"instance_color,omitempty"`
+	Available     bool   `json:"available"`
+	Error         string `json:"error"`
 }
 
 type SecondaryClaimRequest struct {

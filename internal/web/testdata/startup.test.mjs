@@ -52,6 +52,7 @@ const json = data => ({ ok: true, status: 200, json: async () => structuredClone
 function harness({ status = 200, preference = 'system', dark = true, width = 1200, search = '', hash = '#/', saveTheme, readConfig, read } = {}) {
   const root = { dataset: { themePreference: preference }, style: {} };
   const favicon = { href: '' };
+  const faviconColor = { dataset: {} };
   const mediaListeners = new Set();
   const media = {
     matches: dark,
@@ -111,8 +112,11 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
       },
       removeEventListener(type, listener) { listeners.get(type)?.delete(listener); },
     },
-    getComputedStyle() { return { getPropertyValue: name => ({ '--st-review': '20 80% 50%', '--st-progress': '110 80% 50%' }[name] || '0 0 0') }; },
-    document: { documentElement: root, getElementById() { return null; },
+    getComputedStyle(el) {
+      return { getPropertyValue: name => ({ '--st-review': '20 80% 50%', '--st-progress': '110 80% 50%',
+        '--pipe-h': { mauve: '261 85% 79%', cyan: root.dataset.theme === 'light' ? '202 80% 35%' : '202 100% 75%' }[el.dataset.pipeColor] }[name] || '0 0 0') };
+    },
+    document: { documentElement: root, getElementById(id) { return id === 'machine-favicon-color' ? faviconColor : null; },
       querySelector: selector => selector === 'link[rel="icon"]' ? favicon : null, querySelectorAll() { return []; },
       addEventListener(type, listener) { ctx.window.addEventListener(type, listener); },
       removeEventListener(type, listener) { ctx.window.removeEventListener(type, listener); },
@@ -615,6 +619,7 @@ test('cold detail initializes activity and coalesces off-page events and deletes
     return { ok: true, json: () => new Promise(resolve => { release = () => resolve(before); }) };
   } });
   const runner = { id: 'off-page', title: 'Runner', kontora: true, status: 'in_progress', agent: '__proto__', waiting_for_input: true };
+  h.config.hostname = 'mac-studio.LOCAL';
   h.tickets.set(runner.id, runner);
   await openStartup(h);
   assert.equal(h.state.runningAgents, 1);
@@ -622,9 +627,10 @@ test('cold detail initializes activity and coalesces off-page events and deletes
   assert.equal(Object.getPrototypeOf(h.state._agentRunning), null);
   assert.equal(h.state.agentRunningCount('__proto__'), 1);
   assert.equal(h.state.agentRunningCount('constructor'), 0);
-  assert.equal(h.document.title, '(1 needs input) kontora');
+  assert.equal(h.document.title, 'mac-studio · 1 needs input');
   const waitingIcon = h.favicon.href;
-  assert.ok(waitingIcon);
+  assert.match(decodeURIComponent(waitingIcon), /<rect .*fill='hsl\(261 85% 79%\)'/);
+  assert.match(decodeURIComponent(waitingIcon), /r='4\.25' fill='hsl\(20 80% 50%\)' stroke='rgb\(0 0 0\)' stroke-width='1\.75'/);
 
   runner.waiting_for_input = false;
   for (const id of ['one', 'two']) {
@@ -647,10 +653,29 @@ test('cold detail initializes activity and coalesces off-page events and deletes
   assert.equal(h.state.globalNeedsInputCount, 0);
   assert.equal(h.state.agentRunningCount('constructor'), 2);
   assert.equal(h.state.agentRunningCount('__proto__'), 0);
-  assert.equal(h.document.title, '(2 running) kontora');
-  assert.notEqual(h.favicon.href, waitingIcon);
+  assert.equal(h.document.title, 'mac-studio · 2 running');
+  assert.match(decodeURIComponent(h.favicon.href), /r='4\.25' fill='hsl\(110 80% 50%\)'/);
   assert.equal(h.count(BOARD), 0);
   assert.equal(h.count(DETAIL), 1);
+});
+
+test('config refresh updates the idle tab, and theme changes recolor the favicon', async () => {
+  const h = harness();
+  Object.assign(h.config, { instance_name: 'default', instance_name_synthetic: true });
+  await openStartup(h);
+  assert.equal(h.document.title, 'kontora');
+  assert.match(decodeURIComponent(h.favicon.href), /<circle cx='8' cy='8' r='7'/);
+  assert.doesNotMatch(decodeURIComponent(h.favicon.href), /<rect/);
+
+  Object.assign(h.config, { revision: 2, instance_name: 'build-station.local', instance_name_synthetic: false, instance_color: 'cyan' });
+  h.streams[0].emit('config_reloaded', {});
+  await h.flushWork();
+  assert.equal(h.document.title, 'build-station · kontora');
+  assert.match(decodeURIComponent(h.favicon.href), /<rect .*fill='hsl\(202 100% 75%\)'/);
+
+  h.media.change(false);
+  assert.equal(h.document.title, 'build-station · kontora');
+  assert.match(decodeURIComponent(h.favicon.href), /<rect .*fill='hsl\(202 80% 35%\)'/);
 });
 
 test('startup waits for an activity 401 before opening cold detail', async () => {

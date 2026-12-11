@@ -183,10 +183,11 @@ func TestInstanceNameDefault(t *testing.T) {
 	t.Cleanup(func() { osHostname = orig })
 
 	tests := []struct {
-		name     string
-		explicit string
-		hostname func() (string, error)
-		want     string
+		name          string
+		explicit      string
+		hostname      func() (string, error)
+		want          string
+		wantSynthetic bool
 	}{
 		{
 			name:     "defaults to hostname",
@@ -200,7 +201,14 @@ func TestInstanceNameDefault(t *testing.T) {
 			want:     "alpha",
 		},
 		{
-			name:     "hostname lookup fails",
+			name:          "hostname lookup fails",
+			hostname:      func() (string, error) { return "", errors.New("no hostname") },
+			want:          "default",
+			wantSynthetic: true,
+		},
+		{
+			name:     "explicit default is a real name",
+			explicit: "default",
 			hostname: func() (string, error) { return "", errors.New("no hostname") },
 			want:     "default",
 		},
@@ -211,6 +219,21 @@ func TestInstanceNameDefault(t *testing.T) {
 			cfg := &Config{InstanceName: tt.explicit}
 			cfg.applyDefaults()
 			assert.Equal(t, tt.want, cfg.InstanceName)
+			assert.Equal(t, tt.wantSynthetic, cfg.InstanceNameSynthetic)
+		})
+	}
+}
+
+func TestInstanceColor(t *testing.T) {
+	for _, color := range []string{"", "indigo", "cyan", "amber", "green", "rose", "mauve", "blue", "none"} {
+		t.Run(color, func(t *testing.T) {
+			cfg, err := LoadReader(strings.NewReader(fmt.Sprintf("instance_color: %q\nagents:\n  claude:\n    binary: claude\n", color)))
+			if color == "blue" || color == "none" {
+				require.ErrorContains(t, err, "instance_color")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, color, cfg.InstanceColor)
 		})
 	}
 }

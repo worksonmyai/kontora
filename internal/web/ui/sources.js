@@ -93,6 +93,23 @@ export function kontoraSources() {
       return this.configCache?.instance_name || fallback;
     },
 
+    localMachineDisplayName() {
+      const config = this.configCache;
+      return (!config?.instance_name_synthetic && config?.instance_name?.trim()) || config?.hostname || '';
+    },
+
+    localMachineLabel() {
+      return this.localMachineDisplayName().replace(/\.local$/i, '');
+    },
+
+    localMachineHue() {
+      return this.configCache?.instance_color || this.pipelineColorByName(this.localMachineDisplayName());
+    },
+
+    localMachineTooltip() {
+      return `${this.localMachineDisplayName()} · ${location.host}`;
+    },
+
     remoteRunOwner(ticket) {
       if (this._runOwnerIdentityStale || !this.executionActive(ticket)) return '';
       const local = this.localMachineName('');
@@ -113,8 +130,10 @@ export function kontoraSources() {
       return source?.name || this.pathBasename(source?.path) || ticket.source;
     },
 
-    machineHue(ticket) {
-      return this.isSecondary(ticket) ? this.pipelineColorByName(this.sourceName(ticket)) : 'none';
+    machineHue(ticket, source) {
+      if (!this.isSecondary(ticket)) return 'none';
+      if (source === undefined) source = this.ticketSources.find(s => s.id === ticket.source) ?? null;
+      return source?.instance_color || this.pipelineColorByName(this.sourceName(ticket, source));
     },
 
     machineIcon() { return MONITOR_SVG; },
@@ -129,10 +148,11 @@ export function kontoraSources() {
         available: true, count: this._machineCounts.primary || 0,
       }]]);
       for (const source of sources) {
-        const name = this.sourceName({ source: source.id }, source);
+        const ticket = { source: source.id };
+        const name = this.sourceName(ticket, source);
         const key = name.toLowerCase();
         if (!rows.has(key)) rows.set(key, {
-          name, local: false, hue: this.pipelineColorByName(name), paths: [], available: false, count: 0,
+          name, local: false, hue: this.machineHue(ticket, source), paths: [], available: false, count: 0,
         });
         const row = rows.get(key);
         if (source.path) row.paths.push(source.path);

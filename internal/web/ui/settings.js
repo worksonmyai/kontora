@@ -162,7 +162,7 @@ const SETTINGS_FIELD_LABELS = {
   default_agent: 'Default agent', max_concurrent_agents: 'Worker limit',
   max_concurrent_epic_supervisors: 'Supervisor limit', auto_pick_up: 'Automatic pickup',
   tickets_dir: 'Tickets directory', secondary_tickets_dirs: 'Secondary ticket directories',
-  worktrees_dir: 'Worktrees directory', logs_dir: 'Logs directory', instance_name: 'Instance name',
+  worktrees_dir: 'Worktrees directory', logs_dir: 'Logs directory', instance_name: 'Instance name', instance_color: 'Instance color',
   branch_prefix: 'Branch prefix', summary_model: 'Final summary model', summary_effort: 'Final summary effort',
   host: 'Listener address', port: 'Listener port', token: 'Access token',
   agent: 'Agent', model: 'Model', effort: 'Effort', workdir: 'Working directory',
@@ -208,7 +208,7 @@ const SETTINGS_FIELD_HELP = {
 // would supply when the key is absent (internal/config/config.go).
 const SETTINGS_GENERAL_FIELDS = [
   { key: 'tickets_dir', placeholder: '~/.kontora/tickets', help: 'Markdown tickets are read from and written to this directory.' },
-  { key: 'secondary_tickets_dirs', placeholder: '~/org/team-tickets', help: 'To name a folder, edit the daemon’s YAML config. Under `secondary_tickets_dirs`, replace the path-only entry with `- {path: ~/org/team-tickets, name: studio}`. Restart the daemon to apply.' },
+  { key: 'secondary_tickets_dirs', placeholder: '~/org/team-tickets', help: 'To name or color a folder, edit secondary_tickets_dirs in YAML. Restart the daemon to apply.' },
   { key: 'worktrees_dir', placeholder: '~/.kontora/worktrees', help: 'One git worktree per ticket lives here.' },
   { key: 'logs_dir', placeholder: '~/.kontora/logs', help: 'Per-stage agent output. The LOGS pane reads from here.' },
   { key: 'branch_prefix', placeholder: 'kontora', help: "Fallback when the ticket's project sets none." },
@@ -216,6 +216,7 @@ const SETTINGS_GENERAL_FIELDS = [
   { key: 'max_concurrent_agents', placeholder: '3', help: 'Limit for starting new worker tmux sessions. Running workers keep their slots after a decrease. Epic supervisors use separate slots.' },
   { key: 'max_concurrent_epic_supervisors', placeholder: '4', help: 'Supervisor limit, separate from worker slots. Applies to the next admission; running supervisors keep their slots.' },
   { key: 'instance_name', placeholder: "this machine's hostname", help: 'Identifies this daemon when several share one tickets_dir.' },
+  { key: 'instance_color', help: 'Color for this machine’s tab and header. By default, Kontora picks a color based on its name.' },
 ];
 
 const SETTINGS_PLANNOTATOR_FIELDS = [
@@ -1634,7 +1635,7 @@ export function kontoraSettings() {
       const paths = group === 'execution'
         ? ['default_agent', 'max_concurrent_agents', 'max_concurrent_epic_supervisors', 'auto_pick_up']
         : group === 'paths'
-          ? ['tickets_dir', 'worktrees_dir', 'logs_dir', 'branch_prefix', 'instance_name', 'secondary_tickets_dirs']
+          ? ['tickets_dir', 'worktrees_dir', 'logs_dir', 'branch_prefix', 'instance_name', 'instance_color', 'secondary_tickets_dirs']
           : ['summary_model', 'summary_effort'];
       return this.settingsChangedPaths().filter(path => paths.includes(path)).length;
     },
@@ -1643,7 +1644,7 @@ export function kontoraSettings() {
       if (path === 'summary_model' || path === 'summary_effort') return settingsPerAgentFlat(this.settingsBaseline?.[path]) || 'Agent default';
       if (path === 'secondary_tickets_dirs') return this.settingsPlural(this.settingsGeneralFolderCount(this.settingsBaseline), 'folder', 'folders');
       const saved = this.settingsSavedField(path);
-      return saved === true ? 'On' : saved === false ? 'Off' : saved || 'Not set';
+      return saved === true ? 'On' : saved === false ? 'Off' : saved || (path === 'instance_color' ? 'Automatic' : 'Not set');
     },
 
     settingsGeneralReset(path, focusId = 'gen-' + path) {

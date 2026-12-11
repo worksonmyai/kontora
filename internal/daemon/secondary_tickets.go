@@ -320,7 +320,7 @@ func (d *Daemon) startSecondary(ctx context.Context) (func(), error) {
 			name = filepath.Base(source.Path)
 		}
 		catalog := &secondaryCatalog{
-			source:     web.TicketSourceInfo{ID: source.ID, Path: source.Path, Name: name},
+			source:     web.TicketSourceInfo{ID: source.ID, Path: source.Path, Name: name, InstanceColor: source.Color},
 			configName: source.Name,
 			tickets:    make(map[string]*ticketState),
 		}

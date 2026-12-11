@@ -99,6 +99,11 @@ agents:
 Kontora reads the real agent through the `--` separator for `nono` and `op`, so
 resume support still works behind those two wrappers.
 
+For OpenCode ticket stages, use `binary: opencode` and `args: ["run", "--"]`.
+Put OpenCode options before `--`. Use `failure_patterns: []` for new OpenCode
+entries so a provider error that OpenCode retries does not pause the ticket.
+Kontora uses the process exit code and keeps the raw log.
+
 ## Config shape
 
 Top-level keys: `tickets_dir`, `secondary_tickets_dirs`, `logs_dir`, `worktrees_dir`,

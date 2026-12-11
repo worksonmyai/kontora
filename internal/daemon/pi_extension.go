@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -34,6 +36,31 @@ func renderPiExtension(threshold int, enabled bool, waitFile string) string {
 	}
 	s = strings.ReplaceAll(s, "__WAIT_MARKER_PATH__", string(marker))
 	return s
+}
+
+// piTmuxArgs keeps tmux scrollback and skips Pi's fullscreen startup animation.
+// An explicit TUI mode in the agent's args still wins.
+func piTmuxArgs(binary string, args []string) []string {
+	start := 0
+	switch filepath.Base(binary) {
+	case "nono", "op":
+		i := slices.Index(args, "--")
+		if i < 0 || i+1 >= len(args) {
+			return args
+		}
+		start = i + 2 // Skip the wrapper's arguments and the Pi executable.
+	}
+	for i := start; i < len(args) && args[i] != "--"; i++ {
+		switch args[i] {
+		case "--tui-mode", "--print", "-p":
+			return args
+		case "--mode":
+			if i+1 < len(args) && (args[i+1] == "json" || args[i+1] == "rpc") {
+				return args
+			}
+		}
+	}
+	return slices.Insert(slices.Clone(args), start, "--tui-mode", "regular")
 }
 
 // writePiExtension writes a temporary extension file. The caller removes it.

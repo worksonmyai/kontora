@@ -1,26 +1,32 @@
-// Run separately with an installed Pi SDK:
-// node --test internal/daemon/testdata/pi_extension.sdk.test.mjs
-// KONTORA_PI_SDK_DIR can select the installation. No provider transport is used.
+// Run separately with a Pi SDK installed under a temporary npm prefix:
+// KONTORA_PI_SDK_DIR=/path/to/node_modules/@earendil-works/pi-coding-agent \
+//   node --test internal/daemon/testdata/pi_extension.sdk.test.mjs
+// No provider transport is used.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
-const sdkDir = process.env.KONTORA_PI_SDK_DIR || path.join(
-  execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(),
-  "@earendil-works/pi-coding-agent"
-);
+assert.ok(process.env.KONTORA_PI_SDK_DIR, "Set KONTORA_PI_SDK_DIR to the isolated npm installation");
+const sdkDir = path.resolve(process.env.KONTORA_PI_SDK_DIR);
 const sdkImport = (file) => import(pathToFileURL(path.join(sdkDir, file)).href);
+function sdkDependency(name) {
+  // npm may install Pi's dependencies alongside the SDK or underneath it.
+  for (const root of [path.join(sdkDir, "node_modules"), path.resolve(sdkDir, "../..")]) {
+    const entry = path.join(root, name, "dist/index.js");
+    if (existsSync(entry)) return import(pathToFileURL(entry).href);
+  }
+  throw new Error(`Missing SDK dependency: ${name}`);
+}
 const { createAgentSession, createExtensionRuntime, createEventBus, ModelRuntime, SessionManager, SettingsManager } = await sdkImport("dist/index.js");
 const { loadExtensionFromFactory } = await sdkImport("dist/core/extensions/loader.js");
-const { Agent } = await sdkImport("node_modules/@earendil-works/pi-agent-core/dist/agent.js");
+const { Agent } = await sdkDependency("@earendil-works/pi-agent-core");
 const { convertToLlm } = await sdkImport("dist/core/messages.js");
 const { InteractiveMode } = await sdkImport("dist/modes/interactive/interactive-mode.js");
-const { AssistantMessageEventStream } = await sdkImport("node_modules/@earendil-works/pi-ai/dist/utils/event-stream.js");
+const { AssistantMessageEventStream } = await sdkDependency("@earendil-works/pi-ai");
 const sdkVersion = JSON.parse(readFileSync(path.join(sdkDir, "package.json"), "utf8")).version;
 const raw = readFileSync(process.env.KONTORA_PI_SDK_TEST_SOURCE || new URL("../pi_extension.js", import.meta.url), "utf8");
 const factory = new Function(raw.replaceAll("__CHECKPOINT_THRESHOLD__", "1")

@@ -331,10 +331,10 @@ func LastAssistantTextPi(r io.Reader) (string, error) {
 type piEntry struct {
 	Type      string          `json:"type"`
 	ModelID   string          `json:"modelId,omitempty"`
+	Model     string          `json:"model,omitempty"` // Model attributed to a usage entry.
 	Timestamp json.RawMessage `json:"timestamp,omitempty"`
-	// Usage on the entry itself, which is where a compaction or a branch
-	// summary reports what its summarising call spent. A message reports its
-	// own under message.usage.
+	// Usage on a standalone usage entry, compaction, or branch summary.
+	// A message reports its own under message.usage.
 	Usage   json.RawMessage `json:"usage,omitempty"`
 	Message struct {
 		Role       string           `json:"role"`

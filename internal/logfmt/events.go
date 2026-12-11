@@ -327,13 +327,10 @@ func (t *Tape) addUsage(model string, u Usage) {
 	t.ModelUsage[model] = prior
 }
 
-// EventsPi reads pi session JSONL from r and returns it as a Tape. Timestamps,
-// token usage and the tool error flag are read off the assistant, toolResult
-// and summarising records. The file was written by some version of pi, not by
-// this one: a key this decoder reads by name that the file does not carry, or
-// carries in another shape, marks its dimension partial for the whole tape
-// rather than presenting a null timestamp, a short token count, or a failed
-// tool as a success.
+// EventsPi reads Pi session JSONL from r and returns it as a Tape. It counts
+// usage from assistant messages, compaction, branch summaries and standalone
+// usage entries. Missing or unreadable timestamps, usage and tool error flags
+// mark the corresponding dimension partial for the whole tape.
 //
 // Nested LLM work reported under a tool result's own usage (a subagent, or an
 // extension tool that calls a model) is not read and not flagged, so a tape
@@ -365,15 +362,15 @@ func EventsPi(r io.Reader) (Tape, error) {
 		switch ev.Type {
 		case "model_change":
 			b.model(ev.ModelID, ts)
-		case "compaction", "branch_summary":
-			// Summarising is a real API call whose tokens live outside any
-			// message record. It produces no transcript row.
+		case "usage", "compaction", "branch_summary":
+			// These calls spend tokens without adding transcript rows.
 			usage := piUsageOf(ev.Usage)
-			if usage == nil {
-				noUsage = true
+			noUsage = noUsage || usage == nil
+			model := ev.ModelID
+			if ev.Type == "usage" {
+				model = ev.Model
 			}
-			// These records can come from an extension and carry no model ID.
-			tape.addUsage(ev.ModelID, usage.total())
+			tape.addUsage(model, usage.total())
 		case "message":
 			switch ev.Message.Role {
 			case "assistant":

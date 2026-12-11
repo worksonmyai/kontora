@@ -372,6 +372,32 @@ func TestEventsPi(t *testing.T) {
 			},
 		},
 		{
+			name: "standalone usage counts by model without switching the active model",
+			input: strings.Join([]string{
+				`{"type":"message",` + ts + `,"message":{"role":"assistant","model":"primary",` + usageJSON(4, 2, 0, 0) + `,"content":[{"type":"text","text":"hi"}]}}`,
+				`{"type":"usage","kind":"cache_warm","provider":"anthropic","model":"primary",` + ts + "," + usageJSON(0, 1, 0, 300) + `}`,
+				`{"type":"usage","kind":"subagent","provider":"openai","model":"worker",` + ts + "," + usageJSON(10, 5, 0, 0) + `}`,
+			}, "\n"),
+			assert: func(t *testing.T, tape Tape) {
+				assert.Equal(t, []string{"model", "text"}, kinds(tape))
+				assert.Equal(t, "primary", tape.Model)
+				assert.Equal(t, Usage{Input: 14, Output: 8, CacheRead: 300}, tape.Totals)
+				assert.Equal(t, map[string]Usage{
+					"primary": {Input: 4, Output: 3, CacheRead: 300},
+					"worker":  {Input: 10, Output: 5},
+				}, tape.ModelUsage)
+			},
+		},
+		{
+			name:        "an unreadable usage entry declares usage partial",
+			input:       `{"type":"usage","kind":"cache_warm","model":"primary",` + ts + `,"usage":"unknown"}`,
+			wantPartial: []string{PartialUsage},
+			assert: func(t *testing.T, tape Tape) {
+				assert.Empty(t, tape.Events)
+				assert.Empty(t, tape.ModelUsage)
+			},
+		},
+		{
 			name: "every emitted event kind carries its timestamp",
 			input: strings.Join([]string{
 				`{"type":"model_change","modelId":"claude-opus-5",` + ts + `}`,

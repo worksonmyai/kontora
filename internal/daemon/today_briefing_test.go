@@ -227,9 +227,10 @@ func TestTodayBriefingRestrictedRuntime(t *testing.T) {
 					}
 					assert.Contains(t, in.Env, "CLAUDE_CONFIG_DIR="+in.Dir)
 				} else {
-					for _, flag := range []string{"--no-tools", "--no-mcp", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-session", "--no-approve", "--offline"} {
+					for _, flag := range []string{"--no-tools", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-session", "--no-approve", "--offline"} {
 						assert.Contains(t, in.Args, flag)
 					}
+					assert.NotContains(t, in.Args, "--no-mcp", "Pi 0.84.4 does not accept this flag")
 					assert.Contains(t, in.Env, "PI_CODING_AGENT_DIR="+in.Dir)
 					assert.Contains(t, strings.Join(in.Args, " "), "--provider anthropic --print")
 					assert.Contains(t, strings.Join(in.Args, " "), "--thinking low")

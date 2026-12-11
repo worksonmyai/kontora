@@ -48,13 +48,14 @@ func TestStreamWriter(t *testing.T) {
 	const (
 		piTextStart = `{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}`
 		piTextEnd   = `{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"hello there"}}`
-		piToolStart = `{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":1}}`
+		piToolStart = `{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":1,"id":"t1","toolName":"bash"}}`
 		piToolDelta = `{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"delta":"{\"cmd\":"}}`
 		piToolEnd   = `{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"toolcall_end","contentIndex":1,"toolCall":{"type":"toolCall","id":"t1","name":"bash","arguments":{}}}}`
 		piMsgEnd    = `{"type":"message_end","message":{"role":"assistant","content":[]}}`
 		piUserEnd   = `{"type":"message_end","message":{"role":"user","content":"hi"}}`
 		piErrEnd    = `{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"429 rate limit"}}`
 		piAbortEnd  = `{"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}}`
+		piLengthEnd = `{"type":"message_end","message":{"role":"assistant","stopReason":"length"}}`
 		piTurnEnd   = `{"type":"turn_end","message":{"role":"assistant"},"toolResults":[]}`
 		piAgentEnd  = `{"type":"agent_end","messages":[{"role":"user"}],"willRetry":false}`
 		piEntry     = `{"type":"entry_appended","entry":{"type":"message"}}`
@@ -139,7 +140,7 @@ func TestStreamWriter(t *testing.T) {
 			wantSink:  piTurnEnd + "\n",
 		},
 		{
-			name:      "only toolcall_end carries the name",
+			name:      "a tool named at start and end is reported once",
 			kind:      config.AgentKindPi,
 			lines:     []string{piToolStart, piToolDelta, piToolEnd},
 			wantCalls: []string{"tool:bash"},
@@ -204,11 +205,19 @@ func TestStreamWriter(t *testing.T) {
 			wantFailure: "the turn stopped: aborted",
 		},
 		{
+			name:        "a truncated response keeps its streamed text and fails the turn",
+			kind:        config.AgentKindPi,
+			lines:       []string{piTextStart, piDelta(0, "text_delta", "partial"), piLengthEnd},
+			wantCalls:   []string{"block", "text:partial", "seal"},
+			wantSink:    piLengthEnd + "\n",
+			wantFailure: "the response was truncated: the model reached its output token limit",
+		},
+		{
 			name:      "a later clean message clears an earlier failure",
 			kind:      config.AgentKindPi,
-			lines:     []string{piErrEnd, piTextStart, piDelta(0, "text_delta", "ok"), piTextEnd, piMsgEnd},
+			lines:     []string{piErrEnd, piLengthEnd, piTextStart, piDelta(0, "text_delta", "ok"), piTextEnd, piMsgEnd},
 			wantCalls: []string{"block", "text:ok", "seal"},
-			wantSink:  piErrEnd + "\n" + piMsgEnd + "\n",
+			wantSink:  piErrEnd + "\n" + piLengthEnd + "\n" + piMsgEnd + "\n",
 		},
 		{
 			name:      "a user message ending is not the turn failing",

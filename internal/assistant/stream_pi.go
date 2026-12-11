@@ -82,11 +82,8 @@ func (d *piDecoder) decode(b []byte, h StreamHandler) bool {
 	return !piBulkTypes[rec.Type]
 }
 
-// stopped reads the failure pi's json mode does not otherwise report: only
-// `--mode text` inspects the last message's stopReason, prints errorMessage and
-// exits 1, so without this a provider error or an aborted turn would exit 0
-// with no reply and no error. The last assistant message decides, as it does in
-// pi's own text mode.
+// JSON mode can exit 0 after a failed, aborted, or truncated response.
+// Use the last assistant message so a successful retry clears the failure.
 func (d *piDecoder) stopped(m piMessage) {
 	if m.Role != "assistant" {
 		return
@@ -98,13 +95,15 @@ func (d *piDecoder) stopped(m piMessage) {
 		} else {
 			d.err = fmt.Errorf("the turn stopped: %s", m.StopReason)
 		}
+	case "length":
+		d.err = errors.New("the response was truncated: the model reached its output token limit")
 	default:
 		d.err = nil
 	}
 }
 
-// thinking_*, toolcall_start and toolcall_delta are ignored: the tape has no
-// rows for them, and toolcall_start carries no name to put in one.
+// Use toolcall_end to report each tool once, including on older Pi versions
+// that do not name it in toolcall_start. The tape has no rows for thinking.
 func (d *piDecoder) dispatch(ev piEvent, h StreamHandler) {
 	switch ev.Type {
 	case "text_start":

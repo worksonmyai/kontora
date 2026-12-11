@@ -789,6 +789,53 @@ and a system note, and appears in ticket views and pause notifications.
 If a Pi run writes no session file, the daemon does not inspect an older file or
 apply patterns to raw output.
 
+### OpenCode
+
+Use `run` to submit the stage prompt and exit when OpenCode finishes. Without
+`run`, OpenCode treats the appended prompt as a directory. The setup wizard and
+stock Docker config use these settings by default:
+
+```yaml
+agents:
+  opencode:
+    binary: opencode
+    args: ["run", "--"]
+    failure_patterns: []
+```
+
+This works with OpenCode 1.19.6 and 2.5.1. If your existing OpenCode entry has
+no arguments, add `args: ["run", "--"]`. Put options before `--`. The separator
+keeps a prompt that starts with `-` from being read as a flag. Set the model
+in `args` with `--model`. Kontora does not pass stage `model` or `effort`
+overrides to OpenCode.
+
+Kontora uses the exit code to decide whether OpenCode failed. The example
+disables raw failure patterns because OpenCode 2 can log provider errors while
+retrying. An existing pattern can pause a run that recovers and exits with
+code 0. If you add `--format json`, Kontora keeps the JSON lines and any
+terminal diagnostics in the raw log. Kontora does not turn OpenCode logs into
+an activity transcript or token totals. It does not resume OpenCode sessions.
+
+#### Upgrading OpenCode from 1.x
+
+- Check `opencode run --help` against your configured arguments. In V2, use
+  `--model provider/model#variant` instead of `--variant`. To connect to a V2
+  server, use `--server` instead of `--attach`. Add V2-only `--standalone` if
+  you want a private server even when the OpenCode background service is running.
+  V2 `run` waits for background work, subject to the Kontora stage timeout.
+- Stop OpenCode and back up its data and config before starting V2. V2 migrates
+  V1 sessions from the database. Keep the backup for rollback. V2 `opencode session import`
+  does not accept JSON from V1 `opencode export`. Migrate the database first,
+  then use `opencode session export` if you need a V2 JSON export. If you reuse
+  a session ID, check that it migrated: V2 `--session` can create a missing session.
+- Check provider credentials and model IDs before resuming work. V2 imports
+  supported credentials from `auth.json` into SQLite. Update model references
+  that use `azure-cognitive-services` or `google-vertex-anthropic` to
+  `azure` or `google-vertex`, respectively.
+- V1 plugins need a V2 implementation. Review permissions too: V2 allows
+  access outside the project by default. See the [OpenCode migration guide](https://opencode.ai/docs/migrate-v1/)
+  and the [plugin migration guide](https://opencode.ai/docs/build/plugins/migrate-v1/).
+
 ### Resuming after a restart
 
 After a daemon restart, an ordinary stage returns to `todo` only after Kontora verifies that its previous launch stopped or never started. Supervised executions first follow the [reconciliation rules](#supervised-recovery) below. The worktree and branch survive, so without resume the agent starts a new conversation on top of its own half-finished work, with no memory of why it made those changes. Resume reattaches the stage to the conversation it was in, and sends `resume_prompt` instead of the stage prompt so the agent continues rather than starts over.

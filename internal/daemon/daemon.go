@@ -263,6 +263,9 @@ func tmuxRunner(ctx context.Context, p RunnerParams) (process.Result, error) {
 	if p.SessionID != "" || p.SessionDir != "" {
 		patterns = nil
 	}
+	if p.SessionDir != "" { // Only Pi launches have a session directory.
+		p.Args = piTmuxArgs(p.Binary, p.Args)
+	}
 	return tmux.Run(ctx, tmux.RunParams{
 		Binary:               p.Binary,
 		Args:                 p.Args,

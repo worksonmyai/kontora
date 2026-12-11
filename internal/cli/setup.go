@@ -30,7 +30,7 @@ var knownAgents = map[string]agentInfo{
 	},
 	"opencode": {
 		binary:      "opencode",
-		defaultArgs: "",
+		defaultArgs: "run --",
 	},
 }
 
@@ -840,6 +840,10 @@ func buildConfigYAML(ans *SetupAnswers) string {
 				b.WriteString("    args:\n")
 				for _, arg := range args {
 					fmt.Fprintf(&b, "      - %s\n", yamlQuote(arg))
+				}
+				if a.Binary == "opencode" && args[0] == "run" {
+					// OpenCode can print a provider error while it is still retrying.
+					b.WriteString("    failure_patterns: []\n")
 				}
 			}
 		}

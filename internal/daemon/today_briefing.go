@@ -286,7 +286,9 @@ func (d *Daemon) runTodayBriefing(ctx context.Context, profile todayBriefingProf
 			"--permission-mode", "dontAsk", "--disable-slash-commands", "--no-chrome", "--no-session-persistence")
 	} else {
 		env = append(env, "PI_CODING_AGENT_DIR="+dir, "PI_OFFLINE=1", "PI_SKIP_VERSION_CHECK=1", "PI_TELEMETRY=0")
-		args = append(args, "--print", "--mode", "text", "--no-session", "--no-tools", "--no-mcp",
+		// --no-extensions also disables built-in MCP on newer Pi versions.
+		// Pi 0.84.4 rejects the separate --no-mcp flag.
+		args = append(args, "--print", "--mode", "text", "--no-session", "--no-tools",
 			"--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--offline")
 	}
 	args = append(args, "--system-prompt", todayBriefingSystemPrompt)

@@ -14,6 +14,8 @@ agents:
       - --dangerously-skip-permissions
   opencode:
     binary: opencode
+    args: ["run", "--"]
+    failure_patterns: []
   pi:
     binary: pi
     args:

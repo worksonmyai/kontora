@@ -1,4 +1,4 @@
-FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS go
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS go
 FROM mcr.microsoft.com/playwright:v1.65.0-noble@sha256:9beb546099e11f52d62e505537914870e01a67e0e6b00ae41da4775324e73dbe
 COPY --from=go /usr/local/go /usr/local/go
 ENV PATH="/usr/local/go/bin:${PATH}" \
@@ -7,7 +7,7 @@ ENV PATH="/usr/local/go/bin:${PATH}" \
     GOWORK=off \
     GOFLAGS=-mod=vendor \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
-    KONTORA_VISUAL_GO_VERSION=go1.27.4 \
+    KONTORA_VISUAL_GO_VERSION=go1.27.5 \
     KONTORA_VISUAL_PLAYWRIGHT_VERSION=1.65.0
 
 # The wrapper stages only this Dockerfile and the browser test npm manifests.

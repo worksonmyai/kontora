@@ -1396,35 +1396,42 @@ export function fixtures({ base, assets, engine }, options = {}) {
       assert.ok(held, `Unknown decode gate: ${id}`);
       held.signalDecoding(); await held.body.promise;
     });
-    await context.addInitScript(({ materializeMultipart, boardQueryPath, testName }) => {
+    const startupMethods = {
+      [boardQueryPath]: 'POST', [ticketLookupPath]: 'POST', '/api/automations': 'GET',
+      '/api/assistant': 'GET', '/api/assistant/companion': 'GET', '/api/whats-new': 'GET',
+    };
+    await context.addInitScript(({ base, materializeMultipart, startupMethods, testName }) => {
       const nativeFetch = window.fetch;
-      const boardReads = new Set();
+      const startupReads = new Set();
       let unloading = false;
-      window.__fixtureDrainBoardReads = async () => {
+      window.__fixtureDrainStartupReads = async () => {
         unloading = true;
-        await Promise.allSettled(boardReads);
+        await Promise.allSettled(startupReads);
       };
-      window.fetch = async (...args) => {
-        const init = args[1];
-        const boardRead = args[0] === boardQueryPath;
-        if (boardRead && unloading) throw new DOMException('Fixture document is unloading', 'AbortError');
-        if (boardRead && testName) {
-          const headers = new Headers(init?.headers);
+      window.fetch = async (input, init) => {
+        const inputRequest = input instanceof Request ? input : null;
+        const url = URL.parse(inputRequest?.url ?? input, location.href);
+        const isApi = url?.origin === base && url.pathname.startsWith('/api/');
+        const method = init?.method ?? inputRequest?.method ?? 'GET';
+        const startupRead = isApi && startupMethods[url.pathname] === method;
+        if (startupRead && unloading) throw new DOMException('Fixture document is unloading', 'AbortError');
+        if (isApi && testName) {
+          const headers = new Headers(init?.headers ?? inputRequest?.headers);
           headers.set('X-Kontora-Browser-Fixture', testName);
-          args[1] = { ...init, headers };
+          init = { ...init, headers };
         }
         if (materializeMultipart && init?.body instanceof FormData) {
           // WebKit omits file parts from intercepted FormData bodies.
           const body = new Response(init.body);
           const headers = new Headers(init.headers);
           if (!headers.has('Content-Type')) headers.set('Content-Type', body.headers.get('Content-Type'));
-          args[1] = { ...init, headers, body: await body.arrayBuffer() };
+          init = { ...init, headers, body: await body.arrayBuffer() };
         }
-        const request = nativeFetch(...args);
-        if (boardRead) boardReads.add(request);
+        const request = nativeFetch(input, init);
+        if (startupRead) startupReads.add(request);
         let response;
         try { response = await request; }
-        finally { if (boardRead) boardReads.delete(request); }
+        finally { if (startupRead) startupReads.delete(request); }
         if (response.headers.get('X-Fixture-Status') === '304') {
           const headers = new Headers(response.headers);
           headers.delete('X-Fixture-Status');
@@ -1437,7 +1444,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
         }
         return response;
       };
-    }, { materializeMultipart: engine === 'webkit', boardQueryPath, testName: encodeURIComponent(testName) });
+    }, { base, materializeMultipart: engine === 'webkit', startupMethods, testName: encodeURIComponent(testName) });
     // Install BOTH interception layers before creating/navigating the page.
     // No catch-all API success, external fallthrough, service worker or live WS.
     await context.route('**/*', async route => {
@@ -1580,9 +1587,9 @@ export function fixtures({ base, assets, engine }, options = {}) {
 }
 
 export async function unloadFixtureDocuments(context) {
-  // Chromium can send an in-flight board query after its document's route is gone.
+  // Chromium can send in-flight fetches after the document loses its routes.
   const results = await Promise.allSettled(context.pages().filter(page => !page.isClosed()).map(async page => {
-    await page.evaluate(() => window.__fixtureDrainBoardReads?.());
+    await page.evaluate(() => window.__fixtureDrainStartupReads?.());
     await page.goto('about:blank');
   }));
   const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);

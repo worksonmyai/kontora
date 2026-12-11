@@ -5994,7 +5994,7 @@ describe('desktop stage ribbon browser regressions', () => {
     await withPage(t, 1100, 'dark', async page => {
       await openTicket(page, 'kon-ribbon');
       await ribbonRevealed(page, ribbonStages[10]);
-      await ribbonBoundary(page, 'start');
+      await ribbonViewport(page).evaluate(el => el.scrollTo({ left: 0, behavior: 'instant' }));
       await ribbonRevealed(page, ribbonStages[0]);
       await page.mouse.move(0, 0);
       const first = ribbonCard(page, ribbonStages[0]);
@@ -7517,8 +7517,9 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
   test('terminal fits and renders with WebGL unavailable', async t => {
     await withPage(t, 390, 'dark', async (page, fixture) => {
       await openTerminalSubject(page, 'kon-live');
-      await terminalGridFits(page, fixture, 8);
-      await expect(page.locator(terminalSelector).locator('.xterm-rows')).toContainText('Offline fixture terminal');
+      const marker = 'WebGL fallback output';
+      await terminalGridFits(page, fixture, 8, marker);
+      await expect(page.locator(terminalSelector).locator('.xterm-rows')).toContainText(marker);
       assert.deepEqual(await page.evaluate(() => ({
         loaded: typeof termState.WebglAddon === 'function',
         attempted: window.__fixtureWebglAttempts > 0,
@@ -8349,20 +8350,20 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
         });
       }
       assert.ok(fixture.requests.filter(request => request === 'GET /api/tickets/kon-live/activity').length >= 2);
-      const held = fixture.holdSnapshot();
-      const drained = pages[1].evaluate(async path => {
-        const query = () => fetch(path, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ view: 'desktop' }),
-        });
-        const first = query();
-        const drain = window.__fixtureDrainBoardReads();
-        const next = await query().then(() => 'sent', error => error.name);
-        await drain;
-        return { status: (await first).status, next };
-      }, boardQueryPath);
-      try { await Promise.race([held.started, drained]); }
-      finally { held.release(); }
-      assert.deepEqual(await drained, { status: 200, next: 'AbortError' });
+      const held = fixture.holdRead('/api/assistant');
+      const first = pages[1].evaluate(async path => (await fetch(path)).status, held.path);
+      try {
+        await Promise.race([held.started, first]);
+        const state = await pages[1].evaluate(async path => {
+          let done = false;
+          window.__fixtureDrain = window.__fixtureDrainStartupReads().then(() => { done = true; });
+          const next = await fetch(path).then(() => 'sent', error => error.name);
+          return { done, next };
+        }, held.path);
+        assert.deepEqual(state, { done: false, next: 'AbortError' });
+      } finally { held.release(); }
+      assert.equal(await first, 200);
+      await pages[1].evaluate(() => window.__fixtureDrain);
       await session.unload();
       assert.ok(pages.every(page => !page.isClosed() && page.url() === 'about:blank'));
     } finally {

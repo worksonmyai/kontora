@@ -60,7 +60,7 @@ const SETTINGS_PER_AGENT_CONTROL = `
            x-model="settingsPerAgent(p).any" :disabled="settingsPerAgent(p).mode === 'per_agent'"
            :aria-invalid="!!settingsFieldIssue(settingsFieldID(settingsPerAgentPathKeys(p)))"
            :aria-describedby="settingsFieldID(settingsPerAgentPathKeys(p), 'issue')"
-           class="w-56 bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40 disabled:opacity-40"
+           class="w-56 bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-hidden focus:border-accent/40 disabled:opacity-40"
            :placeholder="settingsPerAgent(p).mode === 'per_agent' ? 'set per agent below' : hint">
     <p :id="settingsFieldID(settingsPerAgentPathKeys(p), 'issue')" class="settings-field-issue" x-text="settingsFieldIssue(settingsFieldID(settingsPerAgentPathKeys(p)))"></p>
   </div>
@@ -78,13 +78,13 @@ const SETTINGS_PER_AGENT_CONTROL = `
   <template x-for="key in settingsPerAgentKeys(p)" :key="key">
     <div class="flex items-center gap-2">
       <input type="text" :value="key" readonly :aria-label="label + ' agent'"
-             class="w-40 flex-none bg-surface-800 border rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none"
+             class="w-40 flex-none bg-surface-800 border rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-hidden"
              :class="settingsAgentKeyValid(key) ? 'border-surface-700/50' : 'border-err'">
       <span class="text-surface-600 font-mono">=</span>
       <input :id="settingsFieldID([...settingsPerAgentPathKeys(p), key])" type="text" x-model="settingsPerAgent(p).by[key]" :aria-label="key + ' ' + label"
              :aria-invalid="!!settingsFieldIssue(settingsFieldID([...settingsPerAgentPathKeys(p), key]))"
              :aria-describedby="settingsFieldID([...settingsPerAgentPathKeys(p), key], 'issue')"
-             class="w-56 bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40">
+             class="w-56 bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-hidden focus:border-accent/40">
       <button type="button" @click="settingsRemovePerAgent(p, key)" :aria-label="'Remove ' + key"
               class="w-7 h-7 shrink-0 flex items-center justify-center border border-surface-700/50 rounded text-surface-600 hover:text-err hover:border-err/30 transition-colors">
         <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
@@ -99,7 +99,7 @@ const SETTINGS_PER_AGENT_CONTROL = `
   <div x-show="settingsNewPerAgentOpen[p]" x-cloak class="flex items-center gap-2">
     <input type="text" x-model="settingsNewPerAgentKey[p]" placeholder="agent name or claude / pi"
            @keydown.enter.prevent="settingsAddPerAgent(p)" @keydown.escape="settingsNewPerAgentOpen[p] = false; settingsNewPerAgentKey[p] = ''"
-           class="w-40 flex-none bg-surface-800 border rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40"
+           class="w-40 flex-none bg-surface-800 border rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-hidden focus:border-accent/40"
            :class="settingsAgentKeyValid(settingsNewPerAgentKey[p]) ? 'border-surface-700/50' : 'border-err'">
     <button type="button" @click="settingsAddPerAgent(p)"
             :disabled="!(settingsNewPerAgentKey[p] || '').trim() || settingsPerAgentHasKey(p, settingsNewPerAgentKey[p]) || !settingsAgentKeyValid(settingsNewPerAgentKey[p])"

@@ -57,7 +57,7 @@ function harness({ reactive = false, events = false } = {}) {
     ctx.queueMicrotask = () => {};
     ctx.document.createElement = () => ({ style: {} });
     ctx.document.addEventListener = () => {};
-    const vendor = path.join(path.dirname(fileURLToPath(import.meta.url)), '../static/vendor/alpinejs@3.14.8/cdn.min.js');
+    const vendor = path.join(path.dirname(fileURLToPath(import.meta.url)), '../static/vendor/alpinejs@3.17.6/cdn.min.js');
     vm.runInContext(fs.readFileSync(vendor, 'utf8'), ctx);
   }
   vm.runInContext(bundle, ctx);

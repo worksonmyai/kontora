@@ -7216,7 +7216,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
           // A paused clock must not strand replacement snapshot parsing during the input assertion.
           fixture.behavior.holdResizes = true;
           fixture.socketRoutes.at(-1).send(Buffer.from('\x1b[?2004h'));
-          await page.waitForFunction(() => termState.term.modes.bracketedPasteMode && termState.resetScrollTerm === null);
+          await page.waitForFunction(() => termState.term.modes.bracketedPasteMode && !termState.resetRenderDisposable);
           const send = surface.getByRole('button', { name: 'Send', exact: true });
           await expect(send).toBeVisible();
           await expect(send).toBeEnabled();
@@ -7472,19 +7472,14 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       const ws = fixture.socketRoutes.at(-1);
       ws.send(Buffer.from(Array.from({ length: 400 }, (_, i) => `history-${i}\r\n`).join('') + 'history-end'));
       await page.waitForFunction(() => {
-        const { term, historyReady, resetScrollTerm } = window.termState;
+        const { term, historyReady, resetRenderDisposable } = window.termState;
         const buffer = term.buffer.active;
-        return historyReady && !resetScrollTerm && buffer.baseY > 300 && buffer.viewportY === buffer.baseY
+        return historyReady && !resetRenderDisposable && buffer.baseY > 300 && buffer.viewportY === buffer.baseY
           && buffer.getLine(buffer.baseY + term.rows - 1)?.translateToString(true) === 'history-end';
       });
       const terminal = page.locator(terminalSelector);
       await terminal.locator('.xterm-screen').hover();
-      // xterm 5.5 ignores the scroll event from moving to the bottom.
-      // Chromium can combine that event with the first wheel scroll.
-      await expect.poll(() => terminal.locator('.xterm-viewport').evaluate(el => ({
-        atBottom: el.scrollHeight - el.clientHeight - el.scrollTop <= 1,
-        ignoresNextScroll: termState.term._core.viewport._ignoreNextScrollEvent,
-      }))).toEqual({ atBottom: true, ignoresNextScroll: false });
+      await expect.poll(async () => (await terminalSliderGeometry(page)).remaining).toBeLessThanOrEqual(1);
       const before = fixture.messages.length;
       await page.mouse.wheel(0, -1200);
       await page.waitForFunction(() => {
@@ -7495,6 +7490,52 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       assert.equal(await page.evaluate(() => Alpine.$data(document.body).terminalRW), false);
     });
   });
+  test('writable pane sends wheel input only with mouse tracking', async t => {
+    await withPage(t, 1280, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await page.getByRole('button', { name: 'Watching · take over', exact: true }).click();
+      await page.waitForFunction(() => Alpine.$data(document.body).terminalRW && Alpine.$data(document.body).terminalConnected);
+      await terminalGridFits(page, fixture);
+      const ws = await seedTerminalHistory(page, fixture, { mouse: true });
+      const screen = page.locator(terminalSelector).locator('.xterm-screen');
+      const inputs = () => fixture.messages.filter(message => message.type === 'input');
+      await screen.hover();
+      await page.mouse.wheel(0, -180);
+      await expect.poll(() => inputs().at(-1)?.data).toMatch(/^\x1b\[<64;\d+;\d+M$/);
+      const live = await terminalBuffer(page);
+      assert.equal(live.viewportY, live.baseY, 'The writable pane receives mouse reports instead of scrolling local history');
+
+      ws.send(Buffer.from('\x1b[?1002l\x1b[?1000l'));
+      await page.waitForFunction(() => termState.term.modes.mouseTrackingMode === 'none');
+      const before = inputs().length;
+      await page.mouse.wheel(0, -180);
+      await page.waitForFunction(() => termState.term.buffer.active.viewportY < termState.term.buffer.active.baseY);
+      assert.equal(inputs().length, before, 'Without mouse tracking, the wheel reviews local history');
+    });
+  });
+
+  test('terminal fits and renders with WebGL unavailable', async t => {
+    await withPage(t, 390, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page, fixture, 8);
+      await expect(page.locator(terminalSelector).locator('.xterm-rows')).toContainText('Offline fixture terminal');
+      assert.deepEqual(await page.evaluate(() => ({
+        loaded: typeof termState.WebglAddon === 'function',
+        attempted: window.__fixtureWebglAttempts > 0,
+        usingWebgl: !!termState.webgl,
+        unicode: termState.term.unicode.activeVersion,
+      })), { loaded: true, attempted: true, usingWebgl: false, unicode: '11' });
+    }, { beforeNavigation: page => page.addInitScript(() => {
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      window.__fixtureWebglAttempts = 0;
+      HTMLCanvasElement.prototype.getContext = function(type, ...options) {
+        if (type !== 'webgl2') return getContext.call(this, type, ...options);
+        window.__fixtureWebglAttempts++;
+        return null;
+      };
+    }) });
+  });
+
   test('desktop Session gives the terminal more space without resizing for Details', async t => {
     await withPage(t, 1440, 'dark', async (page, fixture) => {
       await openTerminalSubject(page, 'kon-live');
@@ -7624,7 +7665,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       const palette = () => {
         const term = window.termState.term;
         return [term._core._themeService.colors.ansi[1].css,
-          getComputedStyle(term.element.querySelector('.xterm-viewport')).backgroundColor];
+          getComputedStyle(term.element.querySelector('.xterm-scrollable-element')).backgroundColor];
       };
       const originalPalette = await page.evaluate(palette);
       await xterm.evaluate((el, oldLine) => {
@@ -8721,6 +8762,15 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
   }
 });
 
+const terminalSlider = page => page.locator(terminalSelector).locator('.xterm-scrollable-element > .scrollbar.vertical > .slider');
+
+function terminalSliderGeometry(page) {
+  return terminalSlider(page).evaluate(slider => {
+    const track = slider.parentElement.clientHeight;
+    return { track, height: slider.offsetHeight, remaining: track - slider.offsetTop - slider.offsetHeight };
+  });
+}
+
 async function terminalBuffer(page, phase = '') {
   const state = await page.evaluate(() => {
     const term = termState.term, buffer = term.buffer.active;
@@ -8777,21 +8827,27 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
   const history = Array.from({ length: 4000 }, (_, i) => `\x1b[3${i % 7 + 1}mhistory line ${i}\x1b[0m`).join('\r\n');
   const waitForLiveLine = async (page, line) => {
     await page.waitForFunction(line => {
-      const { term, ws, historyReady, resetScrollTerm } = termState;
-      if (!historyReady || resetScrollTerm || ws?.readyState !== WebSocket.OPEN) return false;
+      const { term, ws, historyReady, resetRenderDisposable } = termState;
+      if (!historyReady || resetRenderDisposable || ws?.readyState !== WebSocket.OPEN) return false;
       const buffer = term.buffer.active;
       return buffer.getLine(buffer.baseY + term.rows - 1)?.translateToString(true) === line;
     }, line);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   };
-  const clampScrollArea = viewport => viewport.evaluate(el => new Promise(resolve => {
-    el.addEventListener('scroll', () => resolve(), { once: true });
-    el.querySelector('.xterm-scroll-area').style.height = `${Math.floor(el.scrollHeight / 2)}px`;
-  }));
+  const clampScrollback = async (page, fixture) => {
+    const { height } = await terminalSliderGeometry(page);
+    const { baseY } = await terminalBuffer(page);
+    const rows = Array.from({ length: 140 }, (_, i) => `replacement history ${i}`).join('\r\n');
+    fixture.socketRoutes.at(-1).send(Buffer.from(`\x1b[2J\x1b[H\x1b[3J${rows}\r\nredraw end`));
+    await waitForLiveLine(page, 'redraw end');
+    const redrawn = await terminalBuffer(page);
+    assert.ok(redrawn.baseY > 0 && redrawn.baseY < baseY, 'The redraw replaces the long scrollback');
+    assert.ok((await terminalSliderGeometry(page)).height > height, 'The shorter scrollback grows the scrollbar thumb');
+  };
   for (const [width, name, reviewing, scroll] of [
-    [390, 'clamped scroll area', false, clampScrollArea],
-    [1280, 'clamped scroll area', false, clampScrollArea],
-    [390, 'simulated pi full redraws', false, async (_viewport, page, fixture) => {
+    [390, 'clamped scrollback', false, clampScrollback],
+    [1280, 'clamped scrollback', false, clampScrollback],
+    [390, 'simulated pi full redraws', false, async (page, fixture) => {
       const ws = fixture.socketRoutes.at(-1);
       const chunkSize = 32 * 1024;
       for (let i = 0; i < 6; i++) {
@@ -8802,54 +8858,51 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
       }
       await waitForLiveLine(page, 'redraw 5');
     }],
-    [390, 'user scrolls up', true, viewport => viewport.evaluate(el => new Promise(resolve => {
-      el.addEventListener('scroll', () => resolve(), { once: true });
-      el.scrollTop /= 2;
-    }))],
-    [390, 'wheel scroll coalesces with clamp correction', true, async (viewport, page) => {
+    [390, 'user drags the scrollbar', true, async page => {
       await page.locator(terminalSelector).locator('.xterm-screen').hover();
-      await viewport.evaluate(el => {
-        const term = termState.term;
-        term.element.addEventListener('wheel', () => {
-          // Correct the clamp before xterm handles the wheel in the same event.
-          const area = el.querySelector('.xterm-scroll-area');
-          const height = area.style.height;
-          area.style.height = `${Math.floor(el.scrollHeight / 2)}px`;
-          const clampedTop = el.scrollTop;
-          el.dispatchEvent(new Event('scroll'));
-          area.style.height = height;
-          term._core.viewport.syncScrollArea(true);
-          window.__fixtureClampCorrected = el.scrollTop > clampedTop;
-        }, { capture: true, once: true });
-      });
+      const slider = await terminalSlider(page).boundingBox();
+      const { track } = await terminalSliderGeometry(page);
+      const x = slider.x + slider.width / 2, y = slider.y + slider.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y - track / 3, { steps: 4 });
+      await page.mouse.up();
+    }],
+    [390, 'wheel scroll after a clamp', true, async (page, fixture) => {
+      await page.locator(terminalSelector).locator('.xterm-screen').hover();
+      await clampScrollback(page, fixture);
       await page.mouse.wheel(0, -180);
-      await page.waitForFunction(() => window.__fixtureClampCorrected);
+      fixture.socketRoutes.at(-1).send(Buffer.from('\r\noutput after clamp'));
+      await waitForLiveLine(page, 'output after clamp');
     }],
   ]) {
     const mobile = width < 768;
-    test(`${mobile ? 'mobile' : 'desktop'} terminal native scroll / ${name}`, { timeout: 15000 }, async t => {
+    test(`${mobile ? 'mobile' : 'desktop'} terminal scrollbar / ${name}`, { timeout: 15000 }, async t => {
       await withPage(t, width, 'dark', async (page, fixture) => {
         await openTerminalSubject(page, 'kon-live');
         await waitForLiveLine(page, 'snapshot end');
         fixture.socketRoutes.at(-1).send(Buffer.from('\r\nlive output'));
         await waitForLiveLine(page, 'live output');
-        const viewport = page.locator(terminalSelector).locator('.xterm-viewport');
-        await expect.poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+        await expect.poll(async () => (await terminalSliderGeometry(page)).remaining).toBeLessThanOrEqual(1);
         const initial = await terminalBuffer(page);
         assert.ok(initial.baseY > 0);
         assert.equal(initial.viewportY, initial.baseY);
 
-        await scroll(viewport, page, fixture);
+        const inputCount = fixture.messages.filter(message => message.type === 'input').length;
+        await scroll(page, fixture);
 
         if (reviewing) {
           await expect.poll(async () => {
             const { baseY, viewportY } = await terminalBuffer(page);
             return baseY - viewportY;
           }).toBeGreaterThan(0);
+          assert.ok((await terminalSliderGeometry(page)).remaining > 1, 'The scrollbar thumb is no longer at the bottom');
         } else {
           const state = await terminalBuffer(page);
           assert.equal(state.viewportY, state.baseY);
+          assert.ok((await terminalSliderGeometry(page)).remaining <= 1, 'The scrollbar thumb follows live output');
         }
+        assert.equal(fixture.messages.filter(message => message.type === 'input').length, inputCount);
         assert.equal(await page.evaluate(() => Alpine.$data(document.body).terminalHistoryReviewing), reviewing);
         if (mobile) {
           const jump = mobileTerminalSurface(page).getByRole('button', { name: 'Jump to live', exact: true });
@@ -8909,39 +8962,28 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
       }, { records });
     });
 
-    test(`mobile terminal queued native scroll during reset / ${theme}`, async t => {
+    test(`mobile terminal wheel after pane reset / ${theme}`, async t => {
       await withPage(t, 390, theme, async (page, fixture) => {
         await openTerminalSubject(page, 'kon-live');
         await terminalGridFits(page, fixture, 8);
-        await seedTerminalHistory(page, fixture, { mouse: true });
-        fixture.behavior.holdResizes = true;
-        const dimensions = await page.evaluate(() => {
-          const term = termState.term;
-          window.__fixtureResetScrollDelivered = false;
-          const reset = term.reset.bind(term);
-          term.reset = () => {
-            term.reset = reset;
-            reset();
-            const viewport = term.element.querySelector('.xterm-viewport');
-            viewport.scrollTop = 0;
-            viewport.dispatchEvent(new Event('scroll'));
-            viewport.dispatchEvent(new Event('scroll'));
-            const rendered = term.onRender(() => {
-              rendered.dispose();
-              viewport.scrollTop = 0;
-              viewport.dispatchEvent(new Event('scroll'));
-              viewport.dispatchEvent(new Event('scroll'));
-              window.__fixtureResetScrollDelivered = true;
-            });
-          };
-          return { cols: term.cols, rows: term.rows };
-        });
-        fixture.socketRoutes.at(-1).send(JSON.stringify({ type: 'reset', ...dimensions }));
-        await page.waitForFunction(() => window.__fixtureResetScrollDelivered);
-        await terminalBuffer(page, 'after queued native scroll during reset');
-        fixture.behavior.holdResizes = false;
-        fixture.pendingResizes.splice(0).forEach(resize => resize.reset());
-        await terminalGridFits(page, fixture, 8);
+        const ws = await seedTerminalHistory(page, fixture);
+        const screen = page.locator(terminalSelector).locator('.xterm-screen');
+        const jump = mobileTerminalSurface(page).getByRole('button', { name: 'Jump to live', exact: true });
+        await screen.hover();
+        await page.mouse.wheel(0, -180);
+        await expect(jump).toBeVisible();
+
+        const dimensions = await page.evaluate(() => ({ cols: termState.term.cols, rows: termState.term.rows }));
+        ws.send(JSON.stringify({ type: 'reset', ...dimensions }));
+        await expect.poll(async () => (await terminalBuffer(page, 'after pane reset')).baseY).toBe(0);
+        await expect(jump).toBeHidden();
+        await expect(mobileTerminalSurface(page).getByText('Terminal view refreshed. Local history was replaced.')).toBeVisible();
+        await seedTerminalHistory(page, fixture, { reset: false });
+        const live = await terminalBuffer(page);
+        assert.equal(live.viewportY, live.baseY);
+        await screen.hover();
+        await page.mouse.wheel(0, -180);
+        await expect(jump).toBeVisible();
         assert.equal(fixture.messages.filter(message => message.type === 'input').length, 0);
       });
     });
@@ -8999,6 +9041,26 @@ describe('mobile terminal reading and history', { concurrency: 2 }, () => {
           await backToBoard(page);
         }
       }, { records: [ticket('kon-child', 'Synthetic running child', { parent: supervisorID, status: 'in_progress', stage: 'code' })] });
+    });
+
+    for (const mouse of [false, true]) test(`mobile terminal writable touch / mouse=${mouse} / ${theme}`, async t => {
+      await withPage(t, 390, theme, async (page, fixture) => {
+        await openTerminalSubject(page, 'kon-live');
+        await mobileTerminalSurface(page).getByRole('button', { name: 'Type in terminal', exact: true }).click();
+        await page.waitForFunction(() => Alpine.$data(document.body).terminalRW && Alpine.$data(document.body).terminalConnected);
+        await terminalGridFits(page, fixture, 8);
+        await seedTerminalHistory(page, fixture, { mouse });
+        const gesture = await terminalTouch(page);
+        try {
+          await gesture.start();
+          await gesture.move();
+          await gesture.end();
+        } finally { await gesture.dispose(); }
+        const { baseY, viewportY } = await terminalBuffer(page);
+        if (mouse) assert.equal(viewportY, baseY, 'Mouse tracking owns the gesture in a writable terminal');
+        else assert.ok(viewportY < baseY, 'A writable terminal without mouse tracking can still scroll by touch');
+        assert.equal(fixture.messages.filter(message => message.type === 'input').length, 0);
+      }, { hasTouch: true });
     });
 
     for (const mouse of [false, true]) for (const boundary of [...(mouse ? ['ignored'] : []), 'reset', 'disconnect', 'connecting', 'permission', 'subject']) {
@@ -12041,7 +12103,7 @@ test('audit32-fixture multipart uploads and one-time stylesheet failures', async
     fixture.behavior.stylesheetFailures = 1;
     for (const expected of ['error', 'load']) {
       assert.equal(await page.evaluate(() => new Promise(resolve => {
-        const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = '/vendor/xterm@5.5.0/xterm.css';
+        const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = '/vendor/xterm@6.0.0/xterm.css';
         link.onload = () => { link.remove(); resolve('load'); }; link.onerror = () => { link.remove(); resolve('error'); };
         document.head.append(link);
       })), expected);

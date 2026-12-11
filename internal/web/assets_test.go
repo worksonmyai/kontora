@@ -37,15 +37,15 @@ func TestServer_VendoredAssets(t *testing.T) {
 		{"/theme.js", "javascript"},
 		{"/tips.js", "javascript"},
 		{"/vendor/yaml@2.9.1/yaml.mjs", "javascript"},
-		{"/vendor/alpinejs@3.14.8/cdn.min.js", "javascript"},
+		{"/vendor/alpinejs@3.17.6/cdn.min.js", "javascript"},
 		{"/vendor/sortablejs@1.15.7/Sortable.min.js", "javascript"},
-		{"/vendor/marked@15.0.12/marked.min.js", "javascript"},
+		{"/vendor/marked@18.4.1/marked.umd.js", "javascript"},
 		{"/vendor/dompurify@3.5.1/purify.min.js", "javascript"},
-		{"/vendor/xterm@5.5.0/xterm.css", "text/css"},
-		{"/vendor/xterm@5.5.0/xterm.mjs", "javascript"},
-		{"/vendor/addon-fit@0.10.0/addon-fit.mjs", "javascript"},
-		{"/vendor/addon-unicode11@0.8.0/addon-unicode11.mjs", "javascript"},
-		{"/vendor/addon-webgl@0.18.0/addon-webgl.mjs", "javascript"},
+		{"/vendor/xterm@6.0.0/xterm.css", "text/css"},
+		{"/vendor/xterm@6.0.0/xterm.mjs", "javascript"},
+		{"/vendor/addon-fit@0.11.0/addon-fit.mjs", "javascript"},
+		{"/vendor/addon-unicode11@0.9.0/addon-unicode11.mjs", "javascript"},
+		{"/vendor/addon-webgl@0.19.0/addon-webgl.mjs", "javascript"},
 		{"/vendor/fonts/fonts.css", "text/css"},
 		{"/kotik.png", "image/png"},
 		{"/vendor/fonts/dm-sans-latin.woff2", "font/woff2"},
@@ -159,7 +159,7 @@ func TestServer_VersionedAssetURLs(t *testing.T) {
 		{"/vendor/fonts/fonts.css", true},
 		// fonts.css names the fonts without a version, so the preloads must too.
 		{"/vendor/fonts/dm-sans-latin.woff2", false},
-		{"/vendor/alpinejs@3.14.8/cdn.min.js", false},
+		{"/vendor/alpinejs@3.17.6/cdn.min.js", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {

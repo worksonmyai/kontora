@@ -1473,7 +1473,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
         if (url.pathname === '/' || url.pathname === '/index.html') return await themedDocument(route, base + url.pathname);
         // index.html names its scripts and stylesheets with a ?v= content hash.
         assert.ok(assets.has(url.pathname) && (!url.search || /^\?v=[0-9a-f]+$/.test(url.search)), `Unknown asset: ${url}`);
-        if (url.pathname === '/vendor/xterm@5.5.0/xterm.css') {
+        if (url.pathname === '/vendor/xterm@6.0.0/xterm.css') {
           stylesheetRequests.push(url.href);
           if (behavior.stylesheetFailures > 0) {
             behavior.stylesheetFailures--; expectedHTTPFailures.push(url.href);

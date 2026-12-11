@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { FitAddon } from '../static/vendor/addon-fit@0.11.0/addon-fit.mjs';
+import { Unicode11Addon } from '../static/vendor/addon-unicode11@0.9.0/addon-unicode11.mjs';
+import { WebglAddon } from '../static/vendor/addon-webgl@0.19.0/addon-webgl.mjs';
+import { Terminal } from '../static/vendor/xterm@6.0.0/xterm.mjs';
 import { kontoraTerminal, termState } from '../ui/terminal.js';
+
+test('vendored xterm modules import and initialize without a browser', t => {
+  const term = new Terminal({ allowProposedApi: true });
+  t.after(() => term.dispose());
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  assert.equal(fit.proposeDimensions(), undefined, 'Fit needs an attached terminal');
+  term.loadAddon(new Unicode11Addon());
+  term.unicode.activeVersion = '11';
+  assert.equal(term.unicode.activeVersion, '11');
+  const webgl = new WebglAddon();
+  t.after(() => webgl.dispose());
+  assert.equal(typeof webgl.onContextLoss, 'function');
+});
 
 const input = data => ({ type: 'input', data });
 const paste = text => input('\x1b[200~' + text + '\x1b[201~');

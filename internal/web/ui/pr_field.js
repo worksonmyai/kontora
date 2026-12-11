@@ -102,7 +102,7 @@ export function prFieldHTML(model, id, hint, { label = 'Pull request', required 
              :value="prFieldModel.url" @input="${action}$event.target.value)"
              aria-required="${required}" :aria-invalid="prFieldUI.tone === 'error' || null" aria-describedby="${input}-message"
              placeholder="${html(placeholder || 'https://github.com/owner/repo/pull/123')}"
-             class="h-[36px] max-md:h-[44px] w-full rounded border bg-surface-800 pl-3 pr-9 max-md:pr-[48px] font-mono text-sm max-md:text-[16px] text-tx-2 focus:outline-none focus:border-accent/60"
+             class="h-[36px] max-md:h-[44px] w-full rounded border bg-surface-800 pl-3 pr-9 max-md:pr-[48px] font-mono text-sm max-md:text-[16px] text-tx-2 focus:outline-hidden focus:border-accent/60"
              :class="prFieldModel.status === 'found' ? 'border-st-done/45' : prFieldUI.tone === 'warn' ? 'border-warn/50' : prFieldUI.tone === 'error' ? 'border-err/50' : 'border-surface-700/50'">
       <div class="absolute inset-y-0 right-0 flex items-center justify-center w-9 max-md:w-[44px]">
         <span x-show="prFieldModel.status === 'looking'" class="h-[7px] w-[7px] rounded-full bg-st-progress motion-safe:animate-pulse" aria-hidden="true"></span>

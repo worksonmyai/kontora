@@ -11,14 +11,14 @@
 set -euo pipefail
 
 # --- pinned versions ---------------------------------------------------------
-ALPINE=3.14.8
+ALPINE=3.17.6
 SORTABLE=1.15.7
-MARKED=15.0.12
+MARKED=18.4.1
 DOMPURIFY=3.5.1
-XTERM=5.5.0
-ADDON_FIT=0.10.0
-ADDON_UNICODE11=0.8.0
-ADDON_WEBGL=0.18.0
+XTERM=6.0.0
+ADDON_FIT=0.11.0
+ADDON_UNICODE11=0.9.0
+ADDON_WEBGL=0.19.0
 YAML=2.9.1
 # fonts: DM Sans 400..600 + JetBrains Mono 400..700, latin + latin-ext subsets.
 # Tailwind CLI version lives in hack/build-css.sh.
@@ -29,16 +29,25 @@ jsd="https://cdn.jsdelivr.net/npm"
 
 fetch() { mkdir -p "$(dirname "$2")"; echo "  $2"; curl -fsSL "$1" -o "$2"; }
 
+fetch_xterm_module() {
+  local name="$1" version="$2" dir="$vendor/$1@$2"
+  local url="$jsd/@xterm/$name@$version"
+  fetch "$url/LICENSE" "$dir/LICENSE"
+  echo "  $dir/$name.mjs"
+  # The npm modules are self-contained. Their source maps are not embedded.
+  curl -fsSL "$url/lib/$name.mjs" | awk '!/^\/\/# sourceMappingURL=/' > "$dir/$name.mjs"
+}
+
 echo "vendoring js/css libs..."
 fetch "$jsd/alpinejs@$ALPINE/dist/cdn.min.js"             "$vendor/alpinejs@$ALPINE/cdn.min.js"
 fetch "$jsd/sortablejs@$SORTABLE/Sortable.min.js"         "$vendor/sortablejs@$SORTABLE/Sortable.min.js"
-fetch "$jsd/marked@$MARKED/marked.min.js"                 "$vendor/marked@$MARKED/marked.min.js"
+fetch "$jsd/marked@$MARKED/lib/marked.umd.js"             "$vendor/marked@$MARKED/marked.umd.js"
 fetch "$jsd/dompurify@$DOMPURIFY/dist/purify.min.js"      "$vendor/dompurify@$DOMPURIFY/purify.min.js"
 fetch "$jsd/@xterm/xterm@$XTERM/css/xterm.css"            "$vendor/xterm@$XTERM/xterm.css"
-fetch "$jsd/@xterm/xterm@$XTERM/+esm"                     "$vendor/xterm@$XTERM/xterm.mjs"
-fetch "$jsd/@xterm/addon-fit@$ADDON_FIT/+esm"             "$vendor/addon-fit@$ADDON_FIT/addon-fit.mjs"
-fetch "$jsd/@xterm/addon-unicode11@$ADDON_UNICODE11/+esm" "$vendor/addon-unicode11@$ADDON_UNICODE11/addon-unicode11.mjs"
-fetch "$jsd/@xterm/addon-webgl@$ADDON_WEBGL/+esm"         "$vendor/addon-webgl@$ADDON_WEBGL/addon-webgl.mjs"
+fetch_xterm_module xterm "$XTERM"
+fetch_xterm_module addon-fit "$ADDON_FIT"
+fetch_xterm_module addon-unicode11 "$ADDON_UNICODE11"
+fetch_xterm_module addon-webgl "$ADDON_WEBGL"
 fetch "$jsd/yaml@$YAML/+esm"                              "$vendor/yaml@$YAML/yaml.mjs"
 fetch "$jsd/yaml@$YAML/LICENSE"                           "$root/LICENSES/yaml.txt"
 

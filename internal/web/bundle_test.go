@@ -80,7 +80,7 @@ func TestBuildUIBundleErrors(t *testing.T) {
 			// throws in the browser before the bundle assigns its globals.
 			name: "a static import of a vendored module is rejected",
 			sources: fstest.MapFS{
-				"index.js": &fstest.MapFile{Data: []byte("import { Terminal } from '/vendor/xterm@5.5.0/xterm.mjs';\nglobalThis.t = Terminal;\n")},
+				"index.js": &fstest.MapFile{Data: []byte("import { Terminal } from '/vendor/xterm@6.0.0/xterm.mjs';\nglobalThis.t = Terminal;\n")},
 			},
 			want: []string{"xterm.mjs", "must be reached through import()"},
 		},

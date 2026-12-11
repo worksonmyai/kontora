@@ -38,7 +38,7 @@ const CREATE_INPUT_CONTROLS = `<div class="space-y-3">
           </div>
           <input type="text" :id="'new-input-' + input.id" :placeholder="input.placeholder || ''" :aria-required="input.required"
                  x-model="createForm.textInputs[input.key]" @input="createError = null"
-                 class="w-full h-[36px] bg-surface-800 border border-surface-700/50 rounded px-3 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40">
+                 class="w-full h-[36px] bg-surface-800 border border-surface-700/50 rounded px-3 text-sm text-tx-2 font-mono focus:outline-hidden focus:border-accent/40">
           <p x-show="input.fromTemplate" class="text-[11px] text-tx-log mt-1">Kontora uses this input in the generated ticket. The workflow does not read it.</p>
         </div>
       </template>

@@ -72,6 +72,11 @@ function harness() {
     removeChild(n) { n.remove(); return n; }
     after(n) { this.parentNode.insertBefore(n, this.nextSibling); }
     before(n) { this.parentNode.insertBefore(n, this); }
+    replaceWith(n) {
+      if (!this.parentNode || n === this) return;
+      this.parentNode.insertBefore(n, this);
+      this.remove();
+    }
     remove() {
       if (!this.parentNode) return;
       const siblings = this.parentNode.children;
@@ -148,7 +153,7 @@ function harness() {
   });
   window.CustomEvent = ctx.CustomEvent;
   vm.runInContext(source('static/vendor/sortablejs@1.15.7/Sortable.min.js'), ctx);
-  vm.runInContext(source('static/vendor/alpinejs@3.14.8/cdn.min.js'), ctx);
+  vm.runInContext(source('static/vendor/alpinejs@3.17.6/cdn.min.js'), ctx);
   // Do not auto-start the document; initTree/destroyTree below exercise the
   // actual directives without depending on the double's mutation delivery.
   ticks.length = 0;
@@ -293,73 +298,115 @@ test('overflow owners cancel frames, observers and global listeners for both axe
   }
 });
 
-test('epic cancellation restores surviving x-for rows from current keyed state, never saves order', () => {
-  const h = harness();
-  const from = h.mount('epicSortableOwner()', { epicGroup: 'open' });
-  const to = h.mount('epicSortableOwner()', { epicGroup: 'done' });
-  const template = new h.Element('template'); from.appendChild(template);
-  const otherTemplate = new h.Element('template'); to.appendChild(otherTemplate);
-  const card = new h.Element(); card.classList.add('epic-row'); card.dataset.childId = 'child'; from.appendChild(card);
-  template._x_prevKeys = ['child']; template._x_lookup = { child: card };
-  otherTemplate._x_prevKeys = []; otherTemplate._x_lookup = {};
-  const s = start(h, from, card);
-  assert.equal(h.state.epicDragging, true);
-  to.appendChild(card);
-  h.destroy(to);
-  assert.equal(h.state.epicDragging, false);
-  assert.equal(card.parentNode, from);
-  assert.equal(template.nextElementSibling, card);
-  s.options.onEnd({ item: card, from, to });
-  assert.deepEqual(h.state.moves, []);
-  assert.deepEqual(h.state.orders, []);
-  h.destroy(from);
-  assert.deepEqual(h.errors, []);
-});
+function epicList(h, key, ids) {
+  const owner = new h.Element('div', { 'x-data': '{ g: { rows: [] } }' });
+  const list = new h.Element('div', { 'x-data': 'epicSortableOwner()', 'data-epic-group': key });
+  const template = new h.Element('template', { 'x-for': 'r in g.rows', ':key': 'r.id' });
+  template.content = new h.Element('fragment');
+  template.content.appendChild(new h.Element('div', { class: 'epic-row', ':data-child-id': 'r.id' }));
+  const addRow = new h.Element('div', { class: 'epic-row epic-row-add' });
+  list.appendChild(template); list.appendChild(addRow);
+  owner.appendChild(list); h.root.appendChild(owner); h.ctx.Alpine.initTree(owner);
+  const data = h.ctx.Alpine.$data(owner);
+  function update(ids) {
+    data.g = { key, rows: ids.map((id, i) => ({ id, ord: i + 1 })) };
+    h.flush();
+  }
+  update(ids);
+  return { owner, list, template, addRow, update,
+    row: id => list.querySelector(`[data-child-id="${id}"]`),
+    ids: () => list.children.flatMap(row => row.dataset.childId ? [row.dataset.childId] : []),
+  };
+}
+
+for (const removed of ['destination', 'source']) {
+  test(`destroying an epic drag ${removed} restores surviving x-for rows without posting`, () => {
+    const h = harness();
+    const from = epicList(h, 'open', ['child']);
+    const to = epicList(h, 'done', ['stay']);
+    const card = from.row('child'), stay = to.row('stay');
+    const s = start(h, from.list, card);
+    assert.equal(h.state.epicDragging, true);
+    to.list.insertBefore(card, stay);
+    const retired = removed === 'source' ? from : to;
+    const survivor = retired === from ? to : from;
+    retired.owner.remove(); h.destroy(retired.owner);
+    assert.equal(h.state.epicDragging, false);
+    assert.equal(survivor.template.nextElementSibling, removed === 'source' ? stay : card);
+    assert.deepEqual(survivor.ids(), removed === 'source' ? ['stay'] : ['child']);
+    s.options.onEnd({ item: card, from: from.list, to: to.list });
+    assert.deepEqual(h.state.moves, []);
+    assert.deepEqual(h.state.orders, []);
+    h.destroy(survivor.owner);
+    assert.deepEqual(h.errors, []);
+  });
+}
 
 test('normal epic reorder reads the drop order then restores Alpine-owned DOM', () => {
   const h = harness();
-  const list = h.mount('epicSortableOwner()', { epicGroup: 'open' });
-  const template = new h.Element('template'); list.appendChild(template);
-  const a = new h.Element(), b = new h.Element();
-  for (const [row, id] of [[a, 'a'], [b, 'b']]) {
-    row.classList.add('epic-row'); row.dataset.childId = id; list.appendChild(row);
-  }
-  template._x_prevKeys = ['a', 'b']; template._x_lookup = { a, b };
+  const group = epicList(h, 'open', ['a', 'b']);
+  const { list, template, addRow } = group;
+  const a = group.row('a'), b = group.row('b');
   const s = start(h, list, a);
   list.insertBefore(b, a);
   s._onDrop({ type: 'mouseup', cancelable: false, preventDefault() {}, stopPropagation() {} });
   assert.deepEqual(h.state.orders.map((ids) => [...ids]), [['b', 'a']]);
   assert.equal(template.nextElementSibling, a);
   assert.equal(a.nextElementSibling, b);
+  assert.equal(b.nextElementSibling, addRow);
   assert.equal(h.state.epicDragging, false);
   assert.deepEqual(h.state.moves, []);
-  h.destroy(list);
+  // The acknowledged order should move the same keyed nodes.
+  group.update(['b', 'a']);
+  assert.equal(template.nextElementSibling, b);
+  assert.equal(b.nextElementSibling, a);
+  h.destroy(group.owner);
   assert.deepEqual(h.errors, []);
 });
 
-test('epic cancellation reconciles actual Alpine x-for rows including updates during drag', () => {
+test('an epic drop across groups moves status without saving an order', () => {
   const h = harness();
-  const data = h.ctx.Alpine.$data(h.root);
-  data.rows = [{ id: 'child' }];
-  const from = new h.Element('div', { 'x-data': 'epicSortableOwner()', 'data-epic-group': 'open' });
-  const template = new h.Element('template', { 'x-for': 'r in rows', ':key': 'r.id' });
-  template.content = new h.Element('fragment');
-  template.content.appendChild(new h.Element('div', { class: 'epic-row', ':data-child-id': 'r.id' }));
-  from.appendChild(template); h.root.appendChild(from); h.ctx.Alpine.initTree(from);
-  const to = h.mount('epicSortableOwner()', { epicGroup: 'done' });
-  const otherTemplate = new h.Element('template'); to.appendChild(otherTemplate);
-  otherTemplate._x_prevKeys = []; otherTemplate._x_lookup = {};
-  const row = template._x_lookup.child;
-  start(h, from, row); to.appendChild(row);
-  data.rows = [{ id: 'child' }, { id: 'arrived-during-drag' }]; h.flush();
-  h.destroy(to);
-  assert.equal(template._x_lookup.child, row, 'preserves Alpine row identity');
-  assert.deepEqual(from.children.filter((c) => c.dataset.childId).map((c) => c.dataset.childId), ['child', 'arrived-during-drag']);
+  const from = epicList(h, 'open', ['child']);
+  const to = epicList(h, 'done', ['stay']);
+  const row = from.row('child');
+  const s = start(h, from.list, row);
+  to.list.insertBefore(row, to.row('stay'));
+  s._onDrop({ type: 'mouseup', cancelable: false, preventDefault() {}, stopPropagation() {} });
+  assert.equal(from.row('child'), row);
+  assert.deepEqual(to.ids(), ['stay']);
   assert.equal(h.state.epicDragging, false);
-  assert.deepEqual(h.state.moves, []); assert.deepEqual(h.state.orders, []);
-  h.destroy(from);
+  assert.deepEqual(h.state.moves, [['child', 'done']]);
+  assert.deepEqual(h.state.orders, []);
+  h.destroy(to.owner); h.destroy(from.owner);
   assert.deepEqual(h.errors, []);
 });
+
+for (const updatedOrder of [['child', 'arrived-during-drag'], ['arrived-during-drag', 'child']]) {
+  test(`epic cancellation keeps live row order and add rows after a stream update: ${updatedOrder}`, () => {
+    const h = harness();
+    const from = epicList(h, 'open', ['child']);
+    const to = epicList(h, 'done', ['stay']);
+    const row = from.row('child');
+    // Keep the drop target alive and cancel by destroying a third list.
+    const other = epicList(h, 'human_review', []);
+    start(h, from.list, row);
+    assert.equal(h.ctx.Sortable.ghost.hasAttribute('x-ignore'), true);
+    assert.equal(row.hasAttribute('x-ignore'), false);
+    to.list.insertBefore(row, to.row('stay'));
+    from.update(updatedOrder);
+    h.destroy(other.owner);
+    assert.equal(from.row('child'), row, 'preserves Alpine row identity');
+    assert.deepEqual(from.ids(), updatedOrder);
+    assert.deepEqual(to.ids(), ['stay']);
+    assert.equal(from.list.children.at(-1), from.addRow);
+    assert.equal(to.list.children.at(-1), to.addRow);
+    assert.equal(h.state.epicDragging, false);
+    assert.deepEqual(h.state.moves, []);
+    assert.deepEqual(h.state.orders, []);
+    h.destroy(to.owner); h.destroy(from.owner);
+    assert.deepEqual(h.errors, []);
+  });
+}
 
 for (const expression of ["boardSortableOwner('open')", 'epicSortableOwner()']) {
 test(`shipped Alpine x-if remounts ${expression} without retaining resources`, () => {

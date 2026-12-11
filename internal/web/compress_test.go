@@ -165,8 +165,8 @@ func TestStaticAssets_CacheControl(t *testing.T) {
 		path string
 		want string
 	}{
-		{"/vendor/alpinejs@3.14.8/cdn.min.js", cacheImmutable},
-		{"/vendor/xterm@5.5.0/xterm.css", cacheImmutable},
+		{"/vendor/alpinejs@3.17.6/cdn.min.js", cacheImmutable},
+		{"/vendor/xterm@6.0.0/xterm.css", cacheImmutable},
 		{"/", cacheRevalidate},
 		{"/app.js", cacheRevalidate},
 		{"/manifest.webmanifest", cacheRevalidate},

@@ -24,7 +24,7 @@ function inputFields(prefix) {
         <label class="flex flex-col gap-1 font-mono text-[13px] text-tx-3">
           <span x-text="row.label + (row.required ? ' *' : '')"></span>
           <input type="text" x-model="row.value" @input="ticketInputCurrentDraft().error = ''" :aria-required="row.required || null" :placeholder="row.placeholder"
-                 class="h-[36px] max-md:h-[44px] w-full rounded border border-surface-700/50 bg-surface-800 px-3 text-sm max-md:text-[16px] text-tx-2 focus:outline-none focus:border-accent/60">
+                 class="h-[36px] max-md:h-[44px] w-full rounded border border-surface-700/50 bg-surface-800 px-3 text-sm max-md:text-[16px] text-tx-2 focus:outline-hidden focus:border-accent/60">
         </label>
       </template>
     </div>

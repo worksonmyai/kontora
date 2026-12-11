@@ -44,6 +44,7 @@ var EPIC_GROUPS = [
 ];
 
 export function kontoraEpics() {
+  const sortableLists = new Map();
   return {
     // The rail has its own rollups. Only the open epic loads children.
     epics: [],
@@ -1062,33 +1063,38 @@ export function kontoraEpics() {
       });
     },
 
-    // Restore Sortable's moved rows to Alpine's current keyed order, not a pre-SSE snapshot.
-    // The template fields belong to shipped Alpine 3.14.8.
     _epicRestoreRows() {
-      function restore() {
-        document.querySelectorAll('[data-epic-group]').forEach(function (list) {
-          var template = list.querySelector('template');
-          if (!template || !template._x_lookup || !template._x_prevKeys) return;
-          var rows = template._x_prevKeys.map((key) => template._x_lookup[key]).filter(Boolean);
-          var at = template;
-          rows.forEach(function (row) {
+      if (!sortableLists.size) return;
+      Alpine.mutateDom(() => {
+        const groups = new Map();
+        for (const [list, { template, addRow }] of sortableLists) {
+          groups.set(Alpine.$data(list).g, { list, template, addRow, rows: [] });
+        }
+        // A moved row still has its own x-for scope. Use its group and latest
+        // ordinal, since a stream update can change the order during the drag.
+        for (const list of sortableLists.keys()) {
+          for (const row of list.children) {
+            if (!row.matches('.epic-row:not(.epic-row-add)')) continue;
+            const { g, r } = Alpine.$data(row);
+            if (r) groups.get(g)?.rows.push({ row, ord: r.ord });
+          }
+        }
+        for (const { list, template, addRow, rows } of groups.values()) {
+          let at = template;
+          for (const { row } of rows.sort((a, b) => a.ord - b.ord)) {
             if (at.nextElementSibling !== row) list.insertBefore(row, at.nextElementSibling);
             at = row;
-          });
-          // A removed source group can have left a foreign row in this list.
-          Array.from(list.children).forEach(function (row) {
-            if (row.matches('.epic-row:not(.epic-row-add)') && rows.indexOf(row) < 0) row.remove();
-          });
-        });
-      }
-      if (typeof Alpine !== 'undefined') Alpine.mutateDom(restore);
-      else restore();
+          }
+          // An x-for update can swap the dragged row with the footer.
+          if (addRow && at.nextElementSibling !== addRow) list.insertBefore(addRow, at.nextElementSibling);
+        }
+      });
     },
 
     epicInitSortable(el) {
       if (this.isMobile) return;
       var self = this;
-      return mountSortableResource(el, {
+      const dispose = mountSortableResource(el, {
         group: { name: 'epic-children', put: to => !!self._epicDropStatus(to.el.dataset.epicGroup) },
         animation: 150,
         handle: '.epic-row-handle',
@@ -1096,6 +1102,8 @@ export function kontoraEpics() {
         ghostClass: 'sortable-ghost',
         dragClass: 'sortable-drag',
         onStart: function (evt) {
+          // The fallback drag image is a clone without the row's x-for scope.
+          Sortable.ghost?.setAttribute('x-ignore', '');
           self.epicDragging = true;
           if (evt?.item) evt.item._epicDragOwner = self.selectedEpic?.id;
           if (evt?.item) {
@@ -1130,6 +1138,14 @@ export function kontoraEpics() {
         self.epicDragging = false;
         self._epicRestoreRows();
       });
+      const template = el.querySelector('template');
+      if (template) sortableLists.set(el, { template, addRow: el.querySelector('.epic-row-add') });
+      return () => {
+        // Keep the list available during cancellation. Its x-for teardown
+        // runs after the Sortable owner and can then remove its own rows.
+        try { dispose(); }
+        finally { sortableLists.delete(el); }
+      };
     },
 
     _epicDropStatus(group) {

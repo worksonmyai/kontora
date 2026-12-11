@@ -2391,34 +2391,24 @@ export function kontoraDetail() {
     // Source offset of each top-level rendered block, or null when the source
     // and the token stream cannot be lined up.
     //
-    // Do not replace the cursor walk with a running sum of raw.length. marked
-    // consumes a top-level link-reference definition ("[ref]: https://…")
-    // without pushing a token, which silently shortens every later offset, and
-    // it appends a synthetic newline to raw in some paragraph sequences, after
-    // which raw is no longer a substring of the source. Re-finding each raw
-    // heals the first case and gives up on the second.
+    // Marked emits spaces and link-reference definitions as tokens but renders
+    // neither. Count their source length without adding a block offset. Match
+    // at the cursor so repeated text cannot hide a gap in the token stream.
     //
-    // The caller must still compare the length against the rendered container's
-    // children. DOMPurify drops comment nodes, so a markdown comment is one
-    // token and no element, and every offset after it names the wrong block.
+    // The caller must still check the number of rendered children. For example,
+    // DOMPurify drops HTML comments after Marked has counted them as blocks.
     bodyBlockOffsets(md) {
       var src = (md || '').replace(/\r\n|\r/g, '\n');
       if (this._blockOffsetsSrc === src) return this._blockOffsetsFor;
       var offsets = [];
       try {
-        var tokens = marked.lexer(src).filter(function (t) { return t.type !== 'space'; });
         var cursor = 0;
-        for (var i = 0; i < tokens.length; i++) {
-          var raw = tokens[i].raw;
-          var off = cursor;
-          if (!raw) { offsets = null; break; }
-          if (src.substr(cursor, raw.length) !== raw) {
-            off = src.indexOf(raw, cursor);
-            if (off < 0) { offsets = null; break; }
-          }
-          offsets.push(off);
-          cursor = off + raw.length;
+        for (const { type, raw } of marked.lexer(src)) {
+          if (!raw || !src.startsWith(raw, cursor)) { offsets = null; break; }
+          if (type !== 'space' && type !== 'def') offsets.push(cursor);
+          cursor += raw.length;
         }
+        if (cursor !== src.length) offsets = null;
       } catch (e) {
         offsets = null;
       }

@@ -23,9 +23,9 @@
        build calls Alpine.start() as it loads, which mounts the board's
        Sortable owners. Sortable has to be defined by then. -->
   <script defer src="/vendor/sortablejs@1.15.7/Sortable.min.js"></script>
-  <script defer src="/vendor/marked@15.0.12/marked.min.js"></script>
+  <script defer src="/vendor/marked@18.4.1/marked.umd.js"></script>
   <script defer src="/vendor/dompurify@3.5.1/purify.min.js"></script>
-  <script defer src="/vendor/alpinejs@3.14.8/cdn.min.js"></script>
+  <script defer src="/vendor/alpinejs@3.17.6/cdn.min.js"></script>
   <link rel="stylesheet" href="/vendor/fonts/fonts.css">
   <!-- Not deferred: it must set data-theme before first paint, and the
        palettes it selects between live in app.css. -->
@@ -657,6 +657,7 @@
       border-color: rgba(var(--edge-card), .62);
     }
     .kt-card.is-merged:not(:hover, :focus-within, .is-selected, .menu-open) .card-title { color: rgb(var(--tx-2)); }
+    .board-column-cards > :not([hidden]) ~ :not([hidden]) { margin-top: .5rem; }
     #board-cols .col-divider {
       display: flex;
       align-items: center;
@@ -1408,7 +1409,7 @@
                @keydown.arrow-right="paletteDrillFromKey($event)"
                @keydown.backspace="if (!paletteQuery && paletteScope) { $event.preventDefault(); palettePop(); }"
                @keydown.arrow-left="if (!paletteQuery && paletteScope) { $event.preventDefault(); palettePop(); }"
-               class="flex-1 min-w-0 bg-transparent border-0 outline-none p-0 font-mono text-[13px] text-tx placeholder-surface-600">
+               class="flex-1 min-w-0 bg-transparent border-0 outline-hidden p-0 font-mono text-[13px] text-tx placeholder-surface-600">
         <span class="shrink-0 font-mono text-[10px] text-tx-faint border border-edge-input rounded px-1.5 py-0.5">esc</span>
       </div>
 
@@ -1513,7 +1514,7 @@
                  vertical padding, so a padded select ends up shorter than the
                  input beside it. -->
             <select id="init-pipeline" x-model="initForm.pipelineChoice" @change="onInitPipelineChange()" :required="initForm.chooseWorkflow"
-                    class="w-full box-border h-[39px] bg-surface-800 border border-edge-input rounded-[7px] px-[12px] font-mono text-[13px] text-tx focus:outline-none focus:border-accent">
+                    class="w-full box-border h-[39px] bg-surface-800 border border-edge-input rounded-[7px] px-[12px] font-mono text-[13px] text-tx focus:outline-hidden focus:border-accent">
               <template x-if="initForm.chooseWorkflow"><option value="" :selected="!initForm.pipelineChoice" disabled>Choose a workflow</option></template>
               <template x-if="initForm.canInheritPipeline">
                 <option value="inherit" x-text="inheritedPipelineLabel(_initInherited)"></option>
@@ -1545,14 +1546,14 @@
             <div class="flex flex-col gap-[7px] min-w-0">
               <label for="init-path" class="font-mono text-[11px] tracking-[.06em] uppercase text-tx-faint">path <span class="text-accent">*</span></label>
               <input id="init-path" x-model="initForm.path" @input="onInitPathChange()" type="text" required
-                     class="w-full box-border h-[39px] bg-surface-800 border border-edge-input rounded-[7px] px-[12px] font-mono text-[13px] text-tx focus:outline-none focus:border-accent"
+                     class="w-full box-border h-[39px] bg-surface-800 border border-edge-input rounded-[7px] px-[12px] font-mono text-[13px] text-tx focus:outline-hidden focus:border-accent"
                      placeholder="~/projects/myrepo">
             </div>
           </div>
           <div class="flex flex-col gap-[7px]">
             <label for="init-branch" class="font-mono text-[11px] tracking-[.06em] uppercase text-tx-faint">branch</label>
             <input id="init-branch" x-model="initForm.branch" type="text"
-                   class="w-full box-border h-[39px] bg-surface-800 border border-edge-input rounded-[7px] px-[12px] font-mono text-[13px] text-tx focus:outline-none focus:border-accent"
+                   class="w-full box-border h-[39px] bg-surface-800 border border-edge-input rounded-[7px] px-[12px] font-mono text-[13px] text-tx focus:outline-hidden focus:border-accent"
                    placeholder="override the automatic name">
             <div x-show="initBranchResolved()" class="flex items-center gap-[7px] min-w-0">
               <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-surface-600 shrink-0"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
@@ -1747,7 +1748,7 @@
       </div>
       <textarea x-model="archiveNoteDraft" rows="3" placeholder="Why (optional) — e.g. superseded by kon-244"
                 @keydown.escape.stop="closeArchivePrompt()"
-                class="w-full resize-y font-mono text-[12px] leading-[1.6] rounded-[7px] bg-surface-850 border border-edge-input text-tx placeholder-surface-600 px-2.5 py-2 focus:outline-none focus:border-accent transition-colors"></textarea>
+                class="w-full resize-y font-mono text-[12px] leading-[1.6] rounded-[7px] bg-surface-850 border border-edge-input text-tx placeholder-surface-600 px-2.5 py-2 focus:outline-hidden focus:border-accent transition-colors"></textarea>
       <span class="font-mono text-[11px] text-err" x-show="archivePromptError" x-text="archivePromptError"></span>
       <div class="flex items-center justify-end gap-2">
         <button type="button" data-dialog-initial @click="closeArchivePrompt()" :disabled="archiveSubmitting"
@@ -1883,7 +1884,7 @@
             <input x-model="tokenInput" type="password" autocomplete="current-password" required
                  x-ref="tokenField" data-dialog-initial
                  @input="authError = null"
-                 class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40"
+                 class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-hidden focus:border-accent/40"
                  placeholder="web token">
             <p x-show="authError" x-cloak class="text-[13px] text-err mt-2" x-text="authError"></p>
           </div>
@@ -1936,7 +1937,7 @@
             <input id="board-filter" type="text" x-model="searchQuery" @input.debounce.400ms="boardFilterWriteURL()"
                    @change="boardFilterWriteURL()" @keydown.escape="$el.blur()"
                    placeholder="Search tickets" aria-label="Search tickets"
-                   class="w-full h-[30px] pl-[32px] pr-[32px] text-[13px] font-sans rounded-[7px] bg-surface-900 border border-edge-input text-tx placeholder:text-tx-4 focus:outline-none focus:border-accent transition-colors"
+                   class="w-full h-[30px] pl-[32px] pr-[32px] text-[13px] font-sans rounded-[7px] bg-surface-900 border border-edge-input text-tx placeholder:text-tx-4 focus:outline-hidden focus:border-accent transition-colors"
                    data-tip="Search by title, ticket ID, repository folder name, or pipeline. Use project:name for partial matches or project:=name for exact matches. Other keys: agent, machine, epic, active and is.">
             <button type="button" x-show="searchQuery" @click="clearSearch()" aria-label="Clear search" class="absolute right-2 text-tx-4 hover:text-tx-2">
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -2291,7 +2292,7 @@
                   <div class="contents">
                     <label for="move-run-workflow" class="font-mono text-[11px]" :class="'pipeline' in view.changes ? 'text-accent-bright' : 'text-tx-log'">workflow</label>
                     <select id="move-run-workflow" x-ref="moveRunWorkflow" x-model="moveRunDraft.pipeline"
-                            class="w-full h-[30px] min-w-0 bg-surface-800 border border-surface-700/50 rounded px-2 font-mono text-[12px] text-tx-2 focus:outline-none focus:border-accent/40">
+                            class="w-full h-[30px] min-w-0 bg-surface-800 border border-surface-700/50 rounded px-2 font-mono text-[12px] text-tx-2 focus:outline-hidden focus:border-accent/40">
                       <template x-if="view.storedOption">
                         <option :value="view.storedOption" :selected="view.missing" x-text="view.storedOption + ' (stored)'"></option>
                       </template>
@@ -2321,7 +2322,7 @@
                       <div class="contents">
                         <label :for="'move-run-' + key" class="font-mono text-[11px]" :class="key in view.changes ? 'text-accent-bright' : 'text-tx-log'" x-text="label"></label>
                         <input type="text" :id="'move-run-' + key" x-model="moveRunDraft[key]" :placeholder="placeholder" :disabled="!!ticketStoredPR(moveRunReviewed)"
-                               @input="if (key === 'path') moveRunPathChanged()" class="w-full h-[30px] min-w-0 bg-surface-800 border border-surface-700/50 rounded px-2 font-mono text-[12px] text-tx-2 focus:outline-none focus:border-accent/40 disabled:opacity-50">
+                               @input="if (key === 'path') moveRunPathChanged()" class="w-full h-[30px] min-w-0 bg-surface-800 border border-surface-700/50 rounded px-2 font-mono text-[12px] text-tx-2 focus:outline-hidden focus:border-accent/40 disabled:opacity-50">
                       </div>
                     </template>
                     <p x-show="ticketStoredPR(moveRunReviewed)" class="col-start-2 text-[11px] text-tx-3">Path, branch and base follow the linked pull request.</p>
@@ -2518,7 +2519,7 @@
                     :aria-current="selectedEpic?.id === e.id ? 'page' : null"
                     :title="e.title || e.id">
               <span class="flex items-center gap-2 min-w-0 w-full">
-                <span class="w-[3px] h-3 rounded-sm shrink-0"
+                <span class="w-[3px] h-3 rounded-xs shrink-0"
                       :data-pipe-color="pipelineColorByName(e.id)"
                       style="background: hsl(var(--pipe-h, 240 10% 55%))"></span>
                 <span class="sidebar-epic-title flex-1 min-w-0 truncate text-[12.5px] leading-4"
@@ -2807,7 +2808,7 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
                 <span x-text="'more'"></span>
               </div>
-              <div class="flex-1 min-h-0 flex flex-col overflow-y-auto no-scrollbar space-y-2 px-0.5 pb-2 rounded-lg"
+              <div class="board-column-cards flex-1 min-h-0 flex flex-col overflow-y-auto no-scrollbar px-0.5 pb-2 rounded-lg"
                    x-ref="colList" :id="'col-' + col.key" :data-drop-status="col.dropStatus"
                    x-data="boardSortableOwner(col.key)">
                 <!-- Cards are injected by renderColumn() in ui/board.js. -->
@@ -3392,7 +3393,7 @@
                             @blur="blurBodyEdit()"
                             @keydown.escape="$event.stopPropagation(); exitBodyEdit()"
                             @keydown.enter="if ($event.metaKey || $event.ctrlKey) { $event.preventDefault(); exitBodyEdit(); }"
-                            class="w-full min-h-[148px] overflow-hidden resize-none focus:outline-none"
+                            class="w-full min-h-[148px] overflow-hidden resize-none focus:outline-hidden"
                             spellcheck="false"></textarea>
                         </div>
                       </template>
@@ -3503,7 +3504,7 @@
                   <span class="contents">
                     <span class="text-tx-log">stage</span>
                     <template x-if="ticketCanControl(selectedTicket) && canSetStage() && setStageOpen">
-                      <select aria-label="Stage" class="max-w-full text-[11px] font-mono bg-surface-800 text-tx-3 border border-edge-input rounded px-1 py-0.5 outline-none focus:border-accent/40"
+                      <select aria-label="Stage" class="max-w-full text-[11px] font-mono bg-surface-800 text-tx-3 border border-edge-input rounded px-1 py-0.5 outline-hidden focus:border-accent/40"
                               @change="setStage($event.target.value); setStageOpen = false"
                               @blur="setStageOpen = false"
                               x-init="$nextTick(() => $el.focus())">
@@ -3609,7 +3610,7 @@
                   <template x-if="canSchedule(selectedTicket) && scheduleEditing">
                     <span class="flex flex-wrap items-center gap-1.5">
                       <input type="datetime-local" aria-label="Scheduled start" x-model="scheduleDraft" :min="scheduleMin()"
-                             class="max-w-full text-[11px] font-mono bg-surface-800 text-tx-3 border border-edge-input rounded px-1 py-0.5 outline-none focus:border-accent/40">
+                             class="max-w-full text-[11px] font-mono bg-surface-800 text-tx-3 border border-edge-input rounded px-1 py-0.5 outline-hidden focus:border-accent/40">
                       <button type="button" class="font-sans text-[12px] text-accent hover:underline disabled:opacity-50"
                               :disabled="scheduleSubmitting" @click="submitSchedule()">Save</button>
                       <button type="button" class="font-sans text-[12px] text-tx-log hover:text-tx-2"
@@ -3855,7 +3856,7 @@
             <template x-for="g in epicGroups()" :key="g.key">
               <div class="flex flex-col mb-[18px]">
                 <button type="button" @click="epicToggleGroup(g.key)" class="flex items-center gap-2.5 pb-[7px] text-left">
-                  <span class="w-1.5 h-1.5 rounded-sm shrink-0" :style="'background: hsl(var(' + g.hue + '))'"></span>
+                  <span class="w-1.5 h-1.5 rounded-xs shrink-0" :style="'background: hsl(var(' + g.hue + '))'"></span>
                   <span class="font-mono text-[10.5px] font-bold tracking-[.1em] uppercase"
                         :style="'color: hsl(var(' + g.hue + '))'" x-text="g.label"></span>
                   <span class="font-mono num text-[10.5px] text-surface-600" x-text="g.count"></span>
@@ -3890,7 +3891,7 @@
                            :disabled="epicAddBusy"
                            placeholder="Add a sub-ticket — title, then ⏎"
                            aria-label="New sub-ticket title"
-                           class="epic-add-title bg-transparent border-none outline-none text-[13.5px] text-tx placeholder-surface-600 min-w-0">
+                           class="epic-add-title bg-transparent border-none outline-hidden text-[13.5px] text-tx placeholder-surface-600 min-w-0">
                   </div>
                 </div>
               </div>
@@ -3941,7 +3942,7 @@
                   @blur="epicBlurBriefEdit()"
                   @keydown.escape="$event.stopPropagation(); epicExitBriefEdit()"
                   @keydown.enter="if ($event.metaKey || $event.ctrlKey) { $event.preventDefault(); epicExitBriefEdit(); }"
-                  class="w-full min-h-[200px] overflow-hidden resize-none focus:outline-none"
+                  class="w-full min-h-[200px] overflow-hidden resize-none focus:outline-hidden"
                   spellcheck="false"></textarea>
               </div>
             </template>
@@ -4029,7 +4030,7 @@
             <div x-show="!createForm.templateID">
               <label for="new-title" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>Title *</label>
               <input id="new-title" x-model="createForm.title" type="text" :required="!createForm.templateID"
-                     class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40"
+                     class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-1.5 text-sm text-tx-2 font-mono focus:outline-hidden focus:border-accent/40"
                      placeholder="Short, descriptive ticket title">
             </div>
 
@@ -4037,7 +4038,7 @@
               <label for="new-path" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>Path * <span x-show="createPRDetails()" class="ml-auto font-mono text-[10.5px] text-accent-bright" x-text="'from PR #' + createPRDetails()?.number"></span></label>
               <input id="new-path" :value="createRepoFields().path" @input="createSetRepoField('path', $event.target.value)"
                      type="text" :list="createPRDetails() ? null : 'new-project-paths'" :required="!createForm.templateID || createTemplateNeedsPath()" :readonly="!!createPRDetails()"
-                     class="w-full border border-surface-700/50 rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:border-accent/40"
+                     class="w-full border border-surface-700/50 rounded px-3 py-1.5 text-sm font-mono focus:outline-hidden focus:border-accent/40"
                      :class="createPRDetails() ? 'bg-surface-850 text-tx-3' : 'bg-surface-800 text-tx-2'" placeholder="~/projects/myrepo">
               <datalist id="new-project-paths"><template x-for="project in configCache?.projects || []" :key="project.path"><option :value="project.path" x-text="project.name"></option></template></datalist>
               <p x-show="!createPRDetails()" class="text-[11px] text-surface-600 mt-0.5">Choose a configured project or enter a repository path on the daemon host. <code>~/</code> refers to the daemon user’s home directory.</p>
@@ -4048,7 +4049,7 @@
             <div x-show="!createForm.templateID">
               <label for="new-body" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><line x1="17" y1="10" x2="3" y2="10"/><line x1="21" y1="6" x2="3" y2="6"/><line x1="21" y1="14" x2="3" y2="14"/><line x1="17" y1="18" x2="3" y2="18"/></svg>Body</label>
               <textarea id="new-body" x-model="createForm.body" rows="6"
-                        class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-2 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40 resize-y"
+                        class="w-full bg-surface-800 border border-surface-700/50 rounded px-3 py-2 text-sm text-tx-2 font-mono focus:outline-hidden focus:border-accent/40 resize-y"
                         placeholder="Ticket description (markdown). Acceptance criteria, links, context."></textarea>
             </div>
 
@@ -4094,7 +4095,7 @@
                   <div class="new-form-date flex items-center gap-2 h-9 px-2.5 bg-surface-800 rounded border"
                        :class="createScheduleISO() ? 'sched-input-set' : (createScheduleError() ? 'border-err/50' : 'border-surface-700/50')">
                     <input id="new-scheduled-at" aria-label="Scheduled date and time or delay" x-model="createForm.scheduled_at" type="text" aria-describedby="new-schedule-format"
-                           class="flex-1 min-w-0 bg-transparent font-mono text-sm text-tx-2 focus:outline-none"
+                           class="flex-1 min-w-0 bg-transparent font-mono text-sm text-tx-2 focus:outline-hidden"
                            placeholder="2099-09-01 09:00">
                     <!-- The native picker writes into a hidden field; the text
                          field keeps the spelling a person types. -->
@@ -4173,7 +4174,7 @@
               <div x-show="!createForm.templateID && createForm.kind !== 'epic'" class="min-w-0">
                 <label for="new-pipeline" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>Workflow</label>
                 <select id="new-pipeline" x-model="createForm.pipelineChoice" @change="onPipelineChange()"
-                        class="w-full h-[36px] bg-surface-800 border border-surface-700/50 rounded px-2 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40">
+                        class="w-full h-[36px] bg-surface-800 border border-surface-700/50 rounded px-2 text-sm text-tx-2 font-mono focus:outline-hidden focus:border-accent/40">
                   <option value="inherit" x-text="inheritedPipelineLabel(createPipelineDefaults())"></option>
                   <option value="none">none (single run, no stages)</option>
                   <template x-for="p in configCache?.pipelines || []" :key="p">
@@ -4188,7 +4189,7 @@
               <div x-show="createForm.templateID || createForm.kind !== 'epic'" class="min-w-0">
                 <label for="new-status" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><circle cx="12" cy="12" r="10"/></svg>Status</label>
                 <select id="new-status" x-model="createForm.status" x-show="!createSchedulePinned()"
-                        class="w-full h-[36px] bg-surface-800 border border-surface-700/50 rounded px-2 text-sm text-tx-2 font-mono focus:outline-none focus:border-accent/40">
+                        class="w-full h-[36px] bg-surface-800 border border-surface-700/50 rounded px-2 text-sm text-tx-2 font-mono focus:outline-hidden focus:border-accent/40">
                   <option value="open">Draft (Open)</option>
                   <option value="todo">Queued</option>
                 </select>
@@ -4211,7 +4212,7 @@
             <div x-show="!createForm.templateID">
               <label for="new-branch" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>Branch <span x-show="createPRDetails()" class="ml-auto font-mono text-[10.5px] text-accent-bright" x-text="'from PR #' + createPRDetails()?.number"></span></label>
               <input id="new-branch" :value="createRepoFields().branch" @input="createSetRepoField('branch', $event.target.value)" type="text" :readonly="!!createPRDetails()"
-                     class="w-full border border-surface-700/50 rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:border-accent/40"
+                     class="w-full border border-surface-700/50 rounded px-3 py-1.5 text-sm font-mono focus:outline-hidden focus:border-accent/40"
                      :class="createPRDetails() ? 'bg-surface-850 text-tx-3' : 'bg-surface-800 text-tx-2'" placeholder="daemon assigns branch when run starts">
               <p class="text-[11px] text-surface-600 mt-0.5" x-text="createPRDetails() ? 'The worktree starts from this branch on GitHub, even if it is not on the daemon host yet.' : 'Enter a branch only to override automatic naming.'"></p>
             </div>
@@ -4219,7 +4220,7 @@
             <div x-show="!createForm.templateID">
               <label for="new-base-branch" class="text-[13px] font-mono text-tx-3 mb-1 flex items-center gap-1.5"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="opacity-50"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>Base branch <span x-show="createPRDetails()" class="ml-auto font-mono text-[10.5px] text-accent-bright" x-text="'from PR #' + createPRDetails()?.number"></span></label>
               <input id="new-base-branch" :value="createRepoFields().base_branch" @input="createSetRepoField('base_branch', $event.target.value)" type="text" :readonly="!!createPRDetails()"
-                     class="w-full border border-surface-700/50 rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:border-accent/40"
+                     class="w-full border border-surface-700/50 rounded px-3 py-1.5 text-sm font-mono focus:outline-hidden focus:border-accent/40"
                      :class="createPRDetails() ? 'bg-surface-850 text-tx-3' : 'bg-surface-800 text-tx-2'" placeholder="repo default">
               <p x-show="!createPRDetails()" class="text-[11px] text-surface-600 mt-0.5">Branch the work branch starts from. Leave empty for the repository's default branch.</p>
             </div>
@@ -4505,7 +4506,7 @@
                 <section aria-labelledby="automation-schedule-heading" class="automations-editor-section flex flex-col gap-3">
                   <h2 id="automation-schedule-heading" class="text-sm font-semibold text-tx-hi">Timing</h2>
                   <div class="automations-editor-schedule-fields gap-3">
-                    <div class="flex flex-col gap-2"><label for="automation-schedule" class="text-[13px] font-mono text-tx-3">Schedule <span x-show="!automationsDraft.on?.length" class="text-accent">*</span></label><div class="flex items-center h-9 automations-editor-schedule-input px-2.5 bg-surface-800 rounded border" :class="automationsPreviewError ? 'border-err/50' : automationsPreviewValidKey ? 'border-st-open/50' : 'border-surface-700/50'"><input id="automation-schedule" :required="!automationsDraft.on?.length" x-model="automationsDraft.schedule" :aria-invalid="!!automationsPreviewError" aria-describedby="automation-schedule-format automation-schedule-help" class="flex-1 min-w-0 bg-transparent text-sm font-mono text-tx-2 border-0 outline-none" placeholder="0 9 * * 1-5"></div><p id="automation-schedule-format" class="text-[11px] text-surface-600">Use cron or an interval, such as 30m or 6h.</p></div>
+                    <div class="flex flex-col gap-2"><label for="automation-schedule" class="text-[13px] font-mono text-tx-3">Schedule <span x-show="!automationsDraft.on?.length" class="text-accent">*</span></label><div class="flex items-center h-9 automations-editor-schedule-input px-2.5 bg-surface-800 rounded border" :class="automationsPreviewError ? 'border-err/50' : automationsPreviewValidKey ? 'border-st-open/50' : 'border-surface-700/50'"><input id="automation-schedule" :required="!automationsDraft.on?.length" x-model="automationsDraft.schedule" :aria-invalid="!!automationsPreviewError" aria-describedby="automation-schedule-format automation-schedule-help" class="flex-1 min-w-0 bg-transparent text-sm font-mono text-tx-2 border-0 outline-hidden" placeholder="0 9 * * 1-5"></div><p id="automation-schedule-format" class="text-[11px] text-surface-600">Use cron or an interval, such as 30m or 6h.</p></div>
                     <div class="flex flex-col gap-1"><label for="automation-timezone" class="text-[13px] font-mono text-tx-3">Timezone</label><input id="automation-timezone" required list="automation-timezones" x-model="automationsDraft.timezone" class="h-9 bg-surface-800 border border-surface-700/50 rounded px-3 text-sm text-tx-2 font-mono focus:border-accent/40" placeholder="UTC"><datalist id="automation-timezones"><option value="UTC"></option><template x-for="zone in automationsTimezones" :key="zone"><option :value="zone"></option></template></datalist></div>
                   </div>
                   <div role="group" aria-label="Schedule presets" class="flex flex-wrap gap-1.5"><template x-for="preset in automationsPresets" :key="preset.value"><button type="button" @click="automationsDraft.schedule = preset.value; automationsDraftChanged()" :aria-pressed="automationsDraft.schedule === preset.value" class="font-mono text-[11px] px-2.5 py-1 rounded-full border" :class="automationsDraft.schedule === preset.value ? 'text-st-open bg-st-open/10 border-st-open/40' : 'bg-surface-900 border-edge-input text-tx-3'" x-text="preset.label"></button></template></div>
@@ -5047,7 +5048,7 @@
                    @input="archiveResetWindow()"
                    @keydown.escape.stop="archiveQuery ? archiveQuery = '' : $el.blur()"
                    placeholder="Filter archive, or project:web agent:codex"
-                   class="w-full h-[30px] pl-8 pr-[62px] text-[12px] font-mono rounded-[7px] bg-surface-900 border border-edge-input text-tx placeholder-surface-600 focus:outline-none focus:border-accent transition-colors"
+                   class="w-full h-[30px] pl-8 pr-[62px] text-[12px] font-mono rounded-[7px] bg-surface-900 border border-edge-input text-tx placeholder-surface-600 focus:outline-hidden focus:border-accent transition-colors"
                    title="Filter by id, title, branch, project or agent. project:, agent:, pipeline:, status: and branch: narrow to one field.">
             <span x-show="archiveQuery" class="absolute right-2 font-mono text-[10px] text-tx-faint pointer-events-none">esc</span>
             <!-- ⌘K opens the command palette everywhere in this app, so the
@@ -5538,7 +5539,7 @@
                   <svg class="mobile-settings-search-icon" x-show="isMobile" x-cloak width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path stroke-linecap="round" d="M21 21l-6-6m2-5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z"/></svg>
                   <input id="settings-search-compact" x-ref="settingsCompactSearch" type="search" aria-label="Search settings" x-model="settingsQuery" placeholder="Search settings"
                          @input="settingsQueryChanged()" @keydown.escape="if (settingsQuery) { $event.stopPropagation(); settingsQuery = ''; settingsQueryChanged() }"
-                         class="min-w-0 px-2.5 py-2 rounded bg-surface-900 border border-edge-input text-tx focus:outline-none focus:border-accent">
+                         class="min-w-0 px-2.5 py-2 rounded bg-surface-900 border border-edge-input text-tx focus:outline-hidden focus:border-accent">
                   <button type="button" x-show="settingsQuery" @click="settingsQuery = ''; settingsQueryChanged(); $refs.settingsCompactSearch.focus()" aria-label="Clear settings search"
                           class="rounded border border-edge-input text-tx-3">
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>

@@ -86,7 +86,9 @@ kontora run TICKET_ID
 
 Add the requirements and expected tests before running. Without `--status open`, `kontora new` creates a queued ticket that a running daemon can pick up immediately.
 
-Open http://127.0.0.1:8080 or run `kontora` for the terminal board. When the ticket reaches `human_review`, inspect its changes before closing it. Kontora does not automatically merge the ticket's branch.
+Open http://127.0.0.1:8080 or run `kontora` for the terminal board. For the web board, use Chrome 111 or later, Safari 16.4 or later, or Firefox 128 or later.
+
+When the ticket reaches `human_review`, inspect its changes before closing it. Kontora does not automatically merge the ticket's branch.
 
 See [Getting started](docs/getting-started.md) for monitoring, review, retries, and configuration choices.
 

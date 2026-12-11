@@ -21,7 +21,7 @@ const AGENT_PICKER_CONTROL = `
           @keydown.enter.prevent="openAgentPicker(pickerHost)"
           @keydown.space.prevent="openAgentPicker(pickerHost)"
           @keydown.arrow-down.prevent="openAgentPicker(pickerHost)"
-          class="w-full box-border flex items-center gap-2 bg-surface-800 border font-mono cursor-pointer text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+          class="w-full box-border flex items-center gap-2 bg-surface-800 border font-mono cursor-pointer text-left focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-accent"
           :class="agentPickerTriggerClass(pickerHost)">
     <span class="w-[5px] h-[5px] rounded-full shrink-0" :style="agentPickerDotStyle(agentPickerValue(pickerHost), pickerHost)"></span>
     <span :id="agentPickerValueID(pickerHost)" class="flex-1 min-w-0 truncate" :class="agentPickerValue(pickerHost) ? 'text-tx' : 'text-tx-3'" x-text="agentPickerLabel(pickerHost)"></span>
@@ -39,7 +39,7 @@ const AGENT_PICKER_CONTROL = `
           :disabled="agentPickerDisabled(pickerHost)"
           x-effect="agentPickerOptions(pickerHost); agentPickerSyncNative(pickerHost, $el)"
           @change="agentPickerChoose(pickerHost, $event.target.value, false); agentPickerSyncNative(pickerHost, $el)"
-          class="w-full box-border bg-surface-800 border font-mono focus:outline-none focus:border-accent"
+          class="w-full box-border bg-surface-800 border font-mono focus:outline-hidden focus:border-accent"
           :class="agentPickerFallbackClass(pickerHost)">
     <template x-for="row in agentPickerOptions(pickerHost)" :key="row.key">
       <option :value="row.value" :disabled="row.disabled" x-text="agentPickerOptionLabel(row)"></option>
@@ -66,7 +66,7 @@ const AGENT_PICKER_CONTROL = `
              :aria-controls="agentPickerListID(pickerHost)"
              :aria-activedescendant="agentPickerActiveID(pickerHost)"
              placeholder="filter agents" aria-label="Filter agents"
-             class="flex-1 min-w-0 bg-transparent border-0 outline-none p-0 font-mono text-[12.5px] text-tx placeholder-surface-600">
+             class="flex-1 min-w-0 bg-transparent border-0 outline-hidden p-0 font-mono text-[12.5px] text-tx placeholder-surface-600">
       <span class="font-mono text-[10.5px] text-surface-600 shrink-0" x-text="agentPickerMatchCount(pickerHost)"></span>
     </div>
 

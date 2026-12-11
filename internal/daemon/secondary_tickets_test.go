@@ -135,12 +135,12 @@ func TestSecondaryObservation(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct {
-		label, explicit, want string
-		claims                []string
-		changes               bool
+		label, explicit, want, color string
+		claims                       []string
+		changes                      bool
 	}{
-		{label: "config wins", explicit: "box", want: "box", claims: []string{"studio", "studio"}},
-		{label: "most claims wins", want: "studio", claims: []string{"frost", "studio", "studio"}, changes: true},
+		{label: "config wins", explicit: "box", want: "box", color: "mauve", claims: []string{"studio", "studio"}},
+		{label: "most claims wins", want: "studio", color: "cyan", claims: []string{"frost", "studio", "studio"}, changes: true},
 		{label: "ignore local claims", want: "studio", claims: []string{"test-instance", "test-instance", "studio"}},
 		{label: "tie breaks by name", want: "frost", claims: []string{"studio", "frost"}},
 		{label: "no remote claims", want: "tickets", claims: []string{"test-instance", ""}},
@@ -150,7 +150,7 @@ func TestSecondaryObservation(t *testing.T) {
 			h := newHarness(t)
 			dir := filepath.Join(t.TempDir(), "tickets")
 			require.NoError(t, os.Mkdir(dir, 0o755))
-			h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: dir, Name: tc.explicit}}
+			h.cfg.SecondaryTicketsDirs = []config.SecondaryTicketsDir{{Path: dir, Name: tc.explicit, Color: tc.color}}
 			write := func(i int, claim string) {
 				id := fmt.Sprintf("test-%d", i)
 				body := fmt.Sprintf("---\nid: %s\nstatus: open\nclaimed_by: %q\n---\n# Ticket\n", id, claim)
@@ -166,6 +166,7 @@ func TestSecondaryObservation(t *testing.T) {
 			sources := d.ListTicketSources()
 			require.Len(t, sources, 1)
 			assert.Equal(t, tc.want, sources[0].Name)
+			assert.Equal(t, tc.color, sources[0].InstanceColor)
 			if !tc.changes {
 				return
 			}
@@ -182,6 +183,7 @@ func TestSecondaryObservation(t *testing.T) {
 			}
 			d.setSecondaryUnavailable(sources[0].ID, os.ErrNotExist)
 			assert.Equal(t, "frost", d.ListTicketSources()[0].Name)
+			assert.Equal(t, tc.color, d.ListTicketSources()[0].InstanceColor)
 		})
 	}
 }

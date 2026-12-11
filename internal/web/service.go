@@ -686,12 +686,15 @@ type ConfigInfo struct {
 	// HomeDir is the daemon's home directory used to expand paths starting with ~/.
 	HomeDir string `json:"home_dir,omitempty"`
 	// Runtime identity describes the running daemon, not pending restart-only edits.
-	InstanceName string `json:"instance_name,omitempty"`
-	TicketsDir   string `json:"tickets_dir,omitempty"`
-	TmuxSession  string `json:"tmux_session,omitempty"`
-	TmuxSocket   string `json:"tmux_socket,omitempty"`
-	Theme        string `json:"theme"`
-	Revision     int64  `json:"revision"`
+	InstanceName          string `json:"instance_name,omitempty"`
+	InstanceNameSynthetic bool   `json:"instance_name_synthetic,omitempty"`
+	Hostname              string `json:"hostname,omitempty"`
+	InstanceColor         string `json:"instance_color,omitempty"`
+	TicketsDir            string `json:"tickets_dir,omitempty"`
+	TmuxSession           string `json:"tmux_session,omitempty"`
+	TmuxSocket            string `json:"tmux_socket,omitempty"`
+	Theme                 string `json:"theme"`
+	Revision              int64  `json:"revision"`
 
 	Settings *ConfigSettings `json:"settings,omitempty"`
 

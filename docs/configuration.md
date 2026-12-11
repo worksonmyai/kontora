@@ -144,12 +144,12 @@ tickets_dir: ~/org/tickets
 secondary_tickets_dirs:
   - path: ~/org/team-tickets
     name: studio
+    color: mauve
   - ~/org/shared-backlog
 ```
 
 Each entry is a path string or a mapping with required string `path` and optional
-string `name`. No other keys are accepted. If set, `name` must be non-blank and
-cannot contain a newline.
+strings `name` and `color`. If set, `name` must be non-blank and cannot contain a newline.
 
 The dashboard shows a machine tag on secondary tickets. It uses the configured
 name, the most common `claimed_by` in the folder, or the basename of the resolved
@@ -157,6 +157,10 @@ folder path, in that order. The vote ignores empty claims and claims from this
 daemon. The first name in lexicographic order wins a tie. While a folder is
 unavailable, the running daemon keeps its last resolved name. If the daemon has
 never read the folder, it uses the configured name or the resolved basename.
+
+Kontora picks the tag color based on the resolved name. If the other daemon sets
+`instance_color`, set the same `color` on its folder entry to match the two.
+The folder does not report the other daemon’s settings.
 
 On desktop, hover over a tag to see the folder path. On phone, open the ticket to
 see the folder path. On desktop, click a board-card tag or an available Machines
@@ -404,7 +408,7 @@ pipelines:
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
 | `tickets_dir` | no | `~/.kontora/tickets` | Directory containing ticket markdown files. Overridden by `$TICKETS_DIR`, then `$KONTORA_TICKETS_DIR`, then `--tickets-dir` (see [environment variables](cli.md#environment-variables)). |
-| `secondary_tickets_dirs` | no | `[]` | Additional folders for browsing, editing, and changing idle tickets to non-running statuses. Each entry is a path string or a mapping with required string `path` and optional string `name`. No other keys are accepted. Entries matching the selected primary folder are ignored. Requires restart. See [secondary folders](#secondary-ticket-folders). |
+| `secondary_tickets_dirs` | no | `[]` | Additional folders for browsing, editing, and changing idle tickets to non-running statuses. Each entry is a path string or a mapping with `path` and optional `name` and `color` strings. Kontora ignores entries that match the primary folder. Requires restart. See [secondary folders](#secondary-ticket-folders). |
 | `branch_prefix` | no | `kontora` | Git branch prefix. A project can override it (see [projects](#projects)). |
 | `branch_naming` | no | `mode: slug` | How the daemon names a ticket with an empty `branch` field (see [branch naming](#branch-naming)). |
 | `worktrees_dir` | no | `~/.kontora/worktrees` | Where git worktrees are created. |
@@ -418,7 +422,8 @@ pipelines:
 | `max_concurrent_agents` | no | `3` | Maximum simultaneous worker runs. Epic supervisors use a separate pool. Zero or omission uses `3`; negative values are rejected. Reload changes the limit without stopping running agents. |
 | `max_concurrent_epic_supervisors` | no | `4` | Maximum simultaneous epic supervisors, in addition to worker capacity. Zero or omission uses `4`; negative values are rejected. Reload changes the limit without stopping running supervisors. |
 | `auto_pick_up` | no | `true` | Automatically claim eligible `todo` tickets. Set `false` to require explicit starts for new work. Explicit runs, pipeline continuations, and recovery remain possible. Reloads live; see [pickup behavior](#what-reloads-live). |
-| `instance_name` | no | `os.Hostname()` | Identifies this daemon when several run against one synced `tickets_dir`. Written to a ticket's `claimed_by` on pickup so daemons don't steal or kill each other's work (see [multi-machine tickets](tickets.md#running-on-multiple-machines)). Falls back to `default` if the hostname can't be read. Two machines that share a hostname must set this explicitly, or the protection can't tell them apart. |
+| `instance_name` | no | `os.Hostname()` | Identifies this daemon in the web board and when several daemons share a synced `tickets_dir`. Written to a ticket's `claimed_by` on pickup (see [multi-machine tickets](tickets.md#running-on-multiple-machines)). If the hostname is unavailable, the daemon uses `default` for claims and the board shows no machine name. Set distinct names for daemons that share a hostname. Changes require a daemon restart. |
+| `instance_color` | no | Based on `instance_name` | Color for the browser tab and desktop header. Set `indigo`, `cyan`, `amber`, `green`, `rose`, or `mauve` to override the automatic color. Changes apply on config reload. |
 | `author` | no | the OS user | The name a note written by a person is signed with: the web composer's, and a bare `kontora note`. An agent's own note is signed with `$KONTORA_AGENT` instead, and Kontora's own with `kontora` (see [notes](tickets.md#notes)). Cannot contain `·`, a newline or `**`. |
 | `tmux_session` | no | `kontora` | The tmux session where the daemon creates agent windows. Use 1 to 64 characters from `A-Z a-z 0-9 _ -`. The name cannot start with `-`. Use a distinct session for each daemon to keep the launch windows separate. Recovery and attachment use the saved window identity. |
 | `statuses` | no | — | Extra statuses beyond the built-ins. Steps can park tickets via `on_success`/`on_failure`, or run agents there via `running_status`. `next`, `retry`, `back`, `pause`, and the notification pseudo-status `waiting` are reserved. |

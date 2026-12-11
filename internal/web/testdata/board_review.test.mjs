@@ -164,6 +164,26 @@ test('remote chips escape the owner and only source buttons filter', () => {
   }
 });
 
+test('machine colors match by full name and honor folder overrides without stale cards', () => {
+  const app = globalThis.kontora();
+  const name = 'mac-studio.local';
+  const source = { id: 'studio', name, path: '/studio', available: true };
+  const ticket = { id: 'kon-test', title: 'Review', status: 'open', source: source.id };
+  const col = { key: 'open' };
+  app.configCache = { instance_name: name };
+  app.ticketSources = [source];
+  const original = app._cardSig(ticket, col);
+  assert.equal(app.localMachineLabel(), 'mac-studio');
+  assert.equal(app.localMachineHue(), 'mauve');
+  assert.equal(app.machineHue(ticket), app.localMachineHue());
+
+  app.configCache = { instance_name: 'laptop' };
+  source.instance_color = 'amber';
+  assert.notEqual(app._cardSig(ticket, col), original);
+  assert.match(app._cardHTML(ticket, col), /class="machine-tag"[^>]+data-pipe-color="amber"/);
+  assert.equal(app.machineRows().find(row => !row.local)?.hue, 'amber');
+});
+
 test('the review-age tooltip and render signature distinguish equal timestamps from different fields', () => {
   const app = globalThis.kontora();
   const date = '2026-05-19T09:00:00Z';

@@ -11,8 +11,9 @@ import (
 )
 
 type SecondaryTicketsDir struct {
-	Path string `yaml:"path"`
-	Name string `yaml:"name"`
+	Path  string `yaml:"path"`
+	Name  string `yaml:"name,omitempty"`
+	Color string `yaml:"color,omitempty"`
 }
 
 func (d *SecondaryTicketsDir) UnmarshalYAML(value *yaml.Node) error {
@@ -28,7 +29,7 @@ func (d *SecondaryTicketsDir) UnmarshalYAML(value *yaml.Node) error {
 		return err
 	}
 	for key, field := range fields {
-		if key != "path" && key != "name" {
+		if key != "path" && key != "name" && key != "color" {
 			return fmt.Errorf("line %d: field %s not found in secondary_tickets_dirs entry", field.Line, key)
 		}
 	}
@@ -46,7 +47,17 @@ func (d *SecondaryTicketsDir) UnmarshalYAML(value *yaml.Node) error {
 			return fmt.Errorf("line %d: secondary_tickets_dirs name must not be blank or contain a newline", field.Line)
 		}
 	}
-	*d = SecondaryTicketsDir{Path: path, Name: name}
+	var color string
+	if field, present := fields["color"]; present {
+		color, ok = secondaryYAMLString(field)
+		if !ok {
+			return fmt.Errorf("line %d: secondary ticket folder color must be a string", field.Line)
+		}
+		if err := validateInstanceColor(color); err != nil {
+			return fmt.Errorf("line %d: secondary_tickets_dirs color: %w", field.Line, err)
+		}
+	}
+	*d = SecondaryTicketsDir{Path: path, Name: name, Color: color}
 	return nil
 }
 
@@ -61,8 +72,17 @@ func validSecondaryName(name string) bool {
 	return strings.TrimSpace(name) != "" && !strings.ContainsAny(name, "\r\n\v\f\u0085\u2028\u2029")
 }
 
+func validateInstanceColor(color string) error {
+	switch color {
+	case "", "indigo", "cyan", "amber", "green", "rose", "mauve":
+		return nil
+	default:
+		return fmt.Errorf("%q must be one of indigo, cyan, amber, green, rose, mauve", color)
+	}
+}
+
 func (d SecondaryTicketsDir) MarshalYAML() (any, error) {
-	if d.Name == "" {
+	if d.Name == "" && d.Color == "" {
 		return d.Path, nil
 	}
 	type plain SecondaryTicketsDir
@@ -70,7 +90,7 @@ func (d SecondaryTicketsDir) MarshalYAML() (any, error) {
 }
 
 type TicketSource struct {
-	ID, Path, Name string
+	ID, Path, Name, Color string
 }
 
 // SecondarySources resolves and validates sources after environment and command-line overrides.
@@ -92,6 +112,9 @@ func (c *Config) SecondarySources() ([]TicketSource, error) {
 		if entry.Name != "" && !validSecondaryName(entry.Name) {
 			return nil, fmt.Errorf("secondary_tickets_dirs[%d]: name must not be blank or contain a newline", i)
 		}
+		if err := validateInstanceColor(entry.Color); err != nil {
+			return nil, fmt.Errorf("secondary_tickets_dirs[%d] color: %w", i, err)
+		}
 		identity, err := sourceDirectoryIdentity(entry.Path)
 		if err != nil {
 			return nil, fmt.Errorf("secondary_tickets_dirs[%d]: %w", i, err)
@@ -110,7 +133,7 @@ func (c *Config) SecondarySources() ([]TicketSource, error) {
 		identities = append(identities, identity)
 		indices = append(indices, i)
 		hash := sha256.Sum256([]byte(identity))
-		sources = append(sources, TicketSource{ID: fmt.Sprintf("secondary-%x", hash), Path: identity, Name: strings.TrimSpace(entry.Name)})
+		sources = append(sources, TicketSource{ID: fmt.Sprintf("secondary-%x", hash), Path: identity, Name: strings.TrimSpace(entry.Name), Color: entry.Color})
 	}
 	return sources, nil
 }

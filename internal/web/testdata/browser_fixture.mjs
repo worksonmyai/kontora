@@ -921,6 +921,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       if (reloaded) {
         const raw = yaml.parse(rawConfig, { merge: true });
         config.projects = appliedProjects(raw, config.home_dir);
+        config.instance_color = raw.instance_color;
         if (options.settingsNotificationReload) config.default_notify = raw.notifications?.default_statuses;
         config.revision++;
       }

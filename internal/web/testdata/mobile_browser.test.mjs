@@ -1419,6 +1419,65 @@ test('Settings Review resets a modified directory to the saved default', async t
   }, { rawConfig: settingsRaw.replace('  reviews_dir: /fixtures/reviews\n', '') });
 });
 
+test('Machine identity distinguishes the board, remote ticket and tab at the compact breakpoint', async t => {
+  const name = 'mac-studio-with-a-long-hostname.LOCAL';
+  const label = name.slice(0, -6);
+  const remote = ticket('sec-identity', 'Remote ticket', { source, status: 'open' });
+  await withPage(t, 1280, 'dark', async page => {
+    const chip = page.locator('.desktop-header .machine-identity');
+    const chipLabel = chip.locator('.machine-identity-label');
+    const favicon = async () => decodeURIComponent(await page.locator('link[rel="icon"]').getAttribute('href'));
+    await expect(chip).toBeVisible();
+    await expect(chip).toHaveAttribute('title', `${name} · ${new URL(page.url()).host}`);
+    await expect(chip).toHaveAttribute('data-pipe-color', 'cyan');
+    await expect(chipLabel).toHaveText(label);
+    assert.ok(await chipLabel.evaluate(el => el.scrollWidth > el.clientWidth), 'Long names truncate in the chip');
+    await expect(page.locator('.sidebar-machine-name')).toHaveText(name);
+    await expect(page).toHaveTitle(`${label} · kontora`);
+    assert.match(await favicon(), /<rect .*fill='hsl\(202 100% 75%\)'/);
+    await cycleTheme(page).click();
+    await expectTheme(page, 'system', 'dark');
+    await cycleTheme(page).click();
+    await expectTheme(page, 'light');
+    assert.match(await favicon(), /<rect .*fill='hsl\(202 80% 35%\)'/);
+
+    await routeTo(page, `#/s/${source}/t/${remote.id}`);
+    const crumb = page.locator('.desktop-header nav[aria-label="Breadcrumb"]');
+    await expect(crumb.getByText('from', { exact: true })).toBeVisible();
+    await expect(crumb.locator('.machine-tag')).toHaveText(sourceName);
+    await expect(crumb.locator('.machine-tag')).toHaveAttribute('data-pipe-color', 'amber');
+    for (const width of [1101, 1100]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(chip).toBeVisible();
+      if (width === 1101) await expect(chipLabel).toBeVisible();
+      else {
+        await expect(chipLabel).toBeHidden();
+        await expect(chip).toHaveCSS('width', '24px');
+        await expect(chip).toHaveCSS('height', '24px');
+      }
+      await noPageOverflow(page);
+    }
+  }, {
+    config: { instance_name: name, instance_color: 'cyan' },
+    ticketSources: [{ id: source, name: sourceName, path: sourcePath, instance_color: 'amber', available: true }],
+    records: [remote], onlyRecords: true, sidebar: true,
+  });
+});
+
+test('Machine identity color settings apply without a restart', async t => {
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/general');
+    const color = page.getByRole('combobox', { name: 'Instance color', exact: true });
+    await openSettingsDetails(color);
+    await expect(color).toHaveValue('');
+    await color.selectOption('rose');
+    await settingsButton(page, 'Review changes').click();
+    await settingsButton(page, 'Save & reload').click();
+    await expect(page.locator('.desktop-header .machine-identity')).toHaveAttribute('data-pipe-color', 'rose');
+    assert.equal(yaml.parse(fixture.rawConfig).instance_color, 'rose');
+  });
+});
+
 test('Device theme cycles System → Light → Dark → System from the header', async t => {
   await withPage(t, 1280, 'dark', async (page, fixture) => {
     await expectTheme(page, 'system', 'dark');
@@ -7500,6 +7559,8 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
       await focus.click();
       await expect(exit).toBeFocused();
       await expect(page.locator('.desktop-header')).toBeHidden();
+      await expect(detail.locator('header .machine-identity')).toHaveText('mbp');
+      await expect(detail.locator('header .machine-identity')).toBeVisible();
       await expect(tabs).toBeHidden();
       await expect(drawer).toBeHidden();
       await expect(detail.locator('.session-progress-strip')).toBeVisible();

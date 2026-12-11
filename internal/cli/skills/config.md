@@ -34,11 +34,12 @@ For setup and examples, see the [Configuration reference](https://worksonmyai.gi
 | `max_concurrent_agents` | `3` | Maximum worker runs at once, excluding epic supervisors. Zero or omission uses `3`; negative values are rejected. Reloads live without stopping running workers. |
 | `max_concurrent_epic_supervisors` | `4` | Maximum epic supervisors in a separate pool. Zero or omission uses `4`; negative values are rejected. Reloads live without stopping running supervisors. |
 | `auto_pick_up` | `true` | Automatically claim eligible `todo` tickets. Reloads live. Disabling it does not stop explicit runs, pipeline continuations, recovery, or scheduled automations. |
-| `instance_name` | hostname | Identifies this daemon when several share a synced `tickets_dir`. Written to `claimed_by`. |
+| `instance_name` | hostname | Identifies this daemon in the web board and when several daemons share a synced `tickets_dir`. Written to `claimed_by`. |
+| `instance_color` | based on `instance_name` | Color for the browser tab and desktop header: `indigo`, `cyan`, `amber`, `green`, `rose`, or `mauve`. |
 | `tmux_session` | `kontora` | The tmux session agent windows go in. |
 | `statuses` | — | Extra statuses for parking or a step's `running_status`. |
 | `environment` | — | Environment variables set for every agent process. |
-| `secondary_tickets_dirs` | none | Extra ticket folders. Each entry is a path string or a mapping with required string `path` and optional string `name`. No other keys are accepted. |
+| `secondary_tickets_dirs` | none | Extra ticket folders. Each entry is a path string or a mapping with `path` and optional `name` and `color` strings. |
 | `author` | the OS user | Name a person's notes are signed with. An agent's notes use `$KONTORA_AGENT`. |
 | `editor` | `$EDITOR`, then `vi` | Editor for `kontora edit` and `kontora config edit`. |
 | `pager` | none | Pager for `view`, `logs` and `activity` on a terminal. `$KONTORA_PAGER`, `$TICKET_PAGER` and `$PAGER` win over it. |

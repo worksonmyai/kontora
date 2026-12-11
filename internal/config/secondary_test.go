@@ -28,11 +28,14 @@ func TestSecondarySourcesDefaultsAndYAML(t *testing.T) {
 	for _, tc := range []struct {
 		name, list, loadErr string
 		entries             []SecondaryTicketsDir
-		names               []string
+		names, colors       []string
 		encoded             []any
 	}{
 		{name: "string", list: fmt.Sprintf("[%q]", secondary), entries: secondaryDirs(secondary), names: []string{""}, encoded: []any{secondary}},
 		{name: "named mapping", list: fmt.Sprintf(`[{path: %q, name: " studio "}]`, secondary), entries: []SecondaryTicketsDir{{Path: secondary, Name: " studio "}}, names: []string{"studio"}, encoded: []any{map[string]any{"path": secondary, "name": " studio "}}},
+		{name: "color without name", list: fmt.Sprintf(`[{path: %q, color: mauve}]`, secondary), entries: []SecondaryTicketsDir{{Path: secondary, Color: "mauve"}}, names: []string{""}, colors: []string{"mauve"}, encoded: []any{map[string]any{"path": secondary, "color": "mauve"}}},
+		{name: "unknown color", list: fmt.Sprintf(`[{path: %q, color: blue}]`, secondary), loadErr: `color: "blue" must be one of`},
+		{name: "non-string color", list: fmt.Sprintf(`[{path: %q, color: 1}]`, secondary), loadErr: "color must be a string"},
 		{name: "unnamed mapping", list: fmt.Sprintf("[{path: %q}]", secondary), entries: secondaryDirs(secondary), names: []string{""}, encoded: []any{secondary}},
 		{name: "mixed", list: fmt.Sprintf("[%q, {path: %q, name: studio}]", secondary, other), entries: []SecondaryTicketsDir{{Path: secondary}, {Path: other, Name: "studio"}}, names: []string{"", "studio"}, encoded: []any{secondary, map[string]any{"path": other, "name": "studio"}}},
 		{name: "alias into mapping", list: fmt.Sprintf("[{path: &folder %q}, {path: *folder, name: studio}]", primary), entries: []SecondaryTicketsDir{{Path: primary}, {Path: primary, Name: "studio"}}, names: []string{}, encoded: []any{primary, map[string]any{"path": primary, "name": "studio"}}},
@@ -64,6 +67,9 @@ func TestSecondarySourcesDefaultsAndYAML(t *testing.T) {
 			require.Len(t, sources, len(tc.names))
 			for i, name := range tc.names {
 				assert.Equal(t, name, sources[i].Name)
+				if tc.colors != nil {
+					assert.Equal(t, tc.colors[i], sources[i].Color)
+				}
 				assert.True(t, filepath.IsAbs(sources[i].Path))
 				_, err := os.Stat(sources[i].Path)
 				assert.ErrorIs(t, err, os.ErrNotExist)

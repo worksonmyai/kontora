@@ -380,6 +380,29 @@
     }
     button.machine-tag:hover { background: hsl(var(--pipe-h) / 0.18); }
     :is(.machine-tag, .remote-owner-tag) svg { width: 10px; height: 10px; flex-shrink: 0; stroke-width: 2.2; }
+    .machine-identity {
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+      gap: 6px;
+      height: 24px;
+      margin-left: -2px;
+      padding: 0 9px 0 7px;
+      border: 1px solid hsl(var(--pipe-h) / 0.28);
+      border-radius: 6px;
+      color: hsl(var(--pipe-h));
+      background: hsl(var(--pipe-h) / 0.10);
+      font: 500 12px 'JetBrains Mono', monospace;
+    }
+    .desktop-header .machine-identity { margin-left: -12px; }
+    .machine-identity svg { width: 12px; height: 12px; flex-shrink: 0; stroke-width: 2.2; }
+    .machine-identity-label { max-width: 16ch; }
+    .machine-source-prefix { margin-left: 2px; }
+    .sidebar-machine-name { color: hsl(var(--pipe-h)); font-size: 11px; }
+    @media (max-width: 1100px) {
+      .machine-identity { width: 24px; padding: 0; justify-content: center; }
+      .machine-identity-label { display: none; }
+    }
 
     .board-filter-toggle { border-color: rgb(var(--edge-input)); color: rgb(var(--tx-3)); }
     .board-filter-toggle:is(:hover, .is-open) { border-color: rgb(var(--edge-hover)); color: rgb(var(--tx-2)); }
@@ -1329,6 +1352,8 @@
       @dragover="onUploadDragOver($event)"
       @drop="onUploadDrop($event)">
 
+  <span id="machine-favicon-color" hidden></span>
+
   <!-- Global tooltips (teleported outside overflow containers) -->
   <div id="global-tip"></div>
   <div id="global-tip-t"></div>
@@ -1891,6 +1916,12 @@
               :class="selectedTicket ? 'group-hover:text-accent' : ''">kontora</span>
       </button>
     </h1>
+    <span x-show="!uiBB && localMachineLabel()" class="machine-identity" :data-pipe-color="localMachineHue()"
+          role="img" :aria-label="localMachineDisplayName()" :title="localMachineTooltip()">
+      <span class="contents" x-html="machineIcon()"></span>
+      <span class="machine-identity-label truncate" x-text="localMachineLabel()"></span>
+    </span>
+    <span x-show="!uiBB && localMachineLabel()" class="w-px h-[18px] bg-surface-700 mx-0.5 shrink-0" aria-hidden="true"></span>
 
     <!-- Board filter. Jumping somewhere is the command palette's job (⌘K); this
          input only narrows the board. A ticket page has nothing to filter, so
@@ -1959,6 +1990,7 @@
                 class="font-mono text-[12px] text-tx-2 hover:text-tx-hi transition-colors truncate min-w-0"
                 data-tip-t="Copy ticket ID" aria-description="Copy ticket ID"
                 x-text="copiedId === 'crumb' ? '✓ copied' : selectedTicket?.id"></button>
+        <span x-show="isSecondary(selectedTicket)" class="machine-source-prefix text-[12px] text-tx-4">from</span>
         <span x-show="isSecondary(selectedTicket)" class="machine-tag" :data-pipe-color="machineHue(selectedTicket)" :title="sourceLabel(selectedTicket)">
           <span class="contents" x-html="machineIcon()"></span>
           <span class="truncate" x-text="sourceName(selectedTicket)"></span>
@@ -2512,7 +2544,13 @@
       </div>
 
       <div class="mt-auto px-[18px] pt-2.5 pb-3 border-t border-surface-700/50 font-mono text-[10px] text-tx-log leading-[1.7]">
-        <div class="flex items-center gap-[7px] min-w-0"><span class="w-1.5 h-1.5 rounded-full bg-ok shrink-0" aria-hidden="true"></span><span class="truncate" x-text="window.location.host"></span></div>
+        <div class="flex items-center gap-[7px] min-w-0">
+          <span class="w-1.5 h-1.5 rounded-full bg-ok shrink-0" aria-hidden="true"></span>
+          <span x-show="!uiBB && localMachineDisplayName()" class="sidebar-machine-name truncate" :data-pipe-color="localMachineHue()"
+                :title="localMachineDisplayName()" x-text="localMachineDisplayName()"></span>
+          <span x-show="uiBB || !localMachineDisplayName()" data-sidebar-address class="truncate" x-text="location.host"></span>
+        </div>
+        <div x-show="!uiBB && localMachineDisplayName()" data-sidebar-address class="pl-[13px] truncate" x-text="location.host"></div>
         <div x-show="!uiBB" class="pl-[13px] text-tx-4">go 1.26 · keep forever</div>
       </div>
     </aside>
@@ -2808,6 +2846,12 @@
         <div class="shrink-0">
           <header class="flex items-center min-h-[51px] gap-[10px] px-[16px] py-[10px] bg-surface-rail">
             <button type="button" @click="closeDetail()" class="shrink-0 font-mono font-bold text-[16px] text-tx-hi hover:text-accent">kontora</button>
+            <span x-show="!uiBB && localMachineLabel()" class="machine-identity" :data-pipe-color="localMachineHue()"
+                  role="img" :aria-label="localMachineDisplayName()" :title="localMachineTooltip()">
+              <span class="contents" x-html="machineIcon()"></span>
+              <span class="machine-identity-label truncate" x-text="localMachineLabel()"></span>
+            </span>
+            <span x-show="!uiBB && localMachineLabel()" class="w-px h-[18px] bg-surface-700 mx-0.5 shrink-0" aria-hidden="true"></span>
             <nav aria-label="Breadcrumb" class="flex items-center gap-2 min-w-0 overflow-hidden">
               <button type="button" @click="closeDetail()" class="text-[13px] text-tx-3 hover:text-tx-hi">Board</button>
               <span class="text-edge-faint" aria-hidden="true">/</span>
@@ -5891,11 +5935,11 @@
                       </div>
                       <span class="settings-chip" x-show="settingsGeneralChanges('paths')" data-tone="accent"
                             x-text="settingsPlural(settingsGeneralChanges('paths'), 'change', 'changes')"></span>
-                      <span class="settings-chip">Folders &amp; instance: daemon restart to apply</span>
+                      <span class="settings-chip">Folders &amp; instance name: restart to apply</span>
                       <svg class="settings-icon general-chevron" aria-hidden="true"><use href="#settings-icon-chevron-down"></use></svg>
                     </summary>
                     <div class="general-detail-body">
-                      <template x-for="f in settingsGeneralFields.filter(f => (f.key === 'tickets_dir' && !isMobile) || ['worktrees_dir', 'logs_dir', 'branch_prefix', 'instance_name'].includes(f.key))" :key="f.key">
+                      <template x-for="f in settingsGeneralFields.filter(f => (f.key === 'tickets_dir' && !isMobile) || ['worktrees_dir', 'logs_dir', 'branch_prefix', 'instance_name', 'instance_color'].includes(f.key))" :key="f.key">
                         <div class="settings-row">
                           <div>
                             <div class="general-inline">
@@ -5905,14 +5949,25 @@
                             <code class="settings-key" x-text="f.key"></code>
                           </div>
                           <div class="general-field-body">
-                            <div class="general-path-field" :data-modified="settingsPathDirty(f.key) || null">
-                              <svg class="settings-icon" aria-hidden="true"><use :href="'#settings-icon-' + ({ worktrees_dir: 'git-branch', logs_dir: 'terminal', branch_prefix: 'git-branch', instance_name: 'monitor' }[f.key] || 'folder')"></use></svg>
-                              <input :id="'gen-' + f.key" type="text" x-model="settingsConfig.general[f.key]" :placeholder="f.placeholder" class="settings-input" spellcheck="false" autocapitalize="off" autocomplete="off">
-                              <button type="button" class="settings-icon-button" :aria-label="'Copy ' + fieldTitle(f.key).toLowerCase()"
-                                      :disabled="!settingsConfig.general[f.key]" @click="settingsCopy(settingsConfig.general[f.key])">
-                                <svg class="settings-icon" aria-hidden="true"><use href="#settings-icon-copy"></use></svg>
-                              </button>
-                            </div>
+                            <template x-if="f.key === 'instance_color'">
+                              <select :id="'gen-' + f.key" x-model="settingsConfig.general[f.key]" class="settings-input"
+                                      :data-modified="settingsPathDirty(f.key) || null">
+                                <option value="">Automatic</option>
+                                <template x-for="color in _pipeColorPalette" :key="color">
+                                  <option :value="color" x-text="color[0].toUpperCase() + color.slice(1)"></option>
+                                </template>
+                              </select>
+                            </template>
+                            <template x-if="f.key !== 'instance_color'">
+                              <div class="general-path-field" :data-modified="settingsPathDirty(f.key) || null">
+                                <svg class="settings-icon" aria-hidden="true"><use :href="'#settings-icon-' + ({ worktrees_dir: 'git-branch', logs_dir: 'terminal', branch_prefix: 'git-branch', instance_name: 'monitor' }[f.key] || 'folder')"></use></svg>
+                                <input :id="'gen-' + f.key" type="text" x-model="settingsConfig.general[f.key]" :placeholder="f.placeholder" class="settings-input" spellcheck="false" autocapitalize="off" autocomplete="off">
+                                <button type="button" class="settings-icon-button" :aria-label="'Copy ' + fieldTitle(f.key).toLowerCase()"
+                                        :disabled="!settingsConfig.general[f.key]" @click="settingsCopy(settingsConfig.general[f.key])">
+                                  <svg class="settings-icon" aria-hidden="true"><use href="#settings-icon-copy"></use></svg>
+                                </button>
+                              </div>
+                            </template>
                             <div class="general-inline" x-show="settingsPathDirty(f.key)">
                               <p class="settings-help">Saved value <code x-text="settingsGeneralSavedLabel(f.key)"></code></p>
                               <button type="button" class="settings-button" :aria-label="'Reset ' + fieldTitle(f.key).toLowerCase()" @click="settingsGeneralReset(f.key)">
@@ -5953,7 +6008,7 @@
                             </button>
                           </div>
                           <p id="settings-general-secondary-help" class="settings-help">Read tickets from other folders too, one folder per line. A ticket here can depend on a unique match in another folder. Use <strong>Run here</strong> to move a ticket in.</p>
-                          <p class="settings-help">To name a folder, edit the daemon’s YAML config. Under <code>secondary_tickets_dirs</code>, replace the path-only entry with <code>- {path: ~/org/team-tickets, name: studio}</code>.</p>
+                          <p class="settings-help">To name or color a folder, edit <code>secondary_tickets_dirs</code> in YAML. For example, use <code>- {path: ~/org/team-tickets, name: studio, color: mauve}</code>.</p>
                         </div>
                       </div>
                     </div>

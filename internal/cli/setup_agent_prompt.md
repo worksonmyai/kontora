@@ -104,7 +104,7 @@ resume support still works behind those two wrappers.
 Top-level keys: `tickets_dir`, `secondary_tickets_dirs`, `logs_dir`, `worktrees_dir`,
 `branch_prefix`, `branch_naming`, `editor`, `pager`, `default_agent`, `default_pipeline`,
 `max_concurrent_agents`, `max_concurrent_epic_supervisors`, `auto_pick_up`,
-`instance_name`, `author`, `tmux_session`, `statuses`, `environment`, `hooks`,
+`instance_name`, `instance_color`, `author`, `tmux_session`, `statuses`, `environment`, `hooks`,
 `system_prompt`, `resume_prompt`, `annotation_prompt`, `summary_model`, `summary_effort`,
 `summary_prompt`, `web`, `agents`, `stages`, `pipelines`, `projects`, `automations`, `plannotator`,
 `assistant`, `metrics`, `notifications`, `plugins`, `plugins_dir`.

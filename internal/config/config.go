@@ -115,6 +115,8 @@ type Config struct {
 	MaxConcurrentEpicSupervisors int                           `yaml:"max_concurrent_epic_supervisors"`
 	AutoPickUp                   *bool                         `yaml:"auto_pick_up"`
 	InstanceName                 string                        `yaml:"instance_name"`
+	InstanceColor                string                        `yaml:"instance_color,omitempty"`
+	InstanceNameSynthetic        bool                          `yaml:"-"`
 	Author                       string                        `yaml:"author"`
 	TmuxSession                  string                        `yaml:"tmux_session"`
 	Web                          Web                           `yaml:"web"`
@@ -991,6 +993,7 @@ func (c *Config) applyCoreDefaults() {
 			c.InstanceName = host
 		} else {
 			c.InstanceName = "default"
+			c.InstanceNameSynthetic = true
 		}
 	}
 	if c.TmuxSession == "" {
@@ -1182,6 +1185,9 @@ func (c *Config) Validate() error {
 	}
 	if err := ValidateWebTheme(cmp.Or(c.Web.Theme, WebThemeSystem)); err != nil {
 		return err
+	}
+	if err := validateInstanceColor(c.InstanceColor); err != nil {
+		return fmt.Errorf("instance_color: %w", err)
 	}
 	// These delimiters would break a note's Markdown byline (ticket.validNoteAuthor).
 	if strings.ContainsAny(c.Author, "·\n\r") || strings.Contains(c.Author, "**") {

@@ -198,6 +198,14 @@ On December 10, 2026, Alexander Akhmetov approved the workflow wording updates:
   `settings-general-desktop-dark`, and `settings-general-mobile-light`
 - `stats-desktop-light` and `stats-mobile-light`
 
+On December 11, 2026, Alexander Akhmetov approved the machine identity updates:
+
+- `activity-desktop-light`, `archive-confirm-short-desktop-light`, and `assistant-recorded-desktop-light`
+- `automation-desktop-sidebar-dark` and `board-desktop-dark`
+- `chat-bot-desktop-dark` and `chat-launcher-unread-desktop-dark`
+- `settings-access-desktop-light`, `settings-agents-desktop-dark`, and `settings-general-desktop-dark`
+- `stats-desktop-light`, `ticket-panel-desktop-light`, and `today-desktop-dark`
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

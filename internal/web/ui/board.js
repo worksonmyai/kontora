@@ -177,7 +177,10 @@ export function kontoraBoard() {
   let openMenu = null;
   let removeGlobalEvents = null;
   let removeBoardEvents = null;
+  let epicHoverTrigger = null;
   return {
+    boardHoveredEpic: '',
+
     // What the assistant is told about the board: the view the user is on and
     // the filter narrowing it, which is what "these tickets" refers to.
     boardPageContext() {
@@ -293,20 +296,12 @@ export function kontoraBoard() {
       var canHandoff = secondary && this.sourceAvailable(ticket) && ticket.can_claim;
       var sourceDrops = canHandoff ? moveStatuses.concat('todo') : moveStatuses;
 
-      // shrink-0: the column list is a flex column, and overflow-hidden (which
-      // clips the epic spine to the rounded corners) drops the card's automatic
-      // minimum size to 0, so without it a full column squashes every card.
+      // Without shrink-0, overflow-hidden lets a full column squash its cards.
       var cls = ['kt-card group relative rounded-[9px] px-3 py-[11px] cursor-pointer border overflow-hidden shrink-0',
                  'bg-surface-900 border-edge-card hover:border-edge-hover hover:bg-surface-850',
                  'flex flex-col gap-[7px]'];
-      // The epic a child belongs to, if any. It paints a spine down the card's
-      // left edge and an "Epic: 3 of 6 done" count in the footer, both in the
-      // epic's own hue. data-pipe-color goes on those spans, not the card root:
-      // the root's --pipe-h is the ticket's own pipeline, and reusing it would
-      // repaint the pipeline tag in the epic's colour.
       var epic = secondary ? null : this.epicCardInfo(ticket);
-      var epicHue = epic ? this.pipelineColorByName(epic.id) : '';
-      if (epic) cls.push('pl-[14px]');
+      if (epic && epic.id === epicHoverTrigger?.dataset.epicId) cls.push('is-epic-match');
       if (selected) cls.push('is-selected');
       if (!ticket.kontora) cls.push('border-dashed');
       if (ticket.status === 'cancelled') cls.push('opacity-60');
@@ -453,19 +448,22 @@ export function kontoraBoard() {
           + (pr.base ? '<span class="truncate text-tx-log">→ ' + esc(pr.base) + '</span>' : '') + '</a>'
         : '<span class="shrink-0 max-w-full break-all text-tx-3"' + idTip + '>' + esc(ticket.id) + '</span>';
 
-      var epicSpine = epic
-        ? '<span class="absolute left-0 top-0 bottom-0 w-[3px]" data-pipe-color="' + esc(epicHue) + '"'
-          + ' style="background: hsl(var(--pipe-h) / 0.75)" aria-hidden="true"></span>'
-        : '';
-      var epicCount = epic
-        ? '<span class="flex items-center gap-1.5 min-w-0"><span class="text-edge-faint">·</span>'
-          + '<span class="truncate" data-pipe-color="' + esc(epicHue) + '" style="color: hsl(var(--pipe-h) / 0.9)"'
-          + ' data-tip="' + esc(epic.title) + '">'
-          + esc('Epic: ' + epic.done + ' of ' + epic.total + ' done') + '</span></span>'
-        : '';
+      var epicBreadcrumb = '';
+      if (epic) {
+        const progress = epic.done + ' of ' + epic.total + ' done';
+        epicBreadcrumb = '<button type="button" class="card-epic flex items-center gap-1.5 min-w-0 w-full cursor-pointer text-left text-tx-4"'
+          + ' data-epic-id="' + esc(epic.id) + '" title="' + esc('Epic: ' + progress) + '"'
+          + ' aria-label="' + esc('Open epic: ' + epic.title + ', ' + progress) + '">'
+          + '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"'
+          + ' stroke-linecap="round" stroke-linejoin="round" class="shrink-0 block" aria-hidden="true">'
+          + '<path d="M3 1.5v4A1.5 1.5 0 0 0 4.5 7H10"/><path d="M8 5l2 2-2 2"/></svg>'
+          + '<span class="truncate min-w-0 text-[12px] leading-4 text-tx-3 hover:text-tx-hi">' + esc(epic.title) + '</span>'
+          + '<span class="ml-auto shrink-0 font-mono num text-[10.5px] text-tx-4">' + esc(epic.done + '/' + epic.total) + '</span></button>';
+      }
 
       return '<div class="' + cls.join(' ') + '"'
         + ' data-ticket-id="' + esc(this.ticketKey(ticket)) + '"'
+        + (epic ? ' data-epic="' + esc(epic.id) + '"' : '')
         + (remoteOwner ? ' data-remote' : '')
         + (secondary ? ' data-source-drops="' + esc(sourceDrops.join(' ')) + '"' : '')
         + (canControl || sourceDrops.length ? '' : ' data-no-drag="true"')
@@ -473,14 +471,15 @@ export function kontoraBoard() {
         + ' role="listitem" tabindex="0"'
         + ' aria-label="' + esc((supervisor ? 'Supervisor ' : 'Ticket ') + ticket.id + ': ' + (ticket.title || '') + mergeLabel) + '"'
         + (secondary ? ' aria-description="' + sourceRestriction + '"' : '') + '>'
-        + epicSpine
         + menu
         + row1
-        + '<p class="' + titleCls + '">' + esc(pt.rest) + '</p>'
+        + '<div class="flex flex-col gap-[3px]">'
+        +   epicBreadcrumb + '<p class="' + titleCls + '">' + esc(pt.rest) + '</p>'
+        + '</div>'
         + statusRow
         + '<div class="flex items-center justify-between gap-2 font-mono text-[11px] leading-4 text-tx-log">'
         +   '<div class="flex items-center gap-1.5 min-w-0">'
-        +     footerRef + epicCount + agent
+        +     footerRef + agent
         +   '</div>'
         +   '<div class="flex items-center gap-2 shrink-0 num">' + retry + timeSpan + '</div>'
         + '</div>'
@@ -497,12 +496,10 @@ export function kontoraBoard() {
       // Review age uses ticket.finished_at before ticket.updated_at; track only
       // the timestamp the card shows and which field supplied it.
       // ticket.parent, ticket.deps and ticket.links reach the card through the
-      // relation line and, for parent, the epic spine. kind and epic_execution
-      // also govern supervisor identity and whether an epic draws a card at all.
+      // relation line. kind and epic_execution govern supervisor identity and
+      // whether an epic draws a card at all.
       //
-      // The spine and the "Epic: 3 of 6 done" footer are the part of a card that is
-      // board state rather than ticket state: a sibling finishing has to
-      // repaint this card, and only _epicRollup knows that happened.
+      // A sibling finishing changes the epic breadcrumb without changing this ticket.
       var secondary = this.isSecondary(ticket);
       var epic = secondary ? null : this._epicRollup[(ticket.parent && ticket.parent.id) || ''];
       var epicSig = epic ? [epic.id, epic.title, epic.done, epic.total].join(':') : '';
@@ -711,13 +708,12 @@ export function kontoraBoard() {
         }
         var at = el.children[i];
         if (at !== node) el.insertBefore(node, at || null);
-        if (key === focusedKey && (col.key === 'done' || this.isGraphTicket(t) || active.matches('.card-pr-link'))) {
+        if (key === focusedKey && (col.key === 'done' || this.isGraphTicket(t) || active.matches('.card-pr-link, .card-epic'))) {
           if (node === focusedCard) focusTarget = active;
           else {
             // A rebuilt card has no open menu. Return focus to its menu button.
-            const control = active.closest('.card-menu-btn, .card-menu') ? '.card-menu-btn'
-              : active.matches('.machine-tag') ? '.machine-tag'
-                : active.matches('.card-pr-link') ? '.card-pr-link' : null;
+            const control = ['.machine-tag', '.card-pr-link', '.card-epic'].find(selector => active.matches(selector))
+              || (active.closest('.card-menu-btn, .card-menu') ? '.card-menu-btn' : null);
             focusTarget = (control && node.querySelector(control)) || node;
           }
         }
@@ -734,6 +730,19 @@ export function kontoraBoard() {
       this._renderHeld = false;
       this.columns.forEach((col) => this.renderColumn(col.key));
       this._dropStaleCardMenu();
+      if (epicHoverTrigger && !epicHoverTrigger.isConnected) this.boardEpicHover(null);
+    },
+
+    boardEpicHover(trigger, fromRail = false) {
+      if (trigger === epicHoverTrigger || (trigger && this._dragging)) return;
+      epicHoverTrigger = trigger;
+      const id = trigger?.dataset.epicId;
+      this.boardHoveredEpic = fromRail ? '' : id || '';
+      const root = document.getElementById('board-cols');
+      root?.toggleAttribute('data-epic-dim', !!trigger && fromRail);
+      root?.querySelectorAll('.kt-card[data-epic]').forEach(card => {
+        card.classList.toggle('is-epic-match', card.dataset.epic === id);
+      });
     },
 
     // The menu node lives inside its card, so a card the reconcile removed or
@@ -752,6 +761,7 @@ export function kontoraBoard() {
     _mountBoard() {
       if (this._appDestroyed) return;
       this._closeCardMenu();
+      this.boardEpicHover(null);
       this._rendered = Object.create(null);
       this._dirtyCols = Object.create(null);
       this._dragging = false;
@@ -861,9 +871,11 @@ export function kontoraBoard() {
           self.boardFilterEdit('machine', machine.dataset.machine);
           return;
         }
-        if (e.target.closest('.card-pr-link')) {
+        const breadcrumb = e.target.closest('.card-epic');
+        if (breadcrumb || e.target.closest('.card-pr-link')) {
           e.stopPropagation();
           self._closeCardMenu();
+          if (breadcrumb) self.openEpic(breadcrumb.dataset.epicId);
           return;
         }
         var card = e.target.closest('.kt-card');
@@ -892,11 +904,22 @@ export function kontoraBoard() {
           self._closeCardMenu(true);
         }
       };
+      const epicPointer = function (e) {
+        if (e.pointerType === 'touch') return;
+        const breadcrumb = e.target.closest('.card-epic');
+        if (!breadcrumb || breadcrumb.contains(e.relatedTarget)) return;
+        if (e.type === 'pointerover') self.boardEpicHover(breadcrumb);
+        else if (epicHoverTrigger === breadcrumb) self.boardEpicHover(null);
+      };
       root.addEventListener('click', click);
       root.addEventListener('keydown', keydown);
+      root.addEventListener('pointerover', epicPointer);
+      root.addEventListener('pointerout', epicPointer);
       removeBoardEvents = () => {
         root.removeEventListener?.('click', click);
         root.removeEventListener?.('keydown', keydown);
+        root.removeEventListener?.('pointerover', epicPointer);
+        root.removeEventListener?.('pointerout', epicPointer);
       };
     },
 
@@ -1185,7 +1208,7 @@ export function kontoraBoard() {
         dragClass: 'sortable-drag',
         filter(event, card) {
           const target = event.composedPath?.()[0] || event.target;
-          return !!target?.closest?.('.empty-state, .col-divider, [data-no-drag], .card-menu-btn, .card-menu, .card-pr-link') ||
+          return !!target?.closest?.('.empty-state, .col-divider, [data-no-drag], .card-menu-btn, .card-menu, .card-pr-link, .card-epic') ||
             !!self.lifecycleBusy?.(card?.dataset.ticketId);
         },
         preventOnFilter: false,
@@ -1201,6 +1224,7 @@ export function kontoraBoard() {
           // that arrive during the drag update the model; card reconciliation
           // is held until the drag ends or is cancelled.
           self._dragging = true;
+          self.boardEpicHover(null);
           setDropTarget(evt.from);
         },
         onChange: function(evt) { setDropTarget(evt.to); },

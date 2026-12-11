@@ -1,19 +1,15 @@
 import { resourceOwner, mountSortableResource } from './board.js';
 
-// Epics: the rail section, the roll-up derivation behind it and the board card
-// spine, and the epic page.
+// Epic roll-ups for the rail, board cards and epic page.
 //
 // Every key here is prefixed `epic` or `_epic`. merge() in index.js throws on a
 // repeat, and activity.js already owns the unprefixed row helpers.
 
-// Segments the rail meter draws. The row is one line in a 220px rail, and an
-// epic can hold far more children than fit; the n/m count carries the true
-// total. Same reason CHAIN_METER_CAP exists in relations.js.
+// Cap the meter so it fits next to the note in the 220px rail. The count shows
+// the full total, as with CHAIN_METER_CAP in relations.js.
 var EPIC_METER_CAP = 14;
 
-// The status hue each meter segment and group header takes. A status with no
-// entry falls back to the surface tone, which is what an unknown custom status
-// gets.
+// Status hues for the epic page.
 var EPIC_STATUS_HUE = {
   open: '--st-open',
   todo: '--st-progress',
@@ -21,11 +17,25 @@ var EPIC_STATUS_HUE = {
   paused: '--st-paused',
   human_review: '--st-review',
   done: '--st-done',
-  // A ticket carrying the legacy "closed" status counts as finished, which is
-  // what ticket.DeriveEpicStatus does with it, so the meter has to say so too.
+  // ticket.DeriveEpicStatus treats the legacy "closed" status as finished.
   closed: '--st-done',
   cancelled: '--st-cancel',
 };
+
+const EPIC_METER_FILL = new Map([
+  ['open', 'rgba(var(--surface-600), .5)'],
+  ['todo', 'hsl(var(--st-progress))'],
+  ['in_progress', 'hsl(var(--st-progress))'],
+  ['paused', 'hsl(var(--st-paused))'],
+  ['human_review', 'hsl(var(--st-review))'],
+  ['done', 'hsl(var(--st-done))'],
+  ['closed', 'hsl(var(--st-done))'],
+  ['cancelled', 'hsl(var(--st-cancel) / .55)'],
+]);
+
+function epicMeterSegment(id, status) {
+  return { id, fill: EPIC_METER_FILL.get(status) ?? 'rgb(var(--surface-700))' };
+}
 
 // The statuses the roll-up counts as finished work, the same set
 // ticket.DeriveEpicStatus treats as done.
@@ -191,9 +201,7 @@ export function kontoraEpics() {
         counts: counts,
         activeCount: ordered.filter(c => this.executionActive(c)).length,
         children: ordered,
-        segs: ordered.slice(0, EPIC_METER_CAP).map(function (c) {
-          return { id: c.id, hue: EPIC_STATUS_HUE[c.status] || null };
-        }),
+        segs: ordered.slice(0, EPIC_METER_CAP).map(c => epicMeterSegment(c.id, c.status)),
         next: this._epicNext(ordered),
         holder: this._epicHolderIn(ordered),
       };
@@ -261,7 +269,7 @@ export function kontoraEpics() {
         supervisorStatus: this.epicIsAgent(epic) ? epic.status : '',
         supervisorWaiting: this.epicIsAgent(epic) && epic.waiting_for_input,
         pct: total ? Math.round((done / total) * 100) : 0, activeCount: row.active_count,
-        segs: (row.meter || []).map((status, index) => ({ id: index, hue: EPIC_STATUS_HUE[status] || null })),
+        segs: (row.meter || []).map((status, index) => epicMeterSegment(index, status)),
         next: resolve(row.next), holder: resolve(row.holder) };
     },
 

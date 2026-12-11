@@ -510,13 +510,19 @@
     .epic-row-add:hover { background: none; }
 
     .kt-card {
-      transition: border-color .15s, background-color .15s;
+      transition: border-color .15s, background-color .15s, opacity .15s;
       /* Cards are imperatively injected (no Alpine); off-screen cards skip layout
          and paint. contain-intrinsic-size reserves a placeholder until first
          render; `auto` then remembers the real height to avoid scrollbar jump. */
       content-visibility: auto;
       contain-intrinsic-size: auto 92px;
     }
+    @media (hover: hover) {
+      #board-cols[data-epic-dim] .kt-card:not(.is-epic-match) { opacity: .35; }
+      .kt-card.is-epic-match:not(.is-selected) { border-color: rgb(var(--edge-hover)); }
+      .sidebar-epic.is-epic-match:not([aria-current]) { background-color: rgb(var(--surface-900)); }
+    }
+    @media (prefers-reduced-motion: reduce) { .kt-card { transition: none; } }
     /* Selected card: a class toggle (set by _markSelectedCard / _cardHTML) instead
        of a reactive :class, so selection changes don't re-render the column.
        Specificity + later source order (this inline <style> follows app.css)
@@ -2513,32 +2519,29 @@
         <div class="sidebar-epics-label font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">epics</div>
         <div class="sidebar-epics-list flex flex-col gap-0.5">
           <template x-for="e in epics" :key="e.id">
-            <button type="button" @click="openEpic(e.id)"
+            <button type="button" @click="openEpic(e.id)" :data-epic-id="e.id"
+                    @pointerenter="if ($event.pointerType !== 'touch') boardEpicHover($el, true)"
+                    @pointerleave="if ($event.pointerType !== 'touch') boardEpicHover(null)"
                     class="sidebar-epic flex flex-col gap-1 px-2 py-[7px] w-full text-left rounded-[6px] min-w-0 transition-colors hover:bg-surface-900"
-                    :class="selectedEpic?.id === e.id ? 'bg-surface-850' : ''"
+                    :class="{ 'bg-surface-850': selectedEpic?.id === e.id, 'is-epic-match': boardHoveredEpic === e.id }"
                     :aria-current="selectedEpic?.id === e.id ? 'page' : null"
                     :title="e.title || e.id">
-              <span class="flex items-center gap-2 min-w-0 w-full">
-                <span class="w-[3px] h-3 rounded-xs shrink-0"
-                      :data-pipe-color="pipelineColorByName(e.id)"
-                      style="background: hsl(var(--pipe-h, 240 10% 55%))"></span>
+              <span class="flex items-baseline gap-2 min-w-0 w-full">
                 <span class="sidebar-epic-title flex-1 min-w-0 truncate text-[12.5px] leading-4"
                       :class="selectedEpic?.id === e.id ? 'text-tx-hi' : 'text-tx-2'"
                       x-text="e.title || e.id"></span>
-              </span>
-              <span class="flex items-center gap-2 pl-[11px] min-w-0">
-                <span class="flex gap-0.5 shrink-0" aria-hidden="true">
-                  <template x-for="(seg, i) in epicRollup(e.id).segs" :key="seg.id + i">
-                    <span class="w-[9px] h-1 rounded-[1px]"
-                          :style="seg.hue ? 'background: hsl(var(' + seg.hue + '))' : 'background: rgb(var(--surface-700))'"></span>
-                  </template>
-                </span>
-                <span class="font-mono num text-[10px] text-tx-log whitespace-nowrap"
+                <span class="shrink-0 font-mono num text-[10px] text-tx-log"
                       :title="epicRollup(e.id).done + ' of ' + epicRollup(e.id).total + ' children done'"
                       x-text="epicRollup(e.id).done + '/' + epicRollup(e.id).total"></span>
               </span>
-              <span x-show="epicNote(e.id)" class="pl-[11px] font-mono text-[10px] leading-[14px] truncate max-w-full"
-                    :class="epicNoteClass(e.id)" x-text="epicNote(e.id)"></span>
+              <span class="flex items-center gap-[7px] min-w-0 font-mono text-[10px] leading-[14px]">
+                <span class="flex gap-[2px] shrink-0" x-show="epicRollup(e.id).segs.length" aria-hidden="true">
+                  <template x-for="seg in epicRollup(e.id).segs" :key="seg.id">
+                    <span class="size-[6px] rounded-[1.5px]" :style="{ backgroundColor: seg.fill }"></span>
+                  </template>
+                </span>
+                <span class="truncate" :class="epicNoteClass(e.id)" x-text="epicNote(e.id)"></span>
+              </span>
             </button>
           </template>
         </div>

@@ -206,6 +206,13 @@ On December 11, 2026, Alexander Akhmetov approved the machine identity updates:
 - `settings-access-desktop-light`, `settings-agents-desktop-dark`, and `settings-general-desktop-dark`
 - `stats-desktop-light`, `ticket-panel-desktop-light`, and `today-desktop-dark`
 
+On December 11, 2026, Alexander Akhmetov approved the epic sidebar updates:
+
+- `automation-desktop-sidebar-dark`
+- `board-bb-desktop-dark` and `board-bb-desktop-light`
+- `settings-access-desktop-light`, `settings-agents-desktop-dark`, and `settings-general-desktop-dark`
+- `today-desktop-dark`
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

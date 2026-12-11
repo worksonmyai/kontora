@@ -23,7 +23,6 @@ export const termState = {
   historyGesture: null,
   historyReady: false,
   historyResetSeq: 0,
-  resetScrollTerm: null,
   resetRenderDisposable: null,
   resizeObserver: null,
   resizeTimer: null,
@@ -92,7 +91,7 @@ function drainTerminalFrames(term, queue) {
     if (next.frame.type === 'reset') {
       if (queue.pending) return;
       if (queue.parserDirty) {
-        // xterm 5.5 reset() leaves the parser and UTF-8 decoder mid-sequence.
+        // xterm's reset() leaves the parser and UTF-8 decoder mid-sequence.
         // A binary CAN clears partial UTF-8 and aborts unfinished escape sequences.
         queue.parserDirty = false;
         writeTerminalFrame(term, queue, cancelTerminalSequence);
@@ -125,7 +124,7 @@ export function kontoraTerminal() {
       var attempt = new Promise(function (resolve, reject) {
         link = document.createElement('link');
         link.rel = 'stylesheet';
-        link.href = '/vendor/xterm@5.5.0/xterm.css';
+        link.href = '/vendor/xterm@6.0.0/xterm.css';
         link.onload = resolve;
         link.onerror = () => reject(new Error('Could not load terminal styles'));
         document.head.appendChild(link);
@@ -205,70 +204,33 @@ export function kontoraTerminal() {
           this._applyTerminalTheme();
         }
         termState.resetRenderDisposable?.dispose();
-        termState.resetScrollTerm = term;
         var rendered = term.onRender(() => {
           rendered.dispose();
           if (termState.term !== term || termState.resetRenderDisposable !== rendered) return;
+          termState.resetRenderDisposable = null;
           if (this.terminalOpen && this._terminalSeq === terminalSeq) term.element.style.visibility = '';
-          requestAnimationFrame(() => {
-            if (termState.term !== term || termState.resetRenderDisposable !== rendered) return;
-            termState.resetScrollTerm = null;
-            termState.resetRenderDisposable = null;
-          });
         });
         termState.resetRenderDisposable = rendered;
       });
     },
 
     _terminalHistoryCanScroll(term) {
-      return termState.term === term && termState.historyReady && termState.mobile && this.isMobile
-        && this.terminalOpen && this.terminalConnected && !this.terminalRW && !this._appDestroyed
+      // xterm 6 has no touch scrolling on the screen. On mobile, read-only
+      // drags can review history even when the app in the pane tracks the mouse.
+      return termState.term === term && termState.historyReady && termState.mobile === this.isMobile
+        && this.terminalOpen && this.terminalConnected && !this._appDestroyed
         && this.terminalSubjectKey === this.outputSubjectKey()
+        && ((this.isMobile && !this.terminalRW) || term.modes.mouseTrackingMode === 'none')
         && term.buffer.active.type === 'normal' && term.buffer.active.baseY > 0;
     },
 
     _bindTerminalHistory(term) {
       var sync = () => this._syncTerminalHistory(term);
       termState.historyDisposables = [term.onScroll(sync), term.onWriteParsed(sync), term.buffer.onBufferChange(sync)];
-      const viewport = term.element.querySelector('.xterm-viewport');
-      const atEnd = () => viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight - 1;
-      let clamped = false;
-      let recoveringClamp = false;
-      const beforeScroll = e => {
-        if (termState.term !== term) return;
-        // xterm 5.5 resets its row height to zero until rendering; queued scroll events would divide by zero.
-        if (termState.resetScrollTerm === term) {
-          recoveringClamp = false;
-          e.stopImmediatePropagation();
-          return;
-        }
-        if (e.target !== viewport) return;
-        // If output refills the buffer before xterm 5.5 handles the queued clamp event,
-        // xterm can mistake the clamped scrollTop for a user scroll up.
-        const buffer = term.buffer.active;
-        clamped = buffer.viewportY === buffer.baseY && atEnd();
-      };
-      const afterScroll = () => {
-        const buffer = term.buffer.active;
-        const retry = recoveringClamp && buffer.viewportY === buffer.baseY && !atEnd();
-        recoveringClamp = clamped && buffer.viewportY < buffer.baseY;
-        if (recoveringClamp) term.scrollToBottom();
-        if (retry) {
-          // xterm ignores the next scroll event after setting scrollTop,
-          // even if user input changes scrollTop before the event arrives.
-          viewport.dispatchEvent(new Event('scroll'));
-          return;
-        }
-        sync();
-      };
-      termState.historyHostListeners = [['scroll', beforeScroll]];
-      if (viewport) {
-        viewport.addEventListener('scroll', afterScroll);
-        termState.historyDisposables.push({ dispose() { viewport.removeEventListener('scroll', afterScroll); } });
-      }
+      // xterm 6 separates scrollbar size changes from user scrolls. Its onScroll
+      // reports wheel and scrollbar movement without listening for native scroll events.
       termState.historyReady = true;
       sync();
-      if (!this.isMobile) return;
       // Suppress an intercepted touch until it ends, even if the terminal moves to another host.
       var interceptedID = null;
       var suppress = e => {
@@ -335,7 +297,7 @@ export function kontoraTerminal() {
         if (termState.term === term) this._cancelTerminalHistoryGesture();
       };
       // Capture qualifying drags before xterm can turn mouse-reporting gestures into input.
-      termState.historyHostListeners.push(['touchstart', start], ['touchmove', move], ['touchend', end], ['touchcancel', cancel]);
+      termState.historyHostListeners = [['touchstart', start], ['touchmove', move], ['touchend', end], ['touchcancel', cancel]];
     },
 
     _bindTerminalHistoryHost(container) {
@@ -476,11 +438,11 @@ export function kontoraTerminal() {
       try {
         if (!termState.Terminal || !termState.FitAddon) {
           var [termMod, fitMod, unicodeMod, webglMod] = await Promise.all([
-            import('/vendor/xterm@5.5.0/xterm.mjs'),
-            import('/vendor/addon-fit@0.10.0/addon-fit.mjs'),
-            import('/vendor/addon-unicode11@0.8.0/addon-unicode11.mjs'),
+            import('/vendor/xterm@6.0.0/xterm.mjs'),
+            import('/vendor/addon-fit@0.11.0/addon-fit.mjs'),
+            import('/vendor/addon-unicode11@0.9.0/addon-unicode11.mjs'),
             // Optional: a failed load means the terminal falls back to the DOM renderer.
-            import('/vendor/addon-webgl@0.18.0/addon-webgl.mjs').catch(function(e) {
+            import('/vendor/addon-webgl@0.19.0/addon-webgl.mjs').catch(function(e) {
               console.warn('webgl addon failed to load, using DOM renderer:', e);
               return null;
             }),
@@ -658,16 +620,16 @@ export function kontoraTerminal() {
       var term = termState.term;
       if (!term) return;
       var mobile = this.isMobile || termState.mobile;
+      var textarea = term.textarea;
+      var readinessBlur = mobile && ready && textarea?.readOnly && document.activeElement === textarea;
+      // xterm 6 changes the textarea's readOnly state when disableStdin changes.
+      // Blur a connecting tap before enabling input so the socket cannot open the keyboard.
+      if (mobile && textarea && (!ready || textarea.readOnly)) term.blur();
       term.options.disableStdin = mobile && !ready;
+      if (readinessBlur) this.mobileTerminalInputReady();
       // A reused terminal keeps the cursor of whatever mode built it, and
       // terminalRW resets to false on ticket switch and detail close.
       term.options.cursorBlink = this.terminalRW && (!mobile || ready);
-      if (term.textarea) {
-        var readinessBlur = mobile && ready && term.textarea.readOnly && document.activeElement === term.textarea;
-        if (mobile && (!ready || term.textarea.readOnly)) term.blur();
-        term.textarea.readOnly = mobile && !ready;
-        if (readinessBlur) this.mobileTerminalInputReady();
-      }
     },
 
     _connectWs(seq) {
@@ -825,7 +787,6 @@ export function kontoraTerminal() {
       this._unbindTerminalHistory();
       termState.resetRenderDisposable?.dispose();
       termState.resetRenderDisposable = null;
-      termState.resetScrollTerm = null;
       termState.historyReady = false;
       this.terminalBufferType = null;
       this.terminalHasHistory = false;
@@ -833,7 +794,7 @@ export function kontoraTerminal() {
       this.terminalHistoryNotice = '';
       if (termState.term) {
         var term = termState.term;
-        // xterm 5.5 leaves viewport callbacks pending after open() and reset().
+        // xterm parses queued writes asynchronously. Give pending writes a turn before disposing their renderer.
         requestAnimationFrame(function() {
           setTimeout(function() { try { term.dispose(); } catch (e) {} }, 0);
         });

@@ -21,7 +21,7 @@ const alpine = vm.createContext({
   document: { createElement: () => ({ style: {} }), addEventListener() {} },
   MutationObserver: class { observe() {} }, queueMicrotask() {},
 });
-vm.runInContext(readFileSync(new URL('../static/vendor/alpinejs@3.14.8/cdn.min.js', import.meta.url), 'utf8'), alpine);
+vm.runInContext(readFileSync(new URL('../static/vendor/alpinejs@3.17.6/cdn.min.js', import.meta.url), 'utf8'), alpine);
 alpine.queueMicrotask = queueMicrotask;
 
 // Both native go() AND assigning location.hash emit popstate + hashchange in

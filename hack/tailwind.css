@@ -3,9 +3,61 @@
  * Settings review: 2026-11-12. Chromium fixtures checked; WebKit blocked by sandbox.
  * Critique: readable helpers and compact forms; no app-wide clean-audit claim.
  * Waiver: pipeline step panels preserve the read-only workflow grouping. */
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss" source(none);
+@source "../internal/web/static/index.html";
+@source "../internal/web/ui/**/*.js";
+
+@theme inline {
+  --font-sans: var(--font-body);
+  --font-mono: var(--font-technical);
+  /* Keep these heights when a component overrides the utility's font size. */
+  --text-xs--line-height: 1rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg--line-height: 1.75rem;
+  --color-surface-deep: rgb(var(--surface-deep));
+  --color-surface-950: rgb(var(--surface-950));
+  --color-surface-frame: rgb(var(--surface-frame));
+  --color-surface-rail: rgb(var(--surface-rail));
+  --color-surface-900: rgb(var(--surface-900));
+  --color-surface-850: rgb(var(--surface-850));
+  --color-surface-800: rgb(var(--surface-800));
+  --color-surface-700: rgb(var(--surface-700));
+  --color-surface-600: rgb(var(--surface-600));
+  --color-edge-card: rgb(var(--edge-card));
+  --color-edge-input: rgb(var(--edge-input));
+  --color-edge-hover: rgb(var(--edge-hover));
+  --color-edge-faint: rgb(var(--edge-faint));
+  --color-accent: rgb(var(--accent));
+  --color-accent-dim: rgb(var(--accent-dim));
+  --color-accent-bright: rgb(var(--accent-bright));
+  --color-accent-fg: rgb(var(--accent-fg));
+  --color-ok: rgb(var(--ok));
+  --color-warn: rgb(var(--warn));
+  --color-err: rgb(var(--err));
+  --color-review: rgb(var(--review));
+  --color-tx: rgb(var(--tx));
+  --color-tx-hi: rgb(var(--tx-hi));
+  --color-tx-2: rgb(var(--tx-2));
+  --color-tx-3: rgb(var(--tx-3));
+  --color-tx-4: rgb(var(--tx-4));
+  --color-tx-log: rgb(var(--tx-log));
+  --color-tx-faint: rgb(var(--tx-faint));
+  --color-st-open: hsl(var(--st-open));
+  --color-st-progress: hsl(var(--st-progress));
+  --color-st-paused: hsl(var(--st-paused));
+  --color-st-review: hsl(var(--st-review));
+  --color-st-done: hsl(var(--st-done));
+  --color-st-cancel: hsl(var(--st-cancel));
+}
+
+/* Keep table density and control cues from the previous reset. */
+@layer base {
+  *, ::before, ::after, ::backdrop, ::file-selector-button { border-color:#e5e7eb; }
+  input::placeholder, textarea::placeholder { color:#9ca3af; }
+  :where(th, td) { padding:1px; }
+  :where(button, [role="button"]):not(:disabled, [aria-disabled="true"]) { cursor:pointer; }
+}
 
 :root {
   --font-body:'DM Sans',sans-serif;

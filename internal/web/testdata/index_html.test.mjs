@@ -253,7 +253,7 @@ function stubXterm(termState) {
         registerOscHandler: register('osc'),
       };
       this.textarea = {
-        readOnly: false,
+        get readOnly() { return !!options.disableStdin; },
         focuses: 0,
         blurs: 0,
         focus() { this.focuses += 1; },
@@ -577,15 +577,12 @@ function kontoraContext(overrides = {}) {
   return context;
 }
 
-// The vendored marked bundle, loaded through its CommonJS branch. The built-in
-// harness stub only has parse, and bodyBlockOffsets needs the real lexer.
+// Load the browser global from the same Marked bundle that index.html loads.
 function realMarked() {
-  const src = fs.readFileSync(path.join(dirname, "../static/vendor/marked@15.0.12/marked.min.js"), "utf8");
-  const ctx = { module: { exports: {} } };
-  ctx.exports = ctx.module.exports;
-  vm.createContext(ctx);
+  const src = fs.readFileSync(path.join(dirname, "../static/vendor/marked@18.4.1/marked.umd.js"), "utf8");
+  const ctx = vm.createContext({});
   vm.runInContext(src, ctx);
-  return ctx.module.exports;
+  return ctx.marked;
 }
 
 // Deterministic geometry for the anchoring tests. One scroller holds either the
@@ -880,6 +877,8 @@ for (const remount of [false, true]) {
     const { ctx, state } = await openedTerminal({}, { containerFor: id => id === 'terminal-session' ? host : null });
     const { term, ws: firstWs, webgl } = ctx.termState;
     const element = term.element;
+    const listeners = [...firstHost.listeners];
+    assert.equal(listeners.length, 4, 'One set of touch listeners');
     term.deferWrites = true;
     term.deferSequenceCancel = true;
     firstWs.onmessage({ data: new TextEncoder().encode('old output\x1b[').buffer });
@@ -896,8 +895,8 @@ for (const remount of [false, true]) {
     assert.equal(ctx.termState.term, term);
     assert.equal(ctx.termState.webgl, webgl);
     assert.equal(element.parentNode, host);
-    assert.equal(firstHost.listeners.size, remount ? 0 : 1);
-    assert.equal(host.listeners.size, 1);
+    assert.deepEqual([...firstHost.listeners], remount ? [] : listeners);
+    assert.deepEqual([...host.listeners], listeners);
     assert.equal(term.historyListeners.scroll.filter(listener => !listener.disposed).length, 1);
     assert.equal(term.disposed, false);
     assert.equal(element.style.visibility, 'hidden');
@@ -1209,8 +1208,12 @@ for (const tc of [
   { name: 'no history', setup: (_state, _handles, term) => retainedTerminalHistory(term, { baseY: 0 }) },
   { name: 'connecting', setup: state => { state.terminalConnected = false; } },
   { name: 'disconnected', setup: (_state, handles) => handles.ws.onclose() },
-  { name: 'writable', setup: (state, handles) => { state.setTerminalRW(true); handles.ws.onopen(); } },
-  { name: 'desktop', setup: state => { state.isMobile = false; } },
+  { name: 'writable with mouse tracking', setup: (state, handles, term) => {
+    state.setTerminalRW(true);
+    handles.ws.onopen();
+    term.modes.mouseTrackingMode = 'drag';
+  } },
+  { name: 'breakpoint changed', setup: state => { state.isMobile = false; } },
   { name: 'wrong subject', setup: state => { state.terminalSubjectKey = 'primary:old'; } },
   { name: 'unmeasurable screen', setup: (_state, _handles, term) => { term.screenHeight = 0; } },
 ]) {
@@ -1295,38 +1298,28 @@ test('reset during history review cancels the drag without bypassing queued writ
 });
 
 for (const mobile of [false, true]) for (const writable of [false, true]) {
-  test(`queued native scroll waits for reset rendering: mobile=${mobile}, writable=${writable}`, async () => {
+  test(`terminal waits for the latest reset to render before revealing reused output: mobile=${mobile}, writable=${writable}`, async () => {
     const { ctx, state } = await openedTerminal({}, { mobile });
     state.setTerminalRW(writable);
     const { term, ws } = ctx.termState;
     ws.onopen();
-    assert.equal(terminalTouch(term, 'scroll').stopped, false);
-    term.deferWrites = true;
-    ws.onmessage({ data: new TextEncoder().encode('pending').buffer });
-    await flushMicrotasks();
+    term.element.style.visibility = 'hidden';
     ws.onmessage({ data: '{"type":"reset","cols":80,"rows":24}' });
     await flushMicrotasks();
-    assert.equal(terminalTouch(term, 'scroll').stopped, false, 'Pending writes still use the rendered viewport');
-    term.writeCallbacks.shift()();
-    await flushMicrotasks();
     const first = term.historyListeners.render.at(-1);
-    assert.equal(terminalTouch(term, 'scroll').stopped, true);
     ws.onmessage({ data: '{"type":"reset","cols":80,"rows":24}' });
     await flushMicrotasks();
     assert.equal(first.disposed, true);
     first.handler();
-    assert.equal(terminalTouch(term, 'scroll').stopped, true, 'An obsolete render cannot release a newer reset');
+    assert.equal(term.element.style.visibility, 'hidden', 'An obsolete render cannot show old output');
     term.emitHistory('render');
     assert.equal(ctx.termState.resetRenderDisposable, null);
-    assert.equal(terminalTouch(term, 'scroll').stopped, false, 'Normal interaction resumes after rendering');
-    assert.equal(state.terminalRW, writable);
-    assert.ok(ws.sent.every(frame => frame.type !== 'input'));
+    assert.equal(term.element.style.visibility, '');
     ws.onmessage({ data: '{"type":"reset","cols":80,"rows":24}' });
     await flushMicrotasks();
     const last = term.historyListeners.render.at(-1);
     state._destroyTerminal();
     assert.equal(last.disposed, true);
-    assert.equal(ctx.termState.resetScrollTerm, null);
     assert.equal(ctx.termState.resetRenderDisposable, null);
     state.destroy();
   });
@@ -1857,7 +1850,7 @@ test("crossing the breakpoint rebuilds the terminal", async () => {
   assert.equal(ctx.termState.term, null);
   assert.equal(ctx.termState.webgl, null);
   await flushMicrotasks();
-  assert.equal(term.disposed, true, "the old renderer is disposed after its queued viewport callbacks");
+  assert.equal(term.disposed, true, "the old renderer is disposed");
   assert.equal(ctx.termState.Terminal.created.length, 2);
   assert.equal(ctx.termState.term.element.parentNode, mobile);
 });
@@ -5074,6 +5067,36 @@ test("setProse renders once and skips an identical second write", () => {
   assert.equal(el.innerHTML, "<p>changed</p>");
 });
 
+test("renderMarkdown passes GFM blocks and reference links through the sanitizer", () => {
+  const sanitized = [];
+  const state = loadKontoraState({ marked: realMarked(), DOMPurify: {
+    sanitize(html) { sanitized.push(html); return "sanitized output"; },
+  } });
+  const md = "## Status\n\n- [x] **Build**\n\n- [ ] Review\n\n```go\nx < 2 && y\n```\n\n" +
+    "| Step | Result |\n| --- | --- |\n| Build | OK |\n\n[Read more][ref]\n\n[ref]: /docs";
+  assert.equal(state.renderMarkdown(md), "sanitized output");
+  assert.equal(sanitized.length, 1);
+  const [html] = sanitized;
+  assert.match(html, /^<h2>Status<\/h2>/);
+  assert.match(html, /<input checked="" disabled="" type="checkbox"> <strong>Build<\/strong>/);
+  assert.match(html, /<input disabled="" type="checkbox"> Review/);
+  assert.match(html, /<pre><code class="language-go">x &lt; 2 &amp;&amp; y\n<\/code><\/pre>/);
+  assert.match(html, /<table>\n<thead>[\s\S]*<th>Step<\/th>[\s\S]*<td>OK<\/td>[\s\S]*<\/table>/);
+  assert.match(html, /<p><a href="\/docs">Read more<\/a><\/p>\n$/);
+  assert.doesNotMatch(html, /\[ref\]/);
+});
+
+test("renderMarkdown keeps whitespace between raw HTML blocks", () => {
+  const state = loadKontoraState({ marked: realMarked() });
+  const images = '<img src="first.png">\n\n<img src="second.png">\n';
+  assert.equal(state.renderMarkdown(images), images);
+  const quoted = '> <img src="first.png">\n>\n> <img src="second.png">\n';
+  assert.equal(state.renderMarkdown(quoted), `<blockquote>\n${images.trimEnd()}</blockquote>\n`);
+  const listed = '- <img src="first.png">\n\n  <img src="second.png">';
+  assert.equal(state.renderMarkdown(listed), `<ul>\n<li>${images.trimEnd()}</li>\n</ul>\n`);
+  assert.equal(state.renderMarkdown('Hello <b>world</b>!'), '<p>Hello <b>world</b>!</p>\n');
+});
+
 test("bodyBlockOffsets maps every rendered block back to its source offset", () => {
   const state = loadKontoraState({ marked: realMarked() });
   const cases = [
@@ -5093,8 +5116,6 @@ test("bodyBlockOffsets maps every rendered block back to its source offset", () 
       want: [2, 7],
     },
     {
-      // marked consumes the definition without pushing a token, so the cursor
-      // is short by its length until indexOf re-finds the next block.
       name: "link-reference definition",
       md: "para one\n\n[ref]: https://example.com\n\npara two\n",
       want: [0, 38],
@@ -5104,6 +5125,16 @@ test("bodyBlockOffsets maps every rendered block back to its source offset", () 
       md: "# H\r\n\r\npara\r\n",
       want: [0, 5],
     },
+    {
+      name: "duplicate definitions, a surrogate pair, and repeated text",
+      md: "# 👋\r\r[ref]: /first\r[ref]: /ignored\r\rUse [this][ref].\r\rUse [this][ref].\r",
+      want: [0, 37, 55],
+    },
+    {
+      name: "indented code and tabs",
+      md: "    code\n\n\tmore code\n\n# Next\n",
+      want: [0, 22],
+    },
   ];
 
   for (const c of cases) {
@@ -5112,18 +5143,23 @@ test("bodyBlockOffsets maps every rendered block back to its source offset", () 
     // Offsets are computed against the CR-normalized source, which is what the
     // textarea's value is too.
     const src = c.md.replace(/\r\n|\r/g, "\n");
-    for (const off of c.want) assert.notEqual(src[off], "\n", `${c.name}: offset ${off} is a line start`);
+    for (const off of c.want) assert.ok(off === 0 || src[off - 1] === "\n", `${c.name}: offset ${off} is a line start`);
   }
 });
 
 test("bodyBlockOffsets gives up when a token's raw is not in the source", () => {
-  // marked appends a synthetic newline to raw in some paragraph/code
-  // sequences, after which no offset in the document can be trusted.
   const state = loadKontoraState({
     marked: { lexer: () => [{ type: "paragraph", raw: "para\n" }, { type: "paragraph", raw: "not in the source" }] },
   });
 
   assert.equal(state.bodyBlockOffsets("para\n\nafter\n"), null);
+});
+
+test("bodyBlockOffsets does not recover by matching repeated text past a gap", () => {
+  const state = loadKontoraState({ marked: {
+    lexer: () => [{ type: "paragraph", raw: "same\n\n" }, { type: "paragraph", raw: "same\n" }],
+  } });
+  assert.equal(state.bodyBlockOffsets("same\n\nuntracked text\n\nsame\n"), null);
 });
 
 test("bodyBlockOffsets memoizes on the body and yields null without a lexer", () => {
@@ -5226,6 +5262,12 @@ test("entering edit mode holds the clicked block on screen", () => {
       // The textarea starts 500 into the content, "para two" 89 into the
       // textarea, and the block has to land back at screen Y 180.
       wantTop: 500 + 89 - 180, wantCaret: 19,
+    },
+    {
+      name: "a block after a non-rendering link-reference definition",
+      body: "# Title\n\n[ref]: /tickets\n\n[details][ref]\n",
+      blockHeights: [40, 40], block: 1, editorScrollHeight: 1500,
+      wantTop: 500 + 89 - 140, wantCaret: 26,
     },
     {
       name: "an exact target past the end of the scroll range",

@@ -868,7 +868,7 @@ test('actual Alpine recovers failed writes without changing replacement panes', 
   const { chromium } = await import('playwright');
   const browser = await chromium.launch({ headless: true });
   const pane = shippedPane();
-  const alpine = source('static/vendor/alpinejs@3.14.8/cdn.min.js');
+  const alpine = source('static/vendor/alpinejs@3.17.6/cdn.min.js');
   const scenarios = [{ kind: 'new chat' }];
   for (const kind of ['send', 'approve', 'skip']) {
     for (const reopenFirst of [false, true]) {

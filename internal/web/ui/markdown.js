@@ -104,6 +104,20 @@ export function highlightMarkdown(src) {
   return out.join('\n');
 }
 
+// Marked separates trailing whitespace from raw HTML blocks. Keep that
+// whitespace in the preview so adjacent images or inline tags stay separated.
+function keepHTMLBlockSpacing(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.type === 'html' && token.block) {
+      const next = tokens[i + 1];
+      token.text = token.raw + (next?.type === 'space' ? next.raw : '');
+    } else if (token.type === 'blockquote') keepHTMLBlockSpacing(token.tokens);
+    else if (token.type === 'list') token.items.forEach(item => keepHTMLBlockSpacing(item.tokens));
+  }
+  return tokens;
+}
+
 // Markdown rendering and the entity chips a rendered summary gets.
 // The highlighter above the mixin is pure: it feeds the ticket editor's
 // underlay, which must reproduce its source character for character.
@@ -121,7 +135,12 @@ export function kontoraMarkdown() {
       var hit = mdCache.get(md);
       if (hit !== undefined) return hit;
       var html;
-      try { html = DOMPurify.sanitize(marked.parse(md)); } catch (e) { html = ''; }
+      try {
+        const options = marked.Hooks && md.includes('<')
+          ? { hooks: Object.assign(new marked.Hooks(), { processAllTokens: keepHTMLBlockSpacing }) }
+          : undefined;
+        html = DOMPurify.sanitize(marked.parse(md, options));
+      } catch (e) { html = ''; }
       // Insertion-ordered, so the first key is the least recently added.
       if (mdCache.size >= MD_CACHE_MAX) mdCache.delete(mdCache.keys().next().value);
       mdCache.set(md, html);

@@ -333,6 +333,34 @@ func TestSupervisorWakesOnWatchedChildChange(t *testing.T) {
 	}
 }
 
+func TestSupervisorWakesWhenNewChildFinishesBeforeYield(t *testing.T) {
+	var d *Daemon
+	var childID string
+	f := newSupervisorFixture(t, nil)
+	f.child = func(p RunnerParams) { completeEpicInvocation(t, p) }
+	f.turn = func(n int, p RunnerParams) {
+		if n == 1 {
+			child, err := useTool(t, d, p, "create", "c1", map[string]any{"title": "Finish child work"})
+			require.NoError(t, err)
+			childID = child.Target
+			_, err = useTool(t, d, p, "start", "s1", map[string]any{"child": childID})
+			require.NoError(t, err)
+			f.h.waitForStatus(childID+".md", ticket.StatusDone, 5*time.Second)
+		}
+		watchChildren(t, p, childID)
+	}
+	f.h.writeTicket(supEpic+".md", f.h.agentEpicMD(supEpic, "open"))
+	d = f.newDaemon()
+	stop := startDaemon(t, d)
+	defer stop()
+	require.NoError(t, d.RunTicket(supEpic))
+	waitFor(t, 5*time.Second, "second turn after a new child finished", func() bool { return f.turnCount() >= 2 })
+	assert.Contains(t, f.prompt(2), "Started because: child "+childID+" changed from active to done.")
+	assert.Contains(t, f.prompt(2), childID+` "Finish child work": done`)
+	f.waitParked(d)
+	f.assertIdle(2)
+}
+
 func TestSupervisorPauseWinsOverReply(t *testing.T) {
 	cases := []struct {
 		name  string

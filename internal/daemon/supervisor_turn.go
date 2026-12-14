@@ -366,11 +366,13 @@ func (d *Daemon) planSupervisorExit(epicID, wtPath, branch string, run agentRun,
 			if child == nil || child.Parent != epicID {
 				return supervisorExit{err: fmt.Errorf("result protocol: watched ticket %s is not a child of this epic", id)}
 			}
-			// The turn's own view is the baseline, so a child that finished
-			// during the turn still wakes the epic once it parks.
+			// Only the turn's snapshot can mark an outcome as seen.
 			baseline, seen := turn.children[id]
 			if !seen {
 				baseline = supervisorWakeState(supervisorChildState(child, epicID, d.dependenciesReady(child, index)))
+				if baseline != "active" && baseline != "blocked" {
+					baseline = "active"
+				}
 			}
 			wait.Children = append(wait.Children, ticket.SupervisorWatch{ID: id, State: baseline})
 		}

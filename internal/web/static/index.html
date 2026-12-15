@@ -482,6 +482,16 @@
       font-weight: 600;
       color: hsl(var(--pipe-h, 240 10% 55%));
     }
+    .palette-scope-chip {
+      color: hsl(var(--pipe-h));
+      background: hsl(var(--pipe-h) / 0.12);
+      border: 1px solid hsl(var(--pipe-h) / 0.3);
+    }
+    .palette-scope-chip.is-project {
+      color: rgb(var(--accent-bright));
+      background: rgba(var(--accent), 0.12);
+      border-color: rgba(var(--accent), 0.3);
+    }
     /* The same tag one size up, for the init modal's header band. */
     .title-tag.init-title-tag { font-size: 13px; }
 
@@ -522,6 +532,7 @@
       .kt-card.is-epic-match:not(.is-selected) { border-color: rgb(var(--edge-hover)); }
       .sidebar-epic.is-epic-match:not([aria-current]) { background-color: rgb(var(--surface-900)); }
     }
+    [data-theme='light'] .sidebar-project-muted { color: rgb(var(--tx-3)); }
     @media (prefers-reduced-motion: reduce) { .kt-card { transition: none; } }
     /* Selected card: a class toggle (set by _markSelectedCard / _cardHTML) instead
        of a reactive :class, so selection changes don't re-render the column.
@@ -1462,7 +1473,7 @@
       :data-mobile-layout="mobileLayout" :data-mobile-rail="mobileRailSide || null"
       :data-bb-desktop="uiBB && !isMobile && !sessionFocused() ? '' : null"
       :data-mobile-ticket="currentView === 'board' && selectedTicket ? '' : null"
-      @keydown.escape.window="if (_agentPickerOpenHost) closeAgentPicker(true); else if (paletteOpen) palettePop(); else if (ticketWorkflowDialogOpen) cancelTicketInputDraft(); else if (deleteModal) closeDeleteModal(); else if (noteDeleteTarget) noteCloseDelete(); else if (initModal || _initOpening) closeInitModal(); else if (settingsGuard) { if (!settingsSaving) settingsGuardKeepEditing(); } else if (automationsDeleteOpen) automationsCloseDelete(); else if (automationsMenu) automationsMenu = false; else if (currentView === 'automations' && (automationsDetail || automationsEditing)) { if (terminalRW && terminalWanted()) toggleTerminalRW(); else automationsBack(); } else if (sheet) closeSheet(); else if (currentView === 'new') closeCreateModal(); else if (moveRunTicket) { if (!claimSubmitting) closeMoveRun(true); } else if (runConfirmOpen) closeRunConfirm(true); else if (detailMenuOpen) detailMenuOpen = false; else if (colMenuOpen) colMenuOpen = null; else if (archivePromptId) closeArchivePrompt(); else if (!isMobile && runSettingsShown()) closeRunSettings(true); else if (sessionEscape($event)) {} else if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (archiveDetailOpen()) archiveCloseDetail(); else if (isMobile && currentView === 'assistant') assistantEscape(); else if (selectedTicket) { if (dismissStageTooltip($event.repeat)) $event.preventDefault(); else if (isMobile) mobileDetailBack(); else closeDetail(); } else if (selectedEpic) { if (isMobile) mobileDetailBack(); else closeEpic(); } else if (isMobile && currentView === 'board' && mobileColumnKey) mobileColumnBack(); else if (assistantEscape()) {}"
+      @keydown.escape.window="if (_agentPickerOpenHost) closeAgentPicker(true); else if (paletteOpen) paletteEscape(); else if (ticketWorkflowDialogOpen) cancelTicketInputDraft(); else if (deleteModal) closeDeleteModal(); else if (noteDeleteTarget) noteCloseDelete(); else if (initModal || _initOpening) closeInitModal(); else if (settingsGuard) { if (!settingsSaving) settingsGuardKeepEditing(); } else if (automationsDeleteOpen) automationsCloseDelete(); else if (automationsMenu) automationsMenu = false; else if (currentView === 'automations' && (automationsDetail || automationsEditing)) { if (terminalRW && terminalWanted()) toggleTerminalRW(); else automationsBack(); } else if (sheet) closeSheet(); else if (currentView === 'new') closeCreateModal(); else if (moveRunTicket) { if (!claimSubmitting) closeMoveRun(true); } else if (runConfirmOpen) closeRunConfirm(true); else if (detailMenuOpen) detailMenuOpen = false; else if (colMenuOpen) colMenuOpen = null; else if (archivePromptId) closeArchivePrompt(); else if (!isMobile && runSettingsShown()) closeRunSettings(true); else if (sessionEscape($event)) {} else if (terminalRW && terminalWanted()) toggleTerminalRW(); else if (archiveDetailOpen()) archiveCloseDetail(); else if (isMobile && currentView === 'assistant') assistantEscape(); else if (selectedTicket) { if (dismissStageTooltip($event.repeat)) $event.preventDefault(); else if (isMobile) mobileDetailBack(); else closeDetail(); } else if (selectedEpic) { if (isMobile) mobileDetailBack(); else closeEpic(); } else if (isMobile && currentView === 'board' && mobileColumnKey) mobileColumnBack(); else if (assistantEscape()) {}"
       @keyup.escape.window.capture="_stageTooltipEscapeHeld = false"
       @blur.window="_stageTooltipEscapeHeld = false"
       @resize.window="assistantFloatingResize()"
@@ -1509,10 +1520,9 @@
         <svg class="w-3.5 h-3.5 shrink-0 text-surface-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
         </svg>
-        <template x-if="paletteScope">
-          <span :data-pipe-color="paletteScopePipeColor()"
-                class="shrink-0 inline-flex items-center gap-1.5 h-[22px] px-2 rounded-md font-mono text-[11px]"
-                style="color: hsl(var(--pipe-h)); background: hsl(var(--pipe-h) / 0.12); border: 1px solid hsl(var(--pipe-h) / 0.3)">
+        <template x-if="paletteScopeLabel()">
+          <span :data-pipe-color="paletteScopePipeColor()" :class="{ 'is-project': paletteScopeKind === 'project' }"
+                class="palette-scope-chip shrink-0 inline-flex items-center gap-1.5 h-[22px] px-2 rounded-md font-mono text-[11px]">
             <span x-text="paletteScopeLabel()"></span><span class="opacity-55">▸</span>
           </span>
         </template>
@@ -1524,8 +1534,8 @@
                @keydown.arrow-up.prevent="paletteMove(-1)"
                @keydown.enter="paletteEnter($event)"
                @keydown.arrow-right="paletteDrillFromKey($event)"
-               @keydown.backspace="if (!paletteQuery && paletteScope) { $event.preventDefault(); palettePop(); }"
-               @keydown.arrow-left="if (!paletteQuery && paletteScope) { $event.preventDefault(); palettePop(); }"
+               @keydown.backspace="paletteBackFromKey($event)"
+               @keydown.arrow-left="paletteBackFromKey($event)"
                class="flex-1 min-w-0 bg-transparent border-0 outline-hidden p-0 font-mono text-[13px] text-tx placeholder-surface-600">
         <span class="shrink-0 font-mono text-[10px] text-tx-faint border border-edge-input rounded px-1.5 py-0.5">esc</span>
       </div>
@@ -1546,24 +1556,25 @@
                    @mousemove="paletteHover(row.id)"
                    class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-[7px] cursor-pointer"
                    :class="_paletteSelId === row.id ? 'bg-accent/[.14] shadow-[inset_0_0_0_1px_rgba(var(--accent),.42)]' : ''">
-                <span class="shrink-0 w-3.5 text-center font-mono text-[11px]" :class="row.glyphClass" x-text="row.glyph"></span>
+                <span class="shrink-0 w-3.5 text-center font-mono text-[11px]" :data-pipe-color="row.pipeColor" :class="row.glyphClass" x-text="row.glyph"></span>
                 <div class="flex-1 min-w-0 flex flex-col gap-0.5">
                   <div class="flex items-baseline gap-[7px] min-w-0" :data-pipe-color="row.pipeColor">
                     <span x-show="row.tag" class="shrink-0 pal-tag" x-text="row.tag"></span>
-                    <span class="text-[12.5px] truncate" :class="row.danger ? 'text-err' : 'text-tx-hi'" x-text="row.title"></span>
+                    <span class="text-[12.5px] truncate" :class="row.titleClass || (row.danger ? 'text-err' : 'text-tx-hi')"><span x-text="row.titleMatch ? row.titleMatch[0] : row.title"></span><span class="text-accent-bright font-semibold" x-text="row.titleMatch?.[1]"></span><span x-text="row.titleMatch?.[2]"></span></span>
                   </div>
                   <div x-show="row.sub" class="font-mono text-[10.5px] text-surface-600 truncate" x-text="row.sub"></div>
                   <div x-show="row.sourcePath" class="font-mono text-[10.5px] text-tx-3 whitespace-pre-wrap [overflow-wrap:anywhere]" x-text="row.sourcePath"></div>
                 </div>
                 <span x-show="row.status" class="status-chip status-chip-sm shrink-0" :data-status="row.status" x-text="row.statusText"></span>
-                <span class="shrink-0 font-mono text-[10.5px] min-w-[34px] text-right" :class="row.metaClass" x-text="row.meta"></span>
+                <span class="shrink-0 font-mono text-[10.5px] min-w-[34px] text-right" :class="row.metaClass"
+                      x-text="row.kind === 'project' && _paletteSelId === row.id ? '↵' : row.meta"></span>
               </div>
             </template>
           </div>
         </template>
-        <div x-show="paletteQuery && !_paletteRows.length" role="presentation"
-             class="px-4 py-[26px] text-center font-mono text-[12px] text-surface-600">
-          no match for “<span x-text="paletteQuery"></span>”
+        <div x-show="!_paletteRows.length && (paletteQuery || paletteScopeKind === 'project')" role="presentation"
+             class="px-4 py-[26px] text-center font-mono text-[12px] text-surface-600"
+             x-text="paletteQuery ? 'no match for “' + paletteQuery + '”' : 'No projects'">
         </div>
       </div>
 
@@ -2625,11 +2636,50 @@
         </button>
       </nav>
 
+      <section class="sidebar-projects p-2.5 pt-2" aria-labelledby="sidebar-projects-label"
+               x-data="{ projectRows: [] }" x-effect="if (!sidebarHidden) projectRows = sidebarProjects()" x-show="projectRows.length">
+        <div class="flex items-baseline justify-between gap-2 px-2 pb-1.5">
+          <h2 id="sidebar-projects-label" class="sidebar-project-muted font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest">Projects</h2>
+          <button type="button" x-show="boardProjectSelection().length" @click="boardProjectFilter('')"
+                  class="font-mono text-[10.5px] text-accent-bright hover:underline" aria-label="Clear the project filter">clear</button>
+        </div>
+        <div role="group" aria-label="Show tickets from" class="flex flex-col gap-0.5">
+          <template x-for="row in projectRows" :key="row.idleCount ? 'idle' : 'project:' + row.value">
+            <div x-show="row.idleCount || row.count || row.checked || sidebarIdleProjectsOpen">
+              <template x-if="row.idleCount">
+                <button type="button" :aria-expanded="sidebarIdleProjectsOpen" @click="sidebarToggleIdleProjects()"
+                        class="sidebar-project-muted flex items-center gap-1.5 h-6 px-2 rounded-[6px] font-mono text-[10.5px] text-tx-log hover:bg-surface-900 w-full">
+                  <span class="w-[11px] text-center" aria-hidden="true" x-text="sidebarIdleProjectsOpen ? '▾' : '▸'"></span>
+                  <span x-text="sidebarIdleProjectsOpen ? 'hide idle' : row.idleCount + ' idle'"></span>
+                </button>
+              </template>
+              <template x-if="!row.idleCount">
+                <button type="button" :aria-pressed="row.checked" :aria-description="row.running ? 'Has running tickets' : null"
+                        :data-tip-t="sidebarProjectTip(row)" @click="sidebarPickProject(row, $event)" @keydown.enter="sidebarProjectEnter(row, $event)"
+                        class="flex items-center gap-2 h-7 px-2 rounded-[6px] w-full min-w-0 text-left"
+                        :class="row.checked ? 'bg-accent/[.13] shadow-[inset_0_0_0_1px_rgba(var(--accent),.32)]' : 'hover:bg-surface-900'">
+                  <span class="w-[3px] h-3 rounded-[2px] shrink-0 bg-[hsl(var(--pipe-h))]" :data-pipe-color="pipelineColorByName(row.value)" aria-hidden="true"></span>
+                  <span class="flex-1 min-w-0 truncate text-[12.5px]"
+                        :class="row.checked ? 'text-tx-hi font-medium' : row.count ? 'text-tx-2' : 'sidebar-project-muted text-tx-log'" x-text="row.label"></span>
+                  <span x-show="row.running" class="size-[5px] rounded-full shrink-0 bg-st-progress pulse-dot" aria-hidden="true"></span>
+                  <span class="shrink-0 font-mono num text-[10px]" :class="row.checked ? 'text-accent-bright' : 'sidebar-project-muted text-tx-log'" x-text="row.count"></span>
+                </button>
+              </template>
+            </div>
+          </template>
+        </div>
+      </section>
+
       <!-- The meter is capped; the count carries the true child total. -->
-      <div class="sidebar-epics p-2.5 pt-2" x-show="epics.length > 0">
-        <div class="sidebar-epics-label font-mono text-[10px] font-semibold text-tx-log uppercase tracking-widest px-2 pb-1.5">epics</div>
+      <div class="sidebar-epics p-2.5 pt-2" x-data="{ get projects() { return boardProjectSelection() }, get visibleEpics() { return sidebarProjectEpics(this.projects) } }"
+           x-show="epics.length || projects.length">
+        <div class="sidebar-epics-label flex items-baseline justify-between gap-2 font-mono text-[10px] font-semibold text-tx-log px-2 pb-1.5">
+          <span class="uppercase tracking-widest">epics</span>
+          <span x-show="projects.length" class="sidebar-project-muted font-normal num" x-text="visibleEpics.length + ' of ' + epics.length"></span>
+        </div>
+        <p x-show="projects.length && !visibleEpics.length" class="px-2 py-1 text-[12px] text-tx-3">No epics in these projects</p>
         <div class="sidebar-epics-list flex flex-col gap-0.5">
-          <template x-for="e in epics" :key="e.id">
+          <template x-for="e in visibleEpics" :key="e.id">
             <button type="button" @click="openEpic(e.id)" :data-epic-id="e.id"
                     @pointerenter="if ($event.pointerType !== 'touch') boardEpicHover($el, true)"
                     @pointerleave="if ($event.pointerType !== 'touch') boardEpicHover(null)"

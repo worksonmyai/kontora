@@ -85,6 +85,13 @@ type BoardGroup struct {
 	Count int    `json:"count"`
 }
 
+type BoardProjectStatus struct {
+	HasRunning  bool `json:"has_running,omitempty"`
+	Running     int  `json:"running,omitempty"`
+	Open        int  `json:"open,omitempty"`
+	HumanReview int  `json:"human_review,omitempty"`
+}
+
 type BoardQueryResponse struct {
 	Windows      []BoardPage           `json:"windows"`
 	Columns      map[string]BoardCount `json:"columns"`
@@ -92,14 +99,15 @@ type BoardQueryResponse struct {
 	Sources      []TicketSourceInfo    `json:"sources"`
 	SourceCounts map[string]int        `json:"source_counts"`
 	BoardActivity
-	Facets           map[string]map[string]int `json:"facets"`
-	Groups           []BoardGroup              `json:"groups,omitempty"`
-	Total            int                       `json:"total"`
-	NeedsInput       int                       `json:"needs_input"`
-	Eligible         int                       `json:"eligible"`
-	EligibleExcluded []string                  `json:"eligible_excluded"`
-	ProjectPickTotal int                       `json:"project_pick_total"`
-	Stale            bool                      `json:"-"`
+	Facets           map[string]map[string]int     `json:"facets"`
+	ProjectStatus    map[string]BoardProjectStatus `json:"project_status,omitempty"`
+	Groups           []BoardGroup                  `json:"groups,omitempty"`
+	Total            int                           `json:"total"`
+	NeedsInput       int                           `json:"needs_input"`
+	Eligible         int                           `json:"eligible"`
+	EligibleExcluded []string                      `json:"eligible_excluded"`
+	ProjectPickTotal int                           `json:"project_pick_total"`
+	Stale            bool                          `json:"-"`
 }
 
 type BoardActivity struct {

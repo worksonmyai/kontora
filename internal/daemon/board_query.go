@@ -392,6 +392,9 @@ func (d *Daemon) QueryBoard(ctx context.Context, q web.BoardQueryRequest) web.Bo
 
 func filterBoardRows(q web.BoardQueryRequest, res *web.BoardQueryResponse, rows []boardRow, statuses map[string]bool, custom []string, project func(*boardRow) web.TicketInfo) {
 	partitions := newBoardPartitions(&q)
+	if q.View == "desktop" {
+		res.ProjectStatus = make(map[string]web.BoardProjectStatus)
+	}
 	filter := boardRowFilter{query: &q, text: archiveLower(q.Text), agentPick: archiveLower(q.AgentPick), today: newBoardTodayFilter(q.Flags)}
 	for i := range rows {
 		row := &rows[i]
@@ -403,6 +406,11 @@ func filterBoardRows(q web.BoardQueryRequest, res *web.BoardQueryResponse, rows 
 		}
 		sourceMatches := q.Source == "" || q.Source == row.source
 		countBoardInventory(res, row, statuses, sourceMatches)
+		if res.ProjectStatus != nil && row.project != "" && row.info.ExecutionActive {
+			status := res.ProjectStatus[row.project]
+			status.HasRunning = true
+			res.ProjectStatus[row.project] = status
+		}
 		input := boardNeedsInput(row.info)
 		if filter.matchAndCountFacets(res, row, basename, input, sourceMatches) {
 			partitions.addMatch(res, row, input)
@@ -476,7 +484,7 @@ func (f *boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *b
 	if !flagsPass {
 		failed++
 	}
-	countBoardFacets(res, facets[:], failed)
+	countBoardFacets(res, facets[:], failed, &row.info)
 	return failed == 0
 }
 
@@ -506,7 +514,22 @@ func (f *boardRowFilter) matchAndCountFlags(counts map[string]int, row *boardRow
 	return matched || slices.ContainsFunc(f.query.Flags, func(flag string) bool { return boardFlag(row.info, flag) })
 }
 
-func countBoardFacets(res *web.BoardQueryResponse, facets []boardFacetMatch, failed int) {
+func countBoardProjectStatus(counts map[string]web.BoardProjectStatus, name string, t *web.TicketInfo) {
+	status := counts[name]
+	switch {
+	case t.ExecutionActive:
+		status.Running++
+	case t.Status == string(ticket.StatusOpen):
+		status.Open++
+	case t.Status == string(ticket.StatusHumanReview):
+		status.HumanReview++
+	default:
+		return
+	}
+	counts[name] = status
+}
+
+func countBoardFacets(res *web.BoardQueryResponse, facets []boardFacetMatch, failed int, t *web.TicketInfo) {
 	// Each facet counts rows that pass all filters other than its own.
 	for _, f := range facets {
 		if failed > 1 || failed == 1 && f.pass {
@@ -514,6 +537,9 @@ func countBoardFacets(res *web.BoardQueryResponse, facets []boardFacetMatch, fai
 		}
 		if f.name != "" {
 			res.Facets[f.key][f.name]++
+			if f.key == "project" && res.ProjectStatus != nil {
+				countBoardProjectStatus(res.ProjectStatus, f.name, t)
+			}
 		}
 		if f.key == "project_pick" {
 			res.ProjectPickTotal++

@@ -94,7 +94,7 @@ func TestBoardQueryTodayFlagsMatchTicketLookup(t *testing.T) {
 		"team": {source: web.TicketSourceInfo{Name: "Team", Available: true}, board: map[string]web.TicketInfo{
 			"shipped": {ID: "shipped", Source: "team", Status: "done", FinishedAt: &start, MergeState: "unmerged"},
 			"review":  {ID: "review", Source: "team", Status: "human_review"},
-			"running": {ID: "running", Source: "team", Status: "in_progress", ExecutionActive: true, Kontora: true, WaitingForInput: true},
+			"running": {ID: "running", Source: "team", Status: "in_progress", ExecutionActive: true, Kontora: true, WaitingForInput: true, Project: "api"},
 			"later":   {ID: "later", Source: "team", Status: "open", ScheduledAt: later.Format(time.RFC3339Nano)},
 		}},
 	}}
@@ -172,6 +172,9 @@ func TestBoardQueryTodayFlagsMatchTicketLookup(t *testing.T) {
 	flags := []string{"shipped-today", "shipped-today", "unmerged"}
 	board := d.QueryBoard(t.Context(), web.BoardQueryRequest{View: "desktop", Flags: flags})
 	assert.Equal(t, 2, board.Total)
+	assert.Equal(t, web.BoardProjectStatus{HasRunning: true}, board.ProjectStatus["api"])
+	running := d.QueryBoard(t.Context(), web.BoardQueryRequest{View: "desktop", Source: "team"})
+	assert.Equal(t, web.BoardProjectStatus{HasRunning: true, Running: 1}, running.ProjectStatus["api"])
 	assert.Equal(t, 1, board.Facets["is"]["shipped-today"])
 	assert.Equal(t, 1, board.Facets["is"]["unmerged"])
 	lookup, err := d.LookupTickets(t.Context(), web.TicketLookupRequest{Mode: "search", Scope: "all", Limit: 30,
@@ -236,6 +239,7 @@ func TestBoardQueryAcrossSources(t *testing.T) {
 		{"after", "Late match", "/repo/api", "done", end.Add(time.Millisecond), end},
 		{"irrelevant", "Different title", "/repo/api", "done", end, end},
 		{"draft", "Open draft", "/repo/api", "open", end, end},
+		{"review", "Review the changes", "/repo/api-sdk", "human_review", end, end},
 		{"foreign", "Foreign status", "/repo/api", "outside", end, end},
 	} {
 		text := fmt.Sprintf("---\nid: %s\nstatus: %s\npath: %s\ncreated: %s\n---\n# %s\n", tc.id, tc.status, tc.repo, tc.created.Format(time.RFC3339Nano), tc.title)
@@ -252,7 +256,7 @@ func TestBoardQueryAcrossSources(t *testing.T) {
 	go func() { errCh <- d.Run(ctx) }()
 	require.Eventually(t, func() bool {
 		sources := d.ListTicketSources()
-		return len(sources) == 1 && sources[0].Available && len(d.ListTickets(web.ListTicketsOptions{})) == 6
+		return len(sources) == 1 && sources[0].Available && len(d.ListTickets(web.ListTicketsOptions{})) == 7
 	}, 5*time.Second, 10*time.Millisecond)
 	source := d.ListTicketSources()[0].ID
 	q := web.BoardQueryRequest{View: "desktop", Text: "match", Project: []web.BoardToken{{Value: "api", Exact: true}},
@@ -266,6 +270,12 @@ func TestBoardQueryAcrossSources(t *testing.T) {
 	assert.Contains(t, first.Statuses, "outside")
 	assert.Equal(t, 10, first.Columns["done"].Unfiltered)
 	assert.Equal(t, map[string]int{"api": 2, "api-sdk": 2}, first.Facets["project"])
+	assert.Empty(t, first.ProjectStatus, "the text filter excludes the draft and the review")
+	projectCounts := d.QueryBoard(ctx, web.BoardQueryRequest{View: "desktop", Source: source, Project: q.Project})
+	assert.Equal(t, map[string]web.BoardProjectStatus{
+		"api": {Open: 1}, "api-sdk": {HumanReview: 1},
+	}, projectCounts.ProjectStatus)
+	assert.Empty(t, d.QueryBoard(ctx, web.BoardQueryRequest{View: "phone-home"}).ProjectStatus)
 	for _, tc := range []struct {
 		name, text, machine string
 		exact               bool

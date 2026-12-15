@@ -2,6 +2,11 @@ import { boardFlags, filterSplitTerms, filterToken, ticketEpicID } from './filte
 import { boardCustomRange, boardDateInput, boardTimeLabel, boardTimePresets, parseBoardDate } from './board_filter_time.js';
 
 const SAVED_VIEWS_KEY = 'kontora-board-views';
+const SIDEBAR_IDLE_KEY = 'kontora-sidebar-idle-projects';
+
+function sidebarIdleProjectsOpen() {
+  try { return localStorage.getItem(SIDEBAR_IDLE_KEY) === '1'; } catch { return false; }
+}
 const FACETS = [
   { key: 'project', label: 'Project' },
   { key: 'machine', label: 'Machine' },
@@ -37,6 +42,7 @@ export function kontoraBoardFilters() {
     boardFilterFacets: FACETS,
     boardFilterPresets: boardTimePresets,
     boardFilterWeekdays: WEEKDAYS,
+    sidebarIdleProjectsOpen: sidebarIdleProjectsOpen(),
 
     boardQuery() {
       const search = this.parseFilterQuery(this.searchQuery);
@@ -199,6 +205,70 @@ export function kontoraBoardFilters() {
       this.boardFilterSet(next.join(' '));
     },
 
+    boardFilterOnly(key, value) {
+      const next = filterSplitTerms(this.boardFilterTokens).filter(term => filterToken(term)?.key !== key);
+      if (value) next.push(key + ':=' + this._quoteFilterValue(value));
+      this.boardFilterStripSearch([key]);
+      this.boardFilterSet(next.join(' '));
+    },
+
+    boardProjectSelection() {
+      return this.parseFilterQuery(this.boardFilterEffective()).project;
+    },
+
+    boardProjectRows(withStatus = false) {
+      return this.boardFilterRows('project', withStatus).filter(row => row.exact);
+    },
+
+    boardProjectFilter(value, toggle = false) {
+      if (value) this.boardFilterBarOpen = true;
+      if (toggle) this.boardFilterEdit('project', value);
+      else this.boardFilterOnly('project', value);
+    },
+
+    sidebarProjects() {
+      const rows = this.boardProjectRows();
+      const running = new Set(this.boardScoped ? [] : this.allBoardTickets()
+        .filter(ticket => this.executionActive(ticket)).map(ticket => this.ticketProjectName(ticket)));
+      const active = [], idle = [];
+      for (const row of rows) {
+        const hasRunning = this.boardScoped ? this.scopedBoard?.project_status?.[row.value]?.has_running : running.has(row.value);
+        (row.checked || row.count ? active : idle).push({ ...row, running: !!hasRunning });
+      }
+      return idle.length ? [...active, { idleCount: idle.length }, ...idle] : active;
+    },
+
+    sidebarToggleIdleProjects() {
+      this.sidebarIdleProjectsOpen = !this.sidebarIdleProjectsOpen;
+      try { localStorage.setItem(SIDEBAR_IDLE_KEY, this.sidebarIdleProjectsOpen ? '1' : '0'); } catch { /* Browser storage is optional. */ }
+    },
+
+    sidebarProjectOnlySelected(row) {
+      return row.checked && this.boardProjectSelection().length === 1;
+    },
+
+    sidebarProjectTip(row) {
+      if (this.sidebarProjectOnlySelected(row)) return `Showing only ${row.label} · click to show all projects`;
+      const modifier = this.isMac ? '⌘' : 'Ctrl';
+      return `Show only ${row.label} · ${modifier}-click to ${row.checked ? 'remove' : 'add'} it`;
+    },
+
+    sidebarPickProject(row, event) {
+      const toggle = event.metaKey || event.ctrlKey;
+      this.boardProjectFilter(!toggle && this.sidebarProjectOnlySelected(row) ? '' : row.value, toggle);
+      if (this.currentView !== 'board') return this.gotoView('board');
+    },
+
+    sidebarProjectEnter(row, event) {
+      if (!(event.metaKey || event.ctrlKey) || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      if (!event.repeat) return this.sidebarPickProject(row, event);
+    },
+
+    sidebarProjectEpics(projects) {
+      return projects.length ? this.epics.filter(epic => this._tokenMatches(projects, this.ticketProjectName(epic), true)) : this.epics;
+    },
+
     boardFilterToggleRow(row) {
       const key = this.boardFilterValueKey;
       this.boardFilterEdit(key, row.value, row.exact);
@@ -224,7 +294,7 @@ export function kontoraBoardFilters() {
       this.$refs.desktopBoardFilter?.focus();
     },
 
-    boardFilterRows(key) {
+    boardFilterRows(key, withProjectStatus = false) {
       const selected = this.parseFilterQuery(this.boardFilterEffective())[key];
       if (!selected) return [];
       const query = this.prepareFilterQuery(this.boardQuery());
@@ -253,8 +323,10 @@ export function kontoraBoardFilters() {
         const counts = this.scopedBoard?.facets?.[key] || {};
         for (const [name, count] of Object.entries(counts)) {
           add(name);
-          values.get(normalize(name)).count = count;
-          for (const row of partials) if (name.toLowerCase().includes(row.value)) row.count += count;
+          const row = values.get(normalize(name));
+          row.count = count;
+          if (key === 'project' && withProjectStatus) row.statusCounts = this.scopedBoard?.project_status?.[name];
+          for (const partial of partials) if (name.toLowerCase().includes(partial.value)) partial.count += count;
         }
       } else for (const ticket of this.allBoardTickets()) {
         if (!cols.has(ticket.status) || (!this.isSecondary(ticket) && ticket.kind === 'epic' && !this.epicIsAgent(ticket))) continue;
@@ -265,7 +337,15 @@ export function kontoraBoardFilters() {
         if (key === 'is') {
           for (const row of values.values()) if (this.ticketMatchesBoardFlag(ticket, row.value)) row.count++;
         } else if (name) {
-          values.get(normalize(name)).count++;
+          const row = values.get(normalize(name));
+          row.count++;
+          if (key === 'project' && withProjectStatus) {
+            const status = this.executionActive(ticket) ? 'running' : ticket.status;
+            if (['running', 'open', 'human_review'].includes(status)) {
+              const counts = row.statusCounts ||= {};
+              counts[status] = (counts[status] || 0) + 1;
+            }
+          }
           for (const row of partials) if (name.toLowerCase().includes(row.value)) row.count++;
         }
       }

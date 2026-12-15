@@ -204,6 +204,11 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
         ...(Number.isFinite(oldest) ? { oldest: new Date(oldest).toISOString() } : {}) }];
     }));
     const facets = Object.fromEntries([...facetKeys, 'is', 'project_pick'].map(key => [key, counter()]));
+    const projectStatus = query.view === 'desktop' ? counter() : null;
+    if (projectStatus) for (const t of inColumn) {
+      const name = projectName(t);
+      if (name && active(t)) (projectStatus[name] ||= {}).has_running = true;
+    }
     const facetName = (t, key) => ['agent', 'epic', 'machine'].includes(key) ? lower(facetValue(t, key)) : projectName(t);
     for (const t of inColumn) for (const key of [...facetKeys, 'project_pick']) {
       const name = facetName(t, key);
@@ -218,7 +223,12 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
         }
         else {
           const name = facetName(t, key);
-          if (name) inc(facets[key], name);
+          if (!name) continue;
+          inc(facets[key], name);
+          if (key === 'project' && projectStatus) {
+            const status = active(t) ? 'running' : t.status;
+            if (['running', 'open', 'human_review'].includes(status)) inc(projectStatus[name] ||= {}, status);
+          }
         }
       }
     }
@@ -269,6 +279,7 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
     columnCounts[':progress'] = { total: special[':progress'].length };
     return { windows, columns: columnCounts, statuses: extra, sources: sources(), source_counts: sourceCounts,
       status_counts: statusCounts, agent_running: agentRunning, facets, total: matched.length,
+      ...(projectStatus && Object.keys(projectStatus).length ? { project_status: projectStatus } : {}),
       needs_input: matched.filter(waiting).length, global_needs_input: globalNeedsInput, eligible: eligible.length,
       eligible_excluded: eligible.filter(t => query.excluded?.includes(t.id)).map(t => t.id),
       project_pick_total: withoutProject.length, ...(groups.size ? { groups: sortedGroups.map(({ key, order, rows }) => ({ key, order, count: rows.length })) } : {}) };

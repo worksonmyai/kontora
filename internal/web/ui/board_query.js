@@ -210,6 +210,7 @@ export function kontoraBoardQuery() {
       }
       accepted = plan;
       this.scopedBoard = { ...data, checkedExclusions: plan.excluded || [] };
+      if (this.paletteOpen && this.paletteScopeKind === 'project') this.recomputePalette();
       this._scopedBoardGroups = [...groups.values()].sort((a, b) => b.order - a.order ||
         a.key.replace(/^project:/, '').toLowerCase().localeCompare(b.key.replace(/^project:/, '').toLowerCase()));
       this._scopedBoardPages = pages;

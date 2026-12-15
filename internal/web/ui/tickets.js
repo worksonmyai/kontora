@@ -364,7 +364,7 @@ export function kontoraTickets() {
         this._updateCardTimers();
       }, 30000);
       this.$watch('scopedBoardSignature()', () => this.scopedBoardQueryChanged());
-      this.$watch('paletteQuery', () => this.onPaletteQueryChanged());
+      this.$watch('paletteQuery', () => this.onPaletteQueryChanged({ onlyIfChanged: true }));
       // On desktop, detail covers the board without rebuilding the column DOM.
       const dismissCoveredMenu = () => {
         if (this.selectedTicket || this.selectedEpic) {

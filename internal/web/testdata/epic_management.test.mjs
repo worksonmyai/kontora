@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { kontoraDetail } from '../ui/detail.js';
 import { kontoraEpics } from '../ui/epics.js';
 import { kontoraPalette } from '../ui/palette.js';
+import { kontoraPaletteFilters } from '../ui/palette_filters.js';
 import { kontoraSources } from '../ui/sources.js';
 import { kontoraTickets } from '../ui/tickets.js';
 import { kontoraLifecycle } from '../ui/lifecycle.js';
@@ -16,7 +17,7 @@ async function until(predicate) {
 function app() {
   const epic = { id: 'epic-a', kind: 'epic', status: 'open', path: '/repo', child_order: ['stale', 'a', 'review', 'b', 'elsewhere'] };
   const child = (id, status, created_at = '') => ({ id, title: id, status, created_at, kontora: true, parent: { id: epic.id } });
-  const a = Object.assign({}, kontoraSources(), kontoraTickets(), kontoraEpics(), kontoraPalette(), kontoraLifecycle(), {
+  const a = Object.assign({}, kontoraSources(), kontoraTickets(), kontoraEpics(), kontoraPalette(), kontoraPaletteFilters(), kontoraLifecycle(), {
     tickets: [epic, { id: 'epic-b', kind: 'epic', status: 'open', child_order: ['other'] },
       child('a', 'open'), child('review', 'human_review'), child('b', 'open'),
       child('z', 'open', '2025'), child('c', 'open', '2025'),

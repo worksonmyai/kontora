@@ -348,6 +348,13 @@ func (d *Daemon) QueryBoard(ctx context.Context, q web.BoardQueryRequest) web.Bo
 	for _, key := range []string{"project", "agent", "machine", "epic", "is", "project_pick"} {
 		res.Facets[key] = map[string]int{}
 	}
+	if q.ActivityFacets != nil {
+		counts := make(map[string]int, len(q.ActivityFacets))
+		for key := range q.ActivityFacets {
+			counts[key] = 0
+		}
+		res.Facets["active"] = counts
+	}
 	statusSet := make(map[string]bool)
 	for _, status := range slices.Concat(config.BoardStatusOrder, cfg.Statuses) {
 		statusSet[status] = true
@@ -474,18 +481,38 @@ func (f *boardRowFilter) matchAndCountFacets(res *web.BoardQueryResponse, row *b
 		}
 	}
 	if !sourceMatches || q.Column != "" && q.Column != row.column || q.NeedsInput && !input ||
-		f.agentPick != "" && f.agentPick != agent || !q.MatchesActivity(t) || !ticketQueryTextMatches(t, basename, f.text) {
+		f.agentPick != "" && f.agentPick != agent || failed > 1 {
 		return false
 	}
-	if failed > 1 {
+	activityPass := q.MatchesActivity(t)
+	activityCandidate := failed == 0 && len(q.ActivityFacets) > 0
+	if !activityPass && !activityCandidate || !ticketQueryTextMatches(t, basename, f.text) {
 		return false
 	}
-	flagsPass := f.matchAndCountFlags(res.Facets["is"], row, failed == 0)
+	flagsPass := f.matchAndCountFlags(res.Facets["is"], row, failed == 0 && activityPass)
+	if activityCandidate && flagsPass {
+		countBoardActivityFacets(res.Facets["active"], q.ActivityFacets, t.LastActivity())
+	}
+	if !activityPass {
+		return false
+	}
 	if !flagsPass {
 		failed++
 	}
 	countBoardFacets(res, facets[:], failed, &row.info)
 	return failed == 0
+}
+
+func countBoardActivityFacets(counts map[string]int, ranges map[string]web.MillisRange, latest *time.Time) {
+	if latest == nil {
+		return
+	}
+	ms := latest.UnixMilli()
+	for key, r := range ranges {
+		if r.Contains(ms) {
+			counts[key]++
+		}
+	}
 }
 
 func (f *boardRowFilter) matchAndCountFlags(counts map[string]int, row *boardRow, count bool) bool {

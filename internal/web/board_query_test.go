@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +21,10 @@ func TestBoardQueryContract(t *testing.T) {
 	srv := startAuthTestServer(t, &boardMockService{}, "board-secret")
 	q := BoardQueryRequest{View: "desktop"}
 	staleCursor := q.Continuation(BoardWindow{Column: "done"}, 1, [32]byte{})
+	var activityEntries [33]string
+	for i := range activityEntries {
+		activityEntries[i] = fmt.Sprintf(`"range-%d":{"from_ms":0}`, i)
+	}
 	for _, tc := range []struct {
 		name, body string
 		status     int
@@ -32,6 +37,17 @@ func TestBoardQueryContract(t *testing.T) {
 		{"bad view", `{"view":"unknown"}`, 400},
 		{"empty interval", `{"view":"desktop","activity":[{}]}`, 400},
 		{"reversed interval", `{"view":"desktop","activity":[{"from_ms":1,"to_ms":0}]}`, 400},
+		{"activity facets without windows", `{"view":"desktop","activity_facets":{"1h":{"from_ms":0},"today":{"from_ms":0,"to_ms":0},"now-6h..now":{"to_ms":0}},"windows":[]}`, 200},
+		{"activity facet count limit", `{"view":"desktop","activity_facets":{` + strings.Join(activityEntries[:32], ",") + `}}`, 200},
+		{"too many activity facets", `{"view":"desktop","activity_facets":{` + strings.Join(activityEntries[:], ",") + `}}`, 400},
+		{"activity facets must be an object", `{"view":"desktop","activity_facets":[{"from_ms":0}]}`, 400},
+		{"empty activity facet key", `{"view":"desktop","activity_facets":{"":{"from_ms":0}}}`, 400},
+		{"invalid activity facet key", `{"view":"desktop","activity_facets":{"1h\n":{"from_ms":0}}}`, 400},
+		{"long activity facet key", `{"view":"desktop","activity_facets":{"` + strings.Repeat("a", 129) + `":{"from_ms":0}}}`, 400},
+		{"empty activity facet range", `{"view":"desktop","activity_facets":{"today":{}}}`, 400},
+		{"reversed activity facet range", `{"view":"desktop","activity_facets":{"today":{"from_ms":1,"to_ms":0}}}`, 400},
+		{"unknown activity facet bound", `{"view":"desktop","activity_facets":{"today":{"from_ms":1,"end":2}}}`, 400},
+		{"activity facets require desktop", `{"view":"phone-home","activity_facets":{"today":{"from_ms":0}}}`, 400},
 		{"trailing object", `{"view":"desktop"}{}`, 400},
 		{"size limit", `{"view":"desktop"}` + strings.Repeat(" ", boardRequestMax), 400},
 		{"page limit", `{"view":"desktop","windows":[{"column":"done","limit":101}]}`, 400},

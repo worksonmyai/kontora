@@ -1,5 +1,5 @@
 import { activityCommandParts, activityNoteParts, activityProgramName, shortActivityCommand, splitActivityChain } from './activity_command.js';
-import { runSeconds } from './format.js';
+import { formatRunSeconds, runSeconds } from './format.js';
 import { statsCompact } from './stats.js';
 import { resourceOwner } from './board.js';
 import { stableTapeCount, toolResultRecorded } from './tape.js';
@@ -966,11 +966,7 @@ export function kontoraActivity() {
 
     // "45s" / "2m 04s" / "1h 12m" — the ribbon's per-stage meta line.
     formatSeconds(secs) {
-      if (typeof secs !== 'number' || isNaN(secs) || secs < 0) return '';
-      if (secs < 60) return secs + 's';
-      var m = Math.floor(secs / 60);
-      if (m < 60) return m + 'm ' + String(secs % 60).padStart(2, '0') + 's';
-      return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
+      return formatRunSeconds(secs);
     },
 
     // Clicking a segment: the running stage returns to the live session, a

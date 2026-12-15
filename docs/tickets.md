@@ -679,7 +679,11 @@ skipped. The previous execution remains in `graph_state.previous_executions`.
 If the first node to run is an agent with `handoff: previous`, the preview warns
 that there is no earlier output to pass.
 
-On desktop, select a node in the Workflow tab and click **restart from here**.
+On desktop, select a node in the Workflow tab and click **Restart from NODE**
+to preview the restart. The graph numbers visits in execution order. Select a
+node to see its outcome and exits, or use **Copy as text** in **Trace** to copy
+the recorded transitions.
+
 On a phone, open the Workflow disclosure. Choose a node under **Restart from
 node** and tap **Preview restart**. Check the node's configured exits, then
 confirm with **Restart from NODE**. The daemon refuses the restart while a

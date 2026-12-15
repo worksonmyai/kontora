@@ -1,25 +1,32 @@
-const ROW = 96;
-const COLUMN_GAP = 92;
+const CARD_HEIGHT = 58;
+const CARD_GAP = 44;
+const LABELLED_GAP = 52;
+const COLUMN_GAP = 100;
+const ENTRY_SPACE = 28;
+const STUB_LENGTH = 34; // 30px of ink in a 34px icon/line box.
+const PAD = 12;
+const BOTTOM_PAD = 32;
 const NORMAL = { left: [-1, 0], right: [1, 0], top: [0, -1], bottom: [0, 1] };
 const FAILURE_PORTS = new Set(['fail', 'failed', 'exhausted', 'timeout']);
 
 const STARTER_NODES = [
-  ['implement', 'agent', 370, 32],
-  ['tests', 'check', 370, 128],
-  ['review', 'agent', 370, 312],
-  ['approved', 'condition', 370, 398, 'right'],
-  ['release', 'wait', 370, 480],
-  ['handoff', 'end', 370, 562],
-  ['repairable', 'condition', 120, 128, 'above'],
-  ['repair-budget', 'loop', 120, 214, 'left'],
-  ['repair', 'agent', 120, 312],
+  ['implement', 'agent', 420, 69],
+  ['tests', 'check', 420, 171],
+  ['review', 'agent', 420, 358],
+  ['approved', 'condition', 420, 453, 'left'],
+  ['release', 'wait', 420, 548],
+  ['handoff', 'end', 420, 644],
+  ['repairable', 'condition', 158, 171, 'left'],
+  ['repair-budget', 'loop', 158, 257, 'left'],
+  ['repair', 'agent', 158, 358],
 ];
 const STARTER_EDGES = [
   ['implement', 'complete', 'tests'],
-  ['tests', 'fail', 'repairable', { fromSide: 'left', toSide: 'right', fromOff: -10 }],
+  // Land above the diamond's right-side failure stub.
+  ['tests', 'fail', 'repairable', { fromSide: 'left', toSide: 'right', fromOff: -12, toOff: -12 }],
   ['repairable', 'true', 'repair-budget'],
   ['repair-budget', 'repeat', 'repair', { toOff: -20, labelSide: 'left' }],
-  ['repair', 'complete', 'tests', { fromSide: 'top', toSide: 'left', fromOff: 40, toOff: 12, labelSide: 'center' }],
+  ['repair', 'complete', 'tests', { fromSide: 'top', toSide: 'left', fromOff: 60, toOff: 12, labelSide: 'center' }],
   ['tests', 'pass', 'review'],
   ['review', 'complete', 'approved'],
   ['approved', 'true', 'release'],
@@ -31,13 +38,13 @@ function isPausedEnd(node) {
 }
 
 function sizeNode(node) {
-  const side = node.type === 'condition' ? 26 : node.type === 'loop' ? 36 : 0;
+  const side = node.type === 'condition' ? 28 : node.type === 'loop' ? 40 : 0;
   if (side) return { ...node, w: side, h: side };
   if (node.type === 'end') {
-    const w = Number.isFinite(node.w) && node.w > 0 ? node.w : 132;
-    return { ...node, w, h: 26 };
+    const w = Number.isFinite(node.w) && node.w > 0 ? node.w : 140;
+    return { ...node, w, h: 30 };
   }
-  return { ...node, w: 150, h: 50 };
+  return { ...node, w: 200, h: CARD_HEIGHT };
 }
 
 const edgeKey = (from, port, to) => JSON.stringify([from, port, to]);
@@ -57,7 +64,6 @@ function placeStarter(entry, byId, links) {
     const { box } = byId.get(id);
     Object.assign(box, { x, y });
     if (labelSide) box.labelSide = labelSide;
-    if (id === 'handoff') box.w = 170;
   }
   return true;
 }
@@ -95,15 +101,14 @@ function markSpine(root) {
 }
 
 function rankNodes(entry, records) {
-  const rows = [];
-  let component = 0;
+  let lastRank = -2, component = 0;
   for (const root of [entry, ...records]) {
     if (!root || root.component) continue;
     markSpine(root);
     // DFS with the spine visited first. Removing edges to active ancestors
     // leaves a DAG; reverse finishing order ranks even joins by longest path.
     root.component = ++component;
-    root.rank = rows.length ? rows.length + 1 : 0;
+    root.rank = lastRank + 2;
     root.active = true;
     const stack = [{ node: root, index: 0 }];
     const order = [];
@@ -125,50 +130,99 @@ function rankNodes(entry, records) {
       }
     }
     for (const node of order.reverse()) {
-      (rows[node.rank] ??= []).push(node);
+      lastRank = Math.max(lastRank, node.rank);
       for (const link of node.out) {
         if (link.forward) link.to.rank = Math.max(link.to.rank, node.rank + 1);
       }
     }
   }
-  return rows;
 }
 
-const exitText = exit => `⊘ ${exit.port}`;
+const isControl = box => box.type === 'condition' || box.type === 'loop';
 const textWidth = (text, glyph) => String(text ?? '').length * glyph;
+const quietEdge = edge => edge.quiet ?? (edge.port === 'complete' && !(edge.count > 1));
+
+function nodeExtent(box) {
+  const half = box.w / 2;
+  let left = half, right = half, top = box.h / 2, bottom = top;
+  if (isControl(box)) {
+    const label = Math.max(textWidth(box.id, 7.3), textWidth(box.sub, 6.7),
+      box.type === 'condition' ? textWidth(box.routed ?? box.statusLabel, 6.7) : 0) + 12;
+    if (box.labelSide === 'left') left += label;
+    else right += label;
+    if (box.type === 'condition') top = bottom = 23; // Three 15px lines.
+  }
+  if (box.exits?.length) {
+    if (box.exitSide === 'bottom') bottom = Math.max(bottom, box.h / 2 + STUB_LENGTH);
+    else right = Math.max(right, half + STUB_LENGTH);
+  }
+  return { left, right, top, bottom };
+}
+
+function usesRightGutter({ from, to }) {
+  if (to.lane !== from.lane) return to.lane > from.lane;
+  return (to.rank > from.rank) === (from.lane >= 0);
+}
 
 function placeLayers(entry, records) {
-  const columns = new Map();
-  rankNodes(entry, records).forEach((row, rank) => {
+  rankNodes(entry, records);
+  const rows = [], columns = new Map(), retries = new Set();
+  for (const node of records) {
+    // A one-way-in, one-way-out retry of a spine card fits beside it. Keep
+    // anything with extra visible exits in the usual ranked layout.
+    const main = node.parent?.from;
+    if (node.box.type === 'loop' && node.inCount === 1 && node.parent?.failure &&
+        main.spine && main.box.h === CARD_HEIGHT && !retries.has(main) && node.out.length === 1 &&
+        node.out[0].to === main && node.out[0].edge.port === 'repeat') {
+      retries.add(main);
+      node.retryOf = main;
+      node.rank = main.rank;
+      node.box.exitSide = 'bottom';
+    }
+    (rows[node.rank] ??= []).push(node);
+  }
+
+  let previous, previousRank, bottom;
+  rows.forEach((row, rank) => {
     const used = new Set([0]);
+    if (row.some(node => node.retryOf)) used.add(-1);
     // Establish continuations before allocating new branches in this row.
     const parentLane = node => node.parent?.from.lane ?? 0;
     row.sort((a, b) => Number(!parentLane(a)) - Number(!parentLane(b)) || a.index - b.index);
-    for (const node of row) {
-      const lane = node.spine ? 0 : freeLane(parentLane(node), used);
-      used.add(lane);
-      node.lane = lane;
-      const { box } = node;
-      box.y = rank * ROW;
-      const half = box.type === 'condition' ? box.w * 0.62 : box.w / 2;
-      let left = half, right = half;
-      const exits = (box.exits ?? []).map(exitText);
-      if (box.type === 'condition' || box.type === 'loop') {
-        box.labelSide = lane < 0 ? 'left' : 'right';
-        const labels = [box.id, box.sub, ...exits];
-        const label = Math.max(...labels.map(line => textWidth(line, 6.7))) + 8;
-        if (lane < 0) left += label;
-        else right += label;
-      } else if (exits.length) {
-        right += Math.max(...exits.map(exit => textWidth(exit, 6.4))) + 7;
-      }
-      const column = columns.get(lane) ?? { left: 0, right: 0, nodes: [] };
-      column.left = Math.max(column.left, left);
-      column.right = Math.max(column.right, right);
-      column.nodes.push(node);
-      columns.set(lane, column);
+    const half = Math.max(...row.map(({ box }) => box.h / 2));
+    let top = 0;
+    if (previous) {
+      const labelled = [...previous, ...row].some(node => !node.retryOf && isControl(node.box)) ||
+        previous.some(node => node.out.some(({ to, edge }) => to.rank === rank && !to.retryOf && !quietEdge(edge)));
+      top = bottom + (labelled ? LABELLED_GAP : CARD_GAP) + (rank - previousRank - 1) * (CARD_HEIGHT + CARD_GAP);
+      const gapY = (top + bottom) / 2;
+      for (const node of previous) node.below = gapY;
+      for (const node of row) node.above = gapY;
     }
+    for (const node of row) {
+      node.lane = node.retryOf ? -1 : node.spine ? 0 : freeLane(parentLane(node), used);
+      used.add(node.lane);
+      node.box.y = top + half;
+    }
+    previous = row;
+    previousRank = rank;
+    bottom = top + half * 2;
   });
+
+  for (const node of records) {
+    const { box, lane } = node;
+    if (isControl(box)) {
+      const bypass = node.out.find(link => link.to.rank > node.rank + 1);
+      box.labelSide = box.exits?.length || node.retryOf ? 'left' :
+        bypass ? (usesRightGutter(bypass) ? 'left' : 'right') : lane > 0 ? 'right' : 'left';
+    }
+    const { left, right } = nodeExtent(box);
+    const column = columns.get(lane) ?? { left: 0, right: 0, nodes: [] };
+    column.left = Math.max(column.left, left);
+    column.right = Math.max(column.right, right);
+    column.nodes.push(node);
+    columns.set(lane, column);
+  }
 
   let x = 0;
   for (const lane of [...columns.keys()].sort((a, b) => a - b)) {
@@ -176,8 +230,7 @@ function placeLayers(entry, records) {
     const center = x + left;
     for (const node of nodes) {
       node.box.x = center;
-      node.extent = [center - left, center + right];
-      node.gutter = [center - left - COLUMN_GAP / 2, center + right + COLUMN_GAP / 2];
+      node.gutter = [x - COLUMN_GAP / 2, center + right + COLUMN_GAP / 2];
     }
     x = center + right + COLUMN_GAP;
   }
@@ -196,7 +249,7 @@ function freeLane(origin, used) {
 function anchor(box, side, offset = 0) {
   const [nx, ny] = NORMAL[side];
   let reach = nx ? box.w / 2 : box.h / 2;
-  if (box.type === 'condition') reach = box.w * 0.62 - Math.abs(offset);
+  if (box.type === 'condition') reach -= Math.abs(offset);
   if (box.type === 'loop') reach = Math.sqrt(reach ** 2 - offset ** 2);
   return [box.x + (nx ? nx * reach : offset), box.y + (ny ? ny * reach : offset)];
 }
@@ -234,9 +287,19 @@ function cubicRoute(a, b, hints = {}, fraction = 0, stagger = false) {
   return makeRoute(start, [[c1, c2, tip]], tip, toSide, label, labelSide);
 }
 
-function layeredRoute({ from, to }, fraction, stagger) {
-  const a = from.box, b = to.box;
+function layeredRoute(link, fraction, stagger) {
+  const { from, to } = link, a = from.box, b = to.box;
   const dy = b.y - a.y;
+  if (from.retryOf === to || to.retryOf === from) {
+    const repeat = from.retryOf === to;
+    const off = repeat ? 8 : -8;
+    const route = cubicRoute(a, b, {
+      fromSide: repeat ? 'right' : 'left', toSide: repeat ? 'left' : 'right',
+      fromOff: off, toOff: off, labelSide: repeat ? 'below' : 'above',
+    });
+    route.label[1] += off; // Put each label outside the pair of tracks.
+    return route;
+  }
   if (from === to) {
     const side = from.lane < 0 ? 'left' : 'right';
     const spread = Math.min(9, a.h * 0.28);
@@ -245,7 +308,7 @@ function layeredRoute({ from, to }, fraction, stagger) {
       fromSide: side, toSide: side, fromOff: shift - spread, toOff: shift + spread, k: 54 + fraction * 20, labelSide: side,
     });
   }
-  if (dy === ROW) {
+  if (to.rank === from.rank + 1) {
     // Cross columns within the gap between the two rows, not through the nodes
     // beside either endpoint. Aligned nodes can use the usual control distance.
     const k = a.x === b.x ? undefined : (dy - (a.h + b.h) / 2) * 0.55;
@@ -256,13 +319,24 @@ function layeredRoute({ from, to }, fraction, stagger) {
   // different tracks for ascending and descending edges between the same nodes.
   const direction = Math.sign(dy);
   const fs = direction > 0 ? 'bottom' : 'top', ts = direction > 0 ? 'top' : 'bottom';
-  const right = a.x === b.x ? (direction > 0) === (from.lane >= 0) : b.x > a.x;
+  const right = usesRightGutter(link);
   const gutter = from.gutter[Number(right)] + direction * 8 + fraction * 12;
+  if (direction > 0 && a.x === b.x && a.type === 'condition' && !a.exits?.length && b.h === CARD_HEIGHT) {
+    // A same-column condition bypass can branch directly sideways and enter
+    // the card above its failure stub instead of sharing the vertical path.
+    const side = right ? 'right' : 'left', sign = right ? 1 : -1;
+    const start = anchor(a, side, fraction * 5), tip = anchor(b, side, -13 + fraction * 5);
+    const track = gutter - sign * 30;
+    const bends = [[track, start[1]], [track, tip[1]]];
+    const line = (p, q) => [p.map((v, i) => (2 * v + q[i]) / 3), q.map((v, i) => (2 * v + p[i]) / 3), q];
+    const curves = [line(start, bends[0]), line(...bends), line(bends[1], tip)];
+    return makeRoute(start, curves, tip, side, [start[0] + sign * 28, start[1] - 8], 'above');
+  }
   const anchorFraction = direction > 0 ? fraction : (fraction + (right ? 2 : -2)) / 3;
   const start = anchor(a, fs, parallelOffset(a, fs, anchorFraction));
   const tip = anchor(b, ts, parallelOffset(b, ts, anchorFraction));
-  const leave = [gutter, a.y + direction * ROW / 2];
-  const enter = [gutter, b.y - direction * ROW / 2];
+  const leave = [gutter, direction > 0 ? from.below : from.above];
+  const enter = [gutter, direction > 0 ? to.above : to.below];
   const curves = [[[start[0], leave[1]], [gutter, leave[1] - direction * 12], leave]];
   if (leave[1] !== enter[1]) curves.push([leave, enter, enter]);
   curves.push([[gutter, enter[1] + direction * 12], [tip[0], enter[1]], tip]);
@@ -288,30 +362,42 @@ function routeLinks(links, starter) {
   }
 }
 
-function canvasBounds(records, links) {
+function canvasBounds(records, links, entry, starter) {
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   const include = ([x, y]) => {
     minX = Math.min(minX, x); maxX = Math.max(maxX, x);
     minY = Math.min(minY, y); maxY = Math.max(maxY, y);
   };
-  for (const { box, extent: [left, right] } of records) {
-    const half = box.type === 'condition' ? box.h * 0.62 : box.h / 2;
-    include([left, box.y - half]);
-    include([right, box.y + half]);
+  if (starter) {
+    // Keep the reference frame unless a longer label needs extra canvas.
+    include([PAD, PAD]);
+    include([580 - PAD, 692 - BOTTOM_PAD]);
+  }
+  for (const { box } of records) {
+    const { left, right, top, bottom } = nodeExtent(box);
+    include([box.x - left, box.y - top]);
+    include([box.x + right, box.y + bottom]);
+    if (box.id === entry) {
+      // Room for an 80px-wide ENTRY label and arrow above the node.
+      include([box.x - 40, box.y - box.h / 2 - ENTRY_SPACE]);
+      include([box.x + 40, box.y - box.h / 2]);
+    }
   }
   for (const { edge, route: { start, curves, arrow, label: [x, y], labelSide } } of links) {
     include(start);
     curves.forEach(curve => curve.forEach(include));
     arrow.forEach(include);
+    include([x, y]);
+    if (quietEdge(edge)) continue;
     const title = edge.label ?? `${edge.port ?? ''}${edge.count > 1 ? ` ×${edge.count}` : ''}`;
-    const w = String(title).length * 6.1 + 12, h = 16;
+    const w = textWidth(title, 6.4) + 12, h = 16;
     const left = labelSide === 'left' ? x - w - 7 : labelSide === 'right' ? x + 7 : x - w / 2;
     const top = labelSide === 'above' ? y - h - 3 : labelSide === 'below' ? y + 4 : y - h / 2;
     include([left, top]);
     include([left + w, top + h]);
   }
-  const pad = 16;
-  return { dx: pad - Math.floor(minX), dy: pad - Math.floor(minY), width: Math.ceil(maxX) - Math.floor(minX) + pad * 2, height: Math.ceil(maxY) - Math.floor(minY) + pad * 2 };
+  const dx = PAD - Math.floor(minX), dy = PAD - Math.floor(minY);
+  return { dx, dy, width: Math.ceil(maxX) + dx + PAD, height: Math.ceil(maxY) + dy + BOTTOM_PAD };
 }
 
 const round = value => Math.round(value * 10) / 10;
@@ -327,7 +413,7 @@ function outputEdge({ edge, route }, dx, dy) {
 
 export function layoutWorkflowGraph(entry, nodes, edges) {
   if (!nodes.length) return { width: 0, height: 0, nodes: [], edges: [] };
-  const records = nodes.map((node, index) => ({ box: sizeNode(node), index, rank: 0, out: [] }));
+  const records = nodes.map((node, index) => ({ box: sizeNode(node), index, rank: 0, out: [], inCount: 0 }));
   const byId = new Map(records.map(record => [record.box.id, record]));
   const links = [];
   edges.forEach((edge, index) => {
@@ -337,6 +423,7 @@ export function layoutWorkflowGraph(entry, nodes, edges) {
     const count = edge.count > 0 ? edge.count : Number(edge.state === 'taken');
     const link = { edge, from, to, failure, count, index };
     from.out.push(link);
+    to.inCount++;
     links.push(link);
   });
 
@@ -346,6 +433,6 @@ export function layoutWorkflowGraph(entry, nodes, edges) {
     placeLayers(byId.get(entry), records);
   }
   routeLinks(links, starter);
-  const { width, height, dx, dy } = starter ? { width: 540, height: 590, dx: 0, dy: 0 } : canvasBounds(records, links);
+  const { width, height, dx, dy } = canvasBounds(records, links, entry, starter);
   return { width, height, nodes: records.map(({ box }) => ({ ...box, x: box.x + dx, y: box.y + dy })), edges: links.map(link => outputEdge(link, dx, dy)) };
 }

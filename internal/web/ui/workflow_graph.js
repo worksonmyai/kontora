@@ -1,3 +1,4 @@
+import { formatRunSeconds } from './format.js';
 import { layoutWorkflowGraph } from './workflow_layout.js';
 
 const failurePorts = new Set(['fail', 'failed', 'exhausted', 'timeout']);
@@ -124,24 +125,31 @@ function declaredWaitPorts(execution, routing) {
   return ports;
 }
 
-function recordedVisits(execution, runs, liveExecutable, runCost, now, routing) {
+function recordedVisits(execution, runs, liveExecutable, startedAt, runCost, now, routing) {
   const groups = new Map();
   if (!execution?.execution_id) return groups;
+  let order = 0;
   for (const row of runs) {
     const h = row.history;
     const a = h.visit_attempt || 1;
     const seconds = (time(h.completed_at) - time(h.started_at)) / 1000;
-    addVisit(groups, h.stage, h.node_visit_id, h.node_visit_id).attempts.push({
+    const visit = addVisit(groups, h.stage, h.node_visit_id, h.node_visit_id);
+    visit.order ||= ++order;
+    visit.attempts.push({
       key: row.key, row, number: a, continuation: h.continuation, outcome: h.run_outcome || 'unverified',
       state: attemptState(h.run_outcome), result: resultLabel(h, a), verdict: h.verdict, reason: h.outcome_reason || h.summary,
+      hasTime: seconds >= 0,
       // A null estimate is unpriced; an absent cost row is not tracked here.
       seconds: seconds > 0 ? seconds : 0, usd: row.imported ? undefined : runCost?.(row.historyIndex)?.cost_usd,
     });
   }
   if (liveExecutable && execution.visit_id) {
     const a = (execution.attempt || 0) + 1;
-    addVisit(groups, execution.current_node, execution.visit_id, execution.visit_id).attempts.push({
+    const visit = addVisit(groups, execution.current_node, execution.visit_id, execution.visit_id);
+    visit.order ||= ++order;
+    visit.attempts.push({
       key: 'live', number: a, continuation: execution.continuation, outcome: 'running', state: 'current', result: 'attempt ' + a,
+      duration: formatRunSeconds(Math.max(0, (now - time(startedAt)) / 1000)),
     });
   }
   const waitPorts = declaredWaitPorts(execution, routing);
@@ -200,47 +208,122 @@ function description(node, released) {
   return descriptions[node.type] || '';
 }
 
-export function buildWorkflowGraph(definition, execution, runs, { now, running, paused, runCost, releaseAvailable }) {
+const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+const readableVerdict = verdict => verdict?.replaceAll('_', ' ') || '';
+
+export function workflowShortID(id) {
+  return id?.length > 16 ? id.slice(0, 8) + '…' + id.slice(-5) : id || '';
+}
+
+function traceResult(attempt) {
+  return readableVerdict(attempt.verdict) || (Number.isInteger(attempt.row?.history.exit_code) ? attempt.result : attempt.outcome.replaceAll('_', ' '));
+}
+
+function buildTrace(transitions, routing, execution, nodes, visits, loops, running) {
+  const matched = new Map(), unmatchedRuns = [];
+  let runCount = 0, seconds = 0, steps = 0, hasTime = false;
+  for (const [id, group] of visits) {
+    const ordered = [...group.values()].filter(v => v.order);
+    steps += ordered.length;
+    const recorded = ordered.filter(v => v.attempts.at(-1)?.key !== 'live');
+    const departures = routing.get(id) || [];
+    // The trace has no visit IDs. Only pair departures and visits when their counts agree.
+    const canMatch = departures.length === recorded.length;
+    if (canMatch) departures.forEach((e, i) => matched.set(e, recorded[i]));
+    for (const visit of ordered) {
+      const attempts = visit.attempts.filter(a => a.row);
+      runCount += attempts.length;
+      seconds += visitDuration(attempts);
+      hasTime ||= attempts.some(a => a.hasTime);
+      if (!canMatch || visit.attempts.at(-1)?.key === 'live') unmatchedRuns.push(...attempts.map(a => a.row));
+    }
+  }
+  let decisions = 0;
+  const rows = transitions.map((edge, key) => {
+    const node = nodes.get(edge.from), visit = matched.get(edge), attempt = visit?.attempts.at(-1);
+    const type = node?.type;
+    if (type === 'loop' || type === 'condition') decisions++;
+    const limit = loops.get(edge.from)?.max || node?.max;
+    const result = attempt ? traceResult(attempt) : type === 'loop' && Number.isInteger(edge.loop_count) ?
+      (limit ? `${edge.loop_count} of ${limit} used` : `${edge.loop_count} used`) : workflowExecutable(type) ? '' : type || '';
+    return { ...edge, key, type, result, order: visit?.order, verdict: attempt?.verdict,
+      state: attempt?.state === 'failed' || (type !== 'action' && failurePorts.has(edge.port)) ? 'failed' : 'done',
+      duration: visit?.attempts.some(a => a.hasTime) ? formatRunSeconds(visitDuration(visit.attempts)) : '' };
+  });
+  const current = execution?.current_node;
+  const live = visits.get(current)?.get(execution?.visit_id);
+  const attempt = live?.attempts.at(-1);
+  if (running && current) rows.push({ key: 'live', from: current, state: 'current', order: attempt?.key === 'live' ? live.order : null,
+    result: attempt?.key === 'live' ? `running · attempt ${attempt.number}` : 'running', duration: attempt?.duration });
+
+  let workingOn;
+  if (attempt?.key === 'live') {
+    let target = current;
+    const override = execution.overrides?.at(-1)?.revision || 0;
+    for (let i = transitions.length - 1; i >= 0; i--) {
+      const edge = transitions[i];
+      if (edge.to !== target || edge.revision < override) break;
+      if (workflowExecutable(nodes.get(edge.from)?.type) || matched.has(edge)) {
+        const previous = matched.get(edge)?.attempts.at(-1);
+        if (previous?.reason) workingOn = { node: edge.from, revision: edge.revision, reason: previous.reason, verdict: readableVerdict(previous.verdict) };
+        break;
+      }
+      target = edge.from;
+    }
+  }
+  const runLabel = plural(runCount, 'run');
+  const duration = hasTime ? formatRunSeconds(seconds) : '';
+  unmatchedRuns.sort((a, b) => a.historyIndex - b.historyIndex);
+  return { rows, unmatchedRuns, steps, workingOn, runLabel, duration, decisions: plural(decisions, 'decision') };
+}
+
+export function buildWorkflowGraph(definition, execution, runs, { now, running, paused, startedAt, agent, runCost, releaseAvailable }) {
   const configured = definition?.nodes || [];
   const byID = new Map(configured.map(node => [node.id, node]));
   const transitions = execution?.transitions || [];
   const wait = execution?.wait;
   const reached = new Set(execution?.current_node ? [execution.current_node] : []);
-  const counts = new Map(), routing = new Map(), ports = new Map();
+  const recordedEdges = new Map(), routing = new Map(), ports = new Map();
   for (const e of transitions) {
     reached.add(e.from);
     reached.add(e.to);
     const key = edgeKey(e);
-    counts.set(key, (counts.get(key) || 0) + 1);
+    const seen = recordedEdges.get(key);
+    recordedEdges.set(key, { count: (seen?.count || 0) + 1, revision: e.revision });
     if (!routing.has(e.from)) routing.set(e.from, []);
     routing.get(e.from).push(e);
   }
   const liveExecutable = running && workflowExecutable(byID.get(execution?.current_node)?.type);
-  const visits = recordedVisits(execution, runs, liveExecutable, runCost, now, routing);
+  const visits = recordedVisits(execution, runs, liveExecutable, startedAt, runCost, now, routing);
+  for (const group of visits.values()) {
+    for (const visit of group.values()) visit.attempts.sort((a, b) => a.number - b.number);
+  }
+  const loops = new Map((execution?.loops || []).map(loop => [loop.node_id, loop]));
+  const trace = buildTrace(transitions, routing, execution, byID, visits, loops, running);
   const collapsed = new Map();
   const edges = [], visibleEdges = new Set();
   const left = workflowDeadline(wait, now, true);
   for (const e of definition?.edges || []) {
     const edge = { from: e.from.node, port: e.from.port, to: e.to };
-    const count = counts.get(edgeKey(edge)) || 0;
-    const next = edge.from === execution?.current_node && wait?.node_id === edge.from && !wait.disarmed && wait.phase === 'pending';
+    const record = recordedEdges.get(edgeKey(edge)), count = record?.count || 0;
+    const next = edge.from === execution?.current_node && (liveExecutable || wait?.node_id === edge.from && !wait.disarmed && wait.phase === 'pending');
     const source = byID.get(edge.from), target = byID.get(edge.to);
     const state = count ? (source?.type !== 'action' && failurePorts.has(edge.port) ? 'fail' : 'taken') : next ? 'next' : 'idle';
+    const pauses = target?.type === 'end' && target.status === 'paused';
     if (!ports.has(edge.from)) ports.set(edge.from, []);
-    ports.get(edge.from).push(edge);
+    ports.get(edge.from).push({ ...edge, state, next, pauses, revision: record?.revision });
     if (!source || !target) continue;
-    if (target.type === 'end' && target.status === 'paused' && !count) {
+    if (pauses && !count) {
       if (!collapsed.has(edge.from)) collapsed.set(edge.from, []);
       collapsed.get(edge.from).push({ port: edge.port, to: edge.to, state });
     } else {
       const key = edgeKey(edge);
       visibleEdges.add(key);
-      edges.push({ ...edge, key, count, state,
+      edges.push({ ...edge, key, count, state, quiet: edge.port === 'complete' && count <= 1,
         label: edge.port + (count > 1 ? ' ×' + count : '') + (state === 'next' && edge.port === 'timeout' && left.endsWith(' left') ? ' · ' + left.slice(0, -5) : ''),
       });
     }
   }
-  const loops = new Map((execution?.loops || []).map(loop => [loop.node_id, loop]));
   const nodes = configured.map(node => {
     const current = node.id === execution?.current_node;
     const waiting = current && wait?.node_id === node.id;
@@ -254,9 +337,12 @@ export function buildWorkflowGraph(definition, execution, runs, { now, running, 
     const visitsByID = visits.get(node.id);
     const atExecutable = current && !running && workflowExecutable(node.type) && !visitsByID?.get(execution.visit_id)?.attempts.length;
     const nodeVisits = [...(visitsByID?.values() || [])];
-    for (const visit of nodeVisits) visit.attempts.sort((a, b) => a.number - b.number);
     const attempts = nodeVisits.flatMap(v => v.attempts);
-    const last = attempts.at(-1);
+    const last = attempts.at(-1), lastVisit = nodeVisits.at(-1);
+    const live = last?.key === 'live';
+    const verdict = readableVerdict(last?.verdict);
+    const order = nodeVisits.map(v => v.order).filter(Boolean);
+    const nodePorts = ports.get(node.id) || [];
     const routeState = lastEdge ? (node.type !== 'action' && failurePorts.has(lastEdge.port) ? 'failed' : 'done') : null;
     const sink = node.type === 'end' && node.status === 'paused';
     const visited = reached.has(node.id) || !!nodeVisits.length || !!loop?.used;
@@ -273,9 +359,34 @@ export function buildWorkflowGraph(definition, execution, runs, { now, running, 
       node.type === 'loop' ? usedLabel : node.type === 'condition' ? (node.command || conditionLabel(node)) : node.type === 'end' ? (!sink ? node.status : '') :
       [nodeVisits.length > 1 ? nodeVisits.length + ' visits' : last?.verdict,
         metrics(last?.verdict && nodeVisits.length === 1 ? 0 : visitDuration(attempts), attempts)].filter(Boolean).join(' · ');
+    const duration = live ? last.duration : attempts.some(a => a.hasTime) ? formatRunSeconds(visitDuration(attempts)) : '';
+    const detail = live ? `running · attempt ${last.number}` : verdict && verdict !== 'approved' ? verdict :
+      workflowExecutable(node.type) ? [types[node.type], last?.row?.history.agent || (current && agent) || node.agent].filter(Boolean).join(' · ') : details;
+    const visitTime = live ? last.duration : lastVisit?.attempts.some(a => a.hasTime) ? formatRunSeconds(visitDuration(lastVisit.attempts)) : '';
+    const step = lastVisit?.order ? [live ? `Step ${lastVisit.order}` : `Step ${lastVisit.order} of ${trace.steps}`,
+      live && `attempt ${last.number}`, visitTime && `${live ? 'running for' : 'ran for'} ${visitTime}`, !live && traceResult(last)].filter(Boolean).join(' · ') : '';
+    const config = configRows(node, nodePorts, waiting ? wait : last?.wait);
+    const facts = configRows({ ...node, template: last?.row?.history.template || (live && execution?.current_template) || node.template,
+      agent: last?.row?.history.agent || (live && agent) || node.agent }, [], waiting ? wait : last?.wait);
+    if (lastVisit?.order) {
+      facts.push(['visit', `${lastVisit.order} · attempt ${last.number}`, workflowShortID(lastVisit.id)]);
+      if (live) {
+        const incoming = transitions.at(-1);
+        const budget = loops.get(incoming?.from);
+        if (incoming?.to === node.id && incoming.port === 'repeat' && budget?.max && Number.isInteger(incoming.loop_count)) {
+          facts.push(['budget', `${incoming.from} · ${incoming.loop_count} of ${budget.max} used`]);
+        }
+      } else {
+        facts.push(['result', traceResult(last)]);
+      }
+      const cost = measuredCost([last]);
+      if (cost) facts.push(['cost', cost]);
+    }
+    const showVisits = nodeVisits.length > 1 || nodeVisits.some(v => !v.order || v.attempts.length > 1 || v.attempts.some(a => a.wait));
     return { ...node, typeLabel: types[node.type] || node.type, state, statusLabel: status,
-      sub: details, counter: `${used}/${max}`, current, sink, exits: collapsed.get(node.id) || [],
-      config: configRows(node, ports.get(node.id) || [], waiting ? wait : last?.wait),
+      sub: details, counter: `${used}/${max}`, current, sink, exits: collapsed.get(node.id) || [], ports: nodePorts,
+      order, duration, detail, verdict, live, step, last, showVisits, routed: lastEdge ? 'took ' + lastEdge.port : '', exhausted: !!loop?.exhausted,
+      config, facts,
       description: description(node, waiting && releaseAvailable),
       visits: nodeVisits.map(visit => ({ ...visit,
         meta: metrics(visitDuration(visit.attempts), visit.attempts),
@@ -290,7 +401,7 @@ export function buildWorkflowGraph(definition, execution, runs, { now, running, 
   });
   const visible = new Set(edges.flatMap(e => [e.from, e.to]));
   const canvas = layoutWorkflowGraph(definition?.entry, nodes.filter(n => !n.sink || reached.has(n.id) || visible.has(n.id) || n.id === definition?.entry), edges);
-  return { ...canvas, current: execution?.current_node, entry: definition?.entry,
+  return { ...canvas, current: execution?.current_node, entry: definition?.entry, trace,
     inspection: [...new Set([...collapsed.values()].flat().map(e => e.to))].join(', '),
     unmatched: transitions.some(e => !visibleEdges.has(edgeKey(e))),
   };

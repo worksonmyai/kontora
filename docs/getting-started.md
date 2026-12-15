@@ -82,6 +82,8 @@ To show the board beside bb's navigation, open http://127.0.0.1:8080/?ui=bb. The
 
 Open a URL without `ui=bb` to get the normal board back.
 
+On desktop, click a project under **Projects** to show only that project. Command-click on a Mac or Ctrl-click elsewhere to add or remove a project. To filter from the command palette, type `project`, a space, then a project name. Press Enter to show only that project, or Command+Enter or Ctrl+Enter to add or remove it and keep the palette open.
+
 ## Create a draft, then run it
 
 On the web board, select **New ticket**. Choose a configured project or enter a repository path. **Save draft** keeps the ticket Open without starting it. On desktop, open the draft and select **Run…** to review the saved run settings. Select **Run** to start, or **Queue** if a dependency still blocks it. On a phone, use **Queue** on the draft’s board row to run with its saved settings.

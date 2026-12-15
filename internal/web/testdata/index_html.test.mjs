@@ -3194,6 +3194,52 @@ test('project filters distinguish all, case variants, and quoted names', () => {
   assert.equal(new URLSearchParams(state.statsQuery()).has('project'), false);
 });
 
+test('sidebar project choices share the board facets and keep a selected idle project visible', async () => {
+  const state = loadKontoraState();
+  state.configCache = { projects: [{ name: 'the "mobile" tools', path: '/mobile' }] };
+  state.tickets = [
+    { id: 'api', status: 'open', title: 'Update docs', path: '/api' },
+    { id: 'other-api', status: 'in_progress', title: 'Update examples', path: '/api', execution_active: true },
+    { id: 'sdk', status: 'open', title: 'Update docs', path: '/sdk' },
+  ];
+  state.epics = [{ id: 'api-epic', path: '/api' }, { id: 'sdk-epic', path: '/sdk' }];
+  state.searchQuery = 'docs project:api';
+  state.boardFilterTokens = 'is:retry';
+  assert.deepEqual(vmValue(state.sidebarProjectEpics(state.boardProjectSelection())).map(e => e.id), ['api-epic']);
+  const api = state.boardProjectRows().find(row => row.value === 'api');
+  assert.equal(api.checked, false);
+  await state.sidebarPickProject(api, {});
+  assert.equal(state.searchQuery, 'docs');
+  assert.equal(state.boardFilterTokens, 'project:=api is:retry');
+  state.boardFilterEdit('is', 'retry');
+  const rows = state.sidebarProjects();
+  assert.deepEqual(vmValue(rows).map(row => row.value || row.idleCount), ['api', 'sdk', 1, 'the "mobile" tools']);
+  const counts = rows => Object.fromEntries([...rows].filter(row => row.value).map(row => [row.value, row.count]));
+  assert.deepEqual(counts(rows), counts(state.boardFilterRows('project')));
+  assert.equal(rows[0].running, true);
+  assert.equal(rows[0].count, 1);
+
+  await state.sidebarPickProject(rows.at(-1), { metaKey: true });
+  assert.match(state.boardFilterTokens, /project:="the \\"mobile\\" tools"/);
+  assert.equal(state.boardFilterBadge(), 1);
+  assert.deepEqual(vmValue(state.sidebarProjects()).map(row => row.value), ['api', 'sdk', 'the "mobile" tools']);
+  state.boardProjectFilter('');
+  assert.equal(state.boardFilterTokens, '');
+  assert.equal(state.searchQuery, 'docs');
+  await state.sidebarPickProject(api, {});
+  await state.sidebarPickProject(state.sidebarProjects()[0], {});
+  assert.equal(state.boardFilterTokens, '');
+
+  state.boardScoped = true;
+  state.scopedBoard = { facets: { project: { api: 51 } } };
+  const scoped = state.sidebarProjects()[0];
+  assert.equal(scoped.count, 51);
+  assert.equal(scoped.running, false);
+  state.scopedBoard.project_status = { api: { has_running: true, running: 12 } };
+  assert.equal(state.sidebarProjects()[0].running, true);
+  assert.equal(state.boardProjectRows(true)[0].statusCounts.running, 12);
+});
+
 test('activity ranges use the latest timestamp and local calendar boundaries', () => {
   const state = loadKontoraState();
   const local = (day, hour = 0) => new Date(2026, 2, day, hour).getTime();
@@ -11727,6 +11773,50 @@ test("the palette matches on stage and agent, which the board filter ignores", (
   }
 });
 
+test('palette project commands keep the query remainder and share the board filter', async () => {
+  const state = paletteState([
+    { id: 'kon-1', title: 'Project docs', status: 'open', path: '/kontora' },
+    { id: 'kon-2', title: 'Implement palette', status: 'in_progress', path: '/kontora' },
+    { id: 'kon-3', title: 'Review palette', status: 'human_review', path: '/kontora' },
+  ]);
+  state.configCache = { projects: [{ name: 'Clear tools', path: '/tools' }] };
+  const query = value => {
+    state.paletteQuery = value;
+    state.onPaletteQueryChanged();
+  };
+  query('proj');
+  assert.deepEqual(groupLabels(state), ['Filter', 'Tickets']);
+  assert.equal(state._paletteRows[0].title, 'Filter by project…');
+  assert.equal(state._paletteRows[0].meta, '2 →');
+  query('project:kon');
+  assert.deepEqual(groupLabels(state), ['Tickets']);
+  query('PROJECT Kon');
+  assert.equal(state.paletteQuery, 'Kon');
+  assert.equal(state.paletteScopeKind, 'project');
+  assert.equal(groupIn(state, 'Projects').hint, '1 of 2');
+  assert.equal(state._paletteRows[0].sub, '3 on board · 1 running · 1 open · 1 in review');
+  assert.deepEqual(vmValue(state._paletteRows[0].titleMatch), ['', 'kon', 'tora']);
+  assert.equal(groupIn(state, 'Also'), undefined);
+
+  await state.paletteRun(state._paletteRows[0], true);
+  assert.equal(state.paletteOpen, true);
+  assert.equal(state.paletteQuery, '');
+  assert.equal(state.boardFilterTokens, 'project:=kontora');
+  assert.equal(groupIn(state, 'Projects').items.find(row => row.value === 'kontora').meta, '✓ shown');
+  query('clear');
+  assert.equal(groupIn(state, 'Also').hint, 'now showing kontora');
+  assert.equal(groupIn(state, 'Projects').items[0].sub, 'no tickets on the board');
+  await state.paletteRun(groupIn(state, 'Projects').items[0]);
+  assert.equal(state.paletteOpen, false);
+  assert.equal(state.boardFilterTokens, 'project:="Clear tools"');
+
+  state.openPalette();
+  query('project ');
+  await state.paletteRun(groupIn(state, 'Also').items[0]);
+  assert.equal(state.boardFilterTokens, '');
+  assert.equal(state.paletteOpen, false);
+});
+
 test("the palette reads the same project and agent tokens as the board", () => {
   const cases = [
     // The two kontora tickets, by the repository their path names.
@@ -12292,7 +12382,7 @@ test("the palette input and rows carry the listbox semantics", () => {
   // not carry a role of their own.
   assert.match(html, /<div role="presentation" class="px-1\.5">/);
   assert.match(html, /<div role="presentation" class="flex items-baseline gap-2 px-2\.5/);
-  assert.match(html, /x-show="paletteQuery && !_paletteRows\.length" role="presentation"/);
+  assert.match(html, /x-show="!_paletteRows\.length && \(paletteQuery \|\| paletteScopeKind === 'project'\)" role="presentation"/);
 });
 
 test("a row id can be referenced by aria-activedescendant, which takes no whitespace", () => {
@@ -12318,11 +12408,20 @@ test("the palette dismisses on a press that starts on the scrim, not on a drag t
 
 test("⌫ and ← pop a ticket scope and leave the root palette open", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
+  assert.match(html, /@keydown\.backspace="paletteBackFromKey\(\$event\)"/);
+  assert.match(html, /@keydown\.arrow-left="paletteBackFromKey\(\$event\)"/);
 
-  // Both keys reach palettePop, which closes the palette when there is no
-  // scope. At the root ← only moves the caret, and closing on it is a surprise.
-  assert.match(html, /@keydown\.backspace="if \(!paletteQuery && paletteScope\) \{ \$event\.preventDefault\(\); palettePop\(\); \}"/);
-  assert.match(html, /@keydown\.arrow-left="if \(!paletteQuery && paletteScope\) \{ \$event\.preventDefault\(\); palettePop\(\); \}"/);
+  for (const key of ['Backspace', 'ArrowLeft']) {
+    const state = paletteState();
+    const event = { key, preventDefault() { this.defaultPrevented = true; } };
+    state.palettePush('kon-1');
+    state.paletteBackFromKey(event);
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(state.paletteScope, null);
+    assert.equal(state.paletteOpen, true);
+    state.paletteBackFromKey({ key, preventDefault: assert.fail });
+    assert.equal(state.paletteOpen, true);
+  }
 });
 
 test("init wires the palette query watcher to the query handler", () => {
@@ -12335,7 +12434,7 @@ test("init wires the palette query watcher to the query handler", () => {
 test("the palette leads the Escape stack and the highlight follows the mouse, not the pointer entering", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
 
-  assert.match(html, /@keydown\.escape\.window="if \(_agentPickerOpenHost\) closeAgentPicker\(true\); else if \(paletteOpen\) palettePop\(\); else if \(ticketWorkflowDialogOpen\) cancelTicketInputDraft\(\)/);
+  assert.match(html, /@keydown\.escape\.window="if \(_agentPickerOpenHost\) closeAgentPicker\(true\); else if \(paletteOpen\) paletteEscape\(\); else if \(ticketWorkflowDialogOpen\) cancelTicketInputDraft\(\)/);
   // mouseenter would move the highlight when the list re-renders under a
   // stationary cursor.
   assert.match(html, /@mousemove="paletteHover\(row\.id\)"/);
@@ -18048,7 +18147,7 @@ test("the body escape chain reaches the pane after sheets and ticket details", (
   assert.ok(confirmEscape >= 0 && confirmEscape < chain.indexOf('closeDetail()'), 'Escape closes Run confirmation before leaving the ticket');
   // The palette is first, so ⎋ with both open closes the palette and leaves the
   // pane where it was.
-  assert.ok(chain.indexOf("palettePop()") < chain.indexOf("assistantEscape()"));
+  assert.ok(chain.indexOf("paletteEscape()") < chain.indexOf("assistantEscape()"));
 });
 
 test("floating chat keeps the desktop triggers and the routed phone page", () => {
@@ -20118,17 +20217,17 @@ test("a sibling finishing changes the card signature of every other child", () =
 
 test("the epics rail row opens the page and draws one block per child", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
-  const section = html.match(/<div class="sidebar-epics p-2\.5 pt-2" x-show="epics\.length > 0">[\s\S]*?<\/div>\n      <\/div>/);
-  assert.ok(section, "the rail must carry an epics section");
-  const rail = section[0];
+  const at = html.indexOf('class="sidebar-epics ');
+  assert.ok(at >= 0, 'the sidebar has an Epics section');
+  const rail = elementAt(html, at);
 
   assert.match(rail, /epicRollup\(e\.id\)\.done \+ '\/' \+ epicRollup\(e\.id\)\.total/);
   assert.match(rail, /x-for="seg in epicRollup\(e\.id\)\.segs"/);
   assert.match(rail, /:class="epicNoteClass\(e\.id\)" x-text="epicNote\(e\.id\)"/);
   assert.match(rail, /@click="openEpic\(e\.id\)"/);
   assert.doesNotMatch(rail, /data-pipe-color/);
-  // Above projects, which is where the design puts it.
-  assert.ok(html.indexOf(rail) < html.indexOf(">projects<"), "epics sit above projects");
+  const projects = html.indexOf('class="sidebar-projects ');
+  assert.ok(projects >= 0 && projects < at, 'Projects precedes Epics in the sidebar');
 });
 
 test("the epic page routes, opens and closes as an overlay over the board", () => {

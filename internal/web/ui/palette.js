@@ -290,6 +290,34 @@ export function kontoraPalette() {
       });
     },
 
+    _paletteProjectGroups(q) {
+      const rows = this.boardProjectRows(true);
+      const items = rows.flatMap(row => {
+        const start = row.label.toLowerCase().indexOf(q);
+        if (start < 0) return [];
+        const end = start + q.length;
+        const counts = row.statusCounts || {};
+        const sub = row.count ? [row.count + ' on board', counts.running && counts.running + ' running',
+          counts.open && counts.open + ' open', counts.human_review && counts.human_review + ' in review'].filter(Boolean).join(' · ')
+          : 'no tickets on the board';
+        return [{ ...this._paletteCmdRow({ id: 'project:' + encodeURIComponent(row.value), kind: 'project',
+          glyph: '●', title: row.label, meta: row.checked ? '✓ shown' : '' }),
+          value: row.value, pipeColor: this.pipelineColorByName(row.value), glyphClass: 'text-[hsl(var(--pipe-h))]',
+          titleClass: row.count ? 'text-tx-hi' : 'text-tx-3',
+          titleMatch: q ? [row.label.slice(0, start), row.label.slice(start, end), row.label.slice(end)] : null,
+          sub, metaClass: 'text-accent-bright' }];
+      });
+      const groups = items.length ? [{ label: 'Projects', hint: q ? `${items.length} of ${rows.length}` : 'counts are tickets on the board', items }] : [];
+      const projects = this.boardProjectSelection();
+      if (projects.length && 'clear'.includes(q)) {
+        groups.push({ label: 'Also', hint: 'now showing ' + projects.map(project => project.value).join(', '), items: [{
+          ...this._paletteCmdRow({ id: 'project-clear', kind: 'projectclear', glyph: '✕', title: 'Clear the project filter' }),
+          glyphClass: 'text-tx-3', sub: 'shows every project again',
+        }] });
+      }
+      return groups;
+    },
+
     // Rebuild the palette model. Mirrors recomputeBoard: called at the mutation
     // points rather than derived on every reactive read, so reconciling the
     // highlight cannot loop inside a getter.
@@ -372,7 +400,16 @@ export function kontoraPalette() {
         if (tabs.length) {
           groups.push({ label: 'Open', hint: '', items: tabs.map(tb => this._paletteTabRow(scoped, tb)) });
         }
+      } else if (this.paletteScopeKind === 'project') {
+        groups = this._paletteProjectGroups(q);
       } else if (!this.paletteScope) {
+        if (q.length >= 2 && ('project'.startsWith(q) || 'filter by project'.includes(q))) {
+          groups.push({ label: 'Filter', hint: 'board filters', items: [{
+            ...this._paletteCmdRow({ id: 'project-drill', kind: 'projectdrill', glyph: '▸',
+              title: 'Filter by project…', meta: this.boardProjectRows().length + ' →' }),
+            sub: 'or type “project ” and a name to jump straight in',
+          }] });
+        }
         var open = this.boardScoped ? this.selectedTicket
           : this.selectedTicket ? entries.find(t => this.sameTicket(t, this.selectedTicket)) : null;
         if (open && !q) {
@@ -483,6 +520,11 @@ export function kontoraPalette() {
     // this before its own chain. Backspace and ← reach it only inside a scope,
     // since at the root they are ordinary editing keys.
     palettePop() {
+      if (this.paletteScopeKind === 'project') {
+        this.paletteScopeKind = 'actions';
+        this._paletteReset();
+        return;
+      }
       if (!this.paletteScope) { this.closePalette(); return; }
       if (this.paletteScopeKind === 'schedule') {
         this.paletteScopeKind = 'actions';
@@ -497,6 +539,11 @@ export function kontoraPalette() {
       this._paletteScopeRead?.abort();
       this._paletteScopeTicket = null;
       this._paletteReset();
+    },
+
+    paletteEscape() {
+      if (this.paletteScopeKind === 'project') this.closePalette();
+      else this.palettePop();
     },
 
     openPaletteScope(kind) {
@@ -555,6 +602,10 @@ export function kontoraPalette() {
         this._paletteLookupTotal = data.total || 0;
         this.recomputePalette();
       };
+      if (kind === 'project') {
+        this.ticketLookupCancel('palette');
+        return;
+      }
       if (scope && kind !== 'epic-pull') {
         this.ticketLookupCancel('palette');
         if (refreshScope) return this._paletteReadScope();
@@ -581,6 +632,13 @@ export function kontoraPalette() {
     // wrong here: it would leave the highlight on a row the new query pushed
     // down, and Enter would run that row rather than the top match.
     onPaletteQueryChanged() {
+      if (this.paletteOpen && !this.paletteScope && this.paletteScopeKind !== 'project') {
+        const keyword = /^project\s+/i.exec(this.paletteQuery);
+        if (keyword) {
+          this.paletteScopeKind = 'project';
+          this.paletteQuery = this.paletteQuery.slice(keyword[0].length);
+        }
+      }
       this.paletteSel = 0;
       this._paletteSelId = null;
       this._paletteLookupRows = null;
@@ -627,14 +685,24 @@ export function kontoraPalette() {
     paletteDrillFromKey(e) {
       if (e.isComposing || e.keyCode === 229 || (e.key === 'Tab' && e.shiftKey)) return false;
       var row = this._paletteRows[this.paletteSel];
-      if (!row || row.kind !== 'ticket') return false;
+      if (!row || (row.kind !== 'ticket' && !(row.kind === 'projectdrill' && e.key === 'ArrowRight'))) return false;
       if (e.key === 'ArrowRight') {
         var caret = e.target && typeof e.target.selectionStart === 'number' ? e.target.selectionStart : 0;
         if (caret < (this.paletteQuery || '').length) return false;
       }
       e.preventDefault();
-      this.palettePush(row.ticketId);
+      if (row.kind === 'projectdrill') this.paletteRun(row);
+      else this.palettePush(row.ticketId);
       return true;
+    },
+
+    paletteBackFromKey(event) {
+      if (event.isComposing || event.keyCode === 229) return;
+      const projectScope = this.paletteScopeKind === 'project';
+      if ((!this.paletteQuery && (this.paletteScope || projectScope)) || (projectScope && event.key === 'ArrowLeft')) {
+        event.preventDefault();
+        this.palettePop();
+      }
     },
 
     paletteEnter(event) {
@@ -645,6 +713,22 @@ export function kontoraPalette() {
 
     async paletteRun(row, withMeta) {
       if (!row) return;
+      if (row.kind === 'projectdrill') {
+        this.paletteScopeKind = 'project';
+        this._paletteReset();
+        return;
+      }
+      if (row.kind === 'project' || row.kind === 'projectclear') {
+        if (row.kind === 'project' && withMeta) {
+          this.boardProjectFilter(row.value, true);
+          this._paletteReset();
+          return;
+        }
+        this.boardProjectFilter(row.value);
+        this.closePalette();
+        if (this.currentView !== 'board') await this.gotoView('board');
+        return;
+      }
       // ⌘Enter on a ticket drills instead of opening it.
       if (row.kind === 'drill' || (row.kind === 'ticket' && withMeta)) {
         this.palettePush(row.ticketId);
@@ -778,6 +862,7 @@ export function kontoraPalette() {
     },
 
     palettePlaceholder() {
+      if (this.paletteScopeKind === 'project') return 'Show only a project…';
       if (!this.paletteScope) return 'Search tickets, or type a command…';
       if (this.paletteScopeKind === 'schedule') return 'A time or a duration: 2099-09-01 09:00, 24h, 3d…';
       return 'Action for ' + this.paletteScope + '…';
@@ -786,6 +871,7 @@ export function kontoraPalette() {
     // What the scope chip reads. The schedule scope names itself, because its
     // rows are times rather than the ticket verbs the chip usually stands for.
     paletteScopeLabel() {
+      if (this.paletteScopeKind === 'project') return 'project';
       if (!this.paletteScope) return '';
       return this.paletteScopeKind === 'schedule' ? 'schedule ' + this.paletteScope : this.paletteScope;
     },
@@ -797,6 +883,10 @@ export function kontoraPalette() {
     _paletteLegendSchedule: [{ key: '↵', label: 'schedule' }, { key: '←', label: 'back to ticket' },
                              { key: '↑↓', label: 'move' }, { key: 'esc', label: 'close' }],
     paletteLegend() {
+      if (this.paletteScopeKind === 'project') return [
+        { key: '↵', label: 'only this' }, { key: (this.isMac ? '⌘' : 'Ctrl+') + '↵', label: 'add or remove' },
+        { key: '⌫', label: 'back' }, { key: 'esc', label: 'close' },
+      ];
       if (!this.paletteScope) return this._paletteLegendRoot;
       return this.paletteScopeKind === 'schedule' ? this._paletteLegendSchedule : this._paletteLegendScoped;
     },

@@ -243,7 +243,7 @@ export function kontoraDialogs() {
               case 'archive': this.closeArchivePrompt(); break;
               case 'archive-mobile': this.archiveMobileClosePicker(); break;
               case 'settings': if (!this.settingsSaving) this.settingsGuardKeepEditing(); break;
-              case 'palette': this.palettePop(); break;
+              case 'palette': this.paletteEscape(); break;
               case 'workflow-inputs': this.cancelTicketInputDraft(); break;
               case 'note-delete': this.noteCloseDelete(); break;
               case 'delete': this.closeDeleteModal(); break;

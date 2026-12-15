@@ -2698,6 +2698,90 @@ test('board filters persist in the URL, including search and a hidden bar', asyn
   }, { sidebar: true, onlyRecords: true, config: { instance_name: 'Test Mac' }, records: [local, remote] });
 });
 
+test('desktop project filter shares the sidebar, board pills, and project palette', async t => {
+  const projects = ['astra', 'kontora', 'website'].map(name => ({ name, path: `/fixtures/${name}` }));
+  const records = [
+    ticket('ast-draft', 'Astra draft', { path: projects[0].path }),
+    ticket('kon-draft', 'Kontora project draft', { path: projects[1].path }),
+    ticket('ast-epic', 'Astra epic', { path: projects[0].path, kind: 'epic', epic_mode: 'passive' }),
+    ticket('kon-epic', 'Kontora epic', { path: projects[1].path, kind: 'epic', epic_mode: 'passive' }),
+  ];
+  await withPage(t, 1280, 'light', async page => {
+    const sidebar = page.getByRole('group', { name: 'Show tickets from' });
+    const rail = page.getByRole('complementary').filter({ has: sidebar });
+    const astra = sidebar.getByRole('button', { name: 'astra 1', exact: true });
+    const kontora = sidebar.getByRole('button', { name: 'kontora 1', exact: true });
+    const website = sidebar.getByRole('button', { name: 'website 0', exact: true });
+    const clear = rail.getByRole('button', { name: 'Clear the project filter' });
+    const titles = page.locator('#board-cols .card-title');
+    const bar = boardFilterBar(page);
+    const filter = () => new URL(page.url()).searchParams.get('filters');
+    const modifier = (await page.evaluate(() => navigator.platform)).startsWith('Mac') ? 'Meta' : 'Control';
+
+    await rail.getByRole('button', { name: 'Stats', exact: true }).click();
+    await astra.click();
+    assert.equal(filter(), 'project:=astra');
+    await expect(titles).toHaveText(['Astra draft']);
+    await expect(bar.getByRole('button', { name: 'project astra' })).toBeVisible();
+    await expect(boardFilterToggle(page)).toHaveText('Filter 1', { useInnerText: true });
+    await expect(astra).toHaveAttribute('aria-pressed', 'true');
+    await expect(rail.getByText('1 of 2', { exact: true })).toBeVisible();
+    await expect(rail.getByRole('button', { name: /^Kontora epic/ })).toBeHidden();
+    await astra.click();
+    assert.equal(filter(), null);
+    await astra.click();
+    await kontora.click({ modifiers: [modifier] });
+    assert.equal(filter(), 'project:=astra project:=kontora');
+    await expect(bar.getByRole('button', { name: 'project astra +1', exact: true })).toBeVisible();
+    await expect(boardFilterToggle(page)).toHaveText('Filter 1', { useInnerText: true });
+    await kontora.press(`${modifier}+Enter`);
+    assert.equal(filter(), 'project:=astra');
+
+    await expect(website).toBeHidden();
+    await sidebar.getByRole('button', { name: '1 idle', exact: true }).click();
+    await expect(website).toBeVisible();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await ready(page);
+    await expect(website).toBeVisible();
+    await website.click();
+    assert.equal(filter(), 'project:=website');
+    await expect(website).toHaveAttribute('aria-pressed', 'true');
+    await expect(sidebar.getByRole('button', { name: 'hide idle', exact: true })).toBeHidden();
+    await expect(rail.getByText('No epics in these projects')).toBeVisible();
+    await clear.click();
+    assert.equal(filter(), null);
+
+    const input = page.getByRole('combobox', { name: 'Command palette input' });
+    const dialog = page.getByRole('dialog', { name: 'Command palette' });
+    await page.keyboard.press(`${modifier}+k`);
+    await input.fill('proj');
+    await expect(dialog.getByRole('option').first()).toContainText('Filter by project…');
+    await input.press('End');
+    await input.press('ArrowRight');
+    await expect(input).toHaveAttribute('placeholder', 'Show only a project…');
+    await expect(dialog.getByRole('option', { name: /Clear the project filter/ })).toBeHidden();
+    await input.press('Backspace');
+    await expect(input).toHaveAttribute('placeholder', 'Search tickets, or type a command…');
+    await input.fill('project as');
+    await expect(input).toHaveValue('as');
+    await expect(dialog.getByRole('option', { name: /astra/ })).toContainText('1 on board · 1 open');
+    await input.press(`${modifier}+Enter`);
+    await expect(input).toHaveValue('');
+    assert.equal(filter(), 'project:=astra');
+    await expect(dialog.getByRole('option', { name: /Clear the project filter/ })).toBeVisible();
+    await input.fill('kon');
+    await input.press('Enter');
+    await expect(dialog).toBeHidden();
+    await expect(titles).toHaveText(['Kontora project draft']);
+    assert.equal(filter(), 'project:=kontora');
+    await page.keyboard.press(`${modifier}+k`);
+    await input.fill('project ');
+    await expect(input).toHaveAttribute('placeholder', 'Show only a project…');
+    await input.press('Escape');
+    await expect(dialog).toBeHidden();
+  }, { sidebar: true, onlyRecords: true, config: { projects }, records });
+});
+
 test('board filters apply custom activity ranges and restore saved views', async t => {
   const recent = ticket('kon-recent', 'Recent fixture', { updated_at: '2026-12-03T00:00:00Z' });
   const old = ticket('kon-old', 'Old fixture', { updated_at: '2026-12-02T23:59:59.999Z' });

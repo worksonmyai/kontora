@@ -20,6 +20,7 @@ import { registerPRTemplateTests } from './pr_templates_browser.mjs';
 import { registerTicketInputTests } from './ticket_inputs_browser.mjs';
 import { registerSupervisorTests } from './supervisor_browser.mjs';
 import { registerWorkflowPolishTests } from './workflow_polish_browser.mjs';
+import { registerReviewQueueTests } from './review_queue_browser.mjs';
 import {
   fixtureSession, fixtures as createFixtures, servePocketIDFixture, unloadFixtureDocuments, boardQueryPath, archiveQueryPath, archiveCountPath, ticketLookupPath,
   source, sourcePath, sourceName, secondSource, unavailablePath, longID, tail, stamp, liveTitle, liveBranch, liveAgent,
@@ -113,6 +114,7 @@ registerPRTemplateTests(test, withPage);
 registerSupervisorTests(test, withPage);
 registerTicketInputTests(test, withPage);
 registerWorkflowPolishTests(test, withPage);
+registerReviewQueueTests(test, withPage);
 
 // Bindings are used only to locate existing controls; tests never call mutating
 // component methods or replace application state. :visible excludes x-show's inactive UI.

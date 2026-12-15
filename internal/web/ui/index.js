@@ -34,6 +34,7 @@ import { kontoraNotes } from './notes.js';
 import { kontoraNotify } from './notify.js';
 import { kontoraPalette } from './palette.js';
 import { kontoraRelations } from './relations.js';
+import { kontoraReviewQueue } from './review_queue.js';
 import { kontoraRunConfirm } from './run_confirm.js';
 import { kontoraSettings } from './settings.js';
 import { kontoraSupervisor } from './supervisor.js';
@@ -85,6 +86,7 @@ function kontora() {
     kontoraBoard(),
     kontoraBoardFilters(),
     kontoraBoardQuery(),
+    kontoraReviewQueue(),
     kontoraFilter(),
     kontoraTerminal(),
     kontoraPalette(),

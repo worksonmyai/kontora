@@ -43,6 +43,7 @@ type entry struct {
 	channels map[string]config.PluginChannelType
 	waits    map[string]config.PluginWaitMode
 	actions  map[string]config.PluginActionMode
+	webViews map[string]pluginwire.WebViewDescriptor
 }
 
 type catalog map[string]entry
@@ -139,6 +140,9 @@ func scriptPath(dir, path string) (string, error) {
 }
 
 func describeEntry(d pluginwire.Descriptor) (entry, error) {
+	if err := pluginwire.ValidateWebViews(d.WebViews); err != nil {
+		return entry{}, err
+	}
 	p := entry{
 		settings: config.PluginSettings{Fields: Fields(d.Settings)},
 		channels: make(map[string]config.PluginChannelType, len(d.ChannelTypes)),
@@ -167,6 +171,12 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 	}
 	for _, action := range d.Actions {
 		p.actions[action.Name] = config.PluginActionMode{Fields: Fields(action.Fields), Ports: slices.Clone(action.Ports)}
+	}
+	if len(d.WebViews) > 0 {
+		p.webViews = make(map[string]pluginwire.WebViewDescriptor, len(d.WebViews))
+		for _, view := range d.WebViews {
+			p.webViews[view.ID] = view
+		}
 	}
 	return p, nil
 }
@@ -264,6 +274,18 @@ func (c catalog) ActionMode(name string) (*config.PluginActionMode, error) {
 		return &mode, nil
 	}
 	return nil, unknownType(name, key, "action mode", slices.Sorted(maps.Keys(p.actions)))
+}
+
+func (c catalog) WebViews() []config.PluginWebViewInfo {
+	out := []config.PluginWebViewInfo{}
+	for _, key := range slices.Sorted(maps.Keys(c)) {
+		views := c[key].webViews
+		for _, id := range slices.Sorted(maps.Keys(views)) {
+			view := views[id]
+			out = append(out, config.PluginWebViewInfo{Plugin: key, ID: id, Kind: view.Kind, Label: view.Label})
+		}
+	}
+	return out
 }
 
 func unknownType(name, key, kind string, available []string) error {

@@ -92,6 +92,15 @@ func (r *memRepo) Save(st *StoredTicket) error {
 	if err := r.saveErrFor[st.Ticket.ID]; err != nil {
 		return err
 	}
+	if st.ExpectedReviewRevision != "" {
+		current, err := r.Get(st.Ticket.ID)
+		if err != nil {
+			return err
+		}
+		if err := st.CheckReviewPrecondition(current.Ticket); err != nil {
+			return err
+		}
+	}
 	r.tickets[st.Ticket.ID] = st
 	r.saved = append(r.saved, st.Ticket.ID)
 	return nil

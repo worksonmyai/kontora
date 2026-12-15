@@ -686,10 +686,11 @@ func appendBoardWindows(q *web.BoardQueryRequest, res *web.BoardQueryResponse, p
 
 func boardWindowPage(q *web.BoardQueryRequest, w web.BoardWindow, group string, candidates []*boardRow, project func(*boardRow) web.TicketInfo) (web.BoardPage, bool) {
 	page := web.BoardPage{Column: w.Column, Group: w.Group, Total: len(candidates), Tickets: []web.TicketInfo{}}
+	includeGroups := q.View == "phone-column" && w.Column == q.Column && w.Group == ""
 	offset, _ := q.PageOffset(w)
 	end := min(offset+w.Limit, len(candidates))
 	if w.Continue != "" || end < len(candidates) {
-		snapshot := boardWindowSnapshot(group, candidates)
+		snapshot := boardWindowSnapshot(group, candidates, includeGroups)
 		if w.Continue != "" && w.Continue != q.Continuation(w, offset, snapshot) {
 			return web.BoardPage{}, false
 		}
@@ -698,16 +699,23 @@ func boardWindowPage(q *web.BoardQueryRequest, w web.BoardWindow, group string, 
 		}
 	}
 	for i := offset; i < end; i++ {
-		page.Tickets = append(page.Tickets, project(candidates[i]))
+		row := candidates[i]
+		page.Tickets = append(page.Tickets, project(row))
+		if includeGroups {
+			page.TicketGroups = append(page.TicketGroups, row.group)
+		}
 	}
 	return page, true
 }
 
-func boardWindowSnapshot(group string, rows []*boardRow) [sha256.Size]byte {
+func boardWindowSnapshot(group string, rows []*boardRow, includeGroups bool) [sha256.Size]byte {
 	h := sha256.New()
 	_, _ = io.WriteString(h, group+"\x00")
 	for _, row := range rows {
 		_, _ = io.WriteString(h, row.source+"\x00"+row.info.ID+"\x00")
+		if includeGroups {
+			_, _ = io.WriteString(h, row.group+"\x00")
+		}
 	}
 	return [sha256.Size]byte(h.Sum(nil))
 }

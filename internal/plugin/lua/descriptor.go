@@ -18,7 +18,7 @@ import (
 func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	ctx := v.L.Context()
 	d := declaration{ctx: ctx, table: t}
-	d.checkKeys("name", "version", "api_version", "settings", "waits", "channels", "actions", "on", "doctor")
+	d.checkKeys("name", "version", "api_version", "settings", "waits", "channels", "actions", "web_views", "on", "doctor")
 	desc := pluginwire.Descriptor{
 		Name: d.text("name"), Version: d.text("version"),
 		Settings: []pluginwire.Field{}, ChannelTypes: []pluginwire.ChannelTypeDescriptor{},
@@ -27,6 +27,7 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	waits := arrayOf[*glua.LTable](&d, "waits")
 	channels := arrayOf[*glua.LTable](&d, "channels")
 	actions := arrayOf[*glua.LTable](&d, "actions")
+	views := arrayOf[*glua.LTable](&d, "web_views")
 	on := field[*glua.LTable](&d, "on")
 	v.doctor = field[*glua.LFunction](&d, "doctor")
 	if d.err != nil {
@@ -43,6 +44,10 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	}
 	var err error
 	desc.Settings, err = d.settings()
+	if err != nil {
+		return desc, err
+	}
+	desc.WebViews, err = describeWebViews(ctx, views)
 	if err != nil {
 		return desc, err
 	}
@@ -87,6 +92,22 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 		desc.Events, err = v.describeEvents(ctx, on)
 	}
 	return desc, err
+}
+
+func describeWebViews(ctx context.Context, tables []*glua.LTable) ([]pluginwire.WebViewDescriptor, error) {
+	if len(tables) == 0 {
+		return nil, nil
+	}
+	views := make([]pluginwire.WebViewDescriptor, len(tables))
+	for i, t := range tables {
+		d := declaration{ctx: ctx, table: t}
+		d.checkKeys("id", "kind", "label")
+		views[i] = pluginwire.WebViewDescriptor{ID: d.text("id"), Kind: d.text("kind"), Label: d.text("label")}
+		if d.err != nil {
+			return nil, fmt.Errorf("web_views[%d]: %w", i+1, d.err)
+		}
+	}
+	return views, pluginwire.ValidateWebViews(views)
 }
 
 func (v *vm) describeEvents(ctx context.Context, on *glua.LTable) ([]string, error) {

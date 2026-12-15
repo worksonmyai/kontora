@@ -15,6 +15,7 @@ const commands = {
   delete: { endpoint: '', label: 'Delete ticket…' },
   annotate: { endpoint: 'plannotator-annotate', label: 'Annotate in Plannotator' },
   review: { endpoint: 'plannotator-review', label: 'Review diff in Plannotator' },
+  'review-complete': { endpoint: 'review-complete', label: 'Mark done', confirmStatus: 'done' },
   initialize: { endpoint: 'init', label: 'Set up and run…' },
   schedule: { endpoint: 'schedule', label: 'Schedule ticket' },
   'workflow-restart': { endpoint: 'workflow-restart', label: 'Restart workflow' },
@@ -303,7 +304,7 @@ export function kontoraLifecycle() {
       // Capture the schedule payload with the descriptor, not a reference to a
       // live form. Queue always runs from the daemon's saved settings, bodyless.
       const body = id === 'queue-saved' ? undefined : id === 'schedule' && raw.body
-        ? { ...raw.body } : raw.body;
+        ? { ...raw.body } : id === 'review-complete' ? { review_revision: raw.body?.review_revision } : raw.body;
       return { ...value, id, ticketKey: raw.ticketKey ?? this.ticketKey(subject),
         expected: raw.expected ?? this._lifecycleState(ticket),
         ...(raw.confirmed ? { confirmed: true } : {}),
@@ -379,6 +380,8 @@ export function kontoraLifecycle() {
         case 'set-stage': return !!command.stage && this.canSetStage(ticket);
         case 'annotate': return this.canAnnotateTicket(ticket);
         case 'review': return ticket.status === 'human_review' && !this.isGraphTicket(ticket) && (ticket.kind !== 'epic' || this.epicIsAgent(ticket));
+        case 'review-complete': return ticket.status === 'human_review' && !!ticket.review_revision &&
+          ticket.review_revision === command.body?.review_revision;
         case 'workflow-restart': return this.canRestartGraph(ticket);
         case 'workflow-restart-from': return this.canRestartGraph(ticket) && !ticket.graph_execution?.wait_authority &&
           typeof command.body?.node === 'string' && !!command.body.node && typeof command.body.preview_token === 'string' && !!command.body.preview_token;
@@ -427,10 +430,12 @@ export function kontoraLifecycle() {
       const key = this.ticketKey(subject);
       // A reviewed row can seed a command, but resolve the subject again before a write.
       const reviewed = key && this.ticketKey(reviewedTicket) === key ? reviewedTicket : null;
-      let ticket = revalidateExact ? reviewed : this.lifecycleResolve(subject);
-      const blocker = key && this.ticketKey(this._chainActionSubject) === key ? this._chainActionSubject : null;
+      // The daemon must compare the revision the reviewer saw, even if a newer board row is available.
+      const conditionalReview = request?.id === 'review-complete';
+      let ticket = revalidateExact || conditionalReview ? reviewed : this.lifecycleResolve(subject);
+      const blocker = !conditionalReview && key && this.ticketKey(this._chainActionSubject) === key ? this._chainActionSubject : null;
       const exact = revalidateExact || !!blocker || (!ticket && !!reviewed);
-      const resolveLocal = () => !exact && this.lifecycleResolve(key);
+      const resolveLocal = () => conditionalReview ? reviewed : !exact && this.lifecycleResolve(key);
       const command = this.lifecycleCommand(subject, request, ticket || reviewed);
       const batch = !!isOwner;
       const secondary = this.isSecondary(this.ticketIdentity(key));
@@ -448,7 +453,9 @@ export function kontoraLifecycle() {
         return result('obsolete');
       };
       if (!owned()) return result('cancelled');
-      if (!command || command.ticketKey !== key) return result('refused');
+      if (!command || command.ticketKey !== key || (command.kind === 'review-complete' && (!conditionalReview || !reviewed))) {
+        return result('refused');
+      }
       if (!command.kind.startsWith('copy-') && this.lifecycleNeedsReconciliation(key)) {
         const pending = this._lifecycleUncertain[key];
         if (!batch) this.error = pending.error;
@@ -553,12 +560,14 @@ export function kontoraLifecycle() {
           if (command.kind === 'archive') body = { note: command.note || '' };
           const requireStatus = this.boardScoped || batch || secondary || ['queue-saved', 'schedule', 'workflow-restart-from'].includes(command.kind);
           outcome = await this._lifecyclePost(key, command.endpoint, body,
-            command.kind === 'delete' ? 'DELETE' : 'POST', { reconcileAfterPost, reportError: !batch, requireStatus });
+            command.kind === 'delete' ? 'DELETE' : 'POST',
+            { reconcileAfterPost, reportError: !batch, requireStatus, confirmStatus: command.confirmStatus });
         }
         if (outcome?.outcome === 'uncertain' && reconcileAfterPost) {
           const reconciliationId = ++reconciliationSequence;
           const error = outcome.error ? 'Result unknown: ' + outcome.error : lifecycleReasons.uncertain;
-          this._lifecycleUncertain[key] = { id: reconciliationId, expected: command.expected, error, reviewRequired: false };
+          this._lifecycleUncertain[key] = { id: reconciliationId, expected: command.expected, error, reviewRequired: false,
+            confirmStatus: command.confirmStatus };
           const resolution = await this.lifecycleReconcile(key, reconciliationId);
           const legacyMessage = !batch && !secondary && command.kind !== 'queue-saved';
           const message = legacyMessage && outcome.error
@@ -669,6 +678,7 @@ export function kontoraLifecycle() {
         }
         if (pending.reviewRequired) this._lifecycleReviewEpochs[key] = pending.id;
         delete this._lifecycleUncertain[key];
+        if (pending.confirmStatus === ticket.status) return 'confirmed';
         return pending.reviewRequired ? 'review-required' : 'retryable';
       } catch (_) { return 'refresh-required'; }
       finally { this._endSnapshot(touched); }
@@ -691,7 +701,9 @@ export function kontoraLifecycle() {
       this.recomputeBoard();
     },
 
-    async _lifecyclePost(key, endpoint, body, method = 'POST', { reconcileAfterPost = false, reportError = true, requireStatus = reconcileAfterPost } = {}) {
+    async _lifecyclePost(key, endpoint, body, method = 'POST', {
+      reconcileAfterPost = false, reportError = true, requireStatus = reconcileAfterPost, confirmStatus,
+    } = {}) {
       const touched = this._beginSnapshot();
       try {
         const options = { method };
@@ -705,10 +717,10 @@ export function kontoraLifecycle() {
           // The write and its response are separate operations on the server.
           if (reconcileAfterPost && response.status >= 500) throw new Error(message);
           if (reportError) this.error = message;
-          return { outcome: 'failed', error: message };
+          return { outcome: confirmStatus && response.status === 409 ? 'conflict' : 'failed', error: message };
         }
         const updated = method === 'DELETE' && response.status === 204 ? null : await response.json();
-        if (method !== 'DELETE' && !this._lifecycleAcknowledges(key, updated, requireStatus)) {
+        if (method !== 'DELETE' && (!this._lifecycleAcknowledges(key, updated, requireStatus) || (confirmStatus && updated.status !== confirmStatus))) {
           throw new Error('Invalid ticket acknowledgement');
         }
         // Keep intervening stream updates instead of applying the reply,

@@ -171,6 +171,25 @@ type WorkflowRestartFromService interface {
 	WorkflowRestartFrom(id string, req WorkflowRestartFromRequest) (TicketInfo, error)
 }
 
+type ReviewCompletionService interface {
+	GetTicketDetail(id string) (TicketInfo, error)
+	CompleteReview(ctx context.Context, id string, req ReviewCompleteRequest) (TicketInfo, error)
+}
+
+type ReviewCompleteRequest struct {
+	ReviewRevision string `json:"review_revision"`
+}
+
+func (r ReviewCompleteRequest) Validate() error {
+	if strings.TrimSpace(r.ReviewRevision) == "" {
+		return errors.New("review_revision is required")
+	}
+	if strings.ContainsRune(r.ReviewRevision, 0) {
+		return errors.New("invalid review_revision")
+	}
+	return nil
+}
+
 type WorkflowRestartFromRequest struct {
 	Node         string `json:"node"`
 	PreviewToken string `json:"preview_token"`
@@ -722,6 +741,7 @@ type ConfigInfo struct {
 	ChannelTypes    []config.PluginChannelTypeInfo `json:"channel_types,omitempty"`
 	WaitModes       []config.PluginWaitModeInfo    `json:"wait_modes,omitempty"`
 	ActionModes     []config.PluginActionModeInfo  `json:"action_modes,omitempty"`
+	WebViews        []config.PluginWebViewInfo     `json:"web_views,omitempty"`
 }
 
 // ConfigSettings uses pointers because zero and false are reported values.
@@ -815,6 +835,7 @@ type TicketInfo struct {
 	History         []HistoryInfo        `json:"history,omitempty"`
 	Body            string               `json:"body,omitempty"`
 	BodyHash        string               `json:"body_hash,omitempty"`
+	ReviewRevision  string               `json:"review_revision,omitempty"`
 	Description     *string              `json:"description,omitempty"`
 	DescriptionTail *string              `json:"description_tail,omitempty"`
 	LastError       string               `json:"last_error,omitempty"`

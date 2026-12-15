@@ -9,6 +9,7 @@ function sidebarIdleProjectsOpen() {
 }
 const FACETS = [
   { key: 'project', label: 'Project' },
+  { key: 'agent', label: 'Agent' },
   { key: 'machine', label: 'Machine' },
   { key: 'epic', label: 'Epic' },
 ];
@@ -103,11 +104,11 @@ export function kontoraBoardFilters() {
       this.debounceRecomputeBoard();
     },
 
-    boardFilterClear() {
+    boardFilterClear(restoreFocus = true) {
       this.boardFilterStripSearch(FILTER_KEYS);
       this.boardFilterSet('');
       this.boardFilterCloseMenu();
-      this.$nextTick(() => this.$refs.boardFilterAdd?.focus());
+      if (restoreFocus) this.$nextTick(() => this.$refs.boardFilterAdd?.focus());
     },
 
     boardFilterToggleBar() {
@@ -169,6 +170,7 @@ export function kontoraBoardFilters() {
     },
 
     boardFilterFacetLabel(key, value) {
+      if (key === 'agent') return this.configCache?.agents?.find(name => name.toLowerCase() === value) || value;
       if (key === 'epic') return this.epics.find(epic => epic.id.toLowerCase() === value)?.title || value;
       if (key === 'machine') return this.machineRows().find(machine => machine.name.toLowerCase() === value)?.name ||
         (this.localMachineName().toLowerCase() === value ? this.localMachineName() : value);
@@ -207,7 +209,7 @@ export function kontoraBoardFilters() {
 
     boardFilterOnly(key, value) {
       const next = filterSplitTerms(this.boardFilterTokens).filter(term => filterToken(term)?.key !== key);
-      if (value) next.push(key + ':=' + this._quoteFilterValue(value));
+      if (value) next.push(key + (key === 'is' || key === 'active' ? ':' : ':=') + this._quoteFilterValue(value));
       this.boardFilterStripSearch([key]);
       this.boardFilterSet(next.join(' '));
     },
@@ -294,11 +296,19 @@ export function kontoraBoardFilters() {
       this.$refs.desktopBoardFilter?.focus();
     },
 
-    boardFilterRows(key, withProjectStatus = false) {
+    *boardFilterTickets() {
+      const statuses = new Set(this.columns.flatMap(col => col.statuses));
+      for (const ticket of this.allBoardTickets()) {
+        if (!statuses.has(ticket.status) || (!this.isSecondary(ticket) && ticket.kind === 'epic' && !this.epicIsAgent(ticket))) continue;
+        if (this.sourceFilter && this.sourceFilter !== (this.isSecondary(ticket) ? ticket.source : 'primary')) continue;
+        yield ticket;
+      }
+    },
+
+    boardFilterRows(key, withStatusCounts = false, snapshot = this.scopedBoard) {
       const selected = this.parseFilterQuery(this.boardFilterEffective())[key];
       if (!selected) return [];
       const query = this.prepareFilterQuery(this.boardQuery());
-      const cols = new Set(this.columns.flatMap(col => col.statuses));
       const values = new Map();
       const normalize = value => key === 'project' ? value : value.toLowerCase();
       const add = (name, label = name, available = true) => {
@@ -307,6 +317,7 @@ export function kontoraBoardFilters() {
         if (!values.has(value)) values.set(value, { id: value, value, label, count: 0, available, exact: key !== 'is' });
       };
       if (key === 'project') (this.configCache?.projects || []).forEach(project => add(project.name));
+      if (key === 'agent') (this.configCache?.agents || []).forEach(agent => add(agent));
       if (key === 'machine') {
         add(this.localMachineName());
         this.machineRows().forEach(machine => add(machine.name, machine.name, machine.available));
@@ -317,21 +328,21 @@ export function kontoraBoardFilters() {
         if (exact || key === 'is') add(value, this.boardFilterFacetLabel(key, value));
         else values.set('partial:' + value, { id: 'partial:' + value, value, label: value, count: 0, available: true, exact });
       }
-      const field = key === 'project' ? t => this.ticketProjectName(t) : key === 'machine' ? t => this.sourceName(t) : ticketEpicID;
+      const field = {
+        project: t => this.ticketProjectName(t), agent: t => t.agent, machine: t => this.sourceName(t), epic: ticketEpicID,
+      }[key];
       const partials = [...values.values()].filter(row => !row.exact && key !== 'is');
       if (this.boardScoped) {
-        const counts = this.scopedBoard?.facets?.[key] || {};
+        const counts = snapshot?.facets?.[key] || {};
         for (const [name, count] of Object.entries(counts)) {
           add(name);
           const row = values.get(normalize(name));
           row.count = count;
-          if (key === 'project' && withProjectStatus) row.statusCounts = this.scopedBoard?.project_status?.[name];
+          if (key === 'project' && withStatusCounts) row.statusCounts = snapshot?.project_status?.[name];
           for (const partial of partials) if (name.toLowerCase().includes(partial.value)) partial.count += count;
         }
-      } else for (const ticket of this.allBoardTickets()) {
-        if (!cols.has(ticket.status) || (!this.isSecondary(ticket) && ticket.kind === 'epic' && !this.epicIsAgent(ticket))) continue;
-        if (this.sourceFilter && this.sourceFilter !== (this.isSecondary(ticket) ? ticket.source : 'primary')) continue;
-        const name = key !== 'is' && field(ticket);
+      } else for (const ticket of this.boardFilterTickets()) {
+        const name = field?.(ticket);
         if (name) add(name);
         if (!this.ticketMatchesQuery(ticket, query, undefined, key)) continue;
         if (key === 'is') {
@@ -339,7 +350,7 @@ export function kontoraBoardFilters() {
         } else if (name) {
           const row = values.get(normalize(name));
           row.count++;
-          if (key === 'project' && withProjectStatus) {
+          if (withStatusCounts && (key === 'project' || key === 'agent' || key === 'machine')) {
             const status = this.executionActive(ticket) ? 'running' : ticket.status;
             if (['running', 'open', 'human_review'].includes(status)) {
               const counts = row.statusCounts ||= {};
@@ -458,11 +469,14 @@ export function kontoraBoardFilters() {
       return key(view.query) === key(this.boardFilterEffective());
     },
 
+    boardFilterViewName() {
+      return [this.boardFilterTime() && this.boardFilterTimeLabel(), ...this.boardFilterPills().map(pill => pill.title)].filter(Boolean).join(', ');
+    },
+
     boardFilterSaveView() {
       const query = this.boardFilterEffective();
       if (!query || this.boardFilterSavedViews.some(view => this.boardFilterViewSelected(view))) return;
-      const name = [this.boardFilterTime() && this.boardFilterTimeLabel(), ...this.boardFilterPills().map(pill => pill.title)].filter(Boolean).join(', ');
-      this.boardFilterSavedViews.push({ name, query });
+      this.boardFilterSavedViews.push({ name: this.boardFilterViewName(), query });
       try { localStorage.setItem(SAVED_VIEWS_KEY, JSON.stringify(this.boardFilterSavedViews)); } catch { /* Browser storage is optional. */ }
       this.boardFilterCloseMenu(true);
     },

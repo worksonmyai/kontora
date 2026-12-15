@@ -82,7 +82,11 @@ To show the board beside bb's navigation, open http://127.0.0.1:8080/?ui=bb. The
 
 Open a URL without `ui=bb` to get the normal board back.
 
-On desktop, click a project under **Projects** to show only that project. Command-click on a Mac or Ctrl-click elsewhere to add or remove a project. To filter from the command palette, type `project`, a space, then a project name. Press Enter to show only that project, or Command+Enter or Ctrl+Enter to add or remove it and keep the palette open.
+On desktop, click a project under **Projects** to show only that project. Command-click on a Mac or Ctrl-click elsewhere to add or remove a project.
+
+In the command palette (Command+K or Ctrl+K), type `filter` to see the available filters, or type a value such as `unmerged`. Press Tab to open the list for a filter. Press Enter on a value to replace the current values for that filter, or Command+Enter or Ctrl+Enter to add or remove it. Last activity accepts one value, such as `6h` or `2026-12-01..now`.
+
+Open the palette with an empty query to change, remove, or save the active filters.
 
 ## Create a draft, then run it
 

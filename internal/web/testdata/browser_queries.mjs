@@ -30,6 +30,13 @@ function checkFields(value, fields) {
   for (const key of Object.keys(value)) assert.ok(fields.includes(key), `Unexpected field ${key}: ${JSON.stringify(value)}`);
 }
 
+function checkActivityRange(range) {
+  checkFields(range, ['from_ms', 'to_ms']);
+  const { from_ms, to_ms } = range;
+  assert.ok((from_ms != null || to_ms != null) && (from_ms == null || Number.isInteger(from_ms)) &&
+    (to_ms == null || Number.isInteger(to_ms)) && (from_ms ?? -Infinity) <= (to_ms ?? Infinity));
+}
+
 function listSort(rows, { review = false, merge = false, ranked = false } = {}) {
   const time = t => millis(review ? reviewTime(t) : (active(t) && t.started_at) || t.created_at);
   return rows.sort((a, b) => (merge ? mergeRank(a) - mergeRank(b) : 0) ||
@@ -68,7 +75,7 @@ function matches(ticket, query, facetValue, omit = '', extra = []) {
   if (!facetKeys.every(key => key === omit || (key === 'machine' && ticket.status === 'open') ||
       matchesTerms(query[key], facetValue(ticket, key), key === 'project'))) return false;
   if (omit !== 'is' && query.flags?.length && !query.flags.some(flag => flagMatch(ticket, flag))) return false;
-  if (query.activity?.length) {
+  if (omit !== 'active' && query.activity?.length) {
     const date = lastActivity(ticket);
     if (!Number.isFinite(date) || !query.activity.some(bounds => ranged(date, bounds))) return false;
   }
@@ -82,7 +89,7 @@ function stableJSON(value) {
 }
 
 function pageKey(query, column, group) {
-  const { windows, retry, excluded, ...scope } = query;
+  const { windows, retry, excluded, activity_facets, ...scope } = query;
   return createHash('sha256').update(stableJSON([scope, column, group || ''])).digest().subarray(0, 16);
 }
 
@@ -156,17 +163,24 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
   };
 
   function board(query) {
-    checkFields(query, ['view', 'text', 'activity', ...facetKeys, 'flags', 'source', 'column', 'project_pick', 'agent_pick',
+    checkFields(query, ['view', 'text', 'activity', 'activity_facets', ...facetKeys, 'flags', 'source', 'column', 'project_pick', 'agent_pick',
       'needs_input', 'group_by', 'day', 'time_zone', 'retry', 'excluded', 'windows']);
     assert.ok(['desktop', 'phone-home', 'phone-column'].includes(query.view));
     const grouped = query.view === 'phone-column';
     if (grouped) assert.ok(query.column && ['day', 'project'].includes(query.group_by));
     else assert.ok(!query.group_by && !query.day && !query.time_zone);
     assert.ok((query.windows?.length ?? 0) <= 128);
-    for (const range of query.activity || []) {
-      checkFields(range, ['from_ms', 'to_ms']);
-      assert.ok((Number.isInteger(range.from_ms) || Number.isInteger(range.to_ms)) &&
-        (range.from_ms ?? -Infinity) <= (range.to_ms ?? Infinity));
+    for (const range of query.activity || []) checkActivityRange(range);
+    const activityFacets = query.activity_facets;
+    if (activityFacets != null) {
+      assert.equal(query.view, 'desktop');
+      assert.ok(typeof activityFacets === 'object' && !Array.isArray(activityFacets));
+    }
+    const activityRanges = Object.entries(activityFacets ?? {});
+    assert.ok(activityRanges.length <= 32);
+    for (const [key, range] of activityRanges) {
+      assert.match(key, /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
+      checkActivityRange(range);
     }
     const menuStatuses = [...new Set([...builtinStatuses, ...(config.custom_statuses || [])])];
     const all = inventory().filter(t => !passive(t));
@@ -204,6 +218,7 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
         ...(Number.isFinite(oldest) ? { oldest: new Date(oldest).toISOString() } : {}) }];
     }));
     const facets = Object.fromEntries([...facetKeys, 'is', 'project_pick'].map(key => [key, counter()]));
+    if (activityFacets != null) facets.active = Object.fromEntries(activityRanges.map(([key]) => [key, 0]));
     const projectStatus = query.view === 'desktop' ? counter() : null;
     if (projectStatus) for (const t of inColumn) {
       const name = projectName(t);
@@ -216,6 +231,12 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
     }
     for (const t of inSource) {
       if (!inView(t) || !picked(t) || (query.needs_input && !waiting(t))) continue;
+      if (activityRanges.length && matches(t, query, facetValue, 'active')) {
+        const date = lastActivity(t);
+        if (Number.isFinite(date)) for (const [key, range] of activityRanges) {
+          if (ranged(date, range)) facets.active[key]++;
+        }
+      }
       for (const key of [...facetKeys, 'is']) {
         if (!matches(t, query, facetValue, key)) continue;
         if (key === 'is') {

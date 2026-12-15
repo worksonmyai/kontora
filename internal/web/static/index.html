@@ -487,7 +487,8 @@
       background: hsl(var(--pipe-h) / 0.12);
       border: 1px solid hsl(var(--pipe-h) / 0.3);
     }
-    .palette-scope-chip.is-project {
+    .pal-panel .side-label { color: rgb(var(--tx-log)); }
+    .palette-scope-chip.is-filter {
       color: rgb(var(--accent-bright));
       background: rgba(var(--accent), 0.12);
       border-color: rgba(var(--accent), 0.3);
@@ -1521,7 +1522,7 @@
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
         </svg>
         <template x-if="paletteScopeLabel()">
-          <span :data-pipe-color="paletteScopePipeColor()" :class="{ 'is-project': paletteScopeKind === 'project' }"
+          <span :data-pipe-color="paletteScopePipeColor()" :class="{ 'is-filter': paletteFilterKey }"
                 class="palette-scope-chip shrink-0 inline-flex items-center gap-1.5 h-[22px] px-2 rounded-md font-mono text-[11px]">
             <span x-text="paletteScopeLabel()"></span><span class="opacity-55">▸</span>
           </span>
@@ -1548,40 +1549,50 @@
           <div role="presentation" class="px-1.5">
             <div role="presentation" class="flex items-baseline gap-2 px-2.5 pt-[9px] pb-[5px]">
               <span class="side-label shrink-0" x-text="group.label"></span>
-              <span class="ml-auto min-w-0 font-mono text-[10px] text-surface-600 truncate" x-text="group.hint"></span>
+              <span class="ml-auto min-w-0 font-mono text-[10px] text-tx-log truncate" x-text="group.hint"></span>
             </div>
             <template x-for="row in group.items" :key="row.id">
               <div :id="'palette-row-' + row.id" role="option" :aria-selected="_paletteSelId === row.id"
+                   :aria-description="row.checked ? 'Applied to the board' : null"
                    @click="paletteRun(row, $event.metaKey || $event.ctrlKey)"
                    @mousemove="paletteHover(row.id)"
                    class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-[7px] cursor-pointer"
                    :class="_paletteSelId === row.id ? 'bg-accent/[.14] shadow-[inset_0_0_0_1px_rgba(var(--accent),.42)]' : ''">
-                <span class="shrink-0 w-3.5 text-center font-mono text-[11px]" :data-pipe-color="row.pipeColor" :class="row.glyphClass" x-text="row.glyph"></span>
+                <span class="shrink-0 w-3.5 flex items-center justify-center font-mono text-[11px]" :data-pipe-color="row.pipeColor" :class="row.glyphClass" aria-hidden="true">
+                  <template x-if="row.glyphPath">
+                    <svg class="w-3" :class="row.glyphWidth ? 'h-4' : 'h-3'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" preserveAspectRatio="none">
+                      <path :d="row.glyphPath" :stroke-width="row.glyphWidth || 2"></path>
+                    </svg>
+                  </template>
+                  <span x-text="row.glyph"></span>
+                </span>
                 <div class="flex-1 min-w-0 flex flex-col gap-0.5">
                   <div class="flex items-baseline gap-[7px] min-w-0" :data-pipe-color="row.pipeColor">
                     <span x-show="row.tag" class="shrink-0 pal-tag" x-text="row.tag"></span>
-                    <span class="text-[12.5px] truncate" :class="row.titleClass || (row.danger ? 'text-err' : 'text-tx-hi')"><span x-text="row.titleMatch ? row.titleMatch[0] : row.title"></span><span class="text-accent-bright font-semibold" x-text="row.titleMatch?.[1]"></span><span x-text="row.titleMatch?.[2]"></span></span>
+                    <span x-show="row.keyLabel" class="shrink-0 font-mono text-[10px] uppercase tracking-widest text-tx-3" x-text="row.keyLabel"></span>
+                    <span class="text-[12.5px] truncate" :class="[row.titleClass || (row.danger ? 'text-err' : 'text-tx-hi'), row.filterKey != null && 'leading-4']"><span x-text="row.titleMatch ? row.titleMatch[0] : row.title"></span><span class="text-accent-bright font-semibold" x-text="row.titleMatch?.[1]"></span><span x-text="row.titleMatch?.[2]"></span></span>
+                    <span x-show="row.badge" class="shrink-0 font-mono text-[10px] leading-3 px-1.5 py-px rounded border border-edge-input text-tx-3" x-text="row.badge"></span>
                   </div>
-                  <div x-show="row.sub" class="font-mono text-[10.5px] text-surface-600 truncate" x-text="row.sub"></div>
+                  <div x-show="row.sub" class="font-mono text-[10.5px] truncate"
+                       :class="row.filterKey == null ? 'text-surface-600' : _paletteSelId === row.id ? 'text-tx-3 leading-[14px]' : 'text-tx-log leading-[14px]'"><span x-text="row.subMatch ? row.subMatch[0] : row.sub"></span><span class="text-accent-bright font-semibold" x-text="row.subMatch?.[1]"></span><span x-text="row.subMatch?.[2]"></span></div>
                   <div x-show="row.sourcePath" class="font-mono text-[10.5px] text-tx-3 whitespace-pre-wrap [overflow-wrap:anywhere]" x-text="row.sourcePath"></div>
                 </div>
                 <span x-show="row.status" class="status-chip status-chip-sm shrink-0" :data-status="row.status" x-text="row.statusText"></span>
-                <span class="shrink-0 font-mono text-[10.5px] min-w-[34px] text-right" :class="row.metaClass"
-                      x-text="row.kind === 'project' && _paletteSelId === row.id ? '↵' : row.meta"></span>
+                <span class="shrink-0 font-mono text-[10.5px] min-w-[34px] text-right" :class="row.metaClass" x-text="row.meta"></span>
               </div>
             </template>
           </div>
         </template>
-        <div x-show="!_paletteRows.length && (paletteQuery || paletteScopeKind === 'project')" role="presentation"
-             class="px-4 py-[26px] text-center font-mono text-[12px] text-surface-600"
-             x-text="paletteQuery ? 'no match for “' + paletteQuery + '”' : 'No projects'">
+        <div x-show="!_paletteRows.length && (paletteQuery || paletteFilterKey)" role="presentation"
+             class="px-4 py-[26px] text-center font-mono text-[12px] text-tx-log"
+             x-text="paletteQuery ? 'no match for “' + paletteQuery + '”' : 'No values to show'">
         </div>
       </div>
 
       <!-- Legend: the only place the palette teaches its own shortcuts. -->
-      <div class="shrink-0 flex items-center gap-3.5 px-3.5 py-2 border-t border-surface-700/50 bg-surface-rail font-mono text-[10.5px] text-tx-faint">
+      <div class="shrink-0 flex flex-wrap items-center gap-x-3.5 gap-y-1 px-3.5 py-2 border-t border-surface-700/50 bg-surface-rail font-mono text-[10.5px] text-tx-log">
         <template x-for="k in paletteLegend()" :key="k.key">
-          <span class="flex items-center gap-[5px]"><span class="text-tx-3" x-text="k.key"></span><span x-text="k.label"></span></span>
+          <span class="flex min-w-0 items-center gap-[5px]"><span class="text-tx-3 shrink-0" x-text="k.key"></span><span class="truncate" x-text="k.label"></span></span>
         </template>
       </div>
     </div>

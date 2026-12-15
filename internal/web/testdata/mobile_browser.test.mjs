@@ -2762,8 +2762,10 @@ test('desktop project filter shares the sidebar, board pills, and project palett
     await expect(dialog.getByRole('option', { name: /Clear the project filter/ })).toBeHidden();
     await input.press('Backspace');
     await expect(input).toHaveAttribute('placeholder', 'Search tickets, or type a command…');
-    await input.fill('project as');
-    await expect(input).toHaveValue('as');
+    await input.fill('as');
+    await expect(dialog.getByRole('option').first()).toContainText('astra');
+    await input.press('Tab');
+    await expect(input).toHaveAttribute('placeholder', 'Show only a project…');
     await expect(dialog.getByRole('option', { name: /astra/ })).toContainText('1 on board · 1 open');
     await input.press(`${modifier}+Enter`);
     await expect(input).toHaveValue('');
@@ -2776,10 +2778,80 @@ test('desktop project filter shares the sidebar, board pills, and project palett
     assert.equal(filter(), 'project:=kontora');
     await page.keyboard.press(`${modifier}+k`);
     await input.fill('project ');
-    await expect(input).toHaveAttribute('placeholder', 'Show only a project…');
+    await expect(input).toHaveAttribute('placeholder', 'Search tickets, or type a command…');
     await input.press('Escape');
     await expect(dialog).toBeHidden();
   }, { sidebar: true, onlyRecords: true, config: { projects }, records });
+});
+
+test('desktop command palette applies status, agent and activity board filters by keyboard', async t => {
+  const records = [
+    ticket('kon-done', 'Unmerged change', { status: 'done', merge_state: 'unmerged', agent: 'codex', updated_at: '2026-12-06T11:00:00Z' }),
+    ticket('kon-input', 'Awaiting input', { status: 'in_progress', waiting_for_input: true, agent: 'claude', updated_at: '2026-12-05T11:00:00Z' }),
+    ticket('kon-open', 'Unfiltered draft', { status: 'open', agent: 'codex' }),
+  ];
+  await withPage(t, 1280, 'dark', async page => {
+    const dialog = page.getByRole('dialog', { name: 'Command palette' });
+    const input = dialog.getByRole('combobox');
+    const selected = dialog.getByRole('option', { selected: true });
+    const bar = boardFilterBar(page);
+    const filter = () => new URL(page.url()).searchParams.get('filters');
+    const modifier = (await page.evaluate(() => navigator.platform)).startsWith('Mac') ? 'Meta' : 'Control';
+    const open = () => page.keyboard.press(`${modifier}+k`);
+
+    await open();
+    await input.fill('filter');
+    await expect(selected).toContainText('Filter by project…');
+    for (const type of ['agent', 'machine', 'last activity', 'status']) {
+      await input.press('ArrowDown');
+      await expect(selected).toContainText(`Filter by ${type}…`);
+    }
+    await input.press('Enter');
+    await expect(input).toHaveAttribute('placeholder', 'Needs input, unmerged, retried…');
+    await expect(dialog.getByRole('option', { name: /Shipped today/ })).toHaveCount(0);
+    await input.press('ArrowDown');
+    await expect(selected).toContainText('Unmerged');
+    await input.press(`${modifier}+Enter`);
+    await expect(selected).toContainText('✓ 1');
+    await input.press('ArrowUp');
+    await expect(selected).toContainText('Needs input');
+    await input.press(`${modifier}+Enter`);
+    await input.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(bar.getByRole('button', { name: 'is unmerged' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'is needs input' })).toBeVisible();
+    assert.equal(filter(), 'is:unmerged is:needs-input');
+
+    await open();
+    await expect(selected).toContainText('unmerged +1');
+    if (captureDirectory) await mobileCapture(page, 1280, 'dark', 'palette-active-filters');
+    await input.press('Backspace');
+    assert.equal(filter(), null);
+    await input.press('Escape');
+    await page.getByRole('navigation').getByRole('button', { name: 'Stats', exact: true }).click();
+    await open();
+    await input.fill('codex');
+    await expect(selected).toContainText('2 on board');
+    await input.press('Enter');
+    await expect(bar.getByRole('button', { name: 'agent codex' })).toBeVisible();
+    assert.equal(filter(), 'agent:=codex');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await ready(page);
+    await expect(bar.getByRole('button', { name: 'agent codex' })).toBeVisible();
+
+    await open();
+    await input.fill('activity');
+    await expect(selected).toContainText('Filter by last activity…');
+    await input.press('Enter');
+    await input.fill('2026-12-06..2026-12-06');
+    await input.press('ArrowLeft');
+    await expect(input).toHaveValue('2026-12-06..2026-12-06');
+    await expect(selected).toContainText('from what you typed · 1 ticket');
+    await input.press('Enter');
+    await expect(dialog).toBeHidden();
+    assert.equal(filter(), 'active:2026-12-06..2026-12-06 agent:=codex');
+    await expect(page.locator('#board-cols .card-title')).toHaveText(['Unmerged change']);
+  }, { sidebar: true, onlyRecords: true, config: { agents: ['claude', 'codex'] }, records });
 });
 
 test('board filters apply custom activity ranges and restore saved views', async t => {

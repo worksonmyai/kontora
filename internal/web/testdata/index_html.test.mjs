@@ -11773,48 +11773,180 @@ test("the palette matches on stage and agent, which the board filter ignores", (
   }
 });
 
-test('palette project commands keep the query remainder and share the board filter', async () => {
+function paletteQuery(state, value) {
+  state.paletteQuery = value;
+  state.onPaletteQueryChanged();
+}
+
+test('the palette lists available board filter types without taking over project searches', async () => {
+  const state = paletteState([{ id: 'kon-1', title: 'Project filter', status: 'open', path: '/kontora' }]);
+  paletteQuery(state, 'filter');
+  assert.deepEqual(groupLabels(state), ['Filter by', 'Tickets']);
+  assert.deepEqual([...groupIn(state, 'Filter by').items.map(row => row.filterKey)], ['project', 'active', 'is']);
+
+  state.configCache = { agents: ['codex'], instance_name: 'mac-studio' };
+  state.ticketSources = [{ id: 'remote', name: 'other mac', available: false }];
+  state.epics = [{ id: 'kon-epic', title: 'Project setup' }];
+  state.boardFilterSavedViews = [{ name: 'Recent', query: 'active:24h' }];
+  state.recomputePalette();
+  assert.deepEqual([...groupIn(state, 'Filter by').items.map(row => row.filterKey)],
+    ['project', 'agent', 'machine', 'epic', 'active', 'is', 'view']);
+  for (const [query, key] of [['agent', 'agent'], ['stat', 'is'], ['last act', 'active'], ['view', 'view']]) {
+    paletteQuery(state, query);
+    assert.deepEqual([...groupIn(state, 'Filter by').items.map(row => row.filterKey)], [key]);
+  }
+  paletteQuery(state, 'project ');
+  assert.equal(state.paletteFilterKey, '');
+  paletteQuery(state, 'project filter');
+  assert.deepEqual(groupLabels(state), ['Tickets']);
+});
+
+test('typed filter suggestions prefer prefixes and keep at most four rows', () => {
+  const state = paletteState([{ id: 't-1', title: 'Co-op open', status: 'open', path: '/some-code', agent: 'codex' }]);
+  state.configCache = { agents: ['code-a', 'code-b', 'code-c', 'code-d'] };
+  for (const [query, groups] of [['co', ['Filter', 'Tickets']], ['open', ['Tickets']], ['de', ['Tickets', 'Filter', 'Go to']]]) {
+    paletteQuery(state, query);
+    if (query === 'de') state.tickets[0].title = 'Deep work';
+    state.recomputePalette();
+    assert.deepEqual(groupLabels(state), groups, query);
+  }
+  paletteQuery(state, 'co');
+  assert.deepEqual(rowTitles(groupIn(state, 'Filter').items), ['code-a', 'code-b', 'code-c', 'code-d']);
+  paletteQuery(state, 'some');
+  assert.equal(state._paletteRows[0].keyLabel, 'project');
+});
+
+test('project values share the board filter and open the list with the value highlighted', async () => {
   const state = paletteState([
     { id: 'kon-1', title: 'Project docs', status: 'open', path: '/kontora' },
     { id: 'kon-2', title: 'Implement palette', status: 'in_progress', path: '/kontora' },
     { id: 'kon-3', title: 'Review palette', status: 'human_review', path: '/kontora' },
   ]);
   state.configCache = { projects: [{ name: 'Clear tools', path: '/tools' }] };
-  const query = value => {
-    state.paletteQuery = value;
-    state.onPaletteQueryChanged();
-  };
-  query('proj');
-  assert.deepEqual(groupLabels(state), ['Filter', 'Tickets']);
-  assert.equal(state._paletteRows[0].title, 'Filter by project…');
-  assert.equal(state._paletteRows[0].meta, '2 →');
-  query('project:kon');
+  paletteQuery(state, 'project:kon');
   assert.deepEqual(groupLabels(state), ['Tickets']);
-  query('PROJECT Kon');
-  assert.equal(state.paletteQuery, 'Kon');
-  assert.equal(state.paletteScopeKind, 'project');
-  assert.equal(groupIn(state, 'Projects').hint, '1 of 2');
-  assert.equal(state._paletteRows[0].sub, '3 on board · 1 running · 1 open · 1 in review');
+  paletteQuery(state, 'kon');
   assert.deepEqual(vmValue(state._paletteRows[0].titleMatch), ['', 'kon', 'tora']);
-  assert.equal(groupIn(state, 'Also'), undefined);
-
   await state.paletteRun(state._paletteRows[0], true);
+  assert.equal(state.paletteQuery, 'kon');
+  assert.equal(state.boardFilterTokens, 'project:=kontora');
+
+  assert.equal(state.paletteDrillFromKey({ key: 'Tab', preventDefault() {} }), true);
+  assert.equal(state.paletteScope, null);
+  assert.equal(state.paletteFilterKey, 'project');
+  assert.equal(state._paletteRows[state.paletteSel].value, 'kontora');
+  assert.equal(state._paletteRows[state.paletteSel].meta, '✓ 3');
+  assert.equal(state._paletteRows[state.paletteSel].sub, '3 on board · 1 running · 1 open · 1 in review');
+  paletteQuery(state, 'clear');
+  assert.equal(groupIn(state, 'Also').items[0].kind, 'filterclear');
+  assert.equal(groupIn(state, 'Projects').hint, '1 of 2');
+  await state.paletteRun(groupIn(state, 'Projects').items[0], true);
   assert.equal(state.paletteOpen, true);
   assert.equal(state.paletteQuery, '');
-  assert.equal(state.boardFilterTokens, 'project:=kontora');
-  assert.equal(groupIn(state, 'Projects').items.find(row => row.value === 'kontora').meta, '✓ shown');
-  query('clear');
-  assert.equal(groupIn(state, 'Also').hint, 'now showing kontora');
-  assert.equal(groupIn(state, 'Projects').items[0].sub, 'no tickets on the board');
-  await state.paletteRun(groupIn(state, 'Projects').items[0]);
+  assert.equal(state.boardFilterTokens, 'project:=kontora project:="Clear tools"');
+  state.palettePop();
+  paletteQuery(state, 'clear tools');
+  await state.paletteRun(state._paletteRows[0]);
   assert.equal(state.paletteOpen, false);
   assert.equal(state.boardFilterTokens, 'project:="Clear tools"');
+});
+
+test('machine choices mark availability and keep open tickets; epic choices search title and ID', async () => {
+  const state = paletteState([
+    { id: 'm-open', title: 'Unclaimed ticket', status: 'open' },
+    { id: 'm-other', title: 'Remote run', source: 'other', status: 'done' },
+    { id: 'kon-root', title: 'Plugin work', kind: 'epic', epic_mode: 'passive', status: 'open' },
+    { id: 'kon-child', title: 'Plugin tests', parent: { id: 'kon-root' }, status: 'done' },
+  ]);
+  state.configCache = { instance_name: 'Studio' };
+  state.ticketSources = [{ id: 'old', name: 'Old Mac', available: false }, { id: 'other', name: 'Other Mac', available: true }];
+  paletteQuery(state, 'machine');
+  await state.paletteRun(state._paletteRows[0]);
+  assert.equal(groupIn(state, 'Machines').items.find(row => row.title === 'Studio').badge, 'this machine');
+  const offline = groupIn(state, 'Machines').items.find(row => row.title === 'Old Mac');
+  assert.equal(offline.meta, 'offline');
+  await state.paletteRun(offline);
+  assert.equal(state.boardFilterTokens, 'machine:="old mac"');
+  assert.equal(state.ticketMatchesQuery(state.tickets[0], state.boardQuery()), true);
+  assert.equal(state.ticketMatchesQuery(state.tickets[1], state.boardQuery()), false);
 
   state.openPalette();
-  query('project ');
-  await state.paletteRun(groupIn(state, 'Also').items[0]);
-  assert.equal(state.boardFilterTokens, '');
+  paletteQuery(state, 'lugin');
+  assert.equal(groupIn(state, 'Filter'), undefined, 'root epic matches start at a word');
+  paletteQuery(state, 'kon-ro');
+  assert.equal(groupIn(state, 'Filter').items[0].title, 'Plugin work');
+  assert.equal(state.paletteDrillFromKey({ key: 'Tab', preventDefault() {} }), true);
+  paletteQuery(state, 'lugin');
+  assert.equal(state._paletteRows[0].title, 'Plugin work');
+  assert.match(state._paletteRows[0].sub, /^kon-root · 1\/1 done/);
+});
+
+test('activity choices validate typed ranges, show counts, and replace the old window', async () => {
+  const state = paletteState([
+    { id: 'new', status: 'open', updated_at: '2026-12-03T11:00:00Z' },
+    { id: 'old', status: 'open', updated_at: '2026-12-01T04:00:00Z' },
+  ]);
+  state.now = Date.parse('2026-12-03T12:00:00Z');
+  state.boardFilterTokens = 'active:today is:scheduled';
+  paletteQuery(state, 'activity');
+  await state.paletteRun(state._paletteRows[0]);
+  assert.equal(state.paletteScope, null);
+  for (const [query, value] of [['6 h', 'now-6h..now'], ['2026-12-01..now', '2026-12-01..now'], ['nonsense', ''], ['2026-02-31..now', '']]) {
+    paletteQuery(state, query);
+    assert.equal(state._paletteRows[0]?.value || '', value, query);
+  }
+  state.boardFilterTokens = 'active:today';
+  paletteQuery(state, '6h');
+  assert.match(state._paletteRows[0].sub, /1 ticket$/);
+  await state.paletteRun(state._paletteRows[0], true);
+  assert.equal(state.boardFilterTokens, 'active:now-6h..now');
+  paletteQuery(state, '7 days');
+  await state.paletteRun(state._paletteRows[0]);
+  assert.equal(state.boardFilterTokens, 'active:7d');
   assert.equal(state.paletteOpen, false);
+});
+
+test('active filters can be saved, removed by key, and reapplied', async () => {
+  const state = paletteState();
+  state.boardFilterTokens = 'active:24h project:=kontora agent:=codex is:retry is:scheduled is:running';
+  state.recomputePalette();
+  const active = () => groupIn(state, 'Board filters').items;
+  assert.deepEqual([...active().slice(0, 4).map(row => row.filterKey)], ['project', 'agent', 'active', 'is']);
+  const name = state.boardFilterViewName();
+  assert.equal(active()[4].sub, `named “${name}”`);
+  await state.paletteRun(active()[4]);
+  assert.equal(state.boardFilterSavedViews[0].name, name);
+  assert.equal(active().some(row => row.kind === 'filtersave'), false);
+
+  state.paletteHover(active()[0].id);
+  state.paletteBackFromKey({ key: 'Backspace', preventDefault() {} });
+  assert.equal(state.boardFilterTokens.includes('project:'), false);
+  assert.equal(state._paletteRows[state.paletteSel].filterKey, 'agent');
+  await state.paletteRun(active().find(row => row.filterKey === 'is'));
+  assert.deepEqual(rowTitles(groupIn(state, 'Status').items), ['Needs input', 'Unmerged', 'Retried', 'Scheduled']);
+  await state.paletteRun(groupIn(state, 'Status').items[0]);
+  assert.equal(state.boardFilterTokens, 'active:24h agent:=codex is:needs-input');
+
+  state.openPalette();
+  paletteQuery(state, 'view');
+  await state.paletteRun(state._paletteRows[0]);
+  await state.paletteRun(state._paletteRows[0], true);
+  assert.equal(state.boardFilterTokens, state.boardFilterSavedViews[0].query);
+  assert.equal(state.paletteOpen, false);
+});
+
+test('the agent facet preserves exact tokens through the filter URL', () => {
+  const href = 'http://localhost/?q=fonts+agent%3Acl&filters=agent%3A%3D%22Code+X%22';
+  const location = new URL(href);
+  const state = paletteState(PALETTE_TICKETS, { URL, location, history: { replaceState(_state, _title, url) { location.href = url.href; } } });
+  state.configCache = { agents: ['Code X', 'Claude'] };
+  state.boardFilterRestoreURL();
+  const rows = state.boardFilterRows('agent');
+  assert.ok(rows.some(row => row.label === 'Code X' && row.checked));
+  state.boardFilterOnly('agent', 'Codex');
+  assert.equal(location.searchParams.get('filters'), 'agent:=codex');
+  assert.equal(location.searchParams.get('q'), 'fonts');
+  assert.equal(state.boardFilterRows('agent').find(row => row.value === 'codex').count, 1);
 });
 
 test("the palette reads the same project and agent tokens as the board", () => {
@@ -12234,6 +12366,7 @@ test("→ drills only with the caret at the end of the query", () => {
   const state = paletteState();
   state.paletteQuery = "kon";
   state.recomputePalette();
+  state.paletteHover('ticket:kon-1');
   const event = (caret) => ({ key: "ArrowRight", target: { selectionStart: caret }, preventDefault() { this.prevented = true; } });
 
   const mid = event(1);
@@ -12382,7 +12515,7 @@ test("the palette input and rows carry the listbox semantics", () => {
   // not carry a role of their own.
   assert.match(html, /<div role="presentation" class="px-1\.5">/);
   assert.match(html, /<div role="presentation" class="flex items-baseline gap-2 px-2\.5/);
-  assert.match(html, /x-show="!_paletteRows\.length && \(paletteQuery \|\| paletteScopeKind === 'project'\)" role="presentation"/);
+  assert.match(html, /x-show="!_paletteRows\.length && \(paletteQuery \|\| paletteFilterKey\)" role="presentation"/);
 });
 
 test("a row id can be referenced by aria-activedescendant, which takes no whitespace", () => {
@@ -12428,7 +12561,7 @@ test("init wires the palette query watcher to the query handler", () => {
   // Every palette test below drives recomputePalette by hand, because the VM
   // harness has no Alpine $watch. Without this assertion, dropping the watcher
   // leaves the suite green and the palette deaf to typing.
-  assert.match(uiSource, /this\.\$watch\('paletteQuery', \(\) => this\.onPaletteQueryChanged\(\)\)/);
+  assert.match(uiSource, /this\.\$watch\('paletteQuery', \(\) => this\.onPaletteQueryChanged\(\{ onlyIfChanged: true \}\)\)/);
 });
 
 test("the palette leads the Escape stack and the highlight follows the mouse, not the pointer entering", () => {

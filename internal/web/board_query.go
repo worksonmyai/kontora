@@ -10,11 +10,14 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"regexp"
 	"time"
 )
 
 const boardRequestMax = 64 << 10
 const BoardPageMax = 100
+
+var boardActivityFacetKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // MillisRange uses inclusive bounds. A missing bound is open.
 type MillisRange struct {
@@ -55,6 +58,8 @@ type BoardQueryRequest struct {
 	Retry       bool          `json:"retry,omitempty"`
 	Excluded    []string      `json:"excluded,omitempty"`
 	Windows     []BoardWindow `json:"windows"`
+
+	ActivityFacets map[string]MillisRange `json:"activity_facets,omitempty"`
 }
 
 type BoardWindow struct {
@@ -192,6 +197,20 @@ func (q BoardQueryRequest) validateFilters() error {
 			return fmt.Errorf("invalid activity range")
 		}
 	}
+	if q.ActivityFacets != nil && q.View != "desktop" {
+		return fmt.Errorf("activity facets require the desktop view")
+	}
+	if len(q.ActivityFacets) > 32 {
+		return fmt.Errorf("too many activity facets")
+	}
+	for key, r := range q.ActivityFacets {
+		if !boardActivityFacetKey.MatchString(key) {
+			return fmt.Errorf("invalid activity facet key")
+		}
+		if !r.Valid() {
+			return fmt.Errorf("invalid activity facet range for %q", key)
+		}
+	}
 	return nil
 }
 
@@ -246,7 +265,7 @@ func (q BoardQueryRequest) LocalDay() (time.Time, *time.Location, error) {
 }
 
 func (q BoardQueryRequest) pageKey(w BoardWindow) [sha256.Size]byte {
-	q.Windows, q.Retry, q.Excluded = nil, false, nil
+	q.Windows, q.Retry, q.Excluded, q.ActivityFacets = nil, false, nil, nil
 	payload, _ := json.Marshal(struct {
 		Query         BoardQueryRequest
 		Column, Group string

@@ -1378,6 +1378,7 @@ export function kontoraBoard() {
       // Before renderBoard: _cardHTML reads the roll-up for a child's spine.
       this._epicRecompute(epics);
       this.epicRefreshSelected();
+      if (this.paletteOpen && !this.paletteScope) this.recomputePalette();
       // Repaint the imperatively rendered cards from the fresh board data. Guarded
       // until the first post-load render (init's $nextTick) so calls during the
       // initial fetch, before the column DOM exists, are no-ops.

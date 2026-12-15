@@ -44,6 +44,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/prompt"
+	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -2782,6 +2783,7 @@ type agentRun struct {
 	Outcome         string
 	OutcomeReason   string
 	ResultSummary   string
+	Outputs         *runoutput.Outputs
 	Reported        bool
 	ForcePause      bool
 	Verdict         string
@@ -2957,8 +2959,10 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 		p.log.Info("resuming agent session", "stage", p.stageName, "agent", rec.Agent,
 			"session_id", rec.SessionID, "annotation", p.annotation)
 	}
+	brief := stageBrief(p.cfg.SystemPrompt, p.ticketID, p.stageName)
+	var piAppendPrompt string
 	if p.boundExecution != nil {
-		rendered += graphResultInstructions(p.boundExecution.Invocation)
+		rendered, brief, piAppendPrompt = graphAgentPrompts(p.agentCfg, rendered, brief, p.boundExecution.Invocation)
 	}
 	rendered = withFinalOutcomeInstructions(rendered, p.finalOutcome)
 
@@ -2999,7 +3003,7 @@ func (d *Daemon) runAgentOnce(taskCtx context.Context, t *ticket.Ticket, p spawn
 	if p.agentCfg.IsPi() {
 		waitFile = stageWaitPath(p.cfg, p.ticketID, p.stageName)
 	}
-	args, settingsFile, sessionID, err := buildAgentArgs(p.agentCfg, rendered, stageBrief(p.cfg.SystemPrompt, p.ticketID, p.stageName), channels.idle, channels.compact, model, effort, waitFile, rec, !p.annotation)
+	args, settingsFile, sessionID, err := buildAgentArgs(p.agentCfg, rendered, brief, channels.idle, channels.compact, model, effort, waitFile, rec, !p.annotation, piAppendPrompt)
 	if err != nil {
 		p.log.Error("build agent args failed", "err", err)
 		return agentAttempt{pauseReason: "build agent args failed: " + err.Error()}
@@ -3295,10 +3299,11 @@ func buildOperationalAppendix(taskID, filePath, wtPath string, isPipeline bool, 
 // agent cannot run is rejected here as well as in config validation, because a
 // ticket's own agent field is only known at spawn time.
 // A non-empty brief is appended to the agent's own system prompt. Only claude
-// and pi take a flag for it, so every other agent is given nothing.
+// and pi take a flag for it, so every other agent is given nothing. Pi accepts
+// separate flags for any extra prompts.
 // Returns the args, the path to the temporary settings/extension file (empty
 // for other agents), the session ID (empty for non-Claude agents), and any error.
-func buildAgentArgs(agentCfg config.Agent, rendered, brief, idleChannel, compactChannel, model, effort, waitFile string, rec *resumeRecord, checkpointEligible bool) ([]string, string, string, error) {
+func buildAgentArgs(agentCfg config.Agent, rendered, brief, idleChannel, compactChannel, model, effort, waitFile string, rec *resumeRecord, checkpointEligible bool, piAppendPrompts ...string) ([]string, string, string, error) {
 	if err := agentCfg.CheckEffort(model, effort); err != nil {
 		return nil, "", "", err
 	}
@@ -3336,8 +3341,10 @@ func buildAgentArgs(agentCfg config.Agent, rendered, brief, idleChannel, compact
 		if rec != nil {
 			args = append(args, "--session", rec.SessionPath)
 		}
-		if brief != "" {
-			args = append(args, "--append-system-prompt", brief)
+		for _, prompt := range slices.Concat([]string{brief}, piAppendPrompts) {
+			if prompt != "" {
+				args = append(args, "--append-system-prompt", prompt)
+			}
 		}
 	default:
 		if model != "" {

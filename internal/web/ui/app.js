@@ -145,8 +145,7 @@ export function kontoraApp() {
     paletteSel: 0,
     // Ticket id the palette has drilled into, or null at the root.
     paletteScope: null,
-    // Which level of that ticket is open: its actions, or the schedule scope
-    // one step further in. Popping walks back out one level at a time.
+    // The kind distinguishes the project scope from the root, since neither has a ticket id.
     paletteScopeKind: 'actions',
     paletteGroups: [],
     _paletteRows: [],

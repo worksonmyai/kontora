@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/frontmatter"
+	"github.com/worksonmyai/kontora/internal/runoutput"
 	"gopkg.in/yaml.v3"
 )
 
@@ -187,11 +188,12 @@ type HistoryEntry struct {
 	DefinitionFingerprint string `yaml:"definition_fingerprint,omitempty" json:"definition_fingerprint,omitempty"`
 	Template              string `yaml:"template,omitempty" json:"template,omitempty"`
 
-	Verdict      string        `yaml:"verdict,omitempty" json:"verdict,omitempty"`
-	NextStep     string        `yaml:"next_step,omitempty" json:"next_step,omitempty"`
-	Wake         *WakeContext  `yaml:"wake,omitempty" json:"wake,omitempty"`
-	Wait         *WorkflowWait `yaml:"wait,omitempty" json:"wait,omitempty"`
-	Continuation bool          `yaml:"continuation,omitempty" json:"continuation,omitempty"`
+	Verdict      string             `yaml:"verdict,omitempty" json:"verdict,omitempty"`
+	NextStep     string             `yaml:"next_step,omitempty" json:"next_step,omitempty"`
+	Wake         *WakeContext       `yaml:"wake,omitempty" json:"wake,omitempty"`
+	Wait         *WorkflowWait      `yaml:"wait,omitempty" json:"wait,omitempty"`
+	Outputs      *runoutput.Outputs `yaml:"outputs,omitempty" json:"outputs,omitempty"`
+	Continuation bool               `yaml:"continuation,omitempty" json:"continuation,omitempty"`
 
 	RunOutcome    RunOutcome `yaml:"run_outcome,omitempty" json:"run_outcome,omitempty"`
 	OutcomeReason string     `yaml:"outcome_reason,omitempty" json:"outcome_reason,omitempty"`

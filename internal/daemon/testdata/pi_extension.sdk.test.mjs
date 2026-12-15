@@ -23,10 +23,11 @@ function sdkDependency(name) {
 }
 const { createAgentSession, createExtensionRuntime, createEventBus, ModelRuntime, SessionManager, SettingsManager } = await sdkImport("dist/index.js");
 const { loadExtensionFromFactory } = await sdkImport("dist/core/extensions/loader.js");
+const { wrapToolDefinition } = await sdkImport("dist/core/tools/tool-definition-wrapper.js");
 const { Agent } = await sdkDependency("@earendil-works/pi-agent-core");
 const { convertToLlm } = await sdkImport("dist/core/messages.js");
 const { InteractiveMode } = await sdkImport("dist/modes/interactive/interactive-mode.js");
-const { AssistantMessageEventStream } = await sdkDependency("@earendil-works/pi-ai");
+const { AssistantMessageEventStream, validateToolArguments } = await sdkDependency("@earendil-works/pi-ai");
 const sdkVersion = JSON.parse(readFileSync(path.join(sdkDir, "package.json"), "utf8")).version;
 const raw = readFileSync(process.env.KONTORA_PI_SDK_TEST_SOURCE || new URL("../pi_extension.js", import.meta.url), "utf8");
 const factory = new Function(raw.replaceAll("__CHECKPOINT_THRESHOLD__", "1")
@@ -43,6 +44,7 @@ function fixture(t, automation = false, graph = false, wait = false) {
     KONTORA_RESULT_TICKET: automation ? "" : "sdk-ticket", KONTORA_RESULT_STAGE: automation ? "" : "review", KONTORA_RESULT_FILE: resultFile,
     KONTORA_RESULT_AUTOMATION: automation ? "sdk-automation" : "", KONTORA_RESULT_RUN_NUMBER: automation ? "7" : "",
     KONTORA_RESULT_VERDICTS: graph ? '["approve","changes"]' : "",
+    KONTORA_RESULT_ALLOW_OUTPUTS: graph && !automation ? "1" : "",
     KONTORA_WORKFLOW_EXECUTION_ID: graph ? "workflow-1" : "", KONTORA_NODE_VISIT_ID: graph ? "visit-2" : "",
     KONTORA_DEFINITION_FINGERPRINT: graph ? "abc123" : "",
     KONTORA_WAKE_MAX: wait ? "3" : "", KONTORA_CHECK_TIMEOUT: wait ? "1m" : "" };
@@ -289,6 +291,85 @@ for (const callback of ["onComplete", "onError"]) {
   }
 }
 
+const deliveryOutputs = {
+  commit: { sha: "a".repeat(40), subject: "SDK delivery 雪" },
+  pull_request: {
+    url: "https://github.com/acme/widget/pull/42", base_branch: "main",
+    head_branch: "feature/delivery", head_sha: "B".repeat(64),
+  },
+};
+
+for (const version of [2, 3]) {
+  test(`installed SDK ${sdkVersion}: graph v${version} typed output schema`, (t) => {
+    fixture(t, false, true, version === 3);
+    const tools = {};
+    factory({ on() {}, registerTool: (tool) => { tools[tool.name] = tool; } });
+    const tool = tools.kontora_result;
+    const args = { outcome: "complete", summary: "Done", verdict: "changes" };
+    const validate = (arguments_) => validateToolArguments(tool, { name: tool.name, arguments: arguments_ });
+    assert.deepEqual(validate(args), args, "outputs may be omitted");
+    for (const outputs of [{ commit: deliveryOutputs.commit }, { pull_request: deliveryOutputs.pull_request }, deliveryOutputs]) {
+      const params = { ...args, outputs };
+      assert.deepEqual(validate(params), params);
+    }
+    for (const [kind, value] of Object.entries(deliveryOutputs)) {
+      for (const field of Object.keys(value)) {
+        const incomplete = { ...value };
+        delete incomplete[field];
+        assert.throws(() => validate({ ...args, outputs: { [kind]: incomplete } }), /Validation failed for tool/,
+          `${kind}.${field} is required`);
+      }
+    }
+    for (const [name, outputs] of [
+      ["empty outputs", {}],
+      ["array outputs", []],
+      ["unknown output", { ...deliveryOutputs, tag: "v1" }],
+      ["short commit SHA", { commit: { ...deliveryOutputs.commit, sha: "abc123" } }],
+      ["unknown commit field", { commit: { ...deliveryOutputs.commit, branch: "main" } }],
+      ["short PR head SHA", { pull_request: { ...deliveryOutputs.pull_request, head_sha: "abc123" } }],
+      ["unknown PR field", { pull_request: { ...deliveryOutputs.pull_request, draft: true } }],
+    ]) {
+      assert.throws(() => validate({ ...args, outputs }), /Validation failed for tool/, name);
+    }
+  });
+}
+
+for (const [name, outputs] of [
+  ["null outputs", null],
+  ["numeric subject", { commit: { ...deliveryOutputs.commit, subject: 42 } }],
+  ["null commit beside valid PR", { ...deliveryOutputs, commit: null }],
+  ["numeric base branch", { pull_request: { ...deliveryOutputs.pull_request, base_branch: 42 } }],
+]) {
+  test(`installed SDK ${sdkVersion}: result dispatch rejects ${name}`, { timeout: 5000 }, async (t) => {
+    const { cwd, resultFile, env } = fixture(t, false, true);
+    const tools = {};
+    const submissions = [];
+    factory({ on() {}, registerTool: (tool) => { tools[tool.name] = tool; },
+      exec: async (_command, args) => {
+        const payload = JSON.parse(readFileSync(args[2], "utf8"));
+        submissions.push(payload);
+        writeFileSync(resultFile, JSON.stringify(payload));
+        return { code: 0, stdout: JSON.stringify({ accepted: true, invocation_id: env.KONTORA_INVOCATION_ID,
+          outcome: payload.outcome, verdict: payload.verdict }) };
+      } });
+    const model = { id: "fake", provider: "offline-test", api: "offline-test" };
+    let requests = 0;
+    const agent = new Agent({ initialState: { model, tools: [wrapToolDefinition(tools.kontora_result, () => ({ cwd }))] },
+      convertToLlm, streamFn: () => streamMessage(++requests === 1 ? assistant(model,
+        [{ type: "toolCall", id: "result", name: "kontora_result",
+          arguments: { outcome: "complete", summary: "Done", verdict: "changes", outputs } }], "toolUse") :
+        assistant(model, [{ type: "text", text: "Done." }])) });
+    t.after(() => agent.abort());
+    await agent.prompt("Submit the result.");
+    const result = agent.state.messages.find((message) => message.role === "toolResult");
+    assert.ok(result);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /outputs/);
+    assert.deepEqual(submissions, []);
+    assert.equal(existsSync(resultFile), false);
+  });
+}
+
 for (const callback of ["onComplete", "onError"]) {
   for (const transport of ["tool", "automation tool", "graph tool", "graph v3 tool", "wait tool", "file", "none", "tool malicious", "file malicious"]) {
     test(`installed Agent ${sdkVersion}: busy ${callback}, terminal=${transport}`, { timeout: 5000 }, async (t) => {
@@ -322,7 +403,10 @@ for (const callback of ["onComplete", "onError"]) {
           } else {
             assert.equal(args[3], automation ? "sdk-automation" : "sdk-ticket");
             payload = JSON.parse(readFileSync(args[2], "utf8"));
-            if (graph) assert.equal(payload.verdict, "changes");
+            if (graph) {
+              assert.equal(payload.verdict, "changes");
+              assert.deepEqual(payload.outputs, deliveryOutputs);
+            }
           }
           writeFileSync(resultFile, JSON.stringify(payload), { flag: "wx" });
           trace.push("terminal publication");
@@ -357,7 +441,7 @@ for (const callback of ["onComplete", "onError"]) {
           if (mode === "tool") return streamMessage(assistant(model,
             [{ type: "toolCall", id: "result", name: terminalTool, arguments: waiting
               ? { until: "2099-01-01T00:00:00Z", next: "Resume checks." }
-              : { outcome: "complete", summary: "Done", ...(graph ? { verdict: "changes" } : {}) } }], "toolUse"));
+              : { outcome: "complete", summary: "Done", ...(graph ? { verdict: "changes", outputs: deliveryOutputs } : {}) } }], "toolUse"));
           if (mode === "file") {
             writeFileSync(resultFile, "{}");
             trace.push("terminal publication");

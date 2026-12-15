@@ -12,6 +12,8 @@ const PALETTE_FOCUS_FRAMES = 10;
 // The command palette keeps a bounded search or recents result, independently
 // of the rows loaded by the current board page.
 export function kontoraPalette() {
+  let renderedQuery;
+  let firstLookup;
   return {
     _paletteLookupRows: null,
     _paletteLookupTotal: 0,
@@ -303,7 +305,8 @@ export function kontoraPalette() {
       if (!this.boardScoped && this.paletteScope && !scoped) this.paletteScope = null;
 
       var schedulable = scoped && (!this.boardScoped || scoped.can_control === true) && this.canSchedule(scoped);
-      if (scoped && this.paletteScopeKind === 'schedule') {
+      if (this.paletteFilterKey) groups = this._paletteFilterList(this.paletteFilterKey, q);
+      else if (scoped && this.paletteScopeKind === 'schedule') {
         // A ticket that stopped being schedulable while the scope was open —
         // it started running, or another browser moved it — has no rows to
         // offer, so the scope pops back to the ticket rather than sitting empty.
@@ -372,19 +375,25 @@ export function kontoraPalette() {
         if (tabs.length) {
           groups.push({ label: 'Open', hint: '', items: tabs.map(tb => this._paletteTabRow(scoped, tb)) });
         }
-      } else if (!this.paletteScope) {
+      } else if (!this.paletteScope && !this.paletteFilterKey) {
+        const { drill, valuesGroup, lead, clear } = this._paletteFilterSuggestions(q);
+        if (drill) groups.push(drill);
+        if (valuesGroup && lead) groups.push(valuesGroup);
+        if (clear) groups.push(clear);
         var open = this.boardScoped ? this.selectedTicket
           : this.selectedTicket ? entries.find(t => this.sameTicket(t, this.selectedTicket)) : null;
         if (open && !q) {
-          var lead = [];
-          if (this.paletteMoves(open).length) lead.push(this._paletteDrillRow(open));
-          lead.push(this._paletteTabRow(open, this._paletteTabs[0]));
+          const ticketActions = [];
+          if (this.paletteMoves(open).length) ticketActions.push(this._paletteDrillRow(open));
+          ticketActions.push(this._paletteTabRow(open, this._paletteTabs[0]));
           groups.push({
             label: 'This ticket · ' + open.id,
             hint: this.parseTitleTag(open).rest,
-            items: lead,
+            items: ticketActions,
           });
         }
+        const filters = !q && this._paletteActiveFilters();
+        if (filters) groups.push(filters);
         var ranked = this.boardScoped ? entries : q
           ? this._paletteRank(entries.filter(t => this._paletteMatches(t, query)))
           : this.recentTickets.map(id => entries.find(t => this.ticketKey(t) === id)).filter(Boolean);
@@ -398,6 +407,7 @@ export function kontoraPalette() {
             items: shown.map(t => this._paletteTicketRow(t)),
           });
         }
+        if (valuesGroup && !lead) groups.push(valuesGroup);
         const templates = this._paletteTemplateRows(q);
         if (templates.length) groups.push({ label: 'New from template', hint: 'templates from config.yaml', items: templates });
         // The bb layout follows the device theme and keeps the sidebar visible.
@@ -464,6 +474,8 @@ export function kontoraPalette() {
       this.paletteQuery = '';
       this.paletteScope = null;
       this.paletteScopeKind = 'actions';
+      this.paletteFilterKey = '';
+      this._paletteCancelBoardRead();
       this.paletteGroups = [];
       this._paletteRows = [];
       this._paletteSelId = null;
@@ -483,6 +495,11 @@ export function kontoraPalette() {
     // this before its own chain. Backspace and ← reach it only inside a scope,
     // since at the root they are ordinary editing keys.
     palettePop() {
+      if (this.paletteFilterKey) {
+        this.paletteFilterKey = '';
+        this._paletteReset();
+        return;
+      }
       if (!this.paletteScope) { this.closePalette(); return; }
       if (this.paletteScopeKind === 'schedule') {
         this.paletteScopeKind = 'actions';
@@ -499,6 +516,11 @@ export function kontoraPalette() {
       this._paletteReset();
     },
 
+    paletteEscape() {
+      if (this.paletteFilterKey) this.closePalette();
+      else this.palettePop();
+    },
+
     openPaletteScope(kind) {
       if (kind !== 'epic-pull' || !this.selectedEpic) return;
       this.openPalette();
@@ -509,6 +531,7 @@ export function kontoraPalette() {
     palettePush(id, kind) {
       var subject = this._paletteTicket(id);
       if (this.boardScoped) this._paletteScopeTicket = subject;
+      this.paletteFilterKey = '';
       this.paletteScope = id;
       this.paletteScopeKind = kind || 'actions';
       this._paletteReset();
@@ -548,13 +571,19 @@ export function kontoraPalette() {
       const scope = this.paletteScope, kind = this.paletteScopeKind;
       const query = (this.paletteQuery || '').trim();
       const current = () => this.paletteOpen && this.paletteScope === scope && this.paletteScopeKind === kind &&
-        (this.paletteQuery || '').trim() === query;
+        !this.paletteFilterKey && (this.paletteQuery || '').trim() === query;
       const apply = data => {
         if (!Array.isArray(data.tickets)) return;
         this._paletteLookupRows = data.tickets;
         this._paletteLookupTotal = data.total || 0;
+        if (firstLookup && !scope) this._paletteSelId = null;
+        firstLookup = false;
         this.recomputePalette();
       };
+      if (this.paletteFilterKey) {
+        this.ticketLookupCancel('palette');
+        return;
+      }
       if (scope && kind !== 'epic-pull') {
         this.ticketLookupCancel('palette');
         if (refreshScope) return this._paletteReadScope();
@@ -570,9 +599,10 @@ export function kontoraPalette() {
       if (refs.length) return this.ticketLookupRun('palette', { mode: 'refs', refs }, { current, apply });
     },
 
-    _paletteReset() {
+    _paletteReset(selectId = null) {
       this.paletteQuery = '';
-      this.onPaletteQueryChanged();
+      this.onPaletteQueryChanged({ selectId });
+      if (selectId) this.$nextTick(() => this._scrollPaletteSelIntoView());
     },
 
     // A new query is a new list, so the highlight starts at the top match.
@@ -580,10 +610,14 @@ export function kontoraPalette() {
     // which is right when SSE re-ranks the list under the user's finger and
     // wrong here: it would leave the highlight on a row the new query pushed
     // down, and Enter would run that row rather than the top match.
-    onPaletteQueryChanged() {
+    onPaletteQueryChanged({ selectId = null, onlyIfChanged = false } = {}) {
+      if (onlyIfChanged && renderedQuery === this.paletteQuery) return;
+      renderedQuery = this.paletteQuery;
+      firstLookup = true;
       this.paletteSel = 0;
-      this._paletteSelId = null;
+      this._paletteSelId = selectId;
       this._paletteLookupRows = null;
+      this._paletteRefreshBoardCounts();
       this.recomputePalette();
       void this.paletteRefreshLookup({ refreshScope: false });
       this._scrollPaletteListTop();
@@ -592,6 +626,7 @@ export function kontoraPalette() {
     paletteMove(delta) {
       var n = this._paletteRows.length;
       if (!n) return;
+      firstLookup = false;
       this.paletteSel = ((this.paletteSel + delta) % n + n) % n;
       this._paletteSelId = this._paletteRows[this.paletteSel].id;
       this._scrollPaletteSelIntoView();
@@ -615,6 +650,7 @@ export function kontoraPalette() {
     // Takes a row id, not an index: the rows are rendered per group, and an id
     // keeps the highlight correct across a recompute that reordered them.
     paletteHover(id) {
+      firstLookup = false;
       if (this._paletteSelId === id) return;
       var at = this._paletteRows.findIndex(r => r.id === id);
       if (at < 0) return;
@@ -627,14 +663,35 @@ export function kontoraPalette() {
     paletteDrillFromKey(e) {
       if (e.isComposing || e.keyCode === 229 || (e.key === 'Tab' && e.shiftKey)) return false;
       var row = this._paletteRows[this.paletteSel];
-      if (!row || row.kind !== 'ticket') return false;
+      const filterDrill = row?.kind === 'filterdrill' || (!this.paletteFilterKey && row?.kind === 'filtervalue');
+      if (!filterDrill && row?.kind !== 'ticket') return false;
       if (e.key === 'ArrowRight') {
         var caret = e.target && typeof e.target.selectionStart === 'number' ? e.target.selectionStart : 0;
-        if (caret < (this.paletteQuery || '').length) return false;
+        if (caret !== (this.paletteQuery || '').length) return false;
       }
       e.preventDefault();
-      this.palettePush(row.ticketId);
+      if (filterDrill) this._paletteOpenFilter(row.filterKey, row.value);
+      else this.palettePush(row.ticketId);
       return true;
+    },
+
+    paletteBackFromKey(event) {
+      if (event.isComposing || event.keyCode === 229) return;
+      const leftAtStart = this.paletteFilterKey && event.key === 'ArrowLeft' && !event.shiftKey &&
+        event.target?.selectionStart === 0 && event.target?.selectionEnd === 0;
+      if ((!this.paletteQuery && (this.paletteScope || this.paletteFilterKey)) || leftAtStart) {
+        event.preventDefault();
+        this.palettePop();
+      } else if (!this.paletteQuery && event.key === 'Backspace') {
+        const row = this._paletteRows[this.paletteSel];
+        if (row?.kind !== 'filteractive') return;
+        event.preventDefault();
+        if (event.repeat) return;
+        this.boardFilterEdit(row.filterKey, '');
+        this._paletteRefreshBoardCounts();
+        this.recomputePalette();
+        this.$nextTick(() => this._scrollPaletteSelIntoView());
+      }
     },
 
     paletteEnter(event) {
@@ -645,6 +702,8 @@ export function kontoraPalette() {
 
     async paletteRun(row, withMeta) {
       if (!row) return;
+      firstLookup = false;
+      if (this._paletteIsFilterAction(row)) return this._paletteRunFilter(row, withMeta);
       // ⌘Enter on a ticket drills instead of opening it.
       if (row.kind === 'drill' || (row.kind === 'ticket' && withMeta)) {
         this.palettePush(row.ticketId);
@@ -778,6 +837,7 @@ export function kontoraPalette() {
     },
 
     palettePlaceholder() {
+      if (this.paletteFilterKey) return this.paletteFilterPlaceholder();
       if (!this.paletteScope) return 'Search tickets, or type a command…';
       if (this.paletteScopeKind === 'schedule') return 'A time or a duration: 2099-09-01 09:00, 24h, 3d…';
       return 'Action for ' + this.paletteScope + '…';
@@ -786,6 +846,7 @@ export function kontoraPalette() {
     // What the scope chip reads. The schedule scope names itself, because its
     // rows are times rather than the ticket verbs the chip usually stands for.
     paletteScopeLabel() {
+      if (this.paletteFilterKey) return this.paletteFilterScopeLabel();
       if (!this.paletteScope) return '';
       return this.paletteScopeKind === 'schedule' ? 'schedule ' + this.paletteScope : this.paletteScope;
     },
@@ -797,7 +858,7 @@ export function kontoraPalette() {
     _paletteLegendSchedule: [{ key: '↵', label: 'schedule' }, { key: '←', label: 'back to ticket' },
                              { key: '↑↓', label: 'move' }, { key: 'esc', label: 'close' }],
     paletteLegend() {
-      if (!this.paletteScope) return this._paletteLegendRoot;
+      if (!this.paletteScope) return this._paletteFilterLegend(this._paletteRows[this.paletteSel]) || this._paletteLegendRoot;
       return this.paletteScopeKind === 'schedule' ? this._paletteLegendSchedule : this._paletteLegendScoped;
     },
 

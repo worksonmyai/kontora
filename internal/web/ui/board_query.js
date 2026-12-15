@@ -37,16 +37,19 @@ export function kontoraBoardQuery() {
         ...(this.sourceFilter && { source: this.sourceFilter }),
         windows: this.expandedColumns().map(col => ({ column: col.key, limit: BOARD_PAGE_SIZE })),
       };
-      const filter = this.prepareFilterQuery(textQuery);
       const { windows, excluded, ...viewQuery } = view;
-      const query = { ...viewQuery, text: filter.text,
-        project: filter.project, agent: filter.agent, epic: filter.epic, machine: filter.machine,
+      const query = { ...viewQuery, ...this.boardQueryFilters(textQuery) };
+      return { query, windows, excluded, scope: JSON.stringify(query), key: JSON.stringify([query, windows, excluded]) };
+    },
+
+    boardQueryFilters(parsed) {
+      const filter = this.prepareFilterQuery(parsed);
+      return { text: filter.text, project: filter.project, agent: filter.agent, epic: filter.epic, machine: filter.machine,
         flags: filter.is.map(({ value }) => value),
         activity: filter.timeBounds.filter(Boolean).map(({ start, end }) => ({
           ...(Number.isFinite(start) && { from_ms: start }), ...(Number.isFinite(end) && { to_ms: end }),
         })),
       };
-      return { query, windows, excluded, scope: JSON.stringify(query), key: JSON.stringify([query, windows, excluded]) };
     },
 
     scopedBoardSignature() {
@@ -224,6 +227,10 @@ export function kontoraBoardQuery() {
       this.ticketsLastLoaded = Date.now();
       if (this.sourceFilter && this.sourceFilter !== 'primary' && !sources.some(source => source.id === this.sourceFilter)) this.sourceFilter = '';
       this._renderScopedBoard();
+      if (this.paletteOpen && !this.paletteScope) {
+        this._paletteRefreshBoardCounts({ refresh: true });
+        this.recomputePalette();
+      }
     },
 
     _applyBoardProgressEvents(data, events) {

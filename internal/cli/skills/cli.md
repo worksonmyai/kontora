@@ -181,7 +181,7 @@ A zero exit without a result is a failed run.
 `--verdict VALUE` sets the verdict for result version 2 or 3. If the JSON also
 has a `verdict`, the two must match.
 
-Prefer Pi's `kontora_result({outcome, summary, next_step?, verdict?})` tool when available;
+Prefer Pi's `kontora_result({outcome, summary, next_step?, verdict?, outputs?})` tool when available;
 it is independent of checkpoint compaction and binds the current invocation.
 Otherwise create a unique scratch JSON file outside the repository with a
 file-writing tool, then use the CLI above. Put flags before the ticket ID. Do not
@@ -202,21 +202,33 @@ Fixture work alone is not complete when production foundations or other required
 evidence remain. Optional `next_step` may be omitted for complete.
 Versions 2 and 3 also accept `verdict`; completion requires one of the node's declared verdicts when configured.
 Version 3 waiting requires nonblank `next_step` and a typed `wait`, and forbids `verdict`.
-Other outcomes forbid `wait`. Fields except `wait` are strings.
+Other outcomes forbid `wait`.
 The limit is 32 KiB of valid UTF-8 JSON. Field names are case-sensitive;
 NULs, invalid Unicode, duplicate/unknown fields and trailing content are rejected.
+
+A complete graph agent result (version 2 or 3) can include `outputs` with one
+or both of `commit: {sha, subject}` and `pull_request: {url, base_branch,
+head_branch, head_sha}`. Use full Git SHAs (40 or 64 hex digits), a nonblank
+single-line subject, valid branch names, and a URL of the form
+`https://github.com/OWNER/REPO/pull/NUMBER`. The pull request head SHA is the one
+checked during the run, not the eventual merge commit. Read the fields from Git
+or GitHub. On resume or retry, check for existing delivery work before writing.
+Reporting outputs grants no Git or GitHub write permissions. Omit `outputs` for
+all other runs and outcomes. The daemon saves accepted outputs in
+`history[].outputs` only after successful finalization.
 
 The daemon supplies `KONTORA_RESULT_VERSION` (`1`, `2`, `3`, or `4`), `KONTORA_INVOCATION_ID`,
 `KONTORA_RESULT_TICKET`, `KONTORA_RESULT_STAGE`, and absolute `KONTORA_RESULT_FILE`
 after configured environment merging. Graph context also binds `KONTORA_WORKFLOW_EXECUTION_ID`,
 `KONTORA_NODE_VISIT_ID`, `KONTORA_DEFINITION_FINGERPRINT` and JSON `KONTORA_RESULT_VERDICTS`.
+The daemon sets `KONTORA_RESULT_ALLOW_OUTPUTS=1` only for graph agent nodes.
 Version 3 adds positive `KONTORA_WAKE_MAX` and `KONTORA_CHECK_TIMEOUT` (Go duration).
 The daemon sets `KONTORA_EXIT_CODE_COMPLETION=1` for `completion: exit_code`.
 Configure that mode in the workflow definition, not the environment.
 Do not override invocation identity. Missing context or an incompatible version is an error.
 Each physical launch gets a fresh identity, including retry and resume-to-fresh
-fallback. Check acknowledgement: identical resubmission is idempotent; conflicting
-replacement is rejected. Old results cannot finalize newer work.
+fallback. Check acknowledgement. The CLI accepts identical resubmissions and
+rejects conflicting replacements. Old results cannot finalize newer work.
 
 Notes, summaries, final prose, questions, and phase checkpoints are not terminal
 results. An invalid graph report or a missing required graph report pauses the

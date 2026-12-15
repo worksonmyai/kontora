@@ -33,6 +33,7 @@ import { kontoraMobile } from './mobile.js';
 import { kontoraNotes } from './notes.js';
 import { kontoraNotify } from './notify.js';
 import { kontoraPalette } from './palette.js';
+import { kontoraPaletteFilters } from './palette_filters.js';
 import { kontoraRelations } from './relations.js';
 import { kontoraReviewQueue } from './review_queue.js';
 import { kontoraRunConfirm } from './run_confirm.js';
@@ -90,6 +91,7 @@ function kontora() {
     kontoraFilter(),
     kontoraTerminal(),
     kontoraPalette(),
+    kontoraPaletteFilters(),
     kontoraMarkdown(),
     kontoraNotes(),
     kontoraNotify(),

@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/githubrepo"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -47,7 +48,7 @@ func parseGitHubPRURL(raw string) (githubPRLink, bool) {
 	}
 	repo := parts[1] + "/" + parts[2]
 	number, err := strconv.Atoi(parts[4])
-	if err != nil || number <= 0 || !config.ValidGitHubRepo(repo) {
+	if err != nil || number <= 0 || !githubrepo.ValidSlug(repo) {
 		return githubPRLink{}, false
 	}
 	return githubPRLink{repo: strings.ToLower(repo), number: number}, true
@@ -124,7 +125,7 @@ func lookupPullRequest(ctx context.Context, cfg *config.Config, raw string) web.
 	}
 	if !strings.EqualFold(response.Head.Repo.FullName, link.repo) {
 		message := "The pull request's head repository is unavailable. Kontora cannot run on this pull request."
-		if config.ValidGitHubRepo(response.Head.Repo.FullName) {
+		if githubrepo.ValidSlug(response.Head.Repo.FullName) {
 			pr.Fork = response.Head.Repo.FullName
 			message = fmt.Sprintf("PR #%d comes from the fork %s. Kontora cannot run on pull requests from forks.", pr.Number, pr.Fork)
 		}

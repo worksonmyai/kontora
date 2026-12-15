@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/ticket"
 )
 
@@ -111,6 +112,7 @@ type HistoryView struct {
 	NextStep              string
 	Wake                  *ticket.WakeContext
 	Wait                  *ticket.WorkflowWait
+	Outputs               *runoutput.Outputs
 	Continuation          bool
 	RunOutcome            string
 	OutcomeReason         string
@@ -551,6 +553,7 @@ func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
 					NextStep:              h.NextStep,
 					Wake:                  h.Wake,
 					Wait:                  projectWait(h.Wait, false),
+					Outputs:               h.Outputs.Clone(),
 					Continuation:          h.Continuation,
 					RunOutcome:            string(h.RunOutcome),
 					OutcomeReason:         h.OutcomeReason,

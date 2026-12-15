@@ -251,6 +251,7 @@ export function kontoraEpics() {
           if (!Array.isArray(data.epics)) return;
           this.epics = data.epics.map(row => row.ticket);
           this._epicRollup = Object.fromEntries(data.epics.map(row => [row.ticket.id, this._epicLookupRollup(row)]));
+          if (this.paletteOpen && !this.paletteScope) this.recomputePalette();
           this.renderBoard();
         },
       });

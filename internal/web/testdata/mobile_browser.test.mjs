@@ -2700,6 +2700,162 @@ test('board filters persist in the URL, including search and a hidden bar', asyn
   }, { sidebar: true, onlyRecords: true, config: { instance_name: 'Test Mac' }, records: [local, remote] });
 });
 
+test('desktop project filter shares the sidebar, board pills, and project palette', async t => {
+  const projects = ['astra', 'kontora', 'website'].map(name => ({ name, path: `/fixtures/${name}` }));
+  const records = [
+    ticket('ast-draft', 'Astra draft', { path: projects[0].path }),
+    ticket('kon-draft', 'Kontora project draft', { path: projects[1].path }),
+    ticket('ast-epic', 'Astra epic', { path: projects[0].path, kind: 'epic', epic_mode: 'passive' }),
+    ticket('kon-epic', 'Kontora epic', { path: projects[1].path, kind: 'epic', epic_mode: 'passive' }),
+  ];
+  await withPage(t, 1280, 'light', async page => {
+    const sidebar = page.getByRole('group', { name: 'Show tickets from' });
+    const rail = page.getByRole('complementary').filter({ has: sidebar });
+    const astra = sidebar.getByRole('button', { name: 'astra 1', exact: true });
+    const kontora = sidebar.getByRole('button', { name: 'kontora 1', exact: true });
+    const website = sidebar.getByRole('button', { name: 'website 0', exact: true });
+    const clear = rail.getByRole('button', { name: 'Clear the project filter' });
+    const titles = page.locator('#board-cols .card-title');
+    const bar = boardFilterBar(page);
+    const filter = () => new URL(page.url()).searchParams.get('filters');
+    const modifier = (await page.evaluate(() => navigator.platform)).startsWith('Mac') ? 'Meta' : 'Control';
+
+    await rail.getByRole('button', { name: 'Stats', exact: true }).click();
+    await astra.click();
+    assert.equal(filter(), 'project:=astra');
+    await expect(titles).toHaveText(['Astra draft']);
+    await expect(bar.getByRole('button', { name: 'project astra' })).toBeVisible();
+    await expect(boardFilterToggle(page)).toHaveText('Filter 1', { useInnerText: true });
+    await expect(astra).toHaveAttribute('aria-pressed', 'true');
+    await expect(rail.getByText('1 of 2', { exact: true })).toBeVisible();
+    await expect(rail.getByRole('button', { name: /^Kontora epic/ })).toBeHidden();
+    await astra.click();
+    assert.equal(filter(), null);
+    await astra.click();
+    await kontora.click({ modifiers: [modifier] });
+    assert.equal(filter(), 'project:=astra project:=kontora');
+    await expect(bar.getByRole('button', { name: 'project astra +1', exact: true })).toBeVisible();
+    await expect(boardFilterToggle(page)).toHaveText('Filter 1', { useInnerText: true });
+    await kontora.press(`${modifier}+Enter`);
+    assert.equal(filter(), 'project:=astra');
+
+    await expect(website).toBeHidden();
+    await sidebar.getByRole('button', { name: '1 idle', exact: true }).click();
+    await expect(website).toBeVisible();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await ready(page);
+    await expect(website).toBeVisible();
+    await website.click();
+    assert.equal(filter(), 'project:=website');
+    await expect(website).toHaveAttribute('aria-pressed', 'true');
+    await expect(sidebar.getByRole('button', { name: 'hide idle', exact: true })).toBeHidden();
+    await expect(rail.getByText('No epics in these projects')).toBeVisible();
+    await clear.click();
+    assert.equal(filter(), null);
+
+    const input = page.getByRole('combobox', { name: 'Command palette input' });
+    const dialog = page.getByRole('dialog', { name: 'Command palette' });
+    await page.keyboard.press(`${modifier}+k`);
+    await input.fill('proj');
+    await expect(dialog.getByRole('option').first()).toContainText('Filter by project…');
+    await input.press('End');
+    await input.press('ArrowRight');
+    await expect(input).toHaveAttribute('placeholder', 'Show only a project…');
+    await expect(dialog.getByRole('option', { name: /Clear the project filter/ })).toBeHidden();
+    await input.press('Backspace');
+    await expect(input).toHaveAttribute('placeholder', 'Search tickets, or type a command…');
+    await input.fill('as');
+    await expect(dialog.getByRole('option').first()).toContainText('astra');
+    await input.press('Tab');
+    await expect(input).toHaveAttribute('placeholder', 'Show only a project…');
+    await expect(dialog.getByRole('option', { name: /astra/ })).toContainText('1 on board · 1 open');
+    await input.press(`${modifier}+Enter`);
+    await expect(input).toHaveValue('');
+    assert.equal(filter(), 'project:=astra');
+    await expect(dialog.getByRole('option', { name: /Clear the project filter/ })).toBeVisible();
+    await input.fill('kon');
+    await input.press('Enter');
+    await expect(dialog).toBeHidden();
+    await expect(titles).toHaveText(['Kontora project draft']);
+    assert.equal(filter(), 'project:=kontora');
+    await page.keyboard.press(`${modifier}+k`);
+    await input.fill('project ');
+    await expect(input).toHaveAttribute('placeholder', 'Search tickets, or type a command…');
+    await input.press('Escape');
+    await expect(dialog).toBeHidden();
+  }, { sidebar: true, onlyRecords: true, config: { projects }, records });
+});
+
+test('desktop command palette applies status, agent and activity board filters by keyboard', async t => {
+  const records = [
+    ticket('kon-done', 'Unmerged change', { status: 'done', merge_state: 'unmerged', agent: 'codex', updated_at: '2026-12-06T11:00:00Z' }),
+    ticket('kon-input', 'Awaiting input', { status: 'in_progress', waiting_for_input: true, agent: 'claude', updated_at: '2026-12-05T11:00:00Z' }),
+    ticket('kon-open', 'Unfiltered draft', { status: 'open', agent: 'codex' }),
+  ];
+  await withPage(t, 1280, 'dark', async page => {
+    const dialog = page.getByRole('dialog', { name: 'Command palette' });
+    const input = dialog.getByRole('combobox');
+    const selected = dialog.getByRole('option', { selected: true });
+    const bar = boardFilterBar(page);
+    const filter = () => new URL(page.url()).searchParams.get('filters');
+    const modifier = (await page.evaluate(() => navigator.platform)).startsWith('Mac') ? 'Meta' : 'Control';
+    const open = () => page.keyboard.press(`${modifier}+k`);
+
+    await open();
+    await input.fill('filter');
+    await expect(selected).toContainText('Filter by project…');
+    for (const type of ['agent', 'machine', 'last activity', 'status']) {
+      await input.press('ArrowDown');
+      await expect(selected).toContainText(`Filter by ${type}…`);
+    }
+    await input.press('Enter');
+    await expect(input).toHaveAttribute('placeholder', 'Needs input, unmerged, retried…');
+    await expect(dialog.getByRole('option', { name: /Shipped today/ })).toHaveCount(0);
+    await input.press('ArrowDown');
+    await expect(selected).toContainText('Unmerged');
+    await input.press(`${modifier}+Enter`);
+    await expect(selected).toContainText('✓ 1');
+    await input.press('ArrowUp');
+    await expect(selected).toContainText('Needs input');
+    await input.press(`${modifier}+Enter`);
+    await input.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(bar.getByRole('button', { name: 'is unmerged' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'is needs input' })).toBeVisible();
+    assert.equal(filter(), 'is:unmerged is:needs-input');
+
+    await open();
+    await expect(selected).toContainText('unmerged +1');
+    if (captureDirectory) await mobileCapture(page, 1280, 'dark', 'palette-active-filters');
+    await input.press('Backspace');
+    assert.equal(filter(), null);
+    await input.press('Escape');
+    await page.getByRole('navigation').getByRole('button', { name: 'Stats', exact: true }).click();
+    await open();
+    await input.fill('codex');
+    await expect(selected).toContainText('2 on board');
+    await input.press('Enter');
+    await expect(bar.getByRole('button', { name: 'agent codex' })).toBeVisible();
+    assert.equal(filter(), 'agent:=codex');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await ready(page);
+    await expect(bar.getByRole('button', { name: 'agent codex' })).toBeVisible();
+
+    await open();
+    await input.fill('activity');
+    await expect(selected).toContainText('Filter by last activity…');
+    await input.press('Enter');
+    await input.fill('2026-12-06..2026-12-06');
+    await input.press('ArrowLeft');
+    await expect(input).toHaveValue('2026-12-06..2026-12-06');
+    await expect(selected).toContainText('from what you typed · 1 ticket');
+    await input.press('Enter');
+    await expect(dialog).toBeHidden();
+    assert.equal(filter(), 'active:2026-12-06..2026-12-06 agent:=codex');
+    await expect(page.locator('#board-cols .card-title')).toHaveText(['Unmerged change']);
+  }, { sidebar: true, onlyRecords: true, config: { agents: ['claude', 'codex'] }, records });
+});
+
 test('board filters apply custom activity ranges and restore saved views', async t => {
   const recent = ticket('kon-recent', 'Recent fixture', { updated_at: '2026-12-03T00:00:00Z' });
   const old = ticket('kon-old', 'Old fixture', { updated_at: '2026-12-02T23:59:59.999Z' });

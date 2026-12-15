@@ -8,6 +8,7 @@ import { kontoraEpics } from '../ui/epics.js';
 import { kontoraFilter } from '../ui/filter.js';
 import { kontoraMarkdown } from '../ui/markdown.js';
 import { kontoraPalette } from '../ui/palette.js';
+import { kontoraPaletteFilters } from '../ui/palette_filters.js';
 import { kontoraRelations } from '../ui/relations.js';
 import { kontoraSettings } from '../ui/settings.js';
 import { kontoraSources } from '../ui/sources.js';
@@ -182,7 +183,10 @@ test('unchanged prose retries invalidated identities and cached misses after a g
 });
 
 test('palette search and recent refs stay separate from the current page', async t => {
-  const { state, requests } = lookupApp(t, kontoraPalette(), {
+  const { state, requests } = lookupApp(t, kontoraPalette(), kontoraPaletteFilters(), kontoraBoardFilters(), {
+    epics: [],
+    scopedBoard: { facets: { project: { kontora: 1 } } },
+    _scrollPaletteListTop() {},
     paletteOpen: true, paletteScope: null, paletteScopeKind: 'actions', paletteQuery: '',
     recentTickets: ['team/old', 'primary-id'], paletteSel: 0,
     parseTitleTag: ({ title }) => ({ rest: title }),
@@ -193,14 +197,15 @@ test('palette search and recent refs stay separate from the current page', async
   requests[0].reply({ tickets: [row('old', { source: 'team' })] });
   await recents;
   assert.equal(state._paletteRows[0].ticketId, 'team/old');
-  state.paletteQuery = 'off-page';
-  state.paletteRefreshLookup();
+  state.paletteQuery = 'tor';
+  state.onPaletteQueryChanged();
+  assert.equal(state._paletteRows[state.paletteSel].value, 'kontora');
   await nextFetch();
   assert.equal(requests[1].body.limit, 6);
   assert.equal(requests[1].body.scope, 'all');
-  requests[1].reply({ tickets: [row('off-page')], total: 20 });
+  requests[1].reply({ tickets: [row('tor-routing')], total: 20 });
   await setImmediate();
-  assert.equal(state._paletteRows[0].ticketId, 'off-page');
+  assert.equal(state._paletteRows[state.paletteSel].ticketId, 'tor-routing');
   assert.equal(state.paletteGroups[0].hint, '1 of 20 shown');
 });
 

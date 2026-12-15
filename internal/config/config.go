@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/worksonmyai/kontora/internal/automation"
+	"github.com/worksonmyai/kontora/internal/githubrepo"
 	"github.com/worksonmyai/kontora/internal/notify"
 
 	"gopkg.in/yaml.v3"
@@ -1709,7 +1710,7 @@ func (c *Config) validateProjects() error {
 		if p.Path == "" {
 			return fmt.Errorf("project %q: path is required", name)
 		}
-		if p.GitHubRepo != "" && !ValidGitHubRepo(p.GitHubRepo) {
+		if p.GitHubRepo != "" && !githubrepo.ValidSlug(p.GitHubRepo) {
 			return fmt.Errorf("project %q: github_repo must be a GitHub owner/repo", name)
 		}
 		if repo := p.GitHubRepository(name); repo != "" {

@@ -648,6 +648,11 @@ clients clear the previous position.
 
 Graph history adds `workflow_execution_id`,
 `node_visit_id`, `definition_fingerprint`, and agent `template` provenance.
+A history row can also include `outputs.commit` (`sha`, `subject`) or
+`outputs.pull_request` (`url`, `base_branch`, `head_branch`, `head_sha`), or both.
+The daemon saves these fields on the producing invocation after successful
+finalization. The pull request head SHA records what the agent checked during
+that run. It is not the eventual merge commit. See the [result contract](cli.md#delivery-outputs).
 Wait-capable `graph_execution` also exposes `wait`, `wake`, `wake_count`, and
 `continuation`. Detail includes `wait_history` and retained evidence from previous executions.
 The wait includes its ID, kind, phase, absolute times, poll count, output,
@@ -1564,6 +1569,8 @@ The API applies the filters before sorting and paging. The `machine` filter does
 Each window accepts a limit from 1 to 100. Send its `continue` value with the same window column and group. Keep the query fields unchanged, including `day`, `time_zone`, and `group_by`. `retry` and `excluded` can change. The API returns 409 if the window's ordered ticket identities changed. Start over at the first page. The API does not keep a fixed snapshot across requests.
 
 The response reports column, source, and facet counts before limiting rows. Column `unfiltered` counts respect only the source selection. Facet counts omit the filter for that facet. `statuses` lists additional columns discovered in ticket folders. Check `sources[].available` before treating counts as complete. If a folder is unavailable, the response excludes its rows and counts. Set `retry: true` to request a fresh observation of the selected folders.
+
+For `desktop`, `project_status` breaks down the project facet totals into `running`, `open`, and `human_review`. `has_running` reports whether the project has any running tickets in available folders, regardless of board filters. The API omits zero counts and false flags.
 
 `phone-home` reports `:progress` and `:input` column totals even without preview windows. `phone-column` supports `group_by: "project"` or `"day"`. For day grouping, send `day` as `YYYY-MM-DD` and `time_zone` as an IANA time zone name. `project_pick` and `agent_pick` narrow the phone view independently of the search tokens. Send excluded primary IDs in `excluded` to find which still match `:eligible`. The response lists those IDs in `eligible_excluded` without changing the order, totals, or continuations.
 

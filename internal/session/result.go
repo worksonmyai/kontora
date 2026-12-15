@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/worksonmyai/kontora/internal/runoutput"
 )
 
 const (
@@ -30,6 +32,7 @@ const (
 	ResultAutomationEnvVar      = "KONTORA_RESULT_AUTOMATION"
 	ResultRunNumberEnvVar       = "KONTORA_RESULT_RUN_NUMBER"
 	ResultVerdictsEnvVar        = "KONTORA_RESULT_VERDICTS"
+	AllowOutputsEnvVar          = "KONTORA_RESULT_ALLOW_OUTPUTS"
 	ExitCodeCompletionEnvVar    = "KONTORA_EXIT_CODE_COMPLETION"
 	WakeMaxEnvVar               = "KONTORA_WAKE_MAX"
 	CheckTimeoutEnvVar          = "KONTORA_CHECK_TIMEOUT"
@@ -41,11 +44,12 @@ const (
 // Result describes only the assigned stage, not whole-ticket acceptance.
 // A blocked result requires a concrete next step; complete may omit it.
 type Result struct {
-	Outcome  string       `json:"outcome"`
-	Summary  string       `json:"summary"`
-	NextStep string       `json:"next_step,omitempty"`
-	Verdict  string       `json:"verdict,omitempty"`
-	Wait     *WaitRequest `yaml:"wait,omitempty" json:"wait,omitempty"`
+	Outcome  string             `json:"outcome"`
+	Summary  string             `json:"summary"`
+	NextStep string             `json:"next_step,omitempty"`
+	Verdict  string             `json:"verdict,omitempty"`
+	Wait     *WaitRequest       `yaml:"wait,omitempty" json:"wait,omitempty"`
+	Outputs  *runoutput.Outputs `json:"outputs,omitempty"`
 	// Question, Children and Evidence belong to SupervisorResultVersion only.
 	Question *SupervisorQuestion `json:"question,omitempty"`
 	Children []string            `json:"children,omitempty"`
@@ -64,6 +68,7 @@ type Invocation struct {
 	RunNumber             uint64        `json:"run_number,omitempty"`
 	ResultPath            string        `json:"result_path"`
 	Verdicts              []string      `json:"verdicts,omitempty"`
+	AllowOutputs          bool          `json:"allow_outputs,omitempty"`
 	ExitCodeCompletion    bool          `json:"exit_code_completion,omitempty"`
 	WorkflowExecutionID   string        `json:"workflow_execution_id,omitempty"`
 	NodeVisitID           string        `json:"node_visit_id,omitempty"`
@@ -106,7 +111,12 @@ func (inv Invocation) Env() map[string]string {
 	if inv.ExitCodeCompletion {
 		exitCodeCompletion = "1"
 	}
+	allowOutputs := ""
+	if inv.AllowOutputs {
+		allowOutputs = "1"
+	}
 	return map[string]string{
+		AllowOutputsEnvVar:          allowOutputs,
 		ExitCodeCompletionEnvVar:    exitCodeCompletion,
 		WakeMaxEnvVar:               wakeMax,
 		CheckTimeoutEnvVar:          checkTimeout,
@@ -184,6 +194,12 @@ func InvocationFromEnv(getenv func(string) string) (Invocation, error) {
 	}
 	if err := inv.loadExitCodeCompletion(getenv(ExitCodeCompletionEnvVar)); err != nil {
 		return Invocation{}, err
+	}
+	if raw := getenv(AllowOutputsEnvVar); raw != "" {
+		if raw != "1" || (inv.Version != GraphResultVersion && inv.Version != WaitResultVersion) || inv.AutomationID != "" {
+			return Invocation{}, fmt.Errorf("%s requires a version 2 or 3 graph ticket invocation", AllowOutputsEnvVar)
+		}
+		inv.AllowOutputs = true
 	}
 	if err := validateResultPath(inv.ResultPath); err != nil {
 		return Invocation{}, fmt.Errorf("%s: %w", ResultFileEnvVar, err)
@@ -343,7 +359,7 @@ func resultFieldAllowed(version int, key string) bool {
 	switch key {
 	case "outcome", "summary", "next_step":
 		return true
-	case "verdict":
+	case "verdict", "outputs":
 		return version == GraphResultVersion || version == WaitResultVersion
 	case "wait":
 		return version == WaitResultVersion
@@ -364,8 +380,8 @@ func resultVersion(versions []int) (int, error) {
 }
 
 // DecodeResult rejects fields that encoding/json would otherwise ignore or normalize.
-// The optional version defaults to version 1, which rejects verdict and wait
-// fields. Version 2 adds verdicts; version 3 adds durable wait requests.
+// The optional version defaults to version 1. Version 2 adds verdicts and
+// delivery outputs; version 3 also supports durable wait requests.
 func DecodeResult(data []byte, versions ...int) (Result, error) {
 	version, err := resultVersion(versions)
 	if err != nil {
@@ -385,9 +401,8 @@ func DecodeResult(data []byte, versions ...int) (Result, error) {
 	if token != json.Delim('{') {
 		return Result{}, fmt.Errorf("result must be a JSON object")
 	}
-	fields := make(map[string]string, 5)
-	var wait *WaitRequest
-	var supervisor Result
+	fields := make(map[string]string, 6)
+	var result Result
 	for dec.More() {
 		token, err := dec.Token()
 		if err != nil {
@@ -397,7 +412,6 @@ func DecodeResult(data []byte, versions ...int) (Result, error) {
 		if !ok || !resultFieldAllowed(version, key) {
 			return Result{}, fmt.Errorf("unknown result field %q", token)
 		}
-		supervisorKey := version == SupervisorResultVersion && (key == "question" || key == "children" || key == "evidence")
 		if _, exists := fields[key]; exists {
 			return Result{}, fmt.Errorf("duplicate result field %q", key)
 		}
@@ -405,31 +419,22 @@ func DecodeResult(data []byte, versions ...int) (Result, error) {
 		if err := dec.Decode(&raw); err != nil {
 			return Result{}, fmt.Errorf("decoding %s: %w", key, err)
 		}
-		if supervisorKey {
-			if err := decodeSupervisorField(key, raw, &supervisor); err != nil {
-				return Result{}, err
-			}
-			fields[key] = ""
-			continue
-		}
-		if key == "wait" {
-			var request WaitRequest
-			if err := json.Unmarshal(raw, &request); err != nil {
+		var value string
+		switch key {
+		case "question", "children", "evidence":
+			err = decodeSupervisorField(key, raw, &result)
+		case "outputs":
+			result.Outputs, err = decodeOutputs(raw)
+		case "wait":
+			result.Wait = &WaitRequest{}
+			if err := json.Unmarshal(raw, result.Wait); err != nil {
 				return Result{}, fmt.Errorf("decoding wait: %w", err)
 			}
-			wait = &request
-			fields[key] = ""
-			continue
+		default:
+			value, err = decodeResultString(key, raw)
 		}
-		if len(raw) == 0 || raw[0] != '"' {
-			return Result{}, fmt.Errorf("%s must be a string", key)
-		}
-		if !validJSONUnicode(raw) {
-			return Result{}, fmt.Errorf("%s contains an unpaired Unicode surrogate", key)
-		}
-		var value string
-		if err := json.Unmarshal(raw, &value); err != nil {
-			return Result{}, fmt.Errorf("decoding %s: %w", key, err)
+		if err != nil {
+			return Result{}, err
 		}
 		fields[key] = value
 	}
@@ -442,12 +447,26 @@ func DecodeResult(data []byte, versions ...int) (Result, error) {
 	if verdict, present := fields["verdict"]; present && strings.TrimSpace(verdict) == "" {
 		return Result{}, fmt.Errorf("verdict must be nonblank when present")
 	}
-	result := Result{Outcome: fields["outcome"], Summary: fields["summary"], NextStep: fields["next_step"], Verdict: fields["verdict"], Wait: wait,
-		Question: supervisor.Question, Children: supervisor.Children, Evidence: supervisor.Evidence}
+	result.Outcome, result.Summary = fields["outcome"], fields["summary"]
+	result.NextStep, result.Verdict = fields["next_step"], fields["verdict"]
 	if err := validateVersionResult(result, version); err != nil {
 		return Result{}, err
 	}
 	return result, nil
+}
+
+func decodeResultString(key string, raw json.RawMessage) (string, error) {
+	if len(raw) == 0 || raw[0] != '"' {
+		return "", fmt.Errorf("%s must be a string", key)
+	}
+	if !validJSONUnicode(raw) {
+		return "", fmt.Errorf("%s contains an unpaired Unicode surrogate", key)
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", fmt.Errorf("decoding %s: %w", key, err)
+	}
+	return value, nil
 }
 
 // encoding/json replaces lone UTF-16 surrogates with U+FFFD; reject them rather

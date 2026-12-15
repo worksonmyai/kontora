@@ -171,6 +171,9 @@ func ValidateInvocationResult(result Result, inv Invocation) error {
 		}
 		return nil
 	}
+	if result.Outputs != nil && (!inv.AllowOutputs || inv.AutomationID != "" || inv.RunNumber != 0 || !safeInvocationComponent(inv.TicketID)) {
+		return fmt.Errorf("outputs require a graph agent invocation")
+	}
 	if inv.Version == WaitResultVersion {
 		if inv.WakeMax <= 0 || inv.CheckTimeout <= 0 || inv.AutomationID != "" || inv.RunNumber != 0 || !safeInvocationComponent(inv.TicketID) {
 			return fmt.Errorf("version 3 requires ticket graph wait capabilities")
@@ -187,6 +190,14 @@ func ValidateInvocationResult(result Result, inv Invocation) error {
 func validateVersionResult(result Result, version int) error {
 	if _, err := resultVersion([]int{version}); err != nil {
 		return err
+	}
+	if result.Outputs != nil {
+		if (version != GraphResultVersion && version != WaitResultVersion) || result.Outcome != "complete" {
+			return fmt.Errorf("outputs require a complete graph result (version 2 or 3)")
+		}
+		if err := validateOutputs(result.Outputs); err != nil {
+			return err
+		}
 	}
 	if version == SupervisorResultVersion {
 		return validateSupervisorResult(result)
@@ -206,7 +217,8 @@ func validateVersionResult(result Result, version int) error {
 // ResultsEqual compares terminal publication content, including equivalent
 // timestamp instants with different locations and independently decoded pointers.
 func ResultsEqual(a, b Result) bool {
-	if a.Outcome != b.Outcome || a.Summary != b.Summary || a.NextStep != b.NextStep || a.Verdict != b.Verdict || !supervisorResultsEqual(a, b) {
+	if a.Outcome != b.Outcome || a.Summary != b.Summary || a.NextStep != b.NextStep || a.Verdict != b.Verdict ||
+		!a.Outputs.Equal(b.Outputs) || !supervisorResultsEqual(a, b) {
 		return false
 	}
 	if a.Wait == nil || b.Wait == nil {

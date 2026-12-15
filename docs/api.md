@@ -640,6 +640,11 @@ clients clear the previous position.
 
 Graph history adds `workflow_execution_id`,
 `node_visit_id`, `definition_fingerprint`, and agent `template` provenance.
+A history row can also include `outputs.commit` (`sha`, `subject`) or
+`outputs.pull_request` (`url`, `base_branch`, `head_branch`, `head_sha`), or both.
+The daemon saves these fields on the producing invocation after successful
+finalization. The pull request head SHA records what the agent checked during
+that run. It is not the eventual merge commit. See the [result contract](cli.md#delivery-outputs).
 Wait-capable `graph_execution` also exposes `wait`, `wake`, `wake_count`, and
 `continuation`. Detail includes `wait_history` and retained evidence from previous executions.
 The wait includes its ID, kind, phase, absolute times, poll count, output,

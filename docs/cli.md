@@ -43,6 +43,7 @@ See [Shell completions](configuration.md#shell-completions) for ticket ID sugges
 | `KONTORA_NODE_VISIT_ID` | graph results | Current executable visit identity, retained on retry. |
 | `KONTORA_DEFINITION_FINGERPRINT` | graph results | Bound effective workflow definition fingerprint. |
 | `KONTORA_RESULT_VERDICTS` | graph results | JSON array of this node's declared verdicts. |
+| `KONTORA_RESULT_ALLOW_OUTPUTS` | graph results and Pi | The daemon sets `1` for graph agent nodes. Do not set it in agent or check configuration. |
 | `KONTORA_EXIT_CODE_COMPLETION` | graph results and Pi | The daemon sets `1` for an invocation bound to `completion: exit_code`. Set the mode in the workflow definition, not the environment. |
 | `KONTORA_INVOCATION_ID` | `result` | Identity of this physical invocation; changes on retry and resume-to-fresh fallback. |
 | `KONTORA_RESULT_TICKET` | `result` | Exact ticket identity bound to this invocation. |
@@ -1058,19 +1059,52 @@ accepts `yield` (with `next_step` and a `question` object, a `children` array, o
 both), `complete` (with an `evidence` object) and `blocked`, and forbids `verdict`
 and `wait`. See [`kontora supervisor`](#kontora-supervisor-command). `summary` must be nonblank;
 `blocked` and `waiting` require nonblank `next_step`. Waiting forbids `verdict`,
-and other outcomes forbid `wait`. All fields except `wait` are strings.
+and other outcomes forbid `wait`.
 Payloads must be valid UTF-8 JSON, at most 32 KiB, with no NULs, duplicate or
 unknown fields, invalid Unicode, or trailing content. Field names are case-sensitive.
 Incompatible context versions are rejected. Invocation identity is not a payload
 field. Use a file-writing tool to create a unique scratch file outside the repo,
 then submit it; do not interpolate generated JSON into shell commands.
 
-Pi also exposes `kontora_result({outcome, summary, next_step?, verdict?})`, independently of
-checkpoint compaction. It submits through the CLI without a shell and checks the
-acknowledgement. Check acknowledgement with either transport: identical
-resubmission is idempotent; a conflicting submission cannot replace the first
-result. A late result cannot finalize a replacement invocation. Notes, summaries,
-final prose, question markers, and phase checkpoints are not terminal results.
+Pi also exposes `kontora_result({outcome, summary, next_step?, verdict?, outputs?})`,
+independently of checkpoint compaction. It submits through the CLI without a shell
+and checks the acknowledgement. The CLI accepts identical resubmissions. A
+conflicting submission cannot replace the first result. A late result cannot
+finalize a replacement invocation. Notes, summaries, final prose, question
+markers, and phase checkpoints are not terminal results.
+
+#### Delivery outputs
+
+A complete graph agent result (version 2 or 3) can include `outputs` with one or
+both of `commit` and `pull_request`. Omit `outputs` if there is no verified
+delivery work. Check nodes, linear pipelines, automations, and epic supervisor
+turns do not accept `outputs`.
+
+```json
+{
+  "outcome": "complete",
+  "summary": "Reused the existing pull request.",
+  "outputs": {
+    "pull_request": {
+      "url": "https://github.com/example/project/pull/42",
+      "base_branch": "main",
+      "head_branch": "feature/change",
+      "head_sha": "bd1234567890abcdef1234567890abcdef123456"
+    }
+  }
+}
+```
+
+A `commit` requires `sha` and `subject`. A `pull_request` requires `url`,
+`base_branch`, `head_branch`, and `head_sha`. Use full Git SHAs (40 or 64 hex
+digits), a nonblank single-line commit subject, and an HTTPS GitHub pull request
+URL as shown above. Read the metadata from Git or GitHub. `head_sha` is the pull
+request head when checked, not the eventual merge commit.
+
+Kontora records outputs in `history[].outputs` in ticket detail and
+`kontora view --json` only after successful finalization. Outputs belong to the
+invocation that reported them and cannot affect workflow routing. Reporting
+outputs does not authorize Git or GitHub writes.
 
 Activated epic supervisor turns and their children, including rework, must report.
 Non-graph passive-epic children and unrelated tickets, annotations, and
@@ -1099,9 +1133,15 @@ override execution or provider failures, hooks, or epic child validation. The da
 transitions; do not mark your own ticket done. See [recovery](configuration.md#supervised-recovery)
 for interrupted runs and [Epics](tickets.md#epics) for questions and approval rules.
 
-Upgrade the CLI and daemon together. Verify effective Pi/Claude instructions
-before enabling autonomous local commits. Do not use rollout to restart live
-epics or migrate existing ticket state.
+Upgrade the `kontora` CLI first. Verify that every agent's launch environment
+resolves the upgraded binary before starting the new daemon. The new daemon
+advertises `outputs` even with the old stage prompts, and older CLIs reject the
+field. Deploy stage prompts that submit `outputs` only after that upgrade and
+between workflow runs. Stage prompts are part of the workflow fingerprint, and
+parked waits cannot adopt a changed fingerprint.
+
+Verify the effective Pi and Claude instructions before enabling autonomous local
+commits. Do not use rollout to restart live epics or migrate existing ticket state.
 
 ### `kontora wait`
 

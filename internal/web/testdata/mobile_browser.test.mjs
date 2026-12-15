@@ -12520,7 +12520,7 @@ test('Pocket ID gates the phone board and navigates to the native sign-in route'
 });
 
 test('Pocket ID checks config after a dropped stream and only gates on confirmed expiry', async t => {
-  await withPocketIDBoard(t, 1280, async (page, fixture, server) => {
+  await withPocketIDBoard(t, 1280, async (page, fixture) => {
     await expect(pocketIDSignOut(page)).toBeVisible();
     await page.clock.install();
     const streamCount = () => fixture.requests.filter(request => request === 'GET /api/events').length;
@@ -12534,17 +12534,18 @@ test('Pocket ID checks config after a dropped stream and only gates on confirmed
     await dropped;
     await page.clock.runFor(3100);
     await expect.poll(streamCount).toBe(initialStreams + 1);
-    // Expire the session after the reconnect refresh so the disconnect probe sees the 401 first.
     await page.waitForFunction(() => {
       const app = Alpine.$data(document.body);
       return app.daemonConnected && !app.ticketsRefreshing && !app.boardQueryDirty;
     });
     await expect(pocketIDDialog(page)).toBeHidden();
 
-    server.pocketID.signedIn = false;
-    const confirmed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/config' && response.status() === 401);
-    await disconnect();
-    await confirmed;
+    // Return 401 only for the probe so background reads cannot trigger sign-in first.
+    fixture.holdRead('/api/config').release({ status: 401 });
+    await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/config' && response.status() === 401),
+      disconnect(),
+    ]);
     await expect(pocketIDSignIn(page)).toBeFocused();
     await expect(pocketIDSignOut(page)).toBeHidden();
     await page.clock.runFor(3100);

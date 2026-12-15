@@ -706,9 +706,18 @@ export function kontoraBoard() {
           el.replaceChild(fresh, node);
           node = fresh;
         }
-        var at = el.children[i];
-        if (at !== node) el.insertBefore(node, at || null);
-        if (key === focusedKey && (col.key === 'done' || this.isGraphTicket(t) || active.matches('.card-pr-link, .card-epic'))) {
+        const keepFocus = key === focusedKey && (col.key === 'done' || this.isGraphTicket(t) || active.matches('.card-pr-link, .card-epic'));
+        const at = el.children[i];
+        if (at !== node) {
+          if (keepFocus && node === focusedCard) {
+            // Moving a focused node with insertBefore blurs it. Move its siblings instead.
+            const after = node.nextSibling;
+            while (el.children[i] !== node) el.insertBefore(el.children[i], after);
+          } else {
+            el.insertBefore(node, at || null);
+          }
+        }
+        if (keepFocus) {
           if (node === focusedCard) focusTarget = active;
           else {
             // A rebuilt card has no open menu. Return focus to its menu button.

@@ -3932,9 +3932,12 @@ test('Done merge updates keep focus on the same ticket', async t => {
     };
 
     await card.focus();
+    await expect(card).toBeFocused();
+    await card.evaluate(el => el.addEventListener('blur', () => { el.dataset.focusLost = 'true'; }, { once: true }));
     await update('kon-unmerged-new', { merge_state: 'merged' });
     await expect(done.locator(':scope > :first-child')).toHaveAttribute('data-ticket-id', id);
     await expect(card).toBeFocused();
+    await expect(card).not.toHaveAttribute('data-focus-lost');
 
     await update(id, { merge_state: 'merged' });
     await expect(done.locator('.col-divider')).toHaveText('merged · 4');

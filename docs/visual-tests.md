@@ -213,6 +213,14 @@ On December 11, 2026, Alexander Akhmetov approved the epic sidebar updates:
 - `settings-access-desktop-light`, `settings-agents-desktop-dark`, and `settings-general-desktop-dark`
 - `today-desktop-dark`
 
+On December 15, 2026, Alexander Akhmetov approved the Projects section from
+[#219](https://github.com/worksonmyai/kontora/pull/219) in these desktop scenes:
+
+- `automation-desktop-sidebar-dark`
+- `board-bb-desktop-dark` and `board-bb-desktop-light`
+- `settings-access-desktop-light`, `settings-agents-desktop-dark`, and `settings-general-desktop-dark`
+- `today-desktop-dark`
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

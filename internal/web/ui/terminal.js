@@ -824,7 +824,7 @@ export function kontoraTerminal() {
       if (!enabled && (this.isMobile || termState.mobile)) this.mobileResetTerminalInput();
       if (this.terminalRW === enabled) return;
       this.terminalRW = enabled;
-      if (!this.terminalOpen || !termState.term) return;
+      if (!this.terminalOpen || this._terminalOpening || !termState.term) return;
       // Read-only is a flag on the tmux attach, so the mode change needs a fresh
       // stream. The terminal and its WebGL context stay.
       this._connectWs(this._terminalSeq);

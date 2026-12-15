@@ -35,7 +35,10 @@ func (d *Daemon) primaryBoardInfo(cfg *config.Config, ts *ticketState) web.Ticke
 	merge := d.ticketMergeState(t)
 	info.MergeState, info.MergeTarget, info.MergeViaEpic = merge.state, merge.target, merge.viaEpic
 	info.Project, _, _ = cfg.ProjectFor(t.Path)
-	_, info.WaitingForInput = d.waiting[t.ID]
+	if wait, ok := d.waiting[t.ID]; ok {
+		info.WaitingForInput = true
+		info.WaitingSince = &wait.Since
+	}
 	return info
 }
 
@@ -227,6 +230,26 @@ func boardIdentityOrder(a, b *boardRow) int {
 
 func boardColumnOrder(a, b *boardRow, desktop bool) int {
 	if a.column == "in_progress" {
+		if desktop {
+			aWaiting, bWaiting := boardNeedsInput(a.info), boardNeedsInput(b.info)
+			switch {
+			case aWaiting != bWaiting:
+				if aWaiting {
+					return -1
+				}
+				return 1
+			case aWaiting:
+				aSince, bSince := a.info.WaitingSince, b.info.WaitingSince
+				switch {
+				case aSince != nil && bSince == nil:
+					return -1
+				case aSince == nil && bSince != nil:
+					return 1
+				case aSince != nil && !aSince.Equal(*bSince):
+					return aSince.Compare(*bSince)
+				}
+			}
+		}
 		if rank := cmp.Compare(boardStatusRank(a.info.Status), boardStatusRank(b.info.Status)); rank != 0 {
 			return rank
 		}
@@ -573,6 +596,9 @@ func newBoardPartitions(q *web.BoardQueryRequest) boardPartitions {
 func (p *boardPartitions) addMatch(res *web.BoardQueryResponse, row *boardRow, input bool) {
 	count := res.Columns[row.column]
 	count.Total++
+	if input {
+		count.NeedsInput++
+	}
 	if row.column == "done" && row.info.MergeState == "unmerged" {
 		count.Unmerged++
 	}

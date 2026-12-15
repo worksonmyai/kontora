@@ -213,6 +213,9 @@ On December 11, 2026, Alexander Akhmetov approved the epic sidebar updates:
 - `settings-access-desktop-light`, `settings-agents-desktop-dark`, and `settings-general-desktop-dark`
 - `today-desktop-dark`
 
+On December 15, 2026, Alexander Akhmetov approved the Needs input card updates
+in `board-desktop-dark`, `board-bb-desktop-dark`, and `board-bb-desktop-light`.
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

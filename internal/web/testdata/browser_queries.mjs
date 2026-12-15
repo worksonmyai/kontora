@@ -30,9 +30,11 @@ function checkFields(value, fields) {
   for (const key of Object.keys(value)) assert.ok(fields.includes(key), `Unexpected field ${key}: ${JSON.stringify(value)}`);
 }
 
-function listSort(rows, { review = false, merge = false, ranked = false } = {}) {
+function listSort(rows, { review = false, merge = false, ranked = false, waitingFirst = false } = {}) {
   const time = t => millis(review ? reviewTime(t) : (active(t) && t.started_at) || t.created_at);
-  return rows.sort((a, b) => (merge ? mergeRank(a) - mergeRank(b) : 0) ||
+  const waitTime = t => millis(t.waiting_since) || Infinity;
+  return rows.sort((a, b) => (waitingFirst && (Number(!!waiting(b)) - Number(!!waiting(a)) ||
+    (waiting(a) && waitTime(a) - waitTime(b)))) || (merge ? mergeRank(a) - mergeRank(b) : 0) ||
     (ranked ? rankProgress(a) - rankProgress(b) : 0) || time(b) - time(a) ||
     order(a.title, b.title) || order(a.id, b.id) || order(folderOf(a), folderOf(b)));
 }
@@ -195,11 +197,13 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
     const matched = withoutProject.filter(picked);
     const byColumn = Object.fromEntries(columns.map(col => [col, listSort(matched.filter(t => columnOf(t) === col), {
       review: col === 'human_review', merge: col === 'done' && query.view === 'desktop', ranked: col === 'in_progress',
+      waitingFirst: col === 'in_progress' && query.view === 'desktop',
     })]));
     const columnCounts = Object.fromEntries(columns.map(col => {
       const rows = byColumn[col];
       const oldest = col === 'human_review' ? Math.min(...rows.map(t => Date.parse(reviewTime(t))).filter(Number.isFinite)) : Infinity;
       return [col, { total: rows.length, unfiltered: inSource.filter(t => columnOf(t) === col).length,
+        needs_input: rows.filter(waiting).length,
         ...(col === 'done' ? { unmerged: rows.filter(t => t.merge_state === 'unmerged').length } : {}),
         ...(Number.isFinite(oldest) ? { oldest: new Date(oldest).toISOString() } : {}) }];
     }));

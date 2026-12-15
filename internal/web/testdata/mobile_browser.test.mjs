@@ -11106,7 +11106,8 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       await card.click();
       await page.waitForURL(url => url.hash === '#/t/kon-question');
       if (phone) await detailPanel(page, 'Output');
-      const question = (phone ? mobileDetail(page) : page).getByText(wait.waiting_question, { exact: true }).filter({ visible: true });
+      const detail = phone ? mobileDetail(page) : page.locator('[data-ticket-detail]');
+      const question = detail.getByText(wait.waiting_question, { exact: true }).filter({ visible: true });
       await expect(question).toBeVisible();
       const record = fixture.records.get('primary/kon-question');
       delete record.waiting_for_input;
@@ -14770,6 +14771,48 @@ test('desktop Run confirmation wraps a long blocker and setup Cancel returns foc
     await expect(trigger).toBeFocused();
   }, { ticket: { deps, blockers: [longID] }, records: [blocker],
     chains: { 'kon-draft': { id: 'kon-draft', verdict: 'blocked', nodes: [{ ...deps[0], direction: 'upstream', holds_chain: true }] } } });
+});
+
+test('desktop Needs input cards show questions, filter the column and open Reply', async t => {
+  const waiting = { status: 'in_progress', started_at: stamp, waiting_for_input: true };
+  const question = '<fixture> Which database should I use?';
+  const older = ticket('kon-older-question', 'Older question', { ...waiting,
+    waiting_since: '2026-03-01T10:00:00Z', waiting_tool: 'ask_user', waiting_question: question });
+  const newer = ticket('kon-newer-question', 'Newer question', { ...waiting,
+    waiting_since: '2026-03-01T10:30:00Z', waiting_tool: 'ask_user', kind: 'epic', epic_execution: 'agent' });
+  await withPage(t, 1280, 'light', async (page, fixture) => {
+    const cards = page.locator('#col-in_progress .kt-card');
+    const first = cards.nth(0), second = cards.nth(1);
+    await expect(first).toHaveAttribute('data-ticket-id', older.id);
+    await expect(second).toHaveAttribute('data-ticket-id', newer.id);
+    const total = await cards.count();
+    await expect(first.getByText(question, { exact: true })).toBeVisible();
+    await expect(first.locator('.card-stage-dot')).toHaveCSS('animation-name', 'none');
+    await expect(first).toHaveCSS('animation-name', 'none');
+    await expect(second.getByText('No question text from ask_user. Open the session to read it.')).toBeVisible();
+    await expect(second.locator('.card-stage-track')).toHaveCount(0);
+    const filter = page.getByRole('group', { name: 'In progress column' }).getByRole('button', { name: /^\d+ needs? input$/ });
+    await expect(filter).toHaveText('2 need input');
+    await filter.press('Space');
+    await expect(filter).toHaveAttribute('aria-pressed', 'true');
+    await expect(cards).toHaveCount(2);
+    await filter.press('Space');
+    await expect(filter).toHaveAttribute('aria-pressed', 'false');
+    await expect(cards).toHaveCount(total);
+
+    const record = fixture.records.get(`primary/${older.id}`);
+    delete record.waiting_for_input;
+    await parityTicketEvent(page, fixture, older.id);
+    await expect(filter).toHaveText('1 needs input');
+    await expect(first).toHaveAttribute('data-ticket-id', newer.id);
+    await expect(page.getByRole('button', { name: `Reply to ${older.id}`, exact: true })).toHaveCount(0);
+
+    await first.getByRole('button', { name: `Reply to ${newer.id}`, exact: true }).press('Enter');
+    await page.waitForURL(url => url.hash === `#/t/${newer.id}`);
+    await expect(page.locator('#terminal-session')).toBeVisible();
+    await expect.poll(() => fixture.sockets.some(url => url.pathname === `/ws/terminal/${newer.id}` && url.searchParams.get('rw') === '1')).toBe(true);
+    assert.deepEqual(fixture.terminalInputs, []);
+  }, { records: [older, newer] });
 });
 
 test('desktop board never accepts a waiting card over Done', async t => {

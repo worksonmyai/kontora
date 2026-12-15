@@ -8,7 +8,8 @@ Kontora is a **styling-only** design system: tokens, fonts and a compiled Tailwi
   and tokens. Use spacing and type to group content before adding borders or cards.
 - Put the action beside the state that prompts it. On the phone board,
   **Needs input** appears above **In progress** so users can reach **Reply**
-  without looking through running tickets.
+  without looking through running tickets. The desktop board puts waiting cards
+  first in **In progress** and shows **Reply** beside the question preview.
 - Highlight state that changes the next action. In the **Done** column,
   **Unmerged** shows which branches still need merging. The column heading
   already says **Done**.

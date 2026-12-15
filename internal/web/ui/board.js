@@ -289,6 +289,7 @@ export function kontoraBoard() {
       var selected = this.sameTicket(this.selectedTicket, ticket);
       var canControl = this.ticketCanControl(ticket);
       var running = this.executionActive(ticket);
+      var waiting = this.needsLiveInput(ticket);
       var remoteOwner = this.remoteRunOwner(ticket);
       var secondary = this.isSecondary(ticket);
       var moveStatuses = secondary ? this.secondaryMoveStatuses(ticket) : [];
@@ -307,6 +308,7 @@ export function kontoraBoard() {
       if (ticket.status === 'cancelled') cls.push('opacity-60');
       else if (col.key === 'open' && ticket.scheduled_at) cls.push('kt-card-scheduled');
       if (running) cls.push('card-state-running');
+      if (waiting) cls.push('is-waiting');
       if (ticket.status === 'paused') cls.push('card-state-paused');
       if (hasMenu) cls.push('has-menu');
 
@@ -348,7 +350,7 @@ export function kontoraBoard() {
         var segs = sp ? sp.segments.map(s => '<span class="card-seg" data-state="' + esc(s) + '"></span>').join('') : '';
         var stage = supervisor ? 'supervising' : (ticket.stage || '');
         status = '<span class="card-stage card-glyph-running">'
-          + '<span class="w-[5px] h-[5px] rounded-full pulse-dot shrink-0" style="background: hsl(var(--st-progress))" aria-hidden="true"></span>'
+          + '<span class="card-stage-dot' + (waiting ? '' : ' pulse-dot') + '" aria-hidden="true"></span>'
           + '<span class="truncate min-w-0" title="' + esc(stage) + '">' + esc(stage) + '</span>'
           + (sp ? '<span class="shrink-0 text-tx-4">' + (sp.index + 1) + '/' + sp.total + '</span>'
                 + '<span class="card-stage-track" role="img" aria-label="' + esc(sp.label) + '" title="' + esc(sp.label) + '">' + segs + '</span>' : '')
@@ -358,15 +360,6 @@ export function kontoraBoard() {
       } else if (inProgressCol && ticket.status === 'todo') {
         status = '<span class="card-stage text-warn"><span aria-hidden="true">◌</span><span>Queued' + (!supervisor && ticket.stage ? ' · ' + esc(ticket.stage) : '') + '</span></span>';
       }
-
-      // Nothing moves until a human answers in the terminal, so the badge
-      // carries the wait. The nested data-since is what _updateCardTimers
-      // patches on the tick, like the card's own clock.
-      var waiting = this.needsLiveInput(ticket)
-        ? '<span class="waiting-chip" data-tip="' + esc('Waiting for input — ' + this.waitingLabel(ticket)) + '">'
-          + '<span class="waiting-dot pulse-dot"></span>needs input '
-          + '<span data-since="' + esc(ticket.waiting_since || '') + '">' + esc(this.waitingFor(ticket)) + '</span></span>'
-        : '';
 
       // Open is the only column a schedule means anything in: the promotion is
       // what takes the ticket out of it.
@@ -386,7 +379,7 @@ export function kontoraBoard() {
         ? '<span class="px-1.5 py-px rounded-full border border-warn/20 bg-warn/10 text-warn text-[10px] font-mono shrink-0">not a kontora ticket</span>'
         : '';
 
-      var chips = notKontoraBadge + scheduled + waiting;
+      var chips = notKontoraBadge + scheduled;
       var mergeLabel = '';
       if (col.key === 'done' && ticket.branch && ticket.merge_target) {
         if (ticket.merge_state === 'unmerged') {
@@ -477,6 +470,7 @@ export function kontoraBoard() {
         +   epicBreadcrumb + '<p class="' + titleCls + '">' + esc(pt.rest) + '</p>'
         + '</div>'
         + statusRow
+        + (waiting ? this._cardQuestionHTML(ticket) : '')
         + '<div class="flex items-center justify-between gap-2 font-mono text-[11px] leading-4 text-tx-log">'
         +   '<div class="flex items-center gap-1.5 min-w-0">'
         +     footerRef + agent
@@ -484,6 +478,35 @@ export function kontoraBoard() {
         +   '<div class="flex items-center gap-2 shrink-0 num">' + retry + timeSpan + '</div>'
         + '</div>'
         + '</div>';
+    },
+
+    _cardQuestionHTML(ticket) {
+      const esc = value => this._escapeHtml(value);
+      const question = ticket.waiting_question?.trim();
+      const canReply = this.hasLiveTerminal(ticket);
+      const fallback = (ticket.waiting_tool ? 'No question text from <code>' + esc(ticket.waiting_tool) + '</code>.' : 'No question text.')
+        + (canReply ? ' Open the session to read it.' : '');
+      return '<div class="card-question"><div class="card-question-head">'
+        + '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01"/></svg>'
+        + '<span class="card-question-label">Needs input</span>'
+        + (ticket.waiting_since ? '<span class="card-question-since num" data-since="' + esc(ticket.waiting_since) + '">' + esc(this.waitingFor(ticket)) + '</span>' : '')
+        + (canReply ? '<button type="button" class="card-reply" aria-label="' + esc('Reply to ' + ticket.id) + '">Reply'
+          + '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>' : '')
+        + '</div><p' + (question ? ' data-tip="' + esc(this.waitingLabel(ticket)) + '"' : ' class="card-question-fallback"') + '>'
+        + (question ? esc(question) : fallback) + '</p></div>';
+    },
+
+    async _replyFromBoard(ticket) {
+      if (!this.needsLiveInput(ticket) || !this.hasLiveTerminal(ticket)) return;
+      const navigation = ++this._navigationSeq;
+      await this.selectTicket(ticket, navigation);
+      const selected = this.selectedTicket;
+      if (this._appDestroyed || this.isMobile || navigation !== this._navigationSeq ||
+          this.ticketDetailRefreshError || !this.sameTicket(selected, ticket) ||
+          !this.needsLiveInput(selected) || !this.hasLiveTerminal(selected)) return;
+      this.setTerminalRW(true);
+      this.switchTab('session');
+      this.writeHash();
     },
 
     // Signature of everything _cardHTML renders except the relative time text,
@@ -708,11 +731,11 @@ export function kontoraBoard() {
         }
         var at = el.children[i];
         if (at !== node) el.insertBefore(node, at || null);
-        if (key === focusedKey && (col.key === 'done' || this.isGraphTicket(t) || active.matches('.card-pr-link, .card-epic'))) {
+        if (key === focusedKey && (col.key === 'done' || this.isGraphTicket(t) || active.matches('.card-pr-link, .card-epic, .card-reply'))) {
           if (node === focusedCard) focusTarget = active;
           else {
             // A rebuilt card has no open menu. Return focus to its menu button.
-            const control = ['.machine-tag', '.card-pr-link', '.card-epic'].find(selector => active.matches(selector))
+            const control = ['.machine-tag', '.card-pr-link', '.card-epic', '.card-reply'].find(selector => active.matches(selector))
               || (active.closest('.card-menu-btn, .card-menu') ? '.card-menu-btn' : null);
             focusTarget = (control && node.querySelector(control)) || node;
           }
@@ -883,7 +906,10 @@ export function kontoraBoard() {
           e.stopPropagation();
           self._closeCardMenu();
           var t = self.allBoardTickets().find(x => self.ticketKey(x) === card.dataset.ticketId);
-          if (t) self.selectTicket(t);
+          if (t) {
+            if (e.target.closest('.card-reply')) self._replyFromBoard(t);
+            else self.selectTicket(t);
+          }
           return;
         }
         // Click in the board gutter (not a card): close any menu and let the
@@ -1208,7 +1234,7 @@ export function kontoraBoard() {
         dragClass: 'sortable-drag',
         filter(event, card) {
           const target = event.composedPath?.()[0] || event.target;
-          return !!target?.closest?.('.empty-state, .col-divider, [data-no-drag], .card-menu-btn, .card-menu, .card-pr-link, .card-epic') ||
+          return !!target?.closest?.('.empty-state, .col-divider, [data-no-drag], .card-menu-btn, .card-menu, .card-pr-link, .card-epic, .card-reply') ||
             !!self.lifecycleBusy?.(card?.dataset.ticketId);
         },
         preventOnFilter: false,
@@ -1361,7 +1387,7 @@ export function kontoraBoard() {
       var total = 0;
       cols.forEach(col => {
         const list = board[col.key];
-        this._sortColumn(list, col.statuses);
+        this._sortColumn(list, col.statuses, !this.isMobile && col.key === 'in_progress');
         if (col.key === 'done') list.sort((a, b) => mergeRank(a) - mergeRank(b));
         total += list.length;
       });
@@ -1409,6 +1435,11 @@ export function kontoraBoard() {
       }
       var ago = oldest === Infinity ? '' : this.timeAgo(oldest);
       return ago && ago !== 'just now' ? 'oldest ' + ago : '';
+    },
+
+    colNeedsInputCount() {
+      return this.boardScoped ? this.scopedBoard?.columns?.in_progress?.needs_input || 0 :
+        this.boardTickets('in_progress').filter(ticket => this.needsLiveInput(ticket)).length;
     },
 
     colCount(key) {

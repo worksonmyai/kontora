@@ -561,6 +561,7 @@
       .kt-card.has-menu:is(:hover, :focus-within, .menu-open) .card-pipe { opacity:1; }
     }
     .card-stage { display:flex; flex:1 1 auto; align-items:center; gap:8px; min-width:0; font-family:'JetBrains Mono', monospace; font-size:10.5px; line-height:16px; }
+    .card-stage-dot { width:5px; height:5px; flex:none; border-radius:50%; background:hsl(var(--st-progress)); }
     .card-stage-track { flex:1; display:flex; gap:3px; min-width:40px; }
     .card-seg { flex:1; height:3px; border-radius:9999px; background:rgba(var(--surface-700),1); }
     .card-seg[data-state="done"] { background:hsl(var(--st-progress) / 0.45); }
@@ -648,6 +649,51 @@
       width: 5px; height: 5px; border-radius: 9999px; flex-shrink: 0;
       background: hsl(var(--st-review));
     }
+
+    .col-waiting-filter { cursor:pointer; padding:2px 8px; }
+    .col-waiting-filter:is(:hover, [aria-pressed='true']) { background:hsl(var(--st-review) / .2); border-color:hsl(var(--st-review) / .6); }
+    .col-waiting-filter:focus-visible, .card-reply:focus-visible { outline:2px solid hsl(var(--st-review)); outline-offset:2px; }
+    .kt-card.is-waiting {
+      border-color:hsl(var(--st-review) / .55);
+      background-image:linear-gradient(hsl(var(--st-review) / .07), hsl(var(--st-review) / .07));
+      box-shadow:0 0 0 2px hsl(var(--st-review) / .14);
+      animation:card-waiting-halo 2.4s ease-in-out infinite;
+    }
+    .kt-card.is-waiting:hover { border-color:hsl(var(--st-review) / .8); }
+    .kt-card.is-waiting.is-selected {
+      border-color:hsl(var(--st-review) / .95);
+      background-image:linear-gradient(hsl(var(--st-review) / .11), hsl(var(--st-review) / .11));
+      box-shadow:0 0 0 2px hsl(var(--st-review) / .3);
+      animation:none;
+    }
+    @keyframes card-waiting-halo {
+      0%, 100% { box-shadow:0 0 0 2px hsl(var(--st-review) / .08); }
+      50% { box-shadow:0 0 0 2px hsl(var(--st-review) / .3); }
+    }
+    @media (prefers-reduced-motion: reduce) { .kt-card.is-waiting { animation:none; } }
+    .kt-card.is-waiting .card-stage { color:rgb(var(--tx-3)); }
+    .kt-card.is-waiting :is(.card-stage-dot, .card-seg[data-state='current']) { background:hsl(var(--st-review)); }
+    .card-question {
+      display:flex; flex-direction:column; gap:6px; min-width:0; padding:7px 8px 9px 10px;
+      border-radius:7px; background:hsl(var(--st-review) / .10); border:1px solid hsl(var(--st-review) / .24);
+    }
+    .card-question-head { display:flex; align-items:center; gap:6px; min-width:0; color:hsl(var(--st-review)); font-size:12px; font-weight:600; }
+    .card-question-head svg { flex:none; }
+    .card-question-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .card-question-since { flex:none; margin-left:auto; font:500 10.5px/16px 'JetBrains Mono', monospace; }
+    .card-question p {
+      margin:0; font-size:12.5px; line-height:1.45; color:rgb(var(--tx)); text-wrap:pretty; overflow-wrap:anywhere;
+      display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+    }
+    .card-question p.card-question-fallback { color:rgb(var(--tx-3)); }
+    .card-question code { font-size:11px; color:rgb(var(--tx-2)); }
+    .card-reply {
+      flex:none; margin-left:auto; display:inline-flex; align-items:center; gap:5px; height:24px; padding:0 9px; border-radius:6px;
+      border:1px solid hsl(var(--st-review) / .5); background:hsl(var(--st-review) / .16); color:inherit;
+      font-size:11.5px; font-weight:600; cursor:pointer;
+    }
+    .card-question-since + .card-reply { margin-left:2px; }
+    .card-reply:hover { background:hsl(var(--st-review) / .26); border-color:hsl(var(--st-review) / .75); }
 
     .merge-chip, .merged-mark {
       display: inline-flex;
@@ -2935,6 +2981,12 @@
                       @click.stop="openCreateModal()"
                       class="text-[10px] font-mono leading-none h-[18px] px-1.5 rounded bg-surface-800 border border-surface-700/50 text-surface-600 hover:text-accent hover:border-accent/30 inline-flex items-center gap-1">+ new</button>
               <div class="ml-auto flex items-center gap-2">
+                <button type="button" class="waiting-chip col-waiting-filter" x-show="col.key === 'in_progress' && (colNeedsInputCount() || boardFilterHasNeedsInput())"
+                        :aria-pressed="boardFilterHasNeedsInput()" aria-description="Filter tickets that need input"
+                        @click.stop="boardFilterEdit('is', 'needs-input')">
+                  <span class="waiting-dot" aria-hidden="true"></span>
+                  <span x-text="colNeedsInputCount() === 1 ? '1 needs input' : colNeedsInputCount() + ' need input'"></span>
+                </button>
                 <span x-show="colNote(col.key)" class="col-head-note" :data-kind="col.key === 'done' ? 'unmerged' : null">
                   <svg x-show="col.key === 'done'" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
                   <span x-text="colNote(col.key)"></span>

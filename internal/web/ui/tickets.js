@@ -845,7 +845,7 @@ export function kontoraTickets() {
     // Sort a column's ticket list in place. `statuses` is the column's status
     // list; multi-status columns (IN PROGRESS) rank by status first, the
     // human_review column sorts by finish time, others by activity age.
-    _sortColumn(list, statuses) {
+    _sortColumn(list, statuses, waitingFirst = false) {
       var ranked = statuses.length > 1;
       var isReview = statuses.length === 1 && statuses[0] === 'human_review';
       // Rank and timestamp per ticket rather than per comparison: a column of a
@@ -859,8 +859,12 @@ export function kontoraTickets() {
           rank = this._inflightRank[t.status];
           if (rank === undefined) rank = 99;
         }
+        const waiting = waitingFirst && this.needsLiveInput(t);
+        const since = waiting ? Date.parse(t.waiting_since) : NaN;
         keys.set(t, {
           rank: rank,
+          waiting,
+          since: Number.isFinite(since) ? since : Infinity,
           time: isReview
             ? this.reviewFinishedAt(t)
             : (this.executionActive(t) && t.started_at ? t.started_at : (t.created_at || '')),
@@ -869,6 +873,8 @@ export function kontoraTickets() {
       return list.sort(function (a, b) {
         var ka = keys.get(a);
         var kb = keys.get(b);
+        if (ka.waiting !== kb.waiting) return ka.waiting ? -1 : 1;
+        if (ka.since !== kb.since) return ka.since - kb.since;
         if (ka.rank !== kb.rank) return ka.rank - kb.rank;
         if (ka.time !== kb.time) return ka.time > kb.time ? -1 : 1;
         if (a.title !== b.title) return a.title < b.title ? -1 : 1;

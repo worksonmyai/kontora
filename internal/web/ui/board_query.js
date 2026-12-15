@@ -299,7 +299,9 @@ export function kontoraBoardQuery() {
           }
         }
       }
-      for (const col of this.columns) if (affected.has(col.key)) this._sortColumn(board[col.key], col.statuses);
+      for (const col of this.columns) {
+        if (affected.has(col.key)) this._sortColumn(board[col.key], col.statuses, col.key === 'in_progress');
+      }
       this._board = board;
       this.renderBoard();
     },

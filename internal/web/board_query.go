@@ -76,6 +76,7 @@ type BoardCount struct {
 	Total      int        `json:"total"`
 	Unfiltered int        `json:"unfiltered"`
 	Unmerged   int        `json:"unmerged,omitempty"`
+	NeedsInput int        `json:"needs_input,omitempty"`
 	Oldest     *time.Time `json:"oldest,omitempty"`
 }
 

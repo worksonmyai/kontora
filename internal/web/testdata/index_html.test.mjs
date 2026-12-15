@@ -17642,23 +17642,18 @@ const waitingTicket = (extra) => ({
   ...extra,
 });
 
-test("_cardHTML badges a waiting ticket with the tool, the question and the elapsed time", () => {
+test("_cardHTML shows the question, elapsed time and Reply without a running pulse", () => {
   const state = loadKontoraState();
   state.now = new Date("2026-05-19T11:05:00Z").getTime();
 
   const html = state._cardHTML(waitingTicket(), { key: "in_progress" });
 
-  assert.match(html, /class="waiting-chip"/);
-  assert.match(html, /needs input/);
-  // The wrapping, width-capped tip, not the nowrap one built for timestamps: a
-  // 200-byte question on one line runs off the side of the viewport.
-  assert.match(html, /class="waiting-chip" data-tip="/);
-  // The clock text is patched by _updateCardTimers through data-since, so the
-  // attribute has to be the marker's own start, not the run's.
-  assert.match(html, /data-since="2026-05-19T10:40:00Z"/);
-  assert.match(html, />25m</);
-  assert.match(html, /ask_user_question/);
-  assert.match(html, /Which database should I use\?/);
+  assert.match(html, /class="kt-card[^\"]*is-waiting/);
+  assert.match(html, /class="card-question-label">Needs input/);
+  assert.match(html, /class="card-stage-dot"/);
+  assert.match(html, /class="card-reply" aria-label="Reply to kon-wait"/);
+  assert.match(html, /data-since="2026-05-19T10:40:00Z">25m</);
+  assert.match(html, /data-tip="ask_user_question: Which database should I use\?">Which database should I use\?/);
 });
 
 test("_cardHTML leaves a card with no pending question unbadged", () => {
@@ -17668,8 +17663,8 @@ test("_cardHTML leaves a card with no pending question unbadged", () => {
     waiting_tool: undefined, waiting_question: undefined,
   }), { key: "in_progress" });
 
-  assert.equal(/waiting-chip/.test(html), false);
-  assert.equal(/needs input/.test(html), false);
+  assert.doesNotMatch(html, /is-waiting|card-question|card-reply/);
+  assert.match(html, /class="card-stage-dot pulse-dot"/);
 });
 
 test("_cardSig changes for every waiting field", () => {
@@ -17689,7 +17684,7 @@ test("_cardSig changes for every waiting field", () => {
   }
 });
 
-test("the waiting badge's elapsed text advances on the clock tick alone", () => {
+test("the waiting card's elapsed text advances on the clock tick alone", () => {
   const { board, state, built } = renderedBoard([waitingTicket()]);
   state.now = new Date("2026-05-19T11:05:00Z").getTime();
 

@@ -219,6 +219,60 @@ func TestBoardQueryTodayDayEdges(t *testing.T) {
 	}
 }
 
+func TestBoardQueryPaginatesDesktopWaitingCardsFirst(t *testing.T) {
+	older := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+	newer := older.Add(time.Hour)
+	d := &Daemon{tickets: make(map[string]*ticketState), waiting: map[string]waitingState{
+		"old-question": {Since: older}, "new-question": {Since: newer}, "paused": {Since: older},
+	}}
+	d.cfg.Store(&config.Config{})
+	for _, tc := range []struct {
+		id, title string
+		status    ticket.Status
+		started   time.Time
+	}{
+		{"running", "Question worker running", ticket.StatusInProgress, newer.Add(time.Minute)},
+		{"old-question", "Question worker waiting longer", ticket.StatusInProgress, newer},
+		{"new-question", "Question worker waiting recently", ticket.StatusInProgress, older},
+		{"paused", "Question worker paused", ticket.StatusPaused, older},
+	} {
+		d.tickets[tc.id] = &ticketState{ticket: &ticket.Ticket{
+			ID: tc.id, Body: "# " + tc.title, Status: tc.status, Kontora: true, StartedAt: &tc.started,
+		}}
+	}
+
+	for _, tc := range []struct {
+		name, view, text string
+		order            []string
+		waiting          int
+	}{
+		{"desktop", "desktop", "", []string{"old-question", "new-question", "running", "paused"}, 2},
+		{"desktop filtered", "desktop", "recently", []string{"new-question"}, 1},
+		{"phone unchanged", "phone-home", "", []string{"running", "old-question", "new-question", "paused"}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := web.BoardQueryRequest{View: tc.view, Text: tc.text, Windows: []web.BoardWindow{{Column: "in_progress", Limit: 1}}}
+			for i, id := range tc.order {
+				response := d.QueryBoard(t.Context(), q)
+				require.False(t, response.Stale)
+				assert.Equal(t, tc.waiting, response.Columns["in_progress"].NeedsInput)
+				require.Len(t, response.Windows, 1)
+				page := response.Windows[0]
+				require.Len(t, page.Tickets, 1)
+				assert.Equal(t, id, page.Tickets[0].ID)
+				assert.Equal(t, len(tc.order), page.Total)
+				if i == len(tc.order)-1 {
+					assert.Empty(t, page.Continue)
+				} else {
+					require.NotEmpty(t, page.Continue)
+					q.Windows[0].Continue = page.Continue
+					require.NoError(t, q.Validate())
+				}
+			}
+		})
+	}
+}
+
 func TestBoardQueryAcrossSources(t *testing.T) {
 	h := newHarness(t)
 	dir := t.TempDir()

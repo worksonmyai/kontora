@@ -284,6 +284,10 @@ export function kontoraBoardFilters() {
       this.$nextTick(() => this.$refs.boardFilterAdd?.focus());
     },
 
+    boardFilterHasNeedsInput() {
+      return this.boardQuery().is.some(({ value }) => value === 'needs-input');
+    },
+
     boardFilterOnlyNeedsInput() {
       const flags = this.boardQuery().is;
       return flags.length > 0 && flags.every(({ value }) => value === 'needs-input');

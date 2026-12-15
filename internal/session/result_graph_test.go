@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/worksonmyai/kontora/internal/runoutput"
 )
 
 func TestDecodeGraphResult(t *testing.T) {
@@ -51,6 +53,81 @@ func TestDecodeGraphResult(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestDecodeDeliveryOutputs(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	headSHA := strings.Repeat("b", 64)
+	commit := `{"sha":"` + sha + `","subject":"Record delivery"}`
+	pr := `{"url":"https://github.com/example/repo.name/pull/42","base_branch":"main","head_branch":"topic/feature","head_sha":"` + headSHA + `"}`
+	combined := `{"commit":` + commit + `,"pull_request":` + pr + `}`
+	wantCommit := runoutput.Commit{SHA: sha, Subject: "Record delivery"}
+	wantPR := runoutput.PullRequest{URL: "https://github.com/example/repo.name/pull/42", BaseBranch: "main", HeadBranch: "topic/feature", HeadSHA: headSHA}
+	for _, tc := range []struct {
+		name, payload string
+		want          *runoutput.Outputs
+	}{
+		{"commit", `{"commit":` + commit + `}`, &runoutput.Outputs{Commit: wantCommit}},
+		{"pull request", `{"pull_request":` + pr + `}`, &runoutput.Outputs{PullRequest: wantPR}},
+		{"both", combined, &runoutput.Outputs{Commit: wantCommit, PullRequest: wantPR}},
+		{"null", `null`, nil},
+		{"empty", `{}`, nil},
+		{"array", `[]`, nil},
+		{"unknown key", `{"artifact":{}}`, nil},
+		{"duplicate key", `{"commit":` + commit + `,"commi\u0074":` + commit + `}`, nil},
+		{"null commit beside valid PR", `{"commit":null,"pull_request":` + pr + `}`, nil},
+		{"empty commit beside valid PR", `{"commit":{},"pull_request":` + pr + `}`, nil},
+		{"unknown commit field", `{"commit":` + strings.Replace(commit, `"subject"`, `"title"`, 1) + `}`, nil},
+		{"duplicate sha", `{"commit":{"sha":"` + sha + `",` + commit[1:] + `}`, nil},
+		{"short SHA", `{"commit":` + strings.Replace(commit, sha, sha[:7], 1) + `}`, nil},
+		{"nonhex SHA", `{"commit":` + strings.Replace(commit, sha, sha[:39]+"z", 1) + `}`, nil},
+		{"blank subject", `{"commit":` + strings.Replace(commit, "Record delivery", " ", 1) + `}`, nil},
+		{"multiline subject", `{"commit":` + strings.Replace(commit, "Record delivery", `first\nsecond`, 1) + `}`, nil},
+		{"null subject", `{"commit":` + strings.Replace(commit, `"Record delivery"`, `null`, 1) + `}`, nil},
+		{"surrogate", `{"commit":` + strings.Replace(commit, "Record delivery", `\ud800`, 1) + `}`, nil},
+		{"NUL", `{"commit":` + strings.Replace(commit, "Record delivery", `\u0000`, 1) + `}`, nil},
+		{"non-GitHub URL", strings.Replace(combined, "github.com", "github.com.example.com", 1), nil},
+		{"insecure URL", strings.Replace(combined, "https://", "http://", 1), nil},
+		{"user info in URL", strings.Replace(combined, "https://", "https://user@", 1), nil},
+		{"query in URL", strings.Replace(combined, "/pull/42", "/pull/42?x=1", 1), nil},
+		{"wrong resource", strings.Replace(combined, "/pull/", "/issues/", 1), nil},
+		{"invalid owner", strings.Replace(combined, "/example/", "/-/", 1), nil},
+		{"owner too long", strings.Replace(combined, "/example/", "/"+strings.Repeat("a", 40)+"/", 1), nil},
+		{"repository too long", strings.Replace(combined, "/repo.name/", "/"+strings.Repeat("b", 101)+"/", 1), nil},
+		{"dot repository", strings.Replace(combined, "/repo.name/", "/../", 1), nil},
+		{"PR zero", strings.Replace(combined, "/pull/42", "/pull/0", 1), nil},
+		{"PR number overflow", strings.Replace(combined, "/pull/42", "/pull/999999999999999999999999", 1), nil},
+		{"invalid branch", strings.Replace(combined, "topic/feature", "topic/../feature", 1), nil},
+		{"short PR SHA", strings.Replace(combined, headSHA, headSHA[:7], 1), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := []byte(`{"outcome":"complete","summary":"Delivered","outputs":` + tc.payload + `}`)
+			for _, version := range []int{GraphResultVersion, WaitResultVersion} {
+				result, err := DecodeResult(payload, version)
+				if tc.want == nil {
+					require.Error(t, err)
+					continue
+				}
+				require.NoError(t, err)
+				require.Equal(t, tc.want, result.Outputs)
+				encoded, err := json.Marshal(result)
+				require.NoError(t, err)
+				assert.JSONEq(t, string(payload), string(encoded))
+			}
+		})
+	}
+	for _, version := range []int{ResultVersion, SupervisorResultVersion} {
+		_, err := DecodeResult([]byte(`{"outcome":"complete","summary":"Delivered","outputs":`+combined+`}`), version)
+		require.ErrorContains(t, err, "unknown result field")
+	}
+	for _, result := range []string{
+		`{"outcome":"blocked","summary":"Stopped","next_step":"Check","outputs":` + combined + `}`,
+		`{"outcome":"waiting","summary":"Wait","next_step":"Check","wait":{"kind":"timer","until":"2030-01-02T03:04:05Z"},"outputs":` + combined + `}`,
+		`{"outcome":"complete","summary":"Delivered","outputs":` + combined + `,"outputs":` + combined + `}`,
+	} {
+		_, err := DecodeResult([]byte(result), WaitResultVersion)
+		require.ErrorContains(t, err, "outputs")
+	}
+}
+
 func TestValidateGraphResult(t *testing.T) {
 	for _, tt := range []struct {
 		name, outcome, verdict string
@@ -81,12 +158,17 @@ func TestValidateGraphResult(t *testing.T) {
 func TestGraphInvocationEnv(t *testing.T) {
 	inv := Invocation{Version: GraphResultVersion, ID: "inv-1", TicketID: "kon-test", Stage: "second-review",
 		ResultPath: filepath.Join(t.TempDir(), "result.json"), Verdicts: []string{"approve", "changes"},
-		WorkflowExecutionID: "workflow-1", NodeVisitID: "visit-2", DefinitionFingerprint: "abc123"}
+		WorkflowExecutionID: "workflow-1", NodeVisitID: "visit-2", DefinitionFingerprint: "abc123", AllowOutputs: true}
 	env := inv.Env()
 	assert.JSONEq(t, `["approve","changes"]`, env[ResultVerdictsEnvVar])
 	got, err := InvocationFromEnv(func(k string) string { return env[k] })
 	require.NoError(t, err)
 	assert.Equal(t, inv, got)
+	assert.Equal(t, "1", env[AllowOutputsEnvVar])
+	env[AllowOutputsEnvVar] = "true"
+	_, err = InvocationFromEnv(func(k string) string { return env[k] })
+	require.ErrorContains(t, err, AllowOutputsEnvVar)
+	env[AllowOutputsEnvVar] = "1"
 	for _, raw := range []string{"", "null", `{}`, `[null]`, `[1]`, `[""]`, `[" "]`, `["a","a"]`, `["\ud800"]`, `["a\u0000b"]`, `["\u`, "[\"bad\xff\"]"} {
 		t.Run(raw, func(t *testing.T) {
 			_, err := InvocationFromEnv(func(k string) string {

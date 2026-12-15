@@ -8,6 +8,7 @@
 // Run with:  node --test internal/daemon/testdata/pi_extension.test.mjs
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -140,7 +141,7 @@ function loadExtension(source, ticketID, resultEnv = {}) {
   const factory = new Function(fullSource + "\nreturn __factory;")();
   const env = { ...resultEnv, KONTORA_TICKET_ID: ticketID };
   const keys = [...RESULT_ENV_KEYS, "KONTORA_RESULT_AUTOMATION", "KONTORA_RESULT_RUN_NUMBER", "KONTORA_TICKET_ID",
-    "KONTORA_RESULT_VERDICTS", "KONTORA_WORKFLOW_EXECUTION_ID", "KONTORA_NODE_VISIT_ID", "KONTORA_DEFINITION_FINGERPRINT",
+    "KONTORA_RESULT_VERDICTS", "KONTORA_RESULT_ALLOW_OUTPUTS", "KONTORA_WORKFLOW_EXECUTION_ID", "KONTORA_NODE_VISIT_ID", "KONTORA_DEFINITION_FINGERPRINT",
     "KONTORA_WAKE_MAX", "KONTORA_CHECK_TIMEOUT", "KONTORA_EXIT_CODE_COMPLETION"];
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   try {
@@ -538,6 +539,90 @@ function waitFixture(t, overrides = {}, source = ENABLED_SOURCE) {
   return { ...fixture, wait: (params, signal) => fixture.api.tools.kontora_wait.execute("wait-call", params, signal, undefined, fixture.ctx) };
 }
 
+const deliveryOutputs = {
+  commit: { sha: "a".repeat(40), subject: 'Ship "typed" output 雪 — $HOME' },
+  pull_request: {
+    url: "https://github.com/acme/widget/pull/42", base_branch: "main",
+    head_branch: "feature/delivery", head_sha: "B".repeat(64),
+  },
+};
+// Opt in to the same assertions against a freshly built Kontora binary (absolute path).
+const resultTestCLI = process.env.KONTORA_PI_TEST_CLI;
+for (const version of ["2", "3"]) {
+  for (const backend of ["stub CLI", "real CLI"]) {
+    const useCLI = backend === "real CLI";
+    test(`graph v${version} typed output transport and terminal interlock: ${backend}`, {
+      skip: useCLI && !resultTestCLI ? "set KONTORA_PI_TEST_CLI to a built Kontora binary" : false,
+    }, async (t) => {
+      const capability = { KONTORA_RESULT_ALLOW_OUTPUTS: "1" };
+      const { api, ctx, env, submit } = version === "3" ? waitFixture(t, capability, DISABLED_SOURCE) :
+        resultFixture(t, DISABLED_SOURCE, { KONTORA_RESULT_VERSION: "2", KONTORA_RESULT_VERDICTS: "[]", ...capability });
+      ctx.cwd = path.dirname(env.KONTORA_RESULT_FILE);
+      if (useCLI) assert.ok(path.isAbsolute(resultTestCLI));
+      const payload = { outcome: "complete", summary: "Done", outputs: deliveryOutputs };
+      const ack = { accepted: true, invocation_id: env.KONTORA_INVOCATION_ID, outcome: "complete" };
+      const inputs = [];
+      let inputFile;
+      api.execHandler = async (command, args, options) => {
+        assert.equal(command, "kontora");
+        inputFile = args[2];
+        assert.ok(path.isAbsolute(inputFile));
+        assert.deepEqual(args, ["result", "--input-file", inputFile, env.KONTORA_RESULT_TICKET]);
+        inputs.push(JSON.parse(readFileSync(inputFile, "utf8")));
+        if (!useCLI) return api.execResult;
+        const { status, signal, stdout, stderr, error } = spawnSync(resultTestCLI, args, {
+          cwd: options.cwd, env, encoding: "utf8", timeout: options.timeout, maxBuffer: options.maxBuffer,
+        });
+        assert.ifError(error);
+        return { code: status, killed: signal !== null, stdout, stderr };
+      };
+
+      await assert.rejects(() => submit({ ...payload, outcome: "blocked", next_step: "Grant access" }), /outputs require a complete graph agent result/i);
+      assert.equal(api.execCalls.length, 0);
+      const badPR = { ...deliveryOutputs, pull_request: { ...deliveryOutputs.pull_request, url: "https://example.test/acme/widget/pull/42" } };
+      const invalid = [
+        [{ ...payload, outputs: null }, "outputs must be a JSON object"],
+        [{ ...payload, outputs: badPR }, "outputs.pull_request.url"],
+      ];
+      for (const [invalidPayload, message] of invalid) {
+        // Call execute directly to isolate CLI validation from Pi's argument checks.
+        api.execResult = { code: 1, stdout: "", stderr: message };
+        await assert.rejects(() => submit(invalidPayload), (error) =>
+          error.message.includes("execution did not succeed") && error.message.includes(message));
+        assert.equal(existsSync(inputFile), false);
+        assert.equal(existsSync(env.KONTORA_RESULT_FILE), false);
+        assert.equal(await api.fire("tool_call", {}, ctx), undefined);
+      }
+
+      api.execResult = { code: 0, stdout: JSON.stringify(ack) };
+      assert.deepEqual((await submit(payload)).details, ack);
+      assert.equal(existsSync(inputFile), false);
+      if (useCLI) assert.deepEqual(JSON.parse(readFileSync(env.KONTORA_RESULT_FILE, "utf8")), payload);
+      // Unlike CLI resubmission, Pi must not invoke the CLI a second time.
+      await assert.rejects(() => submit(payload), /terminal.*blocked/i);
+      assert.deepEqual(inputs, [...invalid.map(([input]) => input), payload]);
+      assert.equal(api.execCalls.length, inputs.length);
+    });
+  }
+}
+
+for (const [name, overrides] of [
+  ["legacy ticket", {}],
+  ["graph check", { KONTORA_RESULT_VERSION: "2", KONTORA_RESULT_VERDICTS: "[]" }],
+  ["graph automation", {
+    KONTORA_RESULT_VERSION: "2", KONTORA_RESULT_VERDICTS: "[]", KONTORA_RESULT_TICKET: undefined,
+    KONTORA_RESULT_STAGE: undefined, KONTORA_RESULT_AUTOMATION: "auto-123", KONTORA_RESULT_RUN_NUMBER: "7",
+  }],
+  ["supervisor", { KONTORA_RESULT_VERSION: "4" }],
+]) {
+  test(`${name} does not advertise or submit delivery outputs`, async (t) => {
+    const { api, submit } = resultFixture(t, DISABLED_SOURCE, overrides);
+    assert.equal(api.tools.kontora_result.parameters.properties.outputs, undefined);
+    await assert.rejects(() => submit({ outcome: "complete", summary: "Done", outputs: deliveryOutputs }), /outputs require a complete graph agent result/i);
+    assert.equal(api.execCalls.length, 0);
+  });
+}
+
 for (const source of [ENABLED_SOURCE, DISABLED_SOURCE]) {
   for (const params of [
     { until: "2099-01-01T00:00:00Z", next: "Repeat production checks." },
@@ -600,6 +685,7 @@ for (const params of [
   ...["", " ", "nul\0", "\ud800", 1, null].map((next) => ({ until: "2099-01-01T00:00:00Z", next })),
   { until: "2099-01-01T00:00:00Z", next: "Resume.", summary: " " },
   { until: "2099-01-01T00:00:00Z", next: "Resume.", verdict: "approve" },
+  { until: "2099-01-01T00:00:00Z", next: "Resume.", outputs: deliveryOutputs },
   { until: "2099-01-01T00:00:00Z", next: "Resume.", invocation_id: "fake" },
   { until: "2099-01-01T00:00:00Z", next: "雪".repeat(32768) },
 ]) {

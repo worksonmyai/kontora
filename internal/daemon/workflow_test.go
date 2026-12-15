@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/cli"
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/process"
@@ -307,7 +308,7 @@ func TestWorkflowExecution(t *testing.T) {
 				require.Contains(t, renderedPrompt(launch), "Wait for the reply in the same invocation, within the stage deadline.")
 				require.Contains(t, renderedPrompt(launch), "If no live reply is possible or the obstacle remains, report blocked")
 				if tc.customPrompt {
-					require.Contains(t, launch.Args, "Custom stage brief.")
+					require.Contains(t, args, "Custom stage brief.\n\n## Delivery outputs")
 				}
 				require.Equal(t, tc.finalOutcome && i%2 == 1, strings.Contains(args, "## Final outcome"))
 				assertWorkflowHandoff(t, args, got.History, i, tc.handoff, routeBlocked)
@@ -907,6 +908,11 @@ func TestWorkflowExitCodeCompletion(t *testing.T) {
 				inv, err := session.InvocationFromEnv(func(key string) string { return p.Env[key] })
 				require.NoError(t, err)
 				require.True(t, inv.ExitCodeCompletion)
+				require.NotContains(t, p.Args, "--append-system-prompt")
+				prompt := renderedPrompt(p)
+				require.Contains(t, prompt, "outputs.commit")
+				require.Contains(t, prompt, "outputs.pull_request")
+				require.Contains(t, prompt, "Reuse verified results without repeating those writes")
 				require.True(t, p.RequireTermination)
 				require.True(t, p.ObservePayloadExit)
 				switch tc.payload {
@@ -971,6 +977,7 @@ func TestWorkflowFailureWithoutEdgeRetry(t *testing.T) {
 			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Version: 2, Entry: nodeID, Nodes: []config.WorkflowNode{
 				node, {ID: "end", Type: "end", Status: "human_review"},
 			}, Edges: []config.WorkflowEdge{{From: config.WorkflowPort{Node: nodeID, Port: passPort}, To: "end"}}}}
+			h.cfg.Environment = map[string]string{session.AllowOutputsEnvVar: "1"}
 			h.cfg.Agents["agent1"] = config.Agent{Binary: "pi", Environment: map[string]string{session.ExitCodeCompletionEnvVar: "1"}}
 			var launches []RunnerParams
 			d := h.newDaemon(loadWorkflowTestConfig(t, h.cfg), WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
@@ -978,6 +985,18 @@ func TestWorkflowFailureWithoutEdgeRetry(t *testing.T) {
 				inv, err := session.InvocationFromEnv(func(key string) string { return p.Env[key] })
 				require.NoError(t, err)
 				require.Equal(t, exitCode, inv.ExitCodeCompletion)
+				require.Equal(t, mode != "check", inv.AllowOutputs)
+				if mode == "check" {
+					var ack strings.Builder
+					getenv := func(key string) string { return p.Env[key] }
+					payload := `{"outcome":"complete","summary":"Check passed"`
+					outputs := `,"outputs":{"commit":{"sha":"` + strings.Repeat("a", 40) + `","subject":"Check output"}}}`
+					err := cli.ReportResult(inv.TicketID, "", strings.NewReader(payload+outputs), &ack, getenv)
+					require.ErrorContains(t, err, "outputs require a graph agent invocation")
+					require.Empty(t, ack.String())
+					require.NoFileExists(t, inv.ResultPath)
+					require.NoError(t, cli.ReportResult(inv.TicketID, "", strings.NewReader(payload+`}`), &ack, getenv))
+				}
 				if mode == "report" {
 					_, err := session.PublishResult(inv.ResultPath, session.Result{Outcome: "complete", Summary: "done"}, inv.Version)
 					require.NoError(t, err)

@@ -371,6 +371,7 @@ func bindGraphInvocation(rec *executionRecord, t *ticket.Ticket, p spawnAgentPar
 		}
 	}
 	rec.Invocation.ExitCodeCompletion = node.Completion == config.WorkflowCompletionExitCode
+	rec.Invocation.AllowOutputs = node.Type == "agent"
 	rec.Invocation.Verdicts = slices.Clone(node.Verdicts)
 	rec.Invocation.WorkflowExecutionID = rec.GraphBefore.ExecutionID
 	rec.Invocation.NodeVisitID = rec.GraphBefore.VisitID
@@ -458,6 +459,7 @@ func classifyGraphExecution(rec *executionRecord, run *agentRun, failure string)
 	report, reported, err := readGraphReport(rec.Invocation)
 	run.Reported = reported
 	run.Verdict = ""
+	run.Outputs = nil
 	if err == nil {
 		run.ResultSummary, run.NextStep = report.Summary, report.NextStep
 	}
@@ -478,6 +480,7 @@ func classifyGraphExecution(rec *executionRecord, run *agentRun, failure string)
 		}
 	default:
 		run.Outcome, run.OutcomeReason, run.Verdict = "complete", report.Summary, report.Verdict
+		run.Outputs = report.Outputs
 	}
 }
 
@@ -680,6 +683,9 @@ func newRunHistory(t *ticket.Ticket, run agentRun, agent, stage string, index in
 		Summary: runSummary(t.Summary, run.FinalMessage), SessionKind: run.SessionKind, SessionRef: run.SessionRef, RawLogID: run.RawLogID,
 		RunOutcome: ticket.RunOutcome(run.Outcome), OutcomeReason: run.OutcomeReason, InvocationID: run.Execution.Invocation.ID}
 	h.Verdict, h.NextStep, h.Wait = run.Verdict, run.NextStep, run.WaitState.Clone()
+	if run.Outcome == "complete" && !run.ForcePause {
+		h.Outputs = run.Outputs.Clone()
+	}
 	setGraphHistoryProvenance(&h, run.Execution)
 	return &h
 }

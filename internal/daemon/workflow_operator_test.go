@@ -111,6 +111,10 @@ func TestWorkflowDaemonRestartResumesVisit(t *testing.T) {
 			cfg := h.defaultConfig(agentKindClaude, "true")
 			claudeDir := t.TempDir()
 			cfg.Environment = map[string]string{"CLAUDE_CONFIG_DIR": claudeDir}
+			if tc.kind == agentKindPi {
+				cfg.SystemPrompt = t.TempDir() + "/system prompt.md"
+				require.NoError(t, os.WriteFile(cfg.SystemPrompt, []byte("Keep the configured stage instructions."), 0o600))
+			}
 			graph := workflowAdmissionGraph()
 			if tc.kind == "" {
 				graph.Nodes[0] = config.WorkflowNode{ID: "work", Type: "check", Command: "exit 0", Timeout: config.Duration{Duration: time.Minute}}
@@ -224,6 +228,23 @@ func TestWorkflowDaemonRestartResumesVisit(t *testing.T) {
 				assert.Contains(t, renderedPrompt(resumed), "Publish an invocation-bound version 2 result")
 			} else if tc.resumeFlag != "" {
 				assert.NotContains(t, resumed.Args, tc.resumeFlag)
+			}
+			if tc.kind != "" {
+				for _, call := range append([]RunnerParams{launch}, launches...) {
+					i := slices.Index(call.Args, "--append-system-prompt")
+					require.GreaterOrEqual(t, i, 0)
+					brief := call.Args[i+1]
+					if tc.kind == agentKindPi {
+						require.Equal(t, cfg.SystemPrompt, brief)
+						next := slices.Index(call.Args[i+2:], "--append-system-prompt")
+						require.GreaterOrEqual(t, next, 0)
+						brief = call.Args[i+3+next]
+					}
+					assert.Contains(t, brief, "check which delivery actions already succeeded")
+					assert.Contains(t, brief, "Reuse verified results without repeating those writes")
+					assert.Contains(t, brief, "Reporting grants no permission")
+					assert.NotContains(t, renderedPrompt(call), "## Delivery outputs")
+				}
 			}
 		})
 	}

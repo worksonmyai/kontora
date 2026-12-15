@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/worksonmyai/kontora/internal/githubrepo"
 	"gopkg.in/yaml.v3"
 )
 
@@ -150,29 +151,19 @@ func validInputReference(inputType, field string, nested bool) bool {
 	return false
 }
 
-var (
-	githubOwnerPattern = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$`)
-	githubRepoPattern  = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,100}$`)
-)
-
-func ValidGitHubRepo(fullName string) bool {
-	owner, repo, ok := strings.Cut(fullName, "/")
-	return ok && githubOwnerPattern.MatchString(owner) && githubRepoPattern.MatchString(repo) && repo != "." && repo != ".."
-}
-
 func (p Project) GitHubRepository(projectKey string) string {
 	repo := p.GitHubRepo
 	if repo == "" {
 		repo = projectKey
 	}
-	if !ValidGitHubRepo(repo) {
+	if !githubrepo.ValidSlug(repo) {
 		return ""
 	}
 	return strings.ToLower(repo)
 }
 
 func (c *Config) ProjectForGitHubRepo(repo string) (string, Project, bool) {
-	if ValidGitHubRepo(repo) {
+	if githubrepo.ValidSlug(repo) {
 		for id, project := range c.Projects {
 			if strings.EqualFold(project.GitHubRepository(id), repo) {
 				return id, project, true

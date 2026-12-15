@@ -502,6 +502,28 @@ func (d *Daemon) runGraphAgent(ctx context.Context, t *ticket.Ticket, p spawnAge
 	return d.runAgentOnce(ctx, t, p, binary, nil), replacement
 }
 
+func graphAgentPrompts(agent config.Agent, rendered, brief string, inv session.Invocation) (string, string, string) {
+	rendered += graphResultInstructions(inv)
+	if !inv.AllowOutputs {
+		return rendered, brief, ""
+	}
+	switch {
+	case agent.IsPi():
+		// Pi treats each --append-system-prompt value as a possible file path.
+		return rendered, brief, graphOutputInstructions
+	case agent.IsClaude():
+		return rendered, brief + graphOutputInstructions, ""
+	default:
+		return rendered + graphOutputInstructions, brief, ""
+	}
+}
+
+const graphOutputInstructions = "\n\n## Delivery outputs\n" +
+	"If this node completed authorized delivery work, include verified metadata in the complete result's outputs.\n" +
+	"Read outputs.commit (sha, subject) from Git. Read outputs.pull_request (url, base_branch, head_branch, head_sha) from GitHub.\n" +
+	"On resume or retry, check which delivery actions already succeeded. Reuse verified results without repeating those writes.\n" +
+	"Omit outputs if there is no verified delivery work. Reporting grants no permission to commit, push, or open a pull request.\n"
+
 func graphResultInstructions(inv session.Invocation) string {
 	text := "\n\n## Workflow result\n"
 	if inv.ExitCodeCompletion {
@@ -620,6 +642,9 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		after = pipeline.AdvanceGraph(cfg.Pipelines[t.Pipeline].Graph, t.Stage, state, completion)
 	}
 	applyGraphPauseReason(&after, &run)
+	if after.Rejected {
+		run.Outputs = nil
+	}
 	finish := func(saved *ticket.Ticket) {
 		// Recovery invokes this callback after commit, when the task context may already be cancelled.
 		d.recordValidatedRun(context.WithoutCancel(root), node.ID, p.agentName, saved.Pipeline, run)

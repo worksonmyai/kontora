@@ -17,6 +17,7 @@ export default function (pi) {
     KONTORA_RESULT_AUTOMATION: process.env.KONTORA_RESULT_AUTOMATION,
     KONTORA_RESULT_RUN_NUMBER: process.env.KONTORA_RESULT_RUN_NUMBER,
     KONTORA_RESULT_VERDICTS: process.env.KONTORA_RESULT_VERDICTS,
+    KONTORA_RESULT_ALLOW_OUTPUTS: process.env.KONTORA_RESULT_ALLOW_OUTPUTS,
     KONTORA_EXIT_CODE_COMPLETION: process.env.KONTORA_EXIT_CODE_COMPLETION,
     KONTORA_WORKFLOW_EXECUTION_ID: process.env.KONTORA_WORKFLOW_EXECUTION_ID,
     KONTORA_NODE_VISIT_ID: process.env.KONTORA_NODE_VISIT_ID,
@@ -435,6 +436,31 @@ export default function (pi) {
     if (GRAPH_RESULT && declaredVerdicts.length) {
       resultProperties.verdict = { type: "string", enum: declaredVerdicts };
     }
+    const deliveryOutputs = GRAPH_RESULT && !RESULT_CONTEXT.KONTORA_RESULT_AUTOMATION &&
+      RESULT_CONTEXT.KONTORA_RESULT_ALLOW_OUTPUTS === "1";
+    if (deliveryOutputs) {
+      const text = { type: "string", minLength: 1 };
+      const sha = { type: "string", pattern: "^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$" };
+      resultProperties.outputs = {
+        type: "object",
+        minProperties: 1,
+        properties: {
+          commit: {
+            type: "object",
+            properties: { sha, subject: text },
+            required: ["sha", "subject"],
+            additionalProperties: false,
+          },
+          pull_request: {
+            type: "object",
+            properties: { url: text, base_branch: text, head_branch: text, head_sha: sha },
+            required: ["url", "base_branch", "head_branch", "head_sha"],
+            additionalProperties: false,
+          },
+        },
+        additionalProperties: false,
+      };
+    }
     if (GRAPH_RESULT) {
       pi.on("before_agent_start", function (event) {
         var contract = EXIT_CODE_COMPLETION
@@ -458,6 +484,21 @@ export default function (pi) {
         return { systemPrompt: event.systemPrompt + "\n\n" + contract };
       });
     }
+    // Pi can discard nulls and coerce scalars before execute receives them.
+    function checkOutputTypes(value, schema, field) {
+      if (schema.type === "string") {
+        if (typeof value !== "string") throw new Error(field + " must be a string.");
+        return;
+      }
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error(field + " must be a JSON object.");
+      }
+      for (const [key, child] of Object.entries(value)) {
+        if (!Object.hasOwn(schema.properties, key)) throw new Error("Unknown " + field + " field: " + key);
+        checkOutputTypes(child, schema.properties[key], field + "." + key);
+      }
+    }
+
     pi.registerTool({
       name: "kontora_result",
       label: RESULT_CONTEXT.KONTORA_RESULT_AUTOMATION ? "Automation Result" : "Stage Result",
@@ -473,6 +514,7 @@ export default function (pi) {
         "Submits literal JSON without a shell. " +
         "The payload must fit 32,768 UTF-8 bytes and contain no NUL. " +
         "Reporting does not kill the agent. Do not retry automatically on uncertain submission." +
+        (deliveryOutputs ? " Complete results may include outputs for a verified commit or GitHub pull request." : "") +
         (GRAPH_RESULT && declaredVerdicts.length
           ? " Complete results require one declared verdict: " + JSON.stringify(declaredVerdicts) + ". Blocked results may omit verdict."
           : ""),
@@ -483,12 +525,23 @@ export default function (pi) {
         additionalProperties: false,
       },
       executionMode: "sequential",
+      prepareArguments: function (args) {
+        if (args && Object.hasOwn(args, "outputs")) {
+          if (!deliveryOutputs || args.outcome !== "complete") throw new Error("Outputs require a complete graph agent result.");
+          checkOutputTypes(args.outputs, resultProperties.outputs, "outputs");
+        }
+        return args;
+      },
       execute: async function (_toolCallId, params, signal, _onUpdate, ctx) {
         var outcome = params && params.outcome;
         if (outcome !== "complete" && outcome !== "blocked" && !(SUPERVISOR_RESULT && outcome === "yield")) {
           throw new Error(SUPERVISOR_RESULT ? "Outcome must be yield, complete or blocked." : "Outcome must be complete or blocked.");
         }
         var payload = { outcome: outcome, summary: params.summary };
+        if (params.outputs !== undefined) {
+          if (!deliveryOutputs || outcome !== "complete") throw new Error("Outputs require a complete graph agent result.");
+          payload.outputs = params.outputs;
+        }
         for (var field of ["question", "children", "evidence"]) {
           if (params[field] === undefined) continue;
           // The daemon validates the shape; this only keeps other versions clean.

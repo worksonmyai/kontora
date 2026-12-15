@@ -1,5 +1,7 @@
 import { normalizeProjectPath } from './create.js';
-import { buildWorkflowGraph, conditionLabel, isPluginWaitKind, pluginWaitDescription, workflowWaitOutput } from './workflow_graph.js';
+import { parsePRLink } from './pr_field.js';
+import { storedTicketPR } from './ticket_inputs.js';
+import { buildWorkflowGraph, conditionLabel, isPluginWaitKind, pluginWaitDescription, workflowShortID as shortWorkflowID, workflowWaitOutput } from './workflow_graph.js';
 
 // Ticket store and app lifecycle: the columns, the initial load, the SSE
 // stream that keeps them current, and the per-ticket presentation helpers.
@@ -1534,11 +1536,52 @@ export function kontoraTickets() {
 
     workflowTraceText(x) {
       if (!x) return '';
-      const lines = (x.transitions || []).map(e => this.workflowTransitionText(e));
-      if (x.start_node) lines.unshift('Started at ' + x.start_node + ' (selected node)');
+      return [x.start_node && 'Started at ' + x.start_node + ' (selected node)',
+        ...(x.transitions || []).map(e => this.workflowTransitionText(e)), this.workflowTraceDetails(x)].filter(Boolean).join('\n');
+    },
+
+    workflowTraceDetails(x) {
+      if (!x) return '';
+      const lines = [];
       if (x.wake) lines.push('Wake: ' + x.wake.reason + ' · wait ' + x.wake.wait_id + ' · count ' + x.wake.count + (x.continuation ? ' · continuation (not a retry)' : '') + '\n' + (x.wake.output || '') + '\nNext: ' + (x.wake.next || ''));
       for (const w of x.wait_history || []) lines.push(this.workflowWaitText(w, 'Historical wait'));
       return lines.join('\n');
+    },
+
+    workflowShortID(id) {
+      return shortWorkflowID(id);
+    },
+
+    workflowPaneStatus(t, graph) {
+      const x = t?.graph_execution;
+      if (t?._graphDetailPending || !x) return null;
+      const end = graph.nodes.find(n => n.id === graph.current && n.type === 'end');
+      if (this.executionActive(t)) return { state: 'current', label: 'running · ' + graph.current };
+      if (t.status === 'paused' || end?.sink) return { state: 'paused', label: 'paused · ' + graph.current };
+      if (x.at_end || end) return { state: 'done', label: 'finished · ' + this.statusLabel(end?.status || t.archived_from || t.status) };
+      return { state: 'reached', label: [this.statusLabel(t.archived_from || t.status), graph.current].filter(Boolean).join(' · ') };
+    },
+
+    workflowPaneSummary(t, graph) {
+      if (!t?.graph_execution || t._graphDetailPending) return '';
+      const budgets = (t.graph_execution.loops || []).filter(loop => loop.used || loop.exhausted)
+        .map(loop => loop.node_id + ' ' + loop.used + '/' + (loop.max || '?') + (loop.exhausted ? ' exhausted' : ''));
+      return [graph.trace.runLabel, graph.trace.duration, ...budgets].filter(Boolean).join(' · ');
+    },
+
+    workflowPanePR(t) {
+      const url = storedTicketPR(t)?.url;
+      return url ? parsePRLink(url) : null;
+    },
+
+    async workflowCopy(text, label) {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        this.showToast(label + ' copied.');
+      } catch (_) {
+        this.showToast('Could not copy ' + label.toLowerCase() + '.');
+      }
     },
 
     workflowCurrentDefinition(t) {
@@ -1563,11 +1606,13 @@ export function kontoraTickets() {
       const paused = t?.status === 'paused';
       const cost = this.currentTicketCost();
       const releaseAvailable = !this.isMobile && !!this.workflowReleaseForm?.();
-      const now = x?.wait ? this.now : null;
-      const inputs = [definition, x, t?.history, running, paused, cost, releaseAvailable, now];
+      const now = x?.wait || running ? this.now : null;
+      const startedAt = running ? t.started_at : null;
+      const agent = running ? t.agent : null;
+      const inputs = [definition, x, t?.history, running, paused, cost, releaseAvailable, now, startedAt, agent];
       if (graphMemo && inputs.every((value, i) => value === graphMemo.inputs[i])) return graphMemo.value;
       const value = buildWorkflowGraph(definition, x, this.workflowRunRows(t, x), {
-        now: now || Date.now(), running, paused, releaseAvailable, runCost: index => this.ticketRunCost(index),
+        now: now || Date.now(), running, paused, startedAt, agent, releaseAvailable, runCost: index => this.ticketRunCost(index),
       });
       graphMemo = { inputs, value };
       return value;

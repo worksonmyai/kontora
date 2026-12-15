@@ -19,6 +19,7 @@ import { registerFloatingChatTests } from './floating_chat_browser.mjs';
 import { registerPRTemplateTests } from './pr_templates_browser.mjs';
 import { registerTicketInputTests } from './ticket_inputs_browser.mjs';
 import { registerSupervisorTests } from './supervisor_browser.mjs';
+import { registerWorkflowPolishTests } from './workflow_polish_browser.mjs';
 import {
   fixtureSession, fixtures as createFixtures, servePocketIDFixture, unloadFixtureDocuments, boardQueryPath, archiveQueryPath, archiveCountPath, ticketLookupPath,
   source, sourcePath, sourceName, secondSource, unavailablePath, longID, tail, stamp, liveTitle, liveBranch, liveAgent,
@@ -111,6 +112,7 @@ registerFloatingChatTests(test, withPage);
 registerPRTemplateTests(test, withPage);
 registerSupervisorTests(test, withPage);
 registerTicketInputTests(test, withPage);
+registerWorkflowPolishTests(test, withPage);
 
 // Bindings are used only to locate existing controls; tests never call mutating
 // component methods or replace application state. :visible excludes x-show's inactive UI.
@@ -3652,7 +3654,7 @@ for (const [width, mode] of [[1280, 'confirm'], [320, 'confirm'], [320, 'lost ac
         scope = workflowInspector(pane);
         await page.evaluate(id => { Alpine.$data(document.body).workflowRestartPreview = { key: id, node: 'fix-review', error: 'Preview again.' }; }, record.id);
         await expect(scope.getByRole('alert')).toHaveText('Preview again.');
-        await scope.getByRole('button', { name: /restart from here/ }).click();
+        await scope.getByRole('button', { name: 'Restart from fix-review', exact: true }).click();
       } else {
         const disclosure = page.locator('details').filter({ has: page.locator('summary', { hasText: 'Workflow graph ·' }) }).filter({ visible: true });
         await disclosure.locator('summary', { hasText: 'Workflow graph ·' }).click();
@@ -3671,7 +3673,7 @@ for (const [width, mode] of [[1280, 'confirm'], [320, 'confirm'], [320, 'lost ac
       await confirmation.getByRole('button', { name: 'Cancel' }).click();
       await expect(confirmation).toHaveCount(0);
       assert.deepEqual(posts, [], 'cancel sends no restart');
-      if (width >= 1024) await scope.getByRole('button', { name: /restart from here/ }).click();
+      if (width >= 1024) await scope.getByRole('button', { name: 'Restart from fix-review', exact: true }).click();
       else await scope.getByRole('button', { name: 'Preview restart' }).click();
       await confirmation.getByRole('button', { name: 'Restart from fix-review' }).click();
       await expect.poll(() => posts.length).toBe(1);
@@ -3718,7 +3720,7 @@ for (const width of [390, 1280]) test(`workflow graph archive is read-only / ${w
     await expect(inspector.getByText('tests-visit', { exact: true })).toBeVisible();
     await pane.getByText('Current configuration', { exact: true }).click();
     await expect(pane.getByText(/tests\.pass -> new/)).toBeVisible();
-    await pane.getByText('Full trace and runs', { exact: true }).click();
+    await pane.getByText('Previous executions', { exact: true }).click();
     await pane.getByText('Previous execution: older', { exact: true }).click();
     await expect(pane.getByText('r2: tests.fail -> inspect', { exact: true })).toBeVisible();
     await expect(archive.getByRole('region', { name: 'Workflow release' })).toHaveCount(0);

@@ -1,8 +1,8 @@
 const TRACE_TEXT = 'whitespace-pre-wrap break-words';
 
-const RUN_ROWS = execution => `
+const RUN_ROWS = rows => `
   <ul>
-    <template x-for="row in workflowRunRows(selectedTicket, ${execution})" :key="row.key">
+    <template x-for="row in ${rows}" :key="row.key">
       <li class="py-1">
         <span x-text="row.label"></span>
         <span x-show="row.history.run_outcome" x-text="' · ' + runOutcomeLabel(row.history)"></span>
@@ -15,20 +15,23 @@ const RUN_ROWS = execution => `
     </template>
   </ul>`;
 
+const PREVIOUS_RUNS = () => `
+  <template x-for="previous in selectedTicket?.graph_execution?.previous_executions || []" :key="previous.execution_id">
+    <details>
+      <summary x-text="'Previous execution: ' + workflowShortID(previous.execution_id) + (previous.start_node ? ' · started at ' + previous.start_node : '')" :title="previous.execution_id"></summary>
+      <pre class="${TRACE_TEXT}" x-text="workflowTraceText(previous)"></pre>
+      <pre x-show="previous.wait" class="${TRACE_TEXT}" x-text="workflowWaitText(previous.wait, 'Retained wait')"></pre>
+      ${RUN_ROWS('workflowRunRows(selectedTicket, previous)')}
+    </details>
+  </template>`;
+
 const EXECUTION_HISTORY = `
     <template x-if="selectedTicket?.graph_execution && !selectedTicket._graphDetailPending">
       <details>
         <summary>Full trace and runs</summary>
         <pre class="${TRACE_TEXT}" x-text="workflowTraceText(selectedTicket?.graph_execution) || 'No transitions recorded.'"></pre>
-        ${RUN_ROWS('selectedTicket?.graph_execution')}
-        <template x-for="previous in selectedTicket?.graph_execution?.previous_executions || []" :key="previous.execution_id">
-          <details>
-            <summary x-text="'Previous execution: ' + previous.execution_id + (previous.start_node ? ' · started at ' + previous.start_node : '')"></summary>
-            <pre class="${TRACE_TEXT}" x-text="workflowTraceText(previous)"></pre>
-            <pre x-show="previous.wait" class="${TRACE_TEXT}" x-text="workflowWaitText(previous.wait, 'Retained wait')"></pre>
-            ${RUN_ROWS('previous')}
-          </details>
-        </template>
+        ${RUN_ROWS('workflowRunRows(selectedTicket, selectedTicket?.graph_execution)')}
+        ${PREVIOUS_RUNS()}
       </details>
     </template>`;
 
@@ -180,107 +183,210 @@ export const DETAIL_WORKFLOW_RELEASE = `
 
 const FACTS = entries => `
   <dl class="workflow-facts">
-    <template x-for="([label, value]) in ${entries}" :key="label">
-      <div class="contents"><dt x-text="label"></dt><dd x-text="value"></dd></div>
+    <template x-for="([label, value, note]) in ${entries}" :key="label">
+      <div class="contents"><dt x-text="label"></dt><dd><span x-text="value"></span> <span class="workflow-muted" x-show="note" x-text="note"></span></dd></div>
     </template>
   </dl>`;
+
+const PAUSE_ICON = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.7"/><path d="M2.7 9.3l6.6-6.6"/></svg>';
+const PAUSE_STUB = `<svg width="32" height="12" viewBox="0 0 32 12" aria-hidden="true"><path stroke-dasharray="2 3" d="M0 6h17"/><circle cx="25" cy="6" r="4.7"/><path d="M21.7 9.3l6.6-6.6"/></svg>`;
+
+const TRACE_TABLE = `
+  <section class="rail-card workflow-trace" aria-label="Trace" x-show="selectedTicket?.graph_execution">
+    <header class="workflow-trace-header">
+      <h3 class="side-label">Trace</h3>
+      <span x-text="(selectedTicket?.graph_execution?.transitions?.length || 0) + ((selectedTicket?.graph_execution?.transitions?.length || 0) === 1 ? ' transition' : ' transitions') + ' · revision ' + selectedTicket?.graph_execution?.revision"></span>
+      <button type="button" class="workflow-link" :disabled="!workflowTraceText(selectedTicket?.graph_execution)"
+              @click="workflowCopy(workflowTraceText(selectedTicket?.graph_execution), 'Trace')">Copy as text</button>
+    </header>
+    <p class="workflow-trace-start" x-show="selectedTicket?.graph_execution?.start_node" x-text="'Started at ' + selectedTicket?.graph_execution?.start_node + ' (selected node)'"></p>
+    <div class="workflow-trace-scroll" tabindex="0" role="region" aria-label="Workflow transitions">
+      <table class="workflow-trace-table" aria-label="Workflow transitions">
+        <thead><tr><th scope="col">Rev</th><th scope="col">Transition</th><th scope="col">Result</th><th scope="col">Time</th></tr></thead>
+        <tbody>
+          <template x-for="row in graph.trace.rows" :key="row.key">
+            <tr :data-state="row.state" :data-selected="row.from === inspectedNode?.id">
+              <td x-text="row.key === 'live' ? 'now' : 'r' + row.revision"></td>
+              <td><span class="workflow-trace-transition">
+                <i class="workflow-trace-marker" :data-type="row.type" :data-numbered="!!row.order" aria-hidden="true" x-text="row.order || ''"></i>
+                <span x-text="row.from"></span><span class="workflow-muted" x-show="row.port" x-text="row.port + ' →'"></span><span x-show="row.to" x-text="row.to"></span>
+              </span></td>
+              <td :class="{ 'workflow-verdict': row.verdict && row.verdict !== 'approved' }" x-text="row.result || '—'"></td>
+              <td x-text="row.duration || '—'"></td>
+            </tr>
+          </template>
+          <tr x-show="!graph.trace.rows.length"><td colspan="4">No transitions recorded.</td></tr>
+        </tbody>
+        <tfoot><tr><th scope="row">Total</th><td x-text="graph.trace.runLabel + ' · ' + graph.trace.decisions"></td><td></td><td x-text="graph.trace.duration || '—'"></td></tr></tfoot>
+      </table>
+    </div>
+  </section>`;
 
 export const DETAIL_WORKFLOW = `
   <section class="workflow-pane" aria-label="Workflow graph" data-workflow-graph
            x-data="{ get graph() { return workflowGraph(selectedTicket) }, get inspectedNode() { return workflowInspectedNode(this.graph) } }">
     <header class="workflow-graph-header">
-      <h2 class="side-label">graph</h2>
-      <span x-show="!selectedTicket?._graphDetailPending && selectedTicket?.graph_execution"
-            x-text="selectedTicket?.graph_execution?.execution_id + ' · revision ' + selectedTicket?.graph_execution?.revision"></span>
-      <div class="workflow-legend" aria-label="Graph legend">
-        <span><i data-key="ran" aria-hidden="true"></i>ran</span>
-        <span><i data-key="failed" aria-hidden="true"></i>failed</span>
-        <span><i data-key="current" aria-hidden="true"></i>current</span>
-        <span><i data-key="idle" aria-hidden="true"></i>not taken</span>
-        <span><i data-key="next" aria-hidden="true"></i>possible next</span>
-        <span x-show="graph.inspection" x-text="'⊘ ends at ' + graph.inspection"></span>
+      <div class="workflow-heading">
+        <div class="workflow-heading-title">
+          <h2 class="side-label">Workflow</h2>
+          <template x-for="status in [workflowPaneStatus(selectedTicket, graph)].filter(Boolean)" :key="status.state">
+            <span class="waiting-chip" :data-state="status.state"><span class="waiting-dot" aria-hidden="true"></span><span x-text="status.label"></span></span>
+          </template>
+        </div>
+        <p class="workflow-summary" x-show="selectedTicket?.graph_execution && !selectedTicket._graphDetailPending">
+          <span x-text="workflowPaneSummary(selectedTicket, graph)"></span>
+          <template x-if="workflowPanePR(selectedTicket)">
+            <span> · <a class="workflow-link" :href="workflowPanePR(selectedTicket).url" target="_blank" rel="noopener noreferrer" x-text="'PR #' + workflowPanePR(selectedTicket).number"></a></span>
+          </template>
+        </p>
       </div>
-      <button class="workflow-restart" type="button" x-show="currentView !== 'archive' && canRestartGraph()"
-              :disabled="lifecycleBusy(selectedTicket) || !!selectedTicket?._graphDetailPending" @click="restartGraphWorkflow()"
-              :data-tip-t="'Starts a new execution at ' + (graph.entry || 'the configured entry') + ' with fresh loop counters. History and worktree are kept.'">↻ restart at entry</button>
+      <div class="workflow-header-actions">
+        <template x-if="!selectedTicket?._graphDetailPending && selectedTicket?.graph_execution?.execution_id">
+          <span class="workflow-execution-id">
+            <span :title="selectedTicket.graph_execution.execution_id" x-text="workflowShortID(selectedTicket.graph_execution.execution_id) + ' · revision ' + selectedTicket.graph_execution.revision"></span>
+            <button type="button" class="workflow-link workflow-copy-id" aria-label="Copy execution ID" title="Copy execution ID"
+                    @click="workflowCopy(selectedTicket.graph_execution.execution_id, 'Execution ID')">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1"/><path d="M3.5 10.5h-1v-8h8v1"/></svg>
+            </button>
+          </span>
+        </template>
+        <button class="workflow-button" type="button" x-show="currentView !== 'archive' && canRestartGraph()"
+                :disabled="lifecycleBusy(selectedTicket) || !!selectedTicket?._graphDetailPending" @click="restartGraphWorkflow()"
+                :data-tip-t="'Starts a new execution at ' + (graph.entry || 'the configured entry') + ' with fresh loop counters. History and worktree are kept.'">Restart at entry</button>
+      </div>
     </header>
     <p x-show="graph.unmatched" class="workflow-notice">Some recorded transitions are missing from the current configuration. See the full trace below.</p>
     <p x-show="selectedTicket?.last_error" class="workflow-notice" x-text="selectedTicket?.last_error"></p>
-    <div class="workflow-graph-body" :data-empty="String(!graph.nodes.length)">
-      <div class="workflow-graph-viewport" x-show="graph.nodes.length" role="region" aria-label="Workflow nodes" tabindex="0">
-        <div class="workflow-canvas" :style="{width: graph.width + 'px', height: graph.height + 'px'}">
+    <div class="workflow-graph-body">
+      <div class="workflow-graph-card" x-show="graph.nodes.length" :style="{ '--canvas-width': graph.width + 'px' }">
+        <div class="workflow-graph-viewport" role="region" aria-label="Workflow nodes" tabindex="0">
+          <div class="workflow-canvas" :style="{width: graph.width + 'px', height: graph.height + 'px'}">
+          <template x-for="entry in graph.nodes.filter(n => n.id === graph.entry)" :key="entry.id">
+            <div class="workflow-entry" :style="{left: entry.x + 'px', top: (entry.y - entry.h / 2) + 'px'}" aria-hidden="true">
+              Entry<svg width="10" height="13" viewBox="0 0 10 13"><path d="M5 0v8M2 7l3 5 3-5"/></svg>
+            </div>
+          </template>
           <template x-for="edge in graph.edges" :key="edge.key">
             <div class="workflow-edge" :data-state="edge.state">
               <svg :width="graph.width" :height="graph.height" aria-hidden="true" focusable="false">
                 <path :d="edge.d"></path><polygon :points="edge.arrow"></polygon>
               </svg>
-              <span class="workflow-edge-label" :data-side="edge.labelSide" :style="{left: edge.labelX + 'px', top: edge.labelY + 'px'}" x-text="edge.label"></span>
+              <span class="workflow-edge-label" x-show="!edge.quiet" :data-side="edge.labelSide" :style="{left: edge.labelX + 'px', top: edge.labelY + 'px'}" x-text="edge.label"></span>
             </div>
           </template>
           <template x-for="node in graph.nodes" :key="node.id">
-            <button type="button" class="workflow-node" :data-node="node.id" :data-type="node.type" :data-state="node.state"
-                    :aria-pressed="inspectedNode?.id === node.id" :aria-current="node.current ? 'step' : null"
-                    :aria-label="node.id + ', ' + node.typeLabel + ', ' + node.statusLabel" :title="node.id + (node.sub ? ' · ' + node.sub : '')"
-                    :style="{left: node.x + 'px', top: node.y + 'px', width: node.w + 'px', height: node.h + 'px'}"
-                    @click="workflowSelectNode(node.id)">
-              <template x-if="!['condition', 'loop', 'end'].includes(node.type)">
-                <span class="workflow-node-shape workflow-node-box">
-                  <span class="workflow-node-row"><strong x-text="node.id"></strong><span class="workflow-type" x-text="node.typeLabel"></span></span>
-                  <span class="workflow-node-row"><span class="workflow-node-sub" x-text="node.sub"></span>
-                    <span class="workflow-pips" aria-hidden="true">
-                      <template x-for="visit in node.visits" :key="visit.key">
-                        <span class="workflow-pip-group" :class="{ 'workflow-pip-retry': visit.attempts.length > 1 }">
-                          <template x-for="a in visit.attempts" :key="a.key"><i :data-state="a.state" :title="a.outcome"></i></template>
+            <div class="workflow-node-position" :data-type="node.type" :data-exit-side="node.exitSide"
+                 :style="{left: node.x + 'px', top: node.y + 'px', width: node.w + 'px', height: node.h + 'px'}">
+              <button type="button" class="workflow-node" :data-node="node.id" :data-type="node.type" :data-state="node.state" :data-live="node.live"
+                      :aria-pressed="inspectedNode?.id === node.id" :aria-current="node.current ? 'step' : null"
+                      :aria-label="[node.id, node.typeLabel, node.statusLabel.replaceAll('_', ' '), node.order.length ? 'step ' + node.order.join(', ') : ''].filter(Boolean).join(', ')"
+                      :title="[node.id, node.detail, node.duration].filter(Boolean).join(' · ')" @click="workflowSelectNode(node.id)">
+                <template x-if="!['condition', 'loop', 'end'].includes(node.type)">
+                  <span class="workflow-node-shape workflow-node-box">
+                    <span class="workflow-order" aria-hidden="true" x-text="node.order.join('·')"></span>
+                    <span class="workflow-node-lines">
+                      <span class="workflow-node-row"><strong x-text="node.id"></strong><span class="workflow-node-duration" x-text="node.duration || '—'"></span></span>
+                      <span class="workflow-node-row"><span class="workflow-node-sub" :class="{ 'workflow-verdict': node.verdict && node.verdict !== 'approved' && !node.live }" x-text="node.detail"></span>
+                        <span class="workflow-pips" aria-hidden="true">
+                          <template x-for="visit in node.visits.filter(v => v.attempts.length > 1)" :key="visit.key">
+                            <span class="workflow-pip-group workflow-pip-retry">
+                              <template x-for="a in visit.attempts" :key="a.key"><i :data-state="a.state" :title="a.outcome"></i></template>
+                            </span>
+                          </template>
                         </span>
-                      </template>
+                      </span>
                     </span>
                   </span>
-                </span>
-              </template>
-              <template x-if="node.type === 'condition' || node.type === 'loop'">
-                <span class="workflow-node-control">
-                  <span class="workflow-node-shape"><span x-show="node.type === 'loop'" x-text="node.counter"></span></span>
-                  <span class="workflow-node-label" :data-side="node.labelSide" aria-hidden="true">
-                    <strong x-text="node.id"></strong><span x-text="node.sub"></span>
-                    <template x-for="exit in node.exits" :key="exit.port"><span class="workflow-exit" :data-state="exit.state" :title="'Ends at ' + exit.to" x-text="exit.port + ' ⊘'"></span></template>
+                </template>
+                <template x-if="node.type === 'condition' || node.type === 'loop'">
+                  <span class="workflow-node-control">
+                    <span class="workflow-node-shape"><span x-show="node.type === 'loop'" x-text="node.counter"></span></span>
+                    <span class="workflow-node-label" :data-side="node.labelSide" aria-hidden="true">
+                      <strong x-text="node.id"></strong><span x-text="node.sub"></span>
+                      <span class="workflow-route" x-show="node.routed && node.type === 'condition'" x-text="node.routed"></span>
+                      <span class="workflow-verdict" x-show="node.type === 'loop' && node.exhausted">exhausted</span>
+                    </span>
                   </span>
-                </span>
-              </template>
-              <template x-if="node.type === 'end'">
-                <span class="workflow-node-shape workflow-node-end"><span class="workflow-end-icon" aria-hidden="true" x-text="node.sink ? '⊘' : '■'"></span><strong x-text="node.id"></strong><span class="workflow-node-sub" x-text="node.sub"></span></span>
-              </template>
-              <span class="workflow-exits" x-show="!['condition', 'loop'].includes(node.type) && node.exits.length" aria-hidden="true">
-                <template x-for="exit in node.exits" :key="exit.port"><span class="workflow-exit" :data-state="exit.state" :title="'Ends at ' + exit.to" x-text="'⊘ ' + exit.port"></span></template>
+                </template>
+                <template x-if="node.type === 'end'">
+                  <span class="workflow-node-shape workflow-node-end"><i aria-hidden="true"></i><strong x-text="node.id"></strong><span class="workflow-node-sub" x-text="node.status ? '· ' + node.status : ''"></span></span>
+                </template>
+              </button>
+              <span class="workflow-exits" x-show="node.exits.length">
+                <template x-for="exit in node.exits" :key="exit.port">
+                  <span class="workflow-exit" role="img" :data-state="exit.state" :title="exit.port + ' → ' + exit.to + ', pauses the ticket'" :aria-label="exit.port + ' → ' + exit.to + ', pauses the ticket'">${PAUSE_STUB}</span>
+                </template>
               </span>
-            </button>
+            </div>
           </template>
+          </div>
+        </div>
+        <div class="workflow-legend" aria-label="Graph legend">
+          <span><i data-key="ran" aria-hidden="true"></i>ran, in order</span>
+          <span><i data-key="failed" aria-hidden="true"></i>failed</span>
+          <span><i data-key="current" aria-hidden="true"></i>current</span>
+          <span><i data-key="idle" aria-hidden="true"></i>not taken</span>
+          <span><i data-key="next" aria-hidden="true"></i>possible next</span>
+          <span x-show="graph.inspection">${PAUSE_ICON}<span x-text="'failure pauses at ' + graph.inspection"></span></span>
+          <span>unlabelled edges = complete</span>
         </div>
       </div>
+      <div class="workflow-graph-rail">
       <aside class="rail-card workflow-inspector" aria-label="Node inspector">
         <p x-show="selectedTicket?._graphDetailPending" x-text="ticketDetailRefreshError ? 'Execution detail unavailable.' : 'Recorded execution details have not loaded yet'"></p>
         <p x-show="!graph.nodes.length">No graph is configured for this pipeline.</p>
         <template x-for="node in [inspectedNode].filter(Boolean)" :key="node.id">
-          <div class="workflow-inspector-content" :data-state="node.state">
+          <div class="workflow-inspector-content" :data-state="node.state" :data-live="node.live">
             <header class="workflow-inspector-header">
               <h3 x-text="node.id"></h3><span class="workflow-type" x-text="node.typeLabel"></span>
-              <span class="waiting-chip"><span class="waiting-dot" aria-hidden="true"></span><span x-text="node.statusLabel"></span></span>
+              <span class="waiting-chip"><span class="waiting-dot" aria-hidden="true"></span><span x-text="node.live ? 'running' : node.statusLabel.replaceAll('_', ' ')"></span></span>
             </header>
-            <p x-text="node.description"></p>
-            ${FACTS('node.config')}
-            <div class="workflow-restart-from" x-show="currentView !== 'archive' && workflowCanRestartFrom(node)">
-              <button type="button" class="workflow-restart" x-show="!workflowRestartPreviewFor(node.id)?.preview && !workflowRestartPreviewFor(node.id)?.loading" :disabled="lifecycleBusy(selectedTicket)"
-                      @click="openWorkflowRestartPreview(node.id)"
-                      :data-tip-t="'Previews a new execution that starts at ' + node.id + ' and follows its configured exits.'">↻ restart from here</button>
-              ${RESTART_FROM_CONFIRM('node.id')}
+            <p class="workflow-step" x-show="node.step" x-text="node.step"></p>
+            <template x-if="node.live && graph.trace.workingOn">
+              <div class="workflow-working-on">
+                <div><h4 class="side-label">Working on</h4>
+                  <span x-text="'from ' + graph.trace.workingOn.node + ' · r' + graph.trace.workingOn.revision"></span>
+                  <span class="workflow-verdict" x-show="graph.trace.workingOn.verdict" x-text="graph.trace.workingOn.verdict"></span>
+                </div>
+                <p x-text="graph.trace.workingOn.reason"></p>
+              </div>
+            </template>
+            <template x-if="!node.live && node.last?.reason">
+              <div><h4 class="side-label">Outcome</h4><p class="workflow-outcome" x-text="node.last.reason"></p></div>
+            </template>
+            <p x-show="!node.last?.reason && (!node.live || !graph.trace.workingOn)" x-text="node.description"></p>
+            ${FACTS('node.facts')}
+            <section x-show="node.ports.length" class="workflow-port-section" aria-label="Exits">
+              <h4 class="side-label">Exits</h4>
+              <ul class="workflow-ports">
+                <template x-for="port in node.ports" :key="port.port + ':' + port.to">
+                  <li :data-state="port.state"><i aria-hidden="true"></i><span x-text="port.port"></span><span class="workflow-muted" aria-hidden="true">→</span><strong x-text="port.to"></strong>
+                    <span class="workflow-port-status" x-text="[
+                      port.state === 'taken' || port.state === 'fail' ? 'taken' + (port.revision == null ? '' : ' · r' + port.revision) : '',
+                      port.pauses ? 'pauses the ticket' : port.next ? (port.port === 'complete' || port.port === 'pass' ? 'next on success' : 'possible next') : '',
+                    ].filter(Boolean).join(' · ')"></span>
+                  </li>
+                </template>
+              </ul>
+            </section>
+            <div class="workflow-inspector-actions" x-show="currentView !== 'archive' && (node.live || node.last?.row && workflowCanOpenRun(selectedTicket, node.last.row) || workflowCanRestartFrom(node))">
+              <button type="button" class="workflow-button workflow-button-link" x-show="node.live && hasLiveTerminal(selectedTicket)" @click="switchTab('session')">Watch session</button>
+              <button type="button" class="workflow-button workflow-button-link" x-show="node.last?.row && workflowCanOpenRun(selectedTicket, node.last.row)" @click="openWorkflowRun(node.last.row)">Open activity <span aria-hidden="true">↗</span></button>
+              <button type="button" class="workflow-button" x-show="(node.live && ticketCanControl(selectedTicket) || workflowCanRestartFrom(node)) && !workflowRestartPreviewFor(node.id)?.preview && !workflowRestartPreviewFor(node.id)?.loading"
+                      :disabled="node.live || lifecycleBusy(selectedTicket)" @click="openWorkflowRestartPreview(node.id)" x-text="'Restart from ' + node.id"></button>
+              <span x-show="node.live && ticketCanControl(selectedTicket)">Restart is available once the run stops.</span>
             </div>
-            <div class="workflow-inspector-records" x-show="!selectedTicket?._graphDetailPending">
+            <template x-if="currentView !== 'archive' && workflowCanRestartFrom(node)">
+              <div class="workflow-restart-from">${RESTART_FROM_CONFIRM('node.id')}</div>
+            </template>
+            <div class="workflow-inspector-records" x-show="!selectedTicket?._graphDetailPending && (node.showVisits || node.decisions.length || !node.visits.length)">
               <p x-show="node.current && currentView !== 'archive' && !isSecondary(selectedTicket) && selectedTicket?.graph_execution?.wait?.kind !== 'human' && selectedTicket?.graph_execution?.wait"
                  x-text="workflowReleaseInstructions(selectedTicket)"></p>
               ${PLUGIN_RELEASE_RECIPE('node.current')}
-              <h4 class="side-label" x-show="node.visits.length" x-text="node.visits.length + (node.visits.length === 1 ? ' visit' : ' visits')"></h4>
-              <template x-for="visit in node.visits" :key="visit.key">
+              <h4 class="side-label" x-show="node.showVisits" x-text="node.visits.length + (node.visits.length === 1 ? ' visit' : ' visits')"></h4>
+              <template x-for="visit in node.showVisits ? node.visits : []" :key="visit.key">
                 <article class="workflow-visit">
-                  <div class="workflow-visit-header"><strong x-text="visit.id"></strong><span x-text="visit.meta"></span></div>
+                  <div class="workflow-visit-header"><strong :title="visit.id" x-text="workflowShortID(visit.id)"></strong><span x-text="visit.meta"></span></div>
                   <template x-for="a in visit.attempts" :key="a.key">
                     <div class="workflow-attempt" :data-state="a.state">
                       <div class="workflow-attempt-header">
@@ -313,20 +419,32 @@ export const DETAIL_WORKFLOW = `
           </div>
         </template>
       </aside>
+      <div class="workflow-recorded text-xs text-tx-3" x-show="!selectedTicket?._graphDetailPending">
+        ${TRACE_TABLE}
+      </div>
+      </div>
     </div>
     <div class="workflow-recorded text-xs text-tx-3" x-show="!selectedTicket?._graphDetailPending">
+      <details x-show="graph.trace.unmatchedRuns.length">
+        <summary>Runs without a recorded transition</summary>
+        ${RUN_ROWS('graph.trace.unmatchedRuns')}
+      </details>
+      <details x-show="selectedTicket?.graph_execution?.previous_executions?.length">
+        <summary>Previous executions</summary>
+        ${PREVIOUS_RUNS()}
+      </details>
+      <details>
+        <summary><span>Current configuration</span> <span class="workflow-muted">Configured nodes and exits</span></summary>
+        <pre class="${TRACE_TEXT}" x-text="workflowConfigText(workflowCurrentDefinition(selectedTicket))"></pre>
+      </details>
       <details x-show="selectedTicket?.graph_execution">
-        <summary>Debug info</summary>
+        <summary><span>Debug info</span> <span class="workflow-muted">Execution ID, cursor and recorded results</span></summary>
         <p class="${TRACE_TEXT}" x-text="workflowCursorText(selectedTicket)"></p>
+        <pre class="${TRACE_TEXT}" x-show="workflowTraceDetails(selectedTicket?.graph_execution)" x-text="workflowTraceDetails(selectedTicket?.graph_execution)"></pre>
       </details>
       <details x-show="selectedTicket?.graph_execution?.wait && !graph.nodes.some(n => n.id === graph.current)" :open="workflowWaitEvidenceOpen()">
         <summary @click="workflowClickWaitEvidence(selectedTicket?.graph_execution?.wait, $event)">Current wait evidence</summary>
         <pre class="${TRACE_TEXT}" x-text="workflowWaitText(selectedTicket?.graph_execution?.wait)"></pre>
-      </details>
-      ${EXECUTION_HISTORY}
-      <details>
-        <summary>Current configuration</summary>
-        <pre class="${TRACE_TEXT}" x-text="workflowConfigText(workflowCurrentDefinition(selectedTicket))"></pre>
       </details>
     </div>
   </section>`;

@@ -6,11 +6,16 @@ import { buildWorkflowGraph } from '../ui/workflow_graph.js';
 const nodesOf = rows => rows.map(([id, type, extra]) => ({ id, type, ...extra }));
 const edgesOf = rows => rows.map(([from, port, to, state = 'idle', count = 0]) => ({ from, to, port, state, count, label: port }));
 const byId = graph => Object.fromEntries(graph.nodes.map(node => [node.id, node]));
+const collapsed = port => ({ exits: [{ port, to: 'inspection', state: 'idle' }] });
+const edgeStart = edge => edge.d.slice(1).split(' ', 2).map(Number);
+const arrowTip = edge => edge.arrow.split(' ', 1)[0].split(',').map(Number);
+const verticalGap = (a, b) => b.y - a.y - (a.h + b.h) / 2;
 
 const starterNodes = nodesOf([
-  ['repair', 'agent'], ['implement', 'agent'], ['tests', 'check'], ['review', 'agent'],
+  ['repair', 'agent'], ['implement', 'agent', collapsed('failed')], ['tests', 'check'], ['review', 'agent'],
   ['approved', 'condition'], ['release', 'wait'], ['handoff', 'end', { status: 'human_review' }],
-  ['repairable', 'condition'], ['repair-budget', 'loop'],
+  ['repairable', 'condition', { sub: 'exit_code = 1', ...collapsed('false') }],
+  ['repair-budget', 'loop', collapsed('exhausted')],
 ]);
 const starterEdges = edgesOf([
   ['implement', 'complete', 'tests', 'taken'], ['tests', 'pass', 'review', 'taken'],
@@ -29,6 +34,10 @@ function assertGeometry(graph) {
   for (const [i, a] of nodes.entries()) {
     inBounds(a.x - a.w / 2, a.y - a.h / 2);
     inBounds(a.x + a.w / 2, a.y + a.h / 2);
+    if (a.exits?.length) {
+      if (a.exitSide === 'bottom') inBounds(a.x, a.y + a.h / 2 + 34);
+      else inBounds(a.x + a.w / 2 + 34, a.y);
+    }
     for (const b of nodes.slice(i + 1)) {
       assert.ok(Math.abs(a.x - b.x) >= (a.w + b.w) / 2 || Math.abs(a.y - b.y) >= (a.h + b.h) / 2,
         `${a.id} overlaps ${b.id}`);
@@ -47,28 +56,28 @@ function assertGeometry(graph) {
 
 test('matches the G2A starter projection independent of input order and edge state', () => {
   const layout = layoutWorkflowGraph('implement', starterNodes, starterEdges);
-  assert.deepEqual([layout.width, layout.height], [540, 590]);
+  assert.deepEqual([layout.width, layout.height], [580, 692]);
   assert.deepEqual(Object.fromEntries(layout.nodes.map(({ id, x, y, w, h, labelSide }) => [id, [x, y, w, h, labelSide]])), {
-    implement: [370, 32, 150, 50, undefined],
-    tests: [370, 128, 150, 50, undefined],
-    review: [370, 312, 150, 50, undefined],
-    approved: [370, 398, 26, 26, 'right'],
-    release: [370, 480, 150, 50, undefined],
-    handoff: [370, 562, 170, 26, undefined],
-    repairable: [120, 128, 26, 26, 'above'],
-    'repair-budget': [120, 214, 36, 36, 'left'],
-    repair: [120, 312, 150, 50, undefined],
+    implement: [420, 69, 200, 58, undefined],
+    tests: [420, 171, 200, 58, undefined],
+    review: [420, 358, 200, 58, undefined],
+    approved: [420, 453, 28, 28, 'left'],
+    release: [420, 548, 200, 58, undefined],
+    handoff: [420, 644, 140, 30, undefined],
+    repairable: [158, 171, 28, 28, 'left'],
+    'repair-budget': [158, 257, 40, 40, 'left'],
+    repair: [158, 358, 200, 58, undefined],
   });
   const fail = layout.edges.find(edge => edge.port === 'fail');
-  assert.equal(fail.d, 'M295 118 C228.1 118 203 128 143.1 128');
-  assert.equal(fail.arrow, '136.1,128 143.1,124.2 143.1,131.8');
-  assert.deepEqual([fail.labelX, fail.labelY, fail.labelSide], [215.6, 123, 'above']);
+  assert.equal(fail.d, 'M320 159 C252.8 159 227.2 159 167 159');
+  assert.equal(fail.arrow, '160,159 167,155.2 167,162.8');
+  assert.deepEqual([fail.labelX, fail.labelY, fail.labelSide], [240, 159, 'above']);
   const repeat = layout.edges.find(edge => edge.port === 'repeat');
-  assert.deepEqual([repeat.labelX, repeat.labelY, repeat.labelSide], [110, 259.5, 'left']);
+  assert.deepEqual([repeat.labelX, repeat.labelY, repeat.labelSide], [148, 303, 'left']);
   const back = layout.edges.find(edge => edge.from === 'repair');
-  assert.equal(back.d, 'M160 287 C160 203.2 211.2 140 288 140');
-  assert.equal(back.arrow, '295,140 288,143.8 288,136.2');
-  assert.deepEqual([back.labelX, back.labelY, back.labelSide], [196.1, 182.1, 'center']);
+  assert.equal(back.d, 'M218 329 C218 254.2 245.2 183 313 183');
+  assert.equal(back.arrow, '320,183 313,186.8 313,179.2');
+  assert.deepEqual([back.labelX, back.labelY, back.labelSide], [240.9, 227.9, 'center']);
   const idle = layoutWorkflowGraph('implement', starterNodes.toReversed(), starterEdges.toReversed().map(edge => ({ ...edge, state: 'idle' })));
   assert.deepEqual(idle.nodes.toReversed(), layout.nodes);
   assert.deepEqual(idle.edges.toReversed().map(edge => edge.d), layout.edges.map(edge => edge.d));
@@ -81,8 +90,63 @@ test('requires the actual starter topology, not just its node IDs', () => {
     starterEdges.map(edge => edge.port === 'pass' ? starterEdges[0] : edge),
   ]) {
     const layout = layoutWorkflowGraph('implement', starterNodes, edges);
-    assert.notDeepEqual([layout.width, layout.height], [540, 590]);
-    assert.equal(byId(layout).handoff.w, 132);
+    assert.notEqual(byId(layout).repairable.y, byId(layout).tests.y);
+    assert.equal(byId(layout).handoff.w, 140);
+    assertGeometry(layout);
+  }
+});
+
+test('fits a compact retry beside its card and keeps labels off the bypass', () => {
+  const nodes = nodesOf([
+    ['draft', 'action', collapsed('failed')], ['proof', 'agent'],
+    ['retry', 'loop', { sub: '0 of 1 used', ...collapsed('exhausted') }],
+    ['approved', 'condition', { sub: 'verdict = "approved"', statusLabel: 'took false' }],
+    ['budget', 'loop', { sub: '1 of 1 used', ...collapsed('exhausted') }],
+    ['revise', 'agent', collapsed('failed')], ['pack', 'agent', collapsed('failed')], ['done', 'end'],
+  ]);
+  const edges = edgesOf([
+    ['draft', 'complete', 'proof', 'taken'], ['proof', 'complete', 'approved', 'taken'],
+    ['proof', 'failed', 'retry'], ['retry', 'repeat', 'proof'],
+    ['approved', 'true', 'pack'], ['approved', 'false', 'budget', 'taken'],
+    ['budget', 'repeat', 'revise', 'taken'], ['revise', 'complete', 'pack', 'taken'], ['pack', 'complete', 'done', 'taken'],
+  ]);
+  const layout = layoutWorkflowGraph('draft', nodes, edges);
+  const { draft, proof, retry, approved, budget, revise, pack, done } = byId(layout);
+  assert.deepEqual([draft.w, draft.h], [200, 58]);
+  assert.ok(draft.y - draft.h / 2 >= 40, '28px for the entry label and arrow plus top padding');
+  assert.equal(verticalGap(draft, proof), 44);
+  assert.equal(verticalGap(budget, revise), 52);
+  assert.equal(verticalGap(pack, done), 44);
+  assert.equal(retry.y, proof.y);
+  assert.ok(retry.x + retry.w / 2 <= proof.x - proof.w / 2 - 100);
+  assert.equal(retry.exitSide, 'bottom');
+  assert.equal(retry.labelSide, 'left');
+  const [failed, repeat] = layout.edges.filter(edge => edge.to === 'retry' || edge.from === 'retry');
+  assert.deepEqual([failed.labelSide, repeat.labelSide], ['above', 'below']);
+  assert.ok(failed.labelY < edgeStart(failed)[1] && edgeStart(failed)[1] < proof.y);
+  assert.ok(repeat.labelY > edgeStart(repeat)[1] && edgeStart(repeat)[1] > proof.y);
+  assert.ok(arrowTip(failed)[0] < edgeStart(failed)[0] && arrowTip(repeat)[0] > edgeStart(repeat)[0]);
+  assert.equal(approved.labelSide, 'left');
+  assert.equal(budget.labelSide, 'left');
+  assert.equal(budget.exitSide ?? 'right', 'right');
+  const bypass = layout.edges.find(edge => edge.port === 'true');
+  assert.ok(edgeStart(bypass)[0] > approved.x && bypass.labelX > edgeStart(bypass)[0]);
+  assert.ok(arrowTip(bypass)[0] > pack.x && arrowTip(bypass)[1] < pack.y - 6, 'enters above the stub');
+  assertGeometry(layout);
+
+  const exhausted = layoutWorkflowGraph('draft', [...nodes, { id: 'inspection', type: 'end', status: 'paused' }],
+    [...edges, ...edgesOf([['retry', 'exhausted', 'inspection', 'fail']])]);
+  assert.ok(byId(exhausted).retry.y > byId(exhausted).proof.y, 'a visible exhaustion edge needs a regular lane and row');
+  assertGeometry(exhausted);
+});
+
+test('fits the entry marker and collapsed stub even on a single-node canvas', () => {
+  for (const [type, port] of [['agent', 'failed'], ['condition', 'false']]) {
+    const layout = layoutWorkflowGraph('start', nodesOf([['start', type, collapsed(port)]]), []);
+    const { start } = byId(layout);
+    assert.ok(start.y - start.h / 2 >= 40);
+    assert.ok(start.x >= 40 && layout.width - start.x >= 40, 'fit a centered entry label');
+    if (type === 'condition') assert.equal(start.labelSide, 'left');
     assertGeometry(layout);
   }
 });
@@ -155,7 +219,7 @@ test('draws a taken paused end as a side sink, identified by status rather than 
   const n = byId(layout);
   assert.equal(n.gate.x, n.inspection.x);
   assert.notEqual(n.gate.x, n['stop-to-investigate'].x);
-  assert.deepEqual([n['stop-to-investigate'].type, n['stop-to-investigate'].status, n['stop-to-investigate'].h], ['end', 'paused', 26]);
+  assert.deepEqual([n['stop-to-investigate'].status, n['stop-to-investigate'].w, n['stop-to-investigate'].h], ['paused', 140, 30]);
   assert.equal(layout.edges.find(edge => edge.to === 'stop-to-investigate').state, 'taken');
   assertGeometry(layout);
 });

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { kontoraTickets } from '../ui/tickets.js';
 import { kontoraActivity } from '../ui/activity.js';
@@ -274,6 +275,7 @@ test('workflow graph separates recorded attempts, control decisions, and configu
   assert.ok(node('work').config.some(([k, v]) => k === 'evidence' && v === 'previous'));
   assert.deepEqual(node('again').decisions.map(d => [d.revision, d.port]), [[2, 'repeat'], [6, 'exhausted']]);
   assert.equal(graph.edges.find(e => e.from === 'work').label, 'complete ×2');
+  assert.equal(graph.edges.find(e => e.from === 'work').quiet, false);
   assert.equal(graph.edges.find(e => e.port === 'released').state, 'next');
   assert.equal(graph.edges.find(e => e.port === 'exhausted').state, 'fail');
   assert.equal(node('inspection'), undefined);
@@ -313,8 +315,63 @@ for (const [label, amounts, expectedNode, expectedVisit, expectedAttempts] of [
     const [visit] = work.visits;
     const withCost = (duration, cost) => [duration, cost].filter(Boolean).join(' · ');
     assert.equal(work.sub, withCost('2 visits · 3m', expectedNode));
+    assert.equal(work.duration, '3m 00s');
+    assert.equal(work.detail, 'agent');
+    assert.deepEqual(work.order, [1, 2]);
     assert.equal(visit.meta, withCost('2m', expectedVisit));
     assert.deepEqual(visit.attempts.map(a => a.meta), expectedAttempts.map(cost => withCost('1m', cost)));
+  });
+}
+
+for (const mode of ['finished', 'running']) {
+  test(`workflow polish projects the ${mode} execution`, () => {
+    const t = JSON.parse(readFileSync(new URL(`./workflow-polish-${mode}.ticket.json`, import.meta.url), 'utf8'));
+    const s = state(t);
+    s.now = Date.parse(t.started_at) + 72_000;
+    s.ticketRunCost = () => ({ cost_usd: null });
+    const graph = s.workflowGraph(t), node = id => graph.nodes.find(n => n.id === id);
+    assert.deepEqual(graph.nodes.flatMap(n => n.order.map(i => [i, n.id])).sort(([a], [b]) => a - b),
+      (mode === 'finished' ? ['draft', 'proofread', 'revise', 'package', 'deliver'] : ['draft', 'proofread', 'revise']).map((id, i) => [i + 1, id]));
+    assert.equal(node('proofread').detail, 'changes requested');
+    assert.equal(node('proofread').duration, '4m 00s');
+    assert.equal(Object.fromEntries(node('proofread').facts).cost, 'unknown');
+    assert.equal(node('revision-limit').exhausted, false);
+    assert.ok(graph.edges.filter(e => e.port === 'complete').every(e => e.quiet));
+    assert.ok(graph.edges.filter(e => e.state === 'taken').every(e => e.count === 1));
+    assert.deepEqual(graph.trace.rows.find(r => r.type === 'loop').result, '1 of 1 used');
+    assert.deepEqual(graph.trace.rows.find(r => r.from === 'proofread').order, 2);
+    assert.equal(graph.trace.unmatchedRuns.length, 0);
+    if (mode === 'finished') {
+      assert.equal(graph.trace.duration, '37m 04s');
+      assert.equal(graph.trace.runLabel, '5 runs');
+      assert.equal(graph.trace.decisions, '2 decisions');
+      assert.equal(node('package').step, 'Step 4 of 5 · ran for 57s · exit 0');
+      assert.equal(node('package').ports.find(p => p.port === 'complete').revision, 8);
+      assert.equal(s.workflowPaneStatus(t, graph).label, 'finished · done');
+      assert.equal(s.workflowPaneSummary(t, graph), '5 runs · 37m 04s · revision-limit 1/1');
+      assert.deepEqual(s.workflowPanePR({ inputs: { source: { url: 'https://github.com/example/sample/pull/42' } } }),
+        { number: 42, repo: 'example/sample', url: 'https://github.com/example/sample/pull/42' });
+    } else {
+      assert.equal(node('revise').detail, 'running · attempt 1');
+      assert.equal(node('revise').duration, '1m 12s');
+      assert.equal(node('revise').exits[0].state, 'next');
+      assert.equal(graph.edges.find(e => e.from === 'revise').state, 'next');
+      assert.equal(graph.trace.rows.at(-1).state, 'current');
+      assert.equal(graph.trace.workingOn.node, 'proofread');
+      assert.equal(graph.trace.workingOn.reason, t.history[1].outcome_reason);
+      assert.equal(graph.trace.workingOn.revision, 4);
+      assert.equal(s.workflowPaneStatus(t, graph).label, 'running · revise');
+      const overridden = { ...t, graph_execution: { ...t.graph_execution, overrides: [{ revision: 5 }] } };
+      assert.equal(s.workflowGraph(overridden).trace.workingOn, undefined);
+      const stopped = { ...t, execution_active: false, status: 'paused', history: [...t.history, {
+        stage: 'revise', workflow_execution_id: t.graph_execution.execution_id, node_visit_id: t.graph_execution.visit_id,
+        run_outcome: 'blocked', outcome_reason: 'Stopped before taking an exit.',
+      }] };
+      const stoppedGraph = s.workflowGraph(stopped);
+      assert.equal(stoppedGraph.trace.rows.length, 4);
+      assert.equal(stoppedGraph.trace.unmatchedRuns[0].history.stage, 'revise');
+      assert.equal(s.workflowPaneStatus(stopped, stoppedGraph).label, 'paused · revise');
+    }
   });
 }
 

@@ -17,6 +17,15 @@ export function runSeconds(h) {
   return s > 0 ? s : 0;
 }
 
+export function formatRunSeconds(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  const s = Math.floor(seconds);
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + 'm ' + String(s % 60).padStart(2, '0') + 's';
+  return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
+}
+
 // The earliest value the schedule inputs accept, as a datetime-local string.
 // The daemon refuses a past instant, and a native min turns that refusal into a
 // field the browser will not submit.

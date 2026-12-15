@@ -1,0 +1,97 @@
+{
+  "id": "kon-workflow-running",
+  "title": "Revise the sample garden digest",
+  "kontora": true,
+  "pipeline": "fixture-garden-digest",
+  "agent": "fixture-agent",
+  "status": "in_progress",
+  "execution_active": true,
+  "stage": "revise",
+  "stages": [],
+  "attempt": 0,
+  "started_at": "2026-10-01T10:22:42.000Z",
+  "graph_definition": {
+    "version": 2,
+    "entry": "draft",
+    "nodes": [
+      {"id": "draft", "type": "agent", "template": "digest-draft", "agent": "fixture-agent"},
+      {"id": "proofread", "type": "agent", "template": "digest-proofread", "agent": "fixture-agent"},
+      {"id": "revise", "type": "agent", "template": "digest-revise", "agent": "fixture-agent"},
+      {"id": "package", "type": "agent", "template": "digest-package", "agent": "fixture-agent"},
+      {"id": "deliver", "type": "agent", "template": "digest-deliver", "agent": "fixture-agent"},
+      {"id": "retry-proof", "type": "loop", "max": 1},
+      {"id": "is-ready", "type": "condition", "when": {"field": "verdict", "equals": "approved"}},
+      {"id": "revision-limit", "type": "loop", "max": 1},
+      {"id": "finished", "type": "end", "status": "done"},
+      {"id": "needs-check", "type": "end", "status": "paused"}
+    ],
+    "edges": [
+      {"from": {"node": "draft", "port": "complete"}, "to": "proofread"},
+      {"from": {"node": "draft", "port": "failed"}, "to": "needs-check"},
+      {"from": {"node": "proofread", "port": "complete"}, "to": "is-ready"},
+      {"from": {"node": "proofread", "port": "failed"}, "to": "retry-proof"},
+      {"from": {"node": "retry-proof", "port": "repeat"}, "to": "proofread"},
+      {"from": {"node": "retry-proof", "port": "exhausted"}, "to": "needs-check"},
+      {"from": {"node": "is-ready", "port": "true"}, "to": "package"},
+      {"from": {"node": "is-ready", "port": "false"}, "to": "revision-limit"},
+      {"from": {"node": "revision-limit", "port": "repeat"}, "to": "revise"},
+      {"from": {"node": "revision-limit", "port": "exhausted"}, "to": "needs-check"},
+      {"from": {"node": "revise", "port": "complete"}, "to": "package"},
+      {"from": {"node": "revise", "port": "failed"}, "to": "needs-check"},
+      {"from": {"node": "package", "port": "complete"}, "to": "deliver"},
+      {"from": {"node": "package", "port": "failed"}, "to": "needs-check"},
+      {"from": {"node": "deliver", "port": "complete"}, "to": "finished"},
+      {"from": {"node": "deliver", "port": "failed"}, "to": "needs-check"}
+    ]
+  },
+  "graph_execution": {
+    "execution_id": "f17e0002-0010-4000-8000-000000000002",
+    "revision": 5,
+    "current_node": "revise",
+    "current_template": "digest-revise",
+    "visit": 3,
+    "visit_id": "f17e0002-0010-4000-8000-000000000002.3",
+    "attempt": 0,
+    "loops": [
+      {"node_id": "revision-limit", "used": 1, "max": 1, "exhausted": false},
+      {"node_id": "retry-proof", "used": 0, "max": 1, "exhausted": false}
+    ],
+    "transitions": [
+      {"from": "draft", "port": "complete", "to": "proofread", "revision": 2},
+      {"from": "proofread", "port": "complete", "to": "is-ready", "revision": 4},
+      {"from": "is-ready", "port": "false", "to": "revision-limit", "revision": 4},
+      {"from": "revision-limit", "port": "repeat", "to": "revise", "revision": 4, "loop_count": 1}
+    ]
+  },
+  "history": [
+    {
+      "stage": "draft",
+      "run": 0,
+      "template": "digest-draft",
+      "agent": "fixture-agent",
+      "workflow_execution_id": "f17e0002-0010-4000-8000-000000000002",
+      "node_visit_id": "f17e0002-0010-4000-8000-000000000002.1",
+      "visit_attempt": 1,
+      "run_outcome": "complete",
+      "exit_code": 0,
+      "outcome_reason": "Drafted a garden inventory from sample seed packets.",
+      "started_at": "2026-10-01T10:00:00.000Z",
+      "completed_at": "2026-10-01T10:18:42.000Z"
+    },
+    {
+      "stage": "proofread",
+      "run": 1,
+      "template": "digest-proofread",
+      "agent": "fixture-agent",
+      "workflow_execution_id": "f17e0002-0010-4000-8000-000000000002",
+      "node_visit_id": "f17e0002-0010-4000-8000-000000000002.2",
+      "visit_attempt": 1,
+      "run_outcome": "complete",
+      "exit_code": 0,
+      "verdict": "changes_requested",
+      "outcome_reason": "The seed count lists marigold twice. Remove the duplicate row.",
+      "started_at": "2026-10-01T10:18:42.000Z",
+      "completed_at": "2026-10-01T10:22:42.000Z"
+    }
+  ]
+}

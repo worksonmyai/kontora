@@ -177,6 +177,7 @@ export const ARCHIVE_DETAIL = `
               ${phoneStages}
             </div>
           </template>
+          <template x-if="isMobile && ticketDeliverables().length"><div x-html="detailDeliverablesMarkup"></div></template>
           <section aria-label="Description">
             <div x-show="isMobile" class="mobile-ticket-section-head mb-2"><h2>Description</h2></div>
             <div class="ticket-prose ticket-read ticket-desc" x-effect="setProse($el, archiveDescription())"></div>
@@ -193,6 +194,7 @@ export const ARCHIVE_DETAIL = `
             <div class="final-card-head"><span class="final-card-dot"></span><h2 class="final-card-name">Final outcome</h2></div>
             <div class="ticket-prose final-card-body" x-effect="setSummaryProse($el, finalSummary())"></div>
           </div>
+          <template x-if="ticketDeliverables().length"><div x-html="detailDeliverablesMarkup"></div></template>
           <div x-show="selectedTicket?.summary && selectedTicket.summary !== finalSummary()" class="ticket-prose ticket-read" x-effect="setSummaryProse($el, selectedTicket?.summary || '')"></div>
           <p x-show="!finalSummary() && !selectedTicket?.summary" class="text-sm text-tx-3">No ticket summary was recorded.</p>
           <p x-show="selectedTicket?.last_error" class="text-sm text-err whitespace-pre-wrap" x-text="selectedTicket?.last_error"></p>

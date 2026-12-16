@@ -15929,6 +15929,59 @@ test("summaryCards builds one card per summarised run", () => {
   }
 });
 
+test('ticket deliverables use the latest valid report and retain run provenance', () => {
+  const sha = 'a'.repeat(40), oldHead = 'b'.repeat(40), head = 'c'.repeat(64), importedSHA = 'd'.repeat(40);
+  const pr = { url: 'https://github.com/Example/Repo/pull/42', head_sha: oldHead, head_branch: 'work', base_branch: 'main' };
+  const report = (stage, outputs, fields = {}) => ({ stage, run_outcome: 'complete', outputs, ...fields });
+  const history = Object.freeze([
+    report('import', { commit: { sha: importedSHA, subject: 'Imported commit' } }, { imported: true }),
+    report('publish', { commit: { sha, subject: 'First report' }, pull_request: pr }, { workflow_execution_id: 'old', node_visit_id: 'old.1' }),
+    report('previous-only', { commit: { sha: oldHead, subject: 'Previous execution' } }, { workflow_execution_id: 'old' }),
+    report('publish', { commit: { sha: sha.toUpperCase(), subject: '<b>Latest report</b>' }, pull_request: {
+      ...pr, url: pr.url.toLowerCase(), head_sha: head, head_branch: 'updated', base_branch: 'stable',
+    } }, { workflow_execution_id: 'new', node_visit_id: 'new.1', visit_attempt: 2 }),
+    report('publish', { commit: { sha, subject: '' }, pull_request: { ...pr, head_sha: '123' } }),
+    report('failed', { commit: { sha: head, subject: 'Failed run' } }, { run_outcome: 'failed' }),
+  ]);
+  const state = pageState({ id: 'delivery', status: 'done', graph_execution: { execution_id: 'new' }, history });
+  const items = state.ticketDeliverables();
+  assert.deepEqual(vmValue(items.map(item => [item.key, item.row.historyIndex, item.source])), [
+    ['commit:' + sha, 3, 'publish · visit new.1 · attempt 2'],
+    ['pr:' + pr.url.toLowerCase(), 3, 'publish · visit new.1 · attempt 2'],
+    ['commit:' + oldHead, 2, 'previous-only · attempt 1 · previous execution'],
+    ['commit:' + importedSHA, 0, 'import · attempt 1 · imported'],
+  ]);
+  assert.equal(items[0].subject, '<b>Latest report</b>');
+  assert.deepEqual([items[1].head, items[1].base, items[1].sha], ['updated', 'stable', head]);
+  assert.equal(items[1].row.history, history[3]);
+});
+
+test('ticket deliverables omit incomplete reports and malformed outputs', () => {
+  const sha = 'a'.repeat(40), commit = { sha, subject: 'Build' };
+  const pr = { url: 'https://github.com/example/repo/pull/42', head_sha: sha, head_branch: 'work', base_branch: 'main' };
+  for (const [outputs, keys] of [
+    [undefined, []],
+    [{ commit: { sha } }, []],
+    [{ commit: { ...commit, sha: 'a'.repeat(41) } }, []],
+    [{ commit: { ...commit, sha: sha + '\n' } }, []],
+    [{ commit: { ...commit, subject: 'first\nsecond' } }, []],
+    [{ pull_request: { ...pr, head_branch: 'bad branch' } }, []],
+    [{ pull_request: { ...pr, base_branch: '' } }, []],
+    ...['javascript:alert(1)', 'https://github.com.example/example/repo/pull/42', 'https://github.com/example/repo/pull/42/files', 42]
+      .map(url => [{ commit, pull_request: { ...pr, url } }, ['commit:' + sha]]),
+  ]) {
+    const state = pageState({ history: [{ stage: 'work', run_outcome: 'complete', outputs }] });
+    assert.deepEqual(vmValue(state.ticketDeliverables().map(item => item.key)), keys, JSON.stringify(outputs));
+  }
+  const history = [{ stage: 'work', outputs: { commit } }];
+  assert.equal(pageState({ history }).ticketDeliverables().length, 0);
+  const ticket = { history: [{ ...history[0], run_outcome: 'complete' }] };
+  assert.equal(pageState(ticket).showSummaryTab(), true);
+  const pending = pageState({ ...ticket, _graphDetailPending: true });
+  assert.equal(pending.ticketDeliverables().length, 0);
+  assert.equal(pending.showSummaryTab(), false);
+});
+
 test("report-only history keeps the Summary tab reachable", () => {
   for (const outcome of ["complete", "blocked", "protocol_error", "failed", undefined]) {
     const ticket = { id: "kon-report-only", status: "paused", history: [

@@ -1578,8 +1578,9 @@ export function fixtures({ base, assets, engine }, options = {}) {
     });
     // Routed WebSockets open immediately. Hold the application's open callback
     // and readyState together to exercise a connection still in progress.
-    await context.addInitScript(() => {
-      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.__fixtureCopied = text; } } });
+    await context.addInitScript(clipboardUnavailable => {
+      const clipboard = clipboardUnavailable ? undefined : { writeText: async text => { window.__fixtureCopied = text; } };
+      Object.defineProperty(navigator, 'clipboard', { value: clipboard });
       const Socket = window.WebSocket;
       window.__fixtureSockets = [];
       window.__fixturePendingOpens = [];
@@ -1608,7 +1609,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
           }
         }
       };
-    });
+    }, options.clipboardUnavailable ?? false);
   }
   return { install, api, config, configWrites, records, definitions, runs, receipts, runReceipts, assistantThreads, botChats, requests, mutations, sockets, socketRoutes, messages, violations, behavior, expectedHTTPFailures, releaseConfig, descriptionWrites, pendingResizes, terminalMarkers, writeTerminalMarker,
     holdSnapshot, holdDetail, holdRead, pendingSnapshot, releaseReads, pickupRequests, enqueued, artifactReads, terminalInputs,

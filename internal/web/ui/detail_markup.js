@@ -5,6 +5,7 @@ import { DETAIL_NOTES } from './detail_markup/notes.js';
 import { DETAIL_SESSION_CONTROLS } from './detail_markup/session.js';
 import { DETAIL_RUN_EVIDENCE, DETAIL_CHANGES, DETAIL_HISTORY, DETAIL_BLOCKER, DETAIL_RUNS } from './detail_markup/results.js';
 import { DETAIL_WORKFLOW, DETAIL_WORKFLOW_RELEASE, DETAIL_WORKFLOW_TRACE } from './detail_markup/workflow.js';
+import { collectDeliverables, deliverablesMarkup } from './detail_markup/deliverables.js';
 import { runSeconds } from './format.js';
 
 const botActionsLink = `:href="botsHash(receipt.bot_id, { tab: 'actions' })" @click.prevent="botsOpen(receipt.bot_id, { tab: 'actions' })"`;
@@ -67,6 +68,7 @@ export function kontoraDetailMarkup() {
     detailHistoryMarkup: DETAIL_HISTORY,
     detailRunsMarkup: DETAIL_RUNS,
     detailBlockerMarkup: DETAIL_BLOCKER,
+    detailDeliverablesMarkup: deliverablesMarkup('ticketDeliverables()'),
     detailBotAttributionMarkup: DETAIL_BOT_ATTRIBUTION,
     detailBotActionsMarkup: DETAIL_BOT_ACTIONS,
     detailWorkflowMarkup: DETAIL_WORKFLOW,
@@ -85,6 +87,20 @@ export function kontoraDetailMarkup() {
     },
     detailBotHasSource(source) {
       return !!(source?.turn || (source?.automation_id && source.run));
+    },
+
+    ticketDeliverables(ticket = this.selectedTicket) {
+      if (!ticket || ticket._graphDetailPending) return [];
+      return collectDeliverables(this.historyArtifactRuns(ticket), ticket.graph_execution?.execution_id);
+    },
+
+    nodeDeliverables(node) {
+      if (this.selectedTicket?._graphDetailPending) return [];
+      return collectDeliverables(node.visits.flatMap(visit => visit.attempts.map(attempt => attempt.row)));
+    },
+
+    runDeliverables(row) {
+      return collectDeliverables([row]);
     },
 
     detailSelectedRun() {

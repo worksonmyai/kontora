@@ -3584,6 +3584,7 @@
                         <div class="ticket-prose final-card-body" x-effect="isSecondary(selectedTicket) ? setProse($el, finalSummary()) : setSummaryProse($el, finalSummary())"></div>
                       </div>
                     </template>
+                    <template x-if="ticketDeliverables().length"><div x-html="detailDeliverablesMarkup"></div></template>
                     <!-- A summary set by hand belongs to no run. -->
                     <template x-if="overviewTicketSummary()">
                       <section class="overview-run" aria-label="Ticket summary" x-data="{ get card() { return overviewTicketSummary() || {} } }">
@@ -8648,6 +8649,7 @@
             <div x-show="summaryBlocker" x-html="detailBlockerMarkup"></div>
             <p x-show="!summaryBlocker && selectedTicket?.last_error" class="mobile-ticket-error" role="alert" x-text="selectedTicket?.last_error"></p>
           </section>
+          <template x-if="ticketDeliverables().length"><div x-html="detailDeliverablesMarkup"></div></template>
           <div x-show="selectedTicket?.bot_actions?.length" x-html="detailBotActionsMarkup"></div>
           <template x-if="isSecondary(selectedTicket) && editing && editorCanEdit(selectedTicket)">
             <fieldset :disabled="editorClaimLocked() || lifecycleBusy(selectedTicket)" class="flex flex-col gap-3 mb-4">

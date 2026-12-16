@@ -5,6 +5,7 @@ import { kontoraTickets } from '../ui/tickets.js';
 import { kontoraActivity } from '../ui/activity.js';
 import { kontoraBoard } from '../ui/board.js';
 import { kontoraDetail } from '../ui/detail.js';
+import { kontoraDetailMarkup } from '../ui/detail_markup.js';
 import { kontoraMobile } from '../ui/mobile.js';
 import { workflowWaitFacts } from '../ui/workflow_graph.js';
 import { settingsFixture, settingsState } from './settings_fixtures.mjs';
@@ -28,13 +29,43 @@ function graphTicket() {
 }
 function state(ticket = graphTicket()) {
   const merged = {};
-  for (const mixin of [kontoraTickets(), kontoraActivity(), kontoraDetail(), kontoraMobile()]) Object.defineProperties(merged, Object.getOwnPropertyDescriptors(mixin));
+  for (const mixin of [kontoraTickets(), kontoraActivity(), kontoraDetail(), kontoraMobile(), kontoraDetailMarkup()]) Object.defineProperties(merged, Object.getOwnPropertyDescriptors(mixin));
   return Object.assign(merged, {
     selectedTicket: ticket, now: Date.now(), outputSubject() { return this.selectedTicket; }, currentTicketCost: () => null,
     ticketStageCost: () => null, ticketCanControl: () => true, plannotatorInFlight: {}, configCache: {},
     isSecondary: t => !!t?.source && t.source !== 'primary',
   });
 }
+
+test('node deliverables use recorded attempts in the displayed execution, including a hidden single visit', () => {
+  const t = graphTicket();
+  const recorded = (stage, execution, visit, attempt, hex, run_outcome = 'complete') => ({
+    stage, workflow_execution_id: execution, node_visit_id: `${execution}.${visit}`, visit_attempt: attempt,
+    run_outcome, outputs: { commit: { sha: hex.repeat(40), subject: hex } },
+  });
+  t.history = [
+    recorded('work', 'old', 1, 1, 'a'),
+    recorded('work', 'exec', 1, 1, 'b', 'failed'),
+    recorded('work', 'exec', 1, 2, 'c'),
+    recorded('work', 'exec', 2, 1, 'd'),
+    recorded('unused', 'exec', 3, 1, 'e'),
+  ];
+  t.graph_execution.previous_executions = [{ execution_id: 'old' }];
+  const s = state(t);
+  const { nodes } = s.workflowGraph(t);
+  const find = id => nodes.find(node => node.id === id);
+  assert.equal(find('unused').showVisits, false);
+  assert.deepEqual(s.nodeDeliverables(find('unused')).map(item => item.subject), ['e']);
+  assert.equal(find('work').showVisits, true);
+  assert.deepEqual(s.nodeDeliverables(find('work')).map(item => [item.subject, item.source]), [
+    ['d', 'work · visit exec.2 · attempt 1'], ['c', 'work · visit exec.1 · attempt 2'],
+  ]);
+  assert.deepEqual(s.nodeDeliverables(find('again')), []);
+  const rows = s.workflowRunRows(t, t.graph_execution);
+  assert.deepEqual(rows.map(row => s.runDeliverables(row).map(item => item.subject)), [[], ['c'], ['d'], ['e']]);
+  t._graphDetailPending = true;
+  assert.deepEqual(s.nodeDeliverables(find('work')), []);
+});
 
 test('graph topology and selected transitions never imply YAML-order progress', () => {
   const s = state();

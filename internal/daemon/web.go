@@ -581,16 +581,18 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		pipeline := cfg.Pipelines[name]
 		steps := pipeline.Legacy
 		stageNames := make([]string, len(steps))
+		stageAgents := make([]string, len(steps))
 		maxRetries := make([]int, len(steps))
 		for j, s := range steps {
 			stageNames[j] = s.Stage
+			stageAgents[j] = s.Agent
 			maxRetries[j] = s.MaxRetries
 		}
 		var defaultAgent string
 		if len(steps) > 0 {
 			defaultAgent = steps[0].Agent
 		}
-		infos[i] = web.PipelineInfo{Name: name, Stages: stageNames, MaxRetries: maxRetries, DefaultAgent: defaultAgent,
+		infos[i] = web.PipelineInfo{Name: name, Stages: stageNames, StageAgents: stageAgents, MaxRetries: maxRetries, DefaultAgent: defaultAgent,
 			Inputs: append([]config.InputDefinition{}, pipeline.Inputs...), Pushes: pipeline.Pushes,
 			GraphDefinition: app.BuildGraphDefinitionWithCatalog(pipeline.Graph, catalog)}
 	}

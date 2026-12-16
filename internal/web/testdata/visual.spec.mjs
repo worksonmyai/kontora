@@ -278,11 +278,11 @@ async function archiveConfirmation(page) {
   await menu.press('Enter');
   await card.locator('.card-menu [data-act="archive"]').click();
 
-  const dialog = page.getByRole('dialog', { name: 'Archive kon-done', exact: true });
-  const heading = dialog.getByRole('heading', { name: 'Archive kon-done', exact: true });
-  const note = dialog.getByPlaceholder(/^Why \(optional\)/);
-  const cancel = dialog.getByRole('button', { name: 'cancel', exact: true });
-  const archive = dialog.getByRole('button', { name: 'archive', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Archive kon-done?', exact: true });
+  const heading = dialog.getByRole('heading', { name: 'Archive kon-done?', exact: true });
+  const note = dialog.getByRole('textbox', { name: 'Reason (optional)', exact: true });
+  const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+  const archive = dialog.getByRole('button', { name: 'Archive', exact: true });
   await expect(cancel).toBeFocused();
   // Pointer activation hides Chromium's keyboard focus outline.
   await page.keyboard.press('Tab');
@@ -292,6 +292,15 @@ async function archiveConfirmation(page) {
   for (const control of [heading, note, cancel, archive]) {
     await expect(control).toBeInViewport({ ratio: 1 });
   }
+}
+
+async function ticketStatusMenu(page) {
+  await openTicket(page, 'kon-draft');
+  await page.getByRole('button', { name: 'Description', exact: true }).click();
+  await page.getByRole('button', { name: 'In progress. Set status', exact: true }).press('Enter');
+  const menu = page.getByRole('menu', { name: 'Move to', exact: true });
+  await expect(menu.getByRole('menuitemradio', { name: 'In progress', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(menu.getByRole('menuitemradio', { name: 'Needs review', exact: true })).toBeVisible();
 }
 
 function notesRecoveryOptions() {
@@ -312,13 +321,14 @@ async function notesRecovery(page) {
   await detail.getByRole('button', { name: 'Back', exact: true }).filter({ visible: true }).click();
   await openTicket(page, 'kon-draft');
 
-  const recovery = notes.getByRole('region', { name: 'Recoverable note draft', exact: true });
+  const dock = notes.locator('.detail-notes-dock');
+  const recovery = dock.getByRole('region', { name: 'Recoverable note draft', exact: true });
   const reason = recovery.getByRole('status');
   const retained = recovery.getByLabel('Retained note text', { exact: true });
-  const restore = recovery.getByRole('button', { name: 'Restore to editor (not sent)', exact: true });
+  const restore = recovery.getByRole('button', { name: 'Restore to editor', exact: true });
   const discard = recovery.getByRole('button', { name: 'Discard', exact: true });
-  const composer = notes.getByRole('textbox', { name: 'Add a note', exact: true });
-  await expect(reason).toHaveText('Unsent draft retained from this ticket.');
+  const composer = dock.getByRole('textbox', { name: 'Add a note', exact: true });
+  await expect(reason).toHaveText('Unsent draft recovered.');
   await expect(retained).toHaveText(draft);
   await expect(restore).toBeEnabled();
   // The detail view restores its saved scroll offset on the next animation frame after Alpine updates.
@@ -386,6 +396,12 @@ function floatingChatOptions(collapsed = false) {
       release: { id: 'botrelease', purpose: 'bot', title: captain.name, unread: 1 },
     },
   };
+}
+
+async function botReplyPreview(page) {
+  await routeTo(page, '#/bots/scout');
+  const preview = page.getByRole('link', { name: 'Open bot conversation' });
+  await expect(preview.locator('code')).toHaveText('internal/web');
 }
 
 async function floatingBotChat(page) {
@@ -509,6 +525,30 @@ async function phoneArchive(page) {
   await expect(list.getByTitle('Archived fixture', { exact: true })).toBeInViewport();
 }
 
+function archiveTicketOptions() {
+  const archived = ticket('kon-archived', 'Archived fixture', { status: 'done', archived_at: '2026-10-05T12:00:00Z',
+    notes: [{ id: 'browser-note-1', text: 'Protected note identity: browser-note-1', author: 'Reader', author_kind: 'human', at: stamp }],
+    history: [
+      { stage: 'plan', started_at: stamp, completed_at: '2026-10-01T10:04:02Z', run_outcome: 'complete', exit_code: 0 },
+      { stage: 'code', started_at: '2026-10-01T10:04:02Z', completed_at: '2026-10-01T10:12:12Z', run_outcome: 'complete', exit_code: 0 },
+    ],
+  });
+  return { sidebar: true, records: [archived], costs: {
+    [archived.id]: { id: archived.id, cost_usd: '0.42', tracked_runs: 2, priced_runs: 2, stages: [], runs: [] },
+  } };
+}
+
+async function archivedTicket(page) {
+  await routeTo(page, '#/archive/t/kon-archived');
+  const detail = page.getByRole('region', { name: 'Archived ticket', exact: true });
+  await expect(detail.getByRole('heading', { name: 'Archived fixture', exact: true })).toHaveCount(1);
+  await expect(detail.getByRole('button', { name: 'Description', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(detail.getByText('Archived 5 weeks ago.', { exact: true })).toBeVisible();
+  await expect(detail.getByText('Do not edit this tail.', { exact: true })).toBeVisible();
+  await expect(detail.getByText('$0.42', { exact: true })).toBeVisible();
+  await expect(detail.getByText(/This ticket never had a branch/)).toBeVisible();
+}
+
 async function phoneAutomations(page) {
   await routeTo(page, '#/automations');
   const list = page.getByRole('region', { name: 'Automation list' });
@@ -520,18 +560,35 @@ async function automationDetail(page) {
   await automationDetailReady(page, 'auto-review');
   await expect(page.getByRole('button', { name: 'Hide sidebar', exact: true })).toBeVisible();
   const detail = page.locator('.automations-detail');
-  await expect(detail.getByRole('heading', { name: '[Fixture repository] Repository review', exact: true })).toBeVisible();
+  await expect(detail.getByRole('heading', { name: 'Repository review', exact: true })).toBeVisible();
+  await expect(detail.locator('.automations-project')).toHaveText('Fixture repository');
   const rail = detail.locator('.automations-rail');
   await expect(rail.locator('time')).toHaveCount(4);
   await expect(rail.getByText('19 of 20 runs priced', { exact: true })).toBeVisible();
+}
+
+async function automationEditor(page) {
+  await routeTo(page, '#/automations/new');
+  const view = page.getByRole('region', { name: 'Automations' });
+  await expect(view.getByRole('heading', { name: 'New automation', exact: true })).toBeVisible();
+  await expect(view.locator('.automations-editor-path code').last()).toHaveText('/fixtures/Config.yaml');
+  await expect(view.locator('.automations-editor-path code').last()).toHaveCSS('text-transform', 'none');
+  const name = view.getByRole('textbox', { name: 'Name', exact: true });
+  await name.fill('Nightly dependency review');
+  await view.getByRole('textbox', { name: 'Prompt', exact: true }).fill('Review the changes merged since the last run.\nReport regressions and anything that needs a human.');
+  await view.getByLabel('Timezone', { exact: true }).fill('Europe/Berlin');
+  await expect(view.locator('.automations-preview-dates time')).toHaveCount(3);
+  await expect(view.locator('.automations-editor-preview pre')).toContainText('nightly-dependency-review:');
+  await expect(view.getByRole('button', { name: 'Create automation', exact: true })).toBeEnabled();
+  await page.locator('.automations-editor-layout').evaluate(el => el.scrollTo(0, 0));
 }
 
 async function automationCompletedLog(page) {
   await routeTo(page, '#/automations/auto-review');
   await automationDetailReady(page, 'auto-review');
   const detail = page.locator('.automations-detail');
-  await detail.getByRole('button', { name: '#29', exact: true }).filter({ visible: true }).click();
-  await expect(detail.getByText('run #29', { exact: true })).toBeInViewport({ ratio: 1 });
+  await detail.getByRole('button', { name: 'Run #29', exact: true }).click();
+  await expect(detail.getByRole('heading', { name: 'Run #29', exact: true })).toBeInViewport({ ratio: 1 });
 
   const lines = detail.locator('.automations-log-line');
   const expected = [
@@ -600,6 +657,33 @@ async function terminalCompose(page, fixture) {
   expect(fixture.messages.filter(message => message.type === 'input')).toEqual([]);
 }
 
+function newTicketOptions(sidebar) {
+  return { sidebar, hash: '#/new', config: {
+    projects: [{ name: 'Fixture repository', path: '/fixtures/repository-with-a-long-name', pipeline: 'standard' }],
+    agents: ['fixture-agent', 'draft-only'],
+    pipeline_infos: [{ name: 'standard', stages: ['plan', 'code'], stage_agents: ['fixture-agent', 'draft-only'] }],
+  } };
+}
+
+async function newTicketScene(page) {
+  const form = page.getByRole('region', { name: 'New ticket', exact: true });
+  await form.getByRole('textbox', { name: 'Title', exact: true }).fill('Add a health check endpoint');
+  await form.getByRole('button', { name: 'Project Choose a project', exact: true }).click();
+  await form.getByRole('button', { name: /^Fixture repository / }).click();
+  const description = form.getByRole('textbox', { name: 'Description', exact: true });
+  await description.fill('Expose GET /healthz that returns 200 with the build version.\n\n- Answer in under 50 ms without touching the database\n- Cover it with a handler test');
+  await description.blur();
+  await description.evaluate(el => { el.scrollTop = 0; });
+  await form.locator('form').evaluate(el => { el.scrollTop = 0; });
+  const save = form.getByRole('button', { name: 'Save draft', exact: true });
+  await expect(save).toBeEnabled();
+  await expect(save).toBeInViewport({ ratio: 1 });
+  if (page.viewportSize().width >= 768) {
+    await expect(form.getByRole('complementary', { name: 'File preview', exact: true })).toContainText('Cover it with a handler test');
+    await expect(form.getByRole('button', { name: "Agent Each stage's default", exact: true })).toBeVisible();
+  }
+}
+
 const scenes = [
   { name: 'board-desktop-dark', width: 1280, theme: 'dark', options: () => ({ records: desktopBoardRecords({
     waiting_question: 'Tests use SQLite, but production runs Postgres. Which database should the test suite use?',
@@ -620,13 +704,18 @@ const scenes = [
   { name: 'more-mobile-dark', width: 390, height: 844, theme: 'dark', run: mobileMore },
   { name: 'board-empty-mobile-light', width: 390, theme: 'light', options: () => ({ empty: true }), run: emptyBoard },
   { name: 'ticket-panel-desktop-light', width: 1280, theme: 'light', run: ticketPanel },
+  { name: 'new-ticket-desktop-dark', width: 1280, height: 1560, theme: 'dark', options: () => newTicketOptions(true), run: newTicketScene },
+  { name: 'new-ticket-mobile-dark', width: 390, height: 844, theme: 'dark', options: () => newTicketOptions(false), run: newTicketScene },
   { name: 'archive-confirm-short-desktop-light', width: 1280, height: 293, theme: 'light', run: archiveConfirmation },
+  { name: 'ticket-status-menu-desktop-dark', width: 1280, height: 640, theme: 'dark', run: ticketStatusMenu,
+    options: () => ({ ticket: { status: 'in_progress' }, config: { custom_statuses: ['needs_review'] } }) },
   { name: 'notes-recovery-mobile-light', width: 390, theme: 'light', options: notesRecoveryOptions, run: notesRecovery },
   { name: 'epic-overview-mobile-dark', width: 390, theme: 'dark', options: () => ({ records: parityEpicRecords() }), run: epicOverview },
   { name: 'epic-overview-desktop-dark', width: 1440, height: 900, theme: 'dark', options: () => ({ records: parityEpicRecords(), sidebar: true }), run: epicOverview },
   { name: 'assistant-recorded-desktop-light', width: 1280, theme: 'light', options: parityAssistantOptions, run: recordedAssistant },
   { name: 'assistant-recorded-mobile-dark', width: 390, theme: 'dark', options: parityAssistantOptions, run: recordedAssistant },
   { name: 'chat-bot-desktop-dark', width: 924, height: 540, theme: 'dark', options: floatingChatOptions, run: floatingBotChat },
+  { name: 'bot-reply-preview-desktop-dark', width: 1024, height: 640, theme: 'dark', options: () => floatingChatOptions(), run: botReplyPreview },
   { name: 'chat-launcher-unread-desktop-dark', width: 924, height: 540, theme: 'dark', options: () => floatingChatOptions(true),
     run: page => expect(page.getByRole('button', { name: 'Open chat, 3 unread', exact: true })).toBeVisible() },
   { name: 'assistant-approval-mobile-short-dark', width: 390, height: 360, theme: 'dark', options: parityAssistantOptions, run: assistantApprovalWithDraft },
@@ -634,6 +723,7 @@ const scenes = [
   { name: 'activity-desktop-light', width: 1280, theme: 'light', options: activityOptions, run: activityScene },
   { name: 'archive-list-mobile-light', width: 390, height: 844, theme: 'light', run: phoneArchive,
     options: () => ({ records: [ticket('kon-archived', 'Archived fixture', { status: 'done', archived_at: stamp, path: '' })] }) },
+  { name: 'archive-ticket-desktop-dark', width: 1440, height: 900, theme: 'dark', options: archiveTicketOptions, run: archivedTicket },
   { name: 'today-mobile-light', width: 390, height: 844, theme: 'light', options: () => ({ todayBriefing: true }), run: todayView },
   { name: 'today-desktop-dark', width: 1440, height: 900, theme: 'dark', options: () => ({ todayBriefing: true, sidebar: true }), run: todayView },
   { name: 'stats-mobile-light', width: 390, height: 844, theme: 'light', options: () => ({ populatedStats: true }), run: statsView },
@@ -644,6 +734,8 @@ const scenes = [
   { name: 'settings-access-desktop-light', width: 1440, height: 920, theme: 'light', options: desktopSettingsOptions, run: settingsAccess },
   { name: 'automation-list-mobile-dark', width: 390, height: 844, theme: 'dark', run: phoneAutomations },
   { name: 'automation-desktop-sidebar-dark', width: 1321, theme: 'dark', options: () => ({ sidebar: true }), run: automationDetail },
+  { name: 'automation-editor-desktop-dark', width: 1440, height: 2020, theme: 'dark',
+    options: () => ({ sidebar: true, config: { config_path: '/fixtures/Config.yaml' } }), run: automationEditor },
   { name: 'automation-completed-log-mobile-light', width: 390, theme: 'light', run: automationCompletedLog },
   { name: 'terminal-read-only-mobile-dark', width: 390, theme: 'dark', run: readOnlyTerminal },
   { name: 'terminal-read-only-mobile-short-dark', width: 390, height: 360, theme: 'dark', run: readOnlyTerminal },

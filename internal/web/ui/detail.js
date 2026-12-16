@@ -2,6 +2,7 @@ import { isoToLocalInput, parseScheduleInput, runSeconds, scheduleChipLabel, sch
 import { highlightMarkdown } from './markdown.js';
 import { termState } from './terminal.js';
 import { parseBotsRoute } from './bots.js';
+import { ownCardMenuPlacement } from './board.js';
 
 const SETTINGS_ROUTE_KEYS = ['general', 'environment', 'agents', 'stages', 'pipelines', 'projects',
   'web', 'assistant', 'plannotator', 'notifications', 'statuses', 'display'];
@@ -9,6 +10,7 @@ const HISTORY_KEY = '__kontoraHistory';
 const HISTORY_DESTINATION = Symbol('settings history destination');
 const SESSION_HEADER_PREF = 'kontora-session-header-expanded';
 const SESSION_FOCUS_PREF = 'kontora-session-focus';
+const DETAIL_STATUS_ORDER = ['open', 'todo', 'in_progress', 'paused', 'human_review', 'done', 'cancelled'];
 function sessionPreference(key) {
   try { return localStorage.getItem(key) === '1'; } catch { return false; }
 }
@@ -1804,9 +1806,21 @@ export function kontoraDetail() {
       const tail = this.descriptionTail(ticket);
       const notes = /^[^\S\n]*## Notes[^\S\n]*$/m.exec(tail);
       if (!notes) return tail.trim();
+      const before = tail.slice(0, notes.index);
       const rest = tail.slice(notes.index + notes[0].length);
-      const next = /^[^\S\n]*## (?!#)/m.exec(rest);
-      return (tail.slice(0, notes.index) + (next ? rest.slice(next.index) : '')).trim();
+      let fence = '', offset = 0;
+      for (const line of rest.split('\n')) {
+        const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
+        if (fence) {
+          if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2]) fence = '';
+        } else if (marker) {
+          fence = marker[1];
+        } else if (/^#{1,2} /.test(line)) {
+          return (before + rest.slice(offset)).trim();
+        }
+        offset += line.length + 1;
+      }
+      return before.trim();
     },
 
     descriptionHasNotes(ticket) {
@@ -2223,6 +2237,81 @@ export function kontoraDetail() {
 
     statusLabel(status) {
       return status === 'todo' ? 'queued' : (status || '').replace(/_/g, ' ');
+    },
+
+    detailStatusLabel(status) {
+      const label = this.statusLabel(status);
+      return label.charAt(0).toUpperCase() + label.slice(1);
+    },
+
+    detailStatusBlocked(ticket) {
+      return !ticket || this.lifecycleBusy(ticket) || this.editorClaimLocked() || this.lifecycleNeedsReconciliation(ticket);
+    },
+
+    detailStatusMenu() {
+      let placement;
+      let owner;
+      let status;
+      const itemsIn = el => [...el.querySelectorAll('[role="menuitemradio"]')];
+      return {
+        statusMenuOpen: false,
+        statusMenuItems: [],
+        openStatusMenu(last = false) {
+          const ticket = this.selectedTicket;
+          if (this.detailStatusBlocked(ticket)) return;
+          const commands = this.lifecycleDestinations(ticket);
+          if (!commands.length) return;
+          owner = this.ticketKey(ticket);
+          status = ticket.status;
+          const items = new Map(commands.map(command => [command.status, command]));
+          items.set(status, { status, statusLabel: this.detailStatusLabel(status) });
+          const custom = [...items.keys()].filter(key => !DETAIL_STATUS_ORDER.includes(key));
+          this.statusMenuItems = DETAIL_STATUS_ORDER.concat(custom).filter(key => items.has(key)).map(key => ({
+            ...items.get(key), current: key === status, firstCustom: key === custom[0],
+          }));
+          this.detailMenuOpen = false;
+          this.closeRunConfirm(false);
+          this.statusMenuOpen = true;
+          this.$nextTick(() => {
+            if (!this.statusMenuOpen || !this.$refs.statusPanel) return;
+            const { statusTrigger, statusPanel } = this.$refs;
+            placement = ownCardMenuPlacement(statusTrigger.parentElement, statusTrigger, statusPanel);
+            const items = itemsIn(statusPanel);
+            (last ? items.at(-1) : items[0])?.focus();
+          });
+        },
+        closeStatusMenu(restore = false) {
+          if (!this.statusMenuOpen) return;
+          this.statusMenuOpen = false;
+          placement?.dispose();
+          placement = null;
+          if (restore) this.$refs.statusTrigger?.focus();
+        },
+        syncStatusMenu(key, current, blocked) {
+          if (key !== owner || current !== status || blocked) this.closeStatusMenu();
+        },
+        chooseStatus(item) {
+          this.closeStatusMenu(true);
+          const ticket = this.selectedTicket;
+          if (owner === this.ticketKey(ticket) && !item.current && !this.detailStatusBlocked(ticket)) this.dispatchLifecycle(owner, item);
+        },
+        statusMenuKey(event) {
+          if (!this.statusMenuOpen) return;
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            this.closeStatusMenu(true);
+          } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            event.preventDefault();
+            event.stopPropagation();
+            const items = itemsIn(this.$refs.statusPanel);
+            const index = items.indexOf(document.activeElement);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+              : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+            items[next]?.focus();
+          }
+        },
+        destroy() { placement?.dispose(); },
+      };
     },
 
     // Duration between two timestamps, for history rows ("38m", "1h 4m", "45s").

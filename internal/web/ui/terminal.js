@@ -405,6 +405,7 @@ export function kontoraTerminal() {
 
     outputTab() {
       if (this.currentView === 'automations') return this.automationsTab;
+      if (this.currentView === 'archive') return this.archiveTab;
       if (this.selectedEpic) return this.epicTab;
       return this.isMobile ? (this.detailTab === 'terminal' ? 'session' : this.detailTab) : this.activeTab;
     },

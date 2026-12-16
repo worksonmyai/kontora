@@ -553,6 +553,8 @@ type PipelineInfo struct {
 	GraphDefinition *GraphDefinitionInfo `json:"graph_definition,omitempty"`
 	Name            string               `json:"name"`
 	Stages          []string             `json:"stages"`
+	// StageAgents follows Stages order for legacy workflows.
+	StageAgents []string `json:"stage_agents,omitempty"`
 	// MaxRetries is the per-stage retry allowance, positionally aligned with
 	// Stages. It is the denominator of the "attempt 2 / 2" meter.
 	MaxRetries   []int                    `json:"max_retries,omitempty"`

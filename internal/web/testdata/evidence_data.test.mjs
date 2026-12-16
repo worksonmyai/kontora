@@ -462,12 +462,15 @@ test('independent source-qualified queues do not block each other or adopt each 
 test('recovery restoration never overwrites newer text and requires explicit submission', async t => {
   const state = fixture(); let calls = 0;
   t.mock.method(globalThis, 'fetch', async () => { calls++; throw new Error('offline'); });
-  state.noteDraft = 'submitted'; await state.submitNote();
+  const draft = 'Start of draft\n\n' + 'Longer retained content. '.repeat(8);
+  state.noteDraft = draft; await state.submitNote();
   const retained = state.noteRecoveryItems()[0];
+  assert.match(retained.excerpt, /^Start of draft Longer retained content\..*…$/);
+  assert.ok(retained.excerpt.length <= 121);
   state.noteDraft = 'newer'; state.noteRestoreRecovery(retained.id);
   assert.equal(state.noteDraft, 'newer');
   state.noteDraft = ''; state.noteRestoreRecovery(retained.id);
-  assert.equal(state.noteDraft, 'submitted');
+  assert.equal(state.noteDraft, draft);
   assert.equal(calls, 1);
 });
 

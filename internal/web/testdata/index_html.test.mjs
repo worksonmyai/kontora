@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { kontoraDetailMarkup } from '../ui/detail_markup.js';
 import { assistantBotWorkspaceMarkup, kontoraAssistantMarkup } from '../ui/assistant_markup.js';
 import { kontoraActivityMarkup } from '../ui/activity_markup.js';
+import { ARCHIVE_DETAIL } from '../ui/archive_markup.js';
 import { kontoraEpics } from '../ui/epics.js';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -4783,7 +4784,7 @@ test("mobile sheets retain their dialog heading and actions without repeated tit
   assert.match(sheets, /role="dialog" aria-modal="true" aria-labelledby="mobile-sheet-title"/);
   assert.match(sheets, /<h2 id="mobile-sheet-title"[^>]*x-text="[^"]*schedule: 'Start later'[^"]*new: 'New ticket'/);
   assert.match(sheets, /@click="closeSheet\(\)" class="mobile-sheet-close" data-mobile-sheet-initial-focus>Close<\/button>/);
-  const creation = html.slice(html.indexOf('id="new-view"'), html.indexOf('<!-- Live YAML frontmatter preview -->'));
+  const creation = html.slice(html.indexOf('id="new-view"'), html.indexOf('<!-- The layout is cut to fit 1080px'));
   const schedule = sheets.split('<template x-if="sheet.type===\'schedule\' && ticketCanControl(sheet.ticket)">')[1]
     ?.split('<!-- assistant sheet')[0];
   assert.ok(creation);
@@ -4863,7 +4864,7 @@ test("mobile typography, focus and motion contracts stay phone-scoped", () => {
   const mobile = [...css.matchAll(/@media \(max-width:767px\) \{((?:[^{}]|\{[^{}]*\})*)\}/g)]
     .map(([, rules]) => rules).join('\n');
   assert.ok(mobile);
-  assert.match(mobile, /\.mobile-chrome, \.mobile-board-layer, \.mobile-sheet-panel \{[^}]*font-family:var\(--font-body\)/);
+  assert.match(mobile, /\.mobile-board-layer, \.mobile-sheet-panel \{[^}]*font-family:var\(--font-body\)/);
   assert.match(mobile, /\.mobile-board-layer \.mobile-technical[^{}]*\{[^}]*font-family:var\(--font-technical\)/);
   assert.match(mobile, /\.mobile-board-layer \.ticket-prose :is\(code,pre\) \{[^}]*font-family:var\(--font-technical\)/);
   assert.match(mobile, /\.mobile-tab \{[^}]*flex:none;[^}]*white-space:nowrap;[^}]*var\(--font-body\)/);
@@ -4871,7 +4872,7 @@ test("mobile typography, focus and motion contracts stay phone-scoped", () => {
   assert.match(mobile, /\.mobile-stage-control \{[^}]*font:[^}]*padding:[^}]*border-radius:/);
   assert.match(mobile, /\.mobile-card-row \{[^}]*flex-wrap:wrap;[^}]*min-width:0/);
   assert.match(mobile, /\.mobile-card :is\(span,p\) \{[^}]*overflow-wrap:anywhere/);
-  const focus = mobile.match(/([^{}]*\.mobile-chrome[^{}]*:focus-visible[^{}]*)\{([^}]*)\}/);
+  const focus = mobile.match(/([^{}]*\.mobile-board-layer[^{}]*:focus-visible[^{}]*)\{([^}]*)\}/);
   assert.ok(focus);
   assert.match(focus[1], /\.mobile-board-layer[^{}]*:focus-visible/);
   assert.match(focus[1], /\.mobile-sheet-panel[^{}]*:focus-visible/);
@@ -4880,11 +4881,11 @@ test("mobile typography, focus and motion contracts stay phone-scoped", () => {
   assert.match(mobile, /\.mobile-board-layer button:disabled[^{}]*\{[^}]*opacity:[^}]*cursor:not-allowed/);
   assert.match(mobile, /\.mobile-detail button[^{}]*\{[^}]*min-width:44px;[^}]*min-height:44px/);
   assert.match(mobile, /input:not\(\.xterm-helper-textarea\)[^{}]*\{[^}]*font-size:16px !important/);
-  assert.match(mobile, /\.mobile-chrome \.pulse-dot[^{}]*\.mobile-board-layer \.pulse-dot[^{}]*\{[^}]*animation:none/);
+  assert.match(mobile, /\.mobile-board-layer \.pulse-dot[^{}]*\{[^}]*animation:none/);
   assert.match(mobile, /\.mobile-board-layer \.detail-enter[^{}]*\{[^}]*animation-duration:var\(--mobile-duration\)/);
   const reduced = css.match(/@media \(max-width:767px\) and \(prefers-reduced-motion:reduce\) \{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1];
   assert.ok(reduced);
-  assert.match(reduced, /\.mobile-chrome \*[^{}]*\.mobile-board-layer \*[^{}]*\.mobile-sheet-panel \*[^{}]*\{[^}]*animation:none !important;[^}]*transition:none !important;[^}]*scroll-behavior:auto/);
+  assert.match(reduced, /\.mobile-board-layer \*[^{}]*\.mobile-sheet-panel \*[^{}]*\{[^}]*animation:none !important;[^}]*transition:none !important;[^}]*scroll-behavior:auto/);
 });
 
 test("_mountBoard rebuilds the board and binds the delegated handler per mount", () => {
@@ -7141,7 +7142,8 @@ test("create and init pipeline choices keep preview strings separate from reques
     }
     assert.equal(state.createForm.pipeline, c.preview, JSON.stringify(c));
     assert.equal(state.createPipelineDefaults().pipelineSource, c.source);
-    assert.equal(state.createPreviewYaml.includes('pipeline: ' + c.preview), !!c.preview);
+    const pipeline = state.createPreviewYaml.match(/^pipeline: (.+)$/m)?.[1];
+    assert.equal(pipeline?.replace(/^"|"$/g, '') || '', c.preview);
     state.tickets.push({ ...ticket, epic_child: false });
     await state.openInitModal({ ...ticket, epic_child: false });
     state.initForm.pipelineChoice = c.choice;
@@ -7170,7 +7172,7 @@ test("create and init pipeline choices keep preview strings separate from reques
     }
   }
   const html = fs.readFileSync(htmlPath, 'utf8');
-  assert.equal((html.match(/x-model="createForm.pipelineChoice"/g) || []).length, 1, 'desktop and mobile share the full form');
+  assert.equal((html.match(/chooseCreateWorkflow\(item\.value\)/g) || []).length, 1, 'desktop and mobile share the workflow picker');
   assert.match(html, /x-model="initForm.pipelineChoice" @change="onInitPipelineChange\(\)"/);
 });
 
@@ -7402,7 +7404,7 @@ test("index.html applies project defaults and leaves branch naming to the daemon
   assert.match(html, /<input type="text" aria-label="Path" x-model="editForm\.path" @change="onEditPathChange\(\)"/);
   // The create form has no ticket ID yet, so it is the only branch field that
   // states the rule instead of naming the branch.
-  assert.equal((html.match(/placeholder="daemon assigns branch when run starts"/g) || []).length, 1);
+  assert.match(html, /id="new-branch"[\s\S]{0,400}placeholder="Assigned on first run"/);
   // The init modal states the rule in its placeholder and shows the resolved
   // name in a preview row of its own instead.
   assert.match(html, /placeholder="override the automatic name"/);
@@ -7942,8 +7944,11 @@ test("index.html renders every prose block through the idempotent write", () => 
   // both its brief and its own notes the same way in both layouts. The
   // read-only Description renders the sections after Notes on their own, and
   // the Overview renders a hand-set ticket summary apart from the picked run.
-  assert.equal(html.match(/x-effect="setProse\(\$el, /g).length, 26);
+  assert.equal(html.match(/x-effect="setProse\(\$el, /g).length, 25);
   assert.equal(html.match(/setSummaryProse\(\$el, /g).length, 3);
+  assert.match(ARCHIVE_DETAIL, /x-effect="setProse\(\$el, archiveDescription\(\)\)"/);
+  assert.match(ARCHIVE_DETAIL, /x-effect="setProse\(\$el, archiveDescriptionTail\(\)\)"/);
+  assert.doesNotMatch(ARCHIVE_DETAIL, /x-html="renderMarkdown/);
   assert.match(html, /card\.imported \? setProse\(\$el, card\.summary\) : setSummaryProse/);
   // Nothing in the markup writes a note as plain text any more: the rail block
   // that did is gone and the notes tab renders markdown.
@@ -8094,10 +8099,10 @@ test("the count line reports the shown total beside the archived total", () => {
     archiveRow({ id: "kon-002", project: "web-sdk" }),
     archiveRow({ id: "kon-003", project: "api" }),
   ];
-  assert.equal(state.archiveCountLine(), "3 archived · 3 shown");
+  assert.equal(state.archiveListCount(), "3 tickets");
 
   state.archiveQuery = "project:=web";
-  assert.equal(state.archiveCountLine(), "3 archived · 1 shown");
+  assert.equal(state.archiveListCount(), "1 of 3 tickets");
   assert.deepEqual(state.archiveView().rows.map(r => r.id), ["kon-001"]);
 });
 
@@ -8135,12 +8140,12 @@ test("the archive list draws its window, and offers the rest behind show more", 
   assert.match(html, /@click="archiveShowMore\(\)"/);
   assert.match(html, /x-show="archiveHiddenCount\(\) > 0"/);
 
-  // One click binding for the row and its three buttons, not four.
+  // The two icon buttons delegate to the row's click handler.
   const rowStart = html.indexOf('x-for="row in archiveVisibleRows()"');
   const row = html.slice(rowStart, html.indexOf("</template>", rowStart));
   assert.match(row, /@click="archiveRowClick\(row, \$event\)"/);
   assert.equal((row.match(/@click="/g) || []).length, 1, "the action buttons carry data-act, not a binding");
-  assert.equal((row.match(/data-act="/g) || []).length, 3);
+  assert.equal((row.match(/data-act="/g) || []).length, 2);
 });
 
 // Rendering the whole archive is what made the page cost hundreds of megabytes:
@@ -8154,7 +8159,7 @@ test("the list renders a window of the filtered rows and grows it a page at a ti
   assert.equal(state.archiveView().shown, 250, "every row is still filtered and counted");
   assert.equal(state.archiveVisibleRows().length, 100, "only the window is drawn");
   assert.equal(state.archiveHiddenCount(), 150);
-  assert.equal(state.archiveCountLine(), "250 archived · 250 shown · 100 drawn");
+  assert.equal(state.archiveListCount(), "250 tickets");
 
   state.archiveShowMore();
   assert.equal(state.archiveVisibleRows().length, 200);
@@ -8163,7 +8168,7 @@ test("the list renders a window of the filtered rows and grows it a page at a ti
   state.archiveShowMore();
   assert.equal(state.archiveVisibleRows().length, 250, "the window never runs past the list");
   assert.equal(state.archiveHiddenCount(), 0);
-  assert.equal(state.archiveCountLine(), "250 archived · 250 shown", "no drawn count once it all is");
+  assert.equal(state.archiveListCount(), "250 tickets", "pagination does not change the result count");
 });
 
 test("every change that re-derives the archive puts the window back", () => {
@@ -8205,22 +8210,19 @@ test("leaving the archive drops the rows and the list derived from them", () => 
   assert.equal(state.archiveView().total, 0);
 });
 
-test("one row click serves the row and its three action buttons", () => {
+test("one Archive row click serves the row and its two icon buttons", () => {
   const state = loadKontoraState();
   const calls = [];
   state.archiveOpenRow = row => calls.push(["open", row.id]);
   state.archiveRestore = id => calls.push(["restore", id]);
-  state.archiveCopyRow = row => calls.push(["copy", row.id]);
   const row = archiveRow({ id: "kon-001" });
 
-  // The buttons carry a data-act rather than a click binding of their own.
   const click = act => ({ target: { closest: sel => (sel === "[data-act]" && act ? { getAttribute: () => act } : null) } });
   state.archiveRowClick(row, click(null));
   state.archiveRowClick(row, click("restore"));
-  state.archiveRowClick(row, click("copy"));
   state.archiveRowClick(row, click("open"));
 
-  assert.deepEqual(calls, [["open", "kon-001"], ["restore", "kon-001"], ["copy", "kon-001"], ["open", "kon-001"]]);
+  assert.deepEqual(calls, [["open", "kon-001"], ["restore", "kon-001"], ["open", "kon-001"]]);
 });
 
 test("the pipeline dot binds its colour and its presence together, and hides with no pipeline", () => {
@@ -11049,7 +11051,7 @@ test("a no-pipeline picker names the standalone default without mentioning stage
   const { state } = pickerState();
   state.createForm.pipeline = "";
 
-  assert.equal(state.agentPickerBlankLabel("create"), "default agent");
+  assert.equal(state.agentPickerBlankLabel("create"), "Default agent");
   assert.equal(state.agentPickerInheritMeta("create"), "single run → claude");
   assert.equal(state.agentPickerHint("create"), "single run → claude");
 });
@@ -11628,9 +11630,10 @@ test("the shared picker markup wires all hosts, ARIA, Popover, and fallback beha
   assert.match(uiSource, /:aria-activedescendant="agentPickerActiveID\(pickerHost\)"/);
   assert.match(uiSource, /:aria-labelledby="agentPickerLabelID\(pickerHost\) \+ ' ' \+ agentPickerValueID\(pickerHost\)"/);
   assert.match(uiSource, /x-show="!_agentPickerPopoverSupported"/);
-  assert.match(uiSource, /<div x-show="_agentPickerPopoverSupported" :id="agentPickerPanelID/);
+  assert.match(uiSource, /<div x-show="_agentPickerPopoverSupported \|\| \(pickerHost === 'create' && agentPickerIsOpen\(pickerHost\)\)"\s+:id="agentPickerPanelID/);
   assert.match(uiSource, /typeof HTMLElement\.prototype\.showPopover === 'function'/);
-  assert.equal((html.match(/:for="_agentPickerPopoverSupported \? agentPickerTriggerID/g) || []).length, hosts.length);
+  assert.equal((html.match(/:for="_agentPickerPopoverSupported \? agentPickerTriggerID/g) || []).length, hosts.length - 1);
+  assert.match(elementWithId(html, 'new-agent-label'), /:for="agentPickerTriggerID\('create'\)"/);
   assert.equal(/x-model="(?:initForm|editForm|createForm|moveRunDraft)\.agent"/.test(html), false);
   assert.match(html, /\.agent-picker-pop \{ animation: agent-picker-pop 0\.12s ease-out; \}/);
   assert.match(html, /\.agent-picker-pop \{ animation: none; \}/);
@@ -13082,7 +13085,7 @@ test('automation history, strip, logs and meters use returned run data, not tick
   ui.behavior.available = true; await createAutomation(ui);
   assert.equal(state.automationsHistory.length, 24); assert.equal(state.automationsHistoryTotal, 29);
   assert.deepEqual([...state.automationsStrip()].map(run => run.n), ui.history.slice(0, 24).map(run => run.n).reverse());
-  assert.equal(state.automationsStripSummary(), '8 complete · 8 failed · 8 skipped');
+  assert.equal(state.automationsStripLegend().map(item => item.label).join(' · '), '8 complete · 8 failed · 8 skipped');
   assert.equal(state.automationsRow().runs_total, 214); assert.equal(state.automationsRow().success_rate, 95); assert.equal(state.automationsDuration(state.automationsRow().avg_wall), '4m 12s'); assert.equal(state.automationsCost(state.automationsRow().spend_30d), '$12.34');
   assert.equal(state.automationsWall(state.automationsHistory[0]), '4m 12s'); assert.equal(state.automationsCost(null), '—');
   await state.automationsOpenRun(state.automationsHistory[0]); assert.deepEqual(vmValue(state.automationsLog), ui.lines);
@@ -14031,7 +14034,7 @@ test("archive meters include complete and measured-zero estimates", () => {
   const state = pageState({ id: "kon-archive", status: "archived", stages: [] });
   state.ticketCost = { id: "kon-archive", cost_usd: "0.000000", priced_runs: 1, tracked_runs: 1, stages: [] };
 
-  const estimate = state.archiveMeters().find((meter) => meter.k === "estimate");
+  const estimate = state.archiveMeters().find((meter) => meter.k === "cost");
   assert.equal(estimate.v, "$0.00");
   assert.match(estimate.title, /Estimated using the bundled snapshot of standard model rates/);
 });
@@ -15593,10 +15596,12 @@ test("index.html renders the ribbon, transcript and rail the page needs", () => 
   // A 308px rail that holds the runs list.
   assert.match(html, /w-\[308px\] border-l border-surface-700\/50/);
   assert.match(html, /<template x-if="railRuns\(\)\.length > 0">\s*<div[^>]*>\s*<section class="runs-rail"/);
-  // Desktop ribbons, runs and History lists use costLabel; mobile labels also show pricing coverage.
-  assert.equal((html.match(/costLabel\(seg\.cost\)/g) || []).length, 4);
-  assert.equal((html.match(/costLabel\(row\.cost\)/g) || []).length, 1, 'the desktop runs rail');
-  assert.equal((html.match(/costLabel\(ticketRunCost\(hi\)\)/g) || []).length, 4, 'primary phone, imported phone and archive expose history cost coverage');
+  assert.match(ribbon, /x-text="costLabel\(seg\.cost\)"/);
+  assert.match(html, /x-text="costLabel\(row\.cost\)"/);
+  assert.match(html, /costLabel\(ticketRunCost\(hi\)\)/);
+  assert.match(ARCHIVE_DETAIL, /costLabel\(seg\.cost\)/);
+  assert.match(ARCHIVE_DETAIL, /x-html="detailRunEvidenceMarkup"/);
+  assert.match(kontoraDetailMarkup().detailRunEvidenceMarkup, /x-text="costLabel\(detailSelectedRunCost\(\)\)"/);
   assert.match(html, /x-text="mobileTicketCostLabel\(\)"/);
   assert.match(html, /aria-label="Stages and cost estimates"/);
   assert.match(html, /x-text="mobileStageLabel\(seg\)"/);
@@ -15647,14 +15652,15 @@ test("the notes feed interleaves lifecycle rows, sorts ascending and nests repli
   assert.equal(state.noteCount(), 2, "replies are excluded from the header count");
 
   const rows = feed.filter((i) => i.kind === "event");
-  assert.deepEqual(vmValue(rows.map((r) => [r.label, r.color])), [
-    ["picked up · stage plan", "indigo"],
-    ["plan · unknown/unverified", "indigo"],
-    ["retried · stage review", "amber"],
-    ["review · unknown/unverified", "indigo"],
-    ["moved to human review", "mauve"],
+  assert.deepEqual(vmValue(rows.map((r) => r.label)), [
+    "plan started",
+    "plan · unknown/unverified",
+    "review retried",
+    "review · unknown/unverified",
+    "moved to human review",
   ]);
-  assert.equal(rows[1].meta, "runner exit 0 · 40s");
+  assert.equal(rows[1].meta, "40s");
+  assert.equal(rows[1].detail, "runner exit 0");
 });
 
 test("a ticket with no notes draws no lifecycle rows", () => {
@@ -15680,6 +15686,25 @@ test("author kind picks the avatar hue, and only your own notes are yours", () =
   // Your reactions read violet, everyone else's grey.
   assert.equal(state.noteReactionHue({ emoji: "👍", actors: ["alexander"] }), "mauve");
   assert.equal(state.noteReactionHue({ emoji: "👍", actors: ["claude"] }), "none");
+});
+
+test('agent note chips name the stage only when the author and timing identify one', () => {
+  const [agent] = NOTES_TICKET.notes;
+  const duringPlan = { ...agent, at: '2026-08-08T11:00:00Z' };
+  const plan = { ...NOTES_TICKET.history[0], started_at: '2026-08-08T11:00:00.500Z', agent: 'claude' };
+  const history = [plan, ...NOTES_TICKET.history.slice(1)];
+  const state = pageState({ ...NOTES_TICKET, history });
+  assert.equal(state.noteRole(duringPlan), 'agent · plan');
+  assert.equal(state.noteRole(agent), 'agent', 'a note outside the run does not inherit the stage');
+  assert.equal(state.noteRole({ ...duringPlan, author: 'another-agent' }), 'agent');
+  state.selectedTicket.history.push({ ...plan, stage: 'verify' });
+  assert.equal(state.noteRole(duringPlan), 'agent', 'overlapping stages are ambiguous');
+
+  state.selectedTicket = { ...NOTES_TICKET, history, agent: 'claude', stage: 'implement',
+    status: 'in_progress', started_at: agent.at };
+  assert.equal(state.noteRole(agent), 'agent · implement');
+  state.selectedTicket.execution_active = false;
+  assert.equal(state.noteRole(agent), 'agent', 'a parked ticket does not get a live stage label');
 });
 
 test("opening a reply box closes the edit box, and both clear with the ticket", () => {
@@ -15725,11 +15750,9 @@ test("the notes tab is always present and its composer is never gated on status"
   // Like Changes, the label counts what the tab holds.
   assert.match(notesTab, /x-text="noteCount\(\) \|\| ''"/);
 
-  const pane = html.slice(html.indexOf("<!-- Notes: the ticket's conversation"), html.indexOf('id="ticket-detail-rail"'));
-  // Header, scrolling feed, pinned composer.
-  assert.match(pane, /class="detail-notes detail-shared h-full min-h-0 flex flex-col bg-surface-frame"/);
-  assert.equal((pane.match(/max-w-\[820px\] mx-auto/g) || []).length, 3);
-  assert.match(pane, /class="detail-notes-scroll flex-1 min-h-0 overflow-y-auto px-6/);
+  const pane = kontoraDetailMarkup().detailNotesMarkup;
+  assert.match(pane, /data-detail-scroll="notes"/);
+  assert.match(pane, /class="detail-notes-dock[\s\S]*class="detail-note-recovery"[\s\S]*class="detail-notes-composer/);
   // Every textarea, including edit-reply, swallows Escape rather than closing
   // the ticket. Each retains the keyboard submit shortcut and an owned draft.
   assert.equal((pane.match(/<textarea/g) || []).length, 4);
@@ -15806,11 +15829,11 @@ const DROPPED_STAGE_TICKET = { ...RETRY_TICKET, id: "kon-s5", stages: ["implemen
 
 test("semantic outcomes stay separate from runner exits in summary and lifecycle", () => {
   const cases = [
-    { outcome: "complete", label: "complete", hue: "--st-done", color: "green", cls: "text-ok" },
-    { outcome: "blocked", label: "blocked", hue: "--st-paused", color: "amber", cls: "text-tx-faint" },
-    { outcome: "protocol_error", label: "protocol_error", hue: "--st-error", color: "rose", cls: "text-st-cancel" },
-    { outcome: "failed", label: "failed", hue: "--st-error", color: "rose", cls: "text-st-cancel" },
-    { outcome: undefined, label: "unknown/unverified", hue: "--st-open", color: "indigo", cls: "text-tx-faint" },
+    { outcome: "complete", label: "complete", hue: "--st-done", cls: "text-ok" },
+    { outcome: "blocked", label: "blocked", hue: "--st-paused", cls: "text-tx-faint" },
+    { outcome: "protocol_error", label: "protocol_error", hue: "--st-error", cls: "text-st-cancel" },
+    { outcome: "failed", label: "failed", hue: "--st-error", cls: "text-st-cancel" },
+    { outcome: undefined, label: "unknown/unverified", hue: "--st-open", cls: "text-tx-faint" },
   ];
   for (const c of cases) {
     for (const exit of [0, 7]) {
@@ -15827,13 +15850,15 @@ test("semantic outcomes stay separate from runner exits in summary and lifecycle
       assert.deepEqual(vmValue(card.settings), ['exit ' + exit]);
       assert.deepEqual(vmValue(card.ids), [['invocation', 'inv-1']]);
       const end = state.noteLifecycleRows().find((row) => row.key === "e:0:end");
-      assert.equal(end.label, "default · " + c.label);
-      assert.equal(end.color, c.color);
-      assert.equal(end.meta, "runner exit " + exit + " · reason text · invocation inv-1 · 40s");
+      assert.equal(end.label, c.outcome === 'complete' ? 'default finished' : 'default · ' + c.label);
+      assert.equal(end.meta, '40s');
+      assert.equal(end.detail, 'runner exit ' + exit + ' · reason text · invocation inv-1');
     }
   }
   const html = indexMarkup();
-  assert.equal((html.match(/x-text="runOutcomeLabel\(h\)"/g) || []).length, 3, 'primary phone, imported phone and archive history all show semantics');
+  assert.match(html, /x-text="runOutcomeLabel\(h\)"/);
+  assert.match(ARCHIVE_DETAIL, /x-html="detailRunEvidenceMarkup"/);
+  assert.match(kontoraDetailMarkup().detailRunEvidenceMarkup, /x-text="runOutcomeLabel\(detailSelectedRun\(\)\)"/);
   // The desktop runs rail names any outcome other than complete in words.
   assert.match(html, /x-show="!row\.live && row\.outcome !== 'complete'" class="run-row-outcome"[^>]*x-text="row\.outcome"/);
   assert.doesNotMatch(html, /h\.exit_code === 0 \? '✓'/);
@@ -16234,11 +16259,13 @@ test("the header names the ticket an upstream holder keeps this one waiting on",
 });
 
 test("Description leaves the Notes section to the Notes tab", () => {
-  const body = "# Title\n\nGoal text.\n\n## Notes\n\nA note.\n\n### Reply\n\nStill a note.\n\n## Audit\nKeep this.\n";
-  const state = pageState({ id: "kon-desc", status: "open", body });
-  assert.equal(state.descriptionText(state.selectedTicket), "# Title\n\nGoal text.\n\n");
-  assert.equal(state.descriptionHasNotes(state.selectedTicket), true);
-  assert.equal(state.descriptionAfterNotes(state.selectedTicket), "## Audit\nKeep this.");
+  for (const heading of ["# Audit", "## Audit"]) {
+    const body = `# Title\n\nGoal text.\n\n## Notes\n\nA note.\n\n\`\`\`md\n# Inside a note\n\`\`\`\n\n### Reply\n\nStill a note.\n\n${heading}\nKeep this.\n`;
+    const state = pageState({ id: "kon-desc", status: "open", body });
+    assert.equal(state.descriptionText(state.selectedTicket), "# Title\n\nGoal text.\n\n");
+    assert.equal(state.descriptionHasNotes(state.selectedTicket), true);
+    assert.equal(state.descriptionAfterNotes(state.selectedTicket), heading + "\nKeep this.");
+  }
 
   const plain = pageState({ id: "kon-plain", status: "open", body: "# Title\n\nOnly a goal.\n" });
   assert.equal(plain.descriptionHasNotes(plain.selectedTicket), false);
@@ -19526,7 +19553,7 @@ for (const entry of ["desktop", "mobile"]) {
 
 test("Full New shares its schedule markup and submit path at both widths", async () => {
   const html = htmlNoComments();
-  const page = elementWithId(html, "new-view");
+  const page = html.slice(html.indexOf('id="new-view"'), html.indexOf('id="automations-view"'));
   assert.match(page, /@submit\.prevent="submitCreateTicket\(\)"/);
   assert.match(page, /<fieldset\b[^>]*:disabled="createSubmitting"/);
   assert.match(page, /:aria-busy="createSubmitting"/);
@@ -19536,8 +19563,8 @@ test("Full New shares its schedule markup and submit path at both widths", async
   const input = elementWithId(page, "new-scheduled-at");
   assert.match(input, /x-model="createForm\.scheduled_at"/);
   assert.match(input, /type="text"/);
-  assert.match(elementWithId(page, 'new-path'), /:list="createPRDetails\(\) \? null : 'new-project-paths'"/);
-  assert.match(elementWithId(page, 'new-project-paths'), /:value="project.path" x-text="project.name"/);
+  assert.match(elementWithId(page, 'new-path'), /:readonly="!!createPRDetails\(\)"/);
+  assert.match(elementWithId(page, 'new-project-options'), /createSetRepoField\('path', project.path\)/);
 
   for (const entry of ["desktop", "mobile"]) {
     for (const value of [SCHED_LOCAL, "24h", "", "2099-09-01"]) {
@@ -19994,7 +20021,7 @@ test("the frontmatter preview shows the schedule under the open it forces", asyn
   const yaml = state.createPreviewYaml;
   assert.ok(yaml.includes('status: open\nscheduled_at: "' + SCHED_ISO + '"'), yaml);
   // The highlighted line is the one the preview paints in the open hue.
-  const hue = state.createPreviewLines.filter(l => l.hue).map(l => l.text).join("|");
+  const hue = state.createPreviewLines.filter(l => l.hue).map(l => l.text.trimEnd()).join("|");
   assert.equal(hue, 'scheduled_at: "' + SCHED_ISO + '"');
 });
 

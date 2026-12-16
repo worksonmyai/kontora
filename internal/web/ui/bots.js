@@ -356,6 +356,16 @@ export function kontoraBots() {
     botsOpenQuestions() {
       return this.botsRows.reduce((count, row) => count + (row.open_questions || 0), 0);
     },
+    // A reply preview is inside a link, so it must not render Markdown links.
+    botsRenderReplyPreview(node, reply) {
+      const parts = (reply || '').split(/((?<!`)`[^`\r\n]+`(?!`))/g);
+      node.replaceChildren(...parts.map((part, index) => {
+        if (index % 2 === 0) return document.createTextNode(part);
+        const code = document.createElement('code');
+        code.textContent = part.slice(1, -1);
+        return code;
+      }));
+    },
     botsCount(n, singular, plural = singular + 's') { return (n ?? 0) + ' ' + (n === 1 ? singular : plural); },
     botsAge(time) {
       if (!(Date.parse(time) > 0)) return '';

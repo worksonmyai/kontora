@@ -140,7 +140,7 @@ test('Show more fetches the next slice; counts and facets describe the whole que
   const meta = { total: 250, shown: 125, facets };
   requests[0].resolve(response(rows(0, 100), meta));
   await first;
-  assert.equal(state.archiveCountLine(), '250 archived · 125 shown · 100 drawn');
+  assert.equal(state.archiveListCount(), '125 of 250 tickets');
   assert.equal(state.archiveHiddenCount(), 25);
   assert.deepEqual([...state.archiveOptions('project')], ['', 'Far project']);
   assert.deepEqual([...state.archiveOptions('status')], ['all', 'done', 'superseded']);
@@ -152,7 +152,7 @@ test('Show more fetches the next slice; counts and facets describe the whole que
   await more;
   assert.equal(state.archiveVisibleRows().length, 125);
   assert.equal(state.archiveHiddenCount(), 0);
-  assert.equal(state.archiveCountLine(), '250 archived · 125 shown');
+  assert.equal(state.archiveListCount(), '125 of 250 tickets');
 
   const refreshing = state.archiveLoad();
   requests[2].resolve(response(rows(0, 100), meta));
@@ -437,6 +437,25 @@ test('a read started during a refused restore cannot hide the rolled-back row ag
   requests[3].resolve(response([row('restore')]));
   await tick();
   assert.deepEqual(ids(state), ['restore']);
+});
+
+test('Archive removes only the duplicate opening title from the description', () => {
+  const { state } = harness();
+  const title = '[Web] Fix the picker';
+  const cases = [
+    ['\n# [Web] Fix the picker ##\n\nDescription', 'Description'],
+    ['Fix the picker\r\n===\r\n\r\nDescription', 'Description'],
+    ['# Troubleshooting\n\n# Fix the picker', '# Troubleshooting\n\n# Fix the picker'],
+    ['```md\n# Fix the picker\n```', '```md\n# Fix the picker\n```'],
+    ['    # Fix the picker', '    # Fix the picker'],
+    ['## Fix the picker', '## Fix the picker'],
+  ];
+  for (const [description, expected] of cases) {
+    state.selectedTicket = { title, description, status: 'archived', can_edit: true };
+    assert.equal(state.archiveDescription(), expected);
+    assert.equal(state.ticketCanEdit(state.selectedTicket), false);
+    assert.equal(state.selectedTicket.description, description);
+  }
 });
 
 test('Restore works from an archived detail link outside the loaded page', async () => {

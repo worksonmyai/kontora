@@ -1,3 +1,4 @@
+import { ARCHIVE_ACTIONS, ARCHIVE_DETAIL } from './archive_markup.js';
 import { filterSplitTerms, filterUnquote } from './filter.js';
 import { managementRowClickConsumed, managementRowGesture } from './mobile-management.js';
 
@@ -32,6 +33,9 @@ const ARCHIVE_WINDOW = 100;
 const ARCHIVE_SEARCH_DELAY = 150;
 const ARCHIVE_MOBILE_FILTERS = { status: 'Status', project: 'Project', pipeline: 'Workflow', agent: 'Agent', range: 'Any time' };
 const archiveMonth = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
+const archiveDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+const archiveAge = new Intl.RelativeTimeFormat('en');
+const ARCHIVE_AGE_UNITS = { m: 'minute', h: 'hour', d: 'day', w: 'week' };
 
 // A row whose ticket carries no archived_from — archived before that field
 // existed — still needs a value to chip, group and filter by.
@@ -223,6 +227,8 @@ export function kontoraArchive() {
     // new search, pill or sort starts from the first page.
     archiveWindow: ARCHIVE_WINDOW,
     archiveTab: 'ticket',
+    archiveDetailMarkup: ARCHIVE_DETAIL,
+    archiveActionsMarkup: ARCHIVE_ACTIONS,
     archiveDetailLoading: false,
     archiveMobileFilters: ARCHIVE_MOBILE_FILTERS,
     archiveMobilePicker: null,
@@ -444,11 +450,10 @@ export function kontoraArchive() {
       }
     },
 
-    archiveCountLine() {
-      const v = this.archiveView();
-      const line = v.total + ' archived · ' + v.shown + ' shown';
-      const hidden = this.archiveHiddenCount();
-      return hidden ? line + ' · ' + (v.shown - hidden) + ' drawn' : line;
+    archiveListCount() {
+      if (this.archiveLoading) return 'Loading archive…';
+      const { total, shown } = this.archiveView();
+      return (shown === total ? '' : shown.toLocaleString() + ' of ') + total.toLocaleString() + (total === 1 ? ' ticket' : ' tickets');
     },
 
     // The pills include projects and custom statuses beyond the loaded page.
@@ -630,53 +635,58 @@ export function kontoraArchive() {
       });
     },
 
-    archiveMobileFocusList(id) {
+    archiveListFocus(id) {
+      // Capture the list before closing an x-if that owns the calling button.
+      const refs = this.$refs;
+      return () => {
+        if (this.currentView !== 'archive' || this.archiveDetailOpen()) return;
+        if (this.isMobile) this.archiveMobileFocusList(id, refs);
+        else this.restoreUiFocus(this.archiveEmpty() ? refs.archiveHeading : refs.archiveList);
+      };
+    },
+
+    archiveMobileFocusList(id, refs = this.$refs) {
       if (!this.isMobile || this.currentView !== 'archive' || this.archiveDetailOpen()) return;
-      const opener = id && [...(this.$refs.archiveMobileList?.querySelectorAll('[data-archive-mobile-open]') || [])]
+      const opener = id && [...(refs.archiveMobileList?.querySelectorAll('[data-archive-mobile-open]') || [])]
         .find(button => button.dataset.archiveMobileOpen === id);
-      this.restoreUiFocus(opener || this.$refs.archiveMobileHeading);
+      this.restoreUiFocus(opener || refs.archiveMobileHeading);
     },
 
-    archiveMobileBackToList() {
-      const id = this._archiveDetailId;
+    archiveBackToList() {
+      const focus = this.archiveListFocus(this._archiveDetailId);
       this.archiveCloseDetail();
-      this.$nextTick(() => this.archiveMobileFocusList(id));
+      this.$nextTick(focus);
     },
 
-    async archiveMobileCopyID(id) {
-      if (!id) return;
+    async archiveCopyText(text) {
+      if (!text) return;
       // Invoke clipboard in the button's user activation, then dismiss.
       try {
-        const copied = navigator.clipboard.writeText(id);
+        const copied = navigator.clipboard.writeText(text);
         this.archiveMobileClosePicker();
         await copied;
-        this.showToast('Copied ' + id);
+        this.showToast('Copied ' + text);
       } catch {
         this.archiveMobileClosePicker();
-        this.error = 'Could not copy ' + id;
+        this.error = 'Could not copy ' + text;
       }
     },
 
     archiveMobileRestore(id) {
-      const fromDetail = this.archiveDetailOpen();
+      // The global dialog owner handles focus when a restore came from the picker.
+      const focus = this.archiveDetailOpen() ? this.archiveListFocus() : null;
       this.archiveMobileClosePicker();
       this.archiveRestore(id);
-      // The global dialog owner handles focus when a restore came from the picker.
-      if (fromDetail) this.$nextTick(() => this.archiveMobileFocusList());
+      if (focus) this.$nextTick(focus);
     },
 
     // ---- row rendering -----------------------------------------------------
 
-    // One click handler for the whole row. The three action buttons carry a
-    // data-act rather than a binding of their own, which is three Alpine
-    // bindings saved on every row the list draws.
+    // Delegate the icon buttons to avoid another listener on every row.
     archiveRowClick(row, event) {
       const act = event.target.closest('[data-act]');
-      switch (act && act.getAttribute('data-act')) {
-        case 'restore': return this.archiveRestore(row.id);
-        case 'copy': return this.archiveCopyRow(row);
-        default: return this.archiveOpenRow(row);
-      }
+      if (act?.getAttribute('data-act') === 'restore') return this.archiveRestore(row.id);
+      return this.archiveOpenRow(row);
     },
 
     // The pipeline dot's colour and its presence in one binding. A row without
@@ -717,12 +727,6 @@ export function kontoraArchive() {
       return this.timeAgo(row && row.archived_at) || '—';
     },
 
-    archiveCopyRow(row) {
-      const text = [row.id, row.branch].filter(Boolean).join(' · ');
-      navigator.clipboard.writeText(text);
-      this.showToast('copied · ' + text);
-    },
-
     // ---- the read-only detail overlay --------------------------------------
 
     // The overlay is open only for a ticket this view itself opened. Clicking
@@ -740,6 +744,7 @@ export function kontoraArchive() {
       if (this.archiveDetailOpen() && this.selectedTicket.id === row.id && !this.isSecondary(this.selectedTicket)) return;
       this.archiveMobileClosePicker();
       this.flushEditSave();
+      this.noteResetDrafts();
       this.editing = false;
       this.editingBody = false;
       ++this._editorGeneration;
@@ -749,12 +754,12 @@ export function kontoraArchive() {
       this.archiveTab = 'ticket';
       this._resetActivity();
       this._resetTicketCost();
-      this.ticketChanges = null;
+      this.resetChanges();
       this._archiveDetailId = row.id;
-      // The row's fields are enough to draw the header while the body loads.
-      // path rides along so the header's [tag] prefix has its fallback before
-      // the body lands.
-      this.selectedTicket = { id: row.id, source: 'primary', title: row.title, status: 'archived', branch: row.branch, path: row.path };
+      // Use the row's metadata until the full record arrives.
+      this.selectedTicket = { id: row.id, source: 'primary', title: row.title, status: 'archived', branch: row.branch, path: row.path,
+        project: row.project, pipeline: row.pipeline, agent: row.agent, archived_at: row.archived_at,
+        archived_from: row.status === 'archived' ? row.archived_from : row.status };
       this.writeHash();
       this.fetchTicketCost(row.id);
       this.archiveDetailLoading = true;
@@ -792,8 +797,8 @@ export function kontoraArchive() {
       const t = this.selectedTicket;
       if (!t || t.id !== row.id) return;
       if (t.branch) this.fetchChanges(t.id);
-      const latest = this.latestCompletedRun();
-      if (latest) this.fetchActivity(latest.stage, latest.run);
+      const latest = this.latestCompletedRun() || this.historyArtifactRuns(t).at(-1);
+      if (latest) this.archiveReadRun(latest.stage, latest.run);
     },
 
     archiveCloseDetail(writeRoute = true) {
@@ -813,28 +818,66 @@ export function kontoraArchive() {
       this.archiveDetailLoading = false;
       this._resetActivity();
       this._resetTicketCost();
-      this.ticketChanges = null;
+      this.resetChanges();
     },
 
-    // Meters in the archived Ticket panel, below the ribbon when present.
-    // ribbonMeters() only produces meters for the two live statuses, so the
-    // Archive renders its own without changing the board's behavior.
+    archiveSelectTab(tab) {
+      this.archiveTab = tab;
+      this.$refs.archiveContent?.scrollTo(0, 0);
+      if (tab === 'details') this.$refs.archiveRail?.scrollTo(0, 0);
+    },
+
+    archiveSelectRun(stage, run) {
+      if (this.archiveTab !== 'activity') this.archiveSelectTab('activity');
+      return this.archiveReadRun(stage, run, true);
+    },
+
+    archiveReadRun(stage, run, explicit = false) {
+      if (!this.importedRun(stage, run)) {
+        this._activityExplicit = explicit;
+        return this.fetchActivity(stage, run);
+      }
+      // Imported history is readable, but has no local transcript.
+      this._resetActivity();
+      this._activityExplicit = explicit;
+      this.activityStage = stage;
+      this.activityRun = run;
+    },
+
+    archiveDescription() {
+      const t = this.selectedTicket;
+      const text = this.descriptionText(t);
+      // Only remove an opening H1 that restates the title. Later headings and
+      // headings inside quotes or code are part of the description.
+      const atx = /^(?:[\t ]*\r?\n)* {0,3}#[\t ]+([^\r\n]+)(?:\r?\n|$)/.exec(text);
+      const setext = !atx && /^(?:[\t ]*\r?\n)* {0,3}([^\s\r\n][^\r\n]*)\r?\n {0,3}=+[\t ]*(?:\r?\n|$)/.exec(text);
+      const heading = atx || setext;
+      if (!heading) return text;
+      const label = (atx ? heading[1].replace(/[\t ]+#+[\t ]*$/, '') : heading[1]).trim();
+      if (label !== t?.title?.trim() && label !== this.splitTitleTag(t?.title).rest.trim()) return text;
+      return text.slice(heading[0].length).replace(/^(?:[\t ]*\r?\n)+/, '');
+    },
+
+    archiveDescriptionTail() {
+      const t = this.selectedTicket;
+      return t?.notes?.length ? this.descriptionAfterNotes(t) : this.descriptionTail(t);
+    },
+
     archiveMeters() {
       const t = this.selectedTicket;
       if (!t) return [];
-      const out = [];
       const cost = this.currentTicketCost();
-      const estimate = this.costLabel(cost);
-      if (estimate) out.push({ k: 'estimate', v: estimate, title: this.costTooltip(cost) });
+      return [
+        { k: 'wall', v: this.ticketWall() || '—' },
+        { k: 'runs', v: (t.history || []).length.toLocaleString() },
+        { k: 'cost', v: this.costLabel(cost) || '—', title: this.costTooltip(cost) },
+      ];
+    },
+
+    archiveStageCaption(stages) {
       const wall = this.ticketWall();
-      if (wall) out.push({ k: 'wall', v: wall });
-      const segs = this.stageRibbon();
-      if (segs.length && !this.isGraphTicket(this.selectedTicket)) {
-        out.push({ k: 'stages', v: segs.filter(s => s.state === 'done').length + ' / ' + segs.length });
-      }
-      const tokens = this.tapeTokens(this.activity && this.activity.tape);
-      if (tokens) out.push({ k: 'tokens', v: tokens });
-      return out;
+      const done = stages.filter(s => s.state === 'done').length;
+      return done + ' of ' + stages.length + (wall ? ' · ' + wall + ' total' : '');
     },
 
     // The status the overlay's chip shows. Not archiveRowStatus(): a list row
@@ -844,22 +887,22 @@ export function kontoraArchive() {
       return (this.selectedTicket && this.selectedTicket.archived_from) || 'unknown';
     },
 
-    // The archived stamp as the header pill writes it.
-    archiveStamp() {
+    archiveDetailProject() {
       const t = this.selectedTicket;
-      if (!t || !t.archived_at) return 'archived';
-      const parts = ['archived', this.timeAgo(t.archived_at)];
-      if (t.archived_by) parts.push('by ' + t.archived_by);
-      return parts.filter(Boolean).join(' · ');
+      return t ? this.ticketProjectName(t) || t.project || '' : '';
     },
 
-    // Churn is empty whenever the branch was deleted after the archive, which
-    // is the common case. The rail names that rather than rendering blank.
-    archiveChurnEmptyText() {
-      const t = this.selectedTicket;
-      if (!t || !t.branch) return 'This ticket never had a branch.';
-      if (!this.ticketChanges) return 'Reading ' + t.branch + '…';
-      return t.branch + ' is gone or carries no commits, so there is nothing left to diff.';
+    archiveStamp() {
+      const at = this.selectedTicket?.archived_at;
+      if (!Number.isFinite(Date.parse(at))) return 'Archived.';
+      const ago = this.timeAgo(at);
+      const match = /^(\d+)([mhdw])$/.exec(ago);
+      return 'Archived ' + (match ? archiveAge.format(-Number(match[1]), ARCHIVE_AGE_UNITS[match[2]]) : ago) + '.';
+    },
+
+    archiveDetailDate() {
+      const at = Date.parse(this.selectedTicket?.archived_at);
+      return Number.isFinite(at) ? archiveDate.format(at) : '—';
     },
 
     // ---- archive and restore -----------------------------------------------

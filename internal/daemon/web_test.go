@@ -2296,18 +2296,18 @@ func TestDaemon_CreateTicket_ProjectDefaults(t *testing.T) {
 	}
 }
 
-func TestDaemon_GetConfig_ExposesMaxRetries(t *testing.T) {
+func TestDaemon_GetConfig_ExposesStageMetadata(t *testing.T) {
 	h := newHarness(t)
 	d := h.newDaemon(h.cfg)
 
-	var retry web.PipelineInfo
+	infos := map[string]web.PipelineInfo{}
 	for _, p := range d.GetConfig().PipelineInfos {
-		if p.Name == "retry-stage" {
-			retry = p
-		}
+		infos[p.Name] = p
 	}
-	require.Equal(t, []string{"step1"}, retry.Stages)
-	assert.Equal(t, []int{1}, retry.MaxRetries)
+	assert.Equal(t, []string{"step1"}, infos["retry-stage"].Stages)
+	assert.Equal(t, []int{1}, infos["retry-stage"].MaxRetries)
+	assert.Equal(t, []string{"step1", "step2"}, infos["two-stage"].Stages)
+	assert.Equal(t, []string{"agent1", "agent2"}, infos["two-stage"].StageAgents)
 }
 
 // newPiActivityPoller exposes the same tape and cursor fields for a live ticket

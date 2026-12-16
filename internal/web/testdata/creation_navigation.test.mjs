@@ -394,9 +394,11 @@ test('template previews use only configured input fields and require confirmatio
   assert.equal(state.createForm.pr.url, pr.url);
   assert.equal(state.createTemplatePreview().title, 'Sync #42');
   assert.match(state.createPreviewYaml, /template: sync\ninputs:\n  existing:/);
+  assert.match(state.createPreviewYaml, new RegExp(`^    branch: ${pr.head}$`, 'm'));
+  assert.ok(state.createPreviewYaml.endsWith(`---\n# Sync #42\n\n${state.createTemplatePreview().body}\n`));
   state.createForm.status = 'todo';
   assert.ok(state.createQueueWarning().includes(`${pr.head} on ${pr.repo}#42`));
-  assert.equal(state.createSubmitLabel(), 'Create and queue');
+  assert.equal(state.createSubmitLabel(), 'Queue ticket');
   assert.equal(await state.submitCreateTicket(), false);
   assert.equal(state.createSubmitLabel(), 'Use new values and create');
   assert.equal(state.createRepoFields().base_branch, changed.base);
@@ -405,6 +407,29 @@ test('template previews use only configured input fields and require confirmatio
     expected_branch: value.head, expected_path: value.path })));
   assert.deepEqual(posts.map(body => body.status), ['todo', 'todo']);
   assert.ok(posts.every(body => !body.body.includes(pr.title) && body.path === pr.path && body.branch === pr.head));
+});
+
+test('New file preview quotes frontmatter values and preserves Markdown without inventing a filename', async () => {
+  const { state } = harness();
+  await state.gotoView('new');
+  Object.assign(state.createForm, { title: 'Update the # health check', path: '/repo: fixture # one',
+    body: '## Checks\n\n- A **200** response\n', branch: ' manual ', base_branch: ' main ' });
+  assert.equal(state.createPreviewYaml, `---
+# id: assigned on save
+kontora: true
+status: open
+branch: manual
+base_branch: main
+path: "/repo: fixture # one"
+# created: assigned on save
+---
+# Update the # health check
+
+## Checks
+
+- A **200** response
+
+`);
 });
 
 test('phone shortcuts retain the existing exact-match grammar and source identity', () => {
@@ -501,11 +526,10 @@ test('archive row actions keep the clicked owner, not the current selection', ()
   state.selectedTicket = { id: 'different-ticket' };
   state.archiveOpenRow = row => calls.push(['open', row.id]);
   state.archiveRestore = id => calls.push(['restore', id]);
-  state.archiveCopyRow = row => calls.push(['copy', row.id]);
-  for (const action of ['restore', 'copy', 'open']) {
+  for (const action of ['restore', 'open']) {
     state.archiveRowClick({ id: 'clicked-ticket' }, { target: { closest: () => ({ getAttribute: () => action }) } });
   }
-  assert.deepEqual(calls, [['restore', 'clicked-ticket'], ['copy', 'clicked-ticket'], ['open', 'clicked-ticket']]);
+  assert.deepEqual(calls, [['restore', 'clicked-ticket'], ['open', 'clicked-ticket']]);
 });
 
 test('phone navigation markup uses the shared route, upload input, filters and settings context', () => {
@@ -515,7 +539,7 @@ test('phone navigation markup uses the shared route, upload input, filters and s
   const home = html.slice(html.indexOf('<header class="mobile-ios-home-header"'), html.indexOf('<header class="mobile-ios-column-header"'));
   assert.match(home, /<button\b[^>]*@click="mobileNavigate\('new'\)"[^>]*aria-label="New ticket"/);
   assert.match(home, /@click="sheet = \{ type: 'filters' \}"[^>]*aria-label="Filters" aria-haspopup="dialog"/);
-  assert.match(html, /@click="\$refs.uploadInput.click\(\)"[^>]*>Import tickets from \.md/);
+  assert.match(html, /@click="\$refs.uploadInput.click\(\)"[^>]*aria-label="Import \.md files"/);
   assert.match(html, /Valid files are imported immediately as Open tickets\. This form stays unchanged\./);
   assert.match(home, /x-model="searchQuery"[^>]*aria-label="Search tickets"/);
   assert.match(home, /x-text="mobileFilterSummary\(\)"/);
@@ -537,8 +561,8 @@ test('phone navigation markup uses the shared route, upload input, filters and s
   const creation = html.slice(html.indexOf('id="new-view"'), html.indexOf('id="automations-view"'));
   assert.match(creation, /fieldset :disabled="createSubmitting"/);
   assert.match(creation, /Leaving this page does not cancel the request/);
-  assert.match(creation, /Create and queue/);
-  assert.match(creation, /Draft \(Open\)/);
-  assert.doesNotMatch(creation, /Cancel and return|>\s*cancel\s*</);
+  assert.match(creation, /Moves to Todo and requests pickup/);
+  assert.match(creation, /Save as draft/);
+  assert.doesNotMatch(creation, /\bCancel and return\b|<select\b/);
   assert.match(html, /@click.stop="archiveOpenRow\(row\)" class="archive-row-title/);
 });

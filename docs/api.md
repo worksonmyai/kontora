@@ -1530,7 +1530,9 @@ commit or base changed since lookup, the daemon returns `409` with
 Review the new values before resending.
 
 `GET /api/config` lists available `templates` and includes `inputs` and
-`pushes` in workflow entries under `pipeline_infos`.
+`pushes` in workflow entries under `pipeline_infos`. For a legacy workflow,
+`stage_agents` lists the configured agent for each entry in `stages`, in the
+same order.
 
 ## Ticket branch fields
 

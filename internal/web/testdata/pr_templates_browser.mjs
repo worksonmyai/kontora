@@ -51,6 +51,13 @@ export function registerPRTemplateTests(test, withPage) {
         await expect(page.getByRole('region', { name: 'Kontora will create' })).toContainText('release');
         assert.equal(creates.length, 1);
         assert.equal(creates[0].inputs.pull_request.head, pr.sha);
+        if (width < 768) {
+          await expect(page.getByRole('button', { name: 'Keep previous PR values', exact: true })).toBeVisible();
+          await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+          await expect(page.locator('#new-view')).toBeHidden();
+          await page.evaluate(() => { location.hash = '#/new'; });
+          await expect(confirm).toBeEnabled();
+        }
         await confirm.click();
         await expect.poll(() => creates.length).toBe(2);
         assert.equal(creates[1].inputs.pull_request.head, changedPR.sha);
@@ -86,13 +93,16 @@ export function registerPRTemplateTests(test, withPage) {
       const form = page.locator('#new-view');
       await expect(form.getByRole('button', { name: 'Blank ticket' })).toHaveAttribute('aria-pressed', 'true');
       await form.locator('#new-title').fill('Review from the full form');
+      await form.getByRole('button', { name: /^Project / }).click();
+      await form.locator('.new-base-branch summary').click();
       const fields = [
         ['#new-path', '/typed/repo', pr.path],
         ['#new-branch', 'typed-branch', pr.head],
         ['#new-base-branch', 'typed-base', pr.base],
       ];
       for (const [selector, value] of fields) await form.locator(selector).fill(value);
-      await form.getByLabel('Workflow', { exact: true }).selectOption({ label: 'inspect-pr · needs PR' });
+      await form.getByRole('button', { name: /^Workflow / }).click();
+      await form.getByRole('button', { name: 'inspect-pr · needs PR', exact: true }).click();
       const submit = form.getByRole('button', { name: 'Save draft' });
       await expect(submit).toBeDisabled();
       await expect(form.getByText('Needs a pull request link')).toBeVisible();
@@ -139,10 +149,10 @@ export function registerPRTemplateTests(test, withPage) {
       await expect(preview.locator('pre')).not.toBeVisible();
       await preview.locator('summary').click();
       await expect(preview.locator('pre')).toHaveText('Only the fixture on ' + pr.head);
-      await form.getByLabel('Status', { exact: true }).selectOption('todo');
+      await form.getByText('Queue it', { exact: true }).click();
       await expect(form.getByText(`inspect-pr pushes to ${pr.head} on ${pr.repo}#${pr.number}`, { exact: false })).toBeVisible();
       assert.equal(fixture.mutations.filter(m => m.path === '/api/tickets').length, 0);
-      await form.getByRole('button', { name: 'Create and queue' }).click();
+      await form.getByRole('button', { name: 'Queue ticket' }).click();
       await expect(page).toHaveURL(/#\/t\/kon-created-0$/);
       const [created] = fixture.mutations.filter(m => m.path === '/api/tickets');
       assert.equal(created.body.template, scopedTemplate.id);

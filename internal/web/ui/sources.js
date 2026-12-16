@@ -176,6 +176,7 @@ export function kontoraSources() {
     },
 
     ticketCanEdit(ticket) {
+      if (this.currentView === 'archive' && ticket?.status === 'archived') return false;
       return !!ticket && this.sourceAvailable(ticket) && (this.isSecondary(ticket) ? ticket.can_edit === true : ticket.can_edit !== false);
     },
 

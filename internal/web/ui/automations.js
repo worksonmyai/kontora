@@ -22,6 +22,9 @@ const automationsSpec = draft => {
   return spec;
 };
 const automationsID = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
+const automationLabel = value => value ? value[0].toUpperCase() + value.slice(1).replaceAll('_', ' ') : '—';
+const automationDate = { month: 'short', day: 'numeric' };
+const automationTime = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
 
 export function kontoraAutomations() {
   return {
@@ -76,9 +79,9 @@ export function kontoraAutomations() {
     automationsRunReceipts: {},
     automationsBeforeUnload: null,
     automationsPresets: [
-      { label: 'every hour', value: '0 * * * *' }, { label: 'every 6h', value: '0 */6 * * *' },
-      { label: 'daily 09:00', value: '0 9 * * *' }, { label: 'weekdays 09:00', value: '0 9 * * 1-5' },
-      { label: 'nightly 03:00', value: '0 3 * * *' }, { label: 'mondays 10:00', value: '0 10 * * 1' },
+      { label: 'Every hour', value: '0 * * * *' }, { label: 'Every 6h', value: '0 */6 * * *' },
+      { label: 'Daily 09:00', value: '0 9 * * *' }, { label: 'Weekdays 09:00', value: '0 9 * * 1-5' },
+      { label: 'Nightly 03:00', value: '0 3 * * *' }, { label: 'Mondays 10:00', value: '0 10 * * 1' },
     ],
     automationsTimezones: typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [],
 
@@ -248,6 +251,11 @@ export function kontoraAutomations() {
       return (/^[a-z]/.test(slug) ? slug : 'automation-' + slug).slice(0, 100).replace(/-$/, '');
     },
     automationsDirty() { return this.automationsEditing && JSON.stringify(this.automationsDraft) !== this.automationsBaseline; },
+    automationsSetDraftEnabled(enabled) {
+      // Manual only pauses automatic runs without removing the schedule or triggers.
+      this.automationsDraft.enabled = enabled;
+      this.automationsDraftChanged();
+    },
     automationsBotOptions() {
       const bots = this.botsRows || [];
       const id = this.automationsDraft.bot_id;
@@ -623,28 +631,33 @@ export function kontoraAutomations() {
       } catch (error) { this.automationsError = error.message; }
       finally { this.automationsPending = false; }
     },
-    automationsMenuItems() {
-      return [...(this.$refs.automationActions?.querySelectorAll('[role="menuitem"]:not(:disabled)') || [])];
+    automationsMenuItems(host) {
+      return [...host.querySelectorAll('[role="menuitem"]:not(:disabled)')];
     },
-    automationsOpenMenu(last = false) {
+    automationsToggleMenu(trigger) {
+      const host = trigger.parentElement;
+      if (this.automationsMenu) this.automationsCloseMenu(host);
+      else this.automationsOpenMenu(host);
+    },
+    automationsOpenMenu(host, last = false) {
       this.automationsMenu = true;
-      const menu = this.$refs.automationActions;
       this.$nextTick(() => {
-        if (!this.automationsMenu || menu !== this.$refs.automationActions) return;
-        const target = this.automationsMenuItems().at(last ? -1 : 0);
+        if (!this.automationsMenu || !host.isConnected) return;
+        const target = this.automationsMenuItems(host).at(last ? -1 : 0);
         if (canReturnInteractionFocus(this, target)) target.focus();
       });
     },
-    automationsCloseMenu() {
+    automationsCloseMenu(host) {
       this.automationsMenu = false;
-      const trigger = this.$refs.automationActions?.querySelector('[data-automations-menu-trigger]');
+      const trigger = host.querySelector('[data-automations-menu-trigger]');
       if (canReturnInteractionFocus(this, trigger)) trigger.focus();
     },
     automationsMenuKey(event) {
+      const host = event.currentTarget;
       if (!this.automationsMenu) {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();
-          this.automationsOpenMenu(event.key === 'ArrowUp');
+          this.automationsOpenMenu(host, event.key === 'ArrowUp');
         }
         return;
       }
@@ -654,12 +667,12 @@ export function kontoraAutomations() {
           event.stopPropagation();
           event.preventDefault();
         }
-        this.automationsCloseMenu();
+        this.automationsCloseMenu(host);
         return;
       }
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
-      const items = this.automationsMenuItems();
+      const items = this.automationsMenuItems(host);
       if (!items.length) return;
       const index = items.indexOf(event.target);
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
@@ -732,6 +745,17 @@ export function kontoraAutomations() {
       this.automationsMenu = false;
       if (tab === 'session') this.$nextTick(() => this.terminalOpen ? this.refitTerminal() : this.openTerminal());
     },
+    automationsTabKey(event) {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      const tabs = [...event.currentTarget.querySelectorAll('[role="tab"]')].filter(tab => tab.getClientRects().length);
+      const i = tabs.indexOf(event.target);
+      if (i < 0) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+        : (i + (event.key === 'ArrowLeft' ? -1 : 1) + tabs.length) % tabs.length;
+      tabs[next].focus();
+      this.automationsSwitchTab(tabs[next].dataset.automationTab);
+    },
     automationsOutputSubject() {
       const row = this.automationsRow();
       const run = row?.current_run;
@@ -746,32 +770,82 @@ export function kontoraAutomations() {
       if (this.automationsRunActive(run)) return 'text-st-progress';
       return 'text-tx-faint';
     },
-    automationsStrip() { return this.automationsHistory.slice(0, 24).slice().reverse(); },
-    automationsStripSummary() {
-      const runs = this.automationsHistory.slice(0, 24);
-      return ['complete', 'failed', 'skipped'].map(outcome => runs.filter(run => run.outcome === outcome).length + ' ' + outcome).join(' · ');
+    automationsStatus(row) {
+      if (row.running && !row.current_run) return 'Running';
+      if (this.automationsCanStop(row)) return this.automationsOutcomeLabel(row.current_run);
+      return !row.enabled ? 'Paused' : row.schedule ? 'Scheduled' : 'Enabled';
     },
-    automationsStripStyle(run) {
-      const token = run.outcome === 'complete' ? 'hsl(var(--st-done) / .5)' : run.outcome === 'failed' ? 'hsl(var(--st-cancel) / .75)' : this.automationsRunActive(run) ? 'hsl(var(--st-progress) / .22)' : 'rgb(var(--surface-700))';
-      return { background: token };
+    automationsOutcomeLabel(run) { return automationLabel(this.automationsOutcome(run)); },
+    automationsTriggerName(run) { return automationLabel(run?.trigger); },
+    automationsFacts(row) {
+      const next = row.enabled && Date.parse(row.next) > 0;
+      return [
+        { label: 'Next run', icon: 'automations', value: !row.enabled ? 'Paused' : next ? this.automationsDateLabel(row.next, row.timezone, { weekday: 'short', ...automationTime }) : '—',
+          hint: !row.enabled ? 'Resume automatic runs' : next ? this.automationsRelative(row.next) : row.on?.length ? 'Runs on events' : 'No run scheduled', desktop: true },
+        { label: 'Runs', icon: 'in_progress', value: row.runs_total ?? this.automationsHistoryTotal, hint: 'Recorded runs' },
+        { label: 'Success', icon: 'done', value: row.success_rate == null ? '—' : Math.round(row.success_rate) + '%', hint: 'Finished runs, excluding skips' },
+        { label: 'Average wall', mobileLabel: 'Avg wall', icon: 'automations', value: this.automationsDuration(row.avg_wall), hint: 'Finished runs' },
+        { label: 'Spend', icon: 'stats', value: this.automationsCost(row.spend_30d), hint: 'Last 30 days · estimate', desktop: true },
+      ];
+    },
+    automationsStrip() { return this.automationsHistory.slice(0, 24).reverse(); },
+    automationsStripLegend() {
+      const counts = new Map([['complete', 0], ['failed', 0], ['skipped', 0]]);
+      for (const run of this.automationsHistory.slice(0, 24)) {
+        const state = this.automationsOutcome(run);
+        counts.set(state, (counts.get(state) || 0) + 1);
+      }
+      return [...counts].map(([state, count]) => ({ state, label: count + ' ' + state.replaceAll('_', ' ') }));
     },
     async automationsOpenRun(run) {
       if (this.automationsRunActive(run) && this.automationsRow()?.current_run?.n === run.n) { this.automationsSwitchTab('session'); return; }
       this.automationsTab = 'runs';
+      const opening = !this.automationsLogRun;
       this.automationsLogRun = run;
       this.automationsLog = [];
       this.automationsLogError = '';
       this.automationsLogLoading = true;
       const seq = ++this.automationsLogSeq;
       const id = this.automationsSelected;
+      this.$nextTick(() => {
+        if (seq !== this.automationsLogSeq || this.automationsTab !== 'runs') return;
+        const log = globalThis.document?.querySelector('#automations-view .automations-run-log');
+        if (opening || !log?.contains(document.activeElement) || document.activeElement.disabled) {
+          const title = log?.querySelector('#automation-run-title');
+          if (canReturnInteractionFocus(this, title)) {
+            title.focus({ preventScroll: true });
+            (this.isMobile ? log.closest('.automations-detail') : log).scrollTop = 0;
+          }
+        }
+      });
       try {
         const data = await this.automationsRequest('/' + encodeURIComponent(id) + '/runs/' + run.n + '/log');
         if (seq === this.automationsLogSeq && id === this.automationsSelected) this.automationsLog = data.lines || [];
       } catch (error) { if (seq === this.automationsLogSeq) this.automationsLogError = error.message; }
       finally { if (seq === this.automationsLogSeq) this.automationsLogLoading = false; }
     },
-    automationsAllRuns() { ++this.automationsLogSeq; this.automationsLogRun = null; this.automationsLogLoading = false; },
+    automationsAllRuns() {
+      const n = this.automationsLogRun?.n;
+      const seq = ++this.automationsLogSeq;
+      this.automationsLogRun = null;
+      this.automationsLogLoading = false;
+      this.$nextTick(() => {
+        if (seq !== this.automationsLogSeq) return;
+        const detail = globalThis.document?.querySelector('#automations-view .automations-detail');
+        const opener = detail?.querySelector('[data-automation-run="' + n + '"]');
+        if (canReturnInteractionFocus(this, opener)) opener.focus();
+      });
+    },
     automationsRunIndex() { return this.automationsHistory.findIndex(run => run.n === this.automationsLogRun?.n); },
+    automationsCanStep(delta) {
+      const index = this.automationsRunIndex();
+      return !this.automationsHistoryLoading && index >= 0 && (delta < 0 ? index > 0 : index + 1 < this.automationsHistoryTotal);
+    },
+    automationsStepLabel(delta) {
+      const index = this.automationsRunIndex();
+      const adjacent = index >= 0 ? this.automationsHistory[index + delta]?.n : null;
+      return (delta < 0 ? 'Newer' : 'Older') + (adjacent ? ' · #' + adjacent : '');
+    },
     async automationsStepRun(delta) {
       const id = this.automationsSelected;
       const n = this.automationsLogRun?.n;
@@ -787,7 +861,19 @@ export function kontoraAutomations() {
     automationsLogClass(line) {
       return ({ tool_call: 'text-accent-bright', tool_result: 'text-tx-log', success: 'text-ok', warning: 'text-warn', error: 'text-err', lifecycle: 'text-tx-3' })[line.kind] || 'text-tx';
     },
-    automationsLogTime(value) { return Date.parse(value) > 0 ? new Date(value).toLocaleTimeString([], { hour12: false }) : '—'; },
+    automationsRunTimezone(run) { return run?.spec?.timezone || this.automationsRow()?.timezone; },
+    automationsRunDate(run, options) {
+      return this.automationsDateLabel(this.automationsRunTimestamp(run), this.automationsRunTimezone(run), options);
+    },
+    automationsRunTime(run, started = false) {
+      return this.automationsDateLabel(started ? run?.started_at : this.automationsRunTimestamp(run), this.automationsRunTimezone(run), automationTime);
+    },
+    automationsRunMeta(run, log = false) {
+      const date = this.automationsRunDate(run, { weekday: 'short', ...automationDate });
+      return [date !== '—' && date, (!log || !(Date.parse(run.started_at) > 0)) && date !== '—' && this.automationsRunTime(run), run.trigger && this.automationsTriggerName(run),
+        log && run.exit_code != null && 'exit ' + run.exit_code, !log && run.cost != null && this.automationsCost(run.cost)].filter(Boolean).join(' · ');
+    },
+    automationsLogTime(value) { return this.automationsDateLabel(value, this.automationsRunTimezone(this.automationsLogRun), { ...automationTime, second: '2-digit' }); },
     automationsWall(run) {
       const start = Date.parse(run?.started_at);
       if (!Number.isFinite(start) || start <= 0) return '—';
@@ -800,10 +886,17 @@ export function kontoraAutomations() {
       const s = Math.floor(Number(seconds));
       return s >= 3600 ? Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm' : Math.floor(s / 60) + 'm ' + s % 60 + 's';
     },
-    automationsDateLabel(value, timezone = this.automationsRow()?.timezone || this.automationsDraft.timezone) {
+    automationsDateLabel(value, timezone = this.automationsRow()?.timezone || this.automationsDraft.timezone,
+      options = { weekday: 'short', ...automationDate, ...automationTime }) {
       if (!value || !Number.isFinite(Date.parse(value)) || Date.parse(value) < 0) return '—';
-      try { return new Intl.DateTimeFormat(undefined, { timeZone: timezone || 'UTC', weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value)); }
+      try { return new Intl.DateTimeFormat(undefined, { timeZone: timezone || 'UTC', ...options }).format(new Date(value)); }
       catch { return 'Invalid timezone'; }
+    },
+    automationsHistoryDate(run) {
+      return this.automationsRunDate(run, { ...automationDate, ...automationTime });
+    },
+    automationsPreviewDate(value) {
+      return this.automationsDateLabel(value, this.automationsDraft.timezone, { weekday: 'short', ...automationTime });
     },
     automationsRunTimestamp(run, completed = false) {
       return (completed ? [run?.completed_at, run?.started_at, run?.accepted_at, run?.scheduled_for]

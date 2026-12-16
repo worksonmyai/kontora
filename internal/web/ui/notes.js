@@ -14,6 +14,7 @@ export function kontoraNotes() {
   let targetID = 0;
   const legacy = id => /^#\d+$/.test(id || '');
   const signature = n => JSON.stringify([n.text || '', n.at || '', n.author || '', n.author_kind || '']);
+  const noteSecond = at => Math.floor(Date.parse(at) / 1000);
   return {
     noteRecoveries: [],
     _noteRecoveryRevision: 0,
@@ -80,7 +81,18 @@ export function kontoraNotes() {
     },
 
     noteRole(n) {
-      return n?.author_kind === 'human' ? '' : (n?.author_kind || '');
+      const kind = n?.author_kind;
+      if (kind !== 'agent') return kind === 'human' ? '' : (kind || '');
+      const at = noteSecond(n.at), t = this.selectedTicket;
+      if (!Number.isFinite(at) || !n.author || !t) return kind;
+      // Notes store time to the second, not a run ID. Only name a stage
+      // when the author and time match and the stage is unambiguous.
+      const stages = new Set((t.history || []).filter(h => !h.kind && h.stage && h.agent === n.author &&
+        noteSecond(h.started_at) <= at && at <= noteSecond(h.completed_at)).map(h => h.stage));
+      if (t.stage && t.agent === n.author && noteSecond(t.started_at) <= at && this.runningRun()?.stage === t.stage) {
+        stages.add(t.stage);
+      }
+      return stages.size === 1 ? kind + ' · ' + stages.values().next().value : kind;
     },
 
     // "2h ago" / "just now" — a note's relative time, with the absolute one in
@@ -93,6 +105,10 @@ export function kontoraNotes() {
     },
 
     // ---- the feed ----------------------------------------------------------
+
+    noteHasLiveQuestion() {
+      return this.needsLiveInput(this.selectedTicket) && this.hasLiveTerminal(this.selectedTicket);
+    },
 
     // Top-level notes and lifecycle rows on one ascending timeline, with each
     // note's replies hanging off it.
@@ -116,7 +132,14 @@ export function kontoraNotes() {
           replies: notes.filter(function (r) { return r.parent_id === n.id; }),
         });
       });
-      if (notes.length) items = items.concat(this.noteLifecycleRows());
+      // A question from the live session is not a saved note. Its reply
+      // goes through the terminal, never through the note mutation routes.
+      if (this.noteHasLiveQuestion()) {
+        const t = this.selectedTicket;
+        items.push({ kind: 'question', key: 'live-question', at: t.waiting_since,
+          note: { author: t.agent, author_kind: 'agent', at: t.waiting_since } });
+      }
+      if (items.length) items = items.concat(this.noteLifecycleRows());
 
       // A note's `at` is free-form: a hand-written byline may not be a date at
       // all. Those sort to the front rather than to an arbitrary place.
@@ -125,13 +148,11 @@ export function kontoraNotes() {
         if (isNaN(ta) && isNaN(tb)) return 0;
         if (isNaN(ta)) return -1;
         if (isNaN(tb)) return 1;
-        return ta - tb;
+        return ta - tb || Number(b.kind === 'event') - Number(a.kind === 'event');
       });
     },
 
-    // The lifecycle rows the history can support. Only completed agent runs are
-    // recorded, so a manual status move draws nothing; a pause is not a row
-    // either, but the daemon writes a note when it pauses, which is.
+    // Run boundaries, not manual status moves. The daemon writes pauses as notes.
     noteLifecycleRows() {
       var t = this.selectedTicket;
       if (!t) return [];
@@ -143,42 +164,38 @@ export function kontoraNotes() {
             kind: 'event',
             key: 'e:' + i + ':start',
             at: h.started_at,
-            color: h.run > 0 ? 'amber' : 'indigo',
-            label: (h.run > 0 ? 'retried · stage ' : 'picked up · stage ') + stage,
-            meta: '',
+            label: stage + (h.run > 0 ? ' retried' : ' started'),
           });
         }
         if (h.completed_at) {
           var outcome = this.runOutcomeLabel(h);
-          var color = outcome === 'complete' ? 'green'
-            : outcome === 'blocked' ? 'amber'
-            : outcome === 'failed' || outcome === 'protocol_error' ? 'rose' : 'indigo';
+          var seconds = (Date.parse(h.completed_at) - Date.parse(h.started_at)) / 1000;
           rows.push({
             kind: 'event',
             key: 'e:' + i + ':end',
             at: h.completed_at,
-            color: color,
-            label: stage + ' · ' + outcome,
-            meta: this.noteRunMeta(h),
+            label: stage + (outcome === 'complete' ? ' finished' : ' · ' + outcome),
+            meta: seconds >= 0 ? this.formatSeconds(Math.round(seconds)) : '',
+            detail: this.noteRunEvidence(h),
           });
         }
       });
+      const live = t.started_at && this.runningRun();
+      if (live) {
+        rows.push({ kind: 'event', key: 'e:live', at: t.started_at,
+          label: live.stage + (live.run > 0 ? ' retried' : ' started') });
+      }
       if (t.status === 'human_review' && t.finished_at) {
-        rows.push({ kind: 'event', key: 'e:review', at: t.finished_at, color: 'mauve', label: 'moved to human review', meta: '' });
+        rows.push({ kind: 'event', key: 'e:review', at: t.finished_at, label: 'moved to human review' });
       }
       return rows;
     },
 
-    noteRunMeta(h) {
-      var meta = 'runner exit ' + (Number.isInteger(h.exit_code) ? h.exit_code : 'unknown');
-      if (h.outcome_reason) meta += ' · ' + h.outcome_reason;
-      if (h.invocation_id) meta += ' · invocation ' + h.invocation_id;
-      if (h.started_at && h.completed_at) {
-        var secs = Math.round((new Date(h.completed_at) - new Date(h.started_at)) / 1000);
-        var dur = this.formatSeconds(secs);
-        if (dur) meta += ' · ' + dur;
-      }
-      return meta;
+    noteRunEvidence(h) {
+      var detail = 'runner exit ' + (Number.isInteger(h.exit_code) ? h.exit_code : 'unknown');
+      if (h.outcome_reason) detail += ' · ' + h.outcome_reason;
+      if (h.invocation_id) detail += ' · invocation ' + h.invocation_id;
+      return detail;
     },
 
     noteCount() {
@@ -275,7 +292,7 @@ export function kontoraNotes() {
       }
     },
 
-    _noteRetain(key, kind, text, ref, reason) {
+    _noteRetain(key, kind, text, ref, reason = '') {
       if (this.noteRecoveries.some(r => r.key === key && r.kind === kind && r.text === (text || '') &&
           r.ref?.id === ref?.id && !!r.ref?.unresolved === !!ref?.unresolved)) return;
       this.noteRecoveries.push({ id: ++recoveryID, key, kind, text: text || '', ref, reason });
@@ -284,7 +301,11 @@ export function kontoraNotes() {
     noteRecoveryItems() {
       void this._noteRecoveryRevision;
       var key = this.ticketKey(this.selectedTicket);
-      return this.noteRecoveries.filter(r => r.key === key).map(r => ({ ...r, target: r.ref?.id, unresolved: !!r.ref?.unresolved }));
+      return this.noteRecoveries.filter(r => r.key === key).map(r => {
+        const chars = [...r.text.trim().replace(/\s+/g, ' ')];
+        const excerpt = chars.length > 120 ? chars.slice(0, 120).join('').trimEnd() + '…' : chars.join('');
+        return { ...r, excerpt, target: r.ref?.id, unresolved: !!r.ref?.unresolved };
+      });
     },
 
     noteDismissRecovery(id) {
@@ -292,22 +313,26 @@ export function kontoraNotes() {
       this._notePruneTargets();
     },
 
-    // Restoring is explicit and never sends a mutation. Uncertain writes must
-    // be checked in the feed before the user chooses whether to submit again.
+    noteCanRestoreRecovery(r) {
+      if (!r || r.unresolved || !this.ticketCanEdit(this.selectedTicket)) return false;
+      if (r.kind === 'Add') return !this.noteDraft && !this.noteSubmitting;
+      if (!['Reply', 'Edit'].includes(r.kind) || this.noteReplyDraft || this.noteEditDraft) return false;
+      const target = this.selectedTicket.notes?.find(n => n.id === r.target);
+      return !!target && (r.kind === 'Reply' || this.noteIsMine(target));
+    },
+
+    // Restore only to the editor. An uncertain write must never replay.
     noteRestoreRecovery(id) {
       var r = this.noteRecoveryItems().find(r => r.id === id);
-      if (!r || r.unresolved || !this.ticketCanEdit(this.selectedTicket)) return;
-      if (r.kind === 'Add') {
-        if (this.noteDraft) return;
-        this.noteDraft = r.text;
-      } else if (r.kind === 'Reply' || r.kind === 'Edit') {
-        if (this.noteReplyDraft || this.noteEditDraft) return;
-        var n = this.selectedTicket.notes?.find(n => n.id === r.target);
-        if (!n || (r.kind === 'Edit' && !this.noteIsMine(n))) return;
+      if (!this.noteCanRestoreRecovery(r)) return;
+      if (r.kind === 'Add') this.noteDraft = r.text;
+      else {
+        var n = this.selectedTicket.notes.find(n => n.id === r.target);
         this['noteOpen' + r.kind](n);
         this['note' + r.kind + 'Draft'] = r.text;
-      } else return;
+      }
       this.noteDismissRecovery(id);
+      return r.kind;
     },
 
     _noteHasTail(key) {
@@ -623,7 +648,7 @@ export function kontoraNotes() {
         if (text && !(kind === 'Edit' && text === editors.get(kind)?.initialText) &&
             !(owner?.pending && this._noteDraftCurrent(owner) && owner.text === text &&
               (!owner.targetRef || owner.targetRef.id === editors.get(kind)?.ref.id))) {
-          this._noteRetain(key, kind, text, editors.get(kind)?.ref || null, 'Unsent draft retained from this ticket.');
+          this._noteRetain(key, kind, text, editors.get(kind)?.ref || null);
         }
       }
       this.noteDraft = '';

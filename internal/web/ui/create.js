@@ -5,13 +5,19 @@ import { applyPRResult, lookupPR, newPRField, parsePRLink, prFieldHTML, prFieldV
 export function newCreateForm() {
   return {
     title: '', path: '', pipeline: '', pipelineChoice: 'inherit', agent: '', status: 'open', body: '', branch: '', base_branch: '', scheduled_at: '', scheduleMode: 'now', kind: '', parent: '',
-    templateID: '', openedFromLink: '', pr: newPRField(), textInputs: Object.create(null),
+    templateID: '', openedFromLink: '', descriptionMode: 'write', pr: newPRField(), textInputs: Object.create(null),
   };
 }
 
 const PR_PREVIEW_FIELDS = new Set(['number', 'url', 'repo', 'head', 'branch', 'base', 'sha']);
 const prReady = field => field.status === 'found' || field.status === 'changed';
 const prURL = field => parsePRLink(field.pr?.url || field.url)?.url || '';
+
+function previewScalar(value) {
+  // Quote anything that could be interpreted as YAML syntax or a non-string.
+  const plain = /^[a-z_/][\w./-]*$/i.test(value) && !/^(?:null|true|false|yes|no|on|off|y|n)$/i.test(value);
+  return plain ? value : JSON.stringify(value).replace(/[\u0085\u2028\u2029]/g, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+}
 
 // Match the server's input references. Only these PR fields can enter a preview;
 // neither a PR title nor an expression in an input value is interpolated.
@@ -33,13 +39,12 @@ const CREATE_INPUT_CONTROLS = `<div class="space-y-3">
       <template x-if="input.type === 'text'">
         <div>
           <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 mb-1">
-            <label :for="'new-input-' + input.id" class="font-mono text-[13px] text-tx-3" x-text="input.label + (input.required ? ' *' : '')"></label>
-            <span class="font-mono text-[10.5px] text-tx-log" x-text="(input.required ? 'required' : 'optional') + (input.fromTemplate ? ' · template input' : '')"></span>
+            <label :for="'new-input-' + input.id" class="settings-label" x-text="input.label"></label>
+            <span class="settings-help" x-text="(input.required ? 'Required' : 'Optional') + (input.fromTemplate ? ' · template input' : '')"></span>
           </div>
           <input type="text" :id="'new-input-' + input.id" :placeholder="input.placeholder || ''" :aria-required="input.required"
-                 x-model="createForm.textInputs[input.key]" @input="createError = null"
-                 class="w-full h-[36px] bg-surface-800 border border-surface-700/50 rounded px-3 text-sm text-tx-2 font-mono focus:outline-hidden focus:border-accent/40">
-          <p x-show="input.fromTemplate" class="text-[11px] text-tx-log mt-1">Kontora uses this input in the generated ticket. The workflow does not read it.</p>
+                 x-model="createForm.textInputs[input.key]" @input="createError = null" class="new-input">
+          <p x-show="input.fromTemplate" class="settings-help mt-1">Kontora uses this input in the generated ticket. The workflow does not read it.</p>
         </div>
       </template>
     </div>
@@ -255,11 +260,55 @@ export function kontoraCreate() {
       return this.configCache?.pipeline_infos?.find(info => info.name === name);
     },
 
-    createWorkflowStages() {
+    createWorkflowSummary(name = this.createWorkflowName()) {
+      if (!name) return 'Single run, no stages';
+      const workflow = this.createWorkflow(name);
+      const graph = workflow?.graph_definition;
+      if (!workflow) return '';
+      const stages = graph ? graph.nodes.filter(node => ['agent', 'check', 'action'].includes(node.type))
+        .map(node => node.template || node.id).sort() : workflow.stages || [];
+      return stages.length ? `${stages.join(graph ? ', ' : ' → ')} · ${stages.length} ${stages.length === 1 ? 'stage' : 'stages'}` : '';
+    },
+
+    createWorkflowChoices() {
+      return [
+        { value: 'inherit', label: this.inheritedPipelineLabel(this.createPipelineDefaults()) },
+        { value: 'none', label: 'No workflow (single run)' },
+        ...(this.configCache?.pipelines || []).map(name => ({ value: 'pipeline:' + name, label: this.createWorkflowOption(name) })),
+      ];
+    },
+
+    chooseCreateWorkflow(value) {
+      if (this.createSubmitting) return;
+      this.createForm.pipelineChoice = value;
+      this.onPipelineChange();
+    },
+
+    createChoiceKey(event) {
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      const options = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
+      const current = options.indexOf(event.target);
+      if (current < 0) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+        : (current + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+      options[next].focus();
+    },
+
+    createAgentSummary() {
+      const agent = this.createForm.agent;
+      if (agent) return this.agentPickerMeta(this.agentPickerAgents('create').find(item => item.name === agent));
       const workflow = this.createWorkflow();
-      if (!workflow?.graph_definition) return (workflow?.stages || []).join(' → ');
-      const stages = workflow.graph_definition.nodes.filter(node => ['agent', 'check', 'action'].includes(node.type));
-      return stages.map(node => node.template || node.id).sort().join(', ');
+      const graph = workflow?.graph_definition;
+      const fallback = this.configCache?.default_agent || '';
+      if (graph) return graph.nodes.filter(node => node.type === 'agent')
+        .map(node => [node.template || node.id, node.agent || fallback]).filter(([, name]) => name)
+        .map(([stage, name]) => `${stage}: ${name}`).join(' · ');
+      if (workflow) return (workflow.stages || []).map((stage, i) => {
+        const name = workflow.stage_agents?.[i] || (i === 0 ? workflow.default_agent : '');
+        return name ? `${stage}: ${name}` : '';
+      }).filter(Boolean).join(' · ');
+      return fallback;
     },
 
     createWorkflowOption(name) {
@@ -360,7 +409,7 @@ export function kontoraCreate() {
       const f = this.createForm;
       const inputs = this.createInputs();
       const render = pattern => renderCreatePattern(pattern, inputs, this.createPRDetails(), prURL(f.pr), f.textInputs);
-      return { title: render(template.title).trim(), body: render(template.body) };
+      return { title: render(template.title), body: render(template.body) };
     },
 
     createTemplateBodyLineLabel() {
@@ -368,15 +417,6 @@ export function kontoraCreate() {
       if (!body) return '';
       const count = body.split('\n').length;
       return ` · ${count} ${count === 1 ? 'line' : 'lines'}`;
-    },
-
-    createFilePreviewName() {
-      const title = this.createForm.templateID ? this.createTemplatePreview()?.title : this.createForm.title;
-      return title ? title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '.md' : '';
-    },
-
-    createPreviewAgent() {
-      return this.createForm.agent || this.createWorkflow()?.default_agent || 'Set by workflow';
     },
 
     createQueueWarning() {
@@ -567,7 +607,7 @@ export function kontoraCreate() {
       if (this.createPRDetails() && this.createForm.pr.status === 'changed') return 'Use new values and create';
       if (this.createSchedulePinned()) return 'Schedule ticket';
       if (!this.createForm.templateID && this.createForm.kind === 'epic') return 'Create epic';
-      return this.createEffectiveStatus() === 'todo' ? 'Create and queue' : 'Save draft';
+      return this.createEffectiveStatus() === 'todo' ? 'Queue ticket' : 'Save draft';
     },
 
     toggleSidebar() {
@@ -619,53 +659,60 @@ export function kontoraCreate() {
       return this._agentRunning[agent] || 0;
     },
 
-    // Live preview of the YAML frontmatter on the new-ticket page.
-    // Mirrors the fields the server stores; not byte-for-byte, but close enough
-    // to give a useful sense of what the markdown file will look like.
     get createPreviewYaml() {
       const f = this.createForm;
       const { title, body } = f.templateID ? this.createTemplatePreview() || {} : f;
       const { path, branch, base_branch } = this.createRepoFields();
-      const pipeline = this.createWorkflowName();
-      const inputs = Object.entries(this.createInputsPayload());
-      const lines = ['---'];
+      const epic = !f.templateID && f.kind === 'epic';
       const schedule = this.createSchedule();
-      if (title) lines.push('title: ' + JSON.stringify(title));
-      // Creating an epic selects its agent but does not activate supervision.
-      if (!f.templateID && f.kind) lines.push('kind: ' + f.kind);
-      lines.push('status: ' + this.createEffectiveStatus());
-      // Relative input has no fixed instant until submission.
+      // The daemon supplies the ID and time and rechecks linked PRs on save.
+      const lines = ['---', '# id: assigned on save', 'kontora: true'];
+      const field = (key, value) => { if (value) lines.push(`${key}: ${previewScalar(value)}`); };
+      if (epic) field('kind', f.kind);
+      field('status', this.createEffectiveStatus());
+      if (!epic) field('pipeline', this.createWorkflowName());
+      field('agent', f.agent);
+      field('branch', branch?.trim());
+      field('base_branch', base_branch?.trim());
       if (schedule.delay) lines.push('# scheduled_at: ' + schedule.delay + ' after submission');
       else if (schedule.iso) lines.push('scheduled_at: ' + JSON.stringify(schedule.iso));
-      if (pipeline && (f.templateID || f.kind !== 'epic')) lines.push('pipeline: ' + pipeline);
-      if (f.agent) lines.push('agent: ' + f.agent);
-      if (path) lines.push('path: ' + path);
-      if (f.parent) lines.push('parent: ' + f.parent);
-      if (branch) lines.push('branch: ' + branch);
-      if (base_branch) lines.push('base_branch: ' + base_branch);
-      if (f.templateID) lines.push('template: ' + f.templateID);
+      field('parent', f.parent);
+      const notify = !epic && (this.createProject()?.notify ?? this.configCache?.default_notify);
+      if (Array.isArray(notify)) lines.push('notify: [' + notify.map(previewScalar).join(', ') + ']');
+      field('path', path);
+      lines.push('# created: assigned on save');
+      field('template', f.templateID);
+      const inputs = Object.entries(this.createInputsPayload());
       if (inputs.length) {
         lines.push('inputs:');
         for (const [id, input] of inputs) {
-          if (typeof input === 'string') lines.push(`  ${id}: ${JSON.stringify(input)}`);
+          if (typeof input === 'string') lines.push(`  ${previewScalar(id)}: ${previewScalar(input)}`);
           else {
-            lines.push('  ' + id + ':');
-            for (const key of ['url', 'head', 'base']) lines.push(`    ${key}: ${JSON.stringify(input[key])}`);
+            const pr = this.createPRDetails();
+            lines.push('  ' + previewScalar(id) + ':');
+            const stored = { url: input.url, head: input.head, repo: pr.repo, number: pr.number, title: pr.title, branch: pr.head, base: input.base };
+            for (const [key, value] of Object.entries(stored)) {
+              if (value != null) lines.push(`    ${key}: ${typeof value === 'string' ? previewScalar(value) : value}`);
+            }
           }
         }
       }
       lines.push('---');
-      if (title) lines.push('', '# ' + title);
-      if (body && !f.templateID) lines.push('', body);
-      return lines.join('\n');
+      if (title) lines.push('# ' + title, '');
+      if (body) {
+        if (!title) lines.push('');
+        lines.push(body);
+      }
+      return lines.join('\n') + '\n';
     },
 
-    // The preview's lines, so the scheduled_at one can be painted in the open
-    // hue. createPreviewYaml stays the single source of the text.
     get createPreviewLines() {
-      return this.createPreviewYaml.split('\n').map(function (text, i) {
-        return { key: i, text: text, hue: text.startsWith('scheduled_at:') || text.startsWith('# scheduled_at:') };
-      });
+      const file = this.createPreviewYaml;
+      const end = file.indexOf('\n---\n') + 5;
+      const lines = file.slice(0, end).match(/[^\n]*\n/g).map((text, key) => ({
+        key, text, hue: /^(# )?scheduled_at:/.test(text),
+      }));
+      return [...lines, { key: lines.length, text: file.slice(end), hue: false }];
     },
 
     async submitCreateTicket() {

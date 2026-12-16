@@ -118,6 +118,8 @@
 .bot-question-answered > div:last-child { grid-column: 2; }
 .bot-chat-preview { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 10px; border: 1px solid rgb(var(--edge-card)); background: rgb(var(--surface-900)); }
 .bot-chat-preview:hover { border-color: rgb(var(--edge-hover)); }
+.bot-chat-preview-reply { min-width: 0; overflow-wrap: anywhere; }
+.bot-chat-preview-reply code { padding: 1px 3px; border-radius: 3px; background: rgb(var(--surface-800)); font: 0.9em var(--font-technical); }
 .bot-chat-preview-user { align-self: flex-end; max-width: 85%; border-radius: 8px; padding: 5px 9px; background: rgb(var(--surface-850)); border: 1px solid rgb(var(--edge-input)); }
 .bot-fake-composer { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 34px; padding: 4px 8px 4px 10px; border-radius: 8px; border: 1px solid rgb(var(--edge-input)); background: rgb(var(--surface-950)); color: rgb(var(--tx-3)); }
 .bot-fake-composer span + span { padding: 3px 8px; border-radius: 6px; background: rgba(var(--accent), .4); color: rgb(var(--tx-hi)); }

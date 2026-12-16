@@ -230,6 +230,22 @@ baseline. Both Epic scenes passed ten comparisons each in the pinned renderer
 in 2 minutes 21 seconds. The full check and repeat stopped at
 `board-bb-desktop-dark`, which also failed on clean `main`.
 
+On December 16, 2026, Alexander Akhmetov approved six new scenes:
+
+- `archive-ticket-desktop-dark`, `automation-editor-desktop-dark`, and `bot-reply-preview-desktop-dark`
+- `new-ticket-desktop-dark`, `new-ticket-mobile-dark`, and `ticket-status-menu-desktop-dark`
+
+He also approved updates to:
+
+- `activity-desktop-light`, `archive-confirm-short-desktop-light`, and `assistant-recorded-desktop-light`
+- `automation-completed-log-mobile-light` and `automation-desktop-sidebar-dark`
+- `duo-closed-ticket-dark`, `duo-open-landscape-dark`, and `running-ticket-mobile-dark`
+- `notes-recovery-mobile-light`, `stats-desktop-light`, and `ticket-panel-desktop-light`
+
+All 49 scenes passed the full check. The full repeat run hit the 25-minute
+limit. The 17 approved scenes passed ten comparisons each in the pinned
+renderer in 11 minutes 42 seconds.
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

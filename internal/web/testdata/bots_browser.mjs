@@ -38,6 +38,22 @@ const emit = (page, type, data = {}) => page.evaluate(({ type, data }) =>
   window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).emit(type, data), { type, data });
 
 export function registerBotsTests(test, withPage) {
+  test('Bot reply preview formats inline code and keeps other markup as text', async t => {
+    await withPage(t, 1280, 'dark', async page => {
+      await routeTo(page, botHash);
+      const preview = page.getByRole('link', { name: 'Open bot conversation' });
+      await expect(preview.locator('code')).toHaveText('internal/web');
+      await expect(preview).toContainText('Read internal/web and <em>the log</em>.');
+      await expect(preview.locator('em')).toHaveCount(0);
+      await expect(preview.getByRole('link')).toHaveCount(0);
+    }, {
+      ...fixtureOptions,
+      botChats: { scout: { ...fixtureOptions.botChats.scout,
+        events: [{ kind: 'text', time: stamp, text: 'Read `internal/web` and <em>the log</em>.' }],
+      } },
+    });
+  });
+
   for (const width of [390, 1280]) {
     test(`Bots ${width}: save an answer, send it in one chat, and follow retained run and ticket links`, async t => {
       await withPage(t, width, 'dark', async (page, fixture) => {
@@ -288,7 +304,7 @@ export function registerBotsTests(test, withPage) {
       const choose = name => picker.getByRole('radio', { name, exact: true });
       const grant = page.getByRole('switch', { name: 'Allow unattended board changes', exact: true });
       const save = async () => {
-        await page.getByRole('button', { name: 'save changes', exact: true }).click();
+        await page.getByRole('button', { name: 'Save changes', exact: true }).click();
         await expect(page).toHaveURL(/#\/automations\/auto-review$/);
         return fixture.mutations.at(-1).body.definition;
       };

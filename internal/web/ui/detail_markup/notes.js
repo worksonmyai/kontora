@@ -101,7 +101,7 @@ export const DETAIL_NOTES = `
               ${byline('item.note')}
               ${noteBody('item.note', 'Edit note')}
               ${noteActions('item.note', true)}
-              <div x-show="item.replies.length || noteReplyOn === item.note.id" class="detail-note-replies mt-2.5 pt-3 border-t border-edge-card flex flex-col gap-3">
+              <div :hidden="!item.replies.length && noteReplyOn !== item.note.id" class="detail-note-replies mt-2.5 pt-3 border-t border-edge-card flex flex-col gap-3">
                 <template x-for="r in item.replies" :key="r.id">
                   <div class="detail-note-reply flex gap-2.5 items-start">
                     <span class="note-avatar" aria-hidden="true" :data-pipe-color="noteAuthorHue(r)" x-text="noteInitial(r)"></span>

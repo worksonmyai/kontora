@@ -2320,7 +2320,7 @@
           <div class="automations-action-menu" @click.outside="automationsMenu = false"
                @focusout="if ($event.relatedTarget && !$el.contains($event.relatedTarget)) automationsMenu = false" @keydown="automationsMenuKey($event)">
             <button type="button" data-automations-menu-trigger @click="automationsToggleMenu($el)" :aria-expanded="automationsMenu" aria-label="More automation actions" aria-haspopup="menu" class="btn-outline automations-icon-only"><span class="automations-icon" aria-hidden="true" x-html="mobileListIcon('more')"></span></button>
-            <div x-show="automationsMenu" x-cloak role="menu" aria-label="Automation actions" class="automations-menu-popover">
+            <div :hidden="!automationsMenu" x-cloak role="menu" aria-label="Automation actions" class="automations-menu-popover">
               <button type="button" role="menuitem" tabindex="-1" @click="automationsNew(automationsRow())" :disabled="automationsPending">Duplicate</button>
               <button type="button" role="menuitem" tabindex="-1" data-automations-delete-trigger @click="automationsOpenDelete($event.currentTarget)" :disabled="automationsPending" class="text-err">Delete automation</button>
             </div>
@@ -4271,7 +4271,7 @@
                           </span>
                           <span class="new-chevron" aria-hidden="true"></span>
                         </button>
-                        <div id="new-project-options" x-show="open" class="new-picker-options">
+                        <div id="new-project-options" :hidden="!open" class="new-picker-options">
                           <label for="new-path" class="settings-label">Repository path</label>
                           <input id="new-path" x-ref="newPath" class="new-input font-mono" :value="createRepoFields().path" @input="createSetRepoField('path', $event.target.value)"
                                  type="text" :aria-required="!createForm.templateID || createTemplateNeedsPath()" :readonly="!!createPRDetails()" placeholder="~/projects/myrepo" aria-describedby="new-path-help">
@@ -4347,7 +4347,7 @@
                                   @click="open = !open; if (open) $nextTick(() => $el.nextElementSibling.querySelector('[aria-pressed=true]').focus())">
                             <span id="new-kind-value" class="new-picker-copy" x-text="createForm.kind === 'epic' ? 'Epic' : 'Ticket'"></span><span class="new-chevron" aria-hidden="true"></span>
                           </button>
-                          <div id="new-kind-options" x-show="!isMobile || open" class="new-segments" role="group" aria-labelledby="new-kind-label">
+                          <div id="new-kind-options" :hidden="isMobile && !open" class="new-segments" role="group" aria-labelledby="new-kind-label">
                             <template x-for="k in [{ value: '', label: 'Ticket' }, { value: 'epic', label: 'Epic' }]" :key="k.label">
                               <button type="button" @click="createForm.kind = k.value; syncCreatePipeline(); if (isMobile) { open = false; $refs.newKindTrigger.focus() }"
                                       :aria-pressed="createForm.kind === k.value" x-text="k.label"></button>
@@ -4368,7 +4368,7 @@
                             <span class="new-picker-copy"><span id="new-workflow-value" :class="isMobile && createWorkflowName() && 'font-mono'" x-text="createWorkflowName() || 'No workflow'"></span><small x-text="createWorkflowSummary()"></small></span>
                             <span class="new-chevron" aria-hidden="true"></span>
                           </button>
-                          <div id="new-workflow-options" x-ref="newWorkflowOptions" x-show="open" class="new-picker-options new-options-list" role="group" aria-labelledby="new-workflow-label" @keydown="createChoiceKey($event)">
+                          <div id="new-workflow-options" x-ref="newWorkflowOptions" :hidden="!open" class="new-picker-options new-options-list" role="group" aria-labelledby="new-workflow-label" @keydown="createChoiceKey($event)">
                             <template x-for="item in createWorkflowChoices()" :key="item.value">
                               <button type="button" class="new-option" :data-workflow-choice="item.value" :aria-pressed="createForm.pipelineChoice === item.value"
                                       @click="chooseCreateWorkflow(item.value); open = false; $refs.newWorkflow.focus()" x-text="item.label"></button>
@@ -4392,7 +4392,7 @@
                             <span id="new-branch-value" class="new-picker-copy" :class="createRepoFields().branch && 'font-mono'" x-text="createRepoFields().branch || 'Assigned on first run'"></span>
                             <span class="new-chevron" aria-hidden="true"></span>
                           </button>
-                          <div id="new-branch-options" x-show="!isMobile || open">
+                          <div id="new-branch-options" :hidden="isMobile && !open">
                             <input id="new-branch" x-ref="newBranch" class="new-input font-mono" :value="createRepoFields().branch" @input="createSetRepoField('branch', $event.target.value)"
                                    type="text" :readonly="!!createPRDetails()" placeholder="Assigned on first run" aria-describedby="new-branch-help">
                             <p id="new-branch-help" class="settings-help mt-1.5" x-text="createPRDetails() ? 'From PR #' + createPRDetails().number + '. The worktree starts from this branch on GitHub.' : 'Set it only to override automatic naming.'"></p>
@@ -4630,7 +4630,7 @@
                   <div class="automations-action-menu" @click.outside="automationsMenu = false"
                        @focusout="if ($event.relatedTarget && !$el.contains($event.relatedTarget)) automationsMenu = false" @keydown="automationsMenuKey($event)">
                     <button type="button" data-automations-menu-trigger @click="automationsToggleMenu($el)" :aria-expanded="automationsMenu" aria-label="More automation actions" aria-haspopup="menu" class="mobile-ios-icon-button automations-icon-only"><span class="automations-icon" aria-hidden="true" x-html="mobileListIcon('more')"></span></button>
-                    <div x-show="automationsMenu" x-cloak role="menu" aria-label="Automation actions" class="automations-menu-popover">
+                    <div :hidden="!automationsMenu" x-cloak role="menu" aria-label="Automation actions" class="automations-menu-popover">
                       <button type="button" role="menuitem" tabindex="-1" @click="automationsEdit()" :disabled="automationsPending">Edit</button>
                       <button type="button" role="menuitem" tabindex="-1" @click="automationsNew(automationsRow())" :disabled="automationsPending">Duplicate</button>
                       <button type="button" role="menuitem" tabindex="-1" data-automations-delete-trigger @click="automationsOpenDelete($event.currentTarget)" :disabled="automationsPending" class="text-err">Delete automation</button>
@@ -4710,7 +4710,7 @@
                   <div id="automation-terminal-session" class="flex-1 bg-surface-deep border border-edge-card rounded-[10px] overflow-hidden" :class="terminalRW ? 'ring-1 ring-err/40' : ''"></div>
                 </div>
                 <div x-show="automationsTab === 'runs'" id="automation-panel-runs" role="tabpanel" aria-labelledby="automation-tab-runs" class="flex flex-col flex-1 min-h-0">
-                  <div x-show="!automationsLogRun" class="automations-history flex-1 min-h-0 overflow-auto">
+                  <div :hidden="!!automationsLogRun" class="automations-history flex-1 min-h-0 overflow-auto">
                     <p x-show="automationsHistoryError" role="alert" class="automations-detail-alert text-err"><span x-text="automationsHistoryError"></span> <button type="button" @click="automationsLoadHistory(false)" class="text-accent">Retry</button></p>
                     <template x-if="!isMobile">
                       <table x-show="automationsHistory.length" class="automations-history-table" aria-label="Run history">

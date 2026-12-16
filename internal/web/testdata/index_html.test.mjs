@@ -11291,39 +11291,54 @@ test("agent picker keyboard movement wraps and scrolls with list scrollTop", () 
   assert.equal(list.scrollTop, 30);
 });
 
-test("agent picker setup closes on outside mouse and host scrolling", () => {
-  const listeners = {};
-  let hidden = 0;
-  const panel = { hidePopover() { hidden += 1; } };
-  const document = {
-    getElementById(id) { return id === "agent-picker-create" ? panel : null; },
-    querySelector: () => null,
-    documentElement: { style: {} },
-    addEventListener(type, handler) { listeners[type] = handler; },
-  };
-  const { state } = pickerState({
-    overrides: {
-      document,
-      window: { innerWidth: 600, innerHeight: 500, addEventListener() {} },
-    },
+for (const [host, selector] of [
+  ['create', '#new-view .new-form'],
+  ['automations', '#automations-view .automations-editor-layout'],
+]) {
+  test(`agent picker follows its visible trigger in the ${host} form`, () => {
+    const dom = mobileLifecycleDOM();
+    const { state } = pickerState({ overrides: dom.overrides });
+    let trigger = { top: 100, bottom: 140 };
+    const scrollport = {
+      closest: () => null,
+      matches: css => css === selector,
+      getBoundingClientRect: () => ({ top: 0, bottom: 400 }),
+    };
+    dom.elements[state.agentPickerTriggerID(host)] = { getBoundingClientRect: () => trigger };
+    let hidden = 0, positioned = 0;
+    dom.elements[state.agentPickerPanelID(host)] = { hidePopover() { hidden += 1; } };
+    state.positionAgentPicker = () => { positioned += 1; };
+    const open = () => {
+      state._agentPickerOpenHost = host;
+      state.agentPickerState(host).open = true;
+    };
+    state.setupAgentPicker();
+    open();
+
+    dom.document.emit('mousedown', { target: { closest: () => ({}) } });
+    assert.equal(state.agentPickerIsOpen(host), true);
+    dom.document.emit('scroll', { target: scrollport });
+    dom.runFrame();
+    assert.equal(state.agentPickerIsOpen(host), true);
+    assert.equal(positioned, 1);
+    assert.equal(hidden, 0);
+
+    trigger = { top: -50, bottom: -10 };
+    dom.document.emit('scroll', { target: scrollport });
+    assert.equal(state.agentPickerIsOpen(host), false);
+    assert.equal(hidden, 1);
+
+    open();
+    dom.document.emit('scroll', { target: { closest: () => null } });
+    assert.equal(state.agentPickerIsOpen(host), false);
+    assert.equal(hidden, 2);
+
+    open();
+    dom.document.emit('mousedown', { target: { closest: () => null } });
+    assert.equal(state.agentPickerIsOpen(host), false);
+    assert.equal(hidden, 3);
   });
-  state.setupAgentPicker();
-  state._agentPickerOpenHost = "create";
-  state.agentPickerState("create").open = true;
-
-  listeners.mousedown({ target: { closest: () => ({}) } });
-  assert.equal(state.agentPickerIsOpen("create"), true);
-
-  listeners.scroll({ target: { closest: () => null } });
-  assert.equal(state.agentPickerIsOpen("create"), false);
-  assert.equal(hidden, 1);
-
-  state._agentPickerOpenHost = "create";
-  state.agentPickerState("create").open = true;
-  listeners.mousedown({ target: { closest: () => null } });
-  assert.equal(state.agentPickerIsOpen("create"), false);
-  assert.equal(hidden, 2);
-});
+}
 
 test("filtering resets scroll and repositions an above-trigger picker", () => {
   const { state } = pickerState();

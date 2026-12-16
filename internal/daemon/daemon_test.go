@@ -4343,6 +4343,11 @@ created: 2026-01-01T00:00:00Z
 	require.NoError(t, <-errCh)
 }
 
+func (d *Daemon) isSelfWrite(path string) bool {
+	data, err := os.ReadFile(path)
+	return err == nil && d.isObservedSelfWrite(path, data)
+}
+
 // TestSelfWriteSuppression covers how the daemon tells its own ticket writes
 // from everyone else's. One run can write a ticket twice inside one debounce
 // interval, so the record must survive a match, and the first differing

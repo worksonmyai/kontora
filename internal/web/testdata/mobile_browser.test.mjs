@@ -11178,7 +11178,8 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       await card.click();
       await page.waitForURL(url => url.hash === '#/t/kon-question');
       if (phone) await detailPanel(page, 'Output');
-      const question = (phone ? mobileDetail(page) : page).getByText(wait.waiting_question, { exact: true }).filter({ visible: true });
+      const detail = phone ? mobileDetail(page) : page.locator('#session-full-header');
+      const question = detail.getByText(wait.waiting_question, { exact: true }).filter({ visible: true });
       await expect(question).toBeVisible();
       const record = fixture.records.get('primary/kon-question');
       delete record.waiting_for_input;
@@ -11262,7 +11263,8 @@ describe('kon91cx core detail workflows', { concurrency: 2 }, () => {
       for (const id of terminalSubjects) {
         if (id === supervisorID) await routeTo(page, '#/e/' + id);
         else await openTicket(page, id);
-        const question = page.getByText(wait.waiting_question, { exact: true });
+        const header = page.locator(id === supervisorID ? '.epic-view .epic-identity' : '#session-full-header');
+        const question = header.getByText(wait.waiting_question, { exact: true });
         await inViewport(question);
         const geometry = await question.evaluate(el => {
           const text = document.createRange();
@@ -14864,6 +14866,81 @@ test('desktop board never accepts a waiting card over Done', async t => {
     await page.waitForFunction(() => !Alpine.$data(document.body)._dragging);
     assert.deepEqual(fixture.mutations, []);
   }, { ticket: { status: 'paused', graph_execution: { wait_authority: true, wait: { id: 'wait', kind: 'timer', phase: 'pending' } } } });
+});
+
+test('desktop needs-input cards lead the column, filter, and open a read-only Session', async t => {
+  const active = { status: 'in_progress', execution_active: true };
+  const oldest = ticket('kon-wait-old', 'Oldest question', { ...active, started_at: stamp,
+    waiting_for_input: true, waiting_since: '2026-10-01T10:01:00Z', waiting_question: 'Which fixture should I use?' });
+  const newer = ticket('kon-wait-new', 'Newer question', { ...active, started_at: '2026-10-01T10:02:00Z',
+    waiting_for_input: true, waiting_since: '2026-10-01T10:03:00Z', waiting_question: 'Can I continue?' });
+  const running = ticket('kon-running', 'Running without a question', { ...active, started_at: '2026-10-01T10:04:00Z' });
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    const column = page.locator('#col-in_progress');
+    const titles = column.locator('.kt-card .card-title');
+    const unfiltered = [oldest.title, newer.title, running.title];
+    const card = column.locator(`.kt-card.is-waiting[data-ticket-id="${oldest.id}"]`);
+    const question = card.locator('.card-ask-q');
+    const reply = card.locator('.card-ask-reply');
+    await expect(titles).toHaveText(unfiltered);
+    await expect(column.locator('.kt-card.is-waiting')).toHaveCount(2);
+    await expect(question).toHaveText(oldest.waiting_question);
+    await expect(card.locator(`[data-since="${oldest.waiting_since}"]`)).toBeVisible();
+    await expect(reply).toHaveAccessibleName(`Reply to ${oldest.id}`);
+
+    // The top card's 2px outer halo must fit inside the column's overflow clip, even with no motion.
+    await expect(card).toHaveCSS('box-shadow', /^(?!.*\binset\b).*\b0px 0px 0px 2px\b/);
+    const { clearance, animations } = await card.evaluate(el => {
+      const scroller = el.closest('.board-column-cards');
+      const clip = scroller.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      const left = clip.left + scroller.clientLeft;
+      return {
+        clearance: { top: box.top - clip.top - scroller.clientTop, left: box.left - left,
+          right: left + scroller.clientWidth - box.right },
+        animations: el.getAnimations({ subtree: true }).map(animation => animation.animationName).filter(Boolean),
+      };
+    });
+    assert.ok(Object.values(clearance).every(gap => gap >= 2), `Halo clearance: ${JSON.stringify(clearance)}`);
+    assert.deepEqual(animations, [], 'The waiting card is still with reduced motion');
+
+    const pill = page.locator('.col-head[data-status="in_progress"] .col-head-attn');
+    const filters = () => new URL(page.url()).searchParams.get('filters');
+    await expect(pill).toHaveAttribute('aria-pressed', 'false');
+    await pill.click();
+    await expect(pill).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(filters).toBe('is:needs-input');
+    await expect(titles).toHaveText([oldest.title, newer.title]);
+    await pill.click();
+    await expect(pill).toHaveAttribute('aria-pressed', 'false');
+    await expect.poll(filters).toBe(null);
+    await expect(titles).toHaveText(unfiltered);
+
+    // An ordinary visit remembers Notes; Reply must explicitly select Session instead.
+    await openTicket(page, oldest.id);
+    const detail = page.locator('[data-ticket-detail]');
+    const tabs = detail.locator('[data-ticket-tabs]');
+    const notes = tabs.getByRole('button', { name: 'Notes', exact: true });
+    await notes.click();
+    await expect(notes).toHaveAttribute('aria-pressed', 'true');
+    await backToBoard(page);
+
+    await reply.focus();
+    const revised = 'Should I use the updated fixture?';
+    fixture.records.get(`primary/${oldest.id}`).waiting_question = revised;
+    await parityTicketEvent(page, fixture, oldest.id);
+    await expect(question).toHaveText(revised);
+    await expect(reply).toBeFocused();
+
+    const earlierSockets = fixture.sockets.length;
+    await reply.click();
+    await page.waitForURL(url => url.hash === `#/t/${oldest.id}`);
+    await expect(tabs.getByRole('button', { name: 'Session', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(tabs.getByRole('button', { name: 'Watching · take over', exact: true })).toHaveAttribute('aria-pressed', 'false');
+    await expect.poll(() => fixture.sockets.slice(earlierSockets).map(url => url.pathname)).toContain(`/ws/terminal/${oldest.id}`);
+    assert.ok(fixture.sockets.every(url => !url.searchParams.has('rw')), 'Reply must not take over terminal input');
+    assert.deepEqual(fixture.mutations, []);
+  }, { onlyRecords: true, reducedMotion: 'reduce', records: [running, newer, oldest] });
 });
 
 test('desktop legacy review keeps the disabled Reviewing action while Plannotator runs', async t => {

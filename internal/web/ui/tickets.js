@@ -367,6 +367,7 @@ export function kontoraTickets() {
       this.$watch('paletteQuery', () => this.onPaletteQueryChanged({ onlyIfChanged: true }));
       // On desktop, detail covers the board without rebuilding the column DOM.
       const dismissCoveredMenu = () => {
+        this._markSelectedCard();
         if (this.selectedTicket || this.selectedEpic) {
           this._closeCardMenu();
           this.boardFilterCloseMenu();
@@ -374,7 +375,6 @@ export function kontoraTickets() {
       };
       this.$watch('selectedTicket', () => {
         dismissCoveredMenu();
-        this._markSelectedCard();
         if (this.isSecondary(this.selectedTicket) && !this.ticketSourcesLoaded) void this.refreshScopedSourceHealth().catch(() => {});
       });
       this.$watch('selectedEpic', dismissCoveredMenu);
@@ -842,10 +842,9 @@ export function kontoraTickets() {
       return ticket.finished_at || ticket.updated_at || ticket.created_at || '';
     },
 
-    // Sort a column's ticket list in place. `statuses` is the column's status
-    // list; multi-status columns (IN PROGRESS) rank by status first, the
-    // human_review column sorts by finish time, others by activity age.
-    _sortColumn(list, statuses) {
+    // Desktop In progress and the scoped board query use the same wait order.
+    // Phone views and the palette keep their existing status order.
+    _sortColumn(list, statuses, waitingFirst = false) {
       var ranked = statuses.length > 1;
       var isReview = statuses.length === 1 && statuses[0] === 'human_review';
       // Rank and timestamp per ticket rather than per comparison: a column of a
@@ -859,7 +858,11 @@ export function kontoraTickets() {
           rank = this._inflightRank[t.status];
           if (rank === undefined) rank = 99;
         }
+        const waiting = waitingFirst && this.needsLiveInput(t);
+        const since = waiting ? Date.parse(t.waiting_since) : NaN;
         keys.set(t, {
+          waiting,
+          since: Number.isFinite(since) ? since : Infinity,
           rank: rank,
           time: isReview
             ? this.reviewFinishedAt(t)
@@ -869,6 +872,8 @@ export function kontoraTickets() {
       return list.sort(function (a, b) {
         var ka = keys.get(a);
         var kb = keys.get(b);
+        if (ka.waiting !== kb.waiting) return ka.waiting ? -1 : 1;
+        if (ka.since !== kb.since) return ka.since < kb.since ? -1 : 1;
         if (ka.rank !== kb.rank) return ka.rank - kb.rank;
         if (ka.time !== kb.time) return ka.time > kb.time ? -1 : 1;
         if (a.title !== b.title) return a.title < b.title ? -1 : 1;

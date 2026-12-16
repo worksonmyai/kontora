@@ -139,7 +139,17 @@ async function bbBoard(page) {
   await expect(page.locator('body')).toHaveAttribute('data-bb-desktop', '');
   await populatedBoard(page);
 }
-const bbOptions = () => ({ search: '?ui=bb', records: [...polishRecords(), ...mergeStateRecords()] });
+function desktopBoardRecords(waiting) {
+  const records = [...polishRecords(), ...mergeStateRecords()];
+  Object.assign(records.find(record => record.id === 'kon-attention'), {
+    waiting_since: new Date(+fixedTime - 34 * 60_000).toISOString(),
+    waiting_tool: 'ask_user',
+    ...waiting,
+  });
+  return records;
+}
+
+const bbOptions = () => ({ search: '?ui=bb', records: desktopBoardRecords() });
 
 const iosTicket = (fixture, id) => fixture.records.get(`primary/${id}`);
 const iosOptions = () => iosPwaOptions(fixedTime);
@@ -589,7 +599,9 @@ async function terminalCompose(page, fixture) {
 }
 
 const scenes = [
-  { name: 'board-desktop-dark', width: 1280, theme: 'dark', options: () => ({ records: [...polishRecords(), ...mergeStateRecords()] }), run: populatedBoard },
+  { name: 'board-desktop-dark', width: 1280, theme: 'dark', options: () => ({ records: desktopBoardRecords({
+    waiting_question: 'Tests use SQLite, but production runs Postgres. Which database should the test suite use?',
+  }) }), run: populatedBoard },
   { name: 'board-bb-desktop-dark', width: 1280, theme: 'dark', options: bbOptions, run: bbBoard },
   { name: 'board-bb-desktop-light', width: 1280, theme: 'light', options: bbOptions, run: bbBoard },
   { name: 'board-mobile-dark', width: 390, height: 844, theme: 'dark', options: iosOptions, run: iosHome },

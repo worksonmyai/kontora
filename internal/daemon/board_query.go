@@ -35,7 +35,10 @@ func (d *Daemon) primaryBoardInfo(cfg *config.Config, ts *ticketState) web.Ticke
 	merge := d.ticketMergeState(t)
 	info.MergeState, info.MergeTarget, info.MergeViaEpic = merge.state, merge.target, merge.viaEpic
 	info.Project, _, _ = cfg.ProjectFor(t.Path)
-	_, info.WaitingForInput = d.waiting[t.ID]
+	if w, ok := d.waiting[t.ID]; ok {
+		info.WaitingForInput = true
+		info.WaitingSince = new(w.Since)
+	}
 	return info
 }
 
@@ -225,8 +228,37 @@ func boardIdentityOrder(a, b *boardRow) int {
 	return cmp.Or(strings.Compare(a.source, b.source), strings.Compare(a.info.ID, b.info.ID))
 }
 
+func boardWaitingOrder(a, b *web.TicketInfo) int {
+	left, right := boardNeedsInput(*a), boardNeedsInput(*b)
+	switch {
+	case left && !right:
+		return -1
+	case right && !left:
+		return 1
+	case !left:
+		return 0
+	}
+
+	switch {
+	case a.WaitingSince != nil && b.WaitingSince != nil:
+		// Match the browser's Date.parse precision before falling back to rank.
+		return cmp.Compare(a.WaitingSince.UnixMilli(), b.WaitingSince.UnixMilli())
+	case a.WaitingSince != nil:
+		return -1
+	case b.WaitingSince != nil:
+		return 1
+	default:
+		return 0
+	}
+}
+
 func boardColumnOrder(a, b *boardRow, desktop bool) int {
 	if a.column == "in_progress" {
+		if desktop {
+			if waiting := boardWaitingOrder(&a.info, &b.info); waiting != 0 {
+				return waiting
+			}
+		}
 		if rank := cmp.Compare(boardStatusRank(a.info.Status), boardStatusRank(b.info.Status)); rank != 0 {
 			return rank
 		}

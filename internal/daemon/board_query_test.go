@@ -16,6 +16,90 @@ import (
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
+func TestBoardQueryInProgressWaitingOrder(t *testing.T) {
+	wait := time.UnixMilli(-1).UTC()
+	oldRun := wait.Add(-time.Hour)
+	newRun := oldRun.Add(time.Minute)
+	d := &Daemon{
+		tickets: map[string]*ticketState{}, waiting: map[string]waitingState{},
+		secondary: map[string]*secondaryCatalog{
+			"team": {source: web.TicketSourceInfo{ID: "team", Available: true}, board: map[string]web.TicketInfo{
+				"remote": {ID: "remote", Source: "team", Title: "Remote", Status: "in_progress", Kontora: true,
+					ExecutionActive: true, StartedAt: &newRun, WaitingForInput: true, WaitingSince: new(wait.Add(-time.Second))},
+			}},
+		},
+	}
+	d.cfg.Store(&config.Config{})
+	add := func(id, title string, status ticket.Status, start time.Time, since *time.Time) {
+		d.tickets[id] = &ticketState{ticket: &ticket.Ticket{
+			ID: id, Body: "# " + title, Status: status, Kontora: true, Created: &start, StartedAt: &start,
+		}}
+		if since != nil {
+			d.waiting[id] = waitingState{Since: *since}
+		}
+	}
+	add("run", "Active", ticket.StatusInProgress, newRun, nil)
+	add("oldest", "Oldest", ticket.StatusInProgress, oldRun, new(wait.Add(-time.Millisecond)))
+	// These four waits land in the same millisecond. Their nanoseconds would
+	// put them in the reverse of the desktop fallback order.
+	add("newer-run", "Waiting", ticket.StatusInProgress, newRun, new(wait.Add(900*time.Microsecond)))
+	add("id-a", "First", ticket.StatusInProgress, oldRun, new(wait.Add(800*time.Microsecond)))
+	add("id-b", "First", ticket.StatusInProgress, oldRun, new(wait.Add(700*time.Microsecond)))
+	add("id-0", "Last", ticket.StatusInProgress, oldRun, new(wait.Add(600*time.Microsecond)))
+	add("paused", "Paused", ticket.StatusPaused, newRun.Add(time.Minute), new(wait.Add(-time.Second)))
+
+	for _, tc := range []struct {
+		view, window string
+		want         []string
+	}{
+		{"desktop", "in_progress", []string{"oldest", "newer-run", "id-a", "id-b", "id-0", "run", "remote", "paused"}},
+		{"phone-column", "in_progress", []string{"run", "remote", "newer-run", "id-a", "id-b", "id-0", "oldest", "paused"}},
+		{"phone-home", ":input", []string{"newer-run", "id-0", "id-a", "id-b", "oldest"}},
+	} {
+		t.Run(tc.view, func(t *testing.T) {
+			q := web.BoardQueryRequest{View: tc.view, Windows: []web.BoardWindow{{Column: tc.window, Limit: 10}}}
+			if tc.view == "phone-column" {
+				q.Column, q.GroupBy = tc.window, "project"
+				q.Windows[0].Group = ":first"
+			}
+			require.NoError(t, q.Validate())
+			res := d.QueryBoard(t.Context(), q)
+			require.Len(t, res.Windows, 1)
+			var ids []string
+			for _, row := range res.Windows[0].Tickets {
+				ids = append(ids, row.ID)
+			}
+			assert.Equal(t, tc.want, ids)
+		})
+	}
+}
+
+func TestBoardColumnOrderWaitingTimestampFallback(t *testing.T) {
+	epoch := time.UnixMilli(0)
+	for _, tc := range []struct {
+		name                    string
+		leftStatus, rightStatus string
+		leftSince, rightSince   *time.Time
+		rightWaiting            bool
+		want                    int
+	}{
+		{"dated before undated despite rank", "paused", "in_progress", &epoch, nil, true, -1},
+		{"undated wait before nonwaiting", "paused", "in_progress", nil, nil, false, -1},
+		{"both undated fall back to rank", "paused", "in_progress", nil, nil, true, 1},
+		{"equal timestamps fall back to rank", "in_progress", "paused", &epoch, &epoch, true, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := func(status string, since *time.Time, waiting bool) *boardRow {
+				return &boardRow{column: "in_progress", info: web.TicketInfo{Source: "primary", Status: status,
+					Kontora: true, ExecutionActive: true, WaitingForInput: waiting, WaitingSince: since}}
+			}
+			left, right := row(tc.leftStatus, tc.leftSince, true), row(tc.rightStatus, tc.rightSince, tc.rightWaiting)
+			assert.Equal(t, tc.want, boardColumnOrder(left, right, true))
+			assert.Equal(t, -tc.want, boardColumnOrder(right, left, true))
+		})
+	}
+}
+
 func TestBoardQueryAndTicketLookupUnicodeParity(t *testing.T) {
 	d := &Daemon{instanceName: "İzmir", tickets: map[string]*ticketState{
 		"travel": {ticket: &ticket.Ticket{

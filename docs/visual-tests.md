@@ -213,6 +213,17 @@ On December 11, 2026, Alexander Akhmetov approved the epic sidebar updates:
 - `settings-access-desktop-light`, `settings-agents-desktop-dark`, and `settings-general-desktop-dark`
 - `today-desktop-dark`
 
+On December 16, 2026, Alexander Akhmetov approved five updates for desktop
+Needs input cards:
+
+- `board-desktop-dark`, `board-bb-desktop-dark`, and `board-bb-desktop-light`
+- `chat-bot-desktop-dark` and `chat-launcher-unread-desktop-dark`
+
+He also approved five updates for the [Projects sidebar in #219](https://github.com/worksonmyai/kontora/pull/219):
+
+- `automation-desktop-sidebar-dark` and `today-desktop-dark`
+- `settings-access-desktop-light`, `settings-agents-desktop-dark`, and `settings-general-desktop-dark`
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

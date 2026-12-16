@@ -268,6 +268,7 @@ func cmdStart() {
 		c.SetTicketsDir(*ticketsDir)
 		if *address != "" {
 			c.Web.Host = *address
+			c.Web.ListenHosts = nil
 		}
 		if *port != 0 {
 			c.Web.Port = *port

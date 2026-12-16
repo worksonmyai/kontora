@@ -49,10 +49,15 @@ func LocalClientWithConfig(cfg *config.Config) (*remote.Client, web.ConfigInfo, 
 	if cfg.Web.Enabled != nil && !*cfg.Web.Enabled {
 		return nil, web.ConfigInfo{}, fmt.Errorf("local daemon API disabled: web.enabled is false")
 	}
-	client, err := remote.NewLocal(cfg.Web.Host, cfg.Web.Port, LocalDaemonToken(cfg))
+	host := cfg.Web.LocalClientHost()
+	client, err := remote.NewLocal(host, cfg.Web.Port, LocalDaemonToken(cfg))
 	if err != nil {
-		address := net.JoinHostPort(web.UnbracketHost(cfg.Web.Host), strconv.Itoa(cfg.Web.Port))
-		return nil, web.ConfigInfo{}, fmt.Errorf("web.host %q: %w. %s For legacy shared-token access, use --url http://%s with --token. %s", cfg.Web.Host, err, nativeHint, address, remoteWarning)
+		address := net.JoinHostPort(web.UnbracketHost(host), strconv.Itoa(cfg.Web.Port))
+		setting := "web.host"
+		if len(cfg.Web.ListenHosts) > 0 {
+			setting = "web.listen_hosts"
+		}
+		return nil, web.ConfigInfo{}, fmt.Errorf("%s %q: %w. %s For legacy shared-token access, use --url http://%s with --token. %s", setting, host, err, nativeHint, address, remoteWarning)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

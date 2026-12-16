@@ -502,12 +502,17 @@ web:
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
 | `enabled` | no | `true` | Start the web server when the daemon runs. |
-| `host` | no | `127.0.0.1` | Bind address. Set to a tailnet IP to allow remote access. |
-| `port` | no | `8080` | Listen port from 1 to 65535. `0` selects the default. |
+| `host` | no | `127.0.0.1` | Single bind address. Omit when using `listen_hosts`. |
+| `listen_hosts` | no | unset | List of distinct IPv4 or IPv6 addresses. Use plain IP addresses without brackets, ports, zones, or wildcards. |
+| `port` | no | `8080` | Listen port shared by all addresses. Use 1 to 65535, or `0` for the default. |
 | `theme` | no | `system` | Dashboard theme preference. Accepts `system`, `light`, or `dark` (lowercase). Reloads live. |
 | `allowed_hosts` | no | `[]` | Extra `Host` header values the server answers. |
 | `bb_origin` | no | `""` | Exact loopback bb origin that can embed the dashboard. Empty disables embedding. See [Embed Kontora in bb Desktop](#embed-kontora-in-bb-desktop). |
 | `token` | no | `""` | Daemon token as a literal string or a [file reference](#web-token-file). At startup, a nonblank `KONTORA_WEB_TOKEN` overrides either form. |
+
+If any address in `listen_hosts` cannot bind, the daemon continues without the
+web server. Run `kontora doctor` to check the addresses. Edit `listen_hosts`
+in `config.yaml`, then restart the daemon.
 
 In legacy shared-token mode, `/api/*` and `/ws/*` need no credentials if no
 token is set. Host and origin checks still apply. With a token, those routes
@@ -525,7 +530,8 @@ environment and there is no literal in the client's config.
 
 If `web.host` is `0.0.0.0`, the CLI connects to `127.0.0.1`. If `web.host`
 is `::`, the daemon listens on the IPv6 wildcard and the local CLI connects
-to `::1`.
+to `::1`. With `web.listen_hosts`, the local CLI, TUI and Assistant callbacks
+prefer the first loopback address in the list.
 
 Before acting, the CLI reads `/api/config` and checks that the daemon serves
 the same directory as the CLI's effective `tickets_dir`. A symlink to the same
@@ -650,8 +656,8 @@ Kontora generates a token for the Assistant if no usable daemon token is configu
 
 ### Host and origin checks
 
-Every request must carry a `Host` header naming this machine: loopback, the
-configured `host`, or the machine's hostname. Anything else is refused with
+Every request must include a `Host` header that names this machine: loopback,
+a configured bind address, or the machine's hostname. Anything else is refused with
 `403`, which is what stops a page on another site from reaching the daemon
 after its own DNS re-resolves to `127.0.0.1`. Reaching the UI under any other
 name, a tailnet name or a reverse proxy's hostname, needs that name in
@@ -2807,10 +2813,9 @@ To change `tmux_session`, drain the board and stop the daemon. The new name appl
 `editor` is read by the CLI, not the daemon, so it takes effect on the next
 command either way.
 
-If you started the daemon with `--address` or `--port`, those keep winning over
-the file after a reload, the same as at startup. Editing `web.host` or
-`web.port` on disk then changes nothing and logs no warning: the flag already
-overrides it, and a restart with the same flag would too.
+`--address` overrides `web.host` or `web.listen_hosts`, and `--port` overrides
+`web.port`. The overrides apply at startup and after reloads. Changing a
+setting that a flag overrides has no effect and logs no restart warning.
 
 ### How to trigger a reload
 

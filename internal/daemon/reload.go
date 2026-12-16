@@ -303,6 +303,9 @@ func (d *Daemon) pinRestartOnly(cur, next *config.Config) {
 	if next.Web.Host != cur.Web.Host {
 		warn("web.host", cur.Web.Host, next.Web.Host)
 	}
+	if !slices.Equal(next.Web.ListenHosts, cur.Web.ListenHosts) {
+		warn("web.listen_hosts", cur.Web.ListenHosts, next.Web.ListenHosts)
+	}
 	if next.Web.Port != cur.Web.Port {
 		warn("web.port", cur.Web.Port, next.Web.Port)
 	}

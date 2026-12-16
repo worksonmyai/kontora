@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -69,7 +70,9 @@ func TestLocalClient(t *testing.T) {
 	board, other := t.TempDir(), t.TempDir()
 	for _, tc := range []struct {
 		name, host, advertised          string
+		listenHosts                     []netip.Addr
 		disabled, ipv6, closed, noToken bool
+		noConnect                       bool
 		env, tokenFile                  string
 		status                          int
 		body, cause                     string
@@ -79,6 +82,10 @@ func TestLocalClient(t *testing.T) {
 		{name: "IPv4 wildcard", host: "0.0.0.0"},
 		{name: "IPv6 wildcard", host: "::", ipv6: true},
 		{name: "bracketed IPv6 wildcard", host: "[::]", ipv6: true},
+		{name: "loopback after a network address", ipv6: true,
+			listenHosts: []netip.Addr{netip.MustParseAddr("100.64.0.10"), netip.IPv6Loopback()}},
+		{name: "list without loopback", listenHosts: []netip.Addr{netip.MustParseAddr("100.64.0.10")}, noConnect: true,
+			wantError: []string{`web.listen_hosts "100.64.0.10"`, "automatic local connection requires a loopback address"}},
 		{name: "other board", host: "127.0.0.1", advertised: other, wantError: []string{"does not match requested board", board, other}},
 		{name: "unauthorized", host: "127.0.0.1", noToken: true, status: http.StatusUnauthorized, body: `{"error":"unauthorized: set KONTORA_TOKEN"}`, wantError: []string{"returned HTTP 401", "Set KONTORA_TOKEN to the daemon's token, or set a literal web.token in the local config, and retry"}},
 		{name: "KONTORA_TOKEN without web.token", host: "127.0.0.1", noToken: true, env: "env-token"},
@@ -144,7 +151,7 @@ func TestLocalClient(t *testing.T) {
 				srv.Close()
 			}
 			cfg := &config.Config{TicketsDir: board, Web: config.Web{
-				Host: tc.host, Port: port, Token: config.WebTokenSource{Literal: token, File: tc.tokenFile}, Enabled: new(!tc.disabled),
+				Host: tc.host, ListenHosts: tc.listenHosts, Port: port, Token: config.WebTokenSource{Literal: token, File: tc.tokenFile}, Enabled: new(!tc.disabled),
 			}}
 			client, err := LocalClient(cfg)
 			switch {
@@ -168,7 +175,7 @@ func TestLocalClient(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, srv.URL, client.Base())
 			}
-			if tc.disabled || tc.closed {
+			if tc.disabled || tc.closed || tc.noConnect {
 				assert.Zero(t, connections.Load())
 				assert.Zero(t, requests.Load())
 				return

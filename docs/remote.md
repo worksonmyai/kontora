@@ -20,6 +20,16 @@ web:
   port: 8080
 ```
 
+To keep local CLI and TUI access without binding the LAN address, replace
+`web.host` with `web.listen_hosts`. Include loopback and the tailnet IP:
+
+```yaml
+web:
+  enabled: true
+  listen_hosts: [127.0.0.1, 100.64.0.10]
+  port: 8080
+```
+
 Give the daemon a long random token. Use a [private web token file](configuration.md#web-token-file)
 or supply `KONTORA_WEB_TOKEN` through your shell or service manager. Keep the token
 out of shared config and shell history. At startup, a nonblank `KONTORA_WEB_TOKEN`

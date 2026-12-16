@@ -650,8 +650,9 @@ The daemon's dashboard and HTTP API.
 | Field | Default | Description |
 |-------|---------|-------------|
 | `enabled` | `true` | Start the dashboard and the HTTP API with the daemon. |
-| `host` | `127.0.0.1` | Bind address. |
-| `port` | `8080` | Listen port. |
+| `host` | `127.0.0.1` | Single bind address. Omit when using `listen_hosts`. |
+| `listen_hosts` | unset | List of distinct IPv4 or IPv6 addresses, without brackets, ports, zones, or wildcards. |
+| `port` | `8080` | Listen port shared by all addresses. |
 | `token` | `""` | Daemon token as a literal string or file reference. In native Pocket ID mode, it grants loopback bearer access only. |
 | `allowed_hosts` | `[]` | Extra `Host` header values the server answers. |
 | `bb_origin` | `""` | Exact loopback bb origin, including port, allowed to frame `/embed/bb`. Requires a restart and cannot be used with native Pocket ID. With a legacy shared token, every accepted host can serve `/embed/bb`; a remote daemon needs HTTPS. |
@@ -666,7 +667,10 @@ CLI and TUI connect to `web.port` over loopback. They prefer a nonempty literal
 `web.token` and otherwise use `KONTORA_TOKEN`. Neither client opens a referenced
 token file. If `web.host` is `0.0.0.0`, the CLI connects to `127.0.0.1`. If
 `web.host` is `::`, the daemon listens on the IPv6 wildcard and the local CLI
-connects to `::1`.
+connects to `::1`. With `web.listen_hosts`, the local CLI, TUI and Assistant
+callbacks prefer the first loopback address in the list. Restart after changing
+bind addresses. If an address fails to bind, the daemon continues without
+the web server.
 
 Before acting, the CLI reads `/api/config` and checks that the daemon serves
 the same directory as the CLI's effective `tickets_dir`. A symlink to the same

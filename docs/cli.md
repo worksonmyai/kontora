@@ -1316,7 +1316,7 @@ Runs the daemon in the foreground. Only one instance per config directory: a sec
 
 | Flag | Description |
 |------|-------------|
-| `--address HOST` | Web server listen address, overriding `web.host`. |
+| `--address HOST` | Single web server bind address. Overrides `web.host` or `web.listen_hosts`. |
 | `--port PORT` | Web server port, overriding `web.port`. |
 | `--pocket-id-config PATH` | Enable native Pocket ID browser sign-in with an absolute path to the [private Pocket ID config file](configuration.md#pocket-id-config-file). Overrides `pocket_id`. |
 

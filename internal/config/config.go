@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/user"
@@ -343,16 +344,17 @@ type NotifyChannel struct {
 }
 
 type Web struct {
-	Enabled *bool  `yaml:"enabled"`
-	Host    string `yaml:"host"`
-	Port    int    `yaml:"port"`
+	Enabled     *bool        `yaml:"enabled"`
+	Host        string       `yaml:"host,omitempty"`
+	ListenHosts []netip.Addr `yaml:"listen_hosts,omitempty"`
+	Port        int          `yaml:"port"`
 	// Theme is live-reloadable. An unset preference follows the browser's device.
 	Theme string `yaml:"theme,omitempty"`
 	// Token configures bearer authentication for /api/ and /ws/. An unset
 	// source leaves the listener open unless KONTORA_WEB_TOKEN is set.
 	Token WebTokenSource `yaml:"token"`
 	// AllowedHosts extends the set of Host header values the server answers.
-	// Loopback, the configured bind address and the machine hostname are always
+	// Loopback, the configured bind addresses and the machine hostname are always
 	// accepted; anything else (a tailnet name, a reverse proxy's hostname) has
 	// to be listed here or the request is refused as a DNS rebinding attempt.
 	AllowedHosts []string `yaml:"allowed_hosts"`

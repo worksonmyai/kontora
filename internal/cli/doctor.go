@@ -28,6 +28,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
+	"github.com/worksonmyai/kontora/internal/web"
 )
 
 type DoctorOptions struct {
@@ -567,18 +568,27 @@ func checkWebPort(cfg *config.Config, daemonRunning bool, check checkFunc) {
 	if cfg == nil || cfg.Web.Enabled == nil || !*cfg.Web.Enabled {
 		return
 	}
-	addr := net.JoinHostPort(cfg.Web.Host, strconv.Itoa(cfg.Web.Port))
+	for _, host := range cfg.Web.BindHosts() {
+		addr := net.JoinHostPort(web.UnbracketHost(host), strconv.Itoa(cfg.Web.Port))
+		checkWebAddress(addr, daemonRunning, check)
+	}
+}
+
+func checkWebAddress(addr string, daemonRunning bool, check checkFunc) {
 	ln, err := net.Listen("tcp", addr)
 	if err == nil {
 		ln.Close()
 		check("OK", "Web port", fmt.Sprintf("%s is available", addr))
 		return
 	}
-	if servesDashboard(addr) {
-		check("OK", "Web port", fmt.Sprintf("%s is serving the kontora dashboard", addr))
-		return
+	detail := fmt.Sprintf("cannot listen on %s (%v)", addr, err)
+	if errors.Is(err, syscall.EADDRINUSE) {
+		if servesDashboard(addr) {
+			check("OK", "Web port", fmt.Sprintf("%s is serving the kontora dashboard", addr))
+			return
+		}
+		detail = fmt.Sprintf("%s is taken by another process (%v)", addr, err)
 	}
-	detail := fmt.Sprintf("%s is taken by another process (%v)", addr, err)
 	if daemonRunning {
 		detail += ", so the running daemon has no dashboard"
 	}

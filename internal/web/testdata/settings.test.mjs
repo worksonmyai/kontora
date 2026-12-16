@@ -101,9 +101,72 @@ test('Settings can edit a listener with an inherited token without changing the 
   });
 });
 
-for (const [label, raw, edit] of [
+for (const [label, raw, hosts, tone] of [
+  ['loopback addresses', 'web: { listen_hosts: [127.0.0.2, 0:0:0:0:0:0:0:1] }\n', ['127.0.0.2', '0:0:0:0:0:0:0:1'], 'ok'],
+  ['a mixed list inherited at the root', '<<: { web: { listen_hosts: [::1, 2001:db8::1] } }\n', ['::1', '2001:db8::1'], 'err'],
+  ['an explicit list before a merge', 'web: { listen_hosts: [192.0.2.10], <<: { listen_hosts: [::1] } }\n', ['192.0.2.10'], 'err'],
+  ['an empty list', 'web: { listen_hosts: [] }\n', [], 'warn'],
+]) {
+  test(`Settings previews ${label} without a single listener URL`, async () => {
+    const state = await settingsState(raw);
+    assert.deepEqual(Array.from(state.settingsConfig.web.listenHosts), hosts);
+    assert.equal(state.settingsWebExposure().tone, tone);
+    const listener = state.settingsWebListener();
+    assert.equal(listener.bind, '');
+    assert.equal(listener.url, '');
+    assert.equal(listener.wildcard, false);
+    assert.match(state.settingsSectionSummary('web'), new RegExp(`^${hosts.length} configured address`));
+    const fields = state.settingsFieldCatalogue();
+    assert.equal(fields.find(field => field.configKey === 'web.listen_hosts').readonly, true);
+    assert.equal(fields.some(field => field.configKey === 'web.host'), false);
+    state.settingsWebHostPreset('all');
+    assert.equal(state.settingsDirty(), false);
+  });
+}
+
+test('Settings keeps the single-host listener when null masks a merged list', async () => {
+  const state = await settingsState('web: { <<: { listen_hosts: [::1] }, listen_hosts: null, host: 127.0.0.2 }\n');
+  assert.equal(state.settingsConfig.web.listenHosts, null);
+  assert.equal(state.settingsWebListener().url, 'http://127.0.0.2:8080');
+  assert.equal(state.settingsFieldCatalogue().some(field => field.configKey === 'web.listen_hosts'), false);
+});
+
+test('Settings saves a port and an unrelated field without changing merged listen_hosts', async () => {
+  const raw = `<<: { web: { listen_hosts: &addresses [127.0.0.2, '::1'] } }
+web:
+  <<: [{ listen_hosts: *addresses }, { listen_hosts: [192.0.2.10] }] # keep address inheritance
+  port: 8080
+`;
+  let content;
+  const state = await settingsState(raw, { fetch: async (_url, options) => {
+    if (!options) return { ok: true, json: async () => ({ content: raw }) };
+    const body = JSON.parse(options.body);
+    assert.equal(body.expected_content, raw);
+    content = body.content;
+    return { status: 204 };
+  } });
+  const hosts = ['127.0.0.2', '::1'];
+  assert.deepEqual(Array.from(state.settingsConfig.web.listenHosts), hosts);
+  state.settingsConfig.web.port = '9090';
+  state.settingsConfig.general.branch_prefix = 'test';
+  assert.deepEqual(Array.from(state.settingsChangedPaths()), ['branch_prefix', 'web.port']);
+  assert.equal(await state.saveSettings(), true);
+  assert.match(content, /# keep address inheritance/);
+  assert.match(content, /listen_hosts: &addresses/);
+  assert.match(content, /listen_hosts: \*addresses/);
+  const saved = yaml.parse(content, { merge: true });
+  assert.deepEqual(saved.web, { listen_hosts: hosts, port: 9090 });
+  assert.equal(saved.branch_prefix, 'test');
+  assert.deepEqual(Array.from(state.settingsConfig.web.listenHosts), hosts);
+  assert.equal(state.settingsSavedRestart, true);
+  assert.equal(state.settingsDirty(), false);
+});
+
+for (const [label, raw, edit, error = /changes the web\.token file reference/] of [
   ['hide an inherited web mapping', '<<: { web: { token: { file: /run/kontora-token } } }\n', state => { state.settingsConfig.web.port = '9090'; }],
   ['change an aliased file path', 'environment: { TOKEN_FILE: &file ~/kontora-token }\nweb: { token: { file: *file } }\n', state => { state.settingsConfig.environment.TOKEN_FILE = '/different-token'; }],
+  ['hide a root-merged listener list', '<<: { web: { listen_hosts: [::1] } }\n', state => { state.settingsConfig.web.port = '9090'; }, /changes web\.listen_hosts/],
+  ['change an aliased listener address', 'environment: { ADDRESS: &address 127.0.0.2 }\nweb: { listen_hosts: [*address, ::1] }\n', state => { state.settingsConfig.environment.ADDRESS = '192.0.2.10'; }, /changes web\.listen_hosts/],
 ]) {
   test(`Settings refuses a save that would ${label}`, async () => {
     let puts = 0;
@@ -114,7 +177,7 @@ for (const [label, raw, edit] of [
     edit(state);
     assert.equal(await state.saveSettings(), false);
     assert.equal(puts, 0);
-    assert.match(state.settingsErrors[0], /changes the web\.token file reference/);
+    assert.match(state.settingsErrors[0], error);
     assert.equal(state.settingsDirty(), true);
   });
 }

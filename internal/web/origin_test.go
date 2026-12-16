@@ -370,29 +370,29 @@ func TestSecurityMiddleware_RefusalsAreJSON(t *testing.T) {
 func TestResolveAllowedHosts(t *testing.T) {
 	tests := []struct {
 		name       string
-		bindHost   string
+		bindHosts  []string
 		configured []string
 		wantHas    []string
 		wantLacks  []string
 	}{
 		{
 			name:      "wildcard bind is not an allowed host",
-			bindHost:  "0.0.0.0",
+			bindHosts: []string{"0.0.0.0"},
 			wantLacks: []string{"0.0.0.0"},
 		},
 		{
 			name:      "ipv6 wildcard bind is not an allowed host",
-			bindHost:  "::",
+			bindHosts: []string{"::"},
 			wantLacks: []string{"::"},
 		},
 		{
-			name:     "concrete bind address is allowed",
-			bindHost: "100.64.0.7",
-			wantHas:  []string{"100.64.0.7"},
+			name:      "each concrete bind address is allowed",
+			bindHosts: []string{"100.64.0.7", "2001:db8::1"},
+			wantHas:   []string{"100.64.0.7", "2001:db8::1"},
 		},
 		{
 			name:       "configured hosts are normalized",
-			bindHost:   "127.0.0.1",
+			bindHosts:  []string{"127.0.0.1"},
 			configured: []string{" Kontora.Tailnet.TS.net:8080 ", "kontora.tailnet.ts.net"},
 			wantHas:    []string{"kontora.tailnet.ts.net"},
 			wantLacks:  []string{"kontora.tailnet.ts.net:8080"},
@@ -401,7 +401,7 @@ func TestResolveAllowedHosts(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := resolveAllowedHosts(tt.bindHost, tt.configured)
+			got := resolveAllowedHosts(tt.bindHosts, tt.configured)
 			for _, h := range tt.wantHas {
 				assert.Contains(t, got, h)
 			}

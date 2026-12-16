@@ -1361,7 +1361,7 @@ func (d *Daemon) checkAssistantConnection() error {
 	// Assistant callbacks use the daemon bearer, never the browser session.
 	host, _, err := net.SplitHostPort(d.assistantCallbackAddr())
 	if err != nil || !net.ParseIP(host).IsLoopback() {
-		return fmt.Errorf("%w: Pocket ID requires a running loopback listener for assistant callbacks; check web.host, web.port, and the daemon log", web.ErrAssistantDisabled)
+		return fmt.Errorf("%w: Pocket ID requires a running loopback listener for assistant callbacks; check web.host or web.listen_hosts, web.port, and the daemon log", web.ErrAssistantDisabled)
 	}
 	return nil
 }

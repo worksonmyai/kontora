@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,7 +35,9 @@ type Server struct {
 	broker       *SSEBroker
 	httpSrv      *http.Server
 	log          *slog.Logger
-	listener     net.Listener
+	bindHosts    []string
+	port         int
+	listeners    []net.Listener
 	token        string
 	assets       map[string]*staticAsset
 	orchestrator OrchestratorService
@@ -78,6 +81,16 @@ func WithPocketID(auth *PocketID) ServerOption {
 	}
 }
 
+func WithListenHosts(hosts []string) ServerOption {
+	return func(s *Server) error {
+		if len(hosts) == 0 {
+			return fmt.Errorf("at least one bind address is required")
+		}
+		s.bindHosts = slices.Clone(hosts)
+		return nil
+	}
+}
+
 func WithBBOrigin(origin string) ServerOption {
 	return func(s *Server) error {
 		if err := config.ValidateBBOrigin(origin); err != nil {
@@ -93,14 +106,14 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 	if err != nil {
 		return nil, err
 	}
-	resolved := resolveAllowedHosts(host, allowedHosts)
 	s := &Server{
-		svc:        svc,
-		broker:     broker,
-		log:        log,
-		token:      token,
-		assets:     assets,
-		wsPatterns: wsOriginPatterns(resolved),
+		svc:       svc,
+		broker:    broker,
+		log:       log,
+		token:     token,
+		assets:    assets,
+		bindHosts: []string{host},
+		port:      port,
 	}
 
 	for _, option := range options {
@@ -242,8 +255,9 @@ func New(svc TicketService, broker *SSEBroker, host string, port int, token stri
 			authenticated = s.browserAuth(authenticated, routes)
 		}
 	}
+	resolved := resolveAllowedHosts(s.bindHosts, allowedHosts)
+	s.wsPatterns = wsOriginPatterns(resolved)
 	s.httpSrv = &http.Server{
-		Addr:              net.JoinHostPort(UnbracketHost(host), strconv.Itoa(port)),
 		Handler:           securityMiddleware(resolved, s.bbFrame, s.botTransport(s.supervisorTransport(authenticated))),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -343,26 +357,56 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request, framed bool) boo
 }
 
 func (s *Server) Start() error {
-	ln, err := net.Listen("tcp", s.httpSrv.Addr)
-	if err != nil {
-		return fmt.Errorf("web server listen: %w", err)
-	}
-	s.listener = ln
-	go func() {
-		if err := s.httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			s.log.Error("web server error", "err", err)
+	listeners := make([]net.Listener, 0, len(s.bindHosts))
+	port := s.port
+	for _, host := range s.bindHosts {
+		addr := net.JoinHostPort(UnbracketHost(host), strconv.Itoa(port))
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			for _, opened := range listeners {
+				_ = opened.Close()
+			}
+			return fmt.Errorf("web server listen: %w", err)
 		}
-	}()
+		listeners = append(listeners, ln)
+		port = ln.Addr().(*net.TCPAddr).Port
+	}
+	s.listeners = listeners
+	for _, ln := range listeners {
+		go func() {
+			if err := s.httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				s.log.Error("web server error", "addr", ln.Addr(), "err", err)
+			}
+		}()
+	}
 	return nil
 }
 
 func (s *Server) Addr() string {
-	if s.listener == nil {
+	for _, ln := range s.listeners {
+		if ln.Addr().(*net.TCPAddr).IP.IsLoopback() {
+			return ln.Addr().String()
+		}
+	}
+	if len(s.listeners) == 0 {
 		return ""
 	}
-	return s.listener.Addr().String()
+	return s.listeners[0].Addr().String()
+}
+
+func (s *Server) Addrs() []string {
+	addrs := make([]string, len(s.listeners))
+	for i, ln := range s.listeners {
+		addrs[i] = ln.Addr().String()
+	}
+	return addrs
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
-	return s.httpSrv.Shutdown(ctx)
+	err := s.httpSrv.Shutdown(ctx)
+	// Serve may not have registered every listener when shutdown begins.
+	for _, ln := range s.listeners {
+		_ = ln.Close()
+	}
+	return err
 }

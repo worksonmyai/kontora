@@ -2266,6 +2266,41 @@ test('Settings listener presets, URL preview and masked token share a draft', as
   }, { rawConfig: settingsRaw.replace('  token: never-search-web-token\n', '') });
 });
 
+for (const width of [390, 1280]) test(`Settings listener list stays intact when the port changes / ${width}px`, async t => {
+  const rawConfig = settingsRaw.replace('  host: 127.0.0.1\n', `  listen_hosts:
+    - '::1' # keep loopback
+    - 192.0.2.10
+`).replace('  token: never-search-web-token\n', '');
+  await withPage(t, width, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/web');
+    const view = settingsView(page);
+    const addresses = view.getByRole('group', { name: 'Listener addresses', exact: true });
+    await expect(addresses.getByRole('listitem')).toHaveText(['::1', '192.0.2.10']);
+    await expect(addresses).toHaveAccessibleDescription(/Edit this list in the raw YAML/);
+    await expect(view.getByRole('radiogroup', { name: 'Listener address' })).toHaveCount(0);
+    await expect(view.getByRole('textbox', { name: 'Custom listener address' })).toHaveCount(0);
+    await expect(view.getByRole('heading', { name: /Non-loopback bind without a YAML token/ })).toBeVisible();
+    await expect(view.locator('.settings-web-url')).toBeHidden();
+    await settingsReveal(page, 'web.listen_hosts', /Listener addresses/);
+    await expect(addresses).toBeFocused();
+
+    const port = view.getByRole('textbox', { name: 'Port', exact: true });
+    await expect(port).toHaveAccessibleDescription(/All configured addresses use this port/);
+    await port.fill('9090');
+    await settingsButton(page, 'Save & reload').click();
+    await expect(view.getByText('Restart to apply restart-only settings.', { exact: true })).toBeVisible();
+    const writes = settingsWrites(fixture);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].body.expected_content, rawConfig);
+    const saved = writes[0].body.content;
+    assert.deepEqual(yaml.parse(saved, { merge: true }).web, { listen_hosts: ['::1', '192.0.2.10'], port: 9090 });
+    assert.match(saved, /# keep loopback/);
+    await expect(addresses.getByRole('listitem')).toHaveText(['::1', '192.0.2.10']);
+    await expect(port).toHaveValue('9090');
+    await noPageOverflow(page);
+  }, { rawConfig });
+});
+
 test('Settings agent filter keeps an active editor and search reveals a filtered agent', async t => {
   const rawConfig = settingsRaw.replace('agents:\n', 'agents:\n  claude-fixture:\n    binary: claude\n    args: [--model, sonnet]\n');
   await withPage(t, 1280, 'light', async (page, fixture) => {

@@ -6820,7 +6820,7 @@
                       <span class="settings-chip" data-tone="accent" x-show="settingsPathDirty('web.host') || settingsPathDirty('web.port')"
                             x-text="settingsPlural(Number(settingsPathDirty('web.host')) + Number(settingsPathDirty('web.port')), 'change', 'changes')"></span>
                     </header>
-                    <div class="settings-row" :data-modified="settingsPathDirty('web.host') || null"
+                    <div class="settings-row" :data-modified="settingsPathDirty('web.host') || null" x-show="settingsConfig.web.listenHosts === null"
                          x-data="{ customHost: false, listenerMode() { return this.customHost ? 'custom' : this.settingsWebHostMode() } }"
                          x-effect="settingsConfig.web; customHost = false">
                       <div>
@@ -6881,6 +6881,26 @@
                         </div>
                       </div>
                     </div>
+                    <template x-if="settingsConfig.web.listenHosts !== null">
+                      <div id="web-listen_hosts" class="settings-row" role="group" tabindex="-1"
+                           aria-labelledby="settings-web-listen-hosts-label" aria-describedby="settings-web-listen-hosts-help">
+                        <div>
+                          <span id="settings-web-listen-hosts-label" class="settings-label">Listener addresses</span>
+                          <code class="settings-key">web.listen_hosts</code>
+                        </div>
+                        <div class="settings-web-row-body">
+                          <ul role="list" x-show="settingsConfig.web.listenHosts?.length">
+                            <template x-for="(host, index) in settingsConfig.web.listenHosts || []" :key="index">
+                              <li><code x-text="host || '(invalid address)'"></code></li>
+                            </template>
+                          </ul>
+                          <p id="settings-web-listen-hosts-help" class="settings-help">
+                            Edit this list in the raw YAML. On the daemon host, run <code>kontora config edit --config PATH</code> with the daemon’s config path.
+                            Restart the daemon to apply changes.
+                          </p>
+                        </div>
+                      </div>
+                    </template>
                     <div class="settings-row" :data-modified="settingsPathDirty('web.port') || null">
                       <div>
                         <div class="settings-web-field-label">
@@ -6901,7 +6921,8 @@
                         <p id="settings-web-port-help" class="settings-help">
                           <span x-show="pocketIDAuth && settingsWebListener().bind">Listener address: <code x-text="settingsWebListener().bind"></code>.</span>
                           <span x-show="!pocketIDAuth && settingsWebListener().url">Direct HTTP URL: <code x-text="settingsWebListener().url"></code>.</span>
-                          <span x-show="!pocketIDAuth && !settingsWebListener().url">No browser URL preview for this address or port.</span>
+                          <span x-show="settingsConfig.web.listenHosts === null && !pocketIDAuth && !settingsWebListener().url">No browser URL preview for this address or port.</span>
+                          <span x-show="settingsConfig.web.listenHosts !== null">All configured addresses use this port.</span>
                           Blank or 0 uses port 8080.
                         </p>
                         <div class="settings-web-saved" x-show="settingsPathDirty('web.port')" x-cloak>

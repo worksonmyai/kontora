@@ -46,12 +46,13 @@ func (d *Daemon) startWebServer(cfg config.Web, pocketID *web.PocketID) (func(),
 	if cfg.Enabled == nil || !*cfg.Enabled {
 		return func() {}, nil
 	}
-	if pocketID == nil && d.webToken == "" && !web.LoopbackHost(cfg.Host) {
+	hosts := cfg.BindHosts()
+	if pocketID == nil && d.webToken == "" && slices.ContainsFunc(hosts, func(host string) bool { return !web.LoopbackHost(host) }) {
 		// The origin checks stop a browser on another site and a rebound
 		// hostname. They do not stop a direct client on the network, and
 		// agents run with --dangerously-skip-permissions.
 		d.log.Warn("web server is reachable off this machine with no token; anyone who can reach it can start agents",
-			"host", cfg.Host, "port", cfg.Port)
+			"hosts", hosts, "port", cfg.Port)
 	}
 	if web.UnspecifiedHost(cfg.Host) && len(cfg.AllowedHosts) == 0 {
 		// A wildcard bind is not a name a client can send in Host, so it
@@ -60,7 +61,7 @@ func (d *Daemon) startWebServer(cfg config.Web, pocketID *web.PocketID) (func(),
 		d.log.Warn("web server binds every interface but answers only to loopback and this machine's hostname; list any other name or address you reach it by in web.allowed_hosts",
 			"host", cfg.Host)
 	}
-	options := []web.ServerOption{web.WithBBOrigin(cfg.BBOrigin), web.WithVersion(d.version)}
+	options := []web.ServerOption{web.WithBBOrigin(cfg.BBOrigin), web.WithVersion(d.version), web.WithListenHosts(hosts)}
 	if pocketID != nil {
 		options = append(options, web.WithPocketID(pocketID))
 	}
@@ -78,7 +79,9 @@ func (d *Daemon) startWebServer(cfg config.Web, pocketID *web.PocketID) (func(),
 	}
 	addr := srv.Addr()
 	d.webAddr.Store(&addr)
-	d.log.Info("web server started", "addr", addr)
+	for _, bound := range srv.Addrs() {
+		d.log.Info("web server started", "addr", bound)
+	}
 	return func() {
 		d.webAddr.Store(nil)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

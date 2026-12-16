@@ -1522,6 +1522,9 @@ compaction by replaying completed pi session traces. Read-only, local only.
 the daemon in the foreground. One instance per config directory; a second
 exits on the file lock. Local only, and it does not return.
 
+`--address` starts one listener and overrides `web.host` or `web.listen_hosts`.
+`--port` overrides the shared `web.port`.
+
 The daemon reads a `web.token` file reference only at startup. It skips the
 read if the web listener is disabled or `KONTORA_WEB_TOKEN` is nonblank after
 trimming. Restart the daemon to apply a new token. See

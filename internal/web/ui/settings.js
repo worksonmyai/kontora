@@ -15,7 +15,7 @@ import { NOTIFY_MODES, notifyModeFor } from './notify.js';
 // touches one must not claim the change took effect.
 const SETTINGS_RESTART_ONLY = [
   'tickets_dir', 'secondary_tickets_dirs', 'worktrees_dir', 'logs_dir', 'instance_name',
-  'web.host', 'web.port', 'web.token', 'plannotator.reviews_dir',
+  'web.host', 'web.listen_hosts', 'web.port', 'web.token', 'plannotator.reviews_dir',
 ];
 
 // Mirrors config.DefaultFailurePatterns (internal/config/defaults.go). Shown
@@ -164,7 +164,7 @@ const SETTINGS_FIELD_LABELS = {
   tickets_dir: 'Tickets directory', secondary_tickets_dirs: 'Secondary ticket directories',
   worktrees_dir: 'Worktrees directory', logs_dir: 'Logs directory', instance_name: 'Instance name', instance_color: 'Instance color',
   branch_prefix: 'Branch prefix', summary_model: 'Final summary model', summary_effort: 'Final summary effort',
-  host: 'Listener address', port: 'Listener port', token: 'Access token',
+  host: 'Listener address', listen_hosts: 'Listener addresses', port: 'Listener port', token: 'Access token',
   agent: 'Agent', model: 'Model', effort: 'Effort', workdir: 'Working directory',
   timeout: 'Timeout', autonomy: 'Default permission mode', prompt: 'Custom assistant prompt',
   binary: 'Binary', args: 'Arguments', reviews_dir: 'Reviews directory', failure_patterns: 'Failure patterns',
@@ -179,6 +179,7 @@ const SETTINGS_FIELD_HELP = {
   summary_model: "If empty, uses the agent's configured model or CLI default, not the stage's model override.",
   summary_effort: "If empty, uses the agent's configured effort or CLI default, not the stage's effort override.",
   'web.host': 'Listener address after the daemon restarts. Use loopback unless remote access is required.',
+  'web.listen_hosts': 'Configured IP addresses. Edit the list in the raw YAML.',
   'web.port': 'Listener port after the daemon restarts.',
   'web.token': 'Protects /api and /ws after the daemon restarts. Use TLS on untrusted networks.',
   'assistant.agent': 'Used for new chats. Existing chats keep their original agent. Empty disables AI turns, independently of the companion inbox.',
@@ -867,7 +868,9 @@ export function kontoraSettings() {
       const changes = settingsChangedPaths(submission.config, submission.baseline);
       if (!plans.length && !changes.length) return submission.raw;
       try {
-        const { tokenFile } = settingsWebToken(yaml, doc);
+        const web = settingsWebYAML(yaml, doc);
+        const { tokenFile } = settingsWebToken(yaml, doc, web);
+        const listenHosts = settingsWebListenHosts(yaml, doc, web);
         const spellings = settingsYAMLSpellings(yaml, doc);
         const raw = settingsYAMLStringView(yaml, doc, true);
         const expected = settingsExpectedProjects(raw?.get('projects'), plans);
@@ -887,9 +890,14 @@ export function kontoraSettings() {
           throw new Error(`The draft produces invalid YAML at line ${line}, column ${col}`);
         }
         settingsCheckYAMLSpellings(yaml, doc, saved, spellings);
-        // A new literal web key can hide a file reference supplied by a root merge.
-        if (settingsWebToken(yaml, saved).tokenFile !== tokenFile) {
+        // A literal web key can hide fields supplied by a root merge. Edits to
+        // shared anchors can also change these read-only values indirectly.
+        const savedWeb = settingsWebYAML(yaml, saved);
+        if (settingsWebToken(yaml, saved, savedWeb).tokenFile !== tokenFile) {
           throw new Error('the draft changes the web.token file reference');
+        }
+        if (!settingsEqualYAML(listenHosts, settingsWebListenHosts(yaml, saved, savedWeb))) {
+          throw new Error('the draft changes web.listen_hosts through a YAML merge or alias');
         }
         const resolved = settingsYAMLStringView(yaml, saved, true);
         settingsCheckProjects(expected, resolved?.get('projects') ?? new Map());
@@ -1870,7 +1878,7 @@ export function kontoraSettings() {
     },
 
     settingsWebHostPreset(mode) {
-      if (this.settingsEditsLocked() || this.settingsWebHostMode() === mode) return;
+      if (this.settingsEditsLocked() || this.settingsConfig.web.listenHosts !== null || this.settingsWebHostMode() === mode) return;
       this.settingsConfig.web.host = mode === 'loopback' ? '127.0.0.1' : '0.0.0.0';
     },
 
@@ -1887,12 +1895,7 @@ export function kontoraSettings() {
       return this.settingsWebTokenConfigured() ? 'YAML token set' : 'YAML token unset';
     },
 
-    settingsWebListener() {
-      const { host: rawHost, port: rawPort } = this.settingsConfig.web;
-      const host = (rawHost === this.settingsBaseline?.web.host ? rawHost : rawHost.trim()) || '127.0.0.1';
-      const portText = rawPort.trim();
-      const port = /^[-+]?(?:0|[1-9]\d*)$/.test(portText || '0') ? Number(portText) || 8080 : NaN;
-      const portOK = Number.isInteger(port) && port > 0 && port <= 65535;
+    settingsWebAddress(host) {
       let address = '';
       let loopback = false;
       let wildcard = '';
@@ -1915,6 +1918,20 @@ export function kontoraSettings() {
         loopback = /^localhost$/i.test(host) || /^127(?:\.\d+){3}$/.test(address);
         if (address === '0.0.0.0') wildcard = '127.0.0.1';
       }
+      return { address, loopback, wildcard };
+    },
+
+    settingsWebListener() {
+      const { host: rawHost, port: rawPort, listenHosts } = this.settingsConfig.web;
+      if (listenHosts !== null) return {
+        loopback: listenHosts.length > 0 && listenHosts.every(host => this.settingsWebAddress(host).loopback),
+        wildcard: false, bind: '', url: '',
+      };
+      const host = (rawHost === this.settingsBaseline?.web.host ? rawHost : rawHost.trim()) || '127.0.0.1';
+      const portText = rawPort.trim();
+      const port = /^[-+]?(?:0|[1-9]\d*)$/.test(portText || '0') ? Number(portText) || 8080 : NaN;
+      const portOK = Number.isInteger(port) && port > 0 && port <= 65535;
+      const { address, loopback, wildcard } = this.settingsWebAddress(host);
       return {
         loopback,
         wildcard: Boolean(wildcard),
@@ -1924,37 +1941,46 @@ export function kontoraSettings() {
     },
 
     settingsWebExposure() {
-      const { loopback } = this.settingsWebListener();
       if (this.pocketIDAuth) return {
         tone: 'ok',
         title: 'Pocket ID session required',
         detail: 'Sign in at the configured HTTPS board address. The direct listener accepts bearer tokens only from loopback clients.',
       };
-      if (loopback) return {
-        tone: 'ok',
-        title: 'Loopback listener',
-        detail: 'The direct listener binds only on the daemon host. A reverse proxy can still provide remote access.',
-      };
-      if (this.settingsConfig.web.tokenFile !== null) return {
+      const { listenHosts, tokenFile } = this.settingsConfig.web;
+      if (listenHosts?.length === 0) return {
         tone: 'warn',
-        title: 'Non-loopback address with a token file',
+        title: 'No listener addresses to preview',
+        detail: 'Set at least one IP address in web.listen_hosts.',
+      };
+      if (this.settingsWebListener().loopback) return {
+        tone: 'ok',
+        title: listenHosts ? 'Loopback addresses only' : 'Loopback listener',
+        detail: (listenHosts ? 'All configured addresses are loopback.' : 'The direct listener binds only on the daemon host.') +
+          ' A reverse proxy can still provide remote access.',
+      };
+      const address = listenHosts ? 'Non-loopback bind' : 'Non-loopback address';
+      if (tokenFile !== null) return {
+        tone: 'warn',
+        title: `${address} with a token file`,
         detail: 'This preview cannot check the token file. If sign-in runs at a proxy, keep the direct listener off the operator network.',
       };
       if (!this.settingsWebTokenConfigured()) return {
         tone: 'err',
-        title: 'Non-loopback address without a YAML token',
+        title: `${address} without a YAML token`,
         detail: 'If this listener starts without a token from KONTORA_WEB_TOKEN, clients that can reach it and pass Host/origin checks can operate the board, including starting agents. A sign-in proxy does not protect direct connections.',
       };
       return {
         tone: 'ok',
-        title: 'Non-loopback address with a YAML token',
+        title: `${address} with a YAML token`,
         detail: 'The daemon token protects API and WebSocket requests. If sign-in runs at a proxy, keep the direct listener off the operator network.',
       };
     },
 
     settingsWebSummary() {
-      const { bind } = this.settingsWebListener();
-      return `${bind || 'No URL preview'} · ${this.pocketIDAuth ? 'Pocket ID session' : this.settingsWebTokenStatus()}`;
+      const { listenHosts } = this.settingsConfig.web;
+      const listener = listenHosts === null ? this.settingsWebListener().bind || 'No URL preview'
+        : this.settingsPlural(listenHosts.length, 'configured address', 'configured addresses');
+      return `${listener} · ${this.pocketIDAuth ? 'Pocket ID session' : this.settingsWebTokenStatus()}`;
     },
 
     settingsSectionSummary(key) {
@@ -2046,7 +2072,9 @@ export function kontoraSettings() {
       for (const key of ['agent', 'model', 'effort', 'autonomy', 'prompt']) add('assistant', ['assistant', key], { label: key === 'agent' ? 'Chat agent' : this.settingsFieldLabel(key), target: 'as-' + key, reveal: { advanced: key === 'prompt' } });
       for (const key of ['enabled', 'name']) add('assistant', ['assistant', 'companion', key], { label: key === 'enabled' ? 'Companion inbox' : 'Companion name', target: 'companion-' + key });
       for (const f of SETTINGS_PLANNOTATOR_FIELDS) add('plannotator', ['plannotator', f.key], { help: f.help, target: 'pl-' + f.key });
-      for (const key of ['host', 'port']) add('web', ['web', key], { target: 'web-' + key });
+      if (cfg?.web.listenHosts != null) add('web', ['web', 'listen_hosts'], { target: 'web-listen_hosts', readonly: true });
+      else add('web', ['web', 'host'], { target: 'web-host' });
+      add('web', ['web', 'port'], { target: 'web-port' });
       const tokenFromFile = cfg?.web.tokenFile != null;
       const tokenLabel = this.pocketIDAuth ? 'Loopback bearer token' : 'Access token';
       add('web', ['web', 'token'], { target: 'web-token', readonly: tokenFromFile,
@@ -2480,7 +2508,11 @@ function settingsYAMLStringView(yaml, doc, mapAsMap = false) {
 function settingsDocumentModel(yaml, doc) {
   const raw = doc.toJS() || {};
   const strings = settingsYAMLStringView(yaml, doc) || {};
-  return settingsModel(raw, strings, settingsWebToken(yaml, doc));
+  const web = settingsWebYAML(yaml, doc);
+  return settingsModel(raw, strings, {
+    listenHosts: settingsWebListenHosts(yaml, doc, web),
+    ...settingsWebToken(yaml, doc, web),
+  });
 }
 
 function settingsYAMLLocation(doc, node) {
@@ -2670,7 +2702,7 @@ function settingsPerAgentValue(v) {
 
 // Editable text stays as strings so inputs can round-trip without coercion.
 // failure_patterns keeps its three-valued nil / [] / list shape.
-function settingsModel(raw, strings, webToken) {
+function settingsModel(raw, strings, webConnection) {
   const str = v => (v === undefined || v === null ? '' : String(v));
   const model = {
     general: {},
@@ -2680,7 +2712,7 @@ function settingsModel(raw, strings, webToken) {
     pipelines: Object.create(null),
     projects: Object.create(null),
     statuses: (strings.statuses || []).filter(status => status != null && status !== 'human_review'),
-    web: { host: str(raw.web?.host), port: str(raw.web?.port), ...webToken },
+    web: { host: str(raw.web?.host), port: str(raw.web?.port), ...webConnection },
     plannotator: {
       binary: str(raw.plannotator?.binary),
       timeout: str(raw.plannotator?.timeout),
@@ -2936,9 +2968,23 @@ function settingsYAMLMapping(yaml, doc, node, inheritedOnly = false, seen = new 
   return out;
 }
 
-function settingsWebToken(yaml, doc) {
+function settingsWebYAML(yaml, doc) {
   const web = settingsYAMLMapping(yaml, doc, doc.contents).get('web')?.value;
-  const token = settingsYAMLTarget(yaml, doc, settingsYAMLMapping(yaml, doc, web).get('token')?.value);
+  return settingsYAMLMapping(yaml, doc, web);
+}
+
+function settingsWebListenHosts(yaml, doc, web) {
+  const node = settingsYAMLTarget(yaml, doc, web.get('listen_hosts')?.value);
+  if (!node || (yaml.isScalar(node) && node.value === null)) return null;
+  // An empty or malformed list is not the default single-host listener.
+  return yaml.isSeq(node) ? node.items.map(item => {
+    const target = settingsYAMLTarget(yaml, doc, item);
+    return typeof target?.value === 'symbol' ? target.source : settingsYAMLString(yaml, doc, target) ?? '';
+  }) : [];
+}
+
+function settingsWebToken(yaml, doc, web) {
+  const token = settingsYAMLTarget(yaml, doc, web.get('token')?.value);
   if (yaml.isMap(token) && token.items.length === 1) {
     const [pair] = token.items;
     if (settingsYAMLString(yaml, doc, pair.key) === 'file') {

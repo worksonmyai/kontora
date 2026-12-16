@@ -1141,6 +1141,11 @@ export function kontoraMobile() {
       const focused = changed && this.isMobile && mobile ? document.activeElement : null;
       const list = this.$refs?.mobileCardList;
       if (changed && list && this.mobileBoardListVisible()) duoListPosition = this.mobileCaptureList();
+      if (this.isMobile !== mobile && this.selectedEpic && this.epicEditingBrief) {
+        this.epicEditingBrief = false;
+        void this.epicFlushBrief();
+      }
+      if (!mobile && this.selectedEpic && this.epicTab === 'brief') this.epicTab = 'children';
       this.isMobile = mobile;
       this.mobileLayout = layout;
       this.mobileRailSide = side;

@@ -406,9 +406,12 @@ test('failed uncertainty refresh blocks later queued writes until a read succeed
 test('both shells expose shared picker and child controls with explicit confirmation copy', () => {
   const html = fs.readFileSync(new URL('../static/index.html', import.meta.url), 'utf8');
   assert.equal(html.match(/x-html="epicPickerMarkup"/g).length, 2);
-  assert.equal(html.match(/x-html="epicChildActionsMarkup"/g).length, 2);
-  for (const helper of ['childStageLine(r)', "r.agent || '—'", 'childElapsed(r)']) assert.ok(html.includes(helper));
+  assert.equal(html.match(/x-html="epicChildMenuMarkup"/g).length, 2);
+  assert.equal(html.match(/x-html="epicChildStageMarkup"/g).length, 2);
   const a = app();
+  assert.match(a.epicChildMenuMarkup, /x-html="epicChildActionsMarkup"/);
+  assert.ok(a.epicChildStageMarkup.includes('childStageLine(r)'));
+  for (const helper of ["r.agent || '—'", 'childElapsed(r)']) assert.ok(html.includes(helper));
   assert.match(a.epicChildActionsMarkup, /The ticket itself is kept/);
   assert.match(a.epicChildActionsMarkup, /epicRemoveConfirmed\(\)/);
   assert.match(a.epicChildActionsMarkup, /lifecycleDestinations\(r\)/);

@@ -1540,7 +1540,7 @@ When `branch` is empty, `GET /api/tickets` and `GET /api/tickets/{id}` include `
 
 Ticket lists, detail responses, and `ticket_updated` events include `merge_state` and `merge_target` only for primary Done tickets with a branch and a known state. `merge_target` names the resolved base.
 
-An explicit `base_branch` must resolve to a local branch or a tracking ref such as `origin/main`. If the base resolves to a local branch, the daemon also checks `origin/<base>` when present. Without an explicit base, the daemon uses `origin/HEAD` or falls back to the checked-out branch. It does not use this fallback if the checked-out branch is the ticket branch. If the inferred default has no local branch, the daemon can use its tracking ref alone. The daemon does not fetch refs to compute merge state.
+For local Git checks, an explicit `base_branch` must resolve to a local branch or a tracking ref such as `origin/main`. If the base resolves to a local branch, the daemon also checks `origin/<base>` when present. Without an explicit base, the daemon uses `origin/HEAD` or falls back to the checked-out branch. It does not use this fallback if the checked-out branch is the ticket branch. If the inferred default has no local branch, the daemon can use its tracking ref alone. The daemon does not fetch refs to compute merge state.
 
 The state is `merged` if any checked base meets one of these conditions:
 
@@ -1551,7 +1551,14 @@ The state is `merged` if any checked base meets one of these conditions:
 
 If the direct check reports `unmerged`, the daemon also checks the parent agent epic if both tickets use the same checkout path. The epic's local branch must contain the child branch tip. The epic branch must also match its own base by ancestry or patch. A title match alone does not count. On success, the daemon returns `merge_state: merged` and `merge_via_epic: true`, with the epic's base as `merge_target`.
 
-If the branch and base share history and no check finds a match, the state is `unmerged`. An edited squash with a different title can still show `unmerged`, as can merges not yet visible in local refs. Uncommitted changes do not affect the result. Unknown states omit all merge fields.
+The daemon can also use the latest successful delivery report in the current workflow execution, even if the workflow definition changed. It skips imported history and rows without outputs.
+
+- If the local ticket branch is missing, the daemon checks the saved pull request head for that branch or the saved commit. Only local ancestry or matching patches prove a merge in this case. A title match alone does not count.
+- If local Git cannot prove a merge, the daemon can verify a saved pull request with a read-only GitHub request. The configured project and ticket checkout must share a Git common directory. GitHub must report a merge. The pull request number, head repository, head branch, head SHA, and base branch must match the delivery report. An explicit local base must match by name. A tracking base, such as `origin/main`, must track the pull request's repository and base branch. If the local ticket branch exists, its tip must match the saved head SHA. A verified merge uses the pull request base as `merge_target`.
+
+GitHub lookups run during background refresh, not during board or ticket reads. An open or closed-unmerged pull request, a mismatch, or a request failure leaves the local result unchanged.
+
+If the checked commit and base share history and no check finds a match, the state is `unmerged`. Without enough evidence to decide, the API omits all merge fields. Uncommitted changes do not affect the result.
 
 ## Board query
 

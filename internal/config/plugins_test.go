@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -27,6 +28,40 @@ func TestPluginIntegerSettings(t *testing.T) {
 				require.NoError(t, err)
 			} else {
 				require.EqualError(t, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+type githubChecksTestCatalog struct{ Catalog }
+
+func (githubChecksTestCatalog) WaitMode(string) (*PluginWaitMode, error) {
+	return &PluginWaitMode{
+		Ports: []string{"pass", "fail"}, DefaultPoll: 2 * time.Minute, MinPoll: 30 * time.Second,
+		Fields: []PluginField{{Name: "repo", Type: "string"}, {Name: "commit_source", Type: "string", Enum: []string{"worktree", "delivery"}}},
+	}, nil
+}
+
+func TestGitHubChecksDeliverySettings(t *testing.T) {
+	const repoError = "delivery requires with.repo in HOST/OWNER/REPO format"
+	cfg := &Config{catalog: githubChecksTestCatalog{}}
+	for _, tc := range []struct{ name, with, wantErr string }{
+		{"default", `{}`, ""},
+		{"worktree with host omitted", `{"commit_source":"worktree","repo":"owner/repo"}`, ""},
+		{"delivery", `{"commit_source":"delivery","repo":"github.example/owner/repo"}`, ""},
+		{"missing repo", `{"commit_source":"delivery"}`, repoError},
+		{"missing host", `{"commit_source":"delivery","repo":"owner/repo"}`, repoError},
+		{"URL", `{"commit_source":"delivery","repo":"https://github.com/owner/repo"}`, repoError},
+		{"invalid host", `{"commit_source":"delivery","repo":"github..example/owner/repo"}`, repoError},
+		{"invalid repo", `{"commit_source":"delivery","repo":"github.com/owner/.."}`, repoError},
+		{"unknown source", `{"commit_source":"head"}`, `with.commit_source must be one of "worktree", "delivery"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := cfg.pluginWaitPorts(WorkflowNode{Mode: "github/checks", With: json.RawMessage(tc.with)})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
 			}
 		})
 	}

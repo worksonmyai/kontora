@@ -178,7 +178,13 @@ func (d *Daemon) prepareControlWait(t *ticket.Ticket, after *pipeline.GraphAdvan
 	}
 	w, err := d.armControlWait(t, after.Wait, after.State)
 	if err != nil {
-		return &waitArmingError{node: after.Wait.ID, err: err}
+		arming := &waitArmingError{node: after.Wait.ID, err: err}
+		if _, ok := errors.AsType[*deliveryWaitEvidenceError](err); !ok {
+			return arming
+		}
+		// Save the producer's result even when the checkout or report cannot supply delivery evidence.
+		w.Disarmed = true
+		after.Reason = arming.Error() + "; use workflow-restart to arm the wait again"
 	}
 	after.State.Version, after.State.Wait = 2, w
 	return nil
@@ -198,33 +204,20 @@ func (d *Daemon) armControlWait(t *ticket.Ticket, node *config.WorkflowNode, sta
 	cfg := d.config()
 	branch := effectiveClaimBranch(cfg, t)
 	repo := expandTilde(t.Path)
+	deliveryRepo, err := node.GitHubDeliveryRepo()
+	if err != nil {
+		return nil, err
+	}
 	common, err := worktree.CommonDir(repo)
-	if err != nil {
+	var path string
+	if err == nil {
+		if holder, exists := d.branchHolderLocked(common + "\x00" + branch); exists && holder != t.ID {
+			return nil, fmt.Errorf("branch reserved by ticket %s", holder)
+		}
+		path, err = controlWaitCheckout(repo, common, branch)
+	}
+	if err != nil && deliveryRepo == "" {
 		return nil, err
-	}
-	if holder, exists := d.branchHolderLocked(common + "\x00" + branch); exists && holder != t.ID {
-		return nil, fmt.Errorf("branch reserved by ticket %s", holder)
-	}
-	path, err := worktree.FindWorktreeForBranch(repo, branch)
-	if err != nil {
-		return nil, err
-	}
-	// Git can list a deleted checkout until it prunes the registration.
-	if path != "" {
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			path = ""
-		} else if err != nil {
-			return nil, fmt.Errorf("workflow wait worktree is unavailable: %w", err)
-		}
-	}
-	if path != "" {
-		checkoutRepo, err := worktree.CommonDir(path)
-		if err != nil {
-			return nil, fmt.Errorf("workflow wait worktree is unavailable: %w", err)
-		}
-		if checkoutRepo != common {
-			return nil, fmt.Errorf("workflow wait worktree belongs to a different repository")
-		}
 	}
 	// Entry human waits need no checkout; repository identity still reserves the branch.
 	if path == "" && node.Mode == "deployment" {
@@ -232,9 +225,13 @@ func (d *Daemon) armControlWait(t *ticket.Ticket, node *config.WorkflowNode, sta
 	}
 	now := d.waitNow()
 	w := &ticket.WorkflowWait{ID: newSessionID(), Kind: node.Mode, Phase: "pending", ExecutionID: state.ExecutionID,
-		NodeID: node.ID, VisitID: state.VisitID, RequestedAt: now, Worktree: path, Repository: common, Branch: branch, Environment: node.Environment}
+		NodeID: node.ID, VisitID: state.VisitID, RequestedAt: now, Worktree: path, Repository: common, Branch: branch,
+		Environment: node.Environment, DeliveryCommitRequired: deliveryRepo != ""}
 	if node.Timeout.Duration > 0 {
 		w.Deadline = now.Add(node.Timeout.Duration)
+	}
+	if err != nil {
+		return w, deliveryWaitArmingError(deliveryRepo, err)
 	}
 	if node.Mode == "deployment" {
 		if pr := t.PullRequest(); pr != nil {
@@ -248,9 +245,30 @@ func (d *Daemon) armControlWait(t *ticket.Ticket, node *config.WorkflowNode, sta
 		}
 		w.Repository, w.RequiredCommit, err = worktree.DeploymentEvidence(repo, path)
 	} else if ticket.IsPluginWaitKind(node.Mode) {
-		err = armPluginWait(cfg, *node, repo, w, now)
+		err = armPluginWait(cfg, *node, t, state, w, now, deliveryRepo)
 	}
 	return w, err
+}
+
+func controlWaitCheckout(repo, common, branch string) (string, error) {
+	path, err := worktree.FindWorktreeForBranch(repo, branch)
+	if err != nil || path == "" {
+		return "", err
+	}
+	// Git can list a deleted checkout until it prunes the registration.
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", fmt.Errorf("workflow wait worktree is unavailable: %w", err)
+	}
+	checkoutRepo, err := worktree.CommonDir(path)
+	if err != nil {
+		return "", fmt.Errorf("workflow wait worktree is unavailable: %w", err)
+	}
+	if checkoutRepo != common {
+		return "", fmt.Errorf("workflow wait worktree belongs to a different repository")
+	}
+	return path, nil
 }
 
 func (d *Daemon) patchWorkflowWait(snapshot *ticket.Ticket, path string, patch func(*ticket.Ticket) error) (*ticket.Ticket, error) {
@@ -667,8 +685,14 @@ func validatedWaitGraph(cfg *config.Config, t *ticket.Ticket) (*config.WorkflowG
 }
 
 func (d *Daemon) validateWaitProgress(t *ticket.Ticket, w *ticket.WorkflowWait) error {
-	if _, err := validatedWaitGraph(d.config(), t); err != nil {
+	graph, err := validatedWaitGraph(d.config(), t)
+	if err != nil {
 		return err
+	}
+	if t.GraphState.Wait != nil {
+		if err := app.ValidateDeliveryWaitEvidence(graph, w); err != nil {
+			return err
+		}
 	}
 	return validateWaitWorkspaceProgress(t, w)
 }

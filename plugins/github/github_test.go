@@ -20,6 +20,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/plugin/bundled"
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 const (
@@ -45,6 +46,10 @@ func TestBundledDescriptor(t *testing.T) {
 	assert.Equal(t, []string{"worktree", "commit"}, wait.Needs)
 	assert.Equal(t, "2m", wait.DefaultPoll)
 	assert.Equal(t, "30s", wait.MinPoll)
+	i := slices.IndexFunc(wait.Fields, func(field pluginwire.Field) bool { return field.Name == "commit_source" })
+	require.NotEqual(t, -1, i)
+	assert.Equal(t, "worktree", wait.Fields[i].Default)
+	assert.Equal(t, []string{"worktree", "delivery"}, wait.Fields[i].Enum)
 }
 
 func TestProbe(t *testing.T) {
@@ -359,8 +364,12 @@ func TestRepositorySelection(t *testing.T) {
 	for _, tc := range []struct {
 		name, repo, envHost, wantHost, wantErr string
 		view                                   ghResponse
+		delivery                               bool
 	}{
 		{name: "explicit host takes precedence", repo: "github.com/owner/repo", envHost: "git.example", wantHost: "github.com"},
+		{name: "delivery uses explicit host", delivery: true, repo: "git.example/owner/repo", envHost: "github.com", wantHost: "git.example"},
+		{name: "delivery refuses repo discovery", delivery: true, envHost: "github.com", wantErr: "delivery requires with.repo in HOST/OWNER/REPO format"},
+		{name: "delivery refuses host discovery", delivery: true, repo: "owner/repo", envHost: "github.com", wantErr: "delivery requires with.repo in HOST/OWNER/REPO format"},
 		{name: "GH_HOST for a bare repo", repo: "owner/repo", envHost: "git.example", wantHost: "git.example"},
 		{name: "gh default enterprise host for a bare repo", repo: "owner/repo", view: discovered, wantHost: "git.example"},
 		{name: "invalid repo setting", repo: "bad/owner/repo/trailing", wantErr: "Invalid with.repo; expected [HOST/]OWNER/REPO."},
@@ -381,17 +390,24 @@ func TestRepositorySelection(t *testing.T) {
 				}
 				responses[ghArgs(args...)] = tc.view
 			}
-			bin, _ := fakeGH(t, responses)
+			bin, log := fakeGH(t, responses)
 			p := loadGitHub(t, bin, t.TempDir(), "GH_HOST="+tc.envHost, "CLICOLOR_FORCE=1")
+			settings := fmt.Sprintf(`{"repo":%q,"no_checks":"pass"`, tc.repo)
+			if tc.delivery {
+				settings += `,"commit_source":"delivery"`
+			}
 			got, err := p.Probe(t.Context(), lua.ProbeInput{
 				Mode: "github/checks", Commit: commit, Worktree: t.TempDir(),
-				Settings: json.RawMessage(fmt.Sprintf(`{"repo":%q,"no_checks":"pass"}`, tc.repo)),
+				Settings: json.RawMessage(settings + "}"),
 			})
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				var callErr *lua.CallError
 				require.ErrorAs(t, err, &callErr)
 				assert.True(t, callErr.Permanent)
+				if tc.delivery {
+					require.NoFileExists(t, log)
+				}
 				return
 			}
 			require.NoError(t, err)

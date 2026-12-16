@@ -192,6 +192,51 @@ func TestWorkflowWaitRetryDeadline(t *testing.T) {
 	}
 }
 
+func TestWorkflowWaitRetryDeliveryCommit(t *testing.T) {
+	const delivery = `{"repo":"github.com/owner/repo","commit_source":"delivery"}`
+	const head = `{"repo":"github.com/owner/repo","commit_source":"head"}`
+	for _, tc := range []struct {
+		name, settings, commit string
+		marked, refused        bool
+	}{
+		{name: "older delivery wait without commit", settings: delivery, refused: true},
+		{name: "delivery requirement survives definition edit", settings: head, marked: true, refused: true},
+		{name: "frozen delivery commit", settings: delivery, marked: true, commit: "030b3b4d65d938d49f527f56458c2c956d0452e3"},
+		{name: "head wait without descriptor requiring commit", settings: head},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, repo, runtime, svc := workflowWaitFixture(t)
+			graph := cfg.Pipelines["graph"].Graph
+			graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "gate", Type: "wait", Mode: "github/checks", With: []byte(tc.settings)})
+			tkt := repo.tickets["graph-1"].Ticket
+			state := tkt.GraphState.Clone()
+			state.Wait = &ticket.WorkflowWait{
+				ID: "gate-wait", NodeID: "gate", Kind: "github/checks", Phase: "pending", ExecutionID: state.ExecutionID,
+				VisitID: state.VisitID, Disarmed: true, Worktree: "/worktree", RequiredCommit: tc.commit, DeliveryCommitRequired: tc.marked,
+			}
+			require.NoError(t, tkt.SetField("stage", "gate"))
+			require.NoError(t, tkt.SetField("graph_state", state))
+			require.NoError(t, tkt.SetField("last_error", "invalid delivery report"))
+
+			result, err := svc.Retry(tkt.ID)
+			got := repo.tickets[tkt.ID].Ticket
+			if tc.refused {
+				require.ErrorIs(t, err, ErrInvalidState)
+				assert.ErrorContains(t, err, "workflow-restart")
+				assert.Equal(t, state, got.GraphState)
+				assert.Equal(t, "invalid delivery report", got.LastError)
+				assert.Empty(t, repo.saved)
+				assert.Empty(t, runtime.enqueued)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "paused", result.Status)
+			assert.False(t, got.GraphState.Wait.Disarmed)
+			assert.Equal(t, tc.commit, got.GraphState.Wait.RequiredCommit)
+		})
+	}
+}
+
 func TestWorkflowReadyContinuationReentry(t *testing.T) {
 	cfg, repo, _, svc := workflowWaitFixture(t)
 	tkt := repo.tickets["graph-1"].Ticket

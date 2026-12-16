@@ -215,7 +215,11 @@ checked during the run, not the eventual merge commit. Read the fields from Git
 or GitHub. On resume or retry, check for existing delivery work before writing.
 Reporting outputs grants no Git or GitHub write permissions. Omit `outputs` for
 all other runs and outcomes. The daemon saves accepted outputs in
-`history[].outputs` only after successful finalization.
+`history[].outputs` only after successful finalization. A Done badge can use
+outputs from the current workflow execution. A `github/checks` wait with
+`with.commit_source: delivery` uses the preceding executable's report to freeze
+its commit. If you are the push stage for that wait, set `commit.sha` to the
+pushed commit unless you report its pull request head.
 
 The daemon supplies `KONTORA_RESULT_VERSION` (`1`, `2`, `3`, or `4`), `KONTORA_INVOCATION_ID`,
 `KONTORA_RESULT_TICKET`, `KONTORA_RESULT_STAGE`, and absolute `KONTORA_RESULT_FILE`

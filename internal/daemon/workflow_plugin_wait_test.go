@@ -20,7 +20,10 @@ import (
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
+	"github.com/worksonmyai/kontora/internal/runoutput"
+	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
 	"github.com/worksonmyai/kontora/internal/worktree"
 	"gopkg.in/yaml.v3"
@@ -525,6 +528,277 @@ esac
 	require.Equal(t, "fail", got.GraphState.Wake.Reason)
 	d.runTicket(t.Context(), got.ID)
 	require.Contains(t, prompt, "Check result: 1 of 1 checks failed\n- go-lint (failure) "+checkURL)
+}
+
+func TestGitHubWaitDeliveryCommit(t *testing.T) {
+	const missing = "require delivery outputs from the preceding executable"
+	const mismatch = "delivery pull request must match repository"
+	for _, tc := range []struct {
+		name, report, wantErr string
+		useDefault, intervene bool
+		detach                bool
+	}{
+		{name: "commit output", report: "commit"},
+		{name: "PR head takes precedence", report: "both"},
+		{name: "default uses HEAD despite report", report: "commit", useDefault: true},
+		{name: "missing report", wantErr: missing},
+		{name: "detached checkout after successful exit without report", detach: true, wantErr: "requires a worktree with branch"},
+		{name: "intervening executable did not report", report: "commit", intervene: true, wantErr: missing},
+		{name: "mismatched PR repo", report: "repo", wantErr: mismatch},
+		{name: "mismatched PR branch", report: "branch", wantErr: mismatch},
+		{name: "unavailable commit", report: "missing commit", wantErr: "cannot verify delivery commit"},
+		{name: "commit outside ticket ancestry", report: "unrelated commit", wantErr: "is not an ancestor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.cfg.AutoPickUp = new(false)
+			h.cfg.TmuxSession = "kontora-test-" + newSessionID()
+			h.cfg.PluginsDir = t.TempDir()
+			gh := filepath.Join(t.TempDir(), "gh")
+			require.NoError(t, os.WriteFile(gh, []byte(`#!/bin/sh
+printf '%s\n' "$3 $4" >> "$0.calls"
+case "$1 $4" in
+  'api '*/check-runs\?*) /bin/cat "$0.response";;
+  'api '*/statuses\?*) printf '[]';;
+  *) exit 99;;
+esac
+`), 0o700))
+			require.NoError(t, os.WriteFile(gh+".response", []byte(`[{"name":"CI","status":"queued"}]`), 0o600))
+			h.cfg.Plugins = map[string]config.Plugin{"github": {With: []byte(fmt.Sprintf(`{"gh":%q}`, gh))}}
+			settings := `{"repo":"github.com/owner/repo"}`
+			if !tc.useDefault {
+				settings = `{"repo":"github.com/owner/repo","commit_source":"delivery"}`
+			}
+			configurePluginWait(h, "github/checks", settings, nil)
+			graph := h.cfg.Pipelines["plugin"].Graph
+			graph.Entry = "push"
+			producer := config.WorkflowNode{ID: "push", Type: "agent", Agent: "agent1", Stage: "step2"}
+			if tc.detach {
+				producer.Completion = config.WorkflowCompletionExitCode
+				graph.Edges = append(graph.Edges, conditionTestEdge("push", "failed", "stop"))
+			}
+			graph.Nodes = append(graph.Nodes, producer)
+			to := "checks"
+			if tc.intervene {
+				to = "verify"
+				graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "verify", Type: "agent", Agent: "agent1", Stage: "step2"})
+				graph.Edges = append(graph.Edges, config.WorkflowEdge{From: config.WorkflowPort{Node: "verify", Port: "complete"}, To: "checks"})
+			}
+			graph.Edges = append(graph.Edges, config.WorkflowEdge{From: config.WorkflowPort{Node: "push", Port: "complete"}, To: to})
+			clock := newWorkflowWaitTestClock()
+			var delivered, entryHEAD string
+			var reported *runoutput.Outputs
+			d := startPluginWaitTestDaemon(t, h, WithWorkflowWaitClock(clock), WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+				if tc.detach {
+					mustGit(t, p.Dir, "checkout", "--detach")
+					result := workflowWaitTestResult(clock, 0)
+					result.NormalExit = true
+					return result, nil
+				}
+				var outputs *runoutput.Outputs
+				if p.Env[session.ResultStageEnvVar] == "push" {
+					branch := eventTestGit(t, p.Dir, "branch", "--show-current")
+					delivered = eventTestGit(t, p.Dir, "rev-parse", "HEAD")
+					mustGit(t, p.Dir, "commit", "--allow-empty", "-m", "local work after delivery")
+					entryHEAD = eventTestGit(t, p.Dir, "rev-parse", "HEAD")
+					if tc.report != "" {
+						outputs = &runoutput.Outputs{Commit: runoutput.Commit{SHA: delivered, Subject: "Pushed work"}}
+					}
+					switch tc.report {
+					case "both", "repo", "branch":
+						outputs.Commit.SHA = entryHEAD
+						outputs.PullRequest = runoutput.PullRequest{URL: "https://github.com/owner/repo/pull/42", BaseBranch: "main", HeadBranch: branch, HeadSHA: delivered}
+						switch tc.report {
+						case "repo":
+							outputs.PullRequest.URL = prTestURL
+						case "branch":
+							outputs.PullRequest.HeadBranch = "other"
+						}
+					case "missing commit":
+						outputs.Commit.SHA = prTestSHA
+					case "unrelated commit":
+						mustGit(t, h.repoDir, "commit", "--allow-empty", "-m", "unrelated work")
+						outputs.Commit.SHA = eventTestGit(t, h.repoDir, "rev-parse", "HEAD")
+					}
+					reported = outputs
+				}
+				return workflowWaitTestResult(clock, 0), publishWorkflowWaitTestResult(p, session.Result{Outcome: "complete", Summary: "Completed work", Outputs: outputs})
+			}))
+			const id = pluginWaitTestID
+			h.writeTicket(id+".md", h.taskMD(id, "todo", "plugin"))
+			require.NoError(t, d.initialScan(h.tasksDir))
+			d.runTicket(t.Context(), id)
+			if tc.intervene {
+				d.runTicket(t.Context(), id)
+			}
+			parked := h.readTask(id + ".md")
+			require.Equal(t, ticket.StatusPaused, parked.Status)
+			require.Equal(t, "checks", parked.Stage)
+			require.Empty(t, parked.InvocationID)
+			require.NoFileExists(t, executionPath(d.config(), id))
+			if tc.intervene {
+				require.Len(t, parked.History, 2)
+			} else {
+				require.Len(t, parked.History, 1)
+			}
+			require.Equal(t, "push", parked.History[0].Stage)
+			require.Equal(t, ticket.RunOutcomeComplete, parked.History[0].RunOutcome)
+			require.Equal(t, reported, parked.History[0].Outputs)
+			if tc.intervene {
+				require.Equal(t, "verify", parked.History[1].Stage)
+				require.Nil(t, parked.History[1].Outputs)
+			}
+			w := workflowWait(parked)
+			require.NotNil(t, w)
+			require.Equal(t, !tc.useDefault, w.DeliveryCommitRequired)
+			if tc.wantErr != "" {
+				require.True(t, w.Disarmed)
+				require.Contains(t, parked.LastError, tc.wantErr)
+				require.Empty(t, w.RequiredCommit)
+				if tc.detach {
+					require.Empty(t, w.Worktree)
+				}
+				err := d.RetryTicket(id)
+				require.ErrorIs(t, err, app.ErrInvalidState)
+				require.ErrorContains(t, err, "workflow-restart")
+				require.Contains(t, parked.LastError, "workflow-restart")
+				d.reconcileWorkflowWaits(t.Context())
+				d.background.Wait()
+				retried := h.readTask(id + ".md")
+				require.Equal(t, parked.GraphState, retried.GraphState)
+				require.Equal(t, parked.LastError, retried.LastError)
+				require.Equal(t, parked.History, retried.History)
+				require.NoFileExists(t, gh+".calls")
+				return
+			}
+			want := delivered
+			if tc.useDefault {
+				want = entryHEAD
+			}
+			require.False(t, w.Disarmed)
+			require.Equal(t, want, w.RequiredCommit)
+			d.reconcileWorkflowWaits(t.Context())
+			d.background.Wait()
+			polled := h.readTask(id + ".md")
+			require.Equal(t, 1, polled.GraphState.Wait.PollCount)
+			require.Empty(t, polled.GraphState.Wait.ProbeError)
+			require.NoError(t, d.PauseTicket(id))
+			mustGit(t, w.Worktree, "commit", "--allow-empty", "-m", "new HEAD after arming")
+
+			restarted := startPluginWaitTestDaemon(t, h, WithWorkflowWaitClock(clock))
+			require.NoError(t, restarted.initialScan(h.tasksDir))
+			require.NoError(t, restarted.RetryTicket(id))
+			clock.Advance(w.Poll)
+			require.NoError(t, os.WriteFile(gh+".response", []byte(`[{"name":"CI","status":"completed","conclusion":"success"}]`), 0o600))
+			restarted.reconcileWorkflowWaits(t.Context())
+			restarted.background.Wait()
+			finished := h.readTask(id + ".md")
+			require.Equal(t, "stop", finished.Stage)
+			require.Len(t, finished.GraphState.WaitHistory, 1)
+			require.Equal(t, want, finished.GraphState.WaitHistory[0].RequiredCommit)
+			calls, err := os.ReadFile(gh + ".calls")
+			require.NoError(t, err)
+			prefix := "github.com repos/owner/repo/commits/" + want
+			runs := prefix + "/check-runs?per_page=100&page=1&filter=latest\n"
+			statuses := prefix + "/statuses?per_page=100&page=1\n"
+			require.Equal(t, strings.Repeat(runs+statuses, 2), string(calls))
+		})
+	}
+}
+
+func TestGitHubWaitDeliveryWithoutFrozenEvidenceCannotAdvance(t *testing.T) {
+	for _, action := range []string{"manual pass", "poll", "poll without checkout", "timeout", "release replay"} {
+		t.Run(action, func(t *testing.T) {
+			h := newHarness(t)
+			h.cfg.AutoPickUp = new(false)
+			h.cfg.TmuxSession = "kontora-test-" + newSessionID()
+			h.cfg.PluginsDir = t.TempDir()
+			h.cfg.Plugins = map[string]config.Plugin{"github": {Path: "replacement.lua"}}
+			require.NoError(t, os.WriteFile(filepath.Join(h.cfg.PluginsDir, "replacement.lua"), []byte(`
+local k = require('kontora')
+return k.plugin {name = 'github', version = '1', waits = {{
+  mode = 'checks', ports = {'pass', 'fail'}, default_poll = '1m', min_poll = '30s',
+  settings = {{name = 'repo', type = 'string'}, {name = 'commit_source', type = 'string'}},
+  probe = function() return {port = 'pass'} end,
+}}}
+`), 0600))
+			configurePluginWait(h, "github/checks", `{"repo":"github.com/owner/repo","commit_source":"delivery"}`, nil)
+			require.NoError(t, (configload.Loader{}).Validate(h.cfg))
+			clock := newWorkflowWaitTestClock()
+			d := h.newDaemon(h.cfg, WithWorkflowWaitClock(clock))
+			parked := enterPluginWait(t, h, d, true)
+			w := workflowWait(parked)
+			require.NotNil(t, w)
+			require.True(t, w.Disarmed)
+			require.Empty(t, w.RequiredCommit)
+			require.DirExists(t, w.Worktree)
+
+			// Simulate older on-disk state without the delivery marker.
+			w.Disarmed = false
+			w.DeliveryCommitRequired = false
+			wantError := "require a commit frozen at entry"
+			switch action {
+			case "poll without checkout":
+				w.RequiredCommit = eventTestGit(t, w.Worktree, "rev-parse", "HEAD")
+				w.Worktree = ""
+				wantError = "require a worktree"
+			case "timeout":
+				w.PollCount = 1
+				clock.Advance(w.Deadline.Sub(clock.Now()))
+			}
+			require.NoError(t, parked.SetField("graph_state", parked.GraphState))
+			require.NoError(t, parked.SetField("last_error", ""))
+			path := filepath.Join(h.tasksDir, parked.ID+".md")
+			saveWorkflowWaitTestTicket(t, path, parked)
+			polls := 0
+			d = h.newDaemon(h.cfg, WithWorkflowWaitClock(clock), WithPluginRegistry(&fakePluginRegistry{
+				probe: func(context.Context, pluginwire.ProbeInput) (pluginwire.ProbeResult, error) {
+					polls++
+					return pluginwire.ProbeResult{Port: "pass"}, nil
+				},
+			}))
+			require.NoError(t, d.initialScan(h.tasksDir))
+			req := eventHumanRequest(&resultFixture{tkt: parked})
+			req.Port = "pass"
+			switch action {
+			case "manual pass":
+				receipt, err := d.WorkflowRelease(parked.ID, req)
+				require.ErrorIs(t, err, web.ErrInvalidState)
+				require.ErrorContains(t, err, wantError)
+				require.ErrorContains(t, err, "workflow-restart")
+				require.Nil(t, receipt)
+				require.NoDirExists(t, d.pluginReleaseDir(parked))
+			case "release replay":
+				withCommit := parked.Clone()
+				withCommit.GraphState.Wait.RequiredCommit = eventTestGit(t, w.Worktree, "rev-parse", "HEAD")
+				eventPath, event := manualReleaseEvent(t, d, withCommit, path, req)
+				require.NoError(t, saveWorkflowEvent(eventPath, event))
+				d.reconcileWorkflowEventsContext(t.Context())
+			default:
+				d.reconcileWorkflowWaits(t.Context())
+				d.background.Wait()
+			}
+			got := h.readTask(parked.ID + ".md")
+			require.Equal(t, "checks", got.Stage)
+			require.Equal(t, ticket.StatusPaused, got.Status)
+			require.Empty(t, got.GraphState.WaitHistory)
+			require.Zero(t, polls)
+			switch action {
+			case "manual pass":
+				require.Equal(t, parked.GraphState, got.GraphState)
+				require.Empty(t, got.LastError)
+			case "release replay":
+				require.Equal(t, parked.GraphState, got.GraphState)
+				require.Contains(t, got.LastError, wantError)
+				require.Contains(t, got.LastError, "workflow-restart")
+			default:
+				require.True(t, got.GraphState.Wait.Disarmed)
+				require.Equal(t, w.PollCount, got.GraphState.Wait.PollCount)
+				require.Contains(t, got.LastError, wantError)
+				require.Contains(t, got.LastError, "workflow-restart")
+			}
+		})
+	}
 }
 
 func TestPluginWaitJournalProtectsPort(t *testing.T) {

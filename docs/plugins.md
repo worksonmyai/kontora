@@ -65,8 +65,9 @@ See [notification defaults and routing](configuration.md#notifications) for whic
 
 The [bundled GitHub script](https://github.com/worksonmyai/kontora/blob/main/plugins/github/plugin.lua) provides `github/checks`. Install the GitHub CLI (`gh`) on the daemon host. The plugin uses `gh` authentication from the daemon's account and environment. It does not take a token in `with`. Check authentication for the target host and verify access to the repository's checks and commit statuses. If needed, run `gh auth login` for the target host as the daemon's account. If `gh` is not on the daemon's `PATH`, set `plugins.github.with.gh` to its absolute path.
 
-The wait freezes the ticket worktree's HEAD commit at entry. Push that commit to GitHub before entering the wait. The wait reads check runs and commit statuses for that commit, including checks that are not required for merging.
+The wait freezes one commit at entry. Push that commit to GitHub before entering the wait. The wait reads check runs and commit statuses for the frozen commit. It does not follow the latest pull request head or check whether GitHub can merge the pull request.
 
+- `with.commit_source` defaults to `worktree`, which freezes the ticket worktree's HEAD. Set it to `delivery` to use the preceding executable's saved outputs from the current workflow execution.
 - Set `with.repo` on the wait node to `[HOST/]OWNER/REPO` if the stage pushes to another repository. If omitted, `gh repo view` selects the repository from the worktree. Use `HOST/OWNER/REPO`, or set `GH_HOST` with `OWNER/REPO`, to skip `gh repo view`. If the plugin uses `gh repo view`, give the daemon write access to `<plugins_dir>/github` to cache the result.
 - `with.ignore` lists exact, case-sensitive check names or status contexts. If all rows in a valid nonempty result are ignored, the wait takes `pass`.
 - `with.no_checks` is `wait` by default. Set it to `pass` or `fail` to take that port on a valid empty result. The policy also applies if GitHub reports the frozen commit missing before returning any valid rows in that probe. If GitHub reports the commit missing after a valid row, the probe retries.
@@ -74,7 +75,13 @@ The wait freezes the ticket worktree's HEAD commit at entry. Push that commit to
 
 The wait considers only non-ignored checks that GitHub has reported. While any are running, the wait keeps polling. When the reported checks finish, the wait takes `pass` if none failed, or `fail` with a summary and list of failures. Log excerpts are optional. Near the probe deadline, the plugin skips log requests to leave time to return the failure. It does not wait for expected checks to appear or verify branch protection. At the deadline, the wait takes `timeout` only if the last recorded probe finished before the deadline and returned without error. Otherwise, Kontora pauses the ticket.
 
-This pipeline pushes, waits for checks, and allows two repair passes before pausing. Use it for tickets whose branches the agents are authorized to commit and push. The push stage needs Git push access in addition to the plugin's `gh` login. Set the remote and branch rules for your repository before using the example.
+### Wait for the pushed commit
+
+Delivery mode requires a ticket worktree and an explicit `with.repo: HOST/OWNER/REPO`. The wait checks the preceding executable's `outputs.pull_request.head_sha` if present, or `outputs.commit.sha` otherwise. Pull request reports accept only `github.com` URLs. For GitHub Enterprise Server, report `outputs.commit`. The pull request repository and head branch must match the wait repository and ticket branch. The reported commit must be the worktree HEAD or one of its ancestors at entry.
+
+If the output is missing or invalid, Kontora saves the producer's history and pauses before querying GitHub. Restart the workflow to run the producer again with a valid report. A retry or daemon restart does not replace a frozen commit with a newer HEAD.
+
+This pipeline pushes, waits for checks, and allows two repair passes before pausing. Use it for tickets whose branches the agents are authorized to commit and push. The push stage needs Git push access in addition to the plugin's `gh` login. Replace `github.com/example/project` and set the remote and branch rules for your repository.
 
 ```yaml
 plugins:
@@ -87,7 +94,8 @@ stages:
     prompt: |
       {{ .Ticket.Description }}
       Push the current ticket branch to origin. Do not push to the default branch.
-      Report complete only after the push succeeds.
+      After the push succeeds, report complete with outputs.commit.sha set to the pushed commit.
+      Set outputs.commit.subject to that commit's subject from Git.
     timeout: 10m
   fix-ci:
     prompt: |
@@ -101,7 +109,14 @@ pipelines:
     entry: push
     nodes:
       - {id: push, type: agent, stage: push, agent: claude}
-      - {id: ci, type: wait, mode: github/checks, timeout: 2h, poll: 2m}
+      - id: ci
+        type: wait
+        mode: github/checks
+        timeout: 2h
+        poll: 2m
+        with:
+          repo: github.com/example/project
+          commit_source: delivery
       - {id: budget, type: loop, max: 2}
       - {id: fix, type: agent, stage: fix-ci, agent: claude}
       - {id: review, type: end, status: human_review}
@@ -118,7 +133,22 @@ pipelines:
       - {from: {node: fix, port: failed}, to: inspect}
 ```
 
-Select `github-ci` for an existing ticket branch with commits ready to push. See [graph workflows](configuration.md#workflow-graphs) for agent result requirements. While the wait is pending and armed, use [`kontora release --port`](cli.md#kontora-release) to take an outgoing port by hand, for example after verifying a flaky check separately.
+Select `github-ci` for an existing ticket branch with commits ready to push. The `push` agent submits a [result](cli.md#delivery-outputs) like this, with the SHA and subject of the commit it pushed:
+
+```json
+{
+  "outcome": "complete",
+  "summary": "Pushed the ticket branch to origin.",
+  "outputs": {
+    "commit": {
+      "sha": "0123456789abcdef0123456789abcdef01234567",
+      "subject": "Fix the CI fixture"
+    }
+  }
+}
+```
+
+See [graph workflows](configuration.md#workflow-graphs) for agent result requirements. While the wait is pending and armed, use [`kontora release --port`](cli.md#kontora-release) to take an outgoing port by hand, for example after verifying a flaky check separately.
 
 ## Reload and troubleshoot
 

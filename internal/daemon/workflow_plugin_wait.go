@@ -14,6 +14,8 @@ import (
 	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/runoutput"
+	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/worktree"
@@ -41,33 +43,85 @@ func pluginWaitMode(cfg *config.Config, kind string) (*config.PluginWaitMode, er
 	return mode, nil
 }
 
-func requirePluginWorktree(w *ticket.WorkflowWait, mode *config.PluginWaitMode) error {
-	if w.Worktree == "" && (slices.Contains(mode.Needs, "commit") || slices.Contains(mode.Needs, "worktree")) {
+func requirePluginWorktree(w *ticket.WorkflowWait, required bool) error {
+	if w.Worktree == "" && required {
 		return fmt.Errorf("plugin wait %q requires a worktree with branch %q checked out", w.Kind, w.Branch)
 	}
 	return nil
 }
 
-func armPluginWait(cfg *config.Config, node config.WorkflowNode, repoPath string, w *ticket.WorkflowWait, now time.Time) error {
+func armPluginWait(cfg *config.Config, node config.WorkflowNode, t *ticket.Ticket, state *ticket.GraphState, w *ticket.WorkflowWait, now time.Time, deliveryRepo string) error {
 	mode, err := pluginWaitMode(cfg, node.Mode)
 	if err != nil {
 		return err
-	}
-	if err := requirePluginWorktree(w, mode); err != nil {
-		return err
-	}
-	if slices.Contains(mode.Needs, "commit") {
-		w.Repository, w.RequiredCommit, err = worktree.DeploymentEvidence(repoPath, w.Worktree)
-		if err != nil {
-			return err
-		}
 	}
 	w.Poll = mode.DefaultPoll
 	if node.Poll != nil {
 		w.Poll = node.Poll.Duration
 	}
 	w.NextPoll = now
+	needsCommit := deliveryRepo != "" || slices.Contains(mode.Needs, "commit")
+	if err := requirePluginWorktree(w, needsCommit || slices.Contains(mode.Needs, "worktree")); err != nil {
+		return deliveryWaitArmingError(deliveryRepo, err)
+	}
+	if !needsCommit {
+		return nil
+	}
+	repository, commit, err := worktree.DeploymentEvidence(expandTilde(t.Path), w.Worktree)
+	if err != nil {
+		return deliveryWaitArmingError(deliveryRepo, err)
+	}
+	if deliveryRepo != "" {
+		commit, err = freezeGitHubDeliveryCommit(t, state, w, deliveryRepo, commit)
+		if err != nil {
+			return deliveryWaitArmingError(deliveryRepo, err)
+		}
+	}
+	w.Repository, w.RequiredCommit = repository, commit
 	return nil
+}
+
+type deliveryWaitEvidenceError struct{ error }
+
+func deliveryWaitArmingError(deliveryRepo string, err error) error {
+	if deliveryRepo != "" {
+		return &deliveryWaitEvidenceError{err}
+	}
+	return err
+}
+
+func freezeGitHubDeliveryCommit(t *ticket.Ticket, state *ticket.GraphState, w *ticket.WorkflowWait, repo, head string) (string, error) {
+	missing := "GitHub checks in delivery mode require delivery outputs from the preceding executable"
+	if state.LastResult == nil {
+		return "", errors.New(missing)
+	}
+	delivery := selectDelivery(t, state, state.LastResult)
+	if delivery == (deliveryEvidence{}) {
+		return "", errors.New(missing)
+	}
+	if err := session.ValidateOutputs(&delivery.outputs); err != nil {
+		return "", fmt.Errorf("invalid delivery output: %w", err)
+	}
+	if pr := delivery.outputs.PullRequest; pr != (runoutput.PullRequest{}) {
+		link, ok := parseGitHubPRURL(pr.URL)
+		if !ok || !strings.EqualFold(repo, "github.com/"+link.repo) || pr.HeadBranch != w.Branch {
+			return "", fmt.Errorf("delivery pull request must match repository %q and ticket branch %q", repo, w.Branch)
+		}
+	}
+	sha := delivery.commitSHA(w.Branch)
+	if sha == head {
+		return sha, nil
+	}
+	ctx := context.Background()
+	if err := worktree.VerifyCommitID(ctx, w.Worktree, sha); err != nil {
+		return "", fmt.Errorf("cannot verify delivery commit %s in the ticket worktree: %w", sha, err)
+	}
+	if ok, err := worktree.IsCommitAncestor(ctx, w.Worktree, sha, head); err != nil {
+		return "", fmt.Errorf("cannot verify delivery commit ancestry: %w", err)
+	} else if !ok {
+		return "", fmt.Errorf("delivery commit %s is not an ancestor of the ticket worktree HEAD", sha)
+	}
+	return sha, nil
 }
 
 // A parked plugin wait needs an owner in the same save that re-arms it.
@@ -109,7 +163,7 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 		if d.pluginReleasePending(st.Ticket) {
 			return errExecutionChanged
 		}
-		if err := validatePluginWaitEvidence(cfg, w); err != nil {
+		if err := validatePluginWaitEvidence(cfg, graph, w); err != nil {
 			st.Ticket.GraphState.Revision++
 			if err := disarmDeclaredWait(st.Ticket, err.Error()); err != nil {
 				return err
@@ -149,15 +203,19 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 	}
 }
 
-func validatePluginWaitEvidence(cfg *config.Config, w *ticket.WorkflowWait) error {
+func validatePluginWaitEvidence(cfg *config.Config, graph *config.WorkflowGraph, w *ticket.WorkflowWait) error {
+	if err := app.ValidateDeliveryWaitEvidence(graph, w); err != nil {
+		return err
+	}
 	mode, err := pluginWaitMode(cfg, w.Kind)
 	if err != nil {
 		return err
 	}
-	if err := requirePluginWorktree(w, mode); err != nil {
+	needsCommit := slices.Contains(mode.Needs, "commit")
+	if err := requirePluginWorktree(w, needsCommit || slices.Contains(mode.Needs, "worktree")); err != nil {
 		return fmt.Errorf("%w; use workflow-restart to arm the wait again", err)
 	}
-	if w.RequiredCommit == "" && slices.Contains(mode.Needs, "commit") {
+	if w.RequiredCommit == "" && needsCommit {
 		return fmt.Errorf("plugin wait %q requires a commit frozen at entry; use workflow-restart to arm the wait again", w.Kind)
 	}
 	return nil
@@ -286,6 +344,9 @@ func disarmDeclaredWait(t *ticket.Ticket, reason string) error {
 
 func (d *Daemon) releasePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph, port string) error {
 	w := t.GraphState.Wait
+	if err := app.ValidateDeliveryWaitEvidence(graph, w); err != nil {
+		return disarmDeclaredWait(t, err.Error())
+	}
 	after := pipeline.ReleaseGraphWait(graph, t.Stage, t.GraphState, port)
 	if after.Rejected {
 		return disarmDeclaredWait(t, fmt.Sprintf("release plugin wait through %q: %s", port, after.Reason))

@@ -85,6 +85,8 @@ type WorkflowWait struct {
 	Environment     string           `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Disarmed        bool             `yaml:"disarmed,omitempty" json:"disarmed,omitempty"`
 	Receipt         *WorkflowReceipt `yaml:"receipt,omitempty" json:"receipt,omitempty"`
+	// DeliveryCommitRequired keeps Retry from losing the entry requirement if the definition is edited.
+	DeliveryCommitRequired bool `yaml:"delivery_commit_required,omitempty" json:"delivery_commit_required,omitempty"`
 }
 
 func IsPluginWaitKind(kind string) bool { return strings.Contains(kind, "/") }

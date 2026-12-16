@@ -27,6 +27,7 @@ func stubPRLookupGH(t *testing.T) string {
 	capture := filepath.Join(dir, "argv")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "gh"), []byte(`#!/bin/sh
 printf '%s\n' "$@" > "$KONTORA_TEST_PR_ARGV"
+printf '%s\n' "$*" >> "$KONTORA_TEST_PR_ARGV.calls"
 if [ "$GH_PROMPT_DISABLED" != 1 ]; then
   exit 1
 fi

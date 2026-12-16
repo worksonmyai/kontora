@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -57,10 +58,22 @@ func gitExitOne(err error) bool {
 	return ok && exit.ExitCode() == 1
 }
 
+func MergeRepositoryIdentity(ctx context.Context, repo string) (string, error) {
+	if repo == "" {
+		return "", errors.New("merge state repository path is required")
+	}
+	out, err := mergeGit(ctx, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(strings.TrimSuffix(out, "\n"))
+}
+
 // Refs is a snapshot of local and remote-tracking branch tips.
 type Refs struct {
 	OIDs            map[string]string
 	ShallowBoundary string
+	symrefs         map[string]string
 	defaultBranch   string
 	headBranch      string
 }
@@ -82,13 +95,16 @@ func ReadRefs(ctx context.Context, repo string) (Refs, error) {
 	if err != nil {
 		return Refs{}, err
 	}
-	refs := Refs{OIDs: make(map[string]string), ShallowBoundary: string(shallow)}
+	refs := Refs{OIDs: make(map[string]string), ShallowBoundary: string(shallow), symrefs: make(map[string]string)}
 	for line := range strings.Lines(out) {
 		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\x00")
 		if len(fields) != 3 {
 			continue
 		}
 		refs.OIDs[fields[1]] = fields[0]
+		if fields[2] != "" {
+			refs.symrefs[fields[1]] = fields[2]
+		}
 		if fields[1] == "refs/remotes/origin/HEAD" {
 			if branch, ok := strings.CutPrefix(fields[2], "refs/remotes/origin/"); ok {
 				refs.defaultBranch = branch
@@ -148,6 +164,26 @@ func IsCommitAncestor(ctx context.Context, repo, ancestor, descendant string) (b
 // Callers can pass object IDs to compare refs from a single snapshot.
 func BranchMergeState(ctx context.Context, repo, tip string, bases []string) (string, error) {
 	return branchMergeState(ctx, repo, tip, bases, true)
+}
+
+// VerifyCommitID rejects abbreviated IDs, refs and objects that only peel to a commit.
+func VerifyCommitID(ctx context.Context, repo, oid string) error {
+	actual, err := mergeGit(ctx, repo, "rev-parse", "--verify", "--end-of-options", oid+"^{commit}")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(actual) != oid {
+		return fmt.Errorf("%q is not a full commit ID", oid)
+	}
+	return nil
+}
+
+// CommitMergeState requires ancestry or patch evidence when no branch ref is available.
+func CommitMergeState(ctx context.Context, repo, commit string, bases []string) (string, error) {
+	if err := VerifyCommitID(ctx, repo, commit); err != nil {
+		return "", err
+	}
+	return branchMergeState(ctx, repo, commit, bases, false)
 }
 
 func BranchMergedByAncestryOrPatch(ctx context.Context, repo, tip string, bases []string) (bool, error) {

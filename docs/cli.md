@@ -1102,9 +1102,10 @@ URL as shown above. Read the metadata from Git or GitHub. `head_sha` is the pull
 request head when checked, not the eventual merge commit.
 
 Kontora records outputs in `history[].outputs` in ticket detail and
-`kontora view --json` only after successful finalization. Outputs belong to the
-invocation that reported them and cannot affect workflow routing. Reporting
-outputs does not authorize Git or GitHub writes.
+`kontora view --json` only after successful finalization. The [Done badge](api.md#ticket-branch-fields)
+can use saved outputs from the current workflow execution. A [GitHub checks wait](plugins.md#wait-for-the-pushed-commit)
+with `commit_source: delivery` uses the preceding executable's report to select
+its commit. Reporting outputs does not authorize Git or GitHub writes.
 
 Activated epic supervisor turns and their children, including rework, must report.
 Non-graph passive-epic children and unrelated tickets, annotations, and

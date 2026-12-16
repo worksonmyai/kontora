@@ -41,11 +41,12 @@ func validBranchName(name string) bool {
 	return true
 }
 
-func validateOutputs(outputs *runoutput.Outputs) error {
-	commit, pr := outputs.Commit, outputs.PullRequest
-	if *outputs == (runoutput.Outputs{}) {
+// ValidateOutputs checks the shape of a delivery report without verifying its Git or GitHub claims.
+func ValidateOutputs(outputs *runoutput.Outputs) error {
+	if outputs == nil || *outputs == (runoutput.Outputs{}) {
 		return fmt.Errorf("outputs requires commit or pull_request")
 	}
+	commit, pr := outputs.Commit, outputs.PullRequest
 	if commit != (runoutput.Commit{}) {
 		if !validCommitSHA(commit.SHA) {
 			return fmt.Errorf("outputs.commit.sha must be a full Git commit SHA")

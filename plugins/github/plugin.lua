@@ -41,8 +41,11 @@ end
 
 local function repository(input)
   local configured = input.settings.repo or ""
+  local host, name = configured:match("^([^/]+)/([^/]+/[^/]+)$")
+  if input.settings.commit_source == "delivery" and (not valid_host(host) or not valid_name(name)) then
+    error(k.permanent("with.commit_source: delivery requires with.repo in HOST/OWNER/REPO format"))
+  end
   if configured ~= "" then
-    local host, name = configured:match("^([^/]+)/([^/]+/[^/]+)$")
     name = name or configured
     if not valid_name(name) or (host and not valid_host(host)) then
       error(k.permanent("Invalid with.repo; expected [HOST/]OWNER/REPO."))
@@ -308,12 +311,14 @@ return k.plugin {
   settings = {{name = "gh", type = "string", default = "gh", doc = "Path to the GitHub CLI"}},
   waits = {{
     mode = "checks",
-    doc = "Wait for GitHub checks on the worktree HEAD at entry. Push that commit to the target repository before entering this wait.",
+    doc = "Wait for GitHub checks on a commit frozen at entry. Push that commit to the target repository before entering this wait.",
     ports = {"pass", "fail"},
     needs = {"worktree", "commit"},
     default_poll = "2m",
     min_poll = "30s",
     settings = {
+      {name = "commit_source", type = "string", enum = {"worktree", "delivery"}, default = "worktree",
+        doc = "Freeze worktree HEAD, or select the preceding executable's saved delivery commit. Delivery requires an explicit HOST/OWNER/REPO."},
       {name = "repo", type = "string",
         doc = "GitHub repository in [HOST/]OWNER/REPO format. If unset, gh repo view selects a repository from the worktree. Kontora caches the result for this wait. Set repo if you push elsewhere."},
       {name = "ignore", type = "string_list", doc = "Exclude check run names and commit status contexts by exact, case-sensitive match."},

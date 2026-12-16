@@ -539,12 +539,21 @@ function waitFixture(t, overrides = {}, source = ENABLED_SOURCE) {
   return { ...fixture, wait: (params, signal) => fixture.api.tools.kontora_wait.execute("wait-call", params, signal, undefined, fixture.ctx) };
 }
 
+const deliverySHA = "a".repeat(40);
 const deliveryOutputs = {
-  commit: { sha: "a".repeat(40), subject: 'Ship "typed" output 雪 — $HOME' },
+  commit: { sha: deliverySHA, subject: 'Ship "typed" output 雪 — $HOME' },
   pull_request: {
     url: "https://github.com/acme/widget/pull/42", base_branch: "main",
     head_branch: "feature/delivery", head_sha: "B".repeat(64),
   },
+  ci: [{ name: "Tests", url: "https://ci.example.test/runs/42", sha: deliverySHA, status: "failed" }],
+  artifacts: [{ name: "Report", path: "out/report.json", media_type: "application/json", sha256: "c".repeat(64) }],
+  documents: [{ title: "Notes", path: "docs/notes.md", kind: "runbook" }, { title: "Decision", url: "https://docs.example.test/42" }],
+  issues: [{ title: "Follow up", url: "https://issues.example.test/42" }],
+  pushes: [{ repository: "https://git.example.test/acme/widget", branch: "feature/delivery", sha: deliverySHA }],
+  previews: [{ url: "https://preview.example.test/42", sha: deliverySHA, expires_at: "2026-02-01T04:05:06Z" }],
+  deployments: [{ environment: "staging", sha: deliverySHA, url: "https://staging.example.test/42" }],
+  releases: [{ tag: "v1", sha: deliverySHA, url: "https://release.example.test/42" }],
 };
 // Opt in to the same assertions against a freshly built Kontora binary (absolute path).
 const resultTestCLI = process.env.KONTORA_PI_TEST_CLI;
@@ -560,6 +569,25 @@ for (const version of ["2", "3"]) {
       ctx.cwd = path.dirname(env.KONTORA_RESULT_FILE);
       if (useCLI) assert.ok(path.isAbsolute(resultTestCLI));
       const payload = { outcome: "complete", summary: "Done", outputs: deliveryOutputs };
+      const tool = api.tools.kontora_result;
+      for (const [kind, items] of Object.entries(deliveryOutputs)) {
+        if (!Array.isArray(items)) continue;
+        const schema = tool.parameters.properties.outputs.properties[kind];
+        assert.equal(schema.type, "array");
+        assert.equal(schema.minItems, 1);
+        assert.equal(schema.items.type, "object");
+        assert.equal(schema.items.additionalProperties, false);
+      }
+      assert.strictEqual(tool.prepareArguments(payload), payload);
+      for (const [documents, error] of [
+        [null, /outputs\.documents must be an array/],
+        [deliveryOutputs.documents[0], /outputs\.documents must be an array/],
+        [[deliveryOutputs.documents[0], null], /outputs\.documents\[1\] must be a JSON object/],
+        [[deliveryOutputs.documents[0], { title: null, path: "notes.md" }], /outputs\.documents\[1\]\.title must be a string/],
+        [[{ title: 42, path: "notes.md" }], /outputs\.documents\[0\]\.title must be a string/],
+      ]) {
+        assert.throws(() => tool.prepareArguments({ ...payload, outputs: { ...deliveryOutputs, documents } }), error);
+      }
       const ack = { accepted: true, invocation_id: env.KONTORA_INVOCATION_ID, outcome: "complete" };
       const inputs = [];
       let inputFile;

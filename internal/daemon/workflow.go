@@ -519,10 +519,23 @@ func graphAgentPrompts(agent config.Agent, rendered, brief string, inv session.I
 }
 
 const graphOutputInstructions = "\n\n## Delivery outputs\n" +
-	"If this node completed authorized delivery work, include verified metadata in the complete result's outputs.\n" +
+	"Use outputs in a complete result to report verified results of authorized work. Omit outputs if there is nothing to report.\n" +
 	"Read outputs.commit (sha, subject) from Git. Read outputs.pull_request (url, base_branch, head_branch, head_sha) from GitHub.\n" +
+	"Use nonempty lists for the following outputs. Omit unused lists and fields.\n" +
+	"- outputs.ci: name, url, sha, status (queued, running, passed, failed, cancelled, skipped, or other)\n" +
+	"- outputs.artifacts: name, exactly one of url or path, optional media_type and sha256\n" +
+	"- outputs.documents: title, exactly one of url or path, optional kind\n" +
+	"- outputs.issues: title, url\n" +
+	"- outputs.pushes: repository (destination HTTPS URL), branch, sha\n" +
+	"- outputs.previews: url, sha, optional environment and expires_at\n" +
+	"- outputs.deployments: environment, sha, url, optional deployed_at\n" +
+	"- outputs.releases: tag, sha, url, optional version\n" +
+	"Report full Git SHAs for the revisions you verified. Use 64 hex digits for SHA-256.\n" +
+	"Use RFC 3339 timestamps with uppercase T and either uppercase Z or a numeric offset. Do not use leap seconds.\n" +
+	"Use absolute HTTPS URLs without credentials or query strings. Omit signed or secret-bearing links rather than editing them.\n" +
+	"Use clean worktree-relative paths. Use a durable URL if the reference must survive worktree removal.\n" +
 	"On resume or retry, check which delivery actions already succeeded. Reuse verified results without repeating those writes.\n" +
-	"Omit outputs if there is no verified delivery work. Reporting grants no permission to commit, push, or open a pull request.\n"
+	"Reporting grants no permission to write. A report cannot publish anything or release a workflow wait.\n"
 
 func graphResultInstructions(inv session.Invocation) string {
 	text := "\n\n## Workflow result\n"

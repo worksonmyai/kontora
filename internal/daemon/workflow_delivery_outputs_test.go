@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,13 +24,51 @@ import (
 
 func TestWorkflowDeliveryOutputsLifecycle(t *testing.T) {
 	const id = "tst-delivery-outputs"
-	const sha = "0123456789abcdef0123456789abcdef01234567"
-	commit := &runoutput.Outputs{Commit: runoutput.Commit{SHA: sha, Subject: "Fixture change"}}
-	pr := &runoutput.Outputs{PullRequest: runoutput.PullRequest{
-		URL: "https://github.com/example/fixture/pull/42", BaseBranch: "main", HeadBranch: "kontora/fixture", HeadSHA: sha,
-	}}
-	commitJSON := `{"commit":{"sha":"` + sha + `","subject":"Fixture change"}}`
-	prJSON := `{"pull_request":{"url":"https://github.com/example/fixture/pull/42","base_branch":"main","head_branch":"kontora/fixture","head_sha":"` + sha + `"}}`
+	const commitSHA = "0123456789abcdef0123456789abcdef01234567"
+	const mixedSHA = "fedcba9876543210fedcba9876543210fedcba98"
+	const digest = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	commit := &runoutput.Outputs{Commit: runoutput.Commit{SHA: commitSHA, Subject: "Fixture change"}}
+	commitJSON := `{"commit":{"sha":"` + commitSHA + `","subject":"Fixture change"}}`
+	// Use a literal wire fixture so neither view is checked against its own serializer.
+	mixedJSON := fmt.Sprintf(`{
+		"commit": {"sha":"%[1]s","subject":"Follow-up change"},
+		"pull_request": {"url":"https://github.com/example/fixture/pull/42","base_branch":"main","head_branch":"kontora/fixture","head_sha":"%[1]s"},
+		"ci": [
+			{"name":"smoke","url":"https://ci.example.test/runs/2","sha":"%[1]s","status":"passed"},
+			{"name":"lint","url":"https://ci.example.test/runs/1","sha":"%[1]s","status":"failed"}
+		],
+		"artifacts": [
+			{"name":"package","url":"https://builds.example.test/package.tar.gz","media_type":"application/gzip","sha256":"%[2]s"},
+			{"name":"coverage","path":"out/coverage.txt"}
+		],
+		"documents": [
+			{"title":"Runbook","url":"https://docs.example.test/runbook","kind":"operations"},
+			{"title":"Changelog","path":"docs/changelog.md"}
+		],
+		"issues": [
+			{"title":"Rollout","url":"https://issues.example.test/42"},
+			{"title":"Follow-up","url":"https://issues.example.test/41"}
+		],
+		"pushes": [
+			{"repository":"https://git.example.test/team/fixture","branch":"staging","sha":"%[1]s"},
+			{"repository":"https://git.example.test/team/fixture","branch":"main","sha":"%[1]s"}
+		],
+		"previews": [
+			{"url":"https://staging.example.test/preview","sha":"%[1]s","environment":"staging","expires_at":"2030-01-03T03:04:05Z"},
+			{"url":"https://qa.example.test/preview","sha":"%[1]s"}
+		],
+		"deployments": [
+			{"environment":"staging","sha":"%[1]s","url":"https://staging.example.test","deployed_at":"2030-01-02T03:04:05Z"},
+			{"environment":"production","sha":"%[1]s","url":"https://app.example.test"}
+		],
+		"releases": [
+			{"tag":"v1.2.0","sha":"%[1]s","url":"https://releases.example.test/v1.2.0","version":"1.2.0"},
+			{"tag":"v1.1.0","sha":"%[1]s","url":"https://releases.example.test/v1.1.0"}
+		]
+	}`, mixedSHA, digest)
+	mixed := new(runoutput.Outputs)
+	require.NoError(t, json.Unmarshal([]byte(mixedJSON), mixed))
+
 	for _, tc := range []struct {
 		name        string
 		interrupted bool
@@ -63,7 +102,7 @@ func TestWorkflowDeliveryOutputsLifecycle(t *testing.T) {
 			}
 			cfg := loadWorkflowTestConfig(t, h.cfg)
 			var launches []string
-			outputsByStage := map[string]*runoutput.Outputs{"commit": commit, "open-pr": pr}
+			outputsByStage := map[string]*runoutput.Outputs{"commit": commit, "open-pr": mixed}
 			// The runner publishes fixture metadata only. It never invokes Git or GitHub.
 			runner := func(_ context.Context, p RunnerParams) (process.Result, error) {
 				stage := p.Env[session.ResultStageEnvVar]
@@ -114,7 +153,7 @@ func TestWorkflowDeliveryOutputsLifecycle(t *testing.T) {
 			frozen := journal.Transition.History
 			require.Equal(t, "open-pr", frozen.Stage)
 			require.Equal(t, ticket.RunOutcomeComplete, frozen.RunOutcome)
-			require.Equal(t, pr, frozen.Outputs)
+			require.Equal(t, mixed, frozen.Outputs)
 			require.Equal(t, paused.History[1].NodeVisitID, frozen.NodeVisitID)
 			require.NotEqual(t, paused.History[1].InvocationID, frozen.InvocationID)
 			require.Equal(t, paused.History, h.readTask(id+".md").History, "uncommitted outputs are not in ticket history")
@@ -133,7 +172,7 @@ func TestWorkflowDeliveryOutputsLifecycle(t *testing.T) {
 			require.Equal(t, frozen.Stage, replayed.History[2].Stage)
 			require.Equal(t, frozen.RunOutcome, replayed.History[2].RunOutcome)
 			require.Equal(t, frozen.InvocationID, replayed.History[2].InvocationID)
-			require.Equal(t, pr, replayed.History[2].Outputs)
+			require.Equal(t, mixed, replayed.History[2].Outputs)
 			require.NoFileExists(t, executionPath(cfg, id))
 			hooks, err := os.ReadFile(hookRuns)
 			require.NoError(t, err)
@@ -148,8 +187,145 @@ func TestWorkflowDeliveryOutputsLifecycle(t *testing.T) {
 			require.Equal(t, "later", finished.History[3].Stage)
 			require.Equal(t, ticket.RunOutcomeComplete, finished.History[3].RunOutcome)
 			require.Nil(t, finished.History[3].Outputs, "a later node must not inherit delivery outputs")
-			assertWorkflowDeliveryJSON(t, second, finished, commitJSON, "", prJSON, "")
+			assertWorkflowDeliveryJSON(t, second, finished, commitJSON, "", mixedJSON, "")
 		})
+	}
+}
+
+func TestWorkflowDeliveryOutputsLifecycleDeploymentWait(t *testing.T) {
+	const id = "tst-deployment-output"
+	const environment = "production"
+	h := newHarness(t)
+	h.cfg.Pipelines["deployment"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{
+		Version: 2, Entry: "report", Nodes: []config.WorkflowNode{
+			{ID: "report", Type: "agent", Agent: "agent1", Stage: "step1"},
+			{ID: "await-deployment", Type: "wait", Mode: "deployment", Environment: environment},
+			{ID: "end", Type: "end", Status: "done"},
+		}, Edges: []config.WorkflowEdge{
+			{From: config.WorkflowPort{Node: "report", Port: "complete"}, To: "await-deployment"},
+			{From: config.WorkflowPort{Node: "await-deployment", Port: "released"}, To: "end"},
+		},
+	}}
+	deployment := runoutput.Deployment{
+		Environment: environment,
+		SHA:         eventTestGit(t, h.repoDir, "rev-parse", "HEAD"),
+		URL:         "https://app.example.test",
+	}
+	outputs := &runoutput.Outputs{Deployments: []runoutput.Deployment{deployment}}
+	clock := newWorkflowWaitTestClock()
+	cfg := loadWorkflowTestConfig(t, h.cfg)
+	d := h.newDaemon(cfg, WithWorkflowWaitClock(clock), WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+		return workflowWaitTestResult(clock, 0), publishWorkflowWaitTestResult(p, session.Result{
+			Outcome: "complete", Summary: "Reported a deployment", Outputs: outputs,
+		})
+	}))
+	h.writeTicket(id+".md", h.taskMD(id, "todo", "deployment"))
+	require.NoError(t, d.initialScan(h.tasksDir))
+	d.runTicket(t.Context(), id)
+
+	parked := h.readTask(id + ".md")
+	require.Len(t, parked.History, 1)
+	require.Equal(t, "report", parked.History[0].Stage)
+	require.Equal(t, ticket.RunOutcomeComplete, parked.History[0].RunOutcome)
+	require.Equal(t, outputs, parked.History[0].Outputs, "the deployment was recorded as delivery metadata")
+	require.Equal(t, ticket.StatusPaused, parked.Status)
+	require.Equal(t, "await-deployment", parked.Stage)
+	require.NotNil(t, parked.GraphState)
+	wait := parked.GraphState.Wait
+	require.NotNil(t, wait)
+	require.Equal(t, "deployment", wait.Kind)
+	require.Equal(t, "pending", wait.Phase)
+	require.Equal(t, deployment.Environment, wait.Environment)
+	require.Equal(t, deployment.SHA, wait.RequiredCommit)
+	require.Nil(t, wait.Receipt)
+	require.Empty(t, parked.GraphState.WaitHistory)
+	require.Len(t, parked.GraphState.Transitions, 1, "the report took only its normal complete edge")
+	require.Equal(t, "complete", parked.GraphState.Transitions[0].Port)
+
+	d.reconcileWorkflowEvents()
+	stillParked := h.readTask(id + ".md")
+	require.Equal(t, parked.Status, stillParked.Status)
+	require.Equal(t, parked.GraphState, stillParked.GraphState, "reconciliation cannot turn metadata into release evidence")
+	require.NoDirExists(t, d.workflowEventsDir(), "no receipt journal was created by the report")
+
+	// The same environment and commit do release this wait when explicitly
+	// accepted as an event. The report alone must not have that authority.
+	receipt, err := d.DeploymentRelease(web.DeploymentReleaseRequest{
+		Repository: h.repoDir, Environment: deployment.Environment, Commit: deployment.SHA, EventID: "explicit-deployment",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, receipt)
+	released := h.readTask(id + ".md")
+	require.Equal(t, ticket.StatusDone, released.Status)
+	require.NotNil(t, released.GraphState)
+	require.Nil(t, released.GraphState.Wait)
+	require.Len(t, released.GraphState.WaitHistory, 1)
+	require.Equal(t, wait.ID, released.GraphState.WaitHistory[0].ID)
+	require.Equal(t, receipt, released.GraphState.WaitHistory[0].Receipt)
+}
+
+func TestWorkflowDeliveryOutputsStayOutOfTicketEventStream(t *testing.T) {
+	const id = "tst-large-history"
+	h := newHarness(t)
+	d := h.newDaemon(h.cfg)
+	path := h.writeTicket(id+".md", h.taskMD(id, "open", "one-stage"))
+	tk := h.readTask(id + ".md")
+	legacy := runoutput.Outputs{
+		Commit: runoutput.Commit{SHA: "0123456789abcdef0123456789abcdef01234567", Subject: "Fixture change"},
+		PullRequest: runoutput.PullRequest{URL: "https://github.com/example/fixture/pull/42", BaseBranch: "main",
+			HeadBranch: "fixture", HeadSHA: "0123456789abcdef0123456789abcdef01234567"},
+	}
+	history := make([]ticket.HistoryEntry, 40)
+	for i := range history {
+		history[i] = ticket.HistoryEntry{Stage: "step1", RunOutcome: ticket.RunOutcomeComplete, Outputs: &runoutput.Outputs{
+			Documents: []runoutput.Document{{Title: fmt.Sprintf("Report %d", i), URL: "https://docs.example.test/" + strings.Repeat("x", 28*1024)}},
+		}}
+	}
+	history[0].Outputs.Commit, history[0].Outputs.PullRequest = legacy.Commit, legacy.PullRequest
+	require.NoError(t, tk.SetField("history", history))
+	saved, err := tk.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, saved, 0o644))
+	require.NoError(t, d.initialScan(h.tasksDir))
+
+	srv, err := web.New(d, d.broker, "127.0.0.1", 0, "", nil, d.tmuxSession, testLogger(t))
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.Background())) })
+	client := remote.New("http://"+srv.Addr(), "")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	events := client.Subscribe(ctx)
+	next := func() web.TicketEvent {
+		t.Helper()
+		select {
+		case event, ok := <-events:
+			require.True(t, ok, "event stream closed")
+			return event
+		case <-ctx.Done():
+			t.Fatalf("waiting for stream event: %v", ctx.Err())
+			return web.TicketEvent{}
+		}
+	}
+	require.Equal(t, remote.SSEConnected, next().Type)
+	d.broadcastTicketUpdateLocking(id)
+	event := next()
+	require.Equal(t, "ticket_updated", event.Type, "the large history must not cause a reconnect")
+	require.Equal(t, id, event.Ticket.ID)
+	require.Len(t, event.Ticket.History, len(history))
+	require.Equal(t, &legacy, event.Ticket.History[0].Outputs)
+	for _, row := range event.Ticket.History[1:] {
+		require.Nil(t, row.Outputs, "omit outputs when only lists were reported")
+	}
+
+	detail, err := client.GetTicket(id)
+	require.NoError(t, err)
+	raw, err := json.Marshal(detail)
+	require.NoError(t, err)
+	require.Greater(t, len(raw), 1024*1024, "full detail must exceed the remote SSE line limit")
+	require.Len(t, detail.History, len(history))
+	for i, row := range detail.History {
+		require.Equal(t, history[i].Outputs, row.Outputs, "detail history row %d", i)
 	}
 }
 
@@ -187,6 +363,7 @@ func assertWorkflowDeliveryJSON(t *testing.T, d *Daemon, tk *ticket.Ticket, want
 				require.Equal(t, tk.History[i].Stage, row.Stage)
 				require.Equal(t, tk.History[i].InvocationID, row.InvocationID)
 				if want := wantOutputs[i]; want != "" {
+					// Ignore object key order, but require every list in its original order.
 					require.JSONEq(t, want, string(row.Outputs), "row %d", i)
 				} else {
 					require.Empty(t, row.Outputs, "row %d must omit outputs (including null)", i)

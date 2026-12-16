@@ -1075,36 +1075,86 @@ markers, and phase checkpoints are not terminal results.
 
 #### Delivery outputs
 
-A complete graph agent result (version 2 or 3) can include `outputs` with one or
-both of `commit` and `pull_request`. Omit `outputs` if there is no verified
-delivery work. Check nodes, linear pipelines, automations, and epic supervisor
-turns do not accept `outputs`.
+Only a complete graph agent result (version 2 or 3) can include `outputs`.
+Omit `outputs` if there is nothing verified to report. Use a single object for
+`commit` and `pull_request`. Each other kind is a nonempty ordered list of
+objects. Omit unused kinds and optional fields. All entry fields are nonblank
+strings. If any entry is invalid, Kontora rejects the entire result.
+
+| Key | Required fields per object | Optional fields |
+| --- | --- | --- |
+| `commit` | `sha`, `subject` | |
+| `pull_request` | `url`, `base_branch`, `head_branch`, `head_sha` | |
+| `ci` | `name`, `url`, `sha`, `status` | |
+| `artifacts` | `name`, exactly one of `url` or `path` | `media_type`, `sha256` |
+| `documents` | `title`, exactly one of `url` or `path` | `kind` |
+| `issues` | `title`, `url` | |
+| `pushes` | `repository`, `branch`, `sha` | |
+| `previews` | `url`, `sha` | `environment`, `expires_at` |
+| `deployments` | `environment`, `sha`, `url` | `deployed_at` |
+| `releases` | `tag`, `sha`, `url` | `version` |
 
 ```json
 {
   "outcome": "complete",
-  "summary": "Reused the existing pull request.",
+  "summary": "Verified the pull request, test run, and report references.",
   "outputs": {
+    "commit": {
+      "sha": "bd1234567890abcdef1234567890abcdef123456",
+      "subject": "Record delivery references"
+    },
     "pull_request": {
       "url": "https://github.com/example/project/pull/42",
       "base_branch": "main",
       "head_branch": "feature/change",
       "head_sha": "bd1234567890abcdef1234567890abcdef123456"
-    }
+    },
+    "ci": [{
+      "name": "Tests",
+      "url": "https://ci.example.org/runs/42",
+      "sha": "bd1234567890abcdef1234567890abcdef123456",
+      "status": "passed"
+    }],
+    "documents": [
+      {"title": "Review notes", "path": "out/review.md"},
+      {"title": "Test report", "url": "https://docs.example.org/reports/42"}
+    ]
   }
 }
 ```
 
-A `commit` requires `sha` and `subject`. A `pull_request` requires `url`,
-`base_branch`, `head_branch`, and `head_sha`. Use full Git SHAs (40 or 64 hex
-digits), a nonblank single-line commit subject, and an HTTPS GitHub pull request
-URL as shown above. Read the metadata from Git or GitHub. `head_sha` is the pull
-request head when checked, not the eventual merge commit.
+Use a single-line commit subject, valid Git branch names, and full Git SHAs
+(40 or 64 hex digits). Use the revision the provider tested or published.
+A pull request URL must have the form `https://github.com/OWNER/REPO/pull/NUMBER`.
+`head_sha` records the pull request head when checked, not the eventual merge
+commit. For a push, `repository` is the destination repository's HTTPS URL, not
+a local remote name.
+
+CI status is a snapshot: `queued`, `running`, `passed`, `failed`, `cancelled`,
+`skipped`, or `other`. A completed inspection can report a failed CI run.
+Use 64 hex digits for `sha256`.
+
+Use RFC 3339 for `expires_at` and `deployed_at`, with uppercase `T` and either
+uppercase `Z` or a numeric offset. Fractional seconds are allowed. Leap seconds
+are not supported.
+
+URLs can point to any provider unless the field requires a GitHub pull request.
+Use absolute HTTPS URLs with a host and without credentials or query strings.
+Omit signed or secret-bearing links rather than editing them. Local `path`
+values must be clean, slash-separated paths relative to the worktree without
+traversal. Kontora does not open links, copy files, or keep the worktree for a
+reference. Use a durable URL if the reference must survive worktree removal.
 
 Kontora records outputs in `history[].outputs` in ticket detail and
 `kontora view --json` only after successful finalization. Outputs belong to the
-invocation that reported them and cannot affect workflow routing. Reporting
-outputs does not authorize Git or GitHub writes.
+invocation that reported them. They cannot change workflow routing or authorize
+or trigger publication. A deployment output records a past observation and
+cannot replace the receipt needed to release a deployment wait.
+
+On resume or retry, check for existing delivery work before repeating a write.
+For the same invocation, the CLI ignores JSON object key order when comparing
+reports. Changing list order changes the result and conflicts with the first
+accepted submission.
 
 Activated epic supervisor turns and their children, including rework, must report.
 Non-graph passive-epic children and unrelated tickets, annotations, and
@@ -1133,12 +1183,16 @@ override execution or provider failures, hooks, or epic child validation. The da
 transitions; do not mark your own ticket done. See [recovery](configuration.md#supervised-recovery)
 for interrupted runs and [Epics](tickets.md#epics) for questions and approval rules.
 
-Upgrade the `kontora` CLI first. Verify that every agent's launch environment
-resolves the upgraded binary before starting the new daemon. The new daemon
-advertises `outputs` even with the old stage prompts, and older CLIs reject the
-field. Deploy stage prompts that submit `outputs` only after that upgrade and
-between workflow runs. Stage prompts are part of the workflow fingerprint, and
-parked waits cannot adopt a changed fingerprint.
+Upgrade `kontora` CLI readers and writers first. Verify that every agent's launch
+environment resolves the upgraded binary before starting the new daemon. The
+new daemon advertises the new list keys even with old stage prompts. Older result
+validators reject those keys. Update configured stage prompts last, between
+workflow runs. Stage prompts are part of the workflow fingerprint, and parked
+waits cannot adopt a changed fingerprint.
+
+Before rolling back, back up ticket files that contain the new output lists.
+An older daemon can read those tickets but silently drops the lists when it
+rewrites their history.
 
 Verify the effective Pi and Claude instructions before enabling autonomous local
 commits. Do not use rollout to restart live epics or migrate existing ticket state.

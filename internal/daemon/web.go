@@ -26,6 +26,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
+	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -2484,11 +2485,20 @@ func (d *Daemon) publishTicketSnapshotLocked(id string) {
 	}
 	info := d.buildTicketInfo(d.config(), ts, true)
 	// No subscriber renders the body off this event: the board never shows it
-	// and both detail views fetch their own copy. It is the largest field by
-	// far, and the event stream is excluded from gzip.
+	// and both detail views fetch their own copy. The event stream is excluded from gzip.
 	info.Body = ""
 	info.Description = nil
 	info.DescriptionTail = nil
+	// The remote CLI reads each event on one line with a 1 MiB limit.
+	for i := range info.History {
+		if out := info.History[i].Outputs; out != nil {
+			legacy := runoutput.Outputs{Commit: out.Commit, PullRequest: out.PullRequest}
+			info.History[i].Outputs = nil
+			if !legacy.Empty() {
+				info.History[i].Outputs = &legacy
+			}
+		}
+	}
 	d.broker.Broadcast(web.TicketEvent{Type: "ticket_updated", Ticket: info})
 }
 

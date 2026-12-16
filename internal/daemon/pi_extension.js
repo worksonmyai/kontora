@@ -441,22 +441,32 @@ export default function (pi) {
     if (deliveryOutputs) {
       const text = { type: "string", minLength: 1 };
       const sha = { type: "string", pattern: "^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$" };
+      const url = { ...text, description: "Absolute HTTPS URL without credentials or a query string." };
+      const path = { ...text, description: "Clean worktree-relative path without traversal." };
+      const timestamp = { ...text, description: "RFC 3339 timestamp with uppercase T and either uppercase Z or a numeric offset. No leap seconds." };
+      const outputObject = (properties, required) => ({ type: "object", properties, required, additionalProperties: false });
+      const outputList = (properties, required) => ({ type: "array", items: outputObject(properties, required), minItems: 1 });
+      const referenceList = (properties, required) => {
+        const list = outputList({ ...properties, url, path }, required);
+        list.items.oneOf = [{ required: ["url"] }, { required: ["path"] }];
+        return list;
+      };
+      const status = { type: "string", enum: ["queued", "running", "passed", "failed", "cancelled", "skipped", "other"] };
+      const sha256 = { type: "string", pattern: "^[0-9a-fA-F]{64}$" };
       resultProperties.outputs = {
         type: "object",
         minProperties: 1,
         properties: {
-          commit: {
-            type: "object",
-            properties: { sha, subject: text },
-            required: ["sha", "subject"],
-            additionalProperties: false,
-          },
-          pull_request: {
-            type: "object",
-            properties: { url: text, base_branch: text, head_branch: text, head_sha: sha },
-            required: ["url", "base_branch", "head_branch", "head_sha"],
-            additionalProperties: false,
-          },
+          commit: outputObject({ sha, subject: text }, ["sha", "subject"]),
+          pull_request: outputObject({ url, base_branch: text, head_branch: text, head_sha: sha }, ["url", "base_branch", "head_branch", "head_sha"]),
+          ci: outputList({ name: text, url, sha, status }, ["name", "url", "sha", "status"]),
+          artifacts: referenceList({ name: text, media_type: text, sha256 }, ["name"]),
+          documents: referenceList({ title: text, kind: text }, ["title"]),
+          issues: outputList({ title: text, url }, ["title", "url"]),
+          pushes: outputList({ repository: url, branch: text, sha }, ["repository", "branch", "sha"]),
+          previews: outputList({ url, sha, environment: text, expires_at: timestamp }, ["url", "sha"]),
+          deployments: outputList({ environment: text, sha, url, deployed_at: timestamp }, ["environment", "sha", "url"]),
+          releases: outputList({ tag: text, sha, url, version: text }, ["tag", "sha", "url"]),
         },
         additionalProperties: false,
       };
@@ -490,6 +500,11 @@ export default function (pi) {
         if (typeof value !== "string") throw new Error(field + " must be a string.");
         return;
       }
+      if (schema.type === "array") {
+        if (!Array.isArray(value)) throw new Error(field + " must be an array.");
+        for (const [i, child] of value.entries()) checkOutputTypes(child, schema.items, field + "[" + i + "]");
+        return;
+      }
       if (value === null || typeof value !== "object" || Array.isArray(value)) {
         throw new Error(field + " must be a JSON object.");
       }
@@ -514,7 +529,7 @@ export default function (pi) {
         "Submits literal JSON without a shell. " +
         "The payload must fit 32,768 UTF-8 bytes and contain no NUL. " +
         "Reporting does not kill the agent. Do not retry automatically on uncertain submission." +
-        (deliveryOutputs ? " Complete results may include outputs for a verified commit or GitHub pull request." : "") +
+        (deliveryOutputs ? " Complete results may include verified delivery outputs: commit, GitHub pull request, and lists of CI runs, artifacts, documents, issues, pushes, previews, deployments, and releases. Recheck existing deliveries before retrying. Reporting grants no write permission and cannot release a workflow wait." : "") +
         (GRAPH_RESULT && declaredVerdicts.length
           ? " Complete results require one declared verdict: " + JSON.stringify(declaredVerdicts) + ". Blocked results may omit verdict."
           : ""),

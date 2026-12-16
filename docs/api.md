@@ -648,11 +648,52 @@ clients clear the previous position.
 
 Graph history adds `workflow_execution_id`,
 `node_visit_id`, `definition_fingerprint`, and agent `template` provenance.
-A history row can also include `outputs.commit` (`sha`, `subject`) or
-`outputs.pull_request` (`url`, `base_branch`, `head_branch`, `head_sha`), or both.
-The daemon saves these fields on the producing invocation after successful
-finalization. The pull request head SHA records what the agent checked during
-that run. It is not the eventual merge commit. See the [result contract](cli.md#delivery-outputs).
+A history row can include `outputs` from a successfully finalized graph agent
+invocation. The API returns single objects for `commit` and `pull_request` and
+ordered lists of objects for the other kinds. It omits unreported kinds and
+optional fields. `kontora view --json` exposes the same data. The
+`ticket_updated` event includes `commit` and `pull_request` only. Fetch
+`GET /api/tickets/{id}` for the output lists.
+
+| Key | Fields per object | Optional fields |
+| --- | --- | --- |
+| `commit` | `sha`, `subject` | |
+| `pull_request` | `url`, `base_branch`, `head_branch`, `head_sha` | |
+| `ci` | `name`, `url`, `sha`, `status` | |
+| `artifacts` | `name`, exactly one of `url` or `path` | `media_type`, `sha256` |
+| `documents` | `title`, exactly one of `url` or `path` | `kind` |
+| `issues` | `title`, `url` | |
+| `pushes` | `repository`, `branch`, `sha` | |
+| `previews` | `url`, `sha` | `environment`, `expires_at` |
+| `deployments` | `environment`, `sha`, `url` | `deployed_at` |
+| `releases` | `tag`, `sha`, `url` | `version` |
+
+Example `history[].outputs`:
+
+```json
+{
+  "commit": {
+    "sha": "bd1234567890abcdef1234567890abcdef123456",
+    "subject": "Record delivery references"
+  },
+  "artifacts": [
+    {"name": "Test log", "path": "out/test.log", "media_type": "text/plain"},
+    {"name": "Report", "url": "https://ci.example.org/reports/42"}
+  ],
+  "deployments": [{
+    "environment": "staging",
+    "sha": "bd1234567890abcdef1234567890abcdef123456",
+    "url": "https://staging.example.org/deployments/42",
+    "deployed_at": "2026-03-01T10:00:00Z"
+  }]
+}
+```
+
+Outputs are read-only references from that invocation. A path can stop working
+when Kontora removes the worktree. A deployment output is neither a live status
+check nor a workflow receipt. See the [result contract](cli.md#delivery-outputs)
+for validation rules and upgrade and rollback instructions.
+
 Wait-capable `graph_execution` also exposes `wait`, `wake`, `wake_count`, and
 `continuation`. Detail includes `wait_history` and retained evidence from previous executions.
 The wait includes its ID, kind, phase, absolute times, poll count, output,

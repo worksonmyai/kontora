@@ -1267,19 +1267,11 @@ func (d *Daemon) handleEvent(ev watcher.Event) {
 			d.handleFileRemoved(ev.Path)
 			return
 		}
-		// A removal is never the daemon's own write, so the suppression check
-		// belongs here rather than above the switch: consulting it for a
-		// removed file would drop the ticket's own deletion.
-		if d.isSelfWrite(ev.Path) {
-			return
-		}
-		d.handleFileChanged(ev.Path)
+		d.observeFileChange(ev.Path, true)
 	case watcher.OpRemoved:
 		// Atomic replacement can leave a removal event after the new file exists.
 		if _, err := os.Stat(ev.Path); err == nil {
-			if !d.isSelfWrite(ev.Path) {
-				d.handleFileChanged(ev.Path)
-			}
+			d.observeFileChange(ev.Path, true)
 			return
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return
@@ -1289,6 +1281,10 @@ func (d *Daemon) handleEvent(ev watcher.Event) {
 }
 
 func (d *Daemon) handleFileChanged(path string) {
+	d.observeFileChange(path, false)
+}
+
+func (d *Daemon) observeFileChange(path string, fromWatcher bool) {
 	if d.isTransferBlocked(strings.TrimSuffix(filepath.Base(path), ".md")) {
 		return
 	}
@@ -1300,24 +1296,19 @@ func (d *Daemon) handleFileChanged(path string) {
 	if err != nil {
 		return
 	}
-	t, err := ticket.ParseFile(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		d.log.Error("parse failed", "path", path, "err", err)
+		d.log.Error("read failed", "path", path, "err", err)
 		return
 	}
-	if !d.acceptObservedTicket(t, path) {
-		return
-	}
-	d.adoptObservedTicket(t, path, observed)
+	d.adoptObservedTicket(path, observed, data, fromWatcher)
 }
 
-func (d *Daemon) adoptObservedTicket(t *ticket.Ticket, path string, observed os.FileInfo) {
-	log := d.ticketLog(t.ID)
-	cfg := d.config()
-
+func (d *Daemon) adoptObservedTicket(path string, observed os.FileInfo, data []byte, fromWatcher bool) {
+	t, parseErr := ticket.ParseBytes(data)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.transferBlocked[t.ID] {
+	if d.transferBlocked[strings.TrimSuffix(filepath.Base(path), ".md")] {
 		return
 	}
 	// A daemon replacement during parsing already updated the cached state.
@@ -1325,7 +1316,23 @@ func (d *Daemon) adoptObservedTicket(t *ticket.Ticket, path string, observed os.
 	if !sameObservedFile(observed, current, nil, err) {
 		return
 	}
+	// Explicit reconciliation also handles metadata-only changes.
+	if fromWatcher && d.isObservedSelfWrite(path, data) {
+		return
+	}
+	if parseErr != nil {
+		d.log.Error("parse failed", "path", path, "err", parseErr)
+		return
+	}
+	t.FilePath = path
+	if d.acceptObservedTicket(t, path) {
+		d.applyObservedTicketLocked(t, path)
+	}
+}
 
+func (d *Daemon) applyObservedTicketLocked(t *ticket.Ticket, path string) {
+	log := d.ticketLog(t.ID)
+	cfg := d.config()
 	prev := d.replaceTicketStateLocked(t.ID, newTicketState(t, path))
 	known := prev != nil
 	var prevT *ticket.Ticket
@@ -3705,42 +3712,19 @@ func (d *Daemon) forgetSelfWrite(path string) {
 	delete(d.selfWrites, path)
 }
 
-// isSelfWrite reports whether the file at path still holds the bytes the
-// daemon wrote. The record survives a match, because one debounced event can
-// stand for several daemon writes; the first event whose content differs
-// drops it and is handled as the external edit it is.
-//
-// An external edit that restores the daemon's own bytes is read as a self
-// write. Ignoring it changes nothing: the file already says what the daemon
-// believes it says.
-func (d *Daemon) isSelfWrite(path string) bool {
+// Check the bytes the watcher parsed. A second read could see a different
+// version of the ticket. Keep matches for coalesced or duplicate events.
+func (d *Daemon) isObservedSelfWrite(path string, data []byte) bool {
 	d.selfWritesMu.Lock()
+	defer d.selfWritesMu.Unlock()
 	rec, ok := d.selfWrites[path]
-	d.selfWritesMu.Unlock()
 	if !ok {
-		return false
-	}
-
-	// Read outside the lock. This runs on the watcher goroutine, and every
-	// daemon write takes the same mutex, so a slow read holding it would stall
-	// the scheduler and the web API behind a disk.
-	data, err := os.ReadFile(path)
-	if err != nil {
-		// Unreadable now says nothing about who wrote it, so the record stays
-		// for the next event to match.
 		return false
 	}
 	if sha256.Sum256(data) == rec {
 		return true
 	}
-
-	d.selfWritesMu.Lock()
-	// Drop the record only when it is still the one just checked: a daemon
-	// write since then has bytes of its own waiting to be matched.
-	if cur, ok := d.selfWrites[path]; ok && cur == rec {
-		delete(d.selfWrites, path)
-	}
-	d.selfWritesMu.Unlock()
+	delete(d.selfWrites, path)
 	return false
 }
 

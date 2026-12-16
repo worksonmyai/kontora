@@ -194,22 +194,57 @@ func TestExecutionPreparationOwnership(t *testing.T) {
 	}
 }
 
-func TestExecutionClaimRejectsStaleWatcherSnapshot(t *testing.T) {
-	h := newHarness(t)
-	path := h.writeTicket("tst-observed.md", h.taskMD("tst-observed", "todo", "one-stage"))
-	before := h.readTask("tst-observed.md")
-	observed, err := os.Stat(path)
-	require.NoError(t, err)
-	d := h.newDaemon(h.cfg)
-	d.tickets[before.ID] = newTicketState(before, path)
-	ctx, cancel, claimed, filePath, branchKey, err := d.claimExecution(context.Background(), h.cfg, before.ID, testLogger(t))
-	require.NoError(t, err)
-	defer d.finishOrdinaryRun(ctx, cancel, before.ID, branchKey, filePath, testLogger(t))
-	d.adoptObservedTicket(before, path, observed)
-	assert.NoError(t, ctx.Err(), "an obsolete watcher read cannot cancel the newly claimed execution")
-	assert.Equal(t, ticket.StatusInProgress, d.tickets[before.ID].ticket.Status)
-	assert.Equal(t, claimed.Branch, d.tickets[before.ID].ticket.Branch)
-	assert.Empty(t, d.queued)
+func TestExecutionClaimWatcherSnapshot(t *testing.T) {
+	cases := []struct {
+		name          string
+		stale         bool
+		external      bool
+		wantStatus    ticket.Status
+		wantCancelled bool
+	}{
+		{name: "stale snapshot", stale: true, wantStatus: ticket.StatusInProgress},
+		{name: "daemon completion", wantStatus: ticket.StatusHumanReview},
+		{name: "external status change", external: true, wantStatus: ticket.StatusHumanReview, wantCancelled: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			const id = "tst-observed"
+			path := h.writeTicket(id+".md", h.taskMD(id, "todo", "one-stage"))
+			snapshot := func() (os.FileInfo, []byte) {
+				info, err := os.Stat(path)
+				require.NoError(t, err)
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				return info, data
+			}
+			observed, data := snapshot()
+			d := h.newDaemon(h.cfg)
+			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+			ctx, cancel, claimed, filePath, branchKey, err := d.claimExecution(t.Context(), h.cfg, id, testLogger(t))
+			require.NoError(t, err)
+			defer d.finishOrdinaryRun(ctx, cancel, id, branchKey, filePath, testLogger(t))
+			if !tc.stale {
+				setReview := func(t *ticket.Ticket) error { return t.SetField("status", string(ticket.StatusHumanReview)) }
+				if tc.external {
+					changed := claimed.Clone()
+					require.NoError(t, setReview(changed))
+					data, err := changed.Marshal()
+					require.NoError(t, err)
+					require.NoError(t, atomicWriteFile(path, data, 0o644))
+				} else {
+					_, err := d.patchExecution(ctx, claimed, path, setReview)
+					require.NoError(t, err)
+				}
+				observed, data = snapshot()
+			}
+			d.adoptObservedTicket(path, observed, data, true)
+			assert.Equal(t, tc.wantCancelled, errors.Is(ctx.Err(), context.Canceled))
+			assert.Equal(t, tc.wantStatus, d.tickets[id].ticket.Status)
+			assert.Equal(t, claimed.Branch, d.tickets[id].ticket.Branch)
+			assert.Empty(t, d.queued)
+		})
+	}
 }
 
 func TestExecutionClaimRejectsFreshDependency(t *testing.T) {

@@ -195,8 +195,10 @@ export function kontoraAgentPicker() {
       listen(document, 'scroll', function(e) {
         const host = self._agentPickerOpenHost;
         if (!host || e.target.closest?.('[data-agent-picker-panel]')) return;
-        if (host === 'create' && e.target.matches?.('#new-view .new-form')) {
-          // Keyboard focus can scroll New just before the picker opens.
+        const formScrollport = host === 'create' ? '#new-view .new-form'
+          : host === 'automations' ? '#automations-view .automations-editor-layout' : null;
+        if (formScrollport && e.target.matches?.(formScrollport)) {
+          // Focusing the trigger can scroll the form just before the picker opens.
           const trigger = document.getElementById(self.agentPickerTriggerID(host));
           const rect = trigger?.getBoundingClientRect();
           const scrollport = e.target.getBoundingClientRect();

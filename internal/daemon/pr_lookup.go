@@ -15,6 +15,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/githubrepo"
+	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/web"
 )
 
@@ -94,20 +95,9 @@ func lookupPullRequest(ctx context.Context, cfg *config.Config, raw string) web.
 	link.repo = project.GitHubRepository(projectID)
 	ctx, cancel := context.WithTimeout(ctx, prLookupTimeout)
 	defer cancel()
-	endpoint := fmt.Sprintf("repos/%s/pulls/%d", link.repo, link.number)
-	cmd := exec.CommandContext(ctx, "gh", "api", "--hostname", "github.com", "--method", "GET", endpoint)
-	cmd.WaitDelay = 250 * time.Millisecond
-	cmd.Env = append(cmd.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "GH_DEBUG=")
-	data, err := cmd.Output()
-	if err != nil {
-		return classifyGitHubError(ctx, link, err)
-	}
-	var response githubPullResponse
-	if err := json.Unmarshal(data, &response); err != nil || response.Number != link.number {
-		return invalidGitHubResponse()
-	}
-	if !strings.EqualFold(response.Base.Repo.FullName, link.repo) {
-		return prLookupFailure("unconfigured", "GitHub returned a pull request for a different repository. Check the project's github_repo setting.")
+	response, failure := requestGitHubPull(ctx, link)
+	if failure.Status != "" {
+		return failure
 	}
 	pr := &web.GitHubPRInfo{
 		URL: link.url(), Repo: link.repo, Number: link.number, Title: response.Title,
@@ -138,6 +128,30 @@ func lookupPullRequest(ctx context.Context, cfg *config.Config, raw string) web.
 		return invalidGitHubResponse()
 	}
 	return web.PRLookupResult{Status: "found", PR: pr}
+}
+
+func requestGitHubPull(ctx context.Context, link githubPRLink) (githubPullResponse, web.PRLookupResult) {
+	endpoint := fmt.Sprintf("repos/%s/pulls/%d", link.repo, link.number)
+	cmd := exec.CommandContext(ctx, "gh", "api", "--hostname", "github.com", "--method", "GET", endpoint)
+	cmd.WaitDelay = 250 * time.Millisecond
+	cmd.Env = append(cmd.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "GH_DEBUG=")
+	data, err := cmd.Output()
+	if err != nil {
+		return githubPullResponse{}, classifyGitHubError(ctx, link, err)
+	}
+	var response githubPullResponse
+	if err := json.Unmarshal(data, &response); err != nil || response.Number != link.number {
+		return githubPullResponse{}, invalidGitHubResponse()
+	}
+	if !strings.EqualFold(response.Base.Repo.FullName, link.repo) {
+		return githubPullResponse{}, prLookupFailure("unconfigured", "GitHub returned a pull request for a different repository. Check the project's github_repo setting.")
+	}
+	return response, web.PRLookupResult{}
+}
+
+func (r githubPullResponse) provesDeliveryMerge(link githubPRLink, pr runoutput.PullRequest) bool {
+	return r.Merged && r.State == "closed" && strings.EqualFold(r.Head.Repo.FullName, link.repo) &&
+		r.Head.Ref == pr.HeadBranch && strings.EqualFold(r.Head.SHA, pr.HeadSHA) && r.Base.Ref == pr.BaseBranch
 }
 
 func validPRBranch(ctx context.Context, branch string) bool {

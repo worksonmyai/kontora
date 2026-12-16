@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/worksonmyai/kontora/internal/githubrepo"
 )
 
 // Keep settings within the integer range accepted by Lua's JSON decoder.
@@ -74,8 +77,31 @@ func (c *Config) pluginWaitPorts(node WorkflowNode) (workflowPortPolicy, error) 
 	if err := validateSettings(node.With, mode.Fields); err != nil {
 		return workflowPortPolicy{}, err
 	}
+	if _, err := node.GitHubDeliveryRepo(); err != nil {
+		return workflowPortPolicy{}, err
+	}
 	ports := append(slices.Clone(mode.Ports), "timeout")
 	return workflowPortPolicy{required: ports}, nil
+}
+
+var hostnamePattern = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
+
+// GitHubDeliveryRepo returns the explicit repository for a delivery-mode wait.
+// An empty repository without an error means the wait does not use delivery mode.
+func (n WorkflowNode) GitHubDeliveryRepo() (string, error) {
+	if n.Mode != "github/checks" {
+		return "", nil
+	}
+	values, err := decodeJSONSettings(n.With)
+	if err != nil || values["commit_source"] != "delivery" {
+		return "", err
+	}
+	repo, _ := values["repo"].(string)
+	host, name, ok := strings.Cut(repo, "/")
+	if !ok || len(host) > 253 || !hostnamePattern.MatchString(host) || !githubrepo.ValidSlug(name) {
+		return "", fmt.Errorf("with.commit_source: delivery requires with.repo in HOST/OWNER/REPO format")
+	}
+	return repo, nil
 }
 
 func (c *Config) pluginActionPorts(node WorkflowNode) (workflowPortPolicy, error) {

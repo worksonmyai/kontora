@@ -240,9 +240,16 @@ slash-separated paths relative to the worktree without traversal. Kontora stores
 only the reference. Use a durable URL if the worktree may be removed.
 
 The daemon saves outputs in `history[].outputs` only after successful
-finalization. Reporting an output grants no write permission and cannot change
-routing, publish anything, or release a deployment wait. Object key order does
-not affect an equivalent resubmission, but list order does.
+finalization. The Done badge can use a saved `commit` or `pull_request` from the
+current workflow execution. A `github/checks` wait with
+`with.commit_source: delivery` selects its commit from those fields in the
+preceding executable's report. For that wait, set `commit.sha` to the pushed
+commit unless you report its pull request head. Neither feature uses the output
+lists.
+
+Reporting an output grants no write permission and cannot publish anything or
+release a deployment wait. Object key order does not affect an equivalent
+resubmission, but list order does.
 
 For rollout, upgrade CLI readers and writers first, then the daemon. Older
 validators reject the new list keys. Update configured stage prompts last,

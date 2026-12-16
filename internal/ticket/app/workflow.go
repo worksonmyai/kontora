@@ -276,6 +276,32 @@ func validateWorkflowWait(t *ticket.Ticket) error {
 	return nil
 }
 
+// ValidateDeliveryWaitEvidence checks what the host must have frozen at entry,
+// regardless of the GitHub plugin's descriptor. Callers still check live workspace identity.
+func ValidateDeliveryWaitEvidence(graph *config.WorkflowGraph, w *ticket.WorkflowWait) error {
+	if w.Kind != "github/checks" {
+		return nil
+	}
+	if !w.DeliveryCommitRequired {
+		// Older saved waits only recorded the source in the workflow definition.
+		if graph == nil {
+			return nil
+		}
+		node, _ := graph.Node(w.NodeID)
+		repo, err := node.GitHubDeliveryRepo()
+		if err != nil || repo == "" {
+			return err
+		}
+	}
+	if w.RequiredCommit == "" {
+		return fmt.Errorf("GitHub checks in delivery mode require a commit frozen at entry; use workflow-restart to arm the wait again")
+	}
+	if w.Worktree == "" {
+		return fmt.Errorf("GitHub checks in delivery mode require a worktree with branch %q checked out; use workflow-restart to arm the wait again", w.Branch)
+	}
+	return nil
+}
+
 func retryWorkflowWait(cfg *config.Config, t *ticket.Ticket) error {
 	if err := validateWorkflowWait(t); err != nil {
 		return err
@@ -290,6 +316,9 @@ func retryWorkflowWait(cfg *config.Config, t *ticket.Ticket) error {
 	identity.GraphState.Continuation = false
 	if err := ValidateWorkflowReentry(cfg, identity); err != nil {
 		return err
+	}
+	if err := ValidateDeliveryWaitEvidence(cfg.Pipelines[t.Pipeline].Graph, w); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidState, err)
 	}
 	// Pickup may pause after a wait fires but before it binds an invocation.
 	// Retry can requeue that continuation, not a pending scheduler-owned wait.

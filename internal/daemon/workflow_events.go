@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/ticket"
@@ -265,11 +266,13 @@ func (d *Daemon) releaseApplication(t *ticket.Ticket, path string, receipt *tick
 	}
 	w := s.Wait
 	plugin := ticket.IsPluginWaitKind(w.Kind)
+	cfg := d.config()
+	graph := cfg.Pipelines[t.Pipeline].Graph
+	if err := app.ValidateDeliveryWaitEvidence(graph, w); err != nil {
+		return nil, workflowReleaseConflict(err.Error())
+	}
 	if !plugin {
-		if workflowControlPending(d.config(), t.ID) {
-			return nil, d.workflowControlJournalConflict(t.ID)
-		}
-		if err := d.checkAcceptedWaitRelease(t, path, receipt.ID); err != nil {
+		if err := d.checkNonPluginReleaseAuthority(cfg, t, path, receipt.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -283,13 +286,11 @@ func (d *Daemon) releaseApplication(t *ticket.Ticket, path string, receipt *tick
 	if !w.Deadline.IsZero() && !d.waitNow().Before(w.Deadline) {
 		return nil, workflowReleaseConflict("wait deadline has elapsed")
 	}
-	cfg := d.config()
 	if plugin {
 		if err := d.checkPluginReleaseAuthority(t); err != nil {
 			return nil, err
 		}
 	}
-	graph := cfg.Pipelines[t.Pipeline].Graph
 	fingerprint, err := workflowFingerprint(cfg, t, graph)
 	if err != nil || fingerprint != s.DefinitionFingerprint {
 		return nil, workflowReleaseConflict("workflow definition changed")
@@ -332,6 +333,13 @@ func (d *Daemon) prepareReleaseDestination(t *ticket.Ticket, after *pipeline.Gra
 	proposed := *after
 	proposed.State = after.State.Clone()
 	return d.prepareControlWait(t, &proposed)
+}
+
+func (d *Daemon) checkNonPluginReleaseAuthority(cfg *config.Config, t *ticket.Ticket, path, receiptID string) error {
+	if workflowControlPending(cfg, t.ID) {
+		return d.workflowControlJournalConflict(t.ID)
+	}
+	return d.checkAcceptedWaitRelease(t, path, receiptID)
 }
 
 func (d *Daemon) checkPluginReleaseAuthority(t *ticket.Ticket) error {
@@ -744,16 +752,21 @@ func (d *Daemon) applyWorkflowEvent(event *workflowEvent, application *workflowE
 	if len(event.TriggerChain) != 0 {
 		ctx = context.WithValue(ctx, botTriggerChainKey{}, event.TriggerChain)
 	}
-	saved, err := d.patchWorkflowWaitContext(ctx, t, path, func(current *ticket.Ticket) error {
-		if current.Status != ticket.StatusPaused || current.GraphState.Wait.Disarmed || current.GraphState.Wait.Phase != "pending" {
+	saved, err := d.patchWorkflowWaitGraphContext(ctx, t, path, func(current *ticket.Ticket, graph *config.WorkflowGraph) error {
+		w := current.GraphState.Wait
+		if current.Status != ticket.StatusPaused || w.Disarmed || w.Phase != "pending" {
 			return errExecutionChanged
 		}
-		if err := validateReleaseWorkspace(current, current.GraphState.Wait); err != nil {
+		if err := app.ValidateDeliveryWaitEvidence(graph, w); err != nil {
+			return err
+		}
+		if err := validateReleaseWorkspace(current, w); err != nil {
 			return err
 		}
 		after := application.After
 		after.State = after.State.Clone()
-		if w := after.State.Wait; after.Wait != nil && w != nil {
+		// An already disarmed destination records an arming failure, not a usable checkout.
+		if w := after.State.Wait; after.Wait != nil && w != nil && !w.Disarmed {
 			if err := validateWaitWorkspaceProgress(current, w); err != nil {
 				return fmt.Errorf("arm workflow wait %q: %w", w.NodeID, err)
 			}

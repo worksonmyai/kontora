@@ -195,7 +195,7 @@ func validateVersionResult(result Result, version int) error {
 		if (version != GraphResultVersion && version != WaitResultVersion) || result.Outcome != "complete" {
 			return fmt.Errorf("outputs require a complete graph result (version 2 or 3)")
 		}
-		if err := validateOutputs(result.Outputs); err != nil {
+		if err := ValidateOutputs(result.Outputs); err != nil {
 			return err
 		}
 	}

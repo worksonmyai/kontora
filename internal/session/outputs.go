@@ -48,7 +48,11 @@ func validBranchName(name string) bool {
 	return true
 }
 
-func validateOutputs(outputs *runoutput.Outputs) error {
+// ValidateOutputs checks the shape of a delivery report without verifying its Git or GitHub claims.
+func ValidateOutputs(outputs *runoutput.Outputs) error {
+	if outputs == nil {
+		return fmt.Errorf("outputs requires at least one delivery output")
+	}
 	commit, pr := outputs.Commit, outputs.PullRequest
 	if commit != (runoutput.Commit{}) {
 		if !validCommitSHA(commit.SHA) {

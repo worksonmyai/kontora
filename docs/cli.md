@@ -1147,9 +1147,15 @@ reference. Use a durable URL if the reference must survive worktree removal.
 
 Kontora records outputs in `history[].outputs` in ticket detail and
 `kontora view --json` only after successful finalization. Outputs belong to the
-invocation that reported them. They cannot change workflow routing or authorize
-or trigger publication. A deployment output records a past observation and
-cannot replace the receipt needed to release a deployment wait.
+invocation that reported them. The [Done badge](api.md#ticket-branch-fields) can
+use a saved `commit` or `pull_request` from the current workflow execution. A
+[GitHub checks wait](plugins.md#wait-for-the-pushed-commit) with
+`commit_source: delivery` selects its commit from those fields in the preceding
+executable's report. Neither feature uses the output lists.
+
+Reporting does not authorize writes or trigger publication. A deployment output
+records a past observation and cannot replace the receipt needed to release a
+deployment wait.
 
 On resume or retry, check for existing delivery work before repeating a write.
 For the same invocation, the CLI ignores JSON object key order when comparing

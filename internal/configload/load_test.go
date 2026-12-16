@@ -192,6 +192,48 @@ func TestLoadScripts(t *testing.T) {
 	}
 }
 
+func TestLoadPluginWebViews(t *testing.T) {
+	dir := t.TempDir()
+	const source = `return require('kontora').plugin {
+  name = 'script-name', version = '1',
+  web_views = {
+    {id='review-ci', kind='human_review_queue', label='Review CI'},
+    {id='review', kind='human_review_queue', label='Review outcomes'},
+  },
+}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "review.lua"), []byte(source), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "none.lua"), []byte(validScript), 0o600))
+	path := filepath.Join(dir, "config.yaml")
+	input := fmt.Sprintf(`agents: {claude: {binary: claude}}
+plugins_dir: %q
+plugins:
+  z-review: {path: review.lua}
+  a-review: {path: review.lua}
+  b-none: {path: none.lua}
+`, dir)
+	require.NoError(t, os.WriteFile(path, []byte(input), 0o600))
+	cfg, plugins, err := (Loader{}).LoadPlugins(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(plugins.Close)
+
+	const kind = pluginwire.WebViewKindHumanReviewQueue
+	want := []config.PluginWebViewInfo{
+		{Plugin: "a-review", ID: "review", Kind: kind, Label: "Review outcomes"},
+		{Plugin: "a-review", ID: "review-ci", Kind: kind, Label: "Review CI"},
+		{Plugin: "z-review", ID: "review", Kind: kind, Label: "Review outcomes"},
+		{Plugin: "z-review", ID: "review-ci", Kind: kind, Label: "Review CI"},
+	}
+	views := cfg.PluginWebViews()
+	require.Equal(t, want, views)
+	views[0].Label = "Not applied"
+	plugins["a-review"].Descriptor.WebViews[1].Label = "Not applied either"
+	require.Equal(t, want, cfg.PluginWebViews())
+
+	draft, err := LoadRemoteDraft(strings.NewReader(input))
+	require.NoError(t, err)
+	require.Equal(t, []config.PluginWebViewInfo{}, draft.PluginWebViews())
+}
+
 const stateScript = `local k = require('kontora')
 return k.plugin {name = 'ci', waits = {{
 	mode = 'test', ports = {'pass'}, default_poll = '1s', min_poll = '1s',

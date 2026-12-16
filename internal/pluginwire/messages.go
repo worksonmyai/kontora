@@ -10,6 +10,7 @@ type Descriptor struct {
 	ChannelTypes []ChannelTypeDescriptor `json:"channel_types"`
 	WaitModes    []WaitModeDescriptor    `json:"wait_modes"`
 	Actions      []ActionDescriptor      `json:"actions"`
+	WebViews     []WebViewDescriptor     `json:"web_views,omitempty"`
 	Events       []string                `json:"events,omitempty"`
 	Capabilities []string                `json:"capabilities"`
 }
@@ -46,6 +47,12 @@ type ActionDescriptor struct {
 	Doc    string   `json:"doc,omitempty"`
 	Ports  []string `json:"ports"`
 	Fields []Field  `json:"fields"`
+}
+
+type WebViewDescriptor struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
 }
 
 type Event struct {

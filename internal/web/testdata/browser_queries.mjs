@@ -262,11 +262,12 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
     const rowsInColumn = key => Object.hasOwn(byColumn, key) ? byColumn[key] : [];
     const eligible = (grouped ? rowsInColumn(query.column) : []).filter(t => primary(t) && t.kontora === true && t.can_control !== false && !active(t) &&
       (t.status === 'open' ? !t.scheduled_at && t.kind !== 'epic' : t.status === 'human_review' && !passive(t)));
-    const groups = new Map();
+    const groups = new Map(), ticketGroups = new Map();
     if (grouped) {
       const groupOf = query.group_by === 'day' ? dayGrouper(query.day, query.time_zone, query.column) : t => [`project:${projectName(t)}`, 0];
       for (const t of rowsInColumn(query.column)) {
         const [key, order] = groupOf(t);
+        ticketGroups.set(t, key);
         if (!groups.has(key)) groups.set(key, { key, order, rows: [] });
         groups.get(key).rows.push(t);
       }
@@ -289,10 +290,14 @@ export function scopedQueries({ records, sources, config, projectName, projectFo
       const rows = group ? candidates.filter(t => groups.get(resolved)?.rows.includes(t)) : candidates;
       const key = pageKey(query, column, group);
       const offset = pageOffset(window.continue, key);
-      const snapshot = createHash('sha256').update(stableJSON([resolved || '', rows.map(t => [folderOf(t), t.id])])).digest();
+      const includeGroups = grouped && column === query.column && !group;
+      const snapshot = createHash('sha256').update(stableJSON([resolved || '', rows.map(t =>
+        includeGroups ? [folderOf(t), t.id, ticketGroups.get(t)] : [folderOf(t), t.id])])).digest();
       stale ||= !!window.continue && window.continue !== continuation(key, offset, snapshot);
+      const page = rows.slice(offset, offset + limit);
       return { column, ...(group ? { group } : {}), total: rows.length,
-        tickets: rows.slice(offset, offset + limit).map(projectSnapshot),
+        tickets: page.map(projectSnapshot),
+        ...(includeGroups && page.length ? { ticket_groups: page.map(t => ticketGroups.get(t)) } : {}),
         ...(offset + limit < rows.length ? { continue: continuation(key, offset + limit, snapshot) } : {}) };
     });
     if (stale) return { stale };

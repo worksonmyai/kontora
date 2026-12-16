@@ -208,7 +208,7 @@ export function boardActivityFixture(records, config = {}) {
 
 function listProjection(record) {
   const result = structuredClone(record);
-  for (const field of ['body', 'description', 'description_tail', 'history', 'notes', 'last_error', 'last_log', 'summary', 'final_summary', 'run_preview']) delete result[field];
+  for (const field of ['body', 'description', 'description_tail', 'history', 'notes', 'last_error', 'last_log', 'summary', 'final_summary', 'review_revision', 'run_preview']) delete result[field];
   if (record.source !== 'primary') {
     for (const field of ['blocks', 'children']) delete result[field];
   }
@@ -387,7 +387,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
   const requests = [], mutations = [], sockets = [], socketRoutes = [], messages = [], terminalInputs = [], violations = [], expectedHTTPFailures = [];
   const descriptionWrites = [], pendingResizes = [], pickupRequests = [], enqueued = [], artifactReads = [];
   const uploads = [], stylesheetRequests = [], authNavigations = [];
-  const boardQueries = [], archiveQueries = [], ticketLookups = [];
+  const boardQueries = [], archiveQueries = [], ticketLookups = [], reviewCompletions = [];
   const rawOutputs = new Map(Object.entries(options.rawOutputs || {
     'kon-done/code/0': 'Recorded occurrence zero: failed code visit.\n',
     'kon-done/code/1': 'Recorded occurrence one: completed code visit.\n',
@@ -410,6 +410,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
     changesWait: null, changesFailure: null, lifecycleWait: null, lifecycleFailure: null,
     // Keys are exact request paths. Refusals persist; post-write failures are consumed once.
     lifecycleRefusals: new Map(), lifecyclePostWriteFailures: new Map(), lifecycleAckWait: null,
+    reviewTransportFailures: new Map(), // Exact POST paths; one-shot 'before-write' or 'after-write' disconnects.
     noteWait: null, noteDispatchWait: null, noteFailure: null, noteLoseResponse: false,
     assistantCreateWait: null, assistantCreateFailure: null, assistantMissingThreads: new Set(options.assistantMissingThreads || []),
     uploadWait: null, uploadResponse: options.uploadResponse || null, stylesheetFailures: options.stylesheetFailures || 0, rawFailures: new Map(),
@@ -1169,7 +1170,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
     }
     const exactPrimary = method === 'GET' && path.match(/^\/api\/ticket\/([^/]+)$/);
     const match = exactPrimary ? [path, undefined, exactPrimary[1]] :
-      path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|claim|move|pause|retry|init|run|schedule|set-stage))?$/);
+      path.match(/^\/api(?:\/sources\/([^/]+))?\/tickets\/([^/]+)(?:\/(cost|chain|changes|logs|activity|claim|move|pause|retry|init|run|schedule|set-stage|review-complete))?$/);
     if (match) {
       const folder = match[1] ? decodeURIComponent(match[1]) : 'primary';
       const id = decodeURIComponent(match[2]), action = match[3];
@@ -1182,6 +1183,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       if (method === 'GET' && !action) {
         const detail = isArchived(record) ? { ...record, status: 'archived', archived_from: record.archived_from ??
           (['archived', 'closed'].includes(record.status) ? '' : record.status) } : { ...record };
+        if (folder !== 'primary') delete detail.review_revision;
         const moving = folder !== 'primary' && record.can_claim;
         if (record.kontora && (moving || (folder === 'primary' && record.status === 'open' && !record.scheduled_at))) {
           detail.run_preview ??= runPreview(record, moving);
@@ -1292,6 +1294,35 @@ export function fixtures({ base, assets, engine }, options = {}) {
               tape: { events, model: events.findLast(event => event.kind === 'model')?.model } });
           }
         }
+      }
+      if (method === 'POST' && action === 'review-complete') {
+        const body = request.postDataJSON();
+        assert.deepEqual(Object.keys(body), ['review_revision']);
+        assert.ok(typeof body.review_revision === 'string' && body.review_revision);
+        reviewCompletions.push({ path, body });
+        if (record.status !== 'human_review' || !record.kontora || !record.can_control || active(record) || isArchived(record) ||
+            !record.final_summary?.trim() || record.review_revision !== body.review_revision) {
+          expectedHTTPFailures.push(url.href);
+          return json(route, { error: 'The reviewed ticket or outcome changed' }, 409);
+        }
+        const disconnect = behavior.reviewTransportFailures.get(path);
+        behavior.reviewTransportFailures.delete(path);
+        const loseResponse = () => {
+          expectedHTTPFailures.push(url.href);
+          return route.abort('failed');
+        };
+        if (disconnect === 'before-write') {
+          if (behavior.lifecycleAckWait) await behavior.lifecycleAckWait;
+          return loseResponse();
+        }
+        const before = structuredClone(record);
+        const updated = { ...before, status: 'done', execution_active: false, last_error: '', completed_at: stamp, updated_at: stamp };
+        for (const field of ['review_revision', 'scheduled_at', 'annotation_return_status']) delete updated[field];
+        put(updated);
+        mutations.push({ method, path, body, before, ticket: structuredClone(updated) });
+        if (behavior.lifecycleAckWait) await behavior.lifecycleAckWait;
+        if (disconnect === 'after-write') return loseResponse();
+        return json(route, updated);
       }
       if (method === 'POST' && ['move', 'pause', 'retry', 'init', 'run', 'schedule', 'set-stage'].includes(action)) {
         const body = request.postData() ? request.postDataJSON() : {};
@@ -1581,7 +1612,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
   }
   return { install, api, config, configWrites, records, definitions, runs, receipts, runReceipts, assistantThreads, botChats, requests, mutations, sockets, socketRoutes, messages, violations, behavior, expectedHTTPFailures, releaseConfig, descriptionWrites, pendingResizes, terminalMarkers, writeTerminalMarker,
     holdSnapshot, holdDetail, holdRead, pendingSnapshot, releaseReads, pickupRequests, enqueued, artifactReads, terminalInputs,
-    boardQueries, archiveQueries, ticketLookups,
+    boardQueries, archiveQueries, ticketLookups, reviewCompletions,
     uploads, stylesheetRequests, authNavigations, rawOutputs,
     get rawConfig() { return rawConfig; }, set rawConfig(content) { rawConfig = content; } };
 }

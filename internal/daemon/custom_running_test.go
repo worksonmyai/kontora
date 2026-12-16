@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/worksonmyai/kontora/internal/config"
-	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/watcher"
@@ -145,8 +144,8 @@ func TestCustomRunningCollectWaitAnalyze(t *testing.T) {
 	stop()
 	events := recorder.sends(t)
 	require.Len(t, events, 1)
+	assert.Equal(t, active.ID, events[0].TicketID)
 	assert.Equal(t, string(awaitingData), events[0].To)
-	assert.Equal(t, notify.OriginDaemon, recorder.lastFor(t, active.ID).Origin)
 }
 
 func TestCustomRunningWatcherIdentity(t *testing.T) {

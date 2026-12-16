@@ -1,6 +1,8 @@
 # Plugin development
 
-A Kontora plugin is one Lua 5.1 script. It can define notification channels, polling waits, workflow actions, lifecycle event handlers, and a diagnostic callback. See [Plugins](plugins.md) for configuration and bundled examples.
+A Kontora plugin is one Lua 5.1 script. Plugins can declare web views,
+notification channels, polling waits, workflow actions, lifecycle event handlers,
+and a diagnostic callback. See [Plugins](plugins.md) for configuration and bundled examples.
 
 ## Start a script
 
@@ -47,6 +49,7 @@ return k.plugin {
 | `waits` | Optional list of wait mode declarations. |
 | `channels` | Optional list of channel type declarations. |
 | `actions` | Optional list of action declarations. |
+| `web_views` | Optional list of [web view declarations](#add-a-human-review-queue). |
 | `on` | Optional table that maps lifecycle event names to handler functions. |
 | `doctor` | Optional `function(plugin)` that returns diagnostic rows. |
 
@@ -72,6 +75,57 @@ Each `settings` list describes the `with` map at that level. In the JSON descrip
 | `enum` | Nonempty list of allowed values, for `string` only. If present, `default` must match one of them. |
 | `sensitive` | If `true`, `kontora config` masks the setting. The value is still stored in YAML. Do not put credentials in `with`. |
 | `doc` | Optional description string. |
+
+### Add a Human review queue
+
+Add `web_views` to `k.plugin`:
+
+```lua
+web_views = {
+  { id = "review", kind = "human_review_queue", label = "Review outcomes" },
+},
+```
+
+Each entry requires exactly three string fields:
+
+| Field | Value |
+|-------|-------|
+| `id` | A lowercase slug that starts with a letter, such as `review-outcomes`. It must be unique within the configured plugin. The key under `plugins` and the `id` identify the view together. |
+| `kind` | `human_review_queue`, the only supported kind. |
+| `label` | A single-line label of 1 to 64 characters without surrounding whitespace. Kontora renders it as text. |
+
+Kontora owns the queue's placement, filters, order, and controls. The declaration
+cannot supply URLs, callbacks, or browser code.
+
+Upgrade every Kontora process that loads the script, including the daemon and
+local CLI, before enabling `web_views`. Older versions reject the key.
+
+Download [`review-outcomes.lua`](examples/plugins/review-outcomes.lua) and check
+it with `kontora plugin check ./review-outcomes.lua`. Copy the script to your
+`plugins_dir` and add it to the [plugin config](plugins.md#enable-a-plugin):
+
+```yaml
+plugins:
+  review-outcomes:
+    path: review-outcomes.lua
+```
+
+The board reads the applied `web_views` from [`GET /api/config`](api.md#plugins).
+A successful reload updates the board without a page reload. Removing a view
+hides its launcher and closes any review session opened from that view. If
+Kontora rejects the reload, the previous config and views stay active.
+
+Open **Review outcomes** from the primary **Human review** column on desktop or
+phone. If several views are enabled, select **Review views** and choose one.
+The queue uses the column's filters and board order when you open it. It includes
+matching primary tickets from all pages. Tickets that enter the column later do
+not join the open session.
+
+The queue shows one **Final Outcome** at a time. **Skip** advances without
+changing the ticket. The skipped ticket can appear in the next session.
+For eligible tickets, **Mark done** uses [conditional review completion](api.md#review-completion).
+If a ticket has no Final Outcome, you can select **Open ticket** or **Skip**,
+but **Mark done** is unavailable.
 
 ### Poll a wait mode
 

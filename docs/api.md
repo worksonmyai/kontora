@@ -46,6 +46,7 @@ When the web server is enabled, the following endpoints are exposed:
 | `POST /api/tickets/{id}/set-stage` | Select a stage or executable graph node (`{"stage": "..."}` body). |
 | `POST /api/tickets/{id}/schedule` | Set or clear the ticket's future pickup time (`{"scheduled_at": "<RFC 3339>"}` or `{"clear": true}` body). A `scheduled_at` that is malformed or already past answers 400. Clearing is refused only while the ticket is running. Answers the updated ticket. See [scheduled pickup](tickets.md#scheduled-pickup). |
 | `POST /api/tickets/{id}/move` | Set ticket status (`{"status": "..."}` body). |
+| `POST /api/tickets/{id}/review-complete` | Move an inspected ticket to Done if its review revision still matches. See [Review completion](#review-completion). |
 | `GET /api/tickets/archived` | List every primary Archive row. The response is unchanged for existing clients. |
 | `GET /api/archive/count` | Count primary archived tickets. Returns `{"count": 123}` without rows. |
 | `POST /api/archive/query` | Read a filtered, sorted Archive page. See [Archive](#archive). |
@@ -181,17 +182,24 @@ reported `false` or `0` is a value; an omitted key is unavailable.
 
 ### Plugins
 
-`GET /api/config` includes these arrays when configured plugins provide types:
+When configured plugins provide these declarations, `GET /api/config` returns
+them from the applied config:
 
 | Field | Entry |
 |-------|-------|
 | `channel_types` | `{type, plugin, secret, fields}`. `secret` says whether the type requires a credential. |
 | `wait_modes` | `{mode, plugin, fields, ports, needs, default_poll, min_poll}`. `needs` may be absent. `ports` lists only the script's ports. The graph must also define an edge for `timeout`. |
 | `action_modes` | `{mode, plugin, fields, ports}`. `ports` lists the outcomes declared by the action. |
+| `web_views` | `{plugin, id, kind, label}`. `id` is local to the configured plugin. The supported `kind` is `human_review_queue`. Render `label` as text. |
 
 `type` and `mode` are qualified names. `plugin` is the config key. Each `fields`
 entry lists `name`, `type`, and optional `required`, `enum`, and `sensitive`.
-The arrays expose schemas, not configured values or credentials.
+These entries do not include configured values or credentials.
+
+Use `web_views` from `GET /api/config` to discover views. Refetch the config on
+`config_reloaded`. A successful reload can add, change, or remove views. A rejected
+reload leaves the previous views active. `GET /api/plugins` reports runtime status,
+not the view catalog. See [web view declarations](plugin-development.md#add-a-human-review-queue).
 
 `GET /api/plugins` returns an array of status objects. Each includes `name`
 (the config key), `bundled`, and `status` (`loaded` or `error`). An entry may
@@ -1435,6 +1443,35 @@ The four relation endpoints take the same body, `{"related": [...]}`, and answer
 
 A link is written to both tickets, one file at a time, because two markdown files cannot be written together. When the second write fails the error names both tickets and which one was already changed, and repeating the request repairs the missing side.
 
+## Review completion
+
+Read `GET /api/ticket/{id}` with the full primary ticket ID. Eligible ticket
+details include an opaque `review_revision` from the same fresh file read as the
+Final Outcome (`final_summary`). The revision covers the frontmatter and body.
+Even an unrelated edit can invalidate it.
+Use the revision from the detail you inspected, not a board card or an event.
+
+To move the reviewed ticket to Done, send `POST /api/tickets/{id}/review-complete`:
+
+```json
+{"review_revision":"..."}
+```
+
+The ticket must still be in `human_review`, have a Final Outcome, and have no
+active execution or wait. If the revision is stale or the ticket is no longer
+eligible, Kontora returns `409 Conflict` without applying the Done transition or
+its side effects. Read the ticket again and inspect the outcome before another
+attempt.
+
+Kontora checks the revision when it rereads the file to save the change. The
+board lock only protects writers that take it. A direct file edit after that
+read can still race the write.
+
+If the POST result is unknown, read the same ticket with `GET /api/ticket/{id}`
+to check its current status. The original request may have succeeded. Do not
+replay the POST automatically or fall back to `/move`. Require a fresh inspection
+before offering another completion.
+
 ## Description and full-body updates
 
 Send `{"description":"# Title\n\nNew description.\n\n"}` to replace the prefix before the first recognized `## Notes` line. Recognition ignores surrounding whitespace. The server preserves everything from that heading onward, including later sections and unknown note formatting. Description and note writes share a transaction, so a stale description draft cannot remove acknowledged notes.
@@ -1536,6 +1573,10 @@ The response reports column, source, and facet counts before limiting rows. Colu
 For `desktop`, `project_status` breaks down the project facet totals into `running`, `open`, and `human_review`. `has_running` reports whether the project has any running tickets in available folders, regardless of board filters. The API omits zero counts and false flags.
 
 `phone-home` reports `:progress` and `:input` column totals even without preview windows. `phone-column` supports `group_by: "project"` or `"day"`. For day grouping, send `day` as `YYYY-MM-DD` and `time_zone` as an IANA time zone name. `project_pick` and `agent_pick` narrow the phone view independently of the search tokens. Send excluded primary IDs in `excluded` to find which still match `:eligible`. The response lists those IDs in `eligible_excluded` without changing the order, totals, or continuations.
+
+For a `phone-column` window that requests the full column without `group`,
+`ticket_groups` lists the group key for each entry in `tickets`, in the same
+order. If a matching ticket changes groups between pages, the continuation expires.
 
 `GET /api/board/activity` returns `status_counts`, `running_agents`, `agent_running`, and `global_needs_input` for the primary folder without reading board pages.
 

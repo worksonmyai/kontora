@@ -1,8 +1,11 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
@@ -110,6 +113,70 @@ func (s *Service) SetStatus(id string, status ticket.Status) (Result, error) {
 	return mutate(s, func(scoped *Service) (Result, error) { return scoped.setStatus(id, status) })
 }
 
+// ReviewRevision binds the outcome to the entire ticket, including frontmatter
+// that the detail response does not display.
+func ReviewRevision(t *ticket.Ticket) (string, error) {
+	switch {
+	case t.HasOwnershipMetadata():
+		return "", fmt.Errorf("%w: ticket %s is managed", ErrInvalidState, t.ID)
+	case t.Status != ticket.StatusHumanReview || strings.TrimSpace(t.FinalSummary) == "":
+		return "", fmt.Errorf("%w: ticket %s must be in Human review and have a Final Outcome", ErrInvalidState, t.ID)
+	case t.InvocationID != "" || t.GraphState != nil && t.GraphState.Continuation:
+		return "", fmt.Errorf("%w: execution or a workflow wait owns ticket %s", ErrInvalidState, t.ID)
+	}
+	if err := validateStatusMove(t, t.ID, ticket.StatusDone); err != nil {
+		return "", err
+	}
+	data, err := t.Marshal()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// CheckReviewPrecondition validates an optional expected revision against the
+// repository's save-time reread, before it applies the proposed change.
+func (st *StoredTicket) CheckReviewPrecondition(current *ticket.Ticket) error {
+	if st.ExpectedReviewRevision == "" {
+		return nil
+	}
+	return checkReviewRevision(current, st.ExpectedReviewRevision)
+}
+
+func checkReviewRevision(t *ticket.Ticket, expected string) error {
+	revision, err := ReviewRevision(t)
+	if err != nil {
+		return err
+	}
+	if revision != expected {
+		return fmt.Errorf("%w: ticket %s changed; inspect the Final Outcome again", ErrInvalidState, t.ID)
+	}
+	return nil
+}
+
+// CompleteReview checks the exact stored ticket and daemon execution state in
+// the same mutation scope as the Done transition.
+func (s *Service) CompleteReview(id, expected string, checkExecution func(*ticket.Ticket) error) (Result, error) {
+	return mutate(s, func(scoped *Service) (Result, error) {
+		st, err := scoped.mutationTicket(id)
+		if err != nil {
+			return Result{}, err
+		}
+		if err := checkReviewRevision(st.Ticket, expected); err != nil {
+			return Result{}, err
+		}
+		if checkExecution != nil {
+			if err := checkExecution(st.Ticket); err != nil {
+				return Result{}, err
+			}
+		}
+		st.ExpectedReviewRevision = expected
+		// Cancellation after unlock could stop a run started by a later Retry.
+		return scoped.applyStatus(st, id, ticket.StatusDone, false)
+	})
+}
+
 func validateStatusMove(t *ticket.Ticket, resolved string, status ticket.Status) error {
 	if err := refuseEpic(t, resolved, "move"); err != nil {
 		return err
@@ -151,7 +218,10 @@ func (s *Service) setStatus(id string, status ticket.Status) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	return s.applyStatus(st, resolved, status, true)
+}
 
+func (s *Service) applyStatus(st *StoredTicket, resolved string, status ticket.Status, cancelRunning bool) (Result, error) {
 	if err := validateStatusMove(st.Ticket, resolved, status); err != nil {
 		return Result{}, err
 	}
@@ -215,7 +285,9 @@ func (s *Service) setStatus(id string, status ticket.Status) (Result, error) {
 	// must have its agent torn down. The status was saved as a daemon
 	// self-write, so the file watcher won't fire to do this for us. No-op
 	// when nothing is running.
-	s.runtime.Cancel(resolved)
+	if cancelRunning {
+		s.runtime.Cancel(resolved)
+	}
 
 	// A ticket that just reached a terminal status releases whatever waited on
 	// it; one that left a terminal status blocks its dependents again.

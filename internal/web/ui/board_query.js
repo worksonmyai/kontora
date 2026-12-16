@@ -2,6 +2,9 @@ const BOARD_PAGE_SIZE = 50;
 const BOARD_REFRESH_DELAY = 40;
 const windowKey = (column, group = '') => JSON.stringify([column, group]);
 
+export const compareScopedBoardGroups = (a, b) => b.order - a.order ||
+  a.key.replace(/^project:/, '').toLowerCase().localeCompare(b.key.replace(/^project:/, '').toLowerCase());
+
 export function kontoraBoardQuery() {
   let firstRead;
   let pageRead;
@@ -213,8 +216,7 @@ export function kontoraBoardQuery() {
       }
       accepted = plan;
       this.scopedBoard = { ...data, checkedExclusions: plan.excluded || [] };
-      this._scopedBoardGroups = [...groups.values()].sort((a, b) => b.order - a.order ||
-        a.key.replace(/^project:/, '').toLowerCase().localeCompare(b.key.replace(/^project:/, '').toLowerCase()));
+      this._scopedBoardGroups = [...groups.values()].sort(compareScopedBoardGroups);
       this._scopedBoardPages = pages;
       // Alpine before 3.16.2 drops a binding's second run in one flush. A new but equal list
       // runs the source chips before their x-for row refresh, so they keep the previous row.

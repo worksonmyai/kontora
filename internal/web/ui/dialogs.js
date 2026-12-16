@@ -12,6 +12,7 @@ const dialogStates = [
   ['init', 'initModal'],
   ['move-run', 'moveRunModal'],
   ['archive-mobile', 'archiveMobilePicker'],
+  ['review-queue', 'reviewQueueOpen'],
   ['whats-new', 'whatsNewOpen'],
 ];
 const tabbable = 'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]';
@@ -242,6 +243,7 @@ export function kontoraDialogs() {
               case 'automation-delete': this.automationsCloseDelete(); break;
               case 'archive': this.closeArchivePrompt(); break;
               case 'archive-mobile': this.archiveMobileClosePicker(); break;
+              case 'review-queue': this.closeReviewQueue(); break;
               case 'settings': if (!this.settingsSaving) this.settingsGuardKeepEditing(); break;
               case 'palette': this.paletteEscape(); break;
               case 'workflow-inputs': this.cancelTicketInputDraft(); break;

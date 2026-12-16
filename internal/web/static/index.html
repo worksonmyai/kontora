@@ -1958,6 +1958,60 @@
     </div>
   </div>
 
+  <div data-dialog-layer="review-queue" x-show="reviewQueueOpen" x-effect="reviewQueueSync()" x-cloak
+       class="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4" @click.self="closeReviewQueue()">
+    <section role="dialog" aria-modal="true" aria-labelledby="review-queue-title" data-dialog-panel tabindex="-1"
+             class="flex w-full max-w-[640px] max-h-[calc(100dvh-32px)] flex-col overflow-hidden rounded-xl border border-edge-card bg-surface-900 shadow-xl">
+      <header class="flex items-start justify-between gap-3 border-b border-edge-card px-4 py-3">
+        <div class="min-w-0">
+          <h2 id="review-queue-title" x-ref="reviewQueueHeading" tabindex="-1" data-dialog-initial
+              class="text-base font-semibold text-tx-hi break-words" x-text="reviewQueueTitle()"></h2>
+          <p x-show="reviewQueueCount && reviewQueuePhase !== 'finished'" role="status" class="mt-1 text-xs text-tx-3"
+             x-text="'Ticket ' + (reviewQueueIndex + 1) + ' of ' + reviewQueueCount"></p>
+        </div>
+        <button type="button" @click="closeReviewQueue()" class="shrink-0 rounded-md px-2.5 min-h-11 text-sm text-tx-2 hover:bg-surface-800">Close</button>
+      </header>
+      <div x-ref="reviewQueueScroll" class="min-h-0 overflow-y-auto overscroll-contain px-4 py-4 text-sm">
+        <p x-show="reviewQueuePhase === 'choose'" class="mb-2 text-tx-3">Choose a view for Human review.</p>
+        <template x-for="view in reviewQueuePhase === 'choose' ? reviewQueueViews() : []" :key="JSON.stringify([view.plugin, view.id])">
+          <button type="button" @click="reviewQueueChoose(view)" :aria-label="view.label" :aria-description="view.plugin"
+                  class="flex w-full flex-wrap items-baseline justify-between gap-1 rounded-md px-2.5 py-2 min-h-11 text-left text-tx-hi hover:bg-surface-800">
+            <span class="break-all" x-text="view.label"></span><span class="text-xs text-tx-3 font-mono break-all" x-text="view.plugin"></span>
+          </button>
+        </template>
+        <p x-show="['loading-list', 'loading-ticket', 'writing'].includes(reviewQueuePhase)" role="status" class="text-tx-3"
+           x-text="reviewQueuePhase === 'writing' ? 'Marking ticket done…' : reviewQueuePhase === 'loading-list' ? 'Loading the review queue…' : 'Loading ticket…'"></p>
+        <p x-show="reviewQueuePhase === 'finished'" role="status" class="text-tx-2"
+           x-text="reviewQueueCount ? 'End of the review queue.' : 'No matching primary tickets in Human review.'"></p>
+        <div x-show="reviewQueueTicket" class="min-w-0 break-words">
+          <p class="font-mono text-xs text-tx-3" x-text="reviewQueueTicket?.id"></p>
+          <h3 class="mt-1 text-base font-semibold text-tx-hi" x-text="reviewQueueTicket?.title"></h3>
+          <p x-show="reviewQueueTicket?.status !== 'human_review'" class="mt-3 text-tx-3">This ticket is no longer in Human review.</p>
+          <div x-show="reviewQueueTicket?.status === 'human_review'" class="mt-4">
+            <h4 class="mb-2 font-semibold text-tx-hi">Final Outcome</h4>
+            <div x-show="reviewQueueOutcome()" class="ticket-prose overflow-x-auto" x-effect="reviewQueueRenderOutcome($el)"></div>
+            <p x-show="!reviewQueueOutcome()" class="text-tx-3">This ticket has no Final Outcome.</p>
+            <p x-show="reviewQueueOutcome() && !reviewQueueTicket?.review_revision" class="mt-2 text-tx-3">This ticket cannot be marked done from the queue.</p>
+          </div>
+        </div>
+        <p x-show="reviewQueueErrorMessage()" role="alert" class="mt-2 text-err" x-text="reviewQueueErrorMessage()"></p>
+      </div>
+      <footer x-show="['ready', 'writing', 'refresh', 'list-error'].includes(reviewQueuePhase)"
+              class="flex flex-wrap justify-end gap-2 border-t border-edge-card px-4 py-3">
+        <button type="button" x-show="reviewQueueTicket && reviewQueuePhase !== 'writing'" @click="reviewQueueOpenTicket()"
+                class="rounded-md px-3 min-h-11 text-sm text-tx-2 hover:bg-surface-800">Open ticket</button>
+        <button type="button" x-show="['ready', 'refresh'].includes(reviewQueuePhase)" @click="reviewQueueSkip()"
+                class="rounded-md border border-edge-input px-3 min-h-11 text-sm text-tx-hi hover:bg-surface-800">Skip</button>
+        <button type="button" x-show="reviewQueuePhase === 'list-error' || reviewQueueCanRefresh()"
+                @click="reviewQueuePhase === 'list-error' ? reviewQueueLoad() : reviewQueueRefresh()"
+                class="rounded-md bg-accent px-3 min-h-11 text-sm font-semibold text-accent-fg hover:bg-accent-bright"
+                x-text="reviewQueuePhase === 'list-error' ? 'Try again' : 'Refresh outcome'"></button>
+        <button type="button" x-show="reviewQueueCanComplete()" @click="reviewQueueComplete()"
+                class="rounded-md bg-accent px-3 min-h-11 text-sm font-semibold text-accent-fg hover:bg-accent-bright">Mark done</button>
+      </footer>
+    </section>
+  </div>
+
   <div data-dialog-layer="whats-new" class="whats-new-layer" :class="isMobile ? 'mobile-sheet-viewport' : ''"
        x-show="activeBlockingDialog() === 'whats-new'" x-transition.opacity x-cloak @click.self="whatsNewClose()">
     <div x-show="isMobile" class="mobile-sheet-scrim sheet-scrim" aria-hidden="true" @click="whatsNewClose()"></div>
@@ -3007,7 +3061,12 @@
                       x-transition:leave="transition-opacity duration-100" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0"
                       @click.stop="openCreateModal()"
                       class="text-[10px] font-mono leading-none h-[18px] px-1.5 rounded bg-surface-800 border border-surface-700/50 text-surface-600 hover:text-accent hover:border-accent/30 inline-flex items-center gap-1">+ new</button>
-              <div class="ml-auto flex items-center gap-2">
+              <div class="ml-auto flex min-w-0 items-center gap-2">
+                <template x-if="col.key === 'human_review' && boardScoped && reviewQueueViews().length">
+                  <button type="button" aria-haspopup="dialog" @click="openReviewQueue($event.currentTarget)"
+                          class="truncate rounded-md border border-edge-input px-2 py-1 text-xs text-tx-hi hover:bg-surface-800"
+                          :title="reviewQueueLauncherLabel()" x-text="reviewQueueLauncherLabel()"></button>
+                </template>
                 <template x-if="col.key === 'in_progress' && colNeedsInput(col.key)">
                   <button type="button" class="col-head-attn"
                           @click.stop="boardFilterEdit('is', 'needs-input')"
@@ -7859,7 +7918,13 @@
               <button type="button" class="mobile-control" @click="mobileToggleSelectAll()" :disabled="!mobileCanSelectAll()" x-text="mobileAllSelected() ? 'Deselect All' : 'Select All'"></button>
             </div>
           </template>
-          <h1 data-mobile-list-heading tabindex="-1" x-text="mobileColumnDefinition()?.label || 'Tickets'"></h1>
+          <div :class="mobileColumnKey === 'human_review' && boardScoped && !mobileColumnRouteError && !mobileSelecting && reviewQueueViews().length ? 'flex flex-wrap items-center justify-between gap-x-2' : 'contents'">
+            <h1 data-mobile-list-heading tabindex="-1" x-text="mobileColumnDefinition()?.label || 'Tickets'"></h1>
+            <template x-if="mobileColumnKey === 'human_review' && boardScoped && !mobileColumnRouteError && !mobileSelecting && reviewQueueViews().length">
+              <button type="button" aria-haspopup="dialog" @click="openReviewQueue($event.currentTarget)"
+                      class="mobile-control max-w-full break-words text-accent" x-text="reviewQueueLauncherLabel()"></button>
+            </template>
+          </div>
           <template x-if="mobileColumnRouteError">
             <div><p role="alert" x-text="mobileColumnRouteError"></p><button type="button" class="mobile-control" @click="retryMobileColumnRoute()">Retry list</button></div>
           </template>

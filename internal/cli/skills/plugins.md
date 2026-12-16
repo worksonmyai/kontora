@@ -2,10 +2,10 @@
 
 ## Choose a plugin
 
-Kontora plugins are Lua 5.1 scripts. They add notification channels, polling
-waits, actions for version 2 workflow graphs, and lifecycle event handlers.
-They are separate from coding agent skills and do not add agent tools. The
-daemon runs them with its own permissions, without a separate sandbox.
+Kontora plugins are Lua 5.1 scripts. They add web views, notification channels,
+polling waits, actions for version 2 workflow graphs, and lifecycle event
+handlers. They are separate from coding agent skills and do not add agent tools.
+The daemon runs them with its own permissions, without a separate sandbox.
 
 - To use `slack/message` or `github/checks`, start with the bundled scripts.
   Neither is enabled by default. See `kontora skills show config Plugins` for
@@ -18,6 +18,8 @@ daemon runs them with its own permissions, without a separate sandbox.
   'Lua descriptor', 'Callback inputs' and 'Host functions', are the API
   reference. For ticket events, run
   `kontora skills show plugins 'Subscribe to lifecycle events'`.
+- To add a Human review queue, run
+  `kontora skills show plugins 'Add a Human review queue'`.
 
 Only load scripts the operator trusts. Plugin callbacks can make real requests
 or run local commands. Get approval before changing a live config or running
@@ -132,6 +134,7 @@ Call `k.plugin { ... }` once and return its result. It takes these keys:
 | `waits` | Optional list of wait modes. Each has `mode`, `ports`, `default_poll` and `probe`, and optionally `doc`, `needs`, `min_poll` and `settings`. |
 | `channels` | Optional list of channel types. Each has `type` and `deliver`, and optionally `doc`, `secret` and `settings`. |
 | `actions` | Optional list of actions. Each has `name`, `ports` and `run`, and optionally `doc` and `settings`. |
+| `web_views` | Optional list of web views. Each accepts only the string fields `id`, `kind`, and `label`. |
 | `on` | Optional table from a lifecycle event name to its handler. |
 | `doctor` | Optional `function(plugin)` that returns `{level, name, detail}` rows. `level` is `ok`, `warn` or `fail`. |
 
@@ -155,6 +158,42 @@ declaration's settings.
 | `enum` | Allowed values, for `string` only. |
 | `sensitive` | `true` masks the value in `kontora config`. The value is still in the YAML, so keep credentials out of `with`. |
 | `doc` | Optional description. |
+
+## Add a Human review queue
+
+```lua
+local k = require("kontora")
+
+return k.plugin {
+  name = "review-outcomes",
+  version = "1",
+  web_views = {
+    { id = "review", kind = "human_review_queue", label = "Review outcomes" },
+  },
+}
+```
+
+Use a lowercase slug that starts with a letter for `id`. The ID must be unique
+within the configured plugin. The only supported `kind` is `human_review_queue`.
+Use a single-line `label` of 1 to 64 characters without surrounding whitespace.
+Kontora renders the label as text and owns the view and its controls.
+
+Before enabling the script, upgrade every Kontora process that loads it,
+including the daemon and local CLI. Older versions reject `web_views`.
+Save the script under `plugins_dir` and set `plugins.review-outcomes.path`
+to its filename. Check the applied `web_views` in `GET /api/config`. Each entry
+has `plugin` (the config key), `id`, `kind`, and `label`. A successful reload
+updates the board. A rejected reload keeps the previous config and views.
+
+Open **Review outcomes** from the primary **Human review** column. The queue
+captures the column's matching primary tickets in board order when it opens.
+**Skip** advances in the current session without changing the ticket. A ticket
+without a Final Outcome cannot be marked done from the queue.
+
+**Mark done** uses the normal Done transition with the `review_revision` from
+exact ticket detail. On `409 Conflict`, read the ticket and inspect it again.
+If the result is unknown, read the same ticket to check its status. Do not retry
+automatically. See [Review completion](https://worksonmyai.github.io/kontora/api/#review-completion).
 
 ## Callback inputs
 
@@ -311,6 +350,7 @@ same run.
 - [Plugin development](https://worksonmyai.github.io/kontora/plugin-development/): Lua reference and offline recipes for fake `gh`, loopback Slack, and graph simulation.
 - [Plugins](https://worksonmyai.github.io/kontora/plugins/): setup examples for Slack and GitHub, and reload diagnostics.
 - [Build status example](https://github.com/worksonmyai/kontora/blob/main/docs/examples/plugins/build-status.lua): a polling wait with separate plugin and node settings. The development guide shows how to test it against a local HTTP fixture.
+- [Review outcomes example](https://github.com/worksonmyai/kontora/blob/main/docs/examples/plugins/review-outcomes.lua): a web view declaration without callbacks.
 - [Bundled Slack script](https://github.com/worksonmyai/kontora/blob/main/plugins/slack/plugin.lua) and [bundled GitHub script](https://github.com/worksonmyai/kontora/blob/main/plugins/github/plugin.lua): full channel and wait examples. Read them for reference without calling the real services.
 
 The linked pages may describe a newer version than the installed binary.

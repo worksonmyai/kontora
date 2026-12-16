@@ -67,6 +67,13 @@ type PluginActionModeInfo struct {
 	Ports  []string      `json:"ports"`
 }
 
+type PluginWebViewInfo struct {
+	Plugin string `json:"plugin"`
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Label  string `json:"label"`
+}
+
 type PluginField struct {
 	Name      string   `json:"name"`
 	Type      string   `json:"type"`
@@ -99,6 +106,14 @@ func WithCatalogResolver(resolve CatalogResolver) LoadOption {
 }
 
 func (c *Config) PluginCatalog() Catalog { return c.catalog }
+
+// PluginWebViews returns no views for drafts that skip plugin descriptor checks.
+func (c *Config) PluginWebViews() []PluginWebViewInfo {
+	if catalog, ok := c.catalog.(interface{ WebViews() []PluginWebViewInfo }); ok {
+		return catalog.WebViews()
+	}
+	return []PluginWebViewInfo{}
+}
 
 func (c *Config) ValidateWithResolver(resolve CatalogResolver) error {
 	for _, key := range slices.Sorted(maps.Keys(c.Plugins)) {

@@ -70,11 +70,12 @@ type BoardWindow struct {
 }
 
 type BoardPage struct {
-	Column   string       `json:"column"`
-	Group    string       `json:"group,omitempty"`
-	Tickets  []TicketInfo `json:"tickets"`
-	Total    int          `json:"total"`
-	Continue string       `json:"continue,omitempty"`
+	Column       string       `json:"column"`
+	Group        string       `json:"group,omitempty"`
+	Tickets      []TicketInfo `json:"tickets"`
+	TicketGroups []string     `json:"ticket_groups,omitempty"`
+	Total        int          `json:"total"`
+	Continue     string       `json:"continue,omitempty"`
 }
 
 type BoardCount struct {

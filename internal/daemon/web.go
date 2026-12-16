@@ -116,6 +116,14 @@ func (d *Daemon) ListTickets(opts web.ListTicketsOptions) []web.TicketInfo {
 
 // GetTicket returns detailed info for a single ticket, including the body.
 func (d *Daemon) GetTicket(id string) (web.TicketInfo, error) {
+	return d.getTicket(id, false)
+}
+
+func (d *Daemon) GetTicketDetail(id string) (web.TicketInfo, error) {
+	return d.getTicket(id, true)
+}
+
+func (d *Daemon) getTicket(id string, exactDetail bool) (web.TicketInfo, error) {
 	d.mu.Lock()
 	ts, ok := d.tickets[id]
 	if !ok {
@@ -123,8 +131,22 @@ func (d *Daemon) GetTicket(id string) (web.TicketInfo, error) {
 		return web.TicketInfo{}, web.ErrTicketNotFound
 	}
 	cfg := d.config()
-	info := d.buildTicketInfo(cfg, ts, true)
-	info.BodyHash = ticket.BodyHash(info.Body)
+	dir := expandTilde(cfg.TicketsDir)
+	var revision string
+	if exactDetail && ticket.IsSafeID(id) && filepath.Clean(ts.filePath) == filepath.Join(dir, id+".md") {
+		st, err := store.NewDiskRepo(dir).GetRegular(id)
+		if err != nil {
+			d.mu.Unlock()
+			if errors.Is(err, os.ErrNotExist) {
+				return web.TicketInfo{}, web.ErrTicketNotFound
+			}
+			return web.TicketInfo{}, err
+		}
+		ts = newTicketState(st.Ticket, st.FilePath)
+		revision = d.reviewRevisionLocked(dir, st.Ticket)
+	}
+	info := d.buildTicketDetailLocked(cfg, ts)
+	info.ReviewRevision = revision
 	snapshot := runPreviewSnapshot(ts.ticket)
 	path := ts.filePath
 	d.mu.Unlock()
@@ -134,6 +156,21 @@ func (d *Daemon) GetTicket(id string) (web.TicketInfo, error) {
 	}
 	info.BotActions = d.botTicketActions(id)
 	return info, nil
+}
+
+func (d *Daemon) buildTicketDetailLocked(cfg *config.Config, ts *ticketState) web.TicketInfo {
+	info := d.buildTicketInfo(cfg, ts, true)
+	info.BodyHash = ticket.BodyHash(info.Body)
+	return info
+}
+
+func (d *Daemon) reviewRevisionLocked(dir string, t *ticket.Ticket) string {
+	revision, err := app.ReviewRevision(t)
+	if err != nil || ticket.CheckBoardControl(dir) != nil ||
+		d.checkTransferAdmissionLocked(t.ID) != nil || d.checkReviewExecutionLocked(t) != nil {
+		return ""
+	}
+	return revision
 }
 
 func runPreviewSnapshot(t *ticket.Ticket) *ticket.Ticket {
@@ -645,6 +682,7 @@ func (d *Daemon) GetConfig() web.ConfigInfo {
 		ChannelTypes:    channelTypes,
 		WaitModes:       waitModes,
 		ActionModes:     actionModes,
+		WebViews:        cfg.PluginWebViews(),
 	}
 }
 
@@ -1204,6 +1242,60 @@ func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) er
 		_, err := d.buildServiceContext(ctx).SetStatus(id, status)
 		return mapAppError(err)
 	}
+}
+
+func (d *Daemon) CompleteReview(ctx context.Context, id string, req web.ReviewCompleteRequest) (web.TicketInfo, error) {
+	if !ticket.IsSafeID(id) {
+		return web.TicketInfo{}, fmt.Errorf("%w: invalid ticket ID", web.ErrInvalidConfig)
+	}
+	if err := req.Validate(); err != nil {
+		return web.TicketInfo{}, fmt.Errorf("%w: %v", web.ErrInvalidConfig, err)
+	}
+	ctx = context.WithValue(ctx, terminalTransitionKey{}, id)
+	var info web.TicketInfo
+	repo := store.NewDaemonRepo(store.DaemonRepoCallbacks{
+		WithMutation: func(complete func(app.MutationRepository) error) error {
+			return d.withTicketMutationContext(ctx, func(scoped app.MutationRepository) error {
+				if err := complete(scoped); err != nil {
+					return err
+				}
+				// Confirm the saved transition even if another request moves the ticket next.
+				info = d.buildTicketDetailLocked(d.config(), d.tickets[id])
+				return nil
+			})
+		},
+	})
+	svc := app.New(d.config, repo, &daemonRuntime{d: d})
+	_, err := svc.CompleteReview(id, req.ReviewRevision, d.checkReviewExecutionLocked)
+	switch {
+	case errors.Is(err, app.ErrNotFound):
+		return web.TicketInfo{}, fmt.Errorf("%w: ticket %s is no longer on the primary board", web.ErrInvalidState, id)
+	case errors.Is(err, ticket.ErrManaged):
+		return web.TicketInfo{}, fmt.Errorf("%w: %w", web.ErrInvalidState, err)
+	case err != nil:
+		return web.TicketInfo{}, mapAppError(err)
+	}
+	info.BotActions = d.botTicketActions(id)
+	return info, nil
+}
+
+func (d *Daemon) checkReviewExecutionLocked(t *ticket.Ticket) error {
+	id := t.ID
+	_, running := d.running[id]
+	_, live := d.liveRuns[id]
+	_, recovering := d.recoveredReservations[id]
+	_, waiting := d.waiting[id]
+	_, reviewing := d.plannotator[id]
+	cfg := d.config()
+	if d.claimedElsewhere(t) || running || live || recovering || waiting || reviewing || d.executions[id] != nil ||
+		d.workflowProbeActiveLocked(id) || d.workflowPluginPolls[id] != nil || d.workflowProbeRecoveryPendingLocked(id) ||
+		workflowConditionJournalExists(cfg, id) || workflowControlPending(cfg, id) {
+		return fmt.Errorf("%w: execution or a wait still owns ticket %s", web.ErrInvalidState, id)
+	}
+	if _, err := os.Lstat(executionPath(cfg, id)); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: ticket %s has an unresolved invocation", web.ErrInvalidState, id)
+	}
+	return nil
 }
 
 // ListArchivedTickets returns every primary archived ticket in no particular order.
@@ -2513,7 +2605,8 @@ func (d *Daemon) workflowCardProgressLocked(ts *ticketState) *web.WorkflowCardPr
 	}
 	t := ts.ticket
 	claim := d.executions[t.ID]
-	if claim == nil || claim.cardProgress.Total == 0 || !t.IsRunning() || t.HasOwnershipMetadata() || d.tickets[t.ID] != ts {
+	cached := d.tickets[t.ID]
+	if claim == nil || claim.cardProgress.Total == 0 || !t.IsRunning() || t.HasOwnershipMetadata() || cached == nil || cached.filePath != ts.filePath {
 		return nil
 	}
 	if _, recovering := d.recoveredReservations[t.ID]; recovering || claim.expected != executionOf(t) {

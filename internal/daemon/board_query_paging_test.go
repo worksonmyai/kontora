@@ -19,7 +19,7 @@ func TestBoardContinuationAfterWindowChange(t *testing.T) {
 			Columns: map[string]web.BoardCount{}, SourceCounts: map[string]int{}, BoardActivity: newBoardActivity(0),
 			Facets: map[string]map[string]int{"project": {}, "agent": {}, "machine": {}, "epic": {}, "is": {}, "project_pick": {}},
 		}
-		filterBoardRows(q, &res, rows, map[string]bool{"open": true}, nil, func(r *boardRow) web.TicketInfo { return r.info })
+		filterBoardRows(q, &res, rows, map[string]bool{"open": true, "human_review": true}, nil, func(r *boardRow) web.TicketInfo { return r.info })
 		return res
 	}
 
@@ -45,6 +45,24 @@ func TestBoardContinuationAfterWindowChange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.True(t, query(tc.rows...).Stale) })
 	}
+
+	q = web.BoardQueryRequest{View: "phone-column", Column: "human_review", GroupBy: "project",
+		Windows: []web.BoardWindow{{Column: "human_review", Limit: 1}}}
+	a, b := row("a"), row("b")
+	a.info.Status, b.info.Status = q.Column, q.Column
+	a.info.Path, b.info.Path = "/repos/zeta", "/repos/alpha"
+	review := query(a, b)
+	require.Len(t, review.Windows, 1)
+	require.Equal(t, []string{"project:zeta"}, review.Windows[0].TicketGroups)
+	require.NotEmpty(t, review.Windows[0].Continue)
+	q.Windows[0].Continue = review.Windows[0].Continue
+	next := query(a, b)
+	require.Len(t, next.Windows, 1)
+	require.Equal(t, []string{"project:alpha"}, next.Windows[0].TicketGroups)
+
+	// Group counts and column order do not change when the two tickets swap groups.
+	a.info.Path, b.info.Path = b.info.Path, a.info.Path
+	assert.True(t, query(a, b).Stale)
 
 	q = web.BoardQueryRequest{View: "phone-home", Text: "custom runner", Windows: []web.BoardWindow{{Column: ":results", Limit: 1}}}
 	runner := boardRow{source: "primary", info: web.TicketInfo{ID: "runner", Title: "Custom runner", Status: "custom", Kontora: true, ExecutionActive: true}}

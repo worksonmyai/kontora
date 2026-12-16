@@ -249,6 +249,9 @@ func (r diskMutationRepository) Save(st *app.StoredTicket) error {
 	if err != nil {
 		return err
 	}
+	if err := st.CheckReviewPrecondition(current.Ticket); err != nil {
+		return err
+	}
 	if st.ArchiveFingerprint != nil && (current.ArchiveFingerprint == nil || !current.ArchiveFingerprint.Matches(*st.ArchiveFingerprint)) {
 		return fmt.Errorf("archive preview changed for %s; run archive again", st.Ticket.ID)
 	}

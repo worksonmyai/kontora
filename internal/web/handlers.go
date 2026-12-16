@@ -38,8 +38,11 @@ func (s *Server) handleListTickets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetTicket(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	tkt, err := s.svc.GetTicket(id)
+	get := s.svc.GetTicket
+	if svc, ok := s.svc.(ReviewCompletionService); ok {
+		get = svc.GetTicketDetail
+	}
+	tkt, err := get(r.PathValue("id"))
 	if err != nil {
 		writeServiceError(w, err)
 		return

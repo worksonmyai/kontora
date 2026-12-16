@@ -233,6 +233,9 @@ func TestWorkflowCardProgressProjection(t *testing.T) {
 			detail, err := d.GetTicket(id)
 			require.NoError(t, err)
 			require.Equal(t, want, detail.WorkflowCardProgress)
+			exact, err := d.GetTicketDetail(id)
+			require.NoError(t, err)
+			require.Equal(t, want, exact.WorkflowCardProgress)
 
 			tc.withdraw(d, ctx, cancel, current, file, branch)
 			event := awaitEvent(t, events, "ticket_updated", id).Ticket

@@ -28,6 +28,8 @@ type StoredTicket struct {
 	FilePath string
 	// ArchiveFingerprint is supplied by repositories that read exact file snapshots.
 	ArchiveFingerprint *ArchiveFingerprint
+	// ExpectedReviewRevision, if set, must match the save-time reread.
+	ExpectedReviewRevision string
 }
 
 // RuntimeHooks lets the service trigger daemon-specific side effects

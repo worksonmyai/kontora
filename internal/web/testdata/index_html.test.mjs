@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { kontoraDetailMarkup } from '../ui/detail_markup.js';
 import { assistantBotWorkspaceMarkup, kontoraAssistantMarkup } from '../ui/assistant_markup.js';
 import { kontoraActivityMarkup } from '../ui/activity_markup.js';
+import { kontoraEpics } from '../ui/epics.js';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const htmlPath = path.join(dirname, "../static/index.html");
@@ -28,9 +29,9 @@ const uiSource = fs
 // Expand the shared, constant fragments at their actual mounting sites for
 // source assertions about both responsive shells and the bot workspace.
 function indexMarkup() {
-  const fragments = { ...kontoraDetailMarkup(), ...kontoraAssistantMarkup(), ...kontoraActivityMarkup(), assistantBotWorkspaceMarkup };
+  const fragments = { ...kontoraDetailMarkup(), ...kontoraAssistantMarkup(), ...kontoraActivityMarkup(), ...kontoraEpics(), assistantBotWorkspaceMarkup };
   return fs.readFileSync(htmlPath, 'utf8').replace(
-    /x-html="((?:detail|assistant|activity)\w+Markup)"><\/div>/g,
+    /x-html="((?:detail|assistant|activity|epic)\w+Markup)"><\/div>/g,
     (_, name) => `>${fragments[name]}</div>`,
   );
 }
@@ -6882,12 +6883,10 @@ test('description projections stay off browser board entries and protected tails
   const entry = state.boardEntry({ id: 'a', body: 'all', notes: [], description: '', description_tail: '## Notes' });
   assert.deepEqual(vmValue(entry), { id: 'a' });
   const html = fs.readFileSync(htmlPath, 'utf8');
-  for (const subject of ['selectedTicket', 'selectedEpic']) {
-    assert.ok(html.includes('setProse($el, descriptionTail(' + subject + '))'));
-  }
-  const mobileBrief = html.slice(html.indexOf('aria-label="Epic brief"'), html.indexOf('<div x-show="epicTab === \'notes\'"'));
-  assert.ok(mobileBrief.includes('setProse($el, descriptionTail(selectedEpic))'));
-  assert.match(mobileBrief, /Notes and later sections are read only here/);
+  assert.ok(html.includes('setProse($el, descriptionTail(selectedTicket))'));
+  assert.equal(html.match(/x-show="descriptionTail\(selectedEpic\)"[^>]+x-html="epicBriefTailMarkup"/g).length, 2);
+  assert.match(state.epicBriefTailMarkup, /Sections after the brief are read-only here\./);
+  assert.ok(state.epicBriefTailMarkup.includes('setProse($el, descriptionTail(selectedEpic))'));
 });
 
 test("flushEditSave cancels the pending debounce and saves once", () => {
@@ -18072,12 +18071,7 @@ test('index.html shows waiting badges in detail and a reply action in phone rows
   assert.match(mobile, /x-if="detailTab === 'ticket' && needsLiveInput\(selectedTicket\)"/);
   assert.match(mobile, /mobilePanel\(\) === 'output' && needsLiveInput\(selectedTicket\)/);
   assert.match(mobile, /<h2>Waiting for you<\/h2>[\s\S]*?@click="mobileReply\(selectedTicket\)"/);
-  const badge = [...mobile.matchAll(/<span\b[^>]*class="waiting-chip"[^>]*>([\s\S]*?)<\/span>\s*<\/span>/g)]
-    .find(([, content]) => content.includes('waitingFor(selectedEpic)'));
-  assert.ok(badge, 'The epic surface retains its attention badge');
-  assert.match(badge[1], /needs input/);
-  assert.match(badge[1], /x-text="waitingFor\(selectedEpic\)"/);
-  assert.doesNotMatch(badge[0], /pulse-dot|waiting-dot/);
+  assert.match(mobile, /<p x-show="needsLiveInput\(selectedEpic\)" class="text-warn text-sm" x-text="'Needs input: ' \+ waitingLabel\(selectedEpic\)"><\/p>/);
 });
 
 test("the board badge's question uses the wrapping tip, not the nowrap one", () => {
@@ -20319,7 +20313,7 @@ test("the roll-up derives the count, the order, the meter and what holds the epi
   assert.equal(r.holder.id, "kon-c04d");
   assert.equal(state.epicNote("kon-e7c1"), "kon-c04d holds it");
   assert.equal(state.epicNoteClass("kon-e7c1"), "text-st-review");
-  assert.equal(state.epicBreakdown("kon-e7c1"), "1 running · 1 review");
+  assert.equal(state.epicBreakdown("kon-e7c1"), "1 in progress · 1 in review");
 });
 
 // The sub-ticket table reads stage position and wall bounds, which a board
@@ -21614,7 +21608,7 @@ for (const derived of ['open', 'in_progress', 'done', 'cancelled']) {
     const { state, epic, requests } = epicSupervisorUI({ status: derived, mode: '' });
     await state.openEpic(epic.id);
     requests.length = 0;
-    await state.epicSupervisorActions().find(a => a.label === 'start epic').run();
+    await state.epicSupervisorActions().find(a => a.label === 'Start epic').run();
     assert.equal(state.initModal, true);
     assert.equal(state.initForm.ticketId, epic.id);
     assert.equal(state.initForm.kind, 'epic');
@@ -22209,17 +22203,17 @@ for (const operation of ['pause', 'drag']) {
 test('supervisor controls use its lifecycle, without stage skip or schedule', async () => {
   const { state, epic, requests } = epicSupervisorUI();
   await state.openEpic(epic.id);
-  assert.deepEqual(vmValue(state.epicSupervisorActions().map(a => a.label)), ['watch agent', 'run details', 'pause supervisor']);
+  assert.deepEqual(vmValue(state.epicSupervisorActions().map(a => a.label)), ['Watch agent', 'Run details', 'Pause supervisor']);
   requests.length = 0;
-  await state.epicSupervisorActions().find(a => a.label === 'pause supervisor').run();
+  await state.epicSupervisorActions().find(a => a.label === 'Pause supervisor').run();
   assert.deepEqual(requests.map(r => r.url), ['/api/tickets/' + epic.id + '/pause']);
   assert.equal(state.selectedEpic.status, 'paused');
-  assert.deepEqual(vmValue(state.epicSupervisorActions().map(a => a.label)), ['watch agent', 'run details', 'retry supervisor']);
+  assert.deepEqual(vmValue(state.epicSupervisorActions().map(a => a.label)), ['Watch agent', 'Run details', 'Retry supervisor']);
   await state.epicAction('retry');
   assert.equal(state.selectedEpic.status, 'todo');
   state.applyTicketUpdate({ ...epic, status: 'human_review' });
   state.recomputeBoard();
-  assert.deepEqual(vmValue(state.epicSupervisorActions().map(a => a.label)), ['watch agent', 'run details', 'review supervisor', 'approve', 'send back']);
+  assert.deepEqual(vmValue(state.epicSupervisorActions().map(a => a.label)), ['Watch agent', 'Run details', 'Review supervisor', 'Approve', 'Send back']);
   assert.equal(state.canSchedule(epic), false);
   await state.epicRunDetails();
   assert.equal(state.canSetStage(), false);
@@ -22266,7 +22260,9 @@ test('epic controls and brief surfaces are available in both responsive layouts'
   const html = fs.readFileSync(htmlPath, 'utf8');
   assert.equal(html.includes('epicQueueOpen'), false);
   assert.equal(html.includes('queue all open'), false);
-  assert.equal(html.match(/x-for="a in epicSupervisorActions\(\)"/g).length, 2);
+  for (const filter of ['action.primary', '!action.primary']) {
+    assert.equal(html.split(`x-for="a in epicSupervisorActions().filter(action => ${filter})"`).length - 1, 2);
+  }
   assert.equal(html.match(/@click="openEpic\(selectedTicket.id\)"/g).length, 2);
   assert.match(html, /class="flex flex-col gap-\[7px\]" x-show="initForm.kind !== 'epic'"/);
   assert.match(html, /aria-label="Epic overview"/);

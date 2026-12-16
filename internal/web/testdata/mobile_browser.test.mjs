@@ -3105,7 +3105,7 @@ describe('mobile polish fixture evidence', () => {
           await page.setViewportSize({ width, height: 900 });
         } else await mobileCapture(page, width, theme, 'desktop-detail');
         await routeTo(page, '#/e/' + supervisorID);
-        if (width < 768) await page.locator('.mobile-epic').getByRole('button', { name: /^(session|Terminal)$/ }).click();
+        if (width < 768) await page.locator('.mobile-epic').getByRole('button', { name: 'Terminal', exact: true }).click();
         await mobileCapture(page, width, theme, 'supervisor');
         await backToBoard(page);
         if (width < 768) {
@@ -5064,7 +5064,8 @@ function expandedSessionHeader(page) {
 async function openTerminalSubject(page, id) {
   if (id === supervisorID) {
     await routeTo(page, '#/e/' + id);
-    await page.getByRole('button', { name: page.viewportSize().width < 768 ? 'Terminal' : 'session', exact: true }).filter({ visible: true }).click();
+    const tabs = page.getByRole('navigation', { name: 'Epic tabs', exact: true });
+    await tabs.getByRole('button', { name: page.viewportSize().width < 768 ? 'Terminal' : 'Session', exact: true }).click();
   } else {
     await openTicket(page, id);
     if (page.viewportSize().width < 768) await phoneOutputView(page, 'Terminal');
@@ -7144,12 +7145,33 @@ describe('phone ticket navigation and recovery', () => {
     });
   });
 
+  test('resizing an Epic brief keeps the edited text and returns to the preview', async t => {
+    await withPage(t, 390, 'dark', async (page, fixture) => {
+      await routeTo(page, '#/e/kon-epic');
+      const epic = page.getByRole('region', { name: 'Epic overview' });
+      await epic.getByRole('button', { name: 'Brief', exact: true }).click();
+      await epic.getByRole('button', { name: 'Edit', exact: true }).click();
+      const draft = 'Keep this brief after changing layouts.';
+      await epic.getByRole('textbox', { name: 'Epic brief', exact: true }).fill(draft);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const desktop = page.locator('.epic-view');
+      await expect(desktop.getByRole('button', { name: 'Sub-tickets 0', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(desktop.getByRole('textbox', { name: 'Epic brief', exact: true })).toBeHidden();
+      await expect(desktop.getByText(draft, { exact: true })).toBeVisible();
+      await expect.poll(() => fixture.records.get('primary/kon-epic').description).toBe(draft);
+    });
+  });
+
   test('phone epic Back keeps the route and brief when its save fails', async t => {
     await withPage(t, 390, 'dark', async (page, fixture) => {
       await page.getByRole('button', { name: /Passive fixture epic/ }).click();
       await page.waitForURL('**/#/e/kon-epic');
       const epic = page.getByRole('region', { name: 'Epic overview' });
-      await epic.locator('[x-ref="bodyPreview"]:visible').click();
+      const briefTab = epic.getByRole('button', { name: 'Brief', exact: true });
+      await expect(briefTab).toHaveAttribute('aria-pressed', 'false');
+      await briefTab.click();
+      await expect(briefTab).toHaveAttribute('aria-pressed', 'true');
+      await epic.getByRole('button', { name: 'Edit', exact: true }).click();
       const brief = epic.getByRole('textbox', { name: 'Epic brief', exact: true });
       const draft = 'Keep this brief after the failed save.';
       fixture.behavior.descriptionFailure = 'Brief save unavailable';
@@ -7340,7 +7362,7 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
             assert.deepEqual(board.clipped, []);
             await routeTo(page, '#/e/kon-epic');
             await expect(page.locator('.mobile-epic-child:visible')).toHaveCount(keys.length);
-            const children = await clipped('.mobile-epic > .overflow-y-auto', '.mobile-epic-child');
+            const children = await clipped('.epic-mobile-children', '.mobile-epic-child');
             assert.ok(children.overflows && children.count === keys.length && children.shortest > 44, JSON.stringify(children));
             assert.deepEqual(children.clipped, []);
           } finally {
@@ -8410,8 +8432,8 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
               assert.notEqual(decoration.frameShadow, 'none');
               assert.deepEqual(decoration.framePadding, ticketSession ? ['10px', '18px'] : ['14px', '18px']);
               assert.equal(decoration.frameBorder, ticketSession ? '0px' : '1px');
-              await page.getByRole('button', { name: id === supervisorID ? 'activity' : 'Activity', exact: true }).click();
-              await page.getByRole('button', { name: id === supervisorID ? 'session' : 'Session', exact: true }).click();
+              await page.getByRole('button', { name: 'Activity', exact: true }).click();
+              await page.getByRole('button', { name: 'Session', exact: true }).click();
               await terminalGridFits(page, fixture);
             }
             await backToBoard(page);
@@ -10032,8 +10054,9 @@ describe('focused phone description save lifecycle', { concurrency: 2 }, () => {
       await secondary.blur();
       await page.waitForFunction(() => !Alpine.$data(document.body).editSubmitting);
       await routeTo(page, '#/e/kon-epic');
+      if (width < 768) await page.getByRole('navigation', { name: 'Epic tabs', exact: true }).getByRole('button', { name: 'Brief', exact: true }).click();
       await page.locator('[x-ref="bodyPreview"]:visible').click();
-      const brief = width < 768 ? page.getByRole('textbox', { name: 'Epic brief', exact: true }) : page.locator('[x-ref="bodyEditor"]:visible');
+      const brief = page.getByRole('textbox', { name: 'Epic brief', exact: true });
       await visible(brief);
       await brief.fill('Passive epic brief uses its existing editor.');
       await expect(page.locator('.mobile-editor-focus:visible, .mobile-editor-bar:visible')).toHaveCount(0);
@@ -13392,19 +13415,52 @@ test('audit32-stats heatmap responds to a horizontal touch gesture', { skip: eng
   }, { populatedStats: true, hasTouch: true });
 });
 
+test('desktop Epic fits four compact sub-ticket rows with the sidebar open and hides columns as it narrows', async t => {
+  await withPage(t, 1440, 'dark', async page => {
+    await routeTo(page, '#/e/kon-order');
+    const table = page.getByRole('table', { name: 'Open sub-tickets', exact: true });
+    const rows = page.locator('.epic-managed-row:visible');
+    const alpha = parityChild(page, 'kon-open-a');
+    for (const [width, agent, elapsed] of [[1440, true, true], [1100, false, true], [1040, false, false]]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(page.locator('[data-assistant-sidebar]')).toBeVisible();
+      await expect(rows).toHaveCount(4);
+      for (const [name, value, shown] of [['Agent', 'draft-only', agent], ['Elapsed', '1m', elapsed]]) {
+        const heading = table.getByRole('columnheader', { name, exact: true, includeHidden: true });
+        const cell = alpha.getByText(value, { exact: true });
+        if (shown) {
+          await expect(heading).toBeVisible();
+          await expect(cell).toBeVisible();
+        } else {
+          await expect(heading).toBeHidden();
+          await expect(cell).toBeHidden();
+        }
+      }
+      await expect(table.getByRole('columnheader', { name: 'Stage', exact: true })).toBeVisible();
+      await expect(epicChildMore(alpha, 'kon-open-a')).toBeVisible();
+      for (const row of await rows.all()) {
+        if (width === 1440) await expect(row).toBeInViewport({ ratio: 1 });
+        const { height } = await row.boundingBox();
+        assert.ok(height <= 60, `Sub-ticket row grew to ${height}px at ${width}px`);
+      }
+      await noPageOverflow(page);
+    }
+  }, { records: parityEpicRecords(), sidebar: true });
+});
+
 test('audit32-layout floating Assistant does not change epic layout at desktop widths', async t => {
   await withPage(t, 1360, 'light', async page => {
     await routeTo(page, '#/e/kon-order');
     const pane = page.locator('#assistant-pane');
     const epic = page.locator('.epic-panes');
-    const actions = epic.locator('.epic-managed-row summary:visible').first();
+    const actions = epicChildMore(parityChild(page, 'kon-open-a'), 'kon-open-a');
     const layout = () => epic.evaluate(el => ({ width: el.offsetWidth, direction: getComputedStyle(el).flexDirection }));
     for (const width of [1360, 800]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(actions).toBeVisible();
-      assert.equal(await epic.locator('.epic-meta-label:visible').first().textContent(), 'Stage: ');
       if (width === 800) assert.equal((await layout()).direction, 'column');
       await actions.click();
+      await expect(actions).toHaveAttribute('aria-expanded', 'true');
       const closed = await layout();
       await openAssistantControl(page);
       await expect.poll(() => pane.evaluate(el => el.offsetWidth)).toBe(448);
@@ -13412,7 +13468,7 @@ test('audit32-layout floating Assistant does not change epic layout at desktop w
       await noPageOverflow(page);
       await page.locator('#assistant-collapse').click();
       await expect(pane).toBeHidden();
-      await actions.click();
+      await expect(actions).toHaveAttribute('aria-expanded', 'false');
     }
   }, { records: parityEpicRecords(), sidebar: true });
 });
@@ -13424,7 +13480,7 @@ test('audit32-layout short stacked epic scrolls from its identity to Sub-tickets
     await expect(page.locator('[data-assistant-sidebar]')).toBeVisible();
     await routeTo(page, '#/e/kon-order');
     const title = page.getByRole('heading', { name: /Release epic with a detailed title/, level: 1 });
-    const subTickets = page.getByRole('button', { name: /^sub-tickets\s+4$/i });
+    const subTickets = page.getByRole('button', { name: 'Sub-tickets 4', exact: true });
     await expect(title).toBeVisible();
     assert.ok(await subTickets.evaluate(el => el.getBoundingClientRect().top >= window.innerHeight),
       'fixture must start with the tab below the viewport');
@@ -13621,10 +13677,15 @@ async function parityCapture(t, page, surface) {
   return path;
 }
 
+function epicChildMore(row, id) {
+  return row.getByRole('button', { name: `More actions for ${id}`, exact: true });
+}
+
 async function parityChildActions(page, id) {
   const row = parityChild(page, id);
-  const details = row.locator('details.epic-child-actions');
-  if (await details.getAttribute('open') === null) await details.locator('summary').click();
+  const more = epicChildMore(row, id);
+  if (await more.getAttribute('aria-expanded') === 'false') await more.click();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
   return row;
 }
 async function parityTicketEvent(page, fixture, id) {
@@ -13661,20 +13722,91 @@ test('management parity rendered fixture bridge', { skip: !parityBridgeMS, timeo
 });
 
 describe('mobile management and Assistant real-control parity', { concurrency: 2 }, () => {
+  for (const width of [390, 1440]) test(`Epic Add sub-ticket focuses the composer and submits to the current epic / ${width}px`, async t => {
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      await routeTo(page, '#/e/kon-order');
+      await page.getByRole('button', { name: 'Add sub-ticket', exact: true }).click();
+      const title = page.getByRole('textbox', { name: 'New sub-ticket title', exact: true });
+      await expect(title).toBeFocused();
+      await title.fill('Ship the release');
+      if (width < 768) await page.getByRole('button', { name: 'Add', exact: true }).click();
+      else await title.press('Enter');
+      const path = fixture.records.get('primary/kon-order').path;
+      await expect.poll(() => fixture.mutations.find(m => m.path === '/api/tickets')?.body)
+        .toEqual({ title: 'Ship the release', path, parent: 'kon-order', status: 'open' });
+      await expect(title).toHaveValue('');
+      if (width < 768) {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expect(page.locator('.epic-view')).toBeVisible();
+        await page.getByRole('button', { name: 'Add sub-ticket', exact: true }).click();
+        await expect(title).toBeFocused();
+      }
+    }, { records: parityEpicRecords() });
+  });
+
+  test('desktop Epic actions open over the page and copy the overview link', async t => {
+    await withPage(t, 1440, 'dark', async page => {
+      await routeTo(page, '#/e/kon-order');
+      await page.evaluate(() => {
+        Object.defineProperty(navigator.clipboard, 'writeText', { value: async text => { window.copiedEpicLink = text; } });
+      });
+      const more = page.getByRole('button', { name: 'More epic actions', exact: true });
+      await more.click();
+      await page.getByRole('button', { name: 'Copy link', exact: true }).click();
+      await expect.poll(() => page.evaluate(() => window.copiedEpicLink)).toBe(`${base}/#/e/kon-order`);
+      await expect(more).toHaveAttribute('aria-expanded', 'false');
+      await expect(more).toBeFocused();
+    }, { records: parityEpicRecords(), sidebar: true });
+  });
+
+  for (const [width, theme] of parityMatrix.epic) test(`Epic Notes show a relative timestamp / ${width}px / ${theme}`, async t => {
+    const records = parityEpicRecords();
+    records.find(record => record.id === 'kon-order').notes = [
+      { id: 'release-note', author: 'Fixture reviewer', at: stamp, text: 'Check the **release checklist**.' },
+    ];
+    await withPage(t, width, theme, async page => {
+      await routeTo(page, '#/e/kon-order');
+      const tabs = page.getByRole('navigation', { name: 'Epic tabs', exact: true });
+      const notes = tabs.getByRole('button', { name: width < 768 ? 'Notes' : 'Notes 1', exact: true });
+      await notes.click();
+      await expect(notes).toHaveAttribute('aria-pressed', 'true');
+      const note = page.getByRole('article').filter({ hasText: 'Fixture reviewer' });
+      await expect(note).toContainText('Check the release checklist.');
+      const time = note.locator('time');
+      await expect(time).toHaveText('2h ago');
+      await expect(time).toHaveAttribute('datetime', stamp);
+      await expect(time).toHaveAttribute('title', '2026-10-01 10:00');
+    }, { records, beforeNavigation: page => page.clock.setFixedTime(new Date('2026-10-01T12:00:00Z')) });
+  });
+
   for (const [width, theme] of parityMatrix.epic) test(`management parity epic membership raw order and holder / ${width}px / ${theme}`, async t => {
     await withPage(t, width, theme, async (page, fixture) => {
       await routeTo(page, '#/e/kon-order');
       await visible(parityChild(page, 'kon-open-a'));
       await parityCapture(t, page, `epic-overview-${theme}`);
-      const row = await parityChildActions(page, 'kon-open-a');
+      const row = parityChild(page, 'kon-open-a');
+      const more = epicChildMore(row, 'kon-open-a');
+      const moveUp = row.getByRole('button', { name: 'Move kon-open-a up', exact: true });
       assert.match(await row.innerText(), /code[\s\S]*draft-only[\s\S]*1m/);
-      await row.getByRole('button', { name: 'Move kon-open-a up', exact: true }).click();
+      await expect(more).toHaveAttribute('aria-expanded', 'false');
+      await parityChildActions(page, 'kon-open-a');
+      await expect(moveUp).toBeVisible();
+      await moveUp.press('Escape');
+      await expect(more).toHaveAttribute('aria-expanded', 'false');
+      await expect(moveUp).toBeHidden();
+      await expect(more).toBeFocused();
+      await expect(page).toHaveURL(/#\/e\/kon-order$/);
+      await parityChildActions(page, 'kon-open-a');
+      await moveUp.click();
       await expect.poll(() => fixture.mutations.filter(m => m.path.endsWith('/children')).length).toBe(1);
       assert.deepEqual(fixture.records.get('primary/kon-order').child_order,
         ['kon-outside', 'kon-open-a', 'kon-review', 'kon-open-b', 'kon-unordered']);
       for (const id of ['kon-open-a', 'kon-open-b', 'kon-unordered', 'kon-review']) assert.equal(fixture.records.get(`primary/${id}`).parent.id, 'kon-order');
       assert.equal(fixture.records.get('primary/kon-outside').parent, undefined);
-      await visible(page.getByText('Stored order also retains: kon-outside', { exact: true }).filter({ visible: true }));
+      await more.press('Escape');
+      await expect(more).toHaveAttribute('aria-expanded', 'false');
+      await expect(moveUp).toBeHidden();
+      await expect(page.getByText('The stored order also lists kon-outside, which is not a sub-ticket of this epic.', { exact: true })).toBeVisible();
       const add = page.getByRole('button', { name: 'Add existing ticket', exact: true }).filter({ visible: true });
       await add.click();
       await page.getByRole('searchbox').filter({ visible: true }).fill('Searchable existing');
@@ -13702,8 +13834,11 @@ describe('mobile management and Assistant real-control parity', { concurrency: 2
       await expect.poll(() => fixture.records.get('primary/kon-open-a').status).toBe('cancelled');
       assert.equal(fixture.records.get('primary/kon-open-a').stage, 'code');
       await parityTicketEvent(page, fixture, 'kon-open-a');
-      const markDone = page.getByRole('button', { name: /^(Mark done|approve holder)$/i }).filter({ visible: true }).first();
-      await markDone.click();
+      const holder = page.locator('.epic-holder:visible');
+      if (width < 768) await expect(holder.getByText('Waiting for you', { exact: true })).toBeVisible();
+      await expect(holder).toContainText('Approval holder is in human review. The epic cannot finish until this sub-ticket is resolved.', { useInnerText: true });
+      await expect(holder.getByRole('button', { name: 'Open ticket', exact: true })).toBeVisible();
+      await holder.getByRole('button', { name: 'Mark done', exact: true }).click();
       await expect.poll(() => fixture.records.get('primary/kon-review').status).toBe('done');
       assert.deepEqual(fixture.mutations.filter(m => m.path.endsWith('/move')).map(m => [m.path, m.body]), [
         ['/api/tickets/kon-open-a/move', { status: 'cancelled' }], ['/api/tickets/kon-review/move', { status: 'done' }],
@@ -13743,13 +13878,14 @@ describe('mobile management and Assistant real-control parity', { concurrency: 2
         // reject it like Resolve(), not quietly turn ordering into membership.
         fixture.records.get('primary/kon-order').child_order.push('kon-missing-order');
         await parityTicketEvent(page, fixture, 'kon-order');
-        await visible(page.getByText('Stored order also retains: kon-outside, kon-missing-order', { exact: true }).filter({ visible: true }));
+        await expect(page.getByText('The stored order also lists kon-outside, kon-missing-order, which are not sub-tickets of this epic.', { exact: true })).toBeVisible();
         await (await parityChildActions(page, 'kon-open-a')).getByRole('button', { name: 'Move kon-open-a down', exact: true }).click();
         await visible(page.getByText('Unknown or invalid retained order reference', { exact: true }).filter({ visible: true }).first());
         assert.equal(fixture.requests.filter(r => r.endsWith('/children')).length, 2, 'Failure is not automatically replayed');
         assert.deepEqual(fixture.records.get('primary/kon-order').child_order,
           ['kon-outside', 'kon-open-a', 'kon-review', 'kon-open-b', 'kon-unordered', 'kon-missing-order']);
         await expect.poll(() => page.evaluate(() => Alpine.$data(document.body).epicMutationPending['kon-order'] || 0)).toBe(0);
+        await epicChildMore(parityChild(page, 'kon-open-a'), 'kon-open-a').press('Escape');
         const membershipHeld = deferred();
         fixture.behavior.epicWait = membershipHeld.promise;
         try {
@@ -13783,6 +13919,7 @@ describe('mobile management and Assistant real-control parity', { concurrency: 2
       await visible(page.getByText('Unknown or invalid retained order reference', { exact: true }).filter({ visible: true }).first());
       assert.deepEqual(fixture.records.get('primary/kon-order').child_order, original);
       assert.equal(fixture.mutations.length, 0);
+      await epicChildMore(parityChild(page, 'kon-open-a'), 'kon-open-a').press('Escape');
       const held = deferred(); fixture.behavior.epicWait = held.promise;
       try {
         await page.getByRole('button', { name: 'Add existing ticket', exact: true }).filter({ visible: true }).click();

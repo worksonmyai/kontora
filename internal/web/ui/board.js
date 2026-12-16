@@ -111,7 +111,7 @@ export function cardMenuPlacement(anchor, natural, bounds) {
   };
 }
 
-function ownCardMenuPlacement(card, btn, menu) {
+export function ownCardMenuPlacement(card, btn, menu, content = null) {
   const parent = menu.parentElement;
   const viewport = window.visualViewport;
   const clips = [];
@@ -162,6 +162,7 @@ function ownCardMenuPlacement(card, btn, menu) {
   viewport?.addEventListener('scroll', schedule);
   const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
   for (const { el } of clips) observer?.observe(el);
+  if (content) observer?.observe(content);
   place();
   return { schedule, dispose() {
     retired = true;

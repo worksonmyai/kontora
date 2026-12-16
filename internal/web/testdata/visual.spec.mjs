@@ -333,8 +333,10 @@ async function notesRecovery(page) {
 
 async function epicOverview(page) {
   await routeTo(page, '#/e/kon-order');
-  await expect(page.locator('.mobile-epic-resting-header').getByRole('heading', { name: 'Release epic with retained order', exact: true }))
-    .toBeVisible();
+  const desktop = page.viewportSize().width >= 768;
+  if (desktop) await expect(page.locator('[data-assistant-sidebar]')).toBeVisible();
+  const epic = page.locator(desktop ? '.epic-view' : '.mobile-epic');
+  await expect(epic.getByRole('heading', { name: 'Release epic with retained order', level: 1, exact: true })).toBeVisible();
   await expect(parityChild(page, 'kon-open-a')).toBeVisible();
   await expect(parityChild(page, 'kon-review')).toBeVisible();
 }
@@ -621,6 +623,7 @@ const scenes = [
   { name: 'archive-confirm-short-desktop-light', width: 1280, height: 293, theme: 'light', run: archiveConfirmation },
   { name: 'notes-recovery-mobile-light', width: 390, theme: 'light', options: notesRecoveryOptions, run: notesRecovery },
   { name: 'epic-overview-mobile-dark', width: 390, theme: 'dark', options: () => ({ records: parityEpicRecords() }), run: epicOverview },
+  { name: 'epic-overview-desktop-dark', width: 1440, height: 900, theme: 'dark', options: () => ({ records: parityEpicRecords(), sidebar: true }), run: epicOverview },
   { name: 'assistant-recorded-desktop-light', width: 1280, theme: 'light', options: parityAssistantOptions, run: recordedAssistant },
   { name: 'assistant-recorded-mobile-dark', width: 390, theme: 'dark', options: parityAssistantOptions, run: recordedAssistant },
   { name: 'chat-bot-desktop-dark', width: 924, height: 540, theme: 'dark', options: floatingChatOptions, run: floatingBotChat },

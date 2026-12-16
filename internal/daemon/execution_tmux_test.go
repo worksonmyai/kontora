@@ -51,6 +51,9 @@ func TestExecutionRealTmuxAPIRetryReleasesCapacity(t *testing.T) {
 	d := h.newDaemon(h.cfg, WithRunner(tmuxRunner))
 	h.writeTicket("tst-retry.md", h.taskMD("tst-retry", "todo", "one-stage"))
 	h.writeTicket("tst-queued.md", h.taskMD("tst-queued", "open", "one-stage"))
+	// Bundling and compressing UI assets must not use the daemon's time budget.
+	srv, err := web.New(d, d.broker, "127.0.0.1", 0, "", nil, h.tmuxSession, testLogger(t))
+	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	errCh := make(chan error, 1)
@@ -70,8 +73,6 @@ func TestExecutionRealTmuxAPIRetryReleasesCapacity(t *testing.T) {
 	identity, err := d.ResolveTicketTerminal("tst-retry")
 	require.NoError(t, err)
 	require.Equal(t, shell.Window, identity)
-	srv, err := web.New(d, d.broker, "127.0.0.1", 0, "", nil, h.tmuxSession, testLogger(t))
-	require.NoError(t, err)
 	require.NoError(t, srv.Start())
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.Background())) })
 	for _, target := range []struct{ id, action string }{{"tst-retry", "retry"}, {"tst-queued", "run"}} {

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { kontoraDetailMarkup } from '../ui/detail_markup.js';
 import { assistantBotWorkspaceMarkup, kontoraAssistantMarkup } from '../ui/assistant_markup.js';
 import { kontoraActivityMarkup } from '../ui/activity_markup.js';
+import { kontoraEpics } from '../ui/epics.js';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const htmlPath = path.join(dirname, "../static/index.html");
@@ -28,9 +29,9 @@ const uiSource = fs
 // Expand the shared, constant fragments at their actual mounting sites for
 // source assertions about both responsive shells and the bot workspace.
 function indexMarkup() {
-  const fragments = { ...kontoraDetailMarkup(), ...kontoraAssistantMarkup(), ...kontoraActivityMarkup(), assistantBotWorkspaceMarkup };
+  const fragments = { ...kontoraDetailMarkup(), ...kontoraAssistantMarkup(), ...kontoraActivityMarkup(), ...kontoraEpics(), assistantBotWorkspaceMarkup };
   return fs.readFileSync(htmlPath, 'utf8').replace(
-    /x-html="((?:detail|assistant|activity)\w+Markup)"><\/div>/g,
+    /x-html="((?:detail|assistant|activity|epic)\w+Markup)"><\/div>/g,
     (_, name) => `>${fragments[name]}</div>`,
   );
 }
@@ -4269,8 +4270,8 @@ test("_cardHTML board state is tracked by the signature or patched in place", ()
   const { stateReads: signatureReads } = cardRenderReads("_cardSig");
 
   // now: the 30s clock, patched in place by _updateCardTimers.
-  // selectedTicket: a class toggle applied by _markSelectedCard.
-  const patchedInPlace = new Set(["now", "selectedTicket"]);
+  // selectedTicket and selectedEpic: a class toggle applied by _markSelectedCard.
+  const patchedInPlace = new Set(["now", "selectedTicket", "selectedEpic"]);
   const untracked = [...stateReads].filter((s) => !patchedInPlace.has(s) && !signatureReads.has(s));
   assert.deepEqual(untracked, [], `_cardSig must track, or _updateCardTimers must patch: ${untracked.join(", ")}`);
 
@@ -6882,12 +6883,10 @@ test('description projections stay off browser board entries and protected tails
   const entry = state.boardEntry({ id: 'a', body: 'all', notes: [], description: '', description_tail: '## Notes' });
   assert.deepEqual(vmValue(entry), { id: 'a' });
   const html = fs.readFileSync(htmlPath, 'utf8');
-  for (const subject of ['selectedTicket', 'selectedEpic']) {
-    assert.ok(html.includes('setProse($el, descriptionTail(' + subject + '))'));
-  }
-  const mobileBrief = html.slice(html.indexOf('aria-label="Epic brief"'), html.indexOf('<div x-show="epicTab === \'notes\'"'));
-  assert.ok(mobileBrief.includes('setProse($el, descriptionTail(selectedEpic))'));
-  assert.match(mobileBrief, /Notes and later sections are read only here/);
+  assert.ok(html.includes('setProse($el, descriptionTail(selectedTicket))'));
+  assert.equal(html.match(/x-show="descriptionTail\(selectedEpic\)"[^>]+x-html="epicBriefTailMarkup"/g).length, 2);
+  assert.match(state.epicBriefTailMarkup, /Sections after the brief are read-only here\./);
+  assert.ok(state.epicBriefTailMarkup.includes('setProse($el, descriptionTail(selectedEpic))'));
 });
 
 test("flushEditSave cancels the pending debounce and saves once", () => {
@@ -17775,23 +17774,26 @@ const waitingTicket = (extra) => ({
   ...extra,
 });
 
-test("_cardHTML badges a waiting ticket with the tool, the question and the elapsed time", () => {
+test("_cardHTML shows a waiting ticket's question and elapsed time with a Reply button", () => {
   const state = loadKontoraState();
   state.now = new Date("2026-05-19T11:05:00Z").getTime();
-
   const html = state._cardHTML(waitingTicket(), { key: "in_progress" });
 
-  assert.match(html, /class="waiting-chip"/);
-  assert.match(html, /needs input/);
-  // The wrapping, width-capped tip, not the nowrap one built for timestamps: a
-  // 200-byte question on one line runs off the side of the viewport.
-  assert.match(html, /class="waiting-chip" data-tip="/);
-  // The clock text is patched by _updateCardTimers through data-since, so the
-  // attribute has to be the marker's own start, not the run's.
-  assert.match(html, /data-since="2026-05-19T10:40:00Z"/);
-  assert.match(html, />25m</);
-  assert.match(html, /ask_user_question/);
-  assert.match(html, /Which database should I use\?/);
+  assert.match(html, /class="[^"]*\bis-waiting\b/);
+  assert.match(html, /aria-label="Ticket kon-wait: Blocked, needs input"/);
+  assert.match(html, /class="card-ask"/);
+  assert.match(html, />Needs input</);
+  assert.match(html, /<button[^>]+class="card-ask-reply" aria-label="Reply to kon-wait">Reply/);
+  assert.match(html, /class="card-ask-since" data-since="2026-05-19T10:40:00Z" data-tip-t="Asked [^"]+">25m</);
+  assert.match(html, /class="card-ask-q" data-tip="ask_user_question: Which database should I use\?">Which database should I use\?</);
+  assert.match(html, /class="card-stage card-glyph-waiting"><span class="waiting-dot"/);
+  assert.doesNotMatch(html, /pulse-dot|waiting-chip/);
+});
+
+test("_cardHTML falls back to the tool when the agent sends no question text", () => {
+  const state = loadKontoraState();
+  const html = state._cardHTML(waitingTicket({ waiting_question: ' ', waiting_tool: 'ask<user>' }), { key: 'in_progress' });
+  assert.match(html, /class="card-ask-q is-fallback">No question text from <span class="card-ask-tool">ask&lt;user&gt;<\/span>\. Open the session to read it\./);
 });
 
 test("_cardHTML leaves a card with no pending question unbadged", () => {
@@ -17801,8 +17803,97 @@ test("_cardHTML leaves a card with no pending question unbadged", () => {
     waiting_tool: undefined, waiting_question: undefined,
   }), { key: "in_progress" });
 
-  assert.equal(/waiting-chip/.test(html), false);
-  assert.equal(/needs input/.test(html), false);
+  assert.doesNotMatch(html, /waiting-chip|needs input|is-waiting|card-ask/);
+});
+
+test('only the desktop In progress sort puts the oldest wait first', () => {
+  const state = loadKontoraState();
+  const records = [
+    waitingTicket({ id: 'running', waiting_for_input: false, started_at: '2026-05-19T10:35:00Z' }),
+    waitingTicket({ id: 'newer', started_at: '2026-05-19T10:15:00Z' }),
+    waitingTicket({ id: 'oldest', waiting_since: '2026-05-19T10:30:00Z' }),
+    waitingTicket({ id: 'undated', started_at: '2026-05-19T10:10:00Z', waiting_since: undefined }),
+    waitingTicket({ id: 'paused', status: 'paused', execution_active: false }),
+    waitingTicket({ id: 'queued', status: 'todo', execution_active: false }),
+  ];
+  const statuses = ['in_progress', 'paused', 'todo'];
+  for (const [desktop, expected] of [
+    [true, ['oldest', 'newer', 'undated', 'running', 'paused', 'queued']],
+    [false, ['running', 'newer', 'undated', 'oldest', 'paused', 'queued']],
+  ]) {
+    assert.deepEqual(state._sortColumn([...records], statuses, desktop).map(t => t.id), expected);
+  }
+});
+
+test('loaded scoped cards reorder when a ticket starts or stops waiting', () => {
+  const state = loadKontoraState();
+  const older = waitingTicket({ id: 'older', waiting_since: '2026-05-19T10:30:00Z' });
+  const newer = waitingTicket({ id: 'newer', started_at: '2026-05-19T10:15:00Z' });
+  state._scopedBoardPages = { progress: { column: 'in_progress', tickets: [older, newer] } };
+  state.patchScopedBoardRow({ ...older, waiting_for_input: false });
+  state._renderScopedColumns();
+  assert.deepEqual(Array.from(state.boardTickets('in_progress'), t => t.id), ['newer', 'older']);
+  state.patchScopedBoardRow(older);
+  state._renderScopedColumns();
+  assert.deepEqual(Array.from(state.boardTickets('in_progress'), t => t.id), ['older', 'newer']);
+});
+
+test('the Needs input pill counts local matches or all matches on a scoped board', () => {
+  const state = loadKontoraState();
+  state.tickets = [waitingTicket(), waitingTicket({ id: 'running', waiting_for_input: false })];
+  state.recomputeBoard();
+  assert.equal(state.colNeedsInput('in_progress'), 1);
+  assert.equal(state.colNeedsInput('done'), 0);
+  state.boardScoped = true;
+  state.scopedBoard = { needs_input: 27 };
+  assert.equal(state.colNeedsInput('in_progress'), 27);
+  assert.equal(state.colNeedsInput('open'), 0);
+});
+
+test('the card Reply button bypasses card selection', () => {
+  const state = loadKontoraState();
+  const record = waitingTicket();
+  const card = { dataset: { ticketId: record.id } };
+  state.tickets = [record];
+  const handlers = {};
+  state._bindBoardEvents({ addEventListener(type, fn) { handlers[type] = fn; } });
+  state.selectTicket = () => assert.fail('Reply must bypass card selection');
+  const replies = [];
+  state.boardReply = t => replies.push(t.id);
+  let stopped = false;
+  const target = { closest: selector => ({ '.kt-card': card, '.card-ask-reply': target })[selector] || null };
+  handlers.click({ target, stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.deepEqual(replies, [record.id]);
+});
+
+test('desktop Reply opens Session only for the question shown on the card', async () => {
+  for (const { epic, alreadyOpen, changed } of [
+    { epic: false }, { epic: false, alreadyOpen: true }, { epic: true }, { epic: true, changed: true },
+    { epic: false, changed: true },
+  ]) {
+    const state = loadKontoraState();
+    const record = waitingTicket(epic ? { kind: 'epic', epic_execution: 'agent' } : {});
+    const panel = epic ? 'selectedEpic' : 'selectedTicket';
+    const calls = [];
+    if (alreadyOpen) state[panel] = record;
+    const open = (id) => {
+      calls.push(['open', id]);
+      state[panel] = changed ? { ...record, waiting_question: 'A new question' } : record;
+    };
+    state.selectTicket = t => open(t.id);
+    state.openEpic = open;
+    state.switchTab = (tab) => calls.push(['ticket', tab]);
+    state.epicSwitchTab = (tab) => calls.push(['epic', tab]);
+    state.showToast = (toast) => calls.push(['toast', toast]);
+
+    assert.equal(await state.boardReply(record), !changed);
+    assert.deepEqual(calls, [
+      ...(!alreadyOpen ? [['open', record.id]] : []),
+      changed ? ['toast', 'The question changed. Check the ticket before replying.'] : [epic ? 'epic' : 'ticket', 'session'],
+    ]);
+    assert.equal(state.terminalRW, false);
+  }
 });
 
 test("_cardSig changes for every waiting field", () => {
@@ -17822,18 +17913,20 @@ test("_cardSig changes for every waiting field", () => {
   }
 });
 
-test("the waiting badge's elapsed text advances on the clock tick alone", () => {
-  const { board, state, built } = renderedBoard([waitingTicket()]);
-  state.now = new Date("2026-05-19T11:05:00Z").getTime();
-
-  // A tick rebuilds no card: the duration is patched in place.
+test("the wait clock advances without rebuilding the card", () => {
+  const record = waitingTicket();
+  const { board, state, built } = renderedBoard([record]);
+  const clock = { dataset: { since: record.waiting_since }, textContent: '' };
+  board.document.querySelectorAll = selector => selector === '#board-cols [data-since]' ? [clock] : [];
+  state.now = new Date('2026-05-19T11:05:00Z').getTime();
+  state._updateCardTimers();
+  assert.equal(clock.textContent, '25m');
+  state.now = new Date('2026-05-19T12:40:00Z').getTime();
+  state._updateCardTimers();
+  assert.equal(clock.textContent, '2h 0m');
   state.recomputeBoard();
   assert.deepEqual(built, []);
   assert.deepEqual(board.ops, []);
-
-  assert.equal(state.waitingFor(waitingTicket()), "25m");
-  state.now = new Date("2026-05-19T12:40:00Z").getTime();
-  assert.equal(state.waitingFor(waitingTicket()), "2h 0m");
 });
 
 test("waitingLabel names the tool, and falls back to it when there is no question", () => {
@@ -17978,12 +18071,7 @@ test('index.html shows waiting badges in detail and a reply action in phone rows
   assert.match(mobile, /x-if="detailTab === 'ticket' && needsLiveInput\(selectedTicket\)"/);
   assert.match(mobile, /mobilePanel\(\) === 'output' && needsLiveInput\(selectedTicket\)/);
   assert.match(mobile, /<h2>Waiting for you<\/h2>[\s\S]*?@click="mobileReply\(selectedTicket\)"/);
-  const badge = [...mobile.matchAll(/<span\b[^>]*class="waiting-chip"[^>]*>([\s\S]*?)<\/span>\s*<\/span>/g)]
-    .find(([, content]) => content.includes('waitingFor(selectedEpic)'));
-  assert.ok(badge, 'The epic surface retains its attention badge');
-  assert.match(badge[1], /needs input/);
-  assert.match(badge[1], /x-text="waitingFor\(selectedEpic\)"/);
-  assert.doesNotMatch(badge[0], /pulse-dot|waiting-dot/);
+  assert.match(mobile, /<p x-show="needsLiveInput\(selectedEpic\)" class="text-warn text-sm" x-text="'Needs input: ' \+ waitingLabel\(selectedEpic\)"><\/p>/);
 });
 
 test("the board badge's question uses the wrapping tip, not the nowrap one", () => {
@@ -20225,7 +20313,7 @@ test("the roll-up derives the count, the order, the meter and what holds the epi
   assert.equal(r.holder.id, "kon-c04d");
   assert.equal(state.epicNote("kon-e7c1"), "kon-c04d holds it");
   assert.equal(state.epicNoteClass("kon-e7c1"), "text-st-review");
-  assert.equal(state.epicBreakdown("kon-e7c1"), "1 running · 1 review");
+  assert.equal(state.epicBreakdown("kon-e7c1"), "1 in progress · 1 in review");
 });
 
 // The sub-ticket table reads stage position and wall bounds, which a board
@@ -21520,7 +21608,7 @@ for (const derived of ['open', 'in_progress', 'done', 'cancelled']) {
     const { state, epic, requests } = epicSupervisorUI({ status: derived, mode: '' });
     await state.openEpic(epic.id);
     requests.length = 0;
-    await state.epicSupervisorActions().find(a => a.label === 'start epic').run();
+    await state.epicSupervisorActions().find(a => a.label === 'Start epic').run();
     assert.equal(state.initModal, true);
     assert.equal(state.initForm.ticketId, epic.id);
     assert.equal(state.initForm.kind, 'epic');
@@ -22115,17 +22203,17 @@ for (const operation of ['pause', 'drag']) {
 test('supervisor controls use its lifecycle, without stage skip or schedule', async () => {
   const { state, epic, requests } = epicSupervisorUI();
   await state.openEpic(epic.id);
-  assert.deepEqual(vmValue(state.epicSupervisorActions().map(a => a.label)), ['watch agent', 'run details', 'pause supervisor']);
+  assert.deepEqual(vmValue(state.epicSupervisorActions().map(a => a.label)), ['Watch agent', 'Run details', 'Pause supervisor']);
   requests.length = 0;
-  await state.epicSupervisorActions().find(a => a.label === 'pause supervisor').run();
+  await state.epicSupervisorActions().find(a => a.label === 'Pause supervisor').run();
   assert.deepEqual(requests.map(r => r.url), ['/api/tickets/' + epic.id + '/pause']);
   assert.equal(state.selectedEpic.status, 'paused');
-  assert.deepEqual(vmValue(state.epicSupervisorActions().map(a => a.label)), ['watch agent', 'run details', 'retry supervisor']);
+  assert.deepEqual(vmValue(state.epicSupervisorActions().map(a => a.label)), ['Watch agent', 'Run details', 'Retry supervisor']);
   await state.epicAction('retry');
   assert.equal(state.selectedEpic.status, 'todo');
   state.applyTicketUpdate({ ...epic, status: 'human_review' });
   state.recomputeBoard();
-  assert.deepEqual(vmValue(state.epicSupervisorActions().map(a => a.label)), ['watch agent', 'run details', 'review supervisor', 'approve', 'send back']);
+  assert.deepEqual(vmValue(state.epicSupervisorActions().map(a => a.label)), ['Watch agent', 'Run details', 'Review supervisor', 'Approve', 'Send back']);
   assert.equal(state.canSchedule(epic), false);
   await state.epicRunDetails();
   assert.equal(state.canSetStage(), false);
@@ -22172,7 +22260,9 @@ test('epic controls and brief surfaces are available in both responsive layouts'
   const html = fs.readFileSync(htmlPath, 'utf8');
   assert.equal(html.includes('epicQueueOpen'), false);
   assert.equal(html.includes('queue all open'), false);
-  assert.equal(html.match(/x-for="a in epicSupervisorActions\(\)"/g).length, 2);
+  for (const filter of ['action.primary', '!action.primary']) {
+    assert.equal(html.split(`x-for="a in epicSupervisorActions().filter(action => ${filter})"`).length - 1, 2);
+  }
   assert.equal(html.match(/@click="openEpic\(selectedTicket.id\)"/g).length, 2);
   assert.match(html, /class="flex flex-col gap-\[7px\]" x-show="initForm.kind !== 'epic'"/);
   assert.match(html, /aria-label="Epic overview"/);

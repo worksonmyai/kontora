@@ -383,6 +383,12 @@ export function kontoraApp() {
         && (ticket.kind !== 'epic' || this.epicIsAgent(ticket));
     },
 
+    questionIdentity(ticket) {
+      if (!this.needsLiveInput(ticket)) return null;
+      return JSON.stringify([this.ticketKey(ticket), ticket.invocation_id || '', ticket.stage || '', ticket.attempt || 0,
+        ticket.started_at || '', ticket.waiting_since || '', ticket.waiting_tool || '', ticket.waiting_question || '']);
+    },
+
     liveQuestion(ticket) {
       return ticket?.waiting_question?.trim() || 'Agent needs input';
     },

@@ -1141,6 +1141,11 @@ export function kontoraMobile() {
       const focused = changed && this.isMobile && mobile ? document.activeElement : null;
       const list = this.$refs?.mobileCardList;
       if (changed && list && this.mobileBoardListVisible()) duoListPosition = this.mobileCaptureList();
+      if (this.isMobile !== mobile && this.selectedEpic && this.epicEditingBrief) {
+        this.epicEditingBrief = false;
+        void this.epicFlushBrief();
+      }
+      if (!mobile && this.selectedEpic && this.epicTab === 'brief') this.epicTab = 'children';
       this.isMobile = mobile;
       this.mobileLayout = layout;
       this.mobileRailSide = side;
@@ -1810,14 +1815,8 @@ export function kontoraMobile() {
         this.selectedTicket.kind !== 'epic' && this.executionActive(this.selectedTicket);
     },
 
-    mobileQuestionIdentity(ticket) {
-      if (!this.needsLiveInput(ticket)) return null;
-      return JSON.stringify([this.ticketKey(ticket), ticket.invocation_id || '', ticket.stage || '', ticket.attempt || 0,
-        ticket.started_at || '', ticket.waiting_since || '', ticket.waiting_tool || '', ticket.waiting_question || '']);
-    },
-
     async mobileReply(ticket) {
-      const question = this.mobileQuestionIdentity(ticket);
+      const question = this.questionIdentity(ticket);
       if (!question) return false;
       const ticketKey = this.ticketKey(ticket);
       const epic = this.epicIsAgent(ticket);
@@ -1830,7 +1829,7 @@ export function kontoraMobile() {
       if (navigation !== this._navigationSeq || this._appDestroyed || !this.isMobile || this.currentView !== 'board' ||
           this.ticketKey(this.outputSubject()) !== ticketKey || this.detailLoading) return false;
       const key = this.outputSubjectKey();
-      if (this.mobileQuestionIdentity(this.outputSubject()) !== question) {
+      if (this.questionIdentity(this.outputSubject()) !== question) {
         this.showToast('The question changed. Check the ticket before replying.');
         return false;
       }
@@ -1844,7 +1843,7 @@ export function kontoraMobile() {
       let frames = 0;
       const focus = () => {
         if (navigation !== this._navigationSeq || detail !== this._ticketDetailSeq || key !== this.outputSubjectKey() ||
-            this.mobileQuestionIdentity(this.outputSubject()) !== question || !this.mobileCanCompose() || blockingInteraction(this)) return;
+            this.questionIdentity(this.outputSubject()) !== question || !this.mobileCanCompose() || blockingInteraction(this)) return;
         // Switching panels removes the Reply button and its Alpine scope.
         const composer = document.getElementById(epic ? 'mobile-epic-terminal-compose' : 'mobile-terminal-compose');
         if (focusAvailable(composer)) composer.focus({ preventScroll: true });
@@ -1861,7 +1860,7 @@ export function kontoraMobile() {
       const isCurrent = () => this.mobileReplyIntents[key] === intent && this.mobileCanCompose() &&
         this.mobileTerminalInputTarget === 'composer' && this.outputSubjectKey() === key &&
         this._navigationSeq === intent.navigation && this._ticketDetailSeq === intent.detail &&
-        this.mobileQuestionIdentity(this.outputSubject()) === intent.question;
+        this.questionIdentity(this.outputSubject()) === intent.question;
       intent.sending = true;
       try {
         const result = await this.sendGuardedTerminalCompose(draft, { subjectKey: key, isCurrent });

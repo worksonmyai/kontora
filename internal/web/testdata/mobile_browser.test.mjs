@@ -7871,6 +7871,24 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
     }) });
   });
 
+  test('desktop Session Details copy buttons receive clicks over the terminal', async t => {
+    const record = ticket('kon-live', liveTitle, {
+      status: 'in_progress', started_at: stamp, stage: 'code', branch: liveBranch, last_log: '/fixtures/logs/kon-live/code.log',
+    });
+    await withPage(t, 1440, 'dark', async page => {
+      await openTerminalSubject(page, record.id);
+      await terminalGridFits(page);
+      await page.getByRole('button', { name: 'Details', exact: true }).click();
+      const drawer = page.getByRole('region', { name: 'Session details' });
+      for (const [name, value] of [['Copy ticket ID', record.id], ['Copy branch', record.branch], ['Copy log path', record.last_log]]) {
+        await drawer.getByRole('button', { name, exact: true }).click();
+        await expect.poll(() => page.evaluate(() => window.__fixtureCopied)).toBe(value);
+      }
+      await drawer.getByRole('button', { name: 'Close session details' }).click();
+      await expect(drawer).toBeHidden();
+    }, { records: [record] });
+  });
+
   test('desktop Session gives the terminal more space without resizing for Details', async t => {
     await withPage(t, 1440, 'dark', async (page, fixture) => {
       await openTerminalSubject(page, 'kon-live');

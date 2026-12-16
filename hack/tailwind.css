@@ -1855,6 +1855,8 @@ html, body { overflow-x:clip; }
 .session-control-divider { width:1px; height:16px; flex:none; background:rgb(var(--surface-700)); }
 .session-tab-list { overflow-x:auto; padding-right:0; }
 .session-columns { position:relative; overflow:hidden; }
+/* Keep xterm's canvas layers below the drawer. */
+.session-columns > .ticket-detail-main { isolation:isolate; }
 .session-drawer {
   position:absolute; inset:0 0 0 auto; max-width:100%; z-index:1;
   visibility:hidden; transform:translateX(100%);

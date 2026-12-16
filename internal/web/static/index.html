@@ -506,7 +506,7 @@
     }
     @media (hover: hover) {
       #board-cols[data-epic-dim] .kt-card:not(.is-epic-match) { opacity: .35; }
-      .kt-card.is-epic-match:not(.is-selected) { border-color: rgb(var(--edge-hover)); }
+      .kt-card.is-epic-match:not(.is-selected, .is-waiting) { border-color: rgb(var(--edge-hover)); }
       .sidebar-epic.is-epic-match:not([aria-current]) { background-color: rgb(var(--surface-900)); }
     }
     [data-theme='light'] .sidebar-project-muted { color: rgb(var(--tx-3)); }
@@ -625,6 +625,89 @@
       width: 5px; height: 5px; border-radius: 9999px; flex-shrink: 0;
       background: hsl(var(--st-review));
     }
+
+    .board-column-cards:has(> .kt-card.is-waiting) { padding-top: 2px; }
+    .kt-card.is-waiting {
+      --waiting-muted: color-mix(in srgb, rgb(var(--tx-3)) 65%, rgb(var(--tx)));
+      --waiting-tint: .07;
+      border-color: hsl(var(--st-review) / .55);
+      background-image: linear-gradient(hsl(var(--st-review) / var(--waiting-tint)), hsl(var(--st-review) / var(--waiting-tint)));
+      box-shadow: 0 0 0 2px hsl(var(--st-review) / .18);
+    }
+    .kt-card.is-waiting:hover { border-color: hsl(var(--st-review) / .8); }
+    .kt-card.is-waiting.is-selected {
+      --waiting-tint: .11;
+      border-color: hsl(var(--st-review) / .95);
+      box-shadow: 0 0 0 2px hsl(var(--st-review) / .3);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .kt-card.is-waiting:not(.is-selected) { animation: waiting-halo 2.4s ease-in-out infinite; }
+    }
+    @keyframes waiting-halo {
+      0%, 100% { box-shadow: 0 0 0 2px hsl(var(--st-review) / .08); }
+      50% { box-shadow: 0 0 0 2px hsl(var(--st-review) / .3); }
+    }
+    .kt-card.is-waiting .card-seg[data-state="current"] { background: hsl(var(--st-review)); }
+    .kt-card.is-waiting :is(.card-glyph-waiting, .card-footer, .card-footer span.text-tx-3, .card-epic .num, .card-menu-btn),
+    .kt-card.is-waiting .card-pr-link:not(:hover) {
+      color: var(--waiting-muted);
+    }
+    .card-ask {
+      display: flex; flex-direction: column; gap: 6px;
+      padding: 7px 8px 9px 10px;
+      border: 1px solid hsl(var(--st-review) / .24);
+      border-radius: 7px;
+      background: hsl(var(--st-review) / .10);
+    }
+    .card-ask-head {
+      display: flex; align-items: center; gap: 6px;
+      color: hsl(var(--st-review));
+      font: 600 12px/16px var(--font-body);
+    }
+    .card-ask-head svg { flex-shrink: 0; }
+    .card-ask-label { margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .card-ask-since {
+      flex: none;
+      font: 500 10.5px/16px var(--font-technical);
+      font-variant-numeric: tabular-nums;
+    }
+    .card-ask-reply {
+      flex: none; margin-left: 2px;
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 24px; padding: 0 9px;
+      border: 1px solid hsl(var(--st-review) / .5);
+      border-radius: 6px;
+      background: hsl(var(--st-review) / .16);
+      color: color-mix(in srgb, hsl(var(--st-review)) 60%, rgb(var(--tx-hi)));
+      font: 600 11.5px/1 var(--font-body);
+      cursor: pointer;
+    }
+    .card-ask-reply:hover { background: hsl(var(--st-review) / .26); border-color: hsl(var(--st-review) / .75); }
+    .card-ask-q {
+      margin: 0;
+      color: rgb(var(--tx));
+      font: 12.5px/1.45 var(--font-body);
+      overflow-wrap: anywhere;
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+    }
+    .card-ask-q.is-fallback { color: var(--waiting-muted); }
+    .card-ask-tool { color: rgb(var(--tx-2)); font: 11px/1 var(--font-technical); }
+    .col-head-attn {
+      margin-block: -2px;
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 20px; padding: 0 8px;
+      border: 1px solid hsl(var(--st-review) / .38);
+      border-radius: 9999px;
+      background: hsl(var(--st-review) / .12);
+      color: hsl(var(--st-review));
+      font: 500 10.5px/1 var(--font-technical);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .col-head-attn:hover { border-color: hsl(var(--st-review) / .6); }
+    .col-head-attn[aria-pressed="true"] { background: hsl(var(--st-review) / .22); border-color: hsl(var(--st-review) / .7); }
+    :is(.card-ask-reply, .col-head-attn):focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 1px; }
 
     .merge-chip, .merged-mark {
       display: inline-flex;
@@ -2925,6 +3008,15 @@
                       @click.stop="openCreateModal()"
                       class="text-[10px] font-mono leading-none h-[18px] px-1.5 rounded bg-surface-800 border border-surface-700/50 text-surface-600 hover:text-accent hover:border-accent/30 inline-flex items-center gap-1">+ new</button>
               <div class="ml-auto flex items-center gap-2">
+                <template x-if="col.key === 'in_progress' && colNeedsInput(col.key)">
+                  <button type="button" class="col-head-attn"
+                          @click.stop="boardFilterEdit('is', 'needs-input')"
+                          :aria-pressed="boardNeedsInputFilterOn() ? 'true' : 'false'"
+                          :title="boardNeedsInputFilterOn() ? 'Show every ticket' : 'Show only tickets that need input'">
+                    <span class="waiting-dot" aria-hidden="true"></span>
+                    <span x-text="colNeedsInput(col.key) + (colNeedsInput(col.key) === 1 ? ' needs input' : ' need input')"></span>
+                  </button>
+                </template>
                 <span x-show="colNote(col.key)" class="col-head-note" :data-kind="col.key === 'done' ? 'unmerged' : null">
                   <svg x-show="col.key === 'done'" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
                   <span x-text="colNote(col.key)"></span>

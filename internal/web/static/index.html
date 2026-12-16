@@ -496,30 +496,6 @@
     /* The same tag one size up, for the init modal's header band. */
     .title-tag.init-title-tag { font-size: 13px; }
 
-    /* Epic page sub-ticket row. The seven columns are the design's, and a grid
-       template is one literal value rather than a Tailwind utility. */
-    .epic-row {
-      display: grid;
-      grid-template-columns: 18px 26px 1fr 160px 90px 80px 56px 18px;
-      align-items: center;
-      gap: 12px;
-      height: 38px;
-      padding: 0 8px;
-      border-radius: 7px;
-      border-bottom: 1px solid rgb(var(--edge-card) / 0.5);
-      cursor: pointer;
-    }
-    .epic-row:hover { background: rgb(var(--surface-850) / 0.5); }
-    .epic-row-handle {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 12px;
-      color: rgb(var(--surface-600));
-      cursor: grab;
-      text-align: center;
-    }
-    .epic-row-add { cursor: default; }
-    .epic-row-add:hover { background: none; }
-
     .kt-card {
       transition: border-color .15s, background-color .15s, opacity .15s;
       /* Cards are imperatively injected (no Alpine); off-screen cards skip layout
@@ -2162,18 +2138,14 @@
       </nav>
     </template>
 
-    <!-- Epic breadcrumb: board / epics / <id>. "epics" is the rail section the
-         page was opened from, so it closes back to it rather than filtering. -->
     <template x-if="epicPageOpen()">
-      <div class="flex items-center gap-3 min-w-0">
-        <button type="button" @click="closeEpic()"
-                class="font-mono text-[12px] text-tx-3 hover:text-tx-2 transition-colors">board</button>
-        <span class="text-edge-faint">/</span>
-        <button type="button" @click="closeEpic()"
-                class="font-mono text-[12px] text-tx-3 hover:text-tx-2 transition-colors">epics</button>
-        <span class="text-edge-faint">/</span>
-        <span class="font-mono text-[12px] text-tx-2 truncate" x-text="selectedEpic?.id"></span>
-      </div>
+      <nav aria-label="Breadcrumb" class="flex items-center gap-2 min-w-0 text-[13px] text-tx-3">
+        <button type="button" @click="closeEpic()" class="hover:text-tx-2">Board</button>
+        <span class="text-tx-3" aria-hidden="true">/</span>
+        <button type="button" @click="closeEpic()" class="hover:text-tx-2">Epics</button>
+        <span class="text-tx-3" aria-hidden="true">/</span>
+        <span aria-current="page" class="font-mono text-[12px] text-tx-2 truncate" x-text="selectedEpic?.id"></span>
+      </nav>
     </template>
 
     <div class="desktop-header-actions flex items-center gap-2 ml-auto">
@@ -2234,16 +2206,23 @@
       <!-- Epic actions target the supervisor, never the child set. -->
       <template x-if="epicPageOpen()">
         <div class="flex items-center gap-2">
-          <template x-for="a in epicSupervisorActions()" :key="a.label">
-            <button type="button" @click="a.run()" :disabled="!!actionLoading || !!plannotatorInFlight[selectedEpic?.id]"
-                    :title="a.label === 'pause supervisor' ? 'Stops only the supervisor. Child agents keep running.' : ''"
-                    class="h-7 px-3 rounded-[7px] font-mono text-[11.5px] bg-surface-900 border border-edge-input text-tx-2 hover:text-accent hover:border-accent/35 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                    x-text="a.label"></button>
-          </template>
-          <button @click="epicSwitchTab('children'); $nextTick(() => $refs.epicAddInput?.focus())"
-                  class="h-7 px-3 rounded-[7px] font-mono text-[11.5px] bg-surface-900 border border-edge-input text-tx-2 hover:text-accent hover:border-accent/35 transition-colors flex items-center gap-1.5">
-            + sub-ticket
+          <button type="button" @click="epicFocusAdd()" :disabled="!ticketCanControl(selectedEpic)" class="btn-outline">
+            <span aria-hidden="true">+</span> Add sub-ticket
           </button>
+          <template x-for="a in epicSupervisorActions().filter(action => action.primary)" :key="a.label">
+            <button type="button" class="btn-accent" @click="a.run()" :disabled="!!actionLoading || !!plannotatorInFlight[selectedEpic?.id]" x-text="a.label"></button>
+          </template>
+          <div class="relative" x-data="epicMenuOwner()" @click.outside="closeMenu()" @keydown.escape="dismissMenu($event)">
+            <button type="button" class="btn-outline epic-header-more" x-ref="menuTrigger" @click="toggleMenu()" :aria-expanded="menuOpen" aria-label="More epic actions">⋯</button>
+            <div class="card-menu epic-action-menu epic-header-actions-menu" x-show="menuOpen" x-ref="menuPanel">
+              <template x-for="a in epicSupervisorActions().filter(action => !action.primary)" :key="a.label">
+                <button type="button" @click="closeMenu(true); a.run()" :disabled="!!actionLoading || !!plannotatorInFlight[selectedEpic?.id]"
+                        :title="a.title" x-text="a.label"></button>
+              </template>
+              <button type="button" @click="closeMenu(true); dispatchLifecycle(ticketKey(selectedEpic), 'copy-id')">Copy epic ID</button>
+              <button type="button" @click="closeMenu(true); epicCopyOverviewLink()">Copy link</button>
+            </div>
+          </div>
         </div>
       </template>
 
@@ -3825,81 +3804,37 @@
       <!-- Identity block. The breadcrumb and the actions live in the app header. -->
       <div class="epic-identity shrink-0 px-6 pt-[15px] pb-[14px] flex flex-col gap-2.5 border-b border-surface-700/60 min-w-0">
         <div class="flex items-center gap-2.5 flex-wrap min-w-0">
-          <span class="pipe-tag inline-flex items-center gap-1.5 shrink-0 !rounded-full !px-[9px] !py-[3px] font-bold tracking-[.08em]" data-pipe-color="mauve">
-            <svg width="9" height="9" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 3.5h10M4 7h8M6 10.5h6"/></svg>
-            epic
-          </span>
           <span class="status-chip shrink-0" :data-status="selectedEpic?.status" x-text="statusLabel(selectedEpic?.status)"></span>
+          <span class="epic-kind-tag side-label inline-flex items-center gap-1.5 shrink-0">
+            <svg width="9" height="9" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 3.5h10M4 7h8M6 10.5h6"/></svg>
+            Epic
+          </span>
+          <span class="epic-project" x-show="selectedEpic?.path" :data-pipe-color="selectedEpic && pipelineColorByName(ticketProjectName(selectedEpic))">
+            <span aria-hidden="true"></span><span x-text="selectedEpic && ticketProjectName(selectedEpic)"></span>
+          </span>
+          <span class="text-[12px] text-tx-3" x-text="epicIsAgent(selectedEpic) ? 'Supervised' : 'Passive. You start each sub-ticket.'"></span>
           <span x-show="needsLiveInput(selectedEpic)" class="waiting-chip"
                 :title="'Waiting for input: ' + waitingLabel(selectedEpic)">
             <span class="waiting-dot pulse-dot"></span>needs input
             <span x-text="waitingFor(selectedEpic)"></span>
           </span>
           <p x-show="needsLiveInput(selectedEpic)" class="min-w-0 text-sm text-tx-2 whitespace-pre-wrap break-words" x-text="liveQuestion(selectedEpic)"></p>
-          <span class="pipe-tag shrink-0"
-                :data-pipe-color="selectedEpic ? ticketPipeColor(selectedEpic) : 'none'"
-                x-text="selectedEpic ? ticketTagLabel(selectedEpic) : ''"></span>
-          <span class="font-mono text-[11px] text-surface-600 truncate"
-                x-text="epicDescription(selectedEpic)"></span>
         </div>
-        <h1 class="text-[21px] font-semibold leading-[1.3] text-tx-hi min-w-0 break-words">
-          <template x-if="parseTitleTag(selectedEpic).tag">
-            <span class="title-tag" :data-pipe-color="pipelineColorByName(parseTitleTag(selectedEpic).tag)"
-                  x-text="'[' + parseTitleTag(selectedEpic).tag + ']'"></span>
-          </template>
-          <span x-text="parseTitleTag(selectedEpic).rest"></span>
-        </h1>
+        <h1 class="text-[21px] font-semibold leading-[1.3] text-tx-hi min-w-0 break-words" x-text="selectedEpic?.title || selectedEpic?.id"></h1>
 
-        <!-- Roll-up band: how far the epic is, what is moving, what holds it. -->
-        <div class="flex items-center gap-6 mt-1 flex-wrap min-w-0">
-          <div class="flex items-center gap-3 shrink-0">
-            <div class="w-11 h-11 rounded-full shrink-0 flex items-center justify-center" :style="epicDonutStyle(selectedEpic?.id)">
-              <div class="w-[34px] h-[34px] rounded-full bg-surface-950 flex items-center justify-center font-mono num text-[11px] font-bold text-tx-hi"
-                   x-text="epicRollup(selectedEpic?.id).pct + '%'"></div>
-            </div>
-            <div class="flex flex-col gap-[3px] min-w-0">
-              <span class="font-mono num text-[13px] text-tx-hi"
-                    x-text="epicRollup(selectedEpic?.id).done + ' of ' + epicRollup(selectedEpic?.id).total + ' done'"></span>
-              <span class="font-mono text-[10.5px] text-surface-600 truncate"
-                    x-text="epicBreakdown(selectedEpic?.id) || 'no sub-tickets yet'"></span>
-            </div>
-          </div>
-
-          <template x-if="epicRollup(selectedEpic?.id).next">
-            <div class="flex items-center gap-6 min-w-0">
-              <span class="w-px self-stretch bg-surface-700"></span>
-              <div class="flex flex-col gap-[5px] min-w-0">
-                <span class="font-mono text-[10px] font-bold tracking-[.12em] uppercase text-tx-faint">next up</span>
-                <button type="button" @click="openTicketRef(epicRollup(selectedEpic?.id).next)"
-                        class="flex items-center gap-[7px] text-[13px] text-tx-2 hover:text-tx transition-colors min-w-0">
-                  <span class="w-1.5 h-1.5 rounded-full shrink-0 pulse-dot" style="background: hsl(var(--st-progress))"></span>
-                  <span class="truncate" x-text="epicRollup(selectedEpic?.id).next.title"></span>
-                  <span class="font-mono text-[10.5px] text-surface-600 shrink-0"
-                        x-text="epicRollup(selectedEpic?.id).next.id + ' · ' + childStageLine(epicRollup(selectedEpic?.id).next) + ' · ' + childElapsed(epicRollup(selectedEpic?.id).next)"></span>
-                </button>
-              </div>
-            </div>
-          </template>
-
-          <template x-if="epicRollup(selectedEpic?.id).holder">
-            <div class="flex items-center gap-6 min-w-0">
-              <span class="w-px self-stretch bg-surface-700"></span>
-              <div class="flex flex-col gap-[5px] min-w-0">
-                <span class="font-mono text-[10px] font-bold tracking-[.12em] uppercase text-tx-faint">holding the epic</span>
-                <span class="flex items-center gap-[7px] text-[13px] text-tx-2 min-w-0">
-                  <span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: hsl(var(--st-review))"></span>
-                  <button type="button" @click="openTicketRef(epicRollup(selectedEpic?.id).holder)"
-                          class="truncate hover:text-tx transition-colors"
-                          x-text="epicRollup(selectedEpic?.id).holder.id + ' ' + (epicRollup(selectedEpic?.id).holder.status === 'paused' ? 'is paused' : 'waits for review')"></button>
-                  <!-- Re-derived at click time, so the stream cannot leave the
-                       pill pointing at a child that has already moved. -->
-                  <button type="button" @click="epicApproveHolder()"
-                          x-show="epicRollup(selectedEpic?.id).holder.status === 'human_review'"
-                          :disabled="lifecycleBusy(epicRollup(selectedEpic?.id).holder) || !ticketCanControl(epicRollup(selectedEpic?.id).holder)"
-                          class="epic-rollup-control shrink-0 font-mono text-[10px] px-2 py-0.5 rounded-md text-accent bg-accent/[.09] border border-accent/30 hover:bg-accent/[.16] transition-colors">Mark done</button>
-                </span>
-              </div>
-            </div>
+        <dl class="epic-meta">
+          <div x-show="selectedEpic?.agent"><dt>Agent</dt><dd x-text="selectedEpic?.agent"></dd></div>
+          <div x-show="selectedEpic?.path"><dt>Repository</dt><dd x-text="selectedEpic?.path"></dd></div>
+          <div><dt>Branch</dt><dd x-text="selectedEpic?.branch || 'None yet'"></dd></div>
+          <div x-show="selectedEpic?.created_at"><dt>Created</dt><dd x-text="formatAbsDate(selectedEpic?.created_at)"></dd></div>
+        </dl>
+        <div class="epic-rollup">
+          <div class="epic-progress" x-html="epicProgressMarkup"></div>
+          <div x-show="epicRollup(selectedEpic?.id).holder" class="epic-holder-slot" x-html="epicHolderMarkup"></div>
+          <template x-if="!epicRollup(selectedEpic?.id).holder && epicRollup(selectedEpic?.id).next">
+            <button type="button" class="btn-outline max-w-full" @click="openTicketRef(epicRollup(selectedEpic?.id).next)">
+              Next: <span class="truncate" x-text="epicRollup(selectedEpic?.id).next?.title || epicRollup(selectedEpic?.id).next?.id"></span>
+            </button>
           </template>
         </div>
       </div>
@@ -3910,32 +3845,22 @@
           <template x-if="selectedEpic?.last_error">
             <div class="shrink-0 mx-6 mt-3 border-l-[3px] border-err pl-3 font-mono text-xs text-err whitespace-pre-wrap break-words" role="alert" x-text="selectedEpic.last_error"></div>
           </template>
-          <div class="shrink-0 px-6 pt-3 flex items-center gap-5 flex-wrap border-b border-surface-700/70">
-            <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('supervisor')"
-                    class="font-mono text-[12px] pb-[9px] border-b-2 transition-colors"
-                    :class="epicTab === 'supervisor' ? 'border-accent text-tx-hi font-bold' : 'border-transparent text-surface-600 hover:text-tx-3'">
-              supervisor <span x-show="selectedEpic?.supervisor?.waiting === 'reply'" class="text-warn">needs reply</span>
+          <nav class="epic-desktop-tabs" aria-label="Epic tabs">
+            <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('supervisor')" :aria-pressed="epicTab === 'supervisor'">
+              Supervisor <span x-show="selectedEpic?.supervisor?.waiting === 'reply'" class="text-warn">needs reply</span>
             </button>
-            <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('session')"
-                    class="font-mono text-[12px] pb-[9px] border-b-2 transition-colors"
-                    :class="epicTab === 'session' ? 'border-accent text-tx-hi font-bold' : 'border-transparent text-surface-600 hover:text-tx-3'">session</button>
-            <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('activity')"
-                    class="font-mono text-[12px] pb-[9px] border-b-2 transition-colors"
-                    :class="epicTab === 'activity' ? 'border-accent text-tx-hi font-bold' : 'border-transparent text-surface-600 hover:text-tx-3'">activity</button>
-            <button type="button" @click="epicSwitchTab('children')"
-                    class="font-mono text-[12px] pb-[9px] border-b-2 transition-colors"
-                    :class="epicTab === 'children' ? 'border-accent text-tx-hi font-bold' : 'border-transparent text-surface-600 hover:text-tx-3'">
-              sub-tickets <span class="text-tx-faint" x-text="epicRollup(selectedEpic?.id).total"></span>
+            <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('session')" :aria-pressed="epicTab === 'session'">Session</button>
+            <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('activity')" :aria-pressed="epicTab === 'activity'">Activity</button>
+            <button type="button" @click="epicSwitchTab('children')" :aria-pressed="epicTab === 'children'">
+              Sub-tickets <span x-text="epicRollup(selectedEpic?.id).total"></span>
             </button>
-            <button type="button" @click="epicSwitchTab('notes')"
-                    class="font-mono text-[12px] pb-[9px] border-b-2 transition-colors"
-                    :class="epicTab === 'notes' ? 'border-accent text-tx-hi font-bold' : 'border-transparent text-surface-600 hover:text-tx-3'">
-              notes <span class="text-tx-faint" x-text="(selectedEpic?.notes || []).length"></span>
+            <button type="button" @click="epicSwitchTab('notes')" :aria-pressed="epicTab === 'notes'">
+              Notes <span x-text="(selectedEpic?.notes || []).length"></span>
             </button>
-            <div class="flex-1"></div>
-            <span x-show="epicTab === 'children'" class="font-mono text-[10px] text-surface-600 border border-edge-input rounded-md px-2 py-[3px] mb-1.5">group: status</span>
-            <span x-show="epicTab === 'children'" class="font-mono text-[10px] text-surface-600 border border-edge-input rounded-md px-2 py-[3px] mb-1.5">⇅ manual order</span>
-          </div>
+            <div x-show="epicTab === 'children'" class="epic-order-mode" aria-label="Grouped by status in manual order">
+              <span>Group <strong>Status</strong></span><span>Order <strong>Manual</strong></span>
+            </div>
+          </nav>
 
           <template x-if="epicIsAgent(selectedEpic)">
             <div x-show="epicTab === 'supervisor'" class="flex-1 min-h-0 overflow-y-auto px-6 py-4" x-html="supervisorPaneMarkup"></div>
@@ -4027,88 +3952,66 @@
             </div>
           </template>
 
-          <div class="epic-children-pane flex-1 min-h-0 overflow-y-auto px-6 pt-3.5 pb-4" x-show="epicTab === 'children'">
+          <div class="epic-children-pane flex-1 min-h-0 overflow-y-auto px-6 pt-3.5 pb-6" x-show="epicTab === 'children'">
+            <p x-show="!epicRollup(selectedEpic?.id).total && !epicDragging" class="mb-4 text-sm text-tx-3">No sub-tickets yet.</p>
             <template x-for="g in epicGroups()" :key="g.key">
-              <div class="flex flex-col mb-[18px]">
-                <button type="button" @click="epicToggleGroup(g.key)" class="flex items-center gap-2.5 pb-[7px] text-left">
-                  <span class="w-1.5 h-1.5 rounded-xs shrink-0" :style="'background: hsl(var(' + g.hue + '))'"></span>
-                  <span class="font-mono text-[10.5px] font-bold tracking-[.1em] uppercase"
-                        :style="'color: hsl(var(' + g.hue + '))'" x-text="g.label"></span>
-                  <span class="font-mono num text-[10.5px] text-surface-600" x-text="g.count"></span>
-                  <span class="flex-1 h-px bg-surface-700/[.55]"></span>
-                </button>
-                <div x-show="!epicGroupCollapsed[g.key]" class="flex flex-col"
-                     :data-epic-group="g.key" x-data="epicSortableOwner()">
-                  <template x-for="r in g.rows" :key="r.id">
-                    <div class="epic-row epic-managed-row group" :data-child-id="r.id">
-                      <span class="epic-row-handle" aria-hidden="true">⠿</span>
-                      <span class="font-mono num text-[10.5px] text-tx-faint text-right" x-text="r.ord"></span>
-                      <button type="button" @click="openTicketRef(r)" class="epic-child-title min-w-0 text-left text-[13.5px]" :class="r.titleColor" x-text="r.title || r.id"></button>
-                      <span class="epic-child-meta font-mono text-[10.5px] text-tx-3"><span class="epic-meta-label">Stage: </span><span x-text="childStageLine(r) || '—'"></span></span>
-                      <span class="epic-child-meta font-mono text-[11px] text-tx-3"><span class="epic-meta-label">ID: </span><span x-text="r.id"></span></span>
-                      <span class="epic-child-meta font-mono text-[10.5px] text-tx-3"><span class="epic-meta-label">Agent: </span><span x-text="r.agent || '—'"></span></span>
-                      <span class="epic-child-meta font-mono num text-[10.5px] text-tx-3"><span class="epic-meta-label">Elapsed: </span><span x-text="childElapsed(r) || '—'"></span></span>
-                      <span class="epic-child-spacer"></span>
-                      <details class="epic-child-actions">
-                        <summary>Actions</summary>
-                        <div x-html="epicChildActionsMarkup"></div>
-                      </details>
-                    </div>
-                  </template>
-                  <!-- The add row sits at the foot of the open group, because a
-                       new sub-ticket is created open. -->
-                  <div x-show="g.addRow" class="epic-row epic-row-add">
-                    <span class="text-center text-surface-600 text-[13px]">+</span>
-                    <span></span>
-                    <input type="text" x-ref="epicAddInput" x-model="epicAddDraft"
-                           @keydown.enter.prevent="epicAddChild()"
-                           @keydown.escape="epicAddDraft = ''; $el.blur()"
-                           :disabled="epicAddBusy"
-                           placeholder="Add a sub-ticket — title, then ⏎"
-                           aria-label="New sub-ticket title"
-                           class="epic-add-title bg-transparent border-none outline-hidden text-[13.5px] text-tx placeholder-surface-600 min-w-0">
+              <section x-show="g.count || epicDragging" class="epic-child-group" :style="{ '--epic-group-hue': 'var(' + g.hue + ')' }">
+                <h2>
+                  <button type="button" class="epic-group-title" @click="epicToggleGroup(g.key)" :aria-expanded="!epicGroupCollapsed[g.key]">
+                    <span class="epic-group-dot" aria-hidden="true"></span><span x-text="g.label"></span>
+                    <span class="font-mono num text-[11px] text-tx-3" x-text="g.count"></span>
+                  </button>
+                </h2>
+                <div x-show="!epicGroupCollapsed[g.key] || (!g.count && epicDragging)" class="epic-list-card" role="table" :aria-label="g.label + ' sub-tickets'">
+                  <div class="epic-row-grid epic-table-head side-label" role="row" x-show="g.count">
+                    <span role="columnheader">Order</span><span role="columnheader">Sub-ticket</span><span role="columnheader">Stage</span>
+                    <span role="columnheader" class="epic-agent-col">Agent</span><span role="columnheader" class="epic-elapsed-col">Elapsed</span>
+                    <span role="columnheader" aria-label="Actions"></span>
+                  </div>
+                  <div :data-epic-group="g.key" x-data="epicSortableOwner()" role="rowgroup">
+                    <template x-for="r in g.rows" :key="r.id">
+                      <div class="epic-row epic-row-grid epic-managed-row" :data-child-id="r.id" role="row">
+                        <div role="cell" class="epic-order-cell">
+                          <span class="epic-row-handle" aria-hidden="true">⠿</span><span x-text="r.position"></span>
+                        </div>
+                        <div role="cell" class="epic-row-identity">
+                          <div class="flex items-center min-w-0 gap-1.5">
+                            <button type="button" @click="openTicketRef(r)" class="epic-child-title" :class="r.titleColor" :title="r.title || r.id" x-text="r.title || r.id"></button>
+                            <span x-show="r.unlisted" class="epic-unlisted">Not in stored order</span>
+                          </div>
+                          <span class="epic-row-byline"><span class="epic-row-id" x-text="r.id"></span><span x-show="r.showStatus" x-text="statusLabel(r.status)"></span></span>
+                        </div>
+                        <div role="cell" class="epic-child-stage" x-html="epicChildStageMarkup"></div>
+                        <span role="cell" class="epic-child-meta epic-agent-col" :title="r.agent" x-text="r.agent || '—'"></span>
+                        <span role="cell" class="epic-child-meta epic-elapsed-col font-mono num" x-text="childElapsed(r)"></span>
+                        <div role="cell"><div x-show="ticketCanControl(r) && ticketCanControl(selectedEpic)" x-html="epicChildMenuMarkup"></div></div>
+                      </div>
+                    </template>
+                    <div x-show="!g.count && epicDragging" class="epic-row-add epic-drop-target" role="presentation">Drop here to move to Open</div>
                   </div>
                 </div>
-              </div>
+              </section>
             </template>
-
-            <div class="flex items-center gap-3.5 px-2 pt-0.5">
-              <button type="button" @click="$refs.epicAddInput?.focus()"
-                      class="font-mono text-[11px] text-accent hover:text-accent-bright transition-colors">+ sub-ticket</button>
-              <div x-html="epicPickerMarkup"></div>
-            </div>
+            <div x-html="epicPickerMarkup"></div>
           </div>
 
-          <div class="flex-1 min-h-0 overflow-y-auto px-6 pt-3.5 pb-4" x-show="epicTab === 'notes'">
-            <template x-if="!(selectedEpic?.notes || []).length">
-              <p class="font-mono text-[11px] text-surface-600">No notes yet.</p>
-            </template>
-            <template x-for="n in (selectedEpic?.notes || [])" :key="n.id">
-              <div class="mb-3 pb-3 border-b border-surface-700/40">
-                <div class="font-mono text-[10.5px] text-surface-600 mb-1">
-                  <span x-text="n.author"></span> · <span x-text="n.at"></span>
-                </div>
-                <div class="ticket-prose ticket-read text-[13px]" x-effect="setProse($el, n.text)"></div>
-              </div>
-            </template>
-          </div>
+          <div class="flex-1 min-h-0 overflow-y-auto px-6 pt-3.5 pb-4" x-show="epicTab === 'notes'" x-html="epicNotesMarkup"></div>
         </div>
 
         <!-- Brief. A click opens the description editor anchored at that section, which
              is what _blockAnchor already computes for the preview/editor swap;
              there are no per-section editors. -->
-        <div class="epic-brief-pane shrink-0 w-[460px] border-l border-surface-700/50 bg-surface-950 flex flex-col min-w-0 min-h-0">
-          <div class="shrink-0 px-5 pt-3 pb-[9px] border-b border-surface-700/70 flex items-center gap-2.5">
-            <span class="font-mono text-[10px] font-bold tracking-[.12em] uppercase text-tx-faint">brief</span>
-            <div class="flex-1"></div>
-            <span x-show="epicBriefSaving" class="font-mono text-[10px] text-surface-600">saving...</span>
-            <span x-show="epicBriefSaved && !epicBriefSaving" class="font-mono text-[10px] text-ok/70">saved</span>
-            <span x-show="!epicBriefSaving && !epicBriefSaved" class="font-mono text-[10px] text-surface-600" x-text="epicCanEditBrief() ? 'markdown · click to edit' : 'read only'"></span>
+        <aside class="epic-brief-pane shrink-0 w-[300px] border-l border-surface-700/50 bg-surface-950 min-w-0 min-h-0 overflow-y-auto p-5" aria-label="Epic brief and details">
+          <div class="flex items-center gap-2.5 mb-3">
+            <h2 class="side-label grow">Brief</h2>
+            <span role="status" class="text-xs text-tx-3" x-text="epicBriefSaving ? 'Saving…' : (epicBriefSaved ? 'Saved' : '')"></span>
+            <button type="button" x-show="epicCanEditBrief() && !epicEditingBrief" @click="epicBeginBriefEdit($event)" class="epic-brief-edit">Edit</button>
+            <span x-show="!epicCanEditBrief()" class="text-xs text-tx-3">Read-only</span>
           </div>
           <!-- The same click-to-edit swap as the ticket body, and the same
                overflow rule: the gutter stays at zero, so a short value wraps
                at the width caretLineTop measures a prefix against. -->
-          <div class="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+          <div>
             <template x-if="epicEditingBrief">
               <div class="md-editor">
                 <div class="md-editor-hl" aria-hidden="true" x-effect="setEditorHighlight($el, editForm.body)"></div>
@@ -4117,22 +4020,30 @@
                   @blur="epicBlurBriefEdit()"
                   @keydown.escape="$event.stopPropagation(); epicExitBriefEdit()"
                   @keydown.enter="if ($event.metaKey || $event.ctrlKey) { $event.preventDefault(); epicExitBriefEdit(); }"
-                  class="w-full min-h-[200px] overflow-hidden resize-none focus:outline-hidden"
-                  spellcheck="false"></textarea>
+                  class="w-full min-h-[120px] overflow-hidden resize-none focus:outline-hidden"
+                  aria-label="Epic brief" spellcheck="false"></textarea>
               </div>
             </template>
             <template x-if="!epicEditingBrief">
-              <div @click="epicBeginBriefEdit($event)" class="cursor-text min-h-[200px]">
-                <div x-show="editForm.body" x-ref="bodyPreview" class="ticket-prose ticket-read" x-effect="setProse($el, editForm.body)"></div>
-                <p x-show="!editForm.body" class="font-mono text-[11px] text-surface-600" x-text="epicCanEditBrief() ? 'No brief yet. Click to write one.' : 'No brief yet.'"></p>
+              <div @click="epicBeginBriefEdit($event)" :class="{ 'cursor-text': epicCanEditBrief() }">
+                <div x-show="editForm.body" x-ref="bodyPreview" class="ticket-prose ticket-read ticket-desc epic-brief-text" x-effect="setProse($el, editForm.body)"></div>
+                <p x-show="!editForm.body" class="text-[13px] text-tx-3">No brief yet.</p>
               </div>
             </template>
-            <div x-show="descriptionTail(selectedEpic)" class="mt-4">
-              <p class="text-xs font-mono text-surface-600">Notes and later sections are read only here. Use kontora note to add notes and CLI full-body editing for later sections.</p>
-              <div class="ticket-prose ticket-read" x-effect="setProse($el, descriptionTail(selectedEpic))"></div>
-            </div>
+            <div x-show="descriptionTail(selectedEpic)" class="epic-brief-tail epic-brief-text" x-html="epicBriefTailMarkup"></div>
           </div>
-        </div>
+          <div class="epic-brief-tail">
+            <h2 class="side-label mb-3">Details</h2>
+            <dl class="epic-details">
+              <dt>ID</dt><dd class="font-mono" x-text="selectedEpic?.id"></dd>
+              <dt>Mode</dt><dd x-text="epicIsAgent(selectedEpic) ? 'Supervised' : 'Passive'"></dd>
+              <dt>Workflow</dt><dd x-text="selectedEpic?.pipeline || 'None'"></dd>
+              <dt>Agent</dt><dd x-text="selectedEpic?.agent || 'None'"></dd>
+              <dt>Repository</dt><dd class="font-mono" x-text="selectedEpic?.path || 'None'"></dd>
+              <dt>Created</dt><dd class="font-mono" x-text="formatAbsDate(selectedEpic?.created_at) || '—'"></dd>
+            </dl>
+          </div>
+        </aside>
       </div>
     </div>
     </template>
@@ -8045,92 +7956,99 @@
             <button type="button" @pointerdown.prevent @click="mobileFinishTerminalInput()" class="mobile-input-done">Done</button>
           </div>
         </div>
-        <header class="mobile-epic-resting-header shrink-0 p-4 border-b border-surface-700 flex flex-col gap-3">
-          <div class="mobile-detail-route">
-            <button type="button" @click="mobileDetailBack()" class="mobile-control">Back</button>
-            <h1 class="text-lg text-tx-hi" :title="selectedEpic?.title" x-text="selectedEpic?.title"></h1>
-            <button type="button" @click="openActionsSheet(selectedEpic)" class="mobile-control" aria-haspopup="dialog">Actions</button>
+        <header class="mobile-detail-header mobile-epic-resting-header shrink-0">
+          <div class="mobile-detail-route mobile-ticket-route">
+            <button type="button" @click="mobileDetailBack()" aria-label="Back"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
+            <div class="mobile-ticket-identity">
+              <span class="mobile-ticket-id" x-text="selectedEpic?.id"></span>
+              <span class="mobile-ticket-status" :data-status="selectedEpic?.status" x-text="mobileTicketStatusWord(selectedEpic)"></span>
+            </div>
+            <button type="button" @click="openActionsSheet(selectedEpic)" aria-label="More epic actions" aria-haspopup="dialog"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
           </div>
         </header>
         <p x-show="ticketDetailRefreshError" x-text="ticketDetailRefreshError" role="alert" class="shrink-0 px-4 py-2 text-sm text-warn"></p>
-        <nav class="shrink-0 flex gap-5 px-4 pt-3 overflow-x-auto border-b border-surface-700" aria-label="Epic tabs">
-          <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('supervisor')" :aria-pressed="epicTab === 'supervisor'"
-                  class="mobile-tab" :class="epicTab === 'supervisor' ? 'border-accent text-tx-hi' : 'border-transparent text-surface-600'">Supervisor</button>
-          <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('session')" :aria-pressed="epicTab === 'session'"
-                  class="mobile-tab" :class="epicTab === 'session' ? 'border-accent text-tx-hi' : 'border-transparent text-surface-600'">Terminal</button>
-          <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('activity')" :aria-pressed="epicTab === 'activity'"
-                  class="mobile-tab" :class="epicTab === 'activity' ? 'border-accent text-tx-hi' : 'border-transparent text-surface-600'">Activity</button>
-          <button type="button" @click="epicSwitchTab('children')" :aria-pressed="epicTab === 'children'"
-                  class="mobile-tab" :class="epicTab === 'children' ? 'border-accent text-tx-hi' : 'border-transparent text-surface-600'">Ticket</button>
-          <button type="button" @click="epicSwitchTab('notes')" :aria-pressed="epicTab === 'notes'"
-                  class="mobile-tab" :class="epicTab === 'notes' ? 'border-accent text-tx-hi' : 'border-transparent text-surface-600'">Notes</button>
+        <nav class="mobile-detail-tabs epic-mobile-tabs" aria-label="Epic tabs">
+          <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('supervisor')" :aria-pressed="epicTab === 'supervisor'" class="mobile-tab">Supervisor</button>
+          <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('session')" :aria-pressed="epicTab === 'session'" class="mobile-tab">Terminal</button>
+          <button type="button" x-show="epicIsAgent(selectedEpic)" @click="epicSwitchTab('activity')" :aria-pressed="epicTab === 'activity'" class="mobile-tab">Activity</button>
+          <button type="button" @click="epicSwitchTab('children')" :aria-pressed="epicTab === 'children'" class="mobile-tab">
+            Sub-tickets <span class="mobile-tab-count" x-text="epicRollup(selectedEpic?.id).total"></span>
+          </button>
+          <button type="button" @click="epicSwitchTab('brief')" :aria-pressed="epicTab === 'brief'" class="mobile-tab">Brief</button>
+          <button type="button" @click="epicSwitchTab('notes')" :aria-pressed="epicTab === 'notes'" class="mobile-tab">Notes</button>
         </nav>
         <template x-if="epicIsAgent(selectedEpic)">
           <div x-show="epicTab === 'supervisor'" class="flex-1 min-h-0 overflow-y-auto p-4" x-html="supervisorPaneMarkupMobile"></div>
         </template>
-        <div x-show="epicTab === 'children'" class="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4">
-          <div class="mobile-epic-overview">
-            <div class="mobile-epic-meta mobile-label text-tx-3">
-              <span class="mobile-technical" x-text="selectedEpic?.path"></span>
-              <span x-text="epicIsAgent(selectedEpic) ? 'Supervisor: ' + statusLabel(selectedEpic?.status) : 'passive epic'"></span>
-              <span x-text="selectedEpic?.agent"></span>
-              <span :class="selectedEpic?.branch ? 'mobile-technical' : ''" x-text="selectedEpic?.branch || 'no branch yet'"></span>
+        <div x-show="epicTab === 'children'" class="epic-mobile-children flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4">
+          <div class="epic-mobile-identity">
+            <h1 x-text="selectedEpic?.title || selectedEpic?.id"></h1>
+            <div class="flex items-center flex-wrap gap-2.5">
+              <button type="button" class="mobile-ticket-status-button" :data-status="selectedEpic?.status"
+                      @click="openActionsSheet(selectedEpic)" aria-haspopup="dialog">
+                <span><span x-text="mobileTicketStatusWord(selectedEpic)"></span><span aria-hidden="true">⌄</span></span>
+              </button>
+              <span class="text-sm text-tx-3" x-text="epicIsAgent(selectedEpic) ? 'Supervised epic' : 'Passive epic'"></span>
             </div>
-            <span x-show="needsLiveInput(selectedEpic)" class="waiting-chip" :title="'Waiting for input: ' + waitingLabel(selectedEpic)">
-              needs input
-              <span x-text="waitingFor(selectedEpic)"></span>
+            <span x-show="selectedEpic?.path" class="epic-project" :data-pipe-color="selectedEpic && pipelineColorByName(ticketProjectName(selectedEpic))">
+              <span aria-hidden="true"></span><span x-text="selectedEpic && ticketProjectName(selectedEpic)"></span>
             </span>
-            <div class="flex flex-wrap gap-2">
-              <template x-for="a in epicSupervisorActions()" :key="a.label">
-                <button type="button" @click="a.run()" :disabled="!!actionLoading || !!plannotatorInFlight[selectedEpic?.id]"
-                        :title="a.label === 'pause supervisor' ? 'Stops only the supervisor. Child agents keep running.' : ''"
-                        class="px-3 py-2 rounded border border-edge-input font-mono text-xs text-accent disabled:opacity-40" x-text="a.label"></button>
-              </template>
-            </div>
-            <p class="font-mono text-xs text-tx-3" x-text="epicRollup(selectedEpic?.id).done + '/' + epicRollup(selectedEpic?.id).total + ' sub-tickets done'"></p>
-            <p class="text-xs text-tx-3" x-text="epicBreakdown(selectedEpic?.id)"></p>
-            <template x-if="epicRollup(selectedEpic?.id).next">
-              <button type="button" class="epic-rollup-control text-left text-accent" @click="openTicketRef(epicRollup(selectedEpic?.id).next)" x-text="'Next child: ' + epicRollup(selectedEpic?.id).next.id + ' ' + epicRollup(selectedEpic?.id).next.title"></button>
-            </template>
-            <template x-if="epicRollup(selectedEpic?.id).holder">
-              <div class="flex flex-wrap gap-2">
-                <button type="button" class="epic-rollup-control text-left text-accent" @click="openTicketRef(epicRollup(selectedEpic?.id).holder)" x-text="'Blocking child: ' + epicRollup(selectedEpic?.id).holder.id + ' (' + statusLabel(epicRollup(selectedEpic?.id).holder.status) + ')'"></button>
-                <button type="button" class="epic-rollup-control text-accent" x-show="epicRollup(selectedEpic?.id).holder.status === 'human_review'" :disabled="lifecycleBusy(epicRollup(selectedEpic?.id).holder) || !ticketCanControl(epicRollup(selectedEpic?.id).holder)" @click="epicApproveHolder()">Mark done</button>
-              </div>
-            </template>
-            <template x-if="selectedEpic?.last_error">
-              <p class="border-l-[3px] border-err pl-3 font-mono text-xs text-err whitespace-pre-wrap break-words" role="alert" x-text="selectedEpic?.last_error"></p>
+            <p x-show="needsLiveInput(selectedEpic)" class="text-warn text-sm" x-text="'Needs input: ' + waitingLabel(selectedEpic)"></p>
+          </div>
+          <div class="epic-progress" x-html="epicProgressMarkup"></div>
+          <div x-show="epicRollup(selectedEpic?.id).holder" x-html="epicHolderMarkup"></div>
+          <template x-if="!epicRollup(selectedEpic?.id).holder && epicRollup(selectedEpic?.id).next">
+            <button type="button" class="mobile-ticket-outline" @click="openTicketRef(epicRollup(selectedEpic?.id).next)">
+              Next: <span class="truncate" x-text="epicRollup(selectedEpic?.id).next?.title || epicRollup(selectedEpic?.id).next?.id"></span>
+            </button>
+          </template>
+          <div x-show="epicIsAgent(selectedEpic)" class="flex flex-wrap gap-2">
+            <template x-for="a in epicSupervisorActions().filter(action => !action.primary)" :key="a.label">
+              <button type="button" class="mobile-ticket-outline" @click="a.run()" :disabled="!!actionLoading || !!plannotatorInFlight[selectedEpic?.id]" :title="a.title" x-text="a.label"></button>
             </template>
           </div>
-          <div x-html="epicPickerMarkup"></div>
-          <p x-show="!epicRollup(selectedEpic?.id).total" class="text-tx-3">No sub-tickets yet. Create one or add an existing ticket.</p>
+          <p x-show="selectedEpic?.last_error" class="border-l-[3px] border-err pl-3 text-xs text-err whitespace-pre-wrap break-words" role="alert" x-text="selectedEpic?.last_error"></p>
+          <p x-show="!epicRollup(selectedEpic?.id).total" class="text-sm text-tx-3">No sub-tickets yet.</p>
           <template x-for="g in epicGroups()" :key="g.key">
-            <section class="epic-mobile-group">
-              <h2 class="text-sm text-tx-3" x-text="g.label + ' (' + g.count + ')'"></h2>
-              <template x-for="r in g.rows" :key="r.id">
-                <div class="epic-mobile-child" :data-child-id="r.id">
-                  <button type="button" @click="openTicketRef(r)" class="mobile-epic-child text-left mobile-label text-tx-2">
-                    <span class="mobile-technical" x-text="r.id"></span>: <span x-text="r.title"></span>
-                    (<span x-text="statusLabel(r.status)"></span>)
-                  </button>
-                  <dl class="epic-child-metadata text-xs text-tx-3">
-                    <div><dt>Stage</dt><dd x-text="childStageLine(r)"></dd></div>
-                    <div><dt>Agent</dt><dd x-text="r.agent || '—'"></dd></div>
-                    <div><dt>Elapsed</dt><dd x-text="childElapsed(r)"></dd></div>
-                  </dl>
-                  <details class="epic-child-actions">
-                    <summary>Actions</summary>
-                    <div x-html="epicChildActionsMarkup"></div>
-                  </details>
-                </div>
-              </template>
+            <section x-show="g.count" class="mobile-ios-section epic-mobile-group" :style="{ '--epic-group-hue': 'var(' + g.hue + ')' }">
+              <header class="mobile-ios-section-header">
+                <h2 class="flex items-center gap-2"><span class="epic-group-dot" aria-hidden="true"></span><span x-text="g.label"></span><span class="font-mono num text-[13px] text-tx-3" x-text="g.count"></span></h2>
+              </header>
+              <ul class="mobile-ios-inset">
+                <template x-for="r in g.rows" :key="r.id">
+                  <li class="epic-mobile-child" :data-child-id="r.id">
+                    <button type="button" @click="openTicketRef(r)" class="mobile-epic-child" :aria-label="r.title || r.id">
+                      <span class="epic-mobile-child-title" :class="r.titleColor" x-text="r.title || r.id"></span>
+                      <span class="epic-mobile-child-meta">
+                        <span class="mobile-technical" x-text="r.id"></span>
+                        <span class="epic-child-stage" x-html="epicChildStageMarkup"></span>
+                        <span x-show="r.agent" x-text="r.agent"></span>
+                        <span x-show="childElapsed(r) !== '—'" class="font-mono" x-text="childElapsed(r)"></span>
+                        <span x-show="r.showStatus" x-text="statusLabel(r.status)"></span>
+                      </span>
+                    </button>
+                    <div x-show="ticketCanControl(r) && ticketCanControl(selectedEpic)" x-html="epicChildMenuMarkup"></div>
+                  </li>
+                </template>
+              </ul>
             </section>
           </template>
-          <div class="flex gap-2">
-            <input x-model="epicAddDraft" @keydown.enter.prevent="epicAddChild()" aria-label="New sub-ticket title" placeholder="New sub-ticket" class="min-w-0 flex-1 bg-surface-800 text-tx-2 px-3 py-2 rounded">
-            <button type="button" @click="epicAddChild()" :disabled="epicAddBusy" class="font-mono text-xs text-accent">add</button>
+          <div x-html="epicPickerMarkup"></div>
+        </div>
+        <div x-show="epicTab === 'children' && (ticketCanControl(selectedEpic) || epicSupervisorActions().some(a => a.primary))" class="epic-mobile-footer">
+          <button type="button" x-show="ticketCanControl(selectedEpic)" class="mobile-ticket-outline" @click="epicFocusAdd()"><span aria-hidden="true">+</span> Add sub-ticket</button>
+          <template x-for="a in epicSupervisorActions().filter(action => action.primary)" :key="a.label">
+            <button type="button" class="mobile-ticket-accent" @click="a.run()"
+                    :disabled="!!actionLoading || !!plannotatorInFlight[selectedEpic?.id]" x-text="a.label"></button>
+          </template>
+        </div>
+        <div x-show="epicTab === 'brief'" class="flex-1 min-h-0 overflow-y-auto p-4" aria-label="Brief panel">
+          <div class="flex items-center gap-3 mb-2">
+            <h2 class="text-lg font-semibold grow">Brief</h2>
+            <span role="status" class="text-sm text-tx-3" x-text="epicBriefSaving ? 'Saving…' : (epicBriefSaved ? 'Saved' : '')"></span>
+            <button type="button" x-show="epicCanEditBrief() && !epicEditingBrief" @click="epicBeginBriefEdit($event)" class="mobile-ticket-outline">Edit</button>
+            <span x-show="!epicCanEditBrief()" class="text-xs text-tx-3">Read-only</span>
           </div>
-          <h2 class="font-mono text-xs text-tx-3">brief</h2>
           <template x-if="epicEditingBrief">
             <textarea x-model="editForm.body" x-ref="bodyEditor" @input="autoGrowBody($el); epicDebounceBrief()"
                       @blur="epicBlurBriefEdit()" @keydown.escape.stop="epicExitBriefEdit()"
@@ -8138,26 +8056,19 @@
           </template>
           <template x-if="!epicEditingBrief">
             <div @click="epicBeginBriefEdit($event)">
-              <div x-ref="bodyPreview" class="ticket-prose ticket-read" x-effect="setProse($el, editForm.body)"></div>
-              <p x-show="!editForm.body" class="font-mono text-xs text-surface-600" x-text="epicCanEditBrief() ? 'No brief yet. Tap to write one.' : 'No brief yet.'"></p>
+              <div x-ref="bodyPreview" class="ticket-prose ticket-read ticket-desc epic-brief-text" x-effect="setProse($el, editForm.body)"></div>
+              <p x-show="!editForm.body" class="text-sm text-tx-3">No brief yet.</p>
             </div>
           </template>
-          <div x-show="descriptionTail(selectedEpic)" class="mt-4">
-            <p class="text-xs font-mono text-surface-600">Notes and later sections are read only here. Use kontora note to add notes and CLI full-body editing for later sections.</p>
-            <div class="ticket-prose ticket-read" x-effect="setProse($el, descriptionTail(selectedEpic))"></div>
-          </div>
+          <div x-show="descriptionTail(selectedEpic)" class="epic-brief-tail epic-brief-text" x-html="epicBriefTailMarkup"></div>
+          <dl class="epic-meta epic-brief-tail">
+            <div x-show="selectedEpic?.agent"><dt>Agent</dt><dd x-text="selectedEpic?.agent"></dd></div>
+            <div x-show="selectedEpic?.path"><dt>Repository</dt><dd x-text="selectedEpic?.path"></dd></div>
+            <div><dt>Branch</dt><dd x-text="selectedEpic?.branch || 'None yet'"></dd></div>
+            <div x-show="selectedEpic?.created_at"><dt>Created</dt><dd x-text="formatAbsDate(selectedEpic?.created_at)"></dd></div>
+          </dl>
         </div>
-        <div x-show="epicTab === 'notes'" class="flex-1 min-h-0 overflow-y-auto p-4">
-          <template x-if="!(selectedEpic?.notes || []).length">
-            <p class="font-mono text-xs text-surface-600">No notes yet.</p>
-          </template>
-          <template x-for="n in (selectedEpic?.notes || [])" :key="n.id">
-            <div class="mb-3 pb-3 border-b border-surface-700/40">
-              <div class="font-mono text-[10.5px] text-surface-600 mb-1"><span x-text="n.author"></span> · <span x-text="n.at"></span></div>
-              <div class="ticket-prose ticket-read text-[13px]" x-effect="setProse($el, n.text)"></div>
-            </div>
-          </template>
-        </div>
+        <div x-show="epicTab === 'notes'" class="flex-1 min-h-0 overflow-y-auto p-4" x-html="epicNotesMarkup"></div>
         <template x-if="epicIsAgent(selectedEpic)">
           <div x-show="epicTab === 'session' || epicTab === 'activity'" class="flex-1 min-h-0 flex flex-col">
             <p x-show="needsLiveInput(selectedEpic)"

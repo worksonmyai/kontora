@@ -213,6 +213,12 @@ On December 11, 2026, Alexander Akhmetov approved the epic sidebar updates:
 - `settings-access-desktop-light`, `settings-agents-desktop-dark`, and `settings-general-desktop-dark`
 - `today-desktop-dark`
 
+On December 16, 2026, Alexander Akhmetov approved the new
+`epic-overview-desktop-dark` baseline and the updated `epic-overview-mobile-dark`
+baseline. Both Epic scenes passed ten comparisons each in the pinned renderer
+in 2 minutes 21 seconds. The full check and repeat stopped at
+`board-bb-desktop-dark`, which also failed on clean `main`.
+
 ## Read failures
 
 - Screenshot mismatches save actual, expected, and diff PNGs in `test-results/visual/`.

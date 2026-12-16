@@ -1930,37 +1930,36 @@ func TestNonCanonicalFilesIgnored(t *testing.T) {
 // file untouched (no status, history, or last_error write).
 func TestForeignClaimYield(t *testing.T) {
 	h := newHarness(t)
-	cfg := h.defaultConfig("sleep", "sleep")
-	cfg.Agents["agent1"] = config.Agent{Binary: "sleep", Args: []string{"10"}}
-	cfg.Stages["step1"] = config.Stage{Prompt: ""}
-	d := h.newDaemon(cfg)
+	started := make(chan struct{})
+	d := h.newDaemon(h.defaultConfig("echo", "echo"), WithRunner(func(ctx context.Context, _ RunnerParams) (process.Result, error) {
+		now := time.Now()
+		close(started)
+		<-ctx.Done()
+		return process.Result{StartedAt: now, ExitedAt: time.Now(), ExitCode: -1, Termination: process.TerminationProcessGroupGone}, ctx.Err()
+	}))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	errCh := make(chan error, 1)
-	go func() { errCh <- d.Run(ctx) }()
-	time.Sleep(200 * time.Millisecond)
+	stop := startDaemon(t, d)
+	defer stop()
 
-	h.writeTicket("tst-yld.md", h.taskMD("tst-yld", "todo", "one-stage"))
-	h.waitForStatus("tst-yld.md", ticket.StatusInProgress, 5*time.Second)
-	time.Sleep(100 * time.Millisecond)
+	path := h.writeTicket("tst-yld.md", h.taskMD("tst-yld", "todo", "one-stage"))
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("agent did not start")
+	}
 
-	// A foreign claim arrives: same in_progress status, different owner.
-	foreign := strings.Replace(h.taskMD("tst-yld", "in_progress", "one-stage"),
-		"status: in_progress\n", "status: in_progress\nclaimed_by: other-host\n", 1)
-	path := h.writeTicket("tst-yld.md", foreign)
-	d.handleFileChanged(path)
+	running := h.readTask("tst-yld.md")
+	require.Equal(t, ticket.StatusInProgress, running.Status)
+	require.Equal(t, d.instanceName, running.ClaimedBy)
+	require.NoError(t, running.SetField("claimed_by", "other-host"))
+	foreign, err := running.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, atomicWriteFile(path, foreign, 0o644))
 
-	// The local agent is cancelled and we write nothing.
 	waitForAgentsDone(t, d, 5*time.Second)
-	got := h.readTask("tst-yld.md")
-	assert.Equal(t, ticket.StatusInProgress, got.Status)
-	assert.Equal(t, "other-host", got.ClaimedBy)
-	assert.Empty(t, got.LastError)
-	assert.Empty(t, got.History)
-
-	cancel()
-	require.NoError(t, <-errCh)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, foreign, got, "the daemon must not overwrite the foreign claim")
 }
 
 // TestHandleAgentExitForeignClaimGuard covers the pipeline exit guard: when the

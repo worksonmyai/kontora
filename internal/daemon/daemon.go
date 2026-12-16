@@ -2236,7 +2236,6 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 	}
 	if supervisor {
 		d.broadcastTicketUpdateLocking(ticketID)
-		d.signalSupervisors()
 	}
 }
 

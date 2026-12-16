@@ -103,6 +103,10 @@ func (d *Daemon) finishOrdinaryRun(ctx context.Context, cancel context.CancelFun
 		if branchKey != "" && d.runningBranches[branchKey] == ticketID {
 			delete(d.runningBranches, branchKey)
 		}
+		if ts := d.tickets[ticketID]; ts != nil && ts.ticket.IsAgentEpic() {
+			// Reconciliation skips the epic while the previous turn owns its claim.
+			d.signalSupervisors()
+		}
 	}
 	if hadPosition {
 		d.publishTicketSnapshotLocked(ticketID)

@@ -3391,6 +3391,183 @@ const workflowNode = (pane, id) => pane.getByRole('button', { name: new RegExp(`
 const workflowInspector = pane => pane.getByRole('complementary', { name: 'Node inspector' });
 const workflowEdge = (node, port, to) => ({ from: { node, port }, to });
 
+for (const width of [390, 1280]) for (const theme of themes) {
+  test(`recorded deliverables across ticket and workflow views / ${width}px / ${theme}`, async t => {
+    const mobile = width === 390, id = 'kon-delivery';
+    const sha = '1a2b3c4d'.repeat(5), oldHead = 'aa123456'.repeat(5), latestHead = 'bb123456'.repeat(8), refreshedHead = 'cc123456'.repeat(5);
+    const launchSubject = 'Publish the delivery checklist';
+    const otherSubject = 'Record the release manifest';
+    const literalSubject = '<em>Verify package</em> ' + 'LongSubject'.repeat(12);
+    const longHead = 'delivery/' + 'long-release-name-'.repeat(8) + '<stable>';
+    const url = 'https://github.com/example/releases/pull/42';
+    const pr = { url, head_branch: longHead, base_branch: 'main', head_sha: oldHead };
+    const run = (stage, execution, visit, attempt, commitSHA, subject, pull_request) => ({
+      stage, workflow_execution_id: execution, node_visit_id: `${execution}.${visit}`, visit_attempt: attempt,
+      completed_at: stamp, run_outcome: 'complete', outputs: { commit: { sha: commitSHA, subject }, pull_request },
+    });
+    const prior = 'first-execution', execution = 'current-execution';
+    const graph_definition = { version: 2, entry: 'verify', nodes: [
+      { id: 'verify', type: 'agent' }, { id: 'publish', type: 'agent' }, { id: 'end', type: 'end', status: 'done' },
+    ], edges: [workflowEdge('verify', 'complete', 'publish'), workflowEdge('publish', 'complete', 'end')] };
+    const record = ticket(id, 'Ship the release checklist', { status: 'done', stage: 'end', stages: [], graph_definition,
+      graph_execution: { execution_id: execution, revision: 5, current_node: 'end', at_end: true,
+        previous_executions: [{ execution_id: prior, start_node: 'publish' }],
+        transitions: [{ from: 'verify', port: 'complete', to: 'publish' }, { from: 'publish', port: 'complete', to: 'end' }] },
+      inputs: { pull_request: { url: 'https://github.com/example/inputs/pull/77', repo: 'example/inputs', number: 77,
+        branch: 'input', base: 'main', head: oldHead } },
+      history: [
+        { ...run('prepare', prior, 1, 1, '12'.repeat(20), 'Imported preparation'), imported: true },
+        run('publish', prior, 2, 1, '23'.repeat(20), 'First execution notes'),
+        run('verify', execution, 1, 1, '34'.repeat(20), literalSubject, { ...pr, url: 'https://github.com.example/releases/pull/999' }),
+        run('publish', execution, 2, 1, sha, launchSubject, pr),
+        run('publish', execution, 3, 1, '45'.repeat(20), otherSubject),
+        run('publish', execution, 3, 2, sha, launchSubject, { ...pr, base_branch: 'stable', head_sha: latestHead }),
+      ],
+    });
+    const archived = { ...record, id: 'kon-delivery-archived', title: 'Archived release checklist', status: 'archived', archived_from: 'done', archived_at: stamp };
+    const inputsOnly = { ...record, id: 'kon-delivery-input-only', title: 'Release input only', history: [] };
+    const section = root => root.getByRole('region', { name: 'Deliverables', exact: true });
+    const summaries = list => list.getByRole('listitem');
+    const capture = async (page, label, region) => {
+      if (!captureDirectory) return;
+      if (region) await region.scrollIntoViewIfNeeded();
+      await mobileCapture(page, width, theme, `deliverables-${label}`);
+    };
+    await withPage(t, width, theme, async (page, fixture) => {
+      await openTicket(page, inputsOnly.id);
+      await expect(page.locator('[data-deliverables]')).toHaveCount(0);
+      if (!mobile) {
+        await expect(page.locator('[data-ticket-tabs]').getByRole('button', { name: 'Overview' })).toBeHidden();
+        await workflowTab(page).click();
+        await expect(workflowPane(page).getByRole('link', { name: 'PR #77', exact: true })).toHaveAttribute('href', inputsOnly.inputs.pull_request.url);
+        await expect(page.locator('[data-deliverables]')).toHaveCount(0);
+      }
+      await openTicket(page, id);
+      await detailPanel(page, mobile ? 'Ticket' : 'Summary');
+      const list = section(page).filter({ visible: true });
+      await expect(list.getByRole('heading', { name: 'Deliverables' })).toBeVisible();
+      await expect(summaries(list)).toHaveCount(6);
+      await expect(summaries(list).nth(0)).toContainText(launchSubject);
+      await expect(summaries(list).nth(1)).toContainText('publish · visit current-execution.3 · attempt 2');
+      await expect(summaries(list).nth(2)).toContainText(otherSubject);
+      await expect(summaries(list).nth(3).getByText(literalSubject, { exact: true })).toBeVisible();
+      await expect(summaries(list).nth(3).locator('em, a')).toHaveCount(0);
+      await expect(summaries(list).nth(4)).toContainText('previous execution');
+      await expect(summaries(list).nth(5)).toContainText(/imported.*previous execution/);
+      const link = list.getByRole('link', { name: 'example/releases#42', exact: true });
+      await expect(link).toHaveAttribute('href', url);
+      await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+      await expect(list.getByRole('link')).toHaveCount(1);
+      await expect(list.getByText(longHead, { exact: true })).toBeVisible();
+      await expect(list.getByText('stable', { exact: true })).toBeVisible();
+      assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Long values must wrap inside the list');
+      await noPageOverflow(page);
+      await capture(page, 'ticket', list.getByRole('heading', { name: 'Deliverables' }));
+      for (const [label, value, row] of [['Copy commit SHA', sha, 0], ['Copy pull request head SHA', latestHead, 1]]) {
+        const button = summaries(list).nth(row).getByRole('button', { name: `${label} ${value.slice(0, 7)}`, exact: true });
+        await expect(button).toHaveText(value.slice(0, 7));
+        await button.click();
+        await expect.poll(() => page.evaluate(() => window.__fixtureCopied)).toBe(value);
+      }
+
+      if (!mobile) {
+        const rowsBefore = await summaries(list).allTextContents();
+        await runRow(page, 'publish#0').click();
+        await expect(page.locator('[data-overview-run]').getByRole('heading', { name: 'Selected run' })).toBeVisible();
+        assert.deepEqual(await summaries(list).allTextContents(), rowsBefore);
+      }
+      const server = fixture.records.get(`primary/${id}`);
+      const last = server.history.at(-1);
+      server.history = [...server.history, { ...last, visit_attempt: 3, outputs: {
+        ...last.outputs, pull_request: { ...last.outputs.pull_request, head_sha: refreshedHead, base_branch: 'release' },
+      } }];
+      await page.evaluate(() => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).emit('open'));
+      await expect(list.getByRole('button', { name: `Copy pull request head SHA ${refreshedHead.slice(0, 7)}`, exact: true })).toBeVisible();
+      await expect(list.getByText('release', { exact: true })).toBeVisible();
+      await expect(summaries(list)).toHaveCount(6);
+      if (mobile) {
+        await page.getByText('Workflow graph · execution end', { exact: true }).filter({ visible: true }).click();
+        const trace = page.locator('[data-workflow-trace]:visible');
+        await trace.getByText('Full trace and runs', { exact: true }).click();
+        const verify = trace.locator('[data-workflow-run]').filter({ hasText: 'verify · visit current-execution.1' });
+        const publish = trace.locator('[data-workflow-run]').filter({ hasText: 'publish · visit current-execution.3 · attempt 1' });
+        await expect(summaries(section(verify))).toHaveCount(1);
+        await expect(section(verify)).toContainText(literalSubject);
+        await expect(summaries(section(publish))).toHaveCount(1);
+        await expect(section(publish)).toContainText(otherSubject);
+        await expect(section(publish)).not.toContainText(launchSubject);
+        await capture(page, 'trace', section(publish));
+      } else {
+        const pane = workflowPane(page), inspector = workflowInspector(pane);
+        await workflowTab(page).click();
+        await workflowNode(pane, 'verify').click();
+        await expect(inspector.locator('.workflow-visit')).toHaveCount(0);
+        await expect(summaries(section(inspector))).toHaveCount(1);
+        await expect(section(inspector)).toContainText(literalSubject);
+        await workflowNode(pane, 'publish').click();
+        await expect(summaries(section(inspector))).toHaveCount(3);
+        await expect(section(inspector)).toContainText('publish · visit current-execution.3 · attempt 3');
+        await expect(section(inspector)).not.toContainText('First execution notes');
+        await expect(section(inspector)).not.toContainText(literalSubject);
+        await capture(page, 'node', section(inspector).getByRole('heading', { name: 'Deliverables' }));
+        await workflowNode(pane, 'end').click();
+        await expect(section(inspector)).toHaveCount(0);
+      }
+
+      await routeTo(page, `#/archive/t/${archived.id}`);
+      const archive = page.getByRole('region', { name: 'Archived ticket', exact: true });
+      if (!mobile) await archive.getByRole('button', { name: 'Summary', exact: true }).click();
+      await expect(summaries(section(archive))).toHaveCount(6);
+      await expect(section(archive).getByRole('link')).toHaveAttribute('href', url);
+      await expect(section(archive).getByRole('button', { name: `Copy pull request head SHA ${latestHead.slice(0, 7)}`, exact: true })).toBeVisible();
+      await expect(section(archive)).toContainText('Imported preparation');
+      await capture(page, 'archive', section(archive).getByRole('heading', { name: 'Deliverables' }));
+      assert.ok(!fixture.requests.some(request => request.startsWith('GET /api/pr-lookup')), 'Deliverables use recorded values only');
+    }, { records: [record, archived, inputsOnly], config: { pipeline_infos: [{ name: record.pipeline, graph_definition }] } });
+  });
+}
+
+for (const width of [390, 1280]) test(`recorded deliverables copy without the Clipboard API / ${width}px`, async t => {
+  const sha = 'a1b2c3d4'.repeat(5), head = 'f1e2d3c4'.repeat(8);
+  const record = ticket('kon-delivery-copy', 'Check delivery copying', { status: 'done', history: [{
+    stage: 'publish', completed_at: stamp, run_outcome: 'complete', outputs: {
+      commit: { sha, subject: 'Publish the delivery checklist' },
+      pull_request: { url: 'https://github.com/example/releases/pull/42', head_branch: 'release', base_branch: 'main', head_sha: head },
+    },
+  }] });
+  await withPage(t, width, 'dark', async page => {
+    await openTicket(page, record.id);
+    await detailPanel(page, width === 390 ? 'Ticket' : 'Summary');
+    const list = page.getByRole('region', { name: 'Deliverables', exact: true }).filter({ visible: true });
+    const buttons = [sha, head].map(value => list.getByRole('button').filter({ hasText: value.slice(0, 7) }));
+    assert.ok(await page.evaluate(() => navigator.clipboard === undefined));
+    await page.evaluate(() => {
+      document.addEventListener('copy', () => {
+        const field = document.activeElement;
+        window.copiedSelection = field.value?.slice(field.selectionStart, field.selectionEnd);
+      });
+    });
+    for (const [i, value] of [sha, head].entries()) {
+      await buttons[i].click();
+      await expect.poll(() => page.evaluate(() => window.copiedSelection)).toBe(value);
+      await expect(page.getByText(i === 0 ? 'Commit SHA copied.' : 'Head SHA copied.', { exact: true }).filter({ visible: true })).toBeVisible();
+    }
+    await expect(list.getByRole('textbox', { name: 'Full SHA' })).toHaveCount(0);
+
+    await page.evaluate(() => { document.execCommand = () => false; });
+    for (const [i, value] of [sha, head].entries()) {
+      await buttons[i].click();
+      const field = list.getByRole('listitem').nth(i).getByRole('textbox', { name: 'Full SHA', exact: true });
+      await expect(field).toBeVisible();
+      await expect(field).toHaveValue(value);
+      await expect(field).not.toBeEditable();
+      await field.click();
+      await expect.poll(() => field.evaluate(el => [el.selectionStart, el.selectionEnd])).toEqual([0, value.length]);
+    }
+    await noPageOverflow(page);
+  }, { records: [record], clipboardUnavailable: true });
+});
+
 for (const width of [390, 1280]) test(`running workflow action opens its log / ${width}px`, async t => {
   const id = 'kon-action-log', stage = 'publish';
   const record = ticket(id, 'Publish release notes', {

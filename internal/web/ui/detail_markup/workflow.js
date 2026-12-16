@@ -1,9 +1,11 @@
+import { deliverablesMarkup } from './deliverables.js';
+
 const TRACE_TEXT = 'whitespace-pre-wrap break-words';
 
 const RUN_ROWS = rows => `
   <ul>
     <template x-for="row in ${rows}" :key="row.key">
-      <li class="py-1">
+      <li class="py-1" data-workflow-run>
         <span x-text="row.label"></span>
         <span x-show="row.history.run_outcome" x-text="' · ' + runOutcomeLabel(row.history)"></span>
         <span x-show="Number.isInteger(row.history.exit_code)" x-text="' · exit ' + row.history.exit_code"></span>
@@ -11,6 +13,7 @@ const RUN_ROWS = rows => `
         <button type="button" x-show="workflowCanOpenRun(selectedTicket, row)" @click="openWorkflowRun(row)"
                 class="text-accent underline" :aria-label="'Open Activity: ' + row.label">Activity</button>
         <p x-show="row.history.outcome_reason" x-text="row.history.outcome_reason"></p>
+        ${deliverablesMarkup('isMobile ? runDeliverables(row) : []', { heading: 'h4', showSource: false })}
       </li>
     </template>
   </ul>`;
@@ -355,6 +358,7 @@ export const DETAIL_WORKFLOW = `
               <div><h4 class="side-label">Outcome</h4><p class="workflow-outcome" x-text="node.last.reason"></p></div>
             </template>
             <p x-show="!node.last?.reason && (!node.live || !graph.trace.workingOn)" x-text="node.description"></p>
+            ${deliverablesMarkup('nodeDeliverables(node)', { heading: 'h4' })}
             ${FACTS('node.facts')}
             <section x-show="node.ports.length" class="workflow-port-section" aria-label="Exits">
               <h4 class="side-label">Exits</h4>

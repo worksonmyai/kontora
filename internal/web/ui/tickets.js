@@ -31,6 +31,26 @@ function projectMembership(config) {
   return JSON.stringify([home, entries]);
 }
 
+function copyWithSelection(text) {
+  const field = document.createElement('textarea');
+  const previous = document.activeElement;
+  field.value = text;
+  field.readOnly = true;
+  field.tabIndex = -1;
+  field.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+  document.body.append(field);
+  try {
+    field.focus({ preventScroll: true });
+    field.select();
+    return document.execCommand('copy');
+  } catch (_) {
+    return false;
+  } finally {
+    field.remove();
+    previous?.focus({ preventScroll: true });
+  }
+}
+
 export function kontoraTickets() {
   // Resolves the first load's wait for the event stream; null once released.
   let initialSnapshot = null;
@@ -923,7 +943,8 @@ export function kontoraTickets() {
       var t = this.selectedTicket;
       if (!t) return false;
       return !!(t.final_summary || t.summary || t.last_error || this.summaryBlocker) ||
-        (t.history || []).some(e => e.summary || e.outcome_reason || (['blocked', 'waiting'].includes(e.run_outcome) && e.next_step));
+        (t.history || []).some(e => e.summary || e.outcome_reason || (['blocked', 'waiting'].includes(e.run_outcome) && e.next_step)) ||
+        this.ticketDeliverables(t).length > 0;
     },
 
     showReviewWorktree() {
@@ -1580,13 +1601,15 @@ export function kontoraTickets() {
     },
 
     async workflowCopy(text, label) {
-      if (!text) return;
+      if (!text) return false;
+      let copied = true;
       try {
         await navigator.clipboard.writeText(text);
-        this.showToast(label + ' copied.');
       } catch (_) {
-        this.showToast('Could not copy ' + label.toLowerCase() + '.');
+        copied = copyWithSelection(text);
       }
+      this.showToast(copied ? label + ' copied.' : 'Could not copy ' + label.toLowerCase() + '.');
+      return copied;
     },
 
     workflowCurrentDefinition(t) {

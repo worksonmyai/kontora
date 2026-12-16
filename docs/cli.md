@@ -1162,6 +1162,19 @@ For the same invocation, the CLI ignores JSON object key order when comparing
 reports. Changing list order changes the result and conflicts with the first
 accepted submission.
 
+In the web UI, **Deliverables** lists outputs from completed runs, including
+runs from previous executions. Find it on **Overview** for active tickets,
+**Summary** for archived tickets, and **Ticket** on phones. Each item shows the
+latest run that reported it.
+
+On desktop and on archived tickets, open **Workflow** and select a node to see
+its outputs for the displayed execution. For active tickets on phones, open
+**Workflow graph**, then expand **Full trace and runs** to see each run's outputs.
+
+Select a shortened SHA to copy the full value. If copying fails, select the value
+in the **Full SHA** field. Pull request links open GitHub. The web UI does not
+check GitHub for updates.
+
 Activated epic supervisor turns and their children, including rework, must report.
 Non-graph passive-epic children and unrelated tickets, annotations, and
 assistant-only runs retain their existing result requirements. `complete` means the assigned current

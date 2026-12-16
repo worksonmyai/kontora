@@ -15,7 +15,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/runoutput"
-	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/worktree"
@@ -91,7 +90,7 @@ func deliveryWaitArmingError(deliveryRepo string, err error) error {
 }
 
 func freezeGitHubDeliveryCommit(t *ticket.Ticket, state *ticket.GraphState, w *ticket.WorkflowWait, repo, head string) (string, error) {
-	missing := "GitHub checks in delivery mode require delivery outputs from the preceding executable"
+	missing := "GitHub checks in delivery mode require a commit or pull request from the preceding executable"
 	if state.LastResult == nil {
 		return "", errors.New(missing)
 	}
@@ -99,10 +98,10 @@ func freezeGitHubDeliveryCommit(t *ticket.Ticket, state *ticket.GraphState, w *t
 	if delivery == (deliveryEvidence{}) {
 		return "", errors.New(missing)
 	}
-	if err := session.ValidateOutputs(&delivery.outputs); err != nil {
+	if err := delivery.validate(); err != nil {
 		return "", fmt.Errorf("invalid delivery output: %w", err)
 	}
-	if pr := delivery.outputs.PullRequest; pr != (runoutput.PullRequest{}) {
+	if pr := delivery.pullRequest; pr != (runoutput.PullRequest{}) {
 		link, ok := parseGitHubPRURL(pr.URL)
 		if !ok || !strings.EqualFold(repo, "github.com/"+link.repo) || pr.HeadBranch != w.Branch {
 			return "", fmt.Errorf("delivery pull request must match repository %q and ticket branch %q", repo, w.Branch)

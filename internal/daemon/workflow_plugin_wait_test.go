@@ -531,7 +531,7 @@ esac
 }
 
 func TestGitHubWaitDeliveryCommit(t *testing.T) {
-	const missing = "require delivery outputs from the preceding executable"
+	const missing = "require a commit or pull request from the preceding executable"
 	const mismatch = "delivery pull request must match repository"
 	for _, tc := range []struct {
 		name, report, wantErr string
@@ -540,6 +540,8 @@ func TestGitHubWaitDeliveryCommit(t *testing.T) {
 	}{
 		{name: "commit output", report: "commit"},
 		{name: "PR head takes precedence", report: "both"},
+		{name: "push list cannot supply delivery commit", report: "push list", wantErr: missing},
+		{name: "commit output with push list", report: "commit and push list"},
 		{name: "default uses HEAD despite report", report: "commit", useDefault: true},
 		{name: "missing report", wantErr: missing},
 		{name: "detached checkout after successful exit without report", detach: true, wantErr: "requires a worktree with branch"},
@@ -613,6 +615,11 @@ esac
 							outputs.PullRequest.URL = prTestURL
 						case "branch":
 							outputs.PullRequest.HeadBranch = "other"
+						}
+					case "push list", "commit and push list":
+						outputs.Pushes = []runoutput.Push{{Repository: "https://github.com/owner/repo", Branch: branch, SHA: entryHEAD}}
+						if tc.report == "push list" {
+							outputs.Commit = runoutput.Commit{}
 						}
 					case "missing commit":
 						outputs.Commit.SHA = prTestSHA

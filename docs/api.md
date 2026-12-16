@@ -648,11 +648,52 @@ clients clear the previous position.
 
 Graph history adds `workflow_execution_id`,
 `node_visit_id`, `definition_fingerprint`, and agent `template` provenance.
-A history row can also include `outputs.commit` (`sha`, `subject`) or
-`outputs.pull_request` (`url`, `base_branch`, `head_branch`, `head_sha`), or both.
-The daemon saves these fields on the producing invocation after successful
-finalization. The pull request head SHA records what the agent checked during
-that run. It is not the eventual merge commit. See the [result contract](cli.md#delivery-outputs).
+A history row can include `outputs` from a successfully finalized graph agent
+invocation. The API returns single objects for `commit` and `pull_request` and
+ordered lists of objects for the other kinds. It omits unreported kinds and
+optional fields. `kontora view --json` exposes the same data. The
+`ticket_updated` event includes `commit` and `pull_request` only. Fetch
+`GET /api/tickets/{id}` for the output lists.
+
+| Key | Fields per object | Optional fields |
+| --- | --- | --- |
+| `commit` | `sha`, `subject` | |
+| `pull_request` | `url`, `base_branch`, `head_branch`, `head_sha` | |
+| `ci` | `name`, `url`, `sha`, `status` | |
+| `artifacts` | `name`, exactly one of `url` or `path` | `media_type`, `sha256` |
+| `documents` | `title`, exactly one of `url` or `path` | `kind` |
+| `issues` | `title`, `url` | |
+| `pushes` | `repository`, `branch`, `sha` | |
+| `previews` | `url`, `sha` | `environment`, `expires_at` |
+| `deployments` | `environment`, `sha`, `url` | `deployed_at` |
+| `releases` | `tag`, `sha`, `url` | `version` |
+
+Example `history[].outputs`:
+
+```json
+{
+  "commit": {
+    "sha": "bd1234567890abcdef1234567890abcdef123456",
+    "subject": "Record delivery references"
+  },
+  "artifacts": [
+    {"name": "Test log", "path": "out/test.log", "media_type": "text/plain"},
+    {"name": "Report", "url": "https://ci.example.org/reports/42"}
+  ],
+  "deployments": [{
+    "environment": "staging",
+    "sha": "bd1234567890abcdef1234567890abcdef123456",
+    "url": "https://staging.example.org/deployments/42",
+    "deployed_at": "2026-03-01T10:00:00Z"
+  }]
+}
+```
+
+Outputs are read-only references from that invocation. A path can stop working
+when Kontora removes the worktree. A deployment output is neither a live status
+check nor a workflow receipt. See the [result contract](cli.md#delivery-outputs)
+for validation rules and upgrade and rollback instructions.
+
 Wait-capable `graph_execution` also exposes `wait`, `wake`, `wake_count`, and
 `continuation`. Detail includes `wait_history` and retained evidence from previous executions.
 The wait includes its ID, kind, phase, absolute times, poll count, output,
@@ -1551,7 +1592,7 @@ The state is `merged` if any checked base meets one of these conditions:
 
 If the direct check reports `unmerged`, the daemon also checks the parent agent epic if both tickets use the same checkout path. The epic's local branch must contain the child branch tip. The epic branch must also match its own base by ancestry or patch. A title match alone does not count. On success, the daemon returns `merge_state: merged` and `merge_via_epic: true`, with the epic's base as `merge_target`.
 
-The daemon can also use the latest successful delivery report in the current workflow execution, even if the workflow definition changed. It skips imported history and rows without outputs.
+The daemon can also use the latest successful delivery report with a `commit` or `pull_request` in the current workflow execution. It skips imported history and can use reports from before a workflow definition change.
 
 - If the local ticket branch is missing, the daemon checks the saved pull request head for that branch or the saved commit. Only local ancestry or matching patches prove a merge in this case. A title match alone does not count.
 - If local Git cannot prove a merge, the daemon can verify a saved pull request with a read-only GitHub request. The configured project and ticket checkout must share a Git common directory. GitHub must report a merge. The pull request number, head repository, head branch, head SHA, and base branch must match the delivery report. An explicit local base must match by name. A tracking base, such as `origin/main`, must track the pull request's repository and base branch. If the local ticket branch exists, its tip must match the saved head SHA. A verified merge uses the pull request base as `merge_target`.

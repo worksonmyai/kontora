@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,6 +129,125 @@ func TestDecodeDeliveryOutputs(t *testing.T) {
 	}
 }
 
+const deliveryListSHA = "0123456789abcdef0123456789abcdef01234567"
+
+func TestDecodeDeliveryOutputLists(t *testing.T) {
+	const sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ABCDEF"
+	wantMixed := &runoutput.Outputs{
+		Commit:      runoutput.Commit{SHA: deliveryListSHA, Subject: "Ship it"},
+		PullRequest: runoutput.PullRequest{URL: "https://github.com/acme/widget/pull/42", BaseBranch: "main", HeadBranch: "topic/ship", HeadSHA: sha256},
+		CI: []runoutput.CIRun{
+			{Name: "Linux 雪", URL: "https://ci.example.test/runs/2", SHA: deliveryListSHA, Status: "failed"},
+			{Name: "macOS", URL: "https://ci.example.test/runs/1", SHA: sha256, Status: "passed"},
+		},
+		Artifacts: []runoutput.Artifact{
+			{Name: "Binary", Path: "dist/app.tar.gz", MediaType: "application/gzip", SHA256: sha256},
+			{Name: "Report", URL: "https://[2001:db8::1]:8443/report"},
+		},
+		Documents: []runoutput.Document{
+			{Title: "Guide", URL: "https://docs.example.test/guide#install", Kind: "guide"},
+			{Title: "Notes", Path: "docs/notes.md"},
+		},
+		Issues:      []runoutput.Issue{{Title: "Follow-up", URL: "https://tracker.example.test/issues/2"}},
+		Pushes:      []runoutput.Push{{Repository: "https://git.example.test/acme/widget", Branch: "topic/ship", SHA: deliveryListSHA}},
+		Previews:    []runoutput.Preview{{URL: "https://preview.example.test/2", SHA: deliveryListSHA, Environment: "review", ExpiresAt: "2030-01-02T03:04:05.123+02:00"}},
+		Deployments: []runoutput.Deployment{{Environment: "staging", SHA: deliveryListSHA, URL: "https://deploy.example.test/2", DeployedAt: "2030-01-01T03:04:05Z"}},
+		Releases:    []runoutput.Release{{Tag: "v1.2.3", SHA: deliveryListSHA, URL: "https://releases.example.test/v1.2.3", Version: "1.2.3"}},
+	}
+	type outputCase struct {
+		name, fields string
+		want         *runoutput.Outputs
+	}
+	cases := []outputCase{
+		{"ci", `"ci":[{"name":"Linux 雪","url":"https://ci.example.test/runs/2","sha":"` + deliveryListSHA + `","status":"failed"},{"name":"macOS","url":"https://ci.example.test/runs/1","sha":"` + sha256 + `","status":"passed"}]`, &runoutput.Outputs{CI: wantMixed.CI}},
+		{"artifacts", `"artifacts":[{"name":"Binary","path":"dist/app.tar.gz","media_type":"application/gzip","sha256":"` + sha256 + `"},{"name":"Report","url":"https://[2001:db8::1]:8443/report"}]`, &runoutput.Outputs{Artifacts: wantMixed.Artifacts}},
+		{"documents", `"documents":[{"title":"Guide","url":"https://docs.example.test/guide#install","kind":"guide"},{"title":"Notes","path":"docs/notes.md"}]`, &runoutput.Outputs{Documents: wantMixed.Documents}},
+		{"issues", `"issues":[{"title":"Follow-up","url":"https://tracker.example.test/issues/2"}]`, &runoutput.Outputs{Issues: wantMixed.Issues}},
+		{"pushes", `"pushes":[{"repository":"https://git.example.test/acme/widget","branch":"topic/ship","sha":"` + deliveryListSHA + `"}]`, &runoutput.Outputs{Pushes: wantMixed.Pushes}},
+		{"previews", `"previews":[{"url":"https://preview.example.test/2","sha":"` + deliveryListSHA + `","environment":"review","expires_at":"2030-01-02T03:04:05.123+02:00"}]`, &runoutput.Outputs{Previews: wantMixed.Previews}},
+		{"deployments", `"deployments":[{"environment":"staging","sha":"` + deliveryListSHA + `","url":"https://deploy.example.test/2","deployed_at":"2030-01-01T03:04:05Z"}]`, &runoutput.Outputs{Deployments: wantMixed.Deployments}},
+		{"releases", `"releases":[{"tag":"v1.2.3","sha":"` + deliveryListSHA + `","url":"https://releases.example.test/v1.2.3","version":"1.2.3"}]`, &runoutput.Outputs{Releases: wantMixed.Releases}},
+	}
+	mixed := []string{
+		`"commit":{"sha":"` + deliveryListSHA + `","subject":"Ship it"}`,
+		`"pull_request":{"url":"https://github.com/acme/widget/pull/42","base_branch":"main","head_branch":"topic/ship","head_sha":"` + sha256 + `"}`,
+	}
+	for _, tc := range cases {
+		mixed = append(mixed, tc.fields)
+	}
+	cases = append(cases, outputCase{"mixed", strings.Join(mixed, ","), wantMixed})
+
+	for _, version := range []int{GraphResultVersion, WaitResultVersion} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("v%d/%s", version, tc.name), func(t *testing.T) {
+				payload := []byte(`{"outcome":"complete","summary":"Delivered","outputs":{` + tc.fields + `}}`)
+				result, err := DecodeResult(payload, version)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, result.Outputs)
+				encoded, err := json.Marshal(result)
+				require.NoError(t, err)
+				assert.JSONEq(t, string(payload), string(encoded))
+			})
+		}
+	}
+}
+
+func TestDecodeRejectsInvalidDeliveryOutputLists(t *testing.T) {
+	const commit = `"commit":{"sha":"` + deliveryListSHA + `","subject":"Ship it"}`
+	for _, tc := range []struct{ name, fields, message string }{
+		{"null list", `"ci":null`, "outputs.ci must be an array"},
+		{"object instead of list", `"artifacts":{}`, "outputs.artifacts must be an array"},
+		{"empty list", `"issues":[]`, "outputs.issues must not be empty"},
+		{"scalar entry", `"issues":[1]`, "outputs.issues[0] must be a JSON object"},
+		{"null entry after valid entry", `"documents":[{"title":"Guide","path":"guide.md"},null]`, "outputs.documents[1] must be a JSON object"},
+		{"unknown field", `"issues":[{"title":"Bug","url":"https://tracker.example.test/1","provider":"tracker"}]`, `unknown outputs.issues[0] field "provider"`},
+		{"escaped duplicate field", `"documents":[{"title":"Guide","titl\u0065":"Other","path":"guide.md"}]`, `duplicate outputs.documents[0] field "title"`},
+		{"duplicate list", `"documents":[{"title":"Guide","path":"guide.md"}],"docum\u0065nts":[{"title":"Other","path":"other.md"}]`, `duplicate outputs field "documents"`},
+		{"numeric title", `"documents":[{"title":1,"path":"guide.md"}]`, "outputs.documents[0] title"},
+		{"null title", `"documents":[{"title":null,"path":"guide.md"}]`, "outputs.documents[0] title"},
+		{"blank title", `"issues":[{"title":" \t","url":"https://tracker.example.test/1"}]`, "outputs.issues[0].title"},
+		{"missing required title", `"issues":[{"url":"https://tracker.example.test/1"}]`, "outputs.issues[0].title"},
+		{"invalid Unicode", `"documents":[{"title":"\ud800","path":"guide.md"}]`, "outputs.documents[0] title"},
+		{"NUL in text", `"releases":[{"tag":"v1\u0000","sha":"` + deliveryListSHA + `","url":"https://example.test/1"}]`, "outputs.releases[0] tag"},
+		{"invalid CI status", `"ci":[{"name":"build","url":"https://ci.example.test/1","sha":"` + deliveryListSHA + `","status":"success"}]`, "outputs.ci[0].status"},
+		{"artifact missing reference", `"artifacts":[{"name":"archive"}]`, "outputs.artifacts[0] requires exactly one of url or path"},
+		{"artifact with two references", `"artifacts":[{"name":"archive","url":"https://example.test/app.tgz","path":"dist/app.tgz"}]`, "outputs.artifacts[0] requires exactly one of url or path"},
+		{"document missing reference", `"documents":[{"title":"Guide"}]`, "outputs.documents[0] requires exactly one of url or path"},
+		{"document with two references", `"documents":[{"title":"Guide","url":"https://example.test/guide","path":"guide.md"}]`, "outputs.documents[0] requires exactly one of url or path"},
+		{"null optional reference", `"documents":[{"title":"Guide","url":null,"path":"guide.md"}]`, "outputs.documents[0] url"},
+		{"blank optional field", `"artifacts":[{"name":"archive","path":"app.tgz","media_type":" "}]`, "outputs.artifacts[0].media_type"},
+		{"absolute path", `"artifacts":[{"name":"archive","path":"/tmp/app.tgz"}]`, "outputs.artifacts[0].path"},
+		{"path traversal", `"documents":[{"title":"Guide","path":"../guide.md"}]`, "outputs.documents[0].path"},
+		{"unclean path", `"documents":[{"title":"Guide","path":"docs/../guide.md"}]`, "outputs.documents[0].path"},
+		{"short SHA-256", `"artifacts":[{"name":"archive","path":"app.tgz","sha256":"` + deliveryListSHA + `"}]`, "outputs.artifacts[0].sha256"},
+		{"nonhex SHA-256", `"artifacts":[{"name":"archive","path":"app.tgz","sha256":"` + strings.Repeat("z", 64) + `"}]`, "outputs.artifacts[0].sha256"},
+		{"insecure URL", `"issues":[{"title":"Bug","url":"http://tracker.example.test/1"}]`, "outputs.issues[0].url"},
+		{"missing URL host", `"issues":[{"title":"Bug","url":"https:///issues/1"}]`, "outputs.issues[0].url"},
+		{"unmatched host bracket", `"issues":[{"title":"Bug","url":"https://tracker.example.test]:8443/1"}]`, "outputs.issues[0].url"},
+		{"non-IP bracketed host", `"issues":[{"title":"Bug","url":"https://[tracker.example.test]/1"}]`, "outputs.issues[0].url"},
+		{"invalid port syntax", `"issues":[{"title":"Bug","url":"https://tracker.example.test:abc/1"}]`, "outputs.issues[0].url"},
+		{"URL credentials", `"issues":[{"title":"Bug","url":"https://user@tracker.example.test/1"}]`, "outputs.issues[0].url"},
+		{"URL query", `"issues":[{"title":"Bug","url":"https://tracker.example.test/1?view=full"}]`, "outputs.issues[0].url"},
+		{"local remote name", `"pushes":[{"repository":"origin","branch":"main","sha":"` + deliveryListSHA + `"}]`, "outputs.pushes[0].repository"},
+		{"invalid branch", `"pushes":[{"repository":"https://git.example.test/acme/widget","branch":"bad..branch","sha":"` + deliveryListSHA + `"}]`, "outputs.pushes[0].branch"},
+		{"invalid expiration", `"previews":[{"url":"https://preview.example.test/1","sha":"` + deliveryListSHA + `","expires_at":"2030-01-02"}]`, "outputs.previews[0].expires_at"},
+		{"lowercase time separator", `"previews":[{"url":"https://preview.example.test/1","sha":"` + deliveryListSHA + `","expires_at":"2030-01-02t03:04:05+02:00"}]`, "outputs.previews[0].expires_at must be an RFC 3339 timestamp with uppercase T and Z and no leap seconds"},
+		{"lowercase UTC designator", `"previews":[{"url":"https://preview.example.test/1","sha":"` + deliveryListSHA + `","expires_at":"2030-01-02T03:04:05z"}]`, "outputs.previews[0].expires_at must be an RFC 3339 timestamp with uppercase T and Z and no leap seconds"},
+		{"invalid deployment time", `"deployments":[{"environment":"staging","url":"https://deploy.example.test/1","sha":"` + deliveryListSHA + `","deployed_at":"2030-01-02T03:04:05"}]`, "outputs.deployments[0].deployed_at"},
+		{"leap second", `"deployments":[{"environment":"staging","url":"https://deploy.example.test/1","sha":"` + deliveryListSHA + `","deployed_at":"2016-12-31T23:59:60Z"}]`, "outputs.deployments[0].deployed_at must be an RFC 3339 timestamp with uppercase T and Z and no leap seconds"},
+		{"short release SHA", `"releases":[{"tag":"v1","url":"https://example.test/v1","sha":"0123456"}]`, "outputs.releases[0].sha"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := []byte(`{"outcome":"complete","summary":"Delivered","outputs":{` + commit + `,` + tc.fields + `}}`)
+			for _, version := range []int{GraphResultVersion, WaitResultVersion} {
+				result, err := DecodeResult(payload, version)
+				require.ErrorContains(t, err, tc.message, "version %d", version)
+				assert.Zero(t, result, "version %d", version)
+			}
+		})
+	}
+}
+
 func TestValidateGraphResult(t *testing.T) {
 	for _, tt := range []struct {
 		name, outcome, verdict string
@@ -236,6 +356,34 @@ func TestPublishGraphResult(t *testing.T) {
 	result.Verdict = strings.Repeat("v", MaxResultBytes)
 	_, err = PublishResult(filepath.Join(t.TempDir(), "oversize.json"), result, GraphResultVersion)
 	require.Error(t, err)
+}
+
+func TestPublishDeliveryOutputListSizeLimit(t *testing.T) {
+	const overhead = len(`{"outcome":"complete","summary":"Done","outputs":{"documents":[{"title":"","path":"notes.md"}]}}`)
+	for _, version := range []int{GraphResultVersion, WaitResultVersion} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			result := Result{Outcome: "complete", Summary: "Done", Outputs: &runoutput.Outputs{Documents: []runoutput.Document{{
+				Title: strings.Repeat("x", MaxResultBytes-overhead), Path: "notes.md",
+			}}}}
+			dir := t.TempDir()
+			path := filepath.Join(dir, "result.json")
+			duplicate, err := PublishResult(path, result, version)
+			require.NoError(t, err)
+			assert.False(t, duplicate)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Len(t, data, MaxResultBytes)
+			got, err := ReadResult(path, version)
+			require.NoError(t, err)
+			assert.Equal(t, result, got)
+
+			result.Outputs.Documents[0].Title += "x"
+			oversizePath := filepath.Join(dir, "oversize.json")
+			_, err = PublishResult(oversizePath, result, version)
+			require.ErrorContains(t, err, fmt.Sprintf("result exceeds %d bytes", MaxResultBytes))
+			assert.NoFileExists(t, oversizePath)
+		})
+	}
 }
 
 func TestGraphRecordRoundTrip(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -97,7 +98,22 @@ const (
 	outputHeadSHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ABCDEF"
 	outputCommit  = `{"sha":"` + outputSHA + `","subject":"Ship \"typed\" output 雪"}`
 	outputPR      = `{"url":"https://github.com/acme/widget/pull/42","base_branch":"main","head_branch":"feature/delivery","head_sha":"` + outputHeadSHA + `"}`
-	outputsBoth   = `{"commit":` + outputCommit + `,"pull_request":` + outputPR + `}`
+	outputObjects = `"commit":` + outputCommit + `,"pull_request":` + outputPR
+	outputsBoth   = `{` + outputObjects + `}`
+
+	outputCIRun      = `{"name":"Test","url":"https://ci.example.test/1","sha":"` + outputSHA + `","status":"passed"}`
+	outputArtifact   = `{"name":"Binary","path":"dist/app.tgz"}`
+	outputDocA       = `{"title":"Guide","path":"docs/guide.md"}`
+	outputDocB       = `{"title":"Notes","url":"https://docs.example.test/notes"}`
+	outputIssue      = `{"title":"Bug","url":"https://tracker.example.test/1"}`
+	outputPush       = `{"repository":"https://git.example.test/acme/widget","branch":"topic/ship","sha":"` + outputSHA + `"}`
+	outputPreview    = `{"url":"https://preview.example.test/1","sha":"` + outputSHA + `"}`
+	outputDeployment = `{"environment":"staging","sha":"` + outputSHA + `","url":"https://deploy.example.test/1"}`
+	outputRelease    = `{"tag":"v1","sha":"` + outputSHA + `","url":"https://releases.example.test/v1"}`
+	outputLists      = `"ci":[` + outputCIRun + `],"artifacts":[` + outputArtifact + `],"documents":[` + outputDocA + `,` + outputDocB + `],` +
+		`"issues":[` + outputIssue + `],"pushes":[` + outputPush + `],"previews":[` + outputPreview + `],` +
+		`"deployments":[` + outputDeployment + `],"releases":[` + outputRelease + `]`
+	outputsMixed = `{` + outputObjects + `,` + outputLists + `}`
 )
 
 func TestReportGraphResultOutputs(t *testing.T) {
@@ -107,6 +123,15 @@ func TestReportGraphResultOutputs(t *testing.T) {
 			{"commit only", `,"outputs":{"commit":` + outputCommit + `}`},
 			{"pull request only", `,"outputs":{"pull_request":` + outputPR + `}`},
 			{"both", `,"outputs":` + outputsBoth},
+			{"CI only", `,"outputs":{"ci":[` + outputCIRun + `]}`},
+			{"artifacts only", `,"outputs":{"artifacts":[` + outputArtifact + `]}`},
+			{"documents only", `,"outputs":{"documents":[` + outputDocA + `,` + outputDocB + `]}`},
+			{"issues only", `,"outputs":{"issues":[` + outputIssue + `]}`},
+			{"pushes only", `,"outputs":{"pushes":[` + outputPush + `]}`},
+			{"previews only", `,"outputs":{"previews":[` + outputPreview + `]}`},
+			{"deployments only", `,"outputs":{"deployments":[` + outputDeployment + `]}`},
+			{"releases only", `,"outputs":{"releases":[` + outputRelease + `]}`},
+			{"mixed", `,"outputs":` + outputsMixed},
 		} {
 			t.Run(fmt.Sprintf("v%d/%s", version, tt.name), func(t *testing.T) {
 				inv := waitInvocation(t)
@@ -139,7 +164,10 @@ func TestReportGraphResultOutputs(t *testing.T) {
 
 func TestReportGraphResultOutputConflicts(t *testing.T) {
 	const envelope = `{"outcome":"complete","summary":"Done"`
-	const published = envelope + `,"outputs":` + outputsBoth + `}`
+	const published = envelope + `,"outputs":` + outputsMixed + `}`
+	const docs = outputDocA + `,` + outputDocB
+	const reorderedDocKeys = `{"path":"docs/guide.md","title":"Guide"},{"url":"https://docs.example.test/notes","title":"Notes"}`
+	reordered := `{"outputs":{` + strings.Replace(outputLists, docs, reorderedDocKeys, 1) + `,` + outputObjects + `},"summary":"Done","outcome":"complete"}`
 	for _, version := range []int{session.GraphResultVersion, session.WaitResultVersion} {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
 			inv := waitInvocation(t)
@@ -151,9 +179,31 @@ func TestReportGraphResultOutputConflicts(t *testing.T) {
 			require.NoError(t, ReportResult(inv.TicketID, "", strings.NewReader(published), &out, getenv))
 			before, err := os.ReadFile(inv.ResultPath)
 			require.NoError(t, err)
+			// Use a known old mtime to catch an in-place rewrite of otherwise identical bytes.
+			old := time.Unix(1, 0)
+			require.NoError(t, os.Chtimes(inv.ResultPath, old, old))
+			beforeInfo, err := os.Stat(inv.ResultPath)
+			require.NoError(t, err)
+			assertUnchanged := func(t *testing.T) {
+				t.Helper()
+				after, err := os.ReadFile(inv.ResultPath)
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+				afterInfo, err := os.Stat(inv.ResultPath)
+				require.NoError(t, err)
+				assert.True(t, os.SameFile(beforeInfo, afterInfo), "result file was replaced")
+				assert.True(t, beforeInfo.ModTime().Equal(afterInfo.ModTime()), "result file was rewritten")
+			}
+			t.Run("reordered object keys", func(t *testing.T) {
+				out.Reset()
+				require.NoError(t, ReportResult(inv.TicketID, "", strings.NewReader(reordered), &out, getenv))
+				assert.JSONEq(t, `{"accepted":true,"invocation_id":"inv-wait","outcome":"complete"}`, out.String())
+				assertUnchanged(t)
+			})
 			for _, tt := range []struct{ name, payload string }{
 				{"changed commit", strings.Replace(published, `Ship \"typed\" output 雪`, "Different subject", 1)},
 				{"changed pull request", strings.Replace(published, "/pull/42", "/pull/43", 1)},
+				{"reversed list", strings.Replace(published, docs, outputDocB+`,`+outputDocA, 1)},
 				{"omitted outputs", envelope + `}`},
 			} {
 				t.Run(tt.name, func(t *testing.T) {
@@ -161,9 +211,7 @@ func TestReportGraphResultOutputConflicts(t *testing.T) {
 					err := ReportResult(inv.TicketID, "", strings.NewReader(tt.payload), &out, getenv)
 					require.ErrorContains(t, err, "conflicting result already published")
 					assert.Empty(t, out.String())
-					after, err := os.ReadFile(inv.ResultPath)
-					require.NoError(t, err)
-					assert.Equal(t, before, after)
+					assertUnchanged(t)
 				})
 			}
 		})
@@ -175,7 +223,7 @@ func TestReportGraphResultRejectsMalformedOutputs(t *testing.T) {
 		for _, tt := range []struct{ name, raw, message string }{
 			{"null", `null`, "outputs must be a JSON object"},
 			{"array", `[]`, "outputs must be a JSON object"},
-			{"empty", `{}`, "outputs requires commit or pull_request"},
+			{"empty", `{}`, "outputs requires at least one delivery output"},
 			{"unknown output", `{"tag":"v1"}`, "unknown outputs field"},
 			{"duplicate outputs", outputsBoth + `,"outputs":` + outputsBoth, "duplicate result field"},
 			{"duplicate output kind", `{"commit":` + outputCommit + `,"commit":` + outputCommit + `}`, "duplicate outputs field"},
@@ -210,34 +258,104 @@ func TestReportGraphResultRejectsMalformedOutputs(t *testing.T) {
 	}
 }
 
+func TestReportGraphResultRejectsInvalidListEntries(t *testing.T) {
+	for _, version := range []int{session.GraphResultVersion, session.WaitResultVersion} {
+		for _, tc := range []struct{ name, kind, first, second string }{
+			{"null entry", "ci", outputCIRun, `null`},
+			{"path traversal", "artifacts", outputArtifact, `{"name":"Binary","path":"../app.tgz"}`},
+			{"numeric title", "documents", outputDocA, `{"title":42,"path":"guide.md"}`},
+			{"insecure URL", "issues", outputIssue, `{"title":"Bug","url":"http://tracker.example.test/1"}`},
+			{"unmatched host bracket", "issues", outputIssue, `{"title":"Bug","url":"https://tracker.example.test]/1"}`},
+			{"local remote name", "pushes", outputPush, `{"repository":"origin","branch":"main","sha":"` + outputSHA + `"}`},
+			{"invalid expiration", "previews", outputPreview, `{"url":"https://preview.example.test/2","sha":"` + outputSHA + `","expires_at":"tomorrow"}`},
+			{"blank environment", "deployments", outputDeployment, `{"environment":" ","sha":"` + outputSHA + `","url":"https://deploy.example.test/2"}`},
+			{"unknown field", "releases", outputRelease, `{"tag":"v2","sha":"` + outputSHA + `","url":"https://releases.example.test/v2","unknown":true}`},
+		} {
+			t.Run(fmt.Sprintf("v%d/%s/%s", version, tc.kind, tc.name), func(t *testing.T) {
+				inv := waitInvocation(t)
+				inv.Version, inv.AllowOutputs = version, true
+				env := inv.Env()
+				payload := fmt.Sprintf(`{"outcome":"complete","summary":"Done","outputs":{"commit":%s,"%s":[%s,%s]}}`, outputCommit, tc.kind, tc.first, tc.second)
+				var out bytes.Buffer
+				err := ReportResult(inv.TicketID, "", strings.NewReader(payload), &out, func(k string) string { return env[k] })
+				require.ErrorContains(t, err, "outputs."+tc.kind+"[1]")
+				assert.Empty(t, out.String())
+				assert.NoFileExists(t, inv.ResultPath)
+			})
+		}
+	}
+}
+
+func TestReportGraphResultOutputListSizeLimit(t *testing.T) {
+	const prefix = `{"outcome":"complete","summary":"Done","outputs":{"documents":[{"path":"guide.md","title":"雪`
+	const suffix = `"}]}}`
+	const overhead = len(prefix) + len(suffix)
+	titlePadding := strings.Repeat("x", session.MaxResultBytes-overhead)
+	for _, version := range []int{session.GraphResultVersion, session.WaitResultVersion} {
+		for _, tc := range []struct {
+			name, payload string
+			wantError     bool
+		}{
+			{"at byte limit", prefix + titlePadding + suffix, false},
+			{"one byte over limit", prefix + titlePadding + "x" + suffix, true},
+		} {
+			t.Run(fmt.Sprintf("v%d/%s", version, tc.name), func(t *testing.T) {
+				inv := waitInvocation(t)
+				inv.Version, inv.AllowOutputs = version, true
+				env := inv.Env()
+				var out bytes.Buffer
+				err := ReportResult(inv.TicketID, "", strings.NewReader(tc.payload), &out, func(k string) string { return env[k] })
+				if tc.wantError {
+					require.ErrorContains(t, err, fmt.Sprintf("result exceeds %d bytes", session.MaxResultBytes))
+					assert.Empty(t, out.String())
+					assert.NoFileExists(t, inv.ResultPath)
+					return
+				}
+				require.NoError(t, err)
+				assert.JSONEq(t, `{"accepted":true,"invocation_id":"inv-wait","outcome":"complete"}`, out.String())
+				data, err := os.ReadFile(inv.ResultPath)
+				require.NoError(t, err)
+				require.Len(t, data, session.MaxResultBytes)
+				assert.JSONEq(t, tc.payload, string(data))
+			})
+		}
+	}
+}
+
 func TestReportResultRejectsOutputsOutsideCompleteGraphTicket(t *testing.T) {
 	for _, tt := range []struct {
-		name, fields, message string
-		version               int
-		automation            bool
+		name, fields, message    string
+		version                  int
+		automation, allowOutputs bool
 	}{
-		{"legacy", `"outcome":"complete"`, "unknown result field", session.ResultVersion, false},
-		{"supervisor", `"outcome":"complete"`, "unknown result field", session.SupervisorResultVersion, false},
-		{"graph automation", `"outcome":"complete"`, "outputs require a graph agent invocation", session.GraphResultVersion, true},
-		{"graph check", `"outcome":"complete"`, "outputs require a graph agent invocation", session.GraphResultVersion, false},
-		{"blocked v2", `"outcome":"blocked","next_step":"Grant access"`, "outputs require a complete graph result", session.GraphResultVersion, false},
-		{"blocked v3", `"outcome":"blocked","next_step":"Grant access"`, "outputs require a complete graph result", session.WaitResultVersion, false},
-		{"waiting v3", `"outcome":"waiting","next_step":"Resume checks","wait":{"kind":"timer","until":"2099-01-01T00:00:00Z"}`, "outputs require a complete graph result", session.WaitResultVersion, false},
+		{"linear stage", `"outcome":"complete"`, "unknown result field", session.ResultVersion, false, false},
+		{"epic supervisor", `"outcome":"complete"`, "unknown result field", session.SupervisorResultVersion, false, false},
+		{"graph automation", `"outcome":"complete"`, "outputs require a graph agent invocation", session.GraphResultVersion, true, false},
+		{"graph check v2", `"outcome":"complete"`, "outputs require a graph agent invocation", session.GraphResultVersion, false, false},
+		{"graph check v3", `"outcome":"complete"`, "outputs require a graph agent invocation", session.WaitResultVersion, false, false},
+		{"blocked v2", `"outcome":"blocked","next_step":"Grant access"`, "outputs require a complete graph result", session.GraphResultVersion, false, true},
+		{"blocked v3", `"outcome":"blocked","next_step":"Grant access"`, "outputs require a complete graph result", session.WaitResultVersion, false, true},
+		{"waiting v3", `"outcome":"waiting","next_step":"Resume checks","wait":{"kind":"timer","until":"2099-01-01T00:00:00Z"}`, "outputs require a complete graph result", session.WaitResultVersion, false, true},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			inv := waitInvocation(t)
-			inv.Version = tt.version
-			if tt.automation {
-				inv.TicketID, inv.Stage, inv.AutomationID, inv.RunNumber = "", "", "auto-test", 7
-			}
-			env := inv.Env()
-			payload := `{` + tt.fields + `,"summary":"Review","outputs":` + outputsBoth + `}`
-			var out bytes.Buffer
-			err := ReportResult(inv.SubjectID(), "", strings.NewReader(payload), &out, func(k string) string { return env[k] })
-			require.ErrorContains(t, err, tt.message)
-			assert.Empty(t, out.String())
-			assert.NoFileExists(t, inv.ResultPath)
-		})
+		for _, fixture := range []struct{ name, raw string }{
+			{"singleton outputs", outputsBoth},
+			{"list outputs", `{` + outputLists + `}`},
+		} {
+			t.Run(tt.name+"/"+fixture.name, func(t *testing.T) {
+				inv := waitInvocation(t)
+				inv.Version, inv.AllowOutputs = tt.version, tt.allowOutputs
+				if tt.automation {
+					inv.TicketID, inv.Stage, inv.AutomationID, inv.RunNumber = "", "", "auto-test", 7
+				}
+				env := inv.Env()
+				payload := `{` + tt.fields + `,"summary":"Review","outputs":` + fixture.raw + `}`
+				var out bytes.Buffer
+				err := ReportResult(inv.SubjectID(), "", strings.NewReader(payload), &out, func(k string) string { return env[k] })
+				require.ErrorContains(t, err, tt.message)
+				assert.Empty(t, out.String())
+				assert.NoFileExists(t, inv.ResultPath)
+			})
+		}
 	}
 }
 

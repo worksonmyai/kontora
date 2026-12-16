@@ -20,6 +20,8 @@ func TestSelectDelivery(t *testing.T) {
 	verify.Stage, verify.NodeVisitID, verify.InvocationID, verify.Outputs = "verify", "current.2", "later", nil
 	latest := verify
 	latest.Outputs = &runoutput.Outputs{Commit: runoutput.Commit{SHA: prTestSHA2, Subject: "Deliver later change"}}
+	listOnly := verify
+	listOnly.Outputs = &runoutput.Outputs{Pushes: []runoutput.Push{{Repository: "https://github.com/owner/repo", Branch: "topic", SHA: prTestSHA2}}}
 	failed := report
 	failed.RunOutcome = ticket.RunOutcomeFailed
 	failedExit := report
@@ -41,6 +43,7 @@ func TestSelectDelivery(t *testing.T) {
 		{name: "producer", history: []ticket.HistoryEntry{report}, producer: report, wantBadge: prTestSHA, wantCheck: prTestSHA},
 		{name: "latest delivery", history: []ticket.HistoryEntry{report, latest}, producer: latest, wantBadge: prTestSHA2, wantCheck: prTestSHA2},
 		{name: "intervening executable", history: []ticket.HistoryEntry{report, verify}, producer: verify, wantBadge: prTestSHA},
+		{name: "list-only output", history: []ticket.HistoryEntry{report, listOnly}, producer: listOnly, wantBadge: prTestSHA},
 		{name: "imported", history: []ticket.HistoryEntry{report, verify}, imported: 1, producer: report},
 		{name: "old execution", history: []ticket.HistoryEntry{previous}, producer: previous},
 		{name: "different definition", history: []ticket.HistoryEntry{changed}, producer: changed, wantBadge: prTestSHA},
@@ -53,10 +56,10 @@ func TestSelectDelivery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tk := &ticket.Ticket{History: tc.history, ImportedHistoryCount: tc.imported}
-			require.Equal(t, tc.wantBadge, selectDelivery(tk, state, nil).outputs.Commit.SHA)
+			require.Equal(t, tc.wantBadge, selectDelivery(tk, state, nil).commit.SHA)
 			p := tc.producer
 			result := &ticket.GraphResult{NodeID: p.Stage, VisitID: p.NodeVisitID, InvocationID: p.InvocationID, Outcome: string(p.RunOutcome), ExitCode: &p.ExitCode}
-			require.Equal(t, tc.wantCheck, selectDelivery(tk, state, result).outputs.Commit.SHA)
+			require.Equal(t, tc.wantCheck, selectDelivery(tk, state, result).commit.SHA)
 		})
 	}
 }

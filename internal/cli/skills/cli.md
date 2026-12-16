@@ -206,20 +206,55 @@ Other outcomes forbid `wait`.
 The limit is 32 KiB of valid UTF-8 JSON. Field names are case-sensitive;
 NULs, invalid Unicode, duplicate/unknown fields and trailing content are rejected.
 
-A complete graph agent result (version 2 or 3) can include `outputs` with one
-or both of `commit: {sha, subject}` and `pull_request: {url, base_branch,
-head_branch, head_sha}`. Use full Git SHAs (40 or 64 hex digits), a nonblank
-single-line subject, valid branch names, and a URL of the form
-`https://github.com/OWNER/REPO/pull/NUMBER`. The pull request head SHA is the one
-checked during the run, not the eventual merge commit. Read the fields from Git
-or GitHub. On resume or retry, check for existing delivery work before writing.
-Reporting outputs grants no Git or GitHub write permissions. Omit `outputs` for
-all other runs and outcomes. The daemon saves accepted outputs in
-`history[].outputs` only after successful finalization. A Done badge can use
-outputs from the current workflow execution. A `github/checks` wait with
-`with.commit_source: delivery` uses the preceding executable's report to freeze
-its commit. If you are the push stage for that wait, set `commit.sha` to the
-pushed commit unless you report its pull request head.
+Only a complete graph agent result (version 2 or 3) can include `outputs`.
+Report verified metadata from authorized work. On resume or retry, check for
+existing delivery work before repeating a write. Omit unused kinds and optional
+fields. Use nonblank strings for every field. `commit` and `pull_request` are
+single objects. The other kinds are nonempty ordered lists of objects:
+
+| Key | Required fields per object | Optional fields |
+| --- | --- | --- |
+| `commit` | `sha`, `subject` | |
+| `pull_request` | `url`, `base_branch`, `head_branch`, `head_sha` | |
+| `ci` | `name`, `url`, `sha`, `status` | |
+| `artifacts` | `name`, exactly one of `url` or `path` | `media_type`, `sha256` |
+| `documents` | `title`, exactly one of `url` or `path` | `kind` |
+| `issues` | `title`, `url` | |
+| `pushes` | `repository`, `branch`, `sha` | |
+| `previews` | `url`, `sha` | `environment`, `expires_at` |
+| `deployments` | `environment`, `sha`, `url` | `deployed_at` |
+| `releases` | `tag`, `sha`, `url` | `version` |
+
+Use full Git SHAs (40 or 64 hex digits), valid branch names, and a single-line
+commit subject. Use `https://github.com/OWNER/REPO/pull/NUMBER` for a pull request.
+Report the head SHA you checked, not the eventual merge commit. Report the
+provider's tested or published revision. For CI, use `queued`, `running`,
+`passed`, `failed`, `cancelled`, `skipped`, or `other` for the status you observed.
+For a push, use the destination repository's HTTPS URL, not a local remote name.
+Use 64 hex digits for SHA-256. For RFC 3339 timestamps, use uppercase `T` and
+either uppercase `Z` or a numeric offset. Do not use leap seconds.
+
+Use absolute HTTPS URLs with a host and without credentials or query strings.
+Omit signed or secret-bearing links rather than editing them. Use clean,
+slash-separated paths relative to the worktree without traversal. Kontora stores
+only the reference. Use a durable URL if the worktree may be removed.
+
+The daemon saves outputs in `history[].outputs` only after successful
+finalization. The Done badge can use a saved `commit` or `pull_request` from the
+current workflow execution. A `github/checks` wait with
+`with.commit_source: delivery` selects its commit from those fields in the
+preceding executable's report. For that wait, set `commit.sha` to the pushed
+commit unless you report its pull request head. Neither feature uses the output
+lists.
+
+Reporting an output grants no write permission and cannot publish anything or
+release a deployment wait. Object key order does not affect an equivalent
+resubmission, but list order does.
+
+For rollout, upgrade CLI readers and writers first, then the daemon. Older
+validators reject the new list keys. Update configured stage prompts last,
+between workflow runs. Before rolling back, back up tickets with output lists.
+An older daemon drops the lists when it rewrites ticket history.
 
 The daemon supplies `KONTORA_RESULT_VERSION` (`1`, `2`, `3`, or `4`), `KONTORA_INVOCATION_ID`,
 `KONTORA_RESULT_TICKET`, `KONTORA_RESULT_STAGE`, and absolute `KONTORA_RESULT_FILE`

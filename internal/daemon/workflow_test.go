@@ -990,7 +990,7 @@ func TestWorkflowFailureWithoutEdgeRetry(t *testing.T) {
 					var ack strings.Builder
 					getenv := func(key string) string { return p.Env[key] }
 					payload := `{"outcome":"complete","summary":"Check passed"`
-					outputs := `,"outputs":{"commit":{"sha":"` + strings.Repeat("a", 40) + `","subject":"Check output"}}}`
+					outputs := `,"outputs":{"issues":[{"title":"Check output","url":"https://tracker.example.test/42"}]}}`
 					err := cli.ReportResult(inv.TicketID, "", strings.NewReader(payload+outputs), &ack, getenv)
 					require.ErrorContains(t, err, "outputs require a graph agent invocation")
 					require.Empty(t, ack.String())
@@ -1066,6 +1066,33 @@ func TestGraphResultInstructions(t *testing.T) {
 		encoded, err := json.Marshal(verdicts)
 		require.NoError(t, err)
 		require.Contains(t, text, "one declared verdict: "+string(encoded)+".")
+	}
+	for _, tc := range []struct {
+		binary       string
+		promptTarget int
+	}{{"true", 0}, {"claude", 1}, {"pi", 2}} {
+		t.Run(tc.binary, func(t *testing.T) {
+			agent := config.Agent{Binary: tc.binary}
+			inv := session.Invocation{Version: session.GraphResultVersion}
+			prompt, brief, system := graphAgentPrompts(agent, "Prompt", "Brief", inv)
+			for _, part := range []string{prompt, brief, system} {
+				require.NotContains(t, part, "## Delivery outputs")
+			}
+
+			inv.AllowOutputs = true
+			prompt, brief, system = graphAgentPrompts(agent, "Prompt", "Brief", inv)
+			for i, part := range []string{prompt, brief, system} {
+				if i != tc.promptTarget {
+					require.NotContains(t, part, "## Delivery outputs")
+					continue
+				}
+				for _, field := range []string{"commit", "pull_request", "ci", "artifacts", "documents", "issues", "pushes", "previews", "deployments", "releases"} {
+					require.Contains(t, part, "outputs."+field)
+				}
+				require.Contains(t, part, "Reuse verified results without repeating those writes")
+				require.Contains(t, part, "cannot publish anything or release a workflow wait")
+			}
+		})
 	}
 }
 

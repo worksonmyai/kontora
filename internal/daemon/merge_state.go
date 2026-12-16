@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
@@ -36,9 +35,9 @@ func (d *Daemon) mergeInputs(t *ticket.Ticket) (mergeStateInputs, bool) {
 	}
 	inputs := mergeStateInputs{path: expandTilde(t.Path), branch: mergeBranch{t.Branch, ticketBase(t)}}
 	delivery := selectDelivery(t, t.GraphState, nil)
-	if delivery != (deliveryEvidence{}) && session.ValidateOutputs(&delivery.outputs) == nil {
+	if delivery != (deliveryEvidence{}) && delivery.validate() == nil {
 		inputs.delivery = delivery
-		pr := delivery.outputs.PullRequest
+		pr := delivery.pullRequest
 		if pr.HeadBranch == t.Branch {
 			if link, ok := parseGitHubPRURL(pr.URL); ok {
 				if id, project, ok := d.config().ProjectForGitHubRepo(link.repo); ok {
@@ -271,7 +270,7 @@ func (e *mergeStateEntry) preparePR(ctx context.Context, refs worktree.Refs, com
 
 func (i mergeStateInputs) prRepository(ctx context.Context, refs worktree.Refs, commonDir func(string) string) string {
 	if repo := commonDir(i.path); repo != "" && repo == commonDir(i.projectPath) &&
-		refs.MatchesGitHubBase(ctx, i.path, i.branch.base, i.pr.repo, i.delivery.outputs.PullRequest.BaseBranch) {
+		refs.MatchesGitHubBase(ctx, i.path, i.branch.base, i.pr.repo, i.delivery.pullRequest.BaseBranch) {
 		return repo
 	}
 	return ""
@@ -279,12 +278,12 @@ func (i mergeStateInputs) prRepository(ctx context.Context, refs worktree.Refs, 
 
 func (e mergeStateEntry) canCheckPR(tip string) bool {
 	return e.local.state != "merged" && e.inputs.pr.number != 0 &&
-		(tip == "" || strings.EqualFold(tip, e.inputs.delivery.outputs.PullRequest.HeadSHA))
+		(tip == "" || strings.EqualFold(tip, e.inputs.delivery.pullRequest.HeadSHA))
 }
 
 func (e *mergeStateEntry) usePRMerge() {
 	e.prMerged = true
-	e.value = mergeStateResult{state: "merged", target: e.inputs.delivery.outputs.PullRequest.BaseBranch}
+	e.value = mergeStateResult{state: "merged", target: e.inputs.delivery.pullRequest.BaseBranch}
 }
 
 type mergePRCandidate struct {
@@ -316,7 +315,7 @@ func (d *Daemon) refreshMergePRs(ctx context.Context, now time.Time, pending []m
 			cancel()
 			lookups[link] = response
 		}
-		if response.provesDeliveryMerge(link, entry.inputs.delivery.outputs.PullRequest) {
+		if response.provesDeliveryMerge(link, entry.inputs.delivery.pullRequest) {
 			refs, err := worktree.ReadRefs(ctx, entry.inputs.path)
 			if err != nil || !entry.canCheckPR(refs.OIDs["refs/heads/"+entry.inputs.branch.name]) ||
 				entry.inputs.prRepository(ctx, refs, mergeRepoCache(ctx)) != entry.prRepository {

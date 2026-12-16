@@ -39,6 +39,8 @@ function stubFetch(t, app, reply) {
 }
 
 const writes = requests => requests.filter(({ method }) => method !== 'GET');
+const branchInput = { type: 'git_branch', project: 'Repo', branch: 'feature', source: 'local',
+  sha: 'a'.repeat(40), origin_sha: '', base: 'main', base_sha: 'b'.repeat(40) };
 
 test('queue reason identifies blockers without treating readiness as scheduler admission', () => {
   const cases = [
@@ -162,10 +164,12 @@ test('Confirm waits for pending changes and reports why a reviewed run was not s
     ['repo', { run_preview: { ...savedPreview, repo: '/other' } }],
     ['agent', { run_preview: { ...savedPreview, agent: 'other' } }],
     ['workflow input', { inputs: { focus: 'Check the API contract' } }],
+    ['branch input start', { inputs: { target: { ...branchInput, sha: 'c'.repeat(40) } } }],
+    ['branch input base', { inputs: { target: { ...branchInput, base_sha: 'c'.repeat(40) } } }],
     ['blockers', { blockers: ['prereq'] }],
   ]) {
     await t.test(name, async st => {
-      const app = setup();
+      const app = setup({ inputs: { target: branchInput } });
       const requests = stubFetch(st, app);
       await app.openRunConfirm(app.selectedTicket);
       app.lifecycleDraftBarrier = async () => {
@@ -179,6 +183,17 @@ test('Confirm waits for pending changes and reports why a reviewed run was not s
       assert.deepEqual(writes(requests), []);
     });
   }
+});
+
+test('run review names where a branch input checkout starts', async t => {
+  const app = setup({ inputs: { target: { ...branchInput, source: 'origin' } } });
+  stubFetch(t, app);
+  await app.openRunConfirm(app.selectedTicket);
+  assert.equal(app.runConfirmView().start, 'aaaaaaa on origin/feature · merges from origin/main');
+  const plain = setup();
+  stubFetch(t, plain);
+  await plain.openRunConfirm(plain.selectedTicket);
+  assert.equal(plain.runConfirmView().start, '');
 });
 
 test('Confirm refuses an action reloaded under the same node ID', async t => {

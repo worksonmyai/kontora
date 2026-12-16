@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -432,11 +433,14 @@ func TestUpdate_ValidatesPipelineAssignment(t *testing.T) {
 		{"missing legacy cursor", "two-stage", "one-stage", "stage: s2\n", "does not exist in the legacy list", false},
 		{"legacy cursor to standalone", "two-stage", "none", "stage: s2\n", "standalone run", false},
 		{"compatible legacy cursor and schedule", "one-stage", "two-stage", "stage: s1\nscheduled_at: 2090-01-02T03:04:05Z\n", "", false},
+		{"branch ticket to pull request workflow", "one-stage", "review-pr", "branch: feature/x\nbase_branch: main\ninputs:\n  target:\n    type: git_branch\n    project: p\n    branch: feature/x\n    source: local\n    sha: " + strings.Repeat("a", 40) + "\n    base: main\n    base_sha: " + strings.Repeat("b", 40) + "\n", `this ticket follows input "target"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			cfg := updateTestConfig(dir)
 			cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{Entry: "s1"}}
+			cfg.Pipelines["review-pr"] = config.PipelineDefinition{Legacy: cfg.Pipelines["one-stage"].Legacy,
+				Inputs: []config.InputDefinition{{ID: "pull_request", Type: config.InputGitHubPR}}}
 			text := fmt.Sprintf("---\nid: tst-pipeline\nstatus: open\nkontora: %t\npipeline: %s\n%s---\n# Original\n", !tc.uninitialized, tc.source, tc.saved)
 			writeTicket(t, dir, "tst-pipeline.md", text)
 			path := filepath.Join(dir, "tst-pipeline.md")

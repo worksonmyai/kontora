@@ -18,6 +18,7 @@ import { registerBotsTests } from './bots_browser.mjs';
 import { registerFloatingChatTests } from './floating_chat_browser.mjs';
 import { registerPRTemplateTests } from './pr_templates_browser.mjs';
 import { registerTicketInputTests } from './ticket_inputs_browser.mjs';
+import { registerBranchInputTests } from './branch_inputs_browser.mjs';
 import { registerSupervisorTests } from './supervisor_browser.mjs';
 import { registerWorkflowPolishTests } from './workflow_polish_browser.mjs';
 import { registerReviewQueueTests } from './review_queue_browser.mjs';
@@ -113,6 +114,7 @@ registerFloatingChatTests(test, withPage);
 registerPRTemplateTests(test, withPage);
 registerSupervisorTests(test, withPage);
 registerTicketInputTests(test, withPage);
+registerBranchInputTests(test, withPage);
 registerWorkflowPolishTests(test, withPage);
 registerReviewQueueTests(test, withPage);
 

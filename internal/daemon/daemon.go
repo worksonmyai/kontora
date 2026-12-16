@@ -1571,8 +1571,8 @@ func (d *Daemon) removeKnownTicketWorktree(cfg *config.Config, t *ticket.Ticket,
 	if recorded != nil && *recorded != expected {
 		return false, fmt.Errorf("%w: recorded ticket checkout does not match the execution", worktree.ErrRecoveryRequired)
 	}
-	if recorded == nil && t.PullRequest() != nil {
-		return false, fmt.Errorf("%w: pull request checkout has no ticket record", worktree.ErrRecoveryRequired)
+	if recorded == nil && t.HasCheckoutInput() {
+		return false, fmt.Errorf("%w: pull request or branch checkout has no ticket record", worktree.ErrRecoveryRequired)
 	}
 	return d.removeGuardedTicketWorktree(cfg, t, repoPath, expected)
 }
@@ -1620,10 +1620,14 @@ func sameTicketCheckoutTarget(cfg *config.Config, a, b *ticket.Ticket) bool {
 		return false
 	}
 	apr, bpr := a.PullRequest(), b.PullRequest()
-	if apr == nil || bpr == nil {
-		return apr == bpr
+	if (apr == nil) != (bpr == nil) || apr != nil && *apr != *bpr {
+		return false
 	}
-	return *apr == *bpr
+	abr, bbr := a.GitBranch(), b.GitBranch()
+	if abr == nil || bbr == nil {
+		return abr == bbr
+	}
+	return *abr == *bbr
 }
 
 // A branch name in the edited ticket's repository is not proof of ownership.
@@ -1663,7 +1667,7 @@ func (d *Daemon) cleanupWorktreeLocked(log *slog.Logger, t *ticket.Ticket, branc
 		return
 	}
 	if checkout == nil {
-		if t.PullRequest() != nil {
+		if t.HasCheckoutInput() {
 			return
 		}
 		managed := d.worktrees.Path(repoName, t.ID)
@@ -2651,7 +2655,7 @@ func (d *Daemon) prepareLaunchWorktree(taskCtx context.Context, p prepareWorktre
 	} else {
 		p.log.Info("worktree created", "path", wtPath, "branch", p.branch)
 	}
-	if p.t.PullRequest() != nil && !d.executionCurrent(taskCtx, p.t, p.filePath) {
+	if p.t.HasCheckoutInput() && !d.executionCurrent(taskCtx, p.t, p.filePath) {
 		return "", "", false
 	}
 	if !d.runWorktreeCreatedHooks(taskCtx, p.cfg, p.log, p.t, p.filePath, hook.Context{

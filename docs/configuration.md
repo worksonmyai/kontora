@@ -1748,8 +1748,10 @@ templates:
       Review {{ inputs.pull_request.url }}. Do not commit or push.
 ```
 
-A workflow can declare `text` and `github_pr` inputs. Use `id`, `label`, `type`,
-`required`, and an optional `placeholder`. To add inputs to a legacy workflow,
+A workflow can declare `text`, `github_pr` and `git_branch` inputs. Use `id`, `label`, `type`,
+`required`, and an optional `placeholder`. A workflow can declare at most one
+`github_pr` or `git_branch` input, because that input sets the ticket's path and
+branches. A template can add only `text` inputs. To add inputs to a legacy workflow,
 put its existing step list under `stages:` and add `inputs:` alongside it. A template can add its own `text`
 inputs for use in its title and body. Reference text with `{{ inputs.ID }}`.
 For a pull request input, use fields such as `{{ inputs.pull_request.url }}`
@@ -1760,6 +1762,72 @@ Stage prompts read workflow inputs through `.Ticket.Inputs`. For example,
 `{{ .Ticket.Inputs.pull_request.URL }}` gives the PR link. The other PR fields
 are `Repo`, `Number`, `Branch`, `Base`, and `SHA`. Inputs added by a template
 are not available to stage prompts.
+
+### Branch inputs
+
+A `git_branch` input starts the ticket worktree on an existing branch, with no
+pull request lookup. Use it for work on a branch that is not published, such as
+resolving merge conflicts locally. A branch input and a pull request input are
+separate types. Opening a pull request for the branch later does not change
+the input.
+
+```yaml
+stages:
+  resolve:
+    prompt: '{{ .Ticket.Description }}'
+pipelines:
+  resolve-branch:
+    version: 2
+    inputs:
+      - {id: target, label: Branch, type: git_branch, required: true}
+    entry: resolve
+    nodes:
+      - {id: resolve, type: agent, stage: resolve, agent: claude}
+      - {id: review, type: end, status: human_review}
+    edges:
+      - {from: {node: resolve, port: complete}, to: review}
+templates:
+  resolve-branch:
+    name: Resolve a branch locally
+    pipeline: resolve-branch
+    title: 'Resolve {{ inputs.target.branch }}'
+    body: |
+      Merge {{ inputs.target.base_sha }} (origin/{{ inputs.target.base }}) into
+      {{ inputs.target.branch }}. The checkout starts at {{ inputs.target.sha }}.
+      Do not push.
+```
+
+The user picks a configured project and names the branch. The base is optional
+and defaults to the default branch of `origin`. The daemon looks up both
+branches in that project:
+
+- If only the local branch exists, the ticket starts at the local tip, with any
+  commits that are not on `origin`.
+- If only `origin` has the branch, Kontora creates the local branch at the
+  `origin` commit. It does not change `origin` or the project's main checkout.
+- If both exist, the local tip must contain the `origin` tip.
+
+The lookup refuses a branch that is missing, behind or diverged from `origin`,
+already checked out in another worktree, or that names `main`, `master`, the
+default branch or the base. It also refuses a symbolic branch, locally or on
+`origin`, and a name that differs from a local branch only in letter case. The
+base must exist on `origin`, and `origin` must be reachable. Kontora does not
+fall back to a local base.
+
+Kontora does not update `origin/BASE`, so that ref can be stale or missing in
+the worktree. Merge `base_sha`. Kontora keeps that commit available while the
+ticket worktree exists and fetches it again before a retry if it was pruned.
+
+Template fields are `project`, `branch`, `source` (`local` or `origin`), `sha`
+(the starting commit), `origin_sha` (empty when `origin` has no such branch),
+`base` and `base_sha`. Stage prompts read the same values as
+`{{ .Ticket.Inputs.target.Project }}`, `Branch`, `Source`, `SHA`, `OriginSHA`,
+`Base` and `BaseSHA`.
+
+Upgrade every daemon and CLI that reads the config or shares the ticket
+directory before you add a `git_branch` input to the config. Older config
+loaders reject the input type. Older versions also read a stored branch value
+as an empty pull request and cannot run the ticket.
 
 Set `pushes: true` on workflows that push. This shows a warning when a user
 queues a ticket. It does not configure Git permissions or make the workflow push.

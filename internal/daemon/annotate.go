@@ -383,7 +383,7 @@ func (d *Daemon) runAnnotationRun(ctx, taskCtx context.Context, cfg *config.Conf
 
 	var wtPath string
 	var err error
-	if t.PullRequest() != nil {
+	if t.HasCheckoutInput() {
 		var prepared bool
 		_, wtPath, prepared = d.prepareLaunchWorktree(taskCtx, prepareWorktreeParams{
 			cfg: cfg, log: log, t: t, filePath: filePath, ticketID: ticketID,

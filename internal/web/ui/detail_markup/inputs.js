@@ -1,3 +1,4 @@
+import { branchFieldHTML } from '../branch_field.js';
 import { prFieldHTML } from '../pr_field.js';
 
 export const DETAIL_TEMPLATE_ATTRIBUTION = `
@@ -15,11 +16,19 @@ export function ticketInputPRMarkup(row, prefix, workflow) {
   });
 }
 
+export function ticketInputBranchMarkup(row, prefix, workflow) {
+  const hint = workflow ? 'required by ' + workflow : 'new lookup';
+  return branchFieldHTML('row.field', `${prefix}-${encodeURIComponent(row.id)}`, hint, {
+    label: row.label, required: !!row.required, onEdit: 'ticketInputBranchEdit', onLookup: 'ticketInputBranchLookup',
+  });
+}
+
 function inputFields(prefix) {
   return `
   <template x-for="row in ticketInputCurrentDraft()?.rows || []" :key="row.id">
     <div class="min-w-0">
       <template x-if="row.type === 'github_pr'"><div x-html="ticketInputPRMarkup(row, '${prefix}')"></div></template>
+      <template x-if="row.type === 'git_branch'"><div x-html="ticketInputBranchMarkup(row, '${prefix}')"></div></template>
       <template x-if="row.type === 'text'">
         <label class="flex flex-col gap-1 font-mono text-[13px] text-tx-3">
           <span x-text="row.label + (row.required ? ' *' : '')"></span>
@@ -57,7 +66,15 @@ export const DETAIL_INPUTS = `
                 </dl>
               </div>
             </template>
-            <p x-show="row.type !== 'github_pr' || !row.saved?.url" class="whitespace-pre-wrap text-[12.5px] text-tx-2 [overflow-wrap:anywhere]" x-text="row.type === 'text' && row.saved ? row.saved : row.required ? 'Required · not set' : 'Not set'"></p>
+            <template x-if="row.type === 'git_branch' && row.saved?.sha">
+              <dl class="grid grid-cols-[52px_minmax(0,1fr)] items-baseline gap-y-1 font-mono text-[11px] text-tx-2 [overflow-wrap:anywhere]">
+                <dt class="text-tx-log">project</dt><dd x-text="row.saved.project || '—'"></dd>
+                <dt class="text-tx-log">branch</dt><dd class="text-accent-bright" x-text="row.saved.branch || '—'"></dd>
+                <dt class="text-tx-log">base</dt><dd><span x-text="row.saved.base || '—'"></span> <code class="ticket-meta-sha" :title="row.saved.base_sha" x-text="row.saved.base_sha?.slice(0, 7)"></code></dd>
+                <dt class="text-tx-log">starts</dt><dd><code class="ticket-meta-sha" :title="row.saved.sha" x-text="row.saved.sha.slice(0, 7)"></code> <span class="text-tx-log" x-text="row.saved.source === 'origin' ? 'from origin' : 'local tip'"></span></dd>
+              </dl>
+            </template>
+            <p x-show="(row.type !== 'github_pr' || !row.saved?.url) && (row.type !== 'git_branch' || !row.saved?.sha)" class="whitespace-pre-wrap text-[12.5px] text-tx-2 [overflow-wrap:anywhere]" x-text="row.type === 'text' && row.saved ? row.saved : row.required ? 'Required · not set' : 'Not set'"></p>
           </div>
         </template>
         <p x-show="ticketInputsEditReason()" class="text-[11px] text-tx-log" x-text="ticketInputsEditReason()"></p>
@@ -68,7 +85,8 @@ export const DETAIL_INPUTS = `
         <fieldset :disabled="ticketInputInlineDraft()?.pending || lifecycleBusy(selectedTicket)" class="min-w-0 space-y-2">
           ${inputFields('edit-input')}
         </fieldset>
-        <p x-show="ticketInputInlineDraft()?.rows.some(row => row.field)" class="text-[11px] text-tx-log">Saving updates the branch and base branch to match the pull request.</p>
+        <p x-show="ticketInputInlineDraft()?.rows.some(row => row.type === 'github_pr')" class="text-[11px] text-tx-log">Saving updates the branch and base branch to match the pull request.</p>
+        <p x-show="ticketInputInlineDraft()?.rows.some(row => row.type === 'git_branch')" class="text-[11px] text-tx-log">Saving updates the path, branch and base branch to match the branch input. A ticket with a worktree keeps its branch.</p>
         <p x-show="ticketInputInlineDraft()?.error" role="alert" class="text-[11.5px] text-err" x-text="ticketInputInlineDraft()?.error"></p>
         <div class="flex flex-wrap justify-end gap-2">
           <button type="button" class="btn-outline" :disabled="ticketInputInlineDraft()?.pending" @click="cancelTicketInputDraft()">Cancel</button>
@@ -93,11 +111,11 @@ export const DETAIL_WORKFLOW_INPUT_DIALOG = `
         <fieldset :disabled="ticketInputCurrentDraft()?.pending || !ticketInputsEditable()" class="min-w-0 space-y-3">
           ${inputFields('switch-input')}
         </fieldset>
-        <template x-if="ticketInputPRDiff().length">
+        <template x-if="ticketInputCheckoutDiff().length">
           <div>
             <h3 class="side-label mb-1.5">Also changes</h3>
             <dl class="grid grid-cols-[74px_minmax(0,1fr)] gap-x-2.5 gap-y-1 font-mono text-[11.5px] [overflow-wrap:anywhere]">
-              <template x-for="[label, from, to] in ticketInputPRDiff()" :key="label">
+              <template x-for="[label, from, to] in ticketInputCheckoutDiff()" :key="label">
                 <div class="contents">
                   <dt class="text-tx-3" x-text="label"></dt>
                   <dd class="text-tx-2"><span :class="from === to ? 'text-tx-3' : 'text-tx-log line-through'" x-text="from"></span><span class="text-tx-log" aria-hidden="true"> → </span><span x-text="to"></span></dd>

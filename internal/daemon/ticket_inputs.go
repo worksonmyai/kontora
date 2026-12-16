@@ -16,6 +16,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/web"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
@@ -41,15 +42,15 @@ func prepareCreateTicketInputs(ctx context.Context, cfg *config.Config, req *web
 	}
 	pipeline, _ := cfg.ResolveTicketDefaults(req.Path, req.Pipeline, req.Agent, req.Parent != "")
 	defs := append(slices.Clone(cfg.Pipelines[pipeline].Inputs), tmpl.Inputs...)
-	values, pr, err := resolveInputPatch(ctx, cfg, defs, nil, req.Inputs)
+	values, binding, err := resolveInputPatch(ctx, cfg, defs, nil, req.Inputs, nil)
 	if err != nil {
 		return nil, err
 	}
-	if pr != nil {
-		// Use the workflow that declared the PR input, even when the lookup
-		// moves the ticket to a project with a different default workflow.
+	if binding != nil {
+		// Use the workflow that declared the checkout input, even when the
+		// lookup moves the ticket to a project with a different default workflow.
 		req.Pipeline = pipeline
-		req.Path, req.Branch, req.BaseBranch = pr.Path, pr.Head, pr.Base
+		req.Path, req.Branch, req.BaseBranch = binding.Path, binding.Branch, binding.Base
 	}
 	if req.Template != "" {
 		req.Title, req.Body, err = tmpl.Render(defs, templateInputFields(values))
@@ -61,9 +62,9 @@ func prepareCreateTicketInputs(ctx context.Context, cfg *config.Config, req *web
 		}
 	}
 	if req.Path == "" && (req.Template != "" || len(req.Inputs) != 0) {
-		return nil, invalidTicketInput("path is required when the ticket has no pull request")
+		return nil, invalidTicketInput("path is required when the ticket has no pull request or branch input")
 	}
-	if req.Status == "" && (pr != nil || req.Template != "") {
+	if req.Status == "" && (binding != nil || req.Template != "") {
 		req.Status = string(ticket.StatusOpen)
 	}
 	return values, nil
@@ -79,6 +80,11 @@ func templateInputFields(values ticket.InputValues) map[string]map[string]string
 			out[id] = map[string]string{
 				"url": value.URL, "repo": value.Repo, "number": strconv.Itoa(value.Number),
 				"head": value.Branch, "branch": value.Branch, "base": value.Base, "sha": value.Head,
+			}
+		case ticket.GitBranchInput:
+			out[id] = map[string]string{
+				"project": value.Project, "branch": value.Branch, "source": value.Source, "sha": value.SHA,
+				"origin_sha": value.OriginSHA, "base": value.Base, "base_sha": value.BaseSHA,
 			}
 		}
 	}
@@ -102,6 +108,12 @@ func validateRequiredInputs(defs []config.InputDefinition, values ticket.InputVa
 			if pr, ok := value.(ticket.GitHubPRInput); ok && pr.URL != "" && pr.Repo != "" && pr.Number > 0 && githubSHA.MatchString(pr.Head) && pr.Branch != "" && pr.Base != "" {
 				continue
 			}
+		case config.InputGitBranch:
+			if b, ok := value.(ticket.GitBranchInput); ok && b.Project != "" && b.Branch != "" && b.Base != "" &&
+				(b.Source == ticket.BranchSourceLocal || b.Source == ticket.BranchSourceOrigin) &&
+				githubSHA.MatchString(b.SHA) && githubSHA.MatchString(b.BaseSHA) {
+				continue
+			}
 		}
 		if !present && !def.Required {
 			continue
@@ -111,7 +123,34 @@ func validateRequiredInputs(defs []config.InputDefinition, values ticket.InputVa
 	return nil
 }
 
-func resolveInputPatch(ctx context.Context, cfg *config.Config, defs []config.InputDefinition, before ticket.InputValues, patch map[string]json.RawMessage) (ticket.InputValues, *web.GitHubPRInfo, error) {
+// checkoutBinding is a verified pull request or branch input and the ticket
+// fields it sets.
+type checkoutBinding struct {
+	Kind, Path, Branch, Base string
+	// Target names the GitHub repository or configured project.
+	Target string
+}
+
+func isCheckoutValue(value any) bool {
+	switch value.(type) {
+	case ticket.GitHubPRInput, ticket.GitBranchInput:
+		return true
+	}
+	return false
+}
+
+func checkoutKind(value any) string {
+	switch value.(type) {
+	case ticket.GitHubPRInput:
+		return config.InputGitHubPR
+	case ticket.GitBranchInput:
+		return config.InputGitBranch
+	}
+	return ""
+}
+
+// own is the checkout recorded for the edited ticket, nil for a new ticket.
+func resolveInputPatch(ctx context.Context, cfg *config.Config, defs []config.InputDefinition, before ticket.InputValues, patch map[string]json.RawMessage, own *worktree.Checkout) (ticket.InputValues, *checkoutBinding, error) {
 	if len(patch) == 0 {
 		return before, nil, validateRequiredInputs(defs, before)
 	}
@@ -121,8 +160,8 @@ func resolveInputPatch(ctx context.Context, cfg *config.Config, defs []config.In
 	}
 	values := make(ticket.InputValues, len(before)+len(patch))
 	maps.Copy(values, before)
-	var prID string
-	var prRaw json.RawMessage
+	var checkout config.InputDefinition
+	var checkoutRaw json.RawMessage
 	for _, id := range slices.Sorted(maps.Keys(patch)) {
 		raw := bytes.TrimSpace(patch[id])
 		def, ok := known[id]
@@ -130,16 +169,16 @@ func resolveInputPatch(ctx context.Context, cfg *config.Config, defs []config.In
 			return nil, nil, invalidTicketInput("unknown input %q", id)
 		}
 		if bytes.Equal(raw, []byte("null")) {
-			if _, attached := values[id].(ticket.GitHubPRInput); attached {
-				return nil, nil, invalidTicketInput("cannot remove the pull request from an existing ticket")
+			if isCheckoutValue(values[id]) {
+				return nil, nil, invalidTicketInput("cannot remove the pull request or branch from an existing ticket")
 			}
 			delete(values, id)
 			continue
 		}
 		switch def.Type {
 		case config.InputText:
-			if _, attached := values[id].(ticket.GitHubPRInput); attached {
-				return nil, nil, invalidTicketInput("input %q already holds the ticket's pull request", id)
+			if isCheckoutValue(values[id]) {
+				return nil, nil, invalidTicketInput("input %q already holds the ticket's pull request or branch", id)
 			}
 			var text string
 			if err := json.Unmarshal(raw, &text); err != nil {
@@ -150,32 +189,47 @@ func resolveInputPatch(ctx context.Context, cfg *config.Config, defs []config.In
 			} else {
 				values[id] = text
 			}
-		case config.InputGitHubPR:
-			if prID != "" {
-				return nil, nil, invalidTicketInput("a ticket can hold only one pull request")
+		case config.InputGitHubPR, config.InputGitBranch:
+			if checkout.ID != "" {
+				return nil, nil, invalidTicketInput("a ticket can hold only one pull request or branch")
 			}
-			prID, prRaw = id, raw
+			checkout, checkoutRaw = def, raw
 		}
 	}
-	if prID == "" {
+	if checkout.ID == "" {
 		return values, nil, validateRequiredInputs(defs, values)
 	}
 	for key, value := range values {
-		if _, oldPR := value.(ticket.GitHubPRInput); oldPR {
+		if isCheckoutValue(value) {
 			delete(values, key)
 		}
 	}
-	otherDefs := slices.DeleteFunc(slices.Clone(defs), func(def config.InputDefinition) bool { return def.ID == prID })
+	otherDefs := slices.DeleteFunc(slices.Clone(defs), func(def config.InputDefinition) bool { return def.ID == checkout.ID })
 	if err := validateRequiredInputs(otherDefs, values); err != nil {
 		return nil, nil, err
 	}
-	pr, err := verifySubmittedPullRequest(ctx, cfg, prRaw)
+	if checkout.Type == config.InputGitBranch {
+		b, err := verifySubmittedBranch(ctx, cfg, checkoutRaw, own)
+		if err != nil {
+			return nil, nil, err
+		}
+		values[checkout.ID] = gitBranchInput(b)
+		return values, &checkoutBinding{Kind: checkout.Type, Path: b.Path, Branch: b.Branch, Base: b.Base, Target: b.Project}, nil
+	}
+	pr, err := verifySubmittedPullRequest(ctx, cfg, checkoutRaw)
 	if err != nil {
 		return nil, nil, err
 	}
-	values[prID] = ticket.GitHubPRInput{URL: pr.URL, Head: pr.SHA, Repo: pr.Repo, Number: pr.Number,
+	values[checkout.ID] = ticket.GitHubPRInput{URL: pr.URL, Head: pr.SHA, Repo: pr.Repo, Number: pr.Number,
 		Title: pr.Title, Branch: pr.Head, Base: pr.Base}
-	return values, pr, nil
+	return values, &checkoutBinding{Kind: checkout.Type, Path: pr.Path, Branch: pr.Head, Base: pr.Base, Target: strings.ToLower(pr.Repo)}, nil
+}
+
+func checkoutDeclarationConflict(defs []config.InputDefinition, values ticket.InputValues) error {
+	if reason := app.CheckoutDeclarationConflict(defs, values); reason != "" {
+		return invalidTicketInput("%s", reason)
+	}
+	return nil
 }
 
 func verifySubmittedPullRequest(ctx context.Context, cfg *config.Config, raw json.RawMessage) (*web.GitHubPRInfo, error) {
@@ -205,7 +259,7 @@ func verifySubmittedPullRequest(ctx context.Context, cfg *config.Config, raw jso
 type preparedInputUpdate struct {
 	before    *ticket.Ticket
 	values    ticket.InputValues
-	binding   *web.GitHubPRInfo
+	binding   *checkoutBinding
 	commonDir string
 }
 
@@ -253,19 +307,25 @@ func prepareInputUpdate(ctx context.Context, cfg *config.Config, before *ticket.
 	for _, id := range slices.Sorted(maps.Keys(before.Inputs)) {
 		if !known[id] {
 			inputType := config.InputText
-			if _, ok := before.Inputs[id].(ticket.GitHubPRInput); ok {
-				inputType = config.InputGitHubPR
+			if kind := checkoutKind(before.Inputs[id]); kind != "" {
+				inputType = kind
 			}
 			defs = append(defs, config.InputDefinition{ID: id, Type: inputType})
 		}
 	}
-	values, pr, err := resolveInputPatch(ctx, cfg, defs, before.Inputs, req.Inputs)
+	// Without a readable record the lookup reports the ticket's checkout as
+	// occupied; guardInputUpdateLocked reports the unreadable record.
+	own, _ := readTicketCheckout(cfg, before.ID)
+	values, binding, err := resolveInputPatch(ctx, cfg, defs, before.Inputs, req.Inputs, own)
 	if err != nil {
 		return nil, err
 	}
-	prepared := &preparedInputUpdate{before: before, values: values, binding: pr}
-	if pr != nil {
-		prepared.commonDir, _ = worktree.CommonDir(config.ExpandTilde(pr.Path))
+	if err := checkoutDeclarationConflict(cfg.Pipelines[pipeline].Inputs, values); err != nil {
+		return nil, err
+	}
+	prepared := &preparedInputUpdate{before: before, values: values, binding: binding}
+	if binding != nil {
+		prepared.commonDir, _ = worktree.CommonDir(config.ExpandTilde(binding.Path))
 	}
 	return prepared, nil
 }
@@ -291,7 +351,7 @@ func (p *preparedInputUpdate) apply(cfg *config.Config, t *ticket.Ticket, req we
 			return err
 		}
 		if p.binding != nil && req.Body == nil && req.Description == nil {
-			if err := refreshPRTemplateDescription(cfg, t, p.values); err != nil {
+			if err := refreshCheckoutTemplateDescription(cfg, t, p.values); err != nil {
 				return err
 			}
 		}
@@ -300,8 +360,8 @@ func (p *preparedInputUpdate) apply(cfg *config.Config, t *ticket.Ticket, req we
 				return err
 			}
 		}
-		if pr := p.binding; pr != nil {
-			for _, field := range []struct{ name, value string }{{"path", pr.Path}, {"branch", pr.Head}, {"base_branch", pr.Base}} {
+		if b := p.binding; b != nil {
+			for _, field := range []struct{ name, value string }{{"path", b.Path}, {"branch", b.Branch}, {"base_branch", b.Base}} {
 				if err := t.SetField(field.name, field.value); err != nil {
 					return err
 				}
@@ -313,16 +373,31 @@ func (p *preparedInputUpdate) apply(cfg *config.Config, t *ticket.Ticket, req we
 	return applyTicketUpdate(cfg, t, req)
 }
 
-func refreshPRTemplateDescription(cfg *config.Config, t *ticket.Ticket, values ticket.InputValues) error {
-	before, after := t.PullRequest(), values.PullRequest()
-	if before == nil || after == nil || t.Template == "" {
+// checkoutRevision splits a checkout input into what it targets and the
+// commits it records. Only a target change can make a generated brief wrong.
+func checkoutRevision(values ticket.InputValues) (kind, target, revision string, value any) {
+	id := values.CheckoutInputID()
+	switch v := values[id].(type) {
+	case ticket.GitHubPRInput:
+		return config.InputGitHubPR, v.URL + "\x00" + v.Branch + "\x00" + v.Base, v.Head, v
+	case ticket.GitBranchInput:
+		return config.InputGitBranch, v.Project + "\x00" + v.Branch + "\x00" + v.Base,
+			v.Source + "\x00" + v.SHA + "\x00" + v.OriginSHA + "\x00" + v.BaseSHA, v
+	}
+	return "", "", "", nil
+}
+
+func refreshCheckoutTemplateDescription(cfg *config.Config, t *ticket.Ticket, values ticket.InputValues) error {
+	beforeKind, beforeTarget, beforeRevision, _ := checkoutRevision(t.Inputs)
+	kind, target, revision, after := checkoutRevision(values)
+	if beforeKind == "" || kind == "" || t.Template == "" {
 		return nil
 	}
-	retarget := before.URL != after.URL || before.Branch != after.Branch || before.Base != after.Base
-	if !retarget && before.Head == after.Head {
+	retarget := beforeKind != kind || beforeTarget != target
+	if !retarget && beforeRevision == revision {
 		return nil
 	}
-	conflict := fmt.Errorf("%w: this ticket's generated brief may refer to the old pull request; create a new ticket or update the description and input together", web.ErrInvalidState)
+	conflict := fmt.Errorf("%w: this ticket's generated brief may refer to the old pull request or branch; create a new ticket or update the description and input together", web.ErrInvalidState)
 	tmpl, ok := cfg.Templates[t.Template]
 	if !ok {
 		if retarget {
@@ -336,9 +411,11 @@ func refreshPRTemplateDescription(cfg *config.Config, t *ticket.Ticket, values t
 		return err
 	}
 	updated := values.Clone()
+	declared := false
 	for _, def := range defs {
-		if def.Type == config.InputGitHubPR {
-			updated[def.ID] = *after
+		if def.Type == kind {
+			updated[def.ID] = after
+			declared = true
 		}
 	}
 	newTitle, newBody, err := tmpl.Render(defs, templateInputFields(updated))
@@ -352,6 +429,10 @@ func refreshPRTemplateDescription(cfg *config.Config, t *ticket.Ticket, values t
 	oldDescription, newDescription := format(oldTitle, oldBody), format(newTitle, newBody)
 	if oldDescription == newDescription {
 		return nil
+	}
+	if !declared {
+		// The template cannot render the new kind of input.
+		return conflict
 	}
 	description, _ := ticket.SplitDescription(t.Body)
 	if strings.TrimSpace(description) != strings.TrimSpace(oldDescription) {
@@ -378,12 +459,14 @@ func (d *Daemon) guardInputUpdateLocked(cfg *config.Config, t *ticket.Ticket, up
 	if err != nil {
 		return fmt.Errorf("%w: cannot read the existing checkout for ticket %s", web.ErrInvalidState, id)
 	}
-	pr := update.binding
-	beforePR := t.PullRequest()
-	changesRepo := beforePR != nil && !strings.EqualFold(pr.Repo, beforePR.Repo)
+	b := update.binding
+	changesRepo := false
+	if kind, _, _, before := checkoutRevision(t.Inputs); kind != "" {
+		changesRepo = kind != b.Kind || checkoutTargetName(before) != b.Target
+	}
 	if checkout != nil {
-		expectedPath := d.pullRequestCheckoutPath(filepath.Base(config.ExpandTilde(pr.Path)), id)
-		if changesRepo || checkout.Repository != update.commonDir || checkout.Branch != pr.Head || checkout.Path != expectedPath {
+		expectedPath := d.pullRequestCheckoutPath(filepath.Base(config.ExpandTilde(b.Path)), id)
+		if changesRepo || checkout.Repository != update.commonDir || checkout.Branch != b.Branch || checkout.Path != expectedPath {
 			return conflictingPRCheckout(id)
 		}
 	}
@@ -391,7 +474,7 @@ func (d *Daemon) guardInputUpdateLocked(cfg *config.Config, t *ticket.Ticket, up
 	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
 		return conflictingPRCheckout(id)
 	}
-	if checkout == nil && (changesRepo || config.NormalizeRepoPath(t.Path) != config.NormalizeRepoPath(pr.Path) || ticketBranch(cfg, t) != pr.Head) {
+	if checkout == nil && (changesRepo || config.NormalizeRepoPath(t.Path) != config.NormalizeRepoPath(b.Path) || ticketBranch(cfg, t) != b.Branch) {
 		// Older tickets may have a checkout without a record. Retargeting such
 		// a ticket could leave local changes behind or reuse the wrong branch.
 		if t.StartedAt != nil || t.CompletedAt != nil || t.Attempt > 0 || len(t.History) > 0 {
@@ -407,6 +490,16 @@ func (d *Daemon) guardInputUpdateLocked(cfg *config.Config, t *ticket.Ticket, up
 	return nil
 }
 
+func checkoutTargetName(value any) string {
+	switch v := value.(type) {
+	case ticket.GitHubPRInput:
+		return strings.ToLower(v.Repo)
+	case ticket.GitBranchInput:
+		return v.Project
+	}
+	return ""
+}
+
 func conflictingPRCheckout(id string) error {
-	return fmt.Errorf("%w: the existing checkout for ticket %s does not match the pull request repository and branch; create a new ticket", web.ErrInvalidState, id)
+	return fmt.Errorf("%w: the existing checkout for ticket %s does not match the pull request or branch input; create a new ticket", web.ErrInvalidState, id)
 }

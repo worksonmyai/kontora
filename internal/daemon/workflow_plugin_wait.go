@@ -281,13 +281,16 @@ func (d *Daemon) checkPluginWaitLaunchInputs(ctx context.Context, cfg *config.Co
 	if err := validateWorkflowLaunchInputs(cfg, t); err != nil {
 		return err
 	}
-	pr := t.PullRequest()
-	if pr == nil {
+	if !t.HasCheckoutInput() {
 		return nil
 	}
 	// Plugin waits can observe a frozen commit without running code from a checkout.
 	if path := t.GraphState.Wait.Worktree; path != "" {
 		return d.checkTicketLaunchInputs(ctx, cfg, t, path, false)
+	}
+	pr := t.PullRequest()
+	if pr == nil {
+		return nil
 	}
 	if err := worktree.ValidatePullRequestBranches(pr.Branch, pr.Base); err != nil {
 		return err

@@ -3,6 +3,7 @@ package worktree
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -184,38 +185,12 @@ func (m *Manager) createPullRequest(ctx context.Context, opts CreateOpts, common
 	if err != nil {
 		return "", false, err
 	}
-	managed := m.Path(opts.RepoName, opts.TaskID)
-	if info, err := os.Lstat(managed); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return "", false, fmt.Errorf("%w: pull request worktree path %s is a symlink", ErrRecoveryRequired, managed)
-	}
-	path, err := resolvedPath(managed)
+	checkOrigin := func(path string) error { return CheckPullRequestOrigin(ctx, path, pr.Repository) }
+	mc, err := m.prepareManagedCheckout(opts, repo, common, pr.PriorCheckout, pr.InterruptedAdd, pr.ExistingOnly, checkOrigin)
 	if err != nil {
 		return "", false, err
 	}
-	if path == repo {
-		return "", false, fmt.Errorf("pull request worktree must be separate from the project checkout")
-	}
-	if pr.InterruptedAdd != "" && pr.InterruptedAdd != path {
-		return "", false, fmt.Errorf("%w: inspect interrupted checkout at %s before starting a different checkout", ErrRecoveryRequired, pr.InterruptedAdd)
-	}
-	expected := Checkout{Repository: common, Path: path, Branch: opts.Branch}
-	owned := pr.PriorCheckout != nil && *pr.PriorCheckout == expected
-	entry, err := findBranchCheckout(opts.RepoPath, opts.Branch)
-	if err != nil {
-		return "", false, err
-	}
-	if entry.path != "" {
-		if err := checkPullRequestCheckout(ctx, opts, entry, path); err != nil {
-			return "", false, err
-		}
-		if !owned && pr.InterruptedAdd != path {
-			return "", false, fmt.Errorf("%w: pull request checkout %s is not recorded for this ticket", ErrRecoveryRequired, path)
-		}
-	} else if pr.ExistingOnly {
-		return "", false, fmt.Errorf("%w: pull request worktree %s is no longer registered", ErrRecoveryRequired, path)
-	} else if err := checkReservationPath(opts.RepoPath, path); err != nil {
-		return "", false, err
-	}
+	path := mc.path
 
 	tip, err := resolveVerifiedPullRequestTip(ctx, opts, repo)
 	if err != nil {
@@ -230,17 +205,70 @@ func (m *Manager) createPullRequest(ctx context.Context, opts CreateOpts, common
 		if !pullRequestContains(ctx, repo, tip, local) {
 			return "", false, fmt.Errorf("local branch %q is behind or diverged from origin/%s; reconcile the branch before retrying", opts.Branch, opts.Branch)
 		}
-		if entry.path == "" && !owned {
+		if mc.entry.path == "" && !mc.owned {
 			return "", false, fmt.Errorf("local branch %q has commits not on origin and does not have a recorded checkout for this ticket", opts.Branch)
 		}
 	}
-	if entry.path != "" {
+	if mc.entry.path != "" {
 		if local == "" {
 			return "", false, fmt.Errorf("%w: pull request checkout has no local branch tip", ErrRecoveryRequired)
 		}
 		return path, false, nil
 	}
-	return addPullRequestCheckout(ctx, opts, path, tip, local)
+	return addManagedCheckout(ctx, opts, path, tip, local, checkOrigin)
+}
+
+// managedCheckout is the ticket's own worktree path and any existing Git
+// registration of the branch there.
+type managedCheckout struct {
+	path  string
+	entry branchCheckout
+	// owned means the ticket's checkout record names this exact checkout.
+	owned bool
+}
+
+// prepareManagedCheckout applies the ownership rules shared by checkouts of
+// existing branches. The branch may only be checked out at the ticket's
+// managed path, and an existing registration must be recorded for the ticket
+// or left by its own interrupted add. verify adds checks for a registered
+// checkout, such as the origin URL.
+func (m *Manager) prepareManagedCheckout(opts CreateOpts, repo, common string, prior *Checkout, interrupted string, existingOnly bool, verify func(string) error) (managedCheckout, error) {
+	managed := m.Path(opts.RepoName, opts.TaskID)
+	if info, err := os.Lstat(managed); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return managedCheckout{}, fmt.Errorf("%w: ticket worktree path %s is a symlink", ErrRecoveryRequired, managed)
+	}
+	path, err := resolvedPath(managed)
+	if err != nil {
+		return managedCheckout{}, err
+	}
+	if path == repo {
+		return managedCheckout{}, fmt.Errorf("ticket worktree must be separate from the project checkout")
+	}
+	if interrupted != "" && interrupted != path {
+		return managedCheckout{}, fmt.Errorf("%w: inspect interrupted checkout at %s before starting a different checkout", ErrRecoveryRequired, interrupted)
+	}
+	expected := Checkout{Repository: common, Path: path, Branch: opts.Branch}
+	mc := managedCheckout{path: path, owned: prior != nil && *prior == expected}
+	mc.entry, err = findBranchCheckout(opts.RepoPath, opts.Branch)
+	if err != nil {
+		return managedCheckout{}, err
+	}
+	switch {
+	case mc.entry.path != "":
+		if err := checkManagedEntry(opts, mc.entry, path, verify); err != nil {
+			return managedCheckout{}, err
+		}
+		if !mc.owned && interrupted != path {
+			return managedCheckout{}, fmt.Errorf("%w: checkout %s is not recorded for this ticket", ErrRecoveryRequired, path)
+		}
+	case existingOnly:
+		return managedCheckout{}, fmt.Errorf("%w: ticket worktree %s is no longer registered", ErrRecoveryRequired, path)
+	default:
+		if err := checkReservationPath(opts.RepoPath, path); err != nil {
+			return managedCheckout{}, err
+		}
+	}
+	return mc, nil
 }
 
 func resolveVerifiedPullRequestTip(ctx context.Context, opts CreateOpts, repo string) (string, error) {
@@ -261,7 +289,7 @@ func resolveVerifiedPullRequestTip(ctx context.Context, opts CreateOpts, repo st
 	return tip, CheckPullRequestOrigin(ctx, opts.RepoPath, pr.Repository)
 }
 
-func checkPullRequestCheckout(ctx context.Context, opts CreateOpts, entry branchCheckout, path string) error {
+func checkManagedEntry(opts CreateOpts, entry branchCheckout, path string, verify func(string) error) error {
 	actual, err := resolvedPath(entry.path)
 	if err != nil {
 		return err
@@ -270,15 +298,61 @@ func checkPullRequestCheckout(ctx context.Context, opts CreateOpts, entry branch
 		return fmt.Errorf("branch %q is checked out at %s, outside this ticket's worktree", opts.Branch, entry.path)
 	}
 	if entry.prunable || entry.lockReason == "initializing" {
-		return fmt.Errorf("%w: pull request checkout %s is incomplete or prunable", ErrRecoveryRequired, path)
+		return fmt.Errorf("%w: checkout %s is incomplete or prunable", ErrRecoveryRequired, path)
 	}
 	if err := CheckBranch(opts.RepoPath, path, opts.Branch); err != nil {
 		return err
 	}
-	return CheckPullRequestOrigin(ctx, path, opts.PullRequest.Repository)
+	if verify != nil {
+		return verify(path)
+	}
+	return nil
 }
 
-func addPullRequestCheckout(ctx context.Context, opts CreateOpts, path, tip, local string) (string, bool, error) {
+// inputCheckoutMarker marks a ticket checkout made for a pull request or
+// branch input. It lives in the per-worktree Git directory, so Git deletes it
+// with the registration.
+const inputCheckoutMarker = "kontora-input-checkout"
+
+func markInputCheckout(path string) error {
+	dir, err := gitOutput(path, "rev-parse", "--path-format=absolute", "--git-dir")
+	if err != nil {
+		return err
+	}
+	marker := filepath.Join(dir, inputCheckoutMarker)
+	if _, err := os.Lstat(marker); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.WriteFile(marker, nil, 0o644)
+}
+
+// refuseOtherInputCheckout keeps a work branch from reusing another ticket's
+// pull request or branch checkout. The reusing ticket would commit in that
+// checkout, and its cleanup would remove it.
+func (m *Manager) refuseOtherInputCheckout(opts CreateOpts, path string) error {
+	dir, err := gitOutput(path, "rev-parse", "--path-format=absolute", "--git-dir")
+	if err != nil {
+		return fmt.Errorf("%w: reading the Git directory of %s: %v", ErrRecoveryRequired, path, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, inputCheckoutMarker)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	actual, err := resolvedPath(path)
+	if err != nil {
+		return err
+	}
+	own, err := resolvedPath(m.Path(opts.RepoName, opts.TaskID))
+	if err != nil || actual != own {
+		return fmt.Errorf("branch %q is checked out at %s for another ticket's pull request or branch input; choose a different branch", opts.Branch, path)
+	}
+	return nil
+}
+
+// addManagedCheckout adds the ticket worktree on the existing local branch, or
+// creates the branch at tip when local is empty. It never moves an existing ref.
+func addManagedCheckout(ctx context.Context, opts CreateOpts, path, tip, local string, verify func(string) error) (string, bool, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", false, err
 	}
@@ -301,8 +375,10 @@ func addPullRequestCheckout(ctx context.Context, opts CreateOpts, path, tip, loc
 	if err := checkExactWorkspace(opts.RepoPath, branchRef(opts.Branch), path, local, false); err != nil {
 		return "", false, err
 	}
-	if err := CheckPullRequestOrigin(ctx, path, opts.PullRequest.Repository); err != nil {
-		return "", false, err
+	if verify != nil {
+		if err := verify(path); err != nil {
+			return "", false, err
+		}
 	}
 	return path, true, nil
 }

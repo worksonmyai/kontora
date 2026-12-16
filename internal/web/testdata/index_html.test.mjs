@@ -19631,7 +19631,7 @@ test("Full New shares its schedule markup and submit path at both widths", async
   const input = elementWithId(page, "new-scheduled-at");
   assert.match(input, /x-model="createForm\.scheduled_at"/);
   assert.match(input, /type="text"/);
-  assert.match(elementWithId(page, 'new-path'), /:readonly="!!createPRDetails\(\)"/);
+  assert.match(elementWithId(page, 'new-path'), /:readonly="createCheckoutLocked\(\)"/);
   assert.match(elementWithId(page, 'new-project-options'), /createSetRepoField\('path', project.path\)/);
 
   for (const entry of ["desktop", "mobile"]) {

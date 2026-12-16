@@ -216,8 +216,10 @@ and the command palette. Edit them in `config.yaml`.
 
 A workflow can declare `inputs:` and `pushes:`. Put a legacy workflow's step
 list under `stages:` to add either field. An input has an `id`, `label`, `type`
-(`text` or `github_pr`), and optional `required` and `placeholder`. A template
-can add text inputs. `pushes: true` warns before a ticket is queued.
+(`text`, `github_pr` or `git_branch`), and optional `required` and
+`placeholder`. A workflow can declare at most one `github_pr` or `git_branch`
+input. A template can add text inputs. `pushes: true` warns before a ticket is
+queued.
 
 For pull request lookups, set the project's `github_repo` to `owner/repo`.
 The project path must be a checkout of that repository, with the same fetch
@@ -902,6 +904,9 @@ directly. Raw Settings saves and config reloads refuse changes to this field.
 - Custom `running_status`: Upgrade every CLI and daemon sharing the store before enabling the setting.
   Older config loaders reject the key. Older clients treat custom-active tickets as parked work.
   Existing parked tickets are not activated or migrated.
+- Branch inputs: Upgrade every daemon and CLI that reads the config or shares the
+  ticket store before adding a `git_branch` input. Older config loaders reject the
+  type, and older versions read a saved branch input as an empty pull request.
 - Notification defaults and Off: Upgrade all participating clients and daemons.
   Older writers can delete the empty-list marker. Older loaders reject `default_statuses`.
   Tickets whose Off choice was deleted inherit at their next explicit start unless the user selects Off again.

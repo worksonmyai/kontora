@@ -30,6 +30,17 @@ type PullRequestData struct {
 	SHA    string
 }
 
+// BranchData exposes a verified git_branch input. SHA is the starting commit.
+type BranchData struct {
+	Project   string
+	Branch    string
+	Source    string
+	SHA       string
+	OriginSHA string
+	Base      string
+	BaseSHA   string
+}
+
 func WorkflowInputs(values ticket.InputValues, ids []string) map[string]any {
 	if len(ids) == 0 || len(values) == 0 {
 		return nil
@@ -44,6 +55,12 @@ func WorkflowInputs(values ticket.InputValues, ids []string) map[string]any {
 		case *ticket.GitHubPRInput:
 			if value != nil {
 				inputs[id] = pullRequestData(*value)
+			}
+		case ticket.GitBranchInput:
+			inputs[id] = BranchData(value)
+		case *ticket.GitBranchInput:
+			if value != nil {
+				inputs[id] = BranchData(*value)
 			}
 		}
 	}

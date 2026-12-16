@@ -19,12 +19,22 @@ export function runReviewKey(ticket) {
   const preview = ticket.run_preview;
   const inputs = Object.keys(ticket.inputs || {}).sort().map(id => {
     const value = ticket.inputs[id];
+    if (value?.type === 'git_branch') return [id, [value.project, value.branch, value.source, value.sha, value.base, value.base_sha]];
     return [id, typeof value === 'string' ? value : [value?.url, value?.head, value?.base]];
   });
   return JSON.stringify([preview && [preview.stages, preview.agent, preview.branch, preview.repo,
     preview.error, preview.kind, preview.action_mode, preview.config_revision], ticket.pipeline || '', ticket.stage || '',
     ticket.path || '', ticket.branch || '', ticket.base_branch || '', inputs,
     ticket.agent_override ? ticket.agent : '', [...(ticket.blockers || [])].sort()]);
+}
+
+// Where a branch input's checkout starts. The daemon refuses the run if the
+// branch moved since the input was saved.
+export function runCheckoutStart(ticket) {
+  const value = Object.values(ticket?.inputs || {}).find(input => input?.type === 'git_branch');
+  if (!value?.sha) return '';
+  const from = value.source === 'origin' ? 'origin/' + value.branch : 'local ' + value.branch;
+  return `${value.sha.slice(0, 7)} on ${from} · merges from origin/${value.base}`;
 }
 
 export function kontoraRunConfirm() {
@@ -66,6 +76,7 @@ export function kontoraRunConfirm() {
           ...fresh.run_preview,
           command: this.lifecycleCommand(key, 'queue-saved'),
           reviewKey: runReviewKey(fresh),
+          start: runCheckoutStart(fresh),
           blocker: this.ticketBlocker(fresh),
         };
       } catch (e) {
@@ -128,6 +139,7 @@ export function kontoraRunConfirm() {
         agent: preview?.agent || '',
         branch: preview?.branch || '',
         repo: preview?.repo || '',
+        start: preview?.start || '',
         kind: error ? '' : runPreviewKind(preview),
         error,
         blocker: blocker ? {

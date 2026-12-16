@@ -227,14 +227,20 @@ func (d *Daemon) createTicketWorktree(cfg *config.Config, opts worktree.CreateOp
 
 func (d *Daemon) createTicketWorktreeContext(ctx context.Context, cfg *config.Config, opts worktree.CreateOpts) (string, bool, error) {
 	creating := filepath.Join(expandTilde(cfg.LogsDir), opts.TaskID, "worktree.creating")
-	if opts.PullRequest != nil {
+	if opts.PullRequest != nil || opts.ExistingBranch != nil {
 		data, err := os.ReadFile(creating)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", false, fmt.Errorf("reading worktree creation marker: %w", err)
 		}
-		pr := *opts.PullRequest
-		pr.InterruptedAdd = string(data)
-		opts.PullRequest = &pr
+		if opts.PullRequest != nil {
+			pr := *opts.PullRequest
+			pr.InterruptedAdd = string(data)
+			opts.PullRequest = &pr
+		} else {
+			b := *opts.ExistingBranch
+			b.InterruptedAdd = string(data)
+			opts.ExistingBranch = &b
+		}
 	}
 	opts.BeforeAdd = func(path string) error {
 		return writeWorktreeMarker(creating, path)

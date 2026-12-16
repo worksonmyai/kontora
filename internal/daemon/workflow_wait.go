@@ -243,6 +243,14 @@ func (d *Daemon) armControlWait(t *ticket.Ticket, node *config.WorkflowNode, sta
 				return nil, err
 			}
 		}
+		if b := t.GitBranch(); b != nil {
+			if err := d.checkStoredTicketCheckout(cfg, t, repo, path); err != nil {
+				return nil, err
+			}
+			if err := worktree.CheckBranchHead(context.Background(), path, b.SHA); err != nil {
+				return nil, err
+			}
+		}
 		w.Repository, w.RequiredCommit, err = worktree.DeploymentEvidence(repo, path)
 	} else if ticket.IsPluginWaitKind(node.Mode) {
 		err = armPluginWait(cfg, *node, t, state, w, now, deliveryRepo)

@@ -30,7 +30,9 @@ func TestRender(t *testing.T) {
 				"pull_request":  ticket.GitHubPRInput{Number: 42, Branch: "feature/widget", Title: "untrusted PR title"},
 				"target":        "server",
 				"template_only": "not a workflow input",
-			}, []string{"pull_request", "target"}),
+				"merge": ticket.GitBranchInput{Project: "repo", Branch: "feature/merge", Source: ticket.BranchSourceLocal,
+					SHA: "1111", OriginSHA: "2222", Base: "main", BaseSHA: "3333"},
+			}, []string{"pull_request", "target", "merge"}),
 		},
 	}
 
@@ -74,6 +76,11 @@ func TestRender(t *testing.T) {
 			name: "workflow inputs",
 			tmpl: `PR #{{ .Ticket.Inputs.pull_request.Number }} on {{ .Ticket.Inputs.pull_request.Branch }}: {{ .Ticket.Inputs.target }}{{ with .Ticket.Inputs.template_only }} {{ . }}{{ end }}`,
 			want: "PR #42 on feature/widget: server",
+		},
+		{
+			name: "branch input",
+			tmpl: `{{ with .Ticket.Inputs.merge }}{{ .Project }} {{ .Branch }} {{ .Source }} {{ .SHA }} {{ .OriginSHA }} {{ .Base }} {{ .BaseSHA }}{{ end }}`,
+			want: "repo feature/merge local 1111 2222 main 3333",
 		},
 		{
 			name:    "PR title unavailable in prompt",

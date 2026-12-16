@@ -77,6 +77,7 @@ type executionRecord struct {
 	RestartRecovery      bool                        `json:"restart_recovery,omitempty"`
 	ContinuationPending  bool                        `json:"continuation_pending,omitempty"`
 	Continuation         bool                        `json:"continuation,omitempty"`
+	Inputs               string                      `json:"inputs,omitempty"` // Input fingerprint at launch; empty in older records.
 }
 
 type executionTransition struct {
@@ -226,7 +227,7 @@ func (d *Daemon) bindExecution(t *ticket.Ticket, p spawnAgentParams, params *Run
 	rec := &executionRecord{Invocation: inv, EpicID: epicID, Instance: d.instanceName,
 		Worktree: p.wtPath, Pipeline: t.Pipeline, TicketStage: t.Stage, Attempt: t.Attempt,
 		Branch: t.Branch, RepoPath: t.Path, RepoCommonDir: commonDir, Phase: "preparing", Agent: p.agentName, Run: p.run,
-		Status: t.Status, RunningStatus: t.RunningStatus}
+		Status: t.Status, RunningStatus: t.RunningStatus, Inputs: resumeInputFingerprint(t)}
 	if graph {
 		bindGraphInvocation(rec, t, p, node)
 	}
@@ -549,7 +550,8 @@ func executionGraphMatches(t *ticket.Ticket, rec *executionRecord) bool {
 
 func executionLifecycleMatches(t *ticket.Ticket, rec *executionRecord) bool {
 	return executionGraphMatches(t, rec) && t.Stage == rec.TicketStage && t.Pipeline == rec.Pipeline && t.Attempt == rec.Attempt &&
-		t.Branch == rec.Branch && t.Path == rec.RepoPath && !t.HasOwnershipMetadata()
+		t.Branch == rec.Branch && t.Path == rec.RepoPath && !t.HasOwnershipMetadata() &&
+		(rec.Inputs == "" || rec.Inputs == resumeInputFingerprint(t))
 }
 
 // Missing active-state fields identify journals written before custom-active runs.
@@ -907,7 +909,7 @@ func (d *Daemon) pauseMissingGraphExecutionLocked(cfg *config.Config, t *ticket.
 		NodeVisitID: t.GraphState.VisitID, DefinitionFingerprint: t.GraphState.DefinitionFingerprint},
 		Instance: d.instanceName, Pipeline: t.Pipeline, TicketStage: t.Stage, Attempt: t.Attempt,
 		Branch: t.Branch, RepoPath: t.Path, GraphBefore: t.GraphState.Clone(), Status: t.Status, RunningStatus: t.RunningStatus,
-		HookTermination: "pending"}
+		HookTermination: "pending", Inputs: resumeInputFingerprint(t)}
 	d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: missing journal; effects are unknown; inspect before Retry", true)
 }
 

@@ -27,6 +27,11 @@ pipelines:
     pushes: true
     inputs:
       - {id: details, label: Details, type: text, placeholder: 'What should change?'}
+  merge:
+    stages:
+      - {stage: fix, agent: claude, on_success: done, on_failure: pause}
+    inputs:
+      - {id: target, label: Branch, type: git_branch, required: true}
   graph:
     version: 2
     entry: inspect
@@ -46,6 +51,11 @@ templates:
     body: 'Review {{ inputs.pull_request.url }}. Scope: {{ inputs.scope }}.'
     inputs:
       - {id: scope, label: Scope, type: text}
+  resolve:
+    name: Resolve conflicts
+    pipeline: merge
+    title: 'Merge {{ inputs.target.base }} into {{ inputs.target.branch }}'
+    body: '{{ inputs.target.project }} {{ inputs.target.source }} {{ inputs.target.sha }} {{ inputs.target.origin_sha }} {{ inputs.target.base_sha }}'
 `
 
 func TestTicketTemplateConfig(t *testing.T) {
@@ -86,6 +96,14 @@ func TestTicketTemplateConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Review PR #12", title)
 	require.Equal(t, "Review https://github.com/example/repo/pull/12. Scope: {{ inputs.pull_request.title }}.", body)
+
+	resolve := cfg.Templates["resolve"]
+	title, body, err = resolve.Render(cfg.Pipelines["merge"].Inputs, map[string]map[string]string{
+		"target": {"project": "named-project", "branch": "feature", "source": "local", "sha": "aaa", "origin_sha": "bbb", "base": "main", "base_sha": "ccc"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "Merge main into feature", title)
+	require.Equal(t, "named-project local aaa bbb ccc", body)
 }
 
 func TestTicketTemplateConfigRejectsInvalidMetadata(t *testing.T) {
@@ -96,6 +114,10 @@ func TestTicketTemplateConfigRejectsInvalidMetadata(t *testing.T) {
 		{"template pipeline", "pipeline: graph", "pipeline: missing", "unknown pipeline"},
 		{"template input collision", "id: scope", "id: pull_request", "duplicate input"},
 		{"template adds PR", "label: Scope, type: text", "label: Scope, type: github_pr", "only add text"},
+		{"template adds branch", "label: Scope, type: text", "label: Scope, type: git_branch", "only add text"},
+		{"PR and branch", "type: git_branch, required: true}", "type: git_branch, required: true}\n      - {id: pr, label: PR, type: github_pr}", "only one pull request or branch"},
+		{"two branches", "type: git_branch, required: true}", "type: git_branch, required: true}\n      - {id: other, label: Other, type: git_branch}", "only one pull request or branch"},
+		{"branch URL field", "inputs.target.sha", "inputs.target.url", "unsupported input reference"},
 		{"unknown input field", "required: true", "mandatory: true", `field "mandatory" not found`},
 		{"unknown step field", "on_failure: pause}\n    pushes", "on_failure: pause, retries: 2}\n    pushes", "field retries not found"},
 		{"both stages and graph", "version: 2", "stages: []\n    version: 2", `field "version" not found`},

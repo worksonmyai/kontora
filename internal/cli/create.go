@@ -44,7 +44,7 @@ type NewOpts struct {
 	// BaseBranch names the branch the work branch starts from. Empty means the
 	// repository's default branch.
 	BaseBranch string
-	// RemoteBase is set after the daemon verifies a pull request's base on GitHub.
+	// RemoteBase is set after the daemon verifies the base of a pull request or branch input on its remote.
 	RemoteBase bool
 	// ScheduledAt is an RFC 3339 instant the daemon promotes the ticket at. A
 	// scheduled ticket is created open, and the whole file is written once, so a

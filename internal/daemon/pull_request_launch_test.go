@@ -63,7 +63,7 @@ func TestPullRequestLaunchRefusesInvalidStoredInputs(t *testing.T) {
 		{"automatic pickup missing PR", `requires input "pull_request"`, false, func(t *testing.T, _ *testHarness, tk *ticket.Ticket, _ ticket.GitHubPRInput) {
 			require.NoError(t, tk.DeleteField("inputs"))
 		}},
-		{"explicit pickup PR from wrong input ID", `requires input "pull_request"`, true, func(t *testing.T, _ *testHarness, tk *ticket.Ticket, pr ticket.GitHubPRInput) {
+		{"explicit pickup PR from wrong input ID", `this ticket follows input "other"`, true, func(t *testing.T, _ *testHarness, tk *ticket.Ticket, pr ticket.GitHubPRInput) {
 			require.NoError(t, tk.SetField("inputs", ticket.InputValues{"other": pr}))
 		}},
 		{"explicit pickup URL stored as text", `input "pull_request" must be github_pr`, true, func(t *testing.T, _ *testHarness, tk *ticket.Ticket, pr ticket.GitHubPRInput) {

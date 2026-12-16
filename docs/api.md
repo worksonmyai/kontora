@@ -1570,6 +1570,60 @@ commit or base changed since lookup, the daemon returns `409` with
 `expected_path` to also detect changes to the head branch and project path.
 Review the new values before resending.
 
+## Branch inputs
+
+`GET /api/branch-lookup?project=NAME&branch=BRANCH&base=BASE` looks up a branch
+in a configured project. `project` is a key under `projects:` in the config,
+not a path. `base` is optional; without it the daemon uses the default branch
+of `origin`. When you edit a saved ticket's input, add `ticket=ID`: that
+ticket's own worktree of the branch then does not count as `occupied`. A
+completed lookup returns HTTP 200. Read `status`:
+
+| `status` | Meaning |
+|----------|---------|
+| `found` | `branch` holds `project`, `path`, `branch`, `source`, `sha`, `origin_sha`, `base` and `base_sha`. |
+| `invalid` | The branch or base is not a valid branch name, or the project path is not the root of a Git checkout. |
+| `unsafe` | The branch is `main`, `master`, the default branch or the base, is a symbolic ref locally or on `origin`, or differs from a local branch only in letter case. |
+| `missing` | The branch is not local or on `origin`, or the base is not on `origin`. |
+| `behind`, `diverged` | The local branch does not contain the `origin` branch. |
+| `occupied` | The branch is checked out in another worktree. |
+| `unconfigured` | No project has that name. |
+| `network` | `origin` could not be read. Retry. |
+
+To create a ticket with a branch input, send the `branch` object from the
+lookup as the input value:
+
+```json
+{
+  "template": "resolve-branch",
+  "status": "open",
+  "inputs": {
+    "target": {
+      "project": "widget-api",
+      "path": "~/projects/widget-api",
+      "branch": "feature/widget",
+      "source": "local",
+      "sha": "1234567890abcdef1234567890abcdef12345678",
+      "origin_sha": "",
+      "base": "main",
+      "base_sha": "abcdef1234567890abcdef1234567890abcdef12"
+    }
+  }
+}
+```
+
+The daemon repeats the lookup and sets `path`, `branch` and `base_branch` from
+it. If any value changed since the lookup, it returns `409` with
+`status: changed` and the current `branch`. Other lookup failures return `409`
+with the same body as the lookup, or `400` for `invalid`. Review the new values
+before resending. Use the same input shape with `PUT /api/tickets/{id}`. On a
+`PUT`, the ticket's own recorded worktree of the branch is not `occupied`.
+
+A saved ticket stores the input with `type: git_branch` and without `path`.
+Its `path`, `branch` and `base_branch` follow the input. The daemon refuses a
+direct change to them, and a workflow switch or transfer that would detach or
+replace the input, with `400` or `409`. A refused request changes nothing.
+
 `GET /api/config` lists available `templates` and includes `inputs` and
 `pushes` in workflow entries under `pipeline_infos`. For a legacy workflow,
 `stage_agents` lists the configured agent for each entry in `stages`, in the

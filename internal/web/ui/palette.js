@@ -285,6 +285,7 @@ export function kontoraPalette() {
         if (!terms.every(term => searchable.includes(term))) return [];
         const inputs = workflowInputs(this.configCache, template.pipeline);
         const hint = inputs.some(input => input.type === 'github_pr') ? 'asks for a pull request' :
+          inputs.some(input => input.type === 'git_branch') ? 'asks for a branch' :
           inputs.length || template.inputs?.length ? 'asks for inputs' : '';
         return [{ ...this._paletteCmdRow({ id: 'template:' + encodeURIComponent(template.id),
           kind: 'template', glyph: '+', title: 'New ticket: ' + template.name }),

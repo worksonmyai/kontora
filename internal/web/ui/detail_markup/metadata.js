@@ -41,18 +41,18 @@ export const DETAIL_METADATA = `
     <details class="detail-disclosure mt-3">
       <summary>Details</summary>
       <div class="detail-metadata-long mt-3">
-        <template x-if="ticketStoredPR()">
+        <template x-if="ticketCheckoutSource()">
           <div class="contents" x-id="['pr-locked-settings']">
             <template x-for="[key, label, fallback] in [['path', 'Path', '—'], ['branch', 'Branch', '—'], ['base_branch', 'Base branch', 'repo default']]" :key="key">
               <label class="detail-field min-w-0">
-                <span class="flex flex-wrap justify-between gap-x-2 gap-y-1"><span x-text="label"></span><span class="font-mono text-[10.5px] text-accent-bright" x-text="'from PR #' + ticketStoredPR()?.number"></span></span>
+                <span class="flex flex-wrap justify-between gap-x-2 gap-y-1"><span x-text="label"></span><span class="font-mono text-[10.5px] text-accent-bright" x-text="ticketCheckoutSource()"></span></span>
                 <input type="text" readonly class="!bg-surface-850 !text-tx-3" :aria-label="label" :value="selectedTicket?.[key] || fallback" :aria-describedby="$id('pr-locked-settings')">
               </label>
             </template>
-            <p :id="$id('pr-locked-settings')" class="mb-1 text-[11px] text-tx-log">These follow the pull request input. Edit the input to change them.</p>
+            <p :id="$id('pr-locked-settings')" class="mb-1 text-[11px] text-tx-log">These follow the pull request or branch input. Edit the input to change them.</p>
           </div>
         </template>
-        <template x-if="!ticketStoredPR()">
+        <template x-if="!ticketCheckoutSource()">
           <div class="contents">
             <label class="detail-field"><span>Path</span>
               <template x-if="editing && editorCanEdit(selectedTicket)"><input type="text" aria-label="Path" x-model="editForm.path" @change="onEditPathChange()"></template>

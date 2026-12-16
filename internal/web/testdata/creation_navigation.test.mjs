@@ -566,3 +566,24 @@ test('phone navigation markup uses the shared route, upload input, filters and s
   assert.doesNotMatch(creation, /\bCancel and return\b|<select\b/);
   assert.match(html, /@click.stop="archiveOpenRow\(row\)" class="archive-row-title/);
 });
+
+test('an optional branch input left blank keeps the path row and does not block create', async () => {
+  const { state } = harness({ reactive: true });
+  state.configCache.pipelines = ['branch-opt'];
+  state.configCache.pipeline_infos = [
+    { name: 'branch-opt', inputs: [{ id: 'target', label: 'Branch', type: 'git_branch', required: false }] },
+  ];
+  state.configCache.templates = [{ id: 'local', name: 'Local work', pipeline: 'branch-opt', title: 'Local work', body: 'Work.' }];
+  await state.gotoView('new');
+  state.chooseCreateTemplate('local');
+  assert.equal(state.createTemplateNeedsPath(), true);
+  assert.equal(state.createInputIssue(), '');
+  assert.equal(state.createBlockReason(), 'Enter a repository path');
+  state.createSetRepoField('path', '/repo');
+  assert.equal(state.createBlockReason(), '');
+  assert.deepEqual({ ...state.createInputsPayload() }, {});
+
+  state.editCreateBranch(state.createForm.gitBranch, 'branch', 'feature/x');
+  assert.equal(state.createTemplateNeedsPath(), false, 'a typed branch owns the checkout');
+  assert.equal(state.createBlockReason(), 'Choose a project for the branch');
+});

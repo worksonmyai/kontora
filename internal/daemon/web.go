@@ -226,7 +226,7 @@ func (d *Daemon) createTicket(ctx context.Context, req web.CreateTicketRequest) 
 		Body:           req.Body,
 		Branch:         req.Branch,
 		BaseBranch:     req.BaseBranch,
-		RemoteBase:     inputs.PullRequest() != nil,
+		RemoteBase:     inputs.HasCheckoutInput(),
 		ScheduledAt:    req.ScheduledAt,
 		Kind:           req.Kind,
 		Parent:         req.Parent,
@@ -1811,6 +1811,9 @@ func applyTicketUpdate(cfg *config.Config, t2 *ticket.Ticket, req web.UpdateTick
 			if err := app.ValidatePipelineEdit(cfg, t2, pipeline); err != nil {
 				return err
 			}
+			if err := checkoutDeclarationConflict(cfg.Pipelines[pipeline].Inputs, t2.Inputs); err != nil {
+				return err
+			}
 			if err := validateRequiredInputs(cfg.Pipelines[pipeline].Inputs, t2.Inputs); err != nil {
 				return err
 			}
@@ -1859,9 +1862,8 @@ func applyTicketUpdate(cfg *config.Config, t2 *ticket.Ticket, req web.UpdateTick
 }
 
 func validatePullRequestSettings(t *ticket.Ticket, path, branch, baseBranch *string) error {
-	if t.PullRequest() != nil && (path != nil && *path != t.Path ||
-		branch != nil && *branch != t.Branch || baseBranch != nil && *baseBranch != t.BaseBranch) {
-		return fmt.Errorf("%w: path, branch and base branch follow the pull request; edit the pull request input", web.ErrInvalidState)
+	if app.ValidateCheckoutFields(t, path, branch, baseBranch) != nil {
+		return fmt.Errorf("%w: path, branch and base branch follow the pull request or branch input; edit that input", web.ErrInvalidState)
 	}
 	return nil
 }

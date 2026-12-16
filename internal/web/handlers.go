@@ -1044,6 +1044,10 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		writePRLookupError(w, lookupErr)
 		return
 	}
+	if lookupErr, ok := errors.AsType[*BranchLookupError](err); ok {
+		writeBranchLookupError(w, lookupErr)
+		return
+	}
 	switch {
 	case errors.Is(err, ErrTicketNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})

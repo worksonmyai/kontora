@@ -181,6 +181,12 @@ func applyUpdate(cfg *config.Config, t *ticket.Ticket, req web.UpdateTicketReque
 	if err := cfg.ValidateNotifyFields(req.Notify, req.NotifyChannels); err != nil {
 		return fmt.Errorf("%w: %v", web.ErrInvalidNotify, err)
 	}
+	if req.Inputs != nil {
+		return fmt.Errorf("%w: workflow inputs can only be edited through the daemon", app.ErrInvalidState)
+	}
+	if err := app.ValidateCheckoutFields(t, req.Path, req.Branch, req.BaseBranch); err != nil {
+		return err
+	}
 
 	if req.Pipeline != nil {
 		// There is no project default to skip here, but "none" still has to
@@ -190,6 +196,9 @@ func applyUpdate(cfg *config.Config, t *ticket.Ticket, req web.UpdateTicketReque
 		if pipeline != t.Pipeline {
 			if err := app.ValidatePipelineEdit(cfg, t, pipeline); err != nil {
 				return err
+			}
+			if reason := app.CheckoutDeclarationConflict(cfg.Pipelines[pipeline].Inputs, t.Inputs); reason != "" {
+				return fmt.Errorf("%w: %s", app.ErrInvalidState, reason)
 			}
 			if err := t.SetField("pipeline", pipeline); err != nil {
 				return err

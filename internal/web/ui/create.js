@@ -1,15 +1,18 @@
 import { localScheduleText, parseScheduleInput, pickerToScheduleText, scheduleEchoParts, schedulePresets } from './format.js';
 import { applyPRResult, lookupPR, newPRField, parsePRLink, prFieldHTML, prFieldView } from './pr_field.js';
+import { applyBranchResult, branchFieldHTML, branchFieldView, branchInputValue, branchReady, editBranchField, lookupBranch, newBranchField } from './branch_field.js';
 
 // Shared by the routed New page and the component's initial state.
 export function newCreateForm() {
   return {
     title: '', path: '', pipeline: '', pipelineChoice: 'inherit', agent: '', status: 'open', body: '', branch: '', base_branch: '', scheduled_at: '', scheduleMode: 'now', kind: '', parent: '',
-    templateID: '', openedFromLink: '', descriptionMode: 'write', pr: newPRField(), textInputs: Object.create(null),
+    templateID: '', openedFromLink: '', descriptionMode: 'write', pr: newPRField(), gitBranch: newBranchField(), textInputs: Object.create(null),
   };
 }
 
 const PR_PREVIEW_FIELDS = new Set(['number', 'url', 'repo', 'head', 'branch', 'base', 'sha']);
+const BRANCH_PREVIEW_FIELDS = new Set(['project', 'branch', 'source', 'sha', 'origin_sha', 'base', 'base_sha']);
+const BRANCH_FAILURES = ['changed', 'invalid', 'unsafe', 'missing', 'behind', 'diverged', 'occupied', 'unconfigured', 'network'];
 const prReady = field => field.status === 'found' || field.status === 'changed';
 const prURL = field => parsePRLink(field.pr?.url || field.url)?.url || '';
 
@@ -19,12 +22,13 @@ function previewScalar(value) {
   return plain ? value : JSON.stringify(value).replace(/[\u0085\u2028\u2029]/g, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
-// Match the server's input references. Only these PR fields can enter a preview;
-// neither a PR title nor an expression in an input value is interpolated.
-function renderCreatePattern(pattern, entries, pr, url, text) {
+// Match the server's input references. Only these PR and branch fields can
+// enter a preview; neither a PR title nor an expression in an input value is interpolated.
+function renderCreatePattern(pattern, entries, pr, url, text, branch) {
   return (pattern || '').replace(/{{\s*inputs\.([\w-]+)(?:\.([\w-]+))?\s*}}/g, (_, id, ref) => {
     const entry = entries.find(input => input.id === id);
     if (entry?.type === 'text' && !ref) return text[entry.key]?.trim() || '';
+    if (entry?.type === 'git_branch') return BRANCH_PREVIEW_FIELDS.has(ref) && branch ? branch[ref] ?? '' : '';
     if (entry?.type !== 'github_pr' || !PR_PREVIEW_FIELDS.has(ref) || !pr) return '';
     return ref === 'url' ? url : pr[ref === 'branch' ? 'head' : ref] ?? '';
   });
@@ -35,6 +39,9 @@ const CREATE_INPUT_CONTROLS = `<div class="space-y-3">
     <div>
       <template x-if="input.type === 'github_pr'">
         <div x-html="createPRInputHTML(input)"></div>
+      </template>
+      <template x-if="input.type === 'git_branch'">
+        <div x-html="createBranchInputHTML(input)"></div>
       </template>
       <template x-if="input.type === 'text'">
         <div>
@@ -115,6 +122,7 @@ export function kontoraCreate() {
     lookupPR,
     prFieldHTML,
     prFieldView,
+    branchFieldView,
     createInputControls: CREATE_INPUT_CONTROLS,
 
     createTemplates() {
@@ -203,6 +211,12 @@ export function kontoraCreate() {
       const field = this.createForm.pr;
       if (!this.createSubmitting && field.status === 'changed') {
         applyPRResult(field, { status: 'found', pr: field.previous || field.pr });
+        this.syncCreateAgent();
+        return;
+      }
+      const branch = this.createForm.gitBranch;
+      if (!this.createSubmitting && branch.status === 'changed') {
+        applyBranchResult(branch, { status: 'found', branch: branch.previous || branch.info });
         this.syncCreateAgent();
         return;
       }
@@ -313,7 +327,8 @@ export function kontoraCreate() {
 
     createWorkflowOption(name) {
       const required = this.createWorkflow(name)?.inputs?.filter(input => input.required) || [];
-      return name + (required.some(input => input.type === 'github_pr') ? ' · needs PR' : required.length ? ' · needs input' : '');
+      return name + (required.some(input => input.type === 'github_pr') ? ' · needs PR'
+        : required.some(input => input.type === 'git_branch') ? ' · needs branch' : required.length ? ' · needs input' : '');
     },
 
     createInputs() {
@@ -343,13 +358,59 @@ export function kontoraCreate() {
       return this.createPRInput() && prReady(this.createForm.pr) ? this.createForm.pr.pr : null;
     },
 
+    createBranchInput() {
+      return this.createInputs().find(input => input.type === 'git_branch');
+    },
+
+    createBranchInputHTML(input) {
+      const hint = this.createForm.templateID && input.required
+        ? 'required by ' + this.createWorkflowName()
+        : 'fills path and branches';
+      return branchFieldHTML('createForm.gitBranch', 'new-git-branch', hint, { ...input, onEdit: 'editCreateBranch', onLookup: 'changeCreateBranch' });
+    },
+
+    createBranchDetails() {
+      return this.createBranchInput() && branchReady(this.createForm.gitBranch) ? this.createForm.gitBranch.info : null;
+    },
+
+    // A resolved input owns path, branch and base, so the advanced fields
+    // cannot name a second branch.
+    createCheckoutLocked() {
+      return !!(this.createPRDetails() || this.createBranchDetails());
+    },
+
+    // An optional branch input left blank does not choose the checkout.
+    createBranchSkipped() {
+      const input = this.createBranchInput();
+      const field = this.createForm.gitBranch;
+      return !!input && !input.required && field.status === 'empty' && !field.branch.trim();
+    },
+
     createTemplateNeedsPath() {
+      if (this.createBranchInput()) return this.createBranchSkipped();
       const input = this.createPRInput();
       return !input || (!input.required && this.createForm.pr.status === 'empty');
     },
 
+    editCreateBranch(field, key, value) {
+      if (this.createSubmitting || field !== this.createForm.gitBranch) return;
+      this.createError = null;
+      editBranchField(field, key, value);
+      this.syncCreateAgent();
+    },
+
+    async changeCreateBranch(field, force = false) {
+      if (this.createSubmitting || field !== this.createForm.gitBranch) return;
+      const current = this._createContext();
+      this.createError = null;
+      const lookup = lookupBranch(field, force);
+      this.syncCreateAgent();
+      await lookup;
+      if (current() && !this.createSubmitting) this.syncCreateAgent();
+    },
+
     createSetRepoField(key, value) {
-      if (this.createSubmitting || this.createPRDetails()) return;
+      if (this.createSubmitting || this.createCheckoutLocked()) return;
       this.createForm[key] = value;
       if (key === 'path') this.onCreatePathChange();
     },
@@ -367,6 +428,8 @@ export function kontoraCreate() {
     createRepoFields() {
       const pr = this.createPRDetails();
       const f = this.createForm;
+      const branch = this.createBranchDetails();
+      if (branch) return { path: branch.path, branch: branch.branch, base_branch: branch.base };
       // Project defaults for workflow selection still follow the typed path.
       // Otherwise resolving an inherited PR could change the chosen workflow.
       if (!pr) return { path: f.path, branch: f.branch, base_branch: f.base_branch };
@@ -383,6 +446,14 @@ export function kontoraCreate() {
           if (f.pr.status === 'empty') return 'Needs a pull request link';
           if (f.pr.status === 'looking') return 'Waiting for the PR lookup';
           if (!prReady(f.pr)) return 'The pull request input is not valid';
+        } else if (input.type === 'git_branch') {
+          const field = f.gitBranch;
+          if (this.createBranchSkipped()) continue;
+          if (!field.project) return 'Choose a project for the branch';
+          if (!field.branch.trim()) return 'Enter a branch name';
+          if (field.status === 'pending') return 'Check the branch';
+          if (field.status === 'looking') return 'Waiting for the branch lookup';
+          if (!branchReady(field)) return 'The branch input is not valid';
         } else if (input.type === 'text' && input.required && !f.textInputs[input.key]?.trim()) {
           return 'Enter a value for ' + input.label;
         }
@@ -396,6 +467,8 @@ export function kontoraCreate() {
       for (const input of this.createInputs()) {
         if (input.type === 'github_pr' && prReady(f.pr) && f.pr.pr) {
           inputs[input.id] = { url: prURL(f.pr), head: f.pr.pr.sha, base: f.pr.pr.base, expected_branch: f.pr.pr.head, expected_path: f.pr.pr.path };
+        } else if (input.type === 'git_branch' && branchReady(f.gitBranch)) {
+          inputs[input.id] = branchInputValue(f.gitBranch);
         } else if (input.type === 'text' && f.textInputs[input.key]?.trim()) {
           inputs[input.id] = f.textInputs[input.key].trim();
         }
@@ -408,7 +481,7 @@ export function kontoraCreate() {
       if (!template || this.createInputIssue()) return null;
       const f = this.createForm;
       const inputs = this.createInputs();
-      const render = pattern => renderCreatePattern(pattern, inputs, this.createPRDetails(), prURL(f.pr), f.textInputs);
+      const render = pattern => renderCreatePattern(pattern, inputs, this.createPRDetails(), prURL(f.pr), f.textInputs, this.createBranchDetails());
       return { title: render(template.title), body: render(template.body) };
     },
 
@@ -423,9 +496,11 @@ export function kontoraCreate() {
       if (this.createEffectiveStatus() !== 'todo' || !this.createWorkflow()?.pushes) return '';
       const workflow = this.createWorkflowName();
       const pr = this.createPRDetails();
+      const branch = this.createBranchDetails();
       return 'Queued tickets can start within seconds. ' + (pr
         ? `${workflow} pushes to ${pr.head} on ${pr.repo}#${pr.number} without asking again.`
-        : `${workflow} can push changes without asking again.`);
+        : branch ? `${workflow} can push ${branch.branch} to origin without asking again.`
+          : `${workflow} can push changes without asking again.`);
     },
 
     pipelineOverride(choice) {
@@ -597,14 +672,16 @@ export function kontoraCreate() {
       const f = this.createForm;
       if (!(f.templateID ? this.createTemplatePreview()?.title : f.title)?.trim()) return 'Enter a title';
       if (!this.createRepoFields().path.trim()) {
+        if (this.createBranchInput()) return this.createBranchSkipped() ? 'Enter a repository path' : 'The template needs a project and branch';
         return f.templateID ? 'The template needs a repository path from the pull request' : 'Enter a repository path';
       }
       return '';
     },
 
     createSubmitLabel() {
-      if (this.createSubmitting) return this.createPRDetails() ? 'Checking PR…' : 'Creating…';
+      if (this.createSubmitting) return this.createPRDetails() ? 'Checking PR…' : this.createBranchDetails() ? 'Checking branch…' : 'Creating…';
       if (this.createPRDetails() && this.createForm.pr.status === 'changed') return 'Use new values and create';
+      if (this.createBranchDetails() && this.createForm.gitBranch.status === 'changed') return 'Use new values and create';
       if (this.createSchedulePinned()) return 'Schedule ticket';
       if (!this.createForm.templateID && this.createForm.kind === 'epic') return 'Create epic';
       return this.createEffectiveStatus() === 'todo' ? 'Queue ticket' : 'Save draft';
@@ -687,7 +764,12 @@ export function kontoraCreate() {
         lines.push('inputs:');
         for (const [id, input] of inputs) {
           if (typeof input === 'string') lines.push(`  ${previewScalar(id)}: ${previewScalar(input)}`);
-          else {
+          else if (input.base_sha) {
+            lines.push('  ' + previewScalar(id) + ':', '    type: git_branch');
+            for (const key of ['project', 'branch', 'source', 'sha', 'origin_sha', 'base', 'base_sha']) {
+              if (input[key]) lines.push(`    ${key}: ${previewScalar(input[key])}`);
+            }
+          } else {
             const pr = this.createPRDetails();
             lines.push('  ' + previewScalar(id) + ':');
             const stored = { url: input.url, head: input.head, repo: pr.repo, number: pr.number, title: pr.title, branch: pr.head, base: input.base };
@@ -751,7 +833,7 @@ export function kontoraCreate() {
           if (template) body.template = template.id;
           // A PR can move the ticket to another project. Keep the workflow
           // that declared its inputs even if the new project has a different default.
-          const override = template?.pipeline || (this.createPRDetails() ? f.pipeline : this.pipelineOverride(f.pipelineChoice));
+          const override = template?.pipeline || (this.createCheckoutLocked() ? f.pipeline : this.pipelineOverride(f.pipelineChoice));
           if (override !== undefined) body.pipeline = override;
           body.agent = f.agent || 'none';
           if (schedule.iso) body.scheduled_at = schedule.iso;
@@ -799,6 +881,10 @@ export function kontoraCreate() {
         const field = this.createForm.pr;
         if (this.createPRDetails() && ['changed', 'closed', 'merged', 'fork', 'unconfigured', 'notfound', 'auth', 'network', 'invalid'].includes(data?.status)) {
           applyPRResult(field, data, field.pr);
+          this.syncCreateAgent();
+        } else if (this.createBranchDetails() && BRANCH_FAILURES.includes(data?.status)) {
+          const branch = this.createForm.gitBranch;
+          applyBranchResult(branch, data, branch.info);
           this.syncCreateAgent();
         } else this.createError = data?.error || 'Failed to create ticket';
         return false;

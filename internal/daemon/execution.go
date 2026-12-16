@@ -348,7 +348,7 @@ func pickupRepositoryIdentity(cfg *config.Config, before *ticket.Ticket) (string
 	if err := validateWorkflowLaunchInputs(cfg, before); err != nil {
 		return "", err
 	}
-	if before.AnnotationReturnStatus != "" && before.PullRequest() == nil {
+	if before.AnnotationReturnStatus != "" && !before.HasCheckoutInput() {
 		return "", nil
 	}
 	identity, err := worktree.CommonDir(expandTilde(before.Path))

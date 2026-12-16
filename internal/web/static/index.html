@@ -2428,7 +2428,7 @@
                 <div id="run-confirm" role="dialog" aria-labelledby="run-confirm-title" class="run-confirm font-sans">
                   <div class="run-confirm-head">
                     <span id="run-confirm-title" class="text-[14px] font-semibold text-tx-hi" x-text="'Run ' + (selectedTicket?.id || '')"></span>
-                    <span x-show="runConfirmView().repo" class="text-[12.5px] leading-[1.45] text-tx-3">Kontora may reuse an existing checkout for the saved branch.</span>
+                    <span x-show="runConfirmView().repo" class="text-[12.5px] leading-[1.45] text-tx-3" x-text="runConfirmView().start ? 'Kontora checks that the branch has not moved before it creates the checkout.' : 'Kontora may reuse an existing checkout for the saved branch.'"></span>
                   </div>
                   <p x-show="runConfirmLoading" role="status" class="px-4 py-3 text-sm text-tx-3">Reading saved run settings…</p>
                   <p x-show="runConfirmView().error" role="alert" class="px-4 py-3 text-sm text-err" x-text="runConfirmView().error"></p>
@@ -2447,6 +2447,7 @@
                       <template x-if="runConfirmView().agent"><span class="contents"><span class="text-tx-log">agent</span><span class="text-tx-2" x-text="runConfirmView().agent"></span></span></template>
                       <template x-if="runConfirmView().branch"><span class="contents"><span class="text-tx-log">branch</span><span class="text-tx-2" x-text="runConfirmView().branch"></span></span></template>
                       <template x-if="runConfirmView().repo"><span class="contents"><span class="text-tx-log">repo</span><span class="text-tx-2" x-text="runConfirmView().repo"></span></span></template>
+                      <template x-if="runConfirmView().start"><span class="contents"><span class="text-tx-log">starts</span><span class="text-tx-2 [overflow-wrap:anywhere]" x-text="runConfirmView().start"></span></span></template>
                     </div>
                     <template x-if="runConfirmView().blocker">
                       <div class="flex flex-col gap-[3px] px-[11px] py-[9px] rounded-[7px] bg-warn/[.08] border border-warn/[.28] text-[12.5px] leading-[1.45] text-tx-2">
@@ -2595,11 +2596,11 @@
                     <template x-for="[key, label, placeholder] in [['path', 'path', '~/projects/myrepo'], ['branch', 'branch', 'override the automatic name'], ['base_branch', 'base', 'repo default']]" :key="key">
                       <div class="contents">
                         <label :for="'move-run-' + key" class="font-mono text-[11px]" :class="key in view.changes ? 'text-accent-bright' : 'text-tx-log'" x-text="label"></label>
-                        <input type="text" :id="'move-run-' + key" x-model="moveRunDraft[key]" :placeholder="placeholder" :disabled="!!ticketStoredPR(moveRunReviewed)"
+                        <input type="text" :id="'move-run-' + key" x-model="moveRunDraft[key]" :placeholder="placeholder" :disabled="!!ticketCheckoutSource(moveRunReviewed)"
                                @input="if (key === 'path') moveRunPathChanged()" class="w-full h-[30px] min-w-0 bg-surface-800 border border-surface-700/50 rounded px-2 font-mono text-[12px] text-tx-2 focus:outline-hidden focus:border-accent/40 disabled:opacity-50">
                       </div>
                     </template>
-                    <p x-show="ticketStoredPR(moveRunReviewed)" class="col-start-2 text-[11px] text-tx-3">Path, branch and base follow the linked pull request.</p>
+                    <p x-show="ticketCheckoutSource(moveRunReviewed)" class="col-start-2 text-[11px] text-tx-3">Path, branch and base follow the linked pull request or branch input.</p>
                     <details class="col-span-2 text-xs text-tx-3">
                       <summary class="cursor-pointer content-center hover:text-tx-hi" :class="'notify' in view.changes || 'notify_channels' in view.changes ? 'text-accent-bright' : ''">Notifications</summary>
                       <div class="flex flex-col gap-2 pt-2">
@@ -4247,7 +4248,7 @@
                   <button type="button" @click="createForm.openedFromLink = ''" aria-label="Dismiss link notice" class="new-notice-dismiss">×</button>
                 </aside>
                 <p x-show="createError" role="alert" class="new-message text-err whitespace-pre-wrap" x-text="createError"></p>
-                <p x-show="createSubmitting" role="status" class="new-message"><span x-text="createPRDetails() ? 'Checking the pull request on GitHub.' : 'Creating ticket.'"></span> Leaving this page does not cancel the request.</p>
+                <p x-show="createSubmitting" role="status" class="new-message"><span x-text="createPRDetails() ? 'Checking the pull request on GitHub.' : createBranchDetails() ? 'Checking the branch on the daemon host.' : 'Creating ticket.'"></span> Leaving this page does not cancel the request.</p>
                 <fieldset :disabled="createSubmitting" class="new-form-fields">
                   <section class="settings-panel new-ticket-card" aria-label="Ticket">
                     <header x-show="!isMobile" class="settings-card-head">
@@ -4275,9 +4276,9 @@
                         <div id="new-project-options" :hidden="!open" class="new-picker-options">
                           <label for="new-path" class="settings-label">Repository path</label>
                           <input id="new-path" x-ref="newPath" class="new-input font-mono" :value="createRepoFields().path" @input="createSetRepoField('path', $event.target.value)"
-                                 type="text" :aria-required="!createForm.templateID || createTemplateNeedsPath()" :readonly="!!createPRDetails()" placeholder="~/projects/myrepo" aria-describedby="new-path-help">
-                          <p id="new-path-help" class="settings-help" x-text="createPRDetails() ? 'Filled from ' + createPRDetails().repo + '#' + createPRDetails().number + '. Clear the pull request link to edit the path.' : 'Type any repository path on the daemon host. ~/ refers to the daemon user’s home directory.'"></p>
-                          <div x-show="!createPRDetails() && configCache?.projects?.length" class="new-options-list" role="group" aria-label="Configured projects" @keydown="createChoiceKey($event)">
+                                 type="text" :aria-required="!createForm.templateID || createTemplateNeedsPath()" :readonly="createCheckoutLocked()" placeholder="~/projects/myrepo" aria-describedby="new-path-help">
+                          <p id="new-path-help" class="settings-help" x-text="createPRDetails() ? 'Filled from ' + createPRDetails().repo + '#' + createPRDetails().number + '. Clear the pull request link to edit the path.' : createBranchDetails() ? 'Filled from project ' + createBranchDetails().project + '. Change the branch input to edit the path.' : 'Type any repository path on the daemon host. ~/ refers to the daemon user’s home directory.'"></p>
+                          <div x-show="!createCheckoutLocked() && configCache?.projects?.length" class="new-options-list" role="group" aria-label="Configured projects" @keydown="createChoiceKey($event)">
                             <template x-for="project in configCache?.projects || []" :key="project.path">
                               <button type="button" class="new-option" :aria-pressed="createProject() === project" @click="createSetRepoField('path', project.path); open = false; $refs.newProjectTrigger.focus()">
                                 <span x-text="project.name"></span><small x-text="project.path"></small>
@@ -4315,15 +4316,17 @@
                       <div class="new-inputs" x-html="createInputControls"></div>
                     </template>
                     <p x-show="createForm.templateID && !createTemplatePreview()" class="new-inputs text-sm text-tx-3"
-                       x-text="!createTemplate() ? 'This template is no longer configured.' : createPRInput() && !createPRDetails() ? 'The preview appears when the PR lookup succeeds.' : 'The preview appears when you fill in the required inputs.'"></p>
+                       x-text="!createTemplate() ? 'This template is no longer configured.' : createPRInput() && !createPRDetails() ? 'The preview appears when the PR lookup succeeds.' : createBranchInput() && !createBranchDetails() ? 'The preview appears when the branch lookup succeeds.' : 'The preview appears when you fill in the required inputs.'"></p>
                     <template x-if="createForm.templateID && createTemplatePreview()">
                       <section aria-labelledby="new-template-preview" class="new-inputs space-y-2.5">
                         <h2 id="new-template-preview" class="text-sm font-semibold text-tx-3">Kontora will create</h2>
                         <p class="font-semibold text-[15px] text-tx-hi" x-text="createTemplatePreview()?.title"></p>
                         <dl class="new-template-summary">
                           <dt>Project</dt><dd class="font-mono" x-text="createRepoFields().path || 'Choose a path'"></dd>
-                          <dt x-show="createPRDetails()">Branch</dt>
-                          <dd x-show="createPRDetails()" class="font-mono" x-text="createRepoFields().branch + ' → ' + createRepoFields().base_branch"></dd>
+                          <dt x-show="createCheckoutLocked()">Branch</dt>
+                          <dd x-show="createCheckoutLocked()" class="font-mono" x-text="createRepoFields().branch + ' → ' + createRepoFields().base_branch"></dd>
+                          <dt x-show="createBranchDetails()">Starts at</dt>
+                          <dd x-show="createBranchDetails()" class="font-mono" x-text="createBranchDetails()?.sha.slice(0, 7) + ' · ' + (createBranchDetails()?.source === 'origin' ? 'origin/' : 'local ') + createBranchDetails()?.branch"></dd>
                           <dt>Workflow</dt><dd x-text="createWorkflowName()"></dd>
                         </dl>
                         <details x-show="createTemplatePreview()?.body">
@@ -4395,13 +4398,13 @@
                           </button>
                           <div id="new-branch-options" :hidden="isMobile && !open">
                             <input id="new-branch" x-ref="newBranch" class="new-input font-mono" :value="createRepoFields().branch" @input="createSetRepoField('branch', $event.target.value)"
-                                   type="text" :readonly="!!createPRDetails()" placeholder="Assigned on first run" aria-describedby="new-branch-help">
-                            <p id="new-branch-help" class="settings-help mt-1.5" x-text="createPRDetails() ? 'From PR #' + createPRDetails().number + '. The worktree starts from this branch on GitHub.' : 'Set it only to override automatic naming.'"></p>
+                                   type="text" :readonly="createCheckoutLocked()" placeholder="Assigned on first run" aria-describedby="new-branch-help">
+                            <p id="new-branch-help" class="settings-help mt-1.5" x-text="createPRDetails() ? 'From PR #' + createPRDetails().number + '. The worktree starts from this branch on GitHub.' : createBranchDetails() ? 'From the branch input. The worktree starts at ' + createBranchDetails().sha.slice(0, 7) + '.' : 'Set it only to override automatic naming.'"></p>
                             <details class="new-base-branch">
                               <summary class="settings-label">Base branch<span x-show="createRepoFields().base_branch" class="settings-key ml-2" x-text="createRepoFields().base_branch"></span></summary>
                               <input id="new-base-branch" class="new-input font-mono" aria-label="Base branch" :value="createRepoFields().base_branch" @input="createSetRepoField('base_branch', $event.target.value)"
-                                     type="text" :readonly="!!createPRDetails()" placeholder="Repository default" aria-describedby="new-base-branch-help">
-                              <p id="new-base-branch-help" class="settings-help mt-1.5">Branch the work branch starts from. Leave it empty to use the repository’s default branch.</p>
+                                     type="text" :readonly="createCheckoutLocked()" placeholder="Repository default" aria-describedby="new-base-branch-help">
+                              <p id="new-base-branch-help" class="settings-help mt-1.5" x-text="createBranchDetails() ? 'From the branch input. The work merges from this branch on origin; the checkout does not start from it.' : 'Branch the work branch starts from. Leave it empty to use the repository’s default branch.'"></p>
                             </details>
                           </div>
                         </div>
@@ -4491,8 +4494,8 @@
                 <p class="settings-help">New Markdown file in <code x-text="configCache?.tickets_dir || 'your tickets folder'"></code></p>
               </div>
             </div>
-            <button type="button" x-show="!isMobile || createForm.pr.status === 'changed'" @click="cancelOrCloseCreate()" class="btn-outline"
-                    x-text="createForm.pr.status === 'changed' ? 'Keep previous PR values' : 'Cancel'"></button>
+            <button type="button" x-show="!isMobile || createForm.pr.status === 'changed' || createForm.gitBranch.status === 'changed'" @click="cancelOrCloseCreate()" class="btn-outline"
+                    x-text="createForm.pr.status === 'changed' ? 'Keep previous PR values' : createForm.gitBranch.status === 'changed' ? 'Keep previous branch values' : 'Cancel'"></button>
             <button type="submit" :disabled="createSubmitting || !!createBlockReason()" aria-describedby="new-create-reason" class="btn-accent mobile-ticket-accent">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
               <span x-text="createSubmitLabel()"></span>
@@ -9104,6 +9107,7 @@
                   <template x-if="runConfirmView().agent"><div class="contents"><dt>Agent</dt><dd x-text="runConfirmView().agent"></dd></div></template>
                   <div class="contents"><dt>Branch</dt><dd x-text="runConfirmView().branch || 'Assigned on first run'"></dd></div>
                   <template x-if="runConfirmView().repo"><div class="contents"><dt>Repo</dt><dd x-text="runConfirmView().repo"></dd></div></template>
+                  <template x-if="runConfirmView().start"><div class="contents"><dt>Starts</dt><dd x-text="runConfirmView().start"></dd></div></template>
                 </dl>
                 <template x-if="runConfirmView().blocker">
                   <div class="mobile-ticket-callout mobile-ticket-dependencies">

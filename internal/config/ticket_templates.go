@@ -12,9 +12,15 @@ import (
 )
 
 const (
-	InputText     = "text"
-	InputGitHubPR = "github_pr"
+	InputText      = "text"
+	InputGitHubPR  = "github_pr"
+	InputGitBranch = "git_branch"
 )
+
+// IsCheckoutInput reports whether an input type selects the ticket's checkout.
+func IsCheckoutInput(inputType string) bool {
+	return inputType == InputGitHubPR || inputType == InputGitBranch
+}
 
 type InputDefinition struct {
 	ID          string `yaml:"id" json:"id"`
@@ -42,7 +48,7 @@ var inputIDPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]*$`)
 
 func validateInputDefinitions(defs []InputDefinition, templateOnly bool) error {
 	seen := make(map[string]bool, len(defs))
-	hasPR := false
+	hasCheckout := false
 	for _, def := range defs {
 		if !inputIDPattern.MatchString(def.ID) {
 			return fmt.Errorf("input ID %q must use letters, numbers, underscores, or hyphens and must not start with a hyphen", def.ID)
@@ -56,14 +62,14 @@ func validateInputDefinitions(defs []InputDefinition, templateOnly bool) error {
 		}
 		switch def.Type {
 		case InputText:
-		case InputGitHubPR:
+		case InputGitHubPR, InputGitBranch:
 			if templateOnly {
 				return fmt.Errorf("input %q: templates can only add text inputs", def.ID)
 			}
-			if hasPR {
-				return fmt.Errorf("input %q: a workflow can declare only one pull request input", def.ID)
+			if hasCheckout {
+				return fmt.Errorf("input %q: a workflow can declare only one pull request or branch input", def.ID)
 			}
-			hasPR = true
+			hasCheckout = true
 		default:
 			return fmt.Errorf("input %q: unknown type %q", def.ID, def.Type)
 		}
@@ -145,6 +151,11 @@ func validInputReference(inputType, field string, nested bool) bool {
 	case InputGitHubPR:
 		switch field {
 		case "number", "url", "repo", "head", "branch", "base", "sha":
+			return true
+		}
+	case InputGitBranch:
+		switch field {
+		case "project", "branch", "source", "sha", "origin_sha", "base", "base_sha":
 			return true
 		}
 	}

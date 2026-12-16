@@ -357,13 +357,13 @@ base_branch: develop
 
 The value must name a branch. Kontora looks it up as a local branch first (`refs/heads/develop`) and then as a remote-tracking branch (`refs/remotes/origin/develop`), so both `develop` and `origin/develop` work. Tags, raw commit SHAs, and revision expressions such as `HEAD~1` are rejected, even when the name looks like a branch: a `v1.0` tag does not resolve unless a `v1.0` branch also exists.
 
-For tickets without a pull request input, Kontora does not run `git fetch`, so `base_branch: develop` uses the local refs. A branch that exists only on the remote does not resolve.
+For tickets without a pull request or branch input, Kontora does not run `git fetch`, so `base_branch: develop` uses the local refs. A branch that exists only on the remote does not resolve.
 
 The base applies once, when the worktree is first created. Changing `base_branch` afterwards does not move, recreate, or rebase the work branch, because that could discard the agent's work. It does change how later human reviews are built: the review diff is measured from the merge-base of the work branch and the resolved base, so a ticket based on `develop` shows only the agent's commits and not `develop`'s.
 
 `base_branch` must not name the ticket's own work branch. That combination fails worktree creation and pauses the ticket. Without the check, git would silently check the base branch out and the agent would commit onto it.
 
-When `base_branch` is set through `kontora new` or `POST /api/tickets` without a pull request input, Kontora checks that the branch exists before writing the ticket file. The check is skipped for a ticket created with `status: open`, which is not ready to run and never reaches the repository check. A hand-written ticket or a value set through `kontora update` is not checked up front either, because the repository at `path` can change afterwards. Such a value surfaces later: `git worktree add` fails, the daemon pauses the ticket, and the resolution error is written to `last_error`.
+When `base_branch` is set through `kontora new` or `POST /api/tickets` without a pull request or branch input, Kontora checks that the branch exists before writing the ticket file. The check is skipped for a ticket created with `status: open`, which is not ready to run and never reaches the repository check. A hand-written ticket or a value set through `kontora update` is not checked up front either, because the repository at `path` can change afterwards. Such a value surfaces later: `git worktree add` fails, the daemon pauses the ticket, and the resolution error is written to `last_error`.
 
 #### Notifications
 
@@ -469,6 +469,60 @@ At pickup, Kontora checks that the PR is still open and uses the same head and
 base branches. It fetches the head branch from `origin`. If the branch cannot
 be fetched, the ticket pauses instead of starting from the default branch.
 The Changes view still needs the base branch in your local refs.
+
+#### Create a ticket from an existing branch
+
+In **New ticket**, pick a template or a workflow that asks for a branch. Choose
+a configured project and type the branch name. Leave **base on origin** empty
+to use the default branch of `origin`. Press Enter or select **Check branch**.
+The summary shows the commit where the checkout starts, whether that commit is
+local or from `origin`, and the base commit. Editing any of the three fields
+clears the result until you check again.
+
+The input is stored like this:
+
+```yaml
+path: ~/projects/widget-api
+branch: feature/widget
+base_branch: main
+inputs:
+  target:
+    type: git_branch
+    project: widget-api
+    branch: feature/widget
+    source: local
+    sha: 1234567890abcdef1234567890abcdef12345678
+    base: main
+    base_sha: abcdef1234567890abcdef1234567890abcdef12
+```
+
+`path`, `branch` and `base_branch` follow the input. To change them, edit the
+input in **Inputs**. Kontora refuses an edit that would move a ticket with a
+checkout to a different branch or project. You can check the same branch again
+after the ticket has a worktree, for example to save its new tip. A valid edit
+regenerates an unchanged template description and keeps notes. Kontora refuses
+a workflow switch between a pull request and a branch input if the template
+cannot render the new input into the brief, unless the same edit replaces the
+description.
+
+Before the first checkout, Kontora repeats the lookup. If the branch moved, was
+deleted, or is now checked out somewhere else, or if the base on `origin` no
+longer contains the saved base commit, the ticket pauses before an agent starts.
+Check and save the input again to continue. Kontora never creates the branch
+from the base and never resets an existing branch.
+
+The base commit is fetched into the repository for the merge, but Kontora does
+not move the local base branch or `origin/BASE`. A private ref keeps the base
+commit until the worktree is removed, and a retry fetches it again if it is
+missing. Before each stage, Kontora
+checks that the worktree is the one it recorded for the ticket, is on the saved
+branch and still contains the starting commit. A hook that switches the branch
+or resets past the starting commit pauses the ticket. On retry, Kontora reuses
+the recorded worktree and keeps local commits and an interrupted merge.
+Cleanup removes the worktree and keeps the branch. Kontora does not push the
+branch unless the workflow does. Another ticket without a pull request or
+branch input cannot reuse this worktree for the same branch name; its run
+pauses.
 
 #### Scheduled pickup
 

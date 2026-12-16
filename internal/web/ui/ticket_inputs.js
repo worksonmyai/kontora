@@ -1,15 +1,25 @@
 import { applyPRResult, lookupPR, newPRField, parsePRLink } from './pr_field.js';
-import { ticketInputPRMarkup } from './detail_markup/inputs.js';
+import { applyBranchResult, branchInputValue, branchReady, editBranchField, lookupBranch, newBranchField, restoreBranchField } from './branch_field.js';
+import { ticketInputBranchMarkup, ticketInputPRMarkup } from './detail_markup/inputs.js';
 
 const editableStatuses = ['open', 'todo', 'paused', 'human_review'];
 const lookupFailures = new Set(['invalid', 'unconfigured', 'merged', 'closed', 'fork', 'notfound', 'auth', 'network', 'changed']);
+const branchFailures = new Set(['invalid', 'unsafe', 'missing', 'behind', 'diverged', 'occupied', 'unconfigured', 'network', 'changed']);
 const prRefs = ['path', 'branch', 'base_branch'];
+const checkoutTypes = new Set(['github_pr', 'git_branch']);
+const branchKeys = ['project', 'branch', 'source', 'sha', 'origin_sha', 'base', 'base_sha'];
 const textPresent = value => typeof value === 'string' && !!value.trim();
-const isPR = value => value !== null && typeof value === 'object' && typeof value.url === 'string';
+const isBranch = value => value !== null && typeof value === 'object' && value.type === 'git_branch';
+const isPR = value => value !== null && typeof value === 'object' && typeof value.url === 'string' && !isBranch(value);
 const ownInput = (inputs, id) => inputs && Object.hasOwn(inputs, id) ? inputs[id] : undefined;
+const sameBranch = (a, b) => branchKeys.every(key => (a?.[key] || '') === (b?.[key] || ''));
 
 export function storedTicketPR(ticket) {
   return Object.values(ticket?.inputs || {}).find(isPR) || null;
+}
+
+export function storedTicketBranch(ticket) {
+  return Object.values(ticket?.inputs || {}).find(isBranch) || null;
 }
 
 export function safeTicketPRURL(value) {
@@ -22,6 +32,10 @@ export function workflowInputs(config, workflow) {
 
 function inputPresent(definition, value) {
   if (definition.type === 'text') return textPresent(value);
+  if (definition.type === 'git_branch') {
+    return isBranch(value) && textPresent(value.project) && textPresent(value.branch) && textPresent(value.base) &&
+      textPresent(value.sha) && textPresent(value.base_sha) && ['local', 'origin'].includes(value.source);
+  }
   return definition.type === 'github_pr' && isPR(value) && !!safeTicketPRURL(value.url) &&
     textPresent(value.repo) && Number.isSafeInteger(value.number) && value.number > 0 &&
     textPresent(value.head) && textPresent(value.branch) && textPresent(value.base);
@@ -32,11 +46,12 @@ function missingInputs(definitions, inputs) {
 }
 
 function inputLabel(input) {
-  return input.label || (input.type === 'github_pr' ? 'Pull request' : input.id.replaceAll('_', ' '));
+  return input.label || (input.type === 'github_pr' ? 'Pull request' : input.type === 'git_branch' ? 'Branch' : input.id.replaceAll('_', ' '));
 }
 
 function inputList(definitions) {
-  return new Intl.ListFormat('en').format(definitions.map(input => input.type === 'github_pr' ? 'a pull request' : '“' + inputLabel(input) + '”'));
+  return new Intl.ListFormat('en').format(definitions.map(input =>
+    input.type === 'github_pr' ? 'a pull request' : input.type === 'git_branch' ? 'a branch' : '“' + inputLabel(input) + '”'));
 }
 
 function canUseLookup(field) {
@@ -52,6 +67,11 @@ function updatedPR(field) {
 function inputPatch(draft) {
   return Object.fromEntries(draft.rows.flatMap(row => {
     if (row.type === 'text') return row.value !== (row.saved || '') ? [[row.id, row.value]] : [];
+    if (row.type === 'git_branch') {
+      if (!row.branchEdited || !branchReady(row.field)) return [];
+      const value = branchInputValue(row.field);
+      return row.field.status === 'changed' || !isBranch(row.saved) || !sameBranch(value, row.saved) ? [[row.id, value]] : [];
+    }
     if (!row.prEdited || !canUseLookup(row.field)) return [];
     const value = updatedPR(row.field);
     // A changed result must be acknowledged even if GitHub moved back to the stored values.
@@ -61,6 +81,7 @@ function inputPatch(draft) {
 }
 
 function inputStamp(value) {
+  if (isBranch(value)) return JSON.stringify(branchKeys.map(key => value[key] || ''));
   return isPR(value) ? JSON.stringify([safeTicketPRURL(value.url), value.head, value.branch, value.base]) : value;
 }
 
@@ -77,9 +98,19 @@ export function kontoraTicketInputs() {
     },
 
     ticketStoredPR(ticket = this.selectedTicket) { return storedTicketPR(ticket); },
+    ticketStoredBranch(ticket = this.selectedTicket) { return storedTicketBranch(ticket); },
+    // Names the input that owns path, branch and base, or '' when the ticket has none.
+    ticketCheckoutSource(ticket = this.selectedTicket) {
+      const pr = storedTicketPR(ticket);
+      if (pr) return 'from PR #' + pr.number;
+      return storedTicketBranch(ticket) ? 'from branch input' : '';
+    },
     ticketSafePRURL: safeTicketPRURL,
     ticketInputPRMarkup(row, prefix) {
       return ticketInputPRMarkup(row, prefix, this.ticketInputCurrentDraft()?.workflow);
+    },
+    ticketInputBranchMarkup(row, prefix) {
+      return ticketInputBranchMarkup(row, prefix, this.ticketInputCurrentDraft()?.workflow);
     },
 
     ticketRunInputBlock(ticket = this.selectedTicket) {
@@ -97,8 +128,8 @@ export function kontoraTicketInputs() {
       const template = (this.configCache?.templates || []).find(item => item.id === ticket.template);
       // A template or an older workflow can leave inputs the current workflow does not declare.
       for (const [id, saved] of Object.entries(stored)) {
-        if (definitions.some(definition => definition.id === id) || !(isPR(saved) || typeof saved === 'string')) continue;
-        const type = isPR(saved) ? 'github_pr' : 'text';
+        if (definitions.some(definition => definition.id === id) || !(isPR(saved) || isBranch(saved) || typeof saved === 'string')) continue;
+        const type = isPR(saved) ? 'github_pr' : isBranch(saved) ? 'git_branch' : 'text';
         const label = template?.inputs?.find(input => input.id === id)?.label || inputLabel({ id, type });
         rows.push({ id, label, type, saved });
       }
@@ -137,9 +168,11 @@ export function kontoraTicketInputs() {
       if (this.detailLoading || this.lifecycleBusy(this.selectedTicket) || !this.ticketInputsEditable() || this.ticketInputCurrentDraft()) return;
       const rows = this.ticketInputRows();
       if (!rows.length) return;
-      const declaredPR = workflowInputs(this.configCache, this.selectedTicket.pipeline).find(input => input.type === 'github_pr');
+      // Edit only the checkout input the workflow declares, so a leftover
+      // value cannot claim the ticket's path and branches.
+      const declared = workflowInputs(this.configCache, this.selectedTicket.pipeline).find(input => checkoutTypes.has(input.type));
       editTrigger = trigger;
-      this._ticketMakeInputDraft(rows.filter(row => row.type !== 'github_pr' || !declaredPR || row.id === declaredPR.id), null);
+      this._ticketMakeInputDraft(rows.filter(row => !checkoutTypes.has(row.type) || !declared || row.id === declared.id), null);
       const sequence = this.ticketInputDraft.sequence;
       this.$nextTick(() => {
         if (this.ticketInputCurrentDraft()?.sequence !== sequence) return;
@@ -172,11 +205,16 @@ export function kontoraTicketInputs() {
         sequence: ++sequence, key: this.ticketKey(ticket), workflow, from: ticket.pipeline || '', pending: false, error: '',
         rows: definitions.map(input => {
           const saved = ownInput(ticket.inputs, input.id);
+          const field = input.type === 'github_pr' ? newPRField() : input.type === 'git_branch' ? newBranchField('', ticket.id) : null;
           return { ...input, label: inputLabel(input), saved, stamp: inputStamp(saved),
-            value: typeof saved === 'string' ? saved : '', prEdited: false, field: input.type === 'github_pr' ? newPRField() : null };
+            value: typeof saved === 'string' ? saved : '', prEdited: false, branchEdited: false, field };
         }),
       };
       for (const row of this.ticketInputDraft.rows) {
+        if (row.type === 'git_branch') {
+          if (isBranch(row.saved)) restoreBranchField(row.field, row.saved, ticket.path);
+          continue;
+        }
         if (!row.field) continue;
         if (isPR(row.saved)) {
           const { url, repo, number, title, head: sha, branch: head, base } = row.saved;
@@ -196,6 +234,24 @@ export function kontoraTicketInputs() {
       row.prEdited = true;
       draft.error = '';
       return lookupPR(field, url);
+    },
+
+    _ticketInputBranchRow(field) {
+      const draft = this.ticketInputCurrentDraft();
+      if (!draft || draft.pending) return null;
+      const row = draft.rows.find(row => row.field === field && row.type === 'git_branch');
+      if (!row) return null;
+      row.branchEdited = true;
+      draft.error = '';
+      return row;
+    },
+
+    ticketInputBranchEdit(field, key, value) {
+      if (this._ticketInputBranchRow(field)) editBranchField(field, key, value);
+    },
+
+    ticketInputBranchLookup(field, force = false) {
+      if (this._ticketInputBranchRow(field)) return lookupBranch(field, force);
     },
 
     resetTicketInputDraft() {
@@ -218,15 +274,18 @@ export function kontoraTicketInputs() {
       return `${draft.workflow} needs ${inputList(draft.rows)}. ${kept} until you switch.`;
     },
 
-    ticketInputPRDiff() {
+    ticketInputCheckoutDiff() {
       const draft = this.ticketInputCurrentDraft();
-      const field = draft?.rows.find(row => canUseLookup(row.field))?.field;
       const ticket = this.selectedTicket;
-      if (!field || !ticket) return [];
+      if (!draft || !ticket) return [];
+      const branch = draft.rows.find(row => row.type === 'git_branch' && branchReady(row.field))?.field.info;
+      const pr = draft.rows.find(row => row.type === 'github_pr' && canUseLookup(row.field))?.field.pr;
+      const next = branch ? [branch.path, branch.branch, branch.base] : pr ? [pr.path || ticket.path, pr.head, pr.base] : null;
+      if (!next) return [];
       return [
-        ['path', ticket.path || 'not set', field.pr.path || ticket.path || 'not set'],
-        ['branch', ticket.branch || 'not assigned', field.pr.head],
-        ['base', ticket.base_branch || 'repo default', field.pr.base],
+        ['path', ticket.path || 'not set', next[0] || 'not set'],
+        ['branch', ticket.branch || 'not assigned', next[1]],
+        ['base', ticket.base_branch || 'repo default', next[2]],
       ];
     },
 
@@ -234,7 +293,10 @@ export function kontoraTicketInputs() {
       const draft = this.ticketInputCurrentDraft();
       if (!draft) return '';
       const changed = draft.rows.some(row => row.field?.status === 'changed');
-      if (draft.pending) return Object.values(inputPatch(draft)).some(isPR) ? 'Checking PR…' : 'Saving…';
+      if (draft.pending) {
+        const patch = Object.values(inputPatch(draft));
+        return patch.some(value => value?.url) ? 'Checking PR…' : patch.some(value => value?.base_sha) ? 'Checking branch…' : 'Saving…';
+      }
       if (changed) return draft.workflow === null ? 'Use new values and save' : 'Use new values and switch';
       return draft.workflow === null ? (draft.rows.length === 1 ? 'Save input' : 'Save inputs') : 'Switch to ' + draft.workflow;
     },
@@ -243,7 +305,8 @@ export function kontoraTicketInputs() {
       const draft = this.ticketInputCurrentDraft();
       if (!draft || draft.pending || this.detailLoading || this.lifecycleBusy(this.selectedTicket) || !this.ticketInputsEditable()) return false;
       const ready = draft.rows.every(row => row.type === 'text' ? !row.required || textPresent(row.value) :
-        canUseLookup(row.field) || (!row.required && !isPR(row.saved) && !row.field?.url.trim()));
+        row.type === 'git_branch' ? branchReady(row.field) || (!row.required && !isBranch(row.saved) && row.field.status === 'empty' && !row.field.branch.trim()) :
+          canUseLookup(row.field) || (!row.required && !isPR(row.saved) && !row.field?.url.trim()));
       return ready && (draft.workflow !== null || Object.keys(inputPatch(draft)).length > 0);
     },
 
@@ -299,8 +362,14 @@ export function kontoraTicketInputs() {
     },
 
     _ticketInputLookupConflict(draft, inputs, status, data) {
-      if (![400, 409].includes(status) || !lookupFailures.has(data?.status)) return false;
-      const row = draft.rows.find(row => row.field && Object.hasOwn(inputs, row.id));
+      if (![400, 409].includes(status)) return false;
+      const branchRow = draft.rows.find(row => row.type === 'git_branch' && Object.hasOwn(inputs, row.id));
+      if (branchRow && branchFailures.has(data?.status)) {
+        applyBranchResult(branchRow.field, data, branchRow.field.info);
+        return true;
+      }
+      if (!lookupFailures.has(data?.status)) return false;
+      const row = draft.rows.find(row => row.type === 'github_pr' && Object.hasOwn(inputs, row.id));
       const url = safeTicketPRURL(data.pr?.url);
       if (!row || (url && url !== inputs[row.id].url)) return false;
       applyPRResult(row.field, data, row.field.pr);
@@ -312,7 +381,7 @@ export function kontoraTicketInputs() {
     reconcileTicketInputEditor(ticket, inputSave) {
       const state = this._editorSaves[this.ticketKey(ticket)];
       if (!state || state.pending || !this.editing) return;
-      const keys = storedTicketPR(ticket) ? ['pipeline', ...prRefs] : ['pipeline'];
+      const keys = storedTicketPR(ticket) || storedTicketBranch(ticket) ? ['pipeline', ...prRefs] : ['pipeline'];
       for (const key of keys) {
         if (!Object.hasOwn(state.ack, key) || state.draft[key] !== state.ack[key] || this.editForm[key] !== state.ack[key]) continue;
         state.ack[key] = state.draft[key] = state.target[key] = this.editForm[key] = ticket[key] || '';

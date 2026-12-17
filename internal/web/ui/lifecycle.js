@@ -274,7 +274,7 @@ export function kontoraLifecycle() {
       const key = this.ticketKey(ticket);
       // Thin board rows can omit the historical trace from full ticket state.
       // Compare only the execution state used for lifecycle commands.
-      const { transitions, wait_history, previous_executions, ...graph } = ticket.graph_execution || {};
+      const { transitions, wait_history, overrides, previous_executions, ...graph } = ticket.graph_execution || {};
       return JSON.stringify([key, this._lifecycleReviewEpochs[key] || 0, ticket.status, this.executionActive(ticket),
         !!ticket.kontora, ticket.kind || '', ticket.stage || '', ticket.attempt || 0, ticket.pipeline || '',
         ticket.can_control !== false, ticket.can_annotate === true,

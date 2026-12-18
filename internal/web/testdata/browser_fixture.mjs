@@ -1545,7 +1545,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       [boardQueryPath]: 'POST', [ticketLookupPath]: 'POST', '/api/automations': 'GET',
       '/api/assistant': 'GET', '/api/assistant/companion': 'GET', '/api/whats-new': 'GET',
     };
-    await context.addInitScript(({ base, materializeMultipart, startupMethods, testName }) => {
+    await context.addInitScript(({ base, materializeBodies, startupMethods, testName }) => {
       const nativeFetch = window.fetch;
       const startupReads = new Set();
       let unloading = false;
@@ -1565,12 +1565,18 @@ export function fixtures({ base, assets, engine }, options = {}) {
           headers.set('X-Kontora-Browser-Fixture', testName);
           init = { ...init, headers };
         }
-        if (materializeMultipart && init?.body instanceof FormData) {
+        if (materializeBodies && init?.body instanceof FormData) {
           // WebKit omits file parts from intercepted FormData bodies.
           const body = new Response(init.body);
           const headers = new Headers(init.headers);
           if (!headers.has('Content-Type')) headers.set('Content-Type', body.headers.get('Content-Type'));
           init = { ...init, headers, body: await body.arrayBuffer() };
+        } else if (materializeBodies && init?.body instanceof Blob) {
+          // WebKit also omits Blob bodies. Reading one through a Response would
+          // load its blob: URL, which the route below rejects.
+          const headers = new Headers(init.headers);
+          if (!headers.has('Content-Type') && init.body.type) headers.set('Content-Type', init.body.type);
+          init = { ...init, headers, body: await init.body.arrayBuffer() };
         }
         const request = nativeFetch(input, init);
         if (startupRead) startupReads.add(request);
@@ -1589,7 +1595,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
         }
         return response;
       };
-    }, { base, materializeMultipart: engine === 'webkit', startupMethods, testName: encodeURIComponent(testName) });
+    }, { base, materializeBodies: engine === 'webkit', startupMethods, testName: encodeURIComponent(testName) });
     // Install BOTH interception layers before creating/navigating the page.
     // No catch-all API success, external fallthrough, service worker or live WS.
     await context.route('**/*', async route => {

@@ -328,11 +328,12 @@ func (d *Daemon) planActionCheckout(ctx context.Context, cfg *config.Config, pla
 	d.mu.Lock()
 	holder, occupied := d.branchHolderLocked(checkout.repository + "\x00" + checkout.branch)
 	d.mu.Unlock()
+	reserved := d.workflowWorktreeHolder(checkout.repoPath, checkout.worktree)
 	switch {
 	case occupied:
 		block(fmt.Sprintf("Ticket %s holds branch %s.", holder, checkout.branch), false)
-	case d.workflowWorktreeReserved(checkout.repoPath, checkout.worktree):
-		block("A workflow wait or another action holds the checkout.", false)
+	case reserved != nil:
+		block(sentence(reserved.Error()), false)
 	case d.GuardTicketLaunch("", checkout.repository, checkout.branch, checkout.worktree) != nil:
 		block("A ticket launch that is not confirmed stopped holds the checkout.", false)
 	}

@@ -1593,8 +1593,8 @@ func (d *Daemon) removeKnownTicketWorktree(cfg *config.Config, t *ticket.Ticket,
 }
 
 func (d *Daemon) removeGuardedTicketWorktree(cfg *config.Config, t *ticket.Ticket, repoPath string, checkout worktree.Checkout) (bool, error) {
-	if d.workflowWorktreeReserved(repoPath, checkout.Path) {
-		return false, fmt.Errorf("worktree is reserved by a workflow wait")
+	if err := d.workflowWorktreeHolder(repoPath, checkout.Path); err != nil {
+		return false, err
 	}
 	if err := d.GuardTicketLaunch("", checkout.Repository, checkout.Branch, checkout.Path); err != nil {
 		return false, err

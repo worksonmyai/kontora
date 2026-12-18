@@ -2465,23 +2465,48 @@ func TestWorktreeCleanupPreservesCheckoutAfterReservedBranchRenamed(t *testing.T
 }
 
 func TestWorktreeCleanupOnComplete(t *testing.T) {
-	h := newHarness(t)
-	d := h.newDaemon(h.cfg)
+	for _, tc := range []struct {
+		name string
+		// other is a second file in the tickets folder.
+		other string
+		// kept is the reason cleanup keeps the worktree.
+		kept string
+	}{
+		{name: "only tickets"},
+		{name: "note without frontmatter", other: "# Meeting notes\n"},
+		{name: "ticket with unreadable frontmatter", other: "---\nid: [\n---\n", kept: "cannot check the workflow reservations"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			if tc.other != "" {
+				h.writeTicket("tst-other.md", tc.other)
+			}
+			d := h.newDaemon(h.cfg)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
 
-	errCh := runDaemonReady(ctx, t, d)
+			errCh := runDaemonReady(ctx, t, d)
 
-	h.writeTicket("tst-wt1.md", h.taskMD("tst-wt1", "todo", "one-stage"))
+			h.writeTicket("tst-wt1.md", h.taskMD("tst-wt1", "todo", "one-stage"))
 
-	h.waitForStatus("tst-wt1.md", ticket.StatusDone, 10*time.Second)
+			h.waitForStatus("tst-wt1.md", ticket.StatusDone, 10*time.Second)
 
-	// removeWorktree runs after writeTicket in runTicket, so poll briefly.
-	h.waitForWorktreeGone("tst-wt1", 5*time.Second)
+			if tc.kept == "" {
+				// removeWorktree runs after writeTicket in runTicket, so poll briefly.
+				h.waitForWorktreeGone("tst-wt1", 5*time.Second)
+			} else {
+				path := d.worktrees.Path(h.repoName, "tst-wt1")
+				err := d.workflowWorktreeHolder(h.repoDir, path)
+				require.ErrorContains(t, err, tc.kept)
+				require.ErrorContains(t, err, "tst-other.md", "the reason names the file")
+				require.DirExists(t, path)
+			}
 
-	cancel()
-	require.NoError(t, <-errCh)
+			cancel()
+			require.NoError(t, <-errCh)
+		})
+	}
 }
 
 // TestWorktreeCleanupOnClose tests that setting a ticket to done (via file edit,

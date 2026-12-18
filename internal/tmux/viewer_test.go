@@ -119,3 +119,28 @@ func TestViewerRejectsAdditionalWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestViewerGuardedCommandListQuoting(t *testing.T) {
+	skipIfNoTmux(t)
+	id, err := newWindowIdentity(testSession, "viewer-target-"+randomSuffix(), t.TempDir(), "sleep 30")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = KillWindowIdentity(id) })
+	view, err := OpenViewer(t.Context(), id, "kontora-view-"+randomSuffix(), 80, 24)
+	require.NoError(t, err)
+	defer view.Close()
+	target := view.WindowTarget()
+	for _, value := range []string{
+		"plain",
+		"a ; display-message -p injected",
+		`it's "quoted" \; display-message -p injected`,
+		"#{session_name} $HOME",
+	} {
+		t.Run(value, func(t *testing.T) {
+			out, err := view.runGuarded(t.Context(), target, view.guard(target),
+				[]string{"set-option", "-w", "-t", target, "@kontora-quote", value},
+				[]string{"show-options", "-wv", "-t", target, "@kontora-quote"})
+			require.NoError(t, err, "%s", out)
+			assert.Equal(t, value, out, "each argument stays one tmux argument")
+		})
+	}
+}

@@ -1152,6 +1152,93 @@ test('terminal history presentation follows parsed buffers and never exposes hid
   }
 });
 
+function countHistoryPublishes(state) {
+  const calls = { count: 0 };
+  const sync = state._syncTerminalHistory;
+  state._syncTerminalHistory = function(term) {
+    calls.count++;
+    return sync.call(this, term);
+  };
+  return calls;
+}
+
+test('terminal history publishes only transitions during an output burst', async () => {
+  for (const mobile of [false, true]) {
+    const { ctx, state } = await openedTerminal({}, { mobile });
+    const term = ctx.termState.term;
+    const calls = countHistoryPublishes(state);
+    for (let line = 1; line <= 5000; line++) {
+      Object.assign(term.buffer.active, { baseY: line, viewportY: line });
+      term.emitHistory('scroll');
+      if (line % 100 === 0) term.emitHistory('parsed');
+    }
+    assert.equal(calls.count, 1, `${mobile}: one publish for the move into history`);
+    assert.deepEqual([state.terminalHasHistory, state.terminalHistoryReviewing], [true, false]);
+    term.buffer.active.viewportY = 4990;
+    term.emitHistory('scroll');
+    term.emitHistory('parsed');
+    assert.equal(calls.count, 2);
+    assert.equal(state.terminalHistoryReviewing, true, 'a scroll publishes before the next event');
+    state.destroy();
+  }
+});
+
+for (const jumpToLive of [false, true]) {
+  test(`a reset in the same task as a history scroll uses the latest review state: jumpToLive=${jumpToLive}`, async () => {
+    const { ctx, state } = await openedTerminal({}, { mobile: true });
+    const { term, ws } = ctx.termState;
+    ws.onopen();
+    term.rows = 24;
+    term.screenHeight = 240;
+    retainedTerminalHistory(term);
+    terminalTouch(term, 'touchstart', [[100, 100]]);
+    terminalTouch(term, 'touchmove', [[100, 140]]);
+    assert.equal(ctx.termState.historyGesture.active, true);
+    if (jumpToLive) {
+      terminalTouch(term, 'touchend');
+      state.scrollLogToEnd();
+    }
+    ws.onmessage({ data: '{"type":"reset","cols":80,"rows":24}' });
+    assert.equal(ctx.termState.historyGesture, null);
+    assert.equal(state.terminalHistoryNotice, jumpToLive ? '' : 'Terminal view refreshed. Local history was replaced.');
+    await flushMicrotasks();
+    assert.deepEqual([state.terminalHasHistory, state.terminalHistoryReviewing], [false, false]);
+    state.destroy();
+  });
+}
+
+test('terminal history republishes after reset, close and terminal replacement', async () => {
+  const { ctx, state } = await openedTerminal();
+  const term = ctx.termState.term;
+  const calls = countHistoryPublishes(state);
+  ctx.termState.ws.onopen();
+  ctx.termState.ws.onmessage({ data: '{"type":"reset","cols":80,"rows":24}' });
+  await flushMicrotasks();
+  assert.equal(calls.count, 1, 'an applied reset publishes an unchanged state');
+  assert.equal(state.terminalBufferType, 'normal');
+
+  state.closeTerminal();
+  assert.equal(state.terminalBufferType, null);
+  term.emitHistory('parsed');
+  assert.equal(calls.count, 1, 'a closed terminal does not publish');
+  await state.openTerminal();
+  await flushMicrotasks();
+  assert.equal(ctx.termState.term, term);
+  assert.equal(state.terminalBufferType, 'normal', 'reopening republishes the retained terminal');
+
+  const host = term.element.parentNode;
+  state._destroyTerminal();
+  assert.equal(state.terminalBufferType, null);
+  state._createTerminal(host);
+  assert.notEqual(ctx.termState.term, term);
+  assert.equal(state.terminalBufferType, 'normal', 'a replacement terminal publishes its first state');
+  const published = calls.count;
+  term.buffer.active.baseY = 50;
+  term.emitHistory('parsed');
+  assert.equal(calls.count, published, 'the replaced terminal no longer publishes');
+  state.destroy();
+});
+
 for (const mouseTrackingMode of ['none', 'vt200']) {
   test(`read-only vertical touch scrolls local rows without input: mouse=${mouseTrackingMode}`, async () => {
     const { ctx, state } = await openedTerminal({}, { mobile: true });
@@ -1874,6 +1961,71 @@ test("a lost webgl context is retried once before falling back", async () => {
   assert.equal(ctx.termState.webgl, null, "second loss falls back to the DOM renderer");
 });
 
+function rendererStorage(initial = {}) {
+  const values = { ...initial };
+  return { values, getItem: key => values[key] ?? null, setItem: (key, value) => { values[key] = String(value); } };
+}
+
+test('the terminal renderer preference is browser-local and applies on the next open', async () => {
+  const localStorage = rendererStorage();
+  const { ctx, state } = await openedTerminal({ localStorage });
+  assert.equal(state.terminalRenderer, 'auto');
+  const term = ctx.termState.term;
+  const webgl = ctx.termState.webgl;
+  assert.ok(webgl, 'Auto starts with WebGL');
+  const ws = ctx.termState.ws;
+
+  state.setTerminalRenderer('dom');
+  state.setTerminalRenderer('invalid');
+  assert.deepEqual(localStorage.values, { 'kontora-terminal-renderer': 'dom' });
+  assert.equal(state.terminalRenderer, 'dom');
+  assert.equal(ctx.termState.webgl, webgl, 'an open terminal keeps its renderer');
+  assert.equal(ctx.termState.ws, ws);
+
+  state.closeTerminal();
+  await state.openTerminal();
+  assert.equal(ctx.termState.term, term, 'the retained terminal is reused');
+  assert.equal(webgl.disposed, true, 'DOM releases the WebGL context');
+  assert.equal(ctx.termState.webgl, null);
+  state.closeTerminal();
+  await state.openTerminal();
+  assert.equal(ctx.termState.webgl, null, 'an unchanged DOM preference does not rebuild');
+
+  state.setTerminalRenderer('auto');
+  state.closeTerminal();
+  await state.openTerminal();
+  const restored = ctx.termState.webgl;
+  assert.ok(restored && restored !== webgl, 'Auto loads WebGL again');
+  state.closeTerminal();
+  await state.openTerminal();
+  assert.equal(ctx.termState.webgl, restored, 'an unchanged Auto preference keeps the context');
+  restored.loseContext();
+  const retried = ctx.termState.webgl;
+  assert.ok(retried, 'Auto still retries a lost context once');
+  retried.loseContext();
+  assert.equal(ctx.termState.webgl, null);
+  assert.equal(ctx.termState.term.unicode.activeVersion, '11', 'the DOM fallback keeps Unicode 11');
+  state.destroy();
+});
+
+test('a stored DOM preference never creates a WebGL addon', async () => {
+  let created = 0;
+  const localStorage = rendererStorage({ 'kontora-terminal-renderer': 'dom' });
+  const { ctx, state } = await openedTerminal({ localStorage });
+  const Addon = ctx.termState.WebglAddon;
+  ctx.termState.WebglAddon = class extends Addon { constructor() { super(); created++; } };
+  assert.equal(state.terminalRenderer, 'dom');
+  assert.equal(ctx.termState.webgl, null);
+  const host = ctx.termState.term.element.parentNode;
+  state._destroyTerminal();
+  state._createTerminal(host);
+  state.closeTerminal();
+  await state.openTerminal();
+  assert.equal(created, 0);
+  assert.equal(ctx.termState.webgl, null);
+  state.destroy();
+});
+
 test("the cursor stops blinking when the next stream is read-only", async () => {
   const { ctx, state } = await liveTerminal();
   state.toggleTerminalRW();
@@ -1955,28 +2107,94 @@ test("desktop ticket sessions send Escape to the agent without releasing control
   }
 });
 
-test("a read-write toggle racing the first connect leaves one socket", async () => {
-  // _connectTerminal builds the terminal now and connects a frame later, so the
-  // read-write button is live for a frame before the first socket exists.
-  const frames = [];
-  const { ctx, state } = await openedTerminal({
-    requestAnimationFrame(callback) {
-      frames.push(callback);
-      return frames.length;
-    },
+for (const delivered of [false, true]) {
+  test(`a read-write toggle racing the first connect opens one socket: delivered=${delivered}`, async () => {
+    // _connectTerminal builds the terminal now and connects a frame later, so the
+    // read-write button is live for a frame before the first socket exists.
+    const frames = [];
+    const sockets = [];
+    const { ctx, state } = await openedTerminal({
+      requestAnimationFrame(callback) {
+        frames.push(callback);
+        return frames.length;
+      },
+    });
+    const Socket = ctx.WebSocket;
+    ctx.WebSocket = class extends Socket {
+      constructor(url) {
+        super(url);
+        sockets.push(this);
+      }
+    };
+    assert.equal(ctx.termState.ws, null, "the connect is still queued");
+
+    state.toggleTerminalRW();
+    const raced = ctx.termState.ws;
+    assert.ok(raced, "the toggle opened a stream of its own");
+    assert.match(raced.url, /rw=1/);
+    const { term, fit } = ctx.termState;
+    fit.dimensions = { cols: 120, rows: 40 };
+    if (delivered) {
+      raced.onopen();
+      raced.onmessage({ data: '{"type":"reset","cols":100,"rows":30}' });
+      await flushMicrotasks();
+    }
+    const fits = fit.fits;
+
+    frames.splice(0).forEach((frame) => frame());
+
+    assert.equal(sockets.length, 1, "the frame does not replace the writable stream");
+    assert.equal(ctx.termState.ws, raced);
+    assert.equal(raced.closed, false);
+    assert.equal(fit.fits, delivered ? fits : fits + 1, "a grid supplied by the stream is kept");
+    assert.deepEqual([term.cols, term.rows], delivered ? [100, 30] : [120, 40]);
+    state.destroy();
   });
-  assert.equal(ctx.termState.ws, null, "the connect is still queued");
+}
 
-  state.toggleTerminalRW();
-  const raced = ctx.termState.ws;
-  assert.ok(raced, "the toggle opened a stream of its own");
+for (const mobile of [false, true]) {
+  test(`a reconnect requests the host size instead of a peer grid: mobile=${mobile}`, async () => {
+    const frames = [];
+    const { ctx, state } = await openedTerminal({ requestAnimationFrame: callback => { frames.push(callback); return frames.length; } }, { mobile });
+    frames.shift()();
+    const { term, fit, ws } = ctx.termState;
+    fit.dimensions = { cols: 120, rows: 40 };
+    ws.onopen();
+    assert.deepEqual(ws.sent, [{ type: 'resize', cols: 120, rows: 40 }]);
+    ws.onmessage({ data: '{"type":"reset","cols":120,"rows":40}' });
+    await flushMicrotasks();
+    frames.splice(0).forEach(frame => frame());
+    // A peer takes the shared pane to its own size.
+    ws.onmessage({ data: '{"type":"reset","cols":40,"rows":25}' });
+    await flushMicrotasks();
+    frames.splice(0).forEach(frame => frame());
+    assert.deepEqual([term.cols, term.rows], [40, 25]);
+    assert.equal(ws.sent.length, 1, 'a stationary viewer does not answer a peer resize');
 
-  frames.forEach((frame) => frame());
+    state.toggleTerminalRW();
+    const next = ctx.termState.ws;
+    assert.notEqual(next, ws);
+    assert.match(next.url, /cols=120&rows=40/, 'the reconnect asks for the measurable host size');
+    next.onopen();
+    assert.deepEqual(next.sent, [], 'an unchanged size is not requested again on open');
 
-  assert.equal(raced.closed, true, "no orphaned kontora-view session");
-  assert.notEqual(ctx.termState.ws, raced);
-  assert.equal(ctx.termState.ws.closed, false);
-});
+    term.element.clientWidth = 0;
+    state._connectWs(state._terminalSeq);
+    const unmeasured = ctx.termState.ws;
+    assert.match(unmeasured.url, /cols=40&rows=25/, 'an unmeasurable host falls back to the current grid');
+    unmeasured.onopen();
+    assert.deepEqual(unmeasured.sent, []);
+    term.element.clientWidth = 800;
+    fit.dimensions = { cols: 90, rows: 30 };
+    state._connectWs(state._terminalSeq);
+    const moved = ctx.termState.ws;
+    assert.match(moved.url, /cols=90&rows=30/);
+    fit.dimensions = { cols: 95, rows: 30 };
+    moved.onopen();
+    assert.deepEqual(moved.sent, [{ type: 'resize', cols: 95, rows: 30 }], 'open rechecks a host that changed while connecting');
+    state.destroy();
+  });
+}
 
 test("a terminal with no container closes instead of stranding the tab", async () => {
   const { ctx, state } = await liveTerminal();
@@ -20885,6 +21103,150 @@ function supervisorClock() {
     },
   };
 }
+
+const suspendDelay = 60000;
+const suspendTimers = clock => [...clock.timers].filter(([, timer]) => timer.ms === suspendDelay).map(([id]) => id);
+
+async function suspensionTerminal({ mobile = false } = {}) {
+  const clock = supervisorClock();
+  const sockets = [];
+  class Socket {
+    static OPEN = 1;
+    constructor(url) { Object.assign(this, { url, readyState: 1, closed: false, sent: [] }); sockets.push(this); }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    close() { this.closed = true; this.readyState = 3; }
+  }
+  const { ctx, state } = await openedTerminal({ ...clock.overrides, WebSocket: Socket }, { mobile });
+  ctx.termState.ws.onopen();
+  return { ctx, state, clock, sockets };
+}
+
+test('a brief Session tab switch keeps the stream and shows output received while hidden', async () => {
+  const { ctx, state, clock, sockets } = await suspensionTerminal();
+  const { term, ws } = ctx.termState;
+  state.switchTab('ticket');
+  assert.equal(suspendTimers(clock).length, 1);
+  state.switchTab('notes');
+  assert.equal(suspendTimers(clock).length, 1, 'moving between other tabs keeps one timer');
+  ws.onmessage({ data: new TextEncoder().encode('hidden output').buffer });
+  await flushMicrotasks();
+  state.switchTab('session');
+  await flushMicrotasks();
+  assert.deepEqual(suspendTimers(clock), []);
+  assert.equal(ctx.termState.ws, ws);
+  assert.equal(ws.closed, false);
+  assert.equal(ctx.termState.term, term);
+  assert.equal(sockets.length, 1);
+  assert.ok(term.operations.some(([type, data]) => type === 'write' && data === 'hidden output'));
+  state.destroy();
+});
+
+test('an eligible hidden Session closes its stream after the grace period and reopens once', async () => {
+  const { ctx, state, clock, sockets } = await suspensionTerminal();
+  const { term, ws } = ctx.termState;
+  state.switchTab('ticket');
+  await clock.tick(suspendTimers(clock)[0]);
+  assert.equal(ws.closed, true);
+  assert.equal(ctx.termState.ws, null);
+  assert.equal(state.terminalOpen, false);
+  assert.equal(ctx.termState.term, term, 'xterm is retained');
+  assert.equal(term.disposed, false);
+  assert.equal(state.terminalError, null, 'a suspension is not a disconnect');
+  state.switchTab('ticket');
+  assert.equal(sockets.length, 1);
+  state.switchTab('session');
+  await flushMicrotasks();
+  assert.equal(sockets.length, 2, 'returning opens one replacement stream');
+  assert.equal(ctx.termState.ws, sockets[1]);
+  assert.equal(ctx.termState.term, term);
+  state.destroy();
+});
+
+for (const tc of [
+  { name: 'writable', setup: ({ state, ctx }) => { state.setTerminalRW(true); ctx.termState.ws.onopen(); } },
+  { name: 'history review', setup: ({ ctx }) => retainedTerminalHistory(ctx.termState.term, { baseY: 100, viewportY: 40 }) },
+  { name: 'pending input', setup: ({ state }) => { state.terminalGuardedComposePending = true; } },
+  { name: 'live question', setup: ({ state }) => Object.assign(state.selectedTicket, { kontora: true, waiting_for_input: true }) },
+  { name: 'connecting', setup: ({ state }) => { state.terminalConnected = false; } },
+  { name: 'mobile', mobile: true },
+]) {
+  test(`an ineligible Session viewer is not suspended: ${tc.name}`, async () => {
+    const handles = await suspensionTerminal({ mobile: tc.mobile });
+    const { ctx, state, clock } = handles;
+    tc.setup?.(handles);
+    const ws = ctx.termState.ws;
+    state.switchTab('ticket');
+    assert.deepEqual(suspendTimers(clock), []);
+    assert.equal(ws.closed, false);
+    assert.equal(ctx.termState.ws, ws);
+    state.destroy();
+  });
+}
+
+for (const change of ['live question', 'writable', 'disconnect', 'replacement', 'subject', 'return and leave', 'teardown']) {
+  test(`a hidden Session timer is harmless after ${change}`, async () => {
+    const { ctx, state, clock, sockets } = await suspensionTerminal();
+    const ws = ctx.termState.ws;
+    state.switchTab('ticket');
+    const [id] = suspendTimers(clock);
+    const { fn } = clock.timers.get(id);
+    switch (change) {
+      case 'live question': Object.assign(state.selectedTicket, { kontora: true, waiting_for_input: true }); break;
+      case 'writable': state.terminalRW = true; break;
+      case 'disconnect': ws.onclose(); break;
+      case 'replacement': state._connectWs(state._terminalSeq); ctx.termState.ws.onopen(); break;
+      case 'subject':
+        await state.selectTicket({ id: 'tst-002', status: 'in_progress' });
+        await flushMicrotasks();
+        assert.match(ctx.termState.ws.url, /tst-002/);
+        break;
+      case 'return and leave': state.switchTab('session'); state.switchTab('ticket'); break;
+      case 'teardown': state.closeDetail(); break;
+    }
+    const current = ctx.termState.ws;
+    const error = state.terminalError;
+    const opened = sockets.length;
+    fn();
+    await flushMicrotasks();
+    assert.equal(ctx.termState.ws, current, 'the old timer leaves the current stream alone');
+    if (current) assert.equal(current.closed, false);
+    assert.equal(sockets.length, opened, 'the old timer never reconnects');
+    assert.equal(state.terminalError, error);
+    if (change === 'live question' || change === 'writable') assert.equal(ws.closed, false, 'expiry rechecks eligibility');
+    if (change === 'return and leave') assert.equal(suspendTimers(clock).length, 1, 'only the newest departure has a timer');
+    else if (change !== 'live question' && change !== 'writable') assert.deepEqual(suspendTimers(clock), [], 'the change cancels the timer');
+    state.destroy();
+  });
+}
+
+test('supervisor Session shares the suspension timer and reopens on return', async () => {
+  const clock = supervisorClock();
+  const { state, ctx, epic, sockets } = epicSupervisorUI({ overrides: clock.overrides });
+  await state.openEpic(epic.id);
+  state.epicWatchAgent();
+  await flushMicrotasks();
+  const first = sockets[0];
+  first.onopen();
+  const term = ctx.termState.term;
+  state.epicSwitchTab('activity');
+  await flushMicrotasks();
+  assert.equal(suspendTimers(clock).length, 1);
+  state.epicSwitchTab('session');
+  await flushMicrotasks();
+  assert.deepEqual(suspendTimers(clock), []);
+  assert.equal(first.closed, false);
+  state.epicSwitchTab('activity');
+  await flushMicrotasks();
+  await clock.tick(suspendTimers(clock)[0]);
+  assert.equal(first.closed, true);
+  assert.equal(ctx.termState.term, term);
+  state.epicSwitchTab('session');
+  await flushMicrotasks();
+  assert.equal(sockets.length, 2);
+  assert.equal(ctx.termState.ws, sockets[1]);
+  assert.equal(ctx.termState.term, term);
+  state.destroy();
+});
 
 for (const mobile of [false, true]) {
   test(`embedded epic watch keeps the epic, route and brief draft: mobile=${mobile}`, async () => {

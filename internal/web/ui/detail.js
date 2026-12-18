@@ -686,6 +686,7 @@ export function kontoraDetail() {
         tab = 'activity';
       }
       var changed = tab !== this.activeTab;
+      var leftSession = changed && this.activeTab === 'session';
       if (changed) {
         this.rememberDetailView();
         this._invalidateStageLogs();
@@ -695,14 +696,18 @@ export function kontoraDetail() {
       // Leaving the session tab keeps the stream and the terminal: the tab
       // content is x-show, so the container survives, and output that arrives
       // while it is hidden is already in the buffer on return. Only the fit is
-      // owed, because a hidden container measures zero.
+      // owed, because a hidden container measures zero. An eligible read-only
+      // stream closes after scheduleTerminalSuspend's grace period.
       if (tab === 'session') {
+        this.cancelTerminalSuspend?.();
         if (this.terminalOpen) {
           var self = this;
           requestAnimationFrame(function() { self.refitTerminal(); });
         } else {
           this.openTerminal();
         }
+      } else if (leftSession && !this.isMobile) {
+        this.scheduleTerminalSuspend?.();
       }
       if (tab !== 'activity') {
         this._activityLoadSeq++;

@@ -173,6 +173,7 @@ const SETTINGS_FIELD_LABELS = {
   chat_id: 'Telegram chat ID', channel: 'Mattermost channel', url: 'Webhook URL', method: 'HTTP method',
   type: 'Channel type', enabled: 'Enabled', default: 'Fallback destinations', default_statuses: 'Default notification statuses',
   attempts: 'Delivery attempts', backoff: 'Retry delay', pipeline_badges: 'Workflow badges', agent_meta: 'Agent details',
+  terminal_renderer: 'Terminal renderer',
 };
 
 const SETTINGS_FIELD_HELP = {
@@ -196,6 +197,7 @@ const SETTINGS_FIELD_HELP = {
   'display.theme': 'Saved in config.yaml for browsers connected to this daemon. System follows the device. Press c then t to cycle through the modes.',
   'display.pipeline_badges': 'Show workflow labels on ticket cards in this browser.',
   'display.agent_meta': 'Show agent details on ticket cards in this browser.',
+  'display.terminal_renderer': 'Auto uses WebGL and falls back to DOM if WebGL fails. DOM never uses WebGL. Applies the next time a terminal opens in this browser.',
   'stages.timeout': 'Maximum duration of the stage. Empty or zero leaves the stage without a timer.',
   'stages.prompt': 'Instructions for this stage. Other stages in the workflow share the same worktree.',
   'stages.model': "Overrides the agent's configured model for this stage. One value or exact per-agent overrides.",
@@ -2130,7 +2132,8 @@ export function kontoraSettings() {
         help: this.settingsNotificationFields.find(field => field.key === key)?.help || SETTINGS_FIELD_HELP['notifications.' + key] || '',
       });
       add('display', ['display', 'theme'], { configKey: 'web.theme' });
-      for (const key of ['pipeline_badges', 'agent_meta']) add('display', ['display', key], { local: true, configKey: '', label: this.settingsFieldLabel(key) });
+      for (const key of ['pipeline_badges', 'agent_meta', 'terminal_renderer']) add('display', ['display', key], { local: true, configKey: '', label: this.settingsFieldLabel(key),
+        ...(key === 'terminal_renderer' ? { aliases: ['WebGL', 'DOM'] } : {}) });
       if (!cfg) return fields;
       for (const name of Object.keys(cfg.environment)) add('environment', ['environment', name], { label: 'Environment variable', entity: name });
       for (const name of this.settingsAgentNames()) {

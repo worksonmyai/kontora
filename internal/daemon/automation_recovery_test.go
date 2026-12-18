@@ -166,7 +166,7 @@ func TestAutoRecoveryTargetRace(t *testing.T) {
 	for _, mutation := range []string{"artifact", "window"} {
 		t.Run(mutation, func(t *testing.T) {
 			_, d, def, _ := automationFixture(t)
-			id, queried, release := terminalInspectionStub(t, false, true)
+			id, queried, release, _ := terminalInspectionStub(t, false, true)
 			run := recoveryArtifact(t, d, recoveryAllocate(t, d, def.ID, "recover", "recovery_required"), id)
 			done := make(chan struct{})
 			go func() { defer close(done); d.recoverAutomationRun(run) }()

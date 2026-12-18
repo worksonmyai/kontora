@@ -287,18 +287,100 @@ func TestAutomationViewerInputAndDisconnect(t *testing.T) {
 }
 
 func TestAutomationViewerWSRechecksResolvedTarget(t *testing.T) {
-	for _, changeAfter := range []int32{1, 2, 3} {
-		t.Run(fmt.Sprint(changeAfter), func(t *testing.T) {
+	for _, verified := range []bool{false, true} {
+		for _, changeAfter := range []int32{1, 2, 3} {
+			t.Run(fmt.Sprintf("verified=%v/%d", verified, changeAfter), func(t *testing.T) {
+				testAutomationViewerRechecksResolvedTarget(t, verified, changeAfter)
+			})
+		}
+	}
+}
+
+func testAutomationViewerRechecksResolvedTarget(t *testing.T, verified bool, changeAfter int32) {
+	target := viewerTarget(t, 7)
+	var calls atomic.Int32
+	base := &automationViewerService{resolve: func(string, uint64) (AutomationTerminalTarget, error) {
+		if calls.Add(1) > changeAfter {
+			return AutomationTerminalTarget{}, automation.ErrNotFound
+		}
+		return target, nil
+	}}
+	var svc TicketService = base
+	if verified {
+		svc = &verifiedAutomationViewerService{automationViewerService: base, current: func(id string, n uint64, got AutomationTerminalTarget) bool {
+			current, err := base.AutomationTerminal(id, n)
+			return err == nil && current == got
+		}}
+	}
+	srv := startTestServer(t, svc, NewSSEBroker(), "", "")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, response, err := websocket.Dial(ctx, fmt.Sprintf("ws://%s/ws/automations/a/1", srv.Addr()), nil)
+	if response != nil && response.Body != nil {
+		defer response.Body.Close()
+	}
+	require.NoError(t, err)
+	defer closeAutomationViewerConnection(t, conn)
+	for {
+		_, _, err := conn.Read(ctx)
+		if err != nil {
+			break
+		}
+	}
+	assert.NoError(t, ctx.Err(), "the server must close a stale viewer")
+	require.Eventually(t, func() bool { return viewerTmux(t, target, "list-sessions", "-F", "#{session_name}") == "origin" }, time.Second, 20*time.Millisecond)
+}
+
+type verifiedAutomationViewerService struct {
+	*automationViewerService
+	current func(string, uint64, AutomationTerminalTarget) bool
+}
+
+func (s *verifiedAutomationViewerService) AutomationTerminalCurrent(id string, n uint64, target AutomationTerminalTarget) bool {
+	return s.current(id, n, target)
+}
+
+// countTmuxInspections logs each InspectWindowIdentity call made through PATH.
+func countTmuxInspections(t *testing.T) func() int {
+	t.Helper()
+	tmuxPath, err := exec.LookPath("tmux")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	log := filepath.Join(dir, "inspections")
+	script := "#!/bin/sh\ncase \"$*\" in *'list-windows -a -F #{window_id}'*) printf 'x\\n' >> " + tmuxCommandQuote(log) + " ;; esac\nexec " + tmuxCommandQuote(tmuxPath) + " \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() int {
+		data, err := os.ReadFile(log)
+		if os.IsNotExist(err) {
+			return 0
+		}
+		require.NoError(t, err)
+		return strings.Count(string(data), "\n")
+	}
+}
+
+func TestAutomationViewerPollInspections(t *testing.T) {
+	for _, verified := range []bool{false, true} {
+		t.Run(fmt.Sprintf("verified=%v", verified), func(t *testing.T) {
 			target := viewerTarget(t, 7)
-			var calls atomic.Int32
-			svc := &automationViewerService{resolve: func(string, uint64) (AutomationTerminalTarget, error) {
-				if calls.Add(1) > changeAfter {
-					return AutomationTerminalTarget{}, automation.ErrNotFound
-				}
+			inspections := countTmuxInspections(t)
+			var resolves, checks atomic.Int32
+			base := &automationViewerService{resolve: func(string, uint64) (AutomationTerminalTarget, error) {
+				resolves.Add(1)
 				return target, nil
 			}}
+			var svc TicketService = base
+			if verified {
+				// Like the daemon, the verified check inspects tmux once itself.
+				svc = &verifiedAutomationViewerService{automationViewerService: base, current: func(_ string, _ uint64, got AutomationTerminalTarget) bool {
+					checks.Add(1)
+					present, err := tmux.InspectWindowIdentity(got.Identity)
+					return err == nil && present && got == target
+				}}
+			}
 			srv := startTestServer(t, svc, NewSSEBroker(), "", "")
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			conn, response, err := websocket.Dial(ctx, fmt.Sprintf("ws://%s/ws/automations/a/1", srv.Addr()), nil)
 			if response != nil && response.Body != nil {
@@ -306,14 +388,28 @@ func TestAutomationViewerWSRechecksResolvedTarget(t *testing.T) {
 			}
 			require.NoError(t, err)
 			defer closeAutomationViewerConnection(t, conn)
-			for {
-				_, _, err := conn.Read(ctx)
-				if err != nil {
-					break
+			go func() {
+				for {
+					if _, _, err := conn.Read(ctx); err != nil {
+						return
+					}
 				}
+			}()
+			polls := func() int32 {
+				if verified {
+					return checks.Load()
+				}
+				return resolves.Load() - 1
 			}
-			assert.NoError(t, ctx.Err(), "the server must close a stale viewer")
-			require.Eventually(t, func() bool { return viewerTmux(t, target, "list-sessions", "-F", "#{session_name}") == "origin" }, time.Second, 20*time.Millisecond)
+			// Two startup checks, then at least three ticker polls.
+			require.Eventually(t, func() bool { return polls() >= 5 }, 5*time.Second, 20*time.Millisecond)
+			require.NoError(t, conn.CloseNow())
+			require.Eventually(t, func() bool { return viewerTmux(t, target, "list-sessions", "-F", "#{session_name}") == "origin" }, 3*time.Second, 20*time.Millisecond)
+			// The handler and OpenViewer each inspect once before the first check.
+			assert.Equal(t, int(polls())+2, inspections(), "one tmux inspection per poll")
+			if verified {
+				assert.Equal(t, int32(1), resolves.Load(), "the ticker uses the verified check")
+			}
 		})
 	}
 }

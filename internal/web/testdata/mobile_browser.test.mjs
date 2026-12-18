@@ -8052,6 +8052,64 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
     });
   });
 
+  test('pane replay at the bottom publishes the same history transitions at any length', async t => {
+    await withPage(t, 1280, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page, fixture);
+      await page.evaluate(() => {
+        const data = Alpine.$data(document.body);
+        const sync = data._syncTerminalHistory;
+        const replay = window.__replay = { updates: 0 };
+        data._syncTerminalHistory = function(term) {
+          replay.updates++;
+          return sync.call(this, term);
+        };
+        const term = window.termState.term;
+        window.termState.ws.addEventListener('message', event => {
+          if (typeof event.data === 'string' && replay.start === null) replay.start = performance.now();
+        });
+        term.onWriteParsed(() => {
+          const buffer = term.buffer.active;
+          if (replay.parsed === null && replay.marker
+            && buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true) === replay.marker) {
+            replay.parsed = performance.now();
+          }
+        });
+        term.onRender(() => {
+          if (replay.parsed !== null && replay.rendered === null) replay.rendered = performance.now();
+        });
+      });
+      const ws = fixture.socketRoutes.at(-1);
+      const { cols, rows } = await page.evaluate(() => ({ cols: window.termState.term.cols, rows: window.termState.term.rows }));
+      const results = [];
+      for (const lines of [500, 2000, 5000, 500, 2000, 5000]) {
+        const marker = `replay-marker-${results.length}`;
+        await page.evaluate(marker => Object.assign(window.__replay,
+          { updates: 0, start: null, parsed: null, rendered: null, marker }), marker);
+        const snapshot = Buffer.from(Array.from({ length: lines }, (_, i) =>
+          `\x1b[0m${String(i).padStart(4, '0')} ${'x'.repeat(60)}\x1b[0m`).join('\r\n') + `\r\n${marker}`);
+        ws.send(JSON.stringify({ type: 'reset', cols, rows }));
+        for (let offset = 0; offset < snapshot.length; offset += 32768) ws.send(snapshot.subarray(offset, offset + 32768));
+        await page.waitForFunction(() => window.__replay.rendered !== null);
+        const replay = await page.evaluate(() => {
+          const { updates, start, parsed, rendered } = window.__replay;
+          const buffer = window.termState.term.buffer.active;
+          return { updates, parseMs: Math.round(parsed - start), renderMs: Math.round(rendered - start),
+            bottom: buffer.viewportY === buffer.baseY, renderer: window.termState.webgl ? 'webgl' : 'dom',
+            state: [Alpine.$data(document.body).terminalHasHistory, Alpine.$data(document.body).terminalHistoryReviewing] };
+        });
+        results.push({ lines, bytes: snapshot.length, ...replay });
+      }
+      t.diagnostic(JSON.stringify(results));
+      for (const replay of results) {
+        assert.equal(replay.bottom, true, `${replay.lines} lines stay at the bottom`);
+        assert.deepEqual(replay.state, [true, false]);
+      }
+      assert.deepEqual([...new Set(results.map(replay => replay.updates))], [results[0].updates],
+        `history updates do not grow with replay length: ${JSON.stringify(results.map(replay => replay.updates))}`);
+    });
+  });
+
   test('pane snapshots ignore inherited overrides on connect and resize', async t => {
     const terminalSnapshots = Object.create({ 'kon-live': 'Inherited transcript' });
     await withPage(t, 1280, 'dark', async page => {
@@ -8148,6 +8206,132 @@ describe('embedded responsive browser UI', { concurrency: 4 }, () => {
         return null;
       };
     }) });
+  });
+
+  const countWebglContexts = page => page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    window.__fixtureWebglAttempts = 0;
+    HTMLCanvasElement.prototype.getContext = function(type, ...options) {
+      if (type === 'webgl2') window.__fixtureWebglAttempts++;
+      return getContext.call(this, type, ...options);
+    };
+  });
+
+  test('Appearance DOM renderer replaces WebGL on the next open and survives reload', { timeout: 60000 }, async t => {
+    await withPage(t, 1280, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page, fixture);
+      assert.deepEqual(await page.evaluate(() => {
+        window.__retainedTerminal = termState.term;
+        return { webgl: !!termState.webgl, attempted: window.__fixtureWebglAttempts > 0 };
+      }), { webgl: true, attempted: true });
+
+      await routeTo(page, '#/settings/display');
+      const renderer = settingsView(page).getByRole('group', { name: 'Terminal renderer', exact: true });
+      await expect(renderer.getByRole('button', { name: 'Auto', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await renderer.getByRole('button', { name: 'DOM', exact: true }).click();
+      await expect(renderer.getByRole('button', { name: 'DOM', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await settingsReveal(page, 'WebGL', /Appearance/);
+      await expect(renderer).toBeFocused();
+      await page.evaluate(() => { window.__fixtureWebglAttempts = 0; });
+
+      await openTerminalSubject(page, 'kon-live');
+      const marker = 'DOM renderer latest output';
+      await terminalGridFits(page, fixture, 1, marker);
+      await expect(page.locator(terminalSelector).locator('.xterm-rows')).toContainText(marker);
+      assert.deepEqual(await page.evaluate(() => ({
+        reused: termState.term === window.__retainedTerminal, webgl: !!termState.webgl,
+        attempts: window.__fixtureWebglAttempts, unicode: termState.term.unicode.activeVersion,
+      })), { reused: true, webgl: false, attempts: 0, unicode: '11' });
+
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await ready(page);
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page, fixture, 1, 'DOM renderer after reload');
+      await expect(page.locator(terminalSelector).locator('.xterm-rows')).toContainText('DOM renderer after reload');
+      assert.deepEqual(await page.evaluate(() => ({ preference: Alpine.$data(document.body).terminalRenderer,
+        webgl: !!termState.webgl, attempts: window.__fixtureWebglAttempts })), { preference: 'dom', webgl: false, attempts: 0 });
+      assert.deepEqual(fixture.mutations, [], 'the renderer is not saved to the daemon configuration');
+    }, { beforeNavigation: countWebglContexts });
+  });
+
+  test('Auto falls back to DOM on the same socket after a repeated WebGL context loss', { timeout: 60000 }, async t => {
+    await withPage(t, 1280, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page, fixture);
+      const loseContext = () => page.evaluate(() => {
+        window.__lostAddon = termState.webgl;
+        const canvas = [...termState.term.element.querySelectorAll('canvas')].find(canvas => canvas.getContext('webgl2'));
+        canvas.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext();
+      });
+      await page.evaluate(() => { window.__socket = termState.ws; });
+      await loseContext();
+      // The addon waits three seconds for a restore before reporting the loss.
+      await page.waitForFunction(() => termState.webgl && termState.webgl !== window.__lostAddon, null, { timeout: 10000 });
+      await loseContext();
+      await page.waitForFunction(() => termState.webgl === null && termState.webglRetried, null, { timeout: 10000 });
+      const marker = 'DOM fallback output';
+      await terminalGridFits(page, fixture, 1, marker);
+      await expect(page.locator(terminalSelector).locator('.xterm-rows')).toContainText(marker);
+      assert.deepEqual(await page.evaluate(() => ({ socket: termState.ws === window.__socket,
+        connected: Alpine.$data(document.body).terminalConnected, unicode: termState.term.unicode.activeVersion })),
+      { socket: true, connected: true, unicode: '11' });
+    });
+  });
+
+  // Holds the 60-second Session suspension timer so the test can expire it.
+  const holdSuspendTimers = page => page.addInitScript(() => {
+    const setTimer = window.setTimeout, clearTimer = window.clearTimeout;
+    window.__suspendTimers = new Map();
+    window.setTimeout = function(fn, ms, ...args) {
+      if (ms !== 60000) return setTimer.call(this, fn, ms, ...args);
+      const id = setTimer.call(this, () => {}, 2 ** 30);
+      window.__suspendTimers.set(id, fn);
+      return id;
+    };
+    window.clearTimeout = function(id) {
+      window.__suspendTimers.delete(id);
+      return clearTimer.call(this, id);
+    };
+    window.__expireSuspend = () => {
+      const [[id, fn]] = window.__suspendTimers;
+      window.__suspendTimers.delete(id);
+      fn();
+    };
+  });
+
+  test('desktop hidden Session keeps a brief switch and reopens one stream after the grace period', { timeout: 60000 }, async t => {
+    await withPage(t, 1280, 'dark', async (page, fixture) => {
+      await openTerminalSubject(page, 'kon-live');
+      await terminalGridFits(page, fixture);
+      const tabs = page.locator('[data-ticket-tabs]').getByRole('button', { name: 'Description', exact: true });
+      const session = page.locator('[data-ticket-tabs]').getByRole('button', { name: 'Session', exact: true });
+      const opened = fixture.sockets.length;
+      await page.evaluate(() => { window.__socket = termState.ws; window.__term = termState.term; });
+
+      await tabs.click();
+      await expect.poll(() => page.evaluate(() => window.__suspendTimers.size)).toBe(1);
+      const hidden = 'output while Session was hidden';
+      fixture.writeTerminalMarker(await page.evaluate(() => termState.ws.url), hidden);
+      await session.click();
+      await page.waitForFunction(terminalGrid, { marker: hidden, minRows: 1 });
+      assert.deepEqual(await page.evaluate(() => ({ timers: window.__suspendTimers.size, socket: termState.ws === window.__socket,
+        term: termState.term === window.__term })), { timers: 0, socket: true, term: true });
+      assert.equal(fixture.sockets.length, opened);
+
+      await tabs.click();
+      await expect.poll(() => page.evaluate(() => window.__suspendTimers.size)).toBe(1);
+      await page.evaluate(() => window.__expireSuspend());
+      assert.deepEqual(await page.evaluate(() => ({ ws: termState.ws, closed: window.__socket.readyState >= WebSocket.CLOSING,
+        open: Alpine.$data(document.body).terminalOpen, error: Alpine.$data(document.body).terminalError, term: termState.term === window.__term })),
+      { ws: null, closed: true, open: false, error: null, term: true });
+      assert.equal(fixture.sockets.length, opened);
+
+      await session.click();
+      await terminalGridFits(page, fixture, 1, 'Session reopened after suspension');
+      assert.equal(fixture.sockets.length, opened + 1, 'returning opens one stream');
+      assert.equal(await page.evaluate(() => termState.term === window.__term), true, 'xterm is retained');
+    }, { beforeNavigation: holdSuspendTimers });
   });
 
   test('desktop Session Details copy buttons receive clicks over the terminal', async t => {

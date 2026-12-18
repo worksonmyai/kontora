@@ -998,6 +998,8 @@ export function kontoraBoard() {
         if (self.isMobile) return;
         e.preventDefault();
         e.stopPropagation();
+        // The New ticket dialog covers the assistant, so it would open out of sight.
+        if (key === 'j' && self.currentView === 'new') return;
         const blocking = self.interactionOwner?.();
         if (blocking && !(key === 'k' && (blocking === 'palette' || blocking === 'workflow-inputs' && !self.ticketInputCurrentDraft()?.pending))) return;
         self.closeAgentPicker(false);
@@ -1065,7 +1067,7 @@ export function kontoraBoard() {
         if (!e.repeat) this.boardFilterToggleBar();
         return;
       }
-      if (key === '/' && this.currentView !== 'settings' && !this.isMobile) {
+      if (key === '/' && !['settings', 'new'].includes(this.currentView) && !this.isMobile) {
         var filter = document.getElementById('board-filter');
         if (filter?.getClientRects().length) { this._keySeq = ''; e.preventDefault(); filter.focus(); filter.select(); return; }
       }

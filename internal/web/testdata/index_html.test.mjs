@@ -5033,7 +5033,7 @@ test("desktop and mobile empty states distinguish no tickets from no matches", (
   const boardArea = elementAt(html, html.indexOf(':inert="!!selectedTicket || !!selectedEpic"'));
   assert.ok(boardArea.includes('id="board-cols"'), "panel and columns share the board area");
 
-  const boardView = elementAt(html, html.indexOf(`x-show="!loading && currentView === 'board'"`));
+  const boardView = elementAt(html, html.indexOf(`x-show="!loading && (currentView === 'board' || currentView === 'new')"`));
   assert.ok(boardView.includes('id="board-empty-desktop"'), "desktop panel sits under the !loading board view");
   const mobileView = elementAt(html, html.indexOf('class="mobile-board-layer"'));
   assert.match(mobileView, /^<div x-show="!loading && currentView === 'board'"/);
@@ -7172,7 +7172,7 @@ test("create and init pipeline choices keep preview strings separate from reques
     }
   }
   const html = fs.readFileSync(htmlPath, 'utf8');
-  assert.equal((html.match(/chooseCreateWorkflow\(item\.value\)/g) || []).length, 1, 'desktop and mobile share the workflow picker');
+  assert.equal((html.match(/createChooseWorkflow\(item\.value\)/g) || []).length, 1, 'desktop and mobile share the workflow picker');
   assert.match(html, /x-model="initForm.pipelineChoice" @change="onInitPipelineChange\(\)"/);
 });
 
@@ -11293,7 +11293,7 @@ test("agent picker keyboard movement wraps and scrolls with list scrollTop", () 
 });
 
 for (const [host, selector] of [
-  ['create', '#new-view .new-form'],
+  ['create', '#new-view .nt-layer'],
   ['automations', '#automations-view .automations-editor-layout'],
 ]) {
   test(`agent picker follows its visible trigger in the ${host} form`, () => {
@@ -19628,14 +19628,14 @@ test("Full New shares its schedule markup and submit path at both widths", async
   assert.match(page, /@submit\.prevent="submitCreateTicket\(\)"/);
   assert.match(page, /<fieldset\b[^>]*:disabled="createSubmitting"/);
   assert.match(page, /:aria-busy="createSubmitting"/);
-  assert.match(page, /@click="setCreateScheduleMode\(m\)"/);
+  assert.match(page, /@click="setCreateStartMode\(mode\.value\)"/);
   assert.match(page, /createSchedulePresets\(\)/);
   assert.match(page, /createScheduleEcho\(\)/);
   const input = elementWithId(page, "new-scheduled-at");
   assert.match(input, /x-model="createForm\.scheduled_at"/);
   assert.match(input, /type="text"/);
   assert.match(elementWithId(page, 'new-path'), /:readonly="createCheckoutLocked\(\)"/);
-  assert.match(elementWithId(page, 'new-project-options'), /createSetRepoField\('path', project.path\)/);
+  assert.match(elementWithId(page, 'new-project-options'), /createChooseProject\(option\.path\)/);
 
   for (const entry of ["desktop", "mobile"]) {
     for (const value of [SCHED_LOCAL, "24h", "", "2099-09-01"]) {

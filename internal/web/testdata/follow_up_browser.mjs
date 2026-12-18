@@ -36,8 +36,12 @@ export function registerFollowUpTests(test, withPage) {
       const form = page.locator('#new-view');
       const notice = form.getByRole('complementary', { name: 'Follow-up' });
       await expect(notice).toContainText(`Follow-up of ${id} · commit 1234567`);
-      await expect(form.getByRole('button', { name: 'Blank ticket' })).toBeHidden();
-      await expect(form.getByRole('button', { name: fixup.name })).toHaveAttribute('aria-pressed', 'true');
+      await expect(form.locator('#new-template')).toHaveAccessibleName('Template: ' + fixup.name);
+      await expect(form.getByRole('button', { name: 'Back to a blank ticket' })).toBeHidden();
+      await form.locator('#new-template').click();
+      await expect(form.getByRole('option', { name: 'Blank ticket' })).toHaveCount(0);
+      await expect(form.getByRole('option', { name: fixup.name })).toHaveAttribute('aria-selected', 'true');
+      await page.keyboard.press('Escape');
       await form.getByRole('textbox', { name: 'What' }).fill('lint');
       await expect(form.getByRole('region', { name: 'Kontora will create' }).getByText('Fix up lint', { exact: true })).toBeVisible();
       await expect(form.getByRole('button', { name: 'Create linked draft' })).toBeEnabled();
@@ -45,7 +49,7 @@ export function registerFollowUpTests(test, withPage) {
       const run = form.getByRole('region', { name: 'Kontora will run' });
       await expect(run).toContainText(`/fixtures/worktrees/${id} · fixture/kon-reviewed @ ${head.slice(0, 7)}`);
       await expect(run).toContainText('The checkout is at abcdef123456');
-      await expect(form.getByRole('heading', { name: 'When it starts' })).toBeHidden();
+      await expect(form.getByRole('radiogroup', { name: 'When it starts' })).toBeHidden();
       const submit = form.getByRole('button', { name: 'Run here' }).last();
       await expect(submit).toBeEnabled();
       assert.equal(starts.length, 0, 'previews start nothing');
@@ -95,7 +99,7 @@ export function registerFollowUpTests(test, withPage) {
       const section = page.locator('[data-follow-up]').filter({ visible: true }).first();
       await section.getByRole('button', { name: 'Follow up…' }).click();
       const form = page.locator('#new-view');
-      await expect(form.getByRole('button', { name: fixup.name })).toHaveAttribute('aria-pressed', 'true');
+      await expect(form.locator('#new-template')).toHaveAccessibleName('Template: ' + fixup.name);
       await form.getByRole('textbox', { name: 'What' }).fill('docs');
       await form.getByRole('complementary', { name: 'Follow-up' }).getByRole('button', { name: 'Run here' }).click();
       await expect(form.getByRole('alert').filter({ hasText: 'The ticket has no checkout to run in.' })).toBeVisible();

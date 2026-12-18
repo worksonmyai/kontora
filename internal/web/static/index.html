@@ -2297,7 +2297,7 @@
             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             Upload
           </button>
-          <button type="button" @click="gotoView('new')" class="btn-accent">
+          <button type="button" @click="gotoView('new')" class="btn-accent" data-new-ticket-trigger>
             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
             New ticket
           </button>
@@ -2691,7 +2691,7 @@
       <template x-if="uiBB">
         <div class="contents">
           <div class="bb-sidebar-actions">
-            <button type="button" @click="gotoView('new')" class="bb-sidebar-action is-primary">
+            <button type="button" @click="gotoView('new')" class="bb-sidebar-action is-primary" data-new-ticket-trigger>
               <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>
               New ticket
             </button>
@@ -2861,7 +2861,7 @@
          display:none while a ticket is open would make every close repaint all
          cards, which reads as a board that fills in over several seconds.
          Stacking keeps the board displayed; inert keeps it out of tab order. -->
-    <div x-show="!loading && currentView === 'board'" class="relative flex flex-1 min-w-0 min-h-0">
+    <div x-show="!loading && (currentView === 'board' || currentView === 'new')" class="relative flex flex-1 min-w-0 min-h-0">
 
     <!-- Board area (kanban) -->
     <div :inert="!!selectedTicket || !!selectedEpic" :class="ticketsLastLoaded === null && ticketsLoadError ? 'board-list-unavailable' : ''"
@@ -4200,340 +4200,384 @@
 
     </template>
 
-    <!-- New ticket page -->
+    <!-- New ticket composer. A dialog over the board on desktop, a full-screen
+         sheet on a phone. The #/new route opens it. -->
     <template x-if="!loading && currentView === 'new'">
-      <section id="new-view" aria-labelledby="new-page-title" :class="isMobile && 'new-phone'" class="flex flex-1 min-w-0 min-h-0">
-        <form @submit.prevent="submitCreateTicket()" :aria-busy="createSubmitting" x-effect="syncCreateTemplatePreview()" data-compact-scroll class="new-form routed-form-scroll">
-          <header class="new-page-head">
-            <button type="button" x-show="isMobile" class="new-phone-cancel" @click="closeCreateModal()">Cancel</button>
-            <span class="settings-page-icon" x-show="!isMobile">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm0 0v6h6"/></svg>
-            </span>
-            <div class="new-page-heading">
-              <h1 id="new-page-title">New ticket</h1>
-              <p x-show="!isMobile" class="text-tx-3">Creates a Markdown file in your tickets folder<span x-show="configCache?.tickets_dir">, <code x-text="configCache?.tickets_dir"></code></span>.</p>
-            </div>
-            <button type="button" @click="$refs.uploadInput.click()" class="btn-outline new-import" aria-label="Import .md files" aria-describedby="new-import-help">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5M5 20h14"/></svg>
-              <span x-show="!isMobile">Import .md files</span>
-            </button>
-            <span id="new-import-help" class="sr-only">Valid files are imported immediately as Open tickets. This form stays unchanged.</span>
-          </header>
-
-          <div class="new-form-content">
-            <section class="new-templates" aria-labelledby="new-start-from">
-              <h2 id="new-start-from" :class="isMobile && 'sr-only'">Start from</h2>
-              <div class="new-template-chips" role="group" aria-labelledby="new-start-from">
-                <button type="button" x-show="!createForm.followUp" class="new-chip" :disabled="createSubmitting" @click="chooseCreateTemplate('')" :aria-pressed="!createForm.templateID">
-                  <span x-show="!createForm.templateID" aria-hidden="true">✓</span> Blank ticket
+      <section id="new-view" :class="isMobile && 'new-phone'" @keydown="createComposerKeydown($event)" @pointerdown="createPopoverPointer($event)"
+               @resize.window.debounce.100ms="createPlacePopover()">
+        <div class="nt-scrim" aria-hidden="true" @mousedown.prevent></div>
+        <div class="nt-layer routed-form-scroll" data-compact-scroll>
+          <form role="dialog" aria-modal="true" aria-labelledby="new-page-title" @submit.prevent="submitCreateTicket()" :aria-busy="createSubmitting"
+                x-effect="syncCreateTemplatePreview()" x-init="createFocusInitial()" class="new-form nt-dialog">
+            <header class="nt-head">
+              <h1 id="new-page-title" class="nt-h1">New ticket</h1>
+              <span class="nt-slash" aria-hidden="true">/</span>
+              <div class="nt-tpl" :data-open="String(createPopover === 'template')" :data-chosen="String(!!createForm.templateID)">
+                <button type="button" id="new-template" class="nt-tpl-btn" data-new-anchor="template" aria-haspopup="dialog" aria-controls="new-template-picker"
+                        :aria-expanded="String(createPopover === 'template')" :aria-label="'Template: ' + createTemplateButtonLabel()" aria-keyshortcuts="T"
+                        :title="isMobile ? null : 'Start from a template (T)'" :disabled="createSubmitting" @click="toggleCreatePopover('template')">
+                  <template x-if="createForm.templateID">
+                    <span class="nt-tile nt-tile--sm" :data-pipe-color="createTemplateInfo(createTemplate()).color" x-html="createIcon(createTemplateInfo(createTemplate()).icon, 12)"></span>
+                  </template>
+                  <svg x-show="!createForm.templateID" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
+                  <span class="nt-tpl-name" x-text="createTemplateButtonLabel()"></span>
+                  <svg class="nt-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  <kbd x-show="!createForm.templateID" class="nt-kbd" aria-hidden="true">T</kbd>
                 </button>
-                <template x-for="group in createTemplateGroups()" :key="group.label">
-                  <div class="contents" role="group" :aria-label="group.label || 'Templates'" data-template-group>
-                    <span x-show="group.label" class="w-full text-xs text-tx-3" x-text="group.label"></span>
-                    <template x-for="item in group.items" :key="item.id">
-                      <button type="button" class="new-chip" :disabled="createSubmitting" @click="chooseCreateTemplate(item.id)" :aria-pressed="createForm.templateID === item.id"
-                              :title="item.description || null">
-                        <span x-show="createForm.templateID === item.id" aria-hidden="true">✓</span>
-                        <span x-text="item.name"></span>
-                        <small x-show="!isMobile" class="font-mono" x-text="item.pipeline"></small>
-                      </button>
+                <button type="button" x-show="createForm.templateID && !createForm.followUp" class="nt-tpl-clear" aria-label="Back to a blank ticket"
+                        :disabled="createSubmitting" @click="createPickTemplate('')">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+                </button>
+              </div>
+              <span class="nt-spacer"></span>
+              <div x-show="!createForm.templateID" class="nt-seg nt-kind" role="group" aria-label="Kind">
+                <template x-for="k in [{ value: '', label: 'Ticket' }, { value: 'epic', label: 'Epic' }]" :key="k.label">
+                  <button type="button" :aria-pressed="String(createForm.kind === k.value)" :disabled="createSubmitting"
+                          @click="createForm.kind = k.value; syncCreatePipeline(); closeCreatePopover(false)" x-text="k.label"></button>
+                </template>
+              </div>
+              <button type="button" class="nt-ghost nt-file-toggle" :aria-pressed="String(createShowFile)" @click="createShowFile = !createShowFile" title="Show the Markdown file this creates">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm0 0v6h6"/></svg>
+                <span>File</span>
+              </button>
+              <button type="button" class="nt-ghost nt-ghost--icon" aria-label="Close" @click="closeCreateComposer()">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+              </button>
+            </header>
+
+            <div x-show="createUploadReceipt || createForm.openedFromLink || createForm.followUp || createError || createSubmitting" class="nt-notices">
+              <p x-show="createUploadReceipt" role="status" class="nt-notice" x-text="createUploadReceipt"></p>
+              <aside x-show="createForm.openedFromLink" class="nt-notice">
+                <div class="min-w-0 flex-1">
+                  <p>Opened from a link. Check the preview, then create the ticket. The link does not create anything by itself.</p>
+                  <p x-show="!isMobile" class="nt-notice-link font-mono" x-text="createForm.openedFromLink"></p>
+                </div>
+                <button type="button" @click="createForm.openedFromLink = ''" aria-label="Dismiss link notice" class="nt-notice-dismiss">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+                </button>
+              </aside>
+              <aside x-show="createForm.followUp" class="nt-notice" data-follow-up-notice aria-label="Follow-up">
+                <div class="min-w-0 flex-1">
+                  <p>Follow-up of <code x-text="createForm.followUp?.source"></code><span x-show="createForm.followUp?.delivery" x-text="' · ' + followUpDeliveryLabel(createForm.followUp?.delivery)"></span></p>
+                  <div x-show="createFollowUpModes().length > 1" class="nt-seg mt-2" role="group" aria-label="How the follow-up runs">
+                    <template x-for="mode in createFollowUpModes()" :key="mode">
+                      <button type="button" :aria-pressed="String(createForm.followUp?.mode === mode)" :disabled="createSubmitting"
+                              @click="createSetFollowUpMode(mode)" x-text="mode === 'in_place' ? 'Run here' : 'New linked ticket'"></button>
                     </template>
+                  </div>
+                  <p class="nt-notice-help" x-text="createForm.followUp?.mode === 'in_place' ? 'Runs one agent in the checkout of ' + createForm.followUp?.source + '. Its history stays; it returns to Human review with the action recorded separately.' : 'Creates an Open draft linked to ' + createForm.followUp?.source + '. The draft gets its own checkout when it runs.'"></p>
+                </div>
+                <button type="button" @click="createClearFollowUp()" aria-label="Stop the follow-up" class="nt-notice-dismiss">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+                </button>
+              </aside>
+              <p x-show="createError" role="alert" class="nt-notice nt-notice--err" x-text="createError"></p>
+              <p x-show="createSubmitting" role="status" class="nt-notice"><span x-text="createPRDetails() ? 'Checking the pull request on GitHub.' : createBranchDetails() ? 'Checking the branch on the daemon host.' : 'Creating ticket.'"></span> Leaving this page does not cancel the request.</p>
+            </div>
+
+            <fieldset :disabled="createSubmitting" class="new-form-fields">
+              <!-- Blank ticket -->
+              <div x-show="!createForm.templateID" class="nt-body">
+                <label for="new-title" class="sr-only">Title</label>
+                <textarea id="new-title" class="nt-title" rows="1" x-model="createForm.title" :required="!createForm.templateID" placeholder="Ticket title"
+                          @keydown.enter="if (!$event.metaKey && !$event.ctrlKey) { $event.preventDefault(); createForm.descriptionMode = 'write'; createFocus('#new-body') }"
+                          @input="createTitleInput($el)" x-effect="createForm.title; createForm.templateID; $nextTick(() => createAutosize($el))"></textarea>
+                <label for="new-body" class="sr-only">Description</label>
+                <textarea id="new-body" x-show="createForm.descriptionMode === 'write'" class="nt-desc" x-model="createForm.body" rows="5"
+                          placeholder="Context, acceptance criteria or links. Markdown works."
+                          x-effect="createForm.body; createForm.descriptionMode; createForm.templateID; $nextTick(() => createAutosize($el, 110, 360))"></textarea>
+                <div id="new-markdown-panel" x-show="createForm.descriptionMode === 'preview'" class="nt-md" tabindex="0" role="region" aria-label="Description preview">
+                  <p x-show="!createForm.body.trim()" class="nt-muted">Nothing to preview yet.</p>
+                  <div class="ticket-prose" x-effect="if (createForm.descriptionMode === 'preview') $el.innerHTML = renderMarkdown(createForm.body)"></div>
+                </div>
+                <div class="nt-desc-bar">
+                  <span>Markdown</span>
+                  <button type="button" class="nt-ghost" @click="createForm.descriptionMode = createForm.descriptionMode === 'write' ? 'preview' : 'write'; if (createForm.descriptionMode === 'write') createFocus('#new-body')">
+                    <svg x-show="createForm.descriptionMode === 'write'" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <svg x-show="createForm.descriptionMode === 'preview'" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>
+                    <span x-text="createForm.descriptionMode === 'write' ? 'Preview' : 'Write'"></span>
+                  </button>
+                </div>
+                <p x-show="createForm.kind === 'epic'" class="nt-note">An epic stays Open until you start its supervisor. It has no workflow, branch or schedule.</p>
+                <template x-if="!createForm.templateID && createInputs().length">
+                  <section aria-labelledby="new-workflow-inputs" class="nt-section">
+                    <div class="nt-section-head">
+                      <h2 id="new-workflow-inputs" class="nt-label">Workflow inputs</h2>
+                      <template x-if="createTemplates().find(t => t.pipeline === createWorkflowName())">
+                        <p class="nt-note">The <button type="button" class="nt-link" @click="createPickTemplate(createTemplates().find(t => t.pipeline === createWorkflowName()).id)"
+                                 x-text="createTemplates().find(t => t.pipeline === createWorkflowName()).name"></button> template fills these for you</p>
+                      </template>
+                    </div>
+                    <div x-html="createInputControls"></div>
+                  </section>
+                </template>
+              </div>
+
+              <!-- Template -->
+              <div x-show="createForm.templateID" class="nt-tbody">
+                <p x-show="createTemplate()" class="nt-lead">
+                  <span class="nt-tone" :class="createTemplateInfo(createTemplate()).pushes ? 'nt-tone--push' : 'nt-tone--local'"
+                        x-text="(createTemplateInfo(createTemplate()).pushes ? 'May push' : 'Stays local') + ' · '"></span><span x-text="createTemplate()?.description || createTemplateInfo(createTemplate()).effect"></span>
+                </p>
+                <template x-if="createForm.templateID && createInputs().length">
+                  <div x-html="createInputControls"></div>
+                </template>
+                <template x-if="createForm.templateID && createTemplatePreview()">
+                  <section aria-labelledby="new-template-preview" class="nt-preview">
+                    <div>
+                      <h2 id="new-template-preview" class="nt-eyebrow" x-text="createForm.followUp?.mode === 'in_place' ? 'Kontora will run' : 'Kontora will create'"></h2>
+                      <p class="nt-preview-title" x-text="createTemplatePreview()?.title"></p>
+                    </div>
+                    <dl class="nt-dl">
+                      <div x-show="createRepoFields().path"><dt>Project</dt><dd x-text="[createProject()?.name, createRepoFields().path].filter(Boolean).join(' · ')"></dd></div>
+                      <div x-show="createCheckoutLocked()"><dt>Branch</dt><dd x-text="createRepoFields().branch + ' → ' + createRepoFields().base_branch"></dd></div>
+                      <div x-show="createBranchDetails()"><dt>Starts at</dt><dd x-text="createBranchDetails()?.sha.slice(0, 7) + ' · ' + (createBranchDetails()?.source === 'origin' ? 'origin/' : 'local ') + createBranchDetails()?.branch"></dd></div>
+                      <div x-show="createCurrentPreview()?.worktree"><dt>Checkout</dt><dd x-text="createCurrentPreview()?.worktree + ' · ' + createCurrentPreview()?.branch + ' @ ' + (createCurrentPreview()?.head || '').slice(0, 7)"></dd></div>
+                      <div x-show="createForm.followUp?.mode === 'in_place'"><dt>Agent</dt><dd x-text="createCurrentPreview()?.agent"></dd></div>
+                      <div><dt>Workflow</dt><dd x-text="[createWorkflowName(), (createWorkflowSummary().match(/(\d+ stages?)$/) || [])[1]].filter(Boolean).join(' · ')"></dd></div>
+                      <div x-show="createCurrentPreview()?.host || createCurrentPreview()?.instance"><dt>Machine</dt><dd x-text="[createCurrentPreview()?.host, createCurrentPreview()?.instance].filter((v, i, all) => v && all.indexOf(v) === i).join(' · ')"></dd></div>
+                    </dl>
+                    <p x-show="createCurrentPreview()?.blockers?.length" role="alert" class="nt-preview-warn" x-text="createCurrentPreview()?.blockers?.join(' ')"></p>
+                    <button type="button" x-show="createCurrentPreview()?.alternatives?.includes('linked')" class="nt-btn nt-btn--ghost nt-btn--outline"
+                            @click="createSetFollowUpMode('linked')">Create a linked ticket instead</button>
+                    <template x-if="createForm.followUp && createCurrentPreview()?.warnings?.length">
+                      <p role="status" class="nt-preview-warn" x-text="createCurrentPreview()?.warnings?.join(' ')"></p>
+                    </template>
+                    <details x-show="createTemplatePreview()?.body" class="nt-details">
+                      <summary>Generated body<span x-text="createTemplateBodyLineLabel()"></span></summary>
+                      <pre class="nt-pre" x-text="createTemplatePreview()?.body"></pre>
+                    </details>
+                  </section>
+                </template>
+              </div>
+
+              <!-- Run settings -->
+              <div class="nt-pills" role="group" aria-label="Run settings">
+                <button type="button" x-show="createProjectPillShown()" class="nt-pill" data-new-anchor="project" aria-haspopup="dialog" aria-controls="new-project-pop"
+                        :aria-expanded="String(createPopover === 'project')" :aria-label="'Project: ' + createProjectPillValue()"
+                        :data-set="String(!!createRepoFields().path)" :aria-invalid="createProjectPillInvalid() ? 'true' : null"
+                        :aria-describedby="createProjectPillInvalid() ? 'new-project-error' : null" :title="createRepoFields().path || null"
+                        @click="toggleCreatePopover('project')">
+                  <svg x-show="!createCheckoutLocked()" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V5a2 2 0 0 1 2-2h3l3 3h7a2 2 0 0 1 2 2v3M5 21h14a2 2 0 0 0 1.9-1.4l2.1-7A1.2 1.2 0 0 0 21.8 11H7a2 2 0 0 0-1.9 1.4L3 19a1.6 1.6 0 0 0 2 2Z"/></svg>
+                  <svg x-show="createCheckoutLocked()" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                  <span class="nt-pill-k">Project</span>
+                  <span class="nt-pill-v" :class="!createProject() && createRepoFields().path && 'font-mono'" x-text="createProjectPillValue()"></span>
+                </button>
+                <button type="button" id="new-pipeline" x-show="!createForm.templateID && createForm.kind !== 'epic'" class="nt-pill" data-new-anchor="workflow" aria-haspopup="dialog" aria-controls="new-workflow-pop"
+                        :aria-expanded="String(createPopover === 'workflow')" :aria-label="'Workflow: ' + createWorkflowPillValue()" aria-describedby="new-workflow-source"
+                        :data-set="String(createForm.pipelineChoice !== 'inherit')" :title="createWorkflowPillTitle()" @click="toggleCreatePopover('workflow')">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 8v8m2 1a11 11 0 0 0 9-9"/></svg>
+                  <span class="nt-pill-k">Workflow</span>
+                  <span class="nt-pill-v" :class="createForm.pipeline && createForm.pipelineChoice !== 'none' && 'font-mono'" x-text="createWorkflowPillValue()"></span>
+                </button>
+                <span id="new-workflow-source" class="sr-only" x-text="createForm.pipelineChoice === 'inherit' ? inheritedPipelineLabel(createPipelineDefaults()) : createWorkflowSummary()"></span>
+                <label id="new-agent-label" :for="agentPickerTriggerID('create')" class="sr-only">Agent</label>
+                <div class="nt-agent" x-data="{ pickerHost: 'create' }" x-html="agentPickerControl"></div>
+                <button type="button" x-show="createBranchPillShown()" class="nt-pill" data-new-anchor="branch" aria-haspopup="dialog" aria-controls="new-branch-pop"
+                        :aria-expanded="String(createPopover === 'branch')" :aria-label="'Branch: ' + createBranchPillValue()"
+                        :data-set="String(!!(createRepoFields().branch || createRepoFields().base_branch))" @click="toggleCreatePopover('branch')">
+                  <svg x-show="!createCheckoutLocked()" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
+                  <svg x-show="createCheckoutLocked()" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                  <span class="nt-pill-k">Branch</span>
+                  <span class="nt-pill-v" :class="(createRepoFields().branch || createRepoFields().base_branch) && 'font-mono'" x-text="createBranchPillValue()"></span>
+                </button>
+              </div>
+              <p x-show="createProjectPillInvalid()" id="new-project-error" class="nt-pills-err">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3h.01"/></svg>
+                <span x-text="createForm.templateID ? 'Choose a project to run this template in.' : 'Choose a project for this ticket.'"></span>
+              </p>
+
+              <!-- The daemon, not the title field, determines the filename. -->
+              <section x-show="createShowFile" class="nt-file" aria-labelledby="new-file-title">
+                <header class="nt-file-head"><h2 id="new-file-title">File preview</h2><span class="font-mono" :title="configCache?.tickets_dir || null" x-text="createTicketsDirTail() + ' · name assigned on save'"></span></header>
+                <pre tabindex="0" aria-label="Markdown file contents"><template x-for="line in createPreviewLines" :key="line.key"><span :class="line.hue && 'text-st-open'" x-text="line.text"></span></template></pre>
+              </section>
+
+              <!-- Template picker -->
+              <div id="new-template-picker" :hidden="createPopover !== 'template'" data-new-popover="template" class="nt-pop nt-picker" role="dialog" aria-label="Choose a template">
+                <div class="nt-picker-list">
+                  <div class="nt-pop-search">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+                    <input id="new-template-search" type="text" class="nt-input" placeholder="Search templates" aria-label="Search templates" autocomplete="off" spellcheck="false"
+                           role="combobox" aria-expanded="true" aria-controls="new-template-list" aria-autocomplete="list"
+                           :aria-activedescendant="createPickerRows().length ? createPickerOptionID(Math.min(createPickerActive, createPickerRows().length - 1)) : null"
+                           :value="createPickerQuery" @input="createSetPickerQuery($event.target.value)" @keydown="createListKey($event, 'template')">
+                    <span class="nt-count font-mono" aria-hidden="true" x-text="createPickerRows().length"></span>
+                  </div>
+                  <div id="new-template-list" class="nt-pop-list" role="listbox" aria-label="Templates">
+                    <template x-for="(group, gi) in createPickerGroups()" :key="gi + ':' + group.label">
+                      <div role="group" :aria-label="group.label || null">
+                        <span x-show="group.label" class="nt-group-label" aria-hidden="true" x-text="group.label"></span>
+                        <template x-for="row in group.rows" :key="row.id || '-'">
+                          <div role="option" class="nt-opt" :id="createPickerOptionID(row.index)" :aria-selected="String(row.index === createPickerActive)"
+                               :aria-label="[row.name, row.info.pushes && row.id ? 'may push' : '', row.info.badge ? 'needs ' + row.info.badge : ''].filter(Boolean).join(' · ')"
+                               @mousemove="createPickerActive = row.index" @click="createPickTemplate(row.id)">
+                            <span class="nt-tile" :data-pipe-color="row.info.color" x-html="createIcon(row.info.icon, 13)"></span>
+                            <span class="nt-opt-name" x-text="row.name"></span>
+                            <span x-show="row.id && row.info.pushes" class="nt-push" role="img" aria-label="May push" title="May push">
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+                            </span>
+                            <span x-show="row.info.badge" class="nt-badge" x-text="row.info.badge"></span>
+                            <svg x-show="row.id === createForm.templateID" class="nt-opt-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                          </div>
+                        </template>
+                      </div>
+                    </template>
+                    <div x-show="createPickerEmpty()" class="nt-picker-empty">
+                      <span x-text="createPickerEmpty()"></span>
+                      <span class="font-mono nt-muted">Templates live under templates: in config.yaml</span>
+                    </div>
+                  </div>
+                  <div class="nt-picker-foot">
+                    <span class="nt-keys" aria-hidden="true">↑↓ move</span><span class="nt-keys" aria-hidden="true">⏎ use</span><span class="nt-keys" aria-hidden="true">esc close</span>
+                    <button type="button" @click="closeCreatePopover(false); $refs.uploadInput.click()" class="nt-ghost" aria-label="Import .md files" aria-describedby="new-import-help">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5M5 20h14"/></svg>
+                      Import .md
+                    </button>
+                    <span id="new-import-help" class="sr-only">Valid files are imported immediately as Open tickets. This form stays unchanged.</span>
+                  </div>
+                </div>
+                <template x-if="createPickerActiveRow()">
+                  <div class="nt-detail">
+                    <div class="nt-detail-head">
+                      <h2 x-text="createPickerActiveRow().name"></h2>
+                      <span class="font-mono nt-muted" x-text="createPickerActiveRow().info.pipeline"></span>
+                    </div>
+                    <p x-text="createPickerActiveRow().info.description"></p>
+                    <div x-show="createPickerActiveRow().info.needs.length" class="nt-needs">
+                      <span class="nt-eyebrow">You fill in</span>
+                      <template x-for="need in createPickerActiveRow().info.needs" :key="need.label">
+                        <span class="nt-need"><span x-text="need.label"></span><span x-text="need.help"></span></span>
+                      </template>
+                    </div>
+                    <div class="nt-callout" :class="createPickerActiveRow().info.pushes ? 'nt-callout--push' : 'nt-callout--local'">
+                      <b x-text="createPickerActiveRow().info.pushes ? 'May push' : 'Stays local'"></b><span x-text="createPickerActiveRow().info.effect"></span>
+                    </div>
+                    <div class="nt-detail-actions">
+                      <button type="button" class="nt-btn nt-btn--primary" @click="createPickTemplate(createPickerActiveRow().id)">Use template<kbd class="nt-kbd" aria-hidden="true">⏎</kbd></button>
+                    </div>
                   </div>
                 </template>
               </div>
-              <p x-show="configCache && !(configCache.templates || []).length" class="settings-help">No templates yet<span x-show="!isMobile">. Add them under <code>templates:</code> in config.yaml.</span></p>
-              <p x-show="configCache && (configCache.templates || []).length && !createTemplates().length && !createForm.followUp" class="settings-help">No template is available for this project.</p>
-              <p x-show="createTemplate()?.description" class="settings-help new-template-help" x-text="createTemplate()?.description"></p>
-            </section>
-            <div class="new-form-grid">
-              <div class="new-form-main">
-                <p x-show="createUploadReceipt" role="status" class="new-message" x-text="createUploadReceipt"></p>
-                <aside x-show="createForm.openedFromLink" class="new-message new-link-notice">
-                  <div class="min-w-0 flex-1">
-                    <p>Opened from a link. Check the preview, then create the ticket. The link does not create anything by itself.</p>
-                    <p x-show="!isMobile" class="mt-1 font-mono text-xs text-tx-3" x-text="createForm.openedFromLink"></p>
-                  </div>
-                  <button type="button" @click="createForm.openedFromLink = ''" aria-label="Dismiss link notice" class="new-notice-dismiss">×</button>
-                </aside>
-                <aside x-show="createForm.followUp" class="new-message new-link-notice" data-follow-up-notice aria-label="Follow-up">
-                  <div class="min-w-0 flex-1">
-                    <p>Follow-up of <code x-text="createForm.followUp?.source"></code><span x-show="createForm.followUp?.delivery" x-text="' · ' + followUpDeliveryLabel(createForm.followUp?.delivery)"></span></p>
-                    <div x-show="createFollowUpModes().length > 1" class="new-segments mt-2" role="group" aria-label="How the follow-up runs">
-                      <template x-for="mode in createFollowUpModes()" :key="mode">
-                        <button type="button" :class="isMobile && 'min-h-11'" :aria-pressed="createForm.followUp?.mode === mode" :disabled="createSubmitting"
-                                @click="createSetFollowUpMode(mode)" x-text="mode === 'in_place' ? 'Run here' : 'New linked ticket'"></button>
-                      </template>
-                    </div>
-                    <p class="settings-help mt-1" x-text="createForm.followUp?.mode === 'in_place' ? 'Runs one agent in the checkout of ' + createForm.followUp?.source + '. Its history stays; it returns to Human review with the action recorded separately.' : 'Creates an Open draft linked to ' + createForm.followUp?.source + '. The draft gets its own checkout when it runs.'"></p>
-                  </div>
-                  <button type="button" @click="createClearFollowUp()" aria-label="Stop the follow-up" class="new-notice-dismiss">×</button>
-                </aside>
-                <p x-show="createError" role="alert" class="new-message text-err whitespace-pre-wrap" x-text="createError"></p>
-                <p x-show="createSubmitting" role="status" class="new-message"><span x-text="createPRDetails() ? 'Checking the pull request on GitHub.' : createBranchDetails() ? 'Checking the branch on the daemon host.' : 'Creating ticket.'"></span> Leaving this page does not cancel the request.</p>
-                <fieldset :disabled="createSubmitting" class="new-form-fields">
-                  <section class="settings-panel new-ticket-card" aria-label="Ticket">
-                    <header x-show="!isMobile" class="settings-card-head">
-                      <span class="settings-card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm0 0v6h6"/></svg></span>
-                      <div><h2>Ticket</h2><p>What needs doing, and in which repository.</p></div>
-                    </header>
-                    <div x-show="!createForm.templateID" class="settings-row new-title-row">
-                      <div :class="isMobile && 'sr-only'"><label for="new-title" class="settings-label">Title</label></div>
-                      <input id="new-title" class="new-input" x-model="createForm.title" type="text" :required="!createForm.templateID" placeholder="Short, descriptive ticket title">
-                    </div>
-                    <div x-show="!createForm.templateID || createTemplateNeedsPath()" class="settings-row new-picker-row" x-data="{ open: false }"
-                         @keydown.escape="if (open) { $event.stopPropagation(); open = false; $refs.newProjectTrigger.focus() }">
-                      <div class="new-row-name"><span id="new-project-label" class="settings-label">Project</span><code class="settings-key">path</code></div>
-                      <div>
-                        <button type="button" class="new-picker-trigger" x-ref="newProjectTrigger" aria-labelledby="new-project-label new-project-value" aria-controls="new-project-options" :aria-expanded="open"
-                                :aria-description="createProject() ? createRepoFields().path : null"
-                                @click="open = !open; if (open) $nextTick(() => $refs.newPath.focus())">
-                          <svg class="new-picker-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 19V5a2 2 0 0 1 2-2h3l3 3h7a2 2 0 0 1 2 2v3M5 21h14a2 2 0 0 0 1.9-1.4l2.1-7A1.2 1.2 0 0 0 21.8 11H7a2 2 0 0 0-1.9 1.4L3 19a1.6 1.6 0 0 0 2 2Z"/></svg>
-                          <span class="new-picker-copy">
-                            <span id="new-project-value" :class="!createProject() && createRepoFields().path && 'font-mono'" x-text="createProject()?.name || createRepoFields().path || 'Choose a project'"></span>
-                            <small x-show="createProject()" x-text="createRepoFields().path"></small>
-                          </span>
-                          <span class="new-chevron" aria-hidden="true"></span>
-                        </button>
-                        <div id="new-project-options" :hidden="!open" class="new-picker-options">
-                          <label for="new-path" class="settings-label">Repository path</label>
-                          <input id="new-path" x-ref="newPath" class="new-input font-mono" :value="createRepoFields().path" @input="createSetRepoField('path', $event.target.value)"
-                                 type="text" :aria-required="!createForm.templateID || createTemplateNeedsPath()" :readonly="createCheckoutLocked()" placeholder="~/projects/myrepo" aria-describedby="new-path-help">
-                          <p id="new-path-help" class="settings-help" x-text="createPRDetails() ? 'Filled from ' + createPRDetails().repo + '#' + createPRDetails().number + '. Clear the pull request link to edit the path.' : createBranchDetails() ? 'Filled from project ' + createBranchDetails().project + '. Change the branch input to edit the path.' : 'Type any repository path on the daemon host. ~/ refers to the daemon user’s home directory.'"></p>
-                          <div x-show="!createCheckoutLocked() && configCache?.projects?.length" class="new-options-list" role="group" aria-label="Configured projects" @keydown="createChoiceKey($event)">
-                            <template x-for="project in configCache?.projects || []" :key="project.path">
-                              <button type="button" class="new-option" :aria-pressed="createProject() === project" @click="createSetRepoField('path', project.path); open = false; $refs.newProjectTrigger.focus()">
-                                <span x-text="project.name"></span><small x-text="project.path"></small>
-                              </button>
-                            </template>
-                          </div>
-                        </div>
-                        <p x-show="!isMobile && !open" class="settings-help mt-1.5">Pick a configured project or enter a repository path on the daemon host.</p>
-                      </div>
-                    </div>
-                    <div x-show="!createForm.templateID" class="settings-row new-description-row">
-                      <div><label for="new-body" class="settings-label">Description</label></div>
-                      <div class="new-editor">
-                        <div class="new-editor-bar">
-                          <div class="new-segments" role="tablist" aria-label="Description mode"
-                               @keydown.arrow-left.prevent="createForm.descriptionMode = 'write'; $refs.newWrite.focus()"
-                               @keydown.arrow-right.prevent="createForm.descriptionMode = 'preview'; $refs.newMarkdownPreview.focus()">
-                            <button id="new-write" type="button" role="tab" x-ref="newWrite" :aria-selected="createForm.descriptionMode === 'write'" :tabindex="createForm.descriptionMode === 'write' ? 0 : -1"
-                                    @click="createForm.descriptionMode = 'write'" aria-controls="new-write-panel">Write</button>
-                            <button id="new-markdown-preview" type="button" role="tab" x-ref="newMarkdownPreview" :aria-selected="createForm.descriptionMode === 'preview'" :tabindex="createForm.descriptionMode === 'preview' ? 0 : -1"
-                                    @click="createForm.descriptionMode = 'preview'" aria-controls="new-markdown-panel">Preview</button>
-                          </div>
-                          <span x-show="!isMobile" class="settings-help">Markdown</span>
-                        </div>
-                        <div id="new-write-panel" role="tabpanel" aria-labelledby="new-write" x-show="createForm.descriptionMode === 'write'">
-                          <textarea id="new-body" x-model="createForm.body" rows="6" placeholder="Acceptance criteria, context, or links."></textarea>
-                        </div>
-                        <div id="new-markdown-panel" role="tabpanel" aria-labelledby="new-markdown-preview" tabindex="0" x-show="createForm.descriptionMode === 'preview'">
-                          <p x-show="!createForm.body.trim()" class="text-tx-3">Nothing to preview yet.</p>
-                          <div class="ticket-prose" x-effect="if (createForm.descriptionMode === 'preview') $el.innerHTML = renderMarkdown(createForm.body)"></div>
-                        </div>
-                      </div>
-                    </div>
-                    <template x-if="createForm.templateID && createInputs().length">
-                      <div class="new-inputs" x-html="createInputControls"></div>
-                    </template>
-                    <p x-show="createForm.templateID && !createTemplatePreview()" class="new-inputs text-sm text-tx-3"
-                       role="status" x-text="createTemplatePreviewHint()"></p>
-                    <template x-if="createForm.templateID && createTemplatePreview()">
-                      <section aria-labelledby="new-template-preview" class="new-inputs space-y-2.5">
-                        <h2 id="new-template-preview" class="text-sm font-semibold text-tx-3" x-text="createForm.followUp?.mode === 'in_place' ? 'Kontora will run' : 'Kontora will create'"></h2>
-                        <p class="font-semibold text-[15px] text-tx-hi" x-text="createTemplatePreview()?.title"></p>
-                        <dl class="new-template-summary">
-                          <dt>Project</dt><dd class="font-mono" x-text="createRepoFields().path || 'Choose a path'"></dd>
-                          <dt x-show="createCheckoutLocked()">Branch</dt>
-                          <dd x-show="createCheckoutLocked()" class="font-mono" x-text="createRepoFields().branch + ' → ' + createRepoFields().base_branch"></dd>
-                          <dt x-show="createBranchDetails()">Starts at</dt>
-                          <dd x-show="createBranchDetails()" class="font-mono" x-text="createBranchDetails()?.sha.slice(0, 7) + ' · ' + (createBranchDetails()?.source === 'origin' ? 'origin/' : 'local ') + createBranchDetails()?.branch"></dd>
-                          <dt x-show="createCurrentPreview()?.worktree">Checkout</dt>
-                          <dd x-show="createCurrentPreview()?.worktree" class="font-mono" x-text="createCurrentPreview()?.worktree + ' · ' + createCurrentPreview()?.branch + ' @ ' + (createCurrentPreview()?.head || '').slice(0, 7)"></dd>
-                          <dt x-show="createForm.followUp?.mode === 'in_place'">Agent</dt>
-                          <dd x-show="createForm.followUp?.mode === 'in_place'" class="font-mono" x-text="createCurrentPreview()?.agent"></dd>
-                          <dt>Workflow</dt><dd x-text="createWorkflowName()"></dd>
-                          <dt>Machine</dt><dd class="font-mono" x-text="[createCurrentPreview()?.host, createCurrentPreview()?.instance].filter((v, i, all) => v && all.indexOf(v) === i).join(' · ')"></dd>
-                        </dl>
-                        <p x-show="createCurrentPreview()?.blockers?.length" role="alert" class="text-sm text-warn" x-text="createCurrentPreview()?.blockers?.join(' ')"></p>
-                        <button type="button" x-show="createCurrentPreview()?.alternatives?.includes('linked')" class="btn-outline" :class="isMobile && 'min-h-11'"
-                                @click="createSetFollowUpMode('linked')">Create a linked ticket instead</button>
-                        <template x-if="createForm.followUp && createCurrentPreview()?.warnings?.length">
-                          <p role="status" class="text-sm text-warn" x-text="createCurrentPreview()?.warnings?.join(' ')"></p>
-                        </template>
-                        <details x-show="createTemplatePreview()?.body">
-                          <summary class="text-sm text-accent-bright cursor-pointer">Generated body<span x-text="createTemplateBodyLineLabel()"></span></summary>
-                          <pre class="new-file-text" x-text="createTemplatePreview()?.body"></pre>
-                        </details>
-                      </section>
-                    </template>
-                  </section>
 
-                  <section class="settings-panel new-run-card" aria-labelledby="new-run-title">
-                    <header class="settings-card-head">
-                      <span x-show="!isMobile" class="settings-card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></span>
-                      <div><h2 id="new-run-title">Run settings</h2><p x-show="!isMobile">Defaults come from the project. Change them only if this ticket differs.</p></div>
-                    </header>
-                    <div class="new-inset">
-                      <div x-show="!createForm.templateID" class="settings-row new-picker-row" x-data="{ open: false }"
-                           @keydown.escape="if (isMobile && open) { $event.stopPropagation(); open = false; $refs.newKindTrigger.focus() }">
-                        <div class="new-row-name"><span id="new-kind-label" class="settings-label">Kind</span><code class="settings-key">kind</code></div>
-                        <div>
-                          <button x-show="isMobile" type="button" class="new-picker-trigger" x-ref="newKindTrigger" aria-labelledby="new-kind-label new-kind-value" :aria-expanded="open" aria-controls="new-kind-options"
-                                  @click="open = !open; if (open) $nextTick(() => $el.nextElementSibling.querySelector('[aria-pressed=true]').focus())">
-                            <span id="new-kind-value" class="new-picker-copy" x-text="createForm.kind === 'epic' ? 'Epic' : 'Ticket'"></span><span class="new-chevron" aria-hidden="true"></span>
-                          </button>
-                          <div id="new-kind-options" :hidden="isMobile && !open" class="new-segments" role="group" aria-labelledby="new-kind-label">
-                            <template x-for="k in [{ value: '', label: 'Ticket' }, { value: 'epic', label: 'Epic' }]" :key="k.label">
-                              <button type="button" @click="createForm.kind = k.value; syncCreatePipeline(); if (isMobile) { open = false; $refs.newKindTrigger.focus() }"
-                                      :aria-pressed="createForm.kind === k.value" x-text="k.label"></button>
-                            </template>
-                          </div>
-                          <p x-show="createForm.kind === 'epic'" class="settings-help mt-1.5">An epic stays Open until you start its supervisor. It has no workflow or schedule.</p>
-                        </div>
-                      </div>
-                      <div x-show="!createForm.templateID && createForm.kind !== 'epic'" class="settings-row new-picker-row" x-data="{ open: false }"
-                           @click.outside="open = false" @focusout="if ($event.relatedTarget && !$el.contains($event.relatedTarget)) open = false"
-                           @keydown.escape="if (open) { $event.stopPropagation(); open = false; $refs.newWorkflow.focus() }">
-                        <div class="new-row-name"><span id="new-workflow-label" class="settings-label">Workflow</span><code class="settings-key">pipeline</code></div>
-                        <div>
-                          <button id="new-pipeline" type="button" class="new-picker-trigger" x-ref="newWorkflow" aria-labelledby="new-workflow-label new-workflow-value"
-                                  aria-describedby="new-workflow-source" :aria-expanded="open" aria-controls="new-workflow-options"
-                                  @click="open = !open; if (open) $nextTick(() => ($refs.newWorkflowOptions.querySelector('[aria-pressed=true]') || $refs.newWorkflowOptions.querySelector('button'))?.focus())">
-                            <svg class="new-picker-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 8v8m2 1a11 11 0 0 0 9-9"/></svg>
-                            <span class="new-picker-copy"><span id="new-workflow-value" :class="isMobile && createWorkflowName() && 'font-mono'" x-text="createWorkflowName() || 'No workflow'"></span><small x-text="createWorkflowSummary()"></small></span>
-                            <span class="new-chevron" aria-hidden="true"></span>
-                          </button>
-                          <div id="new-workflow-options" x-ref="newWorkflowOptions" :hidden="!open" class="new-picker-options new-options-list" role="group" aria-labelledby="new-workflow-label" @keydown="createChoiceKey($event)">
-                            <template x-for="item in createWorkflowChoices()" :key="item.value">
-                              <button type="button" class="new-option" :data-workflow-choice="item.value" :aria-pressed="createForm.pipelineChoice === item.value"
-                                      @click="chooseCreateWorkflow(item.value); open = false; $refs.newWorkflow.focus()" x-text="item.label"></button>
-                            </template>
-                          </div>
-                          <span id="new-workflow-source" class="sr-only" x-text="createForm.pipelineChoice === 'inherit' ? inheritedPipelineLabel(createPipelineDefaults()) : createWorkflowSummary()"></span>
-                        </div>
-                      </div>
-                      <div class="settings-row new-picker-row">
-                        <div class="new-row-name"><label id="new-agent-label" :for="agentPickerTriggerID('create')" class="settings-label">Agent</label><code class="settings-key">agent</code></div>
-                        <div x-data="{ pickerHost: 'create' }" x-html="agentPickerControl"></div>
-                      </div>
-                      <div x-show="!createForm.templateID" class="settings-row new-picker-row new-branch-row" x-data="{ open: false }"
-                           @keydown.escape="if (isMobile && open) { $event.stopPropagation(); open = false; $refs.newBranchTrigger.focus() }">
-                        <div class="new-row-name">
-                          <label id="new-branch-label" for="new-branch" class="settings-label">Branch</label><code class="settings-key">branch</code>
-                        </div>
-                        <div>
-                          <button x-show="isMobile" type="button" class="new-picker-trigger" x-ref="newBranchTrigger" aria-labelledby="new-branch-label new-branch-value" :aria-expanded="open" aria-controls="new-branch-options"
-                                  @click="open = !open; if (open) $nextTick(() => $refs.newBranch.focus())">
-                            <span id="new-branch-value" class="new-picker-copy" :class="createRepoFields().branch && 'font-mono'" x-text="createRepoFields().branch || 'Assigned on first run'"></span>
-                            <span class="new-chevron" aria-hidden="true"></span>
-                          </button>
-                          <div id="new-branch-options" :hidden="isMobile && !open">
-                            <input id="new-branch" x-ref="newBranch" class="new-input font-mono" :value="createRepoFields().branch" @input="createSetRepoField('branch', $event.target.value)"
-                                   type="text" :readonly="createCheckoutLocked()" placeholder="Assigned on first run" aria-describedby="new-branch-help">
-                            <p id="new-branch-help" class="settings-help mt-1.5" x-text="createPRDetails() ? 'From PR #' + createPRDetails().number + '. The worktree starts from this branch on GitHub.' : createBranchDetails() ? 'From the branch input. The worktree starts at ' + createBranchDetails().sha.slice(0, 7) + '.' : 'Set it only to override automatic naming.'"></p>
-                            <details class="new-base-branch">
-                              <summary class="settings-label">Base branch<span x-show="createRepoFields().base_branch" class="settings-key ml-2" x-text="createRepoFields().base_branch"></span></summary>
-                              <input id="new-base-branch" class="new-input font-mono" aria-label="Base branch" :value="createRepoFields().base_branch" @input="createSetRepoField('base_branch', $event.target.value)"
-                                     type="text" :readonly="createCheckoutLocked()" placeholder="Repository default" aria-describedby="new-base-branch-help">
-                              <p id="new-base-branch-help" class="settings-help mt-1.5" x-text="createBranchDetails() ? 'From the branch input. The work merges from this branch on origin; the checkout does not start from it.' : 'Branch the work branch starts from. Leave it empty to use the repository’s default branch.'"></p>
-                            </details>
-                          </div>
-                        </div>
-                      </div>
-                      <template x-if="!createForm.templateID && createInputs().length">
-                        <section aria-labelledby="new-workflow-inputs" class="new-inputs space-y-2.5">
-                          <h3 id="new-workflow-inputs" class="font-semibold text-tx-hi">Workflow inputs</h3>
-                          <div x-html="createInputControls"></div>
-                        </section>
-                      </template>
+              <!-- Project -->
+              <div id="new-project-pop" :hidden="createPopover !== 'project'" data-new-popover="project" class="nt-pop nt-pop--list" role="dialog" aria-label="Project">
+                <div class="nt-pop-search">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+                  <input id="new-path" type="text" class="nt-input font-mono" placeholder="Project name or repository path" aria-label="Project name or repository path"
+                         autocomplete="off" autocapitalize="none" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="new-project-options" aria-autocomplete="list"
+                         :readonly="createCheckoutLocked()" :value="createCheckoutLocked() ? createRepoFields().path : createProjectQuery"
+                         :aria-activedescendant="!createCheckoutLocked() && createProjectOptions().length ? 'new-project-option-' + Math.min(createProjectActive, createProjectOptions().length - 1) : null"
+                         @input="createSetProjectQuery($event.target.value)" @keydown="if (!createCheckoutLocked()) createListKey($event, 'project')">
+                </div>
+                <div id="new-project-options" x-show="!createCheckoutLocked()" class="nt-pop-list" role="listbox" aria-label="Configured projects">
+                  <template x-for="(option, i) in createProjectOptions()" :key="option.key">
+                    <div role="option" class="nt-opt" :id="'new-project-option-' + i" :aria-selected="String(i === createProjectActive)"
+                         @mousemove="createProjectActive = i" @click="createChooseProject(option.path)">
+                      <span class="nt-opt-name" :class="option.use && 'font-mono'" x-text="option.name"></span>
+                      <span class="nt-opt-meta" x-text="option.meta"></span>
+                      <svg x-show="option.current" class="nt-opt-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
                     </div>
-                  </section>
-
-                  <section x-show="!createForm.followUp && (createForm.templateID || createForm.kind !== 'epic')" class="settings-panel new-start-card" aria-labelledby="new-start-title">
-                    <header class="settings-card-head">
-                      <span x-show="!isMobile" class="settings-card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m8 5 12 7-12 7z"/></svg></span>
-                      <div><h2 id="new-start-title">When it starts</h2></div>
-                    </header>
-                    <div class="settings-row new-start-row">
-                      <div x-show="!isMobile"><span class="settings-label">Start</span><code class="settings-key">status</code></div>
-                      <div>
-                        <div id="new-status" x-show="!createSchedulePinned()" class="new-status-options" role="radiogroup" aria-labelledby="new-start-title">
-                          <label>
-                            <input type="radio" name="new-status" value="open" x-model="createForm.status" aria-labelledby="new-draft-label" :aria-describedby="isMobile ? 'new-start-consequence' : 'new-draft-help'">
-                            <span><strong id="new-draft-label">Save as draft</strong><small id="new-draft-help">Stays Open. Nothing runs until you press Run.</small></span>
-                          </label>
-                          <label>
-                            <input type="radio" name="new-status" value="todo" x-model="createForm.status" aria-labelledby="new-queue-label" :aria-describedby="isMobile ? 'new-start-consequence' : 'new-queue-help'">
-                            <span><strong id="new-queue-label">Queue it</strong><small id="new-queue-help">Moves to Todo and requests pickup, even when automatic pickup is off.</small></span>
-                          </label>
-                        </div>
-                        <p id="new-start-consequence" class="settings-help" x-show="isMobile || createSchedulePinned()"
-                           x-text="createSchedulePinned() ? 'Open until scheduled time' : createEffectiveStatus() === 'todo' ? 'Moves to Todo and requests pickup, even when automatic pickup is off.' : 'Stays Open. Nothing runs until you press Run.'"></p>
-                        <p x-show="createQueueWarning()" role="status" class="text-sm text-warn mt-2" x-text="createQueueWarning()"></p>
-                      </div>
-                    </div>
-                    <div x-show="!createForm.templateID && createForm.kind !== 'epic'" class="settings-row new-schedule-row">
-                      <div><span id="new-schedule-label" class="settings-label">Schedule</span><code class="settings-key">scheduled_at</code></div>
-                      <div>
-                        <div class="new-segments" role="group" aria-labelledby="new-schedule-label">
-                          <template x-for="m in ['now', 'later']" :key="m">
-                            <button type="button" @click="setCreateScheduleMode(m)" :aria-pressed="createForm.scheduleMode === m" x-text="m === 'now' ? 'Not scheduled' : 'Pick a time'"></button>
-                          </template>
-                        </div>
-                        <template x-if="createSchedulePinned()">
-                          <div class="new-schedule-fields">
-                            <div class="flex gap-1.5 flex-wrap">
-                              <template x-for="p in createSchedulePresets()" :key="p.key">
-                                <button type="button" @click="pickCreatePreset(p)" class="new-chip" :aria-pressed="createPresetSelected(p)" x-text="p.label"></button>
-                              </template>
-                            </div>
-                            <div class="new-form-date">
-                              <input id="new-scheduled-at" class="new-input font-mono" aria-label="Scheduled date and time or delay" aria-describedby="new-schedule-format" :aria-invalid="!!createScheduleError() || null"
-                                     x-model="createForm.scheduled_at" type="text" placeholder="2099-09-01 09:00">
-                              <button type="button" class="btn-outline" aria-label="Pick a date" @click="$refs.createSchedulePicker.showPicker ? $refs.createSchedulePicker.showPicker() : $refs.createSchedulePicker.click()">
-                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4m8-4v4"/></svg>
-                              </button>
-                              <input x-ref="createSchedulePicker" type="datetime-local" :min="scheduleMin()" tabindex="-1" aria-hidden="true" class="sr-only" @change="onCreateSchedulePicked($event.target.value)">
-                            </div>
-                            <p id="new-schedule-format" class="settings-help">Enter a date and time or a delay, such as 24h, 3d, or 2w.</p>
-                            <template x-if="createScheduleEcho()">
-                              <p class="text-xs font-mono text-tx-3"><span class="text-st-open" aria-hidden="true">→</span> <span x-text="[createScheduleEcho().long, createScheduleEcho().zone, createScheduleEcho().distance, createScheduleEcho().rfc].filter(Boolean).join(' · ')"></span></p>
-                            </template>
-                            <p x-show="createScheduleError()" role="alert" class="text-sm text-err" x-text="createScheduleError()"></p>
-                            <p class="settings-help">When due, the daemon moves the ticket to Todo. Automatic pickup must be on for the schedule to request a run.</p>
-                          </div>
-                        </template>
-                      </div>
-                    </div>
-                  </section>
-                </fieldset>
+                  </template>
+                  <p x-show="!createProjectOptions().length" class="nt-picker-empty">No project matches. Type a path that starts with ~/ or /.</p>
+                </div>
+                <p class="nt-pop-foot" x-text="createPRDetails() ? 'Filled from ' + createPRDetails().repo + '#' + createPRDetails().number + '. Clear the pull request link to edit the path.' : createBranchDetails() ? 'Filled from project ' + createBranchDetails().project + '. Change the branch input to edit the path.' : '~/ is the daemon user’s home directory.'"></p>
               </div>
 
-              <!-- The daemon, not the title field, determines the filename. -->
-              <aside x-show="!isMobile" class="new-file-preview settings-panel" aria-labelledby="new-file-title">
-                <header><h2 id="new-file-title" class="side-label">File preview</h2><p class="settings-help">Filename assigned on save</p></header>
-                <pre class="new-file-text" tabindex="0" aria-label="Markdown file contents"><template x-for="line in createPreviewLines" :key="line.key"><span :class="line.hue && 'text-st-open'" x-text="line.text"></span></template></pre>
-              </aside>
-            </div>
-          </div>
-
-          <footer class="new-save-bar">
-            <div x-show="!isMobile || createBlockReason()" class="new-save-state">
-              <p id="new-create-reason" role="status" x-text="createSubmitting ? '' : createBlockReason()"></p>
-              <div x-show="!isMobile && !createSubmitting && !createBlockReason()">
-                <strong>Ready to save</strong>
-                <p class="settings-help">New Markdown file in <code x-text="configCache?.tickets_dir || 'your tickets folder'"></code></p>
+              <!-- Workflow -->
+              <div id="new-workflow-pop" :hidden="createPopover !== 'workflow'" data-new-popover="workflow" class="nt-pop nt-pop--list" role="dialog" aria-label="Workflow">
+                <div id="new-workflow-list" class="nt-pop-list" role="listbox" aria-label="Workflows" tabindex="0"
+                     :aria-activedescendant="'new-workflow-option-' + createWorkflowActive" @keydown="createListKey($event, 'workflow')">
+                  <template x-for="(item, i) in createWorkflowChoices()" :key="item.value">
+                    <div role="option" class="nt-opt" :id="'new-workflow-option-' + i" :data-workflow-choice="item.value" :aria-selected="String(i === createWorkflowActive)"
+                         @mousemove="createWorkflowActive = i" @click="createChooseWorkflow(item.value)">
+                      <span class="nt-opt-name" :class="item.value.startsWith('pipeline:') && 'font-mono'" x-text="createWorkflowChoiceName(item)"></span>
+                      <span x-show="createWorkflowPushes(item)" class="nt-push" role="img" aria-label="May push" title="May push">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+                      </span>
+                      <span x-show="createWorkflowNeeds(item)" class="nt-opt-meta" x-text="createWorkflowNeeds(item)"></span>
+                      <svg x-show="createForm.pipelineChoice === item.value" class="nt-opt-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                    </div>
+                  </template>
+                </div>
+                <p class="nt-pop-foot font-mono" x-text="createWorkflowSummary() || createWorkflowName()"></p>
               </div>
-            </div>
-            <button type="button" x-show="!isMobile || createForm.pr.status === 'changed' || createForm.gitBranch.status === 'changed'" @click="cancelOrCloseCreate()" class="btn-outline"
-                    x-text="createForm.pr.status === 'changed' ? 'Keep previous PR values' : createForm.gitBranch.status === 'changed' ? 'Keep previous branch values' : 'Cancel'"></button>
-            <button type="submit" :disabled="createSubmitting || !!createBlockReason()" aria-describedby="new-create-reason" class="btn-accent mobile-ticket-accent">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
-              <span x-text="createSubmitLabel()"></span>
-            </button>
-          </footer>
-        </form>
+
+              <!-- Branch -->
+              <div id="new-branch-pop" :hidden="createPopover !== 'branch'" data-new-popover="branch" class="nt-pop nt-pop--form" role="dialog" aria-label="Branch">
+                <div class="nt-field">
+                  <label class="nt-label" for="new-branch">Branch</label>
+                  <div class="nt-control">
+                    <input id="new-branch" class="nt-input font-mono" :value="createRepoFields().branch" @input="createSetRepoField('branch', $event.target.value)" @keydown.enter.prevent="closeCreatePopover(true)"
+                           type="text" autocomplete="off" autocapitalize="none" spellcheck="false" :readonly="createCheckoutLocked()" placeholder="Assigned on first run" aria-describedby="new-branch-help">
+                  </div>
+                  <p id="new-branch-help" class="nt-help" x-text="createPRDetails() ? 'From PR #' + createPRDetails().number + '. The worktree starts from this branch on GitHub.' : createBranchDetails() ? 'From the branch input. The worktree starts at ' + createBranchDetails().sha.slice(0, 7) + '.' : 'Set it only to override automatic naming.'"></p>
+                </div>
+                <div class="nt-field">
+                  <label class="nt-label" for="new-base-branch">Base branch</label>
+                  <div class="nt-control">
+                    <input id="new-base-branch" class="nt-input font-mono" :value="createRepoFields().base_branch" @input="createSetRepoField('base_branch', $event.target.value)" @keydown.enter.prevent="closeCreatePopover(true)"
+                           type="text" autocomplete="off" autocapitalize="none" spellcheck="false" :readonly="createCheckoutLocked()" placeholder="Repository default" aria-describedby="new-base-branch-help">
+                  </div>
+                  <p id="new-base-branch-help" class="nt-help" x-text="createBranchDetails() ? 'From the branch input. The work merges from this branch on origin; the checkout does not start from it.' : 'The work branch starts from it. Empty uses the repository’s default branch.'"></p>
+                </div>
+                <div class="nt-pop-actions"><button type="button" class="nt-btn nt-btn--ghost" @click="closeCreatePopover(true)">Done</button></div>
+              </div>
+
+              <!-- Schedule -->
+              <div id="new-schedule-pop" :hidden="createPopover !== 'schedule'" data-new-popover="schedule" class="nt-pop nt-pop--form" role="dialog" aria-labelledby="new-schedule-label">
+                <span id="new-schedule-label" class="nt-label">Move to Todo at</span>
+                <div class="nt-presets" role="group" aria-labelledby="new-schedule-label">
+                  <template x-for="p in createSchedulePresets()" :key="p.key">
+                    <button type="button" class="nt-preset" @click="pickCreatePreset(p)" :aria-pressed="String(createPresetSelected(p))" x-text="p.label"></button>
+                  </template>
+                </div>
+                <div class="nt-field">
+                  <div class="nt-control" :data-state="createScheduleError() && createForm.scheduled_at.trim() ? 'error' : null">
+                    <input id="new-scheduled-at" class="nt-input font-mono" aria-label="Scheduled date and time or delay" aria-describedby="new-schedule-format" :aria-invalid="!!createScheduleError() || null"
+                           x-model="createForm.scheduled_at" type="text" autocomplete="off" placeholder="2026-12-21 09:00, 24h, 3d or 2w" @keydown.enter.prevent="if (createScheduleISO()) closeCreatePopover(true)">
+                    <button type="button" class="nt-clear" aria-label="Pick a date" @click="$refs.createSchedulePicker.showPicker ? $refs.createSchedulePicker.showPicker() : $refs.createSchedulePicker.click()">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4m8-4v4"/></svg>
+                    </button>
+                    <input x-ref="createSchedulePicker" type="datetime-local" :min="scheduleMin()" tabindex="-1" aria-hidden="true" class="sr-only" @change="onCreateSchedulePicked($event.target.value)">
+                  </div>
+                  <p id="new-schedule-format" x-show="!createScheduleEcho() && !createForm.scheduled_at.trim()" class="nt-help">Enter a date and time or a delay, such as 24h, 3d, or 2w.</p>
+                  <template x-if="createScheduleEcho()">
+                    <p class="nt-echo"><span aria-hidden="true">→ </span><span x-text="[createScheduleEcho().long, createScheduleEcho().zone, createScheduleEcho().distance].filter(Boolean).join(' · ')"></span></p>
+                  </template>
+                  <p x-show="createScheduleError() && createForm.scheduled_at.trim()" role="alert" class="nt-help nt-help--err" x-text="createScheduleError()"></p>
+                </div>
+                <p class="nt-help">When due, the daemon moves the ticket to Todo. Automatic pickup must be on for a run to start.</p>
+                <div class="nt-pop-actions"><button type="button" class="nt-btn nt-btn--ghost" @click="closeCreatePopover(true)">Done</button></div>
+              </div>
+            </fieldset>
+
+            <footer class="nt-foot">
+              <div id="new-status" x-show="createStartModesShown()" class="nt-seg nt-start" role="radiogroup" aria-label="When it starts" @keydown="createStartKey($event)">
+                <template x-for="mode in createStartModes()" :key="mode.value">
+                  <button type="button" role="radio" :data-start-mode="mode.value" :aria-checked="String(createStartMode() === mode.value)" :tabindex="createStartMode() === mode.value ? 0 : -1"
+                          :title="mode.title" :disabled="createSubmitting" @click="setCreateStartMode(mode.value)" x-text="mode.label"></button>
+                </template>
+              </div>
+              <button type="button" x-show="createStartModesShown() && createStartMode() === 'schedule'" class="nt-chip" data-new-anchor="schedule" aria-haspopup="dialog" aria-controls="new-schedule-pop"
+                      :aria-expanded="String(createPopover === 'schedule')" :aria-label="'Scheduled time: ' + createScheduleLabel()" :aria-invalid="createScheduleError() && createForm.scheduled_at.trim() ? 'true' : null"
+                      :disabled="createSubmitting" @click="toggleCreatePopover('schedule')">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4m8-4v4"/></svg>
+                <span x-text="createScheduleLabel()"></span>
+              </button>
+              <p id="new-create-reason" role="status" class="nt-hint" :class="createFooterHint().tone === 'warn' && 'nt-hint--warn'" x-text="createFooterHint().text"></p>
+              <span class="nt-spacer"></span>
+              <button type="button" x-show="!isMobile || createForm.pr.status === 'changed' || createForm.gitBranch.status === 'changed'" @click="createCancel()" class="nt-btn nt-btn--ghost"
+                      x-text="createForm.pr.status === 'changed' ? 'Keep previous PR values' : createForm.gitBranch.status === 'changed' ? 'Keep previous branch values' : 'Cancel'"></button>
+              <button type="submit" :disabled="createSubmitting || !!createBlockReason()" aria-describedby="new-create-reason" aria-keyshortcuts="Meta+Enter Control+Enter"
+                      class="nt-btn nt-btn--primary" :aria-busy="createSubmitting">
+                <span x-text="createSubmitLabel()"></span>
+                <kbd class="nt-kbd" aria-hidden="true" x-text="isMac ? '⌘↵' : 'Ctrl ↵'"></kbd>
+              </button>
+            </footer>
+
+          </form>
+        </div>
       </section>
     </template>
 

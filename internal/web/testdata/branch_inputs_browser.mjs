@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { expect } from 'playwright/test';
 import { ticket } from './browser_fixture.mjs';
+import { chooseNewTemplate } from './browser_scenes.mjs';
 
 const workflow = 'resolve-branch';
 const template = {
@@ -42,8 +43,9 @@ export function registerBranchInputTests(test, withPage) {
     const lookups = [];
     await withPage(t, width, width < 768 ? 'light' : 'dark', async page => {
       const form = page.locator('#new-view');
-      await form.getByRole('button', { name: template.name }).click();
+      await chooseNewTemplate(form, template.name);
       const submit = form.getByRole('button', { name: 'Save draft' });
+      await expect(form.getByRole('button', { name: /^Project: / })).toBeHidden();
       const project = form.locator('#new-git-branch-project');
       const branch = form.locator('#new-git-branch');
       await expect(project).toBeVisible();

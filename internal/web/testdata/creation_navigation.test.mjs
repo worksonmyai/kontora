@@ -645,7 +645,7 @@ test('phone navigation markup uses the shared route, upload input, filters and s
   const home = html.slice(html.indexOf('<header class="mobile-ios-home-header"'), html.indexOf('<header class="mobile-ios-column-header"'));
   assert.match(home, /<button\b[^>]*@click="mobileNavigate\('new'\)"[^>]*aria-label="New ticket"/);
   assert.match(home, /@click="sheet = \{ type: 'filters' \}"[^>]*aria-label="Filters" aria-haspopup="dialog"/);
-  assert.match(html, /@click="\$refs.uploadInput.click\(\)"[^>]*aria-label="Import \.md files"/);
+  assert.match(html, /@click="[^"]*\$refs.uploadInput.click\(\)"[^>]*aria-label="Import \.md files"/);
   assert.match(html, /Valid files are imported immediately as Open tickets\. This form stays unchanged\./);
   assert.match(home, /x-model="searchQuery"[^>]*aria-label="Search tickets"/);
   assert.match(home, /x-text="mobileFilterSummary\(\)"/);
@@ -667,8 +667,8 @@ test('phone navigation markup uses the shared route, upload input, filters and s
   const creation = html.slice(html.indexOf('id="new-view"'), html.indexOf('id="automations-view"'));
   assert.match(creation, /fieldset :disabled="createSubmitting"/);
   assert.match(creation, /Leaving this page does not cancel the request/);
-  assert.match(creation, /Moves to Todo and requests pickup/);
-  assert.match(creation, /Save as draft/);
+  assert.match(creation, /x-for="mode in createStartModes\(\)"/);
+  assert.match(creation, /x-text="createFooterHint\(\)\.text"/);
   assert.doesNotMatch(creation, /\bCancel and return\b|<select\b/);
   assert.match(html, /@click.stop="archiveOpenRow\(row\)" class="archive-row-title/);
 });
@@ -684,7 +684,7 @@ test('an optional branch input left blank keeps the path row and does not block 
   state.chooseCreateTemplate('local');
   assert.equal(state.createTemplateNeedsPath(), true);
   assert.equal(state.createInputIssue(), '');
-  assert.equal(state.createBlockReason(), 'Enter a repository path');
+  assert.equal(state.createBlockReason(), 'Choose a project');
   state.createSetRepoField('path', '/repo');
   assert.equal(state.createBlockReason(), 'Waiting for the preview');
   state._createPreviewDelay = 0;

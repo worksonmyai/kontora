@@ -119,6 +119,65 @@ export function prFieldView(field) {
 
 const html = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 
+export const LOOKUP_ICONS = {
+  link: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>',
+  spinner: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.2-8.6"/></svg>',
+  check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>',
+  alert: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3h.01"/></svg>',
+  close: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+};
+
+// The New ticket composer's pull request field: one control that says
+// Checking or Found, a one-line summary and the lookup's message. The label
+// row belongs to the composer.
+export function prComposerHTML(model, id, { required = true, placeholder, onInput = 'lookupPR', mode = 'checkout' } = {}) {
+  const input = html(id);
+  const action = html(onInput) + '(prFieldModel, ';
+  const help = mode === 'reference'
+    ? 'A pull request link, project:branch or ticket ID. Forks and merged pull requests work.'
+    : 'A pull request link, project:branch or ticket ID.';
+  return `<div x-data="{ get prFieldModel() { return ${html(model)} }, get prFieldUI() { return prFieldView(this.prFieldModel) } }" class="nt-lookup">
+    <div class="nt-control" :data-state="prFieldModel.status === 'found' && !prFieldModel.blocker ? 'ok' : prFieldUI.tone === 'error' ? 'error' : prFieldUI.tone === 'warn' ? 'warn' : null">
+      ${LOOKUP_ICONS.link}
+      <input id="${input}" x-ref="prInput" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false"
+             :value="prFieldModel.url" @input="${action}$event.target.value)"
+             aria-required="${required}" :aria-invalid="prFieldUI.tone === 'error' || null" aria-describedby="${input}-message"
+             placeholder="${html(placeholder || 'https://github.com/owner/repo/pull/123 or project:branch')}" class="nt-input font-mono">
+      <span x-show="prFieldModel.status === 'looking'" class="nt-status nt-status--busy">${LOOKUP_ICONS.spinner}Checking</span>
+      <span x-show="prFieldModel.status === 'found' && !prFieldModel.blocker" class="nt-status nt-status--ok">${LOOKUP_ICONS.check}Found</span>
+      <button type="button" x-show="prFieldModel.url && prFieldModel.status !== 'looking'" aria-label="Clear pull request link"
+              @click="${action}''); $refs.prInput.focus()" class="nt-clear">${LOOKUP_ICONS.close}</button>
+    </div>
+    <section x-show="prFieldUI.card" aria-label="Pull request summary" class="nt-lookup-card" :data-changed="prFieldModel.status === 'changed'">
+      <span class="text-tx-2" x-text="prFieldModel.pr?.repo + ' #' + prFieldModel.pr?.number"></span>
+      <span class="nt-lookup-state" :data-state="prFieldUI.state" x-text="prFieldUI.state"></span>
+      <span class="nt-lookup-title" x-text="prFieldModel.pr?.title"></span>
+      <span x-show="prFieldModel.pr?.head"><span class="text-accent-bright" x-text="prFieldModel.pr?.fork ? prFieldModel.pr.fork + ':' + prFieldModel.pr.head : prFieldModel.pr?.head"></span> → <span x-text="prFieldModel.pr?.base"></span></span>
+      <code x-show="prFieldModel.pr?.sha" :data-old="!!prFieldUI.oldSHA" x-text="prFieldModel.pr?.sha?.slice(0, 7)"></code>
+      <a x-show="prFieldUI.link" :href="prFieldUI.link" target="_blank" rel="noopener noreferrer" class="text-accent-bright hover:underline">GitHub ↗</a>
+    </section>
+    <div id="${input}-message" aria-live="polite" class="nt-lookup-message">
+      <span x-show="prFieldModel.status === 'empty'" class="nt-help">${html(help)}</span>
+      <span x-show="prFieldModel.status !== 'empty' && prFieldUI.message" :role="prFieldUI.tone === 'error' ? 'alert' : null"
+            class="nt-help" :class="prFieldUI.tone === 'error' ? 'nt-help--err' : prFieldUI.tone === 'warn' ? 'nt-help--warn' : ''">
+        <span x-show="prFieldUI.tone === 'error'" class="contents">${LOOKUP_ICONS.alert}</span><span x-text="prFieldUI.message"></span>
+      </span>
+      <ul x-show="prFieldModel.matches?.length" class="nt-lookup-matches" aria-label="Matching pull requests">
+        <template x-for="match in prFieldModel.matches || []" :key="match.url">
+          <li><button type="button" @click="${action}match.url)" class="nt-link font-mono"
+                      x-text="'#' + match.number + ' · ' + (match.state || 'open') + (match.title ? ' · ' + match.title : '')"></button></li>
+        </template>
+      </ul>
+      <code x-show="prFieldModel.status === 'auth'" class="nt-code">gh auth login</code>
+      <button x-show="prFieldUI.retry" type="button" @click="${action}prFieldModel.url)" class="nt-link font-mono">↻ Retry lookup</button>
+      <p x-show="prFieldUI.oldSHA || prFieldUI.oldBase" class="nt-help nt-help--warn font-mono">
+        <span x-show="prFieldUI.oldSHA">head <del x-text="prFieldUI.oldSHA"></del> → <code x-text="prFieldModel.pr?.sha?.slice(0, 7)"></code></span>
+        <span x-show="prFieldUI.oldBase">base <del x-text="prFieldUI.oldBase"></del> → <code x-text="prFieldModel.pr?.base"></code></span>
+      </p>
+    </div>
+  </div>`;
+}
+
 // Only the model and optional handler are Alpine expressions. The label,
 // hint, and ID are escaped text, and lookup values never become markup.
 export function prFieldHTML(model, id, hint, { label = 'Pull request', required = true, placeholder, onInput = 'lookupPR' } = {}) {

@@ -1,0 +1,64 @@
+package pluginwire
+
+import "encoding/json"
+
+type PluginCatalog struct {
+	Board          string              `json:"board"`
+	Revision       string              `json:"revision"`
+	TargetRevision string              `json:"target_revision,omitempty"`
+	Commands       []CommandDescriptor `json:"commands"`
+	Views          []ViewDescriptor    `json:"views"`
+	Forms          []SettingsForm      `json:"forms"`
+}
+
+type SettingsForm struct {
+	ID     string  `json:"id"`
+	Kind   string  `json:"kind"`
+	Fields []Field `json:"fields"`
+}
+
+type CommandRequest struct {
+	Board          string          `json:"board"`
+	Revision       string          `json:"revision"`
+	Source         string          `json:"source"`
+	Ticket         string          `json:"ticket,omitempty"`
+	TargetRevision string          `json:"target_revision,omitempty"`
+	Command        string          `json:"command"`
+	RequestID      string          `json:"request_id"`
+	Confirmed      bool            `json:"confirmed,omitempty"`
+	Args           json.RawMessage `json:"args,omitempty"`
+}
+
+type CommandResponse struct {
+	RequestID string          `json:"request_id"`
+	Status    string          `json:"status"`
+	Result    json.RawMessage `json:"result,omitempty"`
+	Error     *ResourceError  `json:"error,omitempty"`
+}
+
+type ViewRequest struct {
+	Board    string   `json:"board"`
+	Revision string   `json:"revision"`
+	Source   string   `json:"source"`
+	View     string   `json:"view"`
+	Tickets  []string `json:"tickets,omitempty"`
+}
+
+type ViewModel struct {
+	Components []Component `json:"components"`
+}
+
+type Component struct {
+	Type     string      `json:"type"`
+	Label    string      `json:"label,omitempty"`
+	Text     string      `json:"text,omitempty"`
+	Value    string      `json:"value,omitempty"`
+	Tone     string      `json:"tone,omitempty"`
+	Ticket   string      `json:"ticket,omitempty"`
+	Command  string      `json:"command,omitempty"`
+	URL      string      `json:"url,omitempty"`
+	Columns  []string    `json:"columns,omitempty"`
+	Rows     [][]string  `json:"rows,omitempty"`
+	Tickets  []string    `json:"tickets,omitempty"`
+	Children []Component `json:"children,omitempty"`
+}

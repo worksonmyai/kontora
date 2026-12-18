@@ -147,8 +147,13 @@ func (d *Daemon) agentWaitAdvance(t *ticket.Ticket, rec *executionRecord, run ag
 	return after
 }
 
-// A pending control wait never creates a physical invocation or a history row.
 func (d *Daemon) finishControlAdvance(t *ticket.Ticket, after pipeline.GraphAdvance) error {
+	prepareActionAdvance(d.config(), t, &after, false)
+	return d.installControlAdvance(t, after)
+}
+
+// A pending control wait never creates a physical invocation or a history row.
+func (d *Daemon) installControlAdvance(t *ticket.Ticket, after pipeline.GraphAdvance) error {
 	before := t.Clone()
 	if err := d.prepareControlWait(t, &after); err != nil {
 		return err
@@ -179,11 +184,14 @@ func (d *Daemon) prepareControlWait(t *ticket.Ticket, after *pipeline.GraphAdvan
 	w, err := d.armControlWait(t, after.Wait, after.State)
 	if err != nil {
 		arming := &waitArmingError{node: after.Wait.ID, err: err}
-		if _, ok := errors.AsType[*deliveryWaitEvidenceError](err); !ok {
+		if _, ok := errors.AsType[*waitInputError](err); !ok {
 			return arming
 		}
-		// Save the producer's result even when the checkout or report cannot supply delivery evidence.
+		// Keep the producer's result even when the next wait cannot bind its inputs.
 		w.Disarmed = true
+		if len(after.Wait.Inputs) != 0 {
+			w.Inputs = &ticket.WorkflowInputs{Bindings: slices.Clone(after.Wait.Inputs), Producer: after.State.Producer.Clone()}
+		}
 		after.Reason = arming.Error() + "; use workflow-restart to arm the wait again"
 	}
 	after.State.Version, after.State.Wait = 2, w
@@ -216,7 +224,7 @@ func (d *Daemon) armControlWait(t *ticket.Ticket, node *config.WorkflowNode, sta
 		}
 		path, err = controlWaitCheckout(repo, common, branch)
 	}
-	if err != nil && deliveryRepo == "" {
+	if err != nil && deliveryRepo == "" && len(node.Inputs) == 0 {
 		return nil, err
 	}
 	// Entry human waits need no checkout; repository identity still reserves the branch.
@@ -231,7 +239,7 @@ func (d *Daemon) armControlWait(t *ticket.Ticket, node *config.WorkflowNode, sta
 		w.Deadline = now.Add(node.Timeout.Duration)
 	}
 	if err != nil {
-		return w, deliveryWaitArmingError(deliveryRepo, err)
+		return w, &waitInputError{err}
 	}
 	if node.Mode == "deployment" {
 		if pr := t.PullRequest(); pr != nil {
@@ -698,7 +706,7 @@ func (d *Daemon) validateWaitProgress(t *ticket.Ticket, w *ticket.WorkflowWait) 
 		return err
 	}
 	if t.GraphState.Wait != nil {
-		if err := app.ValidateDeliveryWaitEvidence(graph, w); err != nil {
+		if err := app.ValidateWorkflowWaitEvidence(graph, t, t.GraphState); err != nil {
 			return err
 		}
 	}

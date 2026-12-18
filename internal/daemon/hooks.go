@@ -31,8 +31,27 @@ func (d *Daemon) runHooks(ctx context.Context, cfg *config.Config, log *slog.Log
 }
 
 func (d *Daemon) runHooksWithWarnings(ctx context.Context, cfg *config.Config, log *slog.Logger, hc hook.Context) ([]string, error) {
-	hooks := cfg.HooksFor(hc.RepoPath, hc.Event)
-	if len(hooks) == 0 {
+	return runHookSpecs(ctx, cfg, log, hc, d.hookSpecs(cfg, hc.RepoPath, hc.Event))
+}
+
+// Snapshot the entire sequence before starting it. In particular a reload while
+// a shell command is running must not dispatch its successors to a new plugin.
+func (d *Daemon) hookSpecs(cfg *config.Config, repo, event string) []hook.Spec {
+	hooks := cfg.HooksFor(repo, event)
+	specs := make([]hook.Spec, len(hooks))
+	for i, h := range hooks {
+		specs[i] = hook.Spec{
+			Name:    h.Name,
+			Run:     h.Run,
+			Timeout: h.TimeoutOrDefault(),
+			Fatal:   h.Fatal(event),
+		}
+	}
+	return d.appendPluginHooks(specs, event)
+}
+
+func runHookSpecs(ctx context.Context, cfg *config.Config, log *slog.Logger, hc hook.Context, specs []hook.Spec) ([]string, error) {
+	if len(specs) == 0 {
 		return nil, nil
 	}
 	rec := workflowExecutionFrom(ctx)
@@ -48,16 +67,6 @@ func (d *Daemon) runHooksWithWarnings(ctx context.Context, cfg *config.Config, l
 	}
 	hc.Project, _, _ = cfg.ProjectFor(hc.RepoPath)
 
-	specs := make([]hook.Spec, len(hooks))
-	for i, h := range hooks {
-		specs[i] = hook.Spec{
-			Name:    h.Name,
-			Run:     h.Run,
-			Timeout: h.TimeoutOrDefault(),
-			Fatal:   h.Fatal(hc.Event),
-		}
-	}
-
 	out, closeOut := openHookLog(cfg, log, hc.TicketID)
 	defer closeOut()
 
@@ -67,16 +76,14 @@ func (d *Daemon) runHooksWithWarnings(ctx context.Context, cfg *config.Config, l
 		warnings = append(warnings, name)
 		log.Warn("hook failed, continuing", "event", hc.Event, "err", warn)
 	})
-	if rec != nil {
-		if errors.Is(err, process.ErrTerminationUncertain) {
+	if errors.Is(err, process.ErrTerminationUncertain) {
+		retainOrdinaryReservation(ctx)
+	} else if rec != nil {
+		rec.HookTermination = "confirmed"
+		if saveErr := saveExecution(cfg, rec); saveErr != nil {
+			rec.HookTermination = "pending"
 			retainOrdinaryReservation(ctx)
-		} else {
-			rec.HookTermination = "confirmed"
-			if saveErr := saveExecution(cfg, rec); saveErr != nil {
-				rec.HookTermination = "pending"
-				retainOrdinaryReservation(ctx)
-				err = errors.Join(err, fmt.Errorf("journal hook termination: %w", saveErr))
-			}
+			err = errors.Join(err, fmt.Errorf("journal hook termination: %w", saveErr))
 		}
 	}
 	if err != nil && ctx.Err() == nil {
@@ -100,7 +107,8 @@ func (d *Daemon) runWorktreeCreatedHooks(taskCtx context.Context, cfg *config.Co
 	t *ticket.Ticket, filePath string, hc hook.Context, created bool,
 ) bool {
 	hc.Event = config.HookWorktreeCreated
-	if len(cfg.HooksFor(hc.RepoPath, hc.Event)) == 0 {
+	specs := d.hookSpecs(cfg, hc.RepoPath, hc.Event)
+	if len(specs) == 0 {
 		return true
 	}
 	if !created {
@@ -118,7 +126,7 @@ func (d *Daemon) runWorktreeCreatedHooks(taskCtx context.Context, cfg *config.Co
 		d.pauseExecution(taskCtx, t, filePath, err.Error())
 		return false
 	}
-	hookErr := d.runHooks(taskCtx, cfg, log, hc)
+	_, hookErr := runHookSpecs(taskCtx, cfg, log, hc, specs)
 	if hookErr == nil {
 		if err := removeWorktreeMarker(marker); err != nil {
 			d.pauseExecution(taskCtx, t, filePath, err.Error())
@@ -126,10 +134,7 @@ func (d *Daemon) runWorktreeCreatedHooks(taskCtx context.Context, cfg *config.Co
 		}
 		return true
 	}
-	if workflowExecutionFrom(taskCtx) != nil {
-		if errors.Is(hookErr, process.ErrTerminationUncertain) {
-			retainOrdinaryReservation(taskCtx)
-		}
+	if workflowExecutionFrom(taskCtx) != nil || errors.Is(hookErr, process.ErrTerminationUncertain) {
 		d.pauseExecution(taskCtx, t, filePath, hookErr.Error())
 		return false
 	}
@@ -265,7 +270,7 @@ func (d *Daemon) createTicketWorktreeContext(ctx context.Context, cfg *config.Co
 	if !pendingAdd {
 		return path, created, nil
 	}
-	if len(cfg.HooksFor(opts.RepoPath, config.HookWorktreeCreated)) != 0 {
+	if len(d.hookSpecs(cfg, opts.RepoPath, config.HookWorktreeCreated)) != 0 {
 		if err := writeWorktreeMarker(unpreparedMarkerPath(cfg, opts.TaskID), path); err != nil {
 			return "", false, err
 		}

@@ -67,7 +67,7 @@ func (r *Registry) probe(ctx context.Context, input pluginwire.ProbeInput, expec
 		input.Plugin = info
 		for _, wait := range e.Descriptor.WaitModes {
 			if wait.Mode == mode {
-				input.Settings, err = withDefaults(input.Settings, wait.Fields)
+				input.Settings, err = e.settings(input.Settings, wait.Fields)
 				if err != nil {
 					return result, err
 				}
@@ -104,7 +104,7 @@ func (r *Registry) action(ctx context.Context, mode string, input pluginwire.Act
 		input.Plugin, input.Mode = info, mode
 		for _, action := range e.Descriptor.Actions {
 			if action.Name == kind {
-				input.Settings, err = withDefaults(input.Settings, action.Fields)
+				input.Settings, err = e.settings(input.Settings, action.Fields)
 				if err != nil {
 					return result, err
 				}
@@ -165,7 +165,7 @@ func (r *Registry) deliver(ctx context.Context, channel pluginwire.Channel, even
 		for _, desc := range e.Descriptor.ChannelTypes {
 			if desc.Type == kind {
 				var err error
-				channel.Settings, err = withDefaults(channel.Settings, desc.Fields)
+				channel.Settings, err = e.settings(channel.Settings, desc.Fields)
 				if err != nil {
 					return struct{}{}, err
 				}
@@ -197,16 +197,17 @@ func withFallbackTimeout(ctx context.Context, fallback time.Duration) (context.C
 
 func call[T any](ctx context.Context, r *Registry, name, method string, route *NotificationRoute, expected *entry, invoke func(context.Context, *entry, pluginwire.PluginContext) (T, error)) (result T, err error) {
 	start := time.Now()
-	name, e, counts, err := r.dispatch(ctx, name, route, expected)
+	slot := callbackSlot{name: name, background: method == "subscription" || method == "schedule"}
+	e, counts, err := r.dispatch(ctx, slot, route, expected)
 	if counts != nil {
 		defer r.drain.Done()
 	}
 	if e != nil {
-		defer r.finish(name, e)
+		defer r.finish(slot, e)
 	}
 	if name != "" {
 		defer func() {
-			r.metrics.PluginCall(ctx, name, method, callOutcome(counts, err), time.Since(start))
+			r.metrics.PluginCall(ctx, name, method, callOutcome(counts, method, err), time.Since(start))
 		}()
 	}
 	if err != nil {
@@ -215,12 +216,12 @@ func call[T any](ctx context.Context, r *Registry, name, method string, route *N
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stop := context.AfterFunc(r.ctx, cancel)
+	stop := context.AfterFunc(e.life, cancel)
 	defer stop()
-	if r.ctx.Err() != nil {
-		cancel()
+	if e.life.Err() != nil {
+		return result, context.Canceled
 	}
-	settings, err := withDefaults(e.With, e.Descriptor.Settings)
+	settings, err := e.settings(e.With, e.Descriptor.Settings)
 	if err != nil {
 		return result, err
 	}
@@ -233,11 +234,11 @@ func call[T any](ctx context.Context, r *Registry, name, method string, route *N
 	return result, err
 }
 
-func (r *Registry) dispatch(ctx context.Context, name string, route *NotificationRoute, expected *entry) (string, *entry, *counters, error) {
+func (r *Registry) dispatch(ctx context.Context, slot callbackSlot, route *NotificationRoute, expected *entry) (*entry, *counters, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	name := slot.name
 	var counts *counters
-	var waitName string
 	var waitCounts *counters
 	var waitStart time.Time
 	endWait := func() {
@@ -250,39 +251,41 @@ func (r *Registry) dispatch(ctx context.Context, name string, route *Notificatio
 	defer endWait()
 	for {
 		if r.ctx.Err() != nil {
-			return name, nil, counts, &unavailableError{name: name, shuttingDown: true}
+			return nil, counts, &unavailableError{name: name, shuttingDown: true}
 		}
 		var changed <-chan struct{}
 		if route != nil {
 			if r.notifications[route.channel.Name].route != route {
-				return name, nil, counts, ErrNotificationRouteChanged
+				return nil, counts, ErrNotificationRouteChanged
 			}
 			changed = r.notificationsChanged
+		} else if expected != nil {
+			changed = expected.life.Done()
 		}
 		e := r.entries[name]
 		if expected != nil && e != expected {
-			return name, nil, counts, fmt.Errorf("plugin %q changed since the call was scheduled: %w", name, ErrUnavailable)
+			return nil, counts, fmt.Errorf("plugin %q changed since the call was scheduled: %w", name, ErrUnavailable)
 		}
 		if e == nil {
-			return name, nil, counts, &unavailableError{name: name}
+			return nil, counts, &unavailableError{name: name}
 		}
 		if counts == nil {
 			r.drain.Add(1)
 		}
 		counts = e.counts
 		if err := ctx.Err(); err != nil {
-			return name, nil, counts, err
+			return nil, counts, err
 		}
-		done := r.running[name]
+		done := r.running[slot]
 		if done == nil {
-			r.running[name] = make(chan struct{})
-			e.running = true
-			return name, e, counts, nil
+			r.running[slot] = make(chan struct{})
+			e.running++
+			return e, counts, nil
 		}
 		// A new holder changes the wake channel, not the slot the caller needs.
-		if name != waitName || counts != waitCounts {
+		if counts != waitCounts {
 			endWait()
-			waitName, waitCounts, waitStart = name, counts, time.Now()
+			waitCounts, waitStart = counts, time.Now()
 		}
 		r.mu.Unlock()
 		select {
@@ -295,31 +298,37 @@ func (r *Registry) dispatch(ctx context.Context, name string, route *Notificatio
 	}
 }
 
-func (r *Registry) finish(name string, e *entry) {
+func (r *Registry) finish(slot callbackSlot, e *entry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if e.retired {
-		r.closeRuntime(e)
-	}
-	e.running = false
-	close(r.running[name])
-	delete(r.running, name)
+	r.releaseLocked(e)
+	close(r.running[slot])
+	delete(r.running, slot)
 }
 
-func callOutcome(counts *counters, err error) string {
+func callOutcome(counts *counters, method string, err error) string {
 	if errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotificationRouteChanged) {
 		return "unavailable"
 	}
 	counts.calls.Add(1)
-	if err == nil {
-		return "ok"
+	outcome := "ok"
+	if err != nil {
+		counts.errors.Add(1)
+		outcome = "error"
+		if errors.Is(err, context.DeadlineExceeded) {
+			counts.timeouts.Add(1)
+			outcome = "timeout"
+		}
 	}
-	counts.errors.Add(1)
-	if errors.Is(err, context.DeadlineExceeded) {
-		counts.timeouts.Add(1)
-		return "timeout"
+	counts.log(method + ": " + outcome)
+	return outcome
+}
+
+func (e *entry) settings(settings json.RawMessage, fields []pluginwire.Field) (json.RawMessage, error) {
+	if e.Descriptor.APIVersion == 2 {
+		return pluginwire.ValidateFields(fields, settings)
 	}
-	return "error"
+	return withDefaults(settings, fields)
 }
 
 func withDefaults(settings json.RawMessage, fields []pluginwire.Field) (json.RawMessage, error) {

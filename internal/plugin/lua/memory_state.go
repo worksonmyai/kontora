@@ -25,6 +25,23 @@ func NewMemoryState(initial map[string]json.RawMessage) (*MemoryState, error) {
 	return s, nil
 }
 
+// StateSnapshot never repairs or archives damaged state on a view read.
+func (o Options) StateSnapshot(ctx context.Context) (*MemoryState, error) {
+	if s := o.MemoryState; s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return NewMemoryState(s.values)
+	}
+	if o.StateDir == "" {
+		return NewMemoryState(nil)
+	}
+	values, err := readState(ctx, stateFilePath(o.StateDir))
+	if err != nil {
+		return nil, err
+	}
+	return &MemoryState{values: values}, nil
+}
+
 func (s *MemoryState) access(ctx context.Context, op, key string, data, previous json.RawMessage) (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -37,7 +54,7 @@ func (s *MemoryState) access(ctx context.Context, op, key string, data, previous
 		return value, nil
 	case "update":
 		if !bytes.Equal(value, previous) {
-			return nil, errStateChanged
+			return nil, ErrStateChanged
 		}
 		fallthrough
 	case "set":

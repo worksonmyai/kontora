@@ -4755,7 +4755,7 @@ test('mobile rows keep their identity, content, and action hooks', () => {
   assert.match(row, /:class="\{ 'is-selected': mobileSelecting && mobileIsSelected\(ticket\) \}"/);
   assert.match(row, /class="mobile-ios-selection-circle"[^>]*x-text="mobileIsSelected\(ticket\) \? '✓' : ''"/);
   assert.match(row, /class="mobile-card-row mobile-ios-meta"/);
-  const title = row.slice(row.indexOf('<span class="mobile-card-title"'), row.indexOf('<span class="mobile-card-row'));
+  const title = row.match(/<span class="mobile-card-title"[^>]*>[^<]*<\/span>/)[0];
   assert.doesNotMatch(title, /class="title-tag"/);
   assert.match(title, /<span\b[^>]*x-text="parseTitleTag\(ticket\)\.rest \|\| ticket\.id"/);
   assert.doesNotMatch(title, /x-html=|x-text="ticket\.title"/);
@@ -14708,8 +14708,10 @@ test('phone Output retains activity controls, shared scroller, selectors and fou
   assert.doesNotMatch(pane, /<select|selectOutputRun|openActivity/);
   assert.equal((html.match(/id="activity-scroll"/g) || []).length, 2);
 
-  const tabs = html.split('<nav class="mobile-detail-tabs" aria-label="Ticket panels">')[1].split('</nav>')[0];
-  const buttons = [...tabs.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+  const tabs = html.split('<nav class="mobile-detail-tabs" aria-label="Ticket panels"')[1].split('</nav>')[0];
+  const [primary, extra] = tabs.split('<template x-for="view in pluginTabs()"');
+  assert.match(extra, /view\.label/);
+  const buttons = [...primary.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
   assert.deepEqual(buttons.map(button => button[2].replace(/<[^>]+>/g, '').trim()), ['Ticket', 'Output', 'Notes', 'Changes']);
   for (const [index, tab] of ['ticket', 'output', 'notes', 'changes'].entries()) {
     assert.ok(buttons[index][1].includes(`@click="mobileSwitchPanel('${tab}')"`));
@@ -22954,7 +22956,7 @@ for (const delayed of ['response', 'json']) {
         opening = state.loadCreateConfig();
       } else if (older === 'startup') {
         for (const name of ['initMobile', 'setupSettingsLifecycle', 'setupSettingsHistory', '_bindGlobalEvents',
-          'setupAgentPicker', 'automationsRefresh', 'initAssistant', 'companionInit', 'applyRoute', '_mountBoard']) state[name] = () => {};
+          'setupAgentPicker', 'automationsRefresh', 'initAssistant', 'companionInit', 'pluginFormsInit', 'applyRoute', '_mountBoard']) state[name] = () => {};
         state.$watch = () => {};
         state.$nextTick = callback => { callback?.(); return Promise.resolve(); };
         opening = state.init();

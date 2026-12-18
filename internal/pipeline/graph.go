@@ -120,6 +120,9 @@ func selectGraphCursor(graph *config.WorkflowGraph, stage string, state *ticket.
 		if !skip && node.ID == stage && state.Visit != 0 {
 			return GraphSelection{}, nil
 		}
+		if input := node.PreviousInput(); input != "" {
+			return GraphSelection{}, fmt.Errorf("cannot %s to node %q: input %q requires a preceding executable", kind, node.ID, input)
+		}
 		if !allocateGraphVisit(a.State) {
 			return GraphSelection{}, fmt.Errorf("graph visit overflow")
 		}
@@ -141,6 +144,7 @@ func selectGraphCursor(graph *config.WorkflowGraph, stage string, state *ticket.
 		s.WaitHistory = append(s.WaitHistory, *s.Wait)
 	}
 	s.Wait, s.LastResult, s.Handoff, s.Wake = nil, nil, nil, nil
+	s.Producer, s.Inputs = nil, nil
 	s.WakeCount, s.Continuation = 0, false
 	s.Overrides = append(s.Overrides, ticket.GraphOverride{Kind: kind, From: stage, To: target, Revision: s.Revision})
 	return GraphSelection{Stage: target, State: s, Status: status}, nil
@@ -370,7 +374,7 @@ func StartGraphAt(graph *config.WorkflowGraph, start string, state *ticket.Graph
 }
 
 func hasExecutionEvidence(s *ticket.GraphState) bool {
-	return s.Visit != 0 || s.LastResult != nil || s.Handoff != nil || len(s.LoopCounts) != 0 || len(s.Transitions) != 0 || len(s.Overrides) != 0 ||
+	return s.Visit != 0 || s.LastResult != nil || s.Producer != nil || s.Inputs != nil || s.Handoff != nil || len(s.LoopCounts) != 0 || len(s.Transitions) != 0 || len(s.Overrides) != 0 ||
 		s.Wait != nil || s.Wake != nil || s.WakeCount != 0 || len(s.WaitHistory) != 0 || s.Continuation
 }
 
@@ -439,6 +443,7 @@ func (a *GraphAdvance) complete(graph *config.WorkflowGraph, node config.Workflo
 		}
 		return "missing executable transition"
 	}
+	s.Producer, s.Inputs = nil, nil
 	s.Handoff = nil
 	if graph.UsesPreviousHandoff() {
 		handoff := &ticket.GraphHandoff{
@@ -508,6 +513,7 @@ func (a GraphAdvance) traverse(graph *config.WorkflowGraph) GraphAdvance {
 			} else {
 				s.Handoff = nil
 			}
+			bindProducer(s, node)
 			s.LastResult = nil
 			s.Wake = nil
 			s.WakeCount = 0
@@ -521,6 +527,7 @@ func (a GraphAdvance) traverse(graph *config.WorkflowGraph) GraphAdvance {
 			if reason := validateDeclaredWait(graph, node); reason != "" {
 				return a.pause(reason)
 			}
+			bindProducer(s, node)
 			a.Status = ticket.StatusPaused
 			a.Wait = cloneWorkflowNode(node)
 			return a
@@ -553,6 +560,15 @@ func (a GraphAdvance) traverse(graph *config.WorkflowGraph) GraphAdvance {
 		}
 	}
 	return a.pause("graph control traversal limit exceeded")
+}
+
+// Control nodes can route through multiple edges before the next executable
+// clears LastResult. Bind only the accepted producer, never a history tail.
+func bindProducer(s *ticket.GraphState, node config.WorkflowNode) {
+	s.Producer, s.Inputs = nil, nil
+	if len(node.Inputs) != 0 {
+		s.Producer = s.LastResult.Clone()
+	}
 }
 
 func matchesPendingHandoff(s *ticket.GraphState) bool {
@@ -619,6 +635,7 @@ func graphVisitID(s *ticket.GraphState) string {
 }
 
 func cloneWorkflowNode(node config.WorkflowNode) *config.WorkflowNode {
+	node.Inputs = slices.Clone(node.Inputs)
 	node.Verdicts = slices.Clone(node.Verdicts)
 	node.With = slices.Clone(node.With)
 	if node.Poll != nil {

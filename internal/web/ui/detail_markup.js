@@ -5,7 +5,7 @@ import { DETAIL_NOTES } from './detail_markup/notes.js';
 import { DETAIL_SESSION_CONTROLS } from './detail_markup/session.js';
 import { DETAIL_RUN_EVIDENCE, DETAIL_CHANGES, DETAIL_HISTORY, DETAIL_BLOCKER, DETAIL_RUNS } from './detail_markup/results.js';
 import { DETAIL_WORKFLOW, DETAIL_WORKFLOW_RELEASE, DETAIL_WORKFLOW_TRACE } from './detail_markup/workflow.js';
-import { collectDeliverables, deliverablesMarkup, formatCaptureSize } from './detail_markup/deliverables.js';
+import { collectDeliverables, collectWaitDeliverables, deliverablesMarkup, formatCaptureSize } from './detail_markup/deliverables.js';
 import { DETAIL_FOLLOW_UP } from './detail_markup/follow_up.js';
 import { runSeconds } from './format.js';
 
@@ -93,12 +93,23 @@ export function kontoraDetailMarkup() {
 
     ticketDeliverables(ticket = this.selectedTicket) {
       if (!ticket || ticket._graphDetailPending) return [];
-      return collectDeliverables(this.historyArtifactRuns(ticket), ticket.graph_execution?.execution_id, this.deliverableTicketID(ticket));
+      const execution = ticket.graph_execution;
+      return [
+        ...collectWaitDeliverables(execution),
+        ...collectDeliverables(this.historyArtifactRuns(ticket), execution?.execution_id, this.deliverableTicketID(ticket)),
+        ...[...(execution?.previous_executions || [])].reverse().flatMap(prev => collectWaitDeliverables(prev, '', true)),
+      ];
     },
+
+    waitDeliverables: collectWaitDeliverables,
 
     nodeDeliverables(node) {
       if (this.selectedTicket?._graphDetailPending) return [];
-      return collectDeliverables(node.visits.flatMap(visit => visit.attempts.map(attempt => attempt.row)), '', this.deliverableTicketID(this.selectedTicket));
+      const rows = node.visits.flatMap(visit => visit.attempts.map(attempt => attempt.row));
+      return [
+        ...collectWaitDeliverables(this.selectedTicket?.graph_execution, node.id),
+        ...collectDeliverables(rows, '', this.deliverableTicketID(this.selectedTicket)),
+      ];
     },
 
     runDeliverables(row) {

@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import { expect } from 'playwright/test';
+import { ticket } from './browser_fixture.mjs';
+
+const button = (parent, name) => parent.getByRole('button', { name, exact: true });
+
+export function registerPluginTests(test, withPage) {
+  for (const [platform, width] of [['desktop', 1280], ['phone', 390]]) {
+    test(`plugin views and commands on ${platform} keep the primary ticket and revision`, async t => {
+      const phone = platform === 'phone';
+      const first = ticket('kon-alpha', 'Alpha');
+      const second = ticket('kon-beta', 'Beta');
+      const command = { id: 'example/refresh', label: 'Refresh checks', scope: 'ticket', confirmation: phone ? undefined : 'Ask the provider?',
+        fields: [{ name: 'branch', type: 'string', required: true }] };
+      const pluginCatalog = { commands: [command], views: [
+        { id: 'example/summary', kind: 'card_badge', label: 'Summary' },
+        { id: 'example/failures', kind: 'queue', label: 'Failed checks', commands: [command.id] },
+        { id: 'example/checks', kind: 'ticket_panel', label: 'Checks', commands: [command.id] },
+        { id: 'example/report', kind: 'ticket_tab', label: 'Report' },
+      ] };
+      const views = [], runs = [];
+      const check = () => runs.length ? 'lint passed at abc123' : 'lint failed at abc123';
+      const pluginView = request => {
+        views.push(request);
+        assert.equal(request.source, 'primary');
+        switch (request.view) {
+          case 'example/summary': return { components: [{ type: 'badge', ticket: first.id, tone: 'error', text: check() }] };
+          case 'example/failures': return { components: [{ type: 'text', text: check() }, { type: 'ticket_list', tickets: [second.id, first.id] }] };
+          case 'example/checks': return { components: [{ type: 'text', text: check() }, { type: 'form', command: command.id }] };
+          case 'example/report': return { components: [{ type: 'stat', label: 'Jobs', value: '12' }] };
+          default: assert.fail(request.view);
+        }
+      };
+      await withPage(t, width, 'light', async page => {
+        const card = page.locator(phone ? `[data-mobile-ticket-key="${first.id}"]` : `[data-ticket-id="${first.id}"]`);
+        await expect(card).toContainText(check());
+        assert.deepEqual(views.map(view => view.tickets.toSorted()), [[first.id, second.id]]);
+        if (phone) await button(page.getByRole('navigation', { name: 'Main navigation' }), 'More').click();
+        await button(page, 'Failed checks').click();
+        const queue = page.locator('[data-plugin-view="example/failures"]');
+        await expect(queue).toContainText(check());
+        await expect(queue.locator('[data-plugin-pick]').first()).toHaveAttribute('data-plugin-pick', second.id);
+        await queue.locator(`[data-plugin-pick="${first.id}"]`).click();
+        await expect(button(queue, command.label)).toHaveAttribute('data-target', first.id);
+        await button(queue, 'Open ' + first.id).click();
+        const panel = page.locator('[data-plugin-view="example/checks"]');
+        await expect(panel).toContainText(check());
+        assert.deepEqual(runs, []);
+        await button(panel, command.label).click();
+        const dialog = page.getByRole('dialog', { name: command.label });
+        const run = button(dialog, 'Run command');
+        await dialog.getByRole('textbox').fill('main');
+        if (!phone) {
+          await expect(run).toBeDisabled();
+          await dialog.getByRole('checkbox').check();
+        }
+        await expect(run).toBeEnabled();
+        await run.click();
+        await expect(dialog).toContainText('Command complete.');
+        assert.equal(runs.length, 1);
+        assert.ok(runs[0].request_id);
+        assert.deepEqual(runs[0], { board: 'fixture', revision: 'generation-1', source: 'primary', command: command.id,
+          request_id: runs[0].request_id, ticket: first.id, target_revision: 'ticket-' + first.id, confirmed: !phone, args: { branch: 'main' } });
+        await button(dialog, 'Close').click();
+        await expect(panel).toContainText(check());
+        await button(page, 'Report').click();
+        await expect(page.locator('[data-plugin-view="example/report"]')).toContainText('Jobs');
+        pluginCatalog.views = [];
+        pluginCatalog.commands = [];
+        await page.evaluate(() => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).emit('config_reloaded'));
+        await expect(button(page, 'Report')).toHaveCount(0);
+        await expect(panel).toHaveCount(0);
+        assert.equal(runs.length, 1);
+      }, { sidebar: true, onlyRecords: true, records: [first, second], pluginCatalog, pluginView,
+        pluginRun(request) { runs.push(request); return { request_id: request.request_id, status: 'complete', result: { status: 'passed' } }; } });
+    });
+  }
+}

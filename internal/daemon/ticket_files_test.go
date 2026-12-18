@@ -16,6 +16,7 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/attachments"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -101,6 +102,43 @@ func TestFileInputPreviewUploadsNothingAndCreationPublishesVerifiedBytes(t *test
 	require.NoError(t, err)
 	require.Equal(t, handoffZip, data)
 	require.False(t, strings.HasPrefix(path, h.tasksDir) || strings.HasPrefix(path, h.repoDir), "files stay outside the board and checkout")
+}
+
+func TestFileInputJournalFailure(t *testing.T) {
+	for _, point := range []string{"before-intent", "after-replace", "before-commit", "after-commit"} {
+		t.Run(point, func(t *testing.T) {
+			h, d := newFileTemplateDaemon(t)
+			failTicketJournal(t, d, point, event.TicketCreated)
+			ctx := t.Context()
+			meta := fileMetaOf("handoff.zip", handoffZip)
+			preview, err := d.PreviewTemplateTicket(ctx, fileRequest(h, meta, ""))
+			require.NoError(t, err)
+			staged, err := d.StageAttachment(ctx, bytes.NewReader(handoffZip), meta)
+			require.NoError(t, err)
+			req := fileRequest(h, meta, staged.UploadID)
+			req.PreviewToken = preview.PreviewToken
+			_, err = d.CreateTemplateTicket(ctx, req)
+			require.ErrorContains(t, err, point)
+			files := boardTickets(t, h.tasksDir)
+			if point == "before-intent" {
+				require.Empty(t, files)
+				store, err := d.attachmentStore(d.config())
+				require.NoError(t, err)
+				used, err := store.Usage()
+				require.NoError(t, err)
+				require.Zero(t, used)
+				return
+			}
+			require.Len(t, files, 1)
+			stored := h.readTask(filepath.Base(files[0]))
+			file := stored.Inputs["handoff"].(ticket.FileInput)
+			path, _, err := d.OpenTicketAttachment(ctx, stored.ID, file.ID)
+			require.NoError(t, err)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, handoffZip, data)
+		})
+	}
 }
 
 func TestFileInputRefusesChangedOrIncompleteUploads(t *testing.T) {

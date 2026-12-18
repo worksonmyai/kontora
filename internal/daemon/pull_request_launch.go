@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
@@ -169,6 +170,11 @@ func (d *Daemon) createLaunchWorktree(ctx context.Context, cfg *config.Config, t
 		path, created, err = d.createTicketWorktree(cfg, opts)
 	} else {
 		path, created, err = d.createTicketWorktreeContext(ctx, cfg, opts)
+	}
+	if err == nil && created {
+		e := d.ticketLaunchEvent(ctx, cfg, t, event.WorktreeCreated, path)
+		e.Branch = branch
+		d.publishLaunchObservation(e)
 	}
 	return repo, path, created, err
 }

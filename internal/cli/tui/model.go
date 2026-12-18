@@ -76,13 +76,14 @@ type (
 )
 
 type model struct {
-	view   viewState
-	list   listModel
-	detail detailModel
-	create createModel
-	source Source
-	width  int
-	height int
+	view    viewState
+	list    listModel
+	detail  detailModel
+	create  createModel
+	plugins pluginState
+	source  Source
+	width   int
+	height  int
 
 	attachTarget        string
 	detailViewSeq       uint64
@@ -105,11 +106,11 @@ func newModel(src Source) model {
 	list.connected = src.Connected()
 	list.diagnostic = src.Diagnostic()
 	list.attachable = src.AttachmentAvailable()
-	return model{view: viewList, list: list, source: src}
+	return model{view: viewList, list: list, source: src, width: list.width, height: list.height}
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(m.fetchCustomStatusesCmd(), m.fetchTasksCmd(), tickCmd())
+	return tea.Batch(m.fetchCustomStatusesCmd(), m.fetchTasksCmd(), tickCmd(), m.initPluginsCmd())
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -117,19 +118,33 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.detail.diagnostic = m.list.diagnostic
 	m.list.attachable = m.source.AttachmentAvailable()
 	m.detail.attachable = m.list.attachable
+	var cmd tea.Cmd
 	switch msg := msg.(type) {
+	case pluginStartMsg:
+		m.plugins.started = true
+	case pluginScreenMsg:
+		cmd = m.finishPluginScreen(msg)
+	case pluginProjectionMsg:
+		m.finishProjection(msg)
+	case tea.KeyMsg:
+		m, cmd = m.handleKey(msg)
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-		m.list.width = msg.Width
-		m.list.height = msg.Height
+		m.width, m.height = msg.Width, msg.Height
+		m.list.width, m.list.height = msg.Width, msg.Height
 		m.detail.setSize(msg.Width, msg.Height)
 		m.create.setSize(msg.Width, msg.Height)
-		return m, nil
+		if s := m.plugins.screen; s != nil && s.form != nil {
+			s.form.setWidth(msg.Width)
+		}
+	default:
+		m, cmd = m.update(msg)
+	}
+	projections := m.syncPlugins(msg)
+	return m, tea.Batch(cmd, projections)
+}
 
-	case tea.KeyMsg:
-		return m.handleKey(msg)
-
+func (m model) update(msg tea.Msg) (model, tea.Cmd) {
+	switch msg := msg.(type) {
 	case customStatusesMsg:
 		m.list.customStatuses = msg.statuses
 		m.list.rebuildColumns()
@@ -148,7 +163,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleTaskRefreshed(msg)
 
 	case taskDetailMsg:
-		if m.view == viewCreate {
+		if m.view == viewCreate || m.plugins.screen != nil {
 			return m, nil
 		}
 		return m.openDetail(web.TicketInfo(msg))
@@ -177,7 +192,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case configMsg:
 		m.createConfigPending = false
-		if m.view != viewList {
+		if m.view != viewList || m.plugins.screen != nil {
 			return m, nil
 		}
 		if msg.err != nil {
@@ -269,8 +284,16 @@ func (m model) handleTick() (model, tea.Cmd) {
 	return m, tea.Batch(append(cmds, tickCmd())...)
 }
 
-func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m model) handleKey(msg tea.KeyMsg) (model, tea.Cmd) {
+	if m.plugins.screen != nil {
+		cmd := m.pluginKey(msg)
+		return m, cmd
+	}
 	if (m.view == viewList && !m.list.filtering) || m.view == viewDetail {
+		if isKey(msg, "x") && (m.view != viewDetail || !m.detail.choosingEntry) {
+			cmd := m.openPlugins()
+			return m, cmd
+		}
 		var err error
 		if (isKey(msg, "p", "r", "s", "n") || (m.view == viewDetail && isKey(msg, "g"))) && !m.source.Connected() {
 			err = errDaemonNotRunning
@@ -298,7 +321,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m model) handleListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m model) handleListKey(msg tea.KeyMsg) (model, tea.Cmd) {
 	if m.list.filtering {
 		var cmd tea.Cmd
 		m.list, cmd = m.list.Update(msg)
@@ -370,7 +393,7 @@ func (m model) handleListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m model) handleDetailKey(msg tea.KeyMsg) (model, tea.Cmd) {
 	id := m.detail.ticket.ID
 	if m.detail.choosingEntry {
 		switch {
@@ -446,7 +469,7 @@ func (m model) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
-func (m model) handleCreateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m model) handleCreateKey(msg tea.KeyMsg) (model, tea.Cmd) {
 	switch {
 	case isKey(msg, "ctrl+c"):
 		return m, tea.Quit
@@ -471,6 +494,9 @@ func (m model) handleCreateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) View() string {
+	if s := m.plugins.screen; s != nil {
+		return s.render(m.width, m.height, m.plugins.lastID)
+	}
 	switch m.view {
 	case viewDetail:
 		return m.detail.View()
@@ -788,7 +814,7 @@ func (m model) agentTargetCurrent(target agentTarget) bool {
 	return m.view == viewDetail && m.detailViewSeq == target.viewSeq && m.detail.ticket.ID == target.id
 }
 
-func (m model) handleAgentConfig(msg agentConfigMsg) (tea.Model, tea.Cmd) {
+func (m model) handleAgentConfig(msg agentConfigMsg) (model, tea.Cmd) {
 	current := m.agentTargetCurrent(msg.target)
 	selected := msg.selected
 	if current {
@@ -810,7 +836,7 @@ func (m model) handleAgentConfig(msg agentConfigMsg) (tea.Model, tea.Cmd) {
 	return m, m.cycleAgentCmd(msg.target, agents, selected)
 }
 
-func (m model) handleAgentUpdated(msg agentUpdatedMsg) (tea.Model, tea.Cmd) {
+func (m model) handleAgentUpdated(msg agentUpdatedMsg) (model, tea.Cmd) {
 	var detailCmd tea.Cmd
 	if m.agentTargetCurrent(msg.target) {
 		m.detail.agentPending = false

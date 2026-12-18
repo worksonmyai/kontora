@@ -572,6 +572,7 @@ export function fixtures({ base, assets, engine }, options = {}) {
       : path === '/api/stats' ? ['range', 'project', 'pipeline']
       : ['/api/today', '/api/today/briefing'].includes(path) ? ['project']
       : path === '/api/whats-new' ? ['since']
+      : path === '/api/plugins/catalog' ? ['ticket']
       : /\/runs$/.test(path) ? ['offset', 'limit']
       : /\/runs\/\d+\/log$/.test(path) ? ['raw']
       : /^\/api\/(?:assistant\/threads\/[^/]+|bots\/[^/]+\/chat)\/activity$/.test(path) ? ['after']
@@ -587,6 +588,17 @@ export function fixtures({ base, assets, engine }, options = {}) {
       pocketID?.rejectedAPI.push(`${method} ${path}`);
       expectedHTTPFailures.push(url.href);
       return json(route, { error: 'Fixture authentication required' }, 401);
+    }
+    if (method === 'GET' && path === '/api/plugins/catalog') {
+      const target = url.searchParams.get('ticket');
+      return readResponse(route, path, { board: 'fixture', revision: 'generation-1', commands: [], views: [], forms: [],
+        ...options.pluginCatalog, ...(target && { target_revision: 'ticket-' + target }) });
+    }
+    if (method === 'POST' && path === '/api/plugins/view' && options.pluginView) {
+      return readResponse(route, path, await options.pluginView(request.postDataJSON()));
+    }
+    if (method === 'POST' && path === '/api/plugins/run' && options.pluginRun) {
+      return json(route, await options.pluginRun(request.postDataJSON()));
     }
     if (method === 'POST' && path === boardQueryPath) {
       if (pocketID) assert.equal(await request.headerValue('origin'), base);

@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/event"
+	"github.com/worksonmyai/kontora/internal/plugin/packagefs"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 )
 
@@ -66,7 +68,8 @@ func pluginSpecs(cfg *config.Config, plugins configload.Plugins) map[string]regi
 	for name, plugin := range plugins {
 		entry := cfg.Plugins[name]
 		specs[name] = registry.Spec{
-			Path: plugin.Path, ConfiguredPath: entry.Path, With: entry.With,
+			Path: plugin.Path, ConfiguredPath: entry.SourcePath(), With: entry.With,
+			Grants:     slices.Clone(entry.Grants),
 			Descriptor: plugin.Descriptor, Runtime: plugin.Runtime,
 		}
 	}
@@ -84,15 +87,26 @@ func scriptPaths(plugins configload.Plugins) []string {
 }
 
 type scriptSnapshot struct {
-	path string
-	hash [sha256.Size]byte
+	path      string
+	hash      [sha256.Size]byte
+	isPackage bool
+}
+
+func (s scriptSnapshot) changed(ctx context.Context) bool {
+	if !s.isPackage {
+		return configload.ScriptChanged(ctx, s.path, s.hash)
+	}
+	snapshot, err := packagefs.Load(s.path)
+	return err != nil || snapshot.Digest != s.hash
 }
 
 func scriptSnapshots(plugins configload.Plugins) []scriptSnapshot {
 	snapshots := make([]scriptSnapshot, 0, len(plugins))
 	for _, plugin := range plugins {
 		if plugin.Path != "" {
-			snapshots = append(snapshots, scriptSnapshot{path: plugin.Path, hash: plugin.Runtime.ContentHash()})
+			snapshots = append(snapshots, scriptSnapshot{
+				path: plugin.Path, hash: plugin.Runtime.ContentHash(), isPackage: plugin.Descriptor.APIVersion == 2,
+			})
 		}
 	}
 	return snapshots

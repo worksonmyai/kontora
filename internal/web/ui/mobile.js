@@ -1566,7 +1566,7 @@ export function kontoraMobile() {
     },
 
     mobileSwitchTab(tab, { logStage = null } = {}) {
-      if (!this.selectedTicket || !['ticket', 'notes', 'diff', 'terminal', 'activity', 'logs'].includes(tab) ||
+      if (!this.selectedTicket || (!['ticket', 'notes', 'diff', 'terminal', 'activity', 'logs'].includes(tab) && !this.pluginTabAvailable?.(tab)) ||
           (this.isSecondary(this.selectedTicket) && ['terminal', 'logs'].includes(tab))) return;
       if (tab === 'terminal' && !this.hasLiveTerminal(this.selectedTicket)) {
         if (this.executionActive(this.selectedTicket)) {
@@ -2163,6 +2163,9 @@ export function kontoraMobile() {
           return this.openMoveRun(t, { origin });
         },
       });
+      for (const command of this.pluginCommands?.(current) || []) {
+        add(command.label, 'default', () => this.pluginOpenCommand(command.id, current));
+      }
       if (t.branch) add('Copy branch', 'default', () => this.copyBranch(t.branch));
       addCommand(this.lifecycleCommand(key, 'copy-id'));
       addCommand(this.lifecycleCommand(key, 'copy-link'));

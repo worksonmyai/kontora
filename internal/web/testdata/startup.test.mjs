@@ -46,6 +46,7 @@ function themeSaved(config) {
 
 const BOARD = '/api/board/query';
 const LOOKUP = '/api/tickets/lookup';
+const CATALOG = '/api/plugins/catalog';
 const DETAIL = '/api/tickets/kon-detail';
 const json = data => ({ ok: true, status: 200, json: async () => structuredClone(data) });
 
@@ -150,6 +151,7 @@ function harness({ status = 200, preference = 'system', dark = true, width = 120
         assert.equal(options?.method ?? 'GET', 'GET');
         return json(boardActivityFixture(tickets, config));
       case '/api/config': return json(config);
+      case CATALOG: return json({ board: 'primary', revision: 'r1', views: [], commands: [] });
       case '/api/bots': return json({ available: true, bots: [] });
       case '/api/assistant/threads': return json({ threads: [] });
       case '/api/whats-new?since=': return json({});
@@ -573,7 +575,7 @@ for (const [view, width, windows] of [
     h.streams[0].emit('open');
     await init;
     await h.flushWork();
-    assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', '/api/bots', '/api/assistant/threads', ACTIVITY, BOARD, '/api/whats-new?since=']);
+    assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', '/api/bots', '/api/assistant/threads', ACTIVITY, BOARD, '/api/whats-new?since=', CATALOG]);
     assert.equal(h.boardRequests[0].view, view);
     assert.deepEqual(h.boardRequests[0].windows, windows);
     assert.equal(h.state.loading, false);
@@ -587,7 +589,7 @@ test('a phone column deep link starts with a grouped query instead of Home', asy
   const h = harness({ hash: '#/column/open', width: 390 });
   await openStartup(h);
   await h.flushWork();
-  assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', '/api/bots', '/api/assistant/threads', ACTIVITY, BOARD, '/api/whats-new?since=']);
+  assert.deepEqual(h.requests.filter(url => url !== LOOKUP), ['/api/config', '/api/bots', '/api/assistant/threads', ACTIVITY, BOARD, '/api/whats-new?since=', CATALOG]);
   const [{ view, column, group_by, day, time_zone, windows }] = h.boardRequests;
   assert.deepEqual([view, column, group_by], ['phone-column', 'open', 'day']);
   assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
@@ -605,7 +607,7 @@ for (const [name, hash, endpoint, verify] of [
     const h = harness({ hash });
     await openStartup(h);
     await h.flushWork();
-    assert.deepEqual(h.requests, ['/api/config', '/api/bots', '/api/assistant/threads', ACTIVITY, endpoint, '/api/whats-new?since=']);
+    assert.deepEqual(h.requests, ['/api/config', '/api/bots', '/api/assistant/threads', ACTIVITY, endpoint, '/api/whats-new?since=', CATALOG]);
     assert.equal(h.state.scopedBoard, null);
     verify(h);
   });
@@ -657,6 +659,45 @@ test('cold detail initializes activity and coalesces off-page events and deletes
   assert.match(decodeURIComponent(h.favicon.href), /r='4\.25' fill='hsl\(110 80% 50%\)'/);
   assert.equal(h.count(BOARD), 0);
   assert.equal(h.count(DETAIL), 1);
+});
+
+test('plugin pages load from a deep link, refresh on state changes and leave no controls after removal', async () => {
+  const page = { id: 'example/checks', label: 'Checks', kind: 'page' };
+  const command = { id: 'example/refresh', label: 'Refresh checks', scope: 'board' };
+  let catalog = { board: 'primary', revision: 'r1', views: [page], commands: [command] };
+  let status = 'Pending';
+  const h = harness({ hash: '#/plugins/example%2Fchecks', read(url, options) {
+    if (url === CATALOG) return json(catalog);
+    if (url === '/api/plugins/view') {
+      assert.deepEqual(JSON.parse(options.body), { board: 'primary', source: 'primary', view: page.id, revision: catalog.revision });
+      return json({ components: [{ type: 'text', text: status }] });
+    }
+  } });
+  await openStartup(h);
+  await h.flushWork();
+  assert.equal(h.count(BOARD), 0);
+  assert.equal(h.state.currentView, 'plugin');
+  assert.equal(h.state.routeHash(), '#/plugins/example%2Fchecks');
+  assert.match(h.state.pluginMarkup('page'), /Pending/);
+  h.state.paletteOpen = true;
+  h.state.paletteQuery = 'refresh checks';
+  h.state.recomputePalette();
+  const row = h.state._paletteRows.find(row => row.pluginID === command.id);
+  assert.equal(row.title, command.label);
+  await h.state.paletteRun(row);
+  assert.equal(h.state.paletteOpen, false);
+  status = 'Passed';
+  h.streams[0].emit('plugins_updated');
+  await h.flushWork();
+  assert.match(h.state.pluginMarkup('page'), /Passed/);
+  assert.equal(h.state.pluginDialog.status, 'ready');
+  catalog = { board: 'primary', revision: 'r2', views: [], commands: [] };
+  h.streams[0].emit('plugins_updated');
+  await h.flushWork();
+  assert.equal(h.state.pluginMarkup('page'), '');
+  assert.equal(h.state.pluginMenu().length, 0);
+  assert.equal(h.state.pluginCommandOpen, false);
+  assert.equal(h.count('/api/plugins/run'), 0);
 });
 
 test('config refresh updates the idle tab, and theme changes recolor the favicon', async () => {

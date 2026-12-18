@@ -492,9 +492,9 @@ for the full endpoints and payloads.
 
 ## kontora ls
 
-`kontora ls [flags]` — list tickets. On a terminal with no flags it opens the
-kanban TUI; any filter, `--json`, `--static`, `--closed` or `--archived` makes
-it print a table instead. Prefer `--json` when parsing.
+`kontora ls [flags]` lists tickets. On a local terminal with no flags it opens
+the kanban TUI. Remote mode prints a table unless you pass `--tui`. Do not
+combine `--tui` with filters or output flags. Use `--json` when parsing.
 
 - `--closed` — include done, cancelled and legacy `closed`.
 - `--archived` — include archived.
@@ -1683,10 +1683,28 @@ accept `--url` and `--token`. `NAME` must be known to the daemon. A CLI-only
 `not_configured` entry does not qualify. If reload times out, check `plugin list`
 before retrying. The daemon may have applied the change.
 
-The other subcommands run locally:
+For commands and views, use `kontora plugin catalog [--ticket ID]` or press
+`x` in the connected TUI. `plugin run PLUGIN/COMMAND` can change tickets or
+contact an external service. Inspect the target, effects and confirmation
+first. Keep the request ID and any revisions `run` prints to stderr.
+After a disconnect, check `plugin request REQUEST_ID` first. For an identical
+retry, reuse the original `--request-id`, `--revision` and, for ticket commands,
+`--target-revision`. See `kontora skills show plugins 'Run a command'`.
+
+Use `plugin inspect [NAME]`, `plugin permissions NAME` and `plugin logs NAME`
+for live diagnostics. Inspect `plugin deliveries` before considering
+`plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID`. Redelivery can repeat effects.
+
+These subcommands run locally:
 
 | Command | What it does |
 |---------|--------------|
+| `kontora plugin schema [--lua] [PACKAGE]` | Generate JSON schema or Lua definitions. |
+| `kontora plugin test PACKAGE FILE` | Run an offline sequence against a JSON fixture. |
+| `kontora plugin pack PATH --output FILE` | Pack a local package. |
+| `kontora plugin verify FILE [--sha256 DIGEST]` | Check an archive. |
+| `kontora plugin install FILE --sha256 DIGEST` | Install without activating. Use an independently verified digest. |
+| `kontora plugin rollback DIGEST` | Verify an installed version and print the setting to restore. |
 | `kontora plugin describe NAME\|PATH` | Print the Lua descriptor as JSON. |
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if `min_poll` is below 10 seconds. |
 | `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor`. Add `--fixture FILE` to run offline. `event` requires `--fixture`. |

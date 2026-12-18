@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/web"
 )
+
+// Count plugins and automations together. Refuse another hop rather than
+// truncating the chain, which could let a cycle start over.
+const maxTriggerChainDepth = 32
 
 type botTriggerChainKey struct{}
 
@@ -25,13 +28,19 @@ func withBotTriggerChain(ctx context.Context, run automation.Run) context.Contex
 
 func botTriggerChain(ctx context.Context) []string {
 	chain, _ := ctx.Value(botTriggerChainKey{}).([]string)
+	if claim := executionFrom(ctx); chain == nil && claim != nil {
+		return claim.triggerChain
+	}
 	return chain
 }
 
 func (d *Daemon) runBotAutomation(ctx context.Context, id, requestID string, input json.RawMessage) (automation.Run, error) {
 	chain := botTriggerChain(ctx)
+	// No allocation took place; the bot action receipt should record a refusal.
+	if len(chain) >= maxTriggerChainDepth {
+		return automation.Run{}, fmt.Errorf("%w: trigger chain exceeds %d hops", web.ErrBotConflict, maxTriggerChainDepth)
+	}
 	if slices.Contains(chain, id) {
-		// No allocation took place; the bot action receipt should record a refusal.
 		return automation.Run{}, fmt.Errorf("%w: automation %s is already in the bot trigger chain", web.ErrBotConflict, id)
 	}
 	if err := lockWithContext(ctx, &d.automationMu); err != nil {
@@ -45,9 +54,5 @@ func (d *Daemon) runBotAutomation(ctx context.Context, id, requestID string, inp
 		return automation.Run{}, err
 	}
 	// Use the manual receipt namespace and store ancestry separately from input.
-	run, err := d.acceptChainedAutomationLocked(id, "manual", requestID, "", time.Time{}, time.Time{}, time.Now(), input, chain)
-	if err == nil {
-		d.automationChanged()
-	}
-	return run, err
+	return d.runAutomationLocked(ctx, id, "manual", requestID, input)
 }

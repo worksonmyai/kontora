@@ -1,0 +1,26 @@
+auto_pick_up: false
+instance_name: test-instance
+agents: {claude: {binary: claude}}
+stages:
+  push: {prompt: Push the branch and report the commit.}
+plugins:
+  github: {}
+pipelines:
+  delivery:
+    version: 2
+    entry: push
+    nodes:
+      - {id: push, type: agent, stage: push, agent: claude}
+      - id: checks
+        type: wait
+        mode: github/checks
+        timeout: 1h
+        with: {repo: github.com/owner/repo, commit_source: delivery}
+      - {id: finish, type: end, status: done}
+      - {id: review, type: end, status: paused}
+    edges:
+      - {from: {node: push, port: complete}, to: checks}
+      - {from: {node: push, port: failed}, to: review}
+      - {from: {node: checks, port: pass}, to: finish}
+      - {from: {node: checks, port: fail}, to: review}
+      - {from: {node: checks, port: timeout}, to: review}

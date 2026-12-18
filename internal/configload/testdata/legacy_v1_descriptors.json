@@ -1,0 +1,37 @@
+{
+  "alerts": {
+    "name": "messenger",
+    "version": "1",
+    "settings": [],
+    "channel_types": [{
+      "type": "chat",
+      "fields": [{"name": "room", "type": "string", "default": "general"}]
+    }],
+    "wait_modes": [],
+    "actions": [],
+    "capabilities": []
+  },
+  "ci": {
+    "name": "builds",
+    "version": "3.2",
+    "api_version": 1,
+    "settings": [{"name": "project", "type": "string", "required": true, "doc": "Project name"}],
+    "channel_types": [],
+    "wait_modes": [{
+      "mode": "checks",
+      "ports": ["pass", "fail"],
+      "needs": ["commit"],
+      "default_poll": "2m",
+      "min_poll": "30s",
+      "fields": [{"name": "job", "type": "string", "required": true}]
+    }],
+    "actions": [{
+      "name": "submit",
+      "ports": ["queued"],
+      "fields": [{"name": "job", "type": "string", "required": true}]
+    }],
+    "web_views": [{"id": "review", "kind": "human_review_queue", "label": "Review builds"}],
+    "events": ["status_changed"],
+    "capabilities": []
+  }
+}

@@ -1,0 +1,259 @@
+package remote
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/web"
+)
+
+func TestInteractivePluginClient(t *testing.T) {
+	const id = "R_1-test"
+	const ticket = "test 1+2&source=secondary"
+	const complete = `{"request_id":"R_1-test","status":"complete","result":{"count":3}}`
+	command := pluginwire.CommandRequest{
+		Board: "board", Revision: "generation", Source: "primary", Ticket: ticket, TargetRevision: "rev",
+		Command: "ci/check", RequestID: id, Confirmed: true, Args: json.RawMessage(`{"build":"123"}`),
+	}
+	view := pluginwire.ViewRequest{Board: "board", Revision: "generation", Source: "primary", View: "ci/badge", Tickets: []string{ticket, "t-2"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer secret", r.Header.Get("Authorization"))
+		assert.Equal(t, "operator", r.Header.Get(web.OperatorTokenHeader))
+		if r.Method == http.MethodPost {
+			assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		}
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "GET /api/plugins/diagnostics":
+			_, _ = io.WriteString(w, `{"plugins":[{"name":"ci","api_version":2,"grants":["tickets.read"],"worker_resets":3,"logs":[{"at":"2026-12-01T00:00:00Z","message":"worker reset"}]}]}`)
+		case "GET /api/plugins/deliveries":
+			_, _ = io.WriteString(w, `[{"subscription":"ci/index","event_id":"evt-1","kind":"ticket_created","state":"pending","attempts":1,"created":"2026-12-01T00:00:00Z","next":"2026-12-01T00:01:00Z"}]`)
+		case "GET /api/plugins/catalog":
+			_, _ = io.WriteString(w, `{"board":"board","revision":"generation","views":[{"id":"ci/badge","commands":["ci/check"]}]}`)
+		case "GET /api/plugins/catalog?ticket=test+1%2B2%26source%3Dsecondary":
+			_, _ = io.WriteString(w, `{"board":"board","revision":"generation","target_revision":"rev","commands":[{"id":"ci/check","scope":"ticket"}]}`)
+		case "POST /api/plugins/view":
+			var got pluginwire.ViewRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+			assert.Equal(t, view, got)
+			_, _ = io.WriteString(w, `{"components":[{"type":"badge","text":"Passed","tone":"ok"}]}`)
+		case "POST /api/plugins/run":
+			var got pluginwire.CommandRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+			assert.Equal(t, command, got)
+			_, _ = io.WriteString(w, complete)
+		case "GET /api/plugins/requests/" + id:
+			_, _ = io.WriteString(w, complete)
+		default:
+			t.Errorf("unexpected plugin request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	client := New(srv.URL, "secret").WithOperatorToken("operator")
+	diagnostics, err := client.PluginDiagnostics()
+	require.NoError(t, err)
+	require.Len(t, diagnostics.Plugins, 1)
+	plugin := diagnostics.Plugins[0]
+	require.Equal(t, []string{"tickets.read"}, plugin.Grants)
+	require.EqualValues(t, 3, plugin.WorkerResets)
+	require.Equal(t, "worker reset", plugin.Logs[0].Message)
+	rows, err := client.PluginDeliveries()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "evt-1", rows[0].EventID)
+	require.Equal(t, time.Minute, rows[0].Next.Sub(rows[0].Created))
+	catalog, err := client.PluginCatalog("")
+	require.NoError(t, err)
+	require.Equal(t, []string{"ci/check"}, catalog.Views[0].Commands)
+	catalog, err = client.PluginCatalog(ticket)
+	require.NoError(t, err)
+	require.Equal(t, "rev", catalog.TargetRevision)
+	require.Equal(t, command.Command, catalog.Commands[0].ID)
+	model, err := client.PluginView(view)
+	require.NoError(t, err)
+	require.Equal(t, []pluginwire.Component{{Type: "badge", Text: "Passed", Tone: "ok"}}, model.Components)
+	result, err := client.RunPlugin(command)
+	require.NoError(t, err)
+	require.Equal(t, "complete", result.Status)
+	require.JSONEq(t, `{"count":3}`, string(result.Result))
+	stored, err := client.PluginRequest(id)
+	require.NoError(t, err)
+	require.Equal(t, result, stored)
+}
+
+func TestInteractivePluginOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		code                      int
+		response, status, wantErr string
+	}{
+		{"stored failure", 200, `{"request_id":"r","status":"failed","error":{"code":"denied","message":"not granted","retry_after":1000000000}}`, "failed", ""},
+		{"stored uncertain", 200, `{"request_id":"r","status":"uncertain","error":{"code":"uncertain","message":"check the target"}}`, "uncertain", ""},
+		{"unauthorized", 401, `{"error":"sign in"}`, "", "sign in"},
+		{"conflict", 409, `{"error":"stale target"}`, "", "stale target"},
+		{"gateway timeout", 504, `{"error":"timeout"}`, "", "outcome unknown"},
+		{"missing body", 204, "", "", "outcome unknown"},
+		{"truncated", 200, `{"request_id":"r",`, "", "outcome unknown"},
+		{"wrong ID", 200, `{"request_id":"other","status":"complete"}`, "", "invalid plugin command response"},
+		{"unknown status", 200, `{"request_id":"r","status":"running"}`, "", "invalid plugin command response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.code)
+				_, _ = io.WriteString(w, tc.response)
+			}))
+			defer srv.Close()
+			got, err := New(srv.URL, "secret").RunPlugin(pluginwire.CommandRequest{RequestID: "r"})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Equal(t, tc.code == 401, IsUnauthorized(err))
+				require.Zero(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.status, got.Status)
+			require.NotNil(t, got.Error)
+			if tc.status == "failed" {
+				require.Equal(t, time.Second, got.Error.RetryAfter)
+			}
+		})
+	}
+}
+
+func TestInteractivePluginNoReplay(t *testing.T) {
+	var dispatched atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/plugins/run":
+			dispatched.Add(1)
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if assert.NoError(t, err) {
+				_ = conn.Close()
+			}
+		case "/api/plugins/requests/r":
+			_, _ = io.WriteString(w, `{"request_id":"r","status":"complete"}`)
+		default:
+			t.Errorf("unexpected plugin request: %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	client := New(srv.URL, "secret")
+	_, err := client.RunPlugin(pluginwire.CommandRequest{RequestID: "r"})
+	require.ErrorContains(t, err, `outcome unknown; check request "r"`)
+	result, err := client.PluginRequest("r")
+	require.NoError(t, err)
+	require.Equal(t, "complete", result.Status)
+	require.EqualValues(t, 1, dispatched.Load())
+	for _, id := range []string{"", "..", "../run", "r?token=x", strings.Repeat("x", 129)} {
+		_, err := client.PluginRequest(id)
+		require.ErrorContains(t, err, "invalid plugin request ID")
+	}
+}
+
+func TestPluginRedeliveryNoReplay(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   string
+	}{
+		{0, "outcome unknown"},
+		{http.StatusOK, "outcome unknown"},
+		{http.StatusRequestTimeout, "outcome unknown"},
+		{http.StatusServiceUnavailable, "outcome unknown"},
+		{http.StatusUnauthorized, "rejected"},
+		{http.StatusConflict, "rejected"},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				assert.Equal(t, "operator", r.Header.Get(web.OperatorTokenHeader))
+				assert.Equal(t, "POST /api/plugins/redeliver", r.Method+" "+r.URL.RequestURI())
+				if tc.status == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"error":"rejected"}`)
+			}))
+			defer srv.Close()
+			err := New(srv.URL, "").WithOperatorToken("operator").RedeliverPlugin("ci/index", "evt-1")
+			require.ErrorContains(t, err, tc.want)
+			if tc.want == "outcome unknown" {
+				require.ErrorContains(t, err, "kontora plugin deliveries")
+			}
+			require.Equal(t, tc.status == http.StatusUnauthorized, IsUnauthorized(err))
+			require.EqualValues(t, 1, calls.Load())
+		})
+	}
+}
+
+func TestInteractivePluginRedirectPolicy(t *testing.T) {
+	var redirected atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected.Store(true) }))
+	defer target.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	assistant, err := NewAssistant(srv.URL, "secret")
+	require.NoError(t, err)
+	local, err := NewLocal("localhost", srv.Listener.Addr().(*net.TCPAddr).Port, "secret")
+	require.NoError(t, err)
+	for _, client := range []*Client{assistant, local, New(srv.URL, "secret")} {
+		_, err := client.PluginDiagnostics()
+		require.Error(t, err)
+		_, err = client.PluginDeliveries()
+		require.Error(t, err)
+		require.ErrorContains(t, client.RedeliverPlugin("ci/index", "evt-1"), "outcome unknown")
+		_, err = client.RunPlugin(pluginwire.CommandRequest{RequestID: "r"})
+		require.ErrorContains(t, err, "outcome unknown")
+	}
+	for _, client := range []*Client{assistant, local} {
+		transport := client.pluginCommandHTTP.Transport.(*http.Transport)
+		require.Nil(t, transport.Proxy)
+		require.Zero(t, transport.ResponseHeaderTimeout)
+		_, err := client.PluginCatalog("")
+		require.Error(t, err)
+		_, err = client.PluginView(pluginwire.ViewRequest{})
+		require.Error(t, err)
+		_, err = client.PluginRequest("r")
+		require.Error(t, err)
+	}
+	_, err = local.pluginCommandHTTP.Transport.(*http.Transport).DialContext(t.Context(), "tcp", "example.com:80")
+	require.ErrorContains(t, err, "refusing non-loopback")
+	require.False(t, redirected.Load())
+}
+
+func TestInteractivePluginMutationGuard(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/plugins/run" {
+			t.Error("plugin command bypassed the write guard")
+		}
+		_, _ = io.WriteString(w, `{"request_id":"r","status":"complete"}`)
+	}))
+	defer srv.Close()
+	refused := errors.New("test guard refused")
+	client, err := NewLocal("localhost", srv.Listener.Addr().(*net.TCPAddr).Port, "secret")
+	require.NoError(t, err)
+	client.GuardMutations(func(func() error) error { return refused })
+	_, err = client.PluginCatalog("")
+	require.NoError(t, err)
+	_, err = client.PluginRequest("r")
+	require.NoError(t, err)
+	_, err = client.PluginView(pluginwire.ViewRequest{})
+	require.NoError(t, err)
+	_, err = client.RunPlugin(pluginwire.CommandRequest{RequestID: "r"})
+	require.ErrorIs(t, err, refused)
+}

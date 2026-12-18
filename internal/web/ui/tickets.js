@@ -31,19 +31,28 @@ function projectMembership(config) {
   return JSON.stringify([home, entries]);
 }
 
-// The event stream drops the extra outputs and captures of older runs. A
-// run's report never changes, so keep what the detail fetch already read.
+// Only reuse reports when the event and the open ticket have the same
+// outputs revision. It covers the producer, index, report and captures.
 export function keepReportedOutputs(previous, next) {
   if (!Array.isArray(previous) || !Array.isArray(next)) return next;
   let changed = false;
   const rows = next.map((row, i) => {
     const old = previous[i];
-    if (!row?.invocation_id || old?.invocation_id !== row.invocation_id || (!old.captures && !old.outputs)) return row;
-    if ((row.captures || !old.captures) && JSON.stringify(row.outputs || null).length >= JSON.stringify(old.outputs || null).length) return row;
+    if (!row || !old || old.invocation_id !== row.invocation_id || (!old.captures && !old.outputs)) return row;
+    if (row.captures === old.captures && row.outputs === old.outputs) return row;
     changed = true;
     return { ...row, outputs: old.outputs, captures: old.captures };
   });
   return changed ? rows : next;
+}
+
+function keepWaitOutputs(previous, next) {
+  if (!previous || !next || previous.execution_id !== next.execution_id) return;
+  next.transitions?.forEach((edge, i) => {
+    const outputs = previous.transitions?.[i]?.outputs;
+    if (outputs) edge.outputs = outputs;
+  });
+  next.previous_executions?.forEach((execution, i) => keepWaitOutputs(previous.previous_executions?.[i], execution));
 }
 
 function copyWithSelection(text) {
@@ -505,6 +514,8 @@ export function kontoraTickets() {
       this.scopedBoardQueryChanged();
       if (opensBoard) this.epicRefreshLookup?.();
       void this.whatsNewLoad?.();
+      this.pluginInit?.();
+      this.pluginFormsInit?.();
       // The board DOM (column containers) is created by Alpine once loading
       // flips false; render cards into it on the next tick, then bind the one
       // delegated handler that drives card select / menu interactions.
@@ -649,6 +660,7 @@ export function kontoraTickets() {
         if (afterEvent && !this.scopedBoardPlan()) this.invalidateBoardQuery();
         if (afterEvent || retrySources || (!this.loading && !refreshFlight)) this.scheduleBoardActivityRefresh();
       }
+      if (!this.loading && !afterEvent) this.pluginInvalidate?.(80);
       refreshRetrySources ||= retrySources;
       if (refreshFlight) {
         refreshAgain ||= afterEvent || retrySources;
@@ -702,8 +714,8 @@ export function kontoraTickets() {
       return { ok: !this.ticketSourcesFailed() };
     },
 
-    async reloadTicketDetail({ fresh = false } = {}) {
-      if (this.currentView === 'archive') return null;
+    async reloadTicketDetail({ fresh = false, includeArchive = false } = {}) {
+      if (this.currentView === 'archive' && !(includeArchive && this.archiveDetailOpen())) return null;
       const ticket = this.selectedTicket || this.selectedEpic;
       if (!ticket) return null;
       const navigation = this._navigationSeq;
@@ -957,7 +969,7 @@ export function kontoraTickets() {
     showSummaryTab() {
       var t = this.selectedTicket;
       if (!t) return false;
-      return !!(t.final_summary || t.summary || t.last_error || this.summaryBlocker) ||
+      return !!(t.final_summary || t.summary || t.last_error || this.summaryBlocker || (t._outputsPending && t.outputs_revision)) ||
         (t.history || []).some(e => e.summary || e.outcome_reason || (['blocked', 'waiting'].includes(e.run_outcome) && e.next_step)) ||
         this.ticketDeliverables(t).length > 0;
     },
@@ -973,13 +985,12 @@ export function kontoraTickets() {
     // Board entries omit detail-only data: keeping the body and notes would
     // pin the full text in memory, and Run reviews saved settings from detail.
     boardEntry(ticket) {
-      var { body, notes, description, description_tail, run_preview, bot_actions, ...rest } = ticket;
+      var { body, notes, description, description_tail, run_preview, bot_actions, _outputsPending, ...rest } = ticket;
       return rest;
     },
 
     _mergeDetailProjection(previous, update) {
       var merged = { ...update };
-      if ('history' in merged) merged.history = keepReportedOutputs(previous.history, update.history);
       ['body', 'description', 'description_tail'].forEach(key => {
         if (key in previous) merged[key] = previous[key];
       });
@@ -1095,7 +1106,9 @@ export function kontoraTickets() {
             // `kontora note` or a daemon pause has to land even while the body
             // is being typed into. Notes are not an edited field.
             this.selectedTicket.notes = ticket.notes;
-            this.selectedTicket.history = keepReportedOutputs(this.selectedTicket.history, ticket.history);
+            this.selectedTicket.history = ticket.history;
+            this.selectedTicket.outputs_revision = ticket.outputs_revision;
+            this.selectedTicket._outputsPending = ticket._outputsPending;
           } else {
             this.selectedTicket = this._mergeDetailProjection(this.selectedTicket, ticket);
           }
@@ -1119,6 +1132,15 @@ export function kontoraTickets() {
     queueTicketUpdate(ticket, outputOptions) {
       if (this.boardScoped) this.ticketLookupRefresh?.(ticket);
       if (this.isSecondary(ticket) && !this.acceptSecondaryEvent(ticket)) return;
+      const selected = this.selectedTicket;
+      if (outputOptions?.fromEvent && this.sameTicket(selected, ticket)) {
+        if (selected.outputs_revision !== ticket.outputs_revision || selected._outputsPending) {
+          ticket._outputsPending = true;
+        } else if (ticket.outputs_revision) {
+          ticket.history = keepReportedOutputs(selected.history, ticket.history);
+          keepWaitOutputs(selected.graph_execution, ticket.graph_execution);
+        }
+      }
       if (!this.isSecondary(ticket)) {
         if (this.sameTicket(this.selectedTicket, ticket) &&
             JSON.stringify([this.selectedTicket.status, this.executionActive(this.selectedTicket), this.selectedTicket.history || []]) !== JSON.stringify([ticket.status, this.executionActive(ticket), ticket.history || []])) {
@@ -1128,6 +1150,11 @@ export function kontoraTickets() {
       this._markTicketRelationsDirty(ticket);
       this.applyTicketUpdate(ticket, outputOptions);
       this.scheduleBoardFlush();
+      // Initial hydration already repeats a read overtaken by an event.
+      if (outputOptions?.fromEvent && ticket._outputsPending && this.sameTicket(this.selectedTicket, ticket) &&
+          !this.detailLoading && !this.archiveDetailLoading) {
+        void this.reloadTicketDetail({ includeArchive: true });
+      }
     },
 
     scheduleBoardFlush() {
@@ -1228,6 +1255,7 @@ export function kontoraTickets() {
         }
         if (initialSnapshot) this._releaseInitialSnapshot();
         else {
+          if (!this.loading) void this.pluginLoadCatalog?.();
           // A reconnect may reach a daemon with a different instance name.
           this.invalidateConfigReads();
           this._runOwnerIdentityStale = true;
@@ -1259,13 +1287,16 @@ export function kontoraTickets() {
         if (this.currentView === 'archive') void this.refreshSelectedTicket({ fresh: true })?.catch(() => {});
         else void this.reloadTicketDetail({ fresh: true });
       });
+      on('plugins_updated', () => { if (!this.loading) this.pluginUpdated?.(); });
       on('ticket_updated', (e) => {
-        this.queueTicketUpdate(stampPluginRelease(JSON.parse(e.data)));
+        const ticket = stampPluginRelease(JSON.parse(e.data));
+        this.pluginTicketChanged?.(ticket.id);
+        this.queueTicketUpdate(ticket, { fromEvent: true });
         this.scheduleBoardActivityRefresh();
       });
       on('secondary_ticket_updated', (e) => {
         var payload = JSON.parse(e.data);
-        this.queueTicketUpdate(payload.ticket || payload);
+        this.queueTicketUpdate(payload.ticket || payload, { fromEvent: true });
       });
       on('secondary_ticket_deleted', (e) => {
         var payload = JSON.parse(e.data);
@@ -1277,10 +1308,13 @@ export function kontoraTickets() {
         if (this.paletteOpen) this.recomputePalette();
       });
       on('ticket_restored', e => {
-        this.archiveDropRow(JSON.parse(e.data).id, true);
+        const { id } = JSON.parse(e.data);
+        this.pluginTicketChanged?.(id);
+        this.archiveDropRow(id, true);
       });
       on('ticket_deleted', (e) => {
         const ticket = JSON.parse(e.data);
+        this.pluginTicketChanged?.(ticket.id);
         this.scheduleBoardActivityRefresh();
         this._touchTicket(ticket);
         if (this.boardScoped) this.ticketLookupRefresh?.(ticket);
@@ -1306,6 +1340,7 @@ export function kontoraTickets() {
         this.outputReady(ticket.id);
       });
       on('config_reloaded', () => {
+        if (!this.loading) void this.pluginLoadCatalog?.();
         this.scheduleBoardActivityRefresh();
         this._assistantRefreshConfig();
         this.companionRefresh();

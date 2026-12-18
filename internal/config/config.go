@@ -1225,7 +1225,7 @@ func (c *Config) Validate() error {
 		return err
 	}
 
-	for _, validate := range []func() error{c.validatePluginSettings, c.validateMetrics, c.validateNotifications, c.validateAssistant, c.validateStages, c.validateSummaryAgentKeys} {
+	for _, validate := range []func() error{c.validatePluginSources, c.validatePluginSettings, c.validateMetrics, c.validateNotifications, c.validateAssistant, c.validateStages, c.validateSummaryAgentKeys} {
 		if err := validate(); err != nil {
 			return err
 		}

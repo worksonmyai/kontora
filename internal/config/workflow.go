@@ -151,6 +151,7 @@ type WorkflowNode struct {
 	Mode         string             `yaml:"mode,omitempty" json:"mode,omitempty"`
 	Environment  string             `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Poll         *Duration          `yaml:"poll,omitempty" json:"poll,omitempty"`
+	Inputs       []string           `yaml:"inputs,omitempty" json:"inputs,omitempty"`
 	With         json.RawMessage    `yaml:"-" json:"with,omitempty"`
 	FinalOutcome bool               `yaml:"final_outcome,omitempty" json:",omitempty"`
 	Completion   string             `yaml:"completion,omitempty" json:"completion,omitempty"` // empty requires an agent report
@@ -242,9 +243,9 @@ type workflowNodePlain WorkflowNode
 
 var workflowNodeFields = map[string][]string{
 	"agent":     {"stage", "agent", "verdicts", "wake", "handoff", "final_outcome", "completion"},
-	"wait":      {"mode", "timeout", "environment", "poll", "with"},
+	"wait":      {"mode", "timeout", "environment", "poll", "inputs", "with"},
 	"check":     {"command", "timeout"},
-	"action":    {"mode", "timeout", "with"},
+	"action":    {"mode", "timeout", "inputs", "with"},
 	"condition": {"when", "command", "timeout"},
 	"loop":      {"max"},
 	"end":       {"status"},
@@ -266,6 +267,17 @@ func (n *WorkflowNode) UnmarshalYAML(value *yaml.Node) error {
 	}
 	for i := 0; i < len(value.Content); i += 2 {
 		key := value.Content[i].Value
+		if key == "inputs" {
+			list := value.Content[i+1]
+			if list.ShortTag() != "!!seq" || len(list.Content) == 0 {
+				return fmt.Errorf("node %q: inputs must be a nonempty list of binding names", n.ID)
+			}
+			for _, input := range list.Content {
+				if input.Kind != yaml.ScalarNode || input.ShortTag() != "!!str" {
+					return fmt.Errorf("node %q: inputs must contain only strings", n.ID)
+				}
+			}
+		}
 		if key == "poll" && n.Poll == nil {
 			return fmt.Errorf("node %q: poll must be a duration", n.ID)
 		}
@@ -322,7 +334,7 @@ func (n WorkflowNode) validateYAMLFields(value *yaml.Node) error {
 			switch key.Value {
 			case "environment":
 				allowed = !IsPluginType(n.Mode)
-			case "poll", "with":
+			case "poll", "inputs", "with":
 				allowed = IsPluginType(n.Mode)
 			}
 			if !allowed {
@@ -568,6 +580,11 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 	}
 	for i := range g.Nodes {
 		node := &g.Nodes[i]
+		// Saved visits compare bindings as lists. Reordering the same inputs must not disarm a wait.
+		if !slices.IsSorted(node.Inputs) {
+			node.Inputs = slices.Clone(node.Inputs)
+			slices.Sort(node.Inputs)
+		}
 		if node.Wake != nil && node.Wake.CheckTimeout.Duration == 0 {
 			node.Wake.CheckTimeout.Duration = time.Minute
 		}
@@ -596,16 +613,20 @@ func (c *Config) validateWorkflow(g *WorkflowGraph) error {
 	if err := validateWorkflowFinalOutcomes(g, nodes, adjacent); err != nil {
 		return err
 	}
-	return validateWorkflowConditionProducers(g, nodes, adjacent)
+	return validateWorkflowProducers(g, nodes, adjacent)
 }
 
-func validateWorkflowConditionProducers(g *WorkflowGraph, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge) error {
-	if !slices.ContainsFunc(g.Nodes, func(n WorkflowNode) bool { return n.Type == "condition" }) {
+func (n WorkflowNode) requiresProducer() bool {
+	return n.Type == "condition" || n.PreviousInput() != ""
+}
+
+func validateWorkflowProducers(g *WorkflowGraph, nodes map[string]WorkflowNode, adjacent map[string][]WorkflowEdge) error {
+	if !slices.ContainsFunc(g.Nodes, WorkflowNode.requiresProducer) {
 		return nil
 	}
 	declared := make(map[string]map[string]bool)
 	err := walkWorkflowResultPaths(g.Entry, nodes, adjacent, func(node WorkflowNode, from WorkflowPort) error {
-		if err := checkConditionProducer(nodes, node, from); err != nil {
+		if err := checkWorkflowProducer(nodes, node, from); err != nil {
 			return err
 		}
 		if node.When != nil && node.When.Field == "verdict" {
@@ -634,8 +655,11 @@ func validateWorkflowConditionProducers(g *WorkflowGraph, nodes map[string]Workf
 	return nil
 }
 
-func checkConditionProducer(nodes map[string]WorkflowNode, node WorkflowNode, from WorkflowPort) error {
+func checkWorkflowProducer(nodes map[string]WorkflowNode, node WorkflowNode, from WorkflowPort) error {
 	if from.Node == "" {
+		if input := node.PreviousInput(); input != "" {
+			return fmt.Errorf("node %q: input %q requires a preceding executable", node.ID, input)
+		}
 		return fmt.Errorf("node %q: condition requires an executable node before it", node.ID)
 	}
 	if node.When == nil {
@@ -656,7 +680,7 @@ func checkConditionProducer(nodes map[string]WorkflowNode, node WorkflowNode, fr
 }
 
 // ValidateStart checks that a fresh execution can start at id under this
-// definition. It applies the condition producer check to every path from id.
+// definition. It checks producers for conditions and plugin inputs on every path from id.
 // Verdict coverage stays a definition-wide check: a producer reached from id
 // may still take a condition's false branch.
 func (g *WorkflowGraph) ValidateStart(id string) error {
@@ -672,7 +696,7 @@ func (g *WorkflowGraph) ValidateStart(id string) error {
 		return fmt.Errorf("node %q: a condition needs a predecessor result and cannot start an execution", id)
 	}
 	return walkWorkflowResultPaths(id, nodes, adjacent, func(node WorkflowNode, from WorkflowPort) error {
-		return checkConditionProducer(nodes, node, from)
+		return checkWorkflowProducer(nodes, node, from)
 	})
 }
 
@@ -698,7 +722,7 @@ func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjace
 	reached := make(map[point]map[string]bool)
 	var pending []point
 	enqueue := func(p point, prior map[string]bool, repeat string) {
-		if nodes[p.node].Executable() {
+		if node := nodes[p.node]; node.Executable() && !node.requiresProducer() {
 			p.from = WorkflowPort{}
 		}
 		loops, seen := reached[p]
@@ -728,7 +752,7 @@ func walkWorkflowResultPaths(entry string, nodes map[string]WorkflowNode, adjace
 		p := pending[0]
 		pending = pending[1:]
 		node := nodes[p.node]
-		if node.Type == "condition" {
+		if node.requiresProducer() {
 			if err := visit(node, p.from); err != nil {
 				return err
 			}
@@ -946,6 +970,9 @@ func validateWorkflowCompletion(node WorkflowNode) error {
 
 func (c *Config) validateWorkflowNode(node WorkflowNode) error {
 	if err := validateWorkflowNodeFields(node); err != nil {
+		return err
+	}
+	if err := node.validateInputs(); err != nil {
 		return err
 	}
 	if err := validateWorkflowCompletion(node); err != nil {

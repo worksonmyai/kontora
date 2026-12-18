@@ -10,6 +10,8 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/automation"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/event"
+	"github.com/worksonmyai/kontora/internal/hook"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/worktree"
 )
@@ -90,6 +92,7 @@ func (d *Daemon) prepareAutomationWorkspace(ctx context.Context, run automation.
 		return run, nil
 	}
 	owner := automationOwner(run)
+	var created bool
 	err = automationWorkspaceOperation(ctx, func() error {
 		if err := worktree.ReserveBranch(repo, run.Branch, owner); err != nil {
 			return err
@@ -97,11 +100,15 @@ func (d *Daemon) prepareAutomationWorkspace(ctx context.Context, run automation.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_, err := worktree.CreateExact(worktree.ExactOpts{RepoPath: repo, Branch: run.Branch, Owner: owner, OID: base})
+		checkout, err := worktree.CreateExact(worktree.ExactOpts{RepoPath: repo, Branch: run.Branch, Owner: owner, OID: base})
+		created = checkout.Created
 		return err
 	})
 	if err != nil {
 		return run, err
+	}
+	if created {
+		d.publishAutomationObservation(event.WorktreeCreated, run)
 	}
 	if err := ctx.Err(); err != nil {
 		return run, err
@@ -192,17 +199,26 @@ func (d *Daemon) runAutomationHooks(ctx context.Context, launch automationLaunch
 			cancel()
 			return err
 		}
-		result, runErr := process.Run(hookCtx, process.RunParams{Binary: "/bin/sh", Args: []string{"-c", spec.Run}, Dir: run.Worktree, Env: envPairs(env), Stdout: out, Stderr: out, RequireTermination: true})
-		interruption := errors.Join(hookCtx.Err(), result.Interruption)
-		cancel()
-		if result.Termination != process.TerminationNotStarted && result.Termination != process.TerminationProcessGroupGone {
-			runErr = errors.Join(runErr, process.ErrTerminationUncertain)
-		} else if err := d.automationHookState(run, false); err != nil {
-			runErr = errors.Join(runErr, process.ErrTerminationUncertain, err)
+		var runErr error
+		if spec.PluginIdentity != "" {
+			hc := hook.Context{Event: event, AutomationID: run.AutomationID, RunNumber: run.N, Project: launch.Project,
+				Agent: run.Spec.Agent, RepoPath: launch.RepoPath, Worktree: run.Worktree, Branch: run.Branch, ExitCode: exit, RunOutcome: outcome}
+			runErr = d.runFrozenPluginHook(hookCtx, spec, hc)
+		} else {
+			result, err := process.Run(hookCtx, process.RunParams{Binary: "/bin/sh", Args: []string{"-c", spec.Run}, Dir: run.Worktree, Env: envPairs(env), Stdout: out, Stderr: out, RequireTermination: true})
+			runErr = errors.Join(err, result.Interruption)
+			if result.Termination != process.TerminationNotStarted && result.Termination != process.TerminationProcessGroupGone {
+				runErr = errors.Join(runErr, process.ErrTerminationUncertain)
+			} else if runErr == nil && result.ExitCode != 0 {
+				runErr = fmt.Errorf("exited with code %d", result.ExitCode)
+			}
 		}
-		runErr = errors.Join(runErr, interruption)
-		if runErr == nil && result.ExitCode != 0 {
-			runErr = fmt.Errorf("exited with code %d", result.ExitCode)
+		runErr = errors.Join(runErr, hookCtx.Err())
+		cancel()
+		if !errors.Is(runErr, process.ErrTerminationUncertain) {
+			if err := d.automationHookState(run, false); err != nil {
+				runErr = errors.Join(runErr, process.ErrTerminationUncertain, err)
+			}
 		}
 		if runErr == nil {
 			continue

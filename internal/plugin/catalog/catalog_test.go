@@ -77,6 +77,31 @@ func TestWebViewCatalogRejectsInvalidDescriptors(t *testing.T) {
 	}
 }
 
+func TestDiscoverPackageSources(t *testing.T) {
+	cfg := &config.Config{PluginsDir: "/plugins", Plugins: map[string]config.Plugin{
+		"absolute":  {Package: "/opt/checks.lua"},
+		"bundled":   {},
+		"dev":       {Package: "local/dev"},
+		"installed": {Package: "packages/digest"},
+		"legacy":    {Path: "chat.lua"},
+	}}
+	scripts, err := DiscoverScripts(cfg)
+	require.NoError(t, err)
+	require.Equal(t, []string{"/opt/checks.lua", "/plugins/local/dev", "/plugins/packages/digest", "/plugins/chat.lua"}, scripts.DiskPaths())
+	for _, plugin := range []config.Plugin{
+		{Path: "ci.lua", Package: "ci"},
+		{Package: "ci", Grants: []string{"unknown"}},
+		{Grants: []string{"tickets.write"}},
+	} {
+		cfg.Plugins["invalid"] = plugin
+		partial, err := DiscoverScripts(cfg)
+		var failure *config.PluginCandidateError
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, "invalid", failure.Name)
+		require.Equal(t, scripts.DiskPaths(), partial.DiskPaths())
+	}
+}
+
 func TestResolve(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Chdir(t.TempDir())

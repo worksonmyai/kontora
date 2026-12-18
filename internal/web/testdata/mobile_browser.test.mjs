@@ -24,6 +24,7 @@ import { registerBranchInputTests } from './branch_inputs_browser.mjs';
 import { registerSupervisorTests } from './supervisor_browser.mjs';
 import { registerWorkflowPolishTests } from './workflow_polish_browser.mjs';
 import { registerReviewQueueTests } from './review_queue_browser.mjs';
+import { registerPluginTests } from './plugins_browser.mjs';
 import {
   fixtureSession, fixtures as createFixtures, servePocketIDFixture, unloadFixtureDocuments, boardQueryPath, archiveQueryPath, archiveCountPath, ticketLookupPath,
   source, sourcePath, sourceName, secondSource, unavailablePath, longID, tail, stamp, liveTitle, liveBranch, liveAgent,
@@ -121,6 +122,7 @@ registerTicketInputTests(test, withPage);
 registerBranchInputTests(test, withPage);
 registerWorkflowPolishTests(test, withPage);
 registerReviewQueueTests(test, withPage);
+registerPluginTests(test, withPage);
 
 // Bindings are used only to locate existing controls; tests never call mutating
 // component methods or replace application state. :visible excludes x-show's inactive UI.
@@ -766,6 +768,31 @@ for (const width of [390, 1280]) test(`Settings shows the inherited web token fi
     await expect(view.getByRole('alert')).toContainText('Saving would change a YAML merge key');
     assert.deepEqual(settingsWrites(fixture), []);
   }, { rawConfig });
+});
+
+for (const width of [390, 1280]) test(`Settings plugin form protects concurrent edits at ${width}px`, async t => {
+  const rawConfig = settingsRaw + '\nplugins:\n  builds:\n    package: example\n    with:\n      project: original # keep project\n';
+  const pluginCatalog = { forms: [{ kind: 'plugin', id: 'builds', fields: [{ name: 'project', type: 'string', required: true }] }] };
+  await withPage(t, width, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/general');
+    const input = settingsView(page).locator('[data-plugin-forms]').getByLabel('project', { exact: true });
+    await expect(input).toHaveValue('original');
+    await input.fill('new-project');
+    fixture.rawConfig = rawConfig.replace('project: original', 'project: concurrent');
+    await settingsButton(page, 'Save & reload').click();
+    await expect(settingsView(page).getByRole('alert')).toContainText('config.yaml changed on disk');
+    await expect(input).toHaveValue('new-project');
+    assert.match(fixture.rawConfig, /project: concurrent # keep project/);
+    assert.deepEqual(settingsWrites(fixture), []);
+    fixture.rawConfig = rawConfig;
+    await settingsButton(page, 'Save & reload').click();
+    await page.waitForFunction(() => !Alpine.$data(document.body).settingsSaving);
+    const writes = settingsWrites(fixture);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].body.expected_content, rawConfig);
+    assert.equal(yaml.parse(fixture.rawConfig).plugins.builds.with.project, 'new-project');
+    assert.match(fixture.rawConfig, /# keep project/);
+  }, { rawConfig, pluginCatalog });
 });
 
 test('Settings plugin notification preview shows descriptor fields and preserves with on save', async t => {

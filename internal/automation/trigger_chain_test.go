@@ -27,7 +27,7 @@ func TestRunTriggerChainSnapshot(t *testing.T) {
 			Input: input, TriggerChain: chain,
 		})
 	}
-	for _, invalid := range [][]string{{id}, {ancestor, ancestor}, {"not-an-id"}} {
+	for _, invalid := range [][]string{{id}, {ancestor, ancestor}, {"not-an-id"}, {"plugin:"}, {"plugin:../other"}, {"plugin:ci", "plugin:ci"}} {
 		_, _, err := allocate(invalid)
 		require.ErrorIs(t, err, ErrValidation)
 	}

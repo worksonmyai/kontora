@@ -10,7 +10,7 @@ const ACTION_STATES = { reserved: 'starting', running: 'running', recovery_requi
 // value. A row without an invocation ID cannot be verified, so it offers none.
 export function followUpDeliveryRef(delivery) {
   const invocation = delivery?.row?.history?.invocation_id;
-  if (!invocation || delivery.file) return null;
+  if (!invocation || delivery.file || delivery.report) return null;
   if (delivery.pr) return { kind: 'pull_request', invocation, url: delivery.pr.url };
   return { kind: 'commit', invocation, sha: delivery.sha };
 }

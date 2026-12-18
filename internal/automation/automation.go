@@ -55,9 +55,7 @@ type Trigger struct {
 
 func (t Trigger) validate() error {
 	kind := event.Kind(t.Event)
-	switch kind {
-	case event.TicketCreated, event.StatusChanged, event.WorktreeRemoved:
-	default:
+	if kind != event.TicketCreated && kind != event.StatusChanged && kind != event.WorktreeRemoved {
 		return validation("unknown event %q", t.Event)
 	}
 	if (len(t.To) != 0 || len(t.From) != 0) && kind != event.StatusChanged {
@@ -201,7 +199,7 @@ type SchedulingRow struct {
 type AllocationOptions struct {
 	Plugin string
 	Input  json.RawMessage
-	// TriggerChain contains the ancestor automation IDs of a bot-triggered run.
+	// TriggerChain contains ancestor automation IDs and plugin:<key> actors.
 	TriggerChain []string
 	// Callbacks run inside the allocation transaction and must not call the store.
 	// Decide receives unfinished runs newest first.
@@ -211,6 +209,8 @@ type AllocationOptions struct {
 	// Prepare freezes launch inputs for a new, non-skipped run before replacing
 	// any older runs. Failure consumes the receipt as a terminal failed run.
 	Prepare func(run Run) (PreparedRun, error)
+	// Completion selects durable subscribers for each run that ends during admission.
+	Completion CompletionFunc
 }
 
 type PreparedRun struct {

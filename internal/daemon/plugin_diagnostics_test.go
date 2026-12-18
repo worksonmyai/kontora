@@ -1,0 +1,147 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
+	"github.com/worksonmyai/kontora/internal/event"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+)
+
+func TestPluginDiagnostics(t *testing.T) {
+	h := newReloadHarness(t)
+	path := writePluginEventScript(t, `
+local k=require('kontora')
+return k.plugin{name='provider',version='1.2',api_version=2,
+ permissions={'tickets.read','state.read'},
+ settings={{name='key',type='string',sensitive=true,default='not-public-default'}},
+ commands={{id='refresh',label='Refresh',scope='board',timeout='400ms',run=function(i)
+   k.log.info('not-public-message',{key=i.plugin.settings.key})
+   while true do end
+ end}},
+ views={
+   {id='bad',kind='page',label='Bad',render=function() error('not-public-failure') end},
+   {id='unsafe',kind='page',label='Unsafe',render=function() return {components={{type='text',text='<script>'}}} end}
+ },
+ subscriptions={
+   {id='watch',event='ticket_created',durable=true,handle=function(i)
+      if i.attempt==1 then error(k.retry_after('1h','not-public-retry')) end
+   end},
+   {id='observe',event='note_added',handle=function() end}
+ }} `)
+	cfg := h.yaml(configOpts{extra: fmt.Sprintf("plugins_dir: %q\nplugins: {ci: {package: %q, grants: [tickets.read, state.write]}}\n", t.TempDir(), path)})
+	mp, collect := h.manualMetrics()
+	d := h.newDaemonWithConfig(t, cfg, WithMeterProvider(mp))
+	stop := startScheduleRegistry(t, d)
+	require.NoError(t, d.openPluginJournal(h.tasksDir))
+	ctx := t.Context()
+	inspect := func() pluginwire.PluginDiagnostics {
+		t.Helper()
+		out, err := d.PluginDiagnostics(ctx)
+		require.NoError(t, err)
+		require.Len(t, out.Plugins, 1)
+		data, err := json.Marshal(out)
+		require.NoError(t, err)
+		require.NotContains(t, string(data), "not-public")
+		return out.Plugins[0]
+	}
+	initial := inspect()
+	require.Equal(t, "ci", initial.Name)
+	require.Equal(t, "provider", initial.DeclaredName)
+	require.Equal(t, "1.2", initial.Version)
+	require.Equal(t, 2, initial.APIVersion)
+	require.NotEmpty(t, initial.InstallID)
+	require.Len(t, initial.SourceSHA256, 64)
+	require.Equal(t, []string{"tickets.read", "state.read"}, initial.Permissions)
+	require.Equal(t, []string{"tickets.read"}, initial.Grants)
+
+	catalog, err := d.PluginCatalog(ctx, "")
+	require.NoError(t, err)
+	cmd := pluginwire.CommandRequest{Command: "ci/refresh", RequestID: "not-public-request", Board: catalog.Board, Source: "primary", Revision: catalog.Revision}
+	for range 2 {
+		out, err := d.RunPlugin(ctx, cmd)
+		require.NoError(t, err)
+		require.Equal(t, "uncertain", out.Status)
+	}
+	for _, id := range []string{"ci/bad", "ci/unsafe", "ci/unknown"} {
+		_, err := d.PluginView(ctx, pluginwire.ViewRequest{View: id, Board: catalog.Board, Source: "primary", Revision: catalog.Revision})
+		require.Error(t, err)
+	}
+	p := inspect()
+	require.EqualValues(t, 1, p.UncertainCommands, "reading the receipt must not count again")
+	require.EqualValues(t, 1, p.WorkerResets)
+	require.EqualValues(t, 2, p.ViewFailures, "unknown views are not projection failures")
+
+	routes := d.pluginSubscriptions.Load()
+	e := event.Event{TicketID: "not-public-ticket", Kind: event.TicketCreated, At: time.Now().Add(-time.Minute)}
+	require.NoError(t, d.pluginJournal.Record(routes.deliveries([]event.Event{e})))
+	attempt := func(now time.Time) {
+		t.Helper()
+		item, ok, err := d.pluginJournal.Claim(now)
+		require.NoError(t, err)
+		require.True(t, ok)
+		d.deliverPluginEvent(ctx, item)
+	}
+	attempt(time.Now())
+	p = inspect()
+	require.EqualValues(t, 1, p.Pending)
+	require.GreaterOrEqual(t, p.QueueAgeSeconds, 60.0)
+	require.Zero(t, p.Retries)
+	attempt(time.Now().Add(2 * time.Hour))
+	p = inspect()
+	require.Zero(t, p.Pending)
+	require.Zero(t, p.QueueAgeSeconds)
+	require.EqualValues(t, 1, p.Retries)
+
+	d.pluginRuntime.Load().ReloadFailed("ci", "not-public-path", errors.New("not-public-reload"))
+	p = inspect()
+	require.Equal(t, "error", p.Status)
+	require.Equal(t, initial.InstallID, p.InstallID)
+	require.Equal(t, initial.Grants, p.Grants)
+	require.Equal(t, "reload failed; previous runtime retained", p.Logs[len(p.Logs)-1].Message)
+
+	// Hold both kinds of best-effort consumer until their queues overflow.
+	started := make(chan struct{}, 2)
+	block := func(ctx context.Context, _ event.Event) error {
+		started <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	d.events.SetConsumers([]event.Consumer{{Name: "plugin:ci", Handle: block}, {Name: "subscription:ci/observe", Handle: block}})
+	d.events.Start(ctx)
+	t.Cleanup(d.events.Stop)
+	d.events.Publish(e)
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("event consumer did not start")
+		}
+	}
+	for range 65 {
+		d.events.Publish(e)
+	}
+	require.EqualValues(t, 2, inspect().EventsDropped)
+	d.events.Stop()
+	stop()
+	got := collect()
+	for metric, value := range map[string]int64{
+		"worker.resets": 1, "events.dropped": 2, "delivery.retries": 1, "commands.uncertain": 1, "view.failures": 2,
+	} {
+		m := got["kontora.plugin."+metric]
+		require.Equal(t, map[string]int64{"ci": value}, sumByAttr(t, m, "plugin"))
+		require.Equal(t, 1, m.Data.(metricdata.Sum[int64]).DataPoints[0].Attributes.Len(), metric)
+	}
+	age := got["kontora.plugin.queue.age"].Data.(metricdata.Histogram[float64]).DataPoints
+	require.Len(t, age, 1)
+	require.EqualValues(t, 2, age[0].Count)
+	require.GreaterOrEqual(t, age[0].Sum, 120.0)
+	require.Equal(t, 1, age[0].Attributes.Len())
+}

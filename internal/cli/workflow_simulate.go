@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
@@ -35,6 +36,11 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 	if opts.Preflight {
 		if slices.ContainsFunc(graph.Nodes, config.WorkflowNode.CommandCondition) {
 			fmt.Fprintln(report, "Preflight uses only synthetic exit codes 0 and 1 for command conditions.")
+		}
+		for _, node := range graph.Nodes {
+			if len(node.Inputs) != 0 {
+				fmt.Fprintf(report, "Inputs at %q: %s\n", node.ID, strings.Join(node.Inputs, ", "))
+			}
 		}
 		result := pipeline.PreflightGraph(graph, catalog, pipeline.GraphPreflightLimit)
 		var rejected bool
@@ -85,6 +91,17 @@ func WorkflowSimulate(out io.Writer, opts WorkflowSimulationOptions) error {
 		result := pipeline.SimulateGraph(graph, events)
 		fmt.Fprintf(report, "Entry: %s\n", graph.Entry)
 		writeSimulationEdges(report, result.Transitions)
+		for _, binding := range result.Bindings {
+			inputs := binding.Inputs
+			fmt.Fprintf(report, "Inputs at %q: %s", binding.Node, strings.Join(inputs.Bindings, ", "))
+			if inputs.Producer != nil && (inputs.Commit != "" || inputs.Outputs != nil) {
+				fmt.Fprintf(report, " (producer %q, visit %s)", inputs.Producer.NodeID, inputs.Producer.VisitID)
+			}
+			if inputs.Commit != "" {
+				fmt.Fprintf(report, " commit=%s", inputs.Commit)
+			}
+			fmt.Fprintln(report)
+		}
 		fmt.Fprintf(report, "Final: %s (%s, status=%s)", result.Cursor, result.Stop, result.Status)
 		if result.Reason != "" {
 			fmt.Fprintf(report, ": %s", result.Reason)

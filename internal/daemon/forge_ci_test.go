@@ -1,0 +1,186 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+
+	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/configload"
+	"github.com/worksonmyai/kontora/internal/plugin/packagefs"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/process"
+	"github.com/worksonmyai/kontora/internal/runoutput"
+	"github.com/worksonmyai/kontora/internal/session"
+	"github.com/worksonmyai/kontora/internal/ticket"
+)
+
+func installForgeCI(t *testing.T, h *testHarness, endpoint string) {
+	t.Helper()
+	// Permissions are part of the signed-off package, not runtime settings.
+	// Pin this test server's ephemeral origin before packing the example.
+	source := t.TempDir()
+	require.NoError(t, os.CopyFS(source, os.DirFS("../../docs/examples/plugins/forge-ci")))
+	entry := filepath.Join(source, "plugin.lua")
+	data, err := os.ReadFile(entry)
+	require.NoError(t, err)
+	data = bytes.Replace(data, []byte("http://127.0.0.1:8081"), []byte(endpoint), 1)
+	require.NoError(t, os.WriteFile(entry, data, 0o600))
+	archive := filepath.Join(t.TempDir(), "forge-ci.zip")
+	digest, err := packagefs.Pack(source, archive)
+	require.NoError(t, err)
+	h.cfg.PluginsDir = t.TempDir()
+	path, err := packagefs.Install(archive, digest, h.cfg.PluginsDir)
+	require.NoError(t, err)
+	h.cfg.Plugins = map[string]config.Plugin{"forge": {
+		Package: path,
+		Grants:  []string{"http:" + endpoint, "state.read", "state.write", "tickets.read", "workflows.read", "runs.read"},
+		With:    []byte(fmt.Sprintf(`{"endpoint":%q}`, endpoint)),
+	}}
+	h.cfg.Web.Enabled = new(false)
+}
+
+func TestForgeCI(t *testing.T) {
+	h := newHarness(t)
+	const id = "tst-forge"
+	const link = "https://example.org/build/1"
+	sha := eventTestGit(t, h.repoDir, "rev-parse", "HEAD")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.RequestURI != "/checks/"+sha {
+			t.Errorf("unexpected provider request: %s %s", r.Method, r.RequestURI)
+			http.NotFound(w, r)
+			return
+		}
+		status := "passed"
+		switch requests.Add(1) {
+		case 1:
+			status = "pending"
+		case 2:
+			status = "failed"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"name":"compile","status":%q,"url":%q}`, status, link)
+	}))
+	t.Cleanup(server.Close)
+	installForgeCI(t, h, server.URL)
+	h.cfg.Pipelines["ci"] = config.PipelineDefinition{Graph: &config.WorkflowGraph{
+		Version: 2, Entry: "publish",
+		Nodes: []config.WorkflowNode{
+			{ID: "publish", Type: "agent", Agent: "agent1", Stage: "step1"},
+			{ID: "checks", Type: "wait", Mode: "forge/checks", Inputs: []string{"delivery.commit"}, Timeout: config.Duration{Duration: time.Hour}},
+			{ID: "inspect", Type: "end", Status: "human_review"},
+			{ID: "stop", Type: "end", Status: "paused"},
+		},
+		Edges: []config.WorkflowEdge{
+			conditionTestEdge("publish", "complete", "checks"), conditionTestEdge("publish", "failed", "stop"),
+			conditionTestEdge("checks", "pass", "stop"), conditionTestEdge("checks", "timeout", "stop"),
+			conditionTestEdge("checks", "fail", "inspect"),
+		},
+	}}
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	data, err := yaml.Marshal(h.cfg)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(cfgPath, data, 0o600))
+	clock := newWorkflowWaitTestClock()
+	start := func() (*Daemon, func()) {
+		t.Helper()
+		cfg, plugins, err := (configload.Loader{}).LoadPlugins(t.Context(), cfgPath)
+		require.NoError(t, err)
+		d := h.newDaemon(cfg, WithLoadedPlugins(plugins), WithWorkflowWaitClock(clock), WithRunner(func(_ context.Context, p RunnerParams) (process.Result, error) {
+			report := session.Result{Outcome: "complete", Summary: "Published", Outputs: &runoutput.Outputs{Commit: runoutput.Commit{SHA: sha, Subject: "Published"}}}
+			return workflowWaitTestResult(clock, 0), publishWorkflowWaitTestResult(p, report)
+		}))
+		return d, runDaemon(t, d)
+	}
+	path := h.writeTicket(id+".md", h.taskMD(id, "todo", "ci"))
+	_, stop := start()
+	parked := awaitWorkflowWaitTestTicket(t, h, id, func(tkt *ticket.Ticket) bool {
+		w := workflowWait(tkt)
+		return w != nil && w.PollCount == 1
+	})
+	stop()
+	wait := workflowWait(parked)
+	require.Equal(t, sha, wait.RequiredCommit)
+	require.Equal(t, "compile pending "+sha, wait.ProbeSummary, wait.ProbeError)
+	require.Len(t, parked.GraphState.Transitions, 1)
+	require.Nil(t, parked.GraphState.Transitions[0].Outputs)
+	require.EqualValues(t, 1, requests.Load())
+
+	mustGit(t, wait.Worktree, "commit", "--allow-empty", "-m", "Advance checkout")
+	require.NotEqual(t, sha, eventTestGit(t, wait.Worktree, "rev-parse", "HEAD"))
+	clock.Advance(wait.Poll)
+	d, stop := start()
+	got := h.waitForStatus(id+".md", ticket.StatusHumanReview, 10*time.Second)
+	requireWorkflowWaitTestIdle(t, d)
+	require.Equal(t, parked.History, got.History)
+	require.Len(t, got.GraphState.WaitHistory, 1)
+	require.Equal(t, wait.ID, got.GraphState.WaitHistory[0].ID)
+	require.Equal(t, wait.Deadline, got.GraphState.WaitHistory[0].Deadline)
+	require.Len(t, got.GraphState.Transitions, 2)
+	edge := got.GraphState.Transitions[1]
+	require.Equal(t, "fail", edge.Port)
+	require.Equal(t, &runoutput.Outputs{CI: []runoutput.CIRun{{Name: "compile", Status: "failed", SHA: sha, URL: link}}}, edge.Outputs)
+	require.EqualValues(t, 2, requests.Load())
+
+	catalog, err := d.PluginCatalog(t.Context(), id)
+	require.NoError(t, err)
+	require.Len(t, catalog.Forms, 1)
+	require.Equal(t, "forge", catalog.Forms[0].ID)
+	require.Len(t, catalog.Forms[0].Fields, 1)
+	require.Equal(t, "endpoint", catalog.Forms[0].Fields[0].Name)
+	require.Len(t, catalog.Commands, 1)
+	require.Equal(t, "forge/refresh", catalog.Commands[0].ID)
+	require.Equal(t, "ticket", catalog.Commands[0].Scope)
+	require.Empty(t, catalog.Commands[0].Fields)
+	view := func(name string, ids ...string) []pluginwire.Component {
+		t.Helper()
+		model, err := d.PluginView(t.Context(), pluginwire.ViewRequest{
+			Board: catalog.Board, Source: "primary", Revision: catalog.Revision, View: "forge/" + name, Tickets: ids,
+		})
+		require.NoError(t, err)
+		return model.Components
+	}
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	failed := "compile failed " + sha
+	badge := pluginwire.Component{Type: "badge", Ticket: id, Text: failed, Tone: "error"}
+	require.Equal(t, []pluginwire.Component{badge}, view("badge", id))
+	require.Equal(t, []pluginwire.Component{badge,
+		{Type: "link", Label: "Open build", URL: link},
+		{Type: "button", Label: "Refresh checks", Command: "forge/refresh", Ticket: id},
+	}, view("panel", id))
+	require.Equal(t, []pluginwire.Component{{Type: "ticket_list", Tickets: []string{id}, Text: failed, Tone: "error"}}, view("failures"))
+	require.EqualValues(t, 2, requests.Load())
+
+	req := pluginwire.CommandRequest{
+		Board: catalog.Board, Source: "primary", Revision: catalog.Revision, TargetRevision: catalog.TargetRevision,
+		Ticket: id, Command: "forge/refresh", RequestID: "refresh-forge",
+	}
+	result, err := d.RunPlugin(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, "complete", result.Status, "%v", result.Error)
+	passed := "compile passed " + sha
+	require.JSONEq(t, fmt.Sprintf(`{"summary":%q}`, passed), string(result.Result))
+	replay, err := d.RunPlugin(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, result, replay)
+	require.Equal(t, passed, view("badge", id)[0].Text)
+	require.Equal(t, passed, view("panel", id)[0].Text)
+	require.Empty(t, view("failures"))
+	require.EqualValues(t, 3, requests.Load())
+	stop()
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "views and refresh must not rewrite accepted evidence or change workflow state")
+}

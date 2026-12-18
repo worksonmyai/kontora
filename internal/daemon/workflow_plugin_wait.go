@@ -15,6 +15,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/runoutput"
+	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
 	"github.com/worksonmyai/kontora/internal/worktree"
@@ -59,11 +60,25 @@ func armPluginWait(cfg *config.Config, node config.WorkflowNode, t *ticket.Ticke
 		w.Poll = node.Poll.Duration
 	}
 	w.NextPoll = now
+	if len(node.Inputs) != 0 {
+		inputs, err := freezeWorkflowInputs(t, state, node.Inputs, w.Worktree)
+		if err != nil {
+			return &waitInputError{err}
+		}
+		inputs.DeliveryRepository = workflowDeliveryRepository(t, state, node)
+		w.Inputs = inputs
+		w.RequiredCommit = inputs.Commit
+		return nil
+	}
+	// Legacy descriptors declare requirements outside the graph. A reload can change them while the wait is parked.
 	needsCommit := deliveryRepo != "" || slices.Contains(mode.Needs, "commit")
 	if err := requirePluginWorktree(w, needsCommit || slices.Contains(mode.Needs, "worktree")); err != nil {
 		return deliveryWaitArmingError(deliveryRepo, err)
 	}
 	if !needsCommit {
+		if len(mode.Needs) != 0 {
+			w.Inputs = &ticket.WorkflowInputs{Bindings: slices.Clone(mode.Needs), Repository: w.Repository}
+		}
 		return nil
 	}
 	repository, commit, err := worktree.DeploymentEvidence(expandTilde(t.Path), w.Worktree)
@@ -77,14 +92,19 @@ func armPluginWait(cfg *config.Config, node config.WorkflowNode, t *ticket.Ticke
 		}
 	}
 	w.Repository, w.RequiredCommit = repository, commit
+	w.Inputs = &ticket.WorkflowInputs{Bindings: slices.Clone(mode.Needs), Repository: repository, Commit: commit}
+	if deliveryRepo != "" {
+		w.Inputs.Bindings = []string{"delivery.commit"}
+		w.Inputs.Producer = state.LastResult.Clone()
+	}
 	return nil
 }
 
-type deliveryWaitEvidenceError struct{ error }
+type waitInputError struct{ error }
 
 func deliveryWaitArmingError(deliveryRepo string, err error) error {
 	if deliveryRepo != "" {
-		return &deliveryWaitEvidenceError{err}
+		return &waitInputError{err}
 	}
 	return err
 }
@@ -162,7 +182,7 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 		if d.pluginReleasePending(st.Ticket) {
 			return errExecutionChanged
 		}
-		if err := validatePluginWaitEvidence(cfg, graph, w); err != nil {
+		if err := validatePluginWaitEvidence(cfg, graph, st.Ticket); err != nil {
 			st.Ticket.GraphState.Revision++
 			if err := disarmDeclaredWait(st.Ticket, err.Error()); err != nil {
 				return err
@@ -180,6 +200,16 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 			ExecutionID: w.ExecutionID, PollCount: w.PollCount, EnteredAt: w.RequestedAt, Deadline: w.Deadline,
 			Worktree: w.Worktree, RepoPath: expandTilde(t.Path), Repository: w.Repository,
 			Branch: w.Branch, BaseBranch: ticketBase(st.Ticket), Commit: w.RequiredCommit,
+		}
+		if node.PreviousInput() == "delivery.commit" {
+			input.DeliveryRepository = w.Inputs.DeliveryRepository
+		}
+		if slices.Contains(node.Inputs, "previous.outputs") {
+			input.PreviousOutputs = w.Inputs.Outputs.Clone()
+		}
+		plugin, _, _ := strings.CutLast(node.Mode, "/")
+		if (len(node.Inputs) != 0 || cfg.Plugins[plugin].Package != "") && !slices.Contains(node.Inputs, "worktree") {
+			input.Worktree = ""
 		}
 		probe := d.preparePluginProbe(input)
 		snapshot := st.Ticket.Clone()
@@ -202,10 +232,11 @@ func (d *Daemon) startPluginWaitPoll(ctx context.Context, t *ticket.Ticket, path
 	}
 }
 
-func validatePluginWaitEvidence(cfg *config.Config, graph *config.WorkflowGraph, w *ticket.WorkflowWait) error {
-	if err := app.ValidateDeliveryWaitEvidence(graph, w); err != nil {
+func validatePluginWaitEvidence(cfg *config.Config, graph *config.WorkflowGraph, t *ticket.Ticket) error {
+	if err := app.ValidateWorkflowWaitEvidence(graph, t, t.GraphState); err != nil {
 		return err
 	}
+	w := t.GraphState.Wait
 	mode, err := pluginWaitMode(cfg, w.Kind)
 	if err != nil {
 		return err
@@ -319,7 +350,7 @@ func (d *Daemon) applyPluginWaitResult(t *ticket.Ticket, graph *config.WorkflowG
 		w.NextPoll = now.Add(max(w.Poll, result.RetryAfter))
 		return nil
 	}
-	return d.releasePluginWait(t, graph, result.Port)
+	return d.releasePluginWait(t, graph, result.Port, result.Outputs)
 }
 
 func (d *Daemon) expirePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph) error {
@@ -330,7 +361,7 @@ func (d *Daemon) expirePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph)
 	if w.PollCount == 0 {
 		return disarmDeclaredWait(t, "plugin wait reached its deadline without a completed probe")
 	}
-	return d.releasePluginWait(t, graph, "timeout")
+	return d.releasePluginWait(t, graph, "timeout", nil)
 }
 
 func disarmDeclaredWait(t *ticket.Ticket, reason string) error {
@@ -344,14 +375,24 @@ func disarmDeclaredWait(t *ticket.Ticket, reason string) error {
 	return t.SetField("status", string(ticket.StatusPaused))
 }
 
-func (d *Daemon) releasePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph, port string) error {
+func (d *Daemon) releasePluginWait(t *ticket.Ticket, graph *config.WorkflowGraph, port string, outputs *runoutput.Outputs) error {
 	w := t.GraphState.Wait
-	if err := app.ValidateDeliveryWaitEvidence(graph, w); err != nil {
+	if err := app.ValidateWorkflowWaitEvidence(graph, t, t.GraphState); err != nil {
 		return disarmDeclaredWait(t, err.Error())
 	}
 	after := pipeline.ReleaseGraphWait(graph, t.Stage, t.GraphState, port)
 	if after.Rejected {
 		return disarmDeclaredWait(t, fmt.Sprintf("release plugin wait through %q: %s", port, after.Reason))
+	}
+	if outputs != nil {
+		if port == "timeout" {
+			return disarmDeclaredWait(t, "a workflow timeout cannot publish probe outputs")
+		}
+		if err := session.ValidateOutputs(outputs); err != nil {
+			return disarmDeclaredWait(t, fmt.Sprintf("invalid probe outputs: %v", err))
+		}
+		// A single release can also follow conditions and loops. Only the wait edge owns the probe outputs.
+		after.State.Transitions[len(t.GraphState.Transitions)].Outputs = outputs.Clone()
 	}
 	if after.Next != nil || after.Condition != nil {
 		after.State.Continuation = true

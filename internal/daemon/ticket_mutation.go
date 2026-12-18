@@ -70,8 +70,13 @@ func (d *Daemon) withTicketMutationScope(ctx context.Context, origin notify.Orig
 		}
 		defer d.mu.Unlock()
 		repo := &daemonMutationRepository{d: d, disk: store.NewDiskRepo(dir), dir: dir, origin: origin, ctx: ctx}
+		repo.pluginWrite, _ = ctx.Value(pluginTicketWriteKey{}).(*pluginTicketWrite)
 		mutationErr := fn(repo)
 		restored = repo.restoredAfterMutation
+		if mutationErr != nil && repo.pluginWrite != nil && repo.wrote {
+			// A link can fail on its second ticket after the first was saved.
+			return fmt.Errorf("%w: %w", ticket.ErrPublished, mutationErr)
+		}
 		return mutationErr
 	})
 	if restored != "" {
@@ -125,10 +130,35 @@ func (r *daemonServiceRepository) List() ([]*app.StoredTicket, error) {
 	return result, nil
 }
 
-// ticketWrite carries independent attribution for the lifecycle observation of a write.
+// ticketWrite carries event details that the ticket diff cannot supply.
 type ticketWrite struct {
 	plugin       event.PluginWrite
 	triggerChain []string
+	simpleExit   *simpleStageExit
+}
+
+type simpleStageExitKey struct{}
+
+type simpleStageExit struct {
+	run    int
+	failed bool
+}
+
+// Ordinary runs have no invocation history. Only the guarded exit write
+// can distinguish a finished stage from an operator changing the status.
+func withSimpleStageExit(ctx context.Context, t *ticket.Ticket, run agentRun, index int, hookErr error) context.Context {
+	if run.Execution != nil || t.IsAgentEpic() {
+		return ctx
+	}
+	exit := simpleStageExit{run: index, failed: run.Result.ExitCode != 0 || run.pauses() || hookErr != nil}
+	return context.WithValue(ctx, simpleStageExitKey{}, exit)
+}
+
+func setTicketRunTrigger(t *ticket.Ticket, chain []string) error {
+	if !continuesTicketRun(t) && !isTerminalOverride(t.Status) {
+		chain = nil
+	}
+	return t.SetRunTriggerChain(chain)
 }
 
 // Archive and restore dispatch their ticket events and dependency reconciliation after the mutation.
@@ -140,6 +170,7 @@ type daemonMutationRepository struct {
 	dir                   string
 	origin                notify.Origin
 	ctx                   context.Context
+	pluginWrite           *pluginTicketWrite
 	wrote                 bool
 	restoredAfterMutation string
 }
@@ -158,6 +189,13 @@ func (r *daemonMutationRepository) Get(id string) (*app.StoredTicket, error) {
 	st, err := r.disk.GetRegular(id)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, app.ErrNotFound
+	}
+	// Save reads the file again through Get. Run and workflow release can
+	// accept a request without saving a ticket, so check the first read too.
+	if err == nil && r.pluginWrite != nil {
+		if err := r.pluginWrite.check(r.d, st.Ticket); err != nil {
+			return nil, err
+		}
 	}
 	return st, err
 }
@@ -226,6 +264,10 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 	if err := r.pauseParkedContinuation(current.Ticket, st.Ticket); err != nil {
 		return err
 	}
+	write := r.attribution(current.Ticket, st.Ticket)
+	if err := prepareRunTrigger(current.Ticket, st.Ticket, write.triggerChain); err != nil {
+		return err
+	}
 	data, err := st.Ticket.Marshal()
 	if err != nil {
 		return err
@@ -246,20 +288,58 @@ func (r *daemonMutationRepository) Save(st *app.StoredTicket) error {
 			return err
 		}
 	}
-	write := ticketWrite{triggerChain: botTriggerChain(r.ctx)}
-	if name := pluginWriter(r.ctx); name != "" && current.Ticket.Status != t.Status {
-		write.plugin = event.PluginWrite{Name: name, Kind: event.StatusChanged}
-	}
 	modTime, err := r.d.writeOrdinaryTicketFile(t, st.FilePath, r.origin, write)
 	if err != nil {
 		return err
 	}
 	r.wrote = true
+	if r.pluginWrite != nil {
+		r.pluginWrite.revisions[t.ID] = pluginTicketRevision(t)
+	}
 	if guarded {
 		workflowWrite.expect(&app.StoredTicket{Ticket: t, FilePath: st.FilePath})
 	}
-	r.updateSavedTicket(current.Ticket, &ticketState{ticket: t, filePath: st.FilePath, modTime: modTime}, write)
+	next := &ticketState{ticket: t, filePath: st.FilePath, modTime: modTime}
+	if continuesTicketRun(t) {
+		next.triggerChain = t.RunTriggerChain()
+	}
+	r.updateSavedTicket(current.Ticket, next, write)
 	return nil
+}
+
+func prepareRunTrigger(before, after *ticket.Ticket, chain []string) error {
+	if before.Status != after.Status || continuesTicketRun(before) != continuesTicketRun(after) ||
+		len(chain) != 0 && graphExecutionChanged(before, after) {
+		return setTicketRunTrigger(after, chain)
+	}
+	return nil
+}
+
+func (r *daemonMutationRepository) attribution(before, after *ticket.Ticket) ticketWrite {
+	write := ticketWrite{triggerChain: botTriggerChain(r.ctx)}
+	if exit, ok := r.ctx.Value(simpleStageExitKey{}).(simpleStageExit); ok {
+		write.simpleExit = &exit
+	}
+	if len(write.triggerChain) == 0 && (r.origin == notify.OriginDaemon || r.origin == notify.OriginObserved) {
+		if prior := r.d.tickets[after.ID]; prior != nil {
+			write.triggerChain = prior.triggerChain
+		} else if continuesTicketRun(before) {
+			// Startup can recover a renamed instance's claim before the board scan.
+			write.triggerChain = before.RunTriggerChain()
+		}
+	}
+	if name := pluginWriter(r.ctx); name != "" {
+		// An unseen status change on disk does not belong to the plugin.
+		write.plugin = event.PluginWrite{Name: name, Kind: event.TicketUpdated}
+		if before.Status != after.Status {
+			write.plugin.Kind = event.StatusChanged
+		}
+	}
+	return write
+}
+
+func continuesTicketRun(t *ticket.Ticket) bool {
+	return t.Status == ticket.StatusTodo || t.IsRunning() || t.GraphState != nil && t.GraphState.Wait != nil && !t.GraphState.Wait.Disarmed
 }
 
 func (r *daemonMutationRepository) updateSavedTicket(current *ticket.Ticket, next *ticketState, write ticketWrite) {

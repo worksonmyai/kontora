@@ -51,13 +51,17 @@ func TestRun(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			ready := 0
+			tt.params.OnReady = func() { ready++ }
 			result, err := Run(context.Background(), tt.params)
 			assert.Equal(t, !tt.wantErr && !tt.signaled, result.NormalExit)
 			if tt.wantErr {
 				require.Error(t, err)
+				assert.Zero(t, ready)
 				return
 			}
 			require.NoError(t, err)
+			assert.Equal(t, 1, ready)
 			assert.Equal(t, tt.wantCode, result.ExitCode)
 			assert.False(t, result.StartedAt.IsZero() || result.ExitedAt.IsZero(), "timestamps not set")
 		})

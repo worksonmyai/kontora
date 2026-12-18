@@ -104,7 +104,7 @@ func WriteUsage(fs *flag.FlagSet) {
 		refuseOwnTicket = true
 	case "release":
 		fmt.Fprintln(w, "\nA stage agent cannot release its own wait or publish deployment receipts.")
-	case "archive":
+	case "archive", "plugin run", "plugin redeliver":
 		fmt.Fprintln(w, "\nThis command is not available to stage agents.")
 	}
 	if refuseOwnTicket {
@@ -137,7 +137,7 @@ func commandDocsURL(verb, sub string) string {
 		return docsBaseURL + "/automations/"
 	case "plugin":
 		switch sub {
-		case "new", "check", "call", "describe":
+		case "new", "check", "call", "describe", "schema", "test":
 			return docsBaseURL + "/plugin-development/"
 		default:
 			return docsBaseURL + "/plugins/"

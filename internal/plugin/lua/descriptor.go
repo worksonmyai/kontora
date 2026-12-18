@@ -18,7 +18,12 @@ import (
 func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	ctx := v.L.Context()
 	d := declaration{ctx: ctx, table: t}
-	d.checkKeys("name", "version", "api_version", "settings", "waits", "channels", "actions", "web_views", "on", "doctor")
+	keys := []string{"name", "version", "api_version", "settings", "waits", "channels", "actions", "web_views", "on", "doctor"}
+	api2 := t.RawGetString("api_version") == glua.LNumber(2)
+	if api2 {
+		keys = append(keys, "min_host_version", "required_features", "permissions", "commands", "views", "hooks", "schedules", "subscriptions")
+	}
+	d.checkKeys(keys...)
 	desc := pluginwire.Descriptor{
 		Name: d.text("name"), Version: d.text("version"),
 		Settings: []pluginwire.Field{}, ChannelTypes: []pluginwire.ChannelTypeDescriptor{},
@@ -37,10 +42,10 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 		return desc, errors.New("plugin name is required")
 	}
 	if version := t.RawGetString("api_version"); version != glua.LNil {
-		if version != glua.LNumber(1) {
-			return desc, errors.New("api_version must be the Lua number 1 or nil")
+		if !api2 && version != glua.LNumber(1) {
+			return desc, errors.New("api_version must be the Lua number 1 or nil for a script, or 2 for a package")
 		}
-		desc.APIVersion = 1
+		desc.APIVersion = int(version.(glua.LNumber))
 	}
 	var err error
 	desc.Settings, err = d.settings()
@@ -56,7 +61,7 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	}
 	names := make(map[string]bool)
 	for _, t := range waits {
-		w, fn, err := describeWait(ctx, t)
+		w, fn, err := describeWait(ctx, t, api2)
 		if err != nil {
 			return desc, fmt.Errorf("wait mode %q: %w", w.Mode, err)
 		}
@@ -78,7 +83,7 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 		desc.ChannelTypes = append(desc.ChannelTypes, c)
 	}
 	for _, t := range actions {
-		a, fn, err := describeAction(ctx, t)
+		a, fn, err := describeAction(ctx, t, api2)
 		if err != nil {
 			return desc, fmt.Errorf("action %q: %w", a.Name, err)
 		}
@@ -90,6 +95,9 @@ func (v *vm) describe(t *glua.LTable) (pluginwire.Descriptor, error) {
 	}
 	if on != nil {
 		desc.Events, err = v.describeEvents(ctx, on)
+	}
+	if api2 && err == nil {
+		err = v.describePackage(&d, &desc, names)
 	}
 	return desc, err
 }
@@ -127,11 +135,11 @@ func (v *vm) describeEvents(ctx context.Context, on *glua.LTable) ([]string, err
 	return kinds, nil
 }
 
-func describeWait(ctx context.Context, t *glua.LTable) (pluginwire.WaitModeDescriptor, *glua.LFunction, error) {
+func describeWait(ctx context.Context, t *glua.LTable, api2 bool) (pluginwire.WaitModeDescriptor, *glua.LFunction, error) {
 	d := declaration{ctx: ctx, table: t}
-	d.checkKeys("mode", "doc", "ports", "needs", "default_poll", "min_poll", "settings", "probe")
+	inputs := d.workflowInputs(api2, "mode", "doc", "ports", "needs", "default_poll", "min_poll", "settings", "probe")
 	w := pluginwire.WaitModeDescriptor{
-		Mode: d.text("mode"), Doc: d.text("doc"),
+		Mode: d.text("mode"), Doc: d.text("doc"), Inputs: inputs,
 		Ports: stringList(&d, "ports"), Needs: stringList(&d, "needs"),
 		DefaultPoll: d.text("default_poll"), MinPoll: d.text("min_poll"),
 	}
@@ -179,10 +187,10 @@ func describeChannel(ctx context.Context, t *glua.LTable) (pluginwire.ChannelTyp
 	return c, deliver, err
 }
 
-func describeAction(ctx context.Context, t *glua.LTable) (pluginwire.ActionDescriptor, *glua.LFunction, error) {
+func describeAction(ctx context.Context, t *glua.LTable, api2 bool) (pluginwire.ActionDescriptor, *glua.LFunction, error) {
 	d := declaration{ctx: ctx, table: t}
-	d.checkKeys("name", "doc", "ports", "settings", "run")
-	a := pluginwire.ActionDescriptor{Name: d.text("name"), Doc: d.text("doc"), Ports: stringList(&d, "ports")}
+	inputs := d.workflowInputs(api2, "name", "doc", "ports", "settings", "run")
+	a := pluginwire.ActionDescriptor{Name: d.text("name"), Doc: d.text("doc"), Ports: stringList(&d, "ports"), Inputs: inputs}
 	run := field[*glua.LFunction](&d, "run")
 	if d.err != nil {
 		return a, nil, d.err
@@ -325,37 +333,66 @@ func stringList(d *declaration, key string) []string {
 }
 
 func (d *declaration) settings() ([]pluginwire.Field, error) {
-	items := arrayOf[*glua.LTable](d, "settings")
+	return d.fields("settings", 1)
+}
+
+func (d *declaration) fields(key string, depth int) ([]pluginwire.Field, error) {
+	items := arrayOf[*glua.LTable](d, key)
 	if d.err != nil {
 		return nil, d.err
 	}
 	fields := make([]pluginwire.Field, 0, len(items))
-	names := make(map[string]bool, len(items))
 	for _, t := range items {
-		f, err := describeField(d.ctx, t)
+		f, err := describeField(d.ctx, t, depth, false)
 		if err != nil {
 			return nil, fmt.Errorf("setting %q: %w", f.Name, err)
 		}
-		if names[f.Name] {
-			return nil, fmt.Errorf("duplicate setting %q", f.Name)
-		}
-		names[f.Name] = true
 		fields = append(fields, f)
 	}
 	return fields, nil
 }
 
-func describeField(ctx context.Context, t *glua.LTable) (pluginwire.Field, error) {
+func describeField(ctx context.Context, t *glua.LTable, depth int, item bool) (pluginwire.Field, error) {
+	if depth > pluginwire.MaxFieldDepth {
+		return pluginwire.Field{}, fmt.Errorf("field nesting exceeds %d levels", pluginwire.MaxFieldDepth)
+	}
 	d := declaration{ctx: ctx, table: t}
-	d.checkKeys("name", "type", "required", "default", "enum", "sensitive", "doc")
+	keys := []string{"type", "enum", "sensitive", "doc", "fields", "items", "min", "max", "min_length", "max_length", "min_items", "max_items", "pattern"}
+	if !item {
+		keys = append(keys, "name", "required", "default")
+	}
+	d.checkKeys(keys...)
 	f := pluginwire.Field{
 		Name: d.text("name"), Type: d.text("type"), Required: d.flag("required"), Sensitive: d.flag("sensitive"), Doc: d.text("doc"),
+		Min: d.bound("min"), Max: d.bound("max"), Pattern: d.text("pattern"),
+		MinLength: d.bound("min_length"), MaxLength: d.bound("max_length"),
+		MinItems: d.bound("min_items"), MaxItems: d.bound("max_items"),
 	}
 	if d.err != nil {
 		return f, d.err
 	}
-	if f.Name == "" {
+	if !item && f.Name == "" {
 		return f, errors.New("setting name is required")
+	}
+	if t.RawGetString("pattern") != glua.LNil && f.Pattern == "" {
+		return f, errors.New("pattern must not be empty")
+	}
+	if t.RawGetString("fields") != glua.LNil {
+		var err error
+		f.Fields, err = d.fields("fields", depth+1)
+		if err != nil {
+			return f, err
+		}
+	}
+	if elem := field[*glua.LTable](&d, "items"); elem != nil {
+		child, err := describeField(ctx, elem, depth+1, true)
+		if err != nil {
+			return f, fmt.Errorf("items: %w", err)
+		}
+		f.Items = &child
+	}
+	if d.err != nil {
+		return f, d.err
 	}
 	if t.RawGetString("enum") != glua.LNil {
 		if f.Type != "string" {
@@ -369,8 +406,14 @@ func describeField(ctx context.Context, t *glua.LTable) (pluginwire.Field, error
 			return f, errors.New("enum must contain at least one string")
 		}
 	}
-	f.Default, d.err = settingDefault(&d, f.Type)
+	f.Default, d.err = settingDefault(&d, f)
 	if d.err != nil {
+		if f.Sensitive || f.Type == "credential" {
+			return f, errors.New("invalid sensitive field default")
+		}
+		if depth > 1 && (f.Type == "duration" || f.Type == "int") {
+			return f, fmt.Errorf("default must have type %s", f.Type)
+		}
 		return f, d.err
 	}
 	if value, ok := f.Default.(string); ok && f.Enum != nil && !slices.Contains(f.Enum, value) {
@@ -379,11 +422,26 @@ func describeField(ctx context.Context, t *glua.LTable) (pluginwire.Field, error
 	return f, nil
 }
 
-func settingDefault(d *declaration, typ string) (any, error) {
+func (d *declaration) bound(key string) *int {
+	if d.err != nil || d.table.RawGetString(key) == glua.LNil {
+		return nil
+	}
+	n := float64(field[glua.LNumber](d, key))
+	if n != math.Trunc(n) || math.Abs(n) > maxLuaInteger {
+		d.err = fmt.Errorf("%s must be an integer in [%d, %d]", key, -maxLuaInteger, maxLuaInteger)
+	}
+	return new(int(n))
+}
+
+func settingDefault(d *declaration, f pluginwire.Field) (any, error) {
 	raw := d.table.RawGetString("default")
 	var value any
-	switch typ {
-	case "string":
+	switch f.Type {
+	case "object", "list":
+		if raw != glua.LNil {
+			return nestedDefault(d.ctx, f, raw)
+		}
+	case "string", "credential":
 		value = d.text("default")
 	case "bool":
 		value = d.flag("default")
@@ -409,7 +467,7 @@ func settingDefault(d *declaration, typ string) (any, error) {
 	case "string_list":
 		value = stringList(d, "default")
 	default:
-		return nil, fmt.Errorf("unsupported field type %q; use string, bool, int, duration, or string_list", typ)
+		return nil, fmt.Errorf("unsupported field type %q; use string, bool, int, duration, or string_list. API 2 also supports object, list and credential", f.Type)
 	}
 	if raw == glua.LNil {
 		return nil, nil

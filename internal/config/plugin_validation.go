@@ -3,20 +3,15 @@ package config
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/worksonmyai/kontora/internal/githubrepo"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
-
-// Keep settings within the integer range accepted by Lua's JSON decoder.
-const maxPluginInteger = 1<<53 - 1
 
 func (c *Config) validatePluginSettings() error {
 	if len(c.Plugins) > 0 && c.catalog == nil {
@@ -26,11 +21,11 @@ func (c *Config) validatePluginSettings() error {
 		plugin := c.Plugins[key]
 		settings, err := c.catalog.PluginSettings(key)
 		if err != nil {
-			return &PluginCandidateError{Name: key, Path: plugin.Path, Err: err}
+			return &PluginCandidateError{Name: key, Path: plugin.SourcePath(), Err: err}
 		}
 		if settings != nil {
 			if err := settings.Validate(plugin.With); err != nil {
-				return &PluginCandidateError{Name: key, Path: plugin.Path, Err: fmt.Errorf("plugin %q: %w", key, err)}
+				return &PluginCandidateError{Name: key, Path: plugin.SourcePath(), Err: fmt.Errorf("plugin %q: %w", key, err)}
 			}
 		}
 	}
@@ -59,6 +54,43 @@ func (c *Config) validatePluginChannel(ch NotifyChannel, hasSecret bool) error {
 	return validateSettings(ch.With, typ.Fields)
 }
 
+// PreviousInput returns the binding that needs the preceding executable's report.
+// A delivery commit requires more evidence than the report alone.
+func (n WorkflowNode) PreviousInput() string {
+	if slices.Contains(n.Inputs, "delivery.commit") {
+		return "delivery.commit"
+	}
+	if slices.Contains(n.Inputs, "previous.outputs") {
+		return "previous.outputs"
+	}
+	return ""
+}
+
+func (n WorkflowNode) validateInputs() error {
+	if n.Inputs == nil {
+		return nil
+	}
+	if (n.Type != "wait" && n.Type != "action") || !IsPluginType(n.Mode) {
+		return fmt.Errorf("inputs require a plugin action or wait")
+	}
+	if err := pluginwire.CheckList("inputs", n.Inputs, pluginwire.ValidWorkflowInput); err != nil {
+		return err
+	}
+	if slices.Contains(n.Inputs, "commit") && slices.Contains(n.Inputs, "delivery.commit") {
+		return fmt.Errorf("inputs cannot bind both commit and delivery.commit")
+	}
+	return nil
+}
+
+func (n WorkflowNode) validateSupportedInputs(supported []string) error {
+	for _, input := range n.Inputs {
+		if !slices.Contains(supported, input) {
+			return fmt.Errorf("inputs: mode %q does not declare input %q", n.Mode, input)
+		}
+	}
+	return nil
+}
+
 func (c *Config) pluginWaitPorts(node WorkflowNode) (workflowPortPolicy, error) {
 	mode, err := c.catalog.WaitMode(node.Mode)
 	if err != nil {
@@ -66,6 +98,9 @@ func (c *Config) pluginWaitPorts(node WorkflowNode) (workflowPortPolicy, error) 
 	}
 	if mode == nil {
 		return workflowPortPolicy{required: []string{"timeout"}, descriptorDeferred: true, excluded: []string{"released"}}, nil
+	}
+	if err := node.validateSupportedInputs(mode.Inputs); err != nil {
+		return workflowPortPolicy{}, err
 	}
 	poll := mode.DefaultPoll
 	if node.Poll != nil {
@@ -113,6 +148,9 @@ func (c *Config) pluginActionPorts(node WorkflowNode) (workflowPortPolicy, error
 		_, err := decodeJSONSettings(node.With)
 		return workflowPortPolicy{descriptorDeferred: true, excluded: []string{"timeout", "released"}}, err
 	}
+	if err := node.validateSupportedInputs(mode.Inputs); err != nil {
+		return workflowPortPolicy{}, err
+	}
 	if err := validateSettings(node.With, mode.Fields); err != nil {
 		return workflowPortPolicy{}, err
 	}
@@ -151,76 +189,6 @@ func decodeJSONSettings(raw json.RawMessage) (map[string]any, error) {
 }
 
 func validateSettings(raw json.RawMessage, fields []PluginField) error {
-	values, err := decodeJSONSettings(raw)
-	if err != nil {
-		return err
-	}
-	byName := make(map[string]PluginField, len(fields))
-	for _, field := range fields {
-		byName[field.Name] = field
-		if _, ok := values[field.Name]; !ok && field.Required {
-			return fmt.Errorf("with.%s is required", field.Name)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(values)) {
-		field, ok := byName[name]
-		if !ok {
-			return fmt.Errorf("unknown with field %q", name)
-		}
-		value := values[name]
-		if field.Type == "int" {
-			n, ok := value.(json.Number)
-			i, err := n.Int64()
-			if !ok || errors.Is(err, strconv.ErrSyntax) {
-				return fmt.Errorf("with.%s must have type int", name)
-			}
-			if err != nil || i < -maxPluginInteger || i > maxPluginInteger {
-				return fmt.Errorf("with.%s must be an integer in [%d, %d]", name, -maxPluginInteger, maxPluginInteger)
-			}
-		} else if !matchesSettingType(value, field.Type) {
-			return fmt.Errorf("with.%s must have type %s", name, field.Type)
-		}
-		if s, ok := value.(string); ok && len(field.Enum) > 0 && !slices.Contains(field.Enum, s) {
-			if field.Sensitive {
-				return fmt.Errorf("with.%s must match a value in the descriptor enum", name)
-			}
-			quoted := make([]string, len(field.Enum))
-			for i, item := range field.Enum {
-				quoted[i] = strconv.Quote(item)
-			}
-			return fmt.Errorf("with.%s must be one of %s", name, strings.Join(quoted, ", "))
-		}
-	}
-	return nil
-}
-
-func matchesSettingType(value any, kind string) bool {
-	switch kind {
-	case "string":
-		_, ok := value.(string)
-		return ok
-	case "bool":
-		_, ok := value.(bool)
-		return ok
-	case "duration":
-		s, ok := value.(string)
-		if !ok {
-			return false
-		}
-		_, err := time.ParseDuration(s)
-		return err == nil
-	case "string_list":
-		list, ok := value.([]any)
-		if !ok {
-			return false
-		}
-		for _, item := range list {
-			if _, ok := item.(string); !ok {
-				return false
-			}
-		}
-		return true
-	default:
-		return false
-	}
+	_, err := pluginwire.ValidateFields(fields, raw)
+	return err
 }

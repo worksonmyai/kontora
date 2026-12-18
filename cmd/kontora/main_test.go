@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -494,12 +495,12 @@ func TestVerbHelp(t *testing.T) {
 		"workflow-simulate": "/configuration/#workflow-graphs",
 		"completion":        "/configuration/#shell-completions",
 		"plugin":            "/plugins/",
-		"plugin list":       "/plugins/",
-		"plugin reload":     "/plugins/",
 		"plugin new":        "/plugin-development/",
 		"plugin check":      "/plugin-development/",
 		"plugin call":       "/plugin-development/",
 		"plugin describe":   "/plugin-development/",
+		"plugin test":       "/plugin-development/",
+		"plugin schema":     "/plugin-development/",
 	}
 	var names []string
 	for _, cmd := range cli.Commands {
@@ -522,10 +523,7 @@ func TestVerbHelp(t *testing.T) {
 			assert.Contains(t, out, "Usage: kontora "+name)
 			assert.Contains(t, out, cmd.Desc)
 			verb, _, _ := strings.Cut(name, " ")
-			path, ok := docsPaths[name]
-			if !ok {
-				path = "/cli/"
-			}
+			path := cmp.Or(docsPaths[name], docsPaths[verb], "/cli/")
 			assertUsageFooter(t, out, verb, path)
 			switch name {
 			case "setup":
@@ -1033,6 +1031,79 @@ func TestTicketsDirEnvNote(t *testing.T) {
 
 			assert.Equal(t, tc.want, foldEnvOverConfig(cfg, configPath))
 		})
+	}
+}
+
+func TestRemoteListExplicitTUI(t *testing.T) {
+	bin := buildKontora(t)
+	for _, interactive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tui=%t", interactive), func(t *testing.T) {
+			var listings atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "Bearer remote", r.Header.Get("Authorization"))
+				switch r.URL.Path {
+				case "/api/tickets":
+					listings.Add(1)
+					assert.Equal(t, !interactive, r.URL.Query().Get("all") == "true")
+					fmt.Fprint(w, `{"tickets":[{"id":"tst-1","status":"todo","kontora":true,"title":"Remote card"}]}`)
+				case "/api/config":
+					assert.True(t, interactive)
+					fmt.Fprint(w, `{}`)
+				case "/api/plugins/catalog":
+					assert.True(t, interactive)
+					fmt.Fprint(w, `{"board":"remote","revision":"1","commands":[],"views":[],"forms":[]}`)
+				case "/api/events":
+					assert.True(t, interactive)
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, ":connected\n\n")
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			args := []string{"ls", "--url", srv.URL, "--token", "remote"}
+			if interactive {
+				args = append(args, "--tui")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, bin, args...)
+			cmd.Env = cliTestEnv(t, []string{"TERM=tmux-256color", "TMUX="})
+			terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 240})
+			require.NoError(t, err)
+			defer terminal.Close()
+			var output strings.Builder
+			buf := make([]byte, 8192)
+			quit := false
+			for {
+				n, err := terminal.Read(buf)
+				output.Write(buf[:n])
+				if err != nil {
+					break
+				}
+				if interactive && !quit && strings.Contains(ansi.Strip(output.String()), "Remote card") {
+					_, err := terminal.WriteString("q")
+					assert.NoError(t, err)
+					quit = true
+				}
+			}
+			require.NoError(t, cmd.Wait(), ansi.Strip(output.String()))
+			assert.Positive(t, listings.Load())
+			assert.Contains(t, ansi.Strip(output.String()), "Remote card")
+			assert.Equal(t, interactive, strings.Contains(output.String(), "\x1b[?1049h"))
+		})
+	}
+}
+
+func TestRemoteListTUIRejectsQueriesAndPipes(t *testing.T) {
+	for _, args := range [][]string{nil, {"--static"}, {"--json"}, {"--closed"}, {"--archived"}, {"--status", "todo"}, {"--limit", "1"}, {"--attention"}} {
+		out, err := runCLI(t, nil, append([]string{"ls", "--tui", "--url", "http://127.0.0.1:0"}, args...)...)
+		require.Error(t, err, out)
+		if len(args) == 0 {
+			assert.Contains(t, out, "requires an interactive terminal")
+		} else {
+			assert.Contains(t, out, "--tui cannot be combined")
+		}
 	}
 }
 

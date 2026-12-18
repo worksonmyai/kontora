@@ -401,6 +401,16 @@ func resultVersion(versions []int) (int, error) {
 	return versions[0], nil
 }
 
+func checkResultBytes(data []byte) error {
+	if len(data) > MaxResultBytes {
+		return fmt.Errorf("result exceeds %d bytes", MaxResultBytes)
+	}
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return fmt.Errorf("result must be UTF-8 without NUL")
+	}
+	return nil
+}
+
 // DecodeResult rejects fields that encoding/json would otherwise ignore or normalize.
 // The optional version defaults to version 1. Version 2 adds verdicts and
 // delivery outputs; version 3 also supports durable wait requests.
@@ -409,11 +419,8 @@ func DecodeResult(data []byte, versions ...int) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if len(data) > MaxResultBytes {
-		return Result{}, fmt.Errorf("result exceeds %d bytes", MaxResultBytes)
-	}
-	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return Result{}, fmt.Errorf("result must be UTF-8 without NUL")
+	if err := checkResultBytes(data); err != nil {
+		return Result{}, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	token, err := dec.Token()

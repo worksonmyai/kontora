@@ -275,7 +275,7 @@ func (s *Server) handleSecondaryClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req SecondaryClaimRequest
-	if err := jsonv2.UnmarshalRead(r.Body, &req, jsonv2.RejectUnknownMembers(true), claimRejectNull); err != nil {
+	if err := jsonv2.UnmarshalRead(r.Body, &req, jsonv2.RejectUnknownMembers(true), rejectJSONNull); err != nil {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON body: %v", err))
 		return
 	}
@@ -295,7 +295,7 @@ func (s *Server) handleSecondaryClaim(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tkt)
 }
 
-var claimRejectNull = jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
+var rejectJSONNull = jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
 	if dec.PeekKind() == 'n' {
 		return errors.New("null is not allowed; omit unchanged fields")
 	}

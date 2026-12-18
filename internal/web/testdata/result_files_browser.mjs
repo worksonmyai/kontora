@@ -50,6 +50,68 @@ export function registerResultFileTests(test, withPage) {
     });
   });
 
+  for (const width of [390, 1440]) test(`Results: wait and run deliverables refresh from detail at ${width}px`, async t => {
+    const sha = 'a1234567'.repeat(5), url = 'https://checks.example.test/1';
+    const check = { name: '<em>Verify</em> ' + 'name'.repeat(30), url, status: 'failed', sha };
+    const result = record();
+    result.outputs_revision = 'one';
+    result.history[0].outputs = {
+      issues: [{ title: 'Bug report', url }, { title: 'Unsafe', url: 'https://checks.example.test/?token=secret' }],
+      pushes: [{ repository: url, branch: 'feat/work', sha }], previews: [{ url, sha, environment: 'Preview 1' }],
+      deployments: [{ environment: 'staging', sha, url }], releases: [{ tag: 'release-1', version: '1.2.3', sha, url }],
+    };
+    delete result.history[0].captures;
+    result.graph_definition = { version: 2, entry: 'verify',
+      nodes: [{ id: 'verify', type: 'wait', mode: 'example/checks' }, { id: 'end', type: 'end', status: 'human_review' }],
+      edges: [{ from: { node: 'verify', port: 'complete' }, to: 'end' }] };
+    result.graph_execution = { execution_id: 'exec', revision: 3, current_node: 'end', at_end: true,
+      wait_history: [{ id: 'wait-1', node_id: 'verify', kind: 'example/checks' }],
+      transitions: [{ from: 'verify', port: 'complete', to: 'end', revision: 3, outputs: { ci: [check] } }] };
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      await showOverview(page, width);
+      const list = page.locator('[data-deliverables]:visible').first();
+      const ci = list.locator('[data-deliverable-kind="ci"]');
+      await expect(ci).toContainText('failed');
+      await expect(ci).toContainText('verify · wait');
+      await expect(ci.getByRole('button', { name: 'Copy commit SHA a123456' })).toBeVisible();
+      await expect(list.locator('em')).toHaveCount(0);
+      await expect(list.getByRole('link')).toHaveCount(6);
+      for (const name of [check.name, 'Bug report', 'feat/work', 'Preview 1', 'staging', 'release-1']) {
+        const link = list.getByRole('link', { name, exact: true });
+        await expect(link).toHaveAttribute('href', url);
+        await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+        if (width === 390) assert.ok((await link.boundingBox()).height >= 44);
+      }
+      assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      const reads = () => fixture.requests.filter(request => request === 'GET /api/tickets/' + id).length;
+      const before = reads();
+      const server = fixture.records.get(`primary/${id}`);
+      server.outputs_revision = 'two';
+      server.graph_execution.transitions[0].outputs.ci[0].status = 'passed';
+      const event = structuredClone(server);
+      delete event.graph_execution.transitions[0].outputs;
+      delete event.history[0].outputs;
+      await page.evaluate(data => window.__fixtureSSE.findLast(s => s.url === '/api/events' && !s.closed).emit('ticket_updated', data), event);
+      await expect(ci).toContainText('passed');
+      await expect(list.getByRole('link')).toHaveCount(6);
+      assert.equal(reads(), before + 1);
+      if (width === 390) {
+        await page.getByText('Workflow graph · execution end', { exact: true }).filter({ visible: true }).click();
+        const trace = page.locator('[data-workflow-trace]:visible');
+        await trace.getByText('Full trace and runs', { exact: true }).click();
+        await expect(trace.locator('[data-deliverable-kind="ci"]')).toContainText('passed');
+      } else {
+        await page.locator('[data-ticket-tabs]').getByRole('button', { name: /workflow$/i }).click();
+        const pane = page.locator('[data-workflow-graph]:visible');
+        await pane.getByRole('button', { name: /^verify, / }).click();
+        const inspector = pane.getByRole('complementary', { name: 'Node inspector' });
+        await expect(inspector.locator('[data-deliverable-kind="ci"]')).toContainText('passed');
+        await expect(inspector.locator('[data-deliverable-kind="issues"]')).toHaveCount(0);
+      }
+      assert.equal(fixture.mutations.length, 0);
+    }, { hash: '#/t/' + id, records: [result], config: { pipeline_infos: [{ name: result.pipeline, graph_definition: result.graph_definition }] } });
+  });
+
   test('Results: Copy Markdown on a read-only note shows its source when the clipboard is refused', async t => {
     await withPage(t, 1440, 'light', async (page, fixture) => {
       await page.getByRole('button', { name: /^Notes/ }).first().click();

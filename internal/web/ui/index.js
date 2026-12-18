@@ -36,6 +36,9 @@ import { kontoraNotes } from './notes.js';
 import { kontoraNotify } from './notify.js';
 import { kontoraPalette } from './palette.js';
 import { kontoraPaletteFilters } from './palette_filters.js';
+import { kontoraPluginCommands } from './plugin_commands.js';
+import { pluginForms } from './plugin_forms.js';
+import { kontoraPlugins } from './plugins.js';
 import { kontoraRelations } from './relations.js';
 import { kontoraReviewQueue } from './review_queue.js';
 import { kontoraRunConfirm } from './run_confirm.js';
@@ -96,6 +99,9 @@ function kontora() {
     kontoraTerminal(),
     kontoraPalette(),
     kontoraPaletteFilters(),
+    kontoraPluginCommands(),
+    pluginForms(),
+    kontoraPlugins(),
     kontoraMarkdown(),
     kontoraNotes(),
     kontoraNotify(),

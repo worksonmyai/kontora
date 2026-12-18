@@ -843,6 +843,7 @@ type TicketInfo struct {
 	PluginRelease   *PluginReleaseInfo   `json:"plugin_release,omitempty"`
 	Stages          []string             `json:"stages,omitempty"`
 	History         []HistoryInfo        `json:"history,omitempty"`
+	OutputsRevision string               `json:"outputs_revision,omitempty"`
 	Body            string               `json:"body,omitempty"`
 	BodyHash        string               `json:"body_hash,omitempty"`
 	ReviewRevision  string               `json:"review_revision,omitempty"`
@@ -1275,5 +1276,6 @@ func TicketInfoFromView(v app.View) TicketInfo {
 			}
 		}
 	}
+	info.OutputsRevision = info.outputsRevision()
 	return info
 }

@@ -1,0 +1,50 @@
+{
+  "version": 2,
+  "clock": "2025-01-01T00:00:00Z",
+  "grants": ["tickets.read", "workflows.read", "state.read", "state.write", "http:http://127.0.0.1:8081"],
+  "steps": [
+    {
+      "method": "command",
+      "id": "refresh",
+      "input": {"ticket_id": "demo-1", "revision": "v1", "request_id": "r1"},
+      "expect": [
+        {
+          "op": "workflows.get",
+          "request": {"id": "demo-1"},
+          "result": {"graph_execution": {"wait": {
+            "kind": "forge-ci/checks",
+            "required_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }}}
+        },
+        {
+          "op": "http.request",
+          "request": {
+            "method": "GET",
+            "url": "http://127.0.0.1:8081/checks/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "host": "127.0.0.1:8081",
+            "headers": {},
+            "body": ""
+          },
+          "result": {
+            "status": 200,
+            "headers": {},
+            "body": "{\"name\":\"lint\",\"status\":\"failed\",\"url\":\"https://ci.example/1\"}"
+          }
+        }
+      ],
+      "result": {"summary": "lint failed aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    },
+    {
+      "method": "view",
+      "id": "badge",
+      "advance": "10s",
+      "input": {"tickets": [{"id": "demo-1"}]},
+      "result": {"components": [{
+        "type": "badge",
+        "ticket": "demo-1",
+        "text": "lint failed aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tone": "error"
+      }]}
+    }
+  ]
+}

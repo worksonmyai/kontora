@@ -826,6 +826,10 @@ export function kontoraDetail() {
         try { id = decodeURIComponent(raw); } catch (e) { id = raw; }
         return { view: 'board', ticketId: id };
       }
+      const pluginRoute = h.match(/^\/plugins\/([^/?#]+)$/);
+      if (pluginRoute) {
+        try { return { view: 'plugin', pluginPage: decodeURIComponent(pluginRoute[1]) }; } catch {}
+      }
       const botsRoute = parseBotsRoute(h);
       if (botsRoute) return botsRoute;
       const automationsRoute = h.match(/^\/automations(?:\/([^/?]+)(\/edit)?)?(?:\?(.*))?$/);
@@ -870,6 +874,7 @@ export function kontoraDetail() {
 
     // Serialize the current view back to a hash. Inverse of parseHash.
     routeHash() {
+      if (this.currentView === 'plugin') return '#/plugins/' + encodeURIComponent(this.pluginPage);
       if (this.currentView === 'bots') return this.botsHash();
       if (this.currentView === 'assistant') {
         const t = this.mobileAssistantContext;
@@ -1278,6 +1283,7 @@ export function kontoraDetail() {
           leaveList();
           return mine();
         }
+        if (r.view === 'plugin') this.pluginPage = r.pluginPage;
         if (r.view === 'bots') {
           if (this.selectedTicket) this.closeDetail(false);
           leaveList();

@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"os"
+	"strings"
+	"unicode"
 
 	"github.com/worksonmyai/kontora/internal/cli"
+	"github.com/worksonmyai/kontora/internal/config"
 )
 
 func cmdPlugin() {
@@ -22,53 +26,51 @@ func cmdPlugin() {
 		log.Fatalf("unknown plugin command %q; use kontora plugin -h", sub)
 	}
 	fs := newFlagSet("plugin " + sub)
-	if sub == "call" {
+	if command.Remote {
+		if err := cmdDaemonPlugin(fs, sub); err != nil {
+			if strings.ContainsFunc(err.Error(), unicode.IsControl) {
+				log.Fatalf("%q", err.Error())
+			}
+			log.Fatal(err)
+		}
+		return
+	}
+	switch sub {
+	case "call":
 		cmdPluginCall(fs)
+		return
+	case "pack", "verify", "install", "rollback":
+		cmdPluginPackage(fs, sub)
 		return
 	}
 	configPath := ""
 	if command.Config {
 		fs.StringVar(&configPath, "config", defaultConfigPath(), "path to config file")
 	}
-	var url, token *string
-	if command.Remote {
-		url, token = addRemoteFlags(fs)
-	}
-	var wait, channel, action bool
+	var wait, channel, action, lua bool
 	arity := 1
 	switch sub {
-	case "list":
-		arity = 0
+	case "test":
+		arity = 2
+	case "schema":
+		fs.BoolVar(&lua, "lua", false, "generate Lua language server definitions")
 	case "new":
 		fs.BoolVar(&wait, "wait", false, "write a wait plugin (default)")
 		fs.BoolVar(&channel, "channel", false, "write a notification channel plugin")
 		fs.BoolVar(&action, "action", false, "write an action plugin")
 	}
 	args := parseArgs(fs, os.Args[3:], arity)
-	if len(args) != arity {
+	if sub != "schema" && len(args) != arity {
 		fs.Usage()
 		os.Exit(1)
 	}
 	ctx := context.Background()
 	var err error
 	switch sub {
-	case "list", "reload":
-		client := remoteClient(*url, *token)
-		if client == nil {
-			client, _, err = localClientForRunningState(configPath)
-			if err != nil {
-				log.Fatal(err)
-			}
-		}
-		if sub == "list" {
-			rows, listErr := client.ListPlugins()
-			err = listErr
-			if err == nil {
-				err = cli.WritePluginList(ctx, os.Stdout, rows)
-			}
-		} else {
-			err = client.ReloadPlugin(args[0])
-		}
+	case "test":
+		err = cli.TestPlugin(ctx, os.Stdout, args[0], args[1])
+	case "schema":
+		err = cli.PluginSchema(ctx, os.Stdout, configPath, strings.Join(args, ""), lua)
 	case "describe":
 		err = cli.DescribePlugin(ctx, os.Stdout, configPath, args[0])
 	case "check":
@@ -88,6 +90,78 @@ func cmdPlugin() {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+func cmdDaemonPlugin(fs *flag.FlagSet, sub string) error {
+	configPath := fs.String("config", defaultConfigPath(), "path to config file")
+	url, token := addRemoteFlags(fs)
+	arity := 1
+	switch sub {
+	case "list", "catalog", "deliveries":
+		arity = 0
+	case "redeliver":
+		arity = 2
+	}
+	var opts cli.PluginRunOptions
+	value := func(dest *string, name, usage string) {
+		fs.Func(name, usage, func(s string) error {
+			if s == "" || *dest != "" {
+				return fmt.Errorf("--%s requires a single nonempty value", name)
+			}
+			*dest = s
+			return nil
+		})
+	}
+	if sub == "run" || sub == "catalog" {
+		value(&opts.Ticket, "ticket", "exact primary ticket ID")
+	}
+	if sub == "run" {
+		value(&opts.Args, "args", "command arguments as a JSON object (default: {})")
+		fs.BoolVar(&opts.Confirmed, "confirm", false, "accept the command's confirmation prompt")
+		value(&opts.RequestID, "request-id", "request ID (generated if omitted). Reuse only for the same request.")
+		value(&opts.Revision, "revision", "require this inspected catalog revision")
+		value(&opts.TargetRevision, "target-revision", "require this inspected ticket revision")
+	}
+	args := parseArgs(fs, os.Args[3:], arity)
+	if sub != "inspect" && len(args) != arity {
+		fs.Usage()
+		os.Exit(1)
+	}
+	// Both commands and event callbacks can write other tickets through the plugin's grants.
+	if running := os.Getenv(config.TicketEnvVar); (sub == "run" || sub == "redeliver") && running != "" {
+		return fmt.Errorf("plugin %s is refused: a stage agent cannot trigger plugin effects while working on %q", sub, running)
+	}
+	client := remoteClient(*url, *token)
+	if client == nil {
+		var err error
+		client, _, err = localClientForRunningState(*configPath)
+		if err != nil {
+			return err
+		}
+	}
+	switch sub {
+	case "list":
+		rows, err := client.ListPlugins()
+		if err != nil {
+			return err
+		}
+		return cli.WritePluginList(context.Background(), os.Stdout, rows)
+	case "inspect", "logs", "permissions":
+		return cli.PluginDiagnostics(client, sub, strings.Join(args, ""), os.Stdout)
+	case "catalog":
+		return cli.PluginCatalog(client, opts.Ticket, os.Stdout)
+	case "run":
+		return cli.RunPlugin(client, args[0], opts, os.Stdout, os.Stderr)
+	case "request":
+		return cli.PluginRequest(client, args[0], os.Stdout)
+	case "deliveries":
+		return cli.PluginDeliveries(client, os.Stdout)
+	case "redeliver":
+		return client.RedeliverPlugin(args[0], args[1])
+	case "reload":
+		return client.ReloadPlugin(args[0])
+	}
+	return fmt.Errorf("unknown daemon plugin command %q", sub)
 }
 
 func cmdPluginCall(fs *flag.FlagSet) {

@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/worksonmyai/kontora/internal/runoutput"
 )
 
 // Ticket.Stage is the cursor.
@@ -21,6 +23,8 @@ type GraphState struct {
 	NodeTemplates      map[string]string `yaml:"node_templates,omitempty" json:"node_templates,omitempty"`
 	LoopLimits         map[string]int    `yaml:"loop_limits,omitempty" json:"loop_limits,omitempty"`
 	LoopCounts         map[string]int    `yaml:"loop_counts,omitempty" json:"loop_counts,omitempty"`
+	Producer           *GraphResult      `yaml:"producer,omitempty" json:"producer,omitempty"`
+	Inputs             *WorkflowInputs   `yaml:"inputs,omitempty" json:"inputs,omitempty"`
 	LastResult         *GraphResult      `yaml:"last_result,omitempty" json:"last_result,omitempty"`
 	Handoff            *GraphHandoff     `yaml:"handoff,omitempty" json:"handoff,omitempty"`
 	Transitions        []GraphTransition `yaml:"transitions,omitempty" json:"transitions,omitempty"`
@@ -54,9 +58,32 @@ type GraphEvidence struct {
 	Continuation          bool              `yaml:"continuation,omitempty" json:"continuation,omitempty"`
 }
 
+type WorkflowInputs struct {
+	Bindings           []string           `yaml:"bindings" json:"bindings"`
+	DeliveryRepository string             `yaml:"delivery_repository,omitempty" json:"delivery_repository,omitempty"`
+	Commit             string             `yaml:"commit,omitempty" json:"commit,omitempty"`
+	Repository         string             `yaml:"repository,omitempty" json:"repository,omitempty"`
+	Worktree           string             `yaml:"worktree,omitempty" json:"worktree,omitempty"`
+	Branch             string             `yaml:"branch,omitempty" json:"branch,omitempty"`
+	Outputs            *runoutput.Outputs `yaml:"outputs,omitempty" json:"outputs,omitempty"`
+	Producer           *GraphResult       `yaml:"producer,omitempty" json:"producer,omitempty"`
+}
+
+func (i *WorkflowInputs) Clone() *WorkflowInputs {
+	if i == nil {
+		return nil
+	}
+	out := *i
+	out.Bindings = slices.Clone(i.Bindings)
+	out.Outputs = i.Outputs.Clone()
+	out.Producer = i.Producer.Clone()
+	return &out
+}
+
 // WorkflowWait is durable authority for one suspension, including its frozen
 // workspace identity and diagnostic evidence. It is not an agent invocation.
 type WorkflowWait struct {
+	Inputs          *WorkflowInputs  `yaml:"inputs,omitempty" json:"inputs,omitempty"`
 	ID              string           `yaml:"id,omitempty" json:"id,omitempty"`
 	Kind            string           `yaml:"kind,omitempty" json:"kind,omitempty"`
 	Phase           string           `yaml:"phase,omitempty" json:"phase,omitempty"`
@@ -151,6 +178,7 @@ func (w *WorkflowWait) Clone() *WorkflowWait {
 	}
 	out := *w
 	out.Receipt = w.Receipt.Clone()
+	out.Inputs = w.Inputs.Clone()
 	return &out
 }
 
@@ -166,7 +194,7 @@ func (w *WakeContext) Clone() *WakeContext {
 func cloneWaitHistory(history []WorkflowWait) []WorkflowWait {
 	out := slices.Clone(history)
 	for i := range out {
-		out[i].Receipt = history[i].Receipt.Clone()
+		out[i] = *history[i].Clone()
 	}
 	return out
 }
@@ -193,6 +221,17 @@ type GraphResult struct {
 	Verdict      string `yaml:"verdict,omitempty" json:"verdict,omitempty"`
 	ExitCode     *int   `yaml:"exit_code,omitempty" json:"exit_code,omitempty"`
 	Outcome      string `yaml:"outcome" json:"outcome"`
+}
+
+func (r *GraphResult) Clone() *GraphResult {
+	if r == nil {
+		return nil
+	}
+	out := *r
+	if r.ExitCode != nil {
+		out.ExitCode = new(*r.ExitCode)
+	}
+	return &out
 }
 
 // GraphHandoff holds materialized evidence from one accepted executable. It
@@ -233,12 +272,13 @@ func (h *GraphHandoff) Clone() *GraphHandoff {
 }
 
 type GraphTransition struct {
-	From         string `yaml:"from" json:"from"`
-	Port         string `yaml:"port" json:"port"`
-	To           string `yaml:"to" json:"to"`
-	LoopCount    int    `yaml:"loop_count,omitempty" json:"loop_count,omitempty"`
-	Revision     uint64 `yaml:"revision" json:"revision"`
-	EvaluationID string `yaml:"evaluation_id,omitempty" json:"evaluation_id,omitempty"`
+	Outputs      *runoutput.Outputs `yaml:"outputs,omitempty" json:"outputs,omitempty"`
+	From         string             `yaml:"from" json:"from"`
+	Port         string             `yaml:"port" json:"port"`
+	To           string             `yaml:"to" json:"to"`
+	LoopCount    int                `yaml:"loop_count,omitempty" json:"loop_count,omitempty"`
+	Revision     uint64             `yaml:"revision" json:"revision"`
+	EvaluationID string             `yaml:"evaluation_id,omitempty" json:"evaluation_id,omitempty"`
 }
 
 type GraphOverride struct {
@@ -246,6 +286,14 @@ type GraphOverride struct {
 	From     string `yaml:"from" json:"from"`
 	To       string `yaml:"to" json:"to"`
 	Revision uint64 `yaml:"revision" json:"revision"`
+}
+
+func cloneTransitions(src []GraphTransition) []GraphTransition {
+	out := slices.Clone(src)
+	for i := range out {
+		out[i].Outputs = src[i].Outputs.Clone()
+	}
+	return out
 }
 
 func (s *GraphState) Clone() *GraphState {
@@ -256,7 +304,7 @@ func (s *GraphState) Clone() *GraphState {
 	out.NodeTemplates = maps.Clone(s.NodeTemplates)
 	out.LoopLimits = maps.Clone(s.LoopLimits)
 	out.LoopCounts = maps.Clone(s.LoopCounts)
-	out.Transitions = slices.Clone(s.Transitions)
+	out.Transitions = cloneTransitions(s.Transitions)
 	out.Overrides = slices.Clone(s.Overrides)
 	out.Handoff = s.Handoff.Clone()
 	out.Wait = s.Wait.Clone()
@@ -267,19 +315,14 @@ func (s *GraphState) Clone() *GraphState {
 		out.PreviousExecutions[i].NodeTemplates = maps.Clone(s.PreviousExecutions[i].NodeTemplates)
 		out.PreviousExecutions[i].LoopLimits = maps.Clone(s.PreviousExecutions[i].LoopLimits)
 		out.PreviousExecutions[i].LoopCounts = maps.Clone(s.PreviousExecutions[i].LoopCounts)
-		out.PreviousExecutions[i].Transitions = slices.Clone(s.PreviousExecutions[i].Transitions)
+		out.PreviousExecutions[i].Transitions = cloneTransitions(s.PreviousExecutions[i].Transitions)
 		out.PreviousExecutions[i].Overrides = slices.Clone(s.PreviousExecutions[i].Overrides)
 		out.PreviousExecutions[i].Wait = s.PreviousExecutions[i].Wait.Clone()
 		out.PreviousExecutions[i].Wake = s.PreviousExecutions[i].Wake.Clone()
 		out.PreviousExecutions[i].WaitHistory = cloneWaitHistory(s.PreviousExecutions[i].WaitHistory)
 	}
-	if s.LastResult != nil {
-		result := *s.LastResult
-		if result.ExitCode != nil {
-			exitCode := *result.ExitCode
-			result.ExitCode = &exitCode
-		}
-		out.LastResult = &result
-	}
+	out.LastResult = s.LastResult.Clone()
+	out.Producer = s.Producer.Clone()
+	out.Inputs = s.Inputs.Clone()
 	return &out
 }

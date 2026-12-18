@@ -229,6 +229,7 @@ func DirectRunner(ctx context.Context, p RunnerParams) (process.Result, error) {
 		Env:                envPairs(env),
 		ReplaceEnv:         p.ReplaceEnv,
 		RequireTermination: p.RequireTermination,
+		OnReady:            p.OnReady,
 	})
 }
 
@@ -504,9 +505,11 @@ type Daemon struct {
 	// notifierPinned marks one passed to WithNotifier, which outranks the
 	// config the same way an injected meter provider does: a test that hands in
 	// a recorder must see its own, not a dispatcher New would build.
-	notifier       Notifier
-	notifierPinned bool
-	events         *event.Bus
+	notifier            Notifier
+	notifierPinned      bool
+	events              *event.Bus
+	pluginJournal       *event.Journal
+	pluginSubscriptions atomic.Pointer[pluginSubscriptions]
 
 	// queueDepth mirrors len(d.queue). It exists so the queue-depth gauge can
 	// be read from the exporter's collect path without taking d.mu:
@@ -524,6 +527,7 @@ type Daemon struct {
 
 	startupPlugins configload.Plugins
 	pluginRuntime  atomic.Pointer[registry.Registry]
+	pluginViews    pluginViewCache
 	pluginOverride registry.Caller
 
 	// reloadMu serializes reloads from SIGHUP, the watcher, config saves, and
@@ -659,9 +663,10 @@ type Daemon struct {
 }
 
 type ticketState struct {
-	ticket   *ticket.Ticket
-	filePath string
-	modTime  time.Time
+	triggerChain []string
+	ticket       *ticket.Ticket
+	filePath     string
+	modTime      time.Time
 }
 
 // liveRun addresses the agent invocation a ticket is running right now, so a
@@ -702,6 +707,9 @@ func (d *Daemon) clearLiveRun(ticketID string) {
 // cached modtime is fresh.
 func newTicketState(t *ticket.Ticket, filePath string) *ticketState {
 	ts := &ticketState{ticket: t, filePath: filePath}
+	if continuesTicketRun(t) {
+		ts.triggerChain = t.RunTriggerChain()
+	}
 	if st, err := os.Stat(filePath); err == nil {
 		ts.modTime = st.ModTime()
 	}
@@ -894,6 +902,9 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	}
 	startupPlugins = nil
 	defer stopPlugins()
+	if err := d.openPluginJournal(tasksDir); err != nil {
+		return fmt.Errorf("reconcile plugin delivery journal: %w", err)
+	}
 
 	stopConfigWatch := d.openConfigWatcher()
 	defer stopConfigWatch()
@@ -995,6 +1006,8 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 		d.discoverTmuxSocket(ctx, 5*time.Second, 5*time.Second)
 	})
 
+	wg.Go(func() { d.runPluginDeliveries(ctx) })
+	wg.Go(func() { d.runPluginSchedules(ctx) })
 	wg.Go(func() { d.automationLoop(ctx) })
 	wg.Go(func() { d.workflowWaitLoop(ctx) })
 	wg.Go(func() { d.supervisorLoop(ctx) })
@@ -1358,7 +1371,7 @@ func (d *Daemon) applyObservedTicketLocked(t *ticket.Ticket, path string) {
 	// An external edit, the local CLI writing a ticket file itself for example,
 	// sends only with notifications.all_changes. The watcher debounces, so a
 	// burst arrives as one settling point rather than as every status it passed through.
-	d.observe(t, notify.OriginObserved)
+	d.observeTicket(t, notify.OriginObserved, ticketWrite{}, d.recordObservedTicket(prevT, t))
 	d.warnUnmatchedNotifyLocked(cfg, t)
 	d.broadcastTicketUpdate(t.ID)
 
@@ -2237,6 +2250,7 @@ func (d *Daemon) runSimpleTicket(ctx, taskCtx context.Context, cfg *config.Confi
 			}
 		}
 	}
+	taskCtx = withSimpleStageExit(taskCtx, t, run, runIndex, hookErr)
 	saved, err := d.patchFinalExecution(taskCtx, t2, filePath, run.Execution, func(current *ticket.Ticket) error {
 		if supervisor {
 			if err := applySupervisorExit(current, &run, hookErr, plan); err != nil {
@@ -3550,10 +3564,21 @@ func (d *Daemon) writeTicket(t *ticket.Ticket, path string, origin notify.Origin
 
 // writeTicketLocked is writeTicket for callers that already hold d.mu.
 func (d *Daemon) writeTicketLocked(t *ticket.Ticket, path string, origin notify.Origin) error {
-	return d.writeAttributedTicketLocked(t, path, origin, ticketWrite{})
+	var write ticketWrite
+	if prior := d.tickets[t.ID]; prior != nil && (origin == notify.OriginDaemon || origin == notify.OriginObserved) {
+		write.triggerChain = prior.triggerChain
+	}
+	return d.writeAttributedTicketLocked(t, path, origin, write)
 }
 
 func (d *Daemon) writeAttributedTicketLocked(t *ticket.Ticket, path string, origin notify.Origin, write ticketWrite) error {
+	// Recovery can update the cached ticket in place, so comparing its status
+	// with the new status would miss the transition back to todo.
+	if origin == notify.OriginDaemon || origin == notify.OriginObserved {
+		if err := setTicketRunTrigger(t, write.triggerChain); err != nil {
+			return err
+		}
+	}
 	modTime, err := d.writeTicketFile(t, path, origin, write)
 	if err != nil {
 		return err
@@ -3602,15 +3627,21 @@ func (d *Daemon) writeOrdinaryTicketFile(t *ticket.Ticket, path string, origin n
 	if err := f.Close(); err != nil {
 		return time.Time{}, err
 	}
-	d.recordSelfWrite(path, data)
-	if err := atomicWriteFile(path, data, perm); err != nil {
-		d.forgetSelfWrite(path)
+	deltas, err := d.replacePluginTicket(t, path, data, false, write, func() error {
+		d.recordSelfWrite(path, data)
+		err := atomicWriteFile(path, data, perm)
+		if err != nil {
+			d.forgetSelfWrite(path)
+		}
+		return err
+	})
+	if err != nil {
 		return time.Time{}, err
 	}
 	// Every daemon write funnels through here, which is what makes this the one
 	// place a status change can be seen. Observe does no I/O and never blocks,
 	// because several callers hold d.mu.
-	d.observeTicket(t, origin, write)
+	d.observeTicket(t, origin, write, deltas)
 	if st, err := os.Stat(path); err == nil {
 		return st.ModTime(), nil
 	}
@@ -3652,6 +3683,9 @@ func (d *Daemon) setTicketState(id string, t *ticket.Ticket, path string) {
 // membership is based on stored status, not archive metadata or board visibility.
 func (d *Daemon) replaceTicketStateLocked(id string, next *ticketState) *ticketState {
 	prev := d.tickets[id]
+	if prev != nil && len(next.triggerChain) == 0 && prev.ticket.Status == next.ticket.Status && continuesTicketRun(next.ticket) {
+		next.triggerChain = prev.triggerChain
+	}
 	d.tickets[id] = next
 	if prev != nil && prev.ticket.Status == ticket.StatusArchived && next.ticket.Status != ticket.StatusArchived {
 		d.broadcastTicketRestored(id)

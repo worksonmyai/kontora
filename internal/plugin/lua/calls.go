@@ -12,6 +12,8 @@ import (
 
 	"github.com/worksonmyai/kontora/internal/event"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/runoutput"
+	"github.com/worksonmyai/kontora/internal/session"
 	glua "github.com/yuin/gopher-lua"
 )
 
@@ -38,8 +40,35 @@ type raisedError struct {
 	retryAfter time.Duration
 }
 
+type workflowResult struct {
+	Port    string          `json:"port"`
+	Summary string          `json:"summary"`
+	Output  string          `json:"output"`
+	Outputs json.RawMessage `json:"outputs"`
+}
+
+func (r workflowResult) decodeOutputs(api2 bool) (*runoutput.Outputs, error) {
+	if r.Outputs == nil {
+		return nil, nil
+	}
+	if !api2 {
+		return nil, errors.New(`unknown object member name "outputs": requires API 2`)
+	}
+	if r.Port == "" {
+		return nil, errors.New("outputs require a completed probe with a declared port")
+	}
+	return session.DecodeOutputs(r.Outputs)
+}
+
 func (p *Plugin) Probe(ctx context.Context, input ProbeInput) (ProbeResult, error) {
 	ctx = pluginwire.WithScope(ctx, pluginwire.Scope{Ticket: input.TicketID})
+	api2 := p.opts.PackageFiles != nil
+	var execState execCallState
+	if api2 {
+		ctx = context.WithValue(ctx, execCallKey{}, &execState)
+	} else {
+		input.DeliveryRepository, input.PreviousOutputs = "", nil
+	}
 	input.Settings = settingsOrEmpty(input.Settings)
 	input.Plugin.Settings = settingsOrEmpty(input.Plugin.Settings)
 	var result ProbeResult
@@ -50,17 +79,20 @@ func (p *Plugin) Probe(ctx context.Context, input ProbeInput) (ProbeResult, erro
 		}
 		return v.invoke(wait.fn, []any{input}, 1, func(value glua.LValue) error {
 			var err error
-			result, err = v.probeResult(value, wait.ports)
+			result, err = v.probeResult(value, wait.ports, api2)
 			return err
 		})
 	})
+	if execState.uncertain != nil {
+		return ProbeResult{}, errors.Join(err, execState.uncertain)
+	}
 	if err != nil {
 		return ProbeResult{}, err
 	}
 	return result, nil
 }
 
-func (v *vm) probeResult(value glua.LValue, ports []string) (ProbeResult, error) {
+func (v *vm) probeResult(value glua.LValue, ports []string, api2 bool) (ProbeResult, error) {
 	if value == glua.LNil {
 		return ProbeResult{}, nil
 	}
@@ -68,9 +100,7 @@ func (v *vm) probeResult(value glua.LValue, ports []string) (ProbeResult, error)
 		return ProbeResult{}, err
 	}
 	var result struct {
-		Port       string `json:"port"`
-		Summary    string `json:"summary"`
-		Output     string `json:"output"`
+		workflowResult
 		RetryAfter string `json:"retry_after"`
 	}
 	if err := v.json.decodeResult(v.L.Context(), value, &result); err != nil {
@@ -87,13 +117,21 @@ func (v *vm) probeResult(value glua.LValue, ports []string) (ProbeResult, error)
 			return ProbeResult{}, err
 		}
 	}
-	return ProbeResult{Port: result.Port, Summary: result.Summary, Output: result.Output, RetryAfter: after}, nil
+	outputs, err := result.decodeOutputs(api2)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	return ProbeResult{Port: result.Port, Summary: result.Summary, Output: result.Output, Outputs: outputs, RetryAfter: after}, nil
 }
 
 func (p *Plugin) Action(ctx context.Context, input ActionInput) (ActionResult, error) {
 	ctx = pluginwire.WithScope(ctx, pluginwire.Scope{Ticket: input.TicketID})
 	execState := new(execCallState)
 	ctx = context.WithValue(ctx, execCallKey{}, execState)
+	api2 := p.opts.PackageFiles != nil
+	if !api2 {
+		input.Commit, input.Repository, input.PreviousOutputs = "", "", nil
+	}
 	input.Settings = settingsOrEmpty(input.Settings)
 	input.Plugin.Settings = settingsOrEmpty(input.Plugin.Settings)
 	var result ActionResult
@@ -104,7 +142,7 @@ func (p *Plugin) Action(ctx context.Context, input ActionInput) (ActionResult, e
 		}
 		return v.invoke(action.fn, []any{input}, glua.MultRet, func(value glua.LValue) error {
 			var err error
-			result, err = v.actionResult(value, action.ports)
+			result, err = v.actionResult(value, action.ports, api2)
 			return err
 		})
 	})
@@ -118,11 +156,11 @@ func (p *Plugin) Action(ctx context.Context, input ActionInput) (ActionResult, e
 	return result, nil
 }
 
-func (v *vm) actionResult(value glua.LValue, ports []string) (ActionResult, error) {
+func (v *vm) actionResult(value glua.LValue, ports []string, api2 bool) (ActionResult, error) {
 	if err := v.json.checkObject(value); err != nil {
 		return ActionResult{}, err
 	}
-	var result ActionResult
+	var result workflowResult
 	if err := v.json.decodeResult(v.L.Context(), value, &result); err != nil {
 		return ActionResult{}, err
 	}
@@ -132,7 +170,11 @@ func (v *vm) actionResult(value glua.LValue, ports []string) (ActionResult, erro
 	if !slices.Contains(ports, result.Port) {
 		return ActionResult{}, fmt.Errorf("returned undeclared port %q", result.Port)
 	}
-	return result, nil
+	outputs, err := result.decodeOutputs(api2)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	return ActionResult{Port: result.Port, Summary: result.Summary, Output: result.Output, Outputs: outputs}, nil
 }
 
 func (p *Plugin) HandleEvent(ctx context.Context, e event.Event, plugin PluginContext) error {

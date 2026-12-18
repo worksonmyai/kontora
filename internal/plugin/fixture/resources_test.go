@@ -1,0 +1,162 @@
+package fixture_test
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/plugin/fixture"
+	"github.com/worksonmyai/kontora/internal/plugin/packagefs"
+	"github.com/worksonmyai/kontora/internal/plugin/worker"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+)
+
+func TestFixturePackageResources(t *testing.T) {
+	f := loadFixture(t, `{"version":1,"input":{},"expect":[
+		{"op":"tickets.get","request":{"id":"a"},"result":{"id":"a"}},
+		{"op":"tickets.list","request":{"options":{}},"result":[]},
+		{"op":"tickets.query","request":{"limit":1},"result":{"tickets":[{"id":"a"}]}},
+		{"op":"tickets.create","request":{"title":"Draft","path":"/repo"},"result":{"id":"draft"}},
+		{"op":"tickets.create","request":{"title":"Draft","path":"/repo","request_id":"r1"},"result":{"id":"b","source":"primary","revision":"7"}},
+		{"op":"tickets.note","request":{"id":"b","source":"primary","revision":"7","text":"ready","request_id":"r2"},"result":{"revision":"8"}},
+		{"op":"tickets.run","request":{"id":"b","source":"primary","revision":"7","request_id":"r3"},"error":{"code":"conflict","message":"revision changed"}},
+		{"op":"automations.run","request":{"id":"check","source":"primary","revision":"3","request_id":"r4","input":[{},null]},"result":{"n":1}},
+		{"op":"runs.outputs","request":{"id":"a","invocation_id":"run-1"},"error":{"code":"busy","message":"retry later","retry_after":"5s"}},
+		{"op":"projects.list","request":{},"result":[]}
+	]}`)
+	const script = `local k = require('kontora')
+		return k.plugin{name='offline', api_version=2,
+			permissions={'tickets.read','tickets.write','tickets.run','runs.read','automations.run','config.read','workflows.release'},
+			doctor=function()
+				assert(k.tickets.get('a').id == 'a' and #k.tickets.list() == 0)
+				assert(k.tickets.query{limit=1}.tickets[1].id == 'a')
+				assert(k.tickets.create{title='Draft',path='/repo'}.id == 'draft')
+				local t = k.tickets.create{title='Draft',path='/repo',request_id='r1'}
+				assert(k.tickets.note{id=t.id,source=t.source,revision=t.revision,text='ready',request_id='r2'}.revision == '8')
+				local ok, err = pcall(k.tickets.run, {id=t.id,source=t.source,revision=t.revision,request_id='r3'})
+				assert(not ok and err.code == 'conflict' and err.message == 'revision changed')
+				local run = k.automations.run{id='check',source='primary',revision='3',request_id='r4',input={{},k.json.null}}
+				assert(run.n == 1)
+				ok, err = pcall(k.runs.outputs, {id='a',invocation_id='run-1'})
+				assert(not ok and err.code == 'busy' and err.retry_after == '5s')
+				ok, err = pcall(k.workflows.release, {id='b',source='primary',revision='8',request_id='denied'})
+				assert(not ok and err.code == 'denied')
+				assert(k.json.encode(k.projects.list{}) == '[]')
+				return {}
+			end}`
+	snapshot := packagefs.Snapshot{Files: map[string][]byte{"plugin.lua": []byte(script)}}
+	grants := []string{"tickets.read", "tickets.write", "tickets.run", "runs.read", "automations.run", "config.read"}
+	p, _, err := worker.Load(t.Context(), snapshot, f.Options(), grants)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, p.Close(context.Background())) })
+	_, err = p.Doctor(t.Context(), pluginwire.PluginContext{})
+	require.NoError(t, err)
+	require.NoError(t, f.Check())
+}
+
+func TestFixturePackageHTTPBodyError(t *testing.T) {
+	f := loadFixture(t, `{"version":1,"input":{},"expect":[
+		{"op":"http.request","request":{"method":"POST","url":"https://example.invalid","host":"example.invalid","headers":{},"body":""},
+		 "result":{"status":202,"headers":{},"body":"part","body_error":"network timeout"}}
+	]}`)
+	const script = `local k = require('kontora')
+		return k.plugin{name='offline',api_version=2,permissions={'http:https://example.invalid'},doctor=function()
+			local r = k.http.request{method='POST',url='https://example.invalid'}
+			assert(r.status == 202 and r.body == 'part' and r.body_error == 'network timeout')
+			return {}
+		end}`
+	snapshot := packagefs.Snapshot{Files: map[string][]byte{"plugin.lua": []byte(script)}}
+	p, _, err := worker.Load(t.Context(), snapshot, f.Options(), []string{"http:https://example.invalid"})
+	require.NoError(t, err)
+	defer p.Close(t.Context())
+	_, err = p.Doctor(t.Context(), pluginwire.PluginContext{})
+	require.NoError(t, err)
+	require.NoError(t, f.Check())
+}
+
+func TestFixtureSequenceDefaultCreation(t *testing.T) {
+	seq, err := fixture.LoadSequence(writeFixture(t, `{"version":2,"grants":["tickets.read","tickets.write"],"steps":[
+		{"method":"doctor","expect":[
+			{"op":"tickets.list","request":{"include_hidden":true},"result":[]},
+			{"op":"tickets.create","request":{"title":"Draft"},"result":{"id":"a"}}
+		]},
+		{"method":"doctor","expect":[
+			{"op":"tickets.list","request":{"include_hidden":true},"result":[]},
+			{"op":"tickets.create","request":{"title":"Draft","request_id":"fixture-4"},"result":{"id":"a"}}
+		]}
+	]}`))
+	require.NoError(t, err)
+	const script = `local k = require('kontora')
+		return k.plugin{name='offline',api_version=2,permissions={'tickets.read','tickets.write'},
+			doctor=function()
+				assert(#k.tickets.list{include_hidden=true} == 0)
+				assert(k.tickets.create{title='Draft'}.id == 'a')
+				return {}
+			end}`
+	snapshot := packagefs.Snapshot{Files: map[string][]byte{"plugin.lua": []byte(script)}}
+	p, _, err := worker.Load(t.Context(), snapshot, seq.Options(), seq.Grants)
+	require.NoError(t, err)
+	defer p.Close(t.Context())
+	for _, step := range seq.Steps {
+		require.NoError(t, seq.Begin(step))
+		_, err := p.Doctor(t.Context(), pluginwire.PluginContext{})
+		require.NoError(t, err)
+		require.NoError(t, seq.Check())
+	}
+}
+
+func TestFixtureSequenceResourceShapes(t *testing.T) {
+	for _, tc := range []struct{ op, request, want string }{
+		{"tickets.create", `{"request":{"title":"Draft"}}`, "unknown field"},
+		{"tickets.list", `{"options":{}}`, "unknown field"},
+		{"tickets.run", `{"id":"a"}`, "request_id"},
+		{"tickets.note", `{"id":"a","body":"test"}`, "request_id"},
+		{"automations.run", `{"key":"check","options":{}}`, "request_id"},
+		{"tickets.move", `{"id":"a","status":"review"}`, "supported operation"},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			data := fmt.Sprintf(`{"version":2,"steps":[{"expect":[{"op":%q,"request":%s,"result":null}]}]}`, tc.op, tc.request)
+			seq, err := fixture.LoadSequence(writeFixture(t, data))
+			require.NoError(t, err)
+			require.ErrorContains(t, seq.Begin(seq.Steps[0]), tc.want)
+		})
+	}
+}
+
+func TestFixtureResourceMismatch(t *testing.T) {
+	f := loadFixture(t, `{"version":1,"input":{},"expect":[
+		{"op":"workflows.release","request":{"id":"expected-secret","source":"primary","revision":"1","request_id":"r1"},"result":{}}
+	]}`)
+	opts := f.Options()
+	opts.PackageFiles = map[string][]byte{}
+	p, _ := loadScript(t, opts, `local k = require('kontora')
+		return k.plugin{name='offline', api_version=2, doctor=function()
+			local ok, err = pcall(k.workflows.release, {id='actual-secret',source='primary',revision='1',request_id='r1'})
+			assert(not ok and not string.find(tostring(err), 'secret', 1, true))
+			return {}
+		end}`)
+	_, err := p.Doctor(t.Context(), pluginwire.PluginContext{})
+	require.NoError(t, err)
+	require.EqualError(t, f.Check(), "fixture expectation 1 (workflows.release): request did not match")
+}
+
+func TestFixtureValidatesResources(t *testing.T) {
+	for _, tc := range []struct{ entry, want string }{
+		{`{"op":"runs.delete","request":{},"result":null}`, "supported operation"},
+		{`{"op":"runs.list","request":[],"result":[]}`, "JSON object"},
+		{`{"op":"tickets.update","request":{"id":"a"},"result":{}}`, "request_id"},
+		{`{"op":"tickets.run","request":{"id":"a","request_id":"r1","revision":1},"result":{}}`, "revision"},
+		{`{"op":"runs.get","request":{},"result":{"n":9007199254740992}}`, "JSON integers"},
+		{`{"op":"runs.list","request":{},"error":{"code":"busy"}}`, "message"},
+		{`{"op":"runs.list","request":{},"error":{"code":"busy","message":"try later","retry_after":"-1s"}}`, "retry_after"},
+		{`{"op":"runs.list","request":{},"error":{"code":"busy","message":"try later","other":1}}`, "unknown"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			data := fmt.Sprintf(`{"version":1,"input":{},"expect":[%s]}`, tc.entry)
+			_, err := fixture.Load(writeFixture(t, data))
+			require.ErrorContains(t, err, "fixture expectation 1")
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}

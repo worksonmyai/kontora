@@ -38,6 +38,7 @@ func (b *SSEBroker) Subscribe() (<-chan TicketEvent, func()) {
 // Broadcast sends an event to all subscribed clients. If a client's
 // channel is full, that subscription closes without blocking other clients.
 func (b *SSEBroker) Broadcast(event TicketEvent) {
+	event.Ticket.trimEventOutputs()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for ch := range b.clients {

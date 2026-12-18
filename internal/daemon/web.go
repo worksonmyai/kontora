@@ -26,7 +26,6 @@ import (
 	"github.com/worksonmyai/kontora/internal/logfmt"
 	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
-	"github.com/worksonmyai/kontora/internal/runoutput"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
@@ -376,6 +375,7 @@ func (d *Daemon) publishTicketCreation(ctx context.Context, plan *ticketCreation
 			}
 		}
 		ts, err := d.publishNewTicketLocked(ctx, t, path, prepared.Data, notify.OriginObserved, write)
+		published = err == nil || errors.Is(err, ticket.ErrPublished)
 		if err != nil {
 			return err
 		}
@@ -392,7 +392,10 @@ func (d *Daemon) publishTicketCreation(ctx context.Context, plan *ticketCreation
 			d.rederiveParentEpicLocked(t, change)
 		}
 		info = d.buildTicketInfo(cfg, ts, false)
-		published = true
+		if ctx.Value(pluginTicketWriteKey{}) != nil {
+			// Capture the creation revision before a queued run can claim the ticket.
+			info.Revision = pluginTicketRevision(ts.ticket)
+		}
 		d.broadcastTicketUpdate(t.ID)
 		d.signalSchedule()
 		return nil
@@ -405,8 +408,14 @@ func (d *Daemon) publishTicketCreation(ctx context.Context, plan *ticketCreation
 
 func applyTicketCreationFields(t *ticket.Ticket, template string, inputs ticket.InputValues, chain []string, prepared *cli.PreparedNewTicket) error {
 	at, scheduled := t.Schedule()
-	if template == "" && len(inputs) == 0 && (!scheduled || len(chain) == 0) {
+	queued := t.Status == ticket.StatusTodo && len(chain) > 0
+	if template == "" && len(inputs) == 0 && !queued && (!scheduled || len(chain) == 0) {
 		return nil
+	}
+	if queued {
+		if err := setTicketRunTrigger(t, chain); err != nil {
+			return err
+		}
 	}
 	if scheduled && len(chain) > 0 {
 		if err := t.SetScheduleWithTriggerChain(at, chain); err != nil {
@@ -479,7 +488,7 @@ func (d *Daemon) UploadTicket(content []byte) (web.TicketInfo, error) {
 		return web.TicketInfo{}, fmt.Errorf("clearing %s: %w", ticket.FieldScheduledAt, err)
 	}
 
-	for _, field := range []string{"graph_state", "stage", "attempt", "started_at", "completed_at", "claimed_by", "invocation_id", "last_log", "last_error", "annotation_return_status", "running_status", "supervisor_state"} {
+	for _, field := range []string{"graph_state", "stage", "attempt", "started_at", "completed_at", "claimed_by", "invocation_id", "last_log", "last_error", "annotation_return_status", "running_status", "supervisor_state", ticket.FieldRunTrigger} {
 		if err := t.DeleteField(field); err != nil {
 			return web.TicketInfo{}, fmt.Errorf("clearing %s: %w", field, err)
 		}
@@ -549,14 +558,21 @@ func (d *Daemon) publishNewTicketLocked(ctx context.Context, t *ticket.Ticket, p
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	d.recordSelfWrite(path, data)
-	if err := ticket.PublishNew(path, data, 0o644); err != nil {
-		d.forgetSelfWrite(path)
+	attribution := ticketWrite{plugin: write, triggerChain: botTriggerChain(ctx)}
+	deltas, err := d.replacePluginTicket(t, path, data, true, attribution, func() error {
+		d.recordSelfWrite(path, data)
+		err := ticket.PublishNew(path, data, 0o644)
+		if err != nil {
+			d.forgetSelfWrite(path)
+		}
+		return err
+	})
+	if err != nil {
 		return nil, err
 	}
 	ts := newTicketState(t, path)
 	d.tickets[t.ID] = ts
-	d.observeTicket(t, origin, ticketWrite{plugin: write, triggerChain: botTriggerChain(ctx)})
+	d.observeTicket(t, origin, attribution, deltas)
 	return ts, nil
 }
 
@@ -1158,21 +1174,9 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 				return err
 			}
 		}
-		changed, err := app.ApplyNotifyDefaults(cfg, t)
+		changed, err := applyTicketRunRequest(cfg, t, botTriggerChain(ctx))
 		if err != nil {
 			return err
-		}
-		if t.Status == ticket.StatusOpen || t.ScheduledAt != "" {
-			changed = true
-			if err := t.SetField("status", string(ticket.StatusTodo)); err != nil {
-				return err
-			}
-			if err := t.SetField("last_error", ""); err != nil {
-				return err
-			}
-			if err := t.ClearSchedule(); err != nil {
-				return err
-			}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1204,6 +1208,31 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 	d.broadcastTicketUpdateLocking(id)
 	d.signalSchedule()
 	return nil
+}
+
+func applyTicketRunRequest(cfg *config.Config, t *ticket.Ticket, chain []string) (bool, error) {
+	changed, err := app.ApplyNotifyDefaults(cfg, t)
+	if err != nil {
+		return false, err
+	}
+	// An explicit plugin run can claim an already queued ticket without
+	// changing its status. Save its ancestry before the scheduler sees it.
+	if t.Status == ticket.StatusTodo && len(chain) != 0 {
+		if err := setTicketRunTrigger(t, chain); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if t.Status != ticket.StatusOpen && t.ScheduledAt == "" {
+		return changed, nil
+	}
+	if err := t.SetField("status", string(ticket.StatusTodo)); err != nil {
+		return false, err
+	}
+	if err := t.SetField("last_error", ""); err != nil {
+		return false, err
+	}
+	return true, t.ClearSchedule()
 }
 
 func validateTicketRunRequest(cfg *config.Config, t *ticket.Ticket) error {
@@ -2613,6 +2642,7 @@ func (d *Daemon) broadcastTicketUpdate(id string) {
 }
 
 func (d *Daemon) publishTicketSnapshotLocked(id string) {
+	d.pluginViews.invalidateTicket(id)
 	if d.broker == nil {
 		return
 	}
@@ -2626,23 +2656,8 @@ func (d *Daemon) publishTicketSnapshotLocked(id string) {
 	info.Body = ""
 	info.Description = nil
 	info.DescriptionTail = nil
-	// The remote CLI reads each event on one line with a 1 MiB limit. A result
-	// is at most 32 KiB, so the latest runs keep every output; older runs keep
-	// the commit and pull request, and the browser keeps what it already read.
-	for i := range max(0, len(info.History)-eventFullOutputRuns) {
-		info.History[i].Captures = nil
-		if out := info.History[i].Outputs; out != nil {
-			legacy := runoutput.Outputs{Commit: out.Commit, PullRequest: out.PullRequest}
-			info.History[i].Outputs = nil
-			if !legacy.Empty() {
-				info.History[i].Outputs = &legacy
-			}
-		}
-	}
 	d.broker.Broadcast(web.TicketEvent{Type: "ticket_updated", Ticket: info})
 }
-
-const eventFullOutputRuns = 5
 
 // broadcastTicketUpdateLocking is like broadcastTicketUpdate but acquires d.mu.
 func (d *Daemon) broadcastTicketUpdateLocking(id string) {
@@ -2669,6 +2684,9 @@ func (d *Daemon) broadcastTicketRestored(id string) {
 // broadcastTicketDeleted sends a ticket_deleted event for the given ticket.
 // Must be called with d.mu held.
 func (d *Daemon) broadcastTicketDeleted(ts *ticketState) {
+	if ts != nil {
+		d.pluginViews.invalidateTicket(ts.ticket.ID)
+	}
 	d.signalAutomations()
 	d.wakeCompanion()
 	if d.broker == nil || ts == nil {

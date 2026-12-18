@@ -247,8 +247,8 @@ Every node has `id` and `type`. Each type accepts only these other fields:
 | `check` | `command` runs in the worktree. `timeout` must be positive. |
 | `condition` | Exactly one of `when` or a nonblank `command`. Only `command` accepts a `timeout`, which defaults to `1m`. |
 | `loop` | A positive `max`. |
-| `wait` | `mode: human` or `mode: deployment`, with an optional positive `timeout`. A deployment wait requires `environment`. A plugin wait uses `mode: <plugin-key>/<mode>`, requires a positive `timeout`, and accepts `poll` and `with`. |
-| `action` | `mode: <plugin-key>/<action>`, an optional positive `timeout` that defaults to `60s`, and `with` for action settings. |
+| `wait` | `mode: human` or `mode: deployment`, with an optional positive `timeout`. A deployment wait requires `environment`. A plugin wait uses `mode: <plugin-key>/<mode>`, requires a positive `timeout`, and accepts `poll`, `with` and API 2 `inputs`. |
+| `action` | `mode: <plugin-key>/<action>`, an optional positive `timeout` that defaults to `60s`, `with` for action settings and API 2 `inputs`. |
 | `end` | `status`. |
 
 Graph agents require invocation-bound version 2 results by default, or version 3
@@ -441,7 +441,7 @@ declared wait outcomes, and plugin action ports. An ordinary failure without
 It keeps the preceding result through waits and reports witnesses for incompatible
 inputs. It warns when a reached condition never takes one of its branches.
 It also shows a witness when a deployment wait or a plugin wait that needs
-`worktree` or `commit` can be reached before an agent or check completes.
+`worktree`, `commit` or `delivery.commit` can be reached before an agent or check completes.
 Preflight assumes each earlier wait can release or time out. It does not look
 for a checkout. At runtime, an existing checkout can let the wait start; it does
 not release the wait. The checkout warning does not fail the command.
@@ -572,7 +572,38 @@ keeps the launch reserved if it cannot confirm the action stopped. A later agent
 with `handoff: previous` can receive the accepted action summary.
 
 Supply `{"node":"package","port":"uploaded"}` in a simulation. Preflight explores
-each action port. Neither mode calls the action.
+each action port. Neither mode calls the action. For API 2 evidence, see
+`kontora skills show pipelines 'Plugin workflow inputs'`.
+
+## Plugin workflow inputs
+
+On an API 2 action or wait, `inputs` selects a subset of the mode's declared
+bindings. Omit it for none. Do not use an empty list, duplicates or both commit
+sources. This list is separate from ticket inputs, `with` and `handoff`.
+
+```yaml
+- {id: checks, type: wait, mode: ci/checks, inputs: [delivery.commit], timeout: 1h}
+```
+
+- `worktree` passes the checkout path, not a copy of the files.
+- `commit` freezes checkout HEAD at entry.
+- `delivery.commit` freezes the preceding executable's reported PR head or
+  commit. Kontora checks the repository, branch and ancestry. It never falls
+  back to HEAD. Both sources supply `input.commit` and require a checkout.
+- `previous.outputs` passes the preceding executable's accepted report as
+  `input.previous_outputs`. A wait or condition does not become the producer.
+
+For report bindings, start before the producer. Supply its `outputs` on that
+agent or action event in a simulation. Preflight can flag an unsuitable path
+but cannot verify a real report. The daemon matches execution, fingerprint,
+node, visit and invocation. Missing evidence pauses progress before the callback;
+older runs and imported history do not qualify. Changing bindings changes the
+graph fingerprint. Retry and restart of the daemon keep the frozen evidence.
+
+An accepted action saves `outputs` in run history. A completed probe saves them
+on the accepted wait transition. `output` is diagnostic text. Late probes and
+manual releases publish no outputs. Inspect the saved evidence before release;
+do not infer permission to push or deploy from a report.
 
 ## Command conditions
 
@@ -723,7 +754,11 @@ repository. `with.ignore` lists exact check names and status contexts.
 interval is `30s`. The script only checks what GitHub reports. It does not
 wait for expected checks to appear or verify branch protection.
 
-Plugin probes run in the daemon and use no worker slot. A temporary error is
+For the preceding executable's delivery commit instead of HEAD, use
+`with: {commit_source: delivery, repo: github.com/OWNER/REPO}` on `github/checks`.
+For API 2 bindings, see `kontora skills show pipelines 'Plugin workflow inputs'`.
+
+Plugin probes use no agent slot. A temporary error is
 recorded as `probe_error` and retried. A permanent error pauses the ticket.
 At the deadline, Kontora takes `timeout` only if the last recorded probe finished
 before the deadline and returned without error. Otherwise Kontora pauses the
@@ -734,8 +769,9 @@ rearm the wait. `workflow-restart` starts at entry and can repeat earlier action
 To release a pending, armed plugin wait, use `kontora release --port PORT` with
 the inspected identity. See `kontora skills show cli 'kontora release'`.
 
-Script edits and plugin-level settings changes do not change the graph
-fingerprint. Changing the wait node's `mode`, `timeout`, `poll`, or `with` does.
+Changing the wait node's `mode`, `timeout`, `poll`, `with` or `inputs` changes
+the graph fingerprint. The wait alone does not include script contents or
+plugin-level settings. An action in the graph includes its plugin configuration.
 To write a wait mode, see `kontora skills show plugins 'Develop a plugin'`.
 
 ## What a run is
@@ -927,6 +963,8 @@ or prove reported completion. See `kontora skills show pipelines Compatibility` 
   adding command conditions. Older versions reject `command` on `condition` nodes.
   Versions that support only `equals` also reject `not_equals` and `in`.
 - Plugin actions: Upgrade the daemon and every CLI that reads the config before adding an `action` node.
+  Upgrade all config and ticket readers before adding API 2 node `inputs`.
+  Existing graphs need no new bindings. Do not rewrite parked waits.
 - Durable waits: Upgrade all sharing clients and daemons before wait configuration, result v3 or graph-state v2.
   Fingerprints stay unchanged for workflows without waits.
   Version 1 graph state, version 1 and 2 results, and existing recovery contracts remain compatible.

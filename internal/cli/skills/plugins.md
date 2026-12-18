@@ -2,10 +2,10 @@
 
 ## Choose a plugin
 
-Kontora plugins are Lua 5.1 scripts. They add web views, notification channels,
-polling waits, actions for version 2 workflow graphs, and lifecycle event
-handlers. They are separate from coding agent skills and do not add agent tools.
-The daemon runs them with its own permissions, without a separate sandbox.
+Kontora plugins use Lua 5.1. They add views, notification channels, workflow
+waits and actions, and lifecycle handlers. API 2 packages can also add commands,
+synchronous hooks and schedules. They do not add agent tools. Legacy scripts
+run in the daemon. API 2 uses separate workers with explicit grants.
 
 - To use `slack/message` or `github/checks`, start with the bundled scripts.
   Neither is enabled by default. See `kontora skills show config Plugins` for
@@ -18,6 +18,9 @@ The daemon runs them with its own permissions, without a separate sandbox.
   'Lua descriptor', 'Callback inputs' and 'Host functions', are the API
   reference. For ticket events, run
   `kontora skills show plugins 'Subscribe to lifecycle events'`.
+- For API 2, start with `kontora skills show plugins 'Build an API 2 package'`.
+  To use an installed command, see `kontora skills show plugins 'Run a command'`.
+  For failed events, see `kontora skills show plugins 'Recover event delivery'`.
 - To add a Human review queue, run
   `kontora skills show plugins 'Add a Human review queue'`.
 
@@ -25,8 +28,75 @@ Only load scripts the operator trusts. Plugin callbacks can make real requests
 or run local commands. Get approval before changing a live config or running
 a callback against a real service.
 
+## Build an API 2 package
+
+Use `package` in config, not `path`. Return `k.plugin { name = "ci",
+api_version = 2, ... }` from `plugin.lua`. Put modules in `lib/` and fixtures
+in `tests/`. `require("checks")` loads `lib/checks.lua` from the same package.
+The only built-in module is `kontora`. No host calls during load. Each callback
+gets a fresh worker, so keep persistent data in `k.state`, not Lua globals.
+
+- Declare `min_host_version` and `required_features` only when needed. Use
+  `k.features` in callbacks for optional features. Keep the release `version`
+  separate from `api_version` and the package SHA-256.
+- Use distinct local IDs across declarations. Start with a lowercase letter,
+  then use lowercase letters, digits and single `-` or `_` separators, up to
+  64 characters. A config key such as `ci` qualifies `refresh` as `ci/refresh`.
+- Request exact `permissions`. Each host call also needs a matching operator
+  grant and must fit the callback's scope. A package path alone grants nothing.
+  See `kontora skills show config Plugins` and the [grant list](https://worksonmyai.github.io/kontora/configuration/#plugin-grants).
+- For a nested `object` declare `fields`; for a `list` declare `items`. Use
+  `credential` for a name, not a secret. Read it with `k.credentials.get(name)`
+  and the matching `credential:NAME` grant. Never put secrets in defaults,
+  logs, outputs, state or errors.
+- In `commands`, declare `id`, `label`, `scope` (`board` or `ticket`), argument
+  `fields`, `result` fields and `run(input)`. Describe `effects`, `confirmation`
+  and `timeout` as needed. Validate the target before writes. Use `input.args`
+  and return an object matching `result`.
+- In `views`, declare `id`, `kind`, `label`, allowed local `commands` and
+  `render(input)`. Read `input.tickets` and granted state only. Return a
+  `components` array of host controls. Use `k.json.array({})` for an empty list.
+  No HTML, escape sequences, live requests, secrets or writes. See the
+  [view kinds and targets](https://worksonmyai.github.io/kontora/api/#plugin-views).
+- For workflow actions and waits declare supported `inputs`, not `needs`.
+  Bind them on each node. See `kontora skills show pipelines 'Plugin workflow inputs'`.
+
+Check trusted source before packaging:
+
+```sh
+kontora plugin check ./ci
+kontora plugin schema --lua ./ci > ci-types.lua
+kontora plugin test ./ci ./ci/tests/checks.json
+```
+
+Keep generated files and archives outside the package. For a single-file
+package, use `kontora plugin check package:./ci.lua`. For a worked example,
+see [Forge CI](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins/forge-ci).
+
+## Run a command
+
+Use the connected board, not `plugin call`, which runs a local callback.
+The file-only TUI cannot invoke commands. The daemon requires authentication
+for invocation and request lookup even on loopback. Never bypass connection
+guards or use a bot or supervisor credential.
+
+1. Inspect `kontora plugin catalog --ticket ID` for the exact primary ticket.
+   For board scope, omit `--ticket`. Review the command, arguments, effects
+   and confirmation. A view reads a snapshot; opening it does not refresh CI.
+2. With approval, use `kontora plugin run PLUGIN/COMMAND --ticket ID --args '{}'`
+   with the actual arguments. Pin `--revision` and, for ticket scope,
+   `--target-revision` to the inspected values. Only use `--confirm` after
+   approval of the prompt. On conflict, inspect again instead of forcing a run.
+3. Keep the `request_id` printed before dispatch. After a disconnect, use
+   `kontora plugin request -- REQUEST_ID` against the same board. The command
+   can still finish. Check `status` (`complete`, `failed` or `uncertain`).
+   Inspect uncertain effects on the board and at the provider. Never generate
+   another ID just to recover the result or reuse an ID with different input.
+
 ## Develop a plugin
 
+The starters below use the legacy script contract. For API 2, see
+`kontora skills show plugins 'Build an API 2 package'`.
 Create a starter in a scratch directory. The wait template returns `pass`
 without Git, credentials, or network access:
 
@@ -89,10 +159,19 @@ wait settings or channel credentials from the configured route. See
 
 ## Test a callback offline
 
-Run `kontora plugin call TARGET METHOD --fixture FILE`. Set `TARGET` to a
-`.lua` file or an embedded plugin name. Fixture mode does not read config,
-contact the daemon, resolve credentials, connect to the network, or start a
-process. Do not combine `--fixture` with `--config`, `--input`, `--state-dir`,
+For API 2, use `kontora plugin test PACKAGE FILE.json` with a local package
+path and a version 2 fixture. Set `grants`, `plugin_with`, synthetic `env`,
+initial `state` and `clock` as needed. Supply 1–256 `steps` with `method`,
+callback selector, `input` and expected host calls in `expect`. Assert `result`
+or `error`, `state` and `absent` keys. Use `advance` to move the shared clock
+before a step. Test a durable failure with `subscription`, then `retry` after
+the delay. Each step runs in a worker against offline hosts, not the live board.
+See [Plugin fixture operations](https://worksonmyai.github.io/kontora/plugin-fixture-operations/).
+
+For one callback, run `kontora plugin call TARGET METHOD --fixture FILE`.
+Use a `.lua` file or an embedded plugin name for a legacy script. Fixture mode
+does not read config, contact the daemon, resolve real credentials, connect to
+the network or execute the requested commands. Do not combine `--fixture` with `--config`, `--input`, `--state-dir`,
 `--with`, or `--plugin-with`.
 
 The JSON fixture needs `version: 1` and an `input` object. Use the callback's
@@ -117,19 +196,20 @@ contains `op`, `request`, and one of `result` or `error`. An unexpected call or
 unused entry fails the fixture, even if Lua catches the error. See the [request
 and response shapes](https://worksonmyai.github.io/kontora/plugin-fixture-operations/).
 
-Use trusted Lua and synthetic values. A fixture does not test the daemon's
-policy, event delivery, or persistence. It runs one callback without follow-up
-events and does not fix clock or random values.
+Use trusted Lua and synthetic values. A version 1 fixture does not test the
+daemon's policy, event delivery or persistence. It runs one callback without
+follow-up events and does not fix clock or random values.
 
 ## Lua descriptor
 
-Call `k.plugin { ... }` once and return its result. It takes these keys:
+Call `k.plugin { ... }` once and return its result. These are the legacy keys.
+For package declarations see `kontora skills show plugins 'Build an API 2 package'`.
 
 | Key | Value |
 |-----|-------|
 | `name` | Required nonempty string. A configured instance uses its key under `plugins` as the namespace, not this name. |
 | `version` | Optional version string for the plugin. |
-| `api_version` | Optional Lua number `1`. Omit it or set it to `nil` for the unversioned contract. |
+| `api_version` | Optional Lua number `1` for scripts. Omit it or set it to `nil` for the unversioned contract. Packages require `2`. |
 | `settings` | Optional field declarations for the plugin's `with` map. |
 | `waits` | Optional list of wait modes. Each has `mode`, `ports`, `default_poll` and `probe`, and optionally `doc`, `needs`, `min_poll` and `settings`. |
 | `channels` | Optional list of channel types. Each has `type` and `deliver`, and optionally `doc`, `secret` and `settings`. |
@@ -218,7 +298,12 @@ An action's `run(input)` receives `plugin`, `mode`, `settings`, `ticket_id`,
 `node_id`, `execution_id`, `visit_id` and `invocation_id`, plus `worktree`,
 `repo_path`, `branch` and `base_branch` when available. It returns one table
 with a declared `port` and optional `summary` and `output` strings. Any other
-field is an error. A retry of the same visit has the same `visit_id`.
+field is an error for legacy actions. A retry of the same visit has the same `visit_id`.
+
+API 2 actions and probes receive bound `worktree`, `commit` and
+`previous_outputs` when requested. An action or completed probe can return
+structured `outputs` alongside `port`. `output` is diagnostic text. A pending
+probe must not return `outputs`. See `kontora skills show pipelines 'Plugin workflow inputs'`.
 
 A channel's `deliver(channel, event)` receives a `channel` table with
 `plugin`, `name`, the qualified `type`, `settings`, and `secret` when a
@@ -263,8 +348,10 @@ hosts. See
 
 The runtime is Lua 5.1 with restricted `base`, `string`, `table`, `math` and
 `coroutine` libraries. `os` has only `time`, `date`, `clock`, `difftime` and
-`getenv`. There is no `io` library, and `require` accepts only `"kontora"`.
-Calls to one plugin run one at a time. A probe has up to 60 seconds, subject
+`getenv`. There is no `io` library. Legacy `require` accepts only `"kontora"`.
+API 2 also supports package modules. API 2 views and background subscriptions
+and schedules have separate slots from workflow callbacks. Legacy calls to one
+plugin run one at a time. A probe has up to 60 seconds, subject
 to the workflow wait deadline. An action has its node's `timeout`, and an
 event handler has 30 seconds. Kontora discards
 Lua globals after a callback times out, is canceled or panics, so keep data
@@ -272,7 +359,8 @@ that must survive in `k.state`.
 
 ## Subscribe to lifecycle events
 
-Add an `on` table to the `k.plugin` declaration. The supported keys are
+For durable API 2 subscriptions, see `kontora skills show plugins 'Recover event delivery'`.
+For best-effort handlers, add an `on` table to `k.plugin`. The supported keys are
 `ticket_created`, `status_changed`, and `worktree_removed`. Each value is a
 function that receives one event table.
 Use `e.id` for the event ID and `e.ticket_id` for the ticket ID. For
@@ -305,10 +393,56 @@ across `k.exec`, hooks, and automation runs in your own code.
 Use `plugin call ... event --fixture FILE` to test one handler. Test delivery
 with a scratch daemon and ticket store.
 
+## Recover event delivery
+
+API 2 `subscriptions` entries have `id`, `event`, `handle(input)` and optional
+`durable` and `timeout`. Read `input.event`, `input.attempt` and `input.plugin`.
+The events are `ticket_created`, `ticket_updated`, `status_changed`, `note_added`,
+`worktree_created`, `worktree_removed`, `stage_started`, `stage_completed`,
+`stage_failed`, `wait_entered`, `wait_released`, `workflow_completed`,
+`outputs_published` and `automation_completed`. Use the IDs to inspect accepted
+data. The daemon skips the writer and plugins already in the trigger chain.
+
+Set `durable = true` to journal attempts per daemon and board. External edits
+are durable only from the recorded observation. Deduplicate effects using the
+subscription and `input.event.id`: a lost acknowledgement can cause a repeat.
+Pending attempts run in order per subscription. Raise `k.retry_after` with
+`error(...)` for a longer delay. Permanent errors or six failed attempts stop
+retries. `on` and non-durable subscriptions do not provide this recovery.
+
+1. On the authenticated target daemon, inspect `kontora plugin deliveries`.
+   Check `state`, `reason`, `attempts` and `next`. Let `pending` work finish.
+2. For `failed`, check the provider for an existing effect. After fixing the
+   cause and getting approval, `kontora plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID`
+   requeues that pair with the same ID. Recheck delivery status.
+3. `quarantined` means an ambiguous ticket write or a changed subscription.
+   Reconcile manually. Do not delete the journal or replay against new code.
+   Drain outstanding work before changing package contents, settings or grants.
+
+Use `hooks` instead for synchronous `worktree_created`, `stage_start` and
+`stage_end` decisions. Lua hooks run after shell hooks. Return `nil` or `true`
+to allow, `false` to refuse. Set `on_failure` to `pause` or `warn`.
+Use `schedules` for independent callbacks without an agent. The daemon skips
+overlapping slots and slots more than one minute late. It records admission
+before invoking `run` and does not replay the slot after restart.
+
 ## Call the daemon from Lua
 
-`k.tickets` and `k.automations` work in daemon and fixture callbacks. Ordinary
-local calls, including local doctor callbacks, cannot use these functions.
+Use daemon callbacks or scripted fixture hosts. Ordinary local calls, including
+local doctor callbacks, cannot use these resources.
+
+For API 2, request and obtain grants before using `k.tickets`, `k.runs`,
+`k.workflows`, `k.automations`, `k.projects`, `k.pipelines` or `k.agents`.
+Use one options object except for `k.tickets.get(id)` and optional arguments
+to `k.tickets.list()`. Inspect the current resource first. For writes supply
+`source = "primary"`, exact `id`, `revision` and a stable `request_id` per
+operation. Creation takes no `id` or `revision`. Supply a request ID even for
+creation to make a repeat identifiable. An ordinary ticket defaults to an
+unscheduled `open` draft. Do not use a generic status edit for review completion
+or wait release. Inspect conflicts and uncertain effects before issuing another
+write. See [API 2 resources](https://worksonmyai.github.io/kontora/plugin-development/#api-2-permissions-and-resources).
+
+For unversioned and API 1 scripts:
 
 - Read ticket details with `k.tickets.get(id)`. List board tickets with
   `k.tickets.list()` or include hidden tickets with
@@ -330,7 +464,8 @@ same run.
 
 ## Validate and enable
 
-1. In a scratch config, add the script under `plugins` with `path`. Use its
+1. In a scratch config, use `path` for a legacy script or `package` and minimal
+   `grants` for API 2. See `kontora skills show config Plugins`. Use the
    config key as the prefix for the wait or action `mode` or the channel `type`.
    For example, the wait starter under `plugins.ci` provides `ci/check`.
 2. For a graph wait, set a positive `timeout` and add one edge for each declared
@@ -362,3 +497,13 @@ before enabling plugins. Check `kontora version` if `kontora skills list` does
 not include `plugins`. Use `kontora plugin -h` to check which plugin commands
 that binary supports. Do not assume a script from the current site works on
 an older binary.
+
+Upgrade all readers before using `package`, `grants` or workflow node `inputs`.
+Leave existing scripts and parked waits unchanged. Verify archives against an
+independently obtained SHA-256. Install stores a verified archive. Rollback
+verifies an installed version. Both print the `package` setting to apply;
+neither activates a version. After approval, restore the verified path, grants
+and settings and check the reload. Before downgrading,
+finish API 2 workflows, drain deliveries and reconcile uncertain commands on
+the newer daemon. Restore compatible config and verify it before stopping.
+Keep the state, journal and receipts. See [rollback](https://worksonmyai.github.io/kontora/plugins/#roll-back-a-package-or-downgrade-kontora).

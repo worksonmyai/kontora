@@ -497,6 +497,7 @@ export function kontoraBoard() {
         +   epicBreadcrumb + '<p class="' + titleCls + '">' + esc(pt.rest) + '</p>'
         + '</div>'
         + statusRow
+        + (this.pluginCardMarkup?.(ticket) || '')
         + ask
         + '<div class="card-footer flex items-center justify-between gap-2 font-mono text-[11px] leading-4 text-tx-log">'
         +   '<div class="flex items-center gap-1.5 min-w-0">'
@@ -542,7 +543,7 @@ export function kontoraBoard() {
               reviewAt, reviewAt && this._cardReviewTimeKind(ticket),
               (ticket.stages || []).join('>'), JSON.stringify(ticket.graph_execution || null), !!ticket.graph_definition,
               progress?.index, progress?.total, progress?.segments.join(','),
-              this._cardRelationSummary(ticket), prSig,
+              this._cardRelationSummary(ticket), prSig, this.pluginCardMarkup?.(ticket),
               ticket.kind, ticket.epic_execution, epicSig,
               this.showPipelineBadges ? 1 : 0, this.showAgentMeta ? 1 : 0].join('\u0001');
     },
@@ -592,6 +593,7 @@ export function kontoraBoard() {
         items += '<div role="presentation" class="px-3 pt-2 pb-1 font-mono text-[10px] font-semibold uppercase tracking-[.1em] text-tx-log">Set status</div>';
         dests.forEach(mv => { items += item(mv.endpoint, mv.statusLabel, mv.status); });
       }
+      for (const command of this.pluginCommands?.(ticket) || []) items += item('plugin', command.label, command.id);
       if (!items) items = '<span class="block px-3 py-2 text-[13px] font-sans text-tx-log">No actions available</span>';
       return '<div class="card-menu absolute right-0 top-7 min-w-[10rem] overflow-y-auto overscroll-contain rounded-lg border border-surface-700/60 bg-surface-900/95 shadow-lg shadow-black/30 z-20" role="menu">' + items + '</div>';
     },
@@ -890,7 +892,10 @@ export function kontoraBoard() {
           self._closeCardMenu(true);
           if (!mid) return;
           var act = item.dataset.act;
-          if (act === 'epic-overview') {
+          if (act === 'plugin') {
+            const ticket = self.lifecycleResolve(mid);
+            if (ticket) self.pluginOpenCommand(item.dataset.status, ticket, trigger);
+          } else if (act === 'epic-overview') {
             self.openEpic(mid);
           } else {
             const actionKey = act + ':' + (item.dataset.status || '');

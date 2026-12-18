@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
 )
 
 type entry struct {
@@ -35,7 +36,7 @@ type outcome struct {
 	host json.RawMessage
 }
 
-func parseExpectations(raw json.RawMessage) ([]expectation, error) {
+func parseExpectations(raw json.RawMessage, version, offset int) ([]expectation, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -48,7 +49,7 @@ func parseExpectations(raw json.RawMessage) ([]expectation, error) {
 	}
 	expected := make([]expectation, len(entries))
 	for i, raw := range entries {
-		e, err := parseExpectation(raw)
+		e, err := parseExpectation(raw, version, offset+i+1)
 		if err != nil {
 			return nil, fmt.Errorf("fixture expectation %d: %w", i+1, err)
 		}
@@ -57,7 +58,7 @@ func parseExpectations(raw json.RawMessage) ([]expectation, error) {
 	return expected, nil
 }
 
-func parseExpectation(raw json.RawMessage) (expectation, error) {
+func parseExpectation(raw json.RawMessage, version, index int) (expectation, error) {
 	var e entry
 	if !hasKind(raw, '{') {
 		return expectation{}, errors.New("entry must be an object")
@@ -65,8 +66,13 @@ func parseExpectation(raw json.RawMessage) (expectation, error) {
 	if err := jsonv2.Unmarshal(raw, &e, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return expectation{}, err
 	}
-	spec, ok := operations[e.Op]
-	if !ok {
+	specs := operations
+	if version == 2 {
+		specs = packageOperations
+	}
+	spec, known := specs[e.Op]
+	permission, mutation := pluginwire.ResourcePermissions(e.Op)
+	if !known && permission == "" {
 		return expectation{}, errors.New("op must name a supported operation")
 	}
 	if (e.Result == nil) == (e.Error == nil) {
@@ -76,11 +82,39 @@ func parseExpectation(raw json.RawMessage) (expectation, error) {
 	if err != nil {
 		return expectation{}, fmt.Errorf("%s request must be an object", e.Op)
 	}
-	if err := validateFields(req, spec.request...); err != nil {
+	object, ok := req.(map[string]any)
+	if !ok {
+		return expectation{}, fmt.Errorf("%s request must be a JSON object", e.Op)
+	}
+	if e.Op == "tickets.create" {
+		_, wrapped := object["request"]
+		if wrapped && version == 2 {
+			return expectation{}, errors.New(`tickets.create request: unknown field "request": give ticket fields directly`)
+		}
+		if _, supplied := object["request_id"]; !wrapped && !supplied {
+			object["request_id"] = ticketRequestID(index)
+		}
+	}
+	// Single-call fixtures also accept package writes with a top-level request ID.
+	_, hasID := object["request_id"]
+	if !known || mutation && hasID {
+		err = lua.ValidateResourceRequest(e.Op, e.Request)
+		spec.result = resourceResult
+	} else {
+		err = validateFields(req, spec.request...)
+	}
+	if err != nil {
 		return expectation{}, fmt.Errorf("%s request: %w", e.Op, err)
 	}
 	expected := expectation{op: e.Op, request: req}
 	if e.Error != nil {
+		if permission != "" && hasKind(e.Error, '{') {
+			expected.err, err = parseResourceError(e.Error)
+			if err != nil {
+				return expectation{}, fmt.Errorf("%s error: %w", e.Op, err)
+			}
+			return expected, nil
+		}
 		var message string
 		if err := jsonv2.Unmarshal(e.Error, &message); err != nil || message == "" {
 			return expectation{}, fmt.Errorf("%s error must be a nonempty string", e.Op)
@@ -167,6 +201,14 @@ var operations = map[string]operation{
 	"automations.run": {[]field{
 		required("key", is[string]), required("options", automationOptions),
 	}, objectResult},
+}
+
+// Other API 2 calls use the resource request and result directly.
+var packageOperations = map[string]operation{
+	"http.request": operations["http.request"],
+	"exec":         operations["exec"],
+	"tickets.get":  operations["tickets.get"],
+	"tickets.list": {[]field{{name: "include_hidden", optional: true, valid: is[bool]}}, listResult},
 }
 
 type field struct {

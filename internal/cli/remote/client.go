@@ -37,6 +37,7 @@ type Client struct {
 	token             string
 	operatorToken     string
 	hc                *http.Client
+	pluginCommandHTTP *http.Client
 	assistantGateHTTP *http.Client
 	localOnly         bool
 }
@@ -99,10 +100,19 @@ func isHTTPStatus(err error, status int) bool {
 // New returns a Client for the given base URL (e.g. http://host:8080) and
 // bearer token. An empty token disables auth headers.
 func New(base, token string) *Client {
+	return newClient(base, token, newTransport())
+}
+
+func newClient(base, token string, transport *http.Transport) *Client {
+	// The daemon can run a command for a minute before it sends headers.
+	// Keep the listener and proxy restrictions, but use the command deadline.
+	commands := transport.Clone()
+	commands.ResponseHeaderTimeout = 0
 	return &Client{
-		base:  strings.TrimRight(base, "/"),
-		token: token,
-		hc:    &http.Client{Transport: newTransport()},
+		base:              strings.TrimRight(base, "/"),
+		token:             token,
+		hc:                &http.Client{Transport: transport},
+		pluginCommandHTTP: &http.Client{Transport: commands},
 	}
 }
 
@@ -135,12 +145,10 @@ func NewLocal(host string, port int, token string) (*Client, error) {
 		return dialer.DialContext(ctx, network, address)
 	}
 	base := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
-	c := NewWithClient(base, token, &http.Client{
-		Transport: t,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return fmt.Errorf("redirects disabled for automatic local connection")
-		},
-	})
+	c := newClient(base, token, t)
+	c.hc.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return fmt.Errorf("redirects disabled for automatic local connection")
+	}
 	c.localOnly = true
 	return c, nil
 }
@@ -169,12 +177,10 @@ func NewAssistant(base, token string) (*Client, error) {
 	noRedirect := func(*http.Request, []*http.Request) error {
 		return fmt.Errorf("redirects disabled for Assistant connections")
 	}
-	return &Client{
-		base:              "http://" + u.Host,
-		token:             token,
-		hc:                &http.Client{Transport: t, CheckRedirect: noRedirect},
-		assistantGateHTTP: &http.Client{Transport: gateTransport, CheckRedirect: noRedirect},
-	}, nil
+	c := newClient("http://"+u.Host, token, t)
+	c.hc.CheckRedirect = noRedirect
+	c.assistantGateHTTP = &http.Client{Transport: gateTransport, CheckRedirect: noRedirect}
+	return c, nil
 }
 
 // newTransport bounds connection setup and the wait for response headers, but
@@ -190,11 +196,10 @@ func newTransport() *http.Transport {
 // NewWithClient is New but with a caller-supplied http.Client, used by tests
 // and callers that need custom transport.
 func NewWithClient(base, token string, hc *http.Client) *Client {
-	c := New(base, token)
-	if hc != nil {
-		c.hc = hc
+	if hc == nil {
+		return New(base, token)
 	}
-	return c
+	return &Client{base: strings.TrimRight(base, "/"), token: token, hc: hc, pluginCommandHTTP: hc}
 }
 
 // Base returns the daemon base URL.

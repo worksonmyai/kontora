@@ -67,6 +67,29 @@ func TestGitHubChecksDeliverySettings(t *testing.T) {
 	}
 }
 
+func TestPluginPackageYAML(t *testing.T) {
+	var cfg Config
+	require.NoError(t, yaml.Unmarshal([]byte(`plugins:
+  ci:
+    package: dev/ci
+    grants: [tickets.read, env:TOKEN, credential:KEY, http:https://example.org, exec:/usr/bin/git, "exec:*"]
+    with: {name: demo}
+  local: {package: /opt/ci.lua, grants: []}
+  legacy: {path: old.lua}
+`), &cfg))
+	require.Equal(t, Plugin{Package: "dev/ci", Grants: []string{
+		"tickets.read", "env:TOKEN", "credential:KEY", "http:https://example.org", "exec:/usr/bin/git", "exec:*",
+	}, With: json.RawMessage(`{"name":"demo"}`)}, cfg.Plugins["ci"])
+	data, err := yaml.Marshal(cfg.Plugins)
+	require.NoError(t, err)
+	var again map[string]Plugin
+	require.NoError(t, yaml.Unmarshal(data, &again))
+	require.Equal(t, cfg.Plugins, again)
+	legacy, err := yaml.Marshal(cfg.Plugins["legacy"])
+	require.NoError(t, err)
+	require.Equal(t, "path: \"old.lua\"\n", string(legacy))
+}
+
 func TestPluginConfigYAML(t *testing.T) {
 	for _, tc := range []struct {
 		name, yaml, wantErr string
@@ -79,6 +102,21 @@ func TestPluginConfigYAML(t *testing.T) {
 		{"numeric key", "plugins: {custom: {with: {9: value}}}", "with must be a mapping with string keys"},
 		{"timestamp", "plugins: {custom: {with: {day: 2026-12-04}}}", "use JSON-compatible values"},
 		{"binary", "plugins: {custom: {with: {payload: !!binary c2V0dGluZw==}}}", "remove any explicit YAML tag and quote the value"},
+		{"empty package", `plugins: {ci: {package: ""}}`, "package must be a non-empty string"},
+		{"null package", `plugins: {ci: {package: null}}`, "package must be a non-empty string"},
+		{"numeric package", `plugins: {ci: {package: 42}}`, "package must be a non-empty string"},
+		{"traversal", `plugins: {ci: {package: ../ci}}`, "parent traversal"},
+		{"mixed sources", `plugins: {ci: {path: ci.lua, package: ci}}`, "path and package are mutually exclusive"},
+		{"inherited path", `plugins: {ci: {<<: {path: ci.lua}, package: ci}}`, "path and package are mutually exclusive"},
+		{"bundled grants", `plugins: {ci: {grants: [tickets.read]}}`, "grants require package"},
+		{"legacy grants", `plugins: {ci: {path: ci.lua, grants: []}}`, "grants require package"},
+		{"scalar grants", `plugins: {ci: {package: ci, grants: tickets.read}}`, "grants must be a list of strings"},
+		{"null grants", `plugins: {ci: {package: ci, grants: null}}`, "grants must be a list of strings"},
+		{"boolean grant", `plugins: {ci: {package: ci, grants: [true]}}`, "grants must be a list of strings"},
+		{"null grant", `plugins: {ci: {package: ci, grants: [null]}}`, "grants must be a list of strings"},
+		{"duplicate grants", `plugins: {ci: {package: ci, grants: [state.read, state.read]}}`, "grants: duplicate"},
+		{"unknown grant", `plugins: {ci: {package: ci, grants: [tickets.*]}}`, "grants: unsupported"},
+		{"unsafe HTTP grant", `plugins: {ci: {package: ci, grants: ["http:https://host/path"]}}`, "grants: unsupported"},
 		{"empty path", `plugins: {bundled: {path: ""}}`, "path must be a non-empty string"},
 		{"null path", `plugins: {bundled: {path: null}}`, "path must be a non-empty string"},
 		{"inherited empty path", "plugins:\n  bundled:\n    <<: {path: ''}", "path must be a non-empty string"},

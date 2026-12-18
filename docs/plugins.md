@@ -1,6 +1,8 @@
 # Plugins
 
-Plugins add notification channel types and polling wait modes to graph workflows. Kontora runs them as Lua scripts inside the daemon. Enable only scripts you trust with the daemon's permissions. No build step is needed.
+Lua plugins can send notifications, run workflow actions, poll for results, and react to ticket changes. API 2 packages can also add commands and views, run synchronous hooks, and schedule callbacks without starting an agent. No build step is needed.
+
+Choose the source before loading any code. Bundled plugins and `path` scripts run in the host process with its privileges. `package` runs API 2 in a separate worker, even during validation. The host checks grants on each call. **Use trusted authors for both.** Worker limits contain failures; they do not make hostile code safe.
 
 For the installed binary's plugin reference, run `kontora skills show plugins`.
 
@@ -13,7 +15,7 @@ plugins:
   slack: {}
 ```
 
-For a custom plugin, put the script in `plugins_dir` and set `path`:
+For an unversioned or API 1 script, put the script in `plugins_dir` and set `path`:
 
 ```yaml
 plugins_dir: ~/.kontora/plugins
@@ -24,9 +26,49 @@ plugins:
 
 - Relative paths start at `plugins_dir`, which defaults to `~/.kontora/plugins` and must resolve to an absolute path for relative scripts. Absolute script paths and paths starting with `~/` also work.
 - To replace a bundled script, set `path` on its entry. Keep the same channel type or wait mode if existing config refers to it.
-- Use `with` for settings declared by the script. Plugin settings, channel settings and wait settings each have their own `with` map. Kontora rejects unknown keys, missing required values and values of the wrong type.
+- Use `with` for declared settings. Plugins, channels, actions and waits each have their own `with` map. Kontora rejects unknown keys, missing required values and values of the wrong type.
 
-The key under `plugins` is the prefix used in a channel type or wait mode. For example, `my-ci` can provide `my-ci/build` even if the script declares a different name. Upgrade every daemon and CLI that reads the config or shares the ticket store before enabling plugins.
+The key under `plugins` sets the namespace. For example, `my-ci` can provide `my-ci/build` even if the script declares a different name. The same rule applies to commands, views and subscriptions.
+
+## Install an API 2 package
+
+Upgrade every daemon and CLI that reads the config or shares the ticket store first. For development, `package` can point to a single Lua script or a directory containing `plugin.lua`. The same path rules apply as for `path`, but `..` is not allowed. Never set both keys. To enable the [ticket flag example](plugin-development.md#start-an-api-2-package) from `~/.kontora/plugins/dev/flags/plugin.lua`:
+
+```yaml
+plugins:
+  flags:
+    package: dev/flags
+    grants: [tickets.read, state.read, state.write]
+```
+
+Keep the source directory separate from `<plugins_dir>/flags`, where Kontora stores this instance's state. For deployment, pin a reviewed archive instead of watching an editable directory:
+
+```sh
+# Author: write a new archive outside the source directory.
+kontora plugin pack ./flags --output ./flags.tar
+
+# Operator: set EXPECTED_SHA256 from an independent, trusted source.
+kontora plugin verify ./flags.tar --sha256 "$EXPECTED_SHA256"
+kontora plugin install ./flags.tar --sha256 "$EXPECTED_SHA256"
+```
+
+These commands work offline. `pack` prints the archive's SHA-256. `verify` checks the archive structure and, if supplied, the digest. Neither checks the Lua descriptor. Installation requires the expected 64-digit hex digest. It stores the archive under `<plugins_dir>/packages/` without replacing other versions. Use `--plugins-dir` on `install` and `rollback` if the store differs from `~/.kontora/plugins`; these commands do not read the daemon config.
+
+Copy the printed `package: packages/…` line into the plugin entry **in place of** `package: dev/flags`. Installation alone does not activate anything. Check the config with `kontora doctor --config FILE`, then [reload](#reload-and-troubleshoot) and check `kontora plugin list` and `kontora plugin catalog` on the running daemon.
+
+### Choose grants
+
+Only exact matches between the package's `permissions` and the operator's `grants` are available, subject to the callback's restrictions. Without `grants`, no requested permissions take effect. A package can load successfully and still get a denial when it makes a call. Review each new release's requests before changing the grants. Use `kontora plugin permissions NAME` to compare requests and grants on the running daemon. `grants` is not available for `path` or bundled scripts.
+
+For example, `http:https://ci.example.org` permits requests to that origin, not just one API path. `credential:CI_TOKEN` lets Lua read the value of `CI_TOKEN` from the daemon environment. A credential setting takes the **name**, not the token. Check where a plugin can send what it reads. An executable grant allows the script to choose arguments; `exec:*` amounts to full host trust. See [API 2 permissions and resources](plugin-development.md#api-2-permissions-and-resources) for the complete list.
+
+### Use commands and views
+
+Use the web controls, the connected TUI's **Plugins** menu or `kontora plugin run PLUGIN/COMMAND`. For example, `kontora plugin run flags/set --ticket TICKET_ID --args '{"flag":"watch"}'` saves a flag for the selected ticket in the example plugin's state. Review any confirmation prompt and repeat with the flags it prints. Invocation requires an authenticated daemon and the primary source. The file-only TUI cannot invoke commands. `plugin call` runs a local callback, not a daemon command.
+
+Views read snapshots. Opening a panel or loading card badges cannot refresh an external service. Run the package's refresh command if it provides one. The web settings forms use the applied field declarations. On a save conflict, reload the latest config before editing again. If a save succeeded but reload failed, fix the saved config; the daemon still uses the previous version.
+
+After a disconnect, use `kontora plugin request REQUEST_ID` with the ID printed before dispatch. A command can finish after the client disconnects. If the result is `uncertain`, inspect the target and any external effect before making a new request.
 
 ## Send notifications to Slack
 
@@ -150,11 +192,32 @@ Select `github-ci` for an existing ticket branch with commits ready to push. The
 
 See [graph workflows](configuration.md#workflow-graphs) for agent result requirements. While the wait is pending and armed, use [`kontora release --port`](cli.md#kontora-release) to take an outgoing port by hand, for example after verifying a flaky check separately.
 
+### Use the GitHub script as an API 2 package
+
+The bundled `github: {}` entry and `path` keep the behavior above. To opt in separately, copy `plugins/github/plugin.lua` to `github.lua` under `plugins_dir` and use `package: github.lua`. The package requires an absolute `with.gh` path. Set `with.gh_config_dir` to the absolute directory holding the authenticated GitHub CLI configuration. The worker does not inherit the daemon's environment. The script requests `exec:*` because it sets child environment variables. Grant this only if you trust it with full host access.
+
+On the package wait, set `with.repo: HOST/OWNER/REPO` and **replace** `with.commit_source` with node-level `inputs: [commit]` or `inputs: [delivery.commit]`. There is no repository discovery. If `delivery.commit` comes from a pull request, `with.repo` must match that pull request's repository. A completed check with non-ignored results reports an aggregate `outputs.ci` entry. Do not change the bindings of a parked wait.
+
+## Migrate one plugin at a time
+
+1. Back up the working config, scripts, plugin state and board before upgrading. Keep the old binary and any installed digests. Upgrade the binaries with the existing config first. Unversioned scripts, API 1, Slack and GitHub need no conversion. An unchanged graph keeps its fingerprint; an armed GitHub wait keeps its commit and deadline.
+2. Port a copy using the [API 2 migration checklist](plugin-development.md#port-a-script-to-api-2). Test it on a scratch board. Do not enable both copies on the live board to compare them: both can send notifications, run hooks or handle events.
+3. Finish affected executions before changing node bindings or ports. Inspect `kontora plugin deliveries` and resolve outstanding durable work before replacing a package. A change to the source, path, plugin settings or grants can quarantine old deliveries and start a new schedule. A pending delivery is not transferred to the replacement.
+4. Change the plugin entry and its references together. Keep the key if you need the same qualified names and compatible local state. Check the candidate config, reload and verify the applied version. A failed reload does not fix a broken file on disk. Repair it before restarting.
+
+### Roll back a package or downgrade Kontora
+
+To restore an installed release, run `kontora plugin rollback OLD_SHA256` against the same store. It verifies the old archive and prints the `package:` line to restore. It does **not** select a previous version automatically or change the config. Restore compatible settings, grants and graph definitions with that line, reload and verify the active runtime. State is keyed by plugin name, not digest. Rolling back code does not undo state changes, ticket edits, requests or external effects.
+
+Before downgrading the binary, stop new work and let API 2 executions and deliveries finish on the newer daemon. Reconcile uncertain effects. Restore the legacy config and scripts or remove the packages and all dependent routes and nodes, including API 2 input bindings. Verify the reload **before** stopping the newer daemon. Keep the board, plugin state, request receipts and delivery journal backed up. If the older version cannot read saved workflow or ticket data, stay on the newer binary or recover a compatible backup separately. Do not clear saved evidence or receipts to force a downgrade.
+
 ## Reload and troubleshoot
 
-The daemon watches the config and configured script files. Save the config or send `SIGHUP` to load a new entry. Use `kontora plugin reload NAME` for a plugin the daemon already knows; the command reloads the entire config. Changing `plugins_dir` requires a restart. Unchanged plugins keep their Lua globals. A running callback can finish on the old runtime, but a successful reload discards probe results from the previous config. Later probes can use the new script without a graph fingerprint change. An armed wait keeps its saved poll interval and deadline. If the new script needs a worktree or commit that the wait lacks, Kontora can disarm the wait.
+The daemon watches the config, scripts and package contents, including added, edited or removed modules. Save the config or send `SIGHUP` to load a new entry. Use `kontora plugin reload NAME` for a plugin the daemon already knows; the command reloads the entire config. Changing `plugins_dir` requires a restart.
 
-A successful reload updates [lifecycle event subscriptions](plugin-development.md#subscribe-to-lifecycle-events). If you remove a plugin's last subscription, the daemon cancels its event worker and discards its pending events. When a reload replaces a script, the replacement does not receive events queued for the old script. A failed reload keeps the previous subscriptions.
+If validation fails, the previous runtime, grants, commands, views and subscriptions stay active. On successful replacement, queued calls tied to the old package cannot run against the new one. An external effect already in progress may still have happened. Kontora discards stale probe results. Later probes can use the new code without a graph fingerprint change. An armed wait keeps its saved poll interval, deadline and input requirements. If required evidence is missing, Kontora can disarm the wait.
+
+Pending [best-effort events](plugin-development.md#subscribe-to-lifecycle-events) can be lost when a script is removed or replaced. Durable events have separate delivery records. Only failed deliveries for the same subscription identity are eligible for explicit redelivery, not quarantined ones.
 
 `kontora plugin list` and [`GET /api/plugins`](api.md#plugins) report the same runtime diagnostics. Compare `active_runtime.install_id` before and after reload to tell whether the runtime changed. `active_runtime` also lists the script's declared name, version, source hash, and API version if declared. If `reload_error` is present, check its message and scope before assuming a new script is running. An installed plugin can show both fields at once when a reload fails.
 

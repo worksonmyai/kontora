@@ -1,0 +1,276 @@
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/worksonmyai/kontora/internal/plugin/receipt"
+	"github.com/worksonmyai/kontora/internal/plugin/registry"
+	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/web"
+)
+
+func (h *pluginHost) PluginStateChanged() {
+	h.d.pluginViews.invalidate()
+	if h.d.broker != nil {
+		h.d.broker.Broadcast(web.TicketEvent{Type: "plugins_updated"})
+	}
+}
+
+func (d *Daemon) pluginBoard() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(d.instanceName+"\x00"+expandTilde(d.config().TicketsDir))))
+}
+
+func pluginCatalogRevision(board string, plugins []registry.InteractivePlugin) string {
+	h := sha256.New()
+	h.Write([]byte(board))
+	for _, p := range plugins {
+		fmt.Fprintf(h, "\x00%s\x00%s", p.Name, p.Generation)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func (d *Daemon) PluginCatalog(ctx context.Context, id string) (pluginwire.PluginCatalog, error) {
+	catalog := pluginwire.PluginCatalog{Board: d.pluginBoard(), Commands: []pluginwire.CommandDescriptor{}, Views: []pluginwire.ViewDescriptor{}, Forms: []pluginwire.SettingsForm{}}
+	r := d.pluginRuntime.Load()
+	if r == nil {
+		return catalog, &pluginwire.ResourceError{Code: "unavailable", Message: "plugin registry unavailable"}
+	}
+	plugins := r.Interactive()
+	catalog.Revision = pluginCatalogRevision(catalog.Board, plugins)
+	for _, p := range plugins {
+		appendPluginCatalog(&catalog, p)
+	}
+	if id != "" {
+		rev, err := d.commandTicketRevision(ctx, id)
+		if err != nil {
+			return catalog, err
+		}
+		catalog.TargetRevision = rev
+	}
+	return catalog, nil
+}
+
+func appendPluginCatalog(catalog *pluginwire.PluginCatalog, p registry.InteractivePlugin) {
+	prefix := p.Name + "/"
+	for _, c := range p.Descriptor.Commands {
+		c.ID = prefix + c.ID
+		c.Fields = pluginwire.PublicFields(c.Fields)
+		c.Result = pluginwire.PublicFields(c.Result)
+		catalog.Commands = append(catalog.Commands, c)
+	}
+	for _, v := range p.Descriptor.Views {
+		v.ID = prefix + v.ID
+		v.Commands = slices.Clone(v.Commands)
+		for i, id := range v.Commands {
+			v.Commands[i] = prefix + id
+		}
+		catalog.Views = append(catalog.Views, v)
+	}
+	form := func(kind, id string, fields []pluginwire.Field) {
+		if len(fields) > 0 {
+			catalog.Forms = append(catalog.Forms, pluginwire.SettingsForm{Kind: kind, ID: id, Fields: pluginwire.PublicFields(fields)})
+		}
+	}
+	form("plugin", p.Name, p.Descriptor.Settings)
+	for _, ch := range p.Descriptor.ChannelTypes {
+		form("channel", prefix+ch.Type, ch.Fields)
+	}
+	for _, a := range p.Descriptor.Actions {
+		form("action", prefix+a.Name, a.Fields)
+	}
+	for _, w := range p.Descriptor.WaitModes {
+		form("wait", prefix+w.Mode, w.Fields)
+	}
+}
+
+func (d *Daemon) commandTicketRevision(ctx context.Context, id string) (string, error) {
+	if !ticket.IsSafeID(id) {
+		return "", invalidPluginRead("invalid ticket id")
+	}
+	info, err := d.pluginReadTicket(ctx, pluginReadTarget{ID: id, Source: "primary"})
+	if err != nil {
+		return "", &pluginwire.ResourceError{Code: "not_found", Message: "ticket is unavailable"}
+	}
+	return info.Revision, nil
+}
+
+func commandOutcome(record receipt.Record) pluginwire.CommandResponse {
+	out := pluginwire.CommandResponse{RequestID: record.RequestID, Status: "complete", Result: record.Result, Error: record.Error}
+	if record.Finished.IsZero() {
+		out.Error = &pluginwire.ResourceError{Code: "uncertain", Message: "no recorded outcome; inspect the effect before issuing another request"}
+	}
+	if out.Error != nil {
+		out.Status = "failed"
+		if out.Error.Code == "uncertain" {
+			out.Status = "uncertain"
+		}
+	}
+	return out
+}
+
+func (d *Daemon) PluginRequest(_ context.Context, id string) (pluginwire.CommandResponse, error) {
+	record, err := d.pluginReceipts().Lookup("command:"+d.pluginBoard(), id)
+	if errors.Is(err, fs.ErrNotExist) {
+		return pluginwire.CommandResponse{}, &pluginwire.ResourceError{Code: "not_found", Message: "command request not found"}
+	}
+	if err != nil {
+		return pluginwire.CommandResponse{}, &pluginwire.ResourceError{Code: "unavailable", Message: "could not read command receipt"}
+	}
+	return commandOutcome(record), nil
+}
+
+func commandConflict() error {
+	return &pluginwire.ResourceError{Code: "conflict", Message: "board, catalog or ticket changed; inspect it again"}
+}
+
+func (d *Daemon) RunPlugin(ctx context.Context, req pluginwire.CommandRequest) (pluginwire.CommandResponse, error) {
+	var empty pluginwire.CommandResponse
+	if req.Source != "primary" {
+		return empty, &pluginwire.ResourceError{Code: "denied", Message: "commands require the primary source"}
+	}
+	if req.Board != d.pluginBoard() {
+		return empty, commandConflict()
+	}
+	if !web.ValidPluginRequestID(req.RequestID) {
+		return empty, invalidPluginRead("invalid command request ID")
+	}
+	if len(req.Args) == 0 {
+		req.Args = json.RawMessage(`{}`)
+	}
+	if len(req.Args) > 32<<10 || !req.Args.IsValid() {
+		return empty, invalidPluginRead("invalid or oversized arguments")
+	}
+	input, err := json.Marshal(req)
+	if err != nil {
+		return empty, invalidPluginRead("invalid command request")
+	}
+	store, namespace := d.pluginReceipts(), "command:"+req.Board
+	// A completed request remains recoverable even after reload, removal or a ticket edit.
+	var command pluginwire.CommandDescriptor
+	var generation string
+	if _, err = store.Lookup(namespace, req.RequestID); errors.Is(err, fs.ErrNotExist) {
+		if command, generation, err = d.checkCommand(ctx, req); err != nil {
+			return empty, err
+		}
+	} else if err != nil {
+		return empty, &pluginwire.ResourceError{Code: "unavailable", Message: "could not read command receipt"}
+	}
+	record, fresh, err := store.Begin(namespace, req.RequestID, req.Command, input)
+	if err != nil {
+		if failure, ok := errors.AsType[*pluginwire.ResourceError](err); ok {
+			return empty, failure
+		}
+		return empty, &pluginwire.ResourceError{Code: "unavailable", Message: "could not record command request"}
+	}
+	if !fresh {
+		return commandOutcome(record), nil
+	}
+	// The client may disconnect after admission. The registry still cancels work on shutdown.
+	result, failure := d.executeCommand(context.WithoutCancel(ctx), req, command, generation)
+	if err := store.Finish(namespace, record, result, failure); err == nil {
+		record.Result, record.Error, record.Finished = result, failure, time.Now()
+	} else {
+		d.log.Error("save plugin command outcome", "command", req.Command, "err", err)
+	}
+	outcome := commandOutcome(record)
+	if outcome.Status == "uncertain" {
+		d.pluginRuntime.Load().RecordCommandUncertain(req.Command)
+	}
+	return outcome, nil
+}
+
+func (d *Daemon) checkCommand(ctx context.Context, req pluginwire.CommandRequest) (pluginwire.CommandDescriptor, string, error) {
+	var empty pluginwire.CommandDescriptor
+	r := d.pluginRuntime.Load()
+	if r == nil {
+		return empty, "", &pluginwire.ResourceError{Code: "unavailable", Message: "plugin registry unavailable"}
+	}
+	plugins := r.Interactive()
+	if req.Board != d.pluginBoard() || req.Revision != pluginCatalogRevision(req.Board, plugins) {
+		return empty, "", commandConflict()
+	}
+	name, local, _ := strings.CutLast(req.Command, "/")
+	for _, p := range plugins {
+		if p.Name != name {
+			continue
+		}
+		for _, c := range p.Descriptor.Commands {
+			if c.ID != local {
+				continue
+			}
+			if c.Confirmation != "" && !req.Confirmed {
+				return empty, "", &pluginwire.ResourceError{Code: "denied", Message: "confirmation required"}
+			}
+			if c.Scope == "ticket" {
+				revision, err := d.commandTicketRevision(ctx, req.Ticket)
+				if err != nil || revision != req.TargetRevision {
+					return empty, "", commandConflict()
+				}
+			} else if req.Ticket != "" || req.TargetRevision != "" {
+				return empty, "", invalidPluginRead("board command cannot target a ticket")
+			}
+			if _, err := pluginwire.ValidateFields(c.Fields, req.Args); err != nil {
+				return empty, "", invalidPluginRead(err.Error())
+			}
+			return c, p.Generation, nil
+		}
+	}
+	return empty, "", &pluginwire.ResourceError{Code: "not_found", Message: "unknown command"}
+}
+
+func (d *Daemon) executeCommand(ctx context.Context, req pluginwire.CommandRequest, c pluginwire.CommandDescriptor, generation string) (json.RawMessage, *pluginwire.ResourceError) {
+	limit, err := time.ParseDuration(c.Timeout)
+	if err != nil || limit > time.Minute {
+		limit = time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	started := false
+	result, err := d.pluginRuntime.Load().Invoke(ctx, "command", req.Command, generation, func(ctx context.Context, info pluginwire.PluginContext) (json.RawMessage, error) {
+		if _, _, err := d.checkCommand(ctx, req); err != nil {
+			return nil, err
+		}
+		args, err := pluginwire.ValidateFields(c.Fields, req.Args)
+		if err != nil {
+			return nil, err
+		}
+		started = true
+		return json.Marshal(map[string]any{"plugin": info, "args": args, "request_id": req.RequestID, "ticket_id": req.Ticket, "revision": req.TargetRevision, "source": req.Source, "board": req.Board})
+	})
+	if err != nil {
+		if !started {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, &pluginwire.ResourceError{Code: "timeout", Message: "command timed out waiting for the plugin"}
+			}
+			return nil, resourceFailure(commandConflict())
+		}
+		return nil, &pluginwire.ResourceError{Code: "uncertain", Message: "command did not return a usable response; inspect its effects"}
+	}
+	validated, err := pluginwire.ValidateFields(c.Result, result)
+	if err != nil || len(validated) > 32<<10 || pluginwire.ValidateDisplayJSON(validated) != nil {
+		return nil, &pluginwire.ResourceError{Code: "invalid", Message: "command returned an invalid result"}
+	}
+	var public map[string]json.RawMessage
+	if err := json.Unmarshal(validated, &public); err != nil {
+		return nil, resourceFailure(err)
+	}
+	for _, f := range pluginwire.PublicFields(c.Result) {
+		if f.Sensitive {
+			delete(public, f.Name)
+		}
+	}
+	out, err := json.Marshal(public)
+	if err != nil {
+		return nil, resourceFailure(err)
+	}
+	return out, nil
+}

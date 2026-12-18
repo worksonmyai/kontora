@@ -150,6 +150,7 @@ func main() {
 			version = info.Main.Version
 		}
 	}
+	configload.HostVersion = version
 	if len(os.Args) < 2 {
 		if isatty.IsTerminal(os.Stdout.Fd()) {
 			cmdLs()
@@ -478,6 +479,7 @@ func cmdLs() {
 	closed := fs.Bool("closed", false, "show done/cancelled tickets")
 	archived := fs.Bool("archived", false, "show archived tickets")
 	static := fs.Bool("static", false, "print static table instead of interactive TUI")
+	openTUI := fs.Bool("tui", false, "open the interactive board, including in remote mode (requires a terminal and no filters)")
 	status := fs.String("status", "", "only show tickets in this status")
 	project := fs.String("project", "", "only show tickets for this configured project")
 	repoPath := fs.String("path", "", "only show tickets for this repository path")
@@ -508,6 +510,23 @@ func cmdLs() {
 	}
 
 	rc := remoteClient(*urlFlag, *tokenFlag)
+	query := *static || *closed || *archived || opts.Filtering()
+	stage := os.Getenv(config.TicketEnvVar) != ""
+	if *openTUI {
+		switch {
+		case query:
+			log.Fatal("--tui cannot be combined with --static, --json or list filters")
+		case stage || os.Getenv(cli.AssistantThreadEnv) != "":
+			log.Fatal("--tui is not available to stage agents or the Assistant")
+		case !interactiveTerminal():
+			log.Fatal("--tui requires an interactive terminal")
+		case rc != nil:
+			if err := tui.RunRemote(rc); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+	}
 	if rc == nil && opts.Attention {
 		rc = mustLocalClient(mustLoadStoreConfig(*configPath, *ticketsDir))
 	}
@@ -529,8 +548,7 @@ func cmdLs() {
 
 	cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
 
-	// Any filter or JSON makes this a query, not the board.
-	if !*static && !*closed && !*archived && !opts.Filtering() && isatty.IsTerminal(os.Stdout.Fd()) {
+	if !query && !stage && isatty.IsTerminal(os.Stdout.Fd()) {
 		if err := tui.Run(cfg); err != nil {
 			log.Fatal(err)
 		}

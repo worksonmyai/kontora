@@ -59,6 +59,20 @@ var kontoraReadVerbs = map[string]bool{
 	"skills": true,
 }
 
+func classifyPlugin(args []string) Decision {
+	if len(args) == 0 || len(args) == 2 && (args[1] == "-h" || args[1] == "--help") {
+		return DecisionRead
+	}
+	switch args[0] {
+	case "catalog", "request", "list", "deliveries", "inspect", "logs", "permissions":
+		return DecisionRead
+	case "run", "redeliver":
+		return DecisionWrite
+	default:
+		return DecisionUnknown
+	}
+}
+
 // kontoraWriteVerbs are the CLI verbs that change a ticket.
 var kontoraWriteVerbs = map[string]bool{
 	"new": true, "update": true, "init": true, "run": true, "schedule": true, "pause": true,

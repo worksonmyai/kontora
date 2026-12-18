@@ -413,7 +413,7 @@ pipelines:
 | `branch_naming` | no | `mode: slug` | How the daemon names a ticket with an empty `branch` field (see [branch naming](#branch-naming)). |
 | `worktrees_dir` | no | `~/.kontora/worktrees` | Where git worktrees are created. |
 | `logs_dir` | no | `~/.kontora/logs` | Where agent output and plugin logs are stored. |
-| `plugins_dir` | no | `~/.kontora/plugins` | Base for relative plugin paths and local plugin state. Requires a restart. |
+| `plugins_dir` | no | `~/.kontora/plugins` | Base for relative plugin paths, installed packages and local plugin state. Requires a restart. |
 | `plugins` | no | `{}` | Named Lua plugins. See [plugin fields](#plugin-fields). |
 | `editor` | no | `$EDITOR` or `vi` | Editor for `kontora edit`. Falls back to `$EDITOR`, then `vi`. |
 | `pager` | no | none | Pager for `kontora view`, `logs` and `activity`, split on whitespace. Used only when stdout is a terminal. `$KONTORA_PAGER`, `$TICKET_PAGER` and `$PAGER` all outrank it, and it has no effect in remote mode, which reads no config. |
@@ -514,8 +514,11 @@ If any address in `listen_hosts` cannot bind, the daemon continues without the
 web server. Run `kontora doctor` to check the addresses. Edit `listen_hosts`
 in `config.yaml`, then restart the daemon.
 
-In legacy shared-token mode, `/api/*` and `/ws/*` need no credentials if no
-token is set. Host and origin checks still apply. With a token, those routes
+In legacy shared-token mode, most `/api/*` and `/ws/*` routes need no credentials
+if no token is set. [Plugin commands](api.md#plugin-commands), request lookup,
+diagnostics, [delivery inspection and redelivery](api.md#plugin-deliveries) require
+authentication even on loopback. Catalog and view requests follow normal board
+access rules. Host and origin checks still apply. With a token, those routes
 require `Authorization: Bearer`, a `kontora_token` cookie, or a `token` query
 parameter. For [native Pocket ID sign-in](#pocket-id-config-file), see the
 session and loopback rules below. `GET /health` and the static UI stay public.
@@ -1319,9 +1322,9 @@ Budget exhaustion still goes to `inspect`, an end node where Retry is refused.
 |-------------|--------|-------------------------|
 | `agent` | `stage` names a prompt template; `agent` names a configured agent. Optional `completion: exit_code` allows exit-code completion without a report. Optional `verdicts` declares allowed result strings; `wake` permits suspension; `handoff: previous` supplies predecessor evidence; `final_outcome: true` uses the agent's summary when the node ends the pipeline successfully. | `complete` |
 | `wait` | Built-in `mode: human` or `deployment`; deployment requires `environment`. Optional positive `timeout`. | `released`; also `timeout` when a timeout is configured |
-| `wait` | Plugin `mode: <plugin-key>/<mode>`. Set a positive `timeout`. Use `poll` to override the default and `with` to supply mode settings, including any required fields. See [plugin waits](#plugin-waits). | Each port declared by the plugin, plus `timeout` |
+| `wait` | Plugin `mode: <plugin-key>/<mode>`. Set a positive `timeout`. Use `poll` to override the default and `with` to supply mode settings, including any required fields. See [plugin waits](#plugin-waits) and [workflow inputs](#plugin-workflow-inputs). | Each port declared by the plugin, plus `timeout` |
 | `check` | `command` runs in the worktree; `timeout` must be positive. | `pass` (exit zero) |
-| `action` | `mode: <plugin-key>/<action>` selects a [plugin action](#plugin-actions). Optional positive `timeout` defaults to `60s`. Use `with` for action settings. | Each port declared by the plugin |
+| `action` | `mode: <plugin-key>/<action>` selects a [plugin action](#plugin-actions). Optional positive `timeout` defaults to `60s`. Use `with` for action settings and `inputs` for [workflow inputs](#plugin-workflow-inputs). | Each port declared by the plugin |
 | `condition` | Exactly one of `when` (compare the latest result) or a nonblank `command`. Only `command` accepts an optional positive `timeout`; the default is `1m`. | `true`, `false` |
 | `loop` | Positive `max`, the total allowance of `repeat` transitions for this loop in one execution. | `repeat`, `exhausted` |
 | `end` | `status`: `done`, `human_review`, `paused`, or a declared custom parked status. | None |
@@ -1484,7 +1487,7 @@ edges:
 
 Add exactly one edge per declared port. There is no automatic `timeout` edge.
 A callback error or timeout pauses the ticket at the action without taking an
-edge. An action runs in the daemon and uses one worker slot. It can change
+edge. An action uses one worker slot. It can change
 external state, so use only trusted scripts. Inspect the action's effects before
 retrying. Retry only if repeating the action is safe. If the daemon stops before
 it records that the action stopped, Kontora keeps the launch reserved unless it
@@ -1492,6 +1495,53 @@ can confirm termination. Retry and Restart cannot override that reservation.
 
 To simulate an action, supply `{"node":"package","port":"uploaded"}`. Preflight
 explores every port without running the plugin action.
+
+### Plugin workflow inputs
+
+An API 2 action or wait declares which inputs it supports. On the graph node,
+select the ones this visit needs. Omit `inputs` for none. Otherwise use a
+nonempty list without duplicates. These are separate from ticket template
+inputs, `with` settings and agent handoffs.
+
+For example, with [Forge CI](#plugin-fields) configured as `ci`, put this wait
+after an agent or action that reports the commit it published. Add edges for
+`pass`, `fail` and `timeout`:
+
+```yaml
+- id: checks
+  type: wait
+  mode: ci/checks
+  inputs: [delivery.commit]
+  timeout: 1h
+```
+
+| Binding | What the callback receives |
+|---------|----------------------------|
+| `worktree` | `worktree`, the ticket checkout path. This does not freeze the files or grant permission to execute commands. |
+| `commit` | `commit`, the checkout's HEAD at entry. |
+| `delivery.commit` | `commit`, the preceding executable's reported PR head or commit SHA. Kontora checks the repository, branch and commit, including that the SHA is HEAD or an ancestor. |
+| `previous.outputs` | `previous_outputs`, the preceding executable's accepted structured report. This binding alone needs no checkout. |
+
+Choose at most one commit source. The first three bindings need a checkout;
+request `worktree` separately if the callback also needs its path. A binding
+that needs a report cannot start a fresh execution. Kontora matches the exact
+execution, graph fingerprint, node, visit and invocation. A wait or condition
+does not replace the producer. A later executable with no report does. Missing
+or inconsistent evidence pauses the workflow before the callback. Kontora does
+not search older runs or fall back to HEAD.
+
+Kontora saves the evidence for that visit or wait across retries, reloads and
+restarts. Changing the bindings changes the graph fingerprint. An armed wait
+keeps its saved requirements, including on timeout, retry and manual release.
+For the bundled `github/checks`, keep existing waits unchanged. Its delivery
+mode uses `with.commit_source: delivery` with `with.repo: HOST/OWNER/REPO`.
+
+An accepted action saves `outputs` in run history. A completed probe saves
+its `outputs` on the accepted wait transition. `output` is diagnostic text.
+Pending or late probes and manual releases publish no outputs. Reports never
+authorize a push or deployment. To test a binding offline, supply `outputs` on
+the producing event in a simulation. Preflight can flag paths without a suitable
+producer, but cannot verify the actual checkout or report.
 
 ### Command conditions
 
@@ -1670,7 +1720,7 @@ minimum. Put mode settings in `with`. Omit `with` only if the mode has no requir
 Do not set `environment` or `wake.check_timeout` on a plugin wait node.
 
 Add one edge for each port the mode declares and one for `timeout`. Plugin probes
-run in the daemon, without a worker slot. At the deadline the daemon takes `timeout`
+use no agent slot. At the deadline the daemon takes `timeout`
 only if the last recorded probe finished before the deadline and returned without
 error. Otherwise it pauses the ticket. Inspect `probe_error` and the deadline.
 `retry` can rearm an eligible wait with the same graph definition. After the
@@ -1680,8 +1730,10 @@ was recorded or the last probe returned an error, retry cannot rearm the wait.
 `workflow-restart` starts at entry and can repeat earlier actions. See the
 [GitHub checks example](plugins.md#wait-for-github-checks).
 
-Changing a node's `mode`, `timeout`, `poll`, or `with` changes the graph
-fingerprint. Editing the script or plugin-level settings does not. See
+Changing a node's `mode`, `timeout`, `poll`, `inputs` or `with` changes the graph
+fingerprint. A wait alone does not include script contents or plugin-level
+settings in the fingerprint. If the graph also uses an action from that plugin,
+its plugin configuration counts too. See
 [reload and troubleshoot](plugins.md#reload-and-troubleshoot) for the effect
 of a reload on an armed wait.
 
@@ -2230,12 +2282,19 @@ first. A repository that matches no project runs the top-level hooks alone.
 Hooks for an event run one at a time in the order you list them. Background hooks
 do not delay ticket updates or stage execution.
 
+For `worktree_created`, `stage_start` and `stage_end`, [API 2 packages](#plugin-fields)
+can declare synchronous Lua hooks. They run after the global and project shell
+hooks, sorted by plugin key and then in declaration order. The default failure
+policy is `pause` for the first two and `warn` for `stage_end`. A `stage_start`
+refusal under `pause` prevents launch. Background subscriptions cannot make
+this decision. Lua hooks use the package's grants, not the shell environment.
+
 ### Environment
 
 `worktree_created`, `stage_start`, and `stage_end` run in the worktree.
 Background hooks run in the repository named by the ticket's `path`. If the
 ticket has no `path`, they run in `tickets_dir`.
-Every hook receives the daemon's environment plus:
+Every shell hook receives the daemon's environment plus:
 
 | Variable | Value |
 |----------|-------|
@@ -2634,14 +2693,135 @@ answered. Missing source identifiers can also limit question tracking.
 
 ## Plugin fields
 
-`plugins` maps each config key to a bundled or local Lua script. The key is the
-prefix for its channel types and wait modes. Enable only scripts you trust with
-the daemon's permissions. See [Plugins](plugins.md) for examples and diagnostics.
+`plugins` maps each config key to a Lua script or package. The key qualifies
+its names, for example `ci/checks` and `ci/refresh`. Enable only code you trust.
+Unversioned and API 1 scripts run in the daemon. API 2 packages use a separate
+worker from the first evaluation, including config validation. Workers limit
+failures; they do not make untrusted code safe.
 
 | Field | Description |
 |-------|-------------|
-| `path` | Omit for a bundled script with the same key. Set a path to a `.lua` file to load it instead. If `path` is relative, `plugins_dir` must resolve to an absolute path after `~/` expansion. |
-| `with` | Map of settings declared by the script. Omit only if the script has no required settings. A descriptor default does not replace a required setting. |
+| `path` | A `.lua` file for an unversioned or API 1 script. Omit both `path` and `package` for the bundled script with the same key. |
+| `package` | An API 2 script, development directory or installed `packages/<sha256>` archive. Cannot be combined with `path`. |
+| `grants` | List of distinct [permissions](#plugin-grants) for a `package` only. Defaults to none. |
+| `with` | Map of settings declared by the plugin. A default does not replace a required setting. |
+
+Relative paths use `plugins_dir`, which must then resolve to an absolute path
+after `~/` expansion. A development directory contains `plugin.lua`, optional
+Lua modules under `lib/` and optional fixtures under `tests/`. Keep package
+sources separate from per-key state under `plugins_dir`. Do not use `..` in a
+package path or symlinks inside a package.
+
+For example, copy the [Forge CI package](https://github.com/worksonmyai/kontora/tree/main/docs/examples/plugins/forge-ci)
+to `~/.kontora/plugins/dev/ci` on a scratch daemon. This config keeps the
+bundled Slack plugin and gives Forge CI access to a local test service:
+
+```yaml
+plugins_dir: ~/.kontora/plugins
+plugins:
+  slack: {}
+  ci:
+    package: dev/ci
+    grants:
+      - tickets.read
+      - runs.read
+      - workflows.read
+      - state.read
+      - state.write
+      - http:http://127.0.0.1:8081
+    with:
+      endpoint: http://127.0.0.1:8081
+```
+
+### Plugin grants
+
+The parent allows a host call only if the package requests the permission in
+`permissions`, the operator lists the same string in `grants` and the callback
+allows it. Grant only what the integration needs. A grant does not bypass
+ownership, revision or workflow checks. Secondary sources remain read-only.
+
+| Grant | Allows |
+|-------|--------|
+| `tickets.read` | Read and query tickets. Required for ticket views, badges, queues and board filters. |
+| `tickets.write` | Create drafts, edit tickets and relations, add notes and pause work. |
+| `tickets.run` | Run, schedule, retry or complete an inspected review. Creating a non-draft also needs `tickets.write`. |
+| `runs.read`, `workflows.read` | Read run evidence and costs, or graph state, waits and history, respectively. |
+| `workflows.release` | Release an inspected wait. |
+| `automations.read`, `automations.run` | Read automations and history, or start and stop runs, respectively. |
+| `config.read` | List project, pipeline and agent summaries. |
+| `state.read`, `state.write` | Read or change this plugin's stored state. |
+| `env:NAME`, `credential:NAME` | Read one named environment variable with `os.getenv` or one named credential with `k.credentials.get`, respectively. The daemon looks up credentials by environment variable name. |
+| `http:https://host[:port]` | Send requests to an exact HTTP or HTTPS origin, including any explicit port. No path, trailing slash or wildcard. Requests do not follow redirects. |
+| `exec:/absolute/path` | Run that executable with plugin-supplied arguments, without custom environment overrides. Review what the executable itself can do. |
+| `exec:*` | Unrestricted execution. Treat this as full trust in the plugin on the daemon host. |
+
+Workers do not inherit the daemon environment. A view can only read its
+snapshot and, with `state.read`, plugin state. It cannot run commands, make
+network requests, read credentials or write. Use an authenticated command,
+schedule or subscription to refresh external data. See [Plugins](plugins.md).
+
+### Plugin settings
+
+Put plugin settings in `plugins.<key>.with`, channel settings in
+`notifications.channels.<name>.with` and action or wait settings in the
+corresponding graph node's `with`. Use the declared types, including nested
+objects and lists. Unknown fields, duplicate keys and YAML merge keys in
+`with` are invalid. For a `credential` field, enter the **name**, not the
+secret. For example, `with: {token: CI_TOKEN}` needs a declared `token` field
+and `credential:CI_TOKEN` to read the value. `sensitive` masks displays, not
+the on-disk YAML or the raw config API.
+
+Web Settings builds forms for configured uses from the [applied catalog](api.md#plugin-catalog).
+A save conflict means another writer changed the file. Reload it and reapply
+your edits. A saved config that failed to reload is different: fix the file
+before restarting, since the daemon still serves the previous configuration.
+
+### Plugin event delivery
+
+A package declares subscriptions, synchronous [hooks](#scope-and-order) and
+schedules in Lua, not in the plugin's YAML. `on` handlers and subscriptions
+without `durable = true` are best effort. Durable subscriptions use a private
+journal per daemon and board beside the daemon lock. For matching ticket writes
+the daemon records intent before replacing the file. For external edits and Git
+changes, durability starts when the daemon records the observation. It can miss
+intermediate edits. This journal does not cover notification channels or SSE.
+
+Pending deliveries run in order per subscription. Temporary failures retry
+with doubling delays starting at one second, or longer if requested. Permanent
+failure or six failed attempts stop retries. A crash before acknowledgement can
+repeat an effect. Deduplicate by subscription and event ID, not attempt number.
+Inspect [deliveries](api.md#plugin-deliveries) before redelivering a failed event.
+A changed or removed subscription or an ambiguous write can leave quarantined
+work. Compare ticket and provider state instead of replaying it blindly.
+
+The journal prunes completed records, not failures. At 4,096 deliveries in
+unfinished records it refuses new durable work, which can block matching ticket
+writes. Resolve failures before the backlog fills. If journal storage fails,
+repair storage and restart the daemon. Keep the journal and the board's
+`.plugin-requests` and `.plugin-schedules` directories private and intact.
+
+Schedules use automation schedule and timezone rules without launching an
+agent. The daemon records the next slot before invoking the callback. It skips
+overlapping slots and slots over one minute late. It does not retry an admitted
+slot after a restart, even if it stopped before the callback ran.
+
+### Plugin upgrades and rollback
+
+Upgrade all daemons and clients that read the config or ticket store first.
+Keep legacy entries unchanged and migrate one plugin at a time. Review the
+package and verify its SHA-256 against an independent source. Installing it
+does not activate it. Set `package` to the returned `packages/<sha256>` path,
+review grants and reload. An unsupported host requirement or invalid module
+leaves the running config, catalog and subscriptions unchanged.
+
+Before replacing a package, changing its settings or grants, or removing it,
+check active workflows and drain pending deliveries. Those changes can give a
+subscription a new identity and quarantine old work. To roll back, restore the
+previous verified package path, grants and settings and reload. This does not
+undo external effects or restore plugin state. Before downgrading the binary,
+finish workflows that depend on API 2 and restore a compatible config without
+API 2 packages, grants, node inputs or references to their modes and channels.
+Do not discard receipts or edit a parked wait to force a downgrade.
 
 ## notifications
 
@@ -2733,9 +2913,9 @@ What the credential is depends on the type: for `telegram` it is the bot token,
 for `mattermost` the whole incoming-webhook URL, and for `webhook` an optional
 bearer token. Mattermost takes the URL here rather than in `url:` because for an
 incoming webhook the URL is the credential. For a plugin channel, the script
-sets the credential requirement. Settings displays the raw plugin channel `with`
-values as read-only YAML. Edit those values in the config file. Local
-`kontora config` masks plugin, channel, and wait settings marked `sensitive`.
+sets the credential requirement. For an API 2 channel with declared fields,
+use the [plugin settings](#plugin-settings) form. For a legacy channel, edit
+`with` in the config file. Local `kontora config` masks plugin, channel, and wait settings marked `sensitive`.
 
 A credential cannot be written into the config. `secret:` is rejected by name at
 load, and what `secret_env` or `secret_file` points at is read by the daemon at
@@ -2786,8 +2966,9 @@ transport errors, `429` and `5xx` responses with doubling backoff, within
 use the script's error classification. A script can request a delay longer
 than the configured backoff.
 
-Each channel has its own worker and a queue of up to 64 events. Calls to the
-same plugin, even from different channels or waits, run one at a time. A
+Each channel has its own worker and a queue of up to 64 events. Channel calls
+and probes for the same plugin run one at a time. API 2 views and background
+subscriptions and schedules have separate slots. A
 notification that fails every attempt, that arrives when its channel's queue is
 full, or that is still queued when the daemon stops, is logged and dropped.
 Nothing is persisted and nothing is replayed, so this is not at-least-once
@@ -3072,8 +3253,9 @@ setting that a flag overrides has no effect and logs no restart warning.
   symlink also reloads. Other files in the same directory (the daemon lock file,
   the `.kontora-config-*.tmp` files an atomic save creates and renames away)
   trigger nothing.
-- Save a configured plugin script, or run `kontora plugin reload NAME` for a
-  plugin the daemon already knows. The command reloads the full config.
+- Save a configured plugin script or add, edit or remove a module in a
+  development package. `kontora plugin reload NAME` for a plugin the daemon
+  already knows reloads the full config.
 - Save through `kontora config edit --url ...` or the web Settings view.
   The daemon writes the file and reloads it before the request returns.
   If the config path is a symlink, the save writes to its target and keeps the link.

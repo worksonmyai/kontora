@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/worksonmyai/kontora/internal/automation"
@@ -160,10 +161,10 @@ func (d *Daemon) RunAutomation(id, requestID string, input json.RawMessage) (aut
 	if err := d.automationAvailableLocked(); err != nil {
 		return automation.Run{}, err
 	}
-	return d.runAutomationLocked(id, "manual", requestID, "", input)
+	return d.runAutomationLocked(context.Background(), id, "manual", requestID, input)
 }
 
-func (d *Daemon) runPluginAutomation(ctx context.Context, key, requestID string, input json.RawMessage, plugin string) (automation.Run, error) {
+func (d *Daemon) runPluginAutomation(ctx context.Context, key, requestID string, input json.RawMessage) (automation.Run, error) {
 	if err := lockWithContext(ctx, &d.automationMu); err != nil {
 		return automation.Run{}, err
 	}
@@ -184,11 +185,11 @@ func (d *Daemon) runPluginAutomation(ctx context.Context, key, requestID string,
 	if requestID == "" {
 		requestID = "plugin:" + rand.Text()
 	}
-	return d.runAutomationLocked(id, "plugin", requestID, plugin, input)
+	return d.runAutomationLocked(ctx, id, "plugin", requestID, input)
 }
 
-func (d *Daemon) runAutomationLocked(id, trigger, requestID, plugin string, input json.RawMessage) (automation.Run, error) {
-	run, err := d.acceptScopedAutomationLocked(id, trigger, requestID, plugin, time.Time{}, time.Time{}, time.Now(), input)
+func (d *Daemon) runAutomationLocked(ctx context.Context, id, trigger, requestID string, input json.RawMessage) (automation.Run, error) {
+	run, err := d.acceptChainedAutomationLocked(id, trigger, requestID, pluginWriter(ctx), time.Time{}, time.Time{}, time.Now(), input, botTriggerChain(ctx))
 	if err == nil {
 		d.automationChanged()
 	}
@@ -196,14 +197,15 @@ func (d *Daemon) runAutomationLocked(id, trigger, requestID, plugin string, inpu
 }
 
 func (d *Daemon) acceptAutomationLocked(id, trigger, requestID string, scheduledFor, next, now time.Time, input json.RawMessage) (automation.Run, error) {
-	return d.acceptScopedAutomationLocked(id, trigger, requestID, "", scheduledFor, next, now, input)
-}
-
-func (d *Daemon) acceptScopedAutomationLocked(id, trigger, requestID, plugin string, scheduledFor, next, now time.Time, input json.RawMessage) (automation.Run, error) {
-	return d.acceptChainedAutomationLocked(id, trigger, requestID, plugin, scheduledFor, next, now, input, nil)
+	return d.acceptChainedAutomationLocked(id, trigger, requestID, "", scheduledFor, next, now, input, nil)
 }
 
 func (d *Daemon) acceptChainedAutomationLocked(id, trigger, requestID, plugin string, scheduledFor, next, now time.Time, input json.RawMessage, chain []string) (automation.Run, error) {
+	// Reserve one hop for the run itself before preparing its launch or
+	// replacing any older run. This also covers event-triggered admissions.
+	if len(chain) >= maxTriggerChainDepth || slices.Contains(chain, id) {
+		return automation.Run{}, fmt.Errorf("%w: trigger chain is full or already contains automation %s", automation.ErrConflict, id)
+	}
 	var occupied automation.Run
 	decide := func(overlap string, unfinished []automation.Run) automation.Admission {
 		if trigger == "schedule" && now.Sub(scheduledFor) > time.Minute {
@@ -242,15 +244,20 @@ func (d *Daemon) acceptChainedAutomationLocked(id, trigger, requestID, plugin st
 		return decision
 	}
 	cfg := d.config()
+	completions := automationCompletions{daemon: d}
 	run, replay, err := d.automationStore.AllocateWithOptions(id, trigger, requestID, scheduledFor, next, now, automation.AllocationOptions{
-		Plugin: plugin, Input: input, TriggerChain: chain, Decide: decide,
+		Plugin: plugin, Input: input, TriggerChain: chain, Decide: decide, Completion: completions.prepare,
 		NumberFloor: func(key string, spec automation.Spec) uint64 { return automationNumberFloor(cfg, key, spec) },
 		Prepare: func(run automation.Run) (automation.PreparedRun, error) {
 			return d.prepareAutomationAdmission(run, cfg)
 		},
 	})
-	if err != nil || replay || run.Phase == "terminal" {
+	if err != nil || replay {
 		return run, err
+	}
+	completions.publish()
+	if run.Phase == "terminal" {
+		return run, nil
 	}
 	if occupied.N == 0 {
 		d.queueAutomationLocked(run)
@@ -265,13 +272,16 @@ func (d *Daemon) acceptChainedAutomationLocked(id, trigger, requestID, plugin st
 }
 
 func (d *Daemon) skipAutomationLocked(run automation.Run, reason string) (automation.Run, error) {
-	return d.automationStore.UpdateRun(run.AutomationID, run.N, func(current *automation.Run) error {
-		if current.Phase == "terminal" {
-			return nil
+	return d.updateAutomationRun(run.AutomationID, run.N, skipAutomation(reason))
+}
+
+func skipAutomation(reason string) func(*automation.Run) error {
+	return func(current *automation.Run) error {
+		if current.Phase != "terminal" {
+			current.Phase, current.Outcome, current.Result, current.CompletedAt = "terminal", "skipped", reason, time.Now()
 		}
-		current.Phase, current.Outcome, current.Result, current.CompletedAt = "terminal", "skipped", reason, time.Now()
 		return nil
-	})
+	}
 }
 
 func (d *Daemon) StopAutomation(id string, n uint64) (automation.Run, error) {
@@ -288,12 +298,31 @@ func (d *Daemon) StopAutomation(id string, n uint64) (automation.Run, error) {
 }
 
 func (d *Daemon) stopAutomationLocked(id string, n uint64, reason string) (automation.Run, error) {
+	return d.stopAutomationAtRevisionLocked(id, n, reason, 0)
+}
+
+func (d *Daemon) stopAutomationAtRevisionLocked(id string, n uint64, reason string, revision uint64) (automation.Run, error) {
 	run, err := d.automationStore.GetRun(id, n)
-	if err != nil || run.Phase == "terminal" {
+	if err != nil {
 		return run, err
 	}
+	if revision != 0 && run.Revision != revision {
+		return run, automation.ErrConflict
+	}
+	if run.Phase == "terminal" {
+		return run, nil
+	}
+	// The runner can save a new revision without taking automationMu.
+	update := func(change func(*automation.Run) error) (automation.Run, error) {
+		return d.updateAutomationRun(id, n, func(current *automation.Run) error {
+			if revision != 0 && current.Revision != revision {
+				return automation.ErrConflict
+			}
+			return change(current)
+		})
+	}
 	if run.Phase == "recovery_required" {
-		run, err = d.automationStore.UpdateRun(id, n, func(r *automation.Run) error { r.Phase = "stopping"; r.StopReason = reason; return nil })
+		run, err = update(func(r *automation.Run) error { r.Phase = "stopping"; r.StopReason = reason; return nil })
 		if err == nil {
 			d.background.Go(func() { d.recoverAutomationRun(run) })
 		}
@@ -301,7 +330,7 @@ func (d *Daemon) stopAutomationLocked(id string, n uint64, reason string) (autom
 	}
 	execution := d.automationExecutions[id]
 	if execution != nil && execution.run.N == n {
-		run, err = d.automationStore.UpdateRun(id, n, func(current *automation.Run) error {
+		run, err = update(func(current *automation.Run) error {
 			if current.Phase != "terminal" {
 				current.StopReason = reason
 				current.Phase = "stopping"
@@ -314,7 +343,12 @@ func (d *Daemon) stopAutomationLocked(id string, n uint64, reason string) (autom
 		return run, err
 	}
 	if run.Phase == "queued" || (run.Phase == "stopping" && run.StartedAt.IsZero() && run.WindowID == "") {
-		return d.skipAutomationLocked(run, reason)
+		return update(func(current *automation.Run) error {
+			if current.Phase != "terminal" {
+				current.StopReason = reason
+			}
+			return skipAutomation(reason)(current)
+		})
 	}
 	return run, fmt.Errorf("%w: interrupted execution needs termination recovery", automation.ErrConflict)
 }
@@ -326,7 +360,7 @@ func (d *Daemon) queueAutomationLocked(run automation.Run) {
 	if _, exists := d.automationExecutions[run.AutomationID]; exists {
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(withBotTriggerChain(context.Background(), run))
 	execution := &automationExecution{run: run, ctx: ctx, cancel: cancel}
 	d.automationExecutions[run.AutomationID] = execution
 	d.mu.Lock()

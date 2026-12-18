@@ -26,6 +26,7 @@ export function kontoraDetailView() {
     },
 
     supportedDetailMode(mode, ticket = this.selectedTicket, mobile = this.isMobile) {
+      if (mode?.startsWith('plugin:')) return this.pluginTabAvailable?.(mode) ? mode : 'ticket';
       if (mode === 'workflow') return !mobile && this.showWorkflowGraph(ticket) ? mode : 'ticket';
       if (this.isSecondary(ticket)) {
         if (!mobile && !['ticket', 'notes'].includes(mode)) return 'ticket';

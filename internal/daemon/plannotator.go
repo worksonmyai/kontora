@@ -548,6 +548,7 @@ func (d *Daemon) runReworkStage(ctx, taskCtx context.Context, cfg *config.Config
 	// built-in rework run would be invisible.
 	started := time.Now()
 	logStart := fileSize(capture.LogFile)
+	d.bindStageStart(taskCtx, cfg, t, &capture)
 	result, runnerErr := d.runTicketLaunch(taskCtx, t, filePath, capture, ticketLaunchBinding{})
 	if errors.Is(runnerErr, process.ErrTerminationUncertain) {
 		d.retainUncertainExecution(taskCtx, t, execution)

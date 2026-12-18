@@ -125,6 +125,7 @@ function fixture() {
 for (const [name, property] of [
   ['init', 'initModal'], ['delete', 'deleteModal'], ['note-delete', 'noteDeleteTarget'], ['settings', 'settingsGuard'],
   ['archive', 'archivePromptId'], ['archive-mobile', 'archiveMobilePicker'], ['automation-delete', 'automationsDeleteOpen'], ['auth', 'needsAuth'], ['palette', 'paletteOpen'],
+  ['plugin-command', 'pluginCommandOpen'],
 ]) {
   test(`${name} owns focus, traps both Tab directions and guards focus return`, () => {
     const f = fixture();

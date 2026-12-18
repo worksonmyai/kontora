@@ -271,10 +271,7 @@ func (d *Daemon) resolveAutomationLaunch(run automation.Run, cfg *config.Config,
 		}
 	}
 	for _, event := range []string{config.HookWorktreeCreated, config.HookStageStart, config.HookStageEnd} {
-		launch.Hooks[event] = []hook.Spec{}
-		for _, spec := range cfg.HooksFor(run.Spec.Path, event) {
-			launch.Hooks[event] = append(launch.Hooks[event], hook.Spec{Name: spec.Name, Run: spec.Run, Timeout: spec.TimeoutOrDefault(), Fatal: spec.Fatal(event)})
-		}
+		launch.Hooks[event] = d.hookSpecs(cfg, run.Spec.Path, event)
 	}
 	return launch, nil
 }

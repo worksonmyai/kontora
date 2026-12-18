@@ -105,7 +105,11 @@ func (s Scripts) Describe(ctx context.Context, describe DescribeFunc) (config.Ca
 }
 
 func ConfiguredScriptPath(cfg *config.Config, key string) (string, error) {
-	dir, path := cfg.PluginsDir, cfg.Plugins[key].Path
+	plugin := cfg.Plugins[key]
+	dir, path := cfg.PluginsDir, plugin.SourcePath()
+	if err := plugin.ValidateSource(); err != nil {
+		return "", &config.PluginCandidateError{Name: key, Path: path, Err: fmt.Errorf("plugin %q: %w", key, err)}
+	}
 	if dir == "" {
 		dir = config.DefaultPluginsDir
 	}
@@ -139,7 +143,17 @@ func scriptPath(dir, path string) (string, error) {
 	return dir + path, nil
 }
 
+func validateWorkflowInputs(api int, inputs []string) error {
+	if len(inputs) != 0 && api != 2 {
+		return fmt.Errorf("inputs require API 2")
+	}
+	return pluginwire.CheckList("inputs", inputs, pluginwire.ValidWorkflowInput)
+}
+
 func describeEntry(d pluginwire.Descriptor) (entry, error) {
+	if err := d.ValidateFieldSchemas(); err != nil {
+		return entry{}, err
+	}
 	if err := pluginwire.ValidateWebViews(d.WebViews); err != nil {
 		return entry{}, err
 	}
@@ -153,6 +167,12 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 		p.channels[ch.Type] = config.PluginChannelType{Fields: Fields(ch.Fields), Secret: ch.Secret}
 	}
 	for _, mode := range d.WaitModes {
+		if err := validateWorkflowInputs(d.APIVersion, mode.Inputs); err != nil {
+			return entry{}, fmt.Errorf("wait mode %q: %w", mode.Mode, err)
+		}
+		if d.APIVersion == 2 && len(mode.Needs) != 0 {
+			return entry{}, fmt.Errorf("wait mode %q: API 2 requires explicit inputs instead of needs", mode.Mode)
+		}
 		minPoll, err := time.ParseDuration(mode.MinPoll)
 		if err != nil || minPoll < 0 {
 			return entry{}, fmt.Errorf("wait mode %q: min_poll must be a nonnegative duration", mode.Mode)
@@ -166,11 +186,16 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 		}
 		p.waits[mode.Mode] = config.PluginWaitMode{
 			Fields: Fields(mode.Fields), Ports: slices.Clone(mode.Ports), Needs: slices.Clone(mode.Needs),
-			DefaultPoll: defaultPoll, MinPoll: minPoll,
+			Inputs: slices.Clone(mode.Inputs), DefaultPoll: defaultPoll, MinPoll: minPoll,
 		}
 	}
 	for _, action := range d.Actions {
-		p.actions[action.Name] = config.PluginActionMode{Fields: Fields(action.Fields), Ports: slices.Clone(action.Ports)}
+		if err := validateWorkflowInputs(d.APIVersion, action.Inputs); err != nil {
+			return entry{}, fmt.Errorf("action %q: %w", action.Name, err)
+		}
+		p.actions[action.Name] = config.PluginActionMode{
+			Fields: Fields(action.Fields), Ports: slices.Clone(action.Ports), Inputs: slices.Clone(action.Inputs),
+		}
 	}
 	if len(d.WebViews) > 0 {
 		p.webViews = make(map[string]pluginwire.WebViewDescriptor, len(d.WebViews))
@@ -182,13 +207,7 @@ func describeEntry(d pluginwire.Descriptor) (entry, error) {
 }
 
 func Fields(in []pluginwire.Field) []config.PluginField {
-	out := make([]config.PluginField, 0, len(in))
-	for _, f := range in {
-		out = append(out, config.PluginField{
-			Name: f.Name, Type: f.Type, Required: f.Required, Enum: slices.Clone(f.Enum), Sensitive: f.Sensitive,
-		})
-	}
-	return out
+	return pluginwire.PublicFields(in)
 }
 
 func (c catalog) PluginSettings(key string) (*config.PluginSettings, error) {
@@ -231,7 +250,7 @@ func (c catalog) WaitModes() []config.PluginWaitModeInfo {
 			mode := waits[name]
 			result = append(result, config.PluginWaitModeInfo{
 				Mode: key + "/" + name, Plugin: key, Fields: mode.Fields, Ports: mode.Ports, Needs: mode.Needs,
-				DefaultPoll: mode.DefaultPoll.String(), MinPoll: mode.MinPoll.String(),
+				Inputs: slices.Clone(mode.Inputs), DefaultPoll: mode.DefaultPoll.String(), MinPoll: mode.MinPoll.String(),
 			})
 		}
 	}
@@ -245,6 +264,7 @@ func (c catalog) WaitMode(name string) (*config.PluginWaitMode, error) {
 		return nil, fmt.Errorf("%q: plugin %q is not configured", name, key)
 	}
 	if mode, ok := p.waits[kind]; ok {
+		mode.Inputs = slices.Clone(mode.Inputs)
 		return &mode, nil
 	}
 	return nil, unknownType(name, key, "wait mode", slices.Sorted(maps.Keys(p.waits)))
@@ -257,7 +277,7 @@ func (c catalog) ActionModes() []config.PluginActionModeInfo {
 		for _, name := range slices.Sorted(maps.Keys(actions)) {
 			action := actions[name]
 			result = append(result, config.PluginActionModeInfo{
-				Mode: key + "/" + name, Plugin: key, Fields: action.Fields, Ports: action.Ports,
+				Mode: key + "/" + name, Plugin: key, Fields: action.Fields, Ports: action.Ports, Inputs: slices.Clone(action.Inputs),
 			})
 		}
 	}
@@ -271,6 +291,7 @@ func (c catalog) ActionMode(name string) (*config.PluginActionMode, error) {
 		return nil, fmt.Errorf("%q: plugin %q is not configured", name, key)
 	}
 	if mode, ok := p.actions[kind]; ok {
+		mode.Inputs = slices.Clone(mode.Inputs)
 		return &mode, nil
 	}
 	return nil, unknownType(name, key, "action mode", slices.Sorted(maps.Keys(p.actions)))

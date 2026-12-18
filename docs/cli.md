@@ -101,7 +101,7 @@ Forwarded client IP headers do not make a connection local.
 
 ### `kontora ls`
 
-Lists tickets. On a terminal with no flags it opens the kanban TUI; any filter, `--json`, `--static`, `--closed` or `--archived` makes it print instead. Done, cancelled and legacy `closed` tickets are hidden unless `--closed` is given; archived ones need `--archived`.
+Lists tickets. On a local terminal with no flags it opens the kanban TUI. Remote mode prints a table unless you pass `--tui`. Filters, `--json`, `--static`, `--closed` and `--archived` select printed output and conflict with `--tui`. Done, cancelled and legacy `closed` tickets are hidden unless `--closed` is given; archived ones need `--archived`.
 
 | Flag | Description |
 |------|-------------|
@@ -116,6 +116,7 @@ Lists tickets. On a terminal with no flags it opens the kanban TUI; any filter, 
 | `--limit N` | Print at most N tickets. |
 | `--json` | Print JSON instead of a table. |
 | `--static` | Print the static table even on a terminal. |
+| `--tui` | Open the interactive board on a terminal. Press `x` for plugin views and commands when connected. The file fallback cannot run commands. |
 
 `--ready` and `--blocked` select opposite sets and cannot be combined; passing both exits non-zero. Both follow scheduler order, oldest `created` first. Every other listing keeps the board's order: by status, then most recently touched.
 
@@ -1553,13 +1554,41 @@ Pass `--run-plugin-doctor` only if you trust the config and its scripts. The fla
 | `kontora plugin check PATH` | Check the script and descriptor. Warn if a wait mode has `min_poll` below 10 seconds. |
 | `kontora plugin call NAME\|PATH METHOD` | Run `probe`, `action`, `deliver`, or `doctor` locally. Add `--fixture FILE` to run offline. `event` requires `--fixture`. |
 | `kontora plugin new [--wait\|--channel\|--action] PATH` | Write a starter `.lua` file. Defaults to a wait plugin. Refuses an existing file. |
+| `kontora plugin test PACKAGE FILE` | Run an offline [callback sequence](plugin-fixture-operations.md#callback-sequences) from a version 2 JSON fixture. |
+| `kontora plugin schema [--lua] [NAME\|PATH]` | Print the API 2 schema or Lua language server definitions. Optionally include a package's public fields. |
+| `kontora plugin pack PATH --output FILE` | Write a new archive and print its SHA-256. |
+| `kontora plugin verify FILE [--sha256 DIGEST]` | Check an archive and print its digest. |
+| `kontora plugin install FILE --sha256 DIGEST` | Install with an independently obtained digest. Set `--plugins-dir` to the daemon's absolute plugin directory if it differs from the default. |
+| `kontora plugin rollback DIGEST` | Verify a previously installed archive under `--plugins-dir`. Like `install`, this prints the `package` setting without changing config. |
 
-`plugin list` and `plugin reload` require a reachable daemon web API. Both
-support `--url` and `--token`. The other subcommands run locally. If `plugin list` shows `status: error`, read `last_error`.
+### Daemon plugin commands
+
+Use `--url` and `--token` or a local daemon connection for `list`, `reload` and the commands below. Set up authentication before running commands, recovering results or inspecting diagnostics and deliveries. An anonymous connection to an open board is insufficient.
+
+| Command | What it does |
+|---------|--------------|
+| `kontora plugin catalog [--ticket ID]` | Show the applied command, view and settings catalog. Include the exact primary ticket ID to get its revision. |
+| `kontora plugin run PLUGIN/COMMAND [--ticket ID] [--args JSON]` | Submit a command with an argument object. Check the effects before using `--confirm`. |
+| `kontora plugin request REQUEST_ID` | Read a saved outcome without dispatching the command again. |
+| `kontora plugin inspect [NAME]` | Show applied versions, permissions, grants, worker resets, dropped events, queue age, retries, uncertain commands and view failures. |
+| `kontora plugin permissions NAME` | Compare the package's permission requests and effective grants. |
+| `kontora plugin logs NAME` | Show recent host diagnostics. These omit Lua output and raw callback errors. |
+| `kontora plugin deliveries` | List durable events with attempt counts and delivery states. |
+| `kontora plugin redeliver PLUGIN/SUBSCRIPTION EVENT_ID` | Retry an exhausted delivery. Check external effects first. |
+
+Use `--revision` and `--target-revision` to require the catalog and ticket revisions you inspected. Omit `--target-revision` for board commands. To supply your own request ID, pass `--request-id ID`. Before dispatch, `run` prints the request ID and any revisions you omitted to stderr.
+
+After a disconnect, use `kontora plugin request REQUEST_ID` first. An `uncertain` result means the provider might already have applied the effect. Check the provider before issuing a new request.
+
+For an identical retry, pass the original `--request-id`, `--revision` and, for ticket commands, `--target-revision`. Keep the command, ticket, arguments and confirmation unchanged. The daemon returns the saved outcome even after a ticket edit or plugin removal. If the daemon has no receipt, it rejects stale revisions. Inspect the catalog and ticket again before starting a new request.
+
+If `plugin list` shows `status: error`, read `last_error`.
 The daemon can still be serving the previous runtime. If a reload request times
 out, check `plugin list` before retrying. The daemon may have applied the change.
 
-For `describe` and `call`, use a configured name, a bundled name, or a script path. A configured name takes priority over a file with the same name. Use `./ci.lua` to select the file directly, including when the config is invalid.
+### Local plugin calls
+
+For `describe` and `call`, use a configured name, a bundled name, a package directory, or a script path. For single-file API 2 packages, pass `package:./ci.lua` to `check`, `describe` and `call`. A plain `.lua` path selects the trusted legacy loader. A configured name takes priority over a file with the same name. Use `./ci.lua` to select the file directly, including when the config is invalid.
 
 Only call scripts you trust. Callbacks can use host modules, including commands and HTTP. State is temporary unless you pass `--state-dir PATH`.
 

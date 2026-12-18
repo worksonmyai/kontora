@@ -1913,6 +1913,10 @@
     </div>
   </div>
 
+  <div data-dialog-layer="plugin-command" x-show="pluginCommandOpen" x-cloak
+       class="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4" @click.self="pluginCloseCommand()"
+       x-html="pluginCommandMarkup"></div>
+
   <div data-dialog-layer="review-queue" x-show="reviewQueueOpen" x-effect="reviewQueueSync()" x-cloak
        class="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4" @click.self="closeReviewQueue()">
     <section role="dialog" aria-modal="true" aria-labelledby="review-queue-title" data-dialog-panel tabindex="-1"
@@ -2498,6 +2502,11 @@
                         @click="detailMenuOpen = false; if (item.id === 'annotate') startPlannotatorAnnotate(selectedTicket); else if (item.id === 'start') dispatchLifecycle(selectedTicket, 'start'); else action(item.id)"
                         class="w-full px-3 py-2 text-left font-sans text-[13px] text-tx-2 hover:bg-surface-850 disabled:opacity-50" x-text="item.label"></button>
               </template>
+              <template x-for="command in selectedTicket ? pluginCommands(selectedTicket) : []" :key="command.id">
+                <button type="button" role="menuitem" class="w-full px-3 py-2 text-left text-[13px] text-tx-2 hover:bg-surface-850 [overflow-wrap:anywhere]"
+                        @click="detailMenuOpen = false; pluginOpenCommand(command.id, selectedTicket, $refs.desktopDetailMenuTrigger)"
+                        :title="command.id" x-text="command.label"></button>
+              </template>
               <div x-show="detailMenuActions(selectedTicket).length" role="separator" class="h-px my-1 bg-surface-700/60"></div>
               <button type="button" role="menuitem" @click="detailMenuOpen = false; dispatchLifecycle(selectedTicket, 'copy-id')" class="w-full px-3 py-2 text-left font-sans text-[13px] text-tx-3 hover:bg-surface-850">Copy ID</button>
               <button type="button" role="menuitem" @click="detailMenuOpen = false; dispatchLifecycle(selectedTicket, 'copy-link')" class="w-full px-3 py-2 text-left font-sans text-[13px] text-tx-3 hover:bg-surface-850">Copy link</button>
@@ -2649,6 +2658,11 @@
     </div>
   </template>
 
+  <div x-show="!loading && currentView === 'board' && !selectedTicket && !selectedEpic && (pluginCatalogError || pluginBadgeError)" x-cloak
+       class="flex items-center gap-2 px-4 py-1 text-xs text-warn" role="status">
+    <span x-text="pluginCatalogError || pluginBadgeError"></span>
+    <button type="button" class="min-h-11 text-accent" @click="pluginLoadCatalog()">Reload plugins</button>
+  </div>
   <div x-show="isMobile && !loading && currentView === 'board' && mobileBoardListVisible()" x-cloak class="mobile-board-safe-top" aria-hidden="true"></div>
   <div x-show="!loading && currentView === 'board' && !selectedTicket && !selectedEpic && (ticketsRefreshing || ticketsLoadError || ticketSourcesFailed())" x-cloak
        class="ticket-refresh-banner shrink-0 px-4 py-2 font-mono text-[12px] text-warn border-b border-surface-700" data-mobile-sheet-background>
@@ -2760,6 +2774,11 @@
           <span>Settings</span>
           <span x-show="settingsDirty()" class="ml-auto w-[5px] h-[5px] rounded-full bg-accent"></span>
         </button>
+        <template x-for="item in pluginMenu()" :key="item.id">
+          <button type="button" class="min-h-[30px] text-left truncate px-2.5 rounded-[6px] text-[13px] text-tx-2 hover:bg-surface-900"
+                  :aria-current="currentView === 'plugin' && pluginPage === item.pluginID && item.kind === 'plugin-view' ? 'page' : null"
+                  :title="item.sub" x-text="item.title" @click="pluginChoose(item, $el)"></button>
+        </template>
       </nav>
 
       <section class="sidebar-projects p-2.5 pt-2" aria-labelledby="sidebar-projects-label"
@@ -2994,7 +3013,10 @@
 
           <template x-if="boardFilterMenu === 'views'">
             <div class="board-filter-rows">
-              <p x-show="!boardFilterSavedViews.length" class="px-2 py-1 text-[12px] text-tx-3">No saved views</p>
+              <template x-for="view in pluginViews('board_filter')" :key="view.id">
+                <button type="button" class="board-filter-row" @click="boardFilterCloseMenu(); navigateDestination({ view: 'plugin', pluginPage: view.id })" x-text="view.label"></button>
+              </template>
+              <p x-show="!boardFilterSavedViews.length && !pluginViews('board_filter').length" class="px-2 py-1 text-[12px] text-tx-3">No saved views</p>
               <template x-for="view in boardFilterSavedViews" :key="view.query">
                 <button type="button" class="board-filter-row" :title="view.query" :aria-pressed="boardFilterViewSelected(view)" @click="boardFilterApplyView(view)">
                   <span x-text="view.name" class="truncate"></span><span class="board-filter-checkmark" x-show="boardFilterViewSelected(view)" aria-hidden="true">&#10003;</span>
@@ -3448,6 +3470,10 @@
               <button type="button" @click="switchTab('ticket')"
                       class="font-sans text-[13px] pb-[9px] border-b-2 transition-colors"
                       :aria-pressed="activeTab === 'ticket'" :class="activeTab === 'ticket' ? 'text-tx-hi font-semibold border-accent' : 'text-tx-3 border-transparent hover:text-tx-2'">Description</button>
+              <template x-for="view in pluginTabs()" :key="view.id">
+                <button type="button" class="text-[13px] pb-[9px] border-b-2" @click="switchTab('plugin:' + view.id)"
+                        :aria-pressed="activeTab === 'plugin:' + view.id" :class="activeTab === 'plugin:' + view.id ? 'text-tx-hi font-semibold border-accent' : 'text-tx-3 border-transparent hover:text-tx-2'" x-text="view.label"></button>
+              </template>
               <div class="flex-1"></div>
               <button type="button" @click="toggleLogFollow()" x-show="!desktopSessionActive() && !isSecondary(selectedTicket) && logTabActive()" :aria-pressed="logFollow"
                       class="font-sans text-[12px] h-[24px] px-[9px] mb-[6px] rounded-md border transition-colors"
@@ -3488,7 +3514,13 @@
           <!-- Tab content -->
           <div class="flex-1 min-h-0 overflow-hidden">
 
+            <template x-if="pluginTabAvailable(activeTab)">
+              <div class="h-full overflow-y-auto p-6" data-detail-scroll="plugin" x-html="pluginMarkup('ticket_tab')" @click="pluginViewClick($event)"></div>
+            </template>
             <div x-show="activeTab === 'workflow'" class="h-full overflow-y-auto" data-detail-scroll="workflow">
+              <template x-if="activeTab === 'workflow' && !isSecondary(selectedTicket) && pluginViews('workflow_evidence').length">
+                <div class="space-y-4 p-4" x-html="pluginMarkup('workflow_evidence')" @click="pluginViewClick($event)"></div>
+              </template>
               <template x-if="showWorkflowGraph(selectedTicket)"><div x-html="detailWorkflowMarkup"></div></template>
             </div>
 
@@ -3756,6 +3788,9 @@
           </div>
           <div class="ticket-detail-rail-body flex-1 min-h-0 overflow-y-auto p-4 pb-[22px] flex flex-col gap-4">
 
+            <template x-if="!isSecondary(selectedTicket) && pluginViews('ticket_panel', 'workflow_evidence').length">
+              <div class="space-y-4" x-html="pluginMarkup('ticket')" @click="pluginViewClick($event)"></div>
+            </template>
             <!-- Runs: the one list of runs on the page. Overview shows the
                  picked run in full, Activity shows its log. -->
             <template x-if="railRuns().length > 0">
@@ -5096,6 +5131,20 @@
       </section>
     </template>
 
+    <template x-if="!loading && currentView === 'plugin'">
+      <section class="flex-1 min-w-0 min-h-0 overflow-y-auto bg-surface-frame px-4 py-4" :class="isMobile && 'mobile-more-page'" data-compact-scroll>
+        <div class="max-w-3xl mx-auto space-y-4">
+          <header class="flex flex-wrap gap-3 items-center justify-between">
+            <button type="button" class="text-sm min-h-11 text-accent" @click="navigateDestination({ view: 'board' })">‹ Board</button>
+            <h1 class="text-lg font-semibold text-tx-hi [overflow-wrap:anywhere]" x-text="pluginPageView()?.label || 'Plugin view'"></h1>
+            <button type="button" class="btn-outline min-h-11" @click="pluginLoadCatalog()">Refresh</button>
+          </header>
+          <p role="status" x-show="!pluginPageView()" class="text-sm text-tx-3" x-text="pluginCatalogError || (pluginCatalog ? 'This view is no longer available.' : 'Loading plugins…')"></p>
+          <div x-html="pluginMarkup('page')" @click="pluginViewClick($event)"></div>
+        </div>
+      </section>
+    </template>
+
     <!-- Today -->
     <template x-if="!loading && currentView === 'today'">
       <section id="today-view" class="flex flex-col flex-1 min-w-0 min-h-0 bg-surface-frame gap-2.5 px-4 py-3.5 overflow-y-auto"
@@ -5128,6 +5177,9 @@
             <span class="today-updated" x-text="todayLoading ? 'Loading…' : (today ? 'Since ' + todayDerived.since + ' · updated ' + todayDerived.updated : '')"></span>
           </div>
         </header>
+        <template x-if="pluginViews('today_widget').length">
+          <div class="space-y-4" x-html="pluginMarkup('today_widget')" @click="pluginViewClick($event)"></div>
+        </template>
         <p x-show="todayError" class="today-error" role="alert" x-text="todayError"></p>
         <div class="today-layout" :class="{ 'today-loading': todayLoading }">
           <article class="today-article">
@@ -6382,6 +6434,12 @@
                       </template>
                     </div>
                   </details>
+                  <template x-if="pluginViews('settings').length">
+                    <div class="settings-panel space-y-4" x-html="pluginMarkup('settings')" @click="pluginViewClick($event)"></div>
+                  </template>
+                  <template x-if="pluginFormsLoading || pluginFormsMessage || pluginFormsGroups().length">
+                    <div x-html="pluginFormsMarkup()"></div>
+                  </template>
                 </div>
 
                 <!-- ===== environment ===== -->
@@ -8015,6 +8073,16 @@
           </li>
         </template>
       </ul>
+      <template x-if="pluginMenu().length">
+        <section aria-labelledby="mobile-more-plugins">
+          <h2 id="mobile-more-plugins">Plugins</h2>
+          <ul class="mobile-ios-inset mobile-more-links">
+            <template x-for="item in pluginMenu()" :key="item.id">
+              <li><button type="button" class="mobile-ios-list-link [overflow-wrap:anywhere]" @click="pluginChoose(item, $el)" x-text="item.title"></button></li>
+            </template>
+          </ul>
+        </section>
+      </template>
       <section x-show="!uiBB" aria-labelledby="mobile-more-appearance">
         <h2 id="mobile-more-appearance">Appearance</h2>
         <div class="mobile-ios-segments-control mobile-more-themes" role="group" aria-label="Appearance">
@@ -8177,6 +8245,7 @@
                       <span x-show="ticket._boardStale" class="text-warn">Stale</span>
                       <span x-show="needsLiveInput(ticket) && ticket.waiting_since" x-text="noteAgo(ticket.waiting_since)"></span>
                     </span>
+                    <template x-if="!mobileSelecting && pluginCardMarkup(ticket)"><span class="flex max-w-full flex-wrap gap-1" x-html="pluginCardMarkup(ticket)"></span></template>
                     <span x-show="isSecondary(ticket)" class="sr-only" x-text="'From ' + sourceLabel(ticket)"></span>
                     <span x-show="mobileSelecting && mobileSelectionReason(ticket)" class="mobile-ios-selection-reason" aria-hidden="true" x-text="mobileSelecting ? mobileSelectionReason(ticket) : ''"></span>
                     <template x-if="executionActive(ticket)">
@@ -8540,11 +8609,14 @@
           </div>
           <button type="button" data-mobile-ticket-menu data-mobile-action="ticket-menu" @click="openTicketMenu()" aria-label="Ticket menu" aria-haspopup="dialog"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
         </div>
-        <nav class="mobile-detail-tabs" aria-label="Ticket panels">
+        <nav class="mobile-detail-tabs" aria-label="Ticket panels" :style="pluginTabs().length ? { gridTemplateColumns: 'none', gridAutoFlow: 'column', gridAutoColumns: 'minmax(84px, max-content)', overflowX: 'auto' } : {}">
           <button type="button" class="mobile-tab" @click="mobileSwitchPanel('ticket')" :aria-pressed="mobilePanel() === 'ticket'">Ticket</button>
           <button type="button" class="mobile-tab" @click="mobileSwitchPanel('output')" :aria-pressed="mobilePanel() === 'output'"><i x-show="executionActive(selectedTicket)" class="mobile-ticket-pulse" aria-hidden="true"></i>Output</button>
           <button type="button" class="mobile-tab" @click="mobileSwitchPanel('notes')" :aria-pressed="mobilePanel() === 'notes'">Notes</button>
           <button type="button" class="mobile-tab" @click="mobileSwitchPanel('changes')" :aria-pressed="mobilePanel() === 'changes'" :aria-label="ticketChanges?.files?.length ? 'Changes ' + ticketChanges.files.length : 'Changes'">Changes<span x-show="ticketChanges?.files?.length" class="mobile-tab-count" x-text="ticketChanges?.files?.length"></span></button>
+          <template x-for="view in pluginTabs()" :key="view.id">
+            <button type="button" class="mobile-tab" @click="mobileSwitchTab('plugin:' + view.id)" :aria-pressed="detailTab === 'plugin:' + view.id" x-text="view.label"></button>
+          </template>
         </nav>
       </div>
 
@@ -8566,6 +8638,9 @@
           <summary>Workflow graph · execution <span x-text="selectedTicket?.graph_execution?.current_node || ''"></span></summary>
           <div class="max-h-[36vh] overflow-y-auto p-1" x-html="detailWorkflowTraceMarkup"></div>
         </details>
+        <template x-if="pluginTabAvailable(detailTab)">
+          <div class="mobile-ticket-pane overflow-y-auto" data-detail-scroll="plugin" x-html="pluginMarkup('ticket_tab')" @click="pluginViewClick($event)"></div>
+        </template>
         <template x-if="notesMounted()"><div x-show="mobilePanel() === 'notes'" class="flex-1 min-h-0" x-html="detailNotesMarkup"></div></template>
         <div x-show="mobilePanel() === 'changes'" data-detail-scroll="changes" class="mobile-ticket-pane overflow-y-auto" x-html="detailChangesMarkup"></div>
         <p x-show="mobilePanel() === 'output' && needsLiveInput(selectedTicket)"
@@ -8809,6 +8884,9 @@
             <div x-show="summaryBlocker" x-html="detailBlockerMarkup"></div>
             <p x-show="!summaryBlocker && selectedTicket?.last_error" class="mobile-ticket-error" role="alert" x-text="selectedTicket?.last_error"></p>
           </section>
+          <template x-if="!isSecondary(selectedTicket) && pluginViews('ticket_panel', 'workflow_evidence').length">
+            <div class="space-y-4" x-html="pluginMarkup('ticket')" @click="pluginViewClick($event)"></div>
+          </template>
           <template x-if="ticketDeliverables().length"><div x-html="detailDeliverablesMarkup"></div></template>
           <template x-if="followUpSectionVisible(selectedTicket)"><div x-html="detailFollowUpMarkup"></div></template>
           <div x-show="selectedTicket?.bot_actions?.length" x-html="detailBotActionsMarkup"></div>
@@ -9089,7 +9167,7 @@
       <button type="button" @click="mobileNavigate('automations')" :aria-current="currentView === 'automations' ? 'page' : null">
         <span class="mobile-nav-icon" aria-hidden="true" x-html="mobileListIcon('automations')"></span><span>Automations</span>
       </button>
-      <button type="button" @click="mobileNavigate('more')" :aria-current="['more', 'settings', 'stats', 'archive', 'bots'].includes(currentView) ? 'page' : null" :aria-description="botsOpenQuestions() ? botsCount(botsOpenQuestions(), 'open bot question') : null">
+      <button type="button" @click="mobileNavigate('more')" :aria-current="['more', 'settings', 'stats', 'archive', 'bots', 'plugin'].includes(currentView) ? 'page' : null" :aria-description="botsOpenQuestions() ? botsCount(botsOpenQuestions(), 'open bot question') : null">
         <span class="mobile-nav-icon" aria-hidden="true"><span x-html="mobileListIcon('more')"></span><span x-show="botsOpenQuestions()" class="mobile-nav-badge" x-text="botsOpenQuestions()"></span></span><span>More</span>
       </button>
     </nav>
@@ -9130,6 +9208,9 @@
               <button type="button" @click="closeSheet(); refreshTickets({ retrySources: true })" :disabled="loading || ticketsRefreshing" class="mobile-control">Refresh tickets</button>
               <button type="button" @click="if (mobileColumnKey) mobileClearColumnFilters(); else mobileClearFilters()" class="mobile-control">Clear filters</button>
               <button type="button" @click="toggleNeedsInput()" class="mobile-control" :aria-pressed="needsInputOnly">Needs input only</button>
+              <template x-for="view in pluginViews('board_filter')" :key="view.id">
+                <button type="button" class="mobile-control" @click="closeSheet(); navigateDestination({ view: 'plugin', pluginPage: view.id })" x-text="view.label"></button>
+              </template>
               <label for="mobile-ticket-status" x-show="!mobileColumnKey">Status
                 <select id="mobile-ticket-status" x-model="mobileStatusFilter">
                   <option value=":attention">Default</option>
@@ -9159,6 +9240,9 @@
                         :aria-current="currentView === view.key ? 'page' : null">
                   <span x-text="view.label"></span><span class="mobile-navigation-count" x-text="mobileNavigationCount(view.key)"></span>
                 </button>
+              </template>
+              <template x-for="item in pluginMenu()" :key="item.id">
+                <button type="button" @click="pluginChoose(item, $el)" x-text="item.title"></button>
               </template>
               <button type="button" @click="mobileOpenAssistant(selectedTicket || selectedEpic)">Assistant</button>
               <button type="button" x-show="selectedTicket || selectedEpic" @click="openActionsSheet(selectedTicket || selectedEpic)">Ticket actions</button>

@@ -101,6 +101,9 @@ func (d *Daemon) recoverAutomationRuns() {
 		d.automationMu.Unlock()
 		return
 	}
+	if err := d.recoverAutomationCompletions(); err != nil {
+		d.log.Error("recovering automation completions", "err", err)
+	}
 	runs, err := d.automationStore.UnfinishedRuns()
 	if err != nil {
 		d.log.Error("reading automation recovery", "err", err)
@@ -183,7 +186,7 @@ func (d *Daemon) recoverAutomationRun(snapshot automation.Run) {
 		}
 	}
 	finished := false
-	_, err = d.automationStore.UpdateRun(run.AutomationID, run.N, func(current *automation.Run) error {
+	_, err = d.updateAutomationRun(run.AutomationID, run.N, func(current *automation.Run) error {
 		if !sameAutomationTarget(run, *current) || !automationNeedsRecovery(*current) {
 			return automation.ErrConflict
 		}

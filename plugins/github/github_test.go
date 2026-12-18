@@ -17,10 +17,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/configload"
 	"github.com/worksonmyai/kontora/internal/plugin/bundled"
 	"github.com/worksonmyai/kontora/internal/plugin/lua"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
+	"github.com/worksonmyai/kontora/internal/runoutput"
 )
 
 const (
@@ -39,17 +41,82 @@ func TestBundledDescriptor(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, embedded.Runtime.Close(context.Background())) })
 
 	assert.Equal(t, disk.Descriptor, embedded.Descriptor)
+	assert.Zero(t, embedded.Descriptor.APIVersion)
+	assert.Empty(t, embedded.Descriptor.Permissions)
 	require.Len(t, embedded.Descriptor.WaitModes, 1)
 	wait := embedded.Descriptor.WaitModes[0]
 	assert.Equal(t, "checks", wait.Mode)
 	assert.Equal(t, []string{"pass", "fail"}, wait.Ports)
 	assert.Equal(t, []string{"worktree", "commit"}, wait.Needs)
+	assert.Nil(t, wait.Inputs)
 	assert.Equal(t, "2m", wait.DefaultPoll)
 	assert.Equal(t, "30s", wait.MinPoll)
 	i := slices.IndexFunc(wait.Fields, func(field pluginwire.Field) bool { return field.Name == "commit_source" })
 	require.NotEqual(t, -1, i)
 	assert.Equal(t, "worktree", wait.Fields[i].Default)
 	assert.Equal(t, []string{"worktree", "delivery"}, wait.Fields[i].Enum)
+}
+
+func TestPackageFrozenCommit(t *testing.T) {
+	entry := config.Plugin{Package: "plugin.lua", Grants: []string{"exec:*"}}
+	p, err := configload.LoadConfigured(t.Context(), "ci", entry.Package, entry, lua.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, p.Runtime.Close(context.Background())) })
+	require.Equal(t, 2, p.Descriptor.APIVersion)
+	require.Len(t, p.Descriptor.WaitModes, 1)
+	wait := p.Descriptor.WaitModes[0]
+	require.Empty(t, wait.Needs)
+	require.Equal(t, []string{"commit", "delivery.commit"}, wait.Inputs)
+	for _, settings := range []string{`{}`, `{"repo":"owner/repo"}`, `{"repo":"github.com/owner/repo","commit_source":"delivery"}`} {
+		_, err := pluginwire.ValidateFields(wait.Fields, json.RawMessage(settings))
+		require.Error(t, err, settings)
+	}
+
+	const repo = "github.com/owner/repo"
+	for _, tc := range []struct {
+		name, sha, repo, deliveryRepo, runs, port, wantErr string
+	}{
+		{name: "missing binding", repo: repo, wantErr: "Bind commit or delivery.commit"},
+		{name: "short commit", sha: commit[:10], repo: repo, wantErr: "Bind commit or delivery.commit"},
+		{name: "no host discovery", sha: commit, repo: "owner/repo", wantErr: "HOST/OWNER/REPO"},
+		{name: "no repository traversal", sha: commit, repo: "github.com/owner/..", wantErr: "HOST/OWNER/REPO"},
+		{name: "pull request repository ignores case", sha: commit, repo: repo, deliveryRepo: "GitHub.com/Owner/Repo", runs: `[]`, port: "pass"},
+		{name: "fork with same commit", sha: commit, repo: "github.com/fork/repo", deliveryRepo: repo, wantErr: "with.repo must match"},
+		{name: "same name on another host", sha: commit, repo: "git.example/owner/repo", deliveryRepo: repo, wantErr: "with.repo must match"},
+		{name: "pending", sha: commit, repo: repo, runs: `[{"name":"lint","status":"queued"}]`},
+		{name: "empty result policy", sha: commit, repo: repo, runs: `[]`, port: "pass"},
+		{name: "failed", sha: commit, repo: repo, runs: `[{"name":"lint","status":"completed","conclusion":"failure"}]`, port: "fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, log := fakeGH(t, map[string]ghResponse{
+				checkPage(1):  {stdout: tc.runs},
+				statusPage(1): {stdout: `[]`},
+			})
+			got, err := p.Runtime.Probe(t.Context(), pluginwire.ProbeInput{
+				Plugin: pluginwire.PluginContext{Settings: json.RawMessage(fmt.Sprintf(`{"gh":%q}`, filepath.Join(bin, "gh")))},
+				Mode:   "ci/checks", Commit: tc.sha, DeliveryRepository: tc.deliveryRepo,
+				Settings: json.RawMessage(fmt.Sprintf(`{"repo":%q,"no_checks":"pass"}`, tc.repo)),
+			})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				var callErr *pluginwire.CallError
+				require.ErrorAs(t, err, &callErr)
+				require.True(t, callErr.Permanent)
+				require.NoFileExists(t, log)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.port, got.Port)
+			if tc.port == "fail" {
+				require.Contains(t, got.Output, "lint (failure)")
+				require.Equal(t, &runoutput.Outputs{CI: []runoutput.CIRun{{
+					Name: "GitHub checks", SHA: commit, Status: "failed", URL: "https://" + repo + "/commit/" + commit,
+				}}}, got.Outputs)
+			} else {
+				require.Nil(t, got.Outputs)
+			}
+		})
+	}
 }
 
 func TestProbe(t *testing.T) {

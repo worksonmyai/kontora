@@ -24,8 +24,8 @@ For setup and examples, see the [Configuration reference](https://worksonmyai.gi
 | `tickets_dir` | `~/.kontora/tickets` | Where the ticket markdown files live. |
 | `worktrees_dir` | `~/.kontora/worktrees` | Where git worktrees are created. |
 | `logs_dir` | `~/.kontora/logs` | Where agent logs, assistant chats and plugin logs are stored. |
-| `plugins_dir` | `~/.kontora/plugins` | Base for relative plugin paths and local state. Requires a restart. |
-| `plugins` | none | Named Lua scripts. See Plugins. |
+| `plugins_dir` | `~/.kontora/plugins` | Base for relative plugin paths, installed packages and local state. Requires a restart. |
+| `plugins` | none | Named Lua scripts or packages. See Plugins. |
 | `pocket_id` | none | Private Pocket ID YAML path, absolute or relative to the selected config directory. Enables native sign-in at startup. |
 | `branch_prefix` | `kontora` | Prefix of a ticket's work branch. A project can override it. |
 | `branch_naming` | `mode: slug` | How a ticket with an empty `branch` is named. `off` uses `<prefix>/<id>`. |
@@ -477,24 +477,39 @@ plugins:
   slack: {}
 ```
 
-Omit `path` for the bundled `slack` or `github` script. For a custom plugin,
-put the script in `plugins_dir` and set `path`:
+Omit both `path` and `package` for the bundled `slack` or `github` script.
+Use `path` for unversioned or API 1 scripts and `package` for API 2. For
+example, if `dev/flags` is a package that reads and writes its own state:
 
 ```yaml
 plugins_dir: ~/.kontora/plugins
 plugins:
   my-ci:
     path: my-ci.lua
+  flags:
+    package: dev/flags
+    grants: [state.read, state.write]
 ```
 
-If `path` is relative, `plugins_dir` must resolve to an absolute path after `~/`
-expansion. Set `path` on a bundled key to replace its script. Each config key is
-the prefix for its channel types and wait modes. Put script settings in `with`.
-Omit `with` only if no settings are required. `kontora config` masks settings
-marked `sensitive`; do not store credentials in `with`.
+Relative paths need an absolute `plugins_dir` after `~/` expansion. `package`
+selects a single script, a directory with `plugin.lua`, or `packages/<sha256>`
+from an offline install. A key such as `flags` qualifies commands, views,
+channels and modes. Never combine `package` and `path`.
 
-Only enable trusted scripts. They run inside the daemon with its permissions.
-The daemon reloads on config or script saves. Use `kontora plugin reload NAME`
+Only packages accept `grants`. Start with none. Allow only the permissions
+that the package requests and the operator approves. Match strings exactly:
+`http:https://ci.example.org` permits one origin, not redirects or subdomains.
+`credential:CI_TOKEN` and `env:CI_TOKEN` are different grants. `exec:*` gives
+full host trust. See [Plugin grants](https://worksonmyai.github.io/kontora/configuration/#plugin-grants).
+Workers isolate failures, not hostile code. Legacy scripts run inside the daemon.
+
+Put each use's settings in its own `with`: plugin, channel, action or wait.
+Set required fields even when they have defaults. For a credential, supply the
+name, never its value. Web Settings uses the applied API 2 declarations. On a
+save conflict, read the newer file and reapply edits. If the file was saved but
+reload failed, fix it before restarting. The raw YAML is not redacted.
+
+The daemon reloads on config, script or module edits. Use `kontora plugin reload NAME`
 only for a plugin the daemon already knows. An invalid edit leaves the previous
 config and runtimes in place. Check `kontora plugin list` and `kontora doctor`.
 Script logs normally go to
@@ -683,8 +698,10 @@ The daemon's dashboard and HTTP API.
 | `theme` | `system` | Dashboard theme: `system`, `light` or `dark`. |
 
 In legacy shared-token mode, the daemon token protects `/api/*` and `/ws/*`.
-Without a token in that mode, those routes require no credentials. With native
-Pocket ID, the HTTPS board requires a browser session even if no token is set.
+Without a token in that mode most routes need no credentials. Plugin command
+invocation, request lookup, diagnostics, delivery inspection and redelivery
+still require authentication. With native Pocket ID, the HTTPS board requires
+a browser session even if no token is set.
 
 Local commands such as `run` and `changes` require `web.enabled`. The local
 CLI and TUI connect to `web.port` over loopback. They prefer a nonempty literal
@@ -873,7 +890,7 @@ A question that disappears is no longer observed, not proven answered.
 
 ## Reloading
 
-The daemon watches its config file and configured plugin scripts. `SIGHUP`
+The daemon watches its config file, plugin scripts and package files. `SIGHUP`
 reloads them too. `agents`,
 `stages`, `pipelines`, `projects`, `automations`, `bots`, `statuses`, `environment`, `hooks`,
 `auto_pick_up`, `default_agent`, `default_pipeline`, the branch settings,
@@ -920,6 +937,8 @@ directly. Raw Settings saves and config reloads refuse changes to this field.
 - Workflow graphs and durable waits: See `kontora skills show pipelines Compatibility`.
 - Plugins: Upgrade all daemons and CLI binaries that read the config or share the
   ticket store before adding `plugins`, `plugins_dir`, plugin channels, or plugin waits.
+  For API 2, upgrade before using `package`, `grants` or node `inputs`. Resolve
+  pending deliveries before changing a package. See `kontora skills show plugins Compatibility`.
 - Graph conditions: Upgrade the daemon and every CLI that reads the config before
   adding command conditions. Older versions reject `command` on `condition` nodes.
   Versions that support only `equals` also reject `not_equals` and `in`.

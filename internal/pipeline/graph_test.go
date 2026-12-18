@@ -312,6 +312,21 @@ func TestGraphPredecessorHandoffVisits(t *testing.T) {
 	repair := AdvanceGraph(graph, tests.Stage, tests.State, completion)
 	require.Equal(t, "repair", repair.Stage)
 	require.Nil(t, repair.State.Handoff)
+	require.Nil(t, repair.State.Producer)
+
+	graph.Nodes[3] = config.WorkflowNode{ID: "repair", Type: "action", Mode: "ci/fix", Inputs: []string{"previous.outputs"}}
+	tests = AdvanceGraph(graph, "", freshGraphState(), nil)
+	completion = completeGraphNode(tests)
+	completion.ExitCode = 1
+	repair = AdvanceGraph(graph, tests.Stage, tests.State, completion)
+	require.Equal(t, "repair", repair.Stage)
+	require.Nil(t, repair.State.Handoff)
+	require.Nil(t, repair.State.LastResult)
+	require.NotNil(t, repair.State.Producer)
+	require.Equal(t, completion.InvocationID, repair.State.Producer.InvocationID)
+	require.Equal(t, tests.State.VisitID, repair.State.Producer.VisitID)
+	retry := AdvanceGraph(graph, repair.Stage, repair.State, nil)
+	require.Equal(t, repair.State.Producer, retry.State.Producer)
 }
 
 func TestAdvanceGraphSafetyPrecedence(t *testing.T) {

@@ -1,0 +1,45 @@
+{
+  "version": 2,
+  "grants": ["http:http://127.0.0.1:8081", "state.read", "state.write", "tickets.read", "workflows.read"],
+  "steps": [
+    {
+      "method": "probe",
+      "input": {"ticket_id": "ci-1", "commit": "0123456789abcdef0123456789abcdef01234567"},
+      "expect": [
+        {
+          "op": "http.request",
+          "request": {"url": "http://127.0.0.1:8081/checks/0123456789abcdef0123456789abcdef01234567", "method": "GET", "host": "127.0.0.1:8081", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "{\"name\":\"compile\",\"status\":\"failed\",\"url\":\"https://example.org/build/1\"}"}
+        }
+      ],
+      "result": {
+        "port": "fail", "summary": "compile failed 0123456789abcdef0123456789abcdef01234567",
+        "outputs": {"ci": [{"name": "compile", "status": "failed", "sha": "0123456789abcdef0123456789abcdef01234567", "url": "https://example.org/build/1"}]}
+      }
+    },
+    {
+      "method": "view", "id": "failures",
+      "input": {"tickets": [{"id": "ci-1"}]},
+      "result": {"components": [{"type": "ticket_list", "tickets": ["ci-1"], "tone": "error", "text": "compile failed 0123456789abcdef0123456789abcdef01234567"}]}
+    },
+    {
+      "method": "command", "id": "refresh", "advance": "1m",
+      "input": {"request_id": "refresh-1", "ticket_id": "ci-1", "revision": "rev-1"},
+      "expect": [
+        {"op": "workflows.get", "request": {"id": "ci-1"}, "result": {}},
+        {"op": "workflows.history", "request": {"id": "ci-1"}, "result": {"transitions": [{"outputs": {"ci": [{"sha": "0123456789abcdef0123456789abcdef01234567"}]}}]}},
+        {
+          "op": "http.request",
+          "request": {"url": "http://127.0.0.1:8081/checks/0123456789abcdef0123456789abcdef01234567", "method": "GET", "host": "127.0.0.1:8081", "headers": {}, "body": ""},
+          "result": {"status": 200, "headers": {}, "body": "{\"name\":\"compile\",\"status\":\"passed\",\"url\":\"https://example.org/build/1\"}"}
+        }
+      ],
+      "result": {"summary": "compile passed 0123456789abcdef0123456789abcdef01234567"}
+    },
+    {
+      "method": "view", "id": "failures",
+      "input": {"tickets": [{"id": "ci-1"}]},
+      "result": {"components": []}
+    }
+  ]
+}

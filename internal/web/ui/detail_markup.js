@@ -5,7 +5,8 @@ import { DETAIL_NOTES } from './detail_markup/notes.js';
 import { DETAIL_SESSION_CONTROLS } from './detail_markup/session.js';
 import { DETAIL_RUN_EVIDENCE, DETAIL_CHANGES, DETAIL_HISTORY, DETAIL_BLOCKER, DETAIL_RUNS } from './detail_markup/results.js';
 import { DETAIL_WORKFLOW, DETAIL_WORKFLOW_RELEASE, DETAIL_WORKFLOW_TRACE } from './detail_markup/workflow.js';
-import { collectDeliverables, deliverablesMarkup } from './detail_markup/deliverables.js';
+import { collectDeliverables, deliverablesMarkup, formatCaptureSize } from './detail_markup/deliverables.js';
+import { DETAIL_FOLLOW_UP } from './detail_markup/follow_up.js';
 import { runSeconds } from './format.js';
 
 const botActionsLink = `:href="botsHash(receipt.bot_id, { tab: 'actions' })" @click.prevent="botsOpen(receipt.bot_id, { tab: 'actions' })"`;
@@ -68,7 +69,8 @@ export function kontoraDetailMarkup() {
     detailHistoryMarkup: DETAIL_HISTORY,
     detailRunsMarkup: DETAIL_RUNS,
     detailBlockerMarkup: DETAIL_BLOCKER,
-    detailDeliverablesMarkup: deliverablesMarkup('ticketDeliverables()'),
+    detailDeliverablesMarkup: deliverablesMarkup('ticketDeliverables()', { followUp: true }),
+    detailFollowUpMarkup: DETAIL_FOLLOW_UP,
     detailBotAttributionMarkup: DETAIL_BOT_ATTRIBUTION,
     detailBotActionsMarkup: DETAIL_BOT_ACTIONS,
     detailWorkflowMarkup: DETAIL_WORKFLOW,
@@ -91,17 +93,24 @@ export function kontoraDetailMarkup() {
 
     ticketDeliverables(ticket = this.selectedTicket) {
       if (!ticket || ticket._graphDetailPending) return [];
-      return collectDeliverables(this.historyArtifactRuns(ticket), ticket.graph_execution?.execution_id);
+      return collectDeliverables(this.historyArtifactRuns(ticket), ticket.graph_execution?.execution_id, this.deliverableTicketID(ticket));
     },
 
     nodeDeliverables(node) {
       if (this.selectedTicket?._graphDetailPending) return [];
-      return collectDeliverables(node.visits.flatMap(visit => visit.attempts.map(attempt => attempt.row)));
+      return collectDeliverables(node.visits.flatMap(visit => visit.attempts.map(attempt => attempt.row)), '', this.deliverableTicketID(this.selectedTicket));
     },
 
     runDeliverables(row) {
-      return collectDeliverables([row]);
+      return collectDeliverables([row], '', this.deliverableTicketID(this.selectedTicket));
     },
+
+    // Only this daemon's own board serves captured files.
+    deliverableTicketID(ticket) {
+      return ticket?.id && !this.isSecondary(ticket) ? ticket.id : '';
+    },
+
+    formatCaptureSize,
 
     detailSelectedRun() {
       if (this.outputTab() === 'session') return null;
@@ -170,7 +179,7 @@ export function kontoraDetailMarkup() {
         const attempt = 'attempt ' + (h.node_visit_id ? (h.visit_attempt || 1) : row.run + 1) + (h.continuation ? ' · continuation' : '');
         return {
           key: row.key, stage: row.stage, run: row.run, historyIndex: row.historyIndex, imported: row.imported, live: false,
-          name: h.kind === 'annotation' ? row.stage + ' · annotation' : row.stage,
+          name: h.kind === 'annotation' ? row.stage + ' · annotation' : h.kind === 'action' ? 'action · ' + (h.template || '') : row.stage,
           meta: [attempt, settings, row.imported ? 'imported' : ''].filter(Boolean).join(' · '),
           metaTitle: [this.historyLabel(h), this.historySettings(h)].filter(Boolean).join(' · '),
           outcome, state: RUN_STATE[outcome] || 'unknown',
@@ -255,6 +264,11 @@ export function kontoraDetailMarkup() {
         return;
       }
       this.overviewRun = { ticket: this.ticketKey(t), key: row.key };
+      // An action keeps its own log, which the Overview links to.
+      if (this.historyArtifactRuns(t).find(r => r.key === row.key)?.history?.kind === 'action') {
+        if (this.activeTab !== 'summary' && this.showSummaryTab()) this.switchTab('summary');
+        return;
+      }
       const toLog = this.activeTab === 'activity' || this.activeTab === 'session' || !this.showSummaryTab();
       if (toLog && !secondary) this.openActivity(row.stage, row.run);
       else if (this.activeTab !== 'summary' && this.showSummaryTab()) this.switchTab('summary');

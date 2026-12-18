@@ -91,8 +91,7 @@ export function registerBranchInputTests(test, withPage) {
       config, hash: '#/new',
       beforeNavigation: async (page, fixture) => {
         await routeLookup(page, lookups, { [found.branch]: found });
-        await page.route('**/api/tickets', async route => {
-          if (route.request().method() !== 'POST') return route.fallback();
+        await page.route('**/api/templates/create', async route => {
           creates.push(route.request().postDataJSON());
           if (creates.length !== 1) return route.fallback();
           fixture.expectedHTTPFailures.push(route.request().url());
@@ -103,12 +102,11 @@ export function registerBranchInputTests(test, withPage) {
     for (const [index, info] of [found, moved].entries()) {
       const body = creates[index];
       assert.deepEqual(body.inputs, { target: info });
-      assert.equal(body.path, found.path);
-      assert.equal(body.branch, found.branch);
-      assert.equal(body.base_branch, found.base);
       assert.equal(body.template, template.id);
-      assert.equal(body.body, `Merge origin/main into feature/local at ${info.sha}.`);
+      assert.ok(body.preview_token, 'creation confirms the reviewed preview');
+      assert.ok(!['title', 'body', 'path', 'branch', 'base_branch'].some(field => Object.hasOwn(body, field)), 'the daemon renders the ticket');
     }
+    assert.notEqual(creates[0].preview_token, creates[1].preview_token);
   });
 
   test('Branch inputs: rail edit rechecks the branch and run review shows the start', async t => {

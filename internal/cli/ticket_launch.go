@@ -68,6 +68,14 @@ func (e *graphStageMutation) Error() string {
 // with the disk write. A prior claim may still have daemon-only reservations
 // (hooks, reviews or recovery), even when there is no live terminal record.
 func guardTicketLaunch(cfg *config.Config, t *ticket.Ticket, daemonActive, deleting bool) error {
+	// The reservation is in the ticket file, so it holds without the daemon.
+	verb := "change"
+	if deleting {
+		verb = "delete"
+	}
+	if err := ticket.RefuseActionRun(t, verb); err != nil {
+		return fmt.Errorf("%w: %w", app.ErrInvalidState, err)
+	}
 	if cfg.DaemonLockPath() == "" {
 		return nil
 	}

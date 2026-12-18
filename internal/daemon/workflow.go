@@ -278,6 +278,10 @@ func (d *Daemon) bindAgentExecution(t *ticket.Ticket, p spawnAgentParams, params
 	if rec == nil {
 		return d.bindExecution(t, p, params, epicID)
 	}
+	if rec.Invocation.AllowOutputs {
+		// A workflow binds the invocation before the checkout exists.
+		rec.Invocation.Worktree = p.wtPath
+	}
 	maps.Copy(params.Env, rec.Invocation.Env())
 	params.RequireTermination = true
 	params.TerminalReported = func() bool { return terminalReported(rec.Invocation.ResultPath) }
@@ -533,7 +537,7 @@ const graphOutputInstructions = "\n\n## Delivery outputs\n" +
 	"Report full Git SHAs for the revisions you verified. Use 64 hex digits for SHA-256.\n" +
 	"Use RFC 3339 timestamps with uppercase T and either uppercase Z or a numeric offset. Do not use leap seconds.\n" +
 	"Use absolute HTTPS URLs without credentials or query strings. Omit signed or secret-bearing links rather than editing them.\n" +
-	"Use clean worktree-relative paths. Use a durable URL if the reference must survive worktree removal.\n" +
+	"Use clean worktree-relative paths. Submitting the result copies each reported regular file of up to 100 MiB, so it stays available after the worktree is removed.\n" +
 	"On resume or retry, check which delivery actions already succeeded. Reuse verified results without repeating those writes.\n" +
 	"Reporting grants no permission to write. A report cannot publish anything or release a workflow wait.\n"
 

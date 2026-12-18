@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { kontoraCreate, newCreateForm } from '../ui/create.js';
-import { lookupPR, newPRField } from '../ui/pr_field.js';
+import { applyPRResult, lookupPR, newPRField, prFieldView, prLookupQuery } from '../ui/pr_field.js';
 import { kontoraMobile } from '../ui/mobile.js';
 import { kontoraSettings } from '../ui/settings.js';
 import { kontoraFilter } from '../ui/filter.js';
@@ -342,6 +342,43 @@ test('PR lookup rejects non-PR links and ignores obsolete responses even when th
   assert.equal(field.pr.sha, pr.sha);
 });
 
+test('PR lookup finds a pull request by branch or source ticket and requires a choice when several match', async t => {
+  assert.equal(prLookupQuery('web:feature/x'), 'project=web&branch=feature%2Fx');
+  assert.equal(prLookupQuery('kon-abcd', 'reference', 'kon-efgh'), 'source=kon-abcd&mode=reference&ticket=kon-efgh');
+  assert.equal(prLookupQuery('https://github.com/a/b/issues/3'), '', 'a GitHub link that is not a pull request is not a branch');
+  assert.equal(prLookupQuery('two words'), '');
+  const queries = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    queries.push(new URL(url, 'http://127.0.0.1').search);
+    return { json: async () => ({ status: 'ambiguous', error: '2 pull requests match. Choose one.',
+      matches: [{ url: 'https://github.com/example/repo/pull/9', number: 9, state: 'open', title: 'Retry' },
+        { url: 'javascript:alert(1)', number: 1 }, { url: 'https://github.com/example/repo/pull/8', number: 8, state: 'merged' }] }) };
+  });
+  const field = newPRField();
+  await lookupPR(field, 'web:feature/x', 'kon-self');
+  assert.deepEqual(queries, ['?project=web&branch=feature%2Fx&ticket=kon-self']);
+  assert.equal(field.status, 'ambiguous');
+  assert.deepEqual(field.matches.map(m => m.number), [9, 8], 'only GitHub pull request links can be chosen');
+  assert.equal(prFieldView(field).tone, 'warn');
+});
+
+test('a reference accepts a merged fork while a checkout refuses it and reports an occupied checkout', () => {
+  const merged = { url: 'https://github.com/example/repo/pull/7', repo: 'example/repo', number: 7, sha: 'a'.repeat(40),
+    head: 'main', base: 'main', state: 'merged', fork: 'someone/repo', head_repo: 'someone/repo' };
+  const ref = newPRField('reference');
+  applyPRResult(ref, { status: 'found', pr: merged, blocker: 'ignored' });
+  assert.equal(ref.status, 'found');
+  assert.equal(ref.blocker, '');
+  assert.equal(prFieldView(ref).state, 'merged');
+  const checkout = newPRField();
+  applyPRResult(checkout, { status: 'found', pr: merged });
+  assert.equal(checkout.status, 'merged');
+  applyPRResult(checkout, { status: 'found', pr: { ...merged, state: 'open', fork: '' }, blocker: 'Branch main is checked out at /x.' });
+  assert.equal(checkout.status, 'found');
+  assert.match(prFieldView(checkout).message, /checked out at \/x\. Save the ticket as a draft/);
+  assert.equal(prFieldView(checkout).tone, 'warn');
+});
+
 test('full New form only sends inputs from the selected workflow and keeps manually typed fields', async t => {
   const state = createWithTemplates();
   await state.gotoView('new');
@@ -366,47 +403,116 @@ test('full New form only sends inputs from the selected workflow and keeps manua
   assert.deepEqual({ ...state.createInputsPayload() }, { area: 'frontend' });
 });
 
-test('template previews use only configured input fields and require confirmation with the latest SHA and base', async t => {
+test('template previews come from the daemon, ignore late answers and need the latest SHA, base and token', async t => {
   const state = createWithTemplates();
+  state._createPreviewDelay = 0;
+  const destinations = [];
+  state.navigateDestination = async destination => { destinations.push(destination); };
   await state.gotoView('new');
   fill(state);
   state.createForm.status = 'todo';
   state.chooseCreateTemplate('review');
   assert.equal(state.createEffectiveStatus(), 'open', 'switching the starting point does not carry over Queued');
-  const posts = [];
+  const previews = [], creates = [];
   const changed = { ...pr, sha: '789def0', base: 'release' };
+  const held = deferred();
   t.mock.method(globalThis, 'fetch', async (url, opts) => {
     if (url.startsWith('/api/pr-lookup?')) return { json: async () => ({ status: 'found', pr }) };
-    assert.equal(url, '/api/tickets');
-    posts.push(JSON.parse(opts.body));
-    return posts.length === 1
-      ? { ok: false, status: 409, json: async () => ({ status: 'changed', pr: changed }) }
-      : { ok: true, status: 201 };
+    const body = JSON.parse(opts.body);
+    if (url === '/api/templates/preview') {
+      previews.push(body);
+      if (body.inputs.scope === 'superseded') await held.promise;
+      const current = body.inputs.existing.head === changed.sha ? changed : pr;
+      const warnings = body.status === 'todo' ? [`Queued tickets can start within seconds. review-pr pushes to ${current.head} on ${current.repo}#42 without asking again.`] : [];
+      return { ok: true, status: 200, json: async () => ({ template: body.template, title: `Server #${current.number}`,
+        body: `${body.inputs.scope ?? ''} on ${current.base}`, pipeline: 'review-pr', status: body.status, path: current.path,
+        host: 'daemon-host', warnings, blockers: [], preview_token: 'token-' + previews.length }) };
+    }
+    assert.equal(url, '/api/templates/create');
+    creates.push(body);
+    if (creates.length === 1) return { ok: false, status: 409, json: async () => ({ status: 'changed', pr: changed }) };
+    if (creates.length === 2) return { ok: false, status: 409, json: async () => ({ error: 'The board, configuration, inputs or target changed after the preview.' }) };
+    return { ok: true, status: 201, json: async () => ({ id: 'kon-new1', status: 'todo' }) };
   });
   const lookup = state.changeCreatePR(state.createForm.pr, pr.url);
   assert.equal(state.createBlockReason(), 'Waiting for the PR lookup');
   assert.equal(await state.submitCreateTicket(), false);
   await lookup;
   assert.equal(state.createBlockReason(), 'Enter a value for Scope');
-  state.createForm.textInputs[state.createInputs()[1].key] = '{{ inputs.existing.title }}';
-  assert.equal(state.createTemplatePreview().body, `${pr.head} → ${pr.base}\n{{ inputs.existing.title }}\n`);
+  await state.syncCreateTemplatePreview();
+  assert.equal(previews.length, 0, 'no preview request before the inputs are complete');
+
+  const scope = state.createInputs()[1].key;
+  state.createForm.textInputs[scope] = 'superseded';
+  const late = state.syncCreateTemplatePreview();
+  assert.equal(state.createBlockReason(), 'Waiting for the preview');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(previews.length, 1, 'the first preview request is in flight');
+  state.createForm.textInputs[scope] = '{{ inputs.existing.title }}';
+  await state.syncCreateTemplatePreview();
+  held.resolve();
+  await late;
+  assert.equal(state.createTemplatePreview().body, '{{ inputs.existing.title }} on main', 'an answer to an earlier request is ignored');
+  assert.deepEqual(JSON.parse(JSON.stringify(previews.at(-1))), { template: 'review', status: 'open', inputs: {
+    existing: { url: pr.url, head: pr.sha, base: pr.base, expected_branch: pr.head, expected_path: pr.path },
+    scope: '{{ inputs.existing.title }}' } });
+  assert.equal(state.createBlockReason(), '');
+
   state.chooseCreateTemplate('sync');
   assert.equal(state.createForm.pr.url, pr.url);
-  assert.equal(state.createTemplatePreview().title, 'Sync #42');
+  await state.syncCreateTemplatePreview();
+  assert.equal(state.createTemplatePreview().title, 'Server #42');
   assert.match(state.createPreviewYaml, /template: sync\ninputs:\n  existing:/);
   assert.match(state.createPreviewYaml, new RegExp(`^    branch: ${pr.head}$`, 'm'));
-  assert.ok(state.createPreviewYaml.endsWith(`---\n# Sync #42\n\n${state.createTemplatePreview().body}\n`));
+  assert.ok(state.createPreviewYaml.endsWith(`---\n# Server #42\n\n${state.createTemplatePreview().body}\n`));
   state.createForm.status = 'todo';
+  await state.syncCreateTemplatePreview();
   assert.ok(state.createQueueWarning().includes(`${pr.head} on ${pr.repo}#42`));
   assert.equal(state.createSubmitLabel(), 'Queue ticket');
+
   assert.equal(await state.submitCreateTicket(), false);
   assert.equal(state.createSubmitLabel(), 'Use new values and create');
   assert.equal(state.createRepoFields().base_branch, changed.base);
+  assert.equal(state.createBlockReason(), 'Waiting for the preview', 'new PR values need a new preview');
+  await state.syncCreateTemplatePreview();
+  assert.equal(await state.submitCreateTicket(), false);
+  assert.match(state.createError, /Review the new preview/);
+  assert.equal(state.createBlockReason(), 'Waiting for the preview', 'a refused token asks for a new preview');
+  await state.syncCreateTemplatePreview();
   assert.equal(await state.submitCreateTicket(), true);
-  assert.deepEqual(posts.map(body => body.inputs.existing), [pr, changed].map(value => ({ url: value.url, head: value.sha, base: value.base,
-    expected_branch: value.head, expected_path: value.path })));
-  assert.deepEqual(posts.map(body => body.status), ['todo', 'todo']);
-  assert.ok(posts.every(body => !body.body.includes(pr.title) && body.path === pr.path && body.branch === pr.head));
+  assert.deepEqual(destinations, [{ view: 'board', ticketId: 'kon-new1', source: 'primary' }]);
+  assert.deepEqual(creates.map(body => body.inputs.existing.head), [pr.sha, changed.sha, changed.sha]);
+  assert.deepEqual(creates.map(body => body.preview_token), ['token-4', 'token-5', 'token-6']);
+  assert.ok(creates.every(body => body.status === 'todo' && body.template === 'sync' &&
+    !['title', 'body', 'path', 'branch', 'pipeline'].some(field => Object.hasOwn(body, field))));
+});
+
+test('typed template inputs send the same request as the CLI', async () => {
+  const fixture = JSON.parse(readFileSync(new URL('./template_request_parity.json', import.meta.url), 'utf8'));
+  const { state } = harness({ reactive: true });
+  Object.assign(state.configCache, fixture.config);
+  await state.gotoView('new');
+  state.chooseCreateTemplate('implement-handoff');
+  state.createSetRepoField('path', '/srv/astra-l');
+  const input = id => state.createInputs().find(item => item.id === id);
+  assert.equal(state.createBlockReason(), 'Choose a value for Dry run');
+  for (const [id, value] of Object.entries(fixture.values)) {
+    if (['boolean', 'choice'].includes(input(id).type)) state.createChooseInput(input(id), String(value));
+    else state.createForm.textInputs[input(id).key] = value;
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(state.createTemplateRequest())), fixture.request);
+
+  state.createChooseInput(input('dry_run'), 'false');
+  assert.equal(state.createInputsPayload().dry_run, false, 'a required boolean cannot be cleared');
+  state.createChooseInput(input('priority'), 'high');
+  assert.equal(Object.hasOwn(state.createInputsPayload(), 'priority'), false, 'choosing an optional value again clears it');
+  state.createForm.textInputs[input('example').key] = '   ';
+  assert.equal(Object.hasOwn(state.createInputsPayload(), 'example'), false);
+  state.createForm.textInputs[input('example').key] = fixture.values.example;
+  assert.match(state.createPreviewYaml, /^ {2}dry_run: false$/m);
+  assert.ok(state.createPreviewYaml.includes(`  example: ${JSON.stringify(fixture.values.example)}\n`));
+  assert.match(state.createInputControls, /type === 'url' \? 'url'/);
+  assert.doesNotMatch(state.createInputControls, /<select\b/);
 });
 
 test('New file preview quotes frontmatter values and preserves Markdown without inventing a filename', async () => {
@@ -567,7 +673,7 @@ test('phone navigation markup uses the shared route, upload input, filters and s
   assert.match(html, /@click.stop="archiveOpenRow\(row\)" class="archive-row-title/);
 });
 
-test('an optional branch input left blank keeps the path row and does not block create', async () => {
+test('an optional branch input left blank keeps the path row and does not block create', async t => {
   const { state } = harness({ reactive: true });
   state.configCache.pipelines = ['branch-opt'];
   state.configCache.pipeline_infos = [
@@ -580,10 +686,126 @@ test('an optional branch input left blank keeps the path row and does not block 
   assert.equal(state.createInputIssue(), '');
   assert.equal(state.createBlockReason(), 'Enter a repository path');
   state.createSetRepoField('path', '/repo');
+  assert.equal(state.createBlockReason(), 'Waiting for the preview');
+  state._createPreviewDelay = 0;
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(url, '/api/templates/preview');
+    assert.deepEqual(JSON.parse(opts.body), { template: 'local', path: '/repo', status: 'open' });
+    return { ok: true, status: 200, json: async () => ({ title: 'Local work', body: 'Work.', blockers: [], warnings: [], preview_token: 'token' }) };
+  });
+  await state.syncCreateTemplatePreview();
   assert.equal(state.createBlockReason(), '');
   assert.deepEqual({ ...state.createInputsPayload() }, {});
 
   state.editCreateBranch(state.createForm.gitBranch, 'branch', 'feature/x');
   assert.equal(state.createTemplateNeedsPath(), false, 'a typed branch owns the checkout');
   assert.equal(state.createBlockReason(), 'Choose a project for the branch');
+});
+
+test('a file input previews its digest and uploads the bytes only on creation', async t => {
+  const { state } = harness({ reactive: true });
+  state._createPreviewDelay = 0;
+  state.navigateDestination = async () => {};
+  state.configCache.pipelines = ['handoff'];
+  state.configCache.pipeline_infos = [{ name: 'handoff', inputs: [{ id: 'design', label: 'Design', type: 'file', required: true }] }];
+  state.configCache.templates = [{ id: 'implement-handoff', name: 'Handoff', pipeline: 'handoff', title: 'Build', body: '' }];
+  await state.gotoView('new');
+  state.chooseCreateTemplate('implement-handoff');
+  state.createSetRepoField('path', '/repo');
+  const input = state.createInputs()[0];
+  assert.equal(state.createBlockReason(), 'Choose a file for Design');
+  assert.match(state.createInputControls, /type="file"/);
+
+  const bytes = new Uint8Array([0x50, 0x4b, 3, 4, 0, 0xff, 0x0d, 0x0a]);
+  const file = new File([bytes], 'chat-settings.zip', { type: 'application/zip' });
+  const digest = Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    requests.push(url.split('?')[0]);
+    if (url.startsWith('/api/attachments?')) {
+      const q = new URL(url, 'http://127.0.0.1').searchParams;
+      assert.deepEqual([q.get('name'), q.get('size'), q.get('sha256')], ['chat-settings.zip', '8', digest]);
+      assert.equal(opts.headers['Content-Type'], 'application/octet-stream');
+      assert.deepEqual(new Uint8Array(await opts.body.arrayBuffer()), bytes);
+      return { ok: true, status: 201, json: async () => ({ upload_id: 'u'.repeat(32) }) };
+    }
+    const body = JSON.parse(opts.body);
+    if (url === '/api/templates/preview') {
+      assert.deepEqual(body.inputs, { design: { name: 'chat-settings.zip', size: 8, sha256: digest } });
+      return { ok: true, status: 200, json: async () => ({ title: 'Build', body: '', warnings: [], blockers: [], preview_token: 'tok' }) };
+    }
+    assert.equal(url, '/api/templates/create');
+    assert.deepEqual(body.inputs, { design: { name: 'chat-settings.zip', size: 8, sha256: digest, upload: 'u'.repeat(32) } });
+    assert.equal(body.preview_token, 'tok');
+    return { ok: true, status: 201, json: async () => ({ id: 'kon-file' }) };
+  });
+  await state.createPickFile(input, { name: 'big.zip', size: 100 * 1024 * 1024 + 1 });
+  assert.equal(state.createBlockReason(), 'big.zip is larger than the 100 MiB limit');
+  const reading = state.createPickFile(input, file);
+  assert.equal(state.createBlockReason(), 'Reading chat-settings.zip');
+  await reading;
+  assert.match(state.createFileStatus(input), /chat-settings\.zip · 8 bytes · sha256 [0-9a-f]{12}… · uploaded when you create/);
+  await state.syncCreateTemplatePreview();
+  assert.deepEqual(requests, ['/api/templates/preview'], 'a preview sends no bytes');
+  assert.match(state.createPreviewYaml, /^ {4}type: file$/m);
+  assert.equal(await state.submitCreateTicket(), true);
+  assert.deepEqual(requests, ['/api/templates/preview', '/api/attachments', '/api/templates/create']);
+
+});
+
+test('a refused upload creates no ticket', async t => {
+  const { state } = harness({ reactive: true });
+  state._createPreviewDelay = 0;
+  state.configCache.pipelines = ['handoff'];
+  state.configCache.pipeline_infos = [{ name: 'handoff', inputs: [{ id: 'design', label: 'Design', type: 'file', required: true }] }];
+  state.configCache.templates = [{ id: 'implement-handoff', name: 'Handoff', pipeline: 'handoff', title: 'Build', body: '' }];
+  await state.gotoView('new');
+  state.chooseCreateTemplate('implement-handoff');
+  state.createSetRepoField('path', '/repo');
+  await state.createPickFile(state.createInputs()[0], new File([new Uint8Array([1, 2, 3])], 'a.zip'));
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url.split('?')[0]);
+    if (url === '/api/templates/preview') return { ok: true, status: 200, json: async () => ({ title: 'Build', warnings: [], blockers: [], preview_token: 'tok' }) };
+    return { ok: false, status: 400, json: async () => ({ error: 'upload has 2 bytes, expected 3' }) };
+  });
+  await state.syncCreateTemplatePreview();
+  assert.equal(await state.submitCreateTicket(), false);
+  assert.deepEqual(requests, ['/api/templates/preview', '/api/attachments']);
+  assert.equal(state.createError, 'Could not upload a.zip: upload has 2 bytes, expected 3. No ticket was created.');
+});
+
+test('a failed reference recheck is shown in its own input, not the checkout field', async t => {
+  const { state } = harness({ reactive: true });
+  state._createPreviewDelay = 0;
+  state.navigateDestination = async () => {};
+  state.configCache.pipelines = ['review-pr'];
+  state.configCache.pipeline_infos = [{ name: 'review-pr', inputs: [
+    { id: 'existing', label: 'Pull request', type: 'github_pr', required: true },
+    { id: 'upstream', label: 'Upstream', type: 'github_pr_ref', required: true },
+  ] }];
+  state.configCache.templates = [{ id: 'port', name: 'Port', pipeline: 'review-pr', title: 'Port', body: '' }];
+  await state.gotoView('new');
+  state.chooseCreateTemplate('port');
+  const upstream = { ...pr, url: 'https://github.com/example-org/upstream/pull/7', number: 7, sha: 'abc1234' };
+  let previews = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.startsWith('/api/pr-lookup?')) {
+      const found = new URL(url, 'http://127.0.0.1').searchParams.get('url') === upstream.url ? upstream : pr;
+      return { json: async () => ({ status: 'found', pr: found }) };
+    }
+    assert.equal(url, '/api/templates/preview');
+    previews++;
+    return { ok: false, status: 409, json: async () => ({ status: 'changed', input: 'upstream', pr: { ...upstream, sha: 'def5678' },
+      error: 'The pull request changed after lookup.' }) };
+  });
+  await state.changeCreatePR(state.createForm.pr, pr.url);
+  const ref = state.createPRRefField(state.createInputs()[1].key);
+  await state.changeCreatePRRef(ref, upstream.url);
+  await state.syncCreateTemplatePreview();
+  assert.equal(previews, 1);
+  assert.equal(state.createForm.pr.status, 'found', 'the checkout lookup is untouched');
+  assert.equal(state.createForm.pr.pr.sha, pr.sha);
+  assert.equal(ref.status, 'changed');
+  assert.notEqual(state.createServerPreview?.status, 'loading', 'the preview does not stay loading');
 });

@@ -14,7 +14,7 @@ import { NOTIFY_MODES, notifyModeFor } from './notify.js';
 // logs a warning (internal/daemon/reload.go, pinRestartOnly), so a save that
 // touches one must not claim the change took effect.
 const SETTINGS_RESTART_ONLY = [
-  'tickets_dir', 'secondary_tickets_dirs', 'worktrees_dir', 'logs_dir', 'instance_name',
+  'tickets_dir', 'secondary_tickets_dirs', 'worktrees_dir', 'logs_dir', 'attachments_dir', 'instance_name',
   'web.host', 'web.listen_hosts', 'web.port', 'web.token', 'plannotator.reviews_dir',
 ];
 
@@ -119,6 +119,7 @@ const SETTINGS_SECTIONS = [
   { key: 'agents', label: 'agents', blurb: 'The coding-agent commands Kontora can launch. Stages, projects and chats pick one by name.' },
   { key: 'stages', label: 'stages', blurb: 'Prompt templates. Stages in a workflow share one git worktree.' },
   { key: 'pipelines', label: 'workflows', blurb: 'Stages wired to agents, with a routing rule per step.' },
+  { key: 'templates', label: 'templates', blurb: 'Ticket templates for New ticket, the command palette and Continue work.' },
   { key: 'statuses', label: 'statuses', blurb: 'Extra board columns a workflow step can route to.' },
   { key: 'projects', label: 'projects', blurb: 'Defaults a new ticket picks up from the repo it points at.' },
   { key: 'web', label: 'web', blurb: 'Where the daemon listens and how clients authenticate.' },
@@ -132,7 +133,7 @@ const SETTINGS_SECTIONS = [
 // of them, in the order the rail shows them.
 const SETTINGS_NAV_GROUPS = [
   { title: 'runtime', hue: 'indigo', keys: ['general', 'environment', 'web'] },
-  { title: 'orchestration', hue: 'cyan', keys: ['agents', 'stages', 'pipelines', 'statuses', 'projects'] },
+  { title: 'orchestration', hue: 'cyan', keys: ['agents', 'stages', 'pipelines', 'templates', 'statuses', 'projects'] },
   { title: 'human in the loop', hue: 'mauve', keys: ['assistant', 'plannotator', 'notifications'] },
   { title: 'interface', hue: 'green', keys: ['display'] },
 ];
@@ -317,6 +318,9 @@ export function kontoraSettings() {
     settingsLoadError: '',
     settingsNewStage: '',
     settingsNewStageOpen: false,
+    // A template is edited as the YAML under templates.<id>.
+    settingsNewTemplateID: '',
+    settingsOpenTemplate: null,
     settingsNewEnvOpen: false,
     settingsNewEnvKey: '',
     settingsNewStatus: '',
@@ -488,7 +492,7 @@ export function kontoraSettings() {
     },
 
     _settingsHasDrafts() {
-      return [this.settingsNewStage, this.settingsNewEnvKey, this.settingsNewStatus,
+      return [this.settingsNewStage, this.settingsNewTemplateID, this.settingsNewEnvKey, this.settingsNewStatus,
         this.settingsNewChannelName, ...Object.values(this.settingsNewHeaderKey),
         ...Object.values(this.settingsNewPerAgentKey)].some(value => !!value);
     },
@@ -546,6 +550,10 @@ export function kontoraSettings() {
       }
       const wanted = cfg.general.default_agent;
       if (wanted && !Object.hasOwn(cfg.agents, wanted)) add(['default_agent'], `default_agent "${wanted}": not found in agents`);
+      for (const id of Object.keys(cfg.templates || {})) {
+        const problem = this.settingsTemplateIssue(id);
+        if (problem) add(['templates', id], `template "${id}": ${problem}`);
+      }
       const projectNames = new Set();
       const duplicateNames = new Set();
       for (const { name } of Object.values(cfg.projects)) {
@@ -929,6 +937,8 @@ export function kontoraSettings() {
       this._settingsCancelRead();
       this.settingsNewStage = '';
       this.settingsNewStageOpen = false;
+      this.settingsNewTemplateID = '';
+      this.settingsOpenTemplate = null;
       this.settingsNewEnvKey = '';
       this.settingsNewEnvOpen = false;
       this.settingsNewStatus = '';
@@ -1087,6 +1097,39 @@ export function kontoraSettings() {
 
     settingsToggleStage(name) {
       this.settingsOpenStage = this.settingsOpenStage === name ? null : name;
+    },
+
+    settingsTemplateIDs() {
+      return Object.keys(this.settingsConfig?.templates || {}).sort();
+    },
+
+    settingsToggleTemplate(id) {
+      this.settingsOpenTemplate = this.settingsOpenTemplate === id ? null : id;
+    },
+
+    // A new template starts with the fields config.Validate requires.
+    settingsAddTemplate() {
+      if (this.settingsSaving || !this.settingsConfig) return;
+      const id = (this.settingsNewTemplateID || '').trim();
+      if (!SETTINGS_TEMPLATE_ID.test(id) || Object.hasOwn(this.settingsConfig.templates, id)) return;
+      const pipeline = this.settingsPipelineNames?.()[0] || '';
+      this.settingsConfig.templates[id] = `name: ${JSON.stringify(id)}\npipeline: ${JSON.stringify(pipeline)}\ntitle: ${JSON.stringify(id)}\nbody: ''\n`;
+      this.settingsOpenTemplate = id;
+      this.settingsNewTemplateID = '';
+    },
+
+    settingsRemoveTemplate(id) {
+      if (this.settingsSaving || !this.settingsConfig || !Object.hasOwn(this.settingsConfig.templates, id)) return;
+      delete this.settingsConfig.templates[id];
+      if (this.settingsOpenTemplate === id) this.settingsOpenTemplate = null;
+    },
+
+    // The first problem with a template's YAML, or ''. The daemon checks the
+    // template itself when the save reaches it.
+    settingsTemplateIssue(id) {
+      const text = this.settingsConfig?.templates?.[id];
+      if (typeof text !== 'string' || !this._settingsYAML) return '';
+      return settingsTemplateProblem(this._settingsYAML, text);
     },
 
     settingsAddStage() {
@@ -1493,7 +1536,7 @@ export function kontoraSettings() {
 
     settingsSectionIcon(key) {
       const icons = { general: 'settings-2', environment: 'braces', web: 'server', agents: 'bot',
-        stages: 'file-text', pipelines: 'workflow', statuses: 'kanban', projects: 'folder',
+        stages: 'file-text', pipelines: 'workflow', templates: 'file-code', statuses: 'kanban', projects: 'folder',
         assistant: 'message-circle', plannotator: 'file-diff', notifications: 'bell', display: 'palette' };
       return '#settings-icon-' + (Object.hasOwn(icons, key) ? icons[key] : 'settings-2');
     },
@@ -2002,6 +2045,7 @@ export function kontoraSettings() {
         return [agent ? `default ${agent}` : 'no default', kinds].filter(Boolean).join(' · ');
       }
       if (key === 'stages') return plural(this.settingsStageNames().length, 'prompt template', 'prompt templates');
+      if (key === 'templates') return plural(this.settingsTemplateIDs().length, 'ticket template', 'ticket templates');
       if (key === 'pipelines') {
         const names = this.settingsPipelineNames();
         const graphs = names.filter(p => !Array.isArray(cfg.pipelines[p])).length;
@@ -2354,6 +2398,7 @@ export function kontoraSettings() {
       if (key === 'agents') return Object.keys(cfg.agents).length;
       if (key === 'stages') return Object.keys(cfg.stages).length;
       if (key === 'pipelines') return Object.keys(cfg.pipelines).length;
+      if (key === 'templates') return Object.keys(cfg.templates || {}).length;
       if (key === 'projects') return Object.keys(cfg.projects).length;
       if (key === 'notifications') return Object.keys(cfg.notifications.channels).length;
       if (key === 'statuses') return SETTINGS_BUILTIN_STATUSES.length + cfg.statuses.length;
@@ -2509,10 +2554,58 @@ function settingsDocumentModel(yaml, doc) {
   const raw = doc.toJS() || {};
   const strings = settingsYAMLStringView(yaml, doc) || {};
   const web = settingsWebYAML(yaml, doc);
-  return settingsModel(raw, strings, {
+  const model = settingsModel(raw, strings, {
     listenHosts: settingsWebListenHosts(yaml, doc, web),
     ...settingsWebToken(yaml, doc, web),
   });
+  model.templates = settingsTemplateTexts(yaml, doc, raw);
+  return model;
+}
+
+const SETTINGS_TEMPLATE_ID = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+
+// Each template's own YAML, comments included. A template that uses an
+// alias from elsewhere in the file is shown resolved.
+function settingsTemplateTexts(yaml, doc, raw) {
+  const out = Object.create(null);
+  const templates = doc.get('templates', true);
+  if (!yaml.isMap(templates)) return out;
+  for (const pair of templates.items) {
+    const id = settingsYAMLString(yaml, doc, pair.key);
+    if (typeof id !== 'string') continue;
+    let text;
+    try {
+      const part = new yaml.Document();
+      part.contents = pair.value;
+      text = String(part);
+    } catch (_) {
+      text = yaml.stringify(raw.templates?.[id] ?? {});
+    }
+    out[id] = text;
+  }
+  return out;
+}
+
+function settingsTemplateProblem(yaml, text) {
+  const part = yaml.parseDocument(text, { prettyErrors: false });
+  if (part.errors.length) return 'the YAML does not parse: ' + part.errors[0].message.split('\n')[0];
+  if (!yaml.isMap(part.contents)) return 'a template must be a YAML mapping';
+  return '';
+}
+
+// Replaces templates.<id> with the edited YAML, or removes it.
+function settingsApplyTemplate(yaml, doc, id, text) {
+  const templates = doc.get('templates', true);
+  if (text === undefined) {
+    if (yaml.isMap(templates)) templates.delete(id);
+    return;
+  }
+  const problem = settingsTemplateProblem(yaml, text);
+  if (problem) throw new Error(`template ${JSON.stringify(id)}: ${problem}`);
+  const part = yaml.parseDocument(text);
+  if (templates == null || (yaml.isScalar(templates) && templates.value === null)) doc.set('templates', doc.createNode({}));
+  else if (!yaml.isMap(templates)) throw new Error('templates must be a literal YAML mapping');
+  doc.setIn(['templates', id], part.contents);
 }
 
 function settingsYAMLLocation(doc, node) {
@@ -2710,6 +2803,7 @@ function settingsModel(raw, strings, webConnection) {
     agents: Object.create(null),
     stages: Object.create(null),
     pipelines: Object.create(null),
+    templates: Object.create(null),
     projects: Object.create(null),
     statuses: (strings.statuses || []).filter(status => status != null && status !== 'human_review'),
     web: { host: str(raw.web?.host), port: str(raw.web?.port), ...webConnection },
@@ -3134,6 +3228,7 @@ function settingsFlatten(cfg) {
   out.summary_model = settingsPerAgentFlat(cfg.summary_model);
   out.summary_effort = settingsPerAgentFlat(cfg.summary_effort);
   for (const [k, v] of Object.entries(cfg.environment)) out[`environment.${k}`] = v;
+  for (const [id, text] of Object.entries(cfg.templates || {})) out[`templates.${id}`] = text;
   for (const [name, agent] of Object.entries(cfg.agents)) {
     out[`agents.${name}.binary`] = agent.binary;
     out[`agents.${name}.effort`] = agent.effort;
@@ -3211,6 +3306,11 @@ function settingsDiffLines(before, after) {
 // block and keeps its trailing comment.
 function settingsApply(yaml, doc, cfg, baseline, resolved) {
   for (const path of settingsWritePaths(doc, cfg, baseline)) {
+    if (path.startsWith('templates.')) {
+      const id = path.slice('templates.'.length);
+      settingsApplyTemplate(yaml, doc, id, Object.hasOwn(cfg.templates, id) ? cfg.templates[id] : undefined);
+      continue;
+    }
     if (path === 'secondary_tickets_dirs') {
       settingsApplySecondaryFolders(yaml, doc, path, cfg.general[path], resolved?.get(path));
       continue;

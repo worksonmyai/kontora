@@ -4,7 +4,7 @@ import { termState } from './terminal.js';
 import { parseBotsRoute } from './bots.js';
 import { ownCardMenuPlacement } from './board.js';
 
-const SETTINGS_ROUTE_KEYS = ['general', 'environment', 'agents', 'stages', 'pipelines', 'projects',
+const SETTINGS_ROUTE_KEYS = ['general', 'environment', 'agents', 'stages', 'pipelines', 'templates', 'projects',
   'web', 'assistant', 'plannotator', 'notifications', 'statuses', 'display'];
 const HISTORY_KEY = '__kontoraHistory';
 const HISTORY_DESTINATION = Symbol('settings history destination');

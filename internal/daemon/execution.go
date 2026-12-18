@@ -277,7 +277,7 @@ func (d *Daemon) claimExecution(ctx context.Context, cfg *config.Config, id stri
 			return err
 		}
 		t := st.Ticket
-		if ctx.Err() != nil || !t.Kontora || t.Status != ticket.StatusTodo || t.IsPassiveEpic() || t.HasOwnershipMetadata() {
+		if ctx.Err() != nil || !t.Kontora || t.Status != ticket.StatusTodo || t.IsPassiveEpic() || t.HasOwnershipMetadata() || t.ActionRun != nil {
 			return errExecutionChanged
 		}
 		if t.Path != before.Path || t.Branch != before.Branch || t.AnnotationReturnStatus != before.AnnotationReturnStatus {
@@ -377,4 +377,11 @@ func pickupDependenciesResolved(cfg *config.Config, repo app.MutationRepository,
 		}
 	}
 	return true
+}
+
+func refuseActionRun(t *ticket.Ticket, verb string) error {
+	if err := ticket.RefuseActionRun(t, verb); err != nil {
+		return fmt.Errorf("%w: %w", web.ErrInvalidState, err)
+	}
+	return nil
 }

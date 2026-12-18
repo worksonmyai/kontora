@@ -30,9 +30,14 @@ func TestRender(t *testing.T) {
 				"pull_request":  ticket.GitHubPRInput{Number: 42, Branch: "feature/widget", Title: "untrusted PR title"},
 				"target":        "server",
 				"template_only": "not a workflow input",
+				"dry_run":       false,
+				"notes":         "  first\n  second",
+				"upstream": ticket.GitHubPRRefInput{URL: "https://github.com/example/repo/pull/7", Repo: "example/repo", Number: 7,
+					Title: "untrusted", State: "merged", HeadRepo: "someone/repo", HeadBranch: "main", HeadSHA: "4444", BaseBranch: "main"},
+				"handoff": ticket.FileInput{ID: "f1", Name: "chat.zip", Size: 3, SHA256: "abc", MediaType: "application/zip"},
 				"merge": ticket.GitBranchInput{Project: "repo", Branch: "feature/merge", Source: ticket.BranchSourceLocal,
 					SHA: "1111", OriginSHA: "2222", Base: "main", BaseSHA: "3333"},
-			}, []string{"pull_request", "target", "merge"}),
+			}, []string{"pull_request", "target", "merge", "dry_run", "notes", "handoff", "upstream"}, map[string]string{"handoff": "/logs/abc-123/files/i1/handoff/chat.zip"}),
 		},
 	}
 
@@ -76,6 +81,21 @@ func TestRender(t *testing.T) {
 			name: "workflow inputs",
 			tmpl: `PR #{{ .Ticket.Inputs.pull_request.Number }} on {{ .Ticket.Inputs.pull_request.Branch }}: {{ .Ticket.Inputs.target }}{{ with .Ticket.Inputs.template_only }} {{ . }}{{ end }}`,
 			want: "PR #42 on feature/widget: server",
+		},
+		{
+			name: "boolean and textarea inputs",
+			tmpl: `{{ if .Ticket.Inputs.dry_run }}dry{{ else }}live{{ end }}|{{ .Ticket.Inputs.notes }}`,
+			want: "live|  first\n  second",
+		},
+		{
+			name: "pull request reference",
+			tmpl: `{{ with .Ticket.Inputs.upstream }}#{{ .Number }} {{ .State }} {{ .Fork }}:{{ .Branch }} {{ .SHA }}{{ end }}`,
+			want: "#7 merged someone/repo:main 4444",
+		},
+		{
+			name: "file input",
+			tmpl: `{{ with .Ticket.Inputs.handoff }}{{ .Path }} {{ .Name }} {{ .Size }} {{ .SHA256 }} {{ .MediaType }}{{ end }}`,
+			want: "/logs/abc-123/files/i1/handoff/chat.zip chat.zip 3 abc application/zip",
 		},
 		{
 			name: "branch input",

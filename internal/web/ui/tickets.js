@@ -31,6 +31,21 @@ function projectMembership(config) {
   return JSON.stringify([home, entries]);
 }
 
+// The event stream drops the extra outputs and captures of older runs. A
+// run's report never changes, so keep what the detail fetch already read.
+export function keepReportedOutputs(previous, next) {
+  if (!Array.isArray(previous) || !Array.isArray(next)) return next;
+  let changed = false;
+  const rows = next.map((row, i) => {
+    const old = previous[i];
+    if (!row?.invocation_id || old?.invocation_id !== row.invocation_id || (!old.captures && !old.outputs)) return row;
+    if ((row.captures || !old.captures) && JSON.stringify(row.outputs || null).length >= JSON.stringify(old.outputs || null).length) return row;
+    changed = true;
+    return { ...row, outputs: old.outputs, captures: old.captures };
+  });
+  return changed ? rows : next;
+}
+
 function copyWithSelection(text) {
   const field = document.createElement('textarea');
   const previous = document.activeElement;
@@ -964,6 +979,7 @@ export function kontoraTickets() {
 
     _mergeDetailProjection(previous, update) {
       var merged = { ...update };
+      if ('history' in merged) merged.history = keepReportedOutputs(previous.history, update.history);
       ['body', 'description', 'description_tail'].forEach(key => {
         if (key in previous) merged[key] = previous[key];
       });
@@ -1079,7 +1095,7 @@ export function kontoraTickets() {
             // `kontora note` or a daemon pause has to land even while the body
             // is being typed into. Notes are not an edited field.
             this.selectedTicket.notes = ticket.notes;
-            this.selectedTicket.history = ticket.history;
+            this.selectedTicket.history = keepReportedOutputs(this.selectedTicket.history, ticket.history);
           } else {
             this.selectedTicket = this._mergeDetailProjection(this.selectedTicket, ticket);
           }

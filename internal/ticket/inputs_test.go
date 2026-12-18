@@ -121,3 +121,110 @@ func TestTicketInputsRejectAmbiguousCheckout(t *testing.T) {
 		})
 	}
 }
+
+func TestTicketScalarInputsSurviveEdits(t *testing.T) {
+	example := "  indented example\n\tsecond: line\n\nlast line  \n"
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{"indented textarea", example},
+		{"leading blank line", "\n  starts blank"},
+		{"explicit false", false},
+		{"true", true},
+		{"text that looks boolean", "false"},
+		{"ticket reference", "kon-abcd"},
+		{"choice", "high"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tkt, err := ParseBytes([]byte("---\nid: tst-scalar\nstatus: open\n---\n# Scalar\n"))
+			require.NoError(t, err)
+			require.NoError(t, tkt.SetField("inputs", InputValues{"value": tc.value, "pr": GitHubPRInput{URL: "https://github.com/example/repo/pull/1", Number: 1}}))
+			raw, err := tkt.Marshal()
+			require.NoError(t, err)
+			restored, err := ParseBytes(raw)
+			require.NoError(t, err)
+			require.Equal(t, tc.value, restored.Inputs["value"])
+			require.Equal(t, "pr", restored.Inputs.CheckoutInputID())
+
+			wire, err := json.Marshal(restored.Inputs)
+			require.NoError(t, err)
+			var decoded InputValues
+			require.NoError(t, json.Unmarshal(wire, &decoded))
+			require.Equal(t, restored.Inputs, decoded)
+		})
+	}
+}
+
+func TestTicketTextareaKeepsItsFinalNewlineAsTheLastField(t *testing.T) {
+	for _, value := range []string{"one line\n", "first\nsecond\n", "ends blank\n\n"} {
+		tkt, err := ParseBytes([]byte("---\nid: tst-text\nstatus: open\n---\n# Text\n"))
+		require.NoError(t, err)
+		require.NoError(t, tkt.SetField("inputs", InputValues{"notes": value}))
+		raw, err := tkt.Marshal()
+		require.NoError(t, err)
+		require.Contains(t, string(raw), "notes: \"", "inputs is the last frontmatter key")
+		restored, err := ParseBytes(raw)
+		require.NoError(t, err)
+		require.Equal(t, value, restored.Inputs["notes"], string(raw))
+	}
+}
+
+func TestTicketInputsRejectUnknownScalars(t *testing.T) {
+	for _, source := range []string{"inputs:\n  count: 3\n", "inputs:\n  list: [a]\n"} {
+		_, err := ParseBytes([]byte("---\nid: tst-bad\nstatus: open\n" + source + "---\n# Bad\n"))
+		require.ErrorContains(t, err, "expected text, a boolean")
+	}
+	var values InputValues
+	require.ErrorContains(t, json.Unmarshal([]byte(`{"count":3}`), &values), "expected text, a boolean")
+}
+
+func TestTicketFileInputRoundTrip(t *testing.T) {
+	file := FileInput{ID: "0123456789abcdef0123456789abcdef", Name: "chat settings.zip", Size: 1234,
+		SHA256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", MediaType: "application/zip"}
+	tkt, err := ParseBytes([]byte("---\nid: tst-file\nstatus: open\n---\n# File\n"))
+	require.NoError(t, err)
+	require.NoError(t, tkt.SetField("inputs", InputValues{"handoff": file, "design": FileInput{Name: "b.png", Size: 1, SHA256: file.SHA256},
+		"pr": GitHubPRInput{URL: "https://github.com/example/repo/pull/1", Number: 1}}))
+	raw, err := tkt.Marshal()
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "type: file")
+	restored, err := ParseBytes(raw)
+	require.NoError(t, err)
+	require.Equal(t, file, restored.Inputs["handoff"])
+	require.Len(t, restored.Inputs.Files(), 2)
+	require.Equal(t, "pr", restored.Inputs.CheckoutInputID(), "files are not checkout inputs")
+	wire, err := json.Marshal(restored.Inputs)
+	require.NoError(t, err)
+	var decoded InputValues
+	require.NoError(t, json.Unmarshal(wire, &decoded))
+	require.Equal(t, restored.Inputs, decoded)
+}
+
+func TestTicketPRReferenceRoundTrip(t *testing.T) {
+	ref := GitHubPRRefInput{URL: "https://github.com/example/repo/pull/7", Repo: "example/repo", Number: 7, Title: "Upstream fix",
+		State: "merged", HeadRepo: "someone/repo", HeadBranch: "main", HeadSHA: "0123456789abcdef0123456789abcdef01234567", BaseBranch: "main"}
+	tkt, err := ParseBytes([]byte("---\nid: tst-ref\nstatus: open\n---\n# Ref\n"))
+	require.NoError(t, err)
+	pr := GitHubPRInput{URL: "https://github.com/example/repo/pull/1", Number: 1, Branch: "feature"}
+	require.NoError(t, tkt.SetField("inputs", InputValues{"upstream": ref, "other": ref, "pr": pr}))
+	raw, err := tkt.Marshal()
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "type: github_pr_ref")
+	restored, err := ParseBytes(raw)
+	require.NoError(t, err)
+	require.Equal(t, ref, restored.Inputs["upstream"])
+	require.Len(t, restored.Inputs.PullRequestRefs(), 2, "references do not count toward the one-checkout limit")
+	require.Equal(t, "pr", restored.Inputs.CheckoutInputID())
+	require.Equal(t, pr, *restored.PullRequest(), "a reference never becomes the checkout pull request")
+	wire, err := json.Marshal(restored.Inputs)
+	require.NoError(t, err)
+	require.Contains(t, string(wire), `"type":"github_pr_ref"`)
+	var decoded InputValues
+	require.NoError(t, json.Unmarshal(wire, &decoded))
+	require.Equal(t, restored.Inputs, decoded)
+
+	onlyRef := InputValues{"upstream": ref}
+	require.False(t, onlyRef.HasCheckoutInput())
+	require.Nil(t, onlyRef.PullRequest())
+}

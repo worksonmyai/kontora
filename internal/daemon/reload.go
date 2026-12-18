@@ -278,6 +278,11 @@ func (d *Daemon) pinRestartOnly(cur, next *config.Config) {
 		warn("logs_dir", cur.LogsDir, next.LogsDir)
 		next.LogsDir = cur.LogsDir
 	}
+	// A change would strand every attached file, like logs_dir.
+	if next.AttachmentsDir != cur.AttachmentsDir {
+		warn("attachments_dir", cur.AttachmentsDir, next.AttachmentsDir)
+		next.AttachmentsDir = cur.AttachmentsDir
+	}
 	if next.PluginsDir != cur.PluginsDir {
 		warn("plugins_dir", cur.PluginsDir, next.PluginsDir)
 		next.PluginsDir = cur.PluginsDir

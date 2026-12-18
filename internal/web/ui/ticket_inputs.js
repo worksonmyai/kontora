@@ -3,14 +3,18 @@ import { applyBranchResult, branchInputValue, branchReady, editBranchField, look
 import { ticketInputBranchMarkup, ticketInputPRMarkup } from './detail_markup/inputs.js';
 
 const editableStatuses = ['open', 'todo', 'paused', 'human_review'];
-const lookupFailures = new Set(['invalid', 'unconfigured', 'merged', 'closed', 'fork', 'notfound', 'auth', 'network', 'changed']);
+const lookupFailures = new Set(['invalid', 'unconfigured', 'merged', 'closed', 'fork', 'notfound', 'auth', 'network', 'changed', 'unverifiable']);
 const branchFailures = new Set(['invalid', 'unsafe', 'missing', 'behind', 'diverged', 'occupied', 'unconfigured', 'network', 'changed']);
 const prRefs = ['path', 'branch', 'base_branch'];
 const checkoutTypes = new Set(['github_pr', 'git_branch']);
+const scalarTypes = new Set(['text', 'textarea', 'choice', 'boolean', 'url', 'ticket']);
 const branchKeys = ['project', 'branch', 'source', 'sha', 'origin_sha', 'base', 'base_sha'];
 const textPresent = value => typeof value === 'string' && !!value.trim();
 const isBranch = value => value !== null && typeof value === 'object' && value.type === 'git_branch';
-const isPR = value => value !== null && typeof value === 'object' && typeof value.url === 'string' && !isBranch(value);
+const isFile = value => value !== null && typeof value === 'object' && value.type === 'file';
+// A pull request reference never selects the checkout.
+const isRef = value => value !== null && typeof value === 'object' && value.type === 'github_pr_ref';
+const isPR = value => value !== null && typeof value === 'object' && typeof value.url === 'string' && !isBranch(value) && !isFile(value) && !isRef(value);
 const ownInput = (inputs, id) => inputs && Object.hasOwn(inputs, id) ? inputs[id] : undefined;
 const sameBranch = (a, b) => branchKeys.every(key => (a?.[key] || '') === (b?.[key] || ''));
 
@@ -31,7 +35,13 @@ export function workflowInputs(config, workflow) {
 }
 
 function inputPresent(definition, value) {
-  if (definition.type === 'text') return textPresent(value);
+  if (definition.type === 'boolean') return typeof value === 'boolean';
+  if (definition.type === 'file') return isFile(value) && /^[0-9a-f]{32}$/.test(value.id || '') && textPresent(value.sha256);
+  if (definition.type === 'choice') return textPresent(value) && (definition.options || []).includes(value);
+  if (scalarTypes.has(definition.type)) return textPresent(value);
+  if (definition.type === 'github_pr_ref') {
+    return isRef(value) && !!safeTicketPRURL(value.url) && textPresent(value.head_sha) && textPresent(value.head_repo);
+  }
   if (definition.type === 'git_branch') {
     return isBranch(value) && textPresent(value.project) && textPresent(value.branch) && textPresent(value.base) &&
       textPresent(value.sha) && textPresent(value.base_sha) && ['local', 'origin'].includes(value.source);
@@ -59,20 +69,40 @@ function canUseLookup(field) {
     textPresent(field.pr?.head) && textPresent(field.pr?.base) && !!safeTicketPRURL(field.pr?.url || field.url);
 }
 
+function updatedRef(field) {
+  const { url, sha, head_repo, state } = field.pr;
+  return { url: safeTicketPRURL(url || field.url), sha, head_repo, state };
+}
+
 function updatedPR(field) {
   const pr = field.pr;
   return { url: safeTicketPRURL(pr.url || field.url), head: pr.sha, base: pr.base, expected_branch: pr.head, expected_path: pr.path };
 }
 
+// The form value of a stored scalar: booleans are edited as 'true' or 'false'.
+function scalarFormValue(saved) {
+  return typeof saved === 'boolean' ? String(saved) : typeof saved === 'string' ? saved : '';
+}
+
 function inputPatch(draft) {
   return Object.fromEntries(draft.rows.flatMap(row => {
-    if (row.type === 'text') return row.value !== (row.saved || '') ? [[row.id, row.value]] : [];
+    if (scalarTypes.has(row.type)) {
+      if (row.value === scalarFormValue(row.saved)) return [];
+      // An empty value removes the input; explicit false stays false.
+      if (row.type === 'boolean') return [[row.id, row.value === '' ? null : row.value === 'true']];
+      return [[row.id, row.value]];
+    }
     if (row.type === 'git_branch') {
       if (!row.branchEdited || !branchReady(row.field)) return [];
       const value = branchInputValue(row.field);
       return row.field.status === 'changed' || !isBranch(row.saved) || !sameBranch(value, row.saved) ? [[row.id, value]] : [];
     }
     if (!row.prEdited || !canUseLookup(row.field)) return [];
+    if (row.type === 'github_pr_ref') {
+      const value = updatedRef(row.field);
+      return row.field.status === 'changed' || !isRef(row.saved) || value.url !== safeTicketPRURL(row.saved.url) ||
+        value.sha !== row.saved.head_sha ? [[row.id, value]] : [];
+    }
     const value = updatedPR(row.field);
     // A changed result must be acknowledged even if GitHub moved back to the stored values.
     return row.field.status === 'changed' || value.url !== safeTicketPRURL(row.saved?.url) ||
@@ -82,6 +112,7 @@ function inputPatch(draft) {
 
 function inputStamp(value) {
   if (isBranch(value)) return JSON.stringify(branchKeys.map(key => value[key] || ''));
+  if (isRef(value)) return JSON.stringify([safeTicketPRURL(value.url), value.head_sha, value.head_repo]);
   return isPR(value) ? JSON.stringify([safeTicketPRURL(value.url), value.head, value.branch, value.base]) : value;
 }
 
@@ -112,6 +143,27 @@ export function kontoraTicketInputs() {
     ticketInputBranchMarkup(row, prefix) {
       return ticketInputBranchMarkup(row, prefix, this.ticketInputCurrentDraft()?.workflow);
     },
+    ticketInputOptions(row) {
+      if (row.type === 'boolean') return [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }];
+      return (row.options || []).map(value => ({ value, label: value }));
+    },
+    // A file is served only to this ticket, as a download.
+    ticketInputFileURL(row, ticket = this.selectedTicket) {
+      if (!isFile(row.saved) || !ticket?.id || this.isSecondary(ticket) || !/^[0-9a-f]{32}$/.test(row.saved.id || '')) return '';
+      return '/api/tickets/' + encodeURIComponent(ticket.id) + '/files/' + row.saved.id;
+    },
+    ticketInputRefText(row) {
+      const ref = row.saved;
+      if (!isRef(ref)) return '';
+      const head = (ref.head_repo && ref.head_repo !== ref.repo ? ref.head_repo + ':' : '') + (ref.head_branch || '');
+      return `${ref.state || 'open'} · ${head} → ${ref.base_branch || ''} · ${String(ref.head_sha || '').slice(0, 7)} reviewed`;
+    },
+    ticketInputDisplay(row) {
+      if (isFile(row.saved)) return `${row.saved.name} · ${row.saved.size} bytes · sha256 ${String(row.saved.sha256).slice(0, 12)}…`;
+      if (typeof row.saved === 'boolean') return row.saved ? 'Yes' : 'No';
+      if (scalarTypes.has(row.type) && textPresent(row.saved)) return row.saved;
+      return row.required ? 'Required · not set' : 'Not set';
+    },
 
     ticketRunInputBlock(ticket = this.selectedTicket) {
       if (!ticket?.pipeline || this.isSecondary(ticket) || ticket.kind === 'epic') return '';
@@ -128,10 +180,14 @@ export function kontoraTicketInputs() {
       const template = (this.configCache?.templates || []).find(item => item.id === ticket.template);
       // A template or an older workflow can leave inputs the current workflow does not declare.
       for (const [id, saved] of Object.entries(stored)) {
-        if (definitions.some(definition => definition.id === id) || !(isPR(saved) || isBranch(saved) || typeof saved === 'string')) continue;
-        const type = isPR(saved) ? 'github_pr' : isBranch(saved) ? 'git_branch' : 'text';
-        const label = template?.inputs?.find(input => input.id === id)?.label || inputLabel({ id, type });
-        rows.push({ id, label, type, saved });
+        if (definitions.some(definition => definition.id === id) ||
+            !(isPR(saved) || isRef(saved) || isBranch(saved) || isFile(saved) || typeof saved === 'string' || typeof saved === 'boolean')) continue;
+        const declared = template?.inputs?.find(input => input.id === id);
+        // Keep the template's type when it still matches the stored value.
+        const textType = declared && scalarTypes.has(declared.type) && declared.type !== 'boolean' ? declared.type : 'text';
+        const type = isPR(saved) ? 'github_pr' : isRef(saved) ? 'github_pr_ref' : isBranch(saved) ? 'git_branch' : isFile(saved) ? 'file' : typeof saved === 'boolean' ? 'boolean' : textType;
+        const label = declared?.label || inputLabel({ id, type });
+        rows.push({ id, label, type, saved, ...(type === 'choice' ? { options: declared.options } : {}) });
       }
       return rows;
     },
@@ -166,7 +222,8 @@ export function kontoraTicketInputs() {
 
     ticketStartInputEdit(trigger) {
       if (this.detailLoading || this.lifecycleBusy(this.selectedTicket) || !this.ticketInputsEditable() || this.ticketInputCurrentDraft()) return;
-      const rows = this.ticketInputRows();
+      // Files are fixed when the ticket is created.
+      const rows = this.ticketInputRows().filter(row => row.type !== 'file');
       if (!rows.length) return;
       // Edit only the checkout input the workflow declares, so a leftover
       // value cannot claim the ticket's path and branches.
@@ -188,6 +245,11 @@ export function kontoraTicketInputs() {
       if (!ticket || !this.editing || !this.editorCanEdit(ticket) || this.detailLoading || this.lifecycleBusy(ticket) ||
           this.editorClaimLocked() || next === (this.editForm.pipeline || '')) return;
       const missing = this.isSecondary(ticket) ? [] : missingInputs(workflowInputs(this.configCache, next), ticket.inputs);
+      const file = missing.find(input => input.type === 'file');
+      if (file) {
+        this.showToast?.(`${next} needs the file “${inputLabel(file)}”. Attach files when you create a ticket.`);
+        return;
+      }
       if (!missing.length) {
         this.resetTicketInputDraft();
         this.editForm.pipeline = next;
@@ -205,9 +267,10 @@ export function kontoraTicketInputs() {
         sequence: ++sequence, key: this.ticketKey(ticket), workflow, from: ticket.pipeline || '', pending: false, error: '',
         rows: definitions.map(input => {
           const saved = ownInput(ticket.inputs, input.id);
-          const field = input.type === 'github_pr' ? newPRField() : input.type === 'git_branch' ? newBranchField('', ticket.id) : null;
+          const field = input.type === 'github_pr' ? newPRField() : input.type === 'github_pr_ref' ? newPRField('reference') :
+            input.type === 'git_branch' ? newBranchField('', ticket.id) : null;
           return { ...input, label: inputLabel(input), saved, stamp: inputStamp(saved),
-            value: typeof saved === 'string' ? saved : '', prEdited: false, branchEdited: false, field };
+            value: scalarFormValue(saved), prEdited: false, branchEdited: false, field };
         }),
       };
       for (const row of this.ticketInputDraft.rows) {
@@ -216,6 +279,15 @@ export function kontoraTicketInputs() {
           continue;
         }
         if (!row.field) continue;
+        if (row.type === 'github_pr_ref') {
+          if (isRef(row.saved)) {
+            const { url, repo, number, title, state, head_repo, head_branch: head, head_sha: sha, base_branch: base } = row.saved;
+            row.field.url = url;
+            applyPRResult(row.field, { status: 'found', pr: { url, repo, number, title, state, head_repo, sha, head, base,
+              fork: head_repo !== repo ? head_repo : '' } });
+          }
+          continue;
+        }
         if (isPR(row.saved)) {
           const { url, repo, number, title, head: sha, branch: head, base } = row.saved;
           row.field.url = url;
@@ -233,7 +305,7 @@ export function kontoraTicketInputs() {
       if (!row) return;
       row.prEdited = true;
       draft.error = '';
-      return lookupPR(field, url);
+      return lookupPR(field, url, this.selectedTicket?.id || '');
     },
 
     _ticketInputBranchRow(field) {
@@ -304,9 +376,9 @@ export function kontoraTicketInputs() {
     ticketInputCanSave() {
       const draft = this.ticketInputCurrentDraft();
       if (!draft || draft.pending || this.detailLoading || this.lifecycleBusy(this.selectedTicket) || !this.ticketInputsEditable()) return false;
-      const ready = draft.rows.every(row => row.type === 'text' ? !row.required || textPresent(row.value) :
+      const ready = draft.rows.every(row => scalarTypes.has(row.type) ? !row.required || (row.type === 'boolean' ? row.value !== '' : textPresent(row.value)) :
         row.type === 'git_branch' ? branchReady(row.field) || (!row.required && !isBranch(row.saved) && row.field.status === 'empty' && !row.field.branch.trim()) :
-          canUseLookup(row.field) || (!row.required && !isPR(row.saved) && !row.field?.url.trim()));
+          canUseLookup(row.field) || (!row.required && !isPR(row.saved) && !isRef(row.saved) && !row.field?.url.trim()));
       return ready && (draft.workflow !== null || Object.keys(inputPatch(draft)).length > 0);
     },
 
@@ -369,7 +441,7 @@ export function kontoraTicketInputs() {
         return true;
       }
       if (!lookupFailures.has(data?.status)) return false;
-      const row = draft.rows.find(row => row.type === 'github_pr' && Object.hasOwn(inputs, row.id));
+      const row = draft.rows.find(row => ['github_pr', 'github_pr_ref'].includes(row.type) && Object.hasOwn(inputs, row.id));
       const url = safeTicketPRURL(data.pr?.url);
       if (!row || (url && url !== inputs[row.id].url)) return false;
       applyPRResult(row.field, data, row.field.pr);

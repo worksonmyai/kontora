@@ -131,6 +131,10 @@ func (d *Daemon) renderTicketPrompt(cfg *config.Config, tmpl string, t *ticket.T
 	for i, input := range inputs {
 		inputIDs[i] = input.ID
 	}
+	files, err := d.materializeTicketFiles(cfg, t)
+	if err != nil {
+		return "", err
+	}
 	rendered, err := prompt.RenderWithOptions(tmpl, prompt.Data{
 		Wake: wake,
 		Ticket: prompt.TicketData{
@@ -138,7 +142,7 @@ func (d *Daemon) renderTicketPrompt(cfg *config.Config, tmpl string, t *ticket.T
 			Title:       t.Title(),
 			Description: t.Body,
 			FilePath:    filePath,
-			Inputs:      prompt.WorkflowInputs(t.Inputs, inputIDs),
+			Inputs:      prompt.WorkflowInputs(t.Inputs, inputIDs, files),
 		},
 	}, wtPath, opts)
 	if err != nil {
@@ -549,7 +553,16 @@ type Daemon struct {
 	pendingOverrideCleanup map[string]terminalCleanupRequest
 	sem                    *slotPool
 	epicSem                *slotPool
-	managedDispatch        *managedDispatch
+	// actionRuns holds the in-place actions this process runs, by ticket ID.
+	actionRuns map[string]*ticketActionExecution
+	// retainedActionSlots keeps the agent slot of an action whose
+	// termination is unconfirmed, by action ID, until the operator releases it.
+	retainedActionSlots map[string]string
+	// actionLifetime is the daemon run context that in-place actions use.
+	actionLifetime atomic.Pointer[context.Context]
+	// linkFollowUp replaces LinkTickets for a new follow-up in tests.
+	linkFollowUp    func(id string, related []string) error
+	managedDispatch *managedDispatch
 	// waiting holds, per ticket, the question its running agent is blocked on,
 	// as the run's marker poller last read it. Only a live run has an entry.
 	waiting map[string]waitingState
@@ -868,6 +881,7 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	d.actionLifetime.Store(&ctx)
 
 	// Flush metrics after the workers finish and the plugin registry closes or reaches its shutdown deadline.
 	stopMetrics := d.startMetrics(ctx, cfg)
@@ -937,6 +951,7 @@ func (d *Daemon) run(ctx context.Context, ready chan<- struct{}) error {
 	stopAutomations := d.startAutomations(expandTilde(d.configuredTicketsDir))
 	defer stopAutomations()
 	d.recoverAutomationRuns()
+	d.recoverTicketActions()
 
 	d.applyEventConsumers(cfg)
 	d.events.Start(ctx)
@@ -2644,6 +2659,16 @@ func (d *Daemon) prepareLaunchWorktree(taskCtx context.Context, p prepareWorktre
 	if !d.executionCurrent(taskCtx, p.t, p.filePath) {
 		return "", "", false
 	}
+	if err := d.verifyTicketFiles(p.cfg, p.t); err != nil {
+		p.log.Error("attached file check failed", "err", err)
+		d.pauseExecution(taskCtx, p.t, p.filePath, "attached file check failed: "+err.Error())
+		return "", "", false
+	}
+	if err := recheckPullRequestReferences(taskCtx, p.cfg, p.t); err != nil {
+		p.log.Error("pull request reference check failed", "err", err)
+		d.pauseExecution(taskCtx, p.t, p.filePath, err.Error())
+		return "", "", false
+	}
 	repoPath, wtPath, created, err := d.createLaunchWorktree(taskCtx, p.cfg, p.t, p.branch, p.existingOnly)
 	if err != nil {
 		p.log.Error("create worktree failed", "path", repoPath, "err", err)
@@ -2794,6 +2819,7 @@ type agentRun struct {
 	OutcomeReason   string
 	ResultSummary   string
 	Outputs         *runoutput.Outputs
+	Captures        []runoutput.Capture
 	Reported        bool
 	ForcePause      bool
 	Verdict         string

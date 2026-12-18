@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/worksonmyai/kontora/internal/attachments"
 	"github.com/worksonmyai/kontora/internal/config"
+	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
 )
@@ -42,9 +45,52 @@ func Delete(cfg *config.Config, id string) error {
 			if err := guardTicketLaunch(cfg, st.Ticket, daemonActive, true); err != nil {
 				return err
 			}
-			return deleteTicketFile(dir, resolved)
+			if err := deleteTicketFile(dir, resolved); err != nil {
+				return err
+			}
+			return revokeTicketFiles(cfg, resolved)
 		})
 	})
+}
+
+// RemoveTicketCopies deletes the per-invocation copies of a deleted
+// ticket's attached files and the result files captured from its runs.
+// Logs and result records stay.
+func RemoveTicketCopies(cfg *config.Config, id string) error {
+	if cfg.LogsDir == "" || !ticket.IsSafeID(id) {
+		return nil
+	}
+	dir := filepath.Join(config.ExpandTilde(cfg.LogsDir), id)
+	return errors.Join(os.RemoveAll(filepath.Join(dir, "files")), session.RemoveCaptures(dir))
+}
+
+// revokeTicketFiles removes the ticket's attached files and their copies,
+// the same as a deletion through the daemon. The daemon also refuses to
+// serve the files of a ticket that no longer exists, so a failure here
+// leaves nothing readable.
+func revokeTicketFiles(cfg *config.Config, id string) error {
+	if err := RemoveTicketCopies(cfg, id); err != nil {
+		return fmt.Errorf("ticket deleted, but copies of its files were not removed: %w", err)
+	}
+	dir := config.ExpandTilde(cfg.AttachmentsDir)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	err := func() error {
+		identity, err := config.DirectoryIdentity(cfg.TicketsDir)
+		if err != nil {
+			return err
+		}
+		files, err := attachments.Open(dir, identity)
+		if err != nil {
+			return err
+		}
+		return files.RemoveTicket(id)
+	}()
+	if err != nil {
+		return fmt.Errorf("ticket deleted, but its attached files were not removed: %w", err)
+	}
+	return nil
 }
 
 func deleteTicketFile(ticketsDir, id string) error {

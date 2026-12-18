@@ -34,6 +34,9 @@ func (d *Daemon) workflowActionTicket(repo app.MutationRepository, id string) (*
 
 func (d *Daemon) checkWorkflowActionLocked(t *ticket.Ticket, reconcile bool) error {
 	id := t.ID
+	if err := refuseActionRun(t, "change the workflow of"); err != nil {
+		return err
+	}
 	if !t.Kontora || !d.config().Pipelines[t.Pipeline].IsGraph() || t.IsRunning() || t.Status == ticket.StatusArchived {
 		return fmt.Errorf("%w: workflow controls require an initialized, stopped graph ticket", web.ErrInvalidState)
 	}

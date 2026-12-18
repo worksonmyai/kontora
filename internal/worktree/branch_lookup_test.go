@@ -89,9 +89,20 @@ func TestLookupBranch(t *testing.T) {
 			pushed := f.pushSeed(t, "main", "first")
 			mustGit(t, f.repo, "fetch", "origin", testBranch+":"+testBranch)
 			f.pushSeed(t, pushed, "second")
+		}, want: want{status: BranchUnknown}},
+		{name: "local behind fetched origin", branch: testBranch, setup: func(t *testing.T, f branchFixture) {
+			pushed := f.pushSeed(t, "main", "first")
+			mustGit(t, f.repo, "fetch", "origin", testBranch+":"+testBranch)
+			f.pushSeed(t, pushed, "second")
+			mustGit(t, f.repo, "fetch", "origin")
 		}, want: want{status: BranchBehind}},
+		{name: "diverged from unfetched origin", branch: testBranch, setup: func(t *testing.T, f branchFixture) {
+			f.pushSeed(t, "main", "remote")
+			commitOn(t, f.repo, "refs/heads/"+testBranch, "main", "local")
+		}, want: want{status: BranchUnknown}},
 		{name: "diverged", branch: testBranch, setup: func(t *testing.T, f branchFixture) {
 			f.pushSeed(t, "main", "remote")
+			mustGit(t, f.repo, "fetch", "origin")
 			commitOn(t, f.repo, "refs/heads/"+testBranch, "main", "local")
 		}, want: want{status: BranchDiverged}},
 		{name: "missing head", branch: testBranch, want: want{status: BranchMissing}},
@@ -146,6 +157,9 @@ func TestLookupBranch(t *testing.T) {
 				var lookupErr *BranchLookupError
 				require.True(t, errors.As(err, &lookupErr), "error %v", err)
 				require.Equal(t, tc.want.status, lookupErr.Status, lookupErr.Message)
+				if tc.want.status == BranchUnknown {
+					require.False(t, hasCommit(context.Background(), f.repo, prFixtureRef(t, f.seed, "refs/heads/"+testBranch)), "lookup must not fetch")
+				}
 				return
 			}
 			require.NoError(t, err)

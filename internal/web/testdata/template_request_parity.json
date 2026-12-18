@@ -1,0 +1,37 @@
+{
+  "config": {
+    "templates": [{"id": "implement-handoff", "name": "Implement handoff", "pipeline": "handoff", "description": "Build a feature from a design handoff.",
+      "title": "Implement {{ inputs.feature }}", "body": "{{ inputs.example }}",
+      "inputs": [
+        {"id": "feature", "label": "Feature", "type": "text", "required": true},
+        {"id": "example", "label": "Example", "type": "textarea"},
+        {"id": "source", "label": "Source ticket", "type": "ticket"},
+        {"id": "design", "label": "Design", "type": "url"}
+      ]}],
+    "pipeline_infos": [{"name": "handoff", "stages": ["build"], "pushes": true, "inputs": [
+      {"id": "dry_run", "label": "Dry run", "type": "boolean", "required": true},
+      {"id": "priority", "label": "Priority", "type": "choice", "options": ["low", "high"]}
+    ]}]
+  },
+  "values": {
+    "feature": "Chat settings",
+    "example": "  def handler():\n      return 1\n",
+    "source": "kon-abcd",
+    "design": "https://example.com/design",
+    "dry_run": false,
+    "priority": "high"
+  },
+  "request": {
+    "template": "implement-handoff",
+    "path": "/srv/astra-l",
+    "status": "open",
+    "inputs": {
+      "feature": "Chat settings",
+      "example": "  def handler():\n      return 1\n",
+      "source": "kon-abcd",
+      "design": "https://example.com/design",
+      "dry_run": false,
+      "priority": "high"
+    }
+  }
+}

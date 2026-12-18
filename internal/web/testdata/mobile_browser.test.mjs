@@ -17,6 +17,8 @@ import { registerWhatsNewTests } from './whats_new_browser.mjs';
 import { registerBotsTests } from './bots_browser.mjs';
 import { registerFloatingChatTests } from './floating_chat_browser.mjs';
 import { registerPRTemplateTests } from './pr_templates_browser.mjs';
+import { registerFollowUpTests } from './follow_up_browser.mjs';
+import { registerResultFileTests } from './result_files_browser.mjs';
 import { registerTicketInputTests } from './ticket_inputs_browser.mjs';
 import { registerBranchInputTests } from './branch_inputs_browser.mjs';
 import { registerSupervisorTests } from './supervisor_browser.mjs';
@@ -112,6 +114,8 @@ registerWhatsNewTests(test, withPage);
 registerBotsTests(test, withPage);
 registerFloatingChatTests(test, withPage);
 registerPRTemplateTests(test, withPage);
+registerFollowUpTests(test, withPage);
+registerResultFileTests(test, withPage);
 registerSupervisorTests(test, withPage);
 registerTicketInputTests(test, withPage);
 registerBranchInputTests(test, withPage);
@@ -2221,7 +2225,7 @@ test('Mobile Settings index keeps the General stepper and storage edits in one d
     await view.locator('[data-settings-list-back]').tap();
     await expect(view.getByRole('heading', { name: 'Settings', exact: true })).toBeFocused();
     const sections = view.getByRole('navigation', { name: 'Settings sections' });
-    await expect(sections.getByRole('button')).toHaveCount(12);
+    await expect(sections.getByRole("button")).toHaveCount(13);
     await sections.getByRole('button', { name: 'Environment', exact: true }).tap();
     await expect(view.getByRole('heading', { name: 'Environment', exact: true })).toBeVisible();
     await settingsSection(page, 'general');
@@ -2235,6 +2239,28 @@ test('Mobile Settings index keeps the General stepper and storage edits in one d
     assert.match(write.body.content, /^tickets_dir: .*\/fixtures\/tickets-new/m);
     await noPageOverflow(page);
   }, { height: 844, rawConfig: settingsRaw, hasTouch: true });
+});
+
+for (const width of [390, 1440]) test(`Settings templates: add and edit a template as YAML and save it at ${width}px`, async t => {
+  await withPage(t, width, 'dark', async (page, fixture) => {
+    await routeTo(page, '#/settings/general');
+    await settingsSection(page, 'templates');
+    const section = page.locator('#settings-section-templates');
+    await expect(section.getByText('No ticket templates configured.')).toBeVisible();
+    await section.getByRole('textbox', { name: 'New template ID' }).fill('fix-review');
+    await section.getByRole('button', { name: 'Add template' }).click();
+    const yamlField = section.getByRole('textbox', { name: 'YAML' });
+    await expect(yamlField).toBeVisible();
+    await yamlField.fill('name: Fix review\npipeline: standard\ntitle: Fix {{ inputs.what }}\nbody: Fix it.\ngroup: Review\ninputs:\n  - {id: what, label: What, type: text}\n');
+    await expect(section.locator('.settings-field-issue').filter({ hasText: /\S/ })).toHaveCount(0);
+    await settingsButton(page, 'Save & reload').click();
+    await expect(settingsView(page).getByText('Saved at', { exact: false }).filter({ visible: true })).toBeVisible();
+    const [write] = settingsWrites(fixture);
+    assert.match(write.body.content, /^templates:\n  fix-review:\n    name: Fix review$/m);
+    assert.match(write.body.content, /# Browser settings fixture: preserve comments and aliases\./);
+    assert.equal(write.body.expected_content, settingsRaw);
+    await noPageOverflow(page);
+  }, { rawConfig: settingsRaw, hasTouch: width < 768 });
 });
 
 test('Settings listener presets, URL preview and masked token share a draft', async t => {

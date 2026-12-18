@@ -39,6 +39,10 @@ var Commands = []Command{
 		{Name: "agent", Desc: "Only search tickets for this agent", Value: "agent"},
 	}},
 	{Name: "new", Group: "Tickets", Desc: "Create a ticket", Config: true, Store: true, Remote: true, Args: "TITLE", Flags: []Flag{
+		{Name: "template", Desc: "Create from this template through the daemon, without a title", Value: "text"},
+		{Name: "input", Desc: "Template input as ID=VALUE (repeatable)", Value: "text"},
+		{Name: "input-file", Desc: "Template text input from a local file as ID=PATH (repeatable)", Value: "text"},
+		{Name: "file", Desc: "Attach a local file to a template file input as ID=PATH (repeatable)", Value: "text"},
 		{Name: "path", Desc: "Repository path", Value: "path"},
 		{Name: "pipeline", Desc: "Pipeline name, or \"none\"", Value: "pipeline"},
 		{Name: "agent", Desc: "Agent name, or \"none\"", Value: "agent"},
@@ -123,6 +127,7 @@ var Commands = []Command{
 	{Name: "link", Group: "Tickets", Desc: "Relate a ticket to one or more others", Config: true, Store: true, Remote: true, TicketID: true, Args: "TICKET_ID..."},
 	{Name: "unlink", Group: "Tickets", Desc: "Remove a relation between tickets", Config: true, Store: true, Remote: true, TicketID: true, Args: "TICKET_ID..."},
 	{Name: "ticket", Group: "Tickets", Desc: "Read and manage tickets by source through the daemon", Args: "COMMAND", Subcommands: ticketCommands()},
+	{Name: "template", Group: "Tickets", Desc: "List, inspect and preview ticket templates through the daemon", Args: "COMMAND", Subcommands: templateCommands()},
 	{Name: "archive", Group: "Tickets", Desc: "Archive old done/cancelled tickets", Config: true, Store: true, Flags: []Flag{
 		{Name: "days", Desc: "Required: age threshold in days", Value: "text"},
 		{Name: "dry-run", Desc: "List what would be archived, write nothing"},
@@ -259,6 +264,30 @@ func ticketCommands() []Command {
 		{Name: "reparent", Desc: "Move a primary ticket under an epic and print JSON", Args: "TICKET_ID EPIC_ID", RefuseOwnTicket: true, Flags: []Flag{primary}},
 		{Name: "unparent", Desc: "Clear a primary ticket's parent only if it matches and print JSON", Args: "TICKET_ID", RefuseOwnTicket: true, Flags: []Flag{
 			primary, {Name: "expected-parent", Desc: "Required: exact epic ID from the reviewed ticket detail", Value: "text"},
+		}},
+	}
+	for i := range children {
+		// Store flags select the board to verify in local mode, not a disk fallback.
+		children[i].Config = true
+		children[i].Store = true
+		children[i].Remote = true
+	}
+	return children
+}
+
+func templateCommands() []Command {
+	children := []Command{
+		{Name: "list", Desc: "List the daemon's ticket templates", Flags: []Flag{{Name: "json", Desc: "Print JSON"}}},
+		{Name: "show", Desc: "Show a template and its inputs", Args: "TEMPLATE", Flags: []Flag{{Name: "json", Desc: "Print JSON"}}},
+		{Name: "preview", Desc: "Show the ticket a template would create, without creating it", Args: "TEMPLATE", Flags: []Flag{
+			{Name: "path", Desc: "Repository path on the daemon host", Value: "path"},
+			{Name: "input", Desc: "Input as ID=VALUE (repeatable)", Value: "text"},
+			{Name: "input-file", Desc: "Text input from a local file as ID=PATH (repeatable)", Value: "text"},
+			{Name: "file", Desc: "Local file for a file input as ID=PATH; preview reads only its size and digest", Value: "text"},
+			{Name: "status", Desc: "Initial status", Value: "text", Choices: []string{"open", "todo"}},
+			{Name: "agent", Desc: "Agent name, or \"none\"", Value: "agent"},
+			{Name: "parent", Desc: "Epic to file this ticket under", Value: "ticket"},
+			{Name: "json", Desc: "Print JSON"},
 		}},
 	}
 	for i := range children {

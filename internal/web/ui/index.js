@@ -28,6 +28,7 @@ import { kontoraDetailMarkup } from './detail_markup.js';
 import { kontoraLifecycle } from './lifecycle.js';
 import { kontoraEpics } from './epics.js';
 import { kontoraFilter } from './filter.js';
+import { kontoraFollowUp } from './follow_up.js';
 import { kontoraMarkdown } from './markdown.js';
 import { kontoraMobile } from './mobile.js';
 import { kontoraNotes } from './notes.js';
@@ -89,6 +90,7 @@ function kontora() {
     kontoraBoardQuery(),
     kontoraReviewQueue(),
     kontoraFilter(),
+    kontoraFollowUp(),
     kontoraTerminal(),
     kontoraPalette(),
     kontoraPaletteFilters(),

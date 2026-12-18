@@ -49,6 +49,7 @@ See [Shell completions](configuration.md#shell-completions) for ticket ID sugges
 | `KONTORA_RESULT_TICKET` | `result` | Exact ticket identity bound to this invocation. |
 | `KONTORA_RESULT_STAGE` | `result` | Stage identity bound to this invocation. |
 | `KONTORA_RESULT_FILE` | `result` | Absolute path to the immutable per-invocation result artifact. |
+| `KONTORA_RESULT_WORKTREE` | `result` | The daemon sets the invocation's worktree for graph agent nodes and in-place actions. `result` copies reported files from inside it. Do not set it in agent or check configuration. |
 | `KONTORA_PAGER` | `view`, `logs`, `activity` | Pager command, split on whitespace the way `$EDITOR` is. Used only when stdout is a terminal, so a redirect or a pipe is never paged. Set but blank turns paging off. |
 | `TICKET_PAGER` | the same commands | Read when `KONTORA_PAGER` is unset, so a `ticket` user's setting carries over. |
 | `PAGER` | the same commands | The last fallback before the config's `pager`. |
@@ -197,6 +198,10 @@ Creates a ticket and prints its ID. Locally, omitting `--path` with `--parent EP
 | `--at TIME` | Schedule pickup for an instant: RFC 3339 (`2099-09-01T09:00:00+02:00`) or a local wall time (`"2099-09-01 09:00"`). |
 | `--after DURATION` | Schedule pickup this long from now, e.g. `90m`, `24h`, `3d`, `2w`. |
 | `--description-file PATH` | Read the markdown that follows the generated `# <title>` heading from a file, or `-` for stdin. |
+| `--template ID` | Create from a [ticket template](configuration.md#ticket-templates) through the daemon. Takes no title. |
+| `--input ID=VALUE` | Template input. Repeat for each input. |
+| `--input-file ID=PATH` | Template `text` or `textarea` input read whole from a local file. |
+| `--file ID=PATH` | Attach a local file to a template `file` input. See [attached files](#attached-files). |
 | `--quiet` | Print only the new ticket ID. |
 
 The ticket file is written once, complete. A ticket created with `--status open` is therefore never visible as `todo`, so a daemon with `auto_pick_up: true` watching the directory cannot claim it before you finish editing it. `--status open` also skips the repository check creation normally runs, because an open ticket is not ready to run.
@@ -220,6 +225,62 @@ for start operations, compatibility, and Pi-only `waiting`.
 `--kind epic` creates a passive epic in `open` and skips the repository check. It accepts `--agent` without starting it. It cannot be combined with a pipeline, `--parent`, `--at`, `--after` or `--status todo`. Creation never starts a supervisor. The daemon derives passive status from children. Use `kontora run EPIC_ID` to activate a supervisor; see [Epics](tickets.md#epics).
 
 `--at` and `--after` create the ticket `open` with a [`scheduled_at`](tickets.md#scheduled-pickup) stamp, in the same single write. An explicit empty value is an error. They cannot be combined with each other, or with `--status todo`: the schedule is what moves the ticket to `todo`. An `--at` already in the past is refused, and a scheduled ticket has its repository checked at creation the way a `todo` one does, because nobody is watching when it starts.
+
+#### Create from a template
+
+```sh
+kontora new --template implement-handoff --path ~/projects/astra-l --input feature="Chat settings" --input dry_run=false --status open
+```
+
+`--template` always goes through the selected daemon: the local daemon for this
+config, after the [board check](#local-daemon-connections), or the remote one.
+Without a daemon the command fails. It does not fall back to a local write.
+Ordinary `kontora new TITLE` still works offline.
+
+The command runs the same [preview](#kontora-template-command) first, then
+creates the ticket with the preview's token. Without `--status`, the ticket is
+an `open` draft. The daemon refuses the creation if the board, the config, the
+inputs or the target changed in between. The command does not retry. If the
+daemon cannot be reached during creation, the command reports an unknown result:
+check the board before you run it again.
+
+The template sets the title, description and workflow, and its checkout input
+sets the branches. A title or `--pipeline`, `--branch`, `--base-branch`,
+`--kind`, `--at`, `--after`, `--notify`, `--notify-channels` or
+`--description-file` is an error. An unknown input ID or one given twice is an
+error too. Write booleans as `true` or `false` and a branch as
+`PROJECT:BRANCH`. Write a pull request, or a pull request reference, as its
+URL, as `PROJECT:BRANCH` for the pull request whose head is that branch, or as
+the ID of a ticket whose saved pull request or branch names it. When several
+pull requests match, the command lists their links and stops; pass one of them.
+The CLI looks up pull requests and branches through the daemon the way the web
+form does. A preview with `--status todo` reports a checkout that is checked
+out elsewhere or held by another ticket as a blocker; save a draft instead. In local mode, a template without a
+checkout input uses the current git root when `--path` is omitted. Remote mode
+needs `--path` on the daemon host. `--quiet` prints only the ID. Warnings go to
+stderr.
+
+#### Attached files
+
+```sh
+kontora new --template implement-handoff --path ~/projects/astra-l --file handoff=~/Downloads/chat-settings.zip
+```
+
+`--file ID=PATH` fills a `file` input from a regular file on the machine that
+runs the command. Links and special files are refused. The preview reads only
+the file's name, size and SHA-256. Creation then streams the bytes to the daemon,
+which keeps them only if they match. If the file changed after the preview, the
+creation fails and no ticket is written. A file can be at most 100 MiB.
+
+The daemon keeps the bytes in its private `attachments_dir`, outside the board
+and every Git checkout. Each run of a workflow that declares the input gets a
+fresh verified copy under the ticket's log directory. Its path is
+`{{ .Ticket.Inputs.ID.Path }}` in the prompt. Kontora never unpacks or runs the
+file. If the stored bytes are missing or changed, the ticket pauses before any
+hook runs. Archiving keeps the files. Deleting the ticket, with `kontora delete`
+or in the web UI, removes them and their copies. A file input cannot be changed
+or removed after creation, and a ticket with files cannot be claimed from
+another board.
 
 ### `kontora view TICKET_ID`
 
@@ -694,6 +755,24 @@ kontora ticket unparent --source primary --expected-parent EPIC_ID TICKET_ID
 
 A stage agent cannot use these mutations on its own ticket. Dashboard assistant auto-approval does not cover them.
 
+### `kontora template COMMAND`
+
+These commands read [ticket templates](configuration.md#ticket-templates) from
+the daemon. In local mode they verify that the daemon serves the selected ticket
+store. Pass `--url` and `--token` for a remote daemon. Template IDs must be exact.
+
+```sh
+kontora template list --json
+kontora template show --json implement-handoff
+kontora template preview --path ~/projects/astra-l --input feature="Chat settings" implement-handoff
+```
+
+- `list` prints each template's ID, name, workflow and description.
+- `show` prints the template with its inputs. The workflow's inputs come first, then the template's own. It also prints the template's group, its allowed projects and each input's default. `--json` prints them as `group`, `projects`, `defaults`, `workflow_inputs` and `template_inputs`.
+- `preview` prints the ticket the template would create: the machine and board, workflow, status, target, warnings, blockers and the rendered brief. It takes the same `--path`, `--input`, `--input-file`, `--file`, `--status`, `--agent` and `--parent` flags as [`kontora new --template`](#create-from-a-template). It creates no ticket, checkout, upload or queue entry. `--json` prints the [preview response](api.md#template-tickets).
+
+An older daemon without template preview makes the command fail. It does not fall back to ordinary creation.
+
 ### `kontora archive --days N`
 
 Marks every `done` or `cancelled` ticket whose file has not been modified for at least N days as `archived`, which hides it everywhere while keeping the file. `--days` is required and must be positive. Local only.
@@ -1142,8 +1221,25 @@ URLs can point to any provider unless the field requires a GitHub pull request.
 Use absolute HTTPS URLs with a host and without credentials or query strings.
 Omit signed or secret-bearing links rather than editing them. Local `path`
 values must be clean, slash-separated paths relative to the worktree without
-traversal. Kontora does not open links, copy files, or keep the worktree for a
-reference. Use a durable URL if the reference must survive worktree removal.
+traversal. Kontora never opens a reported URL.
+
+`kontora result` copies each `artifacts` or `documents` entry that names a
+regular file inside the worktree before it publishes the result, so the file
+stays available after the worktree is removed. The worktree is the one
+`KONTORA_RESULT_WORKTREE` names. A copy is at most 100 MiB, and one result
+keeps at most 250 MiB. There is no limit for a ticket or a board; deleting the
+ticket removes its copies. A missing path, a directory, a symbolic link that
+leaves the worktree or a file over the limit stays a reference only. If an
+artifact declares `sha256` and the file's bytes differ, the whole result is
+rejected. The captured bytes come from the agent: the agent runs the command
+and controls its environment, and a hard link can name a file outside the
+worktree. Kontora checks only that the bytes it serves are the bytes that were
+copied, not where they came from or whether they are safe. The copy sits next to the result file under `logs_dir`, so the
+command still needs no daemon. The acknowledgement then includes
+`captured_files`. Resubmitting the same result keeps the first copy. When the
+daemon accepts the result, it checks each copy again and lists it in the run's
+`history[].captures`. A daemon older than this version passes no worktree and
+nothing is copied.
 
 Kontora records outputs in `history[].outputs` in ticket detail and
 `kontora view --json` only after successful finalization. Outputs belong to the
@@ -1174,6 +1270,13 @@ its outputs for the displayed execution. For active tickets on phones, open
 Select a shortened SHA to copy the full value. If copying fails, select the value
 in the **Full SHA** field. Pull request links open GitHub. The web UI does not
 check GitHub for updates.
+
+Deliverables also lists `artifacts` and `documents`, newest run first; an item
+from an earlier workflow execution says so. A captured image (PNG, JPEG, GIF,
+WebP) or video (MP4, WebM) shows a preview, and every captured file has a
+**Download** link. A path without a capture is shown as text and never read. A
+reported URL is a link you open yourself; the page never requests it. Imported
+history and tickets from a secondary folder show no previews or downloads.
 
 Activated epic supervisor turns and their children, including rework, must report.
 Non-graph passive-epic children and unrelated tickets, annotations, and

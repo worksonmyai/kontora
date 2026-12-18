@@ -112,3 +112,17 @@ func (o *Outputs) Equal(other *Outputs) bool {
 		slices.Equal(o.Pushes, other.Pushes) && slices.Equal(o.Previews, other.Previews) &&
 		slices.Equal(o.Deployments, other.Deployments) && slices.Equal(o.Releases, other.Releases)
 }
+
+// Capture is a copy of a file an agent reported by path. `kontora result`
+// writes it next to the result file before the worktree can disappear, and
+// the daemon binds it to the run's history entry.
+type Capture struct {
+	// ID names the capture within its invocation, for example "artifacts-0".
+	ID        string `yaml:"id" json:"id"`
+	Output    string `yaml:"output" json:"output"`
+	Index     int    `yaml:"index" json:"index"`
+	Path      string `yaml:"path" json:"path"`
+	Size      int64  `yaml:"size" json:"size"`
+	SHA256    string `yaml:"sha256" json:"sha256"`
+	MediaType string `yaml:"media_type,omitempty" json:"media_type,omitempty"`
+}

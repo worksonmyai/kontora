@@ -9846,7 +9846,7 @@ test("index.html renders every settings section the rail lists", () => {
   const html = fs.readFileSync(htmlPath, "utf8");
   const rail = [...loadKontoraState().settingsSections].map(section => section.key);
   assert.deepEqual(rail, [
-    "general", "environment", "agents", "stages", "pipelines", "statuses",
+    "general", "environment", "agents", "stages", "pipelines", "templates", "statuses",
     "projects", "web", "assistant", "plannotator", "notifications", "display",
   ]);
   for (const key of rail) {
@@ -9930,6 +9930,7 @@ test("the rail summarizes each section from the loaded config", async () => {
       agents: "default claude · 1 claude, 1 pi",
       stages: "3 prompt templates",
       pipelines: "1 workflow",
+      templates: "0 ticket templates",
       projects: "1 repository",
       web: "127.0.0.1:8080 · YAML token unset",
       assistant: "disabled",
@@ -15770,7 +15771,9 @@ test("the notes tab is always present and its composer is never gated on status"
   assert.match(pane, /class="detail-notes-dock[\s\S]*class="detail-note-recovery"[\s\S]*class="detail-notes-composer/);
   // Every textarea, including edit-reply, swallows Escape rather than closing
   // the ticket. Each retains the keyboard submit shortcut and an owned draft.
-  assert.equal((pane.match(/<textarea/g) || []).length, 4);
+  assert.equal((pane.match(/<textarea(?! readonly)/g) || []).length, 4);
+  // The Copy Markdown fallback is read-only and holds the note source.
+  assert.equal((pane.match(/<textarea readonly[^>]*data-note-copy-source/g) || []).length, 2);
   assert.equal((pane.match(/@keydown\.escape\.stop/g) || []).length, 4);
   assert.equal((pane.match(/\$event\.metaKey \|\| \$event\.ctrlKey/g) || []).length, 4);
   for (const label of ['Edit note', 'Edit reply', 'Reply', 'Add a note']) assert.ok(pane.includes(`aria-label="${label}"`), label);

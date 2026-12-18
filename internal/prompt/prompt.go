@@ -30,6 +30,22 @@ type PullRequestData struct {
 	SHA    string
 }
 
+// PullRequestRefData exposes a pull request reference. It describes a pull
+// request the workflow reads about; the ticket's checkout is unrelated. Fork
+// is the head repository when it differs from Repo.
+type PullRequestRefData struct {
+	URL      string
+	Repo     string
+	Number   int
+	Title    string
+	State    string
+	HeadRepo string
+	Fork     string
+	Branch   string
+	Base     string
+	SHA      string
+}
+
 // BranchData exposes a verified git_branch input. SHA is the starting commit.
 type BranchData struct {
 	Project   string
@@ -41,14 +57,26 @@ type BranchData struct {
 	BaseSHA   string
 }
 
-func WorkflowInputs(values ticket.InputValues, ids []string) map[string]any {
+// FileData exposes a file input. Path is this invocation's verified copy,
+// outside the Git checkout; it is empty when the daemon made no copy.
+type FileData struct {
+	Name      string
+	Size      int64
+	SHA256    string
+	MediaType string
+	Path      string
+}
+
+// WorkflowInputs projects the workflow's inputs for a prompt. files maps a
+// file input's ID to this invocation's copy.
+func WorkflowInputs(values ticket.InputValues, ids []string, files map[string]string) map[string]any {
 	if len(ids) == 0 || len(values) == 0 {
 		return nil
 	}
 	inputs := make(map[string]any, len(ids))
 	for _, id := range ids {
 		switch value := values[id].(type) {
-		case string:
+		case string, bool:
 			inputs[id] = value
 		case ticket.GitHubPRInput:
 			inputs[id] = pullRequestData(value)
@@ -56,6 +84,15 @@ func WorkflowInputs(values ticket.InputValues, ids []string) map[string]any {
 			if value != nil {
 				inputs[id] = pullRequestData(*value)
 			}
+		case ticket.GitHubPRRefInput:
+			ref := PullRequestRefData{URL: value.URL, Repo: value.Repo, Number: value.Number, Title: value.Title, State: value.State,
+				HeadRepo: value.HeadRepo, Branch: value.HeadBranch, Base: value.BaseBranch, SHA: value.HeadSHA}
+			if !strings.EqualFold(value.HeadRepo, value.Repo) {
+				ref.Fork = value.HeadRepo
+			}
+			inputs[id] = ref
+		case ticket.FileInput:
+			inputs[id] = FileData{Name: value.Name, Size: value.Size, SHA256: value.SHA256, MediaType: value.MediaType, Path: files[id]}
 		case ticket.GitBranchInput:
 			inputs[id] = BranchData(value)
 		case *ticket.GitBranchInput:

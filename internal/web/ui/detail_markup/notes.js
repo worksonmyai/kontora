@@ -6,6 +6,7 @@ const reactIcon = icon('<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.
 const infoIcon = icon('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>');
 const restoreIcon = icon('<path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.7M4 4v4.7h4.7"/>');
 const disclosureIcon = icon('<path d="m9 18 6-6-6-6"/>');
+const copyIcon = icon('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M5 16H4V4h12v1"/>');
 
 const submitKeys = action => `@keydown.enter="if (!$event.isComposing && ($event.metaKey || $event.ctrlKey)) { $event.preventDefault(); ${action}(); }"`;
 
@@ -33,12 +34,19 @@ const noteBody = (note, editLabel) => `
 </template>`;
 
 const noteActions = (note, canReply) => `
-<div class="detail-note-actions detail-note-controls" x-show="ticketCanEdit(selectedTicket)">
-  ${canReply ? `<button type="button" class="detail-note-ghost" x-show="!${note}.parent_id" @click="noteOpenReply(${note})">${replyIcon}Reply</button>` : ''}
-  <button type="button" class="detail-note-ghost" x-show="noteIsMine(${note})" @click="noteOpenEdit(${note})">${editIcon}Edit</button>
-  <button type="button" class="detail-note-ghost" x-show="noteIsMine(${note})" @click="noteAskDelete(${note})" :disabled="noteDeleteSubmitting">${deleteIcon}Delete</button>
-  <button type="button" class="detail-note-ghost" @click="toggleReaction(${note}, noteNextEmoji(${note}))" aria-label="React to this note">${reactIcon}React</button>
+<div class="detail-note-actions detail-note-controls">
+  ${canReply ? `<button type="button" class="detail-note-ghost" x-show="ticketCanEdit(selectedTicket) && !${note}.parent_id" @click="noteOpenReply(${note})">${replyIcon}Reply</button>` : ''}
+  <button type="button" class="detail-note-ghost" x-show="ticketCanEdit(selectedTicket) && noteIsMine(${note})" @click="noteOpenEdit(${note})">${editIcon}Edit</button>
+  <button type="button" class="detail-note-ghost" x-show="ticketCanEdit(selectedTicket) && noteIsMine(${note})" @click="noteAskDelete(${note})" :disabled="noteDeleteSubmitting">${deleteIcon}Delete</button>
+  <button type="button" class="detail-note-ghost" x-show="ticketCanEdit(selectedTicket)" @click="toggleReaction(${note}, noteNextEmoji(${note}))" aria-label="React to this note">${reactIcon}React</button>
+  <button type="button" class="detail-note-ghost" data-note-copy @click="noteCopyMarkdown(${note})" :aria-label="${note}.parent_id ? 'Copy reply as Markdown' : 'Copy note as Markdown'">${copyIcon}Copy Markdown</button>
 </div>
+<label x-show="noteCopyFailed !== null && noteCopyFailed === ${note}.id" class="mt-1 block text-xs text-tx-3">
+  Markdown
+  <!-- WebKit clears the selection after the click handler. -->
+  <textarea readonly rows="4" data-note-copy-source class="block w-full resize-y rounded-md border border-edge-input bg-surface-900 px-2 py-1 font-mono text-tx-hi"
+            :value="${note}.text" @focus="$el.select()" @click="requestAnimationFrame(() => $el.select())"></textarea>
+</label>
 <div x-show="(${note}.reactions || []).length" class="flex items-center gap-1.5 flex-wrap mt-1.5">
   <template x-for="chip in (${note}.reactions || [])" :key="chip.emoji">
     <button type="button" class="note-chip" :data-pipe-color="noteReactionHue(chip)" :disabled="!ticketCanEdit(selectedTicket)" @click="toggleReaction(${note}, chip.emoji)"

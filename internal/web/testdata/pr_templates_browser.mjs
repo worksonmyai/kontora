@@ -51,6 +51,7 @@ export function registerPRTemplateTests(test, withPage) {
         await expect(page.getByRole('region', { name: 'Kontora will create' })).toContainText('release');
         assert.equal(creates.length, 1);
         assert.equal(creates[0].inputs.pull_request.head, pr.sha);
+        assert.ok(creates[0].preview_token, 'creation confirms the reviewed preview');
         if (width < 768) {
           await expect(page.getByRole('button', { name: 'Keep previous PR values', exact: true })).toBeVisible();
           await page.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -63,7 +64,8 @@ export function registerPRTemplateTests(test, withPage) {
         assert.equal(creates[1].inputs.pull_request.head, changedPR.sha);
         assert.equal(creates[1].inputs.pull_request.base, changedPR.base);
         assert.equal(creates[1].status, 'open');
-        assert.doesNotMatch(creates[1].body || '', new RegExp(pr.title));
+        assert.ok(creates[1].preview_token && creates[1].preview_token !== creates[0].preview_token, 'new values need a new preview');
+        assert.ok(!['title', 'body', 'path', 'branch'].some(field => Object.hasOwn(creates[1], field)), 'the daemon renders the ticket');
         await expect(page).toHaveURL(/#\/t\/kon-created-0$/);
         await expect(page.getByText('Created kon-created-0 as Draft (Open)')).toBeVisible();
       }, {
@@ -75,8 +77,7 @@ export function registerPRTemplateTests(test, withPage) {
             await lookup.promise;
             await route.fulfill({ json: { status: 'found', pr } });
           });
-          await page.route('**/api/tickets', async route => {
-            if (route.request().method() !== 'POST') return route.fallback();
+          await page.route('**/api/templates/create', async route => {
             creates.push(route.request().postDataJSON());
             if (creates.length !== 1) return route.fallback();
             fixture.expectedHTTPFailures.push(route.request().url());
@@ -132,6 +133,154 @@ export function registerPRTemplateTests(test, withPage) {
     });
   });
 
+  for (const width of [390, 1440]) test(`Template inputs: typed values reach the daemon preview and the rail at ${width}px`, async t => {
+    const handoff = { id: 'handoff', name: 'Implement a handoff', pipeline: 'handoff', title: 'Implement {{ inputs.feature }}',
+      body: '{{ inputs.example }}\nDry run: {{ inputs.dry_run }}', inputs: [
+        { id: 'feature', label: 'Feature', type: 'text', required: true },
+        { id: 'example', label: 'Example', type: 'textarea' },
+        { id: 'design', label: 'Design', type: 'url' },
+        { id: 'source', label: 'Source ticket', type: 'ticket' },
+      ] };
+    const example = '  def handler():\n      return 1';
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      const form = page.locator('#new-view');
+      await form.getByRole('button', { name: handoff.name }).click();
+      await form.getByRole('button', { name: /^Project / }).click();
+      await form.locator('#new-path').fill('/fixtures/widget-api');
+      const submit = form.getByRole('button', { name: 'Save draft' });
+      await expect(page.locator('#new-create-reason')).toHaveText('Choose a value for Dry run');
+      await form.getByRole('group', { name: 'Dry run' }).getByRole('button', { name: 'No', exact: true }).click();
+      await expect(page.locator('#new-create-reason')).toHaveText('Enter a value for Feature');
+      await expect(submit).toBeDisabled();
+      await form.getByRole('textbox', { name: 'Feature' }).fill('Chat settings');
+      await form.getByRole('group', { name: 'Priority' }).getByRole('button', { name: 'high', exact: true }).click();
+      await form.getByRole('textbox', { name: 'Example' }).fill(example);
+      await form.getByRole('textbox', { name: 'Source ticket' }).fill('kon-abcd');
+      const preview = form.getByRole('region', { name: 'Kontora will create' });
+      await expect(preview.getByText('Implement Chat settings', { exact: true })).toBeVisible();
+      await expect(preview).toContainText('fixture-host');
+      await preview.locator('summary').click();
+      await expect(preview.locator('pre')).toHaveText(example + '\nDry run: false');
+      await expect(submit).toBeEnabled();
+      await submit.click();
+      await expect(page).toHaveURL(/#\/t\/kon-created-0$/);
+      const [created] = fixture.mutations.filter(m => m.path === '/api/templates/create');
+      assert.deepEqual(created.body.inputs, { feature: 'Chat settings', example, dry_run: false, priority: 'high', source: 'kon-abcd' });
+      assert.equal(created.body.status, 'open');
+      const rail = page.getByRole('region', { name: 'Inputs', exact: true });
+      await expect(rail).toContainText('No');
+      await expect(rail).toContainText('high');
+      await expect(rail).toContainText('def handler():');
+
+      const writes = [];
+      await page.route('**/api/tickets/kon-created-0', route => {
+        if (route.request().method() !== 'PUT') return route.fallback();
+        const patch = route.request().postDataJSON();
+        writes.push(patch);
+        const record = fixture.records.get('primary/kon-created-0');
+        record.inputs = { ...record.inputs, ...patch.inputs };
+        return route.fulfill({ json: record });
+      });
+      await rail.getByRole('button', { name: 'Edit inputs' }).click();
+      const dryRun = rail.getByRole('combobox', { name: /Dry run/ });
+      await expect(dryRun).toHaveValue('false');
+      await expect(rail.getByRole('textbox', { name: 'Example' })).toHaveValue(example);
+      await dryRun.selectOption('true');
+      await rail.getByRole('button', { name: /^Save input/ }).click();
+      await expect(rail.getByRole('button', { name: 'Edit inputs' })).toBeVisible();
+      assert.deepEqual(writes, [{ inputs: { dry_run: true } }], 'only the changed input is sent, as a boolean');
+      await expect(rail).toContainText('Yes');
+    }, {
+      config: { ...config, templates: [handoff], pipelines: [...config.pipelines, 'handoff'], pipeline_infos: [...config.pipeline_infos,
+        { name: 'handoff', stages: ['build'], inputs: [
+          { id: 'dry_run', label: 'Dry run', type: 'boolean', required: true },
+          { id: 'priority', label: 'Priority', type: 'choice', options: ['low', 'high'] },
+        ] }] },
+      hash: '#/new',
+    });
+  });
+
+  for (const width of [390, 1440]) test(`Template inputs: a file is hashed for the preview and uploaded only on creation at ${width}px`, async t => {
+    const handoff = { id: 'handoff', name: 'Implement a handoff', pipeline: 'handoff', title: 'Implement {{ inputs.design.name }}', body: '' };
+    const bytes = Buffer.concat([Buffer.from('PK\x03\x04\x00\xff\r\n', 'latin1'), Buffer.alloc(2048, 0xfe)]);
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      const form = page.locator('#new-view');
+      await form.getByRole('button', { name: handoff.name }).click();
+      await form.getByRole('button', { name: /^Project / }).click();
+      await form.locator('#new-path').fill('/fixtures/widget-api');
+      await expect(page.locator('#new-create-reason')).toHaveText('Choose a file for Design');
+      await form.locator('#new-input-design').setInputFiles({ name: 'chat-settings.zip', mimeType: 'application/zip', buffer: bytes });
+      await expect(form.getByText(/chat-settings\.zip · 2056 bytes · sha256 [0-9a-f]{12}… · uploaded when you create the ticket/)).toBeVisible();
+      const preview = form.getByRole('region', { name: 'Kontora will create' });
+      await expect(preview.getByText('Implement chat-settings.zip', { exact: true })).toBeVisible();
+      assert.equal(fixture.fileUploads.size, 0, 'a preview sends no bytes');
+      await form.getByRole('button', { name: 'Save draft' }).click();
+      await expect(page).toHaveURL(/#\/t\/kon-created-0$/);
+      const [upload] = fixture.fileUploads.values();
+      assert.deepEqual(upload.data, bytes);
+      const [created] = fixture.mutations.filter(m => m.path === '/api/templates/create');
+      assert.match(created.body.inputs.design.upload, /^[0-9a-f]{32}$/);
+      const rail = page.getByRole('region', { name: 'Inputs', exact: true });
+      await expect(rail).toContainText('chat-settings.zip · 2056 bytes');
+      await expect(rail.getByRole('button', { name: 'Edit inputs' })).toHaveCount(0);
+      const link = rail.getByRole('link', { name: 'Download chat-settings.zip' });
+      await expect(link).toHaveAttribute('href', /^\/api\/tickets\/kon-created-0\/files\/[0-9a-f]{32}$/);
+      const href = await link.getAttribute('href');
+      const response = await page.evaluate(async url => { const res = await fetch(url); return { status: res.status, size: (await res.arrayBuffer()).byteLength }; }, href);
+      assert.deepEqual(response, { status: 200, size: bytes.length });
+    }, {
+      config: { ...config, templates: [handoff], pipelines: [...config.pipelines, 'handoff'], pipeline_infos: [...config.pipeline_infos,
+        { name: 'handoff', stages: ['build'], inputs: [{ id: 'design', label: 'Design', type: 'file', required: true }] }] },
+      hash: '#/new',
+    });
+  });
+
+  for (const width of [390, 1440]) test(`Template inputs: a pull request reference is chosen by branch and never checked out at ${width}px`, async t => {
+    const port = { id: 'port', name: 'Port an upstream fix', pipeline: 'port', title: 'Port PR #{{ inputs.upstream.number }}', body: '' };
+    const merged = { url: 'https://github.com/example-org/widget-api/pull/7', repo: 'example-org/widget-api', number: 7, title: 'Fix retries',
+      head: 'main', base: 'main', sha: 'c'.repeat(40), state: 'merged', fork: 'someone/widget-api', head_repo: 'someone/widget-api' };
+    const queries = [];
+    await withPage(t, width, 'dark', async (page, fixture) => {
+      const form = page.locator('#new-view');
+      await form.getByRole('button', { name: port.name }).click();
+      await form.getByRole('button', { name: /^Project / }).click();
+      await form.locator('#new-path').fill('/fixtures/widget-api');
+      await expect(page.locator('#new-create-reason')).toHaveText('Needs a pull request for Upstream');
+      await form.locator('#new-input-upstream').fill('widget-api:main');
+      const choices = form.getByRole('list', { name: 'Matching pull requests' });
+      await expect(choices.getByRole('button')).toHaveText(['#7 · merged · Fix retries', '#5 · closed']);
+      await expect(page.locator('#new-create-reason')).toHaveText('The pull request reference Upstream is not valid');
+      await choices.getByRole('button', { name: /^#7/ }).click();
+      const summary = form.getByRole('region', { name: 'Pull request summary' });
+      await expect(summary).toContainText('someone/widget-api:main');
+      await expect(summary).toContainText('merged');
+      await expect(form.getByText('A reference only. Kontora does not check it out', { exact: false })).toBeVisible();
+      await form.getByRole('button', { name: 'Save draft' }).click();
+      await expect(page).toHaveURL(/#\/t\/kon-created-0$/);
+      const [created] = fixture.mutations.filter(m => m.path === '/api/templates/create');
+      assert.deepEqual(created.body.inputs, { upstream: { url: merged.url, sha: merged.sha, head_repo: merged.head_repo, state: 'merged' } });
+      assert.equal(created.body.path, '/fixtures/widget-api', 'the trusted project checkout, not the fork');
+      assert.deepEqual(queries, ['project=widget-api&branch=main&mode=reference', 'url=' + encodeURIComponent(merged.url) + '&mode=reference']);
+      const rail = page.getByRole('region', { name: 'Inputs', exact: true });
+      await expect(rail).toContainText('Reference only. The ticket runs in its own checkout.');
+      await expect(rail.getByRole('link', { name: 'example-org/widget-api #7 ↗' })).toBeVisible();
+    }, {
+      config: { ...config, templates: [port], pipelines: [...config.pipelines, 'port'], pipeline_infos: [...config.pipeline_infos,
+        { name: 'port', stages: ['build'], inputs: [{ id: 'upstream', label: 'Upstream', type: 'github_pr_ref', mode: 'reference', required: true }] }] },
+      hash: '#/new',
+      beforeNavigation: page => page.route('**/api/pr-lookup?*', route => {
+        const query = new URL(route.request().url()).search.slice(1);
+        queries.push(query);
+        if (query.startsWith('project=')) {
+          return route.fulfill({ json: { status: 'ambiguous', error: '2 pull requests have the head branch main. Choose one.', matches: [
+            { url: merged.url, number: 7, title: merged.title, state: 'merged' },
+            { url: 'https://github.com/example-org/widget-api/pull/5', number: 5, state: 'closed' }] } });
+        }
+        return route.fulfill({ json: { status: 'found', pr: merged, source: 'link' } });
+      }),
+    });
+  });
+
   test('PR templates: text input and queue warning follow the selected template on a phone', async t => {
     const scopedTemplate = { ...template, id: 'inspect-scope', name: 'Inspect a specific area',
       body: '{{ inputs.scope }} on {{ inputs.pull_request.head }}',
@@ -151,10 +300,11 @@ export function registerPRTemplateTests(test, withPage) {
       await expect(preview.locator('pre')).toHaveText('Only the fixture on ' + pr.head);
       await form.getByText('Queue it', { exact: true }).click();
       await expect(form.getByText(`inspect-pr pushes to ${pr.head} on ${pr.repo}#${pr.number}`, { exact: false })).toBeVisible();
-      assert.equal(fixture.mutations.filter(m => m.path === '/api/tickets').length, 0);
+      assert.equal(fixture.mutations.filter(m => m.path === '/api/templates/create').length, 0);
       await form.getByRole('button', { name: 'Queue ticket' }).click();
       await expect(page).toHaveURL(/#\/t\/kon-created-0$/);
-      const [created] = fixture.mutations.filter(m => m.path === '/api/tickets');
+      assert.equal(fixture.mutations.filter(m => m.path === '/api/tickets').length, 0, 'no fallback to ordinary creation');
+      const [created] = fixture.mutations.filter(m => m.path === '/api/templates/create');
       assert.equal(created.body.template, scopedTemplate.id);
       assert.equal(created.body.inputs.scope, 'Only the fixture');
       assert.equal(created.body.status, 'todo');

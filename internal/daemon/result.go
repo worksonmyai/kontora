@@ -373,6 +373,9 @@ func bindGraphInvocation(rec *executionRecord, t *ticket.Ticket, p spawnAgentPar
 	}
 	rec.Invocation.ExitCodeCompletion = node.Completion == config.WorkflowCompletionExitCode
 	rec.Invocation.AllowOutputs = node.Type == "agent"
+	if rec.Invocation.AllowOutputs {
+		rec.Invocation.Worktree = rec.Worktree
+	}
 	rec.Invocation.Verdicts = slices.Clone(node.Verdicts)
 	rec.Invocation.WorkflowExecutionID = rec.GraphBefore.ExecutionID
 	rec.Invocation.NodeVisitID = rec.GraphBefore.VisitID
@@ -460,7 +463,7 @@ func classifyGraphExecution(rec *executionRecord, run *agentRun, failure string)
 	report, reported, err := readGraphReport(rec.Invocation)
 	run.Reported = reported
 	run.Verdict = ""
-	run.Outputs = nil
+	run.Outputs, run.Captures = nil, nil
 	if err == nil {
 		run.ResultSummary, run.NextStep = report.Summary, report.NextStep
 	}
@@ -482,6 +485,8 @@ func classifyGraphExecution(rec *executionRecord, run *agentRun, failure string)
 	default:
 		run.Outcome, run.OutcomeReason, run.Verdict = "complete", report.Summary, report.Verdict
 		run.Outputs = report.Outputs
+		// A capture that does not match the accepted outputs stays unbound; the paths remain references.
+		run.Captures, _ = session.ReadCaptures(rec.Invocation, report.Outputs)
 	}
 }
 
@@ -687,6 +692,7 @@ func newRunHistory(t *ticket.Ticket, run agentRun, agent, stage string, index in
 	h.Verdict, h.NextStep, h.Wait = run.Verdict, run.NextStep, run.WaitState.Clone()
 	if run.Outcome == "complete" && !run.ForcePause {
 		h.Outputs = run.Outputs.Clone()
+		h.Captures = slices.Clone(run.Captures)
 	}
 	setGraphHistoryProvenance(&h, run.Execution)
 	return &h
@@ -1356,6 +1362,9 @@ func (d *Daemon) branchHolderLocked(key string) (string, bool) {
 			return id, true
 		}
 		if w := supervisorReservation(ts.ticket); w != nil && w.Repository+"\x00"+w.Branch == key {
+			return id, true
+		}
+		if a := ts.ticket.ActionRun; a != nil && a.Repository+"\x00"+a.Branch == key {
 			return id, true
 		}
 	}

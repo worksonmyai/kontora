@@ -124,6 +124,9 @@ func ReviewRevision(t *ticket.Ticket) (string, error) {
 	case t.InvocationID != "" || t.GraphState != nil && t.GraphState.Continuation:
 		return "", fmt.Errorf("%w: execution or a workflow wait owns ticket %s", ErrInvalidState, t.ID)
 	}
+	if err := refuseAction(t, "complete the review of"); err != nil {
+		return "", err
+	}
 	if err := validateStatusMove(t, t.ID, ticket.StatusDone); err != nil {
 		return "", err
 	}
@@ -177,8 +180,19 @@ func (s *Service) CompleteReview(id, expected string, checkExecution func(*ticke
 	})
 }
 
+// refuseAction blocks lifecycle changes while an in-place action holds the ticket.
+func refuseAction(t *ticket.Ticket, verb string) error {
+	if err := ticket.RefuseActionRun(t, verb); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidState, err)
+	}
+	return nil
+}
+
 func validateStatusMove(t *ticket.Ticket, resolved string, status ticket.Status) error {
 	if err := refuseEpic(t, resolved, "move"); err != nil {
+		return err
+	}
+	if err := refuseAction(t, "move"); err != nil {
 		return err
 	}
 
@@ -331,6 +345,9 @@ func validateRetry(t *ticket.Ticket, resolved string) error {
 	if err := refuseEpic(t, resolved, "retry"); err != nil {
 		return err
 	}
+	if err := refuseAction(t, "retry"); err != nil {
+		return err
+	}
 	if t.IsRunning() || t.Status == ticket.StatusTodo || t.Status == ticket.StatusArchived {
 		return fmt.Errorf("%w: cannot retry ticket in status %s", ErrInvalidState, t.Status)
 	}
@@ -475,6 +492,9 @@ func (s *Service) skip(id string) (Result, error) {
 }
 
 func (s *Service) stageChangePipeline(t *ticket.Ticket) (config.Pipeline, error) {
+	if err := refuseAction(t, "change the stage of"); err != nil {
+		return nil, err
+	}
 	if t.GraphState != nil || s.cfg().Pipelines[t.Pipeline].IsGraph() {
 		return nil, fmt.Errorf("%w: skip and set-stage for graph workflows require the owning daemon", ErrInvalidState)
 	}

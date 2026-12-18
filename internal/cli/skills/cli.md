@@ -236,8 +236,11 @@ either uppercase `Z` or a numeric offset. Do not use leap seconds.
 
 Use absolute HTTPS URLs with a host and without credentials or query strings.
 Omit signed or secret-bearing links rather than editing them. Use clean,
-slash-separated paths relative to the worktree without traversal. Kontora stores
-only the reference. Use a durable URL if the worktree may be removed.
+slash-separated paths relative to the worktree without traversal. `kontora result`
+copies each reported regular file (up to 100 MiB, 250 MiB per result) before it
+publishes the result, so the file outlives the worktree. A missing path, a
+directory or a file over the limit stays a reference. A declared `sha256` that
+does not match the file rejects the result. Kontora never opens a reported URL.
 
 The daemon saves outputs in `history[].outputs` only after successful
 finalization. The Done badge can use a saved `commit` or `pull_request` from the
@@ -649,7 +652,27 @@ on a shared board, or to restore a deleted Off choice.
 - `--after DURATION` — schedule pickup this long from now, e.g. `90m`, `24h`,
   `3d`, `2w`.
 - `--description-file PATH` — read the body from a file, `-` for stdin.
+- `--template ID` — create from a ticket template through the daemon. Takes no
+  title, `--pipeline`, branch, kind, schedule, notify or description flags.
+- `--input ID=VALUE` — template input, repeatable. Booleans are `true` or
+  `false`, a branch is `PROJECT:BRANCH`. A pull request (or reference) is its
+  URL, `PROJECT:BRANCH` for its head branch, or a ticket ID whose saved PR or
+  branch names it. Several matches list their links; pass one.
+- `--input-file ID=PATH` — text or textarea input read whole from a local file.
+- `--file ID=PATH` — attach a regular local file to a `file` input. Preview
+  reads only its size and SHA-256. Creation uploads it; a changed file fails.
 - `--quiet` — print only the new ticket id.
+
+With `--template`, the command previews through the selected daemon and then
+creates with the preview token. Without `--status` the ticket is an `open`
+draft. It never falls back to offline creation and never retries. If the
+daemon refuses with a changed preview, run `kontora template preview` and
+review it. If the result is unknown, check the board before you retry.
+
+```sh
+kontora template show implement-handoff
+kontora new --template implement-handoff --path /absolute/path/to/repo --input feature="Chat settings" --quiet
+```
 
 Use `--description-file` for anything longer than a line. The body is written
 after a generated `# <title>` heading.
@@ -1185,6 +1208,23 @@ Archive and restore use the daemon's closed and prior-status rules. Conditional
 unparent refuses a stale parent or an older daemon that cannot enforce the
 condition. A stage agent cannot use these mutations on its own ticket. Dashboard
 assistant auto-approval does not cover them.
+
+## kontora template
+
+Requires the daemon. Local requests verify the selected store; remote requests
+use `--url` and `--token`. Template IDs must be exact.
+
+```sh
+kontora template list --json
+kontora template show --json implement-handoff
+kontora template preview --path /absolute/path/to/repo --input feature="Chat settings" implement-handoff
+```
+
+`show` lists the workflow inputs, then the template inputs, with types and
+whether each is required. `preview` takes the same flags as
+`kontora new --template` and prints the machine, board, workflow, status,
+target, warnings, blockers and rendered brief. It creates nothing. An older
+daemon without template preview makes the command fail.
 
 ## kontora archive
 

@@ -27,9 +27,6 @@ func validateWorkflowLaunchInputs(cfg *config.Config, t *ticket.Ticket) error {
 		}
 		var valid bool
 		switch input.Type {
-		case config.InputText:
-			text, ok := value.(string)
-			valid = ok && (!input.Required || strings.TrimSpace(text) != "")
 		case config.InputGitHubPR:
 			switch pr := value.(type) {
 			case ticket.GitHubPRInput:
@@ -39,6 +36,12 @@ func validateWorkflowLaunchInputs(cfg *config.Config, t *ticket.Ticket) error {
 			}
 		case config.InputGitBranch:
 			_, valid = value.(ticket.GitBranchInput)
+		case config.InputFile:
+			valid = validFileInput(value, true)
+		case config.InputGitHubPRRef:
+			valid = validPRReference(value)
+		default:
+			valid = validScalarInput(input, value)
 		}
 		if !valid {
 			return fmt.Errorf("workflow %q: input %q must be %s", t.Pipeline, input.ID, input.Type)
@@ -72,11 +75,40 @@ func validateStoredPullRequest(cfg *config.Config, t *ticket.Ticket, pr *ticket.
 	return nil
 }
 
+// recheckPullRequestReferences asks GitHub again about every reference the
+// workflow declares. A changed head or an unverifiable head repository needs
+// a fresh review of the input. The checkout is never derived from them.
+func recheckPullRequestReferences(ctx context.Context, cfg *config.Config, t *ticket.Ticket) error {
+	refs := t.Inputs.PullRequestRefs()
+	for _, def := range cfg.Pipelines[t.Pipeline].Inputs {
+		ref, ok := refs[def.ID]
+		if def.Type != config.InputGitHubPRRef || !ok {
+			continue
+		}
+		lookup := lookupPullRequestMode(ctx, cfg, ref.URL, config.InputModeReference)
+		if lookup.Status != "found" {
+			return fmt.Errorf("recheck pull request reference %q: %s", def.ID, lookup.Error)
+		}
+		if lookup.PR.SHA != ref.HeadSHA || !strings.EqualFold(lookup.PR.HeadRepo, ref.HeadRepo) || lookup.PR.Head != ref.HeadBranch {
+			return fmt.Errorf("pull request reference %q (%s#%d) now has head %s on %s:%s instead of the reviewed %s; review the input again",
+				def.ID, ref.Repo, ref.Number, shortSHA(lookup.PR.SHA), lookup.PR.HeadRepo, lookup.PR.Head, shortSHA(ref.HeadSHA))
+		}
+	}
+	return nil
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
 func launchInputsDigest(t *ticket.Ticket) [32]byte {
 	if len(t.Inputs) == 0 {
 		return [32]byte{}
 	}
-	data, _ := json.Marshal(t.Inputs) // InputValues contains only text, GitHubPRInput and GitBranchInput.
+	data, _ := json.Marshal(t.Inputs) // InputValues contains only text, booleans, GitHubPRInput and GitBranchInput.
 	return sha256.Sum256(data)
 }
 
@@ -121,6 +153,13 @@ func (d *Daemon) createLaunchWorktree(ctx context.Context, cfg *config.Config, t
 		}
 		opts.ExistingBranch = &worktree.BranchCheckout{
 			Source: b.Source, Head: b.SHA, Base: b.Base, BaseHead: b.BaseSHA, PriorCheckout: prior, ExistingOnly: existingOnly,
+		}
+	}
+	if opts.PullRequest != nil || opts.ExistingBranch != nil {
+		// Another execution may have taken the branch since the preview or
+		// the queue check. Refuse before hooks or agents see the checkout.
+		if conflict := d.launchCheckoutConflict(ctx, cfg, t); conflict != "" {
+			return "", "", false, fmt.Errorf("checkout conflict: %s", conflict)
 		}
 	}
 	if err := d.GuardTicketLaunch(t.ID, "", "", launchWorktreePath(d.worktrees.Path(repoName, t.ID))); err != nil {

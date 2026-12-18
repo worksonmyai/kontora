@@ -1710,8 +1710,11 @@ Plannotator rework and do not support custom running columns (`running_status`).
 ## Ticket templates
 
 A template selects a workflow and fills in the ticket title and body. Define
-`templates` in `config.yaml`. New ticket and the command palette list them but
-do not edit them.
+`templates` in `config.yaml`, or edit each template's YAML under **Settings >
+templates**. New ticket, the command palette, Continue work and
+[`kontora template`](cli.md#kontora-template-command) list them. The daemon
+renders every template ticket, so the web form and `kontora new --template`
+show the same preview for the same inputs.
 
 This example adds a template that asks an agent to inspect an existing pull request:
 
@@ -1748,20 +1751,127 @@ templates:
       Review {{ inputs.pull_request.url }}. Do not commit or push.
 ```
 
-A workflow can declare `text`, `github_pr` and `git_branch` inputs. Use `id`, `label`, `type`,
-`required`, and an optional `placeholder`. A workflow can declare at most one
-`github_pr` or `git_branch` input, because that input sets the ticket's path and
-branches. A template can add only `text` inputs. To add inputs to a legacy workflow,
-put its existing step list under `stages:` and add `inputs:` alongside it. A template can add its own `text`
-inputs for use in its title and body. Reference text with `{{ inputs.ID }}`.
-For a pull request input, use fields such as `{{ inputs.pull_request.url }}`
-and `{{ inputs.pull_request.branch }}`. The pull request title is for display
-only and cannot be used in a template.
+A workflow or template can declare these inputs. Use `id`, `label`, `type`,
+`required`, an optional `placeholder`, and `options` for a `choice`:
+
+| Type | Stored value | Rule |
+|---|---|---|
+| `text` | String | One line in the web form. |
+| `textarea` | String | Keeps newlines and indentation. A title cannot use it. |
+| `choice` | String | One of the input's `options`. |
+| `boolean` | `true` or `false` | Keeps an explicit `false`. With `required`, the user must choose. |
+| `url` | String | An `http` or `https` URL. Kontora checks the syntax and never fetches it. |
+| `ticket` | Ticket ID | An exact ID on the daemon's board. It adds no parent, dependency or link. |
+| `file` | File | A file uploaded on creation. Kontora keeps a verified copy. See [file inputs](#file-inputs). |
+| `github_pr` | Pull request | Workflow only. Sets the ticket's path and branches. With `mode: reference`, see [pull request references](#pull-request-references). |
+| `git_branch` | Branch | Workflow only. Sets the ticket's path and branches. |
+
+```yaml
+inputs:
+  - {id: priority, label: Priority, type: choice, options: [low, high], required: true}
+  - {id: dry_run, label: Dry run, type: boolean}
+  - {id: example, label: Example, type: textarea}
+```
+
+A workflow can declare at most one `github_pr` or `git_branch` input, because
+that input sets the ticket's path and branches. A pull request reference does
+not count. A template can add every other type, including references. To add inputs to a legacy workflow, put its existing step list under
+`stages:` and add `inputs:` alongside it. Reference a value with
+`{{ inputs.ID }}`. A boolean renders as `true` or `false`, and an omitted input
+renders as an empty string. A file input has `{{ inputs.ID.name }}`,
+`{{ inputs.ID.size }}` and `{{ inputs.ID.sha256 }}`. For a pull request input, use fields such as
+`{{ inputs.pull_request.url }}` and `{{ inputs.pull_request.branch }}`. The pull
+request title is for display only and cannot be used in a template.
+
+The daemon applies the same rules when you preview, create, edit inputs,
+switch workflows and launch a run. If a later config change makes a stored
+value invalid, for example by removing a choice option, the launch stops.
 
 Stage prompts read workflow inputs through `.Ticket.Inputs`. For example,
 `{{ .Ticket.Inputs.pull_request.URL }}` gives the PR link. The other PR fields
-are `Repo`, `Number`, `Branch`, `Base`, and `SHA`. Inputs added by a template
-are not available to stage prompts.
+are `Repo`, `Number`, `Branch`, `Base`, and `SHA`. A boolean is a Go `bool`,
+so `{{ if .Ticket.Inputs.dry_run }}` works. Inputs added by a template are not
+available to stage prompts.
+
+Upgrade every daemon and CLI that shares the ticket directory before you add a
+`boolean`, `file` or reference input. Older versions cannot read these stored
+values.
+
+### Pull request inputs
+
+A user can name the pull request by its link, as `PROJECT:BRANCH` for the pull
+request whose head is exactly that branch in the project's `github_repo`, or
+by the ID of a ticket on the board. For a ticket, Kontora uses its saved pull
+request input or reference, then the pull request its current workflow
+execution delivered, then its project and branch. It never reads links from
+notes or the description. When several pull requests match, the user chooses
+one.
+
+Before a ticket with a pull request or branch input can be queued, the daemon
+checks that the project's `origin` names the repository, that no other
+worktree has the branch checked out and that no other ticket is queued,
+active or running on it. These checks read local state only. A blocked ticket
+can still be saved as a draft. Pickup checks the daemon's reservations again
+before it creates the worktree or runs a hook.
+
+### Pull request references
+
+A `github_pr` input with `mode: reference` names a pull request the workflow
+reads about, for example an upstream fix to port. It never selects the
+checkout: the ticket runs in the trusted project checkout at its own `path`
+and branch. A reference can name a fork, a closed or a merged pull request.
+Its base repository must be a configured project.
+
+```yaml
+inputs:
+  - {id: upstream, label: Upstream fix, type: github_pr, mode: reference, required: true}
+```
+
+The ticket stores `type: github_pr_ref` with `url`, `repo`, `number`, `title`,
+`state`, `head_repo`, `head_branch`, `head_sha` and `base_branch`. Templates
+can use `{{ inputs.ID.number }}`, `url`, `repo`, `head_repo`, `head`, `base`,
+`sha` and `state`. Stage prompts read `.Ticket.Inputs.ID` with `URL`, `Repo`,
+`Number`, `Title`, `State`, `HeadRepo`, `Fork`, `Branch`, `Base` and `SHA`.
+Treat the title and the fork's content as untrusted.
+
+Before each stage, before any hook runs, the daemon asks GitHub about each
+reference the workflow declares. If its head commit or head repository
+changed, or GitHub no longer names the head repository, the ticket pauses.
+Edit the input to review the new commit. A reference that only the template
+declares is checked at creation and not again: stage prompts cannot read it,
+and the title and description keep the values it had then. A reference cannot satisfy a workflow's checkout input, so a
+workflow switch that needs a `github_pr` checkout asks for one.
+
+### File inputs
+
+A `file` input keeps a file with the ticket, for example a design handoff ZIP.
+The user selects it when creating the ticket, in the web form or with
+[`kontora new --file`](cli.md#attached-files). The preview reads only the name,
+size and SHA-256. Creation uploads the bytes to the daemon that will run the
+ticket. The daemon refuses the creation if the bytes do not match.
+
+```yaml
+attachments_dir: ~/.kontora/attachments
+```
+
+The daemon stores the files under `attachments_dir`, in a private directory for
+each board. Keep it outside the board and every Git checkout. Limits are 100 MiB
+for a file, 250 MiB for a ticket and 2 GiB for a board. An upload that no
+ticket uses expires after an hour.
+
+Each run of a workflow that declares the input gets a fresh copy under
+`<logs_dir>/<ticket>/files/`. A stage prompt reads its path as
+`{{ .Ticket.Inputs.ID.Path }}`, with `Name`, `Size`, `SHA256` and `MediaType`
+beside it. Kontora checks the copy against the stored digest, and never unpacks
+or runs it. If the stored bytes are missing or changed, the ticket pauses before
+any hook runs. A template-only file input is kept but not copied for runs.
+
+Only the owning ticket's detail view can download the file, and only while that
+ticket exists. Archiving keeps the file. Deleting the ticket removes it and
+the copies made for runs, whether you use the web UI or `kontora delete`. A new ticket that reuses the ID
+cannot read the old file. A file input cannot be changed or removed after creation. A
+ticket with files cannot be claimed from another board. Create it on the
+destination board instead.
 
 ### Branch inputs
 
@@ -1807,7 +1917,9 @@ branches in that project:
   `origin` commit. It does not change `origin` or the project's main checkout.
 - If both exist, the local tip must contain the `origin` tip.
 
-The lookup refuses a branch that is missing, behind or diverged from `origin`,
+The lookup reads refs and never fetches. If the checkout lacks the `origin`
+commit, the lookup reports `unknown` until you run `git fetch origin` in the
+project. The lookup refuses a branch that is missing, behind or diverged from `origin`,
 already checked out in another worktree, or that names `main`, `master`, the
 default branch or the base. It also refuses a symbolic branch, locally or on
 `origin`, and a name that differs from a local branch only in letter case. The
@@ -1836,6 +1948,69 @@ For pull request lookup, configure the GitHub repository under the matching
 project and sign in to `gh` on the daemon host. That project's `origin` must
 point to the same GitHub repository. Kontora accepts open pull requests whose
 head branch is in that repository. It does not support forks.
+
+### Scope, groups and defaults
+
+These optional template fields decide where a template is offered and what a
+new ticket gets when the user leaves an input empty:
+
+```yaml
+templates:
+  inspect-pr:
+    # ...
+    group: Review
+    projects: [widget-api]
+    defaults: {scope: 'every comment', dry_run: true}
+```
+
+| Field | Meaning |
+|---|---|
+| `group` | A heading. New ticket, the command palette and Continue work list templates by group, with the browser's recent templates first. |
+| `projects` | Project keys from `projects:`. The daemon refuses the template for a ticket whose path, after any pull request or branch lookup, is not in one of them, and so does `POST /api/tickets`. The browser hides it when the chosen path is in another project. Without `projects`, the template works for every path. |
+| `defaults` | Values by input ID, for `text`, `textarea`, `choice`, `url` and `ticket` inputs (a string) and `boolean` inputs (`true` or `false`). The daemon fills only inputs a new ticket omits. An explicit value, including `false`, is kept. Editing inputs or switching workflows later does not apply defaults. |
+
+The browser keeps the IDs of the last five templates used, per board, in local
+storage. It never stores input values.
+
+Settings edits a template as YAML. A save is refused if `config.yaml` changed
+since Settings read it; reload and redo the edit.
+
+### Follow-ups
+
+A template with `sources` continues work from an existing ticket. Ticket
+details offer it beside the ticket and beside each commit or pull request a
+run reported. `modes` says how it runs:
+
+```yaml
+templates:
+  fix-review:
+    name: Fix review findings
+    pipeline: code-review
+    title: 'Fix {{ inputs.finding }}'
+    body: 'Fix {{ inputs.finding }} in the reviewed change.'
+    inputs:
+      - {id: finding, label: Finding, type: text, required: true}
+    sources: [ticket, commit, pull_request]
+    modes: [linked, in_place]
+```
+
+| Field | Values | Meaning |
+|---|---|---|
+| `sources` | `ticket`, `commit`, `pull_request` | What the follow-up can start from. Without `sources`, the template is not offered as a follow-up. |
+| `modes` | `linked`, `in_place` | `linked` creates an Open draft linked to the source. `in_place` runs one agent in the source ticket's checkout. Defaults to `linked`. |
+
+A linked draft records the source and the selected delivery in its
+`follow_up` field and is linked to the source. It runs in its own checkout.
+
+An in-place action runs the template's first agent step with the rendered
+title and body as its prompt. It does not run the workflow's stages or hooks.
+It needs a ticket in Human review or Done whose recorded checkout still
+exists, is on the ticket's branch, has no local changes and is not used by
+another run. A template with `in_place` cannot declare a `github_pr`,
+`git_branch` or `file` input. While the action runs, the ticket cannot be
+retried, moved, reviewed, archived, deleted or cleaned up. When it ends, the
+ticket returns to Human review with a separate history entry. The checkout and
+the earlier outcome stay. See [follow-ups](tickets.md#continue-work-from-a-ticket).
 
 ## projects
 
@@ -2858,7 +3033,7 @@ daemon names an existing ticket whose branch is still empty.
 
 ### What needs a restart
 
-`tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`, `logs_dir`, `plugins_dir`,
+`tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`, `logs_dir`, `attachments_dir`, `plugins_dir`,
 `instance_name`, `tmux_session`, `plannotator.reviews_dir`, the rest of `web` (everything except
 `web.theme`), and the whole `metrics` block (`metrics.enabled`,
 `metrics.endpoint`, `metrics.insecure`, `metrics.interval`, `metrics.headers`).

@@ -795,6 +795,9 @@ func (d *Daemon) workflowWorktreeReserved(repoPath, path string) bool {
 		if owns(workflowReservation(t)) {
 			return true
 		}
+		if a := t.ActionRun; a != nil && owns(&ticket.WorkflowWait{Repository: a.Repository, Worktree: a.Worktree, Branch: a.Branch}) {
+			return true
+		}
 	}
 	journals, err := filepath.Glob(filepath.Join(expandTilde(d.config().LogsDir), "*", "workflow-probe.json"))
 	if err != nil {

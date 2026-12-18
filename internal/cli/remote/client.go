@@ -17,12 +17,14 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/worksonmyai/kontora/internal/attachments"
 	"github.com/worksonmyai/kontora/internal/plugin/registry"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/store"
@@ -545,6 +547,99 @@ func (c *Client) CreateTicket(req web.CreateTicketRequest) (web.TicketInfo, erro
 		return web.TicketInfo{}, err
 	}
 	return info, nil
+}
+
+// ErrTemplatesUnsupported means the daemon predates template preview.
+// Callers must not fall back to ordinary creation.
+var ErrTemplatesUnsupported = errors.New("the daemon does not support template preview; upgrade and restart the daemon")
+
+// IsCreationUncertain reports an error after which the daemon may have
+// created the ticket. Callers must check the board instead of retrying.
+func IsCreationUncertain(err error) bool {
+	_, ok := errors.AsType[*transportError](err)
+	return ok
+}
+
+func templateError(err error) error {
+	if e, ok := errors.AsType[*httpError](err); ok && !e.jsonBody && (e.status == http.StatusNotFound || e.status == http.StatusMethodNotAllowed) {
+		return ErrTemplatesUnsupported
+	}
+	return err
+}
+
+// PreviewTemplateTicket resolves a template ticket without creating it.
+func (c *Client) PreviewTemplateTicket(req web.TemplateTicketRequest) (web.TemplateTicketPreview, error) {
+	req.PreviewToken = ""
+	var preview web.TemplateTicketPreview
+	err := c.doJSON(http.MethodPost, "/api/templates/preview", req, &preview)
+	return preview, templateError(err)
+}
+
+// CreateTemplateTicket creates the ticket a preview showed. The daemon
+// refuses a token that no longer matches.
+func (c *Client) CreateTemplateTicket(req web.TemplateTicketRequest) (web.TicketInfo, error) {
+	var info web.TicketInfo
+	err := c.doJSON(http.MethodPost, "/api/templates/create", req, &info)
+	return info, templateError(err)
+}
+
+// uploadTimeout covers a file at the daemon's size limit on a slow link.
+const uploadTimeout = 15 * time.Minute
+
+// StageAttachment streams a local file to the daemon, which keeps it only if
+// the bytes match meta. The returned upload ID is valid for one creation.
+func (c *Client) StageAttachment(path string, meta attachments.Meta) (attachments.Staged, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return attachments.Staged{}, err
+	}
+	defer f.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), uploadTimeout)
+	defer cancel()
+	q := url.Values{"name": {meta.Name}, "size": {strconv.FormatInt(meta.Size, 10)}, "sha256": {meta.SHA256}}
+	if meta.MediaType != "" {
+		q.Set("media_type", meta.MediaType)
+	}
+	req, err := c.newRequest(ctx, http.MethodPost, "/api/attachments?"+q.Encode(), io.LimitReader(f, meta.Size))
+	if err != nil {
+		return attachments.Staged{}, err
+	}
+	req.ContentLength = meta.Size
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return attachments.Staged{}, &transportError{base: c.base, err: err}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 || (c.localOnly && resp.StatusCode >= 300) {
+		return attachments.Staged{}, templateError(decodeError(resp))
+	}
+	var staged attachments.Staged
+	return staged, json.NewDecoder(resp.Body).Decode(&staged)
+}
+
+// LookupPullRequest asks the daemon to find and check a pull request.
+func (c *Client) LookupPullRequest(q web.PRLookupQuery) (web.PRLookupResult, error) {
+	values := url.Values{}
+	for key, value := range map[string]string{"url": q.URL, "project": q.Project, "branch": q.Branch, "source": q.Source, "mode": q.Mode, "ticket": q.Ticket} {
+		if value != "" {
+			values.Set(key, value)
+		}
+	}
+	var result web.PRLookupResult
+	err := c.doJSON(http.MethodGet, "/api/pr-lookup?"+values.Encode(), nil, &result)
+	return result, err
+}
+
+// LookupBranch asks the daemon to check an existing branch of a project.
+func (c *Client) LookupBranch(project, branch, base string) (web.BranchLookupResult, error) {
+	q := url.Values{"project": {project}, "branch": {branch}}
+	if base != "" {
+		q.Set("base", base)
+	}
+	var result web.BranchLookupResult
+	err := c.doJSON(http.MethodGet, "/api/branch-lookup?"+q.Encode(), nil, &result)
+	return result, err
 }
 
 // UpdateTicket updates body/frontmatter fields of a ticket.

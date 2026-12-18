@@ -35,6 +35,7 @@ func newTicketInputDaemon(t *testing.T) (*testHarness, *Daemon) {
 			Body:   "Handle {{ inputs.scope }} on {{ inputs.pull_request.head }} -> {{ inputs.pull_request.base }} at {{ inputs.pull_request.sha }}.",
 			Inputs: []config.InputDefinition{{ID: "scope", Label: "Review scope", Type: config.InputText, Required: true, Placeholder: "All comments"}}},
 	}
+	mustGit(t, h.repoDir, "remote", "add", "origin", "https://github.com/example/repo.git")
 	stubPRLookupGH(t)
 	setPRLookupReply(t, 42, "open", "Example/Repo", "feature/review", "main", prTestSHA, "Untrusted author title", false)
 	return h, h.newDaemon(h.cfg)

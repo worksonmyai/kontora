@@ -15,18 +15,18 @@ import (
 
 type prLookupTestService struct {
 	*mockService
-	lookup func(context.Context, string) PRLookupResult
+	lookup func(context.Context, PRLookupQuery) PRLookupResult
 }
 
-func (s *prLookupTestService) LookupPullRequest(ctx context.Context, link string) PRLookupResult {
-	return s.lookup(ctx, link)
+func (s *prLookupTestService) LookupPullRequest(ctx context.Context, q PRLookupQuery) PRLookupResult {
+	return s.lookup(ctx, q)
 }
 
 func TestHandlePRLookupReturnsState(t *testing.T) {
 	link := "https://github.com/example/repo/pull/42/files?q=a&b=x"
-	svc := &prLookupTestService{mockService: &mockService{}, lookup: func(ctx context.Context, raw string) PRLookupResult {
+	svc := &prLookupTestService{mockService: &mockService{}, lookup: func(ctx context.Context, q PRLookupQuery) PRLookupResult {
 		require.NoError(t, ctx.Err())
-		require.Equal(t, link, raw)
+		require.Equal(t, PRLookupQuery{URL: link}, q)
 		return PRLookupResult{Status: "fork", PR: &GitHubPRInfo{URL: "https://github.com/example/repo/pull/42", Repo: "example/repo",
 			Number: 42, Head: "new-branch", Base: "main", Fork: "someone/repo", State: "open", Project: "name", Path: "~/known/repo"}, Error: "Forks are not supported."}
 	}}
@@ -38,6 +38,41 @@ func TestHandlePRLookupReturnsState(t *testing.T) {
 	require.Equal(t, "fork", response.Status)
 	require.Equal(t, "someone/repo", response.PR.Fork)
 	require.Equal(t, "name", response.PR.Project)
+}
+
+func TestHandlePRLookupQueryForms(t *testing.T) {
+	var got []PRLookupQuery
+	svc := &prLookupTestService{mockService: &mockService{}, lookup: func(_ context.Context, q PRLookupQuery) PRLookupResult {
+		got = append(got, q)
+		return PRLookupResult{Status: "ambiguous", Matches: []GitHubPRInfo{{Number: 1}, {Number: 2}}}
+	}}
+	srv := startHandlerTestServer(t, svc)
+	for _, tc := range []struct {
+		query string
+		want  *PRLookupQuery
+	}{
+		{"project=web&branch=feature%2Fa", &PRLookupQuery{Project: "web", Branch: "feature/a"}},
+		{"source=kon-abcd&mode=reference&ticket=kon-efgh", &PRLookupQuery{Source: "kon-abcd", Mode: "reference", Ticket: "kon-efgh"}},
+		{"project=web", nil},
+		{"url=https%3A%2F%2Fgithub.com%2Fa%2Fb%2Fpull%2F1&source=kon-abcd", nil},
+		{"", nil},
+		{"source=kon-abcd&mode=write", nil},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			got = nil
+			res := get(t, srv, "/api/pr-lookup?"+tc.query)
+			require.Equal(t, http.StatusOK, res.statusCode)
+			var response PRLookupResult
+			require.NoError(t, json.Unmarshal([]byte(res.body), &response))
+			if tc.want == nil {
+				require.Equal(t, "invalid", response.Status)
+				require.Empty(t, got, "an invalid query never reaches GitHub")
+				return
+			}
+			require.Equal(t, []PRLookupQuery{*tc.want}, got)
+			require.Len(t, response.Matches, 2)
+		})
+	}
 }
 
 func TestTicketTemplateRequestAndPRConflictResponses(t *testing.T) {

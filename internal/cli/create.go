@@ -110,76 +110,104 @@ func (p PreparedNewTicket) ValidateParent(parent *ticket.Ticket) error {
 }
 
 func PrepareNewTicket(cfg *config.Config, opts NewOpts) (PreparedNewTicket, error) {
+	resolved, err := ResolveNewTicket(cfg, opts)
+	if err != nil {
+		return PreparedNewTicket{}, err
+	}
+	if err := resolved.CheckRepository(); err != nil {
+		return PreparedNewTicket{}, err
+	}
+	return resolved.Prepare(cfg)
+}
+
+// ResolvedNewTicket is a checked new ticket before Kontora assigns its ID and
+// creation time. Resolving it reads the board and config but writes nothing.
+type ResolvedNewTicket struct {
+	opts   NewOpts
+	parent *ticket.Ticket
+}
+
+// Opts returns the options with defaults applied.
+func (r ResolvedNewTicket) Opts() NewOpts { return r.opts }
+
+func ResolveNewTicket(cfg *config.Config, opts NewOpts) (ResolvedNewTicket, error) {
 	if opts.Title == "" {
-		return PreparedNewTicket{}, fmt.Errorf("title is required")
+		return ResolvedNewTicket{}, fmt.Errorf("title is required")
 	}
 	if opts.ScheduledAt != "" {
 		at, err := ticket.ParseSchedule(opts.ScheduledAt)
 		if err != nil {
-			return PreparedNewTicket{}, err
+			return ResolvedNewTicket{}, err
 		}
 		if ticket.SchedulePast(at, time.Now()) {
-			return PreparedNewTicket{}, fmt.Errorf("%s is in the past: %s", ticket.FieldScheduledAt, ticket.FormatSchedule(at))
+			return ResolvedNewTicket{}, fmt.Errorf("%s is in the past: %s", ticket.FieldScheduledAt, ticket.FormatSchedule(at))
 		}
 		opts.ScheduledAt = ticket.FormatSchedule(at)
 		if opts.Status == "" {
 			opts.Status = "open"
 		} else if opts.Status != "open" {
-			return PreparedNewTicket{}, fmt.Errorf("a scheduled ticket is created open, not %q: the schedule is what moves it to todo", opts.Status)
+			return ResolvedNewTicket{}, fmt.Errorf("a scheduled ticket is created open, not %q: the schedule is what moves it to todo", opts.Status)
 		}
 	}
-	isEpic := opts.Kind == string(ticket.KindEpic)
 	if err := checkEpicOpts(&opts); err != nil {
-		return PreparedNewTicket{}, err
+		return ResolvedNewTicket{}, err
 	}
 	parent, err := resolveParent(cfg, &opts)
 	if err != nil {
-		return PreparedNewTicket{}, err
+		return ResolvedNewTicket{}, err
 	}
 	if opts.Path == "" {
-		return PreparedNewTicket{}, fmt.Errorf("-path is required")
+		return ResolvedNewTicket{}, fmt.Errorf("-path is required")
 	}
 	if opts.Status == "" {
 		opts.Status = "todo"
 	}
 	if opts.Status != "open" && opts.Status != "todo" {
-		return PreparedNewTicket{}, fmt.Errorf("status must be \"open\" or \"todo\", got %q", opts.Status)
+		return ResolvedNewTicket{}, fmt.Errorf("status must be \"open\" or \"todo\", got %q", opts.Status)
 	}
 
 	opts.resolveDefaults(cfg)
 	if err := cfg.ValidateNotifyFields(opts.Notify, opts.NotifyChannels); err != nil {
-		return PreparedNewTicket{}, fmt.Errorf("%w: %v", web.ErrInvalidNotify, err)
+		return ResolvedNewTicket{}, fmt.Errorf("%w: %v", web.ErrInvalidNotify, err)
 	}
 
 	// A name the config does not know would otherwise sit in the frontmatter
 	// until the daemon picked the ticket up and paused it.
 	if opts.Pipeline != "" {
 		if _, ok := cfg.Pipelines[opts.Pipeline]; !ok {
-			return PreparedNewTicket{}, fmt.Errorf("unknown pipeline %q", opts.Pipeline)
+			return ResolvedNewTicket{}, fmt.Errorf("unknown pipeline %q", opts.Pipeline)
 		}
 	}
 	if opts.Agent != "" {
 		if _, ok := cfg.Agents[opts.Agent]; !ok {
-			return PreparedNewTicket{}, fmt.Errorf("%w %q", app.ErrUnknownAgent, opts.Agent)
+			return ResolvedNewTicket{}, fmt.Errorf("%w %q", app.ErrUnknownAgent, opts.Agent)
 		}
 	}
+	return ResolvedNewTicket{opts: opts, parent: parent}, nil
+}
 
+// CheckRepository runs the read-only repository check for a ticket that can
+// start without review.
+func (r ResolvedNewTicket) CheckRepository() error {
+	opts := r.opts
 	// An open ticket is a draft, which is why it skips the check. A scheduled one
 	// is a commitment to run unattended, so the repository has to be right now
 	// rather than at a pickup nobody is watching.
-	if !isEpic && (opts.Status != "open" || opts.ScheduledAt != "") {
-		if opts.RemoteBase {
-			err = checkRepoCheckout(config.ExpandTilde(opts.Path))
-		} else {
-			err = CheckRepo(opts.Path, opts.BaseBranch)
-		}
-		if err != nil {
-			return PreparedNewTicket{}, err
-		}
+	if opts.Kind == string(ticket.KindEpic) || (opts.Status == "open" && opts.ScheduledAt == "") {
+		return nil
 	}
+	if opts.RemoteBase {
+		return checkRepoCheckout(config.ExpandTilde(opts.Path))
+	}
+	return CheckRepo(opts.Path, opts.BaseBranch)
+}
 
+// Prepare assigns the ID and renders the ticket file.
+func (r ResolvedNewTicket) Prepare(cfg *config.Config) (PreparedNewTicket, error) {
+	opts := r.opts
 	id := opts.ID
 	if id == "" {
+		var err error
 		id, err = GenerateID(cfg, opts.Path)
 		if err != nil {
 			return PreparedNewTicket{}, fmt.Errorf("generating id: %w", err)
@@ -193,7 +221,7 @@ func PrepareNewTicket(cfg *config.Config, opts NewOpts) (PreparedNewTicket, erro
 	if err != nil {
 		return PreparedNewTicket{}, err
 	}
-	return PreparedNewTicket{ID: id, Data: []byte(content), parent: parent}, nil
+	return PreparedNewTicket{ID: id, Data: []byte(content), parent: r.parent}, nil
 }
 
 // An epic skips the project and top-level defaults: it cannot have a pipeline,

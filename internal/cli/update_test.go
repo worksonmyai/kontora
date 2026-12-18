@@ -385,6 +385,56 @@ path: ~/repo
 	}
 }
 
+func TestUpdate_ActionReservationHoldsCheckoutFields(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		req     web.UpdateTicketRequest
+		allowed bool
+	}{
+		{name: "agent", req: web.UpdateTicketRequest{Agent: new("")}},
+		{name: "path", req: web.UpdateTicketRequest{Path: new("~/other")}},
+		{name: "branch", req: web.UpdateTicketRequest{Branch: new("other")}},
+		{name: "base branch", req: web.UpdateTicketRequest{BaseBranch: new("develop")}},
+		{name: "pipeline", req: web.UpdateTicketRequest{Pipeline: new("two-stage")}},
+		{name: "body", req: web.UpdateTicketRequest{Body: new("changed\n")}, allowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			original := `---
+id: tst-act
+status: open
+pipeline: one-stage
+path: ~/repo
+agent: a1
+action_run:
+  id: act-1
+  template: fix
+  agent: a1
+  state: running
+  instance: other
+  invocation: inv-1
+  repository: /r
+  worktree: /w
+  branch: b
+  head: h
+---
+# Body
+`
+			writeTicket(t, dir, "tst-act.md", original)
+			err := Update(updateTestConfig(dir), "tst-act", tc.req)
+			data, readErr := os.ReadFile(filepath.Join(dir, "tst-act.md"))
+			require.NoError(t, readErr)
+			if tc.allowed {
+				require.NoError(t, err)
+				assert.Contains(t, string(data), "changed")
+				return
+			}
+			require.ErrorIs(t, err, ticket.ErrActionReserved)
+			assert.Equal(t, original, string(data))
+		})
+	}
+}
+
 func TestUpdate_AllowsCustomStatus(t *testing.T) {
 	dir := t.TempDir()
 	writeTicket(t, dir, "tst-cs.md", `---

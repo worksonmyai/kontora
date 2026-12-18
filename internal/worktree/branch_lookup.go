@@ -18,6 +18,9 @@ const (
 	BranchDiverged = "diverged"
 	BranchOccupied = "occupied"
 	BranchNetwork  = "network"
+	// BranchUnknown means the checkout lacks origin's commit, so the lookup
+	// cannot compare it with the local branch without fetching.
+	BranchUnknown = "unknown"
 )
 
 // BranchLookup describes an existing branch and the origin base it merges from.
@@ -53,9 +56,10 @@ func ValidateBranchName(branch string) error {
 }
 
 // LookupBranch resolves the local and origin heads of branch without checking
-// it out. An empty base means the current default branch of origin. The base
-// must exist on origin. Local-only branches are valid; a local branch that
-// is behind or diverged from origin is not. own is the checkout recorded for
+// it out or fetching. An empty base means the current default branch of
+// origin. The base must exist on origin. Local-only branches are valid; a
+// local branch that is behind or diverged from origin is not, and one whose
+// relation to origin needs objects the checkout lacks is unknown. own is the checkout recorded for
 // the ticket whose input is edited; it does not make the branch occupied.
 func LookupBranch(ctx context.Context, repo, branch, base string, own *Checkout) (BranchLookup, error) {
 	if err := ValidateBranchName(branch); err != nil {
@@ -115,13 +119,7 @@ func LookupBranch(ctx context.Context, repo, branch, base string, own *Checkout)
 		return out, nil
 	}
 	if !hasCommit(ctx, repo, remote.head) {
-		fetched, err := fetchBranchCommit(ctx, repo, branch)
-		if err != nil {
-			return BranchLookup{}, branchLookupFailure(BranchNetwork, "Could not fetch %s from origin: %v", branch, err)
-		}
-		if fetched != remote.head {
-			return BranchLookup{}, branchLookupFailure(BranchNetwork, "origin/%s moved during lookup. Try again.", branch)
-		}
+		return BranchLookup{}, branchLookupFailure(BranchUnknown, "origin/%s has commits this checkout has not fetched, so Kontora cannot compare it with local %s. Run git fetch origin in the project, then look up again.", branch, branch)
 	}
 	switch {
 	case pullRequestContains(ctx, repo, remote.head, local):

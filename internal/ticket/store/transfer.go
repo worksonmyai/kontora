@@ -181,8 +181,16 @@ func prepareTransferTicket(req TransferRequest, md []byte, destination string) (
 	if t.IsRunning() || t.InvocationID != "" || t.AnnotationReturnStatus != "" {
 		return nil, nil, fmt.Errorf("ticket %s has running, invocation, or annotation state", req.ID)
 	}
+	if err := ticket.RefuseActionRun(t, "transfer"); err != nil {
+		return nil, nil, err
+	}
 	if err := ticket.RejectImportedOwnership(t); err != nil {
 		return nil, nil, err
+	}
+	if len(t.Inputs.Files()) > 0 {
+		// The files live in the source board's private store. Moving them
+		// needs their own revision checks and recovery, which transfer lacks.
+		return nil, nil, fmt.Errorf("ticket %s has attached files, which cannot move between boards; create the ticket on the destination board with the files", req.ID)
 	}
 	for _, suffix := range []string{".md", ".notes.json"} {
 		if err := requireAbsent(filepath.Join(destination, req.ID+suffix)); err != nil {

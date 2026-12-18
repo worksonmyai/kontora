@@ -3762,6 +3762,7 @@
             </template>
 
             <template x-if="ticketInputRows().length"><div x-html="detailInputsMarkup"></div></template>
+            <template x-if="followUpSectionVisible(selectedTicket)"><div x-html="detailFollowUpMarkup"></div></template>
 
             <!-- On every tab with the rail, and in the live session's drawer. -->
             <div data-ticket-details class="flex flex-col gap-[9px]"
@@ -4202,7 +4203,7 @@
     <!-- New ticket page -->
     <template x-if="!loading && currentView === 'new'">
       <section id="new-view" aria-labelledby="new-page-title" :class="isMobile && 'new-phone'" class="flex flex-1 min-w-0 min-h-0">
-        <form @submit.prevent="submitCreateTicket()" :aria-busy="createSubmitting" data-compact-scroll class="new-form routed-form-scroll">
+        <form @submit.prevent="submitCreateTicket()" :aria-busy="createSubmitting" x-effect="syncCreateTemplatePreview()" data-compact-scroll class="new-form routed-form-scroll">
           <header class="new-page-head">
             <button type="button" x-show="isMobile" class="new-phone-cancel" @click="closeCreateModal()">Cancel</button>
             <span class="settings-page-icon" x-show="!isMobile">
@@ -4223,18 +4224,25 @@
             <section class="new-templates" aria-labelledby="new-start-from">
               <h2 id="new-start-from" :class="isMobile && 'sr-only'">Start from</h2>
               <div class="new-template-chips" role="group" aria-labelledby="new-start-from">
-                <button type="button" class="new-chip" :disabled="createSubmitting" @click="chooseCreateTemplate('')" :aria-pressed="!createForm.templateID">
+                <button type="button" x-show="!createForm.followUp" class="new-chip" :disabled="createSubmitting" @click="chooseCreateTemplate('')" :aria-pressed="!createForm.templateID">
                   <span x-show="!createForm.templateID" aria-hidden="true">✓</span> Blank ticket
                 </button>
-                <template x-for="item in createTemplates()" :key="item.id">
-                  <button type="button" class="new-chip" :disabled="createSubmitting" @click="chooseCreateTemplate(item.id)" :aria-pressed="createForm.templateID === item.id">
-                    <span x-show="createForm.templateID === item.id" aria-hidden="true">✓</span>
-                    <span x-text="item.name"></span>
-                    <small x-show="!isMobile" class="font-mono" x-text="item.pipeline"></small>
-                  </button>
+                <template x-for="group in createTemplateGroups()" :key="group.label">
+                  <div class="contents" role="group" :aria-label="group.label || 'Templates'" data-template-group>
+                    <span x-show="group.label" class="w-full text-xs text-tx-3" x-text="group.label"></span>
+                    <template x-for="item in group.items" :key="item.id">
+                      <button type="button" class="new-chip" :disabled="createSubmitting" @click="chooseCreateTemplate(item.id)" :aria-pressed="createForm.templateID === item.id"
+                              :title="item.description || null">
+                        <span x-show="createForm.templateID === item.id" aria-hidden="true">✓</span>
+                        <span x-text="item.name"></span>
+                        <small x-show="!isMobile" class="font-mono" x-text="item.pipeline"></small>
+                      </button>
+                    </template>
+                  </div>
                 </template>
               </div>
-              <p x-show="configCache && !createTemplates().length" class="settings-help">No templates yet<span x-show="!isMobile">. Add them under <code>templates:</code> in config.yaml.</span></p>
+              <p x-show="configCache && !(configCache.templates || []).length" class="settings-help">No templates yet<span x-show="!isMobile">. Add them under <code>templates:</code> in config.yaml.</span></p>
+              <p x-show="configCache && (configCache.templates || []).length && !createTemplates().length && !createForm.followUp" class="settings-help">No template is available for this project.</p>
               <p x-show="createTemplate()?.description" class="settings-help new-template-help" x-text="createTemplate()?.description"></p>
             </section>
             <div class="new-form-grid">
@@ -4246,6 +4254,19 @@
                     <p x-show="!isMobile" class="mt-1 font-mono text-xs text-tx-3" x-text="createForm.openedFromLink"></p>
                   </div>
                   <button type="button" @click="createForm.openedFromLink = ''" aria-label="Dismiss link notice" class="new-notice-dismiss">×</button>
+                </aside>
+                <aside x-show="createForm.followUp" class="new-message new-link-notice" data-follow-up-notice aria-label="Follow-up">
+                  <div class="min-w-0 flex-1">
+                    <p>Follow-up of <code x-text="createForm.followUp?.source"></code><span x-show="createForm.followUp?.delivery" x-text="' · ' + followUpDeliveryLabel(createForm.followUp?.delivery)"></span></p>
+                    <div x-show="createFollowUpModes().length > 1" class="new-segments mt-2" role="group" aria-label="How the follow-up runs">
+                      <template x-for="mode in createFollowUpModes()" :key="mode">
+                        <button type="button" :class="isMobile && 'min-h-11'" :aria-pressed="createForm.followUp?.mode === mode" :disabled="createSubmitting"
+                                @click="createSetFollowUpMode(mode)" x-text="mode === 'in_place' ? 'Run here' : 'New linked ticket'"></button>
+                      </template>
+                    </div>
+                    <p class="settings-help mt-1" x-text="createForm.followUp?.mode === 'in_place' ? 'Runs one agent in the checkout of ' + createForm.followUp?.source + '. Its history stays; it returns to Human review with the action recorded separately.' : 'Creates an Open draft linked to ' + createForm.followUp?.source + '. The draft gets its own checkout when it runs.'"></p>
+                  </div>
+                  <button type="button" @click="createClearFollowUp()" aria-label="Stop the follow-up" class="new-notice-dismiss">×</button>
                 </aside>
                 <p x-show="createError" role="alert" class="new-message text-err whitespace-pre-wrap" x-text="createError"></p>
                 <p x-show="createSubmitting" role="status" class="new-message"><span x-text="createPRDetails() ? 'Checking the pull request on GitHub.' : createBranchDetails() ? 'Checking the branch on the daemon host.' : 'Creating ticket.'"></span> Leaving this page does not cancel the request.</p>
@@ -4316,10 +4337,10 @@
                       <div class="new-inputs" x-html="createInputControls"></div>
                     </template>
                     <p x-show="createForm.templateID && !createTemplatePreview()" class="new-inputs text-sm text-tx-3"
-                       x-text="!createTemplate() ? 'This template is no longer configured.' : createPRInput() && !createPRDetails() ? 'The preview appears when the PR lookup succeeds.' : createBranchInput() && !createBranchDetails() ? 'The preview appears when the branch lookup succeeds.' : 'The preview appears when you fill in the required inputs.'"></p>
+                       role="status" x-text="createTemplatePreviewHint()"></p>
                     <template x-if="createForm.templateID && createTemplatePreview()">
                       <section aria-labelledby="new-template-preview" class="new-inputs space-y-2.5">
-                        <h2 id="new-template-preview" class="text-sm font-semibold text-tx-3">Kontora will create</h2>
+                        <h2 id="new-template-preview" class="text-sm font-semibold text-tx-3" x-text="createForm.followUp?.mode === 'in_place' ? 'Kontora will run' : 'Kontora will create'"></h2>
                         <p class="font-semibold text-[15px] text-tx-hi" x-text="createTemplatePreview()?.title"></p>
                         <dl class="new-template-summary">
                           <dt>Project</dt><dd class="font-mono" x-text="createRepoFields().path || 'Choose a path'"></dd>
@@ -4327,8 +4348,19 @@
                           <dd x-show="createCheckoutLocked()" class="font-mono" x-text="createRepoFields().branch + ' → ' + createRepoFields().base_branch"></dd>
                           <dt x-show="createBranchDetails()">Starts at</dt>
                           <dd x-show="createBranchDetails()" class="font-mono" x-text="createBranchDetails()?.sha.slice(0, 7) + ' · ' + (createBranchDetails()?.source === 'origin' ? 'origin/' : 'local ') + createBranchDetails()?.branch"></dd>
+                          <dt x-show="createCurrentPreview()?.worktree">Checkout</dt>
+                          <dd x-show="createCurrentPreview()?.worktree" class="font-mono" x-text="createCurrentPreview()?.worktree + ' · ' + createCurrentPreview()?.branch + ' @ ' + (createCurrentPreview()?.head || '').slice(0, 7)"></dd>
+                          <dt x-show="createForm.followUp?.mode === 'in_place'">Agent</dt>
+                          <dd x-show="createForm.followUp?.mode === 'in_place'" class="font-mono" x-text="createCurrentPreview()?.agent"></dd>
                           <dt>Workflow</dt><dd x-text="createWorkflowName()"></dd>
+                          <dt>Machine</dt><dd class="font-mono" x-text="[createCurrentPreview()?.host, createCurrentPreview()?.instance].filter((v, i, all) => v && all.indexOf(v) === i).join(' · ')"></dd>
                         </dl>
+                        <p x-show="createCurrentPreview()?.blockers?.length" role="alert" class="text-sm text-warn" x-text="createCurrentPreview()?.blockers?.join(' ')"></p>
+                        <button type="button" x-show="createCurrentPreview()?.alternatives?.includes('linked')" class="btn-outline" :class="isMobile && 'min-h-11'"
+                                @click="createSetFollowUpMode('linked')">Create a linked ticket instead</button>
+                        <template x-if="createForm.followUp && createCurrentPreview()?.warnings?.length">
+                          <p role="status" class="text-sm text-warn" x-text="createCurrentPreview()?.warnings?.join(' ')"></p>
+                        </template>
                         <details x-show="createTemplatePreview()?.body">
                           <summary class="text-sm text-accent-bright cursor-pointer">Generated body<span x-text="createTemplateBodyLineLabel()"></span></summary>
                           <pre class="new-file-text" x-text="createTemplatePreview()?.body"></pre>
@@ -4418,7 +4450,7 @@
                     </div>
                   </section>
 
-                  <section x-show="createForm.templateID || createForm.kind !== 'epic'" class="settings-panel new-start-card" aria-labelledby="new-start-title">
+                  <section x-show="!createForm.followUp && (createForm.templateID || createForm.kind !== 'epic')" class="settings-panel new-start-card" aria-labelledby="new-start-title">
                     <header class="settings-card-head">
                       <span x-show="!isMobile" class="settings-card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m8 5 12 7-12 7z"/></svg></span>
                       <div><h2 id="new-start-title">When it starts</h2></div>
@@ -6655,6 +6687,47 @@
 
                 </div>
 
+                <!-- ===== templates ===== -->
+                <div id="settings-section-templates" tabindex="-1" aria-label="Ticket templates" x-show="settingsSection === 'templates'" class="settings-remaining">
+                  <p class="settings-help">Each template is the YAML under <code>templates.ID</code> in <code>config.yaml</code>: <code>name</code>, <code>pipeline</code>, <code>title</code>, <code>body</code>, and optional <code>description</code>, <code>group</code>, <code>projects</code>, <code>defaults</code>, <code>inputs</code>, <code>sources</code> and <code>modes</code>. Saving checks the file again, so an edit made elsewhere is never overwritten.</p>
+                  <p x-show="!settingsTemplateIDs().length" class="settings-empty">No ticket templates configured.</p>
+                  <template x-for="id in settingsTemplateIDs()" :key="id">
+                    <section class="settings-panel" data-settings-template>
+                      <header class="settings-card-head">
+                        <span class="settings-card-icon"><svg class="settings-icon" aria-hidden="true"><use href="#settings-icon-file-code"></use></svg></span>
+                        <div>
+                          <h2 class="settings-technical" x-text="id"></h2>
+                          <p x-text="'templates.' + id" class="settings-key"></p>
+                        </div>
+                        <span class="settings-chip" data-tone="accent" x-show="settingsPathDirty('templates.' + id)">Modified</span>
+                        <button type="button" class="settings-button ml-auto" :id="settingsFieldID(['templates', id])"
+                                :aria-expanded="settingsOpenTemplate === id" :aria-label="(settingsOpenTemplate === id ? 'Close ' : 'Edit ') + id + ' template'"
+                                @click="settingsToggleTemplate(id)" x-text="settingsOpenTemplate === id ? 'Close' : 'Edit'"></button>
+                      </header>
+                      <template x-if="settingsOpenTemplate === id">
+                        <div class="settings-inset settings-remaining-stack border-t border-edge-card">
+                          <label class="settings-label" :for="settingsFieldID(['templates', id], 'yaml')">YAML</label>
+                          <textarea :id="settingsFieldID(['templates', id], 'yaml')" class="settings-input font-mono min-h-[220px] w-full" spellcheck="false"
+                                    :disabled="settingsSaving" x-model="settingsConfig.templates[id]" :aria-invalid="!!settingsTemplateIssue(id)"
+                                    :aria-describedby="settingsFieldID(['templates', id], 'issue')"></textarea>
+                          <p :id="settingsFieldID(['templates', id], 'issue')" class="settings-field-issue" x-text="settingsTemplateIssue(id)"></p>
+                          <div class="settings-remaining-inline">
+                            <button type="button" class="settings-button text-err" :disabled="settingsSaving" @click="settingsRemoveTemplate(id)" :aria-label="'Delete ' + id + ' template'">Delete template</button>
+                          </div>
+                        </div>
+                      </template>
+                    </section>
+                  </template>
+                  <section class="settings-panel">
+                    <div class="settings-inset settings-remaining-inline">
+                      <label class="settings-label" for="settings-new-template">New template ID</label>
+                      <input id="settings-new-template" class="settings-input font-mono" spellcheck="false" autocomplete="off" placeholder="fix-review"
+                             x-model="settingsNewTemplateID" :disabled="settingsSaving" @keydown.enter.prevent="settingsAddTemplate()">
+                      <button type="button" class="settings-button" :disabled="settingsSaving || !settingsNewTemplateID.trim()" @click="settingsAddTemplate()">Add template</button>
+                    </div>
+                  </section>
+                </div>
+
                 <!-- ===== projects ===== -->
                 <div id="settings-section-projects" tabindex="-1" aria-label="Project settings" x-show="settingsSection === 'projects'" class="settings-remaining">
                   <section class="settings-panel">
@@ -8674,6 +8747,7 @@
             <p x-show="!summaryBlocker && selectedTicket?.last_error" class="mobile-ticket-error" role="alert" x-text="selectedTicket?.last_error"></p>
           </section>
           <template x-if="ticketDeliverables().length"><div x-html="detailDeliverablesMarkup"></div></template>
+          <template x-if="followUpSectionVisible(selectedTicket)"><div x-html="detailFollowUpMarkup"></div></template>
           <div x-show="selectedTicket?.bot_actions?.length" x-html="detailBotActionsMarkup"></div>
           <template x-if="isSecondary(selectedTicket) && editing && editorCanEdit(selectedTicket)">
             <fieldset :disabled="editorClaimLocked() || lifecycleBusy(selectedTicket)" class="flex flex-col gap-3 mb-4">

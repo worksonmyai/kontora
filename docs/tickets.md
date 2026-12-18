@@ -447,13 +447,71 @@ There is no reset-to-default action in the dashboard. Remove the stored `notify`
 
 Choose **Schedule for later** to schedule a ticket. Switching back to **No schedule** clears the time and restores your **Draft (Open)** or **Queued** selection.
 
+#### Create a ticket from a template
+
+In **New ticket**, pick a [template](configuration.md#ticket-templates) and fill
+in its inputs. The daemon renders the preview: the title and brief, the
+workflow, the machine and board, the target and any warnings. Editing an input
+requests a new preview. Kontora ignores an answer to an earlier request.
+**Save draft** or **Queue ticket** creates exactly the previewed ticket. If the
+board, the config or the target changed after the preview, Kontora refuses the
+creation and shows the new preview. Review it and submit again. From a terminal,
+use [`kontora new --template`](cli.md#create-from-a-template). It runs the same
+preview.
+
+The ticket stores its values in `inputs`. A `textarea` value keeps its newlines
+and indentation, a `boolean` keeps an explicit `false`, and a `ticket` input
+keeps only the ID:
+
+```yaml
+template: implement-handoff
+inputs:
+  dry_run: false
+  example: |-
+    def handler():
+        return 1
+  source: kon-abcd
+```
+
+A ticket input is a reference. It does not set `parent`, `deps` or `links`.
+Only a pull request or branch input selects the checkout.
+
+Input edits and workflow switches use the same checks. Switching to a workflow
+that requires an input the ticket lacks fails unless the same edit sets the
+input. Changing an input invalidates an earlier review confirmation.
+
+A `file` input takes a file from your computer. The browser computes its
+SHA-256 for the preview and uploads the bytes only when you create the ticket.
+The ticket stores the file's metadata. The daemon keeps the bytes, and each run
+gets a fresh copy outside the checkout. The ticket detail view offers the file
+as a download. A file cannot be replaced later, so a workflow switch that needs a
+new file fails. See [file inputs](configuration.md#file-inputs).
+
+```yaml
+inputs:
+  handoff:
+    type: file
+    id: 2f0c4e5b8a9d4c1e9b7a6d5c4b3a2f10
+    name: chat-settings.zip
+    size: 48213
+    sha256: 4a1f…
+```
+
 #### Create a ticket from a pull request
 
 In **New ticket**, pick a [template](configuration.md#ticket-templates) or a
-workflow that asks for a pull request. Paste an open GitHub pull request link.
-Kontora fills in the repository path, head branch, and base branch from GitHub.
-Check the preview and save a draft or queue the ticket. If the pull request has
-changed since lookup, review the new values before creating the ticket.
+workflow that asks for a pull request. Paste an open GitHub pull request link,
+or enter `project:branch` or the ID of a ticket that has a pull request. If
+several pull requests match, pick one from the list. Kontora fills in the
+repository path, head branch, and base branch from GitHub. Check the preview
+and save a draft or queue the ticket. If the pull request has changed since
+lookup, review the new values before creating the ticket.
+
+If the branch is checked out in another worktree, or another ticket is queued
+or running on it, the lookup says so. You can save a draft, but queueing it
+fails until the checkout is free. A pull request reference, which a workflow
+declares with `mode: reference`, accepts forks and merged pull requests and
+never changes the ticket's checkout.
 
 A link such as `/?template=inspect-pr&pr=https://github.com/example-org/widget-api/pull/42`
 opens the form with those values. Opening the link does not create a ticket.
@@ -469,6 +527,37 @@ At pickup, Kontora checks that the PR is still open and uses the same head and
 base branches. It fetches the head branch from `origin`. If the branch cannot
 be fetched, the ticket pauses instead of starting from the default branch.
 The Changes view still needs the base branch in your local refs.
+
+#### Continue work from a ticket
+
+Ticket details show **Follow up…** when a [template has
+`sources`](configuration.md#follow-ups). A commit or pull request in
+Deliverables has its own **Follow up…** for templates that accept that
+delivery. Both open **New ticket** with the source fixed. Nothing changes until
+you confirm the daemon's preview.
+
+- **New linked ticket** creates an Open draft. Its `follow_up` field names the
+  source and the selected delivery, and the two tickets are linked. The draft
+  gets its own checkout when it runs. If the link fails part-way, the draft
+  says so; choose **Repair link**. Submitting the same preview again returns
+  the same draft.
+- **Run here** runs one agent in the source ticket's checkout. The preview
+  shows the checkout, branch and HEAD it will use. It refuses a ticket that is
+  not in Human review or Done, a missing or changed checkout, local changes,
+  and a branch another run holds. A missing checkout offers a linked ticket
+  instead.
+
+While an action runs, the ticket's `action_run` field reserves the ticket and
+its checkout, also against offline CLI commands. Retry, moves, review
+completion, archive, deletion and worktree cleanup wait until it ends. The
+action gets its own history entry with `kind: action`, its own invocation, log
+and outputs, and the HEAD and local changes it left. The ticket returns to
+Human review, keeps its checkout, earlier history and final outcome, and
+needs a new review. **Stop action** stops a running action. If the daemon
+restarts, it settles the reservation before it picks up work: it accepts a
+result the agent published, and never starts the agent again. If it cannot
+confirm that the agent stopped, the action shows **needs recovery**; check
+that the agent is gone, then choose **Release action**.
 
 #### Create a ticket from an existing branch
 
@@ -583,6 +672,8 @@ These are set and updated by the daemon as the ticket progresses through its pip
 | `last_error` | Error message from the last failed stage run. |
 | `summary` | Summary of the stage run that ended most recently: the text the agent wrote with `kontora summary`, or its final session message as a fallback. Cleared when a new stage starts; each stage keeps its own copy on its `history` entry. |
 | `final_summary` | Summary of the whole ticket. A successful terminal run with [`final_outcome: true`](configuration.md#final-outcomes) can supply it directly. Otherwise, a background pass can write it after a successful pipeline exit or successful Plannotator rework on a legacy pipeline. A new run clears the field. |
+| `follow_up` | The ticket and delivery a linked follow-up continues, and the key of the confirmed preview. See [Continue work from a ticket](#continue-work-from-a-ticket). |
+| `action_run` | Set while an in-place action reserves the ticket and its checkout: its ID, template, agent, state (`reserved`, `running` or `recovery_required`), checkout and HEAD. Do not remove it while the agent may still run. |
 | `claimed_by` | The daemon [`instance_name`](configuration.md) that last picked up the ticket. The daemon writes it with the execution claim and checks it during default or custom-active execution. Graph Retry and Restart at `entry` also check it on stopped tickets. |
 
 The background pass requires at least two history entries with a nonempty summary
@@ -1003,7 +1094,7 @@ the row is read.
 
 ## Notes
 
-Use `kontora note` to append a note under a `## Notes` section in the body. The next stage can read the note through `{{ .Ticket.Description }}`. The web UI also has a `notes` tab on the ticket page.
+Use `kontora note` to append a note under a `## Notes` section in the body. The next stage can read the note through `{{ .Ticket.Description }}`. The web UI also has a `notes` tab on the ticket page. **Copy Markdown** on a note or reply copies its stored Markdown without the byline, also on a read-only ticket. If the browser refuses the clipboard, the Markdown appears in a read-only field to select by hand. Copying sends nothing to the daemon.
 
 Read notes with `kontora view --notes TICKET_ID`, or recent notes with `kontora view --last 5 TICKET_ID`. Both print stored markdown without a pager, locally or remotely, and retain later sections through the end of the body.
 

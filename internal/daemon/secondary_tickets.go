@@ -729,6 +729,8 @@ func secondaryClaimRefusal(t *ticket.Ticket) error {
 		return fmt.Errorf("ticket has an invocation marker")
 	case t.AnnotationReturnStatus != "":
 		return fmt.Errorf("ticket has pending annotations")
+	case t.ActionRun != nil:
+		return ticket.RefuseActionRun(t, "claim")
 	case t.HasOwnershipMetadata():
 		return ticket.ErrManaged
 	default:

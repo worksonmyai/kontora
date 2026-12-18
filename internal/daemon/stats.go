@@ -283,7 +283,7 @@ func simpleTicketEnded(t *ticket.Ticket) bool {
 		return false
 	}
 	for i, h := range t.History {
-		if !t.IsImportedHistory(i) && h.Kind != ticket.KindAnnotation &&
+		if !t.IsImportedHistory(i) && h.Kind != ticket.KindAnnotation && h.Kind != ticket.KindAction &&
 			((h.StartedAt != nil && !h.StartedAt.Before(*t.StartedAt)) ||
 				(h.CompletedAt != nil && !h.CompletedAt.Before(*t.StartedAt))) {
 			return false

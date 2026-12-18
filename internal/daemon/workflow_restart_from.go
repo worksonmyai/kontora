@@ -99,6 +99,9 @@ func (d *Daemon) planWorkflowRestartFromLocked(cfg *config.Config, repo app.Muta
 		return nil, plan, err
 	}
 	t := st.Ticket
+	if err := refuseActionRun(t, "restart the workflow of"); err != nil {
+		return nil, plan, err
+	}
 	if err := d.workflowRestartFromOwnedLocked(cfg, t); err != nil {
 		return nil, plan, err
 	}

@@ -781,6 +781,13 @@ type TicketInfo struct {
 	Pipeline        string             `json:"pipeline"`
 	Template        string             `json:"template,omitempty"`
 	Inputs          ticket.InputValues `json:"inputs,omitempty"`
+	// FollowUp names the ticket and delivery a linked draft continues.
+	FollowUp *ticket.FollowUp `json:"follow_up,omitempty"`
+	// ActionRun is set while an in-place action reserves the ticket.
+	ActionRun *ticket.ActionRun `json:"action_run,omitempty"`
+	// FollowUpLinkMissing reports, in detail only, that the follow-up and its
+	// source do not both list each other. Linking them again repairs it.
+	FollowUpLinkMissing bool `json:"follow_up_link_missing,omitempty"`
 	// EpicChild is a preview from the current index, not default-resolution authority.
 	EpicChild bool   `json:"epic_child"`
 	Path      string `json:"path"`
@@ -997,6 +1004,7 @@ type HistoryInfo struct {
 	Wake                  *ticket.WakeContext  `json:"wake,omitempty"`
 	Wait                  *ticket.WorkflowWait `json:"wait,omitempty"`
 	Outputs               *runoutput.Outputs   `json:"outputs,omitempty"`
+	Captures              []runoutput.Capture  `json:"captures,omitempty"`
 	Continuation          bool                 `json:"continuation,omitempty"`
 	WorkflowExecutionID   string               `json:"workflow_execution_id,omitempty"`
 	NodeVisitID           string               `json:"node_visit_id,omitempty"`
@@ -1023,6 +1031,8 @@ type HistoryInfo struct {
 	// SessionReused is set only on an annotation run: true when it continued the
 	// session the stage's last run left behind.
 	SessionReused bool `json:"session_reused,omitempty"`
+	// Action is set on an in-place action run ("kind": "action").
+	Action *ticket.ActionHistory `json:"action,omitempty"`
 }
 
 // ChangesInfo lists the commits and changed files on a ticket's branch
@@ -1193,6 +1203,8 @@ func TicketInfoFromView(v app.View) TicketInfo {
 		Pipeline:        v.Pipeline,
 		Template:        v.Template,
 		Inputs:          v.Inputs,
+		FollowUp:        v.FollowUp,
+		ActionRun:       v.ActionRun,
 		Path:            v.Path,
 		Agent:           v.Agent,
 		AgentOverride:   v.AgentOverride,
@@ -1238,6 +1250,7 @@ func TicketInfoFromView(v app.View) TicketInfo {
 			info.History[i] = HistoryInfo{
 				Verdict: h.Verdict, NextStep: h.NextStep, Wake: h.Wake.Clone(), Wait: h.Wait.Clone(), Continuation: h.Continuation,
 				Outputs:               h.Outputs.Clone(),
+				Captures:              h.Captures,
 				WorkflowExecutionID:   h.WorkflowExecutionID,
 				NodeVisitID:           h.NodeVisitID,
 				DefinitionFingerprint: h.DefinitionFingerprint,
@@ -1258,6 +1271,7 @@ func TicketInfoFromView(v app.View) TicketInfo {
 				Summary:               h.Summary,
 				Kind:                  h.Kind,
 				SessionReused:         h.SessionReused,
+				Action:                h.Action,
 			}
 		}
 	}

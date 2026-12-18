@@ -1,5 +1,6 @@
 import { localScheduleText, parseScheduleInput, schedulePresets, timeUntil } from './format.js';
 import { workflowInputs } from './ticket_inputs.js';
+import { templateChoices } from './template_choices.js';
 
 // Ticket rows the command palette renders for one query. The rest are reachable
 // by typing more, and the group hint says how many were left out.
@@ -280,8 +281,9 @@ export function kontoraPalette() {
 
     _paletteTemplateRows(query) {
       const terms = query ? query.split(/\s+/) : [];
-      return (this.configCache?.templates || []).flatMap(template => {
-        const searchable = `${template.name} ${template.pipeline} ${template.id} new ticket template`.toLowerCase();
+      const recent = this.recentTemplateIDs?.() || [];
+      return templateChoices(this.configCache?.templates, { recent }).flatMap(template => {
+        const searchable = `${template.name} ${template.pipeline} ${template.id} ${template.group || ''} ${template.description || ''} new ticket template`.toLowerCase();
         if (!terms.every(term => searchable.includes(term))) return [];
         const inputs = workflowInputs(this.configCache, template.pipeline);
         const hint = inputs.some(input => input.type === 'github_pr') ? 'asks for a pull request' :
@@ -289,7 +291,7 @@ export function kontoraPalette() {
           inputs.length || template.inputs?.length ? 'asks for inputs' : '';
         return [{ ...this._paletteCmdRow({ id: 'template:' + encodeURIComponent(template.id),
           kind: 'template', glyph: '+', title: 'New ticket: ' + template.name }),
-          templateId: template.id, sub: [template.pipeline, hint].filter(Boolean).join(' · ') }];
+          templateId: template.id, sub: [template.choiceGroup, template.pipeline, hint].filter(Boolean).join(' · ') }];
       });
     },
 

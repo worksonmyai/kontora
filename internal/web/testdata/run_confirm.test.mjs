@@ -349,3 +349,31 @@ test('a stale, missing or non-primary chain holder cannot start a primary namesa
     assert.equal(dispatch.mock.callCount(), 0);
   }
 });
+
+test('run review key changes with every typed input value', async () => {
+  const { runReviewKey } = await import('../ui/run_confirm.js');
+  const base = { id: 'subject', pipeline: 'handoff', inputs: { dry_run: false, example: '  a\n  b', priority: 'low' } };
+  const variants = [
+    base,
+    { ...base, inputs: { ...base.inputs, dry_run: true } },
+    { ...base, inputs: { ...base.inputs, example: '  a\n b' } },
+    { ...base, inputs: { ...base.inputs, priority: 'high' } },
+    { ...base, inputs: { example: base.inputs.example, priority: 'low' } },
+  ];
+  assert.equal(new Set(variants.map(runReviewKey)).size, variants.length);
+
+  const ref = { type: 'github_pr_ref', url: 'https://github.com/acme/app/pull/7', state: 'open', head_repo: 'acme/app',
+    head_branch: 'fix', head_sha: 'a'.repeat(40), base_branch: 'main' };
+  const file = { type: 'file', id: '0'.repeat(32), name: 'a.zip', size: 3, sha256: 'b'.repeat(64) };
+  const typed = { ...base, inputs: { upstream: ref, handoff: file } };
+  const typedVariants = [
+    typed,
+    { ...typed, inputs: { ...typed.inputs, upstream: { ...ref, head_sha: 'c'.repeat(40) } } },
+    { ...typed, inputs: { ...typed.inputs, upstream: { ...ref, head_branch: 'other' } } },
+    { ...typed, inputs: { ...typed.inputs, upstream: { ...ref, base_branch: 'release' } } },
+    { ...typed, inputs: { ...typed.inputs, upstream: { ...ref, state: 'closed' } } },
+    { ...typed, inputs: { ...typed.inputs, handoff: { ...file, sha256: 'c'.repeat(64) } } },
+    { ...typed, inputs: { ...typed.inputs, handoff: { ...file, id: '1'.repeat(32) } } },
+  ];
+  assert.equal(new Set(typedVariants.map(runReviewKey)).size, typedVariants.length, 'a new commit or file invalidates the confirmation');
+});

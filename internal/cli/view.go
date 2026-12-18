@@ -20,6 +20,9 @@ func historyStage(h ticket.HistoryEntry) string {
 	if h.Kind == ticket.KindAnnotation {
 		return h.Stage + " · annotation"
 	}
+	if h.Kind == ticket.KindAction {
+		return "action · " + h.Template
+	}
 	return h.Stage
 }
 

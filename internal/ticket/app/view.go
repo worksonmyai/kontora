@@ -27,6 +27,8 @@ type View struct {
 	Pipeline        string
 	Template        string
 	Inputs          ticket.InputValues
+	FollowUp        *ticket.FollowUp
+	ActionRun       *ticket.ActionRun
 	Path            string
 	Agent           string
 	AgentOverride   bool
@@ -113,6 +115,7 @@ type HistoryView struct {
 	Wake                  *ticket.WakeContext
 	Wait                  *ticket.WorkflowWait
 	Outputs               *runoutput.Outputs
+	Captures              []runoutput.Capture
 	Continuation          bool
 	RunOutcome            string
 	OutcomeReason         string
@@ -128,6 +131,7 @@ type HistoryView struct {
 	Summary               string
 	Kind                  string
 	SessionReused         bool
+	Action                *ticket.ActionHistory
 }
 
 // GraphDefinitionView describes topology, not an execution order.
@@ -470,6 +474,8 @@ func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
 		Pipeline:        t.Pipeline,
 		Template:        t.Template,
 		Inputs:          t.Inputs,
+		FollowUp:        t.FollowUp.Clone(),
+		ActionRun:       t.ActionRun.Clone(),
 		Path:            t.Path,
 		Attempt:         t.Attempt,
 		InvocationID:    t.InvocationID,
@@ -554,6 +560,7 @@ func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
 					Wake:                  h.Wake,
 					Wait:                  projectWait(h.Wait, false),
 					Outputs:               h.Outputs.Clone(),
+					Captures:              slices.Clone(h.Captures),
 					Continuation:          h.Continuation,
 					RunOutcome:            string(h.RunOutcome),
 					OutcomeReason:         h.OutcomeReason,
@@ -564,6 +571,7 @@ func BuildView(cfg *config.Config, t *ticket.Ticket, detail bool) View {
 					Summary:               h.Summary,
 					Kind:                  h.Kind,
 					SessionReused:         h.SessionReused,
+					Action:                h.Action.Clone(),
 				}
 			}
 		}

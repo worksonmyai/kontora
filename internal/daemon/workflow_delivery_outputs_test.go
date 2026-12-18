@@ -314,8 +314,12 @@ func TestWorkflowDeliveryOutputsStayOutOfTicketEventStream(t *testing.T) {
 	require.Equal(t, id, event.Ticket.ID)
 	require.Len(t, event.Ticket.History, len(history))
 	require.Equal(t, &legacy, event.Ticket.History[0].Outputs)
-	for _, row := range event.Ticket.History[1:] {
-		require.Nil(t, row.Outputs, "omit outputs when only lists were reported")
+	recent := len(history) - eventFullOutputRuns
+	for _, row := range event.Ticket.History[1:recent] {
+		require.Nil(t, row.Outputs, "omit outputs of older runs when only lists were reported")
+	}
+	for i, row := range event.Ticket.History[recent:] {
+		require.Equal(t, history[recent+i].Outputs, row.Outputs, "the latest runs keep every output")
 	}
 
 	detail, err := client.GetTicket(id)

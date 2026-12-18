@@ -93,6 +93,7 @@ var handlers = map[string]func(){
 	"ls":                  cmdLs,
 	"search":              cmdSearch,
 	"new":                 cmdNew,
+	"template":            cmdTemplate,
 	"view":                cmdView,
 	"edit":                cmdEdit,
 	"update":              cmdUpdate,
@@ -544,6 +545,9 @@ func cmdLs() {
 func cmdNew() {
 	fs := newFlagSet("new")
 	configPath, ticketsDir := addStoreFlags(fs)
+	templateID := fs.String("template", "", "create from this template through the daemon; the template renders the title")
+	var templateInputs templateInputFlags
+	templateInputs.add(fs, "template input as ID=VALUE (repeatable)", "template text input from a local file as ID=PATH (repeatable)")
 	repoPath := fs.String("path", "", "repository path (defaults to the parent epic's path, otherwise current git root; required in remote mode)")
 	pipeline := fs.String("pipeline", "", "pipeline name, or \"none\" to skip the project default")
 	agent := fs.String("agent", "", "agent name, or \"none\" to skip the project default")
@@ -580,6 +584,37 @@ func cmdNew() {
 		log.Fatalf("%s comes after the title: put flags before the title (kontora new [flags] TITLE), or quote a title that contains it", word)
 	}
 	title := strings.Join(fs.Args(), " ")
+	if *templateID != "" {
+		var conflicts []string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "pipeline", "branch", "base-branch", "kind", "at", "after", "notify", "notify-channels", "description-file":
+				conflicts = append(conflicts, "--"+f.Name)
+			}
+		})
+		if title != "" {
+			conflicts = append([]string{"a title"}, conflicts...)
+		}
+		if len(conflicts) > 0 {
+			log.Fatalf("--template renders the title and decides the workflow and checkout; remove %s", strings.Join(conflicts, ", "))
+		}
+		if *status != "" && *status != "open" && *status != "todo" {
+			log.Fatalf("status must be open or todo, got %q", *status)
+		}
+		client := daemonClientWithConfig(*urlFlag, *tokenFlag, func() *config.Config {
+			return mustLoadStoreConfig(*configPath, *ticketsDir)
+		})
+		info, err := client.Config()
+		if err != nil {
+			log.Fatal(err)
+		}
+		req, files := templateRequest(client, info, remoteModeSelected(*urlFlag), *templateID, *repoPath, *status, *agent, *parent, templateInputs.values)
+		printNewTicket(createFromTemplate(client, req, files, *quiet), *quiet)
+		return
+	}
+	if len(templateInputs.values) > 0 {
+		log.Fatal("--input, --input-file and --file need --template")
+	}
 	if title == "" {
 		log.Fatal("title is required: kontora new [flags] TITLE")
 	}

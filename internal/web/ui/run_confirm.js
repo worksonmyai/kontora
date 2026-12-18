@@ -20,7 +20,10 @@ export function runReviewKey(ticket) {
   const inputs = Object.keys(ticket.inputs || {}).sort().map(id => {
     const value = ticket.inputs[id];
     if (value?.type === 'git_branch') return [id, [value.project, value.branch, value.source, value.sha, value.base, value.base_sha]];
-    return [id, typeof value === 'string' ? value : [value?.url, value?.head, value?.base]];
+    if (value?.type === 'github_pr_ref') return [id, [value.url, value.state, value.head_repo, value.head_branch, value.head_sha, value.base_branch]];
+    if (value?.type === 'file') return [id, [value.id, value.name, value.size, value.sha256]];
+    // Text and booleans count by value, so true and false differ.
+    return [id, typeof value === 'string' || typeof value === 'boolean' ? value : [value?.url, value?.head, value?.base]];
   });
   return JSON.stringify([preview && [preview.stages, preview.agent, preview.branch, preview.repo,
     preview.error, preview.kind, preview.action_mode, preview.config_revision], ticket.pipeline || '', ticket.stage || '',

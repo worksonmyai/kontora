@@ -652,8 +652,9 @@ A history row can include `outputs` from a successfully finalized graph agent
 invocation. The API returns single objects for `commit` and `pull_request` and
 ordered lists of objects for the other kinds. It omits unreported kinds and
 optional fields. `kontora view --json` exposes the same data. The
-`ticket_updated` event includes `commit` and `pull_request` only. Fetch
-`GET /api/tickets/{id}` for the output lists.
+`ticket_updated` event includes every output and capture of the five latest
+runs, and only `commit` and `pull_request` for older runs. Fetch
+`GET /api/tickets/{id}` for the full lists.
 
 | Key | Fields per object | Optional fields |
 | --- | --- | --- |
@@ -689,9 +690,26 @@ Example `history[].outputs`:
 }
 ```
 
-Outputs are read-only references from that invocation. A path can stop working
-when Kontora removes the worktree. A deployment output is neither a live status
-check nor a workflow receipt. See the [result contract](cli.md#delivery-outputs)
+Outputs are read-only references from that invocation. A deployment output is
+neither a live status check nor a workflow receipt.
+
+A reported path that `kontora result` copied is listed in `history[].captures`
+with `id` (such as `artifacts-0`), `output`, `index`, `path`, `size`, `sha256`
+and `media_type`. Other paths are references only and can stop working when
+Kontora removes the worktree.
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /api/tickets/{id}/runs/{invocation}/files/{capture}` | Download a captured file. Add `?view=1` to show a PNG, JPEG, GIF, WebP, MP4 or WebM file inline. |
+
+The daemon serves a capture only if the ticket is on its primary board, a local
+(not imported) complete history entry with that `invocation_id` lists it, and
+the bytes still match its size and SHA-256. Otherwise it returns `404`. The
+bytes, not the reported media type, decide whether `?view=1` is inline; every
+other file is `application/octet-stream` with `Content-Disposition:
+attachment`. Responses carry `Content-Security-Policy: default-src 'none';
+sandbox`, `Cache-Control: no-store` and `X-Kontora-SHA256`. The route needs the
+web token. See the [result contract](cli.md#delivery-outputs)
 for validation rules and upgrade and rollback instructions.
 
 Wait-capable `graph_execution` also exposes `wait`, `wake`, `wake_count`, and
@@ -1534,10 +1552,31 @@ Browser editors change only `description` and show the protected tail read-only.
 
 ## Pull request inputs
 
-`GET /api/pr-lookup?url=...` looks up a GitHub pull request from the daemon.
+`GET /api/pr-lookup` looks up a GitHub pull request from the daemon. Name it
+with exactly one of:
+
+| Query | Finds |
+|-------|-------|
+| `url=LINK` | The pull request at that link. |
+| `project=NAME&branch=BRANCH` | Pull requests of the project's `github_repo` whose head is exactly `BRANCH` in that repository. |
+| `source=TICKET` | The pull request a ticket on this board saved: its pull request input or reference, then the pull request its current workflow execution delivered, then its project and branch. Notes and descriptions are never searched for links. |
+
+Add `mode=reference` for a [reference](configuration.md#pull-request-references)
+lookup, which also accepts forks, closed and merged pull requests. Add
+`ticket=ID` when you edit that ticket's input, so its own checkout does not
+count as a conflict.
+
 `status: found` includes a `pr` object with the PR link, repository, number,
-head branch, base branch, commit SHA, and matching project path. For a lookup
-that cannot be used, read `status` and `error`.
+head branch, base branch, commit SHA, state and matching project path. A
+reference lookup adds `head_repo`, and `fork` when the head repository differs.
+`source` says how the pull request was found: `link`, `branch`, `input` or
+`delivery`. When several pull requests match, `status` is `ambiguous` and
+`matches` lists them, newest first. Look one up by its link. For a checkout
+lookup, `blocker` explains why the checkout cannot start now, for example
+because the branch is checked out elsewhere or another ticket holds it. Such a
+ticket can only be saved as a draft. For a lookup that cannot be used, read
+`status` and `error`. `unverifiable` means GitHub no longer names the head
+repository.
 
 To create a ticket with a pull request input, send that input's ID and the
 link, commit SHA, and base branch from the lookup:
@@ -1570,6 +1609,27 @@ commit or base changed since lookup, the daemon returns `409` with
 `expected_path` to also detect changes to the head branch and project path.
 Review the new values before resending.
 
+Creating a ticket as `todo`, queueing a draft with `POST /api/tickets/{id}/run`
+or a move to `todo`, changing the pull request or branch of a `todo` ticket,
+and a template preview with `status: todo` check the checkout again. They
+return `409`, or a preview blocker, when the origin URL does not match the
+repository, the branch is checked out in another worktree, or another ticket
+is queued, active or running on it. Pickup checks the daemon's reservations
+again before it creates the worktree or runs a hook.
+
+A reference input takes the link and the reviewed `sha` from a reference
+lookup, plus optional `head_repo` and `state`. The daemon stores it as
+`type: github_pr_ref`. It never sets `path`, `branch` or `base_branch`:
+
+```json
+{"upstream": {"url": "https://github.com/example-org/widget-api/pull/7",
+  "sha": "1234567890abcdef1234567890abcdef12345678", "head_repo": "someone/widget-api", "state": "merged"}}
+```
+
+If the reference's head commit, head repository or state changed since the
+lookup, or the lookup fails, the daemon returns the lookup result with `input`
+set to the reference's input ID, so a client can show it in that input.
+
 ## Branch inputs
 
 `GET /api/branch-lookup?project=NAME&branch=BRANCH&base=BASE` looks up a branch
@@ -1587,6 +1647,7 @@ completed lookup returns HTTP 200. Read `status`:
 | `missing` | The branch is not local or on `origin`, or the base is not on `origin`. |
 | `behind`, `diverged` | The local branch does not contain the `origin` branch. |
 | `occupied` | The branch is checked out in another worktree. |
+| `unknown` | `origin` has commits the checkout has not fetched, so Kontora cannot compare them with the local branch. The lookup never fetches. Run `git fetch origin` in the project and look up again. |
 | `unconfigured` | No project has that name. |
 | `network` | `origin` could not be read. Retry. |
 
@@ -1628,6 +1689,112 @@ replace the input, with `400` or `409`. A refused request changes nothing.
 `pushes` in workflow entries under `pipeline_infos`. For a legacy workflow,
 `stage_agents` lists the configured agent for each entry in `stages`, in the
 same order.
+
+## Template tickets
+
+Two routes preview and create a ticket from a template. The web form and
+`kontora new --template` use them, so both show the same result for the same
+inputs. Older clients can still send `template` to `POST /api/tickets`.
+
+| Endpoint | Description |
+|----------|-------------|
+| `POST /api/templates/preview` | Resolve the ticket without creating it. Returns `200` with the preview. |
+| `POST /api/templates/create` | Create the previewed ticket. Requires `preview_token`. Returns `201` with the ticket. |
+
+Both take `template` and the optional `path`, `pipeline`, `agent`, `status`,
+`parent` and `inputs`. A `pipeline` must name the template's workflow. The
+template renders the title and description, so `title`, `body`, `description`,
+`kind`, `branch`, `base_branch` and `scheduled_at` return `400`. So do unknown
+fields, a key that occurs twice anywhere in the body, and an unknown or invalid
+input. Input values use the same JSON as `POST /api/tickets`: a string for
+text, `textarea`, `choice`, `url` and `ticket` inputs, `true` or `false` for a
+`boolean`, and the lookup objects above for pull request and branch inputs. A
+`file` input is `{"name", "size", "sha256"}` in the preview. On creation, add
+the `upload` ID from [`POST /api/attachments`](#attached-files). A client cannot
+send an attachment `id`.
+
+```json
+{
+  "template": "implement-handoff",
+  "path": "~/projects/astra-l",
+  "inputs": {"feature": "Chat settings", "dry_run": false}
+}
+```
+
+The preview has `title`, `body`, `pipeline`, `agent`, `status`, `path`,
+`project`, `branch`, `base_branch`, `parent`, `checkout` (the input that selects
+the checkout, if any), `host`, `instance`, `board`, `config_revision`, the
+normalized `inputs`, `pushes`, `warnings`, `blockers` and `preview_token`.
+Without an explicit `status`, the ticket is an `open` draft. A preview does not
+generate an ID, write a ticket, create a checkout or queue anything.
+
+`blockers` lists what prevents creation at the requested status, for example a
+path that is not a Git repository when `status` is `todo`. While a blocker
+remains, the preview has no `preview_token` and creation returns `409`. A
+draft skips the repository check.
+
+The token covers the board, the configuration revision and every resolved field
+of the preview. Creation resolves the ticket again and returns `409` if the
+result differs, for example after a config reload, an input change or a new
+pull request head. Preview again and review the result. The token is a
+stale-state check. It grants no permission. A client must not retry a creation
+whose result it did not receive. It must check the board first.
+
+## Follow-ups
+
+| Endpoint | Description |
+|----------|-------------|
+| `POST /api/follow-ups/preview` | Resolve a follow-up without creating a ticket, reserving a checkout or starting an agent. |
+| `POST /api/follow-ups/start` | Start the previewed follow-up. Requires `preview_token`. |
+| `POST /api/tickets/{id}/actions/{action}/stop` | Stop an in-place action this daemon runs. |
+| `POST /api/tickets/{id}/actions/{action}/release` | Settle an action whose termination is unknown. Body `{"confirm_stopped": true}`. |
+| `GET /api/tickets/{id}/actions/{action}/log` | The end of the action's agent log, as plain text. |
+
+The request has `source` (a ticket ID), `mode` (`linked` or `in_place`),
+`template`, and the optional `delivery`, `agent` and `inputs`. `delivery` names
+one report of the source: `{"kind": "commit", "invocation", "sha"}` or
+`{"kind": "pull_request", "invocation", "url"}`, where `invocation` is the
+history entry's `invocation_id`. The template and the source decide the title,
+body, path, status and branches, so `title`, `body`, `description`, `path`,
+`pipeline`, `status`, `parent`, `branch` and `base_branch` return `400`, as do
+unknown fields and repeated keys. A delivery that the source no longer records
+returns `409`; the daemon never substitutes another one.
+
+The preview is the [template preview](#template-tickets) plus `mode`,
+`source`, `delivery`, and for `in_place` the `worktree` and `head` it would run
+in. A blocked in-place preview lists `alternatives`, which is `["linked"]` when
+the checkout is missing. The token also covers the whole source ticket except
+its `links`, so any other change to it after the preview returns `409`.
+
+A linked start returns `201` with `{"mode": "linked", "id", "status"}`. If the
+reciprocal link fails, the draft exists and `link_error` says why. Linking the
+two tickets again repairs it. A retry with the same token returns `200`,
+`"existing": true` and the same draft. An in-place start returns `200` with
+`{"mode": "in_place", "id", "status", "action"}`. The source shows the
+reservation in `action_run` and, after the action, a history entry with
+`"kind": "action"` and `action` (`id`, `worktree`, `branch`, `head`,
+`result_head`, `dirty`). A follow-up's detail has `follow_up_link_missing`
+while the link is incomplete.
+
+## Attached files
+
+| Endpoint | Description |
+|----------|-------------|
+| `POST /api/attachments?name=&size=&sha256=` | Upload the bytes for a `file` input. Optional `media_type`. Returns `201` with `upload_id`. |
+| `GET /api/tickets/{id}/files/{attachment}` | Download a file of the ticket. |
+
+The upload body is the raw file with `Content-Type: application/octet-stream`
+and a `Content-Length` equal to `size`. The daemon keeps the bytes only if the
+size and SHA-256 match, and returns `400` otherwise. It returns `413` when a
+file, ticket or board limit is reached. An upload expires after an hour unless a
+creation uses it. Uploading creates no ticket.
+
+A download returns the stored bytes as `application/octet-stream` with
+`Content-Disposition: attachment` and an `X-Kontora-SHA256` header. It returns
+`404` unless the ticket exists on this daemon's primary board, names that
+attachment and is the same ticket the file was created for. A deleted ticket,
+another board and a new ticket that reuses the ID get no bytes. Stored bytes
+that fail verification are never served. Both routes need the web token.
 
 ## Ticket branch fields
 

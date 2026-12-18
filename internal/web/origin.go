@@ -255,6 +255,9 @@ func mediaTypeAccepted(path, header string) bool {
 		return true
 	case "multipart/form-data":
 		return path == uploadPath
+	case "application/octet-stream":
+		// Not a CORS-simple type, so another site needs a preflight to send it.
+		return path == attachmentUploadPath
 	default:
 		return false
 	}

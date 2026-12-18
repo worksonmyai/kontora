@@ -33,6 +33,7 @@ const (
 	ResultRunNumberEnvVar       = "KONTORA_RESULT_RUN_NUMBER"
 	ResultVerdictsEnvVar        = "KONTORA_RESULT_VERDICTS"
 	AllowOutputsEnvVar          = "KONTORA_RESULT_ALLOW_OUTPUTS"
+	ResultWorktreeEnvVar        = "KONTORA_RESULT_WORKTREE"
 	ExitCodeCompletionEnvVar    = "KONTORA_EXIT_CODE_COMPLETION"
 	WakeMaxEnvVar               = "KONTORA_WAKE_MAX"
 	CheckTimeoutEnvVar          = "KONTORA_CHECK_TIMEOUT"
@@ -60,15 +61,18 @@ type Result struct {
 // be a fresh, absolute artifact path for that invocation, including on retries.
 // The result payload cannot override any of this context.
 type Invocation struct {
-	Version               int           `json:"version"`
-	ID                    string        `json:"id"`
-	TicketID              string        `json:"ticket_id,omitempty"`
-	Stage                 string        `json:"stage,omitempty"`
-	AutomationID          string        `json:"automation_id,omitempty"`
-	RunNumber             uint64        `json:"run_number,omitempty"`
-	ResultPath            string        `json:"result_path"`
-	Verdicts              []string      `json:"verdicts,omitempty"`
-	AllowOutputs          bool          `json:"allow_outputs,omitempty"`
+	Version      int      `json:"version"`
+	ID           string   `json:"id"`
+	TicketID     string   `json:"ticket_id,omitempty"`
+	Stage        string   `json:"stage,omitempty"`
+	AutomationID string   `json:"automation_id,omitempty"`
+	RunNumber    uint64   `json:"run_number,omitempty"`
+	ResultPath   string   `json:"result_path"`
+	Verdicts     []string `json:"verdicts,omitempty"`
+	AllowOutputs bool     `json:"allow_outputs,omitempty"`
+	// Worktree is the checkout that output paths are relative to. Only an
+	// invocation that allows outputs has one; without it nothing is captured.
+	Worktree              string        `json:"worktree,omitempty"`
 	ExitCodeCompletion    bool          `json:"exit_code_completion,omitempty"`
 	WorkflowExecutionID   string        `json:"workflow_execution_id,omitempty"`
 	NodeVisitID           string        `json:"node_visit_id,omitempty"`
@@ -111,12 +115,13 @@ func (inv Invocation) Env() map[string]string {
 	if inv.ExitCodeCompletion {
 		exitCodeCompletion = "1"
 	}
-	allowOutputs := ""
+	allowOutputs, worktree := "", ""
 	if inv.AllowOutputs {
-		allowOutputs = "1"
+		allowOutputs, worktree = "1", inv.Worktree
 	}
 	return map[string]string{
 		AllowOutputsEnvVar:          allowOutputs,
+		ResultWorktreeEnvVar:        worktree,
 		ExitCodeCompletionEnvVar:    exitCodeCompletion,
 		WakeMaxEnvVar:               wakeMax,
 		CheckTimeoutEnvVar:          checkTimeout,
@@ -195,16 +200,33 @@ func InvocationFromEnv(getenv func(string) string) (Invocation, error) {
 	if err := inv.loadExitCodeCompletion(getenv(ExitCodeCompletionEnvVar)); err != nil {
 		return Invocation{}, err
 	}
-	if raw := getenv(AllowOutputsEnvVar); raw != "" {
-		if raw != "1" || (inv.Version != GraphResultVersion && inv.Version != WaitResultVersion) || inv.AutomationID != "" {
-			return Invocation{}, fmt.Errorf("%s requires a version 2 or 3 graph ticket invocation", AllowOutputsEnvVar)
-		}
-		inv.AllowOutputs = true
+	if err := inv.loadOutputsEnv(getenv); err != nil {
+		return Invocation{}, err
 	}
 	if err := validateResultPath(inv.ResultPath); err != nil {
 		return Invocation{}, fmt.Errorf("%s: %w", ResultFileEnvVar, err)
 	}
 	return inv, nil
+}
+
+func (inv *Invocation) loadOutputsEnv(getenv func(string) string) error {
+	worktree := getenv(ResultWorktreeEnvVar)
+	raw := getenv(AllowOutputsEnvVar)
+	if raw == "" {
+		if worktree != "" {
+			return fmt.Errorf("%s requires %s", ResultWorktreeEnvVar, AllowOutputsEnvVar)
+		}
+		return nil
+	}
+	if raw != "1" || (inv.Version != GraphResultVersion && inv.Version != WaitResultVersion) || inv.AutomationID != "" {
+		return fmt.Errorf("%s requires a version 2 or 3 graph ticket invocation", AllowOutputsEnvVar)
+	}
+	inv.AllowOutputs = true
+	if worktree != "" && (!validResultText(worktree) || !filepath.IsAbs(worktree) || filepath.Clean(worktree) != worktree) {
+		return fmt.Errorf("%s must be a clean absolute path", ResultWorktreeEnvVar)
+	}
+	inv.Worktree = worktree
+	return nil
 }
 
 func (inv *Invocation) loadExitCodeCompletion(raw string) error {

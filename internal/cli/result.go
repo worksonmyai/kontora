@@ -85,6 +85,11 @@ func publishInvocationResult(inv session.Invocation, result session.Result, out 
 	if err := session.ValidateInvocationResult(result, inv); err != nil {
 		return err
 	}
+	// Files are copied first: once the result exists the daemon may remove the worktree.
+	captured, err := session.CaptureOutputs(inv, result.Outputs)
+	if err != nil {
+		return err
+	}
 	if _, err := session.PublishResult(inv.ResultPath, result, inv.Version); err != nil {
 		return err
 	}
@@ -93,5 +98,6 @@ func publishInvocationResult(inv session.Invocation, result session.Result, out 
 		InvocationID string `json:"invocation_id"`
 		Outcome      string `json:"outcome"`
 		Verdict      string `json:"verdict,omitempty"`
-	}{Accepted: true, InvocationID: inv.ID, Outcome: result.Outcome, Verdict: result.Verdict})
+		Captured     int    `json:"captured_files,omitempty"`
+	}{Accepted: true, InvocationID: inv.ID, Outcome: result.Outcome, Verdict: result.Verdict, Captured: captured})
 }

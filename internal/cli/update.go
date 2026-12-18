@@ -171,6 +171,15 @@ func updateOnDisk(cfg *config.Config, id string, req web.UpdateTicketRequest, ex
 	return result, err
 }
 
+// refuseReservedUpdate keeps an in-place action's agent and checkout fixed,
+// the same as the daemon does.
+func refuseReservedUpdate(t *ticket.Ticket, req web.UpdateTicketRequest) error {
+	if req.Pipeline == nil && req.Path == nil && req.Agent == nil && req.Branch == nil && req.BaseBranch == nil {
+		return nil
+	}
+	return ticket.RefuseActionRun(t, "change the workflow, checkout or agent of")
+}
+
 func applyUpdate(cfg *config.Config, t *ticket.Ticket, req web.UpdateTicketRequest) error {
 	// Only a passive epic's derived status does not constrain brief editing.
 	// Agent epics use the same edit guard as ordinary work.
@@ -183,6 +192,9 @@ func applyUpdate(cfg *config.Config, t *ticket.Ticket, req web.UpdateTicketReque
 	}
 	if req.Inputs != nil {
 		return fmt.Errorf("%w: workflow inputs can only be edited through the daemon", app.ErrInvalidState)
+	}
+	if err := refuseReservedUpdate(t, req); err != nil {
+		return err
 	}
 	if err := app.ValidateCheckoutFields(t, req.Path, req.Branch, req.BaseBranch); err != nil {
 		return err

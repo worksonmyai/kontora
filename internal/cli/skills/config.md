@@ -212,14 +212,36 @@ For shared boards, see `kontora skills show config Compatibility`.
 
 `templates:` maps a template ID to `name`, `pipeline`, `title`, `body`, and
 optional `description` and `inputs`. The web UI lists templates in New ticket
-and the command palette. Edit them in `config.yaml`.
+and the command palette, and `kontora template list` prints them. Edit them in
+`config.yaml`.
 
 A workflow can declare `inputs:` and `pushes:`. Put a legacy workflow's step
 list under `stages:` to add either field. An input has an `id`, `label`, `type`
-(`text`, `github_pr` or `git_branch`), and optional `required` and
-`placeholder`. A workflow can declare at most one `github_pr` or `git_branch`
-input. A template can add text inputs. `pushes: true` warns before a ticket is
-queued.
+and optional `required` and `placeholder`. Types are `text`, `textarea`
+(multiline, not allowed in a title), `choice` (needs `options`), `boolean`
+(stores `true` or `false`), `url` (syntax check only), `ticket` (an exact ID
+on the board, no relation), `file` (uploaded on creation, stored under
+`attachments_dir`, a verified copy per run at `.Ticket.Inputs.ID.Path`, never
+unpacked or run; cannot be edited later or claimed from another board),
+`github_pr` (add `mode: reference` for a pull request the workflow reads
+about: forks and merged PRs are allowed, it never selects the checkout, and it
+is rechecked against GitHub before each stage) and `git_branch`. A workflow can declare
+at most one `github_pr` or `git_branch` input. A template can add every type
+except those two. `pushes: true` warns before a ticket is queued.
+
+`group:` lists the template under a heading. `projects:` (project keys)
+limits it to tickets whose resolved path is in one of those projects; the
+daemon checks after any PR or branch lookup. `defaults:` fills inputs a new
+ticket omits (strings, or true/false for a boolean). Settings > templates edits
+each template as YAML.
+
+`sources:` (`ticket`, `commit`, `pull_request`) offers a template as a
+follow-up in ticket details. `modes:` is `linked` (default: an Open draft with
+`follow_up` and a link to the source) and/or `in_place` (one agent in the
+source ticket's checkout; only from Human review or Done with a clean, idle
+recorded checkout; no `github_pr`, `git_branch` or `file` inputs). An in-place
+action sets `action_run` on the ticket, which blocks retry, moves, review,
+archive, deletion and cleanup until it ends, also for offline CLI commands.
 
 For pull request lookups, set the project's `github_repo` to `owner/repo`.
 The project path must be a checkout of that repository, with the same fetch
@@ -878,7 +900,7 @@ Disabling the companion stops observation and blocks new companion requests with
 data. An already-running requested turn remains stoppable.
 
 These need a restart: `tickets_dir`, `secondary_tickets_dirs`, `worktrees_dir`,
-`logs_dir`, `plugins_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`,
+`logs_dir`, `attachments_dir`, `plugins_dir`, `instance_name`, `tmux_session`, `plannotator.reviews_dir`,
 the `web` block except for `web.theme`, and the whole `metrics` block. A reload
 keeps the running value and logs a warning naming each ignored field. A file
 that fails to load leaves the running configuration in place.

@@ -368,6 +368,9 @@ func TestWorkflowRecoveryPreservesOperatorState(t *testing.T) {
 				f := newWorkflowRecoveryFixture(t)
 				if pendingHook {
 					f.rec.HookTermination = "pending"
+					if change == "open" {
+						f.rec.RunnerTermination = process.TerminationProcessGroupGone
+					}
 				}
 				require.NoError(t, saveExecution(f.h.cfg, f.rec))
 				switch change {
@@ -429,6 +432,12 @@ func TestWorkflowRecoveryPreservesOperatorState(t *testing.T) {
 				assert.Equal(t, before.InvocationID, got.InvocationID)
 				assert.Equal(t, before.GraphState, got.GraphState)
 				assert.Empty(t, got.History)
+				if change == "open" {
+					assert.Empty(t, got.LastError)
+					rec, err := loadExecution(f.h.cfg, got.ID)
+					require.NoError(t, err)
+					assert.Equal(t, f.rec, rec, "unconfirmed termination must not become recoverable")
+				}
 				assert.Equal(t, pendingHook || change == "new invocation", f.d.sem.used > 0)
 				if change == "new invocation" {
 					assert.Contains(t, f.d.recoveredReservations, got.ID)

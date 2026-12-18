@@ -837,12 +837,21 @@ Operator pauses stay in effect. Timeouts, unconfirmed stops of checks, actions
 or hooks, and interrupted finalization without a saved transition still pause
 for inspection.
 
+If you move a graph ticket while an agent, check, or action node is running,
+the node stops without applying a result. After a confirmed stop, `last_error`
+explains the move unless you paused or closed the ticket. If a file edit changes
+execution fields while one of these nodes is running, Kontora pauses the ticket
+after the stop and names the fields in `last_error`. Restore the previous values
+before retrying.
+
 `kontora workflow-restart TICKET_ID` starts a new execution at `entry` with fresh
 visit and loop counters. It retains history and the existing worktree. It does
 not undo prior effects.
 
 For **Retry**, **Run again**, and restart at `entry`, the daemon handles cleanup
 and clears eligible recovery records once it confirms the prior work stopped.
+For an `open` graph ticket with a stopped invocation, **Run**, the setup form,
+and `kontora move TICKET_ID todo` apply the same check before saving.
 For an interrupted workflow invocation, a change to `instance_name` does not
 prevent recovery when the local journal matches the old claim and confirms it
 stopped. If work is active or termination is uncertain, the daemon reports the

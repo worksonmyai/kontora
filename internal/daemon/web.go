@@ -1136,7 +1136,8 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 	}
 	activateEpic := false
 	var retargeted []string
-	err = d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
+	write := &workflowRunWrite{}
+	err = d.withTicketMutationContext(context.WithValue(ctx, workflowRunWriteKey{}, write), func(repo app.MutationRepository) error {
 		st, err := repo.Get(id)
 		if err != nil {
 			return err
@@ -1147,6 +1148,10 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 		}
 		if !t.Kontora {
 			return fmt.Errorf("%w: ticket is not initialized", web.ErrInvalidState)
+		}
+		cfg := d.config()
+		if err := d.settleOpenWorkflowInvocationLocked(cfg, repo, st, write); err != nil {
+			return err
 		}
 		// d.running is registered when the scheduler claims the ticket, before the
 		// file says in_progress. Without this the run is enqueued a second time
@@ -1162,7 +1167,6 @@ func (d *Daemon) runTicketRequest(ctx context.Context, id string) error {
 			activateEpic = true
 			return nil
 		}
-		cfg := d.config()
 		if err := validateTicketRunRequest(cfg, t); err != nil {
 			return err
 		}
@@ -1356,11 +1360,7 @@ func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) er
 	}
 	ts, known := d.tickets[id]
 	isEpic := known && ts.ticket.IsPassiveEpic()
-	hasWait := known && ts.ticket.GraphState != nil && ts.ticket.GraphState.Wait != nil
 	d.mu.Unlock()
-	if hasWait && (newStatus == "todo" || newStatus == "in_progress") {
-		return fmt.Errorf("%w: use retry to re-arm the workflow wait", web.ErrInvalidState)
-	}
 	if isEpic {
 		return fmt.Errorf("%w: %s is an epic, its status is derived from its children", web.ErrInvalidState, id)
 	}
@@ -1369,17 +1369,23 @@ func (d *Daemon) moveTicket(ctx context.Context, id string, newStatus string) er
 	case "paused":
 		return d.pauseTicketRequest(ctx, id)
 	case "todo", "in_progress":
-		// RunTicket handles open/todo tickets; RetryTicket handles paused/done/cancelled.
-		// The daemon itself transitions todo→in_progress when it spawns the agent.
-		err := d.runTicketRequest(ctx, id)
-		if err == nil {
+		var status ticket.Status
+		err := d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
+			st, err := repo.Get(id)
+			if err != nil {
+				return err
+			}
+			if workflowWait(st.Ticket) != nil {
+				return fmt.Errorf("%w: use retry to re-arm the workflow wait", web.ErrInvalidState)
+			}
+			status = st.Ticket.Status
 			return nil
+		})
+		if err != nil {
+			return mapAppError(err)
 		}
-		if errors.As(err, new(checkoutQueueRefusal)) {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
+		if status == ticket.StatusOpen || status == ticket.StatusTodo {
+			return d.runTicketRequest(ctx, id)
 		}
 		return d.retryTicketRequest(ctx, id, false)
 	default:
@@ -1696,6 +1702,9 @@ func (d *Daemon) initTicket(ctx context.Context, id string, req web.InitTicketRe
 	defer release()
 	if err := validateNotifyFields(d.config(), req.Notify, req.NotifyChannels); err != nil {
 		return err
+	}
+	if err := d.settleOpenWorkflowInvocation(ctx, id); err != nil {
+		return mapAppError(err)
 	}
 	_, err := d.buildServiceContext(ctx).Init(id, app.InitRequest{
 		Pipeline:       req.Pipeline,

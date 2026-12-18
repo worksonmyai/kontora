@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -50,47 +51,200 @@ func workflowActionFixture(t *testing.T) *resultFixture {
 }
 
 func TestWorkflowRetryInterruptedInvocation(t *testing.T) {
-	for _, change := range []string{"stopped invocation", "unconfirmed stop", "stale execution", "stale revision", "replacement invocation", "live invocation"} {
-		t.Run(change, func(t *testing.T) {
+	for _, action := range []struct {
+		name       string
+		from, want ticket.Status
+		call       func(*Daemon, string) error
+	}{
+		{"retry", ticket.StatusPaused, ticket.StatusTodo, (*Daemon).RetryTicket},
+		{"run", ticket.StatusOpen, ticket.StatusTodo, (*Daemon).RunTicket},
+		{"init todo", ticket.StatusOpen, ticket.StatusTodo, func(d *Daemon, id string) error {
+			return d.InitTicket(id, web.InitTicketRequest{Status: "todo"})
+		}},
+		{"init open", ticket.StatusOpen, ticket.StatusOpen, func(d *Daemon, id string) error {
+			return d.InitTicket(id, web.InitTicketRequest{Status: "open"})
+		}},
+		{"move todo", ticket.StatusOpen, ticket.StatusTodo, func(d *Daemon, id string) error {
+			return d.MoveTicket(id, "todo")
+		}},
+	} {
+		for _, change := range []string{"stopped invocation", "unconfirmed stop", "stale execution", "stale revision", "replacement invocation", "live invocation"} {
+			t.Run(action.name+"/"+change, func(t *testing.T) {
+				f := workflowActionFixture(t)
+				f.d.reserveRecoveredExecutionLocked(f.tkt)
+				f.rec.RunnerTermination = process.TerminationProcessGroupGone
+				require.NoError(t, f.tkt.SetField("status", string(action.from)))
+				state := f.tkt.GraphState.Clone()
+				if strings.HasPrefix(action.name, "init ") {
+					graph := f.h.cfg.Pipelines[f.tkt.Pipeline].Graph
+					graph.Entry = "prepare"
+					graph.Nodes = append(graph.Nodes, config.WorkflowNode{ID: "prepare", Type: "agent", Stage: "step1", Agent: "agent1"})
+					graph.Edges = append(graph.Edges, config.WorkflowEdge{From: config.WorkflowPort{Node: "prepare", Port: "complete"}, To: f.tkt.Stage})
+					fingerprint, err := workflowFingerprint(f.h.cfg, f.tkt, graph)
+					require.NoError(t, err)
+					state.DefinitionFingerprint = fingerprint
+					f.rec.GraphBefore = state.Clone()
+					f.rec.Invocation.DefinitionFingerprint = fingerprint
+				}
+				switch change {
+				case "unconfirmed stop":
+					f.rec.RunnerTermination = process.TerminationUnknown
+				case "stale execution":
+					state.ExecutionID = "replacement-execution"
+				case "stale revision":
+					state.Revision++
+				case "replacement invocation":
+					require.NoError(t, f.tkt.SetField("invocation_id", "replacement"))
+				case "live invocation":
+					delete(f.d.recoveredReservations, f.tkt.ID)
+				}
+				require.NoError(t, f.tkt.SetField("graph_state", state))
+				f.write(t)
+				require.NoError(t, saveExecution(f.h.cfg, f.rec))
+				before, err := os.ReadFile(f.path)
+				require.NoError(t, err)
+				if action.name == "run" {
+					journalPath := executionPath(f.h.cfg, f.tkt.ID)
+					journal, err := os.ReadFile(journalPath)
+					require.NoError(t, err)
+					info, err := f.d.GetTicketDetail(f.tkt.ID)
+					require.NoError(t, err)
+					require.NotNil(t, info.RunPreview)
+					if change == "stopped invocation" {
+						assert.Empty(t, info.RunPreview.Error)
+						assert.Equal(t, []string{f.tkt.Stage}, info.RunPreview.Stages)
+					} else {
+						assert.NotEmpty(t, info.RunPreview.Error)
+					}
+					after, err := os.ReadFile(f.path)
+					require.NoError(t, err)
+					assert.Equal(t, before, after)
+					afterJournal, err := os.ReadFile(journalPath)
+					require.NoError(t, err)
+					assert.Equal(t, journal, afterJournal)
+				}
+				err = action.call(f.d, f.tkt.ID)
+				if change != "stopped invocation" {
+					require.ErrorIs(t, err, web.ErrInvalidState)
+					if change == "unconfirmed stop" {
+						require.ErrorContains(t, err, "previous workflow invocation is not confirmed stopped")
+					}
+					after, err := os.ReadFile(f.path)
+					require.NoError(t, err)
+					assert.Equal(t, before, after)
+					assert.Equal(t, 1, f.d.sem.used)
+					assert.Empty(t, f.d.queued)
+					require.FileExists(t, executionPath(f.h.cfg, f.tkt.ID))
+					return
+				}
+				require.NoError(t, err)
+				got := f.h.readTask(f.tkt.ID + ".md")
+				assert.Equal(t, f.tkt.Stage, got.Stage)
+				assert.Equal(t, state.ExecutionID, got.GraphState.ExecutionID)
+				assert.Equal(t, state.VisitID, got.GraphState.VisitID)
+				assert.Equal(t, state.LoopCounts, got.GraphState.LoopCounts)
+				assert.Equal(t, action.want, got.Status)
+				assert.Empty(t, got.InvocationID)
+				assert.Empty(t, got.LastError)
+				assert.Empty(t, f.d.runningBranches)
+				assert.Empty(t, f.d.recoveredReservations)
+				assert.Zero(t, f.d.sem.used)
+				assert.Equal(t, action.want == ticket.StatusTodo, f.d.queued[got.ID])
+				require.NoFileExists(t, executionPath(f.h.cfg, got.ID))
+			})
+		}
+	}
+}
+
+func TestWorkflowMoveToTodoReturnsRunInputError(t *testing.T) {
+	f := workflowActionFixture(t)
+	definition := f.h.cfg.Pipelines[f.tkt.Pipeline]
+	definition.Inputs = []config.InputDefinition{{ID: "issue", Type: config.InputText, Required: true}}
+	f.h.cfg.Pipelines[f.tkt.Pipeline] = definition
+	f.rec.RunnerTermination = process.TerminationProcessGroupGone
+	require.NoError(t, saveExecution(f.h.cfg, f.rec))
+	require.NoError(t, f.tkt.SetField("status", "open"))
+	f.write(t)
+
+	err := f.d.MoveTicket(f.tkt.ID, "todo")
+	require.ErrorIs(t, err, web.ErrInvalidState)
+	require.ErrorContains(t, err, `requires input "issue"`)
+	got := f.h.readTask(f.tkt.ID + ".md")
+	assert.Equal(t, ticket.StatusOpen, got.Status)
+	assert.Empty(t, got.InvocationID)
+	assert.Empty(t, f.d.queuedIDs())
+	require.NoFileExists(t, executionPath(f.h.cfg, got.ID))
+}
+
+type failedRecoverySave struct {
+	app.MutationRepository
+	err error
+}
+
+func (r failedRecoverySave) Save(*app.StoredTicket) error { return r.err }
+
+func TestWorkflowOpenRecoveryAcknowledgementReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		saved, edit, run bool
+	}{
+		{name: "save fails before restart"},
+		{name: "save fails before Run", run: true},
+		{name: "restart after save", saved: true},
+		{name: "binding changed before replay", edit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := workflowActionFixture(t)
-			f.d.reserveRecoveredExecutionLocked(f.tkt)
+			require.NoError(t, f.tkt.SetField("status", "open"))
+			require.NoError(t, f.tkt.SetField("last_error", "stopped after move"))
 			f.rec.RunnerTermination = process.TerminationProcessGroupGone
-			state := f.tkt.GraphState.Clone()
-			switch change {
-			case "unconfirmed stop":
-				f.rec.RunnerTermination = process.TerminationUnknown
-			case "stale execution":
-				state.ExecutionID = "replacement-execution"
-			case "stale revision":
-				state.Revision++
-			case "replacement invocation":
-				require.NoError(t, f.tkt.SetField("invocation_id", "replacement"))
-			case "live invocation":
-				delete(f.d.recoveredReservations, f.tkt.ID)
-			}
-			require.NoError(t, f.tkt.SetField("graph_state", state))
 			f.write(t)
 			require.NoError(t, saveExecution(f.h.cfg, f.rec))
+			saveErr := errors.New("test ticket save failure")
+			err := f.d.withTicketMutation(func(repo app.MutationRepository) error {
+				st, err := repo.Get(f.tkt.ID)
+				if err != nil {
+					return err
+				}
+				return f.d.settleOpenWorkflowInvocationLocked(f.h.cfg, failedRecoverySave{repo, saveErr}, st, &workflowRunWrite{})
+			})
+			require.ErrorIs(t, err, saveErr)
+			ack, err := loadExecution(f.h.cfg, f.tkt.ID)
+			require.NoError(t, err)
+			require.Equal(t, "acknowledged", ack.Phase)
+			require.Equal(t, ticket.StatusOpen, ack.RecoveryStatus)
 			before := f.h.readTask(f.tkt.ID + ".md")
-			err := f.d.RetryTicket(f.tkt.ID)
+			require.Equal(t, f.rec.Invocation.ID, before.InvocationID)
+			if tc.saved {
+				require.NoError(t, f.d.installRecoveryAcknowledgement(f.tkt, ack))
+				f.write(t)
+			} else if tc.edit {
+				require.NoError(t, f.tkt.SetField("invocation_id", "replacement-invocation"))
+				f.write(t)
+			}
 			got := f.h.readTask(f.tkt.ID + ".md")
-			if change != "stopped invocation" {
-				require.ErrorIs(t, err, web.ErrInvalidState)
-				assert.Equal(t, before, got)
-				assert.Equal(t, 1, f.d.sem.used)
+			require.Equal(t, ticket.StatusOpen, got.Status)
+			if tc.run {
+				info, err := f.d.GetTicketDetail(f.tkt.ID)
+				require.NoError(t, err)
+				require.NotNil(t, info.RunPreview)
+				require.Empty(t, info.RunPreview.Error)
+				require.NoError(t, f.d.RunTicket(f.tkt.ID))
+				got = f.h.readTask(f.tkt.ID + ".md")
+				require.Equal(t, ticket.StatusTodo, got.Status)
+			} else {
+				got = f.reconcile(t)
+				assert.Equal(t, ticket.StatusOpen, got.Status)
+			}
+			if tc.edit {
+				assert.Equal(t, "replacement-invocation", got.InvocationID)
 				require.FileExists(t, executionPath(f.h.cfg, got.ID))
 				return
 			}
-			require.NoError(t, err)
-			assert.Equal(t, before.GraphState.ExecutionID, got.GraphState.ExecutionID)
-			assert.Equal(t, before.GraphState.VisitID, got.GraphState.VisitID)
-			assert.Equal(t, before.GraphState.LoopCounts, got.GraphState.LoopCounts)
-			assert.Equal(t, ticket.StatusTodo, got.Status)
 			assert.Empty(t, got.InvocationID)
-			assert.Empty(t, f.d.runningBranches)
-			assert.Empty(t, f.d.recoveredReservations)
-			assert.Zero(t, f.d.sem.used)
-			assert.True(t, f.d.queued[got.ID])
+			assert.Empty(t, got.LastError)
+			assert.Equal(t, before.GraphState.VisitID, got.GraphState.VisitID)
+			assert.Equal(t, before.GraphState.Revision+1, got.GraphState.Revision)
 			require.NoFileExists(t, executionPath(f.h.cfg, got.ID))
 		})
 	}

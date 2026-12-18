@@ -74,6 +74,7 @@ type executionRecord struct {
 	HookTermination      string                      `json:"hook_termination,omitempty"`
 	RunnerTermination    process.TerminationEvidence `json:"runner_termination,omitempty"`
 	RecoveryState        *ticket.GraphState          `json:"recovery_state,omitempty"`
+	RecoveryStatus       ticket.Status               `json:"recovery_status,omitempty"`
 	RestartRecovery      bool                        `json:"restart_recovery,omitempty"`
 	ContinuationPending  bool                        `json:"continuation_pending,omitempty"`
 	Continuation         bool                        `json:"continuation,omitempty"`
@@ -893,6 +894,10 @@ func (d *Daemon) reconcileGraphExecutionLocked(cfg *config.Config, t *ticket.Tic
 		d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: hook termination is unconfirmed; inspect hook processes before Retry", true)
 		return true
 	}
+	if openWorkflowRecoveryMatches(t, rec) && !actionLaunchUnconfirmed(rec) && d.workflowInvocationStopped(t, rec) {
+		d.reconcileMovedOpenWorkflowLocked(t, path, rec)
+		return true
+	}
 	if (!d.journalRunner && actionLaunchUnconfirmed(rec)) || !d.confirmRecoveryTerminationLocked(t) {
 		d.pauseGraphRecoveryLocked(t, path, rec, "workflow recovery: runner termination is unconfirmed; inspect before Retry", true)
 		return true
@@ -1127,8 +1132,48 @@ func interruptedWorkflowRecoveryReason(t *ticket.Ticket, rec *executionRecord) s
 				return h.OutcomeReason
 			}
 		}
+		if t.Status == ticket.StatusPaused && t.LastError != "" && launchStopConfirmed(rec.RunnerTermination) && executionGraphMatches(t, rec) {
+			return t.LastError
+		}
 	}
 	return "workflow recovery: interrupted node or changed execution; inspect before Retry"
+}
+
+func openWorkflowRecoveryMatches(t *ticket.Ticket, rec *executionRecord) bool {
+	return t.Status == ticket.StatusOpen && t.Kontora && t.InvocationID == rec.Invocation.ID &&
+		t.GraphState != nil && t.GraphState.Wait == nil && executionLifecycleMatches(t, rec)
+}
+
+func (d *Daemon) reconcileMovedOpenWorkflowLocked(t *ticket.Ticket, path string, rec *executionRecord) {
+	current, err := ticket.ParseFile(path)
+	if err != nil {
+		d.reserveRecoveredExecutionLocked(t)
+		return
+	}
+	if d.claimedElsewhere(current) || executionOf(current) != executionOf(t) || !openWorkflowRecoveryMatches(current, rec) {
+		*t = *current
+		d.reserveRecoveredExecutionLocked(t)
+		return
+	}
+	*t = *current
+	if rec.Phase != "recovery_required" {
+		// The move superseded the old binding's result, even if a report exists.
+		rec.Phase, rec.Transition = "recovery_required", nil
+		if err := saveExecution(d.config(), rec); err != nil {
+			d.reserveRecoveredExecutionLocked(t)
+			return
+		}
+	}
+	if current.LastError == "" {
+		next := current.Clone()
+		_ = next.SetField("last_error", workflowMoveStopReason(next.Status, rec.Invocation.Stage))
+		if err := d.writeTicketLocked(next, path, notify.OriginObserved); err != nil {
+			d.reserveRecoveredExecutionLocked(t)
+			return
+		}
+		*t = *next
+	}
+	d.releaseRecoveredExecutionLocked(t.ID)
 }
 
 // Keep the binding and journal until the daemon can verify that Retry is safe.

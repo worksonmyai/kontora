@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/web"
@@ -83,38 +84,61 @@ func TestBugHuntDaemonParentChangeWaitsForTeardown(t *testing.T) {
 }
 
 func TestBugHuntDaemonExternalIdentityEditParksStoppedRun(t *testing.T) {
-	for _, field := range []string{"branch", "parent"} {
-		t.Run(field, func(t *testing.T) {
-			h := newHarness(t)
-			const id = "identity-edit"
-			path := h.writeTicket(id+".md", h.taskMD(id, "todo", "one-stage"))
-			var d *Daemon
-			d = h.newDaemon(h.cfg, WithRunner(func(ctx context.Context, _ RunnerParams) (process.Result, error) {
-				current := h.readTask(id + ".md")
-				require.True(t, current.IsRunning())
-				require.NoError(t, current.SetField(field, "edited-value"))
-				data, err := current.Marshal()
-				require.NoError(t, err)
-				require.NoError(t, ticket.WriteOffline(path, data))
-				d.handleFileChanged(path)
-				require.ErrorIs(t, ctx.Err(), context.Canceled)
-				now := time.Now()
-				return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationProcessGroupGone}, nil
-			}))
-			d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
-			d.runTicket(context.Background(), id)
-			got := h.readTask(id + ".md")
-			require.Equal(t, ticket.StatusPaused, got.Status)
-			require.Contains(t, got.LastError, "execution changed")
-			require.Empty(t, got.History, "do not apply an obsolete exit to edited execution inputs")
-			require.NotContains(t, d.running, id)
-			require.NotContains(t, d.queued, id)
-			if field == "branch" {
-				require.Equal(t, "edited-value", got.Branch)
-			} else {
-				require.Equal(t, "edited-value", got.Parent)
-			}
-		})
+	for _, pipeline := range []string{"one-stage", "graph"} {
+		for _, field := range []string{"branch", "parent"} {
+			t.Run(pipeline+"/"+field, func(t *testing.T) {
+				h := newHarness(t)
+				if pipeline == "graph" {
+					h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: workflowAdmissionGraph()}
+				}
+				const id = "identity-edit"
+				path := h.writeTicket(id+".md", h.taskMD(id, "todo", pipeline))
+				var d *Daemon
+				var invocation string
+				d = h.newDaemon(h.cfg, WithRunner(func(ctx context.Context, _ RunnerParams) (process.Result, error) {
+					current := h.readTask(id + ".md")
+					require.True(t, current.IsRunning())
+					invocation = current.InvocationID
+					require.NoError(t, current.SetField(field, "edited-value"))
+					data, err := current.Marshal()
+					require.NoError(t, err)
+					require.NoError(t, ticket.WriteOffline(path, data))
+					d.handleFileChanged(path)
+					require.ErrorIs(t, ctx.Err(), context.Canceled)
+					now := time.Now()
+					return process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationProcessGroupGone}, nil
+				}))
+				d.tickets[id] = newTicketState(h.readTask(id+".md"), path)
+				d.runTicket(context.Background(), id)
+				got := h.readTask(id + ".md")
+				require.Equal(t, ticket.StatusPaused, got.Status)
+				if pipeline == "graph" {
+					require.Contains(t, got.LastError, field+` changed while node "work" ran`)
+					require.NotEmpty(t, invocation)
+					require.Equal(t, invocation, got.InvocationID)
+					rec, err := loadExecution(h.cfg, id)
+					require.NoError(t, err)
+					require.Equal(t, "recovery_required", rec.Phase)
+					require.Equal(t, invocation, rec.Invocation.ID)
+					restarted := h.newDaemon(h.cfg)
+					require.NoError(t, restarted.initialScan(h.tasksDir))
+					afterRestart := h.readTask(id + ".md")
+					require.Equal(t, got.LastError, afterRestart.LastError)
+					require.Equal(t, got.InvocationID, afterRestart.InvocationID)
+					require.Equal(t, got.Status, afterRestart.Status)
+				} else {
+					require.Contains(t, got.LastError, "execution changed")
+				}
+				require.Empty(t, got.History, "do not apply an obsolete exit to edited execution inputs")
+				require.NotContains(t, d.running, id)
+				require.NotContains(t, d.queued, id)
+				if field == "branch" {
+					require.Equal(t, "edited-value", got.Branch)
+				} else {
+					require.Equal(t, "edited-value", got.Parent)
+				}
+			})
+		}
 	}
 }
 

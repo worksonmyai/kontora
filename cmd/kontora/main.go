@@ -36,6 +36,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
+	"github.com/worksonmyai/kontora/internal/ticket/store"
 	"github.com/worksonmyai/kontora/internal/tmux"
 	"github.com/worksonmyai/kontora/internal/web"
 )
@@ -1757,10 +1758,29 @@ func cmdMove() {
 	cfg := mustLoadStoreConfig(*configPath, *ticketsDir)
 	id := mustResolveLocal(cfg, taskID)
 
-	if err := cli.Move(cfg, id, status); err != nil {
+	if err := moveLocalTicket(cfg, id, status); err != nil {
 		log.Fatal(err)
 	}
 	confirm(id, "moved to "+status)
+}
+
+func moveLocalTicket(cfg *config.Config, id, status string) error {
+	if status == string(ticket.StatusTodo) {
+		if st, err := store.NewDiskRepo(cfg.TicketsDir).GetRegular(id); err == nil {
+			t := st.Ticket
+			// Only the daemon can settle a prior graph invocation before
+			// admitting this Open ticket. It rechecks eligibility under lock.
+			if t.Status == ticket.StatusOpen && t.Kontora && t.InvocationID != "" && t.GraphState != nil &&
+				t.GraphState.Wait == nil && cfg.Pipelines[t.Pipeline].IsGraph() {
+				rc, err := cli.LocalClient(cfg)
+				if err != nil {
+					return fmt.Errorf("workflow invocation %q is unresolved; cannot move %s to todo: %w", t.InvocationID, id, err)
+				}
+				return rc.Move(id, status)
+			}
+		}
+	}
+	return cli.Move(cfg, id, status)
 }
 
 func cmdArchive() {

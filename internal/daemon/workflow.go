@@ -22,11 +22,13 @@ import (
 	"github.com/worksonmyai/kontora/internal/config"
 	"github.com/worksonmyai/kontora/internal/hook"
 	"github.com/worksonmyai/kontora/internal/metrics"
+	"github.com/worksonmyai/kontora/internal/notify"
 	"github.com/worksonmyai/kontora/internal/pipeline"
 	"github.com/worksonmyai/kontora/internal/process"
 	"github.com/worksonmyai/kontora/internal/prompt"
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
+	"github.com/worksonmyai/kontora/internal/ticket/app"
 )
 
 var (
@@ -625,9 +627,101 @@ func (d *Daemon) pauseInterruptedWorkflow(ctx context.Context, cfg *config.Confi
 		_ = current.SetField("status", string(ticket.StatusPaused))
 		return current.SetField("last_error", run.OutcomeReason)
 	})
-	if err != nil && !errors.Is(err, errExecutionChanged) {
+	if errors.Is(err, errExecutionChanged) {
+		d.explainChangedWorkflowRun(t, path, rec)
+	} else if err != nil {
 		d.retainFinalizationReservation(ctx, t)
 	}
+}
+
+func (d *Daemon) explainChangedWorkflowRun(snapshot *ticket.Ticket, path string, rec *executionRecord) {
+	var saved bool
+	err := d.withTicketMutationOrigin(notify.OriginDaemon, func(repo app.MutationRepository) error {
+		st, err := repo.Get(snapshot.ID)
+		if errors.Is(err, app.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		current := st.Ticket
+		if st.FilePath != path || current.InvocationID != rec.Invocation.ID || current.HasOwnershipMetadata() ||
+			d.claimedElsewhere(current) || !executionGraphMatches(current, rec) {
+			return nil
+		}
+		if slices.Contains([]ticket.Status{
+			ticket.StatusPaused, ticket.StatusDone, ticket.StatusCancelled, ticket.StatusArchived, ticket.StatusLegacyClosed,
+		}, current.Status) {
+			return nil
+		}
+
+		before, after := executionOf(snapshot), executionOf(current)
+		fields := changedWorkflowExecutionFields(before, after)
+		var reason string
+		if len(fields) != 0 {
+			reason = fmt.Sprintf("%s changed while node %q ran, so the run stopped without a result; restore the previous value before Retry", strings.Join(fields, ", "), rec.Invocation.Stage)
+		} else if before.status != after.status {
+			reason = workflowMoveStopReason(current.Status, rec.Invocation.Stage)
+		} else {
+			return nil
+		}
+		if len(fields) != 0 || current.IsRunning() {
+			if err := current.SetField("status", string(ticket.StatusPaused)); err != nil {
+				return err
+			}
+		}
+		if err := current.SetField("last_error", reason); err != nil {
+			return err
+		}
+		if err := repo.Save(st); err != nil {
+			return err
+		}
+		saved = true
+		return nil
+	})
+	if err != nil {
+		d.ticketLog(snapshot.ID).Error("explain stopped workflow", "err", err)
+	}
+	if saved {
+		d.broadcastTicketUpdateLocking(snapshot.ID)
+	}
+}
+
+func workflowMoveStopReason(status ticket.Status, node string) string {
+	action := "Retry"
+	if status == ticket.StatusOpen {
+		action = "Run"
+	}
+	return fmt.Sprintf("the ticket moved to %s while node %q ran, so the run stopped without a result; %s checks that it stopped and starts the node again", status, node, action)
+}
+
+func changedWorkflowExecutionFields(before, after executionIdentity) []string {
+	var fields []string
+	for _, field := range []struct {
+		key     string
+		changed bool
+	}{
+		{"pipeline", before.pipeline != after.pipeline},
+		{"stage", before.stage != after.stage},
+		{"path", before.path != after.path},
+		{"branch", before.branch != after.branch},
+		{"base_branch", before.base != after.base},
+		{"claimed_by", before.owner != after.owner},
+		{"parent", before.parent != after.parent},
+		{"epic_execution", before.epic != after.epic},
+		{"kind", before.kind != after.kind},
+		{"running_status", before.runningStatus != after.runningStatus},
+		{"annotation_return_status", before.annotation != after.annotation},
+		{"attempt", before.attempt != after.attempt},
+		{"started_at", before.started != after.started},
+		{"kontora", before.kontora != after.kontora},
+		{"inputs", before.inputs != after.inputs},
+	} {
+		if field.changed {
+			fields = append(fields, field.key)
+		}
+	}
+	return fields
 }
 
 func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Config, log *slog.Logger, t *ticket.Ticket, path string, p spawnAgentParams, node config.WorkflowNode, run agentRun, stageStartCompleted bool) {
@@ -708,13 +802,13 @@ func (d *Daemon) finishGraphTicket(root, task context.Context, cfg *config.Confi
 		return nil
 	}, finish)
 	if errors.Is(err, errExecutionChanged) {
-		// Preparation or the operator changed the ticket first. Retry and Restart
-		// reconcile only an interrupted journal.
 		rec.Phase = "recovery_required"
 		if err := saveExecution(cfg, rec); err != nil {
 			d.retainFinalizationReservation(task, t)
-			log.Error("persist interrupted workflow", "err", err)
+			log.Error("persist stopped workflow", "err", err)
+			return
 		}
+		d.explainChangedWorkflowRun(t, path, rec)
 		return
 	}
 	if err != nil {

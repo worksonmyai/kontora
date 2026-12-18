@@ -7,6 +7,7 @@
 - Filter the desktop board by project from the sidebar. Command-click or Ctrl-click adds or removes a project.
 - Embed a daemon that requires `web.token` in bb Desktop, including a remote daemon over HTTPS. Sign in from the dashboard prompt inside bb.
 - Retry tmux window checks after an uncertain shutdown so eligible workflow agent visits can resume.
+- Let Run, the setup form, and `kontora move ID todo` clear a stopped invocation on an open graph ticket. Explain in `last_error` when a move or execution edit stops a graph run.
 - Let graph Retry and Restart at entry clear a former instance claim when a matching local launch record proves the work stopped or never started. Point legacy-stage refusals to `kontora workflow-restart`.
 - Compare legacy pipelines and graphs in the built-in reference and the configuration docs, and show how to convert a legacy pipeline to a graph.
 - Send `KONTORA_TOKEN` from local daemon commands when `web.token` is empty, so a daemon started with `KONTORA_WEB_TOKEN` does not need the token in the config. A refused connection now suggests `kontora start`.

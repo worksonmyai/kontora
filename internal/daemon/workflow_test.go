@@ -21,6 +21,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/session"
 	"github.com/worksonmyai/kontora/internal/ticket"
 	"github.com/worksonmyai/kontora/internal/ticket/app"
+	"github.com/worksonmyai/kontora/internal/tmux"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"gopkg.in/yaml.v3"
 )
@@ -762,6 +763,94 @@ func TestWorkflowHookPairing(t *testing.T) {
 	}
 }
 
+func TestWorkflowRunAfterOperatorMove(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		status        ticket.Status
+		beforeRelease bool
+		wantAction    string
+	}{
+		{name: "open before release", status: ticket.StatusOpen, beforeRelease: true, wantAction: "Run"},
+		{name: "open after ready", status: ticket.StatusOpen, wantAction: "Run"},
+		{name: "human review", status: ticket.StatusHumanReview, wantAction: "Retry"},
+		{name: "done", status: ticket.StatusDone},
+		{name: "cancelled", status: ticket.StatusCancelled},
+		{name: "pause", status: ticket.StatusPaused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.cfg.Agents["agent1"] = config.Agent{Binary: "true"}
+			h.cfg.Pipelines["graph"] = config.PipelineDefinition{Graph: workflowAdmissionGraph()}
+			cfg := loadWorkflowTestConfig(t, h.cfg)
+			const id = "tst-moved"
+			const file = id + ".md"
+			path := h.writeTicket(file, h.taskMD(id, "todo", "graph"))
+			window := tmux.WindowIdentity{SocketPath: "/tmp/workflow-move-test", ServerPID: 1, ServerStartedAt: 1, SessionID: "$1", WindowID: "@1"}
+			var d *Daemon
+			var invocations []string
+			d = h.newDaemon(cfg, WithRunner(func(ctx context.Context, p RunnerParams) (process.Result, error) {
+				current := h.readTask(file)
+				require.Equal(t, "work", current.Stage)
+				require.NotEmpty(t, current.InvocationID)
+				invocations = append(invocations, current.InvocationID)
+				require.NoError(t, p.OnWindowCreated(window))
+				now := time.Now()
+				result := process.Result{StartedAt: now, ExitedAt: now, Termination: process.TerminationWindowGone}
+				if len(invocations) == 1 {
+					if !tc.beforeRelease {
+						require.NoError(t, p.BeforeRelease())
+						p.OnReady()
+					}
+					if tc.status == ticket.StatusPaused {
+						require.NoError(t, d.PauseTicket(id))
+					} else {
+						require.NoError(t, d.MoveTicket(id, string(tc.status)))
+					}
+					require.ErrorIs(t, ctx.Err(), context.Canceled)
+					result.ExitCode = -1
+					if tc.beforeRelease {
+						err := p.BeforeRelease()
+						require.ErrorIs(t, err, errExecutionChanged)
+						return result, err
+					}
+					result.Interruption = ctx.Err()
+					return result, nil
+				}
+				require.NoError(t, p.BeforeRelease())
+				p.OnReady()
+				return result, publishWorkflowWaitTestResult(p, session.Result{Outcome: "complete", Summary: "continued"})
+			}))
+			d.journalRunner = true
+			d.tickets[id] = newTicketState(h.readTask(file), path)
+			d.runTicket(t.Context(), id)
+
+			got := h.readTask(file)
+			require.Len(t, invocations, 1)
+			require.Equal(t, tc.status, got.Status)
+			require.Equal(t, invocations[0], got.InvocationID)
+			if tc.wantAction == "" {
+				require.Empty(t, got.LastError)
+			} else {
+				require.Contains(t, got.LastError, `node "work"`)
+				require.Contains(t, got.LastError, "moved to "+string(tc.status))
+				require.Contains(t, got.LastError, tc.wantAction+" checks that it stopped")
+			}
+			if tc.status == ticket.StatusOpen {
+				require.NoError(t, d.RunTicket(id))
+			} else {
+				require.NoError(t, d.RetryTicket(id))
+			}
+			queued := h.readTask(file)
+			require.Equal(t, ticket.StatusTodo, queued.Status)
+			require.Empty(t, queued.InvocationID)
+			require.NoFileExists(t, executionPath(cfg, id))
+			d.runTicket(t.Context(), id)
+			require.Len(t, invocations, 2)
+			require.NotEqual(t, invocations[0], invocations[1])
+		})
+	}
+}
+
 func TestWorkflowRunAfterPreparationPause(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason string
@@ -870,7 +959,14 @@ func TestWorkflowFinalizationMetrics(t *testing.T) {
 				require.NotContains(t, before, "kontora.stage.runs", "an uncommitted transition must not record a run")
 				require.NotContains(t, before, "kontora.stage.duration")
 				if mode == "stale exit" {
-					require.Equal(t, ticket.StatusOpen, h.readTask("tst-metrics.md").Status)
+					got := h.readTask("tst-metrics.md")
+					require.Equal(t, ticket.StatusOpen, got.Status)
+					require.Contains(t, got.LastError, `node "work"`)
+					require.Contains(t, got.LastError, "Run checks that it stopped")
+					rec, err := loadExecution(h.cfg, got.ID)
+					require.NoError(t, err)
+					require.Equal(t, "recovery_required", rec.Phase)
+					require.Equal(t, rec.Invocation.ID, got.InvocationID)
 					require.Equal(t, 1, calls)
 					return
 				}

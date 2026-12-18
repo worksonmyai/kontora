@@ -1,8 +1,12 @@
 package worker
 
 import (
+	"bytes"
 	"errors"
+	"io"
+	"os"
 	"runtime"
+	"strconv"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -10,15 +14,47 @@ import (
 
 func platformLimits() error {
 	// The Go runtime reserves more address space than it uses. Limit writable
-	// mappings rather than the whole address space.
-	if err := restrict(unix.RLIMIT_DATA, memoryLimit); err != nil {
-		return err
+	// mappings rather than the whole address space. The race detector maps its
+	// shadow memory as writable data at startup, far above this limit.
+	if !raceEnabled {
+		if err := restrict(unix.RLIMIT_DATA, memoryLimit); err != nil {
+			return err
+		}
 	}
 	if err := denySubprocesses(); err != nil {
 		return err
 	}
-	go watchMemory(1024)
+	status, err := os.Open("/proc/self/status")
+	if err != nil {
+		return err
+	}
+	if _, err := peakRSS(status); err != nil {
+		return err
+	}
+	go watchMemory(func() (int64, error) { return peakRSS(status) })
 	return nil
+}
+
+// Linux keeps ru_maxrss across execve, so getrusage would report the peak of
+// the parent that started the worker. VmHWM counts only the worker's memory.
+func peakRSS(status *os.File) (int64, error) {
+	var buf [4096]byte
+	n, err := status.ReadAt(buf[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, err
+	}
+	for line := range bytes.Lines(buf[:n]) {
+		value, ok := bytes.CutPrefix(line, []byte("VmHWM:"))
+		if !ok {
+			continue
+		}
+		if fields := bytes.Fields(value); len(fields) == 2 && string(fields[1]) == "kB" {
+			kb, err := strconv.ParseInt(string(fields[0]), 10, 64)
+			return kb << 10, err
+		}
+		break
+	}
+	return 0, errors.New("no VmHWM in kB in /proc/self/status")
 }
 
 // Linux counts threads against RLIMIT_NPROC. Allow the Go runtime to create

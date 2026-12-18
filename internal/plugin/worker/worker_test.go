@@ -16,6 +16,7 @@ import (
 	"github.com/worksonmyai/kontora/internal/plugin/packagefs"
 	"github.com/worksonmyai/kontora/internal/pluginwire"
 	"github.com/worksonmyai/kontora/internal/process"
+	"golang.org/x/sys/unix"
 )
 
 func source(script string) packagefs.Snapshot {
@@ -206,7 +207,17 @@ func TestWorkerLimits(t *testing.T) {
 		require.NoError(t, setLimits())
 		err := exec.Command("/bin/true").Run()
 		require.Error(t, err, "worker created a child process")
+		time.Sleep(50 * time.Millisecond) // let the memory watcher run
 		return
+	}
+	// Start the worker from a parent above the memory limit, because Linux
+	// reports the parent's peak RSS to a new process. Map the memory directly
+	// so the race detector does not shadow it.
+	mem, err := unix.Mmap(-1, 0, memoryLimit+64<<20, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_ANON|unix.MAP_PRIVATE)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, unix.Munmap(mem)) })
+	for i := 0; i < len(mem); i += os.Getpagesize() {
+		mem[i] = 1
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestWorkerLimits$")
 	cmd.Env = []string{"KONTORA_TEST_WORKER_LIMITS=1", "GORACE=atexit_sleep_ms=0"}

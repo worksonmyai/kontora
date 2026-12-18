@@ -43,10 +43,9 @@ func restrict(resource int, limit uint64) error {
 
 // The Go heap limit is a collection target. Check peak resident memory too,
 // since macOS does not enforce RLIMIT_RSS and Linux only limits writable data.
-func watchMemory(rssUnit int64) {
+func watchMemory(peakRSS func() (int64, error)) {
 	for {
-		var usage unix.Rusage
-		if unix.Getrusage(unix.RUSAGE_SELF, &usage) != nil || usage.Maxrss > memoryLimit/rssUnit {
+		if peak, err := peakRSS(); err != nil || peak > memoryLimit {
 			os.Exit(2)
 		}
 		time.Sleep(5 * time.Millisecond)

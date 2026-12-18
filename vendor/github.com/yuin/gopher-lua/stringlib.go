@@ -112,7 +112,7 @@ func strFind(L *LState) int {
 		return 2
 	}
 
-	mds, err := pm.FindContext(L.Context(), pattern, unsafeFastStringToReadOnlyBytes(str), init, 1)
+	mds, err := pm.Find(pattern, unsafeFastStringToReadOnlyBytes(str), init, 1)
 	if err != nil {
 		L.RaiseError(err.Error())
 	}
@@ -152,7 +152,7 @@ func strGsub(L *LState) int {
 	repl := L.CheckAny(3)
 	limit := L.OptInt(4, -1)
 
-	mds, err := pm.FindContext(L.Context(), pat, unsafeFastStringToReadOnlyBytes(str), 0, limit)
+	mds, err := pm.Find(pat, unsafeFastStringToReadOnlyBytes(str), 0, limit)
 	if err != nil {
 		L.RaiseError(err.Error())
 	}
@@ -200,17 +200,10 @@ func capturedString(L *LState, m *pm.MatchData, str string, idx int) string {
 
 }
 
-func checkStringContext(L *LState) {
-	if ctx := L.Context(); ctx != nil && ctx.Err() != nil {
-		L.RaiseError("%s", ctx.Err())
-	}
-}
-
-func strGsubDoReplace(L *LState, str string, info []replaceInfo) string {
+func strGsubDoReplace(str string, info []replaceInfo) string {
 	offset := 0
 	buf := []byte(str)
 	for _, replace := range info {
-		checkStringContext(L)
 		oldlen := len(buf)
 		b1 := append([]byte(""), buf[0:offset+replace.Indicies[0]]...)
 		b2 := []byte("")
@@ -228,11 +221,9 @@ func strGsubDoReplace(L *LState, str string, info []replaceInfo) string {
 func strGsubStr(L *LState, str string, repl string, matches []*pm.MatchData) string {
 	infoList := make([]replaceInfo, 0, len(matches))
 	for _, match := range matches {
-		checkStringContext(L)
 		start, end := match.Capture(0), match.Capture(1)
 		sc := newFlagScanner('%', "", "", repl)
 		for c, eos := sc.Next(); !eos; c, eos = sc.Next() {
-			checkStringContext(L)
 			if !sc.ChangeFlag {
 				if sc.HasFlag {
 					if c >= '0' && c <= '9' {
@@ -250,13 +241,12 @@ func strGsubStr(L *LState, str string, repl string, matches []*pm.MatchData) str
 		infoList = append(infoList, replaceInfo{[]int{start, end}, sc.String()})
 	}
 
-	return strGsubDoReplace(L, str, infoList)
+	return strGsubDoReplace(str, infoList)
 }
 
 func strGsubTable(L *LState, str string, repl *LTable, matches []*pm.MatchData) string {
 	infoList := make([]replaceInfo, 0, len(matches))
 	for _, match := range matches {
-		checkStringContext(L)
 		idx := 0
 		if match.CaptureLength() > 2 { // has captures
 			idx = 2
@@ -271,13 +261,12 @@ func strGsubTable(L *LState, str string, repl *LTable, matches []*pm.MatchData) 
 			infoList = append(infoList, replaceInfo{[]int{match.Capture(0), match.Capture(1)}, LVAsString(value)})
 		}
 	}
-	return strGsubDoReplace(L, str, infoList)
+	return strGsubDoReplace(str, infoList)
 }
 
 func strGsubFunc(L *LState, str string, repl *LFunction, matches []*pm.MatchData) string {
 	infoList := make([]replaceInfo, 0, len(matches))
 	for _, match := range matches {
-		checkStringContext(L)
 		start, end := match.Capture(0), match.Capture(1)
 		L.Push(repl)
 		nargs := 0
@@ -300,7 +289,7 @@ func strGsubFunc(L *LState, str string, repl *LFunction, matches []*pm.MatchData
 			infoList = append(infoList, replaceInfo{[]int{start, end}, LVAsString(ret)})
 		}
 	}
-	return strGsubDoReplace(L, str, infoList)
+	return strGsubDoReplace(str, infoList)
 }
 
 type strMatchData struct {
@@ -338,7 +327,7 @@ func strGmatchIter(L *LState) int {
 func strGmatch(L *LState) int {
 	str := L.CheckString(1)
 	pattern := L.CheckString(2)
-	mds, err := pm.FindContext(L.Context(), pattern, unsafeFastStringToReadOnlyBytes(str), 0, -1)
+	mds, err := pm.Find(pattern, []byte(str), 0, -1)
 	if err != nil {
 		L.RaiseError(err.Error())
 	}
@@ -374,7 +363,7 @@ func strMatch(L *LState) int {
 		offset = 0
 	}
 
-	mds, err := pm.FindContext(L.Context(), pattern, unsafeFastStringToReadOnlyBytes(str), offset, 1)
+	mds, err := pm.Find(pattern, unsafeFastStringToReadOnlyBytes(str), offset, 1)
 	if err != nil {
 		L.RaiseError(err.Error())
 	}

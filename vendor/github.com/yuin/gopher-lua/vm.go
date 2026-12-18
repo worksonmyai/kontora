@@ -173,50 +173,39 @@ func copyReturnValues(L *LState, regv, start, n, b int) { // +inline-start
 	}
 } // +inline-end
 
-func switchToParentThread(L *LState, nargs int, kill bool) {
+func switchToParentThread(L *LState, nargs int, haserror bool, kill bool) {
 	parent := L.Parent
 	if parent == nil {
 		L.RaiseError("can not yield from outside of a coroutine")
 	}
 	L.G.CurrentThread = parent
 	L.Parent = nil
-	transferred := false
-	defer func() {
-		if kill || !transferred {
-			L.unwindTo(0, 0)
-			L.kill()
-		}
-	}()
 	if !L.wrapped {
-		parent.Push(LTrue)
+		if haserror {
+			parent.Push(LFalse)
+		} else {
+			parent.Push(LTrue)
+		}
 	}
 	L.XMoveTo(parent, nargs)
-	transferred = true
-	if kill {
-		return
-	}
-	if L.stack.Sp() == 1 {
-		// A Go entry (including a tail call to yield) has no Lua caller.
-		// The next resume's arguments become its final return values.
-		L.rootYield = true
-		return
-	}
-	offset := L.currentFrame.LocalBase - L.currentFrame.ReturnBase
 	L.stack.Pop()
+	offset := L.currentFrame.LocalBase - L.currentFrame.ReturnBase
 	L.currentFrame = L.stack.Last()
-	L.reg.SetTop(L.reg.Top() - offset) // remove 'yield' function (including tailcalled functions)
+	L.reg.SetTop(L.reg.Top() - offset) // remove 'yield' function(including tailcalled functions)
+	if kill {
+		L.kill()
+	}
 }
 
 func callGFunction(L *LState, tailcall bool) bool {
 	frame := L.currentFrame
 	gfnret := frame.Fn.GFunction(L)
 	if tailcall {
-		frame = L.RemoveCallerFrame()
-		L.currentFrame = frame
+		L.currentFrame = L.RemoveCallerFrame()
 	}
 
 	if gfnret < 0 {
-		switchToParentThread(L, L.GetTop(), false)
+		switchToParentThread(L, L.GetTop(), false, false)
 		return true
 	}
 
@@ -225,8 +214,8 @@ func callGFunction(L *LState, tailcall bool) bool {
 		wantret = gfnret
 	}
 
-	if L.Parent != nil && L.stack.Sp() == 1 {
-		switchToParentThread(L, wantret, true)
+	if tailcall && L.Parent != nil && L.stack.Sp() == 1 {
+		switchToParentThread(L, wantret, false, true)
 		return true
 	}
 
@@ -275,55 +264,34 @@ func callGFunction(L *LState, tailcall bool) bool {
 	return false
 }
 
-func threadRun(L, parent *LState, nargs int, pushArgs func()) (err *ApiError) {
-	if L.G.MainThread == nil {
-		L.G.MainThread = parent
+func threadRun(L *LState) {
+	if L.stack.IsEmpty() {
+		return
 	}
-	L.Parent = parent
-	L.G.CurrentThread = L
-	if L.G.inheritCoroutineContext {
-		oldLoop, oldCtx := L.mainLoop, L.ctx
-		defer func() { L.mainLoop, L.ctx = oldLoop, oldCtx }()
-		if parent.ctx == nil {
-			L.RemoveContext()
-		} else {
-			L.SetContext(parent.ctx)
-		}
-	}
+
 	defer func() {
 		if rcv := recover(); rcv != nil {
-			if L.Parent == nil {
-				// A failure transferring results belongs to the resumer.
+			var lv LValue
+			if v, ok := rcv.(*ApiError); ok {
+				lv = v.Object
+			} else {
+				lv = LString(fmt.Sprint(rcv))
+			}
+			if parent := L.Parent; parent != nil {
+				if L.wrapped {
+					L.Push(lv)
+					parent.Panic(L)
+				} else {
+					L.SetTop(0)
+					L.Push(lv)
+					switchToParentThread(L, 1, true, true)
+				}
+			} else {
 				panic(rcv)
 			}
-			defer func() {
-				L.G.CurrentThread = parent
-				L.Parent = nil
-				L.unwindTo(0, 0)
-				L.kill()
-			}()
-			err = L.recoverError(rcv)
 		}
 	}()
-
-	if !L.isStarted() {
-		cf := L.stack.Last()
-		L.currentFrame = cf
-		L.Panic = panicWithoutTraceback
-		L.SetTop(0)
-		pushArgs()
-		cf.NArgs = nargs
-		L.initCallFrame(cf)
-	} else {
-		pushArgs()
-		if L.rootYield {
-			L.rootYield = false
-			switchToParentThread(L, nargs, true)
-			return nil
-		}
-	}
 	L.mainLoop(L, nil)
-	return nil
 }
 
 type instFunc func(*LState, uint32, *callFrame) int
@@ -1705,7 +1673,7 @@ func init() {
 						}
 					}
 				}
-				switchToParentThread(L, n, true)
+				switchToParentThread(L, n, false, true)
 				return 1
 			}
 			islast := baseframe == L.stack.Pop() || L.stack.IsEmpty()

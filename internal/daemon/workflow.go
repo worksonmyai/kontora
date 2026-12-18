@@ -638,7 +638,7 @@ func (d *Daemon) explainChangedWorkflowRun(snapshot *ticket.Ticket, path string,
 		} else {
 			return nil
 		}
-		if current.IsRunning() {
+		if len(fields) != 0 || current.IsRunning() {
 			if err := current.SetField("status", string(ticket.StatusPaused)); err != nil {
 				return err
 			}
@@ -683,6 +683,7 @@ func changedWorkflowExecutionFields(before, after executionIdentity) []string {
 		{"parent", before.parent != after.parent},
 		{"epic_execution", before.epic != after.epic},
 		{"kind", before.kind != after.kind},
+		{"running_status", before.runningStatus != after.runningStatus},
 		{"annotation_return_status", before.annotation != after.annotation},
 		{"attempt", before.attempt != after.attempt},
 		{"started_at", before.started != after.started},

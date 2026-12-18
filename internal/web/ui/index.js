@@ -20,6 +20,7 @@ import { kontoraBots } from './bots.js';
 import { kontoraBoardFilters } from './board_filters.js';
 import { kontoraBoardQuery } from './board_query.js';
 import { kontoraCreate } from './create.js';
+import { kontoraCreateComposer } from './create_composer.js';
 import { kontoraCompanion } from './companion.js';
 import { kontoraDetail } from './detail.js';
 import { kontoraDetailView } from './detail_view.js';
@@ -78,6 +79,7 @@ function kontora() {
     kontoraTicketLookup(),
     kontoraSources(),
     kontoraCreate(),
+    kontoraCreateComposer(),
     kontoraAgentPicker(),
     kontoraDetail(),
     kontoraDetailView(),

@@ -1,7 +1,7 @@
 import { localScheduleText, parseScheduleInput, pickerToScheduleText, scheduleEchoParts, schedulePresets } from './format.js';
 import { loadRecentTemplates, recentTemplatesKey, rememberTemplate, templateChoices, templateGroups } from './template_choices.js';
-import { applyPRResult, lookupPR, newPRField, parsePRLink, prFieldHTML, prFieldView } from './pr_field.js';
-import { applyBranchResult, branchFieldHTML, branchFieldView, branchInputValue, branchReady, editBranchField, lookupBranch, newBranchField } from './branch_field.js';
+import { applyPRResult, lookupPR, newPRField, parsePRLink, prComposerHTML, prFieldHTML, prFieldView } from './pr_field.js';
+import { applyBranchResult, branchComposerHTML, branchFieldView, branchInputValue, branchReady, editBranchField, lookupBranch, newBranchField } from './branch_field.js';
 
 // Shared by the routed New page and the component's initial state.
 export function newCreateForm() {
@@ -9,6 +9,8 @@ export function newCreateForm() {
     title: '', path: '', pipeline: '', pipelineChoice: 'inherit', agent: '', status: 'open', body: '', branch: '', base_branch: '', scheduled_at: '', scheduleMode: 'now', kind: '', parent: '',
     templateID: '', openedFromLink: '', descriptionMode: 'write', pr: newPRField(), gitBranch: newBranchField(), textInputs: Object.create(null),
     files: Object.create(null), refs: Object.create(null),
+    // Optional inputs the user revealed with Add, by input key.
+    revealed: Object.create(null),
     // The template default each untouched field shows, by input key.
     prefilled: Object.create(null),
     // { source, path, delivery, mode } while the form continues another ticket.
@@ -52,15 +54,20 @@ function previewScalar(value) {
   return plain ? value : JSON.stringify(value).replace(/[\u0085\u2028\u2029]/g, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
-const INPUT_LABEL = `<div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 mb-1">
-            <label :for="'new-input-' + input.id" class="settings-label" x-text="input.label"></label>
-            <span class="settings-help" x-text="(input.required ? 'Required' : 'Optional') + (input.fromTemplate ? ' · template input' : '')"></span>
-          </div>`;
-const INPUT_NOTE = `<p x-show="input.fromTemplate" class="settings-help mt-1">Kontora uses this input in the generated ticket. The workflow does not read it.</p>`;
+const REMOVE_ICON = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+const ADD_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 
-const CREATE_INPUT_CONTROLS = `<div class="space-y-3">
-  <template x-for="input in createInputs()" :key="input.key">
-    <div>
+const INPUT_LABEL = `<div class="nt-label-row">
+        <label :id="createInputLabelID(input)" :for="createInputControlID(input)" class="nt-label" x-text="input.label"></label>
+        <span x-show="input.required" class="nt-req">required</span>
+        <button type="button" x-show="!input.required" class="nt-remove" :aria-label="'Remove ' + input.label" @click="createRemoveInput(input)">optional ${REMOVE_ICON}</button>
+      </div>`;
+
+// Optional inputs stay behind Add buttons until the user reveals or fills one.
+const CREATE_INPUT_CONTROLS = `<div class="nt-fields">
+  <template x-for="input in createInputs().filter(input => createInputShown(input))" :key="input.key">
+    <div class="nt-field" :data-input-key="input.key">
+      ${INPUT_LABEL}
       <template x-if="input.type === 'github_pr'">
         <div x-html="createPRInputHTML(input)"></div>
       </template>
@@ -68,57 +75,54 @@ const CREATE_INPUT_CONTROLS = `<div class="space-y-3">
         <div x-html="createBranchInputHTML(input)"></div>
       </template>
       <template x-if="input.type === 'github_pr_ref'">
-        <div>
+        <div class="nt-field-body">
           <div x-html="createPRRefInputHTML(input)"></div>
-          <p class="settings-help mt-1">A reference only. Kontora does not check it out; the ticket runs in its own checkout.</p>
-          ${INPUT_NOTE}
+          <p class="nt-help">A reference only. Kontora does not check it out; the ticket runs in its own checkout.</p>
         </div>
       </template>
       <template x-if="['text', 'url', 'ticket'].includes(input.type)">
-        <div>
-          ${INPUT_LABEL}
-          <input :type="input.type === 'url' ? 'url' : 'text'" :id="'new-input-' + input.id" :aria-required="input.required"
-                 :placeholder="input.placeholder || (input.type === 'ticket' ? 'Exact ticket ID' : input.type === 'url' ? 'https://' : '')"
-                 :class="input.type === 'text' ? 'new-input' : 'new-input font-mono'" :spellcheck="input.type === 'text'"
-                 x-model="createForm.textInputs[input.key]" @input="createError = null">
-          <p x-show="input.type === 'ticket'" class="settings-help mt-1">A reference only. It adds no parent or dependency.</p>
-          ${INPUT_NOTE}
+        <div class="nt-field-body">
+          <div class="nt-control">
+            <input :type="input.type === 'url' ? 'url' : 'text'" :id="'new-input-' + input.id" :aria-required="input.required"
+                   :aria-describedby="input.type === 'ticket' ? 'new-input-help-' + input.id : null"
+                   :placeholder="input.placeholder || (input.type === 'ticket' ? 'Exact ticket ID' : input.type === 'url' ? 'https://' : '')"
+                   :class="input.type === 'text' ? 'nt-input' : 'nt-input font-mono'" :spellcheck="input.type === 'text'"
+                   x-model="createForm.textInputs[input.key]" @input="createError = null">
+          </div>
+          <p x-show="input.type === 'ticket'" :id="'new-input-help-' + input.id" class="nt-help">A reference only. It adds no parent or dependency.</p>
         </div>
       </template>
       <template x-if="input.type === 'textarea'">
-        <div>
-          ${INPUT_LABEL}
-          <textarea :id="'new-input-' + input.id" :aria-required="input.required" :placeholder="input.placeholder || ''" rows="5"
-                    class="new-input font-mono" spellcheck="false" x-model="createForm.textInputs[input.key]" @input="createError = null"></textarea>
-          ${INPUT_NOTE}
+        <div class="nt-control nt-control--area">
+          <textarea :id="'new-input-' + input.id" :aria-required="input.required" :placeholder="input.placeholder || ''" rows="3"
+                    class="nt-input" spellcheck="false" x-model="createForm.textInputs[input.key]" @input="createError = null"></textarea>
         </div>
       </template>
       <template x-if="input.type === 'file'">
-        <div>
-          ${INPUT_LABEL}
-          <input type="file" :id="'new-input-' + input.id" :aria-required="input.required" class="new-input"
-                 :disabled="createSubmitting" @change="createPickFile(input, $event.target.files?.[0])">
-          <p class="settings-help mt-1" x-text="createFileStatus(input)"></p>
-          ${INPUT_NOTE}
+        <div class="nt-field-body">
+          <div class="nt-control">
+            <input type="file" :id="'new-input-' + input.id" :aria-required="input.required" :aria-describedby="'new-input-help-' + input.id" class="nt-input nt-file-input"
+                   :disabled="createSubmitting" @change="createPickFile(input, $event.target.files?.[0])">
+          </div>
+          <p :id="'new-input-help-' + input.id" class="nt-help" x-text="createFileStatus(input)"></p>
         </div>
       </template>
       <template x-if="input.type === 'choice' || input.type === 'boolean'">
-        <div>
-          <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 mb-1">
-            <span :id="'new-input-label-' + input.id" class="settings-label" x-text="input.label"></span>
-            <span class="settings-help" x-text="(input.required ? 'Required' : 'Optional · select again to clear') + (input.fromTemplate ? ' · template input' : '')"></span>
-          </div>
-          <div class="new-segments" role="group" :aria-labelledby="'new-input-label-' + input.id">
-            <template x-for="option in createInputOptions(input)" :key="option.value">
-              <button type="button" :aria-pressed="createForm.textInputs[input.key] === option.value" x-text="option.label"
-                      @click="createChooseInput(input, option.value)"></button>
-            </template>
-          </div>
-          ${INPUT_NOTE}
+        <div class="nt-seg nt-seg--field" role="group" :aria-labelledby="createInputLabelID(input)">
+          <template x-for="option in createInputOptions(input)" :key="option.value">
+            <button type="button" :aria-pressed="createForm.textInputs[input.key] === option.value" x-text="option.label"
+                    @click="createChooseInput(input, option.value)"></button>
+          </template>
         </div>
       </template>
     </div>
   </template>
+  <div x-show="createHiddenInputs().length" class="nt-add">
+    <span class="nt-add-label">Add</span>
+    <template x-for="input in createHiddenInputs()" :key="input.key">
+      <button type="button" class="nt-addbtn" :aria-label="'Add ' + input.label" @click="createRevealInput(input)">${ADD_ICON}<span x-text="input.label"></span></button>
+    </template>
+  </div>
 </div>`;
 
 // What a branch field says when no name can be shown: the ticket carries no
@@ -182,6 +186,7 @@ export function kontoraCreate() {
       if (!this.invalidateCreateForm()) return false;
       for (const entry of Object.values(this.createForm?.files || {})) pickedFiles.delete(entry.token);
       this.createForm = newCreateForm();
+      this.createPopover = null;
       this.createTouched = { pipeline: false, agent: false };
       this._createDraftActive = true;
       return true;
@@ -456,6 +461,7 @@ export function kontoraCreate() {
 
     closeCreateModal() {
       this.closeAgentPicker(false);
+      this.createPopover = null;
       this.currentView = 'board';
       this.writeHash();
     },
@@ -529,17 +535,6 @@ export function kontoraCreate() {
       this.onPipelineChange();
     },
 
-    createChoiceKey(event) {
-      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-      const options = [...event.currentTarget.querySelectorAll('button:not(:disabled)')];
-      const current = options.indexOf(event.target);
-      if (current < 0) return;
-      event.preventDefault();
-      const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
-        : (current + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
-      options[next].focus();
-    },
-
     createAgentSummary() {
       const agent = this.createForm.agent;
       if (agent) return this.agentPickerMeta(this.agentPickerAgents('create').find(item => item.name === agent));
@@ -579,10 +574,16 @@ export function kontoraCreate() {
     },
 
     createPRInputHTML(input) {
-      const hint = this.createForm.templateID && input.required
-        ? 'required by ' + this.createWorkflowName()
-        : 'fills path and branches';
-      return prFieldHTML('createForm.pr', 'new-pr', hint, { ...input, onInput: 'changeCreatePR' });
+      return prComposerHTML('createForm.pr', 'new-pr', { ...input, onInput: 'changeCreatePR' });
+    },
+
+    createInputLabelID(input) {
+      return input.type === 'github_pr' ? 'new-pr-label' : input.type === 'git_branch' ? 'new-git-branch-label' : 'new-input-label-' + input.id;
+    },
+
+    createInputControlID(input) {
+      if (['git_branch', 'choice', 'boolean'].includes(input.type)) return null;
+      return input.type === 'github_pr' ? 'new-pr' : 'new-input-' + input.id;
     },
 
     // A reference input keeps its own lookup, keyed like the other inputs.
@@ -593,8 +594,8 @@ export function kontoraCreate() {
     },
 
     createPRRefInputHTML(input) {
-      return prFieldHTML(`createPRRefField(${JSON.stringify(input.key)})`, 'new-input-' + input.id, 'reference, not checked out',
-        { ...input, onInput: 'changeCreatePRRef', placeholder: input.placeholder || 'Pull request link, project:branch or ticket ID' });
+      return prComposerHTML(`createPRRefField(${JSON.stringify(input.key)})`, 'new-input-' + input.id,
+        { ...input, mode: 'reference', onInput: 'changeCreatePRRef', placeholder: input.placeholder || 'Pull request link, project:branch or ticket ID' });
     },
 
     changeCreatePRRef(field, url) {
@@ -612,10 +613,7 @@ export function kontoraCreate() {
     },
 
     createBranchInputHTML(input) {
-      const hint = this.createForm.templateID && input.required
-        ? 'required by ' + this.createWorkflowName()
-        : 'fills path and branches';
-      return branchFieldHTML('createForm.gitBranch', 'new-git-branch', hint, { ...input, onEdit: 'editCreateBranch', onLookup: 'changeCreateBranch' });
+      return branchComposerHTML('createForm.gitBranch', 'new-git-branch', { ...input, onEdit: 'editCreateBranch', onLookup: 'changeCreateBranch' });
     },
 
     createBranchDetails() {
@@ -860,16 +858,6 @@ export function kontoraCreate() {
       return data ? { title: data.title || '', body: data.body || '' } : null;
     },
 
-    createTemplatePreviewHint() {
-      if (!this.createTemplate()) return 'This template is no longer configured.';
-      if (this.createPRInput() && !this.createPRDetails()) return 'The preview appears when the PR lookup succeeds.';
-      if (this.createBranchInput() && !this.createBranchDetails()) return 'The preview appears when the branch lookup succeeds.';
-      if (this.createInputIssue()) return 'The preview appears when you fill in the required inputs.';
-      const preview = this.createServerPreview;
-      if (preview?.status === 'error' && preview.key === this._createPreviewKey()) return preview.error;
-      return 'Checking the preview with the daemon…';
-    },
-
     // Why the reviewed template preview cannot be created yet.
     createTemplatePreviewIssue() {
       if (!this.createForm.templateID || this.createInputIssue()) return '';
@@ -1070,8 +1058,8 @@ export function kontoraCreate() {
       if (!f.templateID && !f.title?.trim()) return 'Enter a title';
       if (f.followUp) return '';
       if (!this.createRepoFields().path.trim()) {
-        if (this.createBranchInput()) return this.createBranchSkipped() ? 'Enter a repository path' : 'The template needs a project and branch';
-        return f.templateID ? 'The template needs a repository path from the pull request' : 'Enter a repository path';
+        if (this.createBranchInput() && !this.createBranchSkipped()) return 'The template needs a project and branch';
+        return f.templateID && !this.createTemplateNeedsPath() ? 'The template needs a repository path from the pull request' : 'Choose a project';
       }
       return '';
     },

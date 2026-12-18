@@ -114,6 +114,68 @@ export function branchFieldView(field) {
 
 const html = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 
+// The New ticket composer's branch field. The label row belongs to the
+// composer; this draws the project, branch and base controls, a one-line
+// summary and the lookup's message.
+export function branchComposerHTML(model, id, { required = true, onEdit, onLookup } = {}) {
+  const input = html(id);
+  const edit = html(onEdit) + '(branchFieldModel, ';
+  const lookup = html(onLookup) + '(branchFieldModel';
+  const spinner = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.2-8.6"/></svg>';
+  const check = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>';
+  const alert = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3h.01"/></svg>';
+  return `<div x-data="{ get branchFieldModel() { return ${html(model)} }, get branchFieldUI() { return branchFieldView(this.branchFieldModel) } }" class="nt-lookup">
+    <div role="group" aria-labelledby="${input}-label" aria-describedby="${input}-message" class="nt-branch-grid">
+      <label class="nt-control">
+        <span class="nt-control-label">project</span>
+        <select id="${input}-project" :value="branchFieldModel.project" aria-required="${required}" aria-label="Project" class="nt-input"
+                @change="${edit}'project', $event.target.value); ${lookup})">
+          <option value="" :selected="!branchFieldModel.project">Choose a project</option>
+          <template x-for="project in configCache?.projects || []" :key="project.name">
+            <option :value="project.name" :selected="project.name === branchFieldModel.project" x-text="project.name"></option>
+          </template>
+          <template x-if="branchFieldModel.project && !(configCache?.projects || []).some(project => project.name === branchFieldModel.project)">
+            <option :value="branchFieldModel.project" selected x-text="branchFieldModel.project + ' (not configured)'"></option>
+          </template>
+        </select>
+      </label>
+      <label class="nt-control" :data-state="branchFieldModel.status === 'found' ? 'ok' : branchFieldUI.tone === 'error' ? 'error' : branchFieldUI.tone === 'warn' ? 'warn' : null">
+        <span class="nt-control-label">branch</span>
+        <input id="${input}" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="feature/name"
+               :value="branchFieldModel.branch" @input="${edit}'branch', $event.target.value)"
+               @change="${lookup})" @keydown.enter.prevent="${lookup})"
+               aria-required="${required}" aria-label="Branch" :aria-invalid="branchFieldUI.tone === 'error' || null" class="nt-input font-mono">
+        <span x-show="branchFieldModel.status === 'looking'" class="nt-status nt-status--busy">${spinner}Checking</span>
+        <span x-show="branchFieldUI.card" class="nt-status nt-status--ok">${check}Found</span>
+      </label>
+      <label class="nt-control">
+        <span class="nt-control-label">base</span>
+        <input id="${input}-base" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="origin default"
+               :value="branchFieldModel.base" @input="${edit}'base', $event.target.value)"
+               @change="${lookup})" @keydown.enter.prevent="${lookup})" aria-label="Base on origin" class="nt-input font-mono">
+      </label>
+    </div>
+    <section x-show="branchFieldUI.card" aria-label="Branch summary" class="nt-lookup-card" :data-changed="branchFieldModel.status === 'changed'">
+      <span class="text-tx-2" x-text="branchFieldModel.info?.project"></span>
+      <span><span class="text-accent-bright" x-text="branchFieldModel.info?.branch"></span> → <span x-text="branchFieldModel.info?.base"></span></span>
+      <span>starts <code :data-old="!!branchFieldUI.oldSHA" :title="branchFieldModel.info?.sha" x-text="branchFieldModel.info?.sha?.slice(0, 7)"></code> <span x-text="branchFieldUI.start"></span></span>
+      <span>base <code :title="branchFieldModel.info?.base_sha" x-text="branchFieldModel.info?.base_sha?.slice(0, 7)"></code> <span x-text="'origin/' + branchFieldModel.info?.base"></span></span>
+    </section>
+    <div id="${input}-message" aria-live="polite" class="nt-lookup-message">
+      <span x-show="branchFieldUI.message" :role="branchFieldUI.tone === 'error' ? 'alert' : null"
+            class="nt-help" :class="branchFieldUI.tone === 'error' ? 'nt-help--err' : branchFieldUI.tone === 'warn' ? 'nt-help--warn' : ''">
+        <span x-show="branchFieldUI.tone === 'error'" class="contents">${alert}</span><span x-text="branchFieldUI.message"></span>
+      </span>
+      <button x-show="branchFieldUI.check" type="button" @click="${lookup}, true)" class="nt-link font-mono"
+              x-text="branchFieldModel.status === 'pending' ? 'Check branch' : '↻ Check again'"></button>
+      <p x-show="branchFieldUI.oldSHA || branchFieldUI.oldBase" class="nt-help nt-help--warn font-mono">
+        <span x-show="branchFieldUI.oldSHA">start <del x-text="branchFieldUI.oldSHA"></del> → <code x-text="branchFieldModel.info?.sha?.slice(0, 7)"></code></span>
+        <span x-show="branchFieldUI.oldBase">base <del x-text="branchFieldUI.oldBase"></del> → <code x-text="branchFieldModel.info?.base + ' ' + branchFieldModel.info?.base_sha?.slice(0, 7)"></code></span>
+      </p>
+    </div>
+  </div>`;
+}
+
 // Only the model and handler names are Alpine expressions. The label, hint
 // and ID are escaped text, and lookup values never become markup.
 export function branchFieldHTML(model, id, hint, { label = 'Branch', required = true, onEdit, onLookup } = {}) {

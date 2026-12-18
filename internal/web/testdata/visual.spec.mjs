@@ -661,27 +661,48 @@ function newTicketOptions(sidebar) {
   return { sidebar, hash: '#/new', config: {
     projects: [{ name: 'Fixture repository', path: '/fixtures/repository-with-a-long-name', pipeline: 'standard' }],
     agents: ['fixture-agent', 'draft-only'],
-    pipeline_infos: [{ name: 'standard', stages: ['plan', 'code'], stage_agents: ['fixture-agent', 'draft-only'] }],
+    pipelines: ['standard', 'fix-pr'],
+    pipeline_infos: [{ name: 'standard', stages: ['plan', 'code'], stage_agents: ['fixture-agent', 'draft-only'] },
+      { name: 'fix-pr', stages: ['fix'], pushes: true, inputs: [{ id: 'pull_request', label: 'Pull request', type: 'github_pr', required: true }] }],
+    templates: [
+      { id: 'investigate-link', name: 'Investigate a link', pipeline: 'standard', group: 'Evidence', title: 'Investigate {{ inputs.link }}', body: '',
+        description: 'Read a link and save the findings in a ticket note. Never changes code or replies.',
+        inputs: [{ id: 'link', label: 'Link', type: 'url', required: true }] },
+      { id: 'fix-pr', name: 'Fix a pull request', pipeline: 'fix-pr', group: 'Pull requests', title: 'Fix PR', body: '',
+        description: 'Fix verified review or CI findings on an open pull request.' },
+    ],
   } };
 }
 
 async function newTicketScene(page) {
-  const form = page.getByRole('region', { name: 'New ticket', exact: true });
+  const form = page.getByRole('dialog', { name: 'New ticket', exact: true });
   await form.getByRole('textbox', { name: 'Title', exact: true }).fill('Add a health check endpoint');
-  await form.getByRole('button', { name: 'Project Choose a project', exact: true }).click();
-  await form.getByRole('button', { name: /^Fixture repository / }).click();
+  await form.getByRole('button', { name: 'Project: choose…', exact: true }).click();
+  await form.getByRole('option', { name: /^Fixture repository / }).click();
   const description = form.getByRole('textbox', { name: 'Description', exact: true });
   await description.fill('Expose GET /healthz that returns 200 with the build version.\n\n- Answer in under 50 ms without touching the database\n- Cover it with a handler test');
   await description.blur();
   await description.evaluate(el => { el.scrollTop = 0; });
-  await form.locator('form').evaluate(el => { el.scrollTop = 0; });
   const save = form.getByRole('button', { name: 'Save draft', exact: true });
   await expect(save).toBeEnabled();
   await expect(save).toBeInViewport({ ratio: 1 });
+  await expect(form.getByRole('button', { name: 'Agent stage defaults', exact: true })).toBeVisible();
   if (page.viewportSize().width >= 768) {
-    await expect(form.getByRole('complementary', { name: 'File preview', exact: true })).toContainText('Cover it with a handler test');
-    await expect(form.getByRole('button', { name: "Agent Each stage's default", exact: true })).toBeVisible();
+    await form.getByRole('button', { name: 'File', exact: true }).click();
+    await expect(form.getByRole('region', { name: 'File preview', exact: true })).toContainText('Cover it with a handler test');
   }
+}
+
+async function newTicketPickerScene(page) {
+  const form = page.getByRole('dialog', { name: 'New ticket', exact: true });
+  await form.getByRole('textbox', { name: 'Title', exact: true }).blur();
+  await form.getByRole('button', { name: 'Template: Blank ticket', exact: true }).click();
+  const picker = form.getByRole('dialog', { name: 'Choose a template', exact: true });
+  await expect(picker.getByRole('combobox', { name: 'Search templates', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await expect(picker.getByRole('heading', { name: 'Fix a pull request', exact: true })).toBeVisible();
+  await expect(picker.getByText('May push', { exact: true })).toBeVisible();
 }
 
 const scenes = [
@@ -704,7 +725,8 @@ const scenes = [
   { name: 'more-mobile-dark', width: 390, height: 844, theme: 'dark', run: mobileMore },
   { name: 'board-empty-mobile-light', width: 390, theme: 'light', options: () => ({ empty: true }), run: emptyBoard },
   { name: 'ticket-panel-desktop-light', width: 1280, theme: 'light', run: ticketPanel },
-  { name: 'new-ticket-desktop-dark', width: 1280, height: 1560, theme: 'dark', options: () => newTicketOptions(true), run: newTicketScene },
+  { name: 'new-ticket-desktop-dark', width: 1280, height: 900, theme: 'dark', options: () => newTicketOptions(true), run: newTicketScene },
+  { name: 'new-ticket-picker-desktop-light', width: 1280, height: 900, theme: 'light', options: () => newTicketOptions(true), run: newTicketPickerScene },
   { name: 'new-ticket-mobile-dark', width: 390, height: 844, theme: 'dark', options: () => newTicketOptions(false), run: newTicketScene },
   { name: 'archive-confirm-short-desktop-light', width: 1280, height: 293, theme: 'light', run: archiveConfirmation },
   { name: 'ticket-status-menu-desktop-dark', width: 1280, height: 640, theme: 'dark', run: ticketStatusMenu,

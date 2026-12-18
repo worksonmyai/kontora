@@ -443,14 +443,23 @@ There is no reset-to-default action in the dashboard. Remove the stored `notify`
 
 #### Create from the web board
 
-**Save draft** creates an Open ticket without running it. Choose a configured project or enter a repository path on the daemon host. On the desktop ticket page, select **Run…** to review the saved settings, then select **Run** or **Queue** if blocked. Imported and scheduled tickets open the setup form instead; submit it with **Set up and run**. To queue at creation even when automatic pickup is off, choose **Queued** and select **Create and queue**. Queuing does not mean an agent is already running.
+**New ticket** opens a dialog over the board, or a full-screen sheet on a phone. Type a title and a description. The **Project**, **Workflow**, **Agent** and **Branch** buttons under them show what the ticket inherits. Select a button to change its value. For **Project**, pick a configured project, or type a repository path on the daemon host and press Enter. **File** shows the Markdown file that Kontora will write.
 
-Choose **Schedule for later** to schedule a ticket. Switching back to **No schedule** clears the time and restores your **Draft (Open)** or **Queued** selection.
+The footer sets when the ticket starts:
+
+- **Draft** saves an Open ticket without running it. On the desktop ticket page, select **Run…** to review the saved settings, then select **Run**, or **Queue** if a dependency blocks it. Imported and scheduled tickets open the setup form instead; submit it with **Set up and run**.
+- **Queue** moves the ticket to Todo and requests pickup, even when automatic pickup is off. A queued ticket does not have a running agent yet.
+- **Schedule** keeps the ticket Open until a time. Pick a preset, or type a date and time or a delay such as `24h`. Choosing **Draft** or **Queue** again clears the time.
+
+Press ⌘Enter or Ctrl+Enter to submit from anywhere in the dialog.
 
 #### Create a ticket from a template
 
-In **New ticket**, pick a [template](configuration.md#ticket-templates) and fill
-in its inputs. The daemon renders the preview: the title and brief, the
+In **New ticket**, select **Blank ticket** in the header or press T. Search for
+a [template](configuration.md#ticket-templates) and fill in its inputs. The
+picker says whether the template's workflow may push. Optional inputs stay
+hidden until you add them with their **+** buttons. The daemon renders the
+preview: the title and brief, the
 workflow, the machine and board, the target and any warnings. Editing an input
 requests a new preview. Kontora ignores an answer to an earlier request.
 **Save draft** or **Queue ticket** creates exactly the previewed ticket. If the
@@ -564,7 +573,7 @@ that the agent is gone, then choose **Release action**.
 #### Create a ticket from an existing branch
 
 In **New ticket**, pick a template or a workflow that asks for a branch. Choose
-a configured project and type the branch name. Leave **base on origin** empty
+a configured project and type the branch name. Leave **base** empty
 to use the default branch of `origin`. Press Enter or select **Check branch**.
 The summary shows the commit where the checkout starts, whether that commit is
 local or from `origin`, and the base commit. Editing any of the three fields

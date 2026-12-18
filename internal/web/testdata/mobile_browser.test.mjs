@@ -11206,6 +11206,99 @@ test('phone bulk review includes eligible tickets beyond its first page and keep
   }, { onlyRecords: true, records: [...drafts, late], hash: '#/column/open' });
 });
 
+test('phone rows stay untouched by an unrelated event and still follow their own permission changes', async t => {
+  const drafts = Array.from({ length: 120 }, (_, i) => ticket(`kon-row-${i}`, `Row ${String(i).padStart(3, '0')}`));
+  const queued = ticket('kon-queued', 'Queued elsewhere', { status: 'todo' });
+  await withPage(t, 390, 'dark', async (page, fixture) => {
+    await expect(phoneRows(page)).toHaveCount(100);
+    await phoneList(page).getByRole('button', { name: 'Show 20 more', exact: true }).click();
+    await expect(phoneRows(page)).toHaveCount(120);
+    const settled = async before => {
+      await expect.poll(() => fixture.boardQueries.length).toBeGreaterThan(before);
+      await page.waitForFunction(() => !Alpine.$data(document.body).boardQueryDirty);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    await page.evaluate(() => {
+      const app = Alpine.$data(document.body);
+      clearInterval(app._nowTimer);
+      const rows = [...document.querySelectorAll('.mobile-ticket-list li.mobile-ios-row')];
+      window.__probe = { rows, objects: app.mobileColumnGroups().flatMap(group => group.rows), mutations: 0 };
+      window.__probe.observer = new MutationObserver(records => {
+        window.__probe.mutations += records.filter(record => rows.some(row => row.contains(record.target))).length;
+      });
+      window.__probe.observer.observe(document.querySelector('.mobile-ticket-list'), { subtree: true, childList: true, attributes: true, characterData: true });
+    });
+    const emit = record => page.evaluate(record => window.__fixtureSSE.filter(stream => !stream.closed && stream.url === '/api/events')
+      .forEach(stream => stream.emit('ticket_updated', record)), record);
+    let before = fixture.boardQueries.length;
+    const unrelated = fixture.records.get(`primary/${queued.id}`);
+    unrelated.title = 'Queued and renamed';
+    await emit(unrelated);
+    await settled(before);
+    assert.deepEqual(await page.evaluate(() => {
+      const app = Alpine.$data(document.body);
+      const objects = app.mobileColumnGroups().flatMap(group => group.rows);
+      const rows = [...document.querySelectorAll('.mobile-ticket-list li.mobile-ios-row')];
+      return { mutations: window.__probe.mutations, rows: rows.length === window.__probe.rows.length && rows.every((row, i) => row === window.__probe.rows[i]),
+        objects: objects.length === window.__probe.objects.length && objects.every((row, i) => row === window.__probe.objects[i]) };
+    }), { mutations: 0, rows: true, objects: true });
+
+    const target = phoneList(page).locator('li.mobile-ios-row').filter({ has: page.locator('[data-mobile-ticket-key="kon-row-3"]') });
+    await expect(target.getByRole('button', { name: /^Run / })).toBeVisible();
+    before = fixture.boardQueries.length;
+    const revoked = fixture.records.get('primary/kon-row-3');
+    revoked.can_control = false;
+    await emit(revoked);
+    await settled(before);
+    await expect(target.getByRole('button', { name: /^Run / })).toHaveCount(0);
+    await expect(phoneList(page).locator('li.mobile-ios-row').filter({ has: page.locator('[data-mobile-ticket-key="kon-row-4"]') })
+      .getByRole('button', { name: /^Run / })).toBeVisible();
+    assert.deepEqual(fixture.mutations, []);
+  }, { onlyRecords: true, records: [...drafts, queued], hash: '#/column/open' });
+});
+
+for (const [name, changes, budget] of [
+  ['one title change', [['open', 3]], 250],
+  ['a burst across columns', [['open', 1], ['human_review', 4], ['done', 7], ['open', 9]], 350],
+]) test(`desktop card signature checks for ${name} stay within ${budget}`, async t => {
+  const statuses = { open: 'open', in_progress: 'todo', human_review: 'human_review', done: 'done' };
+  const records = Object.entries(statuses).flatMap(([column, status]) => Array.from({ length: 50 }, (_, i) =>
+    ticket(`kon-${column}-${i}`, `Card ${column} ${i}`, { status, created_at: new Date(Date.UTC(2026, 0, 1, 0, 50 - i)).toISOString() })));
+  await withPage(t, 1280, 'dark', async (page, fixture) => {
+    const cards = page.locator('#board-cols .kt-card');
+    await expect(cards).toHaveCount(200);
+    await page.evaluate(() => {
+      const app = Alpine.$data(document.body);
+      clearInterval(app._nowTimer);
+      const sig = app._cardSig;
+      window.__signatures = {};
+      app._cardSig = function (ticket, col) {
+        window.__signatures[col.key] = (window.__signatures[col.key] || 0) + 1;
+        return sig.call(this, ticket, col);
+      };
+    });
+    const queries = fixture.boardQueries.length;
+    const lookups = fixture.requests.filter(r => r === `POST ${ticketLookupPath}`).length;
+    const renamed = changes.map(([column, i]) => {
+      const record = fixture.records.get(`primary/kon-${column}-${i}`);
+      record.title = `Renamed ${column} ${i}`;
+      return record;
+    });
+    await page.evaluate(records => window.__fixtureSSE.filter(stream => !stream.closed && stream.url === '/api/events')
+      .forEach(stream => records.forEach(record => stream.emit('ticket_updated', record))), renamed);
+    for (const record of renamed) await expect(cards.filter({ hasText: record.title })).toHaveCount(1);
+    await expect.poll(() => fixture.boardQueries.length).toBeGreaterThan(queries);
+    await expect.poll(() => fixture.requests.filter(r => r === `POST ${ticketLookupPath}`).length).toBeGreaterThan(lookups);
+    await page.waitForFunction(() => !Alpine.$data(document.body).boardQueryDirty);
+    await page.evaluate(() => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 300)));
+    const checks = await page.evaluate(() => Object.values(window.__signatures).reduce((n, c) => n + c, 0));
+    t.diagnostic(`signature checks: ${checks} ${JSON.stringify(await page.evaluate(() => window.__signatures))}`);
+    assert.ok(checks <= budget, `${checks} signature checks`);
+    await expect(cards).toHaveCount(200);
+    assert.deepEqual(fixture.mutations, []);
+  }, { onlyRecords: true, records });
+});
+
 test('phone More counts Archive, then Archive filters and pages by archive date', async t => {
   const now = new Date('2026-10-02T10:00:00Z');
   const record = ticket('archived', 'Literal archived ID', { status: 'done', archived_at: stamp });
@@ -12470,6 +12563,49 @@ for (const width of [390, 1280]) test(`audit32-notes identical unsent reply keep
   ] } });
 });
 
+for (const width of [390, 1280]) test(`Notes mounts on first access and keeps drafts and scroll for the opening / ${width}px`, async t => {
+  const at = i => new Date(Date.parse(stamp) + i * 60_000).toISOString();
+  const notes = Array.from({ length: 60 }, (_, i) => ({ id: `note-${i}`, at: at(i), author: 'Browser author', text: `Conversation note ${i}`, reactions: [] }));
+  notes.push({ id: 'orphan', parent_id: 'deleted-parent', at: at(61), author: 'Browser author', text: 'Reply to a deleted note', reactions: [] });
+  const otherWidth = width < 768 ? 1280 : 390;
+  await withPage(t, width, 'dark', async page => {
+    const mounted = () => page.locator('[data-detail-notes]');
+    const scroller = page.locator('[data-detail-scroll="notes"]:visible');
+    const reply = model(page, 'noteReplyDraft');
+    await openTicket(page, 'kon-long');
+    await expect(page.getByRole('button', { name: width < 768 ? 'Notes' : /^Notes\s+60$/, exact: true }).filter({ visible: true })).toBeVisible();
+    await expect(mounted()).toHaveCount(0);
+    await detailPanel(page, 'Notes');
+    await expect(audit32Notes(page).getByText('Reply to a deleted note', { exact: true })).toBeVisible();
+    await expect(audit32Notes(page).locator('article')).toHaveCount(61);
+    await audit32Notes(page).locator('article').filter({ hasText: 'Conversation note 10' }).first().getByRole('button', { name: 'Reply', exact: true }).click();
+    await reply.fill('Unsent reply');
+    await scroller.evaluate(el => { el.scrollTop = 300; });
+    await detailPanel(page, 'Ticket');
+    await expect(mounted()).toHaveCount(1);
+    await detailPanel(page, 'Notes');
+    await expect(reply).toHaveValue('Unsent reply');
+    await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBe(300);
+
+    await reply.fill('');
+    await page.keyboard.press('Escape');
+    await scroller.evaluate(el => { el.scrollTop = 200; });
+    await openTicket(page, 'kon-draft');
+    await expect(mounted()).toHaveCount(0);
+    await openTicket(page, 'kon-long');
+    await expect(audit32Notes(page).getByText('Conversation note 0', { exact: true })).toBeVisible();
+    await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBe(200);
+
+    await audit32Notes(page).locator('article').filter({ hasText: 'Conversation note 10' }).first().getByRole('button', { name: 'Reply', exact: true }).click();
+    await reply.fill('Reply across layouts');
+    await page.setViewportSize({ width: otherWidth, height: 900 });
+    await expect(reply).toHaveValue('Reply across layouts');
+    await expect(audit32Notes(page).getByText('Reply to a deleted note', { exact: true })).toBeAttached();
+    await expect(page.getByRole('button', { name: /^Notes(?:\s+\d+)?$/ }).filter({ visible: true })).toHaveAttribute('aria-pressed', 'true');
+    await reply.fill('');
+  }, { config: { author: 'Browser author' }, records: [ticket('kon-long', 'Long conversation', { notes })] });
+});
+
 test('audit32-notes reopen waits for accepted tail before detail hydration', async t => {
   const gate = deferred();
   await withPage(t, 1280, 'light', async (page, fixture) => {
@@ -13292,7 +13428,7 @@ test('short landscape touch navigation keeps the desktop mount at 1100px', async
 });
 
 test('phone sign-in remains hittable in the visual viewport', async t => {
-  await withPage(t, 390, 'dark', async page => {
+  await withPage(t, 390, 'dark', async (page, fixture) => {
     const dialog = page.getByRole('dialog', { name: 'Enter access token' });
     const token = dialog.locator('input');
     await token.fill('fixture-token');
@@ -13306,9 +13442,36 @@ test('phone sign-in remains hittable in the visual viewport', async t => {
     await expect(submit).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(token).toBeFocused();
+    assert.deepEqual(fixture.requests.filter(request => startupBackground.includes(request)), [],
+      'background reads waited for sign-in');
     await submit.tap();
     await expect(dialog).toBeHidden();
   }, { hasTouch: true, authRequired: true });
+});
+
+const startupBackground = ['GET /api/assistant/companion', 'GET /api/automations', 'GET /api/bots', 'GET /api/assistant/threads', 'GET /api/assistant'];
+for (const width of [390, 1280]) test(`startup reads the board first and each background resource once / ${width}px`, async t => {
+  await withPage(t, width, 'dark', async (page, fixture) => {
+    const board = fixture.holdSnapshot();
+    const activity = fixture.holdRead('/api/board/activity');
+    const start = fixture.requests.length;
+    const since = () => fixture.requests.slice(start);
+    const counts = () => startupBackground.map(request => since().filter(r => r === request).length);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await Promise.all([board.started, activity.started]);
+    await page.evaluate(() => window.__fixtureSSE.filter(s => !s.closed && s.url === '/api/events').forEach(s => {
+      for (const name of ['companion_updated', 'automations_updated', 'assistant_chat_updated']) s.emit(name, {});
+    }));
+    assert.deepEqual(counts(), startupBackground.map(() => 0), 'a background read started before the board');
+    activity.release();
+    board.release();
+    await ready(page);
+    await expect.poll(counts).toEqual(startupBackground.map(() => 1));
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
+    assert.deepEqual(counts(), startupBackground.map(() => 1));
+    const boardAt = since().indexOf(`POST ${boardQueryPath}`);
+    assert.ok(startupBackground.every(request => since().indexOf(request) > boardAt), JSON.stringify(since()));
+  });
 });
 
 const pocketIDDialog = page => page.getByRole('dialog', { name: 'Sign in to Kontora', exact: true });

@@ -113,8 +113,10 @@ export function kontoraCompanion() {
       this.companionFocus = null;
     },
 
-    async companionRefresh() {
+    async companionRefresh({ join = false } = {}) {
       if (this.companionDestroyed) return;
+      const shared = this._backgroundRead?.('companion', { join });
+      if (shared) return shared.then(() => {});
       if (this.companionFetchPending) { this.companionFetchAgain = true; return this.companionFetchPromise; }
       this.companionFetchPending = true;
       this.companionFetchPromise = this._companionFetchSnapshot();

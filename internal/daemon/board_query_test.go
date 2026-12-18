@@ -90,8 +90,8 @@ func TestBoardColumnOrderWaitingTimestampFallback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := func(status string, since *time.Time, waiting bool) *boardRow {
-				return &boardRow{column: "in_progress", info: web.TicketInfo{Source: "primary", Status: status,
-					Kontora: true, ExecutionActive: true, WaitingForInput: waiting, WaitingSince: since}}
+				return new(newBoardRow(&boardCandidate{column: "in_progress", info: web.TicketInfo{Source: "primary", Status: status,
+					Kontora: true, ExecutionActive: true, WaitingForInput: waiting, WaitingSince: since}}))
 			}
 			left, right := row(tc.leftStatus, tc.leftSince, true), row(tc.rightStatus, tc.rightSince, tc.rightWaiting)
 			assert.Equal(t, tc.want, boardColumnOrder(left, right, true))

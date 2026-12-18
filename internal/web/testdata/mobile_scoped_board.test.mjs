@@ -5,6 +5,7 @@ import { kontoraBoardQuery } from '../ui/board_query.js';
 import { kontoraFilter } from '../ui/filter.js';
 import { kontoraMobile } from '../ui/mobile.js';
 import { kontoraSources } from '../ui/sources.js';
+import { kontoraTickets } from '../ui/tickets.js';
 
 const now = new Date(2026, 6, 10, 12).getTime();
 const columns = [
@@ -278,6 +279,117 @@ test('in-flight board reads keep event progress only for the matching visit', as
       [['withdrawn', undefined], ['updated', updated], ['new-visit', old], ['new-execution', old], ['unrelated', old]]);
     assert.equal(visible[0].title, 'Snapshot title');
     assert.equal(Object.hasOwn(visible[0], 'workflow_card_progress'), false);
+  } finally { app.destroyScopedBoard(); }
+});
+
+function projectingCoordinator(readBoardQuery) {
+  const { boardEntry, isGraphTicket } = kontoraTickets();
+  const app = coordinator(readBoardQuery);
+  const { _renderScopedBoard } = kontoraBoardQuery();
+  return Object.assign(app, { _renderScopedBoard, boardEntry, isGraphTicket, tickets: [], secondaryTickets: [], _deriveColumns() {}, _renderScopedColumns() {} });
+}
+
+const twoPages = (first, second) => ({ groups: [{ key: 'today', order: now, count: first.length + second.length }],
+  sources: [{ id: 'remote', available: true }], first, second });
+
+test('a phone refresh keeps equal rows and arrays and replaces only rows whose data changed', async t => {
+  const stamp = '2026-07-10T09:00:00Z';
+  const local = (id, extra) => row(id, 'open', { updated_at: stamp, can_control: true, ...extra });
+  const scenarios = {
+    unrelated: { change: rows => rows, changed: [] },
+    permission: { change: rows => rows.map(r => r.id === 'p1' && !r.source ? { ...r, can_control: false } : r), changed: ['p1'] },
+    'second page': { change: rows => rows.map(r => r.id === 'p3' ? { ...r, title: 'Renamed' } : r), changed: ['p3'] },
+    removal: { change: rows => rows.filter(r => r.id !== 'p2'), changed: [], removed: ['p2'] },
+  };
+  for (const [name, { change, changed, removed = [] }] of Object.entries(scenarios)) await t.test(name, async () => {
+    const fixture = twoPages([local('p1'), local('p1', { source: 'remote' }), local('p2')], [local('p3'), local('p4')]);
+    const reads = [];
+    let current = fixture;
+    const app = projectingCoordinator(async body => {
+      reads.push(body.windows);
+      const [window] = body.windows;
+      const rows = window.continue ? current.second : current.first;
+      return { groups: current.groups, sources: current.sources, windows: [page(':first', rows, window.continue ? undefined : 'next')] };
+    });
+    try {
+      await app.refreshScopedBoard();
+      await app.showMoreBoardWindow('open', 'today');
+      const before = app.mobileScopedPage('open', 'today').tickets;
+      const projections = { tickets: app.tickets, secondary: app.secondaryTickets };
+      assert.deepEqual(before.map(r => app.ticketKey(r)), ['p1', 'remote/p1', 'p2', 'p3', 'p4']);
+      current = { ...fixture, first: change(fixture.first), second: change(fixture.second) };
+      app.invalidateBoardQuery();
+      await app.refreshScopedBoard();
+      assert.deepEqual(reads.slice(-2).map(windows => windows[0].continue), [undefined, 'next'], 'refresh restores the loaded depth');
+      const after = app.mobileScopedPage('open', 'today').tickets;
+      assert.deepEqual(after.map(r => app.ticketKey(r)), before.map(r => app.ticketKey(r)).filter(key => !removed.includes(key)));
+      for (const ticket of after) {
+        const old = before.find(r => app.ticketKey(r) === app.ticketKey(ticket));
+        assert.equal(ticket === old, !changed.includes(app.ticketKey(ticket)), app.ticketKey(ticket));
+        const entry = [...app.tickets, ...app.secondaryTickets].find(r => app.ticketKey(r) === app.ticketKey(ticket));
+        assert.equal(entry === [...projections.tickets, ...projections.secondary].find(r => app.ticketKey(r) === app.ticketKey(ticket)),
+          !changed.includes(app.ticketKey(ticket)), 'projection ' + app.ticketKey(ticket));
+      }
+      const same = !changed.length && !removed.length;
+      assert.equal(after === before, same, 'page rows');
+      assert.equal(app.tickets === projections.tickets, same, 'primary projections');
+      assert.equal(app.secondaryTickets, projections.secondary, 'the remote namesake keeps its projection');
+      if (name === 'permission') {
+        assert.equal(app.tickets.find(r => r.id === 'p1').can_control, false);
+        assert.equal(app.secondaryTickets.find(r => r.id === 'p1').can_control, true);
+      }
+    } finally { app.destroyScopedBoard(); }
+  });
+});
+
+test('a recovered source replaces stale rows and drops tickets it no longer returns', async () => {
+  const remote = (id, extra) => row(id, 'open', { source: 'remote', ...extra });
+  const groups = [{ key: 'today', order: now, count: 3 }];
+  let response = { groups, sources: [{ id: 'remote', available: true }], windows: [page(':first', [row('local'), remote('kept'), remote('omitted')])] };
+  const app = projectingCoordinator(async () => response);
+  try {
+    await app.refreshScopedBoard();
+    const local = app.mobileScopedPage('open', 'today').tickets[0];
+    response = { groups, sources: [{ id: 'remote', available: false }], windows: [page(':first', [row('local')])] };
+    app.invalidateBoardQuery();
+    await app.refreshScopedBoard();
+    const stale = app.mobileScopedPage('open', 'today').tickets;
+    assert.deepEqual(stale.map(r => [r.id, !!r._boardStale]), [['local', false], ['kept', true], ['omitted', true]]);
+    assert.equal(stale[0], local);
+    app.invalidateBoardQuery();
+    await app.refreshScopedBoard();
+    assert.deepEqual(app.mobileScopedPage('open', 'today').tickets, stale, 'a repeated outage keeps its stale rows');
+    assert.equal(app.mobileScopedPage('open', 'today').tickets[1], stale[1]);
+    response = { groups, sources: [{ id: 'remote', available: true }], windows: [page(':first', [row('local'), remote('kept'), remote('new')])] };
+    app.invalidateBoardQuery();
+    await app.refreshScopedBoard();
+    const recovered = app.mobileScopedPage('open', 'today').tickets;
+    assert.deepEqual(recovered.map(r => [app.ticketKey(r), !!r._boardStale]), [['local', false], ['remote/kept', false], ['remote/new', false]]);
+    assert.equal(recovered[0], local);
+    assert.notEqual(recovered[1], stale[1]);
+    assert.deepEqual(app.secondaryTickets.map(r => [r.id, !!r._boardStale]), [['kept', false], ['new', false]]);
+  } finally { app.destroyScopedBoard(); }
+});
+
+test('workflow progress from an event replaces only the affected row in the accepted page', async () => {
+  const graph = (id, progress) => row(id, 'in_progress', { graph_execution: { execution_id: 'run', visit_id: 'run.1' },
+    ...(progress && { workflow_card_progress: progress }) });
+  const board = () => ({ groups: [{ key: 'today', order: now, count: 2 }], windows: [page(':first', [graph('moving', { index: 1, total: 3 }), graph('idle')])] });
+  let finish;
+  let reads = 0;
+  const app = projectingCoordinator(() => ++reads === 1 ? Promise.resolve(board()) : new Promise(resolve => { finish = resolve; }));
+  try {
+    await app.refreshScopedBoard();
+    const [moving, idle] = app.mobileScopedPage('open', 'today').tickets;
+    const pending = app.refreshScopedBoard();
+    app.patchScopedBoardRow(graph('moving', { index: 2, total: 3 }));
+    finish(board());
+    await pending;
+    const [nextMoving, nextIdle] = app.mobileScopedPage('open', 'today').tickets;
+    assert.deepEqual(nextMoving.workflow_card_progress, { index: 2, total: 3 });
+    assert.notEqual(nextMoving, moving);
+    assert.equal(nextIdle, idle);
+    assert.equal(app.tickets.find(r => r.id === 'idle')._graphDetailPending, true);
   } finally { app.destroyScopedBoard(); }
 });
 

@@ -2,6 +2,17 @@ const BOARD_PAGE_SIZE = 50;
 const BOARD_REFRESH_DELAY = 40;
 const windowKey = (column, group = '') => JSON.stringify([column, group]);
 
+export function sameBoardData(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === b.length && a.every((value, i) => sameBoardData(value, b[i]));
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every(key => Object.hasOwn(b, key) && sameBoardData(a[key], b[key]));
+}
+
+const sameItems = (a, b) => a.length === b.length && a.every((item, i) => item === b[i]);
+
 export const compareScopedBoardGroups = (a, b) => b.order - a.order ||
   a.key.replace(/^project:/, '').toLowerCase().localeCompare(b.key.replace(/^project:/, '').toLowerCase());
 
@@ -211,6 +222,19 @@ export function kontoraBoardQuery() {
         const previous = this._scopedBoardGroups?.find(item => item.key === group);
         if (!groups.has(group) && previous) groups.set(group, { ...previous, count: 0, staleOnly: true });
       }
+      if (sameScope) {
+        for (const [key, page] of Object.entries(pages)) {
+          const previous = old[key]?.tickets;
+          if (!previous?.length) continue;
+          const known = new Map(previous.map(t => [this.ticketKey(t), t]));
+          // Neither updated_at nor the card signature covers every action permission.
+          const tickets = page.tickets.map(t => {
+            const row = known.get(this.ticketKey(t));
+            return row && sameBoardData(row, t) ? row : t;
+          });
+          pages[key] = { ...page, tickets: sameItems(tickets, previous) ? previous : tickets };
+        }
+      }
       if (unavailable.size && sameScope) {
         data = { ...data, statuses: [...new Set([...(data.statuses || []), ...(this.scopedBoard?.statuses || [])])].sort() };
       }
@@ -246,8 +270,10 @@ export function kontoraBoardQuery() {
       }) })) };
     },
 
+    // Returns the columns whose loaded rows changed.
     patchScopedBoardRow(ticket) {
       const key = this.ticketKey(ticket);
+      const columns = new Set();
       // A board read can still return a snapshot taken before this event.
       if (firstRead) {
         const { execution_id: executionID, visit_id: visitID } = ticket.graph_execution || {};
@@ -258,24 +284,35 @@ export function kontoraBoardQuery() {
         const index = page.tickets.findIndex(row => this.ticketKey(row) === key);
         if (index < 0 || ticket.status !== page.tickets[index].status) continue;
         const rows = page.tickets.slice();
-        rows[index] = { ...this.boardEntry(ticket), _boardStale: rows[index]._boardStale };
+        rows[index] = { ...this.boardEntry(ticket), ...(rows[index]._boardStale && { _boardStale: true }) };
         this._scopedBoardPages[window] = { ...page, tickets: rows };
+        columns.add(page.column);
       }
+      return columns;
     },
 
     _renderScopedBoard() {
       const rows = new Map();
       const previousPrimary = new Map(this.tickets.map(t => [t.id, t]));
+      const previous = new Map(this.secondaryTickets.map(t => [this.ticketKey(t), t]));
+      for (const t of this.tickets) previous.set(t.id, t);
       for (const page of Object.values(this._scopedBoardPages)) {
         for (const t of page.tickets) {
           this._reconcileWorkflowReleaseReceipts?.(t);
+          const key = this.ticketKey(t);
           const pending = this._isPreMoveSnapshot?.(t) && previousPrimary.get(t.id);
-          rows.set(this.ticketKey(t), pending || this.boardEntry(this.isGraphTicket(t) ? { ...t, _graphDetailPending: true } : t));
+          if (pending) { rows.set(key, pending); continue; }
+          const entry = this.boardEntry(this.isGraphTicket(t) ? { ...t, _graphDetailPending: true } : t);
+          const kept = previous.get(key);
+          // Run buttons resolve tickets through these arrays, so an equal entry keeps its identity.
+          rows.set(key, kept && sameBoardData(kept, entry) ? kept : entry);
         }
       }
       const rowsBySource = [...rows.values()];
-      this.tickets = rowsBySource.filter(t => !this.isSecondary(t));
-      this.secondaryTickets = rowsBySource.filter(t => this.isSecondary(t));
+      const primary = rowsBySource.filter(t => !this.isSecondary(t));
+      const secondary = rowsBySource.filter(t => this.isSecondary(t));
+      if (!sameItems(primary, this.tickets)) this.tickets = primary;
+      if (!sameItems(secondary, this.secondaryTickets)) this.secondaryTickets = secondary;
       this._indexSecondary();
       this._deriveColumns();
       this._boardTotal = this.scopedBoard.total;
@@ -284,7 +321,9 @@ export function kontoraBoardQuery() {
       this._renderScopedColumns();
     },
 
-    _renderScopedColumns() {
+    // only limits the card pass to those columns, plus any a pending move
+    // changes. The pass after each accepted query covers every column.
+    _renderScopedColumns(only) {
       if (this.isMobile) return;
       const board = Object.create(null);
       for (const page of Object.values(this._scopedBoardPages)) {
@@ -299,10 +338,12 @@ export function kontoraBoardQuery() {
             if (!pending || pending.status === ticket.status) continue;
             const target = this._columnForStatus(pending.status)?.key;
             board[column] = board[column].filter(row => row !== ticket);
+            if (only) only = new Set(only).add(column);
             filter ??= this.prepareFilterQuery(this.boardQuery());
             if (board[target] && this.ticketMatchesQuery(pending, filter)) {
               board[target].push(pending);
               affected.add(target);
+              only?.add(target);
             }
           }
         }
@@ -315,7 +356,7 @@ export function kontoraBoardQuery() {
         }
       }
       this._board = board;
-      this.renderBoard();
+      this.renderBoard(only);
     },
 
     boardHasMore(column, group = '') {

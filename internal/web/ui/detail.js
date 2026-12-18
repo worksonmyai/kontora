@@ -692,6 +692,7 @@ export function kontoraDetail() {
         this._invalidateStageLogs();
         this._invalidateRawLog();
       }
+      if (tab === 'notes') this._activateNotes();
       this.activeTab = tab;
       // Leaving the session tab keeps the stream and the terminal: the tab
       // content is x-show, so the container survives, and output that arrives

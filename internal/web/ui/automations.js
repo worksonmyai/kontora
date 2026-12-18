@@ -120,12 +120,14 @@ export function kontoraAutomations() {
           if (res.ok) this.configCache = await res.json();
         } catch { /* The editor can still accept an explicit agent and path. */ }
       }
-      await this.automationsRefresh();
+      await this.automationsRefresh({ join: true });
     },
 
-    async automationsRefresh() {
+    async automationsRefresh({ join = false } = {}) {
       if (this._appDestroyed) return;
       this.automationsInitialized = true;
+      const shared = this._backgroundRead?.('automations', { join });
+      if (shared) return shared.then(() => {});
       const seq = ++this.automationsLoadSeq;
       const knownIDs = new Set(this.automations.map(row => row.id));
       this.automationsLoading = true;

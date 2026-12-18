@@ -523,7 +523,7 @@ export function kontoraBoard() {
       // A sibling finishing changes the epic breadcrumb without changing this ticket.
       var secondary = this.isSecondary(ticket);
       var epic = secondary ? null : this._epicRollup[(ticket.parent && ticket.parent.id) || ''];
-      var epicSig = epic ? [epic.id, epic.title, epic.done, epic.total].join(':') : '';
+      var epicSig = this.epicBreadcrumbKey(epic);
       var source = secondary ? this.ticketSources.find(s => s.id === ticket.source) ?? null : null;
       var sourcePath = secondary ? this.sourceLabel(ticket, source) : '';
       var machine = secondary ? this.sourceName(ticket, source) : '';
@@ -754,11 +754,17 @@ export function kontoraBoard() {
 
     // Render every current column. No-op until the column DOM exists (gated by
     // _boardInit, set in init's $nextTick).
-    renderBoard() {
+    // only limits the pass to those column keys; a column a drag left dirty is
+    // still patched.
+    renderBoard(only) {
       if (!this._boardInit) return;
       if (this._dragging) { this._renderHeld = true; return; }
+      // A render the drag held may have covered every column.
+      if (this._renderHeld) only = null;
       this._renderHeld = false;
-      this.columns.forEach((col) => this.renderColumn(col.key));
+      this.columns.forEach((col) => {
+        if (!only || only.has(col.key) || this._dirtyCols[col.key]) this.renderColumn(col.key);
+      });
       this._dropStaleCardMenu();
       if (epicHoverTrigger && !epicHoverTrigger.isConnected) this.boardEpicHover(null);
     },

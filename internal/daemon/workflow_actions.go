@@ -234,6 +234,9 @@ func (d *Daemon) retryTicketRequest(ctx context.Context, id string, explicit boo
 			return err
 		}
 		if !explicit {
+			if t.Status == ticket.StatusOpen {
+				return fmt.Errorf("%w: ticket moved to open; try moving it to todo again", app.ErrInvalidState)
+			}
 			// Moving a ticket does not authorize re-arming a wait.
 			if workflowWait(t) != nil {
 				return fmt.Errorf("%w: use Retry to re-arm the workflow wait", app.ErrInvalidState)
@@ -253,6 +256,42 @@ func (d *Daemon) retryTicketRequest(ctx context.Context, id string, explicit boo
 		return d.prepareWorkflowRunLocked(cfg, scoped, st, true)
 	})
 	return mapAppError(err)
+}
+
+func (d *Daemon) settleOpenWorkflowInvocation(ctx context.Context, id string) error {
+	write := &workflowRunWrite{}
+	ctx = context.WithValue(ctx, workflowRunWriteKey{}, write)
+	return d.withTicketMutationContext(ctx, func(repo app.MutationRepository) error {
+		st, err := repo.Get(id)
+		if err != nil {
+			return err
+		}
+		return d.settleOpenWorkflowInvocationLocked(d.config(), repo, st, write)
+	})
+}
+
+func (d *Daemon) settleOpenWorkflowInvocationLocked(cfg *config.Config, repo app.MutationRepository, st *app.StoredTicket, write *workflowRunWrite) error {
+	t := st.Ticket
+	if !hasOpenWorkflowInvocation(cfg, t) {
+		return nil
+	}
+	if err := d.checkOpenWorkflowRunLocked(t); err != nil {
+		return err
+	}
+	write.expect(st)
+	return d.prepareWorkflowRunLocked(cfg, repo, st, false)
+}
+
+func hasOpenWorkflowInvocation(cfg *config.Config, t *ticket.Ticket) bool {
+	return t.Status == ticket.StatusOpen && t.Kontora && t.InvocationID != "" && t.GraphState != nil &&
+		t.GraphState.Wait == nil && cfg.Pipelines[t.Pipeline].IsGraph()
+}
+
+func (d *Daemon) checkOpenWorkflowRunLocked(t *ticket.Ticket) error {
+	if d.launchBlocksPickup(t.ID) {
+		return fmt.Errorf("%w: ticket launch termination is unconfirmed; inspect its launch journal", app.ErrInvalidState)
+	}
+	return d.checkWorkflowActionLocked(t, true)
 }
 
 func (d *Daemon) WorkflowRestart(id string) error {
@@ -405,14 +444,8 @@ func (d *Daemon) prepareWorkflowRunLocked(cfg *config.Config, repo app.MutationR
 func (d *Daemon) reconcileInvocationForRunLocked(cfg *config.Config, repo app.MutationRepository, st *app.StoredTicket, rec *executionRecord) error {
 	t, id := st.Ticket, st.Ticket.ID
 	acknowledged := rec.Phase == "acknowledged" && workflowAcknowledgementMatches(t, rec)
-	renamed := rec.Instance != d.instanceName
-	if renamed {
-		adopted := acknowledged && t.ClaimedBy == "" && t.InvocationID == "" && t.GraphState.Revision == rec.RecoveryState.Revision
-		if rec.Instance == "" || t.ClaimedBy != rec.Instance && !adopted {
-			return fmt.Errorf("%w: local invocation journal does not match the workflow claim", web.ErrInvalidState)
-		}
-	} else if d.claimedElsewhere(t) {
-		return fmt.Errorf("%w: workflow is claimed by %q, not the owner of the local invocation journal", web.ErrInvalidState, t.ClaimedBy)
+	if err := d.checkInvocationRecovery(t, rec, acknowledged); err != nil {
+		return err
 	}
 	if acknowledged {
 		d.reconcileWorkflowAcknowledgementLocked(t, rec, func(next *ticket.Ticket) error {
@@ -423,6 +456,23 @@ func (d *Daemon) reconcileInvocationForRunLocked(cfg *config.Config, repo app.Mu
 		}
 		return nil
 	}
+	d.removeResumeRecord(cfg, id, t.Stage)
+	return d.retireInterruptedWorkflowLocked(cfg, repo, st, rec)
+}
+
+func (d *Daemon) checkInvocationRecovery(t *ticket.Ticket, rec *executionRecord, acknowledged bool) error {
+	renamed := rec.Instance != d.instanceName
+	if renamed {
+		adopted := acknowledged && t.ClaimedBy == "" && t.InvocationID == "" && t.GraphState.Revision == rec.RecoveryState.Revision
+		if rec.Instance == "" || t.ClaimedBy != rec.Instance && !adopted {
+			return fmt.Errorf("%w: local invocation journal does not match the workflow claim", web.ErrInvalidState)
+		}
+	} else if d.claimedElsewhere(t) {
+		return fmt.Errorf("%w: workflow is claimed by %q, not the owner of the local invocation journal", web.ErrInvalidState, t.ClaimedBy)
+	}
+	if acknowledged {
+		return nil
+	}
 	if rec.Phase != "recovery_required" || t.InvocationID != rec.Invocation.ID || t.GraphState == nil ||
 		t.GraphState.Revision >= math.MaxUint64-1 || !executionLifecycleMatches(t, rec) {
 		return fmt.Errorf("%w: previous invocation journal does not match an interrupted workflow", web.ErrInvalidState)
@@ -430,17 +480,20 @@ func (d *Daemon) reconcileInvocationForRunLocked(cfg *config.Config, repo app.Mu
 	if rec.HookTermination == "pending" {
 		return fmt.Errorf("%w: previous workflow hook is not confirmed stopped", web.ErrInvalidState)
 	}
-	if rec.RunnerTermination != process.TerminationNotStarted && rec.RunnerTermination != process.TerminationProcessGroupGone {
-		stopped := d.journalRunner && !renamed && d.ticketLaunchStopped(t)
-		if renamed {
-			stopped = d.stoppedLaunchFromPreviousInstance(t, rec)
-		}
-		if !stopped {
-			return fmt.Errorf("%w: previous workflow invocation is not confirmed stopped", web.ErrInvalidState)
-		}
+	if !d.workflowInvocationStopped(t, rec) {
+		return fmt.Errorf("%w: previous workflow invocation is not confirmed stopped", web.ErrInvalidState)
 	}
-	d.removeResumeRecord(cfg, id, t.Stage)
-	return d.retireInterruptedWorkflowLocked(cfg, repo, st, rec)
+	return nil
+}
+
+func (d *Daemon) workflowInvocationStopped(t *ticket.Ticket, rec *executionRecord) bool {
+	if rec.RunnerTermination == process.TerminationNotStarted || rec.RunnerTermination == process.TerminationProcessGroupGone {
+		return true
+	}
+	if rec.Instance != d.instanceName {
+		return d.stoppedLaunchFromPreviousInstance(t, rec)
+	}
+	return d.journalRunner && d.ticketLaunchStopped(t)
 }
 
 func (d *Daemon) reconcileConditionForRunLocked(cfg *config.Config, st *app.StoredTicket, retry bool) error {
@@ -486,6 +539,9 @@ func (d *Daemon) retireInterruptedWorkflowLocked(cfg *config.Config, repo app.Mu
 		after.Wait.Disarmed = true
 	}
 	rec.RecoveryState = after
+	if t.Status == ticket.StatusOpen {
+		rec.RecoveryStatus = ticket.StatusOpen
+	}
 	rec.Phase = "acknowledged"
 	if err := d.installRecoveryAcknowledgement(t, rec); err != nil {
 		return err
@@ -526,10 +582,14 @@ func (d *Daemon) installRecoveryAcknowledgement(t *ticket.Ticket, rec *execution
 	if err := t.SetField("invocation_id", ""); err != nil {
 		return err
 	}
-	if err := t.SetField("status", string(ticket.StatusPaused)); err != nil {
+	status, reason := ticket.StatusPaused, "previous workflow run stopped; retry the node or restart the workflow"
+	if rec.RecoveryStatus == ticket.StatusOpen {
+		status, reason = ticket.StatusOpen, ""
+	}
+	if err := t.SetField("status", string(status)); err != nil {
 		return err
 	}
-	if err := t.SetField("last_error", "previous workflow run stopped; retry the node or restart the workflow"); err != nil {
+	if err := t.SetField("last_error", reason); err != nil {
 		return err
 	}
 	return preserveWorkflowRecoveryHistory(t, rec)
@@ -565,6 +625,15 @@ func workflowAcknowledgementMatches(t *ticket.Ticket, rec *executionRecord) bool
 	}
 	identity := t.Clone()
 	identity.GraphState = rec.GraphBefore
+	if state.Revision != after.Revision || t.InvocationID != "" {
+		if rec.RecoveryStatus == ticket.StatusOpen {
+			if t.Status != ticket.StatusOpen || state.Revision != rec.GraphBefore.Revision || t.InvocationID != rec.Invocation.ID {
+				return false
+			}
+		} else if t.Status != ticket.StatusPaused && t.Status != ticket.StatusTodo && !t.IsRunning() {
+			return false
+		}
+	}
 	return after.Revision-1 == rec.GraphBefore.Revision && after.ExecutionID == rec.GraphBefore.ExecutionID &&
 		after.VisitID == rec.GraphBefore.VisitID && after.DefinitionFingerprint == rec.GraphBefore.DefinitionFingerprint &&
 		state.ExecutionID == after.ExecutionID && state.VisitID == after.VisitID &&
@@ -589,10 +658,6 @@ func (d *Daemon) reconcileWorkflowAcknowledgementLocked(t *ticket.Ticket, rec *e
 		return true
 	}
 	committed := state.Revision == after.Revision && t.InvocationID == ""
-	if !committed && t.Status != ticket.StatusPaused && t.Status != ticket.StatusTodo && !t.IsRunning() {
-		d.reserveRecoveredExecutionLocked(t)
-		return true
-	}
 	before := t.Clone()
 	var err error
 	if !committed {

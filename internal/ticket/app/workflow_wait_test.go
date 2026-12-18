@@ -98,6 +98,9 @@ func TestWorkflowWaitRetryRefusals(t *testing.T) {
 			_, err := svc.Retry("graph-1")
 			require.ErrorIs(t, err, ErrInvalidState)
 			assert.ErrorContains(t, err, tc.want)
+			if tc.disarmed {
+				assert.ErrorContains(t, err, `"kontora retry graph-1"`)
+			}
 			assert.Equal(t, state, repo.tickets["graph-1"].Ticket.GraphState)
 			assert.Empty(t, repo.saved)
 			assert.Empty(t, runtime.enqueued)
@@ -118,7 +121,7 @@ func TestWorkflowWaitRetryInterruptedContinuation(t *testing.T) {
 			_, err := svc.Retry(tkt.ID)
 			require.ErrorIs(t, err, ErrInvalidState)
 			require.ErrorContains(t, err, `workflow invocation "interrupted-continuation" is unresolved`)
-			assert.ErrorContains(t, err, "retry through the dashboard or daemon-backed CLI")
+			assert.ErrorContains(t, err, `"kontora retry graph-1"`)
 			assert.Empty(t, repo.saved)
 			assert.Empty(t, runtime.enqueued)
 

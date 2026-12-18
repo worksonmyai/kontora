@@ -360,6 +360,10 @@ For ordinary tickets in remote mode, `--pipeline` and `--path` are both required
 
 Enqueues an `open` or `todo` ticket. Requires a running daemon; see [local daemon connections](#local-daemon-connections). If any dependencies are not closed, the command lists the blockers and the daemon waits for them to close. See [dependency-aware scheduling](tickets.md#dependency-aware-scheduling).
 
+If you moved a running graph ticket to `open`, `run` first checks that the
+previous invocation stopped and clears it, as `retry` does. If the daemon cannot
+confirm the stop, the ticket stays `open` and nothing is queued.
+
 On a passive epic, `run` activates a supervisor and writes `epic_execution: agent`.
 Activation requires one Git repository for the epic and every child. Set
 `epic_child_pipeline` on the epic's project. Activation and the epic's Run and
@@ -555,6 +559,10 @@ Sets ticket status directly without advancing the pipeline. Valid values are
 status from `statuses:`. To reach a status by advancing to a graph end, see
 [`skip`](#kontora-skip-ticket_id). For `archived`, use
 [`kontora archive`](#kontora-archive-days-n).
+
+If an `open` graph ticket still has an invocation, `kontora move TICKET_ID todo`
+uses the local daemon for the selected board. The daemon checks that the prior
+run stopped before it clears the invocation and queues the same visit.
 
 ### `kontora skip TICKET_ID`
 

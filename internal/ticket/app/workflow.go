@@ -159,7 +159,7 @@ func ValidateWorkflowReentry(cfg *config.Config, t *ticket.Ticket) error {
 		return nil
 	}
 	if t.InvocationID != "" {
-		return fmt.Errorf("%w: workflow invocation %q is unresolved; retry through the dashboard or daemon-backed CLI", ErrInvalidState, t.InvocationID)
+		return fmt.Errorf("%w: workflow invocation %q is unresolved; with the daemon running, use Run or Retry in the dashboard, or \"kontora retry %s\"", ErrInvalidState, t.InvocationID, t.ID)
 	}
 	graph := definition.Graph
 	if t.GraphState == nil {
@@ -308,7 +308,7 @@ func retryWorkflowWait(cfg *config.Config, t *ticket.Ticket) error {
 	}
 	w := t.GraphState.Wait
 	if w.Phase != "pending" && w.Phase != "ready" {
-		return fmt.Errorf("%w: workflow wait %q has unresolved state (phase %q); retry through the dashboard or daemon-backed CLI", ErrInvalidState, w.ID, w.Phase)
+		return fmt.Errorf("%w: workflow wait %q has unresolved state (phase %q); with the daemon running, use Retry in the dashboard or \"kontora retry %s\"", ErrInvalidState, w.ID, w.Phase, t.ID)
 	}
 	// Validate the execution independently of the wait's admission barrier.
 	identity := t.Clone()
@@ -342,6 +342,17 @@ func initStage(cfg *config.Config, t *ticket.Ticket, req InitRequest, reinit boo
 	definition := cfg.Pipelines[t.Pipeline]
 	stage := req.Stage
 	if definition.IsGraph() {
+		if t.GraphState != nil {
+			if t.Pipeline != previousPipeline {
+				return fmt.Errorf("%w: cannot change pipeline from %q to %q through init with a saved graph execution", ErrInvalidState, previousPipeline, t.Pipeline)
+			}
+			if reinit {
+				if stage != "" && stage != previousStage {
+					return fmt.Errorf("%w: cannot change saved graph cursor from %q to %q through init; use set-stage or workflow-restart", ErrInvalidState, previousStage, stage)
+				}
+				return nil
+			}
+		}
 		if stage == "" {
 			stage = definition.Graph.Entry
 		}

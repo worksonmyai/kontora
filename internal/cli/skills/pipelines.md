@@ -377,8 +377,17 @@ Operator pauses stay in effect. Timeouts, unconfirmed stops of checks, actions
 or hooks, and interrupted finalization without a saved transition still pause.
 Recovery can repeat unfinished checks, plugin actions, and start hooks.
 
-The daemon handles cleanup for Retry, Run again, and restart at entry. If prior
-work is still active or termination is uncertain, it reports the blocker and
+If you move a graph ticket while an agent, check, or action node is running,
+the node stops without applying a result. After a confirmed stop, `last_error`
+explains the move unless you paused or closed the ticket. If a file edit changes
+execution fields while one of these nodes is running, Kontora pauses the ticket
+after the stop and names the fields in `last_error`. Restore the previous values
+before retrying.
+
+The daemon handles cleanup for Retry, Run again, and restart at entry. For an
+`open` graph ticket with a stopped invocation, Run, the setup form, and
+`kontora move ID todo` apply the same check before saving. If prior work is still
+active or termination is uncertain, the daemon reports the blocker and
 refuses replacement. A missing tmux window alone does not prove that detached
 processes stopped. Offline CLI retry cannot clear interrupted executions. Use
 the dashboard or a daemon-backed CLI retry.

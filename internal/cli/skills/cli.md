@@ -849,6 +849,10 @@ For ordinary tickets in remote mode, `--pipeline` and `--path` are both required
 daemon. A ticket whose deps are not all closed is reported as blocked, naming
 them, rather than queued.
 
+If you moved a running graph ticket to `open`, `run` checks that the previous
+invocation stopped and clears it, as `retry` does. If the daemon cannot confirm
+the stop, the ticket stays `open` and nothing is queued.
+
 On a passive epic, this explicitly activates a supervisor and writes
 `epic_execution: agent`. Creation and draft edits never activate it. The epic
 and every child must use the same Git repository. The epic's project must set
@@ -1024,6 +1028,10 @@ the run's history entry is lost with it.
 ```sh
 kontora move TICKET_ID human_review
 ```
+
+If an `open` graph ticket still has an invocation, `kontora move TICKET_ID todo`
+uses the local daemon for the selected board. The daemon checks that the prior
+run stopped before it clears the invocation and queues the same visit.
 
 ## kontora skip
 

@@ -254,12 +254,13 @@ func TestWorkflowDaemonRestartAfterUncertainStop(t *testing.T) {
 	for _, tc := range []struct {
 		name                                    string
 		noWindow, delayedProof, operator, check bool
-		timeout, noInterruption                 bool
+		timeout, noInterruption, movedOpen      bool
 	}{
 		{name: "window recorded"},
 		{name: "no window recorded", noWindow: true},
 		{name: "startup cannot inspect window", delayedProof: true},
 		{name: "operator pause races shutdown", operator: true},
+		{name: "move to open before confirmed shutdown", movedOpen: true},
 		{name: "check node", check: true},
 		{name: "stage deadline fires before shutdown", timeout: true},
 		{name: "runner reports no interruption", noInterruption: true},
@@ -297,6 +298,11 @@ func TestWorkflowDaemonRestartAfterUncertainStop(t *testing.T) {
 				<-stageCtx.Done()
 				<-release
 				result := process.Result{StartedAt: now, ExitedAt: time.Now(), ExitCode: -1}
+				if tc.movedOpen {
+					result.Termination = process.TerminationWindowGone
+					result.Interruption = ctx.Err()
+					return result, ctx.Err()
+				}
 				if tc.timeout {
 					return result, errors.Join(process.ErrTerminationUncertain, stageCtx.Err(), ctx.Err())
 				}
@@ -327,6 +333,10 @@ func TestWorkflowDaemonRestartAfterUncertainStop(t *testing.T) {
 			if tc.operator {
 				require.NoError(t, first.PauseTicket(resumeTicketID))
 			}
+			if tc.movedOpen {
+				require.NoError(t, first.MoveTicket(resumeTicketID, "open"))
+				require.NoError(t, publishWorkflowWaitTestResult(launch, session.Result{Outcome: "blocked", Summary: "stale report", NextStep: "inspect"}))
+			}
 			stop()
 			select {
 			case <-stopped:
@@ -345,6 +355,9 @@ func TestWorkflowDaemonRestartAfterUncertainStop(t *testing.T) {
 				require.Equal(t, "recovery_required", rec.Phase)
 			case tc.operator:
 				require.Equal(t, ticket.StatusPaused, interrupted.Status)
+			case tc.movedOpen:
+				require.Equal(t, ticket.StatusOpen, interrupted.Status)
+				require.Equal(t, "running", rec.Phase)
 			default:
 				require.Equal(t, ticket.StatusInProgress, interrupted.Status)
 				require.Equal(t, "running", rec.Phase)
@@ -392,6 +405,25 @@ func TestWorkflowDaemonRestartAfterUncertainStop(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, launchjournal.Stopped, stoppedLaunch.State)
 			queued := h.readTask(file)
+			if tc.movedOpen {
+				require.Equal(t, ticket.StatusOpen, queued.Status)
+				require.Equal(t, before.InvocationID, queued.InvocationID)
+				require.Equal(t, before.GraphState, queued.GraphState)
+				require.Contains(t, queued.LastError, `moved to open while node "work" ran`)
+				require.Empty(t, queued.History)
+				require.Empty(t, second.queuedIDs())
+				rec, err := loadExecution(cfg, resumeTicketID)
+				require.NoError(t, err)
+				require.Equal(t, "recovery_required", rec.Phase)
+				require.NoError(t, second.RunTicket(resumeTicketID))
+				require.Empty(t, h.readTask(file).InvocationID)
+				second.runTicket(t.Context(), resumeTicketID)
+				require.Len(t, launches, 1)
+				continued := h.readTask(file)
+				require.NotEmpty(t, continued.History)
+				assert.NotEqual(t, before.InvocationID, continued.History[len(continued.History)-1].InvocationID)
+				return
+			}
 			require.Equal(t, ticket.StatusTodo, queued.Status)
 			require.Empty(t, queued.InvocationID)
 			require.Equal(t, []string{resumeTicketID}, second.queuedIDs())
